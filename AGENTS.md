@@ -27,6 +27,10 @@ Machines come from providers. **A provider is one `Provider` variant in `remote.
 
 Another Mac gets the app's own executable. Linux gets `servers/final-linux-<arch>` from beside it, which `headless/build.sh` builds: the server's files with `headless/main.blood` and no `ui`, for arm64 and x86_64, each linked static against musl, so it runs on any Linux of that architecture (an old glibc, Alpine). musl's and gcc's files come from a Linux tree of that architecture: the OrbStack machines `final-build-arm64` and `final-build-amd64`, whose files OrbStack shows at `~/OrbStack/<machine>` (made once as `build.sh`'s header says; `MUSL_ROOT_<arch>` names another). An Intel Mac gets nothing yet: Blood's `x86_64-apple-darwin` build fails in its assembler. So `chat`, `claude`, `rpc`, `memory`, `procs`, `server`, `agent`, `attach`, `remote`, `vision` and `lib/editor` must not use `ui`; what only the window needs is in `app.blood` and `lib/editor_view.blood`. Build the servers again after changing any of them.
 
+## Brand and release
+
+The mark is the Flag F (the final-ui skill's Brand section; sources and `build.sh` in `assets/brand`). The window finds its files (`assets`, `servers`) beside the executable, or in `Contents/Resources` when it is Final.app's (`resources_dir` in `main.blood`), so `blood run` and the app work alike. `release/build.sh` makes Final.app, its zip and DMG in `dist/`, signed ad hoc, or given a Developer ID identity and a notarytool profile, signed, notarized and stapled; `release/RELEASE.md` is the checklist. The version is `package.blood`'s, the build number the count of commits.
+
 ## Blood workflow
 
 - Run `blood guide` for syntax and laws, `blood guide std` for typed std signatures, `blood guide ui` for the UI kit, `blood guide list` for all topics.

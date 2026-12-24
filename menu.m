@@ -67,6 +67,11 @@ int32_t final_menu_install(void) {
     item.target = g_target;
     [app insertItem:item atIndex:at];
     [app insertItem:[NSMenuItem separatorItem] atIndex:at + 1];
+    // About Final, first, with the icon and the version the bundle names, where the menu has none.
+    if ([app indexOfItemWithTarget:nil andAction:@selector(orderFrontStandardAboutPanel:)] < 0) {
+        [app insertItem:[[NSMenuItem alloc] initWithTitle:@"About Final" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""] atIndex:0];
+        [app insertItem:[NSMenuItem separatorItem] atIndex:1];
+    }
     return 1;
 }
 

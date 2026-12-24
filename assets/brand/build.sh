@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes Final.icns, avatar.png and favicon.png from the SVGs beside this script. Each size of the
+# Makes Final.icns, avatar.png, favicon.png and social.png from the SVGs beside this script. Each size of the
 # icon is its own drawing, rendered at its own size: 16, 32 and 64 are redrawn by hand, 128 and up
 # keep the mark's cells on whole pixels. Needs only what macOS has: swift and iconutil.
 set -eu
@@ -21,3 +21,4 @@ iconutil -c icns -o Final.icns "$set_dir"
 rm -r "$(dirname "$set_dir")"
 png avatar.svg avatar.png
 png favicon.svg favicon.png
+png social.svg social.png

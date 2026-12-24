@@ -153,6 +153,19 @@ Rules for adding one:
 - **Check it moving**: `FINAL_FRAMES=shots` and the inject lines replay it frame by frame (`replay hello`, `replay dawn` for the set pieces); the frame log must go quiet once it has played.
 - Measure with `FINAL_FRAMES=1` (AGENTS.md): an opening or closing is one rebuild frame (`B`) followed only by paint frames (`P`, under 1ms); a frame with `turn` over 16ms is a dropped frame at 60Hz.
 
+## Brand
+
+The mark is the **Flag F**: an F whose stem is a flagpole and whose two arms are chequered flags, drawn in the 50% checkerboard the app paints under a picked row. Its sources are in `assets/brand` (`build.sh` makes `Final.icns`, the GitHub avatar, the favicon and the social preview from them with swift and iconutil).
+
+- **The grid**: 6 cells by 7, rows from the top `XX.X.X` / `X.X.X.` / `X.....` / `XX.X..` / `X.X...` / `X.....` / `X.....` (`mark.svg`). The top left block is solid so the F holds its corner; each flag is a checkerboard of single cells. Every cell is a whole number of pixels: never draw it at a scale where a cell falls between pixels.
+- **One ink**: the mark is one colour on one paper, `#ededed` on `#191919` or `#141414` on `#f8f8f6` (or the send button's blue for a one-colour stamp). No greys, no gradient, no outline, no shadow: a checkerboard is already the middle value.
+- **Clear space**: one cell of the mark on every side; nothing else inside it.
+- **Minimum size and the small redraws**: at 64, 32 and 16 px the icon is redrawn by hand (`icon-64.svg`, `icon-32.svg`, `icon-16.svg`), the plate's corners stepped on the pixel grid; at 16 px the mark is 8 by 10 pixels and keeps the F before the flags. The mark alone is never smaller than 12 by 14 pixels (2 px a cell, the favicon's).
+- **The plate**: Apple's rounded square (824 of 1024, radius 185), dark (`#191919`), the mark centered at 60 px a cell: in a Dock row it is a bright letter with a texture no neighbour has. Not the app's notched square, which macOS would shrink onto a grey plate.
+- **The wordmark** is Geist Medium (`lockup.svg`, `lockup-white.svg` for dark backgrounds), the voice of the interface; Geist Pixel Square keeps its one role, the empty chat's title.
+- **Where it lives**: the app icon (the Dock, the app switcher, About Final, Finder), the README and the repository. Not in the window: the empty chat keeps its sunrise.
+- **Never**: stretch it or set its cells unequal, rotate it, soften or round its cells, set it in two colours, put it on a busy picture, redraw it in another face, or animate it in the chrome.
+
 ## Tokens (`theme.blood`)
 
 Two inks on three steps of neutral paper, solid one-cell borders, two inks for dithered levels (`grain`, `shadow`), and three hues: the blue of the send button, `done` and `destructive`. Text pairs keep 4.5:1: `muted` is 6.0 to 7.2 on every dark level and 4.6 to 5.7 on every light one, `fg` 13 to 18. **The theme follows macOS's appearance** (`Theme.dark()` / `Theme.light()`, read from `NSApp.effectiveAppearance`).
