@@ -54,6 +54,7 @@ import Foundation
     #expect(modelLabel("") == "Default model")
     #expect(count(1234) == "1.2K")
     #expect(count(2_000_000) == "2M")
+    #expect(count(2000) == "2K" && count(475_000) == "475K" && count(1_048_576) == "1M" && count(12_345) == "12.3K")
     #expect(money(0.004) == "<$0.01")
     #expect(money(1.5) == "$1.50")
     #expect(duration(134_000) == "2m 14s")

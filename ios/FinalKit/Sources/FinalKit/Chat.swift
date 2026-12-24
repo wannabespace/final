@@ -73,10 +73,11 @@ public struct Meter: Equatable, Sendable {
     public var share: Double { window > 0 ? min(1, Double(context) / Double(window)) : 0 }
 }
 
-/// 999, 1.2K, 3.4M, 1M.
+/// 999, 1.2K, 12.3K, 475K, 1M, 2.5M: a tenth only under a hundred and only when it is not 0.
 public func count(_ n: Int) -> String {
-    if n >= 1_000_000 { return n % 1_000_000 == 0 ? "\(n / 1_000_000)M" : "\(n / 1_000_000).\(n % 1_000_000 / 100_000)M" }
-    if n >= 1000 { return "\(n / 1000).\(n % 1000 / 100)K" }
+    func short(_ whole: Int, _ tenth: Int, _ unit: String) -> String { whole >= 100 || tenth == 0 ? "\(whole)\(unit)" : "\(whole).\(tenth)\(unit)" }
+    if n >= 1_000_000 { return short(n / 1_000_000, n % 1_000_000 / 100_000, "M") }
+    if n >= 1000 { return short(n / 1000, n % 1000 / 100, "K") }
     return "\(n)"
 }
 

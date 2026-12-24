@@ -24,7 +24,7 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.items.last?.text == "Worked for 3s")
     #expect(c.meter.turns == 1)
     #expect(!c.meter.priced)
-    #expect(c.meter.line == "context 0 / 1.0K · 15 tokens (0% cached) · 3s" || c.meter.line == "15 tokens (0% cached) · 3s")
+    #expect(c.meter.line == "15 tokens (0% cached) · 3s")
     #expect(c.items.map(\.id) == [0, 1, 2, 3, 4])
 }
 
