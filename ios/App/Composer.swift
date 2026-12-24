@@ -79,7 +79,7 @@ struct Composer: View {
                     if changed > 0 {
                         Button { sheet = .changes } label: {
                             HStack(spacing: Scale.space2) {
-                                Mark(symbol: "dot", ink: Ink.muted, scale: 2)
+                                BitmapView(bits: Glyph.dot, ink: Ink.muted, scale: 2)
                                 Roll(value: changed) { Text("\(changed)").font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted) }
                             }
                             .padding(.horizontal, Scale.space4).frame(height: 36).contentShape(Rectangle())
