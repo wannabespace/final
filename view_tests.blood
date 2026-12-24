@@ -1,0 +1,1079 @@
+namespace final
+
+priv fn sample_app() -> App {
+    let a = App.new("/Users/x/proj", "s")
+    let c = Chat.new("c1", "/Users/x/proj")
+    c.items.push(Item { kind: .User, text: "hello there, a rather long first message to title this chat with" })
+    c.items.push(Item { kind: .Assistant, text: "# Title\n\nSome **bold** text and `code` with [a link](https://x.y).\n\n- one `a`\n- two\n\n```\nlet x = 1\n```" })
+    c.items.push(Item { kind: .Tool, text: "List files", detail: "ls -la", output: "a\nb\nc", done: true })
+    c.items.push(Item { kind: .Assistant, text: "" })
+    c.items.push(Item { kind: .Tool, text: "Read it", detail: "cat x", output: "x", done: true, failed: true })
+    c.items.push(Item { kind: .Assistant, text: "Done." })
+    c.items.push(Item { kind: .Tool, text: "One", detail: "true", done: true })
+    c.items.push(Item { kind: .Error, text: "Claude Code stopped", detail: "exit 1" })
+    c.meter = Meter { turns: 1, context: 12400, window: 1000000, tokens: 52100, cached: 46000, cost: 0.41, ms: 133000 }
+    let w = Chat.new("c2", "/Users/x/proj.worktrees/fix-it")
+    w.items.push(Item { kind: .User, text: "fix it" })
+    a.chats = [w, c]
+    a.current = 1
+    // Drawn before, as a chat open for a while is: its transcript shows from the first frame.
+    a.transcript.w = -1.0
+    a
+}
+
+priv fn drawn(a: App, w: f32) -> (ui.Scene<Msg>, ui.engine.FrameBuffers) {
+    let scene = ui.Scene.new<Msg>(w, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    for _ in 0..2u64 { let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v)) }
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, ui.tokens.Theme.Dark, mut fb)
+    (scene, fb)
+}
+
+test "every text is set in the app's own faces" {
+    let (scene, fb) = drawn(sample_app(), 1180.0)
+    let bytes = scene.slab.v.decl.bytes
+    assert fb.runs.len() > 20
+    for r in fb.runs {
+        let off = r.byte_off.to_u64()
+        let t = std.text.from_utf8_lossy(bytes[off..off + r.byte_len.to_u64()])
+        // Only the ⌘ hint uses the system face, which has the glyph.
+        assert r.face >= SANS || t == "⌘N"
+    }
+}
+
+test "the empty chat's title is the one text in the pixel face" {
+    let a = sample_app()
+    a.chats.push(Chat.new("c3", "/Users/x/proj"))
+    a.current = 2
+    let (scene, fb) = drawn(a, 1180.0)
+    let bytes = scene.slab.v.decl.bytes
+    let found = false
+    for r in fb.runs {
+        let off = r.byte_off.to_u64()
+        let t = std.text.from_utf8_lossy(bytes[off..off + r.byte_len.to_u64()])
+        if r.face == PIXEL { assert t == "Let's build"; found = true }
+    }
+    assert found
+}
+
+test "the composer and its send button sit on whole points at any width" {
+    for width in [1180.0f32, 1181.0, 1503.0, 900.0] {
+        let (scene, _) = drawn(sample_app(), width)
+        let box = ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer")
+        for id in [box, box.child("tools").child("send")] {
+            let r = scene.rect_of(id) ?? { assert false; return }
+            assert r.x == std.f32.floor(r.x) && r.y == std.f32.floor(r.y)
+        }
+    }
+}
+
+test "chat rows stay one line at any width" {
+    for width in [760.0f32, 1180.0, 1600.0] {
+        let (scene, _) = drawn(sample_app(), width)
+        let row = threads_id().index(1)
+        let title = scene.rect_of(row.child("row").child("line").child("title")) ?? { assert false; return }
+        assert title.h < 20.0
+    }
+}
+
+test "the views the window reads back are where it looks" {
+    let (scene, _) = drawn(sample_app(), 1180.0)
+    assert scene.rect_of(transcript_id("c1")) is .Some(_)
+    assert scene.rect_of(threads_id()) is .Some(_)
+    assert scene.rect_of(handle_id()) is .Some(_)
+    assert scene.rect_of(draft_id()) is .Some(_)
+}
+
+test "a stamp moves with what it covers" {
+    let a = sample_app()
+    let s = a.chats[1]
+    let h = stamp(a, s, 0, 3, 900.0)
+    assert h == stamp(a, s, 0, 3, 900.0) && h != stamp(a, s, 0, 3, 901.0) && h != stamp(a, s, 0, 4, 900.0)
+}
+
+test "the model list opens above the model chip, in the app's faces" {
+    let a = App.new("/Users/x/proj", "s")
+    a.repo = "/Users/x/proj"
+    a.picking = true
+    let main = ui.key("root").child("panes").child("main").child("card")
+    let (scene, fb) = drawn(a, 1180.0)
+    let chip = scene.rect_of(main.child("bottom").child("composer").child("tools").child("model")) ?? { assert false; return }
+    let panel = scene.rect_of(main.child("body").child("models").child("place").child("panel")) ?? { assert false; return }
+    assert std.f32.abs(panel.x - chip.x) < 2.0
+    assert panel.y + panel.h <= chip.y
+    let bytes = scene.slab.v.decl.bytes
+    for r in fb.runs {
+        let off = r.byte_off.to_u64()
+        assert r.face >= SANS || std.text.from_utf8_lossy(bytes[off..off + r.byte_len.to_u64()]) == "⌘N"
+    }
+}
+
+test "older versions wait behind their agent's Older row" {
+    let a = App.new("/w", "s")
+    a.picking = true
+    a.models.push(Model { series: "claude-opus-4-8", name: "Opus 4.8", about: "o", older: true })
+    let (now, _) = drawn(a, 1180.0)
+    let text = std.text.from_utf8_lossy(now.slab.v.decl.bytes)
+    assert text.contains("Older models") && text.contains("Sonnet") && text.contains("CLAUDE CODE") && !text.contains("Opus 4.8")
+    a.older = "Claude Code"
+    let (old, _) = drawn(a, 1180.0)
+    let text = std.text.from_utf8_lossy(old.slab.v.decl.bytes)
+    assert text.contains("Opus 4.8") && text.contains("Fewer models") && text.contains("Sonnet")
+}
+
+test "the working line and tool lines say what is going on" {
+    let s = Chat.new("c1", "/w")
+    s.apply_record(record("user", "go"))
+    assert phase(s) == "Working…"
+    s.apply(Event.ThinkStart)
+    assert phase(s) == "Thinking…"
+    s.apply(Event.ToolStart { id: "t" })
+    assert phase(s) == "Working…" && tool_running(s)
+    assert command_preview("a\nb\nc\nd\ne\nf") == "c\nd\ne\nf" && command_preview("ls") == "ls"
+    assert command_label("cd /w && export PATH=/x:$$PATH; L=1; blood test") == "blood test"
+    assert command_label("python3 - <<'EOF'\nimport os\nprint(1)\nEOF") == "python3 script · 2 lines"
+    assert command_label("cd /w") == "cd /w" && command_label("A=1 make") == "A=1 make"
+    s.apply(Event.ToolUse { id: "t", description: "List", command: "ls" })
+    assert phase(s) == "Working…"
+    s.items[2].started = 1000000000
+    assert tool_note(s.items[2], 13000000000) == "12s"
+    s.apply(Event.ToolTime { id: "t", ms: 3100 })
+    s.apply(Event.ToolResult { id: "t", output: "a\nb", failed: false })
+    assert tool_note(s.items[2], 0) == "2 lines · 3s"
+    assert last_paragraph("One.\n\nTwo **x**.\n\n") == "Two **x**." && plain("**Plan**") == "Plan"
+}
+
+test "a turn ends in one quiet footer: Copy for its reply and how long it worked" {
+    let a = App.new("/Users/x/proj", "s")
+    let c = Chat.new("c1", "/Users/x/proj")
+    c.items.push(Item { kind: .User, text: "go" })
+    c.items.push(Item { kind: .Tool, text: "One", detail: "true", done: true })
+    c.items.push(Item { kind: .Tool, text: "Two", detail: "true", done: true })
+    c.items.push(Item { kind: .Assistant, text: "Done.", done: true })
+    c.items.push(Item { kind: .Notice, text: "Worked for 3s" })
+    c.items.push(Item { kind: .Wake, text: "Background command \"Serve\" failed with exit code 144" })
+    c.items.push(Item { kind: .Tool, text: "Look", detail: "true", done: true })
+    c.items.push(Item { kind: .Notice, text: "Worked for 1s" })
+    assert turn_note(c, 3) == "Worked for 3s" && replied(c, 4) && !replied(c, 7)
+    a.chats = [c]
+    let (scene, _) = drawn(a, 1180.0)
+    let column = transcript_id("c1").child("center").child("column")
+    let reply = scene.rect_of(column.index(3)) ?? { assert false; return }
+    let footer = scene.rect_of(column.index(3).child("footer")) ?? { assert false; return }
+    assert footer.y >= reply.y && footer.y + footer.h <= reply.y + reply.h + 0.5
+    // The notice the reply's footer says draws nothing of its own; one with no reply before it does.
+    assert scene.rect_of(column.index(4)) is .None && scene.rect_of(column.index(7)) is .Some(_)
+    assert scene.rect_of(column.index(5).child("text")) is .Some(_)
+    assert scene.rect_of(column.index(0).child("copy")) is .Some(_)
+}
+
+test "a worktree's line says what is left in it" {
+    assert tree_note(Tree { path: "", branch: "", changes: "2 files +3" }) == "2 files +3"
+    assert tree_note(Tree { path: "", branch: "", merged: true }) == "Merged" && tree_note(Tree { path: "", branch: "" }) == "No changes"
+}
+
+test "the place and project lists open by their buttons, in the app's faces" {
+    let a = App.new("/Users/x/proj", "s")
+    a.repo = "/Users/x/proj"
+    a.born = true
+    a.trees = [Tree { path: "/Users/x/proj.worktrees/fix", branch: "final/fix", changes: "1 file +2" }]
+    a.projects = ["/Users/x/proj", "/Users/x/other"]
+    a.placing = true
+    let main = ui.key("root").child("panes").child("main").child("card")
+    let (scene, fb) = drawn(a, 1180.0)
+    let chip = scene.rect_of(main.child("bottom").child("composer").child("tools").child("place")) ?? { assert false; return }
+    let panel = scene.rect_of(main.child("body").child("places").child("place").child("panel")) ?? { assert false; return }
+    assert std.f32.abs(panel.x - chip.x) < 2.0 && panel.y + panel.h <= chip.y
+    for r in fb.runs { assert r.face >= SANS || std.text.from_utf8_lossy(scene.slab.v.decl.bytes[r.byte_off.to_u64()..r.byte_off.to_u64() + r.byte_len.to_u64()]) == "⌘N" }
+    a.placing = false
+    a.choosing = true
+    let (scene, _) = drawn(a, 1180.0)
+    let body = ui.key("root").child("panes").child("side").child("body")
+    let row = scene.rect_of(body.child("content").child("project").child("row")) ?? { assert false; return }
+    let list = scene.rect_of(body.child("projects").child("place").child("panel")) ?? { assert false; return }
+    assert list.y >= row.y + row.h - 1.0 && list.y < row.y + row.h + 12.0
+}
+
+test "a drag over a reply selects its text where the window shows it" {
+    let a = sample_app()
+    let g = transcript_id("c1").child("center").child("column").index(1)
+    let leaves = leaf_ids(g, parse_markdown(a.chats[1].items[1].text))
+    let (scene, _) = drawn(a, 1180.0)
+    // Every leaf `markdown` names is on screen, with its lines.
+    assert leaves.len() == 5
+    for id in leaves {
+        assert scene.rect_of(id) is .Some(_)
+        assert scene.rect_of(id.index(0)) is .Some(_)
+    }
+    let first = scene.rect_of(leaves[1].index(0)) ?? { assert false; return }
+    let spot = spot_at(scene, leaves, first.x + 3.0, first.y + first.h / 2.0)
+    assert spot.leaf == 1 && spot.line == 0 && spot.x == 3.0
+    // Past the last leaf is its end; above the first, its start.
+    assert spot_at(scene, leaves, first.x, 100000.0).leaf == 4
+    assert spot_at(scene, leaves, first.x, -100.0) == Spot { leaf: 0, line: 0, x: -SPOT_FAR }
+    let code = scene.rect_of(leaves[4].index(0)) ?? { assert false; return }
+    a.sel.press(Press { push: .Down, x: first.x + 1.0, y: first.y + 2.0, group: g, owner: g, tag: 1, leaves: leaves.clone() })
+    assert a.sel.find(scene)
+    a.sel.press(Press { push: .Move, x: code.x + 30.0, y: code.y + 2.0, group: g, owner: g })
+    assert a.sel.find(scene)
+    assert a.sel.anchor.leaf == 1 && a.sel.focus.leaf == 4 && !a.sel.empty()
+    // The selection paints behind the text it covers.
+    let (_, plain) = drawn(sample_app(), 1180.0)
+    let (_, marked) = drawn(a, 1180.0)
+    assert marked.quads.len() > plain.quads.len()
+}
+
+priv fn settle(mut scene: ui.Scene<Msg>, mut sh: ui.Window, a: App) {
+    for _ in 0..2u64 { let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v)) }
+}
+
+priv fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut a, move msg, mut cmds)
+    cmds
+}
+
+test "the composer takes typing, breaks lines with Shift-Enter, grows, and sends with Enter" {
+    let a = App.new("/Users/x/proj", "s")
+    a.composing = true
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    settle(mut scene, mut sh, a)
+    let one = scene.rect_of(draft_id()) ?? { assert false; return }
+    scene.input_with(mut a, .Focus { id: draft_id() }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, .Commit { text: "hi" }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, .Key { key: .Enter, mods: ui.Mods { shift: true } }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, .Commit { text: "there" }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.chats[a.current].draft.text == "hi\nthere"
+    scene.input_with(mut a, .Key { key: .Left, mods: ui.Mods { shift: true, opt: true } }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, .Key { key: .Char { ch: 'e' }, mods: ui.Mods { cmd: true } }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.chats[a.current].draft.text == "hi\n`there`"
+    settle(mut scene, mut sh, a)
+    let two = scene.rect_of(draft_id()) ?? { assert false; return }
+    assert two.h >= one.h + DRAFT_LINE_H - 1.0
+    scene.input_with(mut a, .Key { key: .Enter, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.chats[a.current].draft.text == "" && a.outbox.len() == 1 && a.outbox[0].contains("hi\\n`there`")
+}
+
+/// Finds the selection's point and draws again, as the window loop does after input.
+priv fn settle_sel(mut scene: ui.Scene<Msg>, mut a: App) {
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    for _ in 0..3u64 {
+        let _ = a.sel.find(scene)
+        scene.invalidate()
+        let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    }
+}
+
+test "a drag then ⌘C copies the text it went over" {
+    let a = sample_app()
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    settle_sel(mut scene, mut a)
+    let g = transcript_id("c1").child("center").child("column").index(1)
+    let leaves = leaf_ids(g, parse_markdown(a.chats[1].items[1].text))
+    let para = scene.rect_of(leaves[1].index(0)) ?? { assert false; return }
+    let item = scene.rect_of(leaves[3].index(0)) ?? { assert false; return }
+    scene.input_with(mut a, ui.Input.Down { x: para.x + 1.0, y: para.y + para.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    assert a.sel.dragging && a.sel.group == g
+    scene.input_with(mut a, ui.Input.Move { x: item.x + 200.0, y: item.y + item.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    scene.input_with(mut a, ui.Input.Up { x: item.x + 200.0, y: item.y + item.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    assert !a.sel.dragging && a.sel.focused && !a.sel.empty()
+    scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.copy == .Some("Some bold text and code with a link.\n\none a\ntwo")
+}
+
+priv fn host(mut sh: ui.Window, kind: u32, mods: u32, a: i32, b: i32, mut scene: ui.Scene<Msg>, mut app: App) needs { ui.WindowHost } {
+    assert sh.route_event_with(ui.engine.HostEvent { kind, mods, a, b, t_ns: 0 }, mut scene, mut app, |a, mut v| draw(Win.Main, a, mut v), on)
+    let _ = scene.step_outline_with(app, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+}
+
+test "the composer takes the keyboard as the Mac's window sends it" {
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    provide { ui.WindowHost } {
+        let a = App.new("/Users/x/proj", "s")
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        settle(mut scene, mut sh, a)
+        let r = scene.rect_of(draft_id()) ?? { assert false; return }
+        let x = ((r.x + 4.0) * 16.0).to_i32()
+        let y = ((r.y + 4.0) * 16.0).to_i32()
+        host(mut sh, ui.engine.EV_DOWN, 0, x, y, mut scene, mut a)
+        host(mut sh, ui.engine.EV_UP, 0, x, y, mut scene, mut a)
+        assert scene.focused() == draft_id()
+        for ch in "Привіт".chars() { host(mut sh, ui.engine.EV_TEXT, 0, 0, ch.to_i32(), mut scene, mut a) }
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_SPACE, 0, mut scene, mut a)
+        host(mut sh, ui.engine.EV_KEY, 2, ui.engine.HOST_KEY_ENTER, 0, mut scene, mut a)
+        host(mut sh, ui.engine.EV_TEXT, 0, 0, 120, mut scene, mut a)
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_BACKSPACE, 0, mut scene, mut a)
+        host(mut sh, ui.engine.EV_TEXT, 0, 0, 121, mut scene, mut a)
+        assert a.chats[a.current].draft.text == "Привіт \ny"
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_UP, 0, mut scene, mut a)
+        assert a.chats[a.current].draft.sel.caret < 14
+    }
+}
+
+test "⌘C copies a selection on a Cyrillic layout too" {
+    let a = sample_app()
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    settle_sel(mut scene, mut a)
+    let g = transcript_id("c1").child("center").child("column").index(1)
+    let leaves = leaf_ids(g, parse_markdown(a.chats[1].items[1].text))
+    let head = scene.rect_of(leaves[0].index(0)) ?? { assert false; return }
+    scene.input_with(mut a, ui.Input.Down { x: head.x + 1.0, y: head.y + head.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    scene.input_with(mut a, ui.Input.Up { x: head.x + 500.0, y: head.y + head.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Char { ch: 0x0441u32 }, mods: ui.Mods { cmd: true } }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.copy == .Some("Title")
+}
+
+test "the meter's breakdown opens above it, in the app's faces" {
+    let a = sample_app()
+    a.weighing = true
+    let main = ui.key("root").child("panes").child("main").child("card")
+    let (scene, fb) = drawn(a, 1180.0)
+    let meter = scene.rect_of(main.child("bottom").child("meter").child("context")) ?? { assert false; return }
+    let panel = scene.rect_of(main.child("body").child("weights").child("place").child("panel")) ?? { assert false; return }
+    assert panel.y + panel.h <= meter.y && std.f32.abs(panel.x + panel.w - meter.x - meter.w) < 12.0
+    let bytes = scene.slab.v.decl.bytes
+    for r in fb.runs {
+        let off = r.byte_off.to_u64()
+        assert r.face >= SANS || std.text.from_utf8_lossy(bytes[off..off + r.byte_len.to_u64()]) == "⌘N"
+    }
+    assert share(1, 1000) == "<1%" && share(250, 1000) == "25%"
+}
+
+test "the cards over the composer sit in slots their own height, with the gap under them" {
+    for (queued, ran) in [(1u64, 1u64), (3u64, 6u64)] {
+        let a = sample_app()
+        for k in 0..queued { a.chats[1].queue.push(Item { kind: .User, text: "later $k" }) }
+        for k in 0..ran { a.chats[1].jobs.push(Job { pid: 100 + k, group: 100 + k, command: "npm run dev", secs: 5 }) }
+        let (scene, _) = drawn(a, 1180.0)
+        let bottom = ui.key("root").child("panes").child("main").child("card").child("bottom")
+        let qs = scene.rect_of(bottom.child("queued")) ?? { assert false; return }
+        let qc = scene.rect_of(bottom.child("queued").child("queue")) ?? { assert false; return }
+        assert qs.h == qc.h + 8.0
+        let js = scene.rect_of(bottom.child("running")) ?? { assert false; return }
+        let jc = scene.rect_of(bottom.child("running").child("jobs")) ?? { assert false; return }
+        assert js.h == jc.h + 8.0
+    }
+    // Without any, the slots take no room.
+    let (scene, _) = drawn(sample_app(), 1180.0)
+    let bottom = ui.key("root").child("panes").child("main").child("card").child("bottom")
+    let qs = scene.rect_of(bottom.child("queued")) ?? { assert false; return }
+    assert qs.h == 0.0
+}
+
+priv fn moved(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut a, move m, mut c)
+    c
+}
+
+priv fn frame(mut w: ui.Scene<Msg>, mut a: App, mut sh: ui.Window, at: u64) {
+    w.input_with(mut a, .Tick { now_ns: at }, |a, mut v| draw(Win.Main, a, mut v), moved)
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+}
+
+/// Where `id` shows: right after `m`, a few frames on, and once it has settled.
+priv fn path_of(mut a: App, move m: Msg, id: ui.Id) -> (f32, f32, f32, f32) {
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let ms: u64 = 1000000
+    for k in 1..4u64 { frame(mut w, mut a, mut sh, k * 16 * ms) }
+    let before = (w.rect_of(id) ?? ui.Rect { x: 0.0, y: -1.0, w: 0.0, h: 0.0 }).y
+    ui.dispatch_with(mut w, mut a, move m, |a, mut v| draw(Win.Main, a, mut v), moved)
+    frame(mut w, mut a, mut sh, 80 * ms)
+    let first = (w.rect_of(id) ?? ui.Rect { x: 0.0, y: -1.0, w: 0.0, h: 0.0 }).y
+    for k in 6..10u64 { frame(mut w, mut a, mut sh, k * 16 * ms) }
+    let mid = (w.rect_of(id) ?? ui.Rect { x: 0.0, y: -1.0, w: 0.0, h: 0.0 }).y
+    for k in 1..20u64 { frame(mut w, mut a, mut sh, 160 * ms + k * 100 * ms) }
+    let after = (w.rect_of(id) ?? ui.Rect { x: 0.0, y: -1.0, w: 0.0, h: 0.0 }).y
+    (before, first, mid, after)
+}
+
+/// Whether a path left `before`, passed between it and `after` on the way, and got there.
+priv fn glided(p: (f32, f32, f32, f32)) -> bool {
+    let (before, first, mid, after) = p
+    let lo = std.f32.min(before, after)
+    let hi = std.f32.max(before, after)
+    std.f32.abs(after - before) > 4.0 && mid > lo + 1.0 && mid < hi - 1.0 && first >= lo && first <= hi
+}
+
+test "a run opened above puts what is under it in its new place at once" {
+    let a = sample_app()
+    a.transcript = Scrolled { follow: true }
+    let (before, first, _, after) = path_of(mut a, Msg.ToggleGroup { ix: 2 }, transcript_id("c1").child("center").child("column").index(7))
+    assert after > before + 4.0 && first == after
+}
+
+/// The alpha `id` showed at in the last frame, or -1 when it did not show.
+priv fn alpha_of(scene: ui.Scene<Msg>, id: ui.Id) -> f32 {
+    let shown = scene.slab.shown
+    for i in 0..shown.id.len() {
+        if shown.id[i] == id { return shown.alpha[i] }
+    }
+    -1.0
+}
+
+test "the model list comes and goes at once, its find field holding the keyboard" {
+    let a = App.new("/Users/x/proj", "s")
+    a.repo = "/Users/x/proj"
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let ms: u64 = 1000000
+    for k in 1..4u64 { frame(mut w, mut a, mut sh, k * 16 * ms) }
+    let list = ui.key("root").child("panes").child("main").child("card").child("body").child("models")
+    ui.dispatch_with(mut w, mut a, Msg.ToggleModels, |a, mut v| draw(Win.Main, a, mut v), moved)
+    frame(mut w, mut a, mut sh, 80 * ms)
+    assert alpha_of(w, list) == 1.0
+    ui.dispatch_with(mut w, mut a, Msg.ToggleModels, |a, mut v| draw(Win.Main, a, mut v), moved)
+    frame(mut w, mut a, mut sh, 1200 * ms)
+    assert alpha_of(w, list) < 0.0
+}
+
+test "an open list leaves the composer where it was" {
+    let a = App.new("/Users/x/proj", "s")
+    a.repo = "/Users/x/proj"
+    let composer = ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer")
+    let (closed, _) = drawn(a, 1180.0)
+    a.picking = true
+    let (open, _) = drawn(a, 1180.0)
+    let c = closed.rect_of(composer) ?? { assert false; return }
+    let o = open.rect_of(composer) ?? { assert false; return }
+    assert c.x == o.x && c.y == o.y && c.w == o.w && c.h == o.h
+}
+
+test "the composer's chips wait unseen in their own room until the folder's scan is in" {
+    let a = App.new("/Users/x/proj", "s")
+    a.repo = "/Users/x/proj"
+    a.branch = "main"
+    let composer = ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer")
+    a.ready = false
+    let (held, _) = drawn(a, 1180.0)
+    a.ready = true
+    let (shown, _) = drawn(a, 1180.0)
+    let h = held.rect_of(composer) ?? { assert false; return }
+    let s = shown.rect_of(composer) ?? { assert false; return }
+    assert h.x == s.x && h.y == s.y && h.w == s.w && h.h == s.h
+    a.scanned = false
+    assert a.take_scan("branch\tmain\n") && a.scanned
+}
+
+test "the working line waits for the message sent to land, so it does not jump under it" {
+    let a = App.new("/Users/x/proj", "s")
+    a.chats[a.current].busy = true
+    a.chats[a.current].waiting = true
+    let line = transcript_id(a.chats[a.current].id).child("center").child("column").child("working")
+    let (sent, _) = drawn(a, 1180.0)
+    assert sent.rect_of(line) is .None
+    a.chats[a.current].items.push(Item { kind: .User, text: "hi" })
+    let (echoed, _) = drawn(a, 1180.0)
+    let r = echoed.rect_of(line) ?? { assert false; return }
+    let msg = echoed.rect_of(transcript_id(a.chats[a.current].id).child("center").child("column").index(0)) ?? { assert false; return }
+    assert r.y > msg.y
+}
+
+test "a chat just opened keeps its transcript clear until it knows where its end is" {
+    let a = sample_app()
+    a.transcript = Scrolled { follow: true }
+    let center = transcript_id("c1").child("center")
+    let (first, _) = drawn(a, 1180.0)
+    assert alpha_of(first, center) == 0.0
+    let now: i64 = 5000000000
+    let _ = sync_scroll(mut first, transcript_id("c1"), mut a.transcript, now)
+    // Opening on its end is the view's own move: no scroller.
+    assert a.transcript.w > 0.0 && a.transcript.at_end() && !a.transcript.visible(now)
+    let (next, _) = drawn(a, 1180.0)
+    assert alpha_of(next, center) == 1.0
+}
+
+test "the transcript column is centered over the composer, however wide the window" {
+    for w in [900.0f32, 1520.0, 2200.0] {
+        let (scene, _) = drawn(sample_app(), w)
+        let col = scene.rect_of(transcript_id("c1").child("center").child("column")) ?? { assert false; return }
+        let composer = scene.rect_of(ui.key("root").child("panes").child("main").child("card").child("bottom")) ?? { assert false; return }
+        let mid = col.x + col.w / 2.0
+        let want = composer.x + composer.w / 2.0
+        assert mid - want < 2.0 && want - mid < 2.0
+    }
+}
+
+test "Enter sends only from the composer" {
+    let a = App.new("/Users/x/proj", "s")
+    a.chats[a.current].draft.set("hi")
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    settle(mut scene, mut sh, a)
+    scene.input_with(mut a, .Key { key: .Enter, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.outbox.is_empty() && a.chats[a.current].draft.text == "hi"
+}
+
+test "in the chat search Enter opens the first chat found and Escape clears it" {
+    let a = sample_app()
+    a.in_search = true
+    a.finding = true
+    a.search = "fix"
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    settle(mut scene, mut sh, a)
+    scene.input_with(mut a, .Key { key: .Enter, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.current == 0 && !a.finding
+    settle(mut scene, mut sh, a)
+    scene.input_with(mut a, .Key { key: .Escape, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.search == ""
+}
+
+test "the transcript reads back from inside its rounded card" {
+    let a = sample_app()
+    for k in 0..60u64 { a.chats[1].items.push(Item { kind: .User, text: "message $k" }) }
+    let (scene, _) = drawn(a, 1180.0)
+    let s = Scrolled { follow: true }
+    assert sync_scroll(mut scene, transcript_id("c1"), mut s, 0) && s.most > 0.0 && s.at_end()
+}
+
+test "in a low window the lists over the transcript stay under its top" {
+    let main = ui.key("root").child("panes").child("main").child("card").child("body")
+    for weighing in [false, true] {
+        let a = sample_app()
+        a.picking = !weighing
+        a.weighing = weighing
+        let scene = ui.Scene.new<Msg>(720.0, 480.0)
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        settle(mut scene, mut sh, a)
+        let panel = main.child(if weighing { "weights" } else { "models" }).child("place").child("panel")
+        let body = scene.rect_of(main) ?? { assert false; return }
+        let r = scene.rect_of(panel) ?? { assert false; return }
+        assert r.y >= body.y && r.h > 100.0 && r.y + r.h <= body.y + body.h
+    }
+}
+
+
+test "a long draft scrolls inside its capped field, the caret kept in view, and comes back when it shrinks" {
+    let a = App.new("/Users/x/proj", "s")
+    a.composing = true
+    let lines: Vec<str> = []
+    for k in 0..60u64 { lines.push("line $k") }
+    a.chats[0].draft.set(std.text.join(lines, "\n"))
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    scene.input_with(mut a, .Focus { id: draft_id() }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle(mut scene, mut sh, a)
+    let view = scene.rect_of(lines_id()) ?? { assert false; return }
+    // Capped near four in ten of the card's height.
+    assert view.h < 860.0 * DRAFT_MAX + 1.0 && view.h > 200.0
+    assert keep_caret(mut scene, mut a, true)
+    assert keep_caret(mut scene, mut a, true)
+    scene.invalidate()
+    settle(mut scene, mut sh, a)
+    let c = caret_rect(scene, a) ?? { assert false; return }
+    let view = scene.rect_of(lines_id()) ?? { assert false; return }
+    assert c.y >= view.y - 1.0 && c.y + c.h <= view.y + view.h + 1.0
+    // Cut short, it is not left scrolled past its end.
+    a.chats[0].draft.set("hi")
+    scene.invalidate()
+    settle(mut scene, mut sh, a)
+    let _ = keep_caret(mut scene, mut a, true)
+    let _ = keep_caret(mut scene, mut a, true)
+    scene.invalidate()
+    settle(mut scene, mut sh, a)
+    assert scene.eph.scroll_of(lines_id()) == 0.0
+}
+
+
+priv fn tap(mut scene: ui.Scene<Msg>, mut sh: ui.Window, mut a: App, r: ui.Rect) {
+    scene.input_with(mut a, ui.Input.Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, ui.Input.Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle(mut scene, mut sh, a)
+}
+
+priv fn composer_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer") }
+
+test "a pasted block's chip opens its text over the composer, and only its x removes it" {
+    let a = App.new("/Users/x/proj", "s")
+    let lines: Vec<str> = []
+    for k in 0..30u64 { lines.push("pasted line $k") }
+    a.chats[0].pastes = [std.text.join(lines, "\n")]
+    a.chats[0].draft.set("see [Pasted 1]")
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    settle(mut scene, mut sh, a)
+    let chip = composer_id().child("images").index(0).index(0)
+    let r = scene.rect_of(chip) ?? { assert false; return }
+    tap(mut scene, mut sh, mut a, ui.Rect { x: r.x, y: r.y, w: 40.0, h: r.h })
+    assert a.peek == .Some(0) && a.chats[0].pastes.len() == 1
+    let bottom = ui.key("root").child("panes").child("main").child("card").child("bottom")
+    assert scene.rect_of(bottom.child("paste").child("card").child("text")) is .Some(_)
+    let (scene2, fb) = drawn(a, 1180.0)
+    let bytes = scene2.slab.v.decl.bytes
+    for run in fb.runs {
+        let off = run.byte_off.to_u64()
+        let t = std.text.from_utf8_lossy(bytes[off..off + run.byte_len.to_u64()])
+        assert run.face >= SANS || t == "⌘N"
+    }
+    let x = scene.rect_of(chip.child("lit").child("x")) ?? { assert false; return }
+    tap(mut scene, mut sh, mut a, x)
+    assert a.chats[0].pastes.is_empty() && a.chats[0].draft.text == "see " && a.peek is .None
+}
+
+test "Shift-⌘C quotes a selection into the draft and focuses it" {
+    let a = sample_app()
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    settle_sel(mut scene, mut a)
+    let g = transcript_id("c1").child("center").child("column").index(1)
+    let leaves = leaf_ids(g, parse_markdown(a.chats[1].items[1].text))
+    let para = scene.rect_of(leaves[1].index(0)) ?? { assert false; return }
+    scene.input_with(mut a, ui.Input.Down { x: para.x + 1.0, y: para.y + para.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    scene.input_with(mut a, ui.Input.Up { x: para.x + 120.0, y: para.y + para.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    assert !a.sel.empty()
+    scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Char { ch: 'c' }, mods: ui.Mods { cmd: true, shift: true } }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.chats[1].draft.text.starts_with("> Some") && a.chats[1].draft.text.ends_with("\n\n")
+    assert a.copy is .None
+    settle_sel(mut scene, mut a)
+    assert scene.focused() == draft_id()
+}
+
+test "the place list gets a field over it past six rows" {
+    let a = App.new("/Users/x/proj", "s")
+    a.repo = "/Users/x/proj"
+    a.born = true
+    a.branch = "main"
+    a.branches = ["main", "a", "b"]
+    a.placing = true
+    let (scene, _) = drawn(a, 1180.0)
+    assert scene.rect_of(places_id()) is .None
+    a.branches = ["main", "a", "b", "c", "d", "e"]
+    let (scene, fb) = drawn(a, 1180.0)
+    assert scene.rect_of(places_id()) is .Some(_)
+    assert fb.runs.len() > 8
+}
+
+test "an @ opens the folder's files over the composer, Down moves, Enter takes one" {
+    let a = App.new("/Users/x/proj", "s")
+    a.composing = true
+    a.files = file_list("src/main.rs\nsrc/map.rs\nREADME.md\n")
+    a.chats[0].draft.set("look at @ma")
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    settle(mut scene, mut sh, a)
+    scene.input_with(mut a, .Focus { id: draft_id() }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle(mut scene, mut sh, a)
+    let body = ui.key("root").child("panes").child("main").child("card").child("body")
+    assert scene.rect_of(body.child("mentions").child("place").child("panel")) is .Some(_)
+    assert mention_rows(a) == ["src/main.rs", "src/map.rs"]
+    scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Down, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.mention_ix == 1
+    scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.chats[0].draft.text == "look at src/map.rs "
+    assert a.chats[0].items.is_empty() && mention_rows(a).is_empty()
+    // Escape closes the list and leaves the text.
+    a.chats[0].draft.set("@R")
+    scene.invalidate()
+    settle(mut scene, mut sh, a)
+    scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert mention_rows(a).is_empty() && a.chats[0].draft.text == "@R"
+}
+
+test "the meter line splits after its context part" {
+    assert meter_parts("context 12K / 1M · 52K tokens") == ("context 12K / 1M", " · 52K tokens")
+    assert meter_parts("2 turns") == ("", "2 turns")
+}
+
+test "a wide code block scrolls sideways under a sideways wheel, and an upright one passes on" {
+    let a = sample_app()
+    a.chats[1].items[1].text = "```\nlet line = \"${"a very long line of code ".repeat(12)}\"\n```"
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    settle(mut scene, mut sh, a)
+    let pan = transcript_id("c1").child("center").child("column").index(1).index(0).child("f").child("body").child("code").child("card").child("pan")
+    let r = scene.rect_of(pan) ?? { assert false; return }
+    scene.input_with(mut a, ui.Input.Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dx: 40.0, dy: 0.0, precise: true }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.pans.at("m1-0") == 40.0
+    scene.input_with(mut a, ui.Input.Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dx: 0.0, dy: 30.0, precise: true }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.pans.at("m1-0") == 40.0
+    settle(mut scene, mut sh, a)
+    let text = scene.rect_of(pan.child("lines").child("at").child("text")) ?? { assert false; return }
+    assert std.f32.abs(text.x - (r.x - 40.0)) < 1.0
+}
+
+test "an opened command and its output select, and a closed sidebar leaves the title in the strip" {
+    let a = sample_app()
+    a.chats[1].items = [a.chats[1].items[0].clone(), Item { kind: .Tool, text: "List files", detail: "ls -la", output: "a\nb\nc", done: true, open: true }, Item { kind: .Assistant, text: "Done." }]
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    settle_sel(mut scene, mut a)
+    let card = transcript_id("c1").child("center").child("column").index(1).index(1).child("card")
+    let command = scene.rect_of(card.child("body").child("command").index(0)) ?? { assert false; return }
+    let output = scene.rect_of(card.child("body").child("output").index(2)) ?? { assert false; return }
+    scene.input_with(mut a, ui.Input.Down { x: command.x + 1.0, y: command.y + command.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    scene.input_with(mut a, ui.Input.Up { x: output.x + 200.0, y: output.y + output.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    assert a.sel.group == card && !a.sel.empty()
+    scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.copy == .Some("$ ls -la\na\nb\nc")
+    a.sidebar_open = false
+    let (closed, _) = drawn(a, 1180.0)
+    let title = closed.rect_of(ui.key("root").child("panes").child("main").child("header").child("title")) ?? { assert false; return }
+    assert title.h < 20.0
+}
+
+test "every chat's title keeps to one line beside its status, at the sidebar's narrowest and widest" {
+    for side in [200.0f32, 440.0] {
+        let a = sample_app()
+        a.sidebar_w = side
+        a.chats[0].items.push(Item { kind: .Error, text: "failed", detail: "x" })
+        a.chats[0].items[0].text = "A title long enough to run past the row's end whatever the sidebar's width is"
+        let (scene, _) = drawn(a, 1180.0)
+        let list = ui.key("root").child("panes").child("side").child("body").child("content").child("lists").child("threads")
+        for i in 0..2u64 {
+            let title = scene.rect_of(list.index(i).child("row").child("line").child("title")) ?? { assert false; return }
+            let row = scene.rect_of(list.index(i).child("row")) ?? { assert false; return }
+            assert title.h < 20.0 && title.x + title.w <= row.x + row.w - 22.0
+        }
+    }
+}
+
+test "a click on a run's line opens it, in a settled turn drawn from its memo too" {
+    let a = sample_app()
+    a.chats[1].items = [a.chats[1].items[0].clone(), Item { kind: .Tool, text: "", detail: "ls", output: "a", done: true }, Item { kind: .Tool, text: "", detail: "pwd", output: "b", done: true }, Item { kind: .Assistant, text: "Done." }, Item { kind: .User, text: "next" }, Item { kind: .Assistant, text: "ok" }]
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    settle_sel(mut scene, mut a)
+    let run = transcript_id("c1").child("center").child("column").child("turn0").index(1)
+    let line = scene.rect_of(run.child("line")) ?? { assert false; return }
+    assert scene.rect_of(run.child("calls")) is .None
+    scene.input_with(mut a, ui.Input.Down { x: line.x + 30.0, y: line.y + line.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, ui.Input.Up { x: line.x + 30.0, y: line.y + line.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    assert a.chats[1].group_open(1) && scene.rect_of(run.child("calls")) is .Some(_)
+}
+
+test "a message's bubble wraps to the column it is in" {
+    for width in [700.0f32, 900.0, 1400.0] {
+        let a = sample_app()
+        let (scene, _) = drawn(a, width)
+        let column = scene.rect_of(transcript_id("c1").child("center").child("column")) ?? { assert false; return }
+        let bubble = scene.rect_of(transcript_id("c1").child("center").child("column").index(0).child("bubble")) ?? { assert false; return }
+        assert bubble.x >= column.x + 27.0 && bubble.w <= BUBBLE_W + 0.5
+    }
+}
+
+test "the chat search reads what the chats say, and the breakdown names its parts with glyphs" {
+    let c = Chat.new("c", "/x")
+    c.items.push(Item { kind: .User, text: "Fix the Sidebar" })
+    c.items.push(Item { kind: .Assistant, text: "Done with the scroller." })
+    assert c.says("sidebar") && c.says("SCROLLER") && !c.says("nothing")
+    assert part_symbol("System prompt and tool") == "gearshape" && part_symbol("Your messages") == "person" && part_symbol("Message") == "person"
+    assert part_symbol("Command output") == "text.alignleft" && part_symbol("Commands") == "terminal" && part_symbol("Reasoning") == "brain"
+}
+
+test "an idle chat's row ends in how long ago it was active, and the strip names the chat open or closed" {
+    let a = sample_app()
+    let hour: i64 = 3600000000000
+    a.now = 10 * hour
+    a.chats[0].active = 7 * hour
+    let (scene, _) = drawn(a, 1180.0)
+    let line = threads_id().index(0).child("row").child("line")
+    let when = scene.rect_of(line.child("mark").child("status").child("when")) ?? { assert false; return }
+    let title = scene.rect_of(line.child("title")) ?? { assert false; return }
+    assert when.x >= title.x + title.w && when.h < 20.0
+    // The open chat failed: its row and the strip show that, not a time.
+    assert scene.rect_of(threads_id().index(1).child("row").child("line").child("mark").child("status").child("when")) is .None
+    let header = ui.key("root").child("panes").child("main").child("header")
+    let head = scene.rect_of(header.child("title")) ?? { assert false; return }
+    assert head.y + head.h <= HEADER_H && head.x > a.sidebar_w
+    assert scene.rect_of(header.child("status")) is .Some(_)
+    a.sidebar_open = false
+    let (closed, _) = drawn(a, 1180.0)
+    let toggle = closed.rect_of(header.child("toggle")) ?? { assert false; return }
+    // Where the window lets clicks through the strip for it (`Menu.chrome`).
+    assert toggle.x >= LIGHTS_W - 4.0 && toggle.x + toggle.w <= LIGHTS_W + 32.0
+}
+
+test "a double click on a chat's row edits its title there: Enter keeps it, Escape leaves it" {
+    let a = sample_app()
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    settle(mut scene, mut sh, a)
+    let row = scene.rect_of(threads_id().index(0).child("row")) ?? { assert false; return }
+    let x = row.x + 30.0
+    let y = row.y + row.h / 2.0
+    scene.input_with(mut a, ui.Input.Down { x, y }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, ui.Input.Up { x, y }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, ui.Input.Down { x, y }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, ui.Input.Up { x, y }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.renaming == .Some(0) && a.rename_text == "fix it"
+    settle(mut scene, mut sh, a)
+    assert scene.rect_of(rename_id(0)) is .Some(_)
+    a.in_rename = true
+    a.rename_text = "Fix the flaky test "
+    settle(mut scene, mut sh, a)
+    scene.input_with(mut a, .Key { key: .Enter, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.renaming is .None && a.chats[0].label() == "Fix the flaky test"
+    assert a.outbox == ["rename\tc2\t\"Fix the flaky test\"\n"]
+    a.outbox.clear()
+    settle(mut scene, mut sh, a)
+    let other = scene.rect_of(threads_id().index(1).child("row")) ?? { assert false; return }
+    let oy = other.y + other.h / 2.0
+    scene.input_with(mut a, ui.Input.Down { x, y: oy }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, ui.Input.Up { x, y: oy }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, ui.Input.Down { x, y: oy }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, ui.Input.Up { x, y: oy }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.renaming == .Some(1)
+    a.in_rename = true
+    a.rename_text = "Not this"
+    settle(mut scene, mut sh, a)
+    scene.input_with(mut a, .Key { key: .Escape, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.renaming is .None && a.chats[1].label() != "Not this" && a.outbox.is_empty()
+}
+
+test "an archived chat waits under Archived, shown by its section or a search, and a click brings it back" {
+    let a = sample_app()
+    a.chats[0].archived = true
+    let (scene, _) = drawn(a, 1180.0)
+    assert scene.rect_of(threads_id().index(0)) is .None
+    assert scene.rect_of(threads_id().child("shelf").child("archived")) is .Some(_)
+    a.search = "fix"
+    let (found, _) = drawn(a, 1180.0)
+    assert found.rect_of(threads_id().index(0)) is .Some(_)
+    a.search = ""
+    a.show_archived = true
+    let scene2 = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    settle(mut scene2, mut sh, a)
+    let row = scene2.rect_of(threads_id().index(0).child("row")) ?? { assert false; return }
+    scene2.input_with(mut a, ui.Input.Down { x: row.x + 30.0, y: row.y + row.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene2.input_with(mut a, ui.Input.Up { x: row.x + 30.0, y: row.y + row.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert !a.chats[0].archived && a.current == 0 && a.outbox == ["unarchive\tc2\n"]
+}
+
+test "an empty chat list says nothing but New chat" {
+    let a = App.new("/Users/x/proj", "s")
+    let (scene, _) = drawn(a, 1180.0)
+    assert scene.rect_of(threads_id().child("folder")) is .None
+    assert scene.rect_of(threads_id().child("shelf")) is .None
+}
+
+test "a chat's row says how long ago it was active in a few characters" {
+    let s: i64 = 1000000000
+    let now = 800 * 86400 * s
+    assert ago(now - 20 * s, now) == "now" && ago(now + s, now) == "now"
+    assert ago(now - 5 * 60 * s, now) == "5m" && ago(now - 3 * 3600 * s, now) == "3h"
+    assert ago(now - 2 * 86400 * s, now) == "2d" && ago(now - 15 * 86400 * s, now) == "2w"
+    assert ago(now - 100 * 86400 * s, now) == "3mo" && ago(now - 730 * 86400 * s, now) == "2y"
+}
+
+priv fn reviewing_app() -> App {
+    let a = sample_app()
+    a.branch = "main"
+    a.reviewing = true
+    a.diffs = parse_diff("diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n@@ -1,2 +1,3 @@\n def add(a, b):\n-    return a+b\n+    return a + b\n+\tprint('a rather long line that runs past the edge of the view, so that it scrolls sideways as code does')\n")
+    a.diffs_for = "/Users/x/proj"
+    a
+}
+
+test "the Changes view sits beside the chat card, or over it in a narrow window" {
+    let card = ui.key("root").child("panes").child("main").child("card")
+    let review = ui.key("root").child("review").child("card")
+    let (wide, fb) = drawn(reviewing_app(), 1512.0)
+    let chat = wide.rect_of(card) ?? { assert false; return }
+    let side = wide.rect_of(review) ?? { assert false; return }
+    assert side.x >= chat.x + chat.w + INSET - 1.0 && side.w >= REVIEW_MIN
+    // Both cards start under the title strip, as one.
+    assert std.f32.abs(side.y - chat.y) < 1.0 && chat.y >= HEADER_H
+    assert wide.rect_of(diff_id("calc.py")) is .Some(_)
+    for r in fb.runs { assert r.face >= SANS || std.text.from_utf8_lossy(wide.slab.v.decl.bytes[r.byte_off.to_u64()..r.byte_off.to_u64() + r.byte_len.to_u64()]) == "⌘N" }
+    let (narrow, _) = drawn(reviewing_app(), 1000.0)
+    let chat = narrow.rect_of(card) ?? { assert false; return }
+    let over = narrow.rect_of(review) ?? { assert false; return }
+    assert std.f32.abs(over.x - chat.x) < 1.0 && std.f32.abs(over.w - chat.w) < 1.0 && std.f32.abs(over.y - chat.y) < 1.0
+    // With the sidebar closed too, beside and over.
+    let shut = reviewing_app()
+    shut.sidebar_open = false
+    let (wide, _) = drawn(shut, 1512.0)
+    let chat = wide.rect_of(card) ?? { assert false; return }
+    let side = wide.rect_of(review) ?? { assert false; return }
+    assert std.f32.abs(side.y - chat.y) < 1.0 && chat.y >= HEADER_H
+    let (narrow, _) = drawn(shut, 700.0)
+    let chat = narrow.rect_of(card) ?? { assert false; return }
+    let over = narrow.rect_of(review) ?? { assert false; return }
+    assert std.f32.abs(over.x - chat.x) < 1.0 && std.f32.abs(over.y - chat.y) < 1.0 && std.f32.abs(over.w - chat.w) < 1.0
+}
+
+test "the Changes view stays shut where git does not reach" {
+    let a = reviewing_app()
+    a.branch = ""
+    let (scene, _) = drawn(a, 1512.0)
+    assert scene.rect_of(ui.key("root").child("review")) is .None
+}
+
+test "a file's counts and the view's title" {
+    assert files_note(1, 3, 0) == "1 file +3" && files_note(3, 12, 4) == "3 files +12 −4" && files_note(2, 0, 0) == "2 files"
+    assert diff_counts(FileDiff { path: "x", added: 2, removed: 1 }) == "+2 −1" && diff_counts(FileDiff { path: "x", removed: 1 }) == "−1" && diff_counts(FileDiff { path: "x" }) == ""
+    assert review_width(1244.0) > REVIEW_MIN && review_width(1244.0) <= REVIEW_MAX && review_width(900.0) == 0.0 && review_width(4000.0) == REVIEW_MAX
+}
+
+/// A click on the middle of what `id` names, as the Mac's window sends one.
+priv fn click_on(mut sh: ui.Window, id: ui.Id, mut scene: ui.Scene<Msg>, mut a: App) needs { ui.WindowHost } {
+    let r = scene.rect_of(id) ?? { assert false; return }
+    let x = ((r.x + r.w / 2.0) * 16.0).to_i32()
+    let y = ((r.y + r.h / 2.0) * 16.0).to_i32()
+    host(mut sh, ui.engine.EV_DOWN, 0, x, y, mut scene, mut a)
+    host(mut sh, ui.engine.EV_UP, 0, x, y, mut scene, mut a)
+    settle(mut scene, mut sh, a)
+}
+
+test "the lists take the keyboard as the Mac's window sends it, and give it back to the composer" {
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    provide { ui.WindowHost } {
+        let a = App.new("/Users/x/proj", "s")
+        a.repo = "/Users/x/proj"
+        a.born = true
+        a.branch = "main"
+        a.branches = ["main", "a"]
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        settle(mut scene, mut sh, a)
+        let tools = ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer").child("tools")
+        // The model list: its field holds Up, Down and Escape, and the list stays under its cap.
+        click_on(mut sh, tools.child("model"), mut scene, mut a)
+        assert a.picking && scene.focused() == models_id()
+        let panel = scene.rect_of(list_id("models")) ?? { assert false; return }
+        assert panel.h <= POPOVER_MAX + 1.0
+        let was = a.model_ix
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_DOWN, 0, mut scene, mut a)
+        assert a.model_ix != was
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ESCAPE, 0, mut scene, mut a)
+        settle(mut scene, mut sh, a)
+        assert !a.picking && scene.focused() == draft_id()
+        // The place list, short and fieldless: Down moves, Enter takes the row.
+        click_on(mut sh, tools.child("place"), mut scene, mut a)
+        assert a.placing && a.menu_ix == 0
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_DOWN, 0, mut scene, mut a)
+        assert a.menu_ix == 1
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ENTER, 0, mut scene, mut a)
+        settle(mut scene, mut sh, a)
+        assert !a.placing && a.worktree && scene.focused() == draft_id()
+        // A click off an open list, on the window-wide catch under it, closes it and does nothing else.
+        click_on(mut sh, tools.child("model"), mut scene, mut a)
+        assert a.picking && scene.rect_of(ui.key("root").child("catch")) is .Some(_)
+        let card = scene.rect_of(ui.key("root").child("panes").child("main").child("card").child("body")) ?? { assert false; return }
+        let x = ((card.x + 20.0) * 16.0).to_i32()
+        let y = ((card.y + 20.0) * 16.0).to_i32()
+        host(mut sh, ui.engine.EV_DOWN, 0, x, y, mut scene, mut a)
+        host(mut sh, ui.engine.EV_UP, 0, x, y, mut scene, mut a)
+        assert !a.picking && a.chats.len() == 1
+    }
+}
+
+test "an error is an inline alert with Retry, and Sign In for a machine signed out" {
+    let a = App.new("ssh://mini/home/x/proj", "s")
+    let c = Chat.new("c1", "ssh://mini/home/x/proj")
+    c.items.push(Item { kind: .User, text: "go" })
+    c.items.push(Item { kind: .Error, text: "The turn ended with an error.", detail: "Not logged in · Please run /login" })
+    a.chats = [c]
+    a.current = 0
+    let (scene, fb) = drawn(a, 1180.0)
+    let text = std.text.from_utf8_lossy(scene.slab.v.decl.bytes)
+    assert text.contains("Retry") && text.contains("Sign In on mini")
+    for r in fb.runs { assert r.face >= SANS || std.text.from_utf8_lossy(scene.slab.v.decl.bytes[r.byte_off.to_u64()..r.byte_off.to_u64() + r.byte_len.to_u64()]) == "⌘N" }
+}
+
+
+/// One turn of the window loop over a chat: a frame drawn, then what `sync_views` does with it.
+priv fn looped(mut w: ui.Scene<Msg>, mut a: App, mut sh: ui.Window) {
+    w.invalidate()
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    let id = transcript_id(a.chats[a.current].id)
+    let _ = sync_scroll(mut w, id, mut a.transcript, 0)
+    let turns = drawn_turns(mut w.slab.v, a)
+    let _ = keep_turns(mut w, mut a, id, turns)
+}
+
+/// A settled turn drawn in full on screen, and where.
+priv fn on_screen(w: ui.Scene<Msg>, a: App, view: ui.Rect) -> (ui.Id, f32) {
+    let col = transcript_id(a.chats[a.current].id).child("center").child("column")
+    for (i, _) in turns(a.chats[a.current]) {
+        let id = col.child("turn$i")
+        if w.rect_of(id) is .Some(r) && r.y < view.y + view.h && r.y + r.h > view.y { return (id, r.y) }
+    }
+    (col, 0.0)
+}
+
+/// Whether a spacer or a boxed turn shows in the transcript's viewport.
+priv fn gap_shows(w: ui.Scene<Msg>, a: App, view: ui.Rect) -> bool {
+    let col = transcript_id(a.chats[a.current].id).child("center").child("column")
+    for (i, _) in turns(a.chats[a.current]) {
+        for key in ["gap$i", "box$i"] {
+            if w.rect_of(col.child(key)) is .Some(r) && r.h > 0.0 && r.y < view.y + view.h && r.y + r.h > view.y { return true }
+        }
+    }
+    false
+}
+
+test "a long chat draws the turns near its viewport, however long it grows" {
+    let counts: Vec<u64> = []
+    for n in [40u64, 160] {
+        let a = long_app(n)
+        a.transcript = Scrolled { follow: true }
+        let w = ui.Scene.new<Msg>(1180.0, 860.0)
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+        let view = w.rect_of(transcript_id("long")) ?? { assert false; return }
+        assert a.transcript.at_end() && !gap_shows(w, a, view)
+        counts.push(w.node_count())
+    }
+    assert counts[1] <= counts[0] + 2 && counts[1] < 1000
+}
+
+test "scrolling a long chat from its end to its top shows no gap, nothing jumps, and the jump to the end lands" {
+    let a = long_app(60)
+    a.transcript = Scrolled { follow: true }
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+    let id = transcript_id("long")
+    let view = w.rect_of(id) ?? { assert false; return }
+    let steps: u64 = 0
+    while a.transcript.y > 0.0 && steps < 500 {
+        let (turn, before) = on_screen(w, a, view)
+        let by = std.f32.min(300.0, a.transcript.y)
+        // As a wheel does: the view moves, and the frame after it reads where to.
+        let _ = w.eph.scroll_by(id, 0.0 - by, a.transcript.most, w.now_ns)
+        looped(mut w, mut a, mut sh)
+        let after = (w.rect_of(turn) ?? { assert false; return }).y
+        assert std.f32.abs(after - before - by) < 0.5
+        assert !gap_shows(w, a, view)
+        steps += 1
+    }
+    assert steps > 10 && a.transcript.y == 0.0
+    a.transcript.to_end()
+    for _ in 0..4u64 { looped(mut w, mut a, mut sh) }
+    assert a.transcript.at_end() && !gap_shows(w, a, view)
+}
+
+test "a long chat on its end stays there as the Changes view narrows it, from the frame after the rewrap" {
+    let a = long_app(60)
+    a.transcript = Scrolled { follow: true }
+    let w = ui.Scene.new<Msg>(1500.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    for _ in 0..8u64 { looped(mut w, mut a, mut sh) }
+    let id = transcript_id("long")
+    a.branch = "main"
+    a.reviewing = true
+    a.diffs = parse_diff("diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n")
+    a.diffs_for = "/Users/x/proj"
+    for k in 0..4u64 {
+        w.invalidate()
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+        let r = w.rect_of(id) ?? { assert false; return }
+        let range = w.scroll_range(r.x + 1.0, r.y + r.h / 2.0) ?? { assert false; return }
+        // The frame that rewraps shows its end where the last frame left it: `ui` scrolls from
+        // the top, and the new end is known only once that frame is laid out.
+        assert k == 0 || std.f32.abs(w.eph.scroll_of(id) - range.most) < 0.5
+        let _ = sync_scroll(mut w, id, mut a.transcript, 0)
+        let _ = keep_turns(mut w, mut a, id, drawn_turns(mut w.slab.v, a))
+    }
+}

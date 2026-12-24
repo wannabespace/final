@@ -1,0 +1,276 @@
+namespace final
+
+// Folders on other machines. One is written as an address wherever a folder's path goes:
+// `ssh://<host>/<path>` for a host of `~/.ssh/config` or a device of the tailnet, `boat://<sandbox>/<path>` for a Boat sandbox.
+// That machine runs its own Final server, which keeps the chats and goes on with them when this
+// Mac sleeps; the window joins it over the connection (`attach.blood`), and puts Final there first
+// when it is missing or older.
+
+/// A folder on another machine: how it is reached ("ssh", "boat"), the machine and the path.
+@derive(Eq, Show)
+pub struct Remote { via: str, host: str, path: str }
+
+/// The machine and path in address `cwd`, or `.None` for a folder of this Mac.
+pub fn remote_of(cwd: str) -> Option<Remote> {
+    for via in ["ssh", "boat"] {
+        let head = "$via://"
+        if !cwd.starts_with(head) { continue }
+        let rest = cwd[head.len()..cwd.len()].clone()
+        let cut = rest.find("/") ?? rest.len()
+        let host = rest[0..cut].clone()
+        // A leading dash would read as an option of the command that connects.
+        if host.is_empty() || host.starts_with("-") { return .None }
+        return .Some(Remote { via: via.clone(), host, path: rest[cut..rest.len()].clone() })
+    }
+    .None
+}
+
+pub fn Remote.at(r: Remote, path: str) -> str { "${r.via}://${r.host}$path" }
+
+/// The path of folder `cwd` on the machine it is on.
+pub fn path_there(cwd: str) -> str { if remote_of(cwd) is .Some(r) { r.path.clone() } else { cwd.clone() } }
+
+/// The address of `path`, which the server of project `project` named: that project's machine's.
+pub fn address(project: str, path: str) -> str {
+    if remote_of(path) is .Some(_) { return path.clone() }
+    if remote_of(project) is .Some(r) { r.at(path) } else { path.clone() }
+}
+
+/// How every device's name in a tailnet ends.
+pub const TAILNET: str = ".ts.net"
+
+/// The machine as the window names it: a tailnet's device without the tailnet.
+pub fn Remote.name(r: Remote) -> str {
+    if !r.host.ends_with(TAILNET) { return r.host.clone() }
+    r.host[0..r.host.find(".") ?? r.host.len()].clone()
+}
+
+/// `path` with where `tailscale` and `boat` are installed after it: an app opened from the Dock
+/// gets a short one.
+pub fn tools_path(home: str, path: str) -> str {
+    "${with_bin(home, path)}:/opt/homebrew/bin:/usr/local/bin:$home/.ascii/bin:/Applications/Tailscale.app/Contents/MacOS"
+}
+
+/// Asks Tailscale for the tailnet's devices, then Boat for its running sandboxes, when installed.
+pub const MACHINES_SCRIPT: str = "tailscale status --json 2>/dev/null; printf '\nfinal-boat\n'; command -v boat >/dev/null && boat list --json --no-update 2>&1"
+
+/// The command that opens a shell on the machine, for `/usr/bin/env`. The shell reads its script
+/// from stdin, so no argument is quoted twice, and what it leaves unread goes to the program the
+/// script becomes. Errors join the output, where the chat finds why a connection failed.
+pub fn connect_args(home: str, path: str, r: Remote) -> Vec<str> {
+    let a: Vec<str> = ["PATH=${tools_path(home, path)}", "/bin/sh", "-c", "exec \"$$@\" 2>&1", "sh"]
+    if r.via == "boat" {
+        for x in ["boat", "ssh", "--no-update", r.host.clone(), "--"] { a.push(x.clone()) }
+    } else {
+        for x in ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15"] { a.push(x.clone()) }
+        // Tailscale has already proved which device this is, so its ssh key is taken as it comes
+        // the first time; a changed one is still refused.
+        if r.host.ends_with(TAILNET) {
+            a.push("-o")
+            a.push("StrictHostKeyChecking=accept-new")
+        }
+        a.push(r.host.clone())
+    }
+    a.push("bash")
+    a.push("-ls")
+    a
+}
+
+/// A script for Terminal that opens the project's folder on the machine, or signs Claude Code in
+/// there. Unlike the window's own connection it can ask: for a password, or whether to trust a
+/// machine seen for the first time.
+pub fn terminal_script(home: str, path: str, r: Remote, login: bool) -> str {
+    let there = "export PATH=\"$$HOME/.local/bin:$$PATH:/opt/homebrew/bin:/usr/local/bin\"\n"
+    if !r.path.is_empty() { there.push("cd ${quoted(r.path)}\n") }
+    if login { there.push("claude auth login\n") }
+    there.push("exec bash -l")
+    let to = if r.via == "boat" { "boat ssh --no-update -t ${quoted(r.host)} --" } else { "ssh -t${if r.host.ends_with(TAILNET) { " -o StrictHostKeyChecking=accept-new" } else { "" }} ${quoted(r.host)}" }
+    "#!/bin/sh\nexport PATH=${quoted(tools_path(home, path))}\nclear\nexec $to ${quoted("bash -c ${quoted(there)}")}\n"
+}
+
+/// The script for Terminal that signs in to Boat.
+pub fn boat_login_script(home: str, path: str) -> str { "#!/bin/sh\nexport PATH=${quoted(tools_path(home, path))}\nclear\nexec boat login\n" }
+
+/// The machine typed as `[user@]host[:/path]`, an address, or an `ssh` command; `.None` when it
+/// cannot be one.
+pub fn typed_machine(text: str) -> Option<str> {
+    let s = text.trim()
+    if s.starts_with("ssh ") { s = s[4..s.len()].trim() }
+    if s.is_empty() || s.contains(" ") { return .None }
+    let at = if s.contains("://") { s } else if s.contains(":/") { "ssh://${s.replace(":/", "/")}" } else if s.contains("/") || s.contains(":") { return .None } else { "ssh://$s" }
+    if remote_of(at) is .Some(_) { .Some(at) } else { .None }
+}
+
+/// `s` as one word of a shell command.
+pub fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+/// A build of Final for another machine: the system it runs on as `uname -sm` says it, the file
+/// here, and which build it is.
+@derive(Eq, Show)
+pub struct Build { system: str, file: str, id: u64 }
+
+/// The script that joins the window to the machine's server, or when Final is not there at the
+/// build `builds` has for it, says so: `final-need <system>`.
+pub fn attach_script(builds: Vec<Build>) -> str {
+    let out = "case \"$$(uname -sm)\" in\n"
+    for b in builds { out.push("${quoted(b.system)}) want=${b.id} ;;\n") }
+    out.push("*) want= ;;\nesac\nif [ -z \"$$want\" ] || [ \"$$(cat \"$$HOME/.final/bin/build\" 2>/dev/null)\" != \"$$want\" ]; then echo \"$NEED$$(uname -sm)\"; exit 0; fi\n")
+    out.push("export PATH=\"$$HOME/.local/bin:$$PATH:/opt/homebrew/bin:/usr/local/bin\"\nexec \"$$HOME/.final/bin/final\" --attach\n")
+    out
+}
+
+pub const NEED: str = "final-need "
+pub const INSTALLED: str = "final-installed"
+
+/// The script that puts build `b` on the machine; the file's `size` bytes follow it on stdin. The
+/// new file replaces the old one whole, so a server running from it is not disturbed. The braces have the shell read the whole
+/// script before it runs, so the file is only ever data.
+pub fn install_script(b: Build, size: u64) -> str {
+    "{\nmkdir -p \"$$HOME/.final/bin\" && cd \"$$HOME/.final/bin\" || exit 1\nhead -c $size > new\n[ \"$$(wc -c < new | tr -d ' ')\" = $size ] || { echo 'Final did not arrive whole.'; exit 1; }\nchmod 755 new && mv -f new final && echo ${b.id} > build && echo $INSTALLED\nexit 0\n}\n"
+}
+
+/// The line the folder list starts after, past anything the machine's login prints.
+const FOLDER_MARK: str = "final-folder"
+
+/// The script that lists the folders in `r` (the home folder when it has no path).
+pub fn folders_script(r: Remote) -> str {
+    let to = if r.path.is_empty() { "cd" } else { "cd ${quoted(r.path)}" }
+    "$to || exit 1\nprintf '$FOLDER_MARK\\n%s\\n' \"$$PWD\"\nls -1pL 2>/dev/null | grep '/$$'\nexit 0\n"
+}
+
+/// A row of the machine list: a machine, or a folder on one.
+@derive(Eq, Show)
+pub struct Site { place: str, name: str, about: str = "" }
+
+/// The machine list as the project list shows it: at "" the machines, else the folders in `at`.
+@derive(Eq, Show)
+pub struct Machines {
+    open: bool = false,
+    at: str = "",
+    sites: Vec<Site> = [],
+    /// Still waiting for a machine or Boat to answer.
+    busy: bool = false,
+    /// Why the list is short or empty.
+    trouble: str = "",
+    /// What is typed over the list: a part of a name, a machine or a path.
+    typed: str = "",
+    /// Whether Boat is installed but signed out.
+    boat_out: bool = false,
+}
+
+/// Takes in what the machine printed for `folders_script`: where the folder is and those in it.
+pub fn Machines.take_folders(mut m: Machines, out: str) {
+    m.busy = false
+    let r = remote_of(m.at) ?? return
+    let lines = out.lines()
+    let from: u64 = 0
+    for i in 0..lines.len() { if lines[i].trim() == FOLDER_MARK { from = i + 1 } }
+    if from == 0 || from >= lines.len() {
+        m.trouble = last_line(out)
+        if m.trouble.is_empty() { m.trouble = "${r.name()} did not answer." }
+        return
+    }
+    let dir = lines[from].trim()
+    m.at = r.at(dir)
+    let base = if dir == "/" { "" } else { dir.clone() }
+    for i in from + 1..lines.len() {
+        let l = lines[i].trim_end()
+        if l.len() < 2 || !l.ends_with("/") { continue }
+        let name = l[0..l.len() - 1].clone()
+        m.sites.push(Site { place: r.at("$base/$name"), name })
+    }
+}
+
+/// Takes in what `MACHINES_SCRIPT` printed: the tailnet's devices the ssh config does not
+/// already name, then Boat's running sandboxes, or why it gave none.
+pub fn Machines.take_machines(mut m: Machines, out: str) {
+    m.busy = false
+    let cut = out.find("\nfinal-boat\n") ?? out.len()
+    for s in tailnet_sites(out[0..cut]) {
+        if !m.sites.any(|k| k.name == s.name) { m.sites.push(Site { place: s.place.clone(), name: s.name.clone(), about: s.about.clone() }) }
+    }
+    let boat = if cut == out.len() { "" } else { out[cut + "\nfinal-boat\n".len()..out.len()].trim() }
+    for s in boat_sites(boat) { if !m.sites.any(|k| k.place == s.place) { m.sites.push(Site { place: s.place.clone(), name: s.name.clone(), about: s.about.clone() }) } }
+    m.boat_out = boat.contains("\"unauthorized\"")
+    if m.boat_out { m.trouble = "Boat is signed out." }
+        else if boat.contains("\"error\"") { m.trouble = "Boat did not list its sandboxes." }
+        else if m.sites.is_empty() { m.trouble = "Tailscale devices, hosts in ~/.ssh/config and Boat sandboxes show here. Any other machine can be typed above." }
+}
+
+/// The other devices in `tailscale status --json` that can run a shell, those online first.
+pub fn tailnet_sites(out: str) -> Vec<Site> {
+    try { tailnet_sites_of(std.bytes.of_str(out))? } catch { std.json.Bad { .. } => [] }
+}
+
+priv fn tailnet_sites_of(bytes: [u8]) -> Vec<Site> fails { std.json.Bad } {
+    let on: Vec<Site> = []
+    let off: Vec<Site> = []
+    let .Some(peers) = std.json.Cursor.new(bytes).opt_field("Peer")? else { return on }
+    while peers.next_field()? is .Some(f) {
+        let dns = f.value.str_or("DNSName", "")?
+        let os = f.value.str_or("OS", "")?
+        if os != "macOS" && os != "linux" { continue }
+        let host = if dns.ends_with(".") { dns[0..dns.len() - 1].clone() } else { dns }
+        let r = Remote { via: "ssh", host, path: "" }
+        if r.host.is_empty() { continue }
+        if f.value.bool_or("Online", false)? { on.push(Site { place: r.at(""), name: r.name(), about: "Tailscale" }) } else { off.push(Site { place: r.at(""), name: r.name(), about: "Tailscale, offline" }) }
+    }
+    for s in off { on.push(Site { place: s.place.clone(), name: s.name.clone(), about: s.about.clone() }) }
+    on
+}
+
+/// The folder above `at`, or "" (the machines) above a machine's top.
+pub fn above(at: str) -> str {
+    let r = remote_of(at) ?? return ""
+    if r.path.is_empty() || r.path == "/" { return "" }
+    let cut = r.path.rfind("/") ?? return ""
+    r.at(if cut == 0 { "/" } else { r.path[0..cut].clone() })
+}
+
+/// The last line of `out` that says something.
+pub fn last_line(out: str) -> str {
+    let last = ""
+    for l in out.lines() { if !l.trim().is_empty() { last = l.trim() } }
+    last
+}
+
+/// The sandboxes in Boat's JSON: a list, or an object holding one in `sandboxes`.
+pub fn boat_sites(out: str) -> Vec<Site> {
+    try { boat_sites_of(std.bytes.of_str(out))? } catch { std.json.Bad { .. } => [] }
+}
+
+priv fn boat_sites_of(bytes: [u8]) -> Vec<Site> fails { std.json.Bad } {
+    let out: Vec<Site> = []
+    let c = std.json.Cursor.new(bytes)
+    if c.kind()? == std.json.Kind.Object {
+        let .Some(list) = c.opt_field("sandboxes")? else { return out }
+        c = list
+    }
+    while c.next_elem()? is .Some(s) {
+        let id = s.str_or("id", "")?
+        if id.is_empty() { continue }
+        let name = s.str_or("name", "")?
+        out.push(Site { place: "boat://$id", name: if name.is_empty() { id.clone() } else { name }, about: "Boat sandbox $id" })
+    }
+    out
+}
+
+/// The hosts an ssh config names, patterns left out.
+pub fn ssh_hosts(config: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in ssh_values(config, "host") {
+        if !h.contains("*") && !h.contains("?") && !h.starts_with("!") && !out.contains(h) { out.push(h.clone()) }
+    }
+    out
+}
+
+/// The words after every `key` (lowercase) in an ssh config.
+pub fn ssh_values(config: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in config.lines() {
+        let f = l.replace("=", " ").trim().split_whitespace()
+        if f.len() < 2 || std.text.lower(f[0]) != key { continue }
+        for i in 1..f.len() { out.push(f[i].replace("\"", "")) }
+    }
+    out
+}

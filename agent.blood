@@ -1,0 +1,142 @@
+namespace final
+
+/// How `final chat` is called.
+pub const CHAT_USAGE: str = "usage: final chat [--in <folder>] [--id <chat>] [message…]\n\nStarts a chat in Final (in <folder>, else the current directory) or continues chat <id>,\nwaits for the turn to end and prints the reply. The message is the arguments, else stdin.\nThe chat shows in Final's window like any other; its id is printed to stderr.\n"
+
+/// What `final chat` was asked: where, which chat ("" a new one), and the message.
+pub struct ChatCall { dir: str = "", id: str = "", text: str = "", bad: bool = false }
+
+pub fn chat_call(args: Vec<str>) -> ChatCall {
+    let c = ChatCall {}
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if (a == "--in" || a == "--id") && i + 1 < args.len() {
+            if a == "--in" { c.dir = args[i + 1].clone() } else { c.id = args[i + 1].clone() }
+            i += 2
+            continue
+        }
+        if a.starts_with("--") { c.bad = true }
+        words.push(a)
+        i += 1
+    }
+    c.text = std.text.join(words, " ").trim()
+    c
+}
+
+/// The replies of the chat's last turn, or `.None` with the error in `err` when it failed.
+pub fn last_reply(ch: Chat, mut err: str) -> Option<str> {
+    let start = ch.items.len()
+    while start > 0 && ch.items[start - 1].kind != Kind.User { start -= 1 }
+    let out = ""
+    for k in start..ch.items.len() {
+        let it = ch.items[k]
+        if it.kind == Kind.Assistant && !it.text.trim().is_empty() {
+            if !out.is_empty() { out.push("\n\n") }
+            out.push(it.text.trim())
+        }
+        if it.kind == Kind.Error {
+            err = if it.detail.is_empty() { it.text.clone() } else { "${it.text} ${it.detail}" }
+        }
+    }
+    if err.is_empty() { .Some(out) } else { .None }
+}
+
+/// Connects to the server, starting one when none answers. A server that does not answer
+/// `build` (an old one that quits for this build) is tried again, then a fresh one is started.
+pub fn dial() -> Option<i32> needs { std.sys.Host, std.os.Libc } {
+    for _ in 0..3u64 {
+        let .Some(fd) = move connect_any() else { return .None }
+        roomy(fd)
+        let raw = std.os.into_raw(move fd)
+        let out = std.bytes.Bytes.new()
+        out.push_str("build\t${build_id()}\n")
+        let inbox = std.bytes.Bytes.new()
+        let alive = flush(raw, mut out)
+        while alive {
+            if recv(raw, mut inbox) is .Gone { alive = false }
+            for line in take_lines(mut inbox) { if line.starts_with("build\t") { return .Some(raw) } }
+        }
+        close_fd(raw)
+        // Give the old server time to let go of its socket.
+        std.time.sleep(std.time.millis(200))
+    }
+    .None
+}
+
+/// Connects to the server, starting it when none answers.
+priv fn connect_any() -> Option<std.os.Fd> needs { std.sys.Host, std.os.Libc } {
+    let path = socket_path(std.sys.Env.var("HOME") ?? "")
+    let started = false
+    for _ in 0..100u64 {
+        let got: Option<std.os.Fd> = try { .Some(std.os.unix_connect(path)?) } catch { std.os.Errno { .. } => .None }
+        if move got is .Some(fd) { return .Some(fd) }
+        if !started { start_server(); started = true }
+        std.time.sleep(std.time.millis(50))
+    }
+    .None
+}
+
+/// `final chat`: lets another agent run a chat in Final and read its reply.
+pub fn chat_main(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
+    std.sys.Process.ignore_sigpipe()
+    let call = chat_call(args)
+    if call.bad || (args.len() == 1 && (args[0] == "-h" || args[0] == "help")) {
+        std.sys.Stdio.eprintln(CHAT_USAGE.trim_end())
+        return 2
+    }
+    if call.text.is_empty() {
+        let b = std.bytes.Bytes.new()
+        try { while std.sys.Stdio.read_in(mut b)? > 0 {} } catch { std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("final: could not read the message from stdin")
+            return 1
+        } }
+        call.text = (std.text.from_utf8_lossy(b.view_of())).trim()
+    }
+    if call.text.is_empty() {
+        std.sys.Stdio.eprintln(CHAT_USAGE.trim_end())
+        return 2
+    }
+    let pwd = std.sys.Env.var("PWD") ?? "/"
+    let dir = if call.dir.is_empty() { pwd.clone() } else if call.dir.starts_with("/") { call.dir.clone() } else { std.path.join(pwd, call.dir) }
+    let id = if call.id.is_empty() { "${std.time.wall_ns()}-1" } else { call.id.clone() }
+    let .Some(raw) = dial() else {
+        std.sys.Stdio.eprintln("final: the server did not start")
+        return 1
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("follow\t$id\n")
+    out.push_str("${records("send\t$id\t${std.path.normalize(dir)}", [call.text.clone()])}\n")
+    std.sys.Stdio.eprintln("final: chat $id (continue it with: final chat --id $id \"…\")")
+    let ch = Chat.new(id, dir)
+    let inbox = std.bytes.Bytes.new()
+    // The server replays the chat as it is up to `live`; this message's record comes next.
+    let live = false
+    let asked = false
+    let alive = flush(raw, mut out)
+    while alive {
+        if recv(raw, mut inbox) is .Gone { alive = false }
+        for line in take_lines(mut inbox) {
+            let f = fields(line, 2)
+            if f.len() < 2 || f[0] != id { continue }
+            if f[1] == "live" { live = true; continue }
+            if live && (f[1].starts_with("user\t") || f[1].starts_with("queued\t")) { asked = true }
+            ch.apply_record(f[1])
+            let failed = ch.items.len() > 0 && ch.items[ch.items.len() - 1].kind == Kind.Error
+            if live && !ch.busy && (asked || failed) { alive = false }
+        }
+    }
+    close_fd(raw)
+    if !asked || ch.busy {
+        std.sys.Stdio.eprintln("final: the server went away")
+        return 1
+    }
+    let err = ""
+    let reply = last_reply(ch, mut err) ?? {
+        std.sys.Stdio.eprintln("final: $err")
+        return 1
+    }
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("$reply\n"))?; true } catch { std.sys.IoError { .. } => false }
+    0
+}

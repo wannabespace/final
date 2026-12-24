@@ -1,0 +1,197 @@
+namespace final
+
+/// Where in selectable text the pointer was: the leaf (its place in its group), the line in
+/// the leaf, and how far from the line's left edge.
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    leaf: u64 = 0,
+    line: u64 = 0,
+    x: f32 = 0.0,
+}
+
+/// Whether `a` comes before `b` in reading order.
+pub fn Spot.before(a: Spot, b: Spot) -> bool {
+    if a.leaf != b.leaf { return a.leaf < b.leaf }
+    if a.line != b.line { return a.line < b.line }
+    a.x < b.x
+}
+
+/// What a press over selectable text did.
+@derive(Copy, Eq, Show)
+pub enum Push { Down, Move, Up }
+
+/// A press over a group of selectable text, as its handler sends it: where the pointer was in
+/// the window, how many clicks in a row, which node took it (`owner`) and the group's leaves,
+/// in reading order. `tag` is the caller's own (which message it is).
+@derive(Eq)
+pub struct Press {
+    push: Push,
+    x: f32,
+    y: f32,
+    clicks: u32 = 1,
+    group: ui.Id,
+    owner: ui.Id,
+    tag: u64 = 0,
+    leaves: Vec<ui.Id> = [],
+}
+
+/// Text selected by dragging over a group of text leaves: a run of lines (`flow`) each leaf
+/// draws, keyed by its line's place. The press's point is found among the leaves' lines on
+/// screen after the frame (`find`), so the window never needs to hold a layout of its own.
+pub struct Selection {
+    group: ui.Id = ui.Id.none(),
+    owner: ui.Id = ui.Id.none(),
+    tag: u64 = 0,
+    leaves: Vec<ui.Id> = [],
+    anchor: Spot = Spot {},
+    focus: Spot = Spot {},
+    /// The pointer, in window points, while it waits to be found.
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+    finding: bool = false,
+    /// A press that has not lifted yet: the anchor is found too when this is the first find.
+    fresh: bool = false,
+    dragging: bool = false,
+    /// Whether the node that took the press has the keyboard, so ⌘C copies the selection.
+    focused: bool = false,
+}
+
+/// Whether nothing is selected.
+pub fn Selection.empty(s: Selection) -> bool { s.group.is_none() || s.anchor == s.focus }
+
+/// Takes a press over a group.
+pub fn Selection.press(mut s: Selection, p: Press) {
+    match p.push {
+        Push.Down => {
+            s.group = p.group
+            s.owner = p.owner
+            s.tag = p.tag
+            s.leaves = p.leaves.clone()
+            s.fresh = true
+            s.dragging = true
+        }
+        Push.Move => if !s.dragging || s.group != p.group { return },
+        Push.Up => {
+            if s.group != p.group { return }
+            s.dragging = false
+        }
+    }
+    s.x = p.x
+    s.y = p.y
+    s.finding = true
+}
+
+/// Drops the selection.
+pub fn Selection.clear(mut s: Selection) {
+    s.group = ui.Id.none()
+    s.leaves = []
+    s.finding = false
+    s.dragging = false
+}
+
+/// A number that changes whenever what the selection shows does.
+pub fn Selection.stamp(s: Selection) -> u64 {
+    if s.empty() { return 0 }
+    let h = s.group.bits
+    for p in [s.anchor, s.focus] {
+        h = (h ^ p.leaf).wrapping_mul(1099511628211)
+        h = (h ^ p.line).wrapping_mul(1099511628211)
+        h = (h ^ (p.x + 100000.0).to_f64().to_u64()).wrapping_mul(1099511628211)
+    }
+    h
+}
+
+/// Finds the waiting point among the group's lines as `scene` last showed them, and whether the
+/// owner holds the keyboard. True when the selection changed.
+pub fn Selection.find<Msg>(mut s: Selection, scene: ui.Scene<Msg>) -> bool {
+    let focused = !s.group.is_none() && scene.focused() == s.owner
+    let changed = focused != s.focused
+    s.focused = focused
+    if !s.finding { return changed }
+    s.finding = false
+    let (anchor, focus) = (s.anchor, s.focus)
+    let spot = spot_at(scene, s.leaves, s.x, s.y)
+    if s.fresh {
+        s.fresh = false
+        s.anchor = spot
+    }
+    s.focus = spot
+    changed || s.anchor != anchor || s.focus != focus
+}
+
+/// Far to the left or right of any line.
+pub const SPOT_FAR: f32 = 100000.0
+
+/// The spot of window point `x`, `y` among `leaves`: on the line the point is over, or, between
+/// leaves, at the start of the one after it; past the last, at its end.
+pub fn spot_at<Msg>(scene: ui.Scene<Msg>, leaves: Vec<ui.Id>, x: f32, y: f32) -> Spot {
+    let last = Spot {}
+    for n in 0..leaves.len() {
+        let .Some(r) = scene.rect_of(leaves[n]) else { continue }
+        if y < r.y { return Spot { leaf: n, line: 0, x: -SPOT_FAR } }
+        let li: u64 = 0
+        let end = Spot { leaf: n, line: 0, x: SPOT_FAR }
+        while scene.rect_of(leaves[n].index(li)) is .Some(lr) {
+            if y < lr.y + lr.h { return Spot { leaf: n, line: li, x: x - lr.x } }
+            end = Spot { leaf: n, line: li, x: SPOT_FAR }
+            li += 1
+        }
+        if y < r.y + r.h { return end }
+        last = end
+    }
+    last
+}
+
+/// The part of leaf `n` of `group` the selection covers: from line `from_line` at `from_x` to
+/// line `to_line` at `to_x` (`on` false when none).
+@derive(Copy, Eq, Show)
+pub struct Cut {
+    on: bool = false,
+    from_line: u64 = 0,
+    from_x: f32 = 0.0,
+    to_line: u64 = 0,
+    to_x: f32 = 0.0,
+}
+
+pub fn Selection.cut(s: Selection, group: ui.Id, n: u64) -> Cut {
+    if s.group != group || s.empty() { return Cut {} }
+    let (lo, hi) = if s.focus.before(s.anchor) { (s.focus, s.anchor) } else { (s.anchor, s.focus) }
+    if n < lo.leaf || n > hi.leaf { return Cut {} }
+    Cut {
+        on: true,
+        from_line: if n == lo.leaf { lo.line } else { 0 },
+        from_x: if n == lo.leaf { lo.x } else { -SPOT_FAR },
+        to_line: if n == hi.leaf { hi.line } else { 18446744073709551615 },
+        to_x: if n == hi.leaf { hi.x } else { SPOT_FAR },
+    }
+}
+
+/// Makes the node just closed take presses that select text in `group`, whose leaves are
+/// `leaves` in reading order: `owner` is that node's id. A press takes the pointer until it
+/// lifts; other input passes on, so the node still tracks hover.
+pub fn select_input<Msg>(mut v: ui.View<Msg>, s: Selection, group: ui.Id, owner: ui.Id, tag: u64, leaves: Vec<ui.Id>, send: |Press| -> Msg) {
+    let dragging = s.dragging && s.group == group
+    v.on_input({ move e =>
+        let push = match e.kind {
+            ui.InputKind.Down { button, .. } => if button is ui.Button.Left { Push.Down } else { return ui.Reply.Pass },
+            ui.InputKind.Move => if dragging { Push.Move } else { return ui.Reply.Pass },
+            ui.InputKind.Up { .. } | ui.InputKind.Cancel => if dragging { Push.Up } else { return ui.Reply.Pass },
+            _ => return ui.Reply.Pass,
+        }
+        let clicks = if e.kind is ui.InputKind.Down { clicks, .. } { clicks } else { 1u32 }
+        ui.Reply.Send(send(Press { push, x: e.rect.x + e.x, y: e.rect.y + e.y, clicks, group, owner, tag, leaves: leaves.clone() }))
+    })
+}
+
+/// Binds ⇧⌘C to `msg` (quoting a selection), on Cyrillic layouts too.
+pub fn quote_key<Msg: std.Clone>(mut v: ui.View<Msg>, move msg: Msg) {
+    v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true, shift: true }, msg.clone())
+    v.key(ui.KeyIn.Char { ch: 0x0441u32 }, ui.Mods { cmd: true, shift: true }, move msg)
+}
+
+/// Binds ⌘C to `msg`. A chord names the key by the layout's own letter, so Cyrillic layouts
+/// (Ukrainian, Russian) send "с" for the same key: both are bound.
+pub fn copy_key<Msg: std.Clone>(mut v: ui.View<Msg>, move msg: Msg) {
+    v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, msg.clone())
+    v.key(ui.KeyIn.Char { ch: 0x0441u32 }, ui.Mods { cmd: true }, move msg)
+}

@@ -1,0 +1,115 @@
+namespace final
+
+/// Lines four points a byte, as a monospaced font would lay them out.
+priv fn mono(text: str, starts: Vec<u64>, ends: Vec<u64>, sel: ui.doc.Selection) -> EditLayout {
+    let lines: Vec<EditLine> = []
+    for i in 0..starts.len() {
+        let stops: Vec<u64> = []
+        let xs: Vec<f32> = []
+        for p in starts[i]..ends[i] + 1 {
+            stops.push(p)
+            xs.push((p - starts[i]).to_f64().to_f32() * 4.0)
+        }
+        lines.push(EditLine { start: starts[i], end: ends[i], stops, xs })
+    }
+    EditLayout { text: text.clone(), sel, held: false, lines, line_h: 20.0 }
+}
+
+priv fn key(k: ui.KeyIn, mods: ui.Mods) -> ui.InputEvent {
+    ui.InputEvent { kind: ui.InputKind.Key { key: k, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, mods, time_ns: 0 }
+}
+
+test "typing replaces the selection, and undo takes it back" {
+    let e = Editor {}
+    e.set("hello world")
+    let _ = e.apply(EditOp.Select { from: 6, to: 11 })
+    let _ = e.apply(EditOp.Insert { text: "there" })
+    assert e.text == "hello there" && e.sel.caret == 11
+    let _ = e.apply(EditOp.Insert { text: "\n!" })
+    assert e.text == "hello there\n!"
+    let _ = e.apply(EditOp.Undo)
+    assert e.text == "hello there"
+    let _ = e.apply(EditOp.Redo)
+    assert e.text == "hello there\n!"
+}
+
+test "erasing goes to the step, or takes the selection" {
+    let e = Editor {}
+    e.set("one two")
+    let _ = e.apply(EditOp.Erase { at: 4 })
+    assert e.text == "one " && e.sel.caret == 4
+    let _ = e.apply(EditOp.Select { from: 0, to: 2 })
+    let _ = e.apply(EditOp.Erase { at: 0 })
+    assert e.text == "e "
+}
+
+test "Markdown marks go around a selection and come off again" {
+    let e = Editor {}
+    e.set("make it bold")
+    let _ = e.apply(EditOp.Select { from: 8, to: 12 })
+    let _ = e.apply(EditOp.Wrap { mark: "**" })
+    assert e.text == "make it **bold**" && e.selected() == "bold"
+    let _ = e.apply(EditOp.Wrap { mark: "**" })
+    assert e.text == "make it bold" && e.selected() == "bold"
+}
+
+test "copy gives the selection and cut removes it" {
+    let e = Editor {}
+    e.set("abc def")
+    let _ = e.apply(EditOp.Select { from: 4, to: 7 })
+    assert e.apply(EditOp.Copy) == .Some("def")
+    assert e.apply(EditOp.Cut) == .Some("def") && e.text == "abc "
+    assert e.apply(EditOp.Copy) is .None
+}
+
+test "a double click picks the word, a triple the line" {
+    let e = Editor {}
+    e.set("first line\nsecond one")
+    let _ = e.apply(EditOp.Press { at: 13, clicks: 2, extend: false })
+    assert e.selected() == "second"
+    let _ = e.apply(EditOp.Press { at: 2, clicks: 3, extend: false })
+    assert e.selected() == "first line" && e.held
+    let _ = e.apply(EditOp.Release)
+    assert !e.held
+}
+
+test "Enter is the window's, Shift-Enter breaks the line" {
+    let l = mono("hi", [0], [2], ui.doc.Selection { anchor: 2, caret: 2 })
+    assert editor_input(l, key(ui.KeyIn.Enter, ui.Mods {})) is .None
+    assert editor_input(l, key(ui.KeyIn.Enter, ui.Mods { shift: true })) == .Some(EditOp.Insert { text: "\n" })
+    assert editor_input(l, key(ui.KeyIn.Escape, ui.Mods {})) is .None
+    assert editor_input(l, key(ui.KeyIn.Char { ch: 'v' }, ui.Mods { cmd: true })) is .None
+}
+
+test "⌘B marks a selection bold and leaves the sidebar's shortcut alone without one" {
+    let none = mono("bold", [0], [4], ui.doc.Selection { anchor: 4, caret: 4 })
+    assert editor_input(none, key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { cmd: true })) is .None
+    let some = mono("bold", [0], [4], ui.doc.Selection { anchor: 0, caret: 4 })
+    assert editor_input(some, key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { cmd: true })) == .Some(EditOp.Wrap { mark: "**" })
+    assert editor_input(some, key(ui.KeyIn.Char { ch: 'e' }, ui.Mods { cmd: true })) == .Some(EditOp.Wrap { mark: "`" })
+}
+
+test "arrows move between the lines shown, keeping across" {
+    // "abcdef" wrapped after "abc", then a line break and "xy".
+    let l = mono("abcdef\nxy", [0, 3, 7], [3, 6, 9], ui.doc.Selection { anchor: 5, caret: 5 })
+    assert l.line_of(3) == 1 && l.line_of(2) == 0
+    assert editor_input(l, key(ui.KeyIn.Up, ui.Mods {})) == .Some(EditOp.Caret { at: 2, extend: false })
+    assert editor_input(l, key(ui.KeyIn.Down, ui.Mods { shift: true })) == .Some(EditOp.Caret { at: 9, extend: true })
+    assert editor_input(l, key(ui.KeyIn.Right, ui.Mods { cmd: true })) == .Some(EditOp.Caret { at: 6, extend: false })
+    assert editor_input(l, key(ui.KeyIn.Left, ui.Mods {})) == .Some(EditOp.Caret { at: 4, extend: false })
+    let top = mono("abcdef\nxy", [0, 3, 7], [3, 6, 9], ui.doc.Selection { anchor: 1, caret: 1 })
+    assert editor_input(top, key(ui.KeyIn.Up, ui.Mods {})) == .Some(EditOp.Caret { at: 0, extend: false })
+}
+
+test "a click lands on the nearest boundary of the line under it" {
+    let l = mono("abcdef\nxy", [0, 3, 7], [3, 6, 9], ui.doc.Selection {})
+    assert l.hit(5.0, 25.0) == 4
+    assert l.hit(100.0, 45.0) == 9
+    assert l.hit(1.0, 300.0) == 9
+    assert l.hit(1.0, -3.0) == 0
+}
+
+test "graphemes' places scale to the line measured whole" {
+    assert fit_xs([0.0, 10.0, 20.0], 18.0) == [0.0, 9.0, 18.0]
+    assert fit_xs([0.0], 0.0) == [0.0] && fit_xs([], 5.0).is_empty()
+}

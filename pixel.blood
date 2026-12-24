@@ -1,0 +1,326 @@
+namespace final
+
+// Final's drawing primitives, the pieces of its pixel style: one grid of whole-point cells,
+// notched corners, dithered fades, shadows, fields and gauges, and marks drawn from small bitmaps. Each is a
+// canvas of a fixed size, so it is placed where whole points fall (a cell on a half point blurs
+// at 1x): the window's edges, fixed rows, the card's insets.
+
+/// One cell of the grid, in points: one device pixel at 1x, two by two on a Retina screen.
+pub const CELL: f32 = 1.0
+
+/// The cell of a decorative field (the empty chat's picture, the working band, the meter's
+/// gauge, a section's rule): two points, so its pattern reads at arm's length. Edges, borders and
+/// marks stay on `CELL`.
+pub const FIELD_CELL: f32 = 2.0
+
+/// Geist Pixel draws on a grid of 38 units an em, so at this size one of its pixels is one
+/// point and its edges land on the screen's: the empty chat's title.
+pub const PIXEL_TITLE: f32 = 26.31579
+
+/// How many cells a box's corner steps in: two on its edge row, one on the next, the cell inside
+/// them carrying the border.
+pub const NOTCH: f32 = 2.0
+
+/// How many rows of `FIELD_CELL`s a floating box's shadow has under it.
+pub const SHADOW_ROWS: u64 = 3
+
+/// A shadow's height: its rows of field cells.
+pub const SHADOW_H: f32 = 6.0
+
+/// One row of `w` cells at (`x`, `y`) cells in a canvas.
+priv fn cells(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: CELL, ink }
+    c.line(ui.canvas.Pt.new(x * CELL, (y + 0.5) * CELL), ui.canvas.Pt.new((x + w) * CELL, (y + 0.5) * CELL), st)
+}
+
+/// The stepped corners of the open row, column or stack, as marks over its fill: two cells and
+/// one knocked out of each corner in `outer`, the color under the box, and the cell inside them
+/// in `border` (`ui.Color.clear()` for a box with no border). They follow the box's size with no
+/// layout of their own; a box that clips its children clips them, so a notched box does not
+/// clip. Each mark edits the memo it is in, so never inside the transcript's.
+pub fn notch_marks(mut v: ui.View<Msg>, outer: ui.Color, border: ui.Color) {
+    for k in 0..4 {
+        let px: ui.Pin = if k == 1 || k == 2 { .End } else { .Start }
+        let py: ui.Pin = if k >= 2 { .End } else { .Start }
+        let right = k == 1 || k == 2
+        let bottom = k >= 2
+        // The edge row, then the next one in, at the corner's own side.
+        let edge = if bottom { 1.0 } else { 0.0 }
+        let inner = if bottom { 0.0 } else { 1.0 }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, edge * CELL, 2.0 * CELL, CELL), fill: outer, pin_x: px, pin_y: py })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new((if right { 1.0 } else { 0.0 }) * CELL, inner * CELL, CELL, CELL), fill: outer, pin_x: px, pin_y: py })
+        if border.a > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new((if right { 0.0 } else { 1.0 }) * CELL, inner * CELL, CELL, CELL), fill: border, pin_x: px, pin_y: py }) }
+    }
+}
+
+/// A box `w` by `h` filled with the dither pattern at `level` in `ink`, its corners notched in
+/// `outer`: the picked row's fill.
+pub fn dithered_notched(mut v: ui.View<Msg>, key: str, w: f32, h: f32, level: f32, ink: ui.Color, outer: ui.Color) {
+    v.canvas_static(key, ui.Size { w, h }, |mut c| {
+        dither_box(mut c, 0.0, 0.0, w, h, CELL, level, ink)
+        let r = w / CELL - 2.0
+        let b = h / CELL - 1.0
+        cells(mut c, 0.0, 0.0, 2.0, outer)
+        cells(mut c, 0.0, 1.0, 1.0, outer)
+        cells(mut c, r, 0.0, 2.0, outer)
+        cells(mut c, r + 1.0, 1.0, 1.0, outer)
+        cells(mut c, 0.0, b, 2.0, outer)
+        cells(mut c, 0.0, b - 1.0, 1.0, outer)
+        cells(mut c, r, b, 2.0, outer)
+        cells(mut c, r + 1.0, b - 1.0, 1.0, outer)
+    })
+    v.decorative()
+}
+
+/// A scroll edge's fade, `w` by `h`: `solid` dithered from full at the edge to nothing,
+/// downward from a top edge (`down`) or upward from a bottom one.
+pub fn fade_edge(mut v: ui.View<Msg>, key: str, w: f32, h: f32, solid: ui.Color, down: bool) {
+    v.canvas_static(key, ui.Size { w, h }, |mut c| { dither_ramp(mut c, 0.0, 0.0, w, h, FIELD_CELL, if down { 1.0 } else { 0.0 }, if down { 0.0 } else { 1.0 }, solid) })
+    v.decorative()
+}
+
+/// The shadow under a floating box `w` wide: `SHADOW_ROWS` rows of field cells of `ink`
+/// thinning from a checkerboard to a sparse dot, a hard pixel shadow where a soft blur was.
+pub fn drop_shadow(mut v: ui.View<Msg>, key: str, w: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w, h: SHADOW_H }, |mut c| { dither_ramp(mut c, NOTCH * CELL, 0.0, w - NOTCH * CELL * 2.0, SHADOW_H, FIELD_CELL, 0.5, 0.125, ink) })
+    v.decorative()
+}
+
+/// A mark drawn from a bitmap: `bits` is its rows, top first, split by `|`, each `#` a cell
+/// on; one stroke a run of cells.
+pub fn bitmap(mut v: ui.View<Msg>, key: str, bits: str, ink: ui.Color) {
+    let (cols, rows) = bitmap_size(bits)
+    v.canvas_static(key, ui.Size { w: cols.to_f32() * CELL, h: rows.to_f32() * CELL }, |mut c| { paint_bitmap(mut c, bits, 0.0, 0.0, ink) })
+    v.decorative()
+}
+
+/// `bitmap` at the dither `level`: a disabled mark.
+pub fn bitmap_dithered(mut v: ui.View<Msg>, key: str, bits: str, level: f32, ink: ui.Color) {
+    let (cols, rows) = bitmap_size(bits)
+    v.canvas_static(key, ui.Size { w: cols.to_f32() * CELL, h: rows.to_f32() * CELL }, |mut c| { paint_bitmap_at(mut c, bits, 0.0, 0.0, level, ink) })
+    v.decorative()
+}
+
+/// `bitmap` with a style (a hover's opacity).
+pub fn bitmap_styled(mut v: ui.View<Msg>, key: str, bits: str, ink: ui.Color, style: ui.StyleId) {
+    let (cols, rows) = bitmap_size(bits)
+    v.canvas_static_styled(key, ui.Size { w: cols.to_f32() * CELL, h: rows.to_f32() * CELL }, style, |mut c| { paint_bitmap(mut c, bits, 0.0, 0.0, ink) })
+    v.decorative()
+}
+
+/// A bitmap's columns (its widest row) and rows.
+pub fn bitmap_size(bits: str) -> (u64, u64) {
+    let b: [u8] = bits
+    let cols: u64 = 0
+    let rows: u64 = 0
+    let run: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '|' {
+            rows += 1
+            run = 0
+        } else {
+            run += 1
+            if run > cols { cols = run }
+        }
+    }
+    (cols, if b.len() > 0 { rows + 1 } else { 0 })
+}
+
+/// Paints `bits` with its top left at (`x`, `y`) cells.
+pub fn paint_bitmap(mut c: ui.canvas.Ctx, bits: str, x: f32, y: f32, ink: ui.Color) {
+    paint_bitmap_at(mut c, bits, x, y, 1.0, ink)
+}
+
+/// Paints `bits` thinned to the dither pattern at `level`: a mark half there is a disabled one.
+pub fn paint_bitmap_at(mut c: ui.canvas.Ctx, bits: str, x: f32, y: f32, level: f32, ink: ui.Color) {
+    let b: [u8] = bits
+    let row: f32 = 0.0
+    let col: f32 = 0.0
+    let start: f32 = -1.0
+    for i in 0..b.len() + 1 {
+        let ch = if i < b.len() { b[i] } else { '|' }
+        if ch == '#' && dither_on(level, col.to_f64().to_u64(), row.to_f64().to_u64()) {
+            if start < 0.0 { start = col }
+            col += 1.0
+            continue
+        }
+        if start >= 0.0 {
+            cells(mut c, x + start, y + row, col - start, ink)
+            start = -1.0
+        }
+        if ch == '|' {
+            row += 1.0
+            col = 0.0
+        } else if i < b.len() {
+            col += 1.0
+        }
+    }
+}
+
+/// Final's own marks, 1 cell = 1 point.
+/// Even sides, so a mark centered in an even box lands on whole points.
+pub const GLYPH_UP: str = "...##...|..####..|.######.|###..###|##.##.##|...##...|...##...|...##..."
+pub const GLYPH_DOWN: str = "...##...|...##...|...##...|##.##.##|###..###|.######.|..####..|...##..."
+pub const GLYPH_STOP: str = "######|######|######|######|######|######"
+pub const GLYPH_DOT: str = ".##.|####|####|.##."
+pub const GLYPH_FAILED: str = ".######.|###..###|###..###|###..###|###..###|########|###..###|.######."
+
+pub const GLYPH_RIGHT: str = "##....|.##...|..##..|...##.|...##.|..##..|.##...|##...."
+pub const GLYPH_LEFT: str = "....##|...##.|..##..|.##...|.##...|..##..|...##.|....##"
+pub const GLYPH_OPEN: str = "........|#......#|##....##|.##..##.|..####..|...##..."
+pub const GLYPH_CLOSE: str = "...##...|..####..|.##..##.|##....##|#......#|........"
+pub const GLYPH_UPDOWN: str = "..##..|.####.|##..##|......|......|##..##|.####.|..##.."
+pub const GLYPH_CHECK: str = "........|.......#|......##|#....##.|##..##..|.####...|..##....|........"
+pub const GLYPH_X: str = "#......#|##....##|.##..##.|..####..|..####..|.##..##.|##....##|#......#"
+
+/// The agents' marks, 10 by 10: Claude's asterisk, Codex's braces, Antigravity's orbit, Grok's bolt.
+pub const GLYPH_CLAUDE: str = "....##....|.#..##..#.|..#.##.#..|...####...|##########|##########|...####...|..#.##.#..|.#..##..#.|....##...."
+pub const GLYPH_CODEX: str = "..##..##..|.#......#.|.#......#.|.#......#.|#........#|#........#|.#......#.|.#......#.|.#......#.|..##..##.."
+pub const GLYPH_ANTIGRAVITY: str = "...####...|.##....##.|.#......#.|#...##...#|#..####..#|#..####..#|#...##...#|.#......#.|.##....##.|...####..."
+pub const GLYPH_GROK: str = ".....###..|....###...|...###....|..###.....|.########.|.########.|.....###..|....###...|...###....|..###....."
+
+/// Final's own bitmap for an SF Symbol it draws itself, or "" where the symbol stays.
+pub fn pixel_mark(symbol: str) -> str {
+    match symbol {
+        "chevron.right" => GLYPH_RIGHT,
+        "chevron.left" => GLYPH_LEFT,
+        "chevron.down" => GLYPH_OPEN,
+        "chevron.up" => GLYPH_CLOSE,
+        "chevron.up.chevron.down" => GLYPH_UPDOWN,
+        "checkmark" => GLYPH_CHECK,
+        "xmark" => GLYPH_X,
+        "arrow.up" => GLYPH_UP,
+        "arrow.down" => GLYPH_DOWN,
+        "stop.fill" => GLYPH_STOP,
+        "asterisk" => GLYPH_CLAUDE,
+        "curlybraces" => GLYPH_CODEX,
+        "atom" => GLYPH_ANTIGRAVITY,
+        "bolt" => GLYPH_GROK,
+        _ => "",
+    }
+}
+
+/// Where a mark `cols` by `rows` cells sits in a box `side` points square: centered to the whole
+/// point, so its cells stay sharp.
+priv fn mark_pad(side: f32, cols: u64, rows: u64) -> ui.Insets {
+    ui.Insets { left: std.f32.max(0.0, std.f32.floor((side - cols.to_f32() * CELL) / 2.0)), top: std.f32.max(0.0, std.f32.floor((side - rows.to_f32() * CELL) / 2.0)) }
+}
+
+/// A mark by its SF Symbol's name, in a box `side` points square: Final's bitmap of it where it
+/// has one (`pixel_mark`), else the symbol at `pt` and `weight`. `rest` is its ink, `lit` its ink
+/// while the row or button it is in is under the pointer (every box between has `inherit_hover`).
+pub fn mark_glyph(mut v: ui.View<Msg>, key: str, symbol: str, side: f32, pt: f32, weight: u8, rest: ui.Color, lit: ui.Color) {
+    let bits = pixel_mark(symbol)
+    if bits.is_empty() {
+        v.system_symbol_styled(key, symbol, side, pt, weight, .StyleInk, v.style(ui.Style { color: .Some(rest), hover_color: .Some(lit), inherit_hover: true }))
+        return
+    }
+    let (cols, rows) = bitmap_size(bits)
+    v.stack(key, ui.Box { style: v.style(ui.Style { inherit_hover: true }), w: .Fixed { pt: side }, h: .Fixed { pt: side }, pad: mark_pad(side, cols, rows) }) { mut v =>
+        if rest == lit { bitmap(mut v, "calm", bits, rest) } else {
+            bitmap_styled(mut v, "calm", bits, rest, v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), inherit_hover: true }))
+            bitmap_styled(mut v, "lit", bits, lit, v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true }))
+        }
+    }
+}
+
+/// `mark_glyph` half there, its cells dithered at `level`: the mark of a control that does nothing now.
+pub fn mark_dithered(mut v: ui.View<Msg>, key: str, symbol: str, side: f32, level: f32, ink: ui.Color) {
+    let bits = pixel_mark(symbol)
+    let (cols, rows) = bitmap_size(bits)
+    v.stack(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, pad: mark_pad(side, cols, rows) }) { mut v => bitmap_dithered(mut v, "calm", bits, level, ink) }
+}
+
+/// A floating box's dithered shadow, drawn under it from inside: laid last in a box `w` wide whose
+/// padding and outline come to `inset`, it takes no room and paints the `SHADOW_ROWS` under the
+/// box's edge (a canvas paints past its own size).
+pub fn shadow_below(mut v: ui.View<Msg>, key: str, w: f32, inset: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: w - inset * 2.0, h: 0.0 }, |mut c| { dither_ramp(mut c, NOTCH * CELL - inset, inset, w - NOTCH * CELL * 2.0, SHADOW_H, FIELD_CELL, 0.5, 0.125, ink) })
+    v.decorative()
+}
+
+/// The empty chat's picture, `w` by `h` in `FIELD_CELL`s: a sun half risen over the horizon, its
+/// rows thickening toward it, and the horizon's lines thinning out under it.
+pub fn sunrise(mut v: ui.View<Msg>, key: str, w: f32, h: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w, h }, |mut c| {
+        let cell = FIELD_CELL
+        let horizon = std.f32.floor(h * 0.62 / cell) * cell
+        let radius = std.f32.floor(horizon * 0.95 / cell) * cell
+        let mid = std.f32.floor(w / 2.0 / cell) * cell
+        let rows = (horizon / cell).to_f64().to_u64()
+        for r in 0..rows {
+            let y = r.to_f32() * cell
+            let dy = horizon - (y + cell * 0.5)
+            if dy >= radius { continue }
+            let half = std.f32.floor(std.f32.sqrt(radius * radius - dy * dy) / cell + 0.5) * cell
+            // Thin at the top, solid where it meets the horizon.
+            let level = 0.2 + 0.8 * (y / horizon)
+            dither_box(mut c, mid - half, y, half * 2.0, cell, cell, level, ink)
+        }
+        // The horizon, then its lines further apart and fainter toward the viewer.
+        let gap = cell
+        let y = horizon
+        let level: f32 = 1.0
+        let k: u64 = 0
+        while y + cell <= h && k < 6 {
+            dither_box(mut c, 0.0, y, w, cell, cell, level, ink)
+            y += cell + gap
+            gap += cell
+            level = level * 0.6
+            k += 1
+        }
+    })
+    v.decorative()
+}
+
+/// The working band, `w` by `h` in `FIELD_CELL`s: a ramp from `ink` to nothing that marches
+/// a cell every `MARCH_NS`, drawn at the frame's time; still (Reduce Motion), it stands.
+pub fn march(mut v: ui.View<Msg>, key: str, w: f32, h: f32, ink: ui.Color, still: bool) {
+    v.canvas(key, ui.Size { w, h }, |mut c, _| {
+        let step = if still { 0u64 } else { c.t_ns / MARCH_NS }
+        dither_columns(mut c, 0.0, 0.0, w, h, FIELD_CELL, ink, { k, _ => 1.0 - ((k + MARCH_PERIOD * 64 - step % (MARCH_PERIOD * 64)) % MARCH_PERIOD).to_f32() / MARCH_PERIOD.to_f32() })
+    })
+    v.decorative()
+}
+
+/// How long the working band takes to march a cell, and how many cells one ramp of it spans.
+pub const MARCH_NS: u64 = 100000000
+pub const MARCH_PERIOD: u64 = 12
+
+/// A gauge `w` by `h` in `FIELD_CELL`s whose density is its reading: solid `ink` over its
+/// `share` (0..1) from the left, a quarter of it over the rest, so its length shows empty.
+pub fn gauge(mut v: ui.View<Msg>, key: str, w: f32, h: f32, share: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w, h }, |mut c| {
+        let cols = (w / FIELD_CELL).to_f64().to_u64()
+        // Anything at all shows as a cell.
+        let on = if share > 0.0 { std.num.max(1u64, (share * cols.to_f32() + 0.5).to_f64().to_u64()) } else { 0u64 }
+        let split = on.to_f32() * FIELD_CELL
+        dither_box(mut c, 0.0, 0.0, split, h, FIELD_CELL, 1.0, ink)
+        dither_box(mut c, split, 0.0, w - split, h, FIELD_CELL, 0.25, ink)
+    })
+    v.decorative()
+}
+
+/// How long the spinner's head takes to go once around.
+pub const SPIN_NS: u64 = 800000000
+
+/// Where each of the spinner's eight dots sits on its 3 by 3 grid, clockwise from the top left.
+priv const SPIN_X: [u64; 8] = [0, 1, 2, 2, 2, 1, 0, 0]
+priv const SPIN_Y: [u64; 8] = [0, 0, 0, 1, 2, 2, 2, 1]
+
+/// The working mark: a ring of eight dots of `dot` points around an empty middle, a head going
+/// round a step at a time with a tail thinning behind it in dither; still (Reduce Motion), the
+/// ring stands at half. Drawn at the frame's time, which the window ticks while a turn runs.
+pub fn spinner(mut v: ui.View<Msg>, key: str, dot: f32, ink: ui.Color, still: bool) {
+    let side = dot * 3.0 + CELL * 2.0
+    v.canvas(key, ui.Size { w: side, h: side }, |mut c, _| {
+        let head = if still { 0u64 } else { (c.t_ns / (SPIN_NS / 8)) % 8 }
+        for k in 0..8 {
+            let behind = (head + 8 - k) % 8
+            let level: f32 = if still { 0.5 } else if behind < 4 { 1.0 - behind.to_f32() * 0.25 } else { 0.0 }
+            if level > 0.0 { dither_box(mut c, SPIN_X[k].to_f32() * (dot + CELL), SPIN_Y[k].to_f32() * (dot + CELL), dot, dot, CELL, level, ink) }
+        }
+    })
+    v.decorative()
+}
+

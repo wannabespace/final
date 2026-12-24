@@ -1,0 +1,357 @@
+namespace final
+
+priv fn repo_app() -> App {
+    let a = App.new("/r/proj", "s")
+    a.repo = "/r/proj"
+    a.born = true
+    a.branch = "main"
+    a.changes = "3 files +12 −4"
+    a.trees = [Tree { path: "/r/proj.worktrees/fix", branch: "final/fix" }]
+    a.branches = ["main", "dev", "final/fix", "feature-login"]
+    a
+}
+
+test "the place chip names the branch and its changes in short" {
+    assert branch_note("main", "3 files +12 −4") == "main · 3 files"
+    assert branch_note("main", "") == "main"
+    let a = repo_app()
+    assert a.place_label() == "main · 3 files"
+    a.branch = ""
+    assert a.place_label() == "Local"
+}
+
+test "the place list offers each branch with no worktree as the base of a new one" {
+    let a = repo_app()
+    let names: Vec<str> = []
+    for r in a.place_rows() { names.push(r.path.clone()) }
+    assert names == ["", "+", "/r/proj.worktrees/fix", "+dev", "+feature-login"]
+    a.place("+dev")
+    assert a.worktree && a.base == "dev"
+    assert a.place_label() == "New worktree from dev"
+    assert a.place_rows()[3].picked
+    a.place("")
+    assert !a.worktree && a.base == ""
+    // Typed over, the list narrows.
+    a.place_find = "LOG"
+    let rows = a.place_rows()
+    assert rows.len() == 1 && rows[0].path == "+feature-login"
+}
+
+test "a pasted block goes where its token is, and one whose token is gone goes at the end" {
+    assert compose("see [Pasted 1] please", ["a\nb"]) == "see\na\nb\nplease"
+    assert compose("[Pasted 2] then", ["one", "two"]) == "two\nthen\n\none"
+    assert compose("", ["x"]) == "x"
+    assert paste_tokens("[Pasted 3] [Pasted ] [Pasted 12]").len() == 2
+}
+
+test "removing a paste takes its token out and numbers the later ones down" {
+    let a = App.new("/r/proj", "s")
+    a.chats[0].pastes = ["one", "two", "three"]
+    a.chats[0].draft.set("a [Pasted 1] b [Pasted 2] c [Pasted 3]")
+    a.peek = .Some(1)
+    a.unpaste(1)
+    assert a.chats[0].pastes == ["one", "three"]
+    assert a.chats[0].draft.text == "a [Pasted 1] b  c [Pasted 2]"
+    assert a.peek is .None
+    assert a.chats[0].composed() == "a\none\nb  c\nthree"
+}
+
+test "a quote goes in as Markdown quote lines and a blank line, on lines of its own" {
+    assert quote_block("one\n\ntwo", "") == "> one\n>\n> two\n\n"
+    assert quote_block("x", "hi") == "\n\n> x\n\n"
+    assert quote_block("x", "hi\n") == "\n> x\n\n"
+    let a = App.new("/r/proj", "s")
+    a.chats[0].draft.set("Look:")
+    a.quote("said")
+    assert a.chats[0].draft.text == "Look:\n\n> said\n\n"
+}
+
+test "the meter's context turns as the window fills" {
+    assert Meter { context: 79, window: 100 }.fill() == 0
+    assert Meter { context: 80, window: 100 }.fill() == 1
+    assert Meter { context: 95, window: 100 }.fill() == 2
+    assert Meter { context: 5 }.fill() == 0
+}
+
+test "continuing a chat opens a new one in its place and on its model, naming its transcript" {
+    let a = App.new("/r/proj", "s")
+    let c = Chat.new("c1", "/r/proj.worktrees/fix")
+    c.items.push(Item { kind: .User, text: "fix the login" })
+    c.pick = "opus"
+    a.chats = [c]
+    a.current = 0
+    a.continue_chat()
+    let n = a.chats[a.current]
+    assert n.items.is_empty() && n.cwd == "/r/proj.worktrees/fix" && n.pick == "opus"
+    assert n.draft.text.contains("~/.final/chats/") && n.draft.text.contains("/c1.md")
+}
+
+test "Up in an empty draft brings back what was sent, newest first, and Down goes forward" {
+    let a = App.new("/r/proj", "s")
+    let c = Chat.new("c1", "/r/proj")
+    c.items.push(Item { kind: .User, text: "first" })
+    c.items.push(Item { kind: .Assistant, text: "ok" })
+    c.items.push(Item { kind: .User, text: "second" })
+    a.chats = [c]
+    a.current = 0
+    assert a.can_recall(true) && !a.can_recall(false)
+    a.recall_step(true)
+    assert a.chats[0].draft.text == "second"
+    a.recall_step(true)
+    assert a.chats[0].draft.text == "first"
+    assert !a.can_recall(true)
+    a.recall_step(false)
+    a.recall_step(false)
+    assert a.chats[0].draft.text == "" && a.recall == 0
+    // Once typed over, Up moves the caret again.
+    a.recall_step(true)
+    a.chats[0].draft.insert("!")
+    assert !a.can_recall(true) && !a.can_recall(false)
+}
+
+test "an @ at the start of a word opens the file list, narrowed by what follows" {
+    assert mention_at("see @src/ma", 11) == .Some((4u64, "src/ma"))
+    assert mention_at("@", 1) == .Some((0u64, ""))
+    assert mention_at("mail@x", 6) is .None
+    assert mention_at("@a b", 4) is .None
+    let files = file_list("src/main.rs\nsrc/lib/a.rs\n./README.md\n")
+    assert files == ["src/", "src/lib/", "src/main.rs", "src/lib/a.rs", "README.md"]
+    assert match_files(files, "ma", 8) == ["src/main.rs"]
+    assert match_files(files, "lib", 8) == ["src/lib/", "src/lib/a.rs"]
+    let a = App.new("/r/proj", "s")
+    a.composing = true
+    a.files = files
+    a.chats[0].draft.set("look at @rea")
+    a.take_mention("README.md")
+    assert a.chats[0].draft.text == "look at README.md "
+    // Not on another machine.
+    a.chats[0].cwd = "ssh://box/r/proj"
+    a.chats[0].draft.set("@")
+    assert a.mention() is .None
+}
+
+test "drafts are kept by chat, written and read back, and another window's are left alone" {
+    let a = App.new("/r/proj", "s")
+    let c = Chat.new("c1", "/r/proj")
+    c.items.push(Item { kind: .User, text: "hi" })
+    c.draft.set("half\tdone")
+    c.pastes = ["a\nb"]
+    c.images = ["/i/1.png"]
+    a.chats = [a.chats[0].clone(), c]
+    a.chats[0].draft.set("new one")
+    a.keep_drafts()
+    assert a.drafts.len() == 2
+    let text = a.drafts_file("other\t\"theirs\"\t\"0\"\nc1\t\"old\"\t\"0\"\nnew:/r/proj.worktrees/x\t\"sent\"\t\"0\"\n")
+    let back = parse_drafts(text)
+    assert back.len() == 3
+    assert back.any(|d| d.key == "other" && d.text == "theirs")
+    assert back.any(|d| d.key == "c1" && d.text == "half\tdone" && d.pastes == ["a\nb"] && d.images == ["/i/1.png"])
+    assert back.any(|d| d.key == "new:/r/proj" && d.text == "new one")
+    // A new window puts them back as the chats come.
+    let b = App.new("/r/proj", "s")
+    b.drafts = back
+    b.restore_draft(0)
+    assert b.chats[0].draft.text == "new one"
+    b.receive("c1\t${record("user", "hi")}")
+    assert b.chats.any(|ch| ch.id == "c1" && ch.draft.text == "half\tdone" && ch.pastes.len() == 1)
+    // Sent, a draft is dropped.
+    a.chats[1].draft.set("")
+    a.chats[1].pastes = []
+    a.chats[1].images = []
+    a.keep_drafts()
+    assert !a.drafts.any(|d| d.key == "c1")
+}
+
+test "a server started again brings the window back on its chat, with every draft whole" {
+    let a = App.new("/r/p", "s")
+    a.receive("c1\t${record("user", "one")}")
+    a.receive("c2\t${record("user", "two")}")
+    a.chats[0].draft.set("half [Pasted 1]")
+    a.chats[0].pastes = ["a\nb"]
+    a.chats[0].images = ["/i/1.png"]
+    a.chats[1].images = ["/i/2.png"]
+    a.select(1)
+    a.rejoin()
+    assert a.replaying && a.chats.len() == 1
+    a.receive("c1\t${record("user", "one")}")
+    a.receive("c2\t${record("user", "two")}")
+    assert a.chats[a.current].id == "c2" && a.chats[a.current].images == ["/i/2.png"]
+    let c1 = a.chats.find_index(|ch| ch.id == "c1") ?? 99
+    assert a.chats[c1].draft.text == "half [Pasted 1]" && a.chats[c1].pastes == ["a\nb"] && a.chats[c1].images == ["/i/1.png"]
+    // A new chat set to a worktree stays set so, with its draft.
+    a.new_chat()
+    a.chats[a.current].cwd = "/r/p.worktrees/x"
+    a.chats[a.current].draft.set("there")
+    a.rejoin()
+    assert a.chats[a.current].cwd == "/r/p.worktrees/x" && a.chats[a.current].draft.text == "there"
+    // Moving to another folder keeps them too, for when the window comes back.
+    a.switch = .None
+    a.reset()
+    assert a.drafts.any(|d| d.key == "c1" && d.images == ["/i/1.png"] && d.pastes == ["a\nb"])
+}
+
+test "a message the lost connection may have dropped goes again, unless the replay shows it" {
+    let a = App.new("/r/p", "s")
+    a.receive("c1\t${record("user", "one")}")
+    a.select(0)
+    a.chats[0].busy = false
+    a.chats[0].draft.set("got there")
+    a.send()
+    a.chats[0].draft.set("lost")
+    a.send()
+    let sent = a.hand_over()
+    assert sent.len() == 2 && a.unsure.len() == 2 && a.outbox.is_empty()
+    a.rejoin()
+    a.outbox.push("stop\tc1\n")
+    a.receive("c1\t${record("user", "one")}")
+    a.receive("c1\t${record("user", "got there")}")
+    // During the replay an echo confirms nothing.
+    assert a.unsure.len() == 2
+    a.settle()
+    assert a.outbox.len() == 2 && a.outbox[0] == sent[1] && a.outbox[1] == "stop\tc1\n"
+    // Once in, a message's echo confirms it.
+    let again = a.hand_over()
+    assert again.len() == 2 && a.unsure.len() == 1
+    a.receive("c1\t${record("queued", "lost")}")
+    assert a.unsure.is_empty()
+}
+
+test "retry sends the failed message with its own images and leaves the draft alone" {
+    let a = App.new("/r/p", "s")
+    let c = Chat.new("c1", "/r/p")
+    c.items.push(Item { kind: .User, text: "", images: ["/i/old.png"] })
+    c.items.push(Item { kind: .Error, text: "The turn ended with an error." })
+    c.draft.set("next")
+    c.images = ["/i/new.png"]
+    a.chats = [c]
+    a.current = 0
+    a.retry()
+    assert a.outbox.len() == 1 && a.outbox[0].contains("old.png") && !a.outbox[0].contains("new.png")
+    assert a.chats[0].draft.text == "next" && a.chats[0].images == ["/i/new.png"]
+}
+
+test "a worktree that could not be made leaves the chat new, to try again" {
+    let a = App.new("/r/p", "s")
+    a.repo = "/r/p"
+    a.born = true
+    a.worktree = true
+    a.chats[0].draft.set("go")
+    a.send()
+    assert a.making_tree
+    a.making_tree = false
+    a.chats[0].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat." })
+    a.send()
+    assert a.making_tree && a.chats[0].items.is_empty() && !a.chats[0].busy
+    a.making_tree = false
+    a.chats[0].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat." })
+    a.retry()
+    assert a.making_tree && a.chats[0].items.is_empty()
+    a.chats[0].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat." })
+    a.place("")
+    assert !a.worktree && a.chats[0].items.is_empty()
+}
+
+test "putting a chat away never removes the window's folder, nor a worktree a new chat is set to" {
+    let a = App.new("/r/p.worktrees/fix", "s")
+    let w = Chat.new("w1", "/r/p.worktrees/fix")
+    w.items.push(Item { kind: .User, text: "fix" })
+    a.chats = [w, Chat.new("n", "/r/p.worktrees/fix")]
+    a.archive(0)
+    assert a.pruning is .None
+    let b = App.new("/r/p", "s")
+    let v = Chat.new("w2", "/r/p.worktrees/x")
+    v.items.push(Item { kind: .User, text: "more" })
+    let d = Chat.new("d", "/r/p.worktrees/x")
+    d.draft.set("later")
+    b.chats = [v, d]
+    b.archive(0)
+    assert b.pruning is .None
+}
+
+test "a machine that keeps failing is tried less often, one that refused only on Try Again" {
+    assert retry_wait(1) == 5000000000 && retry_wait(2) == 10000000000 && retry_wait(9) == 60000000000
+    assert lasting("Permission denied (publickey).") && lasting("Host key verification failed.")
+    assert !lasting("Could not resolve hostname box: nodename nor servname provided")
+}
+
+
+priv fn picker_app() -> App {
+    let a = App.new("/w", "s")
+    a.models = [
+        Model { series: "", name: "Default", about: "d", levels: ["low", "high"] },
+        Model { series: "claude-opus-5-6", name: "Opus 5.6", about: "o", levels: ["low", "high"] },
+        Model { series: "claude-opus-4-8", name: "Opus 4.8", about: "o", older: true },
+        Model { series: "codex:gpt-6.3-astra", name: "GPT-6.3-Astra", about: "c", levels: ["low", "medium", "high"] },
+        Model { series: "grok:grok-4.7", name: "Grok 4.7", about: "g" },
+        Model { series: "grok:claude-opus-5-6", name: "Claude Opus 5.6", about: "a", older: true },
+    ]
+    a
+}
+
+priv fn names(rows: Vec<ModelRow>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows { out.push(r.name.clone()) }
+    out
+}
+
+test "the model list groups each agent's newest models, the older ones behind its own row" {
+    let a = picker_app()
+    assert names(a.model_rows()) == ["Claude Code", "Default", "Opus 5.6", "Older models", "Codex", "GPT-6.3-Astra", "Grok", "Grok 4.7", "Older models"]
+    a.toggle_models()
+    // The highlight starts on the chat's model, past the group's label.
+    assert a.picking && a.model_ix == 1
+    a.take_model(8, .None)
+    assert a.picking && names(a.model_rows())[9] == "Claude Opus 5.6"
+    a.find_model("opus")
+    assert names(a.model_rows()) == ["Opus 5.6", "Opus 4.8", "Claude Opus 5.6"]
+}
+
+test "a pick goes first in the recent ones, and its level steps with Tab" {
+    let a = picker_app()
+    a.toggle_models()
+    a.step_models(false)
+    assert a.model_ix == 2
+    a.step_level(false)
+    assert a.level == "low"
+    a.take_model(a.model_ix, .None)
+    assert !a.picking && a.chats[a.current].pick == "claude-opus-5-6@low" && a.model_name(a.current) == "Opus 5.6 · Low"
+    assert a.recent == ["claude-opus-5-6@low"]
+    let rows = a.model_rows()
+    assert rows[0].name == "Recent" && rows[1].about == "Claude Code · Low" && rows[1].checked
+}
+
+test "a started chat lists only its own agent's models" {
+    let a = picker_app()
+    a.pick_model("codex:gpt-6.3-astra")
+    a.chats[a.current].items.push(Item { kind: .User, text: "hi" })
+    assert names(a.model_rows()) == ["Recent", "GPT-6.3-Astra", "Codex", "GPT-6.3-Astra"]
+    a.pick_model("claude-opus-5-6")
+    assert a.chats[a.current].pick == "codex:gpt-6.3-astra"
+}
+
+test "the Changes view takes in a diff, untracked files last" {
+    let a = App.new("/w", "s")
+    a.branch = "main"
+    assert a.can_review()
+    let out = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n${DIFF_UNTRACKED}diff --git a/new b/new\nnew file mode 100644\n--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+hi\n"
+    assert a.take_diff("/w", out)
+    assert a.diffs.len() == 2 && a.diffs[0].change == Change.Modified && a.diffs[1].change == Change.Untracked && a.diffs[1].path == "new"
+    assert !a.take_diff("/w", out)
+    assert a.diff_ix() == 0
+    a.diff_pick = "new"
+    assert a.diff_ix() == 1
+    a.diff_pick = "gone"
+    assert a.diff_ix() == 0
+    assert a.take_diff("/w", DIFF_UNTRACKED) && a.diffs.is_empty() && a.diffs_for == "/w"
+}
+
+test "the Changes view is only for a folder git knows on this Mac" {
+    let a = App.new("/w", "s")
+    assert !a.can_review()
+    a.branch = "main"
+    a.reviewing = true
+    assert a.review_shown()
+    let far = App.new("ssh://mini/w", "s")
+    far.branch = "main"
+    assert !far.can_review()
+}

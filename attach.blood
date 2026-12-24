@@ -1,0 +1,44 @@
+namespace final
+
+/// What `final --attach` prints once it is joined to the server; the server's lines follow.
+pub const ATTACHED: str = "final-attached"
+
+/// `final --attach`: joins its stdin and stdout to this machine's server, starting one when none
+/// answers. A window on another machine runs it over `ssh` or `boat ssh`; when that connection
+/// ends only this ends, and the server goes on with its chats.
+pub fn attach() -> u8 needs { std.sys.Host, std.os.Libc } {
+    std.sys.Process.ignore_sigpipe()
+    let .Some(raw) = dial() else {
+        std.sys.Stdio.eprintln("The Final server did not start.")
+        return 1
+    }
+    let fd = std.os.from_raw(raw)
+    let ready = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = std.os.into_raw(move fd)
+    if !ready { return 1 }
+    let up = std.bytes.Bytes.new()
+    let down = std.bytes.Bytes.new()
+    down.push_str("$ATTACHED\n")
+    let open = true
+    while open {
+        let sent = try { std.sys.Stdio.write_out(down.view_of())?; true } catch { std.sys.IoError { .. } => false }
+        if !sent { break }
+        down.clear()
+        // The wait for the window's bytes paces the loop.
+        let ended = try { std.sys.read_fd_within(0, "stdin", mut up, 10000000, false)? == 0 } catch {
+            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => false,
+            std.sys.IoError { .. } => true,
+        }
+        if ended { open = false }
+        if !flush(raw, mut up) { open = false }
+        for _ in 0..64u64 {
+            match recv(raw, mut down) {
+                .Moved => (),
+                .Blocked => break,
+                .Gone => { open = false; break }
+            }
+        }
+    }
+    close_fd(raw)
+    0
+}

@@ -1,0 +1,222 @@
+namespace final
+
+// Final's memory: after every turn a chat is saved as Markdown in
+// `~/.final/chats/<folder key>/<id>.md`, and `final recall "<query>"` ranks the passages
+// of every saved chat by BM25 over word stems. Plain files, so the model can also grep and cat them.
+
+/// Where Final keeps every chat.
+pub fn chats_root(home: str) -> str { "$home/.final/chats" }
+
+/// Where Final keeps the chats of `cwd`: every character but an ASCII letter or digit becomes `-`.
+pub fn chats_dir(home: str, cwd: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("${chats_root(home)}/")
+    for c in std.bytes.of_str(cwd) {
+        if std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) {
+            b.push_byte(c)
+        } else if c < 0x80u8 || c >= 0xC0u8 {
+            b.push_byte(45u8)
+        }
+    }
+    b.to_str() ?? ""
+}
+
+/// The chat as Markdown: what the person and the model said, and the commands the model ran.
+/// `updated` is when it was saved.
+pub fn Chat.markdown(s: Chat, updated: str) -> str {
+    let md = "# ${s.title()}\n\nFolder: ${s.cwd}\nUpdated: $updated\n"
+    for it in s.items {
+        match it.kind {
+            Kind.User => {
+                md.push("\n## Person\n\n${it.text.trim()}\n")
+                for p in it.images { md.push("\n![image]($p)\n") }
+            }
+            Kind.Assistant => md.push("\n## Model\n\n${it.text.trim()}\n"),
+            Kind.Tool => md.push("\n## Command\n\n${it.text}: `${it.detail}`\n"),
+            _ => {}
+        }
+    }
+    md
+}
+
+/// A saved chat to search.
+pub struct Doc { name: str, text: str }
+
+/// One passage of a saved chat, the chat's title and save time, and how well it matches.
+pub struct Hit { name: str, about: str, text: str, score: f64 }
+
+/// Whether `c` is an apostrophe: `'`, `’` or `ʼ` (which Unicode counts as a letter).
+priv fn is_apostrophe(c: u32) -> bool { c == 0x27u32 || c == 0x2019u32 || c == 0x2BCu32 }
+
+/// Lowercase words: runs of letters and digits, with an apostrophe between letters kept as `'`.
+pub fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let w = ""
+    let apostrophe = false
+    for c in text.chars() {
+        if is_apostrophe(c) && !w.is_empty() && !apostrophe {
+            apostrophe = true
+        } else if std.text.is_alphanumeric(c) && !is_apostrophe(c) {
+            if apostrophe { w.push("'") }
+            apostrophe = false
+            std.text.push_char(mut w, std.text.lower_char(c))
+        } else if !w.is_empty() {
+            out.push(w.clone())
+            w = ""
+            apostrophe = false
+        }
+    }
+    if !w.is_empty() { out.push(w) }
+    out
+}
+
+/// Characters of a word that count when matching, so word forms share them.
+pub const STEM: u64 = 5
+
+/// The first `STEM` characters of `w`.
+pub fn stem(w: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in w.chars() {
+        if n == STEM { break }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}
+
+/// Whether two stems name the same word: equal, or one of at least 4 characters starts the other,
+/// so `test` meets `tests` and `пам'ять` meets `пам'яті`, but `cat` meets only `cat`.
+pub fn same(a: str, b: str) -> bool {
+    a == b || (a.char_count() >= 4 && b.starts_with(a)) || (b.char_count() >= 4 && a.starts_with(b))
+}
+
+/// The passages of a saved chat: its header, then one per `## Person`, `## Model` or
+/// `## Command`, so headings the model wrote stay inside its passage.
+pub fn passages(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let part = ""
+    for line in text.lines() {
+        if (line == "## Person" || line == "## Model" || line == "## Command") && !part.trim().is_empty() {
+            out.push(part.trim().clone())
+            part = ""
+        }
+        part.push("$line\n")
+    }
+    if !part.trim().is_empty() { out.push(part.trim().clone()) }
+    out
+}
+
+/// What a hit says about its chat: the title and, when saved, the time.
+priv fn about(header: str) -> str {
+    let title = ""
+    let updated = ""
+    for line in header.lines() {
+        if line.starts_with("# ") && title.is_empty() { title = line[2..line.len()].trim().clone() }
+        if line.starts_with("Updated: ") { updated = line[9..line.len()].trim().clone() }
+    }
+    if updated.is_empty() { title } else { "$title · $updated" }
+}
+
+/// Passages one chat may give to a single recall, so one long chat does not fill it.
+pub const PER_CHAT: u64 = 2
+
+/// The `limit` passages of `docs` that best match `query`, by BM25 over word stems.
+pub fn recall(docs: Vec<Doc>, query: str, limit: u64) -> Vec<Hit> {
+    let terms: Vec<str> = []
+    for t in words(query) {
+        let st = stem(t)
+        if !terms.contains(st) { terms.push(st) }
+    }
+    let doc: Vec<u64> = []
+    let names: Vec<str> = []
+    let abouts: Vec<str> = []
+    let texts: Vec<str> = []
+    let counts: Vec<Vec<u64>> = []
+    let lens: Vec<u64> = []
+    let df: Vec<u64> = []
+    for _ in terms { df.push(0) }
+    let total: u64 = 0
+    for k in 0..docs.len() {
+        let parts = passages(docs[k].text)
+        if parts.is_empty() { continue }
+        names.push(docs[k].name.clone())
+        abouts.push(about(parts[0]))
+        for part in parts {
+            let ws: Vec<str> = []
+            for w in words(part) { ws.push(stem(w)) }
+            let tf: Vec<u64> = []
+            for i in 0..terms.len() {
+                let n: u64 = 0
+                for w in ws { if same(w, terms[i]) { n += 1 } }
+                if n > 0 { df[i] += 1 }
+                tf.push(n)
+            }
+            doc.push(abouts.len() - 1)
+            texts.push(part.clone())
+            counts.push(tf)
+            lens.push(ws.len())
+            total += ws.len()
+        }
+    }
+    let n = texts.len()
+    if n == 0 || terms.is_empty() { return [] }
+    let avg = total.to_f64() / n.to_f64()
+    let scores: Vec<f64> = []
+    for j in 0..n {
+        let score = 0.0
+        for i in 0..terms.len() {
+            let tf = counts[j][i].to_f64()
+            if tf == 0.0 { continue }
+            let idf = std.f64.ln(1.0 + (n.to_f64() - df[i].to_f64() + 0.5) / (df[i].to_f64() + 0.5))
+            score += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * lens[j].to_f64() / avg))
+        }
+        scores.push(score)
+    }
+    let taken: Vec<u64> = []
+    for _ in names { taken.push(0) }
+    let hits: Vec<Hit> = []
+    while hits.len() < limit {
+        let best: u64 = n
+        for j in 0..n { if scores[j] > 0.0 && (best == n || scores[j] > scores[best]) { best = j } }
+        if best == n { break }
+        let k = doc[best]
+        if taken[k] < PER_CHAT {
+            taken[k] += 1
+            hits.push(Hit { name: names[k].clone(), about: abouts[k].clone(), text: texts[best].clone(), score: scores[best] })
+        }
+        scores[best] = 0.0
+    }
+    hits
+}
+
+/// Bytes of a passage `final recall` prints.
+pub const PASSAGE_MAX: u64 = 1500
+
+/// What `final recall` prints for its hits.
+pub fn hits_text(hits: Vec<Hit>) -> str {
+    if hits.is_empty() { return "Nothing found.\n" }
+    let out = ""
+    for h in hits {
+        let text = if h.text.len() <= PASSAGE_MAX { h.text.clone() } else { "${h.text[0..h.text.floor_char_boundary(PASSAGE_MAX)]}…" }
+        out.push(if h.about.is_empty() { "── ${h.name}\n$text\n\n" } else { "── ${h.name} (${h.about})\n$text\n\n" })
+    }
+    out
+}
+
+/// `final recall <query>`: prints the passages of every saved chat that best match.
+pub fn recall_main(query: str) needs { std.sys.Host } {
+    let root = chats_root(std.sys.Env.var("HOME") ?? "")
+    let docs: Vec<Doc> = []
+    let dirs = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => [] }
+    for d in dirs {
+        let files = try { std.sys.Fs.list("$root/${d.name}")? } catch { std.sys.IoError { .. } => [] }
+        for f in files {
+            if !f.name.ends_with(".md") { continue }
+            let name = "$root/${d.name}/${f.name}"
+            let text = try { std.sys.Fs.read_text(name)? } catch { std.sys.IoError { .. } => continue, std.Malformed { .. } => continue }
+            docs.push(Doc { name, text })
+        }
+    }
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(hits_text(recall(docs, query, 5))))?; true } catch { std.sys.IoError { .. } => false }
+}

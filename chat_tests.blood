@@ -1,0 +1,549 @@
+namespace final
+
+test "counts, money and durations read short" {
+    assert count(999) == "999" && count(12345) == "12.3K" && count(1000000) == "1M" && count(2500000) == "2.5M"
+    assert money(0.0) == "$0.00" && money(0.002) == "<$0.01" && money(0.415) == "$0.42" && money(12.3) == "$12.30"
+    assert duration(9000) == "9s" && duration(133000) == "2m 13s" && duration(3900000) == "1h 5m"
+}
+
+test "the meter is blank before the first turn" {
+    assert Meter {}.line() == ""
+    let m = Meter { turns: 1, context: 12400, window: 1000000, tokens: 52100, cached: 46000, cost: 0.41, priced: true, ms: 133000 }
+    assert m.line() == "context 12.4K / 1M · 52.1K tokens (88% cached) · $0.41 · 2m 13s"
+    // An agent that gives no cost has none shown, not a free turn.
+    let s = Chat.new("c1", "/w")
+    s.apply(Event.Done { cost: -1.0, ms: 133000, tokens: 52100, cached: 46000, window: 1000000, failed: false, detail: "" })
+    assert !s.meter.priced && s.meter.line() == "52.1K tokens (88% cached) · 2m 13s"
+}
+
+test "the first message goes as typed, later ones carry the meter" {
+    let s = Chat.new("c1", "/w")
+    s.apply_record(s.ask("hi", [], []))
+    assert s.outbox[0] == user_line("hi", []) && s.items[0].text == "hi" && s.busy && s.waiting
+    s.apply(Event.Done { cost: 0.1, ms: 5000, tokens: 2000, cached: 1000, window: 1000000, failed: false, detail: "" })
+    s.apply_record(s.ask("next", [], []))
+    assert s.outbox[1] == user_line("[meter] turn 2 · 2.0K tokens (50% cached) · $0.10 · 5s\n\nnext", [])
+    assert s.items[1].text == "next"
+}
+
+test "a record carries any text and a Claude Code line" {
+    let s = Chat.new("c1", "/w")
+    s.apply_record(record("user", "say \"hi\"\n\tok"))
+    s.apply_record("claude\t{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"text\":\"a\\tb\"}}}")
+    assert s.items[0].text == "say \"hi\"\n\tok" && s.items[1].text == "a\tb"
+    s.apply_record(record("fail", "gone"))
+    assert s.items[2].kind == Kind.Error && s.items[2].text == "gone" && !s.busy
+}
+
+test "a message keeps its pasted images" {
+    let s = Chat.new("c1", "/w")
+    s.apply_record(s.ask("", ["/h/.final/images/a.png"], ["QUJD"]))
+    assert s.outbox[0] == user_line("", ["QUJD"])
+    assert s.items[0].text == "" && s.items[0].images == ["/h/.final/images/a.png"] && s.title() == "Image"
+}
+
+test "a draft with only an image is sent, and its images go with it" {
+    let a = App.new("/w", "s")
+    a.chats[0].images.push("/i/1.png")
+    a.send()
+    assert a.outbox.len() == 1 && a.outbox[0].starts_with("send\ts-1\t/w\t\"\"\t\"/i/1.png\"") && a.chats[0].images.is_empty()
+}
+
+test "fields keep later tabs in the last one" {
+    assert fields("send\tc1\t/w\t\"a\tb\"", 4) == ["send", "c1", "/w", "\"a\tb\""]
+    assert fields("hello", 2) == ["hello"]
+}
+
+test "streamed text and tool calls build the transcript" {
+    let s = Chat.new("c1", "/w")
+    s.apply_record(record("user", "go"))
+    s.apply(Event.TextStart)
+    s.apply(Event.TextDelta { text: "Hel" })
+    s.apply(Event.TextDelta { text: "lo" })
+    s.apply(Event.ToolUse { id: "t1", description: "List files", command: "ls" })
+    s.apply(Event.ToolResult { id: "t1", output: "a", failed: false })
+    assert !s.waiting && s.items[1].text == "Hello" && s.items[2].output == "a" && s.items[2].done
+}
+
+test "stopping sends one interrupt and ends with a notice" {
+    let s = Chat.new("c1", "/w")
+    s.apply_record(s.ask("go", [], []))
+    let rec = s.interrupt()
+    s.apply_record(rec)
+    assert s.interrupt() == "" && s.outbox.len() == 2 && s.outbox[1] == interrupt_line(1)
+    s.apply(Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: true, detail: "x" })
+    assert s.items[1].kind == Kind.Notice && !s.busy
+}
+
+test "a failed turn shows its cause" {
+    let s = Chat.new("c1", "/w")
+    s.apply(Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: true, detail: "rate limited" })
+    assert s.items[0].kind == Kind.Error && s.items[0].detail == "rate limited"
+}
+
+test "the window asks the server and shows what it reports" {
+    let a = App.new("/w", "s")
+    a.chats[0].draft.set("   ")
+    a.send()
+    assert a.outbox.is_empty()
+    a.chats[0].draft.set("hi")
+    a.send()
+    a.send()
+    assert a.outbox == ["send\ts-1\t/w\t\"hi\"\n"] && a.chats[0].busy && a.chats[0].draft.text == ""
+    a.stop()
+    a.stop()
+    assert a.outbox.len() == 2 && a.outbox[1] == "stop\ts-1\n"
+    a.receive("s-1\t${record("user", "hi")}")
+    assert a.chats.len() == 1 && a.chats[0].items[0].text == "hi"
+}
+
+test "chats from the server go before the empty one" {
+    let a = App.new("/w", "s")
+    a.receive("old\t${record("user", "earlier")}")
+    assert a.chats.len() == 2 && a.chats[0].id == "old" && a.current == 1 && a.chats[1].items.is_empty()
+    a.reset()
+    assert a.chats.len() == 1 && a.chats[0].id == "s-2"
+}
+
+test "a new chat is added once and selected" {
+    let s = App.new("/w", "s")
+    s.new_chat()
+    assert s.chats.len() == 1 && s.current == 0
+    s.chats[0].draft.set("hi")
+    s.send()
+    s.new_chat()
+    assert s.chats.len() == 2 && s.current == 1 && s.chats[1].cwd == "/w" && s.chats[1].id == "s-2"
+    s.select(0)
+    assert s.current == 0
+    s.new_chat()
+    assert s.chats.len() == 2 && s.current == 1
+}
+
+test "a command's exit code and Claude Code's notes come off its output" {
+    assert tool_output("Exit code 1\nno such file") == (1, "no such file")
+    assert tool_output("ok\nShell cwd was reset to /w") == (0, "ok")
+    assert tool_output("plain") == (0, "plain")
+    assert first_clause("Add a Settings page to this app: a nav link") == "Add a Settings page to this app"
+    assert first_clause("fix: the build") == "fix: the build"
+}
+
+test "a chat is titled by the title model from its first message" {
+    let s = Chat.new("c1", "/w")
+    assert s.title() == "New chat"
+    s.apply_record(record("user", "fix the build"))
+    assert s.title() == chat_title.of("fix the build") && s.title() != ""
+    s.apply_record(record("user", "now add a list of chats to the sidebar"))
+    assert s.title() == chat_title.of("fix the build")
+    // A first message with images is renamed by the server's record, from what they show too.
+    let shot = Chat.new("c3", "/w")
+    shot.apply_record(record("user", "[Image #1]"))
+    shot.apply_record(record("name", "Payment failed"))
+    assert shot.title() == "Payment failed"
+    // Pasted images go with empty text: the name from their text is the title, not "Image".
+    let pasted = Chat.new("c4", "/w")
+    pasted.apply_record(records("user", ["", "/h/.final/images/a.png"]))
+    assert pasted.title() == "Image"
+    pasted.apply_record(record("name", "Payment failed Your card was declined"))
+    assert pasted.title() == "Payment failed Your card was declined"
+    // A blank image names nothing: the title stays "Image".
+    let blank = Chat.new("c5", "/w")
+    blank.apply_record(records("user", ["", "/h/.final/images/b.png"]))
+    blank.apply_record(record("name", ""))
+    assert blank.title() == "Image"
+    // A message starting with a blank line is titled from its words.
+    let lines = Chat.new("c6", "/w")
+    lines.apply_record(record("user", "\n\n   \nfix the build\nand more"))
+    assert lines.title() == name_of("fix the build\nand more") && lines.title() != ""
+    // A huge name is cut to fit the list when it is stored.
+    let huge = Chat.new("c7", "/w")
+    huge.apply_record(record("name", "x".repeat(5000)))
+    assert huge.name.len() <= TITLE_MAX + 3
+    let dots = Chat.new("c2", "/w")
+    dots.apply_record(record("user", "..."))
+    assert dots.title() == "..."
+}
+
+test "a finished turn asks to be saved to memory" {
+    let s = Chat.new("c1", "/w")
+    assert !s.save
+    s.apply(Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: false, detail: "" })
+    assert s.save
+}
+
+test "a saved log rebuilds the chat, its session, and ends a turn left running" {
+    let log: Vec<str> = [
+        record("user", "hi"),
+        "claude\t{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"m\",\"session_id\":\"s1\"}",
+        record("user", "more"),
+    ]
+    let text = log_text("/w", log)
+    assert text.starts_with("cwd\t/w\n")
+    let .Some((s, kept)) = Chat.from_log("c1", text) else { assert false; return }
+    assert s.cwd == "/w" && s.session == "s1" && s.model == "m" && !s.busy && !s.save
+    assert s.items[0].text == "hi" && s.items[s.items.len() - 1].kind == Kind.Error && kept.len() == 4
+    assert Chat.from_log("c2", "junk") is .None
+}
+
+test "the chat list filter ignores case and takes any script" {
+    assert contains_folded("Fix the Build", "build") && contains_folded("Виправ збірку", "збірку")
+    assert !contains_folded("abc", "abcd") && contains_folded("abc", "")
+}
+
+test "a branch name comes from the message's first words" {
+    assert slugify("Fix the BUILD on CI, please!") == "fix-the-build-on-ci"
+    assert slugify("Привіт") == "chat"
+}
+
+test "worktree chats belong to their project's window" {
+    assert belongs("/r/p", "/r/p") && belongs("/r/p.worktrees/x", "/r/p") && !belongs("/r/px", "/r/p")
+    assert Chat.new("c", "/r/p.worktrees/fix-it").branch() == "fix-it" && Chat.new("c", "/r/p").branch() == ""
+}
+
+test "messages sent while Claude works go at once and wait to be taken in" {
+    let a = App.new("/w", "s")
+    a.chats[0].busy = true
+    a.chats[0].draft.set("next")
+    a.send()
+    assert a.chats[0].draft.text == "" && a.outbox.len() == 1 && a.outbox[0].starts_with("send\t")
+    let c = Chat.new("c", "/w")
+    c.apply_record(records("user", ["first"]))
+    c.apply_record("claude\t{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"first\"},\"isReplay\":true}")
+    c.apply_record(records("queued", ["second"]))
+    c.apply_record(records("queued", ["third"]))
+    assert c.queue.len() == 2 && c.items.len() == 1 && c.busy
+    c.apply_record("took\t")
+    assert c.queue.len() == 1 && c.items[1].text == "second"
+    // The turn ends before Claude Code took the last one: it runs next, so the chat stays busy.
+    c.apply(Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: false, detail: "" })
+    assert c.busy && c.queue.len() == 1
+    c.apply_record("took\t")
+    c.apply(Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: false, detail: "" })
+    assert !c.busy && c.queue.is_empty() && c.items[c.items.len() - 1].text == "third"
+}
+
+test "an interrupted turn's queued messages are taken in together" {
+    let c = Chat.new("c", "/w")
+    c.apply_record(records("user", ["first"]))
+    c.apply_record(records("queued", ["second"]))
+    c.apply_record(records("queued", ["third"]))
+    c.apply_record("stop\t")
+    c.apply(Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: true, detail: "" })
+    assert c.busy && !c.stopping
+    // Claude Code runs both as one turn, echoed once with a text block each.
+    c.apply_record("claude\t{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"second\\n\"},{\"type\":\"text\",\"text\":\"third\"}]},\"isReplay\":true}")
+    assert c.queue.is_empty()
+    c.apply(Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: false, detail: "" })
+    assert !c.busy && c.items[c.items.len() - 1].text == "third"
+}
+
+test "a pasted block goes after the draft's line" {
+    let c = Chat.new("c", "/w")
+    c.draft.set("look")
+    c.pastes = ["a\nb\n"]
+    assert c.composed() == "look\n\na\nb"
+}
+
+test "saved chats load in the order they were made" {
+    assert log_order("17-2.log") < log_order("17-10.log") && log_order("17-10.log") < log_order("18-1.log")
+}
+
+test "a turn replayed without its streamed lines reads as it did live" {
+    let live = Chat.new("c1", "/w")
+    let kept = Chat.new("c1", "/w")
+    live.apply_record(record("user", "go"))
+    kept.apply_record(record("user", "go"))
+    live.apply(Event.ThinkStart)
+    live.apply(Event.ThinkDelta { text: "Look" })
+    assert live.items[1].text == "Look" && !live.items[1].done
+    live.apply(Event.Thought { text: "Look first." })
+    kept.apply(Event.Thought { text: "Look first." })
+    live.apply(Event.ToolStart { id: "t1" })
+    live.apply(Event.ToolInput { json: "{\"command\": \"l" })
+    assert live.items[1].kind == Kind.Thinking && live.items[2].input == "{\"command\": \"l" && live.items[2].detail.is_empty()
+    finish(mut live)
+    finish(mut kept)
+    assert live.items == kept.items && live.items.len() == 5
+    assert live.items[1].text == "Look first." && live.items[2].detail == "ls" && live.items[2].input.is_empty() && live.items[2].ms == 2500
+    assert live.items[4].kind == Kind.Notice && live.items[4].text == "Worked for 2m 14s"
+}
+
+test "a turn the agent starts itself says why and runs as any turn" {
+    let s = Chat.new("c1", "/w")
+    s.apply_record(record("user", "serve it"))
+    s.apply(Event.Text { text: "Started." })
+    s.apply(Event.Done { cost: 0.0, ms: 2000, tokens: 0, cached: 0, window: 0, failed: false, detail: "" })
+    // Mid-turn, a task's end only times its call.
+    s.apply(Event.Ended { summary: "Background command \"Serve\" failed with exit code 144" })
+    s.apply(Event.Init { model: "m", session: "x" })
+    assert s.items.len() == 3 && s.items[2].kind == Kind.Wake && s.items[2].text.contains("failed with exit code 144") && s.busy && s.woke.is_empty()
+    s.apply(Event.Text { text: "It stopped." })
+    s.apply(Event.Done { cost: 0.0, ms: 2000, tokens: 0, cached: 0, window: 0, failed: false, detail: "" })
+    assert !s.busy
+    // A message the person sends forgets an end no turn followed.
+    s.apply(Event.Ended { summary: "gone" })
+    s.apply_record(record("user", "next"))
+    s.apply(Event.Init { model: "m", session: "x" })
+    assert s.items.len() == 5 && s.items[4].kind == Kind.User && !s.items.any(|it| it.kind == Kind.Wake && it.text == "gone")
+}
+
+test "a turn without tools ends without a divider" {
+    let s = Chat.new("c1", "/w")
+    s.apply_record(record("user", "hi"))
+    s.apply(Event.Text { text: "Hello." })
+    s.apply(Event.Done { cost: 0.0, ms: 2000, tokens: 0, cached: 0, window: 0, failed: false, detail: "" })
+    assert s.items.len() == 2 && s.items[1].done
+}
+
+priv fn finish(mut s: Chat) {
+    s.apply(Event.ToolUse { id: "t1", description: "List", command: "ls" })
+    s.apply(Event.ToolTime { id: "t1", ms: 2500 })
+    s.apply(Event.ToolResult { id: "t1", output: "a", failed: false })
+    s.apply(Event.Text { text: "Done." })
+    s.apply(Event.Done { cost: 0.0, ms: 134000, tokens: 0, cached: 0, window: 0, failed: false, detail: "" })
+}
+
+test "a model id reads as its family and version" {
+    assert model_label("claude-opus-5-5") == "Opus 5.5" && model_label("claude-haiku-4-5-20251001") == "Haiku 4.5" && model_label("sonnet") == "Sonnet" && model_label("") == "Default model"
+    assert model_label("claude-opus-5-6@xhigh") == "Opus 5.6 · Extra High" && model_label("codex:gpt-6.3-astra") == "gpt-6.3-astra"
+}
+
+test "a window lists the worktrees beside its folder, with the folder's branch and changes" {
+    let a = App.new("/r/p", "s")
+    let out = "branch\tmain\nhere\t3\t5\t 2 files changed, 7 insertions(+), 4 deletions(-)\nhead\tmain\nhead\tfinal/fix\ntree\t/r/p\tmain\t0\t0\t0\t\ntree\t/r/p.worktrees/fix\tfinal/fix\t1\t1\t0\t\ntree\t/else/where\tx\t0\t0\t0\t\n"
+    assert a.take_scan(out)
+    assert a.branch == "main" && a.changes == "3 files +12 −4" && a.branches == ["main", "final/fix"]
+    assert a.trees == [Tree { path: "/r/p.worktrees/fix", branch: "final/fix", changes: "1 file", merged: true }]
+    assert !a.take_scan(out)
+    assert changes_note("0", "9", "") == ""
+}
+
+test "recent folders keep the newest first, once each" {
+    let list = remember_project(["/a", "/b", "/c"], "/b")
+    assert list == ["/b", "/a", "/c"]
+    let many: Vec<str> = []
+    for i in 0..20u64 { many.push("/p$i") }
+    assert remember_project(many, "/new").len() == PROJECTS
+}
+
+test "a new chat works in the folder, a new worktree or one there is" {
+    let a = App.new("/r/p", "s")
+    a.repo = "/r/p"
+    a.trees = [Tree { path: "/r/p.worktrees/fix", branch: "final/fix" }]
+    assert a.place_label() == "Local"
+    a.place("+")
+    assert !a.worktree && a.place_label() == "Local"
+    a.born = true
+    a.place("+")
+    assert a.worktree && a.place_label() == "New worktree"
+    a.place("/r/p.worktrees/fix")
+    assert a.chats[0].cwd == "/r/p.worktrees/fix" && a.place_label() == "final/fix"
+    // A chat set to a worktree there is sends in it, not in a new one.
+    a.chats[0].draft.set("go")
+    a.send()
+    assert !a.making_tree && a.chats[0].busy
+    a.place("")
+    assert a.chats[0].cwd == "/r/p.worktrees/fix"
+}
+
+test "a repository with no commit makes no worktree" {
+    let a = App.new("/r/p", "s")
+    a.repo = "/r/p"
+    a.worktree = true
+    a.chats[0].draft.set("go")
+    a.send()
+    assert !a.making_tree && a.chats[0].busy
+}
+
+test "putting away the last chat of a worktree removes it" {
+    let a = App.new("/r/p", "s")
+    let w = Chat.new("w1", "/r/p.worktrees/fix")
+    w.items.push(Item { kind: .User, text: "fix" })
+    let v = Chat.new("w2", "/r/p.worktrees/fix")
+    v.items.push(Item { kind: .User, text: "more" })
+    a.chats = [w, v, Chat.new("n", "/r/p")]
+    a.archive(0)
+    assert a.pruning is .None
+    a.archive(1)
+    assert a.pruning == .Some("/r/p.worktrees/fix")
+}
+
+test "a model picked mid-chat applies from the next message on" {
+    let a = App.new("/w", "s")
+    a.chats[0].items.push(Item { kind: .User, text: "hi" })
+    a.chats[0].model = "claude-opus-5-5"
+    assert a.model_name(0) == "Opus 5.5"
+    a.pick_model("haiku")
+    assert a.chats[0].pick == "haiku" && a.last_pick == "haiku" && a.model_name(0) == "Haiku"
+    assert a.outbox.len() == 1 && a.outbox[0].starts_with("pick\t${a.chats[0].id}\t/w")
+    a.pick_model("haiku")
+    assert a.outbox.len() == 1
+    // The server sets the model just before the message, not during the turn.
+    let s = Chat.new("c", "/w")
+    s.pick = "haiku"
+    s.switched = true
+    let _ = s.ask("next", [], [])
+    assert s.outbox.len() == 2 && s.outbox[0].contains("\"subtype\":\"set_model\",\"model\":\"haiku\"") && s.outbox[1].contains("\"type\":\"user\"")
+    assert !s.switched
+    let _ = s.ask("again", [], [])
+    assert s.outbox.len() == 3
+}
+
+test "the server's model list replaces the one the window starts with" {
+    let a = App.new("/w", "s")
+    a.pick_model("fable")
+    assert a.model_name(0) == "Fable"
+    a.receive(models_record([Model { series: "", name: "Default", about: "d" }, Model { series: "fable", name: "Fable 5.2", about: "f" }, Model { series: "claude-opus-4-8", name: "Opus 4.8", about: "o", older: true }]))
+    assert a.models.len() == 3 && !a.models[1].older && a.models[2].older && a.model_name(0) == "Fable 5.2" && a.chats.len() == 1
+}
+
+test "a fresh chat's pick goes with its first message" {
+    let a = App.new("/w", "s")
+    a.pick_model("sonnet")
+    assert a.outbox.is_empty() && a.chats[0].pick == "sonnet"
+}
+
+test "the context's parts add up to it, the prompt first" {
+    let s = Chat.new("c1", "/w")
+    assert s.context_parts().is_empty() && s.heaviest(3).is_empty()
+    s.apply_record(record("user", "x".repeat(400)))
+    s.apply(Event.Context { tokens: 5100 })
+    s.apply(Event.Text { text: "y".repeat(400) })
+    s.apply(Event.ToolUse { id: "t", description: "Read it", command: "cat f" })
+    s.apply(Event.ToolResult { id: "t", output: "z".repeat(8000), failed: false })
+    s.apply(Event.Context { tokens: 7400 })
+    let parts = s.context_parts()
+    // The first reading less the first message (100 tokens) is the prompt and tool.
+    assert parts[0] == Share { label: "System prompt and tool", tokens: 5000 }
+    let sum: u64 = 0
+    for p in parts { sum += p.tokens }
+    assert sum == 7400 && parts.len() == 5 && parts[4].label == "Command output"
+    let top = s.heaviest(2)
+    assert top.len() == 2 && top[0].label == "Read it" && top[0].note == "Command" && top[1].note == "Message"
+}
+
+test "an unsent draft marks its chat, and a new chat left with one is listed by it" {
+    let a = App.new("/w", "s")
+    a.receive("old\t${record("user", "earlier")}")
+    a.chats[0].busy = false
+    assert a.chats[0].status() == Status.Idle
+    a.chats[0].draft.set("not yet")
+    assert a.chats[0].status() == Status.Draft
+    a.chats[1].draft.set("plan the trip\nwith details")
+    assert a.current == 1 && !a.listed(1)
+    a.select(0)
+    assert a.listed(1) && a.chats[1].label() == name_of("plan the trip\nwith details") && a.chats[1].status() == Status.Draft
+    a.chats[1].draft.set("  ")
+    assert !a.listed(1)
+}
+
+test "a draft and a chat just sent are named as the model will name them" {
+    let a = App.new("/w", "s")
+    let c = a.current
+    a.chats[c].draft.set("fix: the build of the app please")
+    assert a.chats[c].label() == name_of("fix: the build of the app please")
+    a.chats[c].draft.set("")
+    a.chats[c].images.push("/h/.final/images/a.png")
+    assert a.chats[c].label() == "Image"
+    a.chats[c].images.clear()
+    a.chats[c].draft.set("fix the build")
+    a.send()
+    // Before the server's echo the chat already has its name.
+    assert a.chats[c].items.is_empty() && a.chats[c].title() == name_of("fix the build")
+}
+
+test "a turn that took in a queued message still says how long it worked" {
+    let s = Chat.new("c1", "/w")
+    s.apply_record(s.ask("go", [], []))
+    s.apply(Event.Taken { count: 1 })
+    s.apply(Event.ToolUse { id: "t1", description: "List files", command: "ls" })
+    s.apply_record(s.ask("and this", [], []))
+    s.apply(Event.Taken { count: 1 })
+    assert s.queue.is_empty() && s.items[2].text == "and this"
+    s.apply(Event.Text { text: "Both done." })
+    s.apply(Event.Done { cost: 0.1, ms: 5000, tokens: 2000, cached: 0, window: 0, failed: false, detail: "" })
+    assert s.items[s.items.len() - 1].text == "Worked for 5s"
+}
+
+test "a failed turn says its error once, and leaves the meter blank when it used nothing" {
+    let s = Chat.new("c1", "/w")
+    s.apply_record(s.ask("go", [], []))
+    s.apply(Event.Text { text: "Failed to authenticate." })
+    s.apply(Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: true, detail: "Failed to authenticate." })
+    assert s.items.len() == 2 && s.items[1].kind == Kind.Error && s.meter.line() == ""
+}
+
+test "a command the person stopped did not fail" {
+    let s = Chat.new("c1", "/w")
+    s.apply_record(s.ask("go", [], []))
+    s.apply(Event.ToolUse { id: "t1", description: "", command: "sleep 60" })
+    s.apply_record(s.interrupt())
+    s.apply(Event.ToolResult { id: "t1", output: "interrupted", failed: true })
+    assert s.items[1].done && !s.items[1].failed
+}
+
+test "a message queued before the first one's echo waits for its own" {
+    let c = Chat.new("c", "/w")
+    c.apply_record(c.ask("first", [], []))
+    c.apply_record(c.ask("second", [], []))
+    assert c.queue.len() == 1 && c.items.len() == 1
+    // The echo of the first takes in nothing queued.
+    c.apply_record("took\t1")
+    assert c.queue.len() == 1 && c.items.len() == 1
+    c.apply(Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: false, detail: "" })
+    assert c.busy
+    c.apply_record("took\t1")
+    assert c.queue.is_empty() && c.items[1].text == "second" && c.busy
+    c.apply(Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: false, detail: "" })
+    assert !c.busy
+}
+
+test "messages queued when a turn fails stay, and go before the next one" {
+    let c = Chat.new("c", "/w")
+    c.apply_record(c.ask("first", [], []))
+    c.apply_record(c.ask("second", [], []))
+    c.apply_record(records("fail", ["Claude Code stopped.", "boom"]))
+    assert !c.busy && c.queue.len() == 1 && c.items[1].detail == "boom"
+    let rec = c.ask("third", [], [])
+    assert rec.starts_with("queued\t")
+    c.apply_record(rec)
+    c.apply_record("took\t1")
+    c.apply_record("took\t1")
+    assert c.items[2].text == "second" && c.items[3].text == "third" && c.queue.is_empty()
+}
+
+test "a turn cut off with its Claude Code ends stopped" {
+    let c = Chat.new("c", "/w")
+    c.apply_record(c.ask("go", [], []))
+    c.apply_record(c.interrupt())
+    c.apply_record("stopped\t")
+    assert !c.busy && !c.stopping && c.items[1].kind == Kind.Notice && c.items[1].text == "Stopped"
+    assert c.ask("again", [], []).starts_with("user\t")
+}
+
+test "the meter adds up every turn, across Claude Code processes" {
+    let c = Chat.new("c", "/w")
+    c.apply(Event.Done { cost: 0.5, ms: 1000, tokens: 300, cached: 100, window: 1000000, failed: false, detail: "" })
+    c.apply(Event.Done { cost: 0.25, ms: 2000, tokens: 100, cached: 100, window: 0, failed: false, detail: "" })
+    assert c.meter.cost == 0.75 && c.meter.tokens == 400 && c.meter.cached == 200 && c.meter.ms == 3000 && c.meter.window == 1000000
+}
+
+test "a session Claude Code cannot resume is let go" {
+    let c = Chat.new("c", "/w")
+    c.apply(Event.Init { model: "m", session: "s1" })
+    c.apply(Event.Lost)
+    assert c.session == ""
+}
+
+test "a chat keeps when it was last active, and comes back from the archive" {
+    let c = Chat.new("c", "/p")
+    c.apply_record("at\t1234")
+    assert c.active == 1234
+    c.apply_record(record("archive", "yes"))
+    assert c.archived
+    c.apply_record(record("archive", "no"))
+    assert !c.archived
+    assert lively(record("user", "hi")) && lively("stopped\t") && lively(record("fail", "x"))
+    assert !lively(record("name", "x")) && !lively("at\t1") && !lively(record("archive", "yes"))
+    let (back, _) = Chat.from_log("c", "cwd\t/p\n${record("user", "hi")}\nat\t99\n") ?? { assert false; return }
+    assert back.active == 99
+}

@@ -1,0 +1,2355 @@
+namespace final
+
+/// Height of the title strip, centered on the traffic lights: the lights, the sidebar toggle and
+/// the chat's title. The sidebar's rows and the chat card start `INSET` under it.
+pub const HEADER_H: f32 = 30.0
+
+/// Where the traffic lights end, for what sits beside them when the sidebar is closed.
+pub const LIGHTS_W: f32 = 78.0
+
+/// The chat list's narrowest and widest.
+pub const SIDEBAR_MIN: f32 = 200.0
+pub const SIDEBAR_MAX: f32 = 440.0
+
+/// How far from its end the transcript is before the jump-to-latest button shows.
+pub const JUMP_AFTER: f32 = 160.0
+
+/// Height of a scroll edge's fade: 16 rows of cells, one a level.
+pub const FADE_H: f32 = 16.0
+
+/// Whether `part` is in what the chat's messages or replies say, ASCII case folded (the chat
+/// search, past titles).
+pub fn Chat.says(c: Chat, part: str) -> bool {
+    for it in c.items { if (it.kind == Kind.User || it.kind == Kind.Assistant) && contains_folded(it.text, part) { return true } }
+    false
+}
+
+/// The widest a message from the person gets.
+pub const BUBBLE_W: f32 = 560.0
+
+/// A message from the person longer than this many lines shows folded.
+pub const LONG_MESSAGE: u64 = 14
+
+/// How long a copy's check mark shows, in nanoseconds.
+pub const COPIED_FOR: i64 = 1500000000
+
+priv fn draw(_id: Win, a: App, mut v: ui.View<Msg>) {
+    let t = Theme { still: a.still, ..(if a.dark { Theme.dark() } else { Theme.light() }) }
+    let s = a.chats[a.current]
+    keys(mut v, a)
+    let root = v.style(ui.Style { bg: .Some(t.surface) })
+    v.stack("root", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
+        // Declared first, so the open list's own panel lies over it.
+        catcher(mut v, a)
+        v.row("panes", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if a.sidebar_open { sidebar(mut v, a, t) }
+            chat(mut v, a, s, t)
+            review_room(mut v, a, t)
+        }
+        if a.review_shown() { review(mut v, a, t) }
+        if a.sidebar_open { resizer(mut v, a) }
+    }
+}
+
+priv fn keys(mut v: ui.View<Msg>, a: App) {
+    let cmd = ui.Mods { cmd: true }
+    // Away from the composer, and while a list is open, Enter presses what Tab moved to, as Space does.
+    let list = a.picking || a.placing || a.choosing
+    let mentions = mention_rows(a)
+    if a.composing && !list && !mentions.is_empty() {
+        // The @ list takes Enter and Escape while it is open.
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Mention { path: "" })
+        v.key(ui.KeyIn.Tab, ui.Mods {}, Msg.Mention { path: "" })
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Unmention)
+    } else {
+        if a.composing && !list { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Send) }
+        v.key(ui.KeyIn.Escape, ui.Mods {}, if list || a.weighing || a.peek is .Some(_) { Msg.CloseModels } else if a.in_search { Msg.Unfind } else if a.review_shown() { Msg.ToggleChanges } else { Msg.Stop })
+    }
+    if a.in_search && !a.choosing && !a.search.trim().is_empty() {
+        // Enter opens the first chat found.
+        let i = a.chats.len()
+        while i > 0 {
+            i -= 1
+            if a.listed(i) {
+                v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Select { ix: i })
+                break
+            }
+        }
+    }
+    v.key(ui.KeyIn.Char { ch: 'o' }, cmd, Msg.Browse)
+    v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true, shift: true }, Msg.Look { place: "" })
+    v.key(ui.KeyIn.Char { ch: 'n' }, cmd, Msg.NewChat)
+    v.key(ui.KeyIn.Char { ch: 'b' }, cmd, Msg.ToggleSidebar)
+    v.key(ui.KeyIn.Char { ch: 'k' }, cmd, Msg.Find)
+    v.key(ui.KeyIn.Char { ch: 'd' }, cmd, Msg.ToggleChanges)
+    v.key(ui.KeyIn.Char { ch: '[' }, cmd, Msg.Step { up: true })
+    v.key(ui.KeyIn.Char { ch: ']' }, cmd, Msg.Step { up: false })
+    v.key(ui.KeyIn.Down, cmd, Msg.Jump)
+    // ⌘V pastes into the draft (an image attaches), focused or not; the search field keeps its own.
+    if !a.clip_text { v.key(ui.KeyIn.Char { ch: 'v' }, cmd, Msg.Paste) } else if !a.in_search && !a.in_rename { v.key(ui.KeyIn.Char { ch: 'v' }, cmd, Msg.PasteText) }
+}
+
+/// A chip in the composer's toolbar: an SF Symbol and a word, muted, filled on hover; one that
+/// opens a list (`list` is whether it is open) ends in the pop-up glyph and keeps the pressed
+/// fill while its list is open, so the list reads as its own.
+priv fn chip(mut v: ui.View<Msg>, key: str, symbol: str, label: str, list: Option<bool>, move msg: Option<Msg>, t: Theme) {
+    let live = msg is .Some(_)
+    let open = if list is .Some(o) { o } else { false }
+    let box = v.style(ui.Style { bg: if open { .Some(t.selected) } else { .None }, hover_bg: .Some(if open { t.selected } else if live { t.accent } else { t.body_clear }), pressed_bg: .Some(if live { t.selected } else { t.body_clear }), pad: ui.Insets { left: 8.0, top: 0.0, right: 9.0, bottom: 0.0 } })
+    let ink_at = if open { t.fg } else { t.muted }
+    let lit_ink = if live { t.fg } else { t.muted }
+    let font = ui.Font.sized(TEXT_SM, SANS)
+    let word = v.style(ui.Style { font, color: .Some(ink_at), hover_color: .Some(lit_ink), inherit_hover: true })
+    v.row(key, ui.Box { style: box, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+        // Notched into the composer's paper; its word to the whole point, so the chip's width and
+        // the marks after it stay on whole points.
+        notch_marks(mut v, t.input, ui.Color.clear())
+        if move msg is .Some(m) { v.on_click(move m) }
+        v.describe(if live { 0u8 } else { ui.DISABLED }, label)
+        mark_glyph(mut v, "icon", symbol, 14.0, 12.0, 1u8, ink_at, lit_ink)
+        v.text_box("label", label, .Fixed { pt: std.f32.ceil(v.measure_text(label, font)) }, .Hug, word)
+        if list is .Some(_) { mark_glyph(mut v, "chevron", "chevron.up.chevron.down", 10.0, 9.0, 1u8, ink_at, lit_ink) }
+    }
+}
+
+
+/// The chat list's padding on each side, its rows', and the composer column's sides.
+pub const SIDE_PAD: f32 = 8.0
+pub const ROW_PAD: f32 = 10.0
+pub const COMPOSER_SIDE: f32 = 24.0
+
+/// A chat's status at the end of its row.
+priv fn status_mark(mut v: ui.View<Msg>, st: Status, now: i64, t: Theme) {
+    match st {
+        Status.Working => spinner(mut v, "status", 2.0, t.working, t.still),
+        Status.Unread => bitmap(mut v, "status", GLYPH_DOT, t.done),
+        Status.Failed => bitmap(mut v, "status", GLYPH_FAILED, t.destructive),
+        Status.Draft => v.system_symbol_styled("status", "pencil", 12.0, 10.0, 1u8, .StyleInk, v.style(ui.Style { color: .Some(t.muted) })),
+        Status.Idle => (),
+    }
+}
+
+/// A top or bottom fade over a scroll view `w` wide, shown when content runs past its edge: the
+/// view's own color dithered from solid at the edge to nothing.
+priv fn fades(mut v: ui.View<Msg>, s: Scrolled, w: f32, solid: ui.Color) {
+    if s.most <= 0.0 { return }
+    let top = v.style(ui.Style { opacity: if s.y > 1.0 { 1.0 } else { 0.0 } })
+    let bottom = v.style(ui.Style { opacity: if s.y < s.most - 1.0 { 1.0 } else { 0.0 } })
+    // In from the sides by a notch, so a fade never paints over a card's stepped corner.
+    let inset = NOTCH * CELL
+    v.col("fades", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween, pad: ui.Insets { left: inset, right: inset } }) { mut v =>
+        v.col("top", ui.Box { style: top, w: .Fill }) { mut v => fade_edge(mut v, "dither", w - inset * 2.0, FADE_H, solid, true) }
+        v.col("bottom", ui.Box { style: bottom, w: .Fill }) { mut v => fade_edge(mut v, "dither", w - inset * 2.0, FADE_H, solid, false) }
+    }
+}
+
+priv fn sidebar(mut v: ui.View<Msg>, a: App, t: Theme) {
+    let pane = v.style(ui.Style { bg: .Some(t.surface) })
+    let row_pad = ui.Insets { left: ROW_PAD, top: 0.0, right: ROW_PAD, bottom: 0.0 }
+    // A row keeps its fill while the pointer is on its archive button (`inherit_hover`).
+    let row = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected), inherit_hover: true })
+    // Picked, a row's fill is a checkerboard of `grain` drawn under its line, as a chat's.
+    let picked = v.style(ui.Style {})
+    let row_w = a.sidebar_w - SIDE_PAD * 2.0
+    let label = ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg)
+    let glyph = v.style(ui.Style { color: .Some(t.muted) })
+    let none = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: ROW_PAD, right: ROW_PAD } })
+    let w = a.sidebar_w
+    v.col("side", ui.Box { style: pane, w: .Fixed { pt: w }, h: .Fill, gap: INSET }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, align: .Center, justify: .End, pad: ui.Insets { right: 10.0 } }) { mut v =>
+            button(mut v, "toggle", "sidebar.left", "Hide sidebar", .Ghost, .Icon, .Some(Msg.ToggleSidebar), t)
+        }
+        v.stack("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("content", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        // The window's folder: a click lists the folders opened before and Open Folder.
+        v.col("project", ui.Box { w: .Fill, pad: ui.Insets { left: SIDE_PAD, right: SIDE_PAD, bottom: 2.0 } }) { mut v =>
+            v.stack("row", ui.Box { style: if a.choosing { picked } else { row }, w: .Fill, h: .Fixed { pt: 32.0 } }) { mut v =>
+                notch_marks(mut v, t.surface, ui.Color.clear())
+                v.on_click(Msg.ToggleProjects)
+                v.describe(0u8, "Project: ${place_name(a.cwd)}")
+                if a.choosing { dithered_notched(mut v, "fill", row_w, 32.0, 0.5, t.grain, t.surface) }
+                v.row("line", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center, pad: row_pad }) { mut v =>
+                    v.system_symbol_styled("icon", if remote_of(a.cwd) is .Some(_) { "server.rack" } else { "folder" }, 16.0, 13.0, 1u8, .StyleInk, glyph)
+                    v.text("label", ellipsize(mut v, place_name(a.cwd), ui.Font.sized(TEXT_MD, SANS_MEDIUM), w - SIDE_PAD * 2.0 - ROW_PAD * 2.0 - 16.0 - 12.0 - 9.0 * 3.0), label)
+                    v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                    mark_glyph(mut v, "chevron", "chevron.up.chevron.down", 12.0, 10.0, 1u8, t.muted, t.muted)
+                }
+            }
+        }
+        v.col("new", ui.Box { w: .Fill, pad: ui.Insets { left: SIDE_PAD, right: SIDE_PAD } }) { mut v =>
+            let fresh = a.chats[a.current].items.is_empty() && !a.chats[a.current].busy
+            v.stack("row", ui.Box { style: if fresh { picked } else { row }, w: .Fill, h: .Fixed { pt: 32.0 } }) { mut v =>
+                notch_marks(mut v, t.surface, ui.Color.clear())
+                v.on_click(Msg.NewChat)
+                v.describe(0u8, "New chat")
+                if fresh { dithered_notched(mut v, "fill", row_w, 32.0, 0.5, t.grain, t.surface) }
+                v.row("line", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center, pad: row_pad }) { mut v =>
+                    v.system_symbol_styled("icon", "square.and.pencil", 16.0, 13.0, 1u8, .StyleInk, glyph)
+                    v.text("label", "New chat", label)
+                    v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                    kbd(mut v, "keys", "⌘N", t)
+                }
+            }
+        }
+        let kept: u64 = 0
+        let found = false
+        for i in 0..a.chats.len() {
+            if a.kept(i) { kept += 1 }
+            if a.listed(i) { found = true }
+        }
+        let shown = kept > 6 || !a.search.is_empty() || a.finding
+        if shown {
+            v.col("find", ui.Box { w: .Fill, pad: ui.Insets { left: SIDE_PAD, top: 6.0, right: SIDE_PAD } }) { mut v =>
+                search_field(mut v, "box", "Search chats", a.search, .Some(Msg.Search { text: "" }), t, { move text => Msg.Search { text } })
+            }
+        }
+        v.stack("lists", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.scroll("threads", ui.Box { w: .Fill, h: .Fill, gap: 1.0, pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: SIDE_PAD, bottom: 12.0 } }) { mut v =>
+                // The label names a list that is there: with no chats the empty chat speaks alone.
+                if kept > 0 || !a.search.trim().is_empty() { section_label(mut v, "folder", "", "Chats", a.sidebar_w - SIDE_PAD * 2.0, ui.Insets { left: 10.0, top: 14.0, right: 10.0, bottom: 6.0 }, t) }
+                if !found && !a.search.trim().is_empty() { v.text("none", "Nothing by that name.", none) }
+                let n = a.chats.len()
+                for k in 0..n { if a.listed(n - 1 - k) { chat_row(mut v, a, n - 1 - k, t) } }
+                // What was archived waits at the foot, behind a section of its own; a search
+                // looks there too.
+                let stored: u64 = 0
+                for i in 0..n { if a.stored(i) { stored += 1 } }
+                if stored > 0 {
+                    let open = a.archive_open()
+                    let shelf = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected), pad: ui.Insets { left: 10.0, right: 10.0 } })
+                    let count_ink = ink(mut v, TEXT_XS, SANS_TABULAR, t.muted)
+                    v.col("shelf", ui.Box { w: .Fill, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                        v.row("archived", ui.Box { style: shelf, w: .Fill, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center }) { mut v =>
+                            notch_marks(mut v, t.surface, ui.Color.clear())
+                            v.on_click(Msg.ToggleArchived)
+                            v.describe(0u8, if open { "Hide archived chats" } else { "Show archived chats" })
+                            section_label(mut v, "label", "", "Archived", 0.0, ui.Insets.unset(), t)
+                            v.text("count", "$stored", count_ink)
+                            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                            mark_glyph(mut v, "chevron", if open { "chevron.down" } else { "chevron.right" }, 10.0, 9.0, 1u8, t.muted, t.fg)
+                        }
+                    }
+                    if open { for k in 0..n { if a.stored(n - 1 - k) { chat_row(mut v, a, n - 1 - k, t) } } }
+                }
+            }
+            fades(mut v, a.threads, a.sidebar_w, t.surface)
+            scroller(mut v, "scroller", a.threads, t.thumb, { e => .Some(Msg.ScrollDrag { pane: 1, kind: e.kind, dy: e.y - e.start_y }) })
+        }
+        }
+        if a.choosing { project_list(mut v, a, t) }
+        }
+    }
+}
+
+/// A chat's row in the list: a worktree's glyph, the title (a field while it is renamed), a
+/// worktree's changes in short, and at the end a slot of its own for the chat's status, or at
+/// rest the time since it was last active, swapped on hover for the archive button (an archived
+/// chat's: unarchive, as a click on its row).
+priv fn chat_row(mut v: ui.View<Msg>, a: App, i: u64, t: Theme) {
+    let row_pad = ui.Insets { left: ROW_PAD, top: 0.0, right: ROW_PAD, bottom: 0.0 }
+    // A row keeps its fill while the pointer is on its archive button (`inherit_hover`).
+    let row = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected), inherit_hover: true })
+    // The picked chat's fill is a checkerboard of `grain`, drawn under its line.
+    let picked = v.style(ui.Style {})
+    let editing_box = v.style(ui.Style { bg: .Some(t.input), border: .Some(t.hairline_hover), border_w: HAIRLINE })
+    let title = v.style(ui.Style { font: ui.Font.sized(TEXT_MD, SANS), color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
+    let title_on = ink(mut v, TEXT_MD, SANS, t.fg)
+    let changes_ink = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let when_ink = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let c = a.chats[i]
+    let on = i == a.current
+    let editing = a.renaming == .Some(i)
+    let branch = c.branch()
+    let st = if on && c.status() == Status.Draft { Status.Idle } else { c.status() }
+    // The row's inner width: the list's and the row's padding off; the title runs to the end.
+    let room = a.sidebar_w - SIDE_PAD * 2.0 - ROW_PAD * 2.0
+    v.col_ix(i, ui.Box { w: .Fill }) { mut v =>
+        v.stack("row", ui.Box { style: if editing { editing_box } else if on { picked } else { row }, w: .Fill, h: .Fixed { pt: 30.0 } }) { mut v =>
+            notch_marks(mut v, t.surface, if editing { t.hairline_hover } else { ui.Color.clear() })
+            if on && !editing {
+                dithered_notched(mut v, "fill", a.sidebar_w - SIDE_PAD * 2.0, 30.0, 0.5, t.grain, t.surface)
+            }
+            if !editing {
+                v.on_click(if c.archived { Msg.Unarchive { ix: i } } else { Msg.Select { ix: i } })
+                v.describe(0u8, if c.archived { "Unarchive ${c.label()}" } else { c.label() })
+            }
+            v.row("line", ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center, pad: if editing { ui.Insets { left: ROW_PAD - 1.0, right: ROW_PAD - 1.0 } } else { row_pad } }) { mut v =>
+                if !branch.is_empty() {
+                    // A worktree's state: merged in green, uncommitted changes in full ink.
+                    let tree = a.tree(c.cwd) ?? Tree { path: "", branch: "" }
+                    let mark = v.style(ui.Style { color: .Some(if tree.merged { t.done } else if !tree.changes.is_empty() { t.fg } else { t.muted }) })
+                    v.system_symbol_styled("branch", if tree.merged { "arrow.triangle.merge" } else { "arrow.triangle.branch" }, 13.0, 11.0, 1u8, .StyleInk, mark)
+                }
+                if editing {
+                    let field = v.style(ui.Style { bg: .Some(t.input_clear), font: ui.Font.sized(TEXT_MD, SANS), color: .Some(t.fg), caret_ink: .Some(t.primary), pad: ui.Insets { left: 0.0, right: 0.0 } })
+                    v.field("rename", "Chat title", a.rename_text, ui.FieldSpec { h: .Fixed { pt: 24.0 }, style: field }, { move text => Msg.RenameText { text } })
+                    // Enter keeps what is typed, Escape leaves the title as it was.
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.RenameDone { keep: true })
+                    v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.RenameDone { keep: false })
+                    return
+                }
+                // A worktree's changes in short, at the row's end when the title still has room.
+                let changes = if branch.is_empty() { "" } else { (a.tree(c.cwd) ?? Tree { path: "", branch: "" }).changes.clone() }
+                // The end keeps its own room for the status or the time, or the archive button on
+                // hover, so the title is never under it whatever state the row is in.
+                let idle = st == Status.Idle
+                let when = if idle && c.active > 0 && !c.items.is_empty() { ago(c.active, a.now) } else { "" }
+                let slot_w = if when.is_empty() { 22.0 } else { std.f32.max(22.0, v.measure_text(when, ui.Font.sized(TEXT_SM, SANS_TABULAR))) }
+                let slot = !idle || !c.items.is_empty()
+                // The title's room: the glyph, the slot and the gaps before them off.
+                let left = room - (if branch.is_empty() { 0.0 } else { 13.0 + 7.0 }) - (if slot { 7.0 + slot_w + 7.0 } else { 0.0 })
+                let note_w = if changes.is_empty() { 0.0 } else { v.measure_text(changes, ui.Font.sized(TEXT_SM, SANS_TABULAR)) + 7.0 }
+                let noted = note_w > 0.0 && left - note_w - (if slot { 0.0 } else { 7.0 }) >= CHANGES_ROOM
+                let fits = left - (if noted { note_w + (if slot { 0.0 } else { 7.0 }) } else { 0.0 })
+                v.text("title", ellipsize(mut v, c.label(), ui.Font.sized(TEXT_MD, SANS), fits), if on { title_on } else { title })
+                if slot || noted { v.row("gap", ui.Box { w: .Fill }) { mut _v => } }
+                if noted { v.text("changes", changes, changes_ink) }
+                if slot {
+                    v.stack("mark", ui.Box { w: .Fixed { pt: slot_w }, h: .Fixed { pt: 22.0 } }) { mut v =>
+                        let calm = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(if c.items.is_empty() { 1.0 } else { 0.0 }), inherit_hover: true })
+                        v.row("status", ui.Box { style: calm, w: .Fill, h: .Fill, align: .Center, justify: if when.is_empty() { .Center } else { .End } }) { mut v =>
+                            if when.is_empty() { status_mark(mut v, st, a.now, t) } else { v.text("when", when, when_ink) }
+                        }
+                        if !c.items.is_empty() {
+                            let shy = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+                            v.row("archive", ui.Box { style: shy, w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                                if c.archived { button(mut v, "button", "arrow.uturn.backward", "Unarchive chat", .Ghost, .IconSm, .Some(Msg.Unarchive { ix: i }), t) }
+                                else { button(mut v, "button", "archivebox", "Archive chat", .Ghost, .IconSm, .Some(Msg.Archive { ix: i }), t) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A double click on a chat's row edits its title there.
+        if !editing && !c.archived && !c.items.is_empty() {
+            v.on_input({ move e =>
+                if e.kind is ui.InputKind.Down { clicks, .. } && clicks >= 2 { return ui.Reply.Send(Msg.Rename { ix: i }) }
+                ui.Reply.Pass
+            })
+        }
+    }
+}
+
+/// How long ago `at` was (wall ns), as a chat's row says it: now, 5m, 3h, 2d, 3w, 4mo, 2y.
+pub fn ago(at: i64, now: i64) -> str {
+    let s = if now > at { (now - at) / 1000000000 } else { 0 }
+    if s < 60 { return "now" }
+    if s < 3600 { return "${s / 60}m" }
+    if s < 86400 { return "${s / 3600}h" }
+    let d = s / 86400
+    if d < 7 { return "${d}d" }
+    if d < 30 { return "${d / 7}w" }
+    if d < 365 { return "${d / 30}mo" }
+    "${d / 365}y"
+}
+
+/// The least a chat row's title keeps before its worktree's changes give way.
+pub const CHANGES_ROOM: f32 = 90.0
+
+/// The project row's list, open under it: the folders opened before, a check by the window's
+/// own, then Open Folder and Another Machine with their shortcuts.
+priv fn project_list(mut v: ui.View<Msg>, a: App, t: Theme) {
+    let w = a.sidebar_w - SIDE_PAD * 2.0
+    let far = if remote_of(a.cwd) is .Some(r) { r.name() } else { "" }
+    popover(mut v, a, a.chats[a.current], "projects", At.Project, w, t) { mut v =>
+        let inner = w - (MENU_PAD + HAIRLINE) * 2.0
+        if a.machines.open { machine_list(mut v, a.machines, inner, t); return }
+        list_keys(mut v)
+        v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Project) - MENU_PAD * 2.0 }) { mut v =>
+            for i in 0..menu_len(a) {
+                let lit = i == a.menu_ix
+                let r = if i < a.projects.len() {
+                    let p = a.projects[i]
+                    Row { symbol: if remote_of(p) is .Some(_) { "server.rack" } else { "folder" }, name: place_name(p), detail: short_path(p), checked: p == a.cwd, lit }
+                } else if i == a.projects.len() { Row { symbol: "folder.badge.plus", name: "Open Folder…", keys: "⌘O", lit } }
+                else if i + 1 < menu_len(a) { Row { symbol: "folder", name: "Another Folder on $far…", lit } }
+                else { Row { symbol: "server.rack", name: "Another Machine…", keys: "⇧⌘O", lit } }
+                list_row(mut v, i, r, menu_msg(a, i), inner, t)
+            }
+        }
+    }
+}
+
+/// The project list on other machines: the machines, then the folders of the one clicked, each
+/// opening the folders in it, until one is opened as the project.
+priv fn machine_list(mut v: ui.View<Msg>, m: Machines, w: f32, t: Theme) {
+    let note = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: MENU_ROW_PAD, top: 7.0, right: MENU_ROW_PAD, bottom: 7.0 } })
+    let up = above(m.at)
+    find_field(mut v, Find.Machines, if m.at.is_empty() { "Find, or type user@host" } else { "Find, or type a /path" }, m.typed, t)
+    if remote_of(m.at) is .Some(r) {
+        if !m.busy && m.trouble.is_empty() {
+            list_row(mut v, 0, Row { symbol: "folder", name: "Open ${folder_name(m.at)}", detail: short_path(m.at) }, .Some(Msg.Project { path: m.at.clone() }), w, t)
+        }
+        list_row(mut v, 1, Row { symbol: "chevron.left", name: "Back", detail: if up.is_empty() || !m.trouble.is_empty() { "All machines" } else { short_path(up) } }, .Some(Msg.Look { place: if m.trouble.is_empty() { up } else { "" } }), w, t)
+        if m.busy { v.text("wait", ellipsize(mut v, "Connecting to ${r.name()}…", ui.Font.sized(TEXT_SM, SANS), w - MENU_ROW_PAD * 2.0), note) }
+    }
+    // Past a few, the rows scroll inside the panel.
+    let shown = m.shown()
+    if shown.len() > SITES_SHOWN {
+        v.scroll("sites", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H * SITES_SHOWN.to_f64().to_f32() } }) { mut v => site_rows(mut v, m, w, t) }
+    } else if !shown.is_empty() {
+        v.col("sites", ui.Box { w: .Fill }) { mut v => site_rows(mut v, m, w, t) }
+    }
+    if m.busy && m.at.is_empty() { v.text("wait", "Looking for machines…", note) }
+    // What is typed, when it is a place the list does not name.
+    if m.typed_place() is .Some(place) && !shown.any(|i| m.sites[i].name == m.typed.trim()) {
+        list_row(mut v, 2, Row { symbol: "arrow.right", name: if m.at.is_empty() { "Connect to ${m.typed.trim()}" } else { "Go to ${m.typed.trim()}" } }, .Some(Msg.Look { place }), w, t)
+    } else if shown.is_empty() && !m.sites.is_empty() { v.text("none", "Nothing by that name.", note) }
+    if !m.trouble.is_empty() && m.typed.is_empty() {
+        // Why the machine did not answer, as an alert across the panel's row.
+        v.col("trouble", ui.Box { w: .Fill, pad: ui.Insets { bottom: 2.0 } }) { mut v =>
+            alert(mut v, "alert", .Destructive, t) { mut v => let _ = alert_title(mut v, "title", m.trouble, alert_room(w), Cut {}, t) }
+        }
+        // Terminal can ask for what this connection could not: a password, or trust in a new machine.
+        if !m.at.is_empty() { list_row(mut v, 3, Row { symbol: "terminal", name: "Connect in Terminal", detail: "To enter a password or trust it" }, .Some(Msg.Terminal { place: m.at.clone(), login: false }), w, t) }
+        else if m.boat_out { list_row(mut v, 3, Row { symbol: "person.crop.circle", name: "Sign In to Boat", detail: "In Terminal" }, .Some(Msg.Terminal { place: "", login: true }), w, t) }
+    }
+}
+
+priv fn site_rows(mut v: ui.View<Msg>, m: Machines, w: f32, t: Theme) {
+    for i in m.shown() {
+        let s = m.sites[i]
+        list_row(mut v, i, Row { symbol: if m.at.is_empty() { "server.rack" } else { "folder" }, name: s.name.clone(), detail: s.about.clone() }, .Some(Msg.Look { place: s.place.clone() }), w, t)
+    }
+}
+
+/// How many machines or folders show before their list scrolls.
+pub const SITES_SHOWN: u64 = 8
+
+/// Where a popover opens: over the composer from its first chip (the place chip, the @ list),
+/// from the model chip, or by the meter at the column's right; or under the sidebar's project row.
+@derive(Copy, Eq)
+priv enum At { Toolbar, Model, Meter, Project }
+
+/// Whether a list is open that a click anywhere else closes (the @ list goes as typing moves on).
+pub fn App.list_open(a: App) -> bool { a.picking || a.placing || a.choosing || a.weighing }
+
+/// Under an open list, the whole window: a click anywhere off the list closes it and does
+/// nothing else, as a menu's does.
+priv fn catcher(mut v: ui.View<Msg>, a: App) {
+    if !a.list_open() { return }
+    v.rect("catch", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: false }), w: .Fill, h: .Fill })
+    v.on_click(Msg.CloseModels)
+    v.decorative()
+}
+
+/// Every list that opens from a control: one raised panel `w` wide at its control (`at`), its
+/// left or right edge on the control's, a small gap off it, notched into the paper under it with a
+/// dithered shadow under its foot, that fades in rising from it and fades out; `body` lays out its
+/// rows, which scroll inside `popover_room`.
+@inline
+priv fn popover(mut v: ui.View<Msg>, a: App, s: Chat, key: str, at: At, w: f32, t: Theme, body: |mut ui.View<Msg>| -> ()) {
+    let panel = v.style(ui.Style {
+        overlay: true,
+        bg: .Some(t.input),
+        border: .Some(t.hairline),
+        border_w: HAIRLINE,
+        pad: ui.Insets.all(MENU_PAD),
+    })
+    let hidden = v.style(ui.Style { opacity: 0.0 })
+    let below = at == At.Project
+    let right = at == At.Meter
+    // A list comes and goes at once, as a menu does: most are opened from the keyboard or
+    // typed into, and a field that fades in from clear loses the focus it was given.
+    v.col(key, ui.Box { w: .Fill, h: .Fill, justify: if below { .Start } else { .End }, align: .Center, pad: if below { ui.Insets { left: SIDE_PAD, top: PROJECT_ROW_H + POPOVER_GAP, right: SIDE_PAD } } else { ui.Insets.unset() } }) { mut v =>
+        // Laid out as the toolbar is (the composer's insets and its own), so the panel's edge is
+        // the control's.
+        // As wide as the composer's column, so the panel's cells land on whole points as its do.
+        v.row("place", ui.Box { w: if below { .Fill } else { .Fixed { pt: column_width(mut v, a) } }, justify: if right { .End } else { .Start }, pad: if below { ui.Insets.unset() } else { ui.Insets { left: if right { 0.0 } else { COMPOSER_SIDE + 16.0 + HAIRLINE }, right: if right { COMPOSER_SIDE } else { 0.0 }, bottom: POPOVER_GAP } } }) { mut v =>
+            if at == At.Model {
+                // An unseen place chip, so the list starts where the model chip does.
+                v.row("ghost", ui.Box { style: hidden, w: .Hug, pad: ui.Insets { right: 4.0 } }) { mut v => place_chip(mut v, a, s, true, t) }
+            }
+            v.col("panel", ui.Box { style: panel, w: if below { .Fill } else { .Fixed { pt: w } } }) { mut v =>
+                // The project list drops over the sidebar's paper; the others rise over the chat card's.
+                notch_marks(mut v, if below { t.surface } else { t.body }, t.hairline)
+                body(mut v)
+                shadow_below(mut v, "shadow", if below { a.sidebar_w - SIDE_PAD * 2.0 } else { w }, MENU_PAD + HAIRLINE, t.shadow)
+            }
+        }
+    }
+}
+
+/// The gap between a popover and its control; the height of the project row it drops from.
+pub const POPOVER_GAP: f32 = 6.0
+pub const PROJECT_ROW_H: f32 = 32.0
+
+/// The tallest a popover gets: a list `POPOVER_MAX` (the meter's breakdown, which is no list,
+/// all it holds), or less where the window has less room (the transcript over the composer, the
+/// sidebar under the project row).
+priv fn popover_room(mut v: ui.View<Msg>, a: App, at: At) -> f32 {
+    let room = if at == At.Project { v.height() - HEADER_H - PROJECT_ROW_H - POPOVER_GAP - 12.0 }
+        else { (if a.transcript.view > 0.0 { a.transcript.view } else { v.height() - 160.0 }) - POPOVER_GAP - 8.0 }
+    std.f32.max(120.0, if at == At.Meter { room } else { std.f32.min(POPOVER_MAX, room) })
+}
+
+/// The tallest a list gets in a tall window, short of an empty chat's title.
+pub const POPOVER_MAX: f32 = 400.0
+
+/// The padding inside a list's panel; its rows round to the panel's radius less it.
+pub const MENU_PAD: f32 = 4.0
+
+/// The house motion, in one place (the Motion section of the final-ui skill says where each
+/// goes). Two curves, both springs without bounce, so they start fast and settle as an ease-out:
+/// `FADE`, what a box the user opened in the transcript fades in on (`ui`'s own fade, kept
+/// here by name for whatever else fades), and `ROOM`, what a slot that makes room grows and
+/// shrinks on (the Changes view's, the cards' over the composer). What goes, goes at once, and
+/// so do lists, typing, sending, streaming and the keyboard's moves. Reduce Motion keeps the
+/// fades and drops the slots' travel.
+pub const FADE: ui.motion.Spring = ui.motion.Spring { duration: 0.2, bounce: 0.0 }
+pub const ROOM: ui.motion.Spring = ui.motion.Spring { duration: 0.28, bounce: 0.0 }
+
+/// The style of a box in the transcript that fades in where it opens (on `ui`'s own fade,
+/// which is `FADE`), without rising: a rise moves on the geometry spring, twice as long, and
+/// what is under it has already landed. Put it on the outermost box that is new: `ui` fades
+/// nothing whose parent is new too. Not on a box with a field that takes the keyboard as it
+/// opens: one clear on its first frame loses that focus.
+priv fn appear(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { fade_enter: true }) }
+
+/// The style of a slot that grows and shrinks to make room (`View.spring_size`), on `ROOM`.
+priv fn room(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { transition: .Curve(ROOM) }) }
+
+/// A row of a list: a leading SF Symbol (or none), its name and a muted detail after it on the
+/// same line, and at its end the shortcut that does the same (`keys`), a value (`end`), a
+/// glyph (`tail`) or a check. `lit` is where Up and Down have moved; a row that is not `live`
+/// is faded and does nothing.
+@derive(Eq, Show)
+priv struct Row {
+    symbol: str = "",
+    name: str,
+    detail: str = "",
+    keys: str = "",
+    end: str = "",
+    tail: str = "",
+    checked: bool = false,
+    lit: bool = false,
+    live: bool = true,
+    /// What of a whole the row is (0..1), shown at its end as a gauge; none below 0.
+    share: f32 = -1.0,
+}
+
+/// A list's rows: their height, their padding, and the gap between their parts.
+pub const ROW_H: f32 = 30.0
+pub const MENU_ROW_PAD: f32 = 10.0
+pub const ROW_GAP: f32 = 8.0
+
+/// What a row's leading glyph takes from its text: the glyph and the gap after it.
+pub const ROW_ICON_W: f32 = 16.0 + ROW_GAP
+
+/// One row of any list, `w` its panel's inside: one line, its name and detail cut to the room
+/// its end leaves; notched, flat `accent` under the pointer, the `grain` checkerboard while `lit`
+/// (where Up and Down are), a click sends `msg`. A row with a `share` shows it as a gauge.
+priv fn list_row(mut v: ui.View<Msg>, i: u64, r: Row, move msg: Option<Msg>, w: f32, t: Theme) {
+    let click = r.live && msg is .Some(_)
+    let style = v.style(ui.Style {
+        hover_bg: if click && !r.lit { .Some(t.accent) } else { .None },
+        pressed_bg: if click { .Some(t.selected) } else { .None },
+        opacity: if r.live { 1.0 } else { 0.5 },
+        inherit_hover: false,
+    })
+    let line = v.style(ui.Style { pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD }, inherit_hover: true })
+    let name_font = ui.Font.sized(TEXT_MD, SANS)
+    let detail_font = ui.Font.sized(TEXT_SM, SANS)
+    let end_font = ui.Font.sized(TEXT_SM, SANS_TABULAR)
+    let lit_ink = if click { t.fg } else { t.muted }
+    // The text's room: the row less its padding, its glyph, the gap before the spacer, and what
+    // its end holds with the gaps before each.
+    let room = w - MENU_ROW_PAD * 2.0 - ROW_GAP - (if r.symbol.is_empty() { 0.0 } else { ROW_ICON_W })
+        - (if r.share >= 0.0 { SHARE_W + ROW_GAP } else { 0.0 })
+        - (if r.keys.is_empty() { 0.0 } else { kbd_width(mut v, r.keys) + ROW_GAP })
+        - (if r.end.is_empty() { 0.0 } else { v.measure_text(r.end, end_font) + ROW_GAP })
+        - (if r.tail.is_empty() { 0.0 } else { 12.0 + ROW_GAP })
+        - (if r.checked { 12.0 + ROW_GAP } else { 0.0 })
+    let name = ellipsize(mut v, r.name, name_font, room)
+    let left = room - v.measure_text(name, name_font) - ROW_GAP
+    // A detail shows only where it can say something; cut to a few letters it says nothing.
+    let detail = if r.detail.is_empty() || left < 48.0 { "" } else { ellipsize(mut v, r.detail, detail_font, left) }
+    v.stack_ix(i, ui.Box { style, w: .Fill, h: .Fixed { pt: ROW_H } }) { mut v =>
+        notch_marks(mut v, t.input, ui.Color.clear())
+        if move msg is .Some(m) { if r.live { v.on_click(move m) } }
+        v.describe(if r.live { 0u8 } else { ui.DISABLED }, r.name)
+        if r.lit { dithered_notched(mut v, "fill", w, ROW_H, 0.5, t.grain, t.input) }
+        v.row("line", ui.Box { style: line, w: .Fill, h: .Fill, gap: ROW_GAP, align: .Center }) { mut v =>
+            if !r.symbol.is_empty() { mark_glyph(mut v, "icon", r.symbol, 16.0, 13.0, 1u8, t.muted, lit_ink) }
+            v.text("label", name, ink(mut v, TEXT_MD, SANS, t.fg))
+            if !detail.is_empty() { v.text("detail", detail, ink(mut v, TEXT_SM, SANS, t.muted)) }
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            if !r.end.is_empty() { v.text("end", r.end, ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)) }
+            if r.share >= 0.0 { gauge(mut v, "share", SHARE_W, FIELD_CELL * 3.0, r.share, t.muted) }
+            if !r.keys.is_empty() { kbd(mut v, "keys", r.keys, t) }
+            if !r.tail.is_empty() { mark_glyph(mut v, "tail", r.tail, 12.0, 10.0, 1u8, t.muted, lit_ink) }
+            if r.checked { mark_glyph(mut v, "check", "checkmark", 12.0, 11.0, 2u8, t.fg, t.fg) }
+        }
+    }
+}
+
+/// The width of a row's share gauge: twenty cells.
+pub const SHARE_W: f32 = FIELD_CELL * 20.0
+
+/// A group's label in a list, the kit's `section_label` set as the sidebar's "Chats" is; `i` is
+/// its place among the list's rows.
+priv fn group_label(mut v: ui.View<Msg>, i: u64, symbol: str, label: str, w: f32, t: Theme) {
+    v.row_at("section", i, ui.Box { w: .Fill }) { mut v => section_label(mut v, "label", symbol, label, w, ui.Insets { left: MENU_ROW_PAD, top: if i == 0 { 6.0 } else { 12.0 }, right: MENU_ROW_PAD, bottom: 4.0 }, t) }
+}
+
+/// Whose list a find field narrows.
+@derive(Copy, Eq)
+priv enum Find { Models, Places, Machines }
+
+/// The kit's `search_field` on top of a list, narrowing it as you type and holding the list's
+/// keys while it has focus (a one-line field would take Up and Down for its caret): Up / Down
+/// move the highlight, Enter takes it, Escape closes; over the model list Tab / Shift-Tab step
+/// the reasoning level.
+priv fn find_field(mut v: ui.View<Msg>, which: Find, hint: str, value: str, t: Theme) {
+    v.col("find", ui.Box { w: .Fill, pad: ui.Insets { bottom: MENU_PAD } }) { mut v =>
+        match which {
+            Find.Models => {
+                search_field(mut v, "box", hint, value, .None, t, { move text => Msg.FindModel { text } })
+                v.on_key(ui.KeyIn.Up, ui.Mods {}, Msg.ModelStep { up: true })
+                v.on_key(ui.KeyIn.Down, ui.Mods {}, Msg.ModelStep { up: false })
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.EnterModel)
+                v.on_key(ui.KeyIn.Tab, ui.Mods {}, Msg.ModelLevel { back: false })
+                v.on_key(ui.KeyIn.Tab, ui.Mods { shift: true }, Msg.ModelLevel { back: true })
+            }
+            Find.Places => {
+                search_field(mut v, "box", hint, value, .None, t, { move text => Msg.FindPlace { text } })
+                v.on_key(ui.KeyIn.Up, ui.Mods {}, Msg.MenuStep { up: true })
+                v.on_key(ui.KeyIn.Down, ui.Mods {}, Msg.MenuStep { up: false })
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.MenuTake)
+            }
+            Find.Machines => {
+                search_field(mut v, "box", hint, value, .None, t, { move text => Msg.TypePlace { text } })
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.EnterPlace)
+            }
+        }
+        v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseModels)
+    }
+}
+
+/// A list's keys while it has no field: Up / Down move its highlight, Enter takes it.
+priv fn list_keys(mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Up, ui.Mods {}, Msg.MenuStep { up: true })
+    v.key(ui.KeyIn.Down, ui.Mods {}, Msg.MenuStep { up: false })
+    v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.MenuTake)
+}
+
+/// How many rows the place or project list holds, whichever is open, for Up and Down.
+pub fn menu_len(a: App) -> u64 {
+    if a.placing { return a.place_rows().len() }
+    a.projects.len() + (if remote_of(a.cwd) is .Some(_) { 3 } else { 2 })
+}
+
+/// What row `i` of the open place or project list does: a place or folder to take, Open Folder,
+/// another folder beside a remote project, another machine; none for a row that cannot be taken.
+pub fn menu_msg(a: App, i: u64) -> Option<Msg> {
+    if a.placing {
+        let rows = a.place_rows()
+        if i < rows.len() && rows[i].live { return .Some(Msg.Place { path: rows[i].path.clone() }) }
+        return .None
+    }
+    let n = menu_len(a)
+    if i < a.projects.len() { .Some(Msg.Project { path: a.projects[i].clone() }) }
+    else if i == a.projects.len() { .Some(Msg.Browse) }
+    else if i + 1 < n { .Some(Msg.Look { place: above(a.cwd) }) }
+    else if i < n { .Some(Msg.Look { place: "" }) }
+    else { .None }
+}
+
+/// The chat list's right edge, dragged to resize it.
+priv fn resizer(mut v: ui.View<Msg>, a: App) {
+    v.col("resize", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: a.sidebar_w - 3.0 } }) { mut v =>
+        v.rect("handle", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fill })
+        v.on_drag({ e => .Some(Msg.Resize { kind: e.kind, dx: e.x - e.start_x }) })
+        v.describe(0u8, "Resize sidebar")
+    }
+}
+
+/// The main pane's width: the window less the chat list and the card's insets.
+priv fn pane_width(mut v: ui.View<Msg>, a: App) -> f32 {
+    v.width() - (if a.sidebar_open { a.sidebar_w } else { INSET }) - INSET
+}
+
+/// The chat card's width: the main pane less the Changes view beside it and the gap between.
+priv fn main_width(mut v: ui.View<Msg>, a: App) -> f32 {
+    let pane = pane_width(mut v, a)
+    let side = if a.review_shown() { review_width(pane) } else { 0.0 }
+    if side > 0.0 { pane - side - INSET } else { pane }
+}
+
+/// The width of the chat card's column (the transcript's and the composer's): as wide as it gets
+/// in the card, less a point when that would center it on a half one, so its cells stay on whole
+/// points.
+priv fn column_width(mut v: ui.View<Msg>, a: App) -> f32 {
+    let inner = main_width(mut v, a) - HAIRLINE * 2.0
+    let widest = std.f32.min(COLUMN_W, inner)
+    let spare = std.f32.floor(inner - widest + 0.5)
+    if spare - std.f32.floor(spare / 2.0) * 2.0 == 1.0 { widest - 1.0 } else { widest }
+}
+
+/// The main pane: the chat inset as a notched card, under the toggle's strip when the list is closed.
+priv fn chat(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    // Square, so nothing it holds needs clipping to it: its notched corners are marks over its fill.
+    let card = v.style(ui.Style { bg: .Some(t.body), border: .Some(t.hairline), border_w: HAIRLINE })
+    v.col("main", ui.Box { w: .Fill, h: .Fill, gap: INSET, pad: ui.Insets { left: if a.sidebar_open { 0.0 } else { INSET }, right: INSET, bottom: INSET } }) { mut v =>
+        header(mut v, a, s, t)
+        v.col("card", ui.Box { style: card, w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.all(HAIRLINE) }) { mut v =>
+            notch_marks(mut v, t.surface, t.hairline)
+            card_body(mut v, a, s, t)
+        }
+    }
+}
+
+priv fn card_body(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    v.stack("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // Its end is known only once it is laid out, so a chat just opened stays blank until
+            // it is (`App.landing`) rather than show its top and jump to its end. (Its content, not the
+            // view: one drawn clear is not found under a point, and is never read back.)
+            let unplaced = v.style(ui.Style { opacity: if (a.transcript.w == 0.0 || a.landing > 0) && !s.items.is_empty() { 0.0 } else { 1.0 } })
+            v.scroll("t-${s.id}", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                // Centered as the composer is, however wide the window: the room past the column
+                // goes to its sides.
+                let pad = ui.Insets { left: 28.0, top: TRANSCRIPT_TOP, right: 28.0, bottom: 28.0 }
+                // A scroll view does not center its content across: a full-width column does.
+                v.col("center", ui.Box { style: unplaced, w: .Fill, align: .Center }) { mut v =>
+                    v.col("column", ui.Box { w: .Fixed { pt: column_width(mut v, a) }, gap: TURN_GAP, pad }) { mut v =>
+                        if s.items.is_empty() && !s.busy { empty(mut v, s, if a.far_failed { "" } else { a.far }, t) }
+                        transcript(mut v, a, s, t)
+                        // Not before the server's echo of the message sent: the line would show
+                        // where that message lands, and jump under it a frame or two later.
+                        let echoed = !s.waiting || (s.items.len() > 0 && s.items[s.items.len() - 1].kind == .User)
+                        if s.busy && !tool_running(s) && echoed { working(mut v, s, a.now, t) }
+                    }
+                }
+            }
+            fades(mut v, a.transcript, main_width(mut v, a) - HAIRLINE * 2.0, t.body)
+            // A list over the transcript's foot hides the jump button rather than lie half over it.
+            let rows = mention_rows(a)
+            let over = a.list_open() || !rows.is_empty()
+            if !over && !a.transcript.at_end() && a.transcript.most - a.transcript.y > JUMP_AFTER { jump(mut v, main_width(mut v, a) - HAIRLINE * 2.0, t) }
+            scroller(mut v, "scroller", a.transcript, t.thumb, { e => .Some(Msg.ScrollDrag { pane: 0, kind: e.kind, dy: e.y - e.start_y }) })
+        if a.picking { model_list(mut v, a, s, t) }
+        if a.weighing && s.meter.context > 0 { context_panel(mut v, a, s, t) }
+        if a.placing && s.items.is_empty() && !s.busy && !a.repo.is_empty() { place_list(mut v, a, s, t) }
+        if !rows.is_empty() && !a.placing && !a.picking { mention_list(mut v, a, rows, t) }
+    }
+    composer(mut v, a, s, t)
+}
+
+/// The title strip over the chat card, the chat list open or closed: the chat's title and its
+/// status, after the button that opens the list beside the traffic lights while it is closed.
+priv fn header(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let title = ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg)
+    let st = if s.status() == Status.Draft { Status.Idle } else { s.status() }
+    // Closed, the button sits right after the lights (the main pane is `INSET` in already).
+    let lead = if a.sidebar_open { HEADER_LEAD } else { LIGHTS_W - INSET }
+    // The strip less its lead, the button and its gap, its end's padding and the status.
+    let room = main_width(mut v, a) - lead - (if a.sidebar_open { 0.0 } else { 28.0 + 8.0 }) - 16.0 - (if st == Status.Idle { 0.0 } else { 12.0 + 8.0 })
+    v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, gap: 8.0, align: .Center, pad: ui.Insets { left: lead, right: 16.0 } }) { mut v =>
+        if !a.sidebar_open { button(mut v, "toggle", "sidebar.left", "Show sidebar", .Ghost, .Icon, .Some(Msg.ToggleSidebar), t) }
+        v.text("title", ellipsize(mut v, s.label(), ui.Font.sized(TEXT_MD, SANS_MEDIUM), room), title)
+        if st != Status.Idle {
+            v.row("status", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v => status_mark(mut v, st, a.now, t) }
+        }
+    }
+}
+
+/// Where the chat's title starts in the strip with the chat list open, from the card's left edge.
+pub const HEADER_LEAD: f32 = 12.0
+
+/// How long since `since` (wall ns), as the header and the working line say it.
+pub fn elapsed(since: i64, now: i64) -> str {
+    if since <= 0 || now <= since { return "0s" }
+    duration(((now - since) / 1000000).to_u64())
+}
+
+/// A new chat: what to do and where, centered where the transcript will be.
+priv fn empty(mut v: ui.View<Msg>, s: Chat, far: str, t: Theme) {
+    let note = ink(mut v, TEXT_SM, SANS, t.muted)
+    let big = ink(mut v, PIXEL_TITLE, PIXEL, t.fg)
+    let place = ink(mut v, TEXT_H2, SANS, t.muted)
+    v.col("empty", ui.Box { w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { top: 200.0 - SUNRISE_H - 16.0 } }) { mut v =>
+        // The style's picture, where nothing is read yet: a dithered sun on its horizon.
+        v.row("picture", ui.Box { w: .Hug, pad: ui.Insets { bottom: 16.0 } }) { mut v => sunrise(mut v, "sun", SUNRISE_W, SUNRISE_H, t.faint) }
+        v.text("title", "Let's build", big)
+        v.text("folder", place_name(s.cwd), place)
+        // A connection to another machine that is not there yet, or why it is not.
+        if !far.is_empty() { v.text("far", far, note) }
+    }
+}
+
+/// The working band's width.
+pub const MARCH_W: f32 = FIELD_CELL * 36.0
+
+/// The empty chat's picture.
+pub const SUNRISE_W: f32 = 320.0
+pub const SUNRISE_H: f32 = 112.0
+
+/// The turn's working line: a spinner, a word and the time it has run.
+priv fn working(mut v: ui.View<Msg>, s: Chat, now: i64, t: Theme) {
+    let word = ink(mut v, TEXT_MD, SANS, t.muted)
+    let time = ink(mut v, TEXT_MD, SANS_TABULAR, t.muted)
+    let said = phase(s)
+    let took = elapsed(s.since, now)
+    v.row("working", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 8.0, align: .Center, pad: ui.Insets { top: 2.0 } }) { mut v =>
+        spinner(mut v, "spin", 2.0, t.working, t.still)
+        // Its words to the whole point, so the band after them starts on one.
+        v.text_box("word", said, .Fixed { pt: std.f32.ceil(v.measure_text(said, ui.Font.sized(TEXT_MD, SANS))) }, .Hug, word)
+        v.text_box("time", took, .Fixed { pt: std.f32.ceil(v.measure_text(took, ui.Font.sized(TEXT_MD, SANS_TABULAR))) }, .Hug, time)
+        march(mut v, "band", MARCH_W, FIELD_CELL * 3.0, t.faint, t.still)
+    }
+}
+
+/// Whether the turn's last item is a call being written or run, whose own line says so.
+pub fn tool_running(s: Chat) -> bool {
+    let n = s.items.len()
+    n > 0 && s.items[n - 1].kind == Kind.Tool && !s.items[n - 1].done && !s.stopping
+}
+
+/// What the running turn is doing, for the working line.
+pub fn phase(s: Chat) -> str {
+    if s.stopping { return "Stopping…" }
+    let n = s.items.len()
+    if n == 0 { return "Working…" }
+    let it = s.items[n - 1]
+    if it.done { return "Working…" }
+    if it.kind == Kind.Thinking { return "Thinking…" }
+    if it.kind == Kind.Assistant { return "Writing…" }
+    "Working…"
+}
+
+/// Whether reply `i` is the last one its turn says.
+priv fn final_reply(s: Chat, i: u64) -> bool {
+    let k = i + 1
+    while k < s.items.len() && s.items[k].kind != Kind.User && s.items[k].kind != Kind.Wake {
+        if s.items[k].kind == Kind.Tool || (s.items[k].kind == Kind.Assistant && !s.items[k].text.trim().is_empty()) { return false }
+        k += 1
+    }
+    true
+}
+
+/// Whether item `i` takes part in a run of tool calls: a tool, a reasoning block, or an empty
+/// reply between two.
+priv fn in_run(s: Chat, i: u64) -> bool {
+    let it = s.items[i]
+    it.kind == Kind.Tool || it.kind == Kind.Thinking || (it.kind == Kind.Assistant && it.text.trim().is_empty())
+}
+
+/// Mixes `x` into the stamp `h` (FNV-1a over its eight bytes).
+pub fn mix(h: u64, x: u64) -> u64 {
+    let out = h
+    for k in 0..8u64 { out = (out ^ ((x >> (k * 8)) & 255)).wrapping_mul(1099511628211) }
+    out
+}
+
+/// What items `from..to` show, as a number that changes whenever any of it does: their text,
+/// output and state, their thumbnails, the width they wrap to and what was just copied.
+priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
+    let h: u64 = mix(14695981039346656037, from)
+    h = mix(h, to)
+    h = mix(h, width.to_f64().to_u64())
+    h = mix(h, a.copied.len() + (if a.now - a.copied_at < COPIED_FOR { 1 } else { 0 }))
+    for byte in std.bytes.of_str(a.copied) { h = mix(h, byte.to_u64()) }
+    h = mix(h, a.thumbs.len())
+    h = mix(h, a.pans.stamp())
+    h = mix(h, if a.dark { 1 } else { 0 })
+    if !a.sel.group.is_none() && a.sel.tag >= from && a.sel.tag < to {
+        h = mix(h, a.sel.group.bits)
+        h = mix(h, a.sel.stamp() + (if a.sel.dragging { 1 } else { 0 }) + (if a.sel.focused { 2 } else { 0 }))
+    }
+    for k in from..to {
+        let it = s.items[k]
+        h = mix(h, it.text.len())
+        h = mix(h, it.output.len())
+        h = mix(h, it.detail.len())
+        h = mix(h, it.input.len())
+        h = mix(h, it.ms)
+        h = mix(h, (if it.open { 1 } else { 0 }) + (if it.done { 2 } else { 0 }) + (if it.failed { 4 } else { 0 }))
+        h = mix(h, it.images.len())
+        // A run inside the turn opens from its own first item, not the turn's.
+        h = mix(h, if s.group_open(k) { 1 } else { 0 })
+    }
+    h
+}
+
+/// The transcript's items, with runs of two or more tool calls folded into one line. Turns
+/// before the newest message are settled, so each draws from its memo until something it
+/// shows changes. A long chat draws in full only the turns within a viewport of what the last
+/// frame showed (and one holding a selection); the others are spacers as tall as they were last
+/// drawn (`App.sizes`), or as the mean before they ever were, so the rest stays where it was. A
+/// turn above the viewport whose height is not known yet draws boxed at its old one, and the
+/// window loop moves the scroll by what it turned out to be, both on the next frame
+/// (`keep_turns` in main.blood).
+priv fn transcript(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let n = s.items.len()
+    let width = main_width(mut v, a)
+    let slide = slide(mut v, a)
+    let ts = turns(s)
+    let sizes = a.sizes_of(s.id)
+    let guess = sizes.stand_in(TURN_GUESS)
+    let stamps: Vec<u64> = []
+    let hs: Vec<f32> = []
+    let known: Vec<bool> = []
+    let total = TRANSCRIPT_TOP
+    for (i, j) in ts {
+        let st = stamp(a, s, i, j, width)
+        let (h, fresh) = sizes.at(i, st) ?? (guess, false)
+        stamps.push(st)
+        hs.push(h)
+        known.push(fresh)
+        total += h + TURN_GAP
+    }
+    // The viewport as the last frame showed it. On the end (and opening on it) it is reckoned
+    // from the end, so which turns draw in full does not hang on the guesses above them.
+    let view = if a.transcript.view > 0.0 { a.transcript.view } else { v.height() }
+    let y = if a.transcript.w == 0.0 || a.transcript.follow { std.f32.max(0.0, total - view) } else { a.transcript.y }
+    let clip = v.style(ui.Style { clip_children: true })
+    let top = TRANSCRIPT_TOP
+    // Turns in a row far from the viewport are one spacer, keyed by the first of them.
+    let gap_at: u64 = 0
+    let gap: f32 = -1.0
+    for k in 0..ts.len() {
+        let (i, j) = ts[k]
+        let held = !a.sel.group.is_none() && a.sel.tag >= i && a.sel.tag < j
+        let how = if held { Shown.Full } else { shown(top, hs[k], known[k], y, view, view) }
+        if how == Shown.Gap {
+            if gap < 0.0 {
+                gap_at = i
+                gap = hs[k]
+            } else {
+                gap += TURN_GAP + hs[k]
+            }
+        } else {
+            if gap >= 0.0 { v.spacer("gap$gap_at", .Fill, .Fixed { pt: gap }) }
+            gap = -1.0
+            if how == Shown.Full {
+                v.col_rev("turn$i", stamps[k], ui.Box { style: slide, w: .Fill, gap: TURN_GAP }) { mut v => items(mut v, a, s, i, j, false, t) }
+            } else {
+                v.col("box$i", ui.Box { style: clip, w: .Fill, h: .Fixed { pt: hs[k] } }) { mut v =>
+                    v.col_rev("turn$i", stamps[k], ui.Box { style: slide, w: .Fill, gap: TURN_GAP }) { mut v => items(mut v, a, s, i, j, false, t) }
+                }
+            }
+        }
+        top += hs[k] + TURN_GAP
+    }
+    if gap >= 0.0 { v.spacer("gap$gap_at", .Fill, .Fixed { pt: gap }) }
+    // The running turn shows every call as it goes; it folds once the turn ends.
+    let from = if ts.is_empty() { 0 } else { ts[ts.len() - 1].1 }
+    if from < n { items(mut v, a, s, from, n, s.busy, t) }
+}
+
+/// The transcript's padding over its first block, and the gap between its blocks.
+pub const TRANSCRIPT_TOP: f32 = 12.0
+pub const TURN_GAP: f32 = 16.0
+
+/// A turn's height before it has ever been drawn.
+pub const TURN_GUESS: f32 = 240.0
+
+/// The settled turns of `s`, as items `from..to`: each up to the next message from the person,
+/// all before the newest one.
+pub fn turns(s: Chat) -> Vec<(u64, u64)> {
+    let n = s.items.len()
+    let settled: u64 = 0
+    for k in 0..n { if s.items[k].kind == Kind.User { settled = k } }
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < settled {
+        let j = i + 1
+        while j < settled && s.items[j].kind != Kind.User { j += 1 }
+        out.push((i, j))
+        i = j
+    }
+    out
+}
+
+/// The current chat's settled turns as `draw` just drew them: each one's first item and stamp.
+pub fn drawn_turns(mut v: ui.View<Msg>, a: App) -> Vec<(u64, u64)> {
+    let s = a.chats[a.current]
+    let width = main_width(mut v, a)
+    [(i, stamp(a, s, i, j, width)) for (i, j) in turns(s)]
+}
+
+/// Items `from..to`, with runs of two or more tool calls folded into one line unless `live`.
+priv fn items(mut v: ui.View<Msg>, a: App, s: Chat, from: u64, n: u64, live: bool, t: Theme) {
+    let i = from
+    while i < n {
+        if !live && (s.items[i].kind == Kind.Tool || s.items[i].kind == Kind.Thinking) {
+            // A settled turn folds its work, up to its last call, into one line; what the model
+            // said on the way reads inside it, and its final reply stays out.
+            let bound = i
+            while bound < n && s.items[bound].kind != Kind.User && s.items[bound].kind != Kind.Notice && s.items[bound].kind != Kind.Error && s.items[bound].kind != Kind.Wake { bound += 1 }
+            let end = i
+            let tools: u64 = 0
+            for k in i..bound {
+                if s.items[k].kind == Kind.Tool {
+                    tools += 1
+                    end = k + 1
+                }
+            }
+            if tools >= 2 {
+                group(mut v, a, s, i, end, tools, text_width(mut v, a), slide(mut v, a), t)
+                i = end
+                continue
+            }
+        }
+        if s.items[i].kind == Kind.Tool || s.items[i].kind == Kind.Thinking {
+            // Calls and reasoning in a row read as one block, their lines close together.
+            let j = i
+            while j < n && in_run(s, j) { j += 1 }
+            while j > i + 1 && s.items[j - 1].kind == Kind.Assistant { j -= 1 }
+            v.col_ix(i, ui.Box { style: slide(mut v, a), w: .Fill, gap: RUN_GAP }) { mut v =>
+                for k in i..j { item(mut v, a, s, k, t) }
+            }
+            i = j
+            continue
+        }
+        item(mut v, a, s, i, t)
+        i += 1
+    }
+}
+
+/// The style of a transcript block. None: when a call, a run or a thought above opens or
+/// closes, what is under it lands in its new place at once, for sliding it there drew it over
+/// what had just opened (and turning the slide on and off as the view left its end rebuilt
+/// every turn's memo). Inline it away once the branches in flight are merged.
+priv fn slide(mut _v: ui.View<Msg>, _a: App) -> ui.StyleId { ui.StyleId.none() }
+
+/// The space between the lines of a run of calls and reasoning.
+pub const RUN_GAP: f32 = 6.0
+
+/// A run of tool calls as one line ("Ran 5 commands"); a click lists each call under it. While
+/// the run works, its running call shows under the line.
+priv fn group(mut v: ui.View<Msg>, a: App, s: Chat, from: u64, to: u64, tools: u64, width: f32, slide: ui.StyleId, t: Theme) {
+    let sel = a.sel
+    let running = false
+    let failed: u64 = 0
+    let exits: u64 = 0
+    let last = from
+    for k in from..to {
+        let it = s.items[k]
+        if it.kind != Kind.Tool { continue }
+        if !it.done { running = true }
+        if it.failed { failed += 1 }
+        if it.exit > 0 { exits += 1 }
+        last = k
+    }
+    let open = s.group_open(from)
+    let line = v.style(ui.Style {})
+    let verb = v.style(ui.Style { font: ui.Font.sized(TEXT_MD, SANS), color: .Some(t.muted) })
+    let label = v.style(ui.Style { font: ui.Font.sized(TEXT_MD, SANS), color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
+    let chevron = v.style(ui.Style { color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
+    let bad = ink(mut v, TEXT_MD, SANS, t.destructive)
+    v.col_ix(from, ui.Box { style: slide, gap: 8.0 }) { mut v =>
+        v.row("line", ui.Box { style: line, w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.on_click(Msg.ToggleGroup { ix: from })
+            v.describe(0u8, "${if running { "Running" } else { "Ran" }} $tools commands")
+            v.system_symbol_styled("icon", "square.stack", 14.0, 12.0, 1u8, .StyleInk, v.style(ui.Style { color: .Some(t.muted) }))
+            v.text("verb", if running { "Running" } else { "Ran" }, verb)
+            v.text("label", "$tools commands", label)
+            if failed > 0 { v.text("failed", "· $failed failed", bad) } else if exits > 0 { v.text("failed", if exits == 1 { "· 1 error" } else { "· $exits errors" }, verb) }
+            v.system_symbol_styled("chevron", if open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2u8, .StyleInk, chevron)
+        }
+        if open {
+            let rail = v.style(ui.Style { bg: .Some(t.hairline) })
+            v.row("calls", ui.Box { style: appear(mut v), w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
+                v.rect("rail", ui.Box { style: rail, w: .Fixed { pt: 1.0 }, h: .Fill })
+                v.col("list", ui.Box { w: .Fill, gap: RUN_GAP }) { mut v =>
+                    for k in from..to {
+                        if s.items[k].kind == Kind.Tool { tool(mut v, a, s.items[k], k, false, width - 17.0, slide, t) }
+                        if s.items[k].kind == Kind.Thinking { thinking(mut v, s.items[k], k, false, width - 17.0, a.sel, slide, t) }
+                        if s.items[k].kind == Kind.Assistant && !s.items[k].text.trim().is_empty() {
+                            let g = v.scope_id().index(k)
+                            let leaves: Vec<ui.Id> = []
+                            v.col_ix(k, ui.Box { w: .Fill, pad: ui.Insets { top: 2.0, bottom: 2.0 } }) { mut v =>
+                                leaves = markdown(mut v, s.items[k].text, Theme { fg: t.muted, ..t }, width - 17.0, sel, k, press, { j, text => copy_msg("c$k-$j", j, text) }, { _j => false }, { href => Msg.Url { href: href.clone() } }, a.pans, pan_msg)
+                            }
+                            select_input(mut v, sel, g, g, k, leaves, press)
+                        }
+                    }
+                }
+            }
+        } else if running {
+            tool(mut v, a, s.items[last], last, false, width, slide, t)
+        }
+    }
+}
+
+priv fn item(mut v: ui.View<Msg>, a: App, s: Chat, i: u64, t: Theme) {
+    let it = s.items[i]
+    let slide = slide(mut v, a)
+    match it.kind {
+        Kind.User => {
+            let bubble = v.style(ui.Style {
+                bg: .Some(t.bubble),
+                pad: ui.Insets { left: 14.0, top: 9.0, right: 14.0, bottom: 9.0 },
+            })
+            let text = ink(mut v, TEXT_BODY, SANS, t.fg)
+            let g = v.scope_id().index(i).child("bubble")
+            // As wide as the column lets it beside its copy button, up to its own widest; the text
+            // wraps inside its padding.
+            let widest = std.f32.min(BUBBLE_W, text_width(mut v, a) + 4.0 - 22.0 - 6.0)
+            v.row_ix(i, ui.Box { style: slide, w: .Fill, justify: .End, align: .End, gap: 6.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                // Copy beside the bubble, on its last line, while the pointer is over the message:
+                // it takes no line of its own.
+                if !it.text.is_empty() {
+                    let done = just_copied(a, "u$i")
+                    let shy = v.style(ui.Style { opacity: if done { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+                    v.row("copy", ui.Box { style: shy, w: .Hug, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+                        button(mut v, "button", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy message" }, .Ghost, .IconSm, .Some(Msg.Copy { key: "u$i", text: it.text.clone() }), t)
+                    }
+                }
+                v.col("bubble", ui.Box { style: bubble, w: .Hug, max_w: widest, gap: 6.0 }) { mut v =>
+                    if !it.images.is_empty() {
+                        let chip = ink(mut v, TEXT_SM, SANS, t.muted)
+                        let glyph = v.style(ui.Style { color: .Some(t.muted) })
+                        let pic = v.style(ui.Style {})
+                        // Wrapping inside the bubble; a click opens the image.
+                        let widths: Vec<f32> = []
+                        for p in it.images {
+                            let th = a.thumb(p) ?? Thumb { path: "", id: ui.ImageId.none(), w: 0.0, h: 0.0 }
+                            widths.push(if th.id != ui.ImageId.none() { fit(th.w, th.h, THUMB_SIDE, THUMB_SIDE * 0.75).0 } else { 14.0 + 6.0 + v.measure_text("Image", ui.Font.sized(TEXT_SM, SANS)) })
+                        }
+                        let starts = pack_rows(widths, widest - 28.0, 6.0)
+                        v.col("images", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                            for r in 0..starts.len() {
+                                let end = if r + 1 < starts.len() { starts[r + 1] } else { widths.len() }
+                                v.row_ix(r, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                    for k in starts[r]..end {
+                                        v.row("i$k", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                            if a.thumb(it.images[k]) is .Some(th) && th.id != ui.ImageId.none() {
+                                                let (w, h) = fit(th.w, th.h, THUMB_SIDE, THUMB_SIDE * 0.75)
+                                                v.image_styled("pic", ui.Size { w, h }, th.id, pic)
+                                            } else {
+                                                v.system_symbol_styled("icon", "photo", 14.0, 12.0, 1u8, .StyleInk, glyph)
+                                                v.text("label", "Image", chip)
+                                            }
+                                        }
+                                        v.on_click(Msg.OpenImage { path: it.images[k].clone() })
+                                        v.describe(0u8, "Open image ${k + 1}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !it.text.is_empty() {
+                        let lines = it.text.lines()
+                        let long = lines.len() > LONG_MESSAGE
+                        let shown = if long && !it.open { std.text.join(lines.slice(0, LONG_MESSAGE - 2), "\n") } else { it.text.clone() }
+                        let picked = flow(mut v, "text", [Span { text: shown }], Inks.plain_as(text, TEXT_BODY, SANS), widest - 28.0, a.sel.cut(g, 0), t.selection, { href => Msg.Url { href: href.clone() } })
+                        if a.sel.focused && a.sel.group == g && !picked.is_empty() {
+                            copy_key(mut v, Msg.Copy { key: "", text: picked.clone() })
+                            quote_key(mut v, Msg.Quote { text: picked })
+                        }
+                        if long {
+                            // Its words line up with the message's, the button's padding out to the left.
+                            v.row("more", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0 - ButtonSize.Sm.metrics().pad } }) { mut v =>
+                                button(mut v, "button", "", if it.open { "Show less" } else { "Show all ${lines.len()} lines" }, .Ghost, .Sm, .Some(Msg.Toggle { ix: i }), t)
+                            }
+                        }
+                    }
+                }
+                select_input(mut v, a.sel, g, g, i, [g.child("text")], press)
+            }
+        }
+        Kind.Assistant => {
+            if it.text.trim().is_empty() { return }
+            let streaming = s.busy && i == s.items.len() - 1
+            let g = v.scope_id().index(i)
+            let leaves: Vec<ui.Id> = []
+            v.col_ix(i, ui.Box { style: slide, w: .Fill, gap: 6.0 }) { mut v =>
+                let recent = a.now - a.copied_at < COPIED_FOR
+                let w = text_width(mut v, a)
+                leaves = markdown(mut v, it.text, t, w, a.sel, i, press, { j, text => copy_msg("c$i-$j", j, text) }, { j => recent && a.copied == "c$i-$j" }, { href => Msg.Url { href: href.clone() } }, a.pans, pan_msg)
+                // The turn's footer sits under its answer only: the replies on the way keep no room for it.
+                if !streaming && final_reply(s, i) { footer(mut v, a, "a$i", it.text, turn_note(s, i), t) }
+            }
+            // Takes presses over the reply to select its text, and tracks the pointer over it, so
+            // its actions show.
+            select_input(mut v, a.sel, g, g, i, leaves, press)
+        }
+        Kind.Tool => tool(mut v, a, it, i, s.busy && i == s.items.len() - 1, text_width(mut v, a), slide, t),
+        Kind.Thinking => thinking(mut v, it, i, s.busy && !it.done, text_width(mut v, a), a.sel, slide, t),
+        Kind.Notice => {
+            // How the turn ended ("Worked for 2m 14s"): its final reply's footer says it, else a
+            // footer of its own.
+            if replied(s, i) { return }
+            v.row_ix(i, ui.Box { style: slide, w: .Fill }) { mut v => footer(mut v, a, "", "", it.text, t) }
+        }
+        Kind.Wake => {
+            // Why a turn nobody sent began: what ended, as Claude Code told the model.
+            let note = ink(mut v, TEXT_MD, SANS, t.muted)
+            let glyph = v.style(ui.Style { color: .Some(t.muted) })
+            v.row_ix(i, ui.Box { style: slide, w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                v.system_symbol_styled("icon", "bell", 14.0, 12.0, 1u8, .StyleInk, glyph)
+                v.text("text", ellipsize(mut v, it.text, ui.Font.sized(TEXT_MD, SANS), text_width(mut v, a) - 14.0 - 6.0), note)
+            }
+        }
+        Kind.Error => {
+            // An inline alert: the plain cause, the raw text in muted mono (folded when long), and
+            // Retry when it ends the chat. Its cause and raw text select as a reply does.
+            let box = v.scope_id().index(i).child("alert")
+            let g = box.child("body")
+            let room = alert_room(text_width(mut v, a))
+            let picked = ""
+            v.col_ix(i, ui.Box { style: slide, w: .Fill }) { mut v =>
+                alert(mut v, "alert", .Destructive, t) { mut v =>
+                    picked = alert_title(mut v, "title", it.text, room, a.sel.cut(g, 0), t)
+                    if !it.detail.trim().is_empty() {
+                        let got = alert_detail(mut v, "detail", it.detail, room, a.sel.cut(g, 1), it.open, t)
+                        if !got.is_empty() {
+                            if !picked.is_empty() { picked.push("\n") }
+                            picked.push(got)
+                        }
+                    }
+                    let ends = i == s.items.len() - 1 && !s.busy
+                    if ends || alert_folds(it.detail) {
+                        alert_actions(mut v) { mut v =>
+                            if ends {
+                                button(mut v, "retry", "arrow.clockwise", "Retry", .Outline, .Sm, .Some(Msg.Retry), t)
+                                // Another machine has its own sign-in, which only a terminal there can do.
+                                if remote_of(s.cwd) is .Some(r) && signed_out(it.detail) { button(mut v, "login", "person.crop.circle", "Sign In on ${r.name()}", .Outline, .Sm, .Some(Msg.Terminal { place: r.at(""), login: true }), t) }
+                            }
+                            alert_fold(mut v, it.detail, it.open, Msg.Toggle { ix: i }, t)
+                        }
+                    }
+                }
+                select_input(mut v, a.sel, g, box, i, [g.child("title"), g.child("detail")], press)
+            }
+            selection_keys(mut v, a.sel, g, picked)
+        }
+    }
+}
+
+/// What `markdown` asks for its block `j`: a copy, or the selection's quote.
+priv fn copy_msg(key: str, j: u64, text: str) -> Msg {
+    if j == QUOTE_SELECTION { Msg.Quote { text: text.clone() } } else { Msg.Copy { key: key.clone(), text: text.clone() } }
+}
+
+/// The message for a press over the transcript's text.
+priv fn press(p: Press) -> Msg { Msg.Press { p: p.clone() } }
+
+/// The message for a click on a link.
+priv fn url_msg(href: str) -> Msg { Msg.Url { href: href.clone() } }
+
+/// The message for a sideways wheel over a wide code block or table.
+priv fn pan_msg(key: str, dx: f32, most: f32) -> Msg { Msg.Pan { key: key.clone(), dx, most } }
+
+/// Whether the copy keyed `key` was just made, so its button shows a check.
+priv fn just_copied(a: App, key: str) -> bool { a.copied == key && a.now - a.copied_at < COPIED_FOR }
+
+/// The quiet line that ends a turn: Copy for its final reply `text` (none without one), then how
+/// the turn ended (`note`: "Worked for 2m 14s", "Stopped after 3s").
+priv fn footer(mut v: ui.View<Msg>, a: App, key: str, text: str, note: str, t: Theme) {
+    let quiet = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let copy = !text.is_empty()
+    v.row("footer", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 4.0, align: .Center }) { mut v =>
+        if copy {
+            let done = just_copied(a, key)
+            button(mut v, "copy", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy reply" }, .Ghost, .IconSm, .Some(Msg.Copy { key: key.clone(), text: text.clone() }), t)
+        }
+        if !note.is_empty() { v.text("note", note, quiet) }
+    }
+}
+
+/// How the turn of reply `i` ended, from its notice ("Worked for 2m 14s"), or "".
+pub fn turn_note(s: Chat, i: u64) -> str {
+    let k = i + 1
+    while k < s.items.len() && s.items[k].kind != Kind.User && s.items[k].kind != Kind.Wake {
+        if s.items[k].kind == Kind.Notice { return s.items[k].text.clone() }
+        k += 1
+    }
+    ""
+}
+
+/// Whether notice `i` follows its turn's final reply, whose footer says it.
+pub fn replied(s: Chat, i: u64) -> bool {
+    let k = i
+    while k > 0 {
+        k -= 1
+        let it = s.items[k]
+        if it.kind == Kind.Assistant && !it.text.trim().is_empty() { return true }
+        if it.kind != Kind.Thinking && it.kind != Kind.Assistant { return false }
+    }
+    false
+}
+
+/// The width replies wrap to: the transcript column, less its padding.
+priv fn text_width(mut v: ui.View<Msg>, a: App) -> f32 {
+    std.f32.min(COLUMN_W, main_width(mut v, a)) - 56.0 - 4.0
+}
+
+/// A reasoning block. While it streams, its newest paragraph shows faint beside a rail; once
+/// closed it is one quiet line ("Thought" and its first line) that a click opens. A block with
+/// no text shows nothing.
+priv fn thinking(mut v: ui.View<Msg>, it: Item, i: u64, live: bool, width: f32, sel: Selection, slide: ui.StyleId, t: Theme) {
+    let text = plain(it.text).trim()
+    if text.is_empty() { return }
+    let verb = ink(mut v, TEXT_MD, SANS, t.muted)
+    let label = v.style(ui.Style { font: ui.Font.sized(TEXT_MD, SANS), color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
+    let chevron = v.style(ui.Style { color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
+    let body = ink(mut v, TEXT_MD, SANS, t.muted)
+    let rail = v.style(ui.Style { bg: .Some(t.hairline) })
+    v.col_ix(i, ui.Box { style: slide, w: .Fill, gap: 8.0 }) { mut v =>
+        if !live {
+            // The line less its glyph, its word, the chevron and the gaps between them.
+            let room = width - 14.0 - v.measure_text("Thought", ui.Font.sized(TEXT_MD, SANS)) - 6.0 * 3.0 - 12.0
+            v.row("line", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.on_click(Msg.Toggle { ix: i })
+                v.system_symbol_styled("icon", "brain", 14.0, 12.0, 1u8, .StyleInk, v.style(ui.Style { color: .Some(t.muted) }))
+                v.text("verb", "Thought", verb)
+                v.text("label", ellipsize(mut v, first_line(text).trim(), ui.Font.sized(TEXT_MD, SANS), room), label)
+                v.system_symbol_styled("chevron", if it.open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2u8, .StyleInk, chevron)
+            }
+        }
+        if live || it.open {
+            let shown = if live { last_paragraph(text) } else { text }
+            // Selectable as a reply is: the row takes the presses over it.
+            let g = v.scope_id().child("text")
+            let picked = ""
+            v.row("text", ui.Box { style: if live { ui.StyleId.none() } else { appear(mut v) }, w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
+                v.rect("rail", ui.Box { style: rail, w: .Fixed { pt: 1.0 }, h: .Fill })
+                picked = flow(mut v, "body", [Span { text: shown }], Inks.plain_as(body, TEXT_MD, SANS), width - 17.0, sel.cut(g, 0), t.selection, url_msg)
+            }
+            select_input(mut v, sel, g, g, i, [g.child("body")], press)
+            selection_keys(mut v, sel, g, picked)
+        }
+    }
+}
+
+/// ⌘C and ⇧⌘C for what is selected in `group`, while it holds the keyboard.
+priv fn selection_keys(mut v: ui.View<Msg>, sel: Selection, group: ui.Id, picked: str) {
+    if !sel.focused || sel.group != group || picked.is_empty() { return }
+    copy_key(mut v, Msg.Copy { key: "", text: picked.clone() })
+    quote_key(mut v, Msg.Quote { text: picked.clone() })
+}
+
+/// A summary's text without Markdown's bold marks.
+pub fn plain(text: str) -> str { text.replace("**", "") }
+
+/// The last paragraph of `text`.
+pub fn last_paragraph(text: str) -> str {
+    let parts = text.trim().split("\n\n")
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        if !parts[i].trim().is_empty() { return parts[i].trim().clone() }
+    }
+    ""
+}
+
+/// What a tool line says on its right: how long it has run, or its output's lines and how
+/// long it took.
+pub fn tool_note(it: Item, now: i64) -> str {
+    if !it.done { return if it.started > 0 { elapsed(it.started, now) } else { "" } }
+    let parts: Vec<str> = []
+    let lines = it.output.trim().lines().len()
+    if lines == 1 { parts.push("1 line") } else if lines > 1 { parts.push("$lines lines") }
+    if it.ms >= 1000 { parts.push(duration(it.ms)) } else if it.ms >= 100 { parts.push("0.${it.ms / 100}s") }
+    std.text.join(parts, " · ")
+}
+
+/// A tool call is one quiet line ("Ran …"); a click opens the command and its output below it,
+/// selectable, the output with a copy button. While the model writes the command, it streams
+/// into the card; while it runs, the line counts its time.
+priv fn tool(mut v: ui.View<Msg>, a: App, it: Item, i: u64, fresh: bool, width: f32, slide: ui.StyleId, t: Theme) {
+    let now = a.now
+    let line = v.style(ui.Style {})
+    let verb = ink(mut v, TEXT_MD, SANS, if it.failed { t.destructive } else { t.muted })
+    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 }, ..card_surface(t) })
+    let code = ink(mut v, TEXT_SM, MONO, t.fg)
+    let out = ink(mut v, TEXT_SM, MONO, t.muted)
+    let faint = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let bad = ink(mut v, TEXT_SM, SANS_TABULAR, t.destructive)
+    let chevron = v.style(ui.Style { color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
+    let writing = it.detail.is_empty()
+    let command = if writing { partial_field(it.input, "command") } else { it.detail.clone() }
+    let about = if !it.text.trim().is_empty() { it.text.trim() } else if writing { partial_field(it.input, "description").trim() } else { "" }
+    // The model's words for the call in the sans face; without them the command itself, in mono.
+    let said = !about.is_empty()
+    let face = if said { ui.Font.sized(TEXT_MD, SANS) } else { ui.Font.sized(TEXT_SM, MONO) }
+    let label = v.style(ui.Style { font: face, color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
+    let word = if writing && !it.done { "Writing" } else if !it.done { "Running" } else if it.failed { "Failed" } else { "Ran" }
+    let lines = it.output.trim().lines()
+    let note = tool_note(it, now)
+    let exit = if it.exit > 0 { "exit ${it.exit}" } else { "" }
+    let small = ui.Font.sized(TEXT_SM, SANS_TABULAR)
+    let used = 14.0 + 6.0 + v.measure_text(word, ui.Font.sized(TEXT_MD, SANS)) + 6.0 + 18.0
+        + (if note.is_empty() { 0.0 } else { v.measure_text(note, small) + 6.0 })
+        + (if exit.is_empty() { 0.0 } else { v.measure_text(exit, small) + 6.0 })
+    let label_text = ellipsize(mut v, if said { about } else if !command.trim().is_empty() { command_label(command) } else { "a command…" }, face, width - used)
+    let shown_card = (it.open || !it.done || fresh) && !command.trim().is_empty()
+    v.col_ix(i, ui.Box { style: slide, w: .Fill, gap: 8.0 }) { mut v =>
+        v.row("line", ui.Box { style: line, w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            v.on_click(Msg.Toggle { ix: i })
+            let glyph = v.style(ui.Style { color: .Some(if it.failed { t.destructive } else { t.muted }) })
+            v.system_symbol_styled("icon", "terminal", 14.0, 12.0, 1u8, .StyleInk, glyph)
+            v.text("verb", word, verb)
+            v.text("label", label_text, label)
+            v.system_symbol_styled("chevron", if it.open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2u8, .StyleInk, chevron)
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            if !exit.is_empty() { v.text("exit", exit, bad) }
+            if !note.is_empty() { v.text("count", note, faint) }
+        }
+        if shown_card {
+            let shown = if lines.is_empty() { "" } else {
+                let from = if !it.open && lines.len() > OUTPUT_TAIL { lines.len() - OUTPUT_TAIL } else { 0 }
+                if from > 0 { std.text.join(lines.slice(from, lines.len()), "\n") } else { it.output.trim() }
+            }
+            // The command and its output select as a reply does; a very long output stays one
+            // plain block, for laying out every word of it each frame would cost too much.
+            let g = v.scope_id().child("card")
+            let room = width - 24.0 - HAIRLINE * 2.0
+            let picked = ""
+            // Opened by a click it fades in, dropping from its line; streamed in, it does not.
+            v.stack("card", ui.Box { style: if it.open { appear(mut v) } else { ui.StyleId.none() }, w: .Fill }) { mut v =>
+                v.col("body", ui.Box { style: card, w: .Fill, gap: 8.0 }) { mut v =>
+                    picked = flow(mut v, "command", [Span { text: "$$ ${if it.open { command.clone() } else { command_preview(command) }}" }], Inks.plain_as(code, TEXT_SM, MONO), room, a.sel.cut(g, 0), t.selection, url_msg)
+                    if shown.len() > FLOW_MAX { v.text_box("output", shown, .Fill, .Hug, out) }
+                    else if !shown.is_empty() {
+                        let got = flow(mut v, "output", [Span { text: shown }], Inks.plain_as(out, TEXT_SM, MONO), room, a.sel.cut(g, 1), t.selection, url_msg)
+                        if !got.is_empty() {
+                            if !picked.is_empty() { picked.push("\n") }
+                            picked.push(got)
+                        }
+                    }
+                }
+                if it.open && it.done && !lines.is_empty() {
+                    let done = just_copied(a, "o$i")
+                    let shy = v.style(ui.Style { opacity: if done { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+                    v.row("copy", ui.Box { style: shy, w: .Fill, justify: .End, pad: ui.Insets { top: 6.0, right: 6.0 } }) { mut v =>
+                        lit_button(mut v, "button", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy output" }, Msg.Copy { key: "o$i", text: it.output.trim() }, t)
+                    }
+                }
+            }
+            // Takes presses over the card, which also tracks the pointer, so its copy button shows.
+            select_input(mut v, a.sel, g, g, i, [g.child("body").child("command"), g.child("body").child("output")], press)
+            selection_keys(mut v, a.sel, g, picked)
+        }
+    }
+}
+
+/// The most of a command's output its card lays out as selectable text.
+pub const FLOW_MAX: u64 = 24000
+
+/// A running command as its card shows it: its last lines, the same while it streams in and
+/// while it runs, so the card never changes what it shows.
+pub fn command_preview(command: str) -> str {
+    let lines = command.trim_end().lines()
+    let n = lines.len()
+    if n <= COMMAND_LINES { return command.trim_end() }
+    std.text.join(lines.slice(n - COMMAND_LINES, n), "\n")
+}
+
+/// A command as its one line shows it: its first line without the `cd …&&`, `export …;` and
+/// `NAME=…;` set-up in front; a script fed on stdin reads as its program and length.
+pub fn command_label(command: str) -> str {
+    let lines = command.trim().lines()
+    if lines.is_empty() { return "" }
+    let line = lines[0].trim()
+    loop {
+        let setup = line.starts_with("cd ") || line.starts_with("export ") || assigns(line)
+        if !setup { break }
+        let amp = line.find("&&") ?? line.len()
+        let semi = line.find(";") ?? line.len()
+        let at = if amp < semi { amp } else { semi }
+        if at >= line.len() { break }
+        let rest = line[at + (if at == amp { 2 } else { 1 })..line.len()].trim()
+        if rest.is_empty() { break }
+        line = rest
+    }
+    if line.contains("<<") && lines.len() > 2 {
+        let head = line[0..(line.find("<<") ?? line.len())].trim()
+        let program = if head.ends_with(" -") { head[0..head.len() - 2].trim() } else { head }
+        return "${program} script · ${lines.len() - 2} lines"
+    }
+    line
+}
+
+/// Whether `line` starts by setting a shell variable (`NAME=value`).
+priv fn assigns(line: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() && (line.byte(i) == '_' || (line.byte(i) >= 'A' && line.byte(i) <= 'Z') || (line.byte(i) >= 'a' && line.byte(i) <= 'z') || (i > 0 && line.byte(i) >= '0' && line.byte(i) <= '9')) { i += 1 }
+    i > 0 && i < line.len() && line.byte(i) == '='
+}
+
+/// Lines of a running command its card shows.
+pub const COMMAND_LINES: u64 = 4
+
+/// The round button that brings the transcript back to its newest message. It sits at the
+/// transcript's foot on a band of the card's own color, faded in at its top, so it never lies
+/// over a line being read.
+priv fn jump(mut v: ui.View<Msg>, w: f32, t: Theme) {
+    let button = v.style(ui.Style {
+        bg: .Some(t.input),
+        border: .Some(t.hairline_hover),
+        border_w: HAIRLINE,
+    })
+    let fill = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected) })
+    let calm = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), inherit_hover: true })
+    let lit = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+    let solid = v.style(ui.Style { bg: .Some(t.body) })
+    v.col("jump", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        v.col("band", ui.Box { w: .Fill }) { mut v =>
+            fade_edge(mut v, "fade", w, FADE_H, t.body, false)
+            // Centered to the whole point, so its cells stay sharp.
+            v.col("solid", ui.Box { style: solid, w: .Fill, h: .Fixed { pt: JUMP_BAND }, align: .Start, justify: .Center, pad: ui.Insets { left: std.f32.floor((w - 30.0) / 2.0) } }) { mut v =>
+                v.row("button", ui.Box { style: button, w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(HAIRLINE) }) { mut v =>
+                    notch_marks(mut v, t.body, t.hairline_hover)
+                    v.row("lit", ui.Box { style: fill, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.on_click(Msg.Jump)
+                        v.describe(0u8, "Jump to latest")
+                        v.stack("icon", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                            bitmap_styled(mut v, "calm", GLYPH_DOWN, t.muted, calm)
+                            bitmap_styled(mut v, "lit", GLYPH_DOWN, t.fg, lit)
+                        }
+                    }
+                }
+                drop_shadow(mut v, "shadow", 30.0, t.shadow)
+            }
+        }
+    }
+}
+
+/// Height of the band under the jump button, below its fade.
+pub const JUMP_BAND: f32 = 38.0
+
+/// The composer: messages waiting their turn above it; in the box, what the draft carries,
+/// the field, and a toolbar (where the chat works, its model, send); the folder and meter
+/// in faint type under it.
+priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let box = v.style(ui.Style {
+        bg: .Some(t.input),
+        border: .Some(t.hairline),
+        hover_border: .Some(t.hairline_hover),
+        border_w: HAIRLINE,
+        pad: ui.Insets { left: 16.0, top: 10.0, right: 10.0, bottom: 10.0 },
+    })
+    let font = ui.Font.sized(TEXT_BODY, SANS)
+    let edit_ink = EditInk {
+        text: ink(mut v, TEXT_BODY, SANS, t.fg),
+        hint: ink(mut v, TEXT_BODY, SANS, t.muted),
+        selection: v.style(ui.Style { bg: .Some(t.selection) }),
+        caret: v.style(ui.Style { bg: .Some(t.primary) }),
+    }
+    let nothing = s.draft.text.trim().is_empty() && s.images.is_empty() && s.pastes.is_empty()
+    let stop = s.busy && nothing
+    let disabled = (!s.busy && nothing) || a.making_tree
+    let fresh = s.items.is_empty() && !s.busy
+    // The inside of a card over the composer: the column less its sides, the card's padding and outline.
+    let room = std.f32.min(COLUMN_W, main_width(mut v, a)) - COMPOSER_SIDE * 2.0 - 12.0 - 6.0 - HAIRLINE * 2.0
+    let column = column_width(mut v, a)
+    v.col("bottom", ui.Box { w: .Fixed { pt: column }, pad: ui.Insets { left: COMPOSER_SIDE, right: COMPOSER_SIDE, bottom: 10.0 } }) { mut v =>
+        link_card(mut v, a, room, t)
+        jobs(mut v, s, room, t)
+        queued(mut v, s, room, t)
+        paste_card(mut v, a, s, room, t)
+        v.col("composer", ui.Box { style: box, w: .Fill, gap: 6.0 }) { mut v =>
+            notch_marks(mut v, t.body, t.hairline)
+            // The editor's lines wrap to the box's inside: the column less its padding and the box's.
+            let width = std.f32.min(COLUMN_W, main_width(mut v, a)) - COMPOSER_SIDE * 2.0 - 16.0 - 10.0 - HAIRLINE * 2.0
+            if !s.images.is_empty() || !s.pastes.is_empty() { attachments(mut v, a, s, width, t) }
+            let agent = agent_of(if s.pick.is_empty() { s.model } else { s.pick })
+    let who = if agent == Agent.Claude { "Claude" } else { agent.title() }
+    let hint = if a.making_tree { "Making a worktree…" } else if s.busy { "Message $who while it works" } else if fresh { "Ask $who to build, fix or explain anything" } else { "Reply to $who" }
+            let l = layout_editor(mut v, s.draft, font, width, DRAFT_LINE_H)
+            // Up and Down step through the messages sent, or the @ list while it is open.
+            let mentioning = mention_rows(a).len() > 0
+            let back = a.can_recall(true)
+            let on = a.can_recall(false)
+            // Past four in ten of the chat card's height the field scrolls inside, the caret kept in view.
+            let card_h = v.height() - HEADER_H - INSET * 2.0
+            v.col("field", ui.Box { w: .Fill, pad: ui.Insets { top: 6.0, bottom: 6.0 } }) { mut v =>
+                v.scroll("lines", ui.Box { w: .Fill, max_h: std.f32.max(DRAFT_LINE_H * 3.0, card_h * DRAFT_MAX) }) { mut v =>
+                    draw_editor(mut v, "draft", l, s.draft, hint, a.composing, edit_ink)
+                    v.on_input({ move e =>
+                        if e.kind is ui.InputKind.Key { key, .. } && !e.mods.cmd && !e.mods.shift && !e.mods.opt && !e.mods.ctrl {
+                            let up = key is ui.KeyIn.Up
+                            if up || key is ui.KeyIn.Down {
+                                if mentioning { return ui.Reply.Send(Msg.MentionStep { up }) }
+                                if (up && back) || (!up && on) { return ui.Reply.Send(Msg.Recall { up }) }
+                            }
+                        }
+                        if editor_input(l, e) is .Some(op) { ui.Reply.Send(Msg.Edit { op }) } else { ui.Reply.Pass }
+                    })
+                }
+            }
+            // Unseen until what they say is known (`App.ready`), so the place chip does not grow
+            // and push the model chip aside a moment after the window opens.
+            let known = v.style(ui.Style { opacity: if a.ready { 1.0 } else { 0.0 } })
+            v.row("tools", ui.Box { style: known, w: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: -6.0 } }) { mut v =>
+                place_chip(mut v, a, s, false, t)
+                // A change mid-chat applies from the next message on.
+                chip(mut v, "model", agent_symbol(agent_of(if s.pick.is_empty() { s.model } else { s.pick })), a.model_name(a.current), .Some(a.picking), .Some(Msg.ToggleModels), t)
+                v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                button(mut v, "send", if stop { "stop.fill" } else { "arrow.up" }, if stop { "Stop" } else { "Send" }, .Primary, .Icon, if disabled { .None } else if stop { .Some(Msg.Stop) } else { .Some(Msg.Send) }, t)
+            }
+        }
+        drop_shadow(mut v, "shadow", column - COMPOSER_SIDE * 2.0, t.shadow)
+        // While a turn runs only the context is current; the totals wait for its end.
+        let line = if s.busy { Meter { turns: 0, ..s.meter }.line() } else { s.meter.line() }
+        let small = ui.Font.sized(TEXT_XS, SANS_TABULAR)
+        // In a narrow pane the meter's tail is cut, and the folder gives way first.
+        let (head, whole) = meter_parts(line)
+        let head_w = v.measure_text(head, small)
+        let rest = if whole.is_empty() || room - head_w < 60.0 { "" } else { ellipsize(mut v, whole, small, room - head_w) }
+        // The context's gauge, after the meter's words, where the window is known.
+        let gauged = s.meter.window > 0
+        let used = if line.is_empty() { 0.0 } else { head_w + v.measure_text(rest, small) + 30.0 + (if gauged { METER_GAUGE_W + 6.0 } else { 0.0 }) }
+        // Under the shadow's rows, a whole number of points tall, so the composer over it stays on
+        // whole points.
+        v.row("meter", ui.Box { w: .Fill, h: .Fixed { pt: METER_H }, gap: 12.0, align: .Center, pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
+            // A folder on this Mac opens in Finder: it fills under the pointer as the meter does.
+            let here = a.far.is_empty() && remote_of(s.cwd) is .None
+            let at = v.style(quiet_surface(t, here, false))
+            let folder = v.style(quiet_ink(t, here))
+            let place = ellipsize(mut v, if a.far.is_empty() || a.far_failed { short_path(s.cwd) } else { a.far.clone() }, ui.Font.sized(TEXT_XS, SANS_TABULAR), room - used - 12.0)
+            v.row("folder", ui.Box { style: at, w: .Hug, h: .Fixed { pt: METER_CONTROL_H }, align: .Center }) { mut v =>
+                if here {
+                    v.on_click(Msg.OpenFile { path: s.cwd.clone() })
+                    v.describe(0u8, "Show in Finder")
+                }
+                v.text("path", place, folder)
+            }
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            // A click on the meter shows what fills the context: it fills under the pointer as a
+            // control does, and stays filled while its breakdown is open.
+            if !line.is_empty() {
+                let live = s.meter.context > 0
+                let open = a.weighing && live
+                let hit = v.style(quiet_surface(t, live, open))
+                let face = v.style(quiet_ink(t, true))
+                // Near the window's end the context reads in full ink, at its very end in destructive.
+                let full = s.meter.fill()
+                let warn = v.style(ui.Style { font: ui.Font.sized(TEXT_XS, SANS_TABULAR), color: .Some(if full == 2 { t.destructive } else if full == 1 { t.fg } else { t.muted }), hover_color: .Some(if full == 2 { t.destructive } else { t.fg }), inherit_hover: true })
+                v.row("context", ui.Box { style: hit, w: .Hug, h: .Fixed { pt: METER_CONTROL_H }, gap: 6.0, align: .Center }) { mut v =>
+                    if live {
+                        v.on_click(Msg.ToggleContext)
+                        v.describe(0u8, line)
+                    }
+                    v.row("words", ui.Box { w: .Hug, align: .Center }) { mut v =>
+                        v.text("line", head, if full > 0 { warn } else { face })
+                        if !rest.is_empty() { v.text("rest", rest, face) }
+                    }
+                    // How full the window is, the reading in density: it inks as the words do.
+                    if gauged { gauge(mut v, "gauge", METER_GAUGE_W, FIELD_CELL * 3.0, s.meter.context.to_f64().to_f32() / s.meter.window.to_f64().to_f32(), if full == 2 { t.destructive } else if full == 1 { t.fg } else { t.muted }) }
+                }
+            }
+        }
+    }
+}
+
+/// The meter's row under the composer's shadow: with the shadow, the room the meter had; its
+/// controls, a whole number of points tall so the gauge in one sits on whole points; the gauge.
+pub const METER_H: f32 = 18.0
+pub const METER_CONTROL_H: f32 = 18.0
+pub const METER_GAUGE_W: f32 = FIELD_CELL * 20.0
+
+/// Height of a line in the composer's editor.
+pub const DRAFT_LINE_H: f32 = 20.0
+
+/// The share of the chat card's height the draft's field grows to before it scrolls.
+pub const DRAFT_MAX: f32 = 0.4
+
+/// The @ list's rows: the folder's files and folders that what follows the @ matches.
+pub fn mention_rows(a: App) -> Vec<str> {
+    if !a.composing { return [] }
+    let (_, part) = a.mention() ?? return []
+    match_files(a.files, part, MENTIONS)
+}
+
+/// The @ list, over the transcript's foot at the composer's left: a row a file or folder and
+/// the folder it is in, the highlighted one Enter takes; a click takes any.
+priv fn mention_list(mut v: ui.View<Msg>, a: App, rows: Vec<str>, t: Theme) {
+    let s = a.chats[a.current]
+    popover(mut v, a, s, "mentions", At.Toolbar, MENTIONS_W, t) { mut v =>
+        for i in 0..rows.len() {
+            let path = rows[i]
+            let dir = path.ends_with("/")
+            let name = folder_name(path)
+            let at = if path.len() > name.len() + (if dir { 1 } else { 0 }) { path[0..path.len() - name.len() - (if dir { 1 } else { 0 })].clone() } else { "" }
+            list_row(mut v, i, Row { symbol: if dir { "folder" } else { "doc" }, name: if dir { "$name/" } else { name }, detail: at, lit: i == a.mention_ix }, .Some(Msg.Mention { path: path.clone() }), MENTIONS_W - (MENU_PAD + HAIRLINE) * 2.0, t)
+        }
+    }
+}
+
+/// The @ list's width.
+pub const MENTIONS_W: f32 = 360.0
+
+/// The place chip's icon: a branch for a worktree, new or made, else a folder.
+priv fn place_symbol(a: App) -> str {
+    let c = a.chats[a.current]
+    if c.cwd != a.cwd || (c.items.is_empty() && !c.busy && a.worktree && a.born) { "arrow.triangle.branch" } else { "folder" }
+}
+
+/// Where the chat works, first in the toolbar: a list to pick from in a new chat in a
+/// repository's top folder; once the chat has started (or outside a repository's top) its
+/// branch and changes, which open the Changes view; a plain label on another machine; none
+/// outside a repository. A `ghost` lays it out unseen, for a list that lines up after it.
+priv fn place_chip(mut v: ui.View<Msg>, a: App, s: Chat, ghost: bool, t: Theme) {
+    let fresh = s.items.is_empty() && !s.busy
+    let picks = fresh && !a.repo.is_empty()
+    if !picks && s.branch().is_empty() && a.branch.is_empty() { return }
+    let label = ellipsize(mut v, a.place_label(), ui.Font.sized(TEXT_SM, SANS), PLACE_CHIP_W)
+    let msg: Option<Msg> = if ghost { .None } else if picks { .Some(Msg.TogglePlaces) } else if a.can_review() { .Some(Msg.ToggleChanges) } else { .None }
+    chip(mut v, "place", place_symbol(a), label, if picks { .Some(a.placing && !ghost) } else { .None }, msg, t)
+}
+
+/// The widest the place chip's words get.
+pub const PLACE_CHIP_W: f32 = 240.0
+
+/// A worktree's state under its name in the place list.
+pub fn tree_note(t: Tree) -> str {
+    if !t.changes.is_empty() { return t.changes.clone() }
+    if t.merged { "Merged" } else { "No changes" }
+}
+
+/// The place chip's list, open above it: the folder itself, a new worktree (once the
+/// repository has a commit), the worktrees there are and the branches a new one can start
+/// from, a check by the chat's; past a few rows a field over them narrows the list.
+priv fn place_list(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let rows = a.place_rows()
+    let finding = places_long(a)
+    let inner = PLACES_W - (MENU_PAD + HAIRLINE) * 2.0
+    popover(mut v, a, s, "places", At.Toolbar, PLACES_W, t) { mut v =>
+        if finding { find_field(mut v, Find.Places, "Find a branch or worktree", a.place_find, t) } else { list_keys(mut v) }
+        v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Toolbar) - (if finding { ROW_H + MENU_PAD } else { 0.0 }) - MENU_PAD * 2.0 }) { mut v =>
+            for i in 0..rows.len() {
+                let r = rows[i]
+                list_row(mut v, i, Row { symbol: place_row_symbol(r.path), name: r.name.clone(), detail: r.about.clone(), checked: r.picked, lit: i == a.menu_ix, live: r.live }, menu_msg(a, i), inner, t)
+            }
+            if rows.is_empty() { v.text("none", "Nothing by that name.", v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: MENU_ROW_PAD, top: 7.0, right: MENU_ROW_PAD, bottom: 7.0 } })) }
+        }
+    }
+}
+
+/// The place list's width.
+pub const PLACES_W: f32 = 300.0
+
+/// A place row's glyph, by what picking it does: the folder itself, a new worktree from HEAD, a
+/// worktree there is, or a branch a new worktree starts from.
+pub fn place_row_symbol(path: str) -> str {
+    if path.is_empty() { "folder" } else if path == "+" { "plus.square.on.square" } else if path.starts_with("+") { "arrow.triangle.pull" } else { "arrow.triangle.branch" }
+}
+
+/// Whether the place list is long enough for a field that narrows it.
+pub fn places_long(a: App) -> bool {
+    !a.place_find.is_empty() || a.all_places().len() > PLACES_SHOWN
+}
+
+/// The model chip's list, open above the chip: a field that narrows it, the recent picks, then
+/// each agent's newest models under its label, a check by the chat's own and the highlight
+/// Up / Down move; under the rows, the highlighted model's reasoning level, which Tab steps. A
+/// model's name says what it is: its maker's blurb is left out.
+priv fn model_list(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let rows = a.model_rows()
+    let lit: Option<ModelRow> = if a.model_ix < rows.len() && rows[a.model_ix].kind == RowKind.Pick { .Some(rows[a.model_ix].clone()) } else { .None }
+    let levels = if lit is .Some(r) { !r.levels.is_empty() } else { false }
+    let inner = MODELS_W - (MENU_PAD + HAIRLINE) * 2.0
+    popover(mut v, a, s, "models", At.Model, MODELS_W, t) { mut v =>
+        find_field(mut v, Find.Models, "Find a model", a.model_find, t)
+        v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Model) - ROW_H - MENU_PAD - (if levels { ROW_H + HAIRLINE } else { 0.0 }) - MENU_PAD * 2.0 }) { mut v =>
+            // Recent picks and what a search finds mix agents: their rows name the agent (and level).
+            let mixed = true
+            for i in 0..rows.len() {
+                let r = rows[i].clone()
+                if r.kind == RowKind.Head {
+                    group_label(mut v, i, r.symbol, r.name, inner, t)
+                    mixed = r.name == "Recent"
+                    continue
+                }
+                let older = r.kind == RowKind.Older
+                list_row(mut v, i, Row { name: r.name.clone(), detail: if mixed && !older { r.about.clone() } else { "" }, tail: if older { if a.older.is_empty() { "chevron.down" } else { "chevron.up" } } else { "" }, checked: r.checked, lit: i == a.model_ix }, .Some(Msg.TakeModel { ix: i, level: .None }), inner, t)
+            }
+            if rows.is_empty() { v.text("none", "No model by that name.", v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: MENU_ROW_PAD, top: 7.0, right: MENU_ROW_PAD, bottom: 7.0 } })) }
+        }
+        if lit is .Some(r) && levels { level_strip(mut v, a, r, t) }
+    }
+}
+
+/// The highlighted model's reasoning level under the model list's rows: Tab or the arrows step
+/// it, and a click on the row or Enter picks the model at it.
+priv fn level_strip(mut v: ui.View<Msg>, a: App, r: ModelRow, t: Theme) {
+    let value = level_label(a.row_level(r))
+    separator(mut v, "rule", "", MODELS_W - (MENU_PAD + HAIRLINE) * 2.0, t)
+    v.row("level", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 4.0, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: 4.0 } }) { mut v =>
+        v.text("label", "Reasoning", ink(mut v, TEXT_SM, SANS, t.muted))
+        v.row("gap", ui.Box { w: .Fill }) { mut _v => () }
+        button(mut v, "less", "chevron.left", "Lower reasoning", .Ghost, .IconSm, .Some(Msg.ModelLevel { back: true }), t)
+        // To the whole point, so the button before it stays on one.
+        v.text_box("value", value, .Fixed { pt: std.f32.ceil(v.measure_text(value, ui.Font.sized(TEXT_SM, SANS_MEDIUM))) }, .Hug, ink(mut v, TEXT_SM, SANS_MEDIUM, t.fg))
+        button(mut v, "more", "chevron.right", "Higher reasoning", .Ghost, .IconSm, .Some(Msg.ModelLevel { back: false }), t)
+    }
+}
+
+/// The meter's breakdown, open above it on the right: the context against the window, what
+/// fills it part by part, and the items that take the most, then Continue in a new chat.
+priv fn context_panel(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let m = s.meter
+    let inner = CONTEXT_W - (MENU_PAD + HAIRLINE) * 2.0
+    popover(mut v, a, s, "weights", At.Meter, CONTEXT_W, t) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseModels)
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v =>
+            v.text("title", "Context", ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg))
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            v.text("size", if m.window > 0 { "${count(m.context)} of ${count(m.window)} · ${share(m.context, m.window)}" } else { count(m.context) }, ink(mut v, TEXT_SM, SANS_TABULAR, t.muted))
+            if m.window > 0 { gauge(mut v, "gauge", SHARE_W, FIELD_CELL * 3.0, m.context.to_f64().to_f32() / m.window.to_f64().to_f32(), t.fg) }
+        }
+        v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Meter) - ROW_H * 2.0 - HAIRLINE - MENU_PAD * 3.0 - 22.0 }) { mut v =>
+            let parts = s.context_parts()
+            for i in 0..parts.len() {
+                list_row(mut v, i, Row { symbol: part_symbol(parts[i].label), name: parts[i].label.clone(), end: "${count(parts[i].tokens)} · ${share(parts[i].tokens, m.context)}", share: part_of(parts[i].tokens, m.context) }, .None, inner, t)
+            }
+            let top = s.heaviest(CONTEXT_TOP)
+            if !top.is_empty() {
+                group_label(mut v, parts.len(), "", "Largest", inner, t)
+                for i in 0..top.len() {
+                    list_row(mut v, parts.len() + i, Row { symbol: part_symbol(top[i].note), name: top[i].label.clone(), detail: top[i].note.clone(), end: count(top[i].tokens), share: part_of(top[i].tokens, m.context) }, .None, inner, t)
+                }
+            }
+        }
+        separator(mut v, "rule", "", inner, t)
+        // Nothing is compacted: a full context goes on in a new chat that reads this one.
+        v.col("continue", ui.Box { w: .Fill, pad: ui.Insets { top: MENU_PAD } }) { mut v =>
+            list_row(mut v, 0, Row { symbol: "arrow.uturn.forward", name: "Continue in a new chat" }, .Some(Msg.Continue), inner, t)
+        }
+        v.row("foot", ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, top: 2.0, right: MENU_ROW_PAD, bottom: 6.0 } }) { mut v =>
+            v.text("note", "The total is ${agent_of(if s.pick.is_empty() { s.model } else { s.pick }).title()}'s; its parts are estimated.", ink(mut v, TEXT_XS, SANS, t.muted))
+        }
+    }
+}
+
+/// What `part` is of `whole`, 0..1, for a gauge.
+pub fn part_of(part: u64, whole: u64) -> f32 {
+    if whole == 0 { return 0.0 }
+    std.f32.min(1.0, part.to_f64().to_f32() / whole.to_f64().to_f32())
+}
+
+/// The SF Symbol of a part of the context, or of an item's kind, in the meter's breakdown.
+pub fn part_symbol(label: str) -> str {
+    if label.starts_with("System") { return "gearshape" }
+    if label.contains("message") || label == "Message" { return "person" }
+    if label.starts_with("Repl") { return "text.bubble" }
+    if label.starts_with("Reason") { return "brain" }
+    if label == "Command output" { return "text.alignleft" }
+    "terminal"
+}
+
+/// The meter line split after its context part ("context 12K / 1M"), which takes a colour of
+/// its own as the window fills; the rest keeps its " · ".
+pub fn meter_parts(line: str) -> (str, str) {
+    if !line.starts_with("context ") { return ("", line.clone()) }
+    let at = try { line.find(" · ")? } catch { std.NotFound {} => return (line.clone(), "") }
+    (line[0..at].clone(), line[at..line.len()].clone())
+}
+
+/// The model list's width.
+pub const MODELS_W: f32 = 280.0
+
+/// The breakdown's width, and how many of the largest items it lists.
+pub const CONTEXT_W: f32 = 340.0
+pub const CONTEXT_TOP: u64 = 5
+
+/// `part` of `whole` in whole percent, "<1%" for a sliver.
+pub fn share(part: u64, whole: u64) -> str {
+    if whole == 0 { return "" }
+    let p = part * 100 / whole
+    if p == 0 && part > 0 { "<1%" } else { "$p%" }
+}
+
+/// Messages sent while Claude works, until it takes them in at its next step. Interrupt stops
+/// the turn, so Claude reads them at once.
+priv fn queued(mut v: ui.View<Msg>, s: Chat, room: f32, t: Theme) {
+    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 6.0, right: 6.0, bottom: 6.0 }, ..card_surface(t) })
+    let label = ink(mut v, TEXT_SM, SANS_MEDIUM, t.muted)
+    let text = ink(mut v, TEXT_MD, SANS, t.muted)
+    let n = s.queue.len().to_f64().to_f32()
+    // "Next" and "Then" take the same room, so the messages line up.
+    let word = std.f32.max(v.measure_text("Next", ui.Font.sized(TEXT_SM, SANS_MEDIUM)), v.measure_text("Then", ui.Font.sized(TEXT_SM, SANS_MEDIUM))) + 1.0
+    let stop = if s.stopping { "Interrupting…" } else { "Interrupt" }
+    v.col("queued", ui.Box { style: drawer(mut v), w: .Fill, h: .Fixed { pt: if n == 0.0 { 0.0 } else { 12.0 + n * 28.0 + (n - 1.0) * 2.0 + 8.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if !s.queue.is_empty() {
+            v.col("queue", ui.Box { style: card, w: .Fill, gap: 2.0 }) { mut v =>
+                notch_marks(mut v, t.body, t.hairline)
+                for i in 0..s.queue.len() {
+                    let it = s.queue[i]
+                    // Interrupt only while a turn runs: an idle chat sends the next one itself.
+                    let chip_on = i == 0 && s.busy
+                    let used = word + 8.0 * (if chip_on { 3.0 } else { 2.0 }) + (if chip_on { button_width(mut v, "stop.circle", stop, .Sm) } else { 0.0 })
+                    v.row_ix(i, ui.Box { w: .Fill, gap: 8.0, align: .Center, h: .Fixed { pt: 28.0 } }) { mut v =>
+                        v.text_box("label", if i == 0 { "Next" } else { "Then" }, .Fixed { pt: word }, .Hug, label)
+                        v.text("text", ellipsize(mut v, if it.text.is_empty() { "Image" } else { it.text }, ui.Font.sized(TEXT_MD, SANS), room - used), text)
+                        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                        // While the turn stops, the button waits, disabled.
+                        if chip_on { button(mut v, "interrupt", "stop.circle", stop, .Outline, .Sm, if s.stopping { .None } else { .Some(Msg.Stop) }, t) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Why the project's machine cannot be reached, above the composer, with what may help.
+priv fn link_card(mut v: ui.View<Msg>, a: App, room: f32, t: Theme) {
+    v.col("link", ui.Box { style: drawer(mut v), w: .Fill, h: .Fixed { pt: if a.far_failed { ALERT_BAR_H + 8.0 } else { 0.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if a.far_failed {
+            // The bar's text gets what its mark, its buttons and the gaps between them leave.
+            let actions = button_width(mut v, "terminal", "Terminal", .Sm) + 6.0 + button_width(mut v, "arrow.clockwise", "Try Again", .Sm)
+            alert_bar(mut v, "card", .Destructive, a.far, room - 2.0 - 16.0 - 10.0 * 3.0 - actions, t) { mut v =>
+                button(mut v, "terminal", "terminal", "Terminal", .Outline, .Sm, .Some(Msg.Terminal { place: a.cwd.clone(), login: false }), t)
+                button(mut v, "again", "arrow.clockwise", "Try Again", .Outline, .Sm, .Some(Msg.Rejoin), t)
+            }
+        }
+    }
+}
+
+/// What the chat's commands left running, above the composer: each command, how long it has
+/// run and a button that stops it.
+priv fn jobs(mut v: ui.View<Msg>, s: Chat, room: f32, t: Theme) {
+    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 6.0, right: 6.0, bottom: 6.0 }, ..card_surface(t) })
+    let command = ink(mut v, TEXT_SM, MONO, t.muted)
+    let time = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let about = ink(mut v, TEXT_MD, SANS, t.muted)
+    let link = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS_TABULAR), color: .Some(t.link), hover_color: .Some(t.fg), inherit_hover: true })
+    // Past a few, the list scrolls inside the card so the composer keeps its place.
+    let shown = std.num.min(s.jobs.len(), JOBS_SHOWN).to_f64().to_f32()
+    let list = shown * 26.0 + (shown - 1.0) * 2.0
+    v.col("running", ui.Box { style: drawer(mut v), w: .Fill, h: .Fixed { pt: if shown == 0.0 { 0.0 } else { 12.0 + list + 8.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if !s.jobs.is_empty() {
+            v.col("jobs", ui.Box { style: card, w: .Fill }) { mut v =>
+                notch_marks(mut v, t.body, t.hairline)
+                v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: list }, gap: 2.0 }) { mut v =>
+                for j in s.jobs {
+                    let age = duration(j.secs * 1000)
+                    let address = if j.port.is_empty() { "" } else { "localhost:${j.port}" }
+                    let right = 60.0 + v.measure_text(age, ui.Font.sized(TEXT_SM, SANS_TABULAR)) + (if address.is_empty() { 0.0 } else { v.measure_text(address, ui.Font.sized(TEXT_SM, SANS_TABULAR)) + 8.0 })
+                    // The agent's words for the command first, the process it left after them.
+                    let said = if j.about.is_empty() { "" } else { ellipsize(mut v, j.about, ui.Font.sized(TEXT_MD, SANS), (room - right) * 0.55) }
+                    let used = if said.is_empty() { 0.0 } else { v.measure_text(said, ui.Font.sized(TEXT_MD, SANS)) + 8.0 }
+                    v.row_ix(j.pid, ui.Box { w: .Fill, gap: 8.0, align: .Center, h: .Fixed { pt: 26.0 } }) { mut v =>
+                        bitmap(mut v, "dot", GLYPH_DOT, t.done)
+                        if !said.is_empty() { v.text("about", said, about) }
+                        v.text("command", ellipsize(mut v, j.command, ui.Font.sized(TEXT_SM, MONO), room - right - used), command)
+                        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                        if !address.is_empty() {
+                            v.row("open", ui.Box { w: .Hug }) { mut v =>
+                                v.on_click(Msg.Url { href: "http://${address}" })
+                                v.text("address", address, link)
+                            }
+                        }
+                        v.text("age", age, time)
+                        button(mut v, "stop", "xmark", "Stop process", .Ghost, .IconSm, .Some(Msg.Kill { pid: j.pid }), t)
+                    }
+                }
+                }
+            }
+        }
+    }
+}
+
+/// How many running processes show before their list scrolls.
+pub const JOBS_SHOWN: u64 = 4
+
+/// The slot of a card over the composer, as tall as the card and the gap under it (none when
+/// it is gone), growing and shrinking on `ROOM` so the card slides out from behind the composer.
+priv fn drawer(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { clip_children: true, transition: .Curve(ROOM) })
+}
+
+/// `w` by `h` scaled down to fit `mw` by `mh`, keeping its shape.
+pub fn fit(w: f32, h: f32, mw: f32, mh: f32) -> (f32, f32) {
+    if w <= 0.0 || h <= 0.0 { return (mw, mh) }
+    let k = std.f32.min(1.0, std.f32.min(mw / w, mh / h))
+    (w * k, h * k)
+}
+
+/// A project's name: its folder, and its machine when that is another one.
+pub fn place_name(cwd: str) -> str {
+    if remote_of(cwd) is .Some(r) { "${folder_name(r.path)} · ${r.name()}" } else { folder_name(cwd) }
+}
+
+/// `path` as the footer shows it: from `~`, and past three folders only its last two.
+pub fn short_path(path: str) -> str {
+    if remote_of(path) is .Some(r) { return "${r.name()}:${short_path(r.path)}" }
+    let p = tilde(path)
+    let parts = p.split("/")
+    if parts.len() <= 4 { return p }
+    "…/${parts[parts.len() - 2]}/${parts[parts.len() - 1]}"
+}
+
+/// `path` with the home folder written as `~`.
+pub fn tilde(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() >= 3 && parts[0].is_empty() && parts[1] == "Users" {
+        let rest = std.text.join(parts.slice(3, parts.len()), "/")
+        return if rest.is_empty() { "~" } else { "~/$rest" }
+    }
+    path.clone()
+}
+
+/// What the draft carries, wrapping onto more rows as the room runs out: image thumbnails (a
+/// click opens the image, the x drops it) and pasted blocks as chips (a click opens the text in
+/// a card over the composer, the x drops it and its token).
+priv fn attachments(mut v: ui.View<Msg>, a: App, s: Chat, room: f32, t: Theme) {
+    // A chip rests on `selected`; `accent` is laid over it under the pointer.
+    let chip = v.style(ui.Style { bg: .Some(t.selected) })
+    // The chip keeps its fill while the pointer is on its x.
+    let lit = v.style(ui.Style { hover_bg: .Some(t.accent), pad: ui.Insets { left: 8.0, top: 5.0, right: 4.0, bottom: 5.0 }, inherit_hover: true })
+    let font = ui.Font.sized(TEXT_SM, SANS)
+    let label = v.style(ui.Style { font, color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
+    let glyph = v.style(ui.Style { color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
+    let pic = v.style(ui.Style {})
+    let shade = v.style(ui.Style { bg: .Some(t.input), border: .Some(t.hairline_hover), border_w: HAIRLINE })
+    let shade_lit = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected) })
+    let unx = v.style(ui.Style { hover_bg: .Some(t.accent) })
+    // Each piece's width, so they wrap as words do.
+    let n = s.images.len()
+    let widths: Vec<f32> = []
+    let sizes: Vec<(f32, f32)> = []
+    for i in 0..n {
+        let th = a.thumb(s.images[i]) ?? Thumb { path: "", id: ui.ImageId.none(), w: 0.0, h: 0.0 }
+        let (w, h) = if th.id != ui.ImageId.none() { fit(th.w, th.h, 96.0, 56.0) } else { (0.0f32, 0.0f32) }
+        sizes.push((w, h))
+        widths.push(if w > 0.0 { w } else { attach_chip_w(mut v, "Image ${i + 1}") })
+    }
+    for i in 0..s.pastes.len() { widths.push(attach_chip_w(mut v, paste_label(s.pastes, i))) }
+    let starts = pack_rows(widths, room, 6.0)
+    v.col("images", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+        for r in 0..starts.len() {
+            let end = if r + 1 < starts.len() { starts[r + 1] } else { widths.len() }
+            v.row_ix(r, ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                for k in starts[r]..end {
+                    if k < n && sizes[k].0 > 0.0 {
+                        let (w, h) = sizes[k]
+                        let th = a.thumb(s.images[k]) ?? continue
+                        v.stack_ix(k, ui.Box { w: .Hug }) { mut v =>
+                            v.row("open", ui.Box { w: .Hug }) { mut v =>
+                                v.image_styled("pic", ui.Size { w, h }, th.id, pic)
+                                v.on_click(Msg.OpenImage { path: s.images[k].clone() })
+                                v.describe(0u8, "Open image ${k + 1}")
+                            }
+                            v.row("x", ui.Box { w: .Fixed { pt: w }, justify: .End, pad: ui.Insets { top: 3.0, right: 3.0 } }) { mut v =>
+                                v.row("button", ui.Box { style: shade, w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 } }) { mut v =>
+                                    v.row("lit", ui.Box { style: shade_lit, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                        v.on_click(Msg.Unattach { ix: k })
+                                        v.describe(0u8, "Remove image")
+                                        mark_glyph(mut v, "icon", "xmark", 10.0, 8.0, 2u8, t.muted, t.fg)
+                                    }
+                                }
+                            }
+                        }
+                        continue
+                    }
+                    let paste = k >= n
+                    let ix = if paste { k - n } else { k }
+                    v.row_ix(k, ui.Box { style: chip, w: .Hug }) { mut v =>
+                        v.row("lit", ui.Box { style: lit, w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            v.on_click(if paste { Msg.ShowPaste { ix } } else { Msg.Unattach { ix } })
+                            v.describe(0u8, if paste { "Show pasted text ${ix + 1}" } else { "Remove image" })
+                            v.system_symbol_styled("kind", if paste { "doc.plaintext" } else { "photo" }, 14.0, 12.0, 1u8, .StyleInk, glyph)
+                            v.text("label", if paste { paste_label(s.pastes, ix) } else { "Image ${ix + 1}" }, label)
+                            v.row("x", ui.Box { style: unx, w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.on_click(if paste { Msg.Unpaste { ix } } else { Msg.Unattach { ix } })
+                                v.describe(0u8, if paste { "Remove pasted text" } else { "Remove image" })
+                                mark_glyph(mut v, "icon", "xmark", 12.0, 9.0, 2u8, t.muted, t.fg)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A pasted block's chip: its token's number and its lines.
+pub fn paste_label(pastes: Vec<str>, ix: u64) -> str { "Pasted ${ix + 1} · ${pastes[ix].trim_end().lines().len()} lines" }
+
+/// An attachment chip's width with `label` on it: its padding, glyphs, gaps and the word.
+priv fn attach_chip_w(mut v: ui.View<Msg>, label: str) -> f32 {
+    8.0 + 14.0 + 6.0 + v.measure_text(label, ui.Font.sized(TEXT_SM, SANS)) + 6.0 + 18.0 + 4.0
+}
+
+/// A pasted block's text in a card over the composer, in mono, scrolling past a few lines; its
+/// x closes it.
+priv fn paste_card(mut v: ui.View<Msg>, a: App, s: Chat, room: f32, t: Theme) {
+    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 4.0, right: 6.0, bottom: 8.0 }, ..card_surface(t) })
+    let ix = a.peek ?? 1000000
+    let open = ix < s.pastes.len()
+    let lines = if open { s.pastes[ix].trim_end().lines().len() } else { 0 }
+    let body = std.f32.min(PASTE_CARD_H, lines.to_f64().to_f32() * 18.0 + 4.0)
+    let _ = room
+    v.col("paste", ui.Box { style: drawer(mut v), w: .Fill, h: .Fixed { pt: if open { 4.0 + 28.0 + body + 8.0 + 8.0 } else { 0.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if open {
+            v.col("card", ui.Box { style: card, w: .Fill, gap: 0.0 }) { mut v =>
+                notch_marks(mut v, t.body, t.hairline)
+                v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center }) { mut v =>
+                    v.system_symbol_styled("icon", "doc.plaintext", 14.0, 12.0, 1u8, .StyleInk, v.style(ui.Style { color: .Some(t.muted) }))
+                    v.text("label", paste_label(s.pastes, ix), ink(mut v, TEXT_SM, SANS_MEDIUM, t.muted))
+                    v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                    button(mut v, "close", "xmark", "Close pasted text", .Ghost, .IconSm, .Some(Msg.ShowPaste { ix }), t)
+                }
+                v.scroll("text", ui.Box { w: .Fill, h: .Fixed { pt: body } }) { mut v =>
+                    v.text_box("t", s.pastes[ix].trim_end(), .Fill, .Hug, ink(mut v, TEXT_SM, MONO, t.fg))
+                }
+            }
+        }
+    }
+}
+
+/// The tallest a pasted block's text gets in its card before it scrolls.
+pub const PASTE_CARD_H: f32 = 220.0
+
+
+/// The Changes view's narrowest and widest beside the chat card, and the narrowest the chat
+/// card gets beside it.
+pub const REVIEW_MIN: f32 = 440.0
+pub const REVIEW_MAX: f32 = 720.0
+pub const CHAT_MIN: f32 = 640.0
+
+/// How many files the Changes view lists before its list scrolls, and how many lines of a
+/// file's diff it shows.
+pub const REVIEW_ROWS: u64 = 8
+pub const DIFF_SHOWN: u64 = 1500
+
+/// The selection's tag for the Changes view's diff, past any transcript item's.
+pub const DIFF_TAG: u64 = 1099511627776
+
+/// The Changes view's width beside the chat card in a main pane `pane` wide: what the chat
+/// card leaves it, at most `REVIEW_MAX`; 0 when that is under `REVIEW_MIN`, where it covers the
+/// chat card instead.
+pub fn review_width(pane: f32) -> f32 {
+    let w = std.f32.min(REVIEW_MAX, pane - CHAT_MIN - INSET)
+    if w < REVIEW_MIN { 0.0 } else { w }
+}
+
+/// The room the Changes view takes beside the chat card, growing and shrinking on a spring so
+/// the chat card glides aside.
+priv fn review_room(mut v: ui.View<Msg>, a: App, t: Theme) {
+    let side = if a.review_shown() { review_width(pane_width(mut v, a)) } else { 0.0 }
+    v.col("review", ui.Box { style: room(mut v), w: .Fixed { pt: if side > 0.0 { side + INSET } else { 0.0 } }, h: .Fill }) { mut v => if !t.still { v.spring_size() } }
+}
+
+/// The Changes view: a card beside the chat card (over it in a narrow window) listing what is
+/// uncommitted in the chat's folder, and the picked file's diff under the list.
+priv fn review(mut v: ui.View<Msg>, a: App, t: Theme) {
+    let pane = pane_width(mut v, a)
+    let side = review_width(pane)
+    let cover = side == 0.0
+    let width = if cover { pane } else { side }
+    let card = v.style(ui.Style { bg: .Some(t.body), border: .Some(t.hairline), border_w: HAIRLINE })
+    let pad = ui.Insets { left: if !cover { 0.0 } else if a.sidebar_open { a.sidebar_w } else { INSET }, top: HEADER_H + INSET, right: INSET, bottom: INSET }
+    // The card is there, opaque, from its first frame, and the chat makes room under it: a
+    // card fading in would show the chat's composer through it as it moves aside.
+    v.row("review", ui.Box { w: .Fill, h: .Fill, justify: .End, pad }) { mut v =>
+        v.col("card", ui.Box { style: card, w: .Fixed { pt: width }, h: .Fill, pad: ui.Insets.all(HAIRLINE) }) { mut v =>
+            notch_marks(mut v, t.surface, t.hairline)
+            review_body(mut v, a, width - HAIRLINE * 2.0, t)
+        }
+    }
+}
+
+/// The Changes view's inside, `w` wide: its title and counts, the files, the picked one's diff.
+priv fn review_body(mut v: ui.View<Msg>, a: App, w: f32, t: Theme) {
+    let title = ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg)
+    let count = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let note = ink(mut v, TEXT_SM, SANS, t.muted)
+    let ready = a.diffs_for == a.chats[a.current].cwd
+    let n = if ready { a.diffs.len() } else { 0 }
+    let plus: u64 = 0
+    let minus: u64 = 0
+    for f in a.diffs { plus += f.added; minus += f.removed }
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, right: 8.0 } }) { mut v =>
+        v.text("title", "Changes", title)
+        if n > 0 { v.text("count", files_note(n, plus, minus), count) }
+        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+        button(mut v, "close", "xmark", "Close changes", .Ghost, .Icon, .Some(Msg.ToggleChanges), t)
+    }
+    // Nothing until the first diff is in: a blank, never a premature "no changes".
+    if !ready { return }
+    if n == 0 {
+        v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { bottom: 44.0 } }) { mut v => v.text("text", "Nothing uncommitted", note) }
+        return
+    }
+    let ix = a.diff_ix()
+    let shown = std.num.min(n, REVIEW_ROWS).to_f64().to_f32()
+    v.scroll("files", ui.Box { w: .Fill, max_h: shown * ROW_H + (shown - 1.0), gap: 1.0, pad: ui.Insets { left: SIDE_PAD, right: SIDE_PAD } }) { mut v =>
+        for i in 0..n { change_row(mut v, i, a.diffs[i], i == ix, w - SIDE_PAD * 2.0, t) }
+    }
+    let f = a.diffs[ix]
+    separator(mut v, "rule", "", w, t)
+    diff_head(mut v, a, f, w, t)
+    v.stack("diff", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.scroll("d-${f.path}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let h: u64 = mix(mix(mix(14695981039346656037, a.diffs_gen), ix), w.to_f64().to_u64())
+            h = mix(h, a.pans.stamp())
+            h = mix(h, if a.dark { 1 } else { 0 })
+            if a.sel.tag == DIFF_TAG { h = mix(h, a.sel.stamp() + (if a.sel.dragging { 1 } else { 0 }) + (if a.sel.focused { 2 } else { 0 })) }
+            v.col_rev("lines", h, ui.Box { w: .Fill, pad: ui.Insets { top: 2.0, bottom: 16.0 } }) { mut v =>
+                v.col("body", ui.Box { w: .Fill }) { mut v => diff_lines(mut v, a, f, w, t) }
+            }
+        }
+        fades(mut v, a.diff_scroll, w, t.body)
+        scroller(mut v, "scroller", a.diff_scroll, t.thumb, { e => .Some(Msg.ScrollDrag { pane: 2, kind: e.kind, dy: e.y - e.start_y }) })
+    }
+}
+
+/// How many files and lines changed, as the Changes view's title says it: "3 files +12 −4".
+pub fn files_note(n: u64, plus: u64, minus: u64) -> str {
+    let out = if n == 1 { "1 file" } else { "$n files" }
+    if plus > 0 { out.push(" +$plus") }
+    if minus > 0 { out.push(" −$minus") }
+    out
+}
+
+/// A changed file in the Changes view's list, `w` wide: its change as a letter, its name and
+/// folder, and its lines gained and lost; a click shows its diff.
+priv fn change_row(mut v: ui.View<Msg>, i: u64, f: FileDiff, picked: bool, w: f32, t: Theme) {
+    // Picked, a checkerboard of `grain` as a picked chat's; under the pointer the flat hover fill.
+    let box = v.style(ui.Style { hover_bg: .Some(if picked { t.body_clear } else { t.accent }), pressed_bg: .Some(t.selected) })
+    let tone = if f.change == Change.Added || f.change == Change.Untracked { t.done } else if f.change == Change.Deleted { t.destructive } else { t.muted }
+    let letter = ink(mut v, TEXT_XS, SANS_MEDIUM, tone)
+    let name = ink(mut v, TEXT_MD, SANS, t.fg)
+    let dir = ink(mut v, TEXT_SM, SANS, t.muted)
+    let count = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let small = ui.Font.sized(TEXT_SM, SANS_TABULAR)
+    let counts = diff_counts(f)
+    let file = folder_name(f.path)
+    let at = if f.path.len() > file.len() { f.path[0..f.path.len() - file.len() - 1].clone() } else { "" }
+    // The row less its padding, the letter, the gaps and the counts.
+    let room = w - ROW_PAD * 2.0 - 12.0 - 8.0 * 3.0 - v.measure_text(counts, small)
+    let file_shown = ellipsize(mut v, file, ui.Font.sized(TEXT_MD, SANS), room)
+    let left = room - v.measure_text(file_shown, ui.Font.sized(TEXT_MD, SANS))
+    v.stack_ix(i, ui.Box { style: box, w: .Fill, h: .Fixed { pt: ROW_H } }) { mut v =>
+        notch_marks(mut v, t.body, ui.Color.clear())
+        v.on_click(Msg.PickChange { path: f.path.clone() })
+        v.describe(0u8, "${change_word(f.change)} ${f.path}")
+        if picked { dithered_notched(mut v, "fill", w, ROW_H, 0.5, t.grain, t.body) }
+        v.row("line", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: ROW_PAD, right: ROW_PAD } }) { mut v =>
+            v.text_box("change", change_letter(f.change), .Fixed { pt: 12.0 }, .Hug, letter)
+            v.text("name", file_shown, name)
+            if !at.is_empty() && left > 40.0 { v.text("at", ellipsize(mut v, at, ui.Font.sized(TEXT_SM, SANS), left), dir) }
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            if !counts.is_empty() { v.text("counts", counts, count) }
+        }
+    }
+}
+
+/// A file's lines gained and lost in short: "+12 −4"; "" when none.
+pub fn diff_counts(f: FileDiff) -> str {
+    let out = ""
+    if f.added > 0 { out.push("+${f.added}") }
+    if f.removed > 0 { out.push(if out.is_empty() { "−${f.removed}" } else { " −${f.removed}" }) }
+    out
+}
+
+/// Over the picked file's diff: its path, which opens it in its default app (while it is
+/// there), and the path it had before a rename.
+priv fn diff_head(mut v: ui.View<Msg>, a: App, f: FileDiff, w: f32, t: Theme) {
+    let live = f.change != Change.Deleted
+    let box = v.style(ui.Style { hover_bg: .Some(if live { t.accent } else { t.body_clear }), pressed_bg: .Some(if live { t.selected } else { t.body_clear }), pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } })
+    let path = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, MONO), color: .Some(t.fg) })
+    let glyph = v.style(ui.Style { color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true, opacity: 0.0, hover_opacity: .Some(1.0) })
+    let from = ink(mut v, TEXT_SM, SANS, t.muted)
+    let was = if f.from.is_empty() { "" } else { "from ${f.from}" }
+    let room = w - 16.0 - 16.0 - 14.0 - 6.0 - (if was.is_empty() { 0.0 } else { std.f32.min(v.measure_text(was, ui.Font.sized(TEXT_SM, SANS)), (w - 32.0) * 0.4) + 8.0 })
+    v.row("file", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
+        v.row("open", ui.Box { style: box, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+            if live {
+                v.on_click(Msg.OpenFile { path: "${a.chats[a.current].cwd}/${f.path}" })
+                v.describe(0u8, "Open ${f.path}")
+            }
+            v.text("path", ellipsize(mut v, f.path, ui.Font.sized(TEXT_SM, MONO), room), path)
+            if live { v.system_symbol_styled("icon", "arrow.up.forward", 12.0, 10.0, 1u8, .StyleInk, glyph) }
+        }
+        if !was.is_empty() { v.text("from", ellipsize(mut v, was, ui.Font.sized(TEXT_SM, SANS), (w - 32.0) * 0.4), from) }
+    }
+}
+
+/// File `f`'s diff in mono, `w` wide: a quiet gutter of line numbers, added and removed lines
+/// tinted, hunks parted by their headers; its text selects as a code block's does and scrolls
+/// sideways when wider than the view. A binary file, or one with no lines
+/// changed, is a line saying so.
+priv fn diff_lines(mut v: ui.View<Msg>, a: App, f: FileDiff, w: f32, t: Theme) {
+    let quiet = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: 16.0, top: 6.0 } })
+    if f.binary || f.lines.is_empty() {
+        let why = if f.binary { "Binary file, not shown" } else if f.change == Change.Renamed { "Renamed, no lines changed" } else if f.change == Change.Added || f.change == Change.Untracked { "Empty file" } else { "No lines changed" }
+        v.text("note", why, quiet)
+        return
+    }
+    let code = ink(mut v, TEXT_SM, MONO, t.fg)
+    let hunk = ink(mut v, TEXT_SM, MONO, t.muted)
+    let num = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, MONO), color: .Some(t.faint), pad: ui.Insets { left: 12.0 } })
+    let added = v.style(ui.Style { bg: .Some(t.diff_added) })
+    let removed = v.style(ui.Style { bg: .Some(t.diff_removed) })
+    // A changed line's bar at the gutter's edge, solid in its hue: two cells.
+    let gain = v.style(ui.Style { bg: .Some(t.done) })
+    let loss = v.style(ui.Style { bg: .Some(t.destructive) })
+    let clip = v.style(ui.Style { clip_children: true })
+    let mono = ui.Font.sized(TEXT_SM, MONO)
+    let k = Inks.plain_as(code, TEXT_SM, MONO)
+    let n = std.num.min(f.lines.len(), DIFF_SHOWN)
+    let top: u64 = 0
+    for i in 0..n { top = std.num.max(top, std.num.max(f.lines[i].old, f.lines[i].new)) }
+    let digits = "$top".len()
+    let zeros = ""
+    for _ in 0..digits { zeros.push("0") }
+    let gutter = 12.0 + v.measure_text(zeros, mono) + 12.0
+    // A hunk's header and git's notes show in the gutter's layer, a blank line in their place in
+    // the text, so they part the hunks without being copied with them.
+    let text = ""
+    for i in 0..n {
+        if i > 0 { text.push("\n") }
+        let l = f.lines[i]
+        if l.mark != Mark.Hunk && l.mark != Mark.Note { text.push(l.text.replace("\t", "    ")) }
+    }
+    let lines = lay(mut v, [Span { text }], k, 1000000000.0)
+    let full: f32 = 0.0
+    for l in lines { full = std.f32.max(full, line_width(mut v, l, k)) }
+    let shown = w - gutter - 12.0
+    let (x, most) = pan_of(a.pans, "diff", full, shown)
+    let picked = ""
+    let g = v.scope_id().child("sheet")
+    v.stack("sheet", ui.Box { w: .Fill }) { mut v =>
+        v.col("tints", ui.Box { w: .Fill }) { mut v =>
+            for i in 0..n {
+                let l = f.lines[i]
+                let at = if l.mark == Mark.Hunk || l.mark == Mark.Note { "" } else if l.mark == Mark.Removed { "${l.old}" } else { "${l.new}" }
+                let pad = ""
+                for _ in at.len()..digits { pad.push(" ") }
+                v.row_ix(i, ui.Box { style: if l.mark == Mark.Added { added } else if l.mark == Mark.Removed { removed } else { ui.StyleId.none() }, w: .Fill }) { mut v =>
+                    v.rect("bar", ui.Box { style: if l.mark == Mark.Added { gain } else if l.mark == Mark.Removed { loss } else { ui.StyleId.none() }, w: .Fixed { pt: CELL * 2.0 }, h: .Fill })
+                    v.text_box("n", "${pad}${at}", .Fixed { pt: gutter - CELL * 2.0 }, .Hug, num)
+                    if l.mark == Mark.Hunk || l.mark == Mark.Note { v.text("t", l.text, hunk) }
+                }
+            }
+        }
+        v.row("code", ui.Box { w: .Fill, pad: ui.Insets { left: gutter, right: 12.0 } }) { mut v =>
+            v.stack("pan", ui.Box { style: clip, w: .Fill }) { mut v =>
+                // Anchored to the end of a row `x` short of it, the text starts `x` left of the view.
+                v.row("lines", ui.Box { w: .Fixed { pt: full + 4.0 - x }, justify: .End }) { mut v =>
+                    v.col("at", ui.Box { w: .Fixed { pt: full + 4.0 } }) { mut v => picked = flow_lines(mut v, "text", lines, k, a.sel.cut(g, 0), t.selection, url_msg) }
+                }
+            }
+        }
+    }
+    // One handler takes both a sideways wheel and the presses that select: a handler inside the
+    // one that selects would keep the presses from it.
+    let leaves: Vec<ui.Id> = [g.child("code").child("pan").child("lines").child("at").child("text")]
+    let dragging = a.sel.dragging && a.sel.group == g
+    v.on_input({ move e =>
+        if most > 0.0 && e.kind is ui.InputKind.Wheel { dx, dy, .. } && std.f32.abs(dx) > std.f32.abs(dy) { return ui.Reply.Send(pan_msg("diff", dx, most)) }
+        let push = match e.kind {
+            ui.InputKind.Down { button, .. } => if button is ui.Button.Left { Push.Down } else { return ui.Reply.Pass },
+            ui.InputKind.Move => if dragging { Push.Move } else { return ui.Reply.Pass },
+            ui.InputKind.Up { .. } | ui.InputKind.Cancel => if dragging { Push.Up } else { return ui.Reply.Pass },
+            _ => return ui.Reply.Pass,
+        }
+        let clicks = if e.kind is ui.InputKind.Down { clicks, .. } { clicks } else { 1u32 }
+        ui.Reply.Send(press(Press { push, x: e.rect.x + e.x, y: e.rect.y + e.y, clicks, group: g, owner: g, tag: DIFF_TAG, leaves: leaves.clone() }))
+    })
+    selection_keys(mut v, a.sel, g, picked)
+    if f.lines.len() > n { v.text("more", "${f.lines.len() - n} more lines not shown", quiet) }
+}
