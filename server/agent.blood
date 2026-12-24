@@ -129,6 +129,45 @@ pub fn agent_verb(verb: str) -> bool { verb == "spawn" || verb == "agents" || ve
 /// How those commands are called.
 priv const AGENTS_USAGE: str = "usage: final spawn [--in <folder>] [--model <model>] <task…>\n       final agents\n       final read <id>\n       final send <id> <message…>\n       final wait [<id>…]\n       final stop <id>\n\nRun in a chat of Final, they start other chats on tasks and steer them: `spawn` prints the\nnew chat's id at once, `agents` lists the chats this one started, `wait` returns when one of\nthem (or of those named) ends. Each shows in the window under the chat that started it.\n"
 
+/// What `final` does with arguments none of its commands takes.
+@derive(Eq)
+priv enum Launch {
+    /// Opens the window on a folder: nothing, or a folder there is.
+    Window,
+    /// `final help`, `--help` or `-h`: how it is called, on stdout.
+    Help,
+    /// What was wrong ("" for nothing given in a chat), then how it is called, on stderr.
+    Misuse { why: str },
+}
+
+/// What `final <args>` does when `args[0]` is none of its commands. In a chat (`in_chat`: an
+/// agent's shell, FINAL_CHAT set) it never opens a window; outside one, a folder there is
+/// (`folder`: `args[0]` names one, or another machine's address) or nothing opens it.
+priv fn launch(args: Vec<str>, in_chat: bool, folder: bool) -> Launch {
+    if !args.is_empty() && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") { return .Help }
+    if args.is_empty() { return if in_chat { .Misuse { why: "" } } else { .Window } }
+    let a = args[0]
+    if in_chat { return .Misuse { why: "final: there is no command $a" } }
+    if a.starts_with("-") { return .Misuse { why: "final: there is no option $a" } }
+    if folder { .Window } else { .Misuse { why: "final: there is no command or folder $a" } }
+}
+
+/// How `final` is called, all of it.
+pub fn usage() -> str { "usage: final [<folder>]\n\nOn a Mac, opens Final's window on <folder>, else the current directory. Its commands:\n\n$CHAT_USAGE\n$AGENTS_USAGE" }
+
+/// `final` given what none of its commands takes: prints how it is called, or what was wrong
+/// and how; 0 for help, 2 for a misuse, `.None` to open the window.
+priv fn launch_main(args: Vec<str>, in_chat: bool, folder: bool) -> Option<u8> needs { std.sys.Stdio } {
+    match launch(args, in_chat, folder) {
+        Launch.Window => .None,
+        Launch.Help => {
+            say(usage())
+            .Some(0)
+        }
+        Launch.Misuse { why } => .Some(misuse(if why.is_empty() { usage() } else { "$why\n\n${usage()}" })),
+    }
+}
+
 /// A started chat's state as the commands print it: working, done, failed, stopped, or new.
 pub fn kid_state(ch: Chat) -> str {
     if ch.busy { return "working" }
@@ -163,11 +202,17 @@ pub fn kid_last(ch: Chat) -> str {
 /// One chat as `final agents` lists it: its id, state and title, then its model, folder and meter,
 /// then its last line.
 pub fn kid_text(ch: Chat) -> str {
+    let out = kid_head(ch)
+    let last = kid_last(ch)
+    if !last.is_empty() { out.push("\n  $last") }
+    out
+}
+
+/// Its id, state and title, then its model, folder and meter.
+priv fn kid_head(ch: Chat) -> str {
     let meter = ch.meter.line()
     let out = "${ch.id}  ${kid_state(ch)}  ${ch.title()}\n  ${model_label(ch.pick)} · ${ch.cwd}"
     if !meter.is_empty() { out.push(" · $meter") }
-    let last = kid_last(ch)
-    if !last.is_empty() { out.push("\n  $last") }
     out
 }
 
@@ -260,6 +305,9 @@ pub fn agents_main(verb: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os
     let needs_id = verb == "read" || verb == "send" || verb == "stop"
     if (args.len() == 1 && (args[0] == "-h" || args[0] == "help")) || (needs_id && args.is_empty()) { return misuse(AGENTS_USAGE) }
     if me.is_empty() && (verb == "spawn" || verb == "agents" || verb == "wait") { return misuse("final: ${verb} runs in a chat of Final, whose commands have FINAL_CHAT set") }
+    // A FINAL_CHAT that names no chat is said to be wrong, not taken for a chat with no agents.
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !me.is_empty() && !(try { let _ = std.sys.Fs.lstat("${logs_dir(home)}/$me.log")?; true } catch { std.sys.IoError { .. } => false }) { return failed("FINAL_CHAT is $me, which is no chat of Final") }
     let .Some(raw) = dial() else { return failed("the server did not start") }
     let code = run_verb(raw, me, verb, args)
     close_fd(raw)
@@ -299,6 +347,8 @@ priv fn run_verb(raw: i32, me: str, verb: str, args: Vec<str>) -> u8 needs { std
         // The chats named, else those working now.
         let targets = if args.is_empty() { chats.filter(|ch| ch.busy).map(|ch| ch.id.clone()) } else { args.clone() }
         if targets.is_empty() { say("None of your agents is working.\n"); return 0 }
+        // Only one of its own ever ends for it: any other id would be waited on forever.
+        if not_mine(chats, targets) is .Some(id) { return failed("$id is not one of your agents") }
         loop {
             if chats.find(|ch| targets.contains(ch.id) && !ch.busy) is .Some(ch) { return report(raw, me, ch) }
             if recv(raw, mut inbox) is .Gone { return failed("the server went away") }
@@ -327,12 +377,24 @@ priv fn run_verb(raw: i32, me: str, verb: str, args: Vec<str>) -> u8 needs { std
     misuse(AGENTS_USAGE)
 }
 
+/// What `final read` and `final wait` print of `ch`: its head and its last reply in full, whose
+/// first line is not said twice; with no reply, its last line.
+pub fn read_text(ch: Chat) -> str {
+    let err = ""
+    let said = last_reply(ch, mut err) ?? err
+    if said.is_empty() { "${kid_text(ch)}\n" } else { "${kid_head(ch)}\n\n$said\n" }
+}
+
+/// The first of `ids` that is none of `chats`, the caller's own.
+pub fn not_mine(chats: Vec<Chat>, ids: Vec<str>) -> Option<str> {
+    for id in ids { if !chats.any(|ch| ch.id == id) { return .Some(id.clone()) } }
+    .None
+}
+
 /// Prints chat `ch`'s state and last reply and, for a calling chat `me`, tells the server it has
 /// read how `ch` ended, so no turn tells it again.
 priv fn report(raw: i32, me: str, ch: Chat) -> u8 needs { std.sys.Net, std.sys.Stdio } {
-    let err = ""
-    let said = last_reply(ch, mut err) ?? err
-    say("${kid_text(ch)}\n${if said.is_empty() { "" } else { "\n$said\n" }}")
+    say(read_text(ch))
     if !me.is_empty() { let _ = send_line(raw, "seen\t$me\t${ch.id}\n") }
     0
 }
