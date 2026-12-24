@@ -1,0 +1,324 @@
+namespace final
+
+/// Debugging only (FINAL_DEBUG=1 with FINAL_FRAMES=1): one line a presented frame in
+/// `~/.final/frames`, kept once a second: `t` the milliseconds since the window opened,
+/// `gap` those since the frame before, `draw` those `draw` took, `after` those from its end to
+/// the turn's (layout, paint, present and any wait for input), `turn` the whole turn's, `cpu`
+/// the millions of cycles the process ran since the frame before (no waiting in it), the phases that ran
+/// (B build, L layout, P paint), the node count, and the inject lines taken since the frame
+/// before. With FINAL_FRAMES=shots the frames in the second after an inject line are kept
+/// too, as `~/.final/shots/<n>.png`, to compare by eye (saving them slows those frames).
+struct FrameLog {
+    on: bool = false
+    shots: bool = false
+    start: u64 = 0
+    shown: u64 = 0
+    left: u64 = 0
+    cause: str = ""
+    lines: Vec<str> = []
+    kept: u64 = 0
+    cycles: u64 = 0
+    work: u64 = 0
+    shoot: u64 = 0
+    shot: u64 = 0
+}
+
+/// Notes the frame the turn that just ended presented, if it did, with `drawn` nanoseconds of
+/// `draw` in it, the last of which ended at `drew`.
+pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64, drew: u64, now: u64, cycles: u64) needs { ui.WindowHost, std.sys.Host } {
+    let turn = if f.left == 0 { 0 } else { now - f.left }
+    let spent = if f.cycles == 0 || cycles < f.cycles { 0 } else { cycles - f.cycles }
+    f.cycles = cycles
+    let .Some(ix) = r.find_slot(Win.Main) else { return }
+    if move r.take_slot(ix) is .Some(lw) {
+        let shown = lw.session.scene.shown_ns
+        f.work += spent
+        if shown != f.shown {
+            if f.start == 0 { f.start = shown }
+            let gap = if f.shown == 0 { 0 } else { shown - f.shown }
+            f.shown = shown
+            let ran = ""
+            for p in lw.session.scene.slab.ran { ran = "$ran${match p { .Build => "B", .Layout => "L", .Paint => "P", .Present => "" }}" }
+            f.lines.push("t ${(shown - f.start) / 1000000} gap ${ms(gap)} draw ${ms(drawn)} after ${if drawn > 0 { ms(now - drew) } else { "-" }} turn ${ms(turn)} cpu ${f.work / 1000000}.${f.work / 100000 % 10}Mc ${if ran.is_empty() { "-" } else { ran }} nodes ${lw.session.scene.slab.v.decl.len()}${if f.cause.is_empty() { "" } else { "  <- ${f.cause}" }}")
+            f.cause = ""
+            f.work = 0
+            if f.shots && f.shoot > 0 {
+                f.shoot -= 1
+                f.shot += 1
+                let _ = lw.sh.screenshot("${std.sys.Env.var("HOME") ?? ""}/.final/shots/${f.shot}.png")
+            }
+        }
+        r.restore_slot(ix, move lw)
+    }
+}
+
+/// Nanoseconds as milliseconds with one decimal.
+priv fn ms(ns: u64) -> str { "${ns / 1000000}.${ns / 100000 % 10}" }
+
+/// Takes the inject lines `text` as the cause of the next frame, and with shots on starts keeping frames.
+pub fn FrameLog.took(mut f: FrameLog, text: str) {
+    if text.is_empty() { return }
+    let joined = std.text.join(text.trim().lines(), "; ")
+    f.cause = if f.cause.is_empty() { joined } else { "${f.cause}; $joined" }
+    if f.shots { f.shoot = 60 }
+}
+
+/// Writes the log out when it has grown.
+pub fn FrameLog.keep(mut f: FrameLog) needs { std.sys.Host, std.os.Libc } {
+    if f.lines.len() == f.kept { return }
+    f.kept = f.lines.len()
+    let _ = try { std.sys.write_text("${std.sys.Env.var("HOME") ?? ""}/.final/frames", "${std.text.join(f.lines, "\n")}\n")?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Debugging only (FINAL_DEBUG=1): messages written one a line to `~/.final/inject`, as typing
+/// would send them (the verbs AGENTS.md lists).
+priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+    let path = "${std.sys.Env.var("HOME") ?? ""}/.final/inject"
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return "", std.Malformed { .. } => return "" }
+    std.os.unlink_quiet(path)
+    for line in text.lines() {
+        let msg = if line.starts_with("draft ") { Msg.Draft { text: line[6..line.len()].clone().replace("\\n", "\n") } }
+            else if line == "send" { Msg.Send }
+            else if line == "new" { Msg.NewChat }
+            else if line == "newbot" { Msg.NewBot }
+            else if line.starts_with("avatars") {
+                a.sheet = if line == "avatars off" { .None } else { .Some(line[7..line.len()].trim().parse_u64() ?? 1) }
+                r.invalidate(Win.Main)
+                continue
+            }
+            // The kit's gallery over the window, or away again.
+            else if line == "gallery" {
+                a.gallery = !a.gallery
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("botname ") { Msg.BotName { text: line[8..line.len()].clone() } }
+            else if line.starts_with("botnotes ") { Msg.BotNotes { text: line[9..line.len()].clone().replace("\\n", "\n") } }
+            else if line == "shuffle" { Msg.Shuffle { ix: a.current } }
+            else if line.starts_with("stopkid ") { Msg.StopKid { ix: line[8..line.len()].parse_u64() ?? continue } }
+            else if line.starts_with("openfar ") { Msg.OpenFar { ix: line[8..line.len()].parse_u64() ?? continue } }
+            else if line == "boardall" { Msg.BoardAll }
+            else if line == "continue" { Msg.Continue }
+            else if line == "recall up" { Msg.Recall { up: true } }
+            else if line == "recall down" { Msg.Recall { up: false } }
+            else if line == "mstep" { Msg.MentionStep { up: false } }
+            else if line == "mtake" { Msg.Mention { path: "" } }
+            else if line.starts_with("quote ") { Msg.Quote { text: line[6..line.len()].clone().replace("\\n", "\n") } }
+            else if line.starts_with("openimage ") { Msg.OpenImage { path: line[10..line.len()].clone() } }
+            else if line.starts_with("showpaste ") { Msg.ShowPaste { ix: line[10..line.len()].parse_u64() ?? continue } }
+            else if line.starts_with("unpaste ") { Msg.Unpaste { ix: line[8..line.len()].parse_u64() ?? continue } }
+            else if line == "stop" { Msg.Stop }
+            // ⌘ held alone and let go, as the badges of what can be pressed show and hide.
+            else if line == "hold cmd" || line == "release cmd" {
+                a.held = line == "hold cmd"
+                r.invalidate(Win.Main)
+                continue
+            }
+            // The microphone as its button presses it (`voice`), a sound file played in as if it
+            // were the microphone (`voice <path>`), and its failures (`voicefail denied|speech|nodevice|<why>`).
+            else if line == "voice" { Msg.Listen }
+            else if line.starts_with("voice ") {
+                a.listen_to(line[6..line.len()].clone())
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("voicefail ") {
+                let why = line[10..line.len()].clone()
+                a.voice = Voice { ask: "cancel", state: if why == "nodevice" { Hearing.NoInput } else if why == "denied" || why == "speech" { Hearing.Denied } else { Hearing.Failed }, why: if why == "denied" { "microphone" } else { why } }
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line == "retry" { Msg.Retry }
+            // A one-time set piece or a micro-interaction played again, to review it: `replay hello`, `replay dawn`.
+            else if line.starts_with("replay ") {
+                let what = line[7..line.len()].clone()
+                if what == "hello" { a.strike("hello", "", HELLO_STEPS, 0) }
+                if what == "dawn" {
+                    a.noticed.dawned = ""
+                    a.dawn()
+                }
+                // An empty chat's first message going, without sending it: the draft (or a
+                // greeting) is shown as the chat's first message here only, and the composer docks.
+                if what == "dock" && a.chats[a.current].items.is_empty() && !a.chats[a.current].busy {
+                    let c = a.current
+                    let text = if a.chats[c].draft.text.is_empty() { "Hello" } else { a.chats[c].draft.text.clone() }
+                    a.strike("dock", a.chats[c].id.clone(), DOCK_STEPS, 0)
+                    a.chats[c].items.push(Item { kind: .User, text })
+                    a.chats[c].draft.set("")
+                }
+                r.invalidate(Win.Main)
+                continue
+            }
+            // Failure surfaces, to look at without breaking anything: an error item that ends
+            // the chat (`error <cause>|<raw text>`), a failed link to the project's machine
+            // (`farfail <why>`), and a machine that did not answer (`trouble <place>|<why>`).
+            else if line.starts_with("error ") {
+                let parts = line[6..line.len()].clone().replace("\\n", "\n").split("|")
+                a.chats[a.current].fail(parts[0], if parts.len() > 1 { parts[1] } else { "" })
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("farfail ") {
+                a.far = line[8..line.len()].clone()
+                a.far_failed = true
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("trouble ") {
+                let parts = line[8..line.len()].clone().split("|")
+                a.choosing = true
+                a.machines.open = true
+                a.machines.busy = false
+                a.machines.at = parts[0].clone()
+                a.machines.trouble = if parts.len() > 1 { parts[1].clone() } else { "" }
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line == "models" { Msg.ToggleModels }
+            else if line.starts_with("findmodel ") { Msg.FindModel { text: line[10..line.len()].clone() } }
+            else if line == "modelstep up" { Msg.ModelStep { up: true } }
+            else if line == "modelstep down" { Msg.ModelStep { up: false } }
+            else if line == "modellevel" { Msg.ModelLevel { back: false } }
+            else if line == "entermodel" { Msg.EnterModel }
+            else if line.starts_with("takemodel ") { Msg.TakeModel { ix: line[10..line.len()].parse_u64() ?? continue, level: .None } }
+            else if line == "context" { Msg.ToggleContext }
+            else if line == "paste" { if !a.clip_text { Msg.Paste } else { Msg.PasteText } }
+            // What a paste or a drop brings, without the clipboard or Finder: `pastetext <text>`
+            // (a backslash-n a newline) and `attach <path>`.
+            else if line.starts_with("pastetext ") {
+                paste_text(mut a, line[10..line.len()].clone().replace("\\n", "\n"))
+                r.invalidate(Win.Main)
+                continue
+            }
+            // The window's size in points, as a drag of its corner would set it: `size <w> <h>`.
+            else if line.starts_with("size ") {
+                let f = line.split(" ")
+                if f.len() > 2 { Menu.debug_size((f[1].parse_u64() ?? 1180).to_f32(), (f[2].parse_u64() ?? 860).to_f32()) }
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("attach ") {
+                attach_files(mut a, [line[7..line.len()].clone()])
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("place ") { Msg.Place { path: line[6..line.len()].clone() } }
+            else if line == "places" { Msg.TogglePlaces }
+            else if line == "changes" { Msg.ToggleChanges }
+            else if line.starts_with("changefile ") { Msg.PickChange { path: line[11..line.len()].clone() } }
+            else if line.starts_with("openfile ") { Msg.OpenFile { path: line[9..line.len()].clone() } }
+            else if line == "menustep up" { Msg.MenuStep { up: true } }
+            else if line == "menustep down" { Msg.MenuStep { up: false } }
+            else if line == "menutake" { Msg.MenuTake }
+            else if line == "projects" { Msg.ToggleProjects }
+            else if line == "arrange" { Msg.Arrange }
+            else if line == "groupby date" { Msg.GroupBy { by: GroupBy.Date } }
+            else if line == "groupby model" { Msg.GroupBy { by: GroupBy.Model } }
+            else if line == "groupby none" { Msg.GroupBy { by: GroupBy.Nothing } }
+            else if line == "sortby active" { Msg.SortBy { by: SortBy.Active } }
+            else if line == "sortby created" { Msg.SortBy { by: SortBy.Created } }
+            else if line.starts_with("show ") { Msg.ToggleShow { part: if line == "show model" { 0 } else if line == "show time" { 1 } else { 2 } } }
+            else if line == "look" { Msg.Look { place: "" } }
+            else if line.starts_with("look ") { Msg.Look { place: line[5..line.len()].clone() } }
+            else if line.starts_with("type ") { Msg.TypePlace { text: line[5..line.len()].clone() } }
+            else if line.starts_with("findplace ") { Msg.FindPlace { text: line[10..line.len()].clone() } }
+            else if line == "enter" { Msg.EnterPlace }
+            else if line.starts_with("provider ") { Msg.Provider { key: line[9..line.len()].clone() } }
+            else if line == "back" { Msg.LookBack }
+            else if line.starts_with("forget ") { Msg.Forget { place: line[7..line.len()].clone() } }
+            else if line.starts_with("project ") { Msg.Project { path: line[8..line.len()].clone() } }
+            else if line.starts_with("search ") { Msg.Search { text: line[7..line.len()].clone() } }
+            else if line.starts_with("rename ") { Msg.Rename { ix: line[7..line.len()].parse_u64() ?? continue } }
+            else if line.starts_with("retitle ") {
+                let _ = r.send(mut a, Win.Main, Msg.RenameText { text: line[8..line.len()].clone() }, update)
+                Msg.RenameDone { keep: true }
+            }
+            else if line.starts_with("select ") { Msg.Select { ix: line[7..line.len()].parse_u64() ?? continue } }
+            else if line.starts_with("toggle ") { Msg.Toggle { ix: line[7..line.len()].parse_u64() ?? continue } }
+            else if line.starts_with("group ") { Msg.ToggleGroup { ix: line[6..line.len()].parse_u64() ?? continue } }
+            else { pointer(mut r, line); continue }
+        let _ = r.send(mut a, Win.Main, msg, update)
+    }
+    text
+}
+
+/// Debugging only: `move x y`, `down x y`, `up x y` and `click x y` (window points) and
+/// `wheel dy`, `tab`, `backtab` and `key [cmd+][shift+][opt+][ctrl+]<key>`, posted to the window as the Mac
+/// would send them.
+priv fn pointer(mut r: ui.app.Runner<Win, Msg>, line: str) needs { ui.WindowHost } {
+    let f = line.split(" ")
+    let x = if f.len() > 1 { (f[1].parse_u64() ?? 0).to_i32() * 16 } else { 0 }
+    let y = if f.len() > 2 { (f[2].parse_u64() ?? 0).to_i32() * 16 } else { 0 }
+    let _ = r.with_window(Win.Main, |mut sh| {
+        if f[0] == "move" { let _ = sh.post_event(ui.engine.EV_MOVE, 0, x, y) }
+        else if f[0] == "down" { let _ = sh.post_event(ui.engine.EV_DOWN, 0, x, y) }
+        else if f[0] == "up" { let _ = sh.post_event(ui.engine.EV_UP, 0, x, y) }
+        else if f[0] == "click" {
+            let _ = sh.post_event(ui.engine.EV_DOWN, 0, x, y)
+            let _ = sh.post_event(ui.engine.EV_UP, 0, x, y)
+        }
+        else if f[0] == "wheel" { let _ = sh.post_event(ui.engine.EV_SCROLL, 0, 0, if f.len() > 1 { (f[1].parse_i64() ?? 0).to_i32() * 16 } else { 0 }) }
+        else if f[0] == "tab" { let _ = sh.post_event(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_TAB, 0) }
+        else if f[0] == "backtab" { let _ = sh.post_event(ui.engine.EV_KEY, 2, ui.engine.HOST_KEY_TAB, 0) }
+        else if f[0] == "key" && f.len() > 1 {
+            let (mods, code) = inject_key(f[1])
+            let _ = sh.post_event(ui.engine.EV_KEY, mods, code, 0)
+        }
+    })
+}
+
+/// A `key` inject line's key as the Mac's window sends it: its modifier bits (`cmd+`, `shift+`,
+/// `opt+`, `ctrl+` before it) and its code: `up`, `down`, `left`, `right`, `escape`, `enter`,
+/// `tab`, `backspace`, `space`, `pageup`, `pagedown`, `home`, `end`, or one character (`cmd+opt+up`,
+/// `ctrl+w`, `cmd+/`).
+pub fn inject_key(spec: str) -> (u32, i32) {
+    let parts = spec.split("+")
+    let mods: u32 = 0
+    // The last part is the key, so "cmd++" is ⌘ and a plus.
+    let name = if spec.ends_with("++") { "+" } else { parts[parts.len() - 1].clone() }
+    for p in parts.slice(0, parts.len() - 1) {
+        if p == "cmd" { mods = mods | 1u32 } else if p == "shift" { mods = mods | 2u32 } else if p == "opt" { mods = mods | 4u32 } else if p == "ctrl" { mods = mods | 8u32 }
+    }
+    let code = match name {
+        "up" => ui.engine.HOST_KEY_UP,
+        "down" => ui.engine.HOST_KEY_DOWN,
+        "left" => ui.engine.HOST_KEY_LEFT,
+        "right" => ui.engine.HOST_KEY_RIGHT,
+        "escape" => ui.engine.HOST_KEY_ESCAPE,
+        "enter" => ui.engine.HOST_KEY_ENTER,
+        "tab" => ui.engine.HOST_KEY_TAB,
+        "backspace" => ui.engine.HOST_KEY_BACKSPACE,
+        "space" => ui.engine.HOST_KEY_SPACE,
+        "pageup" => ui.engine.HOST_KEY_PAGE_UP,
+        "pagedown" => ui.engine.HOST_KEY_PAGE_DOWN,
+        "home" => ui.engine.HOST_KEY_HOME,
+        "end" => ui.engine.HOST_KEY_END,
+        _ => if name.is_empty() { 0 } else { name.byte(0).to_i32() },
+    }
+    (mods, code)
+}
+
+/// To review the avatars (`avatars <seed>`, with FINAL_DEBUG): 64 seeds from `from` at 48
+/// points with their names, and the same at 16 as a sidebar row shows them, over the window.
+priv fn avatar_sheet(mut v: ui.View<Msg>, from: u64, t: Theme) {
+    let paper = v.style(ui.Style { bg: .Some(t.body) })
+    let name = ink(mut v, TEXT_XS, SANS, t.muted)
+    v.col("sheet", ui.Box { style: paper, w: .Fill, h: .Fill, gap: 16.0, align: .Center, pad: ui.Insets { top: 24.0 } }) { mut v =>
+        for r in 0..4u64 {
+            v.row_at("big", r, ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
+                for k in 0..16u64 {
+                    let seed = from + r * 16 + k
+                    v.col_at("cell", k, ui.Box { w: .Fixed { pt: 72.0 }, gap: 6.0, align: .Center }) { mut v =>
+                        avatar(mut v, "face", seed, 48.0, t)
+                        v.text("name", sprite_name(seed), name)
+                    }
+                }
+            }
+        }
+        for r in 0..2u64 {
+            v.row_at("small", r, ui.Box { w: .Hug, gap: 12.0, pad: ui.Insets { top: if r == 0 { 12.0 } else { 0.0 } } }) { mut v =>
+                for k in 0..32u64 { avatar(mut v, "face-$k", from + r * 32 + k, 16.0, t) }
+            }
+        }
+    }
+}

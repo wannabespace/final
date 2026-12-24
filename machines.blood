@@ -1,0 +1,142 @@
+namespace final
+
+/// Starts listing what `a.look` asks for: the folders at a place on a machine, the machines of
+/// the provider opened (its `list`, off the frame loop), or on the first level the machines used
+/// before and the providers this Mac has. Only what is opened runs.
+priv fn start_look(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.sys.Host } {
+    let place = a.look.clone() ?? return
+    a.look = .None
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let cmd = std.sys.command("/usr/bin/env")
+    let script = ""
+    if remote_of(place) is .Some(r) {
+        for x in connect_args(home, path, r) { std.sys.arg(mut cmd, x) }
+        script = folders_script(r)
+    } else {
+        for p in providers() { if p.tool().is_empty() || on_path(home, path, p.tool()) { a.machines.have.push(p.key()) } }
+        let p = provider_named(a.machines.provider)
+        if a.machines.provider.is_empty() || p == Provider.Ssh {
+            // The machines of the projects opened before come first; the ssh config's hosts are
+            // SSH's, and on the first level show as their name is typed.
+            if a.machines.provider.is_empty() {
+                for q in a.projects {
+                    let r = remote_of(q) ?? continue
+                    if !a.machines.sites.any(|s| s.place == r.at("")) { a.machines.sites.push(Site { place: r.at(""), name: r.name() }) }
+                }
+            }
+            for h in config_hosts(home) {
+                // OrbStack's own host is its default machine, which OrbStack lists by name.
+                if h == "orb" && a.machines.have.contains("orbstack") { continue }
+                if !a.machines.sites.any(|s| s.place == "ssh://$h") { a.machines.sites.push(Site { place: "ssh://$h", name: h.clone(), hidden: a.machines.provider.is_empty() }) }
+            }
+            a.machines.busy = false
+            if p == Provider.Ssh && !a.machines.provider.is_empty() && a.machines.sites.is_empty() { a.machines.trouble = "~/.ssh/config names no hosts. Type user@host above." }
+            start_probe(mut a, mut looking)
+            return
+        }
+        for x in ["PATH=${tools_path(home, path)}", "/bin/sh", "-c", p.list()] { std.sys.arg(mut cmd, x) }
+    }
+    std.sys.in_dir(mut cmd, home)
+    try { looking.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => {
+        a.machines.busy = false
+        a.machines.trouble = "The connection did not start."
+        return
+    } }
+    // One that is gone already says why in its output.
+    let _ = try { looking[0].write_all(std.bytes.of_str(script))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Whether `tool` is on `tools_path`.
+priv fn on_path(home: str, path: str, tool: str) -> bool needs { std.sys.Fs } {
+    for d in std.text.split(tools_path(home, path), ":") {
+        if d.is_empty() { continue }
+        if try { std.sys.Fs.exists("$d/$tool")? } catch { std.sys.IoError { .. } => false } { return true }
+    }
+    false
+}
+
+/// The hosts `~/.ssh/config` names, with those of the files it includes, as OrbStack's and
+/// Colima's are, and `dir/*` as a folder of them.
+priv fn config_hosts(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let config = read_line("$home/.ssh/config") ?? ""
+    let hosts = ssh_hosts(config)
+    for f in ssh_values(config, "include") {
+        let file = if f.starts_with("~/") { "$home${f[1..f.len()]}" } else if f.starts_with("/") { f.clone() } else { "$home/.ssh/$f" }
+        let files: Vec<str> = [file.clone()]
+        if file.ends_with("/*") {
+            let dir = file[0..file.len() - 2].clone()
+            files = []
+            for e in try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] } { files.push("$dir/${e.name}") }
+        }
+        for g in files { for h in ssh_hosts(read_line(g) ?? "") { if !hosts.contains(h) { hosts.push(h.clone()) } } }
+    }
+    hosts
+}
+
+/// When Terminal's connection to a machine last got in (`joined_file`), or 0.
+priv fn joined_at() -> i64 needs { std.sys.Env, std.sys.Fs } {
+    try { std.sys.Fs.stat(joined_file(std.sys.Env.var("HOME") ?? ""))?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+}
+
+/// Opens Terminal on a machine, through a script it runs.
+priv fn open_terminal(mut a: App, place: str) needs { std.sys.Host } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    // A folder of this Mac opens with the server's last words, for why it does not start.
+    let script = if remote_of(place) is .Some(r) { terminal_script(home, path, r, a.signing_in) } else if place.is_empty() { login_script(home, path, a.signing_in) } else { "#!/bin/sh\ncd ${quoted(place)}\ntail -n 20 \"$$HOME/.final/server.log\"\nexec \"$${SHELL:-/bin/zsh}\" -l\n" }
+    let file = "$home/.final/machine.command"
+    try { std.sys.write_text(file, script)? } catch { std.sys.IoError { .. } => return }
+    let err = ""
+    if run_tool("/bin/chmod", ["700", file.clone()], "", mut err) is .Some(_) { let _ = run_tool("/usr/bin/open", [file], "", mut err) }
+}
+
+/// Keeps the machine list going: starts what was asked, takes in the answer once it is whole,
+/// and drops the connection when the list is closed or moved on. True when the list changed.
+priv fn sync_look(mut a: App, mut looking: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> bool needs { std.sys.Host } {
+    if !looking.is_empty() && (a.look is .Some(_) || !a.choosing || !a.machines.open) { (looking.remove(0) ?? return false).abort() }
+    if a.look is .Some(_) {
+        heard.clear()
+        start_look(mut a, mut looking)
+        return true
+    }
+    if looking.is_empty() { return false }
+    let done = try { poll(mut looking[0], mut heard)? == .Some(0) } catch { std.sys.IoError { .. } => true }
+    // What the machines answer is taken in line by line, as each does.
+    if a.machines.probing {
+        let moved = false
+        for line in take_lines(mut heard) {
+            a.machines.take_probe(line)
+            moved = true
+        }
+        if !done { return moved }
+        (looking.remove(0) ?? return true).abort()
+        a.machines.probing = false
+        return true
+    }
+    if !done { return false }
+    (looking.remove(0) ?? return false).abort()
+    let out = std.text.from_utf8_lossy(heard.view_of())
+    if a.machines.at.is_empty() {
+        a.machines.take_machines(provider_named(a.machines.provider), out)
+        start_probe(mut a, mut looking)
+    } else { a.machines.take_folders(out) }
+    true
+}
+
+/// Asks the machines listed that answer fast (`Provider.asks`), or were worked on before, what
+/// they have, once the list shows them. Others are left alone.
+priv fn start_probe(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.sys.Host } {
+    let which: Vec<u64> = []
+    for i in 0..a.machines.sites.len() {
+        if a.machines.sites[i].hidden { continue }
+        let r = remote_of(a.machines.sites[i].place) ?? continue
+        if provider_of(r).asks() || a.projects.any(|p| if remote_of(p) is .Some(q) { q.at("") == r.at("") } else { false }) { which.push(i) }
+    }
+    if which.is_empty() || !looking.is_empty() { return }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cmd = std.sys.command("/bin/sh")
+    for x in ["-c", probe_script(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", a.machines.sites, which)] { std.sys.arg(mut cmd, x) }
+    try { looking.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return }
+    a.machines.probing = true
+}

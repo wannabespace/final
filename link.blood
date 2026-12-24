@@ -1,0 +1,289 @@
+namespace final
+
+/// The window's connection to the server: a raw socket, or -1 while there is none.
+priv struct Link {
+    fd: i32 = -1,
+    inbox: std.bytes.Bytes = std.bytes.Bytes.new(),
+    outbox: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// When to try connecting again, in wall nanoseconds.
+    retry: i64 = 0,
+    /// When the connection was made, and whether the server has answered with its build: one
+    /// that never does predates the handshake and is replaced, once.
+    since: i64 = 0,
+    answered: bool = false,
+    replaced: bool = false,
+    /// On another machine: whether its server is joined, the last thing said before that (why it
+    /// is not), and the system to put Final on first ("" none), done once a connection.
+    joined: bool = false,
+    said: str = "",
+    need: str = "",
+    installed: bool = false,
+    /// Connections to the machine that failed in a row, for the wait before the next.
+    fails: u64 = 0,
+    /// When the link to the machine was last looked at: a long gap is the Mac waking from
+    /// sleep, after which the link is made again rather than waited on.
+    beat: i64 = 0,
+    /// When the window started a server for want of one (0: it has not), and how long the
+    /// server's log was then: what it says since is why none answers.
+    started: i64 = 0,
+    log_at: u64 = 0,
+}
+
+/// The builds of Final this app can put on another machine: Linux ones from `servers` in the
+/// app's files (`resources_dir`), and the app itself for another Mac.
+priv fn builds() -> Vec<Build> needs { std.sys.Host } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return [] }
+    let dir = resources_dir()
+    let out: Vec<Build> = []
+    for (system, file) in [("Linux aarch64", "${dir}servers/final-linux-arm64"), ("Linux x86_64", "${dir}servers/final-linux-x86_64"), ("Darwin arm64", exe.clone())] {
+        let st = try { std.sys.Fs.stat(file)? } catch { std.sys.IoError { .. } => continue }
+        out.push(Build { system: system.clone(), file: file.clone(), id: (st.modified.ns / 1000000000).to_u64() })
+    }
+    out
+}
+
+/// Opens the connection to the project's machine: to join its server, or first to put Final there.
+priv fn dial_far(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: Remote) needs { std.sys.Host } {
+    let now = std.time.wall_ns()
+    if now < l.retry { return }
+    l.retry = now + 5000000000
+    l.inbox.clear()
+    l.outbox.clear()
+    l.joined = false
+    l.said = ""
+    let list = builds()
+    if l.need.is_empty() { l.outbox.push_str(attach_script(list)) } else {
+        let at = list.find_index(|b| b.system == l.need) ?? {
+            a.far_failed = true
+            a.far = "Final has no server for ${r.name()}'s system (${l.need})."
+            l.need = ""
+            l.retry = now + 60000000000
+            return
+        }
+        let bytes = try { std.sys.Fs.read(list[at].file)? } catch { std.sys.IoError { .. } => { a.far_failed = true; a.far = "Final's build for ${r.name()} could not be read."; return } }
+        l.outbox.push_str(install_script(list[at], bytes.len()))
+        l.outbox.push_bytes(bytes.view_of())
+    }
+    if !l.need.is_empty() { a.far_failed = false }
+    if a.far.is_empty() || !l.need.is_empty() { a.far = if l.need.is_empty() { "Connecting to ${r.name()}…" } else { "Putting Final on ${r.name()}…" } }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cmd = std.sys.command("/usr/bin/env")
+    for x in connect_args(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", r) { std.sys.arg(mut cmd, x) }
+    std.sys.in_dir(mut cmd, home)
+    try { far.push(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch { std.sys.IoError { .. } => a.far = "The connection to ${r.name()} did not start." }
+}
+
+/// Ends the connection to the project's machine; its server goes on.
+priv fn hang_up(mut far: Vec<std.sys.IoChild>) needs { std.sys.Process } { if !far.is_empty() { (far.remove(0) ?? return).abort() } }
+
+/// Exchanges lines with the server on the project's machine, connecting again when that is lost.
+/// `true` when anything moved.
+priv fn exchange_far(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: Remote) -> bool needs { std.sys.Host } {
+    let note = a.far.clone()
+    if a.rejoining {
+        l.retry = 0
+        a.far = ""
+        a.far_failed = false
+    }
+    a.rejoining = false
+    let now = std.time.wall_ns()
+    if l.joined && l.beat > 0 && now - l.beat > WAKE_GAP && !far.is_empty() {
+        (far.remove(0) ?? return true).abort()
+        l.joined = false
+        l.retry = 0
+        a.far = "Connecting to ${r.name()} again…"
+    }
+    l.beat = now
+    if far.is_empty() { dial_far(mut l, mut far, mut a, r) }
+    if far.is_empty() { return a.far != note }
+    if l.joined {
+        for line in a.hand_over() {
+            send_images(line, mut l.outbox)
+            l.outbox.push_str(line)
+        }
+    }
+    let alive = true
+    while l.outbox.len() > 0 {
+        let sent = try { far[0].write_some(l.outbox.view_of())? } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => 0,
+            std.sys.IoError { .. } => { alive = false; 0 }
+        }
+        if sent == 0 { break }
+        l.outbox.consume(sent)
+    }
+    let before = l.inbox.len()
+    for _ in 0..64u64 {
+        let n = try { far[0].read_stdout_within(mut l.inbox, 0)? } catch {
+            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => break,
+            std.sys.IoError { .. } => 0,
+        }
+        if n == 0 { alive = false; break }
+        alive = true
+    }
+    let moved = l.inbox.len() != before
+    let again = false
+    for line in take_lines(mut l.inbox) {
+        // The answer to `build` comes after the replay `hello` asks for.
+        if l.joined { if line.starts_with("build\t") { a.settle() } else { a.receive(line) } } else if line == ATTACHED {
+            l.joined = true
+            l.installed = false
+            l.fails = 0
+            a.far = ""
+            a.far_failed = false
+            a.rejoin()
+            // Build 0 is older than any, so it only asks for the answer.
+            l.outbox.push_str("hello\t${r.path}\nbuild\t0\n")
+        } else if line.starts_with(NEED) {
+            l.need = line[NEED.len()..line.len()].trim()
+            again = !l.installed
+            if l.installed { l.said = "Final was put there but does not run." }
+        } else if line == INSTALLED {
+            l.need = ""
+            l.installed = true
+            again = true
+        } else if !line.trim().is_empty() {
+            // The last few lines, for `trouble` to read why.
+            if l.said.len() > 2000 { l.said = l.said[l.said.floor_char_boundary(l.said.len() - 1000)..l.said.len()].clone() }
+            l.said.push("${line.trim()}\n")
+        }
+    }
+    if !alive || again {
+        (far.remove(0) ?? return true).abort()
+        if again { l.retry = 0 } else {
+            a.far_failed = !l.joined && !l.said.is_empty()
+            a.far = if !a.far_failed { "Lost ${r.name()}, connecting again…" } else if lasting(l.said) { trouble(l.said, r.name()) } else { "${trouble(l.said, r.name())} Trying again…" }
+            l.need = ""
+            l.installed = false
+            // A link that held is tried again at once; one that keeps failing less and less often,
+            // and one refused for good only on Try Again.
+            l.fails = if l.joined { 0 } else { l.fails + 1 }
+            l.retry = if l.joined { 0 } else if a.far_failed && lasting(l.said) { NEVER } else { std.time.wall_ns() + retry_wait(l.fails) }
+        }
+        l.joined = false
+    }
+    moved || a.far != note
+}
+
+/// Sends the images a `send` line names ahead of it, for a server that cannot read this Mac's files.
+priv fn send_images(line: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } {
+    let f = fields(line.trim_end(), 4)
+    if f[0] != "send" || f.len() < 4 { return }
+    let parts = decode_all(f[3])
+    for i in 1..parts.len() {
+        let png = try { std.sys.Fs.read(parts[i])? } catch { std.sys.IoError { .. } => continue }
+        out.push_str("image\t${folder_name(parts[i])}\t${std.enc.base64_str(png.view_of(), .Standard)}\n")
+    }
+}
+
+/// How long the window waits to connect to a machine again after `fails` failures in a row:
+/// 5 seconds, twice as long each time, at most a minute.
+pub fn retry_wait(fails: u64) -> i64 {
+    let wait: i64 = 5000000000
+    for _ in 1..std.num.min(fails, 5) { wait *= 2 }
+    std.num.min(wait, 60000000000)
+}
+
+/// A time that never comes.
+pub const NEVER: i64 = 9223372036854775807
+
+/// The longest the window goes without looking at a machine's link while awake.
+pub const WAKE_GAP: i64 = 30000000000
+
+/// How long a server the window started may take to answer before the window says why it did not.
+pub const SERVER_WAIT: i64 = 10000000000
+
+/// How long a server may take to answer `build` (it loads every log first, then replays the
+/// folder's chats) before the window takes it for one that predates the handshake.
+pub const ANSWER_WAIT: i64 = 30000000000
+
+/// Why the server the window started does not answer: the last thing its log said since.
+priv fn server_trouble(l: Link) -> str needs { std.sys.Env, std.sys.Fs } {
+    let log = text_or_none("${std.sys.Env.var("HOME") ?? ""}/.final/server.log")
+    let said = if l.log_at < log.len() { last_line(log[log.floor_char_boundary(l.log_at)..log.len()]) } else { "" }
+    if said.is_empty() { "The Final server did not start." } else { "The Final server did not start: $said" }
+}
+
+/// Connects to the server, starting it first when none answers, a step a frame so the window
+/// never waits. The server replays every chat of the folder; the window keeps the open chat and
+/// the drafts.
+priv fn connect(mut l: Link, mut a: App) needs { std.sys.Host, std.os.Libc } {
+    let now = std.time.wall_ns()
+    if a.rejoining {
+        a.rejoining = false
+        l.retry = 0
+        l.started = 0
+        a.far = ""
+        a.far_failed = false
+    }
+    if now < l.retry { return }
+    // A server just started is looked for often; one that never came, now and then.
+    l.retry = now + if a.far_failed { 1000000000 } else { 50000000 }
+    let got: Option<std.os.Fd> = try { .Some(std.os.unix_connect(socket_path(std.sys.Env.var("HOME") ?? ""))?) } catch { std.os.Errno { .. } => .None }
+    if move got is .Some(fd) {
+        let blocking = try { std.sys.Net.set_nonblocking(fd, true)?; false } catch { std.sys.IoError { .. } => true }
+        roomy(fd)
+        if blocking {
+            close_fd(std.os.into_raw(move fd))
+            return
+        }
+        l.fd = std.os.into_raw(move fd)
+        l.inbox.clear()
+        l.outbox.clear()
+        // The answer to `build` comes after the replay `hello` asks for.
+        l.outbox.push_str("hello\t${a.cwd}\n")
+        l.outbox.push_str("build\t${build_id()}\n")
+        l.since = std.time.wall_ns()
+        l.answered = false
+        l.started = 0
+        a.far = ""
+        a.far_failed = false
+        a.rejoin()
+        return
+    }
+    if l.started == 0 {
+        let log = "${std.sys.Env.var("HOME") ?? ""}/.final/server.log"
+        l.log_at = try { std.sys.Fs.stat(log)?.len } catch { std.sys.IoError { .. } => 0 }
+        l.started = now
+        start_server()
+    } else if !a.far_failed && now - l.started > SERVER_WAIT {
+        a.far_failed = true
+        a.far = server_trouble(l)
+    } else if !a.far_failed && now - l.started > 1000000000 { a.far = "Starting the Final server…" }
+}
+
+/// Sends the window's requests and applies what the server reported. `true` when anything moved.
+priv fn exchange(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App) -> bool needs { std.sys.Host, std.os.Libc } {
+    if remote_of(a.cwd) is .Some(r) { return exchange_far(mut l, mut far, mut a, r) }
+    let note = a.far.clone()
+    if l.fd < 0 { connect(mut l, mut a) }
+    if l.fd < 0 { return a.far != note }
+    for line in a.hand_over() { l.outbox.push_str(line) }
+    let alive = flush(l.fd, mut l.outbox)
+    let before = l.inbox.len()
+    for _ in 0..64u64 {
+        match recv(l.fd, mut l.inbox) {
+            .Moved => (),
+            .Blocked => break,
+            .Gone => { alive = false; break }
+        }
+    }
+    let moved = l.inbox.len() != before
+    // A replay coming in is the server answering.
+    if moved && !l.answered { l.since = std.time.wall_ns() }
+    for line in take_lines(mut l.inbox) {
+        if line.starts_with("build\t") {
+            l.answered = true
+            a.settle()
+        } else { a.receive(line) }
+    }
+    if !l.answered && !l.replaced && std.time.wall_ns() - l.since > ANSWER_WAIT {
+        l.replaced = true
+        l.outbox.push_str("quit\n")
+    }
+    if !alive {
+        close_fd(l.fd)
+        l.fd = -1
+        l.retry = 0
+    }
+    moved || !alive || a.far != note
+}
