@@ -1,0 +1,204 @@
+namespace final
+
+priv fn keyed_app() -> App {
+    let a = App.new("/Users/x/proj", "s")
+    let c = Chat.new("c1", "/Users/x/proj")
+    c.items.push(Item { kind: .User, text: "hello there" })
+    c.items.push(Item { kind: .Assistant, text: "Some text.\n\n```\nlet x = 1\n```" })
+    c.items.push(Item { kind: .Tool, text: "List files", detail: "ls -la", output: "a\nb", done: true })
+    c.items.push(Item { kind: .Assistant, text: "Done." })
+    let w = Chat.new("c2", "/Users/x/proj")
+    w.items.push(Item { kind: .User, text: "fix it" })
+    a.chats = [w, c]
+    a.current = 1
+    a.transcript.w = -1.0
+    a
+}
+
+priv fn scene_of(a: App) -> ui.Scene<Msg> {
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    for _ in 0..2u64 { let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v)) }
+    scene
+}
+
+/// The window in the states the keyboard meets: at rest, in the composer, in each region, with
+/// each list open.
+priv fn states() -> Vec<App> {
+    let out: Vec<App> = []
+    for k in 0..8u64 {
+        let a = keyed_app()
+        if k == 1 { a.composing = true }
+        if k == 2 { a.held_in = Region.Sidebar }
+        if k == 3 { a.held_in = Region.Transcript }
+        if k == 4 { a.picking = true }
+        if k == 5 { a.choosing = true }
+        if k == 6 { a.arranging = true }
+        if k == 7 { a.in_search = true }
+        out.push(a)
+    }
+    out
+}
+
+test "no two shortcuts that work at once share a key" {
+    for a in states() {
+        let rows = shortcuts(a)
+        let list = a.list_open() || a.picking
+        let here = if list { Region.List } else { a.held_in }
+        let live: Vec<Shortcut> = []
+        for s in rows { if s.on && (s.area == Region.Window || s.area == here) { live.push(s.clone()) } }
+        for i in 0..live.len() {
+            for j in i + 1..live.len() {
+                let twice = if live[i].key == live[j].key && live[i].mods == live[j].mods { "${live[i].title} and ${live[j].title}" } else { "" }
+                assert twice == ""
+            }
+        }
+    }
+}
+
+test "every chord with ⌘ or ⌃ has a menu item, and every item a title" {
+    for a in states() {
+        let rows = shortcuts(a)
+        for s in rows {
+            if !(s.mods.cmd || s.mods.ctrl) { continue }
+            let found = false
+            for m in rows { if !m.menu.is_empty() && m.key == s.key && m.mods == s.mods { found = true } }
+            let missing = if found { "" } else { s.title.clone() }
+            assert missing == ""
+        }
+        for s in rows { assert !s.title.is_empty() && (s.menu.is_empty() || menu_named(s.menu)) }
+    }
+}
+
+test "the menu's spec has a line a shortcut, so a tag names its row" {
+    let a = keyed_app()
+    let spec = menu_spec(a)
+    let lines = spec.split("\n")
+    // The spec ends in a newline: one more piece than rows.
+    assert lines.len() == shortcuts(a).len() + 1
+    assert spec.contains("File\tNew Chat\tn\t1\t1")
+    assert spec.contains("View\tNext Area\ttab\t8\t1")
+    assert spec.contains("Chat\tArchive Chat\ta\t9\t1")
+}
+
+test "keys are written as the menu bar writes them" {
+    assert chord(letter('n'), ui.Mods { cmd: true }) == "⌘N"
+    assert chord(ui.KeyIn.Tab, ui.Mods { ctrl: true, shift: true }) == "⌃⇧⇥"
+    assert chord(letter('a'), ui.Mods { cmd: true, ctrl: true }) == "⌃⌘A"
+    assert chord(ui.KeyIn.Down, ui.Mods { cmd: true }) == "⌘↓"
+    assert keys_of(keyed_app(), "New Chat") == "⌘N"
+}
+
+test "⌘1 to ⌘9 open the chats in the order the list shows them, or take the open list's rows" {
+    let a = keyed_app()
+    let order = a.order()
+    let rows = shortcuts(a)
+    let first: Option<Shortcut> = .None
+    for s in rows { if s.title == "Chat 1" { first = .Some(s.clone()) } }
+    assert first is .Some(f) && f.msg == Msg.Select { ix: order[0] } && f.on
+    a.picking = true
+    let take: Vec<Shortcut> = []
+    for s in shortcuts(a) { if s.area == Region.List { take.push(s.clone()) } }
+    assert !take.is_empty() && take[0].msg is Msg.TakeModel { .. }
+}
+
+test "held ⌘ badges the controls on screen, and the open list's rows over the rest" {
+    let a = keyed_app()
+    let shown = hints(scene_of(a), a)
+    let keys: Vec<str> = [h.keys.clone() for h in shown]
+    assert keys.contains("⌘N") && keys.contains("⌘1") && keys.contains("⌘2") && keys.contains("⌘/") && keys.contains("⌘B")
+    for h in shown { assert h.at.w > 0.0 && h.at.h > 0.0 }
+    a.picking = true
+    let listed = hints(scene_of(a), a)
+    assert !listed.is_empty()
+    for h in listed { assert h.keys.starts_with("⌘") && h.keys.len() == 4 }
+}
+
+test "Tab goes in the order things are drawn: down each region" {
+    let a = keyed_app()
+    let scene = scene_of(a)
+    let last_y: f32 = -1.0
+    let last_x: f32 = -1.0
+    for s in stops(scene) {
+        if region_at(scene, s.1) != Region.Sidebar { continue }
+        // Down the sidebar, or along a line of it.
+        assert s.1.y >= last_y || (s.1.y + s.1.h > last_y && s.1.x > last_x)
+        last_y = s.1.y
+        last_x = s.1.x
+    }
+}
+
+test "Up and Down move in the region, ⌃Tab goes round the regions" {
+    let a = keyed_app()
+    let scene = scene_of(a)
+    let side: Vec<ui.Id> = []
+    for s in stops(scene) { if region_at(scene, s.1) == Region.Sidebar { side.push(s.0) } }
+    assert side.len() >= 3
+    let none: Vec<(Region, ui.Id)> = []
+    assert walk_to(scene, Walk.Down, side[0], Region.Sidebar, draft_id(), none) == .Some(side[1])
+    assert walk_to(scene, Walk.Up, side[1], Region.Sidebar, draft_id(), none) == .Some(side[0])
+    assert walk_to(scene, Walk.Up, side[0], Region.Sidebar, draft_id(), none) is .None
+    // From the sidebar to the transcript, then to the composer, then back round to the sidebar.
+    let read = walk_to(scene, Walk.Next, side[0], Region.Sidebar, draft_id(), none) ?? ui.Id.none()
+    assert scene.rect_of(read) is .Some(r) && region_at(scene, r) == Region.Transcript
+    assert walk_to(scene, Walk.Next, read, Region.Transcript, draft_id(), none) == .Some(draft_id())
+    assert walk_to(scene, Walk.Back, read, Region.Transcript, draft_id(), none) is .Some(_)
+    let homes: Vec<(Region, ui.Id)> = [(Region.Sidebar, threads_id().index(a.current))]
+    assert walk_to(scene, Walk.Next, draft_id(), Region.Composer, draft_id(), homes) == .Some(threads_id().index(a.current))
+}
+
+/// Where `update` sends the keyboard on `msg`, or none.
+priv fn focus_after(a: App, move msg: Msg) -> Option<ui.Id> {
+    let b = a.clone()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut b, msg, mut cmds)
+    let out: Option<ui.Id> = .None
+    while cmds.pop() is .Some(e) { if e is ui.Effect.Focus { key } { out = .Some(key) } }
+    out
+}
+
+test "what closes or goes gives the keyboard back to the composer" {
+    let a = keyed_app()
+    a.picking = true
+    assert focus_after(a, Msg.CloseModels) == .Some(draft_id())
+    let b = keyed_app()
+    b.arranging = true
+    assert focus_after(b, Msg.Arrange) == .Some(draft_id())
+    assert focus_after(keyed_app(), Msg.Archive { ix: 1 }) == .Some(draft_id())
+    assert focus_after(keyed_app(), Msg.Select { ix: 0 }) == .Some(draft_id())
+    assert focus_after(keyed_app(), Msg.Home) == .Some(draft_id())
+    assert focus_after(keyed_app(), Msg.Unfind) == .Some(draft_id())
+}
+
+/// What Escape does in `a`.
+priv fn escape(a: App) -> Msg {
+    let m = Msg.Home
+    for s in shortcuts(a) { if s.key == ui.KeyIn.Escape { m = s.msg.clone() } }
+    m
+}
+
+/// Whether `menu` is one of the menu bar's that holds shortcuts.
+priv fn menu_named(menu: str) -> bool {
+    for m in MENUS { if m == menu { return true } }
+    false
+}
+
+test "Escape closes what is open, else comes home, and in the composer stops" {
+    let a = keyed_app()
+    a.held_in = Region.Sidebar
+    assert escape(a) == Msg.Home
+    a.composing = true
+    a.held_in = Region.Composer
+    assert escape(a) == Msg.Stop
+    a.picking = true
+    assert escape(a) == Msg.CloseModels
+}
+
+test "a page goes a viewport less a line, and stops at the ends" {
+    let s = Scrolled { y: 100.0, view: 500.0, most: 1000.0 }
+    assert paged(s, Page.Down).to == .Some(560.0)
+    assert paged(s, Page.Up).to == .Some(0.0)
+    assert paged(s, Page.End).to == .Some(1000.0)
+    let r = revealed(s, ui.Rect.new(0.0, 0.0, 100.0, 500.0), ui.Rect.new(0.0, 520.0, 100.0, 30.0))
+    assert r.to == .Some(174.0)
+}

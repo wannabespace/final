@@ -82,6 +82,182 @@ int32_t final_menu_take(void) {
     return picked;
 }
 
+// The keyboard (keys.blood). The menu bar's items for the window's shortcuts, built from the
+// spec the window sends when it changes: a line each, "menu\ttitle\tkey\tmodifiers\ton", the
+// line's number its tag, an empty line a key with no item. An item shows its key and runs on a
+// click, but leaves a key press to the window, whose bindings take it where the keyboard is:
+// while a key goes down the items are off, so the menu never takes the key first.
+static int g_key_command = 0;
+static id g_key_target = nil;
+static NSString *g_key_spec = nil;
+
+@interface FinalKeyTarget : NSObject
+- (void)keyCommand:(NSMenuItem *)sender;
+@end
+
+@implementation FinalKeyTarget
+- (void)keyCommand:(NSMenuItem *)sender { g_key_command = (int)sender.tag; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action != @selector(keyCommand:)) return YES;
+    NSEvent *e = NSApp.currentEvent;
+    if (e && e.type == NSEventTypeKeyDown) return NO;
+    return [item.representedObject boolValue];
+}
+@end
+
+static NSString *key_equivalent(NSString *name) {
+    unichar c = 0;
+    if ([name isEqualToString:@"tab"]) c = '\t';
+    else if ([name isEqualToString:@"return"]) c = '\r';
+    else if ([name isEqualToString:@"escape"]) c = 0x1b;
+    else if ([name isEqualToString:@"left"]) c = NSLeftArrowFunctionKey;
+    else if ([name isEqualToString:@"right"]) c = NSRightArrowFunctionKey;
+    else if ([name isEqualToString:@"up"]) c = NSUpArrowFunctionKey;
+    else if ([name isEqualToString:@"down"]) c = NSDownArrowFunctionKey;
+    else return name;
+    return [NSString stringWithCharacters:&c length:1];
+}
+
+// The menu named `title`: macOS's own (Edit, View) or one of the app's, made where the Mac puts
+// it (File after the app's menu, Go after View, Chat before Window).
+static NSMenu *key_menu(NSString *title) {
+    NSMenu *bar = NSApp.mainMenu;
+    for (NSMenuItem *top in bar.itemArray) if ([top.title isEqualToString:title] && top.submenu) return top.submenu;
+    NSInteger at = bar.numberOfItems;
+    NSString *after = [title isEqualToString:@"File"] ? nil : [title isEqualToString:@"Go"] ? @"View" : nil;
+    NSString *before = [title isEqualToString:@"Chat"] ? @"Window" : [title isEqualToString:@"Edit"] ? @"View" : [title isEqualToString:@"View"] ? @"Window" : nil;
+    if ([title isEqualToString:@"File"]) at = 1;
+    for (NSInteger i = 0; i < bar.numberOfItems; i++) {
+        NSString *t = [bar itemAtIndex:i].title;
+        if (after && [t isEqualToString:after]) { at = i + 1; break; }
+        if (before && [t isEqualToString:before]) { at = i; break; }
+    }
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:title];
+    NSMenuItem *top = [[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:@""];
+    top.submenu = menu;
+    [bar insertItem:top atIndex:MIN(at, bar.numberOfItems)];
+    return menu;
+}
+
+void final_menu_keys(const uint8_t *spec, uint64_t len) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:spec length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!s || !NSApp.mainMenu || [s isEqualToString:g_key_spec]) return;
+        g_key_spec = s;
+        if (!g_key_target) g_key_target = [[FinalKeyTarget alloc] init];
+        // Out with the items built before, and the separator each menu had before them.
+        for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+            for (NSMenuItem *item in [top.submenu.itemArray copy]) {
+                if (item.action == @selector(keyCommand:) || item.tag == -77) [top.submenu removeItem:item];
+            }
+        }
+        NSMutableSet *opened = [NSMutableSet set];
+        NSArray *lines = [s componentsSeparatedByString:@"\n"];
+        for (NSUInteger i = 0; i < lines.count; i++) {
+            NSArray *f = [lines[i] componentsSeparatedByString:@"\t"];
+            if (f.count < 5) continue;
+            NSMenu *menu = key_menu(f[0]);
+            // The app's items after macOS's own in a menu that has them, behind a separator.
+            if (![opened containsObject:f[0]]) {
+                [opened addObject:f[0]];
+                if (menu.numberOfItems > 0) {
+                    NSMenuItem *sep = [NSMenuItem separatorItem];
+                    sep.tag = -77;
+                    [menu addItem:sep];
+                }
+            }
+            NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:f[1] action:@selector(keyCommand:) keyEquivalent:key_equivalent(f[2])];
+            int bits = [f[3] intValue];
+            NSEventModifierFlags mods = 0;
+            if (bits & 1) mods |= NSEventModifierFlagCommand;
+            if (bits & 2) mods |= NSEventModifierFlagShift;
+            if (bits & 4) mods |= NSEventModifierFlagOption;
+            if (bits & 8) mods |= NSEventModifierFlagControl;
+            item.keyEquivalentModifierMask = mods;
+            item.target = g_key_target;
+            item.tag = (NSInteger)i + 1;
+            item.representedObject = @([f[4] isEqualToString:@"1"]);
+            [menu addItem:item];
+        }
+    }
+}
+
+// The keyboard's item clicked since the last call (its tag), 0 when none was.
+int32_t final_menu_key_command(void) {
+    int32_t picked = g_key_command;
+    g_key_command = 0;
+    return picked;
+}
+
+// ⌘ held alone: when it went down (0 while it is up), and whether anything came with it since
+// (another key, another modifier, a click, a scroll: the hold is then a chord or a gesture, and
+// shows nothing until ⌘ is let go).
+static double g_cmd_at = 0;
+static bool g_cmd_used = false;
+// Typing with no field to take it: on, the characters a region keeps for itself, and those kept
+// for the composer.
+static bool g_home = false;
+static NSString *g_keep = @"";
+static NSMutableArray *g_typed = nil;
+static id g_key_monitor = nil;
+
+static void key_monitor(void) {
+    if (g_key_monitor) return;
+    g_typed = [NSMutableArray array];
+    NSEventMask mask = NSEventMaskFlagsChanged | NSEventMaskKeyDown | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown | NSEventMaskScrollWheel;
+    g_key_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e) {
+        NSEventModifierFlags all = NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl;
+        NSEventModifierFlags m = e.modifierFlags & all;
+        if (e.type == NSEventTypeFlagsChanged) {
+            if (m == NSEventModifierFlagCommand) {
+                if (g_cmd_at == 0 && !g_cmd_used && NSEvent.pressedMouseButtons == 0) g_cmd_at = CFAbsoluteTimeGetCurrent();
+            } else if (m & NSEventModifierFlagCommand) { g_cmd_at = 0; g_cmd_used = true; }
+            else { g_cmd_at = 0; g_cmd_used = false; }
+            return e;
+        }
+        if (m & NSEventModifierFlagCommand) { g_cmd_at = 0; g_cmd_used = true; }
+        if (e.type == NSEventTypeKeyDown && g_home && !(m & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) && e.characters.length > 0) {
+            unichar c = [e.characters characterAtIndex:0];
+            bool text = c >= 32 && c != 127 && !(c >= 0xF700 && c <= 0xF8FF);
+            if (text && [g_keep rangeOfString:[e.characters substringToIndex:1]].location == NSNotFound) {
+                [e.characters enumerateSubstringsInRange:NSMakeRange(0, e.characters.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *sub, NSRange r, NSRange er, BOOL *stop) {
+                    (void)r; (void)er; (void)stop;
+                    UTF32Char u = 0;
+                    if ([sub getBytes:&u maxLength:4 usedLength:NULL encoding:NSUTF32LittleEndianStringEncoding options:0 range:NSMakeRange(0, sub.length) remainingRange:NULL]) [g_typed addObject:@(u)];
+                }];
+                return nil;
+            }
+        }
+        return e;
+    }];
+    // Switching apps (⌘Tab) takes the hold with it.
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+        (void)n;
+        g_cmd_at = 0;
+        g_cmd_used = true;
+    }];
+}
+
+int32_t final_window_cmd_held(void) {
+    key_monitor();
+    if (g_cmd_at == 0 || !NSApp.isActive || !NSApp.keyWindow) return -1;
+    return (int32_t)((CFAbsoluteTimeGetCurrent() - g_cmd_at) * 1000.0);
+}
+
+void final_window_type_home(int32_t on, const uint8_t *keep, uint64_t len) {
+    key_monitor();
+    g_home = on != 0;
+    g_keep = [[NSString alloc] initWithBytes:keep length:(NSUInteger)len encoding:NSUTF8StringEncoding] ?: @"";
+    if (!g_home) [g_typed removeAllObjects];
+}
+
+int32_t final_window_typed(void) {
+    if (g_typed.count == 0) return -1;
+    int32_t c = [g_typed.firstObject intValue];
+    [g_typed removeObjectAtIndex:0];
+    return c;
+}
+
 // The window's chrome: its frame remembered across launches, and its title strip (the top
 // `g_strip` points, but for the traffic lights and the clickable parts) dragging the window
 // and zooming it on a double click, as a native title bar does.

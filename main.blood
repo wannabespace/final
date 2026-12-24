@@ -100,6 +100,12 @@ pub enum Msg {
     Find,
     /// Escape there: clears the search and goes back to the composer.
     Unfind,
+    /// The keyboard (keys.blood): moves focus in its region or to another, comes home to the
+    /// composer, gives the keyboard to a control, scrolls by a page.
+    Walk { to: Walk },
+    Home,
+    Focus { id: ui.Id },
+    Page { to: Page },
     Retry,
     /// Opens a link from a reply in the browser.
     Url { href: str },
@@ -129,7 +135,7 @@ pub const SIDEBAR_W: f32 = 260.0
 /// Width of the transcript and composer column.
 pub const COLUMN_W: f32 = 760.0
 
-priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let c = a.current
     // Anything done in the window ends the first launch's set piece at once.
     a.beats = a.beats.filter(|b| b.key != "hello")
@@ -307,6 +313,13 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.search = text
         }
         Msg.Unfind => a.search = "",
+        Msg.Walk { to } => a.walk = .Some(to),
+        Msg.Home => {
+            cmds.focus(draft_id())
+            a.held_in = Region.Composer
+        }
+        Msg.Focus { id } => cmds.focus(id),
+        Msg.Page { to } => a.page(to),
         Msg.Find => {
             a.sidebar_open = true
             a.finding = true
@@ -1280,6 +1293,17 @@ extern service Menu {
     fn context_show(items: [u8]) -> i32 = "final_menu_context_show"
     /// Presses ⌘C (or with `shift` 1, ⇧⌘C) in the window, as the keyboard would.
     fn post_key(shift: i32) = "final_menu_post_key"
+    /// The keyboard's menu items (`menu_spec` in keys.blood), built again from it; the one
+    /// clicked since the last call (its line, from 1), 0 for none.
+    fn keys(spec: [u8]) = "final_menu_keys"
+    fn key_command() -> i32 = "final_menu_key_command"
+    /// How long ⌘ has been held alone in the active window, in milliseconds; -1 while it is
+    /// up, or once another key, modifier or click came with it.
+    fn held() -> i32 = "final_window_cmd_held"
+    /// While on, a character typed with no field to take it is kept for the composer (but those
+    /// in `keep`, a region's own keys); the next one kept, -1 when none is left.
+    fn type_home(on: i32, keep: [u8]) = "final_window_type_home"
+    fn typed() -> i32 = "final_window_typed"
 }
 
 /// Preference slots kept by `menu.m`.
@@ -1288,21 +1312,21 @@ pub const PREF_SIDEBAR_CLOSED: i32 = 2
 pub const PREF_WORKTREE: i32 = 3
 
 /// The id of the chat list's scroll view and of the current transcript's.
-priv fn threads_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("lists").child("threads") }
-priv fn transcript_id(chat: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child("t-$chat") }
+pub fn threads_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("lists").child("threads") }
+pub fn transcript_id(chat: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child("t-$chat") }
 /// The Changes view's diff of file `path`, a scroll view of its own.
-priv fn diff_id(path: str) -> ui.Id { ui.key("root").child("review").child("card").child("diff").child("d-$path") }
-priv fn handle_id() -> ui.Id { ui.key("root").child("resize").child("handle") }
+pub fn diff_id(path: str) -> ui.Id { ui.key("root").child("review").child("card").child("diff").child("d-$path") }
+pub fn handle_id() -> ui.Id { ui.key("root").child("resize").child("handle") }
 priv fn rename_id(ix: u64) -> ui.Id { threads_id().index(ix).child("row").child("line").child("rename") }
-priv fn search_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("find").child("box").child("field") }
+pub fn search_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("find").child("box").child("field") }
 priv fn models_id() -> ui.Id { list_id("models").child("find").child("box").child("field") }
 priv fn places_id() -> ui.Id { list_id("places").child("find").child("box").child("field") }
 priv fn place_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("projects").child("place").child("panel").child("find").child("box").child("field") }
 /// The panel of a list over the composer (`models`, `places`, `mentions`, `weights`).
-priv fn list_id(key: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child(key).child("place").child("panel") }
-priv fn draft_id() -> ui.Id { lines_id().child("draft") }
+pub fn list_id(key: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child(key).child("place").child("panel") }
+pub fn draft_id() -> ui.Id { lines_id().child("draft") }
 /// The draft field's scroll view.
-priv fn lines_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer").child("field").child("lines") }
+pub fn lines_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer").child("field").child("lines") }
 
 /// Keeps how tall the turns drawn in full came out (`transcript` in view.blood). A turn drawn
 /// boxed above the viewport moves the scroll by what it turned out to be, so that the next
@@ -1340,10 +1364,11 @@ pub fn keep_turns<Msg>(mut scene: ui.Scene<Msg>, mut a: App, id: ui.Id, turns: V
 
 /// Reads the window's scroll views back into `a`, keeps the transcript on its newest message,
 /// and shows the resize cursor over the sidebar's edge. True when the window should draw again.
-priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: str, turns: Vec<(u64, u64)>) -> bool needs { ui.WindowHost } {
+priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: str, turns: Vec<(u64, u64)>) -> bool needs { ui.WindowHost, Menu } {
     let .Some(ix) = r.find_slot(Win.Main) else { return false }
     let changed = false
     let refocus = false
+    let walked: Option<ui.Id> = .None
     if move r.take_slot(ix) is .Some(lw) {
         let id = transcript_id(a.chats[a.current].id)
         if sync_scroll(mut lw.session.scene, id, mut a.transcript, now) { changed = true }
@@ -1394,6 +1419,32 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
         }
         let focused = lw.session.scene.focused()
         a.held_in = if focused.is_none() { Region.Window } else if lw.session.scene.rect_of(focused) is .Some(f) { region_at(lw.session.scene, f) } else { a.held_in }
+        let bits = if a.held_in == Region.Transcript { focused.bits } else { 0 }
+        if bits != a.focus_bits {
+            a.focus_bits = bits
+            changed = true
+        }
+        // A move of the keyboard asked for: to the control it lands on, scrolled into sight.
+        if a.walk is .Some(w) {
+            a.walk = .None
+            let homes: Vec<(Region, ui.Id)> = [(Region.Sidebar, threads_id().index(a.current)), (Region.Changes, changes_id().child("files").index(a.diff_ix()))]
+            if walk_to(lw.session.scene, w, focused, a.held_in, draft_id(), homes) is .Some(to) {
+                walked = .Some(to)
+                if lw.session.scene.rect_of(to) is .Some(lands) {
+                    let at = region_at(lw.session.scene, lands)
+                    if at == Region.Transcript && lw.session.scene.rect_of(id) is .Some(view) { a.transcript = revealed(a.transcript, view, lands) }
+                    if at == Region.Sidebar && lw.session.scene.rect_of(threads_id()) is .Some(view) { a.threads = revealed(a.threads, view, lands) }
+                }
+            }
+        }
+        // ⌘ held alone shows what each control's keys are, and hides them once let go.
+        let hold = a.held || Menu.held() >= HINT_AFTER
+        let shown = if hold { hints(lw.session.scene, a) } else { [] }
+        if hold != a.hinting || shown != a.hints {
+            a.hinting = hold
+            a.hints = shown
+            changed = true
+        }
         // `ui` turns the IME on only for its one-line fields: the draft's editor asks for it
         // itself, at its caret, so composing (accents, CJK) works there too.
         if typing {
@@ -1414,6 +1465,10 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
     }
     if refocus {
         let _ = r.send(mut a, Win.Main, Msg.FocusRename, update)
+        changed = true
+    }
+    if walked is .Some(to) {
+        let _ = r.send(mut a, Win.Main, Msg.Focus { id: to }, update)
         changed = true
     }
     changed
@@ -1633,6 +1688,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let ticked: i64 = 0
     let scanned: i64 = 0
     let menu = false
+    // The keyboard's menu items last sent, when, and what typing with no field keeps out.
+    let menu_was = ""
+    let keyed: u64 = 0
+    let homing = ""
     let window = false
     let dropping = false
     let tabular = false
@@ -1714,6 +1773,42 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
         // The server quits; the window then finds none and starts a fresh one.
         if Menu.take() == 1 { a.outbox.push("quit\n") }
+        // The keyboard's menu items as they are now, a few times a second; one clicked does what
+        // its key does.
+        if menu && std.perf.now_ns() - keyed > 190000000 {
+            keyed = std.perf.now_ns()
+            let spec = menu_spec(a)
+            if spec != menu_was {
+                let b = std.bytes.Bytes.new()
+                b.push_str(spec)
+                Menu.keys(b.view_of())
+                menu_was = spec
+            }
+        }
+        let tag = Menu.key_command()
+        if tag > 0 {
+            let rows = shortcuts(a)
+            let k = (tag - 1).to_u64()
+            if k < rows.len() && rows[k].on { let _ = r.send(mut a, Win.Main, rows[k].msg.clone(), update) }
+        }
+        // Typing with no field to take it writes in the composer.
+        let home = if a.composing || a.in_search || a.in_rename || a.renaming is .Some(_) || a.list_open() || a.picking { "" } else if a.held_in == Region.Transcript { " jkc" } else { " " }
+        if home != homing {
+            let b = std.bytes.Bytes.new()
+            b.push_str(home)
+            Menu.type_home(if home.is_empty() { 0 } else { 1 }, b.view_of())
+            homing = home
+        }
+        let typed = ""
+        while true {
+            let c = Menu.typed()
+            if c < 0 { break }
+            if std.text.Char.check(c.to_u32()) is .Some(ch) { std.text.push_char(mut typed, ch) }
+        }
+        if !typed.is_empty() {
+            a.chats[a.current].draft.insert(typed)
+            let _ = r.send(mut a, Win.Main, Msg.Home, update)
+        }
         if exchange(mut l, mut far, mut a) { r.invalidate(Win.Main) }
         if a.pasting || a.pasting_text {
             paste(mut a)
@@ -2024,6 +2119,11 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line.starts_with("showpaste ") { Msg.ShowPaste { ix: line[10..line.len()].parse_u64() ?? continue } }
             else if line.starts_with("unpaste ") { Msg.Unpaste { ix: line[8..line.len()].parse_u64() ?? continue } }
             else if line == "stop" { Msg.Stop }
+            // ⌘ held alone and let go, as the badges of what can be pressed show and hide.
+            else if line == "hold cmd" || line == "release cmd" {
+                a.held = line == "hold cmd"
+                continue
+            }
             else if line == "retry" { Msg.Retry }
             // A one-time set piece or a micro-interaction played again, to review it: `replay hello`, `replay dawn`.
             else if line.starts_with("replay ") {
@@ -2111,7 +2211,7 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
 }
 
 /// Debugging only: `move x y`, `down x y`, `up x y` and `click x y` (window points) and
-/// `wheel dy`, `tab`, `backtab` and `key up|down|escape|enter`, posted to the window as the Mac
+/// `wheel dy`, `tab`, `backtab` and `key [cmd+][shift+][opt+][ctrl+]<key>`, posted to the window as the Mac
 /// would send them.
 priv fn pointer(mut r: ui.app.Runner<Win, Msg>, line: str) needs { ui.WindowHost } {
     let f = line.split(" ")
@@ -2129,10 +2229,40 @@ priv fn pointer(mut r: ui.app.Runner<Win, Msg>, line: str) needs { ui.WindowHost
         else if f[0] == "tab" { let _ = sh.post_event(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_TAB, 0) }
         else if f[0] == "backtab" { let _ = sh.post_event(ui.engine.EV_KEY, 2, ui.engine.HOST_KEY_TAB, 0) }
         else if f[0] == "key" && f.len() > 1 {
-            let code = if f[1] == "up" { ui.engine.HOST_KEY_UP } else if f[1] == "down" { ui.engine.HOST_KEY_DOWN } else if f[1] == "escape" { ui.engine.HOST_KEY_ESCAPE } else { ui.engine.HOST_KEY_ENTER }
-            let _ = sh.post_event(ui.engine.EV_KEY, 0, code, 0)
+            let (mods, code) = inject_key(f[1])
+            let _ = sh.post_event(ui.engine.EV_KEY, mods, code, 0)
         }
     })
+}
+
+/// A `key` inject line's key as the Mac's window sends it: its modifier bits (`cmd+`, `shift+`,
+/// `opt+`, `ctrl+` before it) and its code: `up`, `down`, `left`, `right`, `escape`, `enter`,
+/// `tab`, `backspace`, `space`, `pageup`, `pagedown`, `home`, `end`, or a character.
+pub fn inject_key(spec: str) -> (u32, i32) {
+    let parts = spec.split("+")
+    let mods: u32 = 0
+    // The last part is the key, so "cmd++" is ⌘ and a plus.
+    let name = if spec.ends_with("++") { "+" } else { parts[parts.len() - 1].clone() }
+    for p in parts.slice(0, parts.len() - 1) {
+        if p == "cmd" { mods = mods | 1u32 } else if p == "shift" { mods = mods | 2u32 } else if p == "opt" { mods = mods | 4u32 } else if p == "ctrl" { mods = mods | 8u32 }
+    }
+    let code = match name {
+        "up" => ui.engine.HOST_KEY_UP,
+        "down" => ui.engine.HOST_KEY_DOWN,
+        "left" => ui.engine.HOST_KEY_LEFT,
+        "right" => ui.engine.HOST_KEY_RIGHT,
+        "escape" => ui.engine.HOST_KEY_ESCAPE,
+        "enter" => ui.engine.HOST_KEY_ENTER,
+        "tab" => ui.engine.HOST_KEY_TAB,
+        "backspace" => ui.engine.HOST_KEY_BACKSPACE,
+        "space" => ui.engine.HOST_KEY_SPACE,
+        "pageup" => ui.engine.HOST_KEY_PAGE_UP,
+        "pagedown" => ui.engine.HOST_KEY_PAGE_DOWN,
+        "home" => ui.engine.HOST_KEY_HOME,
+        "end" => ui.engine.HOST_KEY_END,
+        _ => if name.is_empty() { 0 } else { name.byte(0).to_i32() },
+    }
+    (mods, code)
 }
 
 /// Where the app's own files (`assets`, `servers`) are, ending in a slash: beside the executable, or
