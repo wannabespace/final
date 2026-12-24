@@ -391,7 +391,7 @@ priv fn project_list(mut v: ui.View<Msg>, a: App, t: Theme) {
     let far = if remote_of(a.cwd) is .Some(r) { r.name() } else { "" }
     popover(mut v, a, a.chats[a.current], "projects", At.Project, w, t) { mut v =>
         let inner = w - (MENU_PAD + HAIRLINE) * 2.0
-        if a.machines.open { machine_list(mut v, a.machines, inner, t); return }
+        if a.machines.open { machine_list(mut v, a, inner, t); return }
         list_keys(mut v)
         v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Project) - MENU_PAD * 2.0 }) { mut v =>
             for i in 0..menu_len(a) {
@@ -408,51 +408,132 @@ priv fn project_list(mut v: ui.View<Msg>, a: App, t: Theme) {
     }
 }
 
-/// The project list on other machines: the machines, then the folders of the one clicked, each
-/// opening the folders in it, until one is opened as the project.
-priv fn machine_list(mut v: ui.View<Msg>, m: Machines, w: f32, t: Theme) {
+/// The project list on other machines, a level at a time: the machines used before and the
+/// providers this Mac has, then a provider's machines, then a machine's folders, each opening
+/// the next, until one is opened as the project. The field narrows the level, and on the first
+/// takes the ssh config's hosts by name too; Escape or Left goes back a level.
+priv fn machine_list(mut v: ui.View<Msg>, a: App, w: f32, t: Theme) {
+    let m = a.machines
     let note = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: MENU_ROW_PAD, top: 7.0, right: MENU_ROW_PAD, bottom: 7.0 } })
-    let up = above(m.at)
-    find_field(mut v, Find.Machines, if m.at.is_empty() { "Find, or type user@host" } else { "Find, or type a /path" }, m.typed, t)
-    if remote_of(m.at) is .Some(r) {
-        if !m.busy && m.trouble.is_empty() {
-            list_row(mut v, 0, Row { symbol: "folder", name: "Open ${folder_name(m.at)}", detail: short_path(m.at) }, .Some(Msg.Project { path: m.at.clone() }), w, t)
+    let hint = if !m.at.is_empty() { "Find, or type a /path" } else if m.provider.is_empty() { "Find, or type user@host" } else { "Find in ${provider_named(m.provider).name()}, or type user@host" }
+    find_field(mut v, Find.Machines, hint, m.typed, t)
+    let picks = machine_picks(m, a.cwd)
+    let told = false
+    v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Project) - MENU_PAD * 2.0 - FIND_H }) { mut v =>
+        for i in 0..picks.len() {
+            let p = picks[i]
+            if !p.head.is_empty() { group_label(mut v, i, "", p.head, w, t) }
+            // Why it did not answer comes before what may help.
+            if p.go == Go.Terminal || p.go == Go.Login {
+                trouble_alert(mut v, m.trouble, w, t)
+                told = true
+            }
+            list_row(mut v, i, Row { lit: i == a.menu_ix, ..p.row.clone() }, p.msg(), w, t)
         }
-        list_row(mut v, 1, Row { symbol: "chevron.left", name: "Back", detail: if up.is_empty() || !m.trouble.is_empty() { "All machines" } else { short_path(up) } }, .Some(Msg.Look { place: if m.trouble.is_empty() { up } else { "" } }), w, t)
-        if m.busy { v.text("wait", ellipsize(mut v, "Connecting to ${r.name()}…", ui.Font.sized(TEXT_SM, SANS), w - MENU_ROW_PAD * 2.0), note) }
     }
-    // Past a few, the rows scroll inside the panel.
+    let busy = if m.busy { if remote_of(m.at) is .Some(r) { "Connecting to ${r.name()}…" } else { "Looking for machines…" } } else { "" }
+    if !busy.is_empty() { v.text("wait", ellipsize(mut v, busy, ui.Font.sized(TEXT_SM, SANS), w - MENU_ROW_PAD * 2.0), note) }
+    else if picks.is_empty() || (m.shown().is_empty() && !m.typed.trim().is_empty() && m.typed_place() is .None) { v.text("none", "Nothing by that name.", note) }
+    // What an ssh command line typed there gave that belongs in ~/.ssh/config.
+    let typed_note = typed_hint(m.typed)
+    if !typed_note.is_empty() {
+        v.col("hint", ui.Box { w: .Fill, pad: ui.Insets { top: 2.0, bottom: 2.0 } }) { mut v =>
+            alert(mut v, "alert", .Default, t) { mut v => let _ = alert_title(mut v, "title", typed_note, alert_room(w), Cut {}, t) }
+        }
+    }
+    if !told && !m.trouble.is_empty() && m.typed.trim().is_empty() { trouble_alert(mut v, m.trouble, w, t) }
+}
+
+/// Why a machine or provider did not answer, as an alert across the panel's row.
+priv fn trouble_alert(mut v: ui.View<Msg>, text: str, w: f32, t: Theme) {
+    v.col("trouble", ui.Box { w: .Fill, pad: ui.Insets { top: 2.0, bottom: 2.0 } }) { mut v =>
+        alert(mut v, "alert", .Destructive, t) { mut v => let _ = alert_title(mut v, "title", text, alert_room(w), Cut {}, t) }
+    }
+}
+
+/// The height of a list's find field with the gap under it.
+pub const FIND_H: f32 = 40.0
+
+/// A row of the machine list and what taking it does; `head` labels the group it starts.
+@derive(Eq, Show)
+priv struct Pick { row: Row, go: Go = Go.Nothing, to: str = "", head: str = "" }
+
+@derive(Copy, Eq, Show)
+priv enum Go { Nothing, Look, Provider, Project, Terminal, Login }
+
+priv fn Pick.msg(p: Pick) -> Option<Msg> {
+    match p.go {
+        Go.Nothing => .None,
+        Go.Look => .Some(Msg.Look { place: p.to.clone() }),
+        Go.Provider => .Some(Msg.Provider { key: p.to.clone() }),
+        Go.Project => .Some(Msg.Project { path: p.to.clone() }),
+        Go.Terminal => .Some(Msg.Terminal { place: p.to.clone(), login: false }),
+        Go.Login => .Some(Msg.Terminal { place: "", login: true }),
+    }
+}
+
+/// The machine list's rows on its level, in the order Up / Down and Enter go through them.
+/// Under a machine that sees this Mac's folders, the window's own folder inside it, one click
+/// away: the same files, worked on inside that machine's walls.
+priv fn machine_picks(m: Machines, cwd: str) -> Vec<Pick> {
+    let out: Vec<Pick> = []
+    let typed = m.typed.trim()
     let shown = m.shown()
-    if shown.len() > SITES_SHOWN {
-        v.scroll("sites", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H * SITES_SHOWN.to_f64().to_f32() } }) { mut v => site_rows(mut v, m, w, t) }
-    } else if !shown.is_empty() {
-        v.col("sites", ui.Box { w: .Fill }) { mut v => site_rows(mut v, m, w, t) }
-    }
-    if m.busy && m.at.is_empty() { v.text("wait", "Looking for machines…", note) }
-    // What is typed, when it is a place the list does not name.
-    if m.typed_place() is .Some(place) && !shown.any(|i| m.sites[i].name == m.typed.trim()) {
-        list_row(mut v, 2, Row { symbol: "arrow.right", name: if m.at.is_empty() { "Connect to ${m.typed.trim()}" } else { "Go to ${m.typed.trim()}" } }, .Some(Msg.Look { place }), w, t)
-    } else if shown.is_empty() && !m.sites.is_empty() { v.text("none", "Nothing by that name.", note) }
-    if !m.trouble.is_empty() && m.typed.is_empty() {
-        // Why the machine did not answer, as an alert across the panel's row.
-        v.col("trouble", ui.Box { w: .Fill, pad: ui.Insets { bottom: 2.0 } }) { mut v =>
-            alert(mut v, "alert", .Destructive, t) { mut v => let _ = alert_title(mut v, "title", m.trouble, alert_room(w), Cut {}, t) }
+    if remote_of(m.at) is .Some(_) {
+        if typed.is_empty() {
+            if !m.busy && m.trouble.is_empty() { out.push(Pick { row: Row { symbol: "folder", name: "Open ${folder_name(m.at)}", detail: short_path(m.at) }, go: Go.Project, to: m.at.clone() }) }
+            out.push(back_pick(m))
         }
-        // Terminal can ask for what this connection could not: a password, or trust in a new machine.
-        if !m.at.is_empty() { list_row(mut v, 3, Row { symbol: "terminal", name: "Connect in Terminal", detail: "To enter a password or trust it" }, .Some(Msg.Terminal { place: m.at.clone(), login: false }), w, t) }
-        else if m.boat_out { list_row(mut v, 3, Row { symbol: "person.crop.circle", name: "Sign In to Boat", detail: "In Terminal" }, .Some(Msg.Terminal { place: "", login: true }), w, t) }
+        for i in shown { out.push(Pick { row: Row { symbol: "folder", name: m.sites[i].name.clone(), tail: "chevron.right" }, go: Go.Look, to: m.sites[i].place.clone() }) }
+    } else {
+        let top = m.provider.is_empty()
+        if !top && typed.is_empty() { out.push(back_pick(m)) }
+        let here = remote_of(cwd) is .None
+        let first = true
+        for i in shown {
+            let s = m.sites[i]
+            out.push(Pick { row: Row { symbol: "server.rack", name: s.name.clone(), detail: s.detail(top), tail: "chevron.right" }, go: Go.Look, to: s.place.clone(), head: if top && first && typed.is_empty() { "Used before" } else { "" } })
+            first = false
+            if s.shares && here { out.push(Pick { row: Row { symbol: "folder", name: "${folder_name(cwd)} in ${s.name}", detail: "This folder, inside it" }, go: Go.Project, to: "${s.place}$cwd" }) }
+        }
+        if top {
+            let head = true
+            for p in providers() {
+                if !m.have.contains(p.key()) || (!typed.is_empty() && !contains_folded(p.name(), typed)) { continue }
+                out.push(Pick { row: Row { symbol: p.symbol(), name: p.name(), detail: p.about(), tail: "chevron.right" }, go: Go.Provider, to: p.key(), head: if head && typed.is_empty() && !first { "Providers" } else { "" } })
+                head = false
+            }
+        }
     }
+    // What is typed, when it is a place the list does not name.
+    if m.typed_place() is .Some(place) && !shown.any(|i| m.sites[i].name == typed) {
+        let to = if remote_of(place) is .Some(r) { if m.at.is_empty() { "${r.host}${r.path}" } else { r.path.clone() } } else { typed }
+        out.push(Pick { row: Row { symbol: "arrow.right", name: if m.at.is_empty() { "Connect to $to" } else { "Go to $to" } }, go: Go.Look, to: place })
+    }
+    // Terminal can ask for what the window's connection could not: a password, a passphrase,
+    // or trust in a new machine; and sign in to a provider that is signed out.
+    if !m.trouble.is_empty() && typed.is_empty() {
+        if !m.at.is_empty() { out.push(Pick { row: Row { symbol: "terminal", name: "Connect in Terminal" }, go: Go.Terminal, to: m.at.clone() }) }
+        else if m.signed_out { out.push(Pick { row: Row { symbol: "person.crop.circle", name: "Sign In to ${provider_named(m.provider).name()}", detail: "In Terminal" }, go: Go.Login }) }
+    }
+    out
 }
 
-priv fn site_rows(mut v: ui.View<Msg>, m: Machines, w: f32, t: Theme) {
-    for i in m.shown() {
-        let s = m.sites[i]
-        list_row(mut v, i, Row { symbol: if m.at.is_empty() { "server.rack" } else { "folder" }, name: s.name.clone(), detail: s.about.clone() }, .Some(Msg.Look { place: s.place.clone() }), w, t)
-    }
+/// The row that goes back a level: up a folder, to the provider's machines, or to all of them.
+priv fn back_pick(m: Machines) -> Pick {
+    let up = above(m.at)
+    if !up.is_empty() && m.trouble.is_empty() { return Pick { row: Row { symbol: "chevron.left", name: "Back", detail: short_path(up) }, go: Go.Look, to: up } }
+    if !m.at.is_empty() && !m.provider.is_empty() { return Pick { row: Row { symbol: "chevron.left", name: "Back", detail: provider_named(m.provider).name() }, go: Go.Provider, to: m.provider.clone() } }
+    Pick { row: Row { symbol: "chevron.left", name: "Back", detail: "All machines" }, go: Go.Look, to: "" }
 }
 
-/// How many machines or folders show before their list scrolls.
-pub const SITES_SHOWN: u64 = 8
+/// What Escape or Left does in the machine list: back a level, or nothing on the first (the
+/// list then closes).
+pub fn back_msg(a: App) -> Option<Msg> {
+    if a.machines.at.is_empty() && a.machines.provider.is_empty() { return .None }
+    back_pick(a.machines).msg()
+}
+
 
 /// Where a popover opens: over the composer from its first chip (the place chip, the @ list),
 /// from the model chip, or by the meter at the column's right; or under the sidebar's project row.
@@ -866,7 +947,13 @@ priv fn find_field(mut v: ui.View<Msg>, which: Find, hint: str, value: str, t: T
             }
             Find.Machines => {
                 search_field(mut v, "box", hint, value, .None, t, { move text => Msg.TypePlace { text } })
-                v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.EnterPlace)
+                v.on_key(ui.KeyIn.Up, ui.Mods {}, Msg.MenuStep { up: true })
+                v.on_key(ui.KeyIn.Down, ui.Mods {}, Msg.MenuStep { up: false })
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.MenuTake)
+                // Back a level; Left only while nothing is typed, where it would move the caret.
+                v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.LookBack)
+                if value.is_empty() { v.on_key(ui.KeyIn.Left, ui.Mods {}, Msg.LookBack) }
+                return
             }
         }
         v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseModels)
@@ -880,9 +967,10 @@ priv fn list_keys(mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.MenuTake)
 }
 
-/// How many rows the place or project list holds, whichever is open, for Up and Down.
+/// How many rows the place, project or machine list holds, whichever is open, for Up and Down.
 pub fn menu_len(a: App) -> u64 {
     if a.placing { return a.place_rows().len() }
+    if a.machines.open { return machine_picks(a.machines, a.cwd).len() }
     a.projects.len() + (if remote_of(a.cwd) is .Some(_) { 3 } else { 2 })
 }
 
@@ -893,6 +981,10 @@ pub fn menu_msg(a: App, i: u64) -> Option<Msg> {
         let rows = a.place_rows()
         if i < rows.len() && rows[i].live { return .Some(Msg.Place { path: rows[i].path.clone() }) }
         return .None
+    }
+    if a.machines.open {
+        let picks = machine_picks(a.machines, a.cwd)
+        return if i < picks.len() { picks[i].msg() } else { .None }
     }
     let n = menu_len(a)
     if i < a.projects.len() { .Some(Msg.Project { path: a.projects[i].clone() }) }

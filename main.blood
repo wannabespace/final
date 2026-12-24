@@ -60,9 +60,13 @@ pub enum Msg {
     ToggleProjects,
     Project { path: str },
     Browse,
-    /// Lists the folders at a place on another machine, or with "" the machines.
+    /// Lists the folders at a place on another machine, or with "" the machines used before and
+    /// the providers; `Provider` lists a provider's machines ("" back to the first level), and
+    /// `LookBack` goes back a level.
     Look { place: str },
-    /// Typing over the machine list, and Enter there: into the first place left, else the one typed.
+    Provider { key: str },
+    LookBack,
+    /// Typing over the machine list, and Enter there: the highlighted row (the first left).
     TypePlace { text: str },
     EnterPlace,
     /// Connects to the project's machine again without waiting.
@@ -137,7 +141,7 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     // Taking a row with Enter sends its own message, which closes the list.
     let listing = msg is Msg.MenuStep { .. } | Msg.MenuTake
     if !listing && !(msg is Msg.TogglePlaces | Msg.FindPlace { .. }) { a.placing = false }
-    if !listing && !(msg is Msg.ToggleProjects | Msg.Look { .. } | Msg.TypePlace { .. } | Msg.EnterPlace) { a.choosing = false }
+    if !listing && !(msg is Msg.ToggleProjects | Msg.Look { .. } | Msg.Provider { .. } | Msg.LookBack | Msg.TypePlace { .. } | Msg.EnterPlace) { a.choosing = false }
     if !(msg is Msg.ToggleContext) { a.weighing = false }
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.CloseModels { a.peek = .None }
     // Stepping through what was sent starts over from any other chat, or once it is sent.
@@ -225,20 +229,21 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !a.choosing { cmds.focus(draft_id()) }
         }
         Msg.Look { place } => look_at(mut a, place, mut cmds),
-        Msg.TypePlace { text } => a.machines.typed = text,
-        Msg.EnterPlace => {
-            let shown = a.machines.shown()
-            if a.machines.typed.trim().is_empty() {
-                // Nothing typed in a folder: that folder is the one wanted.
-                let there = !a.machines.at.is_empty() && !a.machines.busy && a.machines.trouble.is_empty()
-                if there {
-                    a.choosing = false
-                    if a.machines.at != a.cwd { a.switch = .Some(a.machines.at.clone()) }
-                    cmds.focus(draft_id())
-                }
-            } else if !shown.is_empty() { look_at(mut a, a.machines.sites[shown[0]].place.clone(), mut cmds) }
-            else if a.machines.typed_place() is .Some(place) { look_at(mut a, place, mut cmds) }
+        Msg.Provider { key } => {
+            look_at(mut a, "", mut cmds)
+            a.machines.provider = key
+            a.menu_ix = a.machines.start()
         }
+        Msg.LookBack => if back_msg(a) is .Some(m) { cmds.send(m) } else {
+            a.choosing = false
+            a.machines = Machines {}
+            cmds.focus(draft_id())
+        },
+        Msg.TypePlace { text } => {
+            a.machines.typed = text
+            a.menu_ix = a.machines.start()
+        }
+        Msg.EnterPlace => if menu_msg(a, a.menu_ix) is .Some(m) { cmds.send(m) },
         Msg.Rejoin => a.rejoining = true,
         Msg.Terminal { place, login } => {
             a.terminal = .Some(place)
@@ -323,7 +328,9 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 priv fn look_at(mut a: App, place: str, mut cmds: ui.Cmds<Msg>) {
     a.sidebar_open = true
     a.choosing = true
-    a.machines = Machines { open: true, at: place.clone(), busy: true }
+    // A machine's folders keep the provider it was found in, for Back.
+    a.machines = Machines { open: true, at: place.clone(), busy: true, provider: if place.is_empty() { "" } else { a.machines.provider.clone() } }
+    a.menu_ix = 0
     a.look = .Some(place.clone())
     cmds.focus(place_id())
 }
@@ -702,8 +709,9 @@ priv fn switch_to(mut l: Link, mut a: App, path: str) needs { std.sys.Host, std.
     a.reset()
 }
 
-/// Starts listing what `a.look` asks for: the machines (the ssh config's hosts at once, the
-/// tailnet's devices and Boat's sandboxes when they answer) or the folders at a place on one.
+/// Starts listing what `a.look` asks for: the folders at a place on a machine, the machines of
+/// the provider opened (its `list`, off the frame loop), or on the first level the machines used
+/// before and the providers this Mac has. Only what is opened runs.
 priv fn start_look(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.sys.Host } {
     let place = a.look.clone() ?? return
     a.look = .None
@@ -715,19 +723,28 @@ priv fn start_look(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.
         for x in connect_args(home, path, r) { std.sys.arg(mut cmd, x) }
         script = folders_script(r)
     } else {
-        let config = read_line("$home/.ssh/config") ?? ""
-        let hosts = ssh_hosts(config)
-        for f in ssh_values(config, "include") {
-            let file = if f.starts_with("~/") { "$home${f[1..f.len()]}" } else if f.starts_with("/") { f.clone() } else { "$home/.ssh/$f" }
-            for h in ssh_hosts(read_line(file) ?? "") { if !hosts.contains(h) { hosts.push(h.clone()) } }
+        for p in providers() { if p.tool().is_empty() || on_path(home, path, p.tool()) { a.machines.have.push(p.key()) } }
+        let p = provider_named(a.machines.provider)
+        if a.machines.provider.is_empty() || p == Provider.Ssh {
+            // The machines of the projects opened before come first; the ssh config's hosts are
+            // SSH's, and on the first level show as their name is typed.
+            if a.machines.provider.is_empty() {
+                for q in a.projects {
+                    let r = remote_of(q) ?? continue
+                    if !a.machines.sites.any(|s| s.place == r.at("")) { a.machines.sites.push(Site { place: r.at(""), name: r.name() }) }
+                }
+            }
+            for h in config_hosts(home) {
+                // OrbStack's own host is its default machine, which OrbStack lists by name.
+                if h == "orb" && a.machines.have.contains("orbstack") { continue }
+                if !a.machines.sites.any(|s| s.place == "ssh://$h") { a.machines.sites.push(Site { place: "ssh://$h", name: h.clone(), hidden: a.machines.provider.is_empty() }) }
+            }
+            a.machines.busy = false
+            if p == Provider.Ssh && !a.machines.provider.is_empty() && a.machines.sites.is_empty() { a.machines.trouble = "~/.ssh/config names no hosts. Type user@host above." }
+            start_probe(mut a, mut looking)
+            return
         }
-        // The machines of the projects opened before come first.
-        for p in a.projects {
-            let r = remote_of(p) ?? continue
-            if !a.machines.sites.any(|s| s.place == r.at("")) { a.machines.sites.push(Site { place: r.at(""), name: r.name(), about: "Used before" }) }
-        }
-        for h in hosts { if !a.machines.sites.any(|s| s.name == h) { a.machines.sites.push(Site { place: "ssh://$h", name: h.clone(), about: "Over SSH" }) } }
-        for x in ["PATH=${tools_path(home, path)}", "/bin/sh", "-c", MACHINES_SCRIPT] { std.sys.arg(mut cmd, x) }
+        for x in ["PATH=${tools_path(home, path)}", "/bin/sh", "-c", p.list()] { std.sys.arg(mut cmd, x) }
     }
     std.sys.in_dir(mut cmd, home)
     try { looking.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => {
@@ -739,12 +756,44 @@ priv fn start_look(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.
     let _ = try { looking[0].write_all(std.bytes.of_str(script))?; true } catch { std.sys.IoError { .. } => false }
 }
 
+/// Whether `tool` is on `tools_path`.
+priv fn on_path(home: str, path: str, tool: str) -> bool needs { std.sys.Fs } {
+    for d in std.text.split(tools_path(home, path), ":") {
+        if d.is_empty() { continue }
+        if try { std.sys.Fs.exists("$d/$tool")? } catch { std.sys.IoError { .. } => false } { return true }
+    }
+    false
+}
+
+/// The hosts `~/.ssh/config` names, with those of the files it includes, as OrbStack's and
+/// Colima's are, and `dir/*` as a folder of them.
+priv fn config_hosts(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let config = read_line("$home/.ssh/config") ?? ""
+    let hosts = ssh_hosts(config)
+    for f in ssh_values(config, "include") {
+        let file = if f.starts_with("~/") { "$home${f[1..f.len()]}" } else if f.starts_with("/") { f.clone() } else { "$home/.ssh/$f" }
+        let files: Vec<str> = [file.clone()]
+        if file.ends_with("/*") {
+            let dir = file[0..file.len() - 2].clone()
+            files = []
+            for e in try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] } { files.push("$dir/${e.name}") }
+        }
+        for g in files { for h in ssh_hosts(read_line(g) ?? "") { if !hosts.contains(h) { hosts.push(h.clone()) } } }
+    }
+    hosts
+}
+
+/// When Terminal's connection to a machine last got in (`joined_file`), or 0.
+priv fn joined_at() -> i64 needs { std.sys.Env, std.sys.Fs } {
+    try { std.sys.Fs.stat(joined_file(std.sys.Env.var("HOME") ?? ""))?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+}
+
 /// Opens Terminal on a machine, through a script it runs.
 priv fn open_terminal(mut a: App, place: str) needs { std.sys.Host } {
     let home = std.sys.Env.var("HOME") ?? ""
     let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
     // A folder of this Mac opens with the server's last words, for why it does not start.
-    let script = if remote_of(place) is .Some(r) { terminal_script(home, path, r, a.signing_in) } else if place.is_empty() { boat_login_script(home, path) } else { "#!/bin/sh\ncd ${quoted(place)}\ntail -n 20 \"$$HOME/.final/server.log\"\nexec \"$${SHELL:-/bin/zsh}\" -l\n" }
+    let script = if remote_of(place) is .Some(r) { terminal_script(home, path, r, a.signing_in) } else if place.is_empty() { login_script(home, path, provider_named(a.machines.provider)) } else { "#!/bin/sh\ncd ${quoted(place)}\ntail -n 20 \"$$HOME/.final/server.log\"\nexec \"$${SHELL:-/bin/zsh}\" -l\n" }
     let file = "$home/.final/machine.command"
     try { std.sys.write_text(file, script)? } catch { std.sys.IoError { .. } => return }
     let err = ""
@@ -762,11 +811,43 @@ priv fn sync_look(mut a: App, mut looking: Vec<std.sys.PipeChild>, mut heard: st
     }
     if looking.is_empty() { return false }
     let done = try { poll(mut looking[0], mut heard)? == .Some(0) } catch { std.sys.IoError { .. } => true }
+    // What the machines answer is taken in line by line, as each does.
+    if a.machines.probing {
+        let moved = false
+        for line in take_lines(mut heard) {
+            a.machines.take_probe(line)
+            moved = true
+        }
+        if !done { return moved }
+        (looking.remove(0) ?? return true).abort()
+        a.machines.probing = false
+        return true
+    }
     if !done { return false }
     (looking.remove(0) ?? return false).abort()
     let out = std.text.from_utf8_lossy(heard.view_of())
-    if a.machines.at.is_empty() { a.machines.take_machines(out) } else { a.machines.take_folders(out) }
+    if a.machines.at.is_empty() {
+        a.machines.take_machines(provider_named(a.machines.provider), out)
+        start_probe(mut a, mut looking)
+    } else { a.machines.take_folders(out) }
     true
+}
+
+/// Asks the machines listed that answer fast (`Provider.asks`), or were worked on before, what
+/// they have, once the list shows them. Others are left alone.
+priv fn start_probe(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.sys.Host } {
+    let which: Vec<u64> = []
+    for i in 0..a.machines.sites.len() {
+        if a.machines.sites[i].hidden { continue }
+        let r = remote_of(a.machines.sites[i].place) ?? continue
+        if provider_of(r).asks() || a.projects.any(|p| if remote_of(p) is .Some(q) { q.at("") == r.at("") } else { false }) { which.push(i) }
+    }
+    if which.is_empty() || !looking.is_empty() { return }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cmd = std.sys.command("/bin/sh")
+    for x in ["-c", probe_script(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", a.machines.sites, which)] { std.sys.arg(mut cmd, x) }
+    try { looking.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return }
+    a.machines.probing = true
 }
 
 /// Starts making the current chat's worktree beside the repository, on a branch named after the
@@ -849,6 +930,9 @@ priv struct Link {
     installed: bool = false,
     /// Connections to the machine that failed in a row, for the wait before the next.
     fails: u64 = 0,
+    /// When the link to the machine was last looked at: a long gap is the Mac waking from
+    /// sleep, after which the link is made again rather than waited on.
+    beat: i64 = 0,
     /// When the window started a server for want of one (0: it has not), and how long the
     /// server's log was then: what it says since is why none answers.
     started: i64 = 0,
@@ -881,7 +965,7 @@ priv fn dial_far(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: Remo
     if l.need.is_empty() { l.outbox.push_str(attach_script(list)) } else {
         let at = list.find_index(|b| b.system == l.need) ?? {
             a.far_failed = true
-            a.far = "This Final has no build for ${r.name()} (${l.need})."
+            a.far = "Final has no server for ${r.name()}'s system (${l.need})."
             l.need = ""
             l.retry = now + 60000000000
             return
@@ -912,6 +996,14 @@ priv fn exchange_far(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: 
         a.far_failed = false
     }
     a.rejoining = false
+    let now = std.time.wall_ns()
+    if l.joined && l.beat > 0 && now - l.beat > WAKE_GAP && !far.is_empty() {
+        (far.remove(0) ?? return true).abort()
+        l.joined = false
+        l.retry = 0
+        a.far = "Connecting to ${r.name()} again…"
+    }
+    l.beat = now
     if far.is_empty() { dial_far(mut l, mut far, mut a, r) }
     if far.is_empty() { return a.far != note }
     if l.joined {
@@ -959,13 +1051,17 @@ priv fn exchange_far(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: 
             l.need = ""
             l.installed = true
             again = true
-        } else if !line.trim().is_empty() { l.said = line.trim() }
+        } else if !line.trim().is_empty() {
+            // The last few lines, for `trouble` to read why.
+            if l.said.len() > 2000 { l.said = l.said[l.said.floor_char_boundary(l.said.len() - 1000)..l.said.len()].clone() }
+            l.said.push("${line.trim()}\n")
+        }
     }
     if !alive || again {
         (far.remove(0) ?? return true).abort()
         if again { l.retry = 0 } else {
             a.far_failed = !l.joined && !l.said.is_empty()
-            a.far = if !a.far_failed { "Lost ${r.name()}, connecting again…" } else { "${r.name()}: ${l.said}" }
+            a.far = if !a.far_failed { "Lost ${r.name()}, connecting again…" } else { trouble(l.said, r.name()) }
             l.need = ""
             l.installed = false
             // A link that held is tried again at once; one that keeps failing less and less often,
@@ -999,6 +1095,9 @@ pub fn retry_wait(fails: u64) -> i64 {
 
 /// A time that never comes.
 pub const NEVER: i64 = 9223372036854775807
+
+/// The longest the window goes without looking at a machine's link while awake.
+pub const WAKE_GAP: i64 = 30000000000
 
 /// How long a server the window started may take to answer before the window says why it did not.
 pub const SERVER_WAIT: i64 = 10000000000
@@ -1467,6 +1566,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let diff_for = ""
     let diffed_busy = false
     let looked: i64 = 0
+    let joined = joined_at()
     let ticked: i64 = 0
     let scanned: i64 = 0
     let menu = false
@@ -1692,6 +1792,18 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 if g.is_empty() { if scan_jobs(mut a, "") { r.invalidate(Win.Main) } } else { let _ = start_sh(mut jobs, mut jobs_out, JOBS_SCRIPT, [g]) }
             }
             if fl.on { fl.keep() }
+            // Terminal got into a machine the window could not: the key is unlocked or the
+            // machine trusted now, so the window tries again at once.
+            let got = joined_at()
+            if got != joined {
+                joined = got
+                if a.far_failed { a.rejoining = true }
+                if a.machines.open && !a.machines.at.is_empty() && !a.machines.trouble.is_empty() {
+                    a.machines = Machines { open: true, at: a.machines.at.clone(), busy: true }
+                    a.look = .Some(a.machines.at.clone())
+                }
+                r.invalidate(Win.Main)
+            }
             // The drafts, written once a second when they changed, never as each key is typed.
             a.keep_drafts()
             let own = drafts_text(a.drafts)
@@ -1888,6 +2000,8 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line.starts_with("type ") { Msg.TypePlace { text: line[5..line.len()].clone() } }
             else if line.starts_with("findplace ") { Msg.FindPlace { text: line[10..line.len()].clone() } }
             else if line == "enter" { Msg.EnterPlace }
+            else if line.starts_with("provider ") { Msg.Provider { key: line[9..line.len()].clone() } }
+            else if line == "back" { Msg.LookBack }
             else if line.starts_with("project ") { Msg.Project { path: line[8..line.len()].clone() } }
             else if line.starts_with("search ") { Msg.Search { text: line[7..line.len()].clone() } }
             else if line.starts_with("rename ") { Msg.Rename { ix: line[7..line.len()].parse_u64() ?? continue } }
