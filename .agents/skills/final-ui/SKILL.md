@@ -133,6 +133,15 @@ The stop square and the send arrow are bitmaps of one weight, so the two read as
 - **Making a bot** is the empty bot itself (`bot_sheet`): a 64pt avatar and Shuffle, its Name (a generated default) and Standing instructions (kept in its notes file, not a prompt), where it lives ("This Mac · bots"), and a line saying what it does; the composer says "Give Acorn a task". Giving it a task is writing to it.
 - **The avatar** (`lib/sprite.blood`, `avatar` in `pixel.blood`): a mirrored 8 by 8 sprite from the seed, its cells whole points of the field grid, ink and a dithered shade in one of `AVATAR_HUES` (8) hues per paper (`HUES_DARK`, `HUES_LIGHT`, measured against both papers in `view_tests`). A sprite that reads as mush, crumbs or a symbol is drawn again from the next seed (`sprite_reads`).
 
+## Voice
+
+The microphone is the last chip before Send (`mic_chip`, the `mic` bitmap): a click or ⇧⌘Space listens, another keeps what was heard; Escape lets the words go and leaves the draft as it was (`Voice.before`). Typing, sending, pasting, switching chats or anything else done to the draft keeps the words as typed and lets the microphone go. It never sends.
+
+- **Where the words go**: at the caret, a space from the words around them (`Editor.dictate`), in the placeholder's ink while they are partial (`Editor.heard`, drawn by `draw_editor`) and in the text's once final. One undo takes them out.
+- **The waveform** (`wave` in `pixel.blood`) is inside the chip while it listens, in the meter's room (the meter gives way to a quiet label: whose ears, "Asking for the microphone…", "Transcribing…"). One bar a field cell wide per tick, a cell apart, newest on the right, odd heights about the middle row from the real level (`loudness`: -55 to -10 dBFS; `bar_cells`), so silence is a dotted line and nothing moves without sound; the oldest quarter dithers away. As many bars as the room holds (`wave_fit`), none in the narrowest window, where the filled square says it listens. Reduce Motion: a stepped gauge of the level now.
+- **Cost**: the level is read 25 times a second only while it listens (`VOICE_TICK`), each a rebuild frame of about 6M cycles; idle draws nothing.
+- **Failures** come as an alert bar over the composer (`voice_card`): denied (Open Settings, the Microphone pane), no microphone, or the recognizer's own words (Try Again), with a dismiss. Words heard before a failure stay in the draft.
+
 ## Motion
 
 The whole system is a few lines near `appear` in `view.blood`: two named springs, both without bounce (they start fast and settle as an ease-out), and two style helpers. Reuse them; no durations or curves at call sites.
