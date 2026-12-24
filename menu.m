@@ -100,6 +100,16 @@ static bool in_strip(NSWindow *win, NSEvent *e) {
     return true;
 }
 
+// The Dock's and the app switcher's icon: a bare executable has no bundle to carry one, so it is
+// `assets/brand/Final.icns` beside the executable, else under the current directory, as the
+// fonts are found. Only the window sets it; the servers never load an image.
+static void set_icon(void) {
+    NSString *rel = @"assets/brand/Final.icns";
+    NSString *dir = NSBundle.mainBundle.executablePath.stringByResolvingSymlinksInPath.stringByDeletingLastPathComponent;
+    NSImage *icon = [[NSImage alloc] initWithContentsOfFile:[dir stringByAppendingPathComponent:rel]] ?: [[NSImage alloc] initWithContentsOfFile:rel];
+    if (icon) NSApp.applicationIconImage = icon;
+}
+
 int32_t final_window_setup(void) {
     if (g_monitor) return 1;
     NSWindow *win = nil;
@@ -107,6 +117,7 @@ int32_t final_window_setup(void) {
         if ((w.styleMask & NSWindowStyleMaskTitled) && w.isVisible) { win = w; break; }
     }
     if (!win) return 0;
+    set_icon();
     [win setFrameAutosaveName:@"FinalMain"];
     // Opened from a terminal, the window comes to the front, ready to type in.
     [NSApp activateIgnoringOtherApps:YES];
