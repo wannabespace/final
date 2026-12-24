@@ -1,0 +1,105 @@
+namespace final
+
+/// Ordered dithering on a 4 by 4 Bayer matrix, the pattern a level between two inks makes when
+/// each cell is one or the other: at level 0 no cell is on, at 1 every one, and between them the
+/// cells whose threshold is under the level, spread as evenly as 16 cells allow. Patterns tile:
+/// cell (x, y) reads the matrix at (x mod 4, y mod 4), so two boxes drawn from the same origin
+/// meet without a seam.
+priv const BAYER: [u64; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+/// How many distinct levels a tile has past none: 16, so a level is a sixteenth.
+pub const DITHER_STEPS: u64 = 16
+
+/// How many of a tile's 16 cells are on at `level` (0..1, clamped), to the nearest.
+pub fn dither_steps(level: f32) -> u64 {
+    if !(level > 0.0) { return 0 }
+    if level >= 1.0 { return DITHER_STEPS }
+    (level * 16.0 + 0.5).to_f64().to_u64()
+}
+
+/// Whether cell (`x`, `y`) is on at `level`.
+pub fn dither_on(level: f32, x: u64, y: u64) -> bool {
+    BAYER[(y % 4) * 4 + x % 4] < dither_steps(level)
+}
+
+/// One row of a pattern as a run that repeats: `len` cells on from `start`, every `period`
+/// cells. A 4 by 4 Bayer row is always one such run (its on cells are next to each other, around
+/// the tile's edge, or every other one), so a row draws as one dashed line.
+@derive(Copy, Eq)
+pub struct DitherRun { start: u64, len: u64, period: u64 }
+
+/// Row `y`'s run at `level`: none has `len` 0, a full row `len == period`.
+pub fn dither_row(level: f32, y: u64) -> DitherRun {
+    run_of([dither_on(level, 0, y), dither_on(level, 1, y), dither_on(level, 2, y), dither_on(level, 3, y)])
+}
+
+/// Column `x`'s run at `level`, read down the tile as `dither_row` reads across it.
+pub fn dither_col(level: f32, x: u64) -> DitherRun {
+    let on = [dither_on(level, x, 0), dither_on(level, x, 1), dither_on(level, x, 2), dither_on(level, x, 3)]
+    run_of(on)
+}
+
+/// The run four cells of a tile make.
+priv fn run_of(on: [bool; 4]) -> DitherRun {
+    let n: u64 = 0
+    for k in 0..4 { if on[k] { n += 1 } }
+    if n == 0 { return DitherRun { start: 0, len: 0, period: 4 } }
+    if n == 4 { return DitherRun { start: 0, len: 1, period: 1 } }
+    if on[0] == on[2] && on[1] == on[3] { return DitherRun { start: if on[0] { 0 } else { 1 }, len: 1, period: 2 } }
+    // The run starts at the on cell whose neighbour before it (around the tile) is off.
+    let start: u64 = 0
+    for k in 0..4 { if on[k] && !on[(k + 3) % 4] { start = k } }
+    DitherRun { start, len: n, period: 4 }
+}
+
+/// A box filled with the pattern at `level` in `ink`, `cell` points a cell, the tile's origin at
+/// the canvas's: one dashed line a row, so a box costs as many strokes as it has rows of cells.
+pub fn dither_box(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, cell: f32, level: f32, ink: ui.Color) {
+    dither_ramp(mut c, x, y, w, h, cell, level, level, ink)
+}
+
+/// A box whose level runs from `left` at its first column to `right` at its last: each column
+/// of a 4 by 4 Bayer tile is one run too, so a column draws as one dashed line down.
+pub fn dither_ramp_x(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, cell: f32, left: f32, right: f32, ink: ui.Color) {
+    if !(cell > 0.0) || !(w > 0.0) || !(h > 0.0) { return }
+    let cols = (w / cell + 0.5).to_f64().to_u64()
+    let gy = (y / cell + 0.5).to_f64().to_u64()
+    let gx = (x / cell + 0.5).to_f64().to_u64()
+    let keep = c.clip
+    c.set_clip(ui.Rect.new(x, y, w, h))
+    for k in 0..cols {
+        let level = if cols <= 1 { left } else { left + (right - left) * (k.to_f32() + 0.5) / cols.to_f32() }
+        let run = dither_col(level, gx + k)
+        if run.len == 0 { continue }
+        let phase = ((gy % run.period) + run.period - run.start) % run.period
+        let y0 = y - (phase + run.period).to_f32() * cell
+        let cx = x + (k.to_f32() + 0.5) * cell
+        let st = ui.canvas.StrokeStyle { width: cell, ink, dash_period: run.period.to_f32() * cell, dash_duty: run.len.to_f32() / run.period.to_f32(), caps: if run.len == run.period { 0u32 } else { ui.CAP_DASH } }
+        c.line(ui.canvas.Pt.new(cx, y0), ui.canvas.Pt.new(cx, y + h), st)
+    }
+    c.clip = keep
+}
+
+/// A box whose level runs from `top` at its first row to `bottom` at its last, each row at the
+/// level of its middle: a scroll edge's fade, a shadow's falloff.
+pub fn dither_ramp(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, cell: f32, top: f32, bottom: f32, ink: ui.Color) {
+    if !(cell > 0.0) || !(w > 0.0) || !(h > 0.0) { return }
+    let rows = (h / cell + 0.5).to_f64().to_u64()
+    let gy = (y / cell + 0.5).to_f64().to_u64()
+    let gx = (x / cell + 0.5).to_f64().to_u64()
+    let keep = c.clip
+    c.set_clip(ui.Rect.new(x, y, w, h))
+    for r in 0..rows {
+        let level = if rows <= 1 { top } else { top + (bottom - top) * (r.to_f32() + 0.5) / rows.to_f32() }
+        let run = dither_row(level, gy + r)
+        if run.len == 0 { continue }
+        // The line starts a period before the box, at the run's first cell, so the dashes keep
+        // the tile's phase wherever the box starts.
+        let phase = ((gx % run.period) + run.period - run.start) % run.period
+        let x0 = x - (phase + run.period).to_f32() * cell
+        let cy = y + (r.to_f32() + 0.5) * cell
+        let st = ui.canvas.StrokeStyle { width: cell, ink, dash_period: run.period.to_f32() * cell, dash_duty: run.len.to_f32() / run.period.to_f32(), caps: if run.len == run.period { 0u32 } else { ui.CAP_DASH } }
+        c.line(ui.canvas.Pt.new(x0, cy), ui.canvas.Pt.new(x + w, cy), st)
+    }
+    c.clip = keep
+}
