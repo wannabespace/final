@@ -21,6 +21,8 @@ struct Composer: View {
     @State private var ears = Listener()
     /// The draft as it was when listening began: what is heard goes after it.
     @State private var before = ""
+    /// How many files are uncommitted where the chat works, from the Changes diff after each turn.
+    @State private var changed = 0
     @FocusState private var focused: Bool
 
     var key: String { project.address + "#" + id }
@@ -44,7 +46,7 @@ struct Composer: View {
                 if !draft.images.isEmpty { thumbs }
                 if ears.live {
                     HStack(spacing: 10) {
-                        Waveform(bars: ears.bars).frame(maxWidth: 160)
+                        Waveform(bars: ears.bars)
                         Text("Listening · \(Agent.of(pick).ears)").font(Face.micro).foregroundStyle(Ink.muted)
                     }
                     .padding(.horizontal, 8).padding(.top, 10)
@@ -64,8 +66,8 @@ struct Composer: View {
                         if UIImagePickerController.isSourceTypeAvailable(.camera) { Button("Camera", systemImage: "camera") { camera = true } }
                         Button("Paste Image", systemImage: "doc.on.clipboard") { pasteImage() }.disabled(!UIPasteboard.general.hasImages)
                         Button("Mention a File", systemImage: "at") { draft.text += (draft.text.isEmpty || draft.text.hasSuffix(" ") ? "@" : " @"); focused = true }
-                    } label: { Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(Ink.muted).frame(width: 36, height: 36).contentShape(Rectangle()) }
-                    .accessibilityLabel("Add")
+                    } label: { Mark(symbol: "plus", scale: 2).frame(width: 36, height: 36).contentShape(Rectangle()) }
+                    .accessibilityLabel("Attach")
                     Button { sheet = .models } label: { Chip(symbol: Agent.of(pick).symbol, label: pick.isEmpty ? "Model" : project.label(pick)) }
                         .buttonStyle(ChipStyle())
                         .accessibilityLabel("Model, \(pick.isEmpty ? "none" : project.label(pick))")
@@ -73,6 +75,17 @@ struct Composer: View {
                         Button { sheet = .place } label: { Chip(symbol: placeSymbol, label: placeLabel) }
                             .buttonStyle(ChipStyle())
                             .accessibilityLabel("Place, \(placeLabel)")
+                    }
+                    if changed > 0 {
+                        Button { sheet = .changes } label: {
+                            HStack(spacing: Scale.space2) {
+                                Mark(symbol: "dot", ink: Ink.muted, scale: 2)
+                                Roll(value: changed) { Text("\(changed)").font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted) }
+                            }
+                            .padding(.horizontal, Scale.space4).frame(height: 36).contentShape(Rectangle())
+                        }
+                        .buttonStyle(QuietButtonStyle())
+                        .accessibilityLabel("Changes: \(changed) \(changed == 1 ? "file" : "files")")
                     }
                     Spacer(minLength: 4)
                     if let c = chat, c.meter.context > 0 {
@@ -88,12 +101,11 @@ struct Composer: View {
                     Button {
                         if ears.live { ears.stop() } else { before = draft.text; Task { await ears.start() } }
                     } label: {
-                        Image(systemName: ears.live ? "mic.fill" : "mic").font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(ears.live ? Ink.fg : Ink.muted).frame(width: 36, height: 36).contentShape(Rectangle())
+                        Mark(symbol: "mic", ink: ears.live ? Ink.fg : Ink.muted, scale: 2).frame(width: 36, height: 36).contentShape(Rectangle())
                     }
                     .buttonStyle(ChipStyle())
                     .accessibilityLabel(ears.live ? "Stop listening" : "Dictate")
-                    SendStop(stop: busy && !canSend, enabled: canSend || busy, stopping: chat?.stopping ?? false) { if ears.live { ears.stop() }; act() }
+                    SendStop(stop: busy && !canSend, enabled: canSend || busy, stopping: chat?.stopping ?? false, waits: busy) { if ears.live { ears.stop() }; act() }
                 }
                 .padding(.horizontal, 4).padding(.bottom, 4)
             }
@@ -114,6 +126,11 @@ struct Composer: View {
             act()
         }
         .onChange(of: draft) { _, d in Kept.setDraft(key, d) }
+        .task(id: "\(project.state)\(busy)") {
+            // As the Mac's changes mark: counted as the chat opens and as each turn ends.
+            guard project.state == .joined, !busy, chat != nil, place != "+" else { return }
+            changed = ((try? await project.machine.run(Script.diff, [place])).map { takeDiff($0).count }) ?? 0
+        }
         .onChange(of: ears.words) { _, w in
             guard !w.isEmpty else { return }
             draft.text = before.isEmpty ? w : before + (before.hasSuffix(" ") || before.hasSuffix("\n") ? "" : " ") + w
@@ -125,8 +142,10 @@ struct Composer: View {
 
     private var placeholder: String {
         let who = Agent.of(pick).who
-        if busy { return "Message \(who) while it works" }
-        return chat?.items.isEmpty ?? true ? "Ask \(who) to build, fix or explain anything" : "Reply to \(who)"
+        if making { return "Making a worktree…" }
+        if ears.live { return "Listening…" }
+        if busy { return "\(who) reads this at its next step" }
+        return chat?.items.isEmpty ?? true ? "Ask \(who) anything · @ adds a file" : "Reply to \(who)"
     }
 
     private var place: String { chat?.cwd ?? model.places[key] ?? project.path }
@@ -225,6 +244,8 @@ struct SendStop: View {
     var stop: Bool
     var enabled: Bool
     var stopping: Bool
+    /// The agent works: what is sent waits for its next step.
+    var waits = false
     var act: () -> Void
     var body: some View {
         Button(action: act) {
@@ -239,7 +260,7 @@ struct SendStop: View {
         }
         .buttonStyle(PressDown())
         .disabled(!enabled)
-        .accessibilityLabel(stop ? "Stop" : "Send")
+        .accessibilityLabel(stop ? "Stop" : waits ? "Send at the next step" : "Send")
         .sensoryFeedback(.impact(weight: .light), trigger: stop)
     }
 }

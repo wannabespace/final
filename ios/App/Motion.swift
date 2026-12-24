@@ -7,15 +7,14 @@ enum Motion {
     /// What the person opened fades in where it opens.
     static let fade = Animation.spring(duration: 0.2, bounce: 0)
     /// A slot that makes room grows and shrinks.
-    static let room = Animation.spring(duration: 0.28, bounce: 0)
-    /// One step of a beat: about 16 Hz.
-    static let step: Duration = .milliseconds(60)
+    static let room = Animation.spring(duration: Double(roomMs) / 1000, bounce: 0)
+    /// One step of a beat (the step counts are generated in Tokens.swift from view.blood).
+    static let step: Duration = .milliseconds(stepMs)
     /// How long a settled mark stays.
-    static let hold: Duration = .milliseconds(1500)
-    static let morphSteps = 3, rollSteps = 3, fillSteps = 6, dawnSteps = 6, helloSteps = 30
+    static let hold: Duration = .milliseconds(holdMs)
 }
 
-/// A beat: when `value` changes, `content` is drawn at steps 0..<`steps` (a step every 60 ms) with
+/// A beat: when `value` changes, `content` is drawn at steps 0..<`steps` (a step every `stepMs`) with
 /// what was there before, then settles (`nil`). Striking it again starts over. Reduce Motion shows
 /// the end at once.
 struct Stepped<Value: Equatable, Content: View>: View {

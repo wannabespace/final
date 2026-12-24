@@ -87,36 +87,39 @@ final class Listener {
         var sum: Float = 0
         for i in 0..<Int(buffer.frameLength) { sum += data[i] * data[i] }
         let rms = (sum / Float(buffer.frameLength)).squareRoot()
-        // About -50 dB to 0 dB onto 0...1.
-        return Double(max(0, min(1, (20 * log10(max(rms, 1e-6)) + 50) / 50)))
+        // voice.blood's `loudness`: -55 to -10 dBFS onto 0...1.
+        guard rms > 0 else { return 0 }
+        return Double(max(0, min(1, (20 * log10(rms) + 55) / 45)))
     }
 }
 
-/// The waveform: a column of field cells a level, solid up to it and dithered over its head,
-/// newest at the right, standing on its middle.
+/// The waveform (pixel.blood's `wave`): a bar a field cell wide for each level, a cell apart,
+/// newest on the right, an odd number of cells tall about the middle row (`barCells`), so silence
+/// is a dotted line; the oldest quarter dithers away. Reduce Motion: a gauge of the level now.
 struct Waveform: View {
     var bars: [Double]
     var rows = 11
+    @Environment(\.accessibilityReduceMotion) private var still
+
     var body: some View {
-        Canvas { ctx, size in
-            let n = bars.count
-            let w = (size.width / CGFloat(n) / FIELD).rounded(.down) * FIELD
-            let mid = (CGFloat(rows) / 2).rounded(.down)
-            var p = Path()
-            for (i, b) in bars.enumerated() {
-                let lit = max(1, Int((b * Double(rows) + 0.5).rounded(.down)))
-                let half = CGFloat(lit) / 2
-                let x = CGFloat(i) * w
-                for r in 0..<rows {
-                    let d = abs(CGFloat(r) - mid)
-                    guard d <= half else { continue }
-                    let rect = CGRect(x: x, y: CGFloat(r) * FIELD, width: max(FIELD, w - FIELD), height: FIELD)
-                    p.addPath(Dither.path(rect, cell: FIELD) { _, _ in d > half - 1 ? 0.5 : 1 })
+        let n = bars.count
+        let w = CGFloat(n * 2 - 1) * FIELD, h = CGFloat(rows) * FIELD
+        if still {
+            Gauge(share: bars.last ?? 0, width: w, height: FIELD * 3).frame(width: w, height: h)
+        } else {
+            Canvas { ctx, _ in
+                for (i, level) in bars.enumerated() {
+                    let cells = Waveform.barCells(level, rows)
+                    let age = Double(i) / Double(max(1, n - 1))
+                    let r = CGRect(x: CGFloat(i * 2) * FIELD, y: CGFloat((rows - cells) / 2) * FIELD, width: FIELD, height: CGFloat(cells) * FIELD)
+                    ctx.fill(Dither.path(r, cell: FIELD) { _, _ in min(1, 0.25 + age * 3) }, with: .color(Ink.fg))
                 }
             }
-            ctx.fill(p, with: .color(Ink.fg))
+            .frame(width: w, height: h)
+            .accessibilityHidden(true)
         }
-        .frame(height: CGFloat(rows) * FIELD)
-        .accessibilityHidden(true)
     }
+
+    /// voice.blood's `bar_cells`: one cell at silence, all of them at the loudest, always odd.
+    static func barCells(_ level: Double, _ rows: Int) -> Int { 1 + 2 * Int((min(max(level, 0), 1) * Double(rows / 2) + 0.5).rounded(.down)) }
 }
