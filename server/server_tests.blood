@@ -85,6 +85,55 @@ test "a window shows its folder's chats, every bot, and what a bot started anywh
     assert s.shown(0, "/w") && s.shown(1, "/w") && !s.shown(2, "/w") && s.shown(3, "/w")
 }
 
+test "a turn's end is unseen until a window reads it, and the log keeps it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        s.record(0, s.chats[0].ask("say hi", [], []))
+        assert !s.chats[0].unread
+        s.record(0, done_json(10))
+        assert s.chats[0].unread
+        s.read(0)
+        assert !s.chats[0].unread && s.logs[0].count(|r| r.starts_with("read\t")) == 1
+        // Read again, nothing is written: only an unseen chat takes the record.
+        s.read(0)
+        assert s.logs[0].count(|r| r.starts_with("read\t")) == 1
+        // The log rebuilds it as it was, seen; one cut before its read is unseen.
+        let (back, _) = Chat.from_log("b", log_text("/w", s.logs[0])) ?? { assert false; return }
+        assert !back.unread
+        let before = s.logs[0].filter(|r| !r.starts_with("read\t"))
+        let (old, _) = Chat.from_log("b", log_text("/w", before)) ?? { assert false; return }
+        assert old.unread
+    }
+}
+
+test "logs from before read records load seen, once" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", "/h")
+        let log = log_text("/w", [records("user", ["hi"]), done_json(10)])
+        std.sys.Fs.make_dir_all("/h/.final/logs")?
+        std.sys.write_text("/h/.final/logs/w-1.log", log)?
+        let s = Server {}
+        s.load()
+        assert s.chats.len() == 1 && !s.chats[0].unread
+        assert std.sys.Fs.exists("/h/.final/read-kept")?
+        assert std.sys.Fs.read_text("/h/.final/logs/w-1.log")?.contains("\nread\t")
+        // With the mark there, a turn that ended unseen loads unseen.
+        std.sys.write_text("/h/.final/logs/w-2.log", log)?
+        let t = Server {}
+        t.load()
+        assert t.chats.len() == 2 && !t.chats[0].unread && t.chats[1].unread
+    }
+}
+
+test "a window that sent news gets the mark after its replay, one that did not gets none" {
+    let s = bot_server()
+    s.clients.push(Client { fd: -1, cwd: "/w" })
+    s.clients.push(Client { fd: -1, cwd: "/w" })
+    s.news(0)
+    assert s.clients[0].news && (s.clients[0].outbox.to_str() ?? "") == "brief\t\"*\"\n"
+    assert !s.clients[1].news && s.clients[1].outbox.len() == 0
+}
+
 test "saved chats load in the order they were made" {
     assert log_order("17-2.log") < log_order("17-10.log") && log_order("17-10.log") < log_order("18-1.log")
 }

@@ -113,7 +113,11 @@ final class AppModel {
     /// Back in front: links that gave up for a while try again at once.
     func resume() {
         active = true
-        for p in projects.values { if case .failed(_, false) = p.state { p.retry() } }
+        for p in projects.values {
+            if case .failed(_, false) = p.state { p.retry() }
+            // The chat on screen is looked at again.
+            if let w = p.watching { p.seen(w) }
+        }
         UNUserNotificationCenter.current().setBadgeCount(unread)
     }
 

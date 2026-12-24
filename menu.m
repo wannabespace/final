@@ -486,6 +486,11 @@ int32_t final_window_dark(void) {
     return [n isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
 }
 
+// 1 while Final is the app in front.
+int32_t final_window_active(void) {
+    return NSApp.isActive ? 1 : 0;
+}
+
 // 1 while Reduce Motion is on in System Settings › Accessibility › Display.
 int32_t final_window_still(void) {
     return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0;

@@ -202,7 +202,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var echo = false
     /// Window side: when the running turn was first seen.
     public var since: Date?
-    /// A turn finished while this chat was not looked at.
+    /// A turn ended (a record took `busy` from true to false) and no window has read it since
+    /// (`read`): the server's, so the phone and the Mac agree.
     public var unread = false
     /// A bot's name and the seed of its avatar (`bot` record), and for a chat a bot (or another
     /// chat) started, that chat's id (`parent` record).
@@ -247,8 +248,15 @@ public struct Chat: Equatable, Sendable, Identifiable {
         items.append(it)
     }
 
-    /// Applies one entry of the chat's log (server/chat.blood's `apply_record`).
+    /// Applies one entry of the chat's log (server/chat.blood's `apply_record`): a turn's end is
+    /// unseen until a `read` record.
     public mutating func apply(record line: String) {
+        let was = busy
+        applyOne(line)
+        if was && !busy { unread = true }
+    }
+
+    private mutating func applyOne(_ line: String) {
         let f = fields(line, 2)
         guard f.count >= 2 else { return }
         switch f[0] {
@@ -261,6 +269,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             halt()
             return
         case "took": take(Int(f[1]) ?? 1); return
+        case "read": unread = false; return
         case "at":
             if let ns = Double(f[1]) {
                 active = Date(timeIntervalSince1970: ns / 1e9)
@@ -274,7 +283,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
         switch f[0] {
         case "pick": pick = first
         case "place": cwd = first
-        case "archive": archived = first != "no"
+        case "archive":
+            archived = first != "no"
+            if archived { unread = false }
         case "name", "title": name = fitTitle(first)
         case "bot":
             bot = first

@@ -8,7 +8,8 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   the same way: replies, the shell commands the model ran and their output, its thoughts.
 - Freehand: the model gets one shell, its own memory and a meter of context, tokens, cost and time
   after every turn; nothing else is turned on in the agents.
-- A server that keeps every chat and goes on with a turn while no window is open.
+- A server that keeps every chat and goes on with a turn while no window is open, and what ended
+  unseen: the done dot outlives a restart and the Mac and the phone agree on it.
 - The sidebar: chats grouped by day or model and sorted by last activity or creation, rename,
   archive with a way back, search through what the chats say.
 - The composer: queued messages, pasted images and long text as chips, files of the folder with @,

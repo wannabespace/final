@@ -28,6 +28,19 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.items.map(\.id) == [0, 1, 2, 3, 4])
 }
 
+@Test func aTurnsEndIsUnseenUntilRead() {
+    var c = Chat(id: "1", cwd: "/w")
+    for line in [records("user", ["go"]), claude(#"{"type":"result","duration_ms":1000}"#)] { c.apply(record: line) }
+    #expect(!c.busy && c.unread)
+    c.apply(record: record("read", ""))
+    #expect(!c.unread)
+    c.apply(record: records("user", ["again"]))
+    c.apply(record: records("fail", ["Claude Code stopped.", ""]))
+    #expect(c.unread)
+    c.apply(record: record("archive", "yes"))
+    #expect(!c.unread)
+}
+
 @Test func aCommandsTimeIsTheLogs() {
     let use = claude(#"{"type":"assistant","timestamp":"2026-12-24T20:27:26.314Z","message":{"content":[{"type":"tool_use","id":"t1","input":{"command":"sleep 5"}}]}}"#)
     let result = claude(#"{"type":"user","timestamp":"2026-12-24T20:27:31.578Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":""}]}}"#)

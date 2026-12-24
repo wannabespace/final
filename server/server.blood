@@ -88,6 +88,8 @@ priv struct Client {
     chat: str = "",
     /// Set by `kids`: an agent's `final agents` or `final wait` watching the chats one started.
     kids: str = "",
+    /// Set by `news`: a window that takes the lines an older one would make chats of (`brief`).
+    news: bool = false,
     inbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     outbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     gone: bool = false,
@@ -285,9 +287,33 @@ pub fn log_order(name: str) -> str {
     out
 }
 
-/// Loads every saved chat, oldest first, so windows see them as before the restart.
-priv fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs } {
-    let dir = logs_dir(std.sys.Env.var("HOME") ?? "")
+/// Loads every saved chat, oldest first, so windows see them as before the restart. Logs from
+/// before `read` records would load every ended turn unseen: the first load with them marks
+/// those read (`READ_KEPT`).
+pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let kept = "$home/.final/$READ_KEPT"
+    let fresh = !(try { std.sys.Fs.exists(kept)? } catch { std.sys.IoError { .. } => true })
+    s.load_logs(logs_dir(home))
+    if !fresh { return }
+    for c in 0..s.chats.len() {
+        if !s.chats[c].unread { continue }
+        let rec = record("read", "")
+        s.chats[c].apply_record(rec)
+        s.logs[c].push(rec)
+        s.persist(c)
+    }
+    let _ = try {
+        std.sys.Fs.make_dir_all("$home/.final")?
+        std.sys.Fs.write_atomic(kept, std.bytes.of_str("").view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// The file in `~/.final` whose being there says the logs carry `read` records (`Server.load`).
+pub const READ_KEPT: str = "read-kept"
+
+priv fn Server.load_logs(mut s: Server, dir: str) needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
     let names: Vec<str> = []
     for e in entries { if e.name.ends_with(".log") { names.push(e.name.clone()) } }
@@ -321,7 +347,8 @@ priv fn Server.rename(mut s: Server, c: u64) {
 /// Handles one line from window `k`: `build <id>`, `hello <cwd>`, `send <id> <cwd> <json text>
 /// <json image path>…`, `follow <id>`, `stop <id>`, `quit`, or from a window on another machine
 /// `image <name> <base64>` before the message that brings it; `rename <id> <json title>` and
-/// `unarchive <id>` from the chat list; `bot <id> <cwd> <json name> <json seed> <json notes>` from
+/// `unarchive <id>` from the chat list; `read <id>` from a window showing a chat whose turn ended
+/// unseen, and `news` after `hello` from one that takes `brief` lines; `bot <id> <cwd> <json name> <json seed> <json notes>` from
 /// a window making a bot; and from an agent's `final spawn` and the commands beside it
 /// (`agent.blood`) `spawn <id> <cwd> <json parent> <json model> <json task>`, `kids <id>` and
 /// `seen <id> <child>`.
@@ -437,6 +464,10 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
             for rec in s.logs[c] { s.clients[k].outbox.push_str("${f[1]}\t$rec\n") }
         }
         s.clients[k].outbox.push_str("${f[1]}\tlive\n")
+    } else if f[0] == "read" && f.len() == 2 {
+        s.read(s.index(f[1]) ?? return)
+    } else if f[0] == "news" {
+        s.news(k)
     } else if f[0] == "quit" {
         s.quit = true
     } else if f[0] == "stop" && f.len() == 2 {
@@ -444,6 +475,19 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
         let rec = s.chats[c].interrupt()
         s.record(c, rec)
     }
+}
+
+/// A window looked at chat `c`: an end of a turn unseen there is seen (a `read` record), in every
+/// window and after a restart. A chat already seen is left as it is, so its log is not written.
+pub fn Server.read(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.chats[c].unread { s.record(c, record("read", "")) }
+}
+
+/// Window `k` asked for news (`news`, after `hello`): from now on it is sent lines an older
+/// window would make chats of, and first the mark that what it was sent is whole.
+pub fn Server.news(mut s: Server, k: u64) {
+    s.clients[k].news = true
+    s.clients[k].outbox.push_str("${records("brief", ["*"])}\n")
 }
 
 /// Starts chat `id` in `cwd` for chat `parent`, on `pick` ("" the parent's), with `task`.
