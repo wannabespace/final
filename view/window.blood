@@ -1,0 +1,415 @@
+namespace final
+
+/// Height of the title strip, centered on the traffic lights: the lights, the sidebar toggle and
+/// the chat's title. The sidebar's rows and the chat card start `INSET` under it.
+pub const HEADER_H: f32 = 30.0
+
+/// Where the traffic lights end, for what sits beside them when the sidebar is closed.
+pub const LIGHTS_W: f32 = 78.0
+
+/// Height of a scroll edge's fade: 16 rows of cells, one a level.
+pub const FADE_H: f32 = 16.0
+
+priv fn draw(_id: Win, a: App, mut v: ui.View<Msg>) {
+    let t = Theme { still: a.still, ..(if a.dark { Theme.dark() } else { Theme.light() }) }
+    let s = a.chats[a.current]
+    keys(mut v, a)
+    let root = v.style(ui.Style { bg: .Some(t.surface) })
+    v.stack("root", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
+        // Declared first, so the open list's own panel lies over it.
+        catcher(mut v, a)
+        v.row("panes", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if a.sidebar_open { sidebar(mut v, a, t) }
+            chat(mut v, a, s, t)
+            review_room(mut v, a, t)
+        }
+        if a.review_shown() { review(mut v, a, t) }
+        if a.sidebar_open { resizer(mut v, a) }
+        // Keyboard focus, over everything but the curtain.
+        if a.ring is .Some(r) { focus_ring(mut v, r, t) }
+        // ⌘ held: each control's keys over it.
+        if a.hinting { kbd_badges(mut v, a.hints, t) }
+        // The first launch's curtain, over all of it, taking no input.
+        let front = hello(a, HELLO_CURTAIN)
+        if front < 1.0 { curtain(mut v, "hello", v.width(), v.height(), front, t.surface, t.faint) }
+        if a.sheet is .Some(from) { avatar_sheet(mut v, from, t) }
+        if a.gallery { gallery(mut v, t) }
+    }
+}
+
+priv fn keys(mut v: ui.View<Msg>, a: App) {
+    let cmd = ui.Mods { cmd: true }
+    // Away from the composer, and while a list is open, Enter presses what Tab moved to, as Space does.
+    let list = a.picking || a.placing || a.choosing || a.arranging
+    let mentions = mention_rows(a)
+    if a.composing && !list && !mentions.is_empty() {
+        // The @ list takes Enter and Escape while it is open.
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Mention { path: "" })
+        v.key(ui.KeyIn.Tab, ui.Mods {}, Msg.Mention { path: "" })
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Unmention)
+    } else if a.composing && !list { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Send) }
+    if a.in_search && !a.choosing && !a.search.trim().is_empty() {
+        // Enter opens the first chat found.
+        let found = a.order()
+        if !found.is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Select { ix: found[0] }) }
+    }
+    // The shortcuts (keys.blood) that can be done now, where the keyboard is.
+    for s in shortcuts(a) {
+        if s.on && !(s.key is ui.KeyIn.Hotkey { .. }) && (s.area == Region.Window || s.area == (if list { Region.List } else { a.held_in })) { v.key(s.key, s.mods, s.msg.clone()) }
+    }
+    // ⌘V pastes into the draft (an image attaches), focused or not; the search field keeps its own.
+    if !a.clip_text { v.key(ui.KeyIn.Char { ch: 'v' }, cmd, Msg.Paste) } else if !a.in_search && !a.in_rename && !(a.in_sheet && !a.noting) { v.key(ui.KeyIn.Char { ch: 'v' }, cmd, Msg.PasteText) }
+}
+
+/// The chat list's padding on each side, its rows', and the composer column's sides.
+pub const SIDE_PAD: f32 = 8.0
+pub const COMPOSER_SIDE: f32 = 24.0
+
+/// A chat's status at the end of its row and in the title strip. As the chat stops working its
+/// spinner settles into what it ended as (`MORPH_STEPS`): the done dot, the failed mark, or, for a
+/// chat finished in view, a check that holds for `HOLD` and gives way to how long ago.
+priv fn status_mark(mut v: ui.View<Msg>, a: App, c: Chat, st: Status, t: Theme) {
+    if st != Status.Working && a.beat("settle:${c.id}") is .Some((k, _)) {
+        let (to, ink) = match st {
+            Status.Unread => (GLYPH_DOT, t.done),
+            Status.Failed => (GLYPH_FAILED, t.destructive),
+            _ => (GLYPH_CHECK, t.done),
+        }
+        if k < MORPH_STEPS {
+            morph(mut v, "status", GLYPH_RING, to, 8.0, morph_at(k), t.working, ink, 1.0)
+            return
+        }
+        if to == GLYPH_CHECK {
+            bitmap(mut v, "status", GLYPH_CHECK, t.done)
+            return
+        }
+    }
+    match st {
+        Status.Working => spinner(mut v, "status", 2.0, t.working, t.still),
+        Status.Unread => bitmap(mut v, "status", GLYPH_DOT, t.done),
+        Status.Failed => bitmap(mut v, "status", GLYPH_FAILED, t.destructive),
+        Status.Draft => v.system_symbol_styled("status", "pencil", 12.0, 10.0, 1u8, .StyleInk, v.style(ui.Style { color: .Some(t.muted) })),
+        Status.Idle => (),
+    }
+}
+
+/// A top or bottom fade over a scroll view `w` wide, shown when content runs past its edge: the
+/// view's own color dithered from solid at the edge to nothing.
+priv fn fades(mut v: ui.View<Msg>, s: Scrolled, w: f32, solid: ui.Color) {
+    if s.most <= 0.0 { return }
+    let top = v.style(ui.Style { opacity: if s.y > 1.0 { 1.0 } else { 0.0 } })
+    let bottom = v.style(ui.Style { opacity: if s.y < s.most - 1.0 { 1.0 } else { 0.0 } })
+    // In from the sides by a notch, so a fade never paints over a card's stepped corner.
+    let inset = NOTCH * CELL
+    v.col("fades", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween, pad: ui.Insets { left: inset, right: inset } }) { mut v =>
+        v.col("top", ui.Box { style: top, w: .Fill }) { mut v => fade_edge(mut v, "dither", w - inset * 2.0, FADE_H, solid, true) }
+        v.col("bottom", ui.Box { style: bottom, w: .Fill }) { mut v => fade_edge(mut v, "dither", w - inset * 2.0, FADE_H, solid, false) }
+    }
+}
+
+/// The chat list's right edge, dragged to resize it.
+priv fn resizer(mut v: ui.View<Msg>, a: App) {
+    v.col("resize", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: a.sidebar_w - 3.0 } }) { mut v =>
+        v.rect("handle", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fill })
+        v.on_drag({ e => .Some(Msg.Resize { kind: e.kind, dx: e.x - e.start_x }) })
+        v.describe(0u8, "Resize sidebar")
+    }
+}
+
+/// The main pane's width: the window less the chat list and the card's insets.
+priv fn pane_width(mut v: ui.View<Msg>, a: App) -> f32 {
+    v.width() - (if a.sidebar_open { a.sidebar_w } else { INSET }) - INSET
+}
+
+/// The chat card's width: the main pane less the Changes view beside it and the gap between.
+priv fn main_width(mut v: ui.View<Msg>, a: App) -> f32 {
+    let pane = pane_width(mut v, a)
+    let side = if a.review_shown() { review_width(pane) } else { 0.0 }
+    if side > 0.0 { pane - side - INSET } else { pane }
+}
+
+/// The width of the chat card's column (the transcript's and the composer's): as wide as it gets
+/// in the card, less a point when that would center it on a half one, so its cells stay on whole
+/// points.
+priv fn column_width(mut v: ui.View<Msg>, a: App) -> f32 {
+    let inner = main_width(mut v, a) - HAIRLINE * 2.0
+    let widest = std.f32.min(COLUMN_W, inner)
+    let spare = std.f32.floor(inner - widest + 0.5)
+    if spare - std.f32.floor(spare / 2.0) * 2.0 == 1.0 { widest - 1.0 } else { widest }
+}
+
+/// The main pane: the chat inset as a notched card, under the toggle's strip when the list is closed.
+priv fn chat(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    // Square, so nothing it holds needs clipping to it: its notched corners are marks over its fill.
+    let card = v.style(ui.Style { bg: .Some(t.body), border: .Some(t.hairline), border_w: HAIRLINE })
+    v.col("main", ui.Box { w: .Fill, h: .Fill, gap: INSET, pad: ui.Insets { left: if a.sidebar_open { 0.0 } else { INSET }, right: INSET, bottom: INSET } }) { mut v =>
+        header(mut v, a, s, t)
+        v.col("card", ui.Box { style: card, w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.all(HAIRLINE) }) { mut v =>
+            notch_marks(mut v, t.surface, t.hairline)
+            card_body(mut v, a, s, t)
+        }
+    }
+}
+
+priv fn card_body(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let kids = a.kids(s.id)
+    if !kids.is_empty() { board(mut v, a, s, kids, t) }
+    // The draft laid out once, for the composer and for where an empty chat centers it.
+    let l = layout_editor(mut v, s.draft, ui.Font.sized(TEXT_BODY, SANS), field_width(mut v, a), DRAFT_LINE_H)
+    let at = centering(mut v, a, s, l)
+    v.stack("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // Its end is known only once it is laid out, so a chat just opened stays blank until
+            // it is (`App.landing`) rather than show its top and jump to its end. (Its content, not the
+            // view: one drawn clear is not found under a point, and is never read back.)
+            let unplaced = v.style(ui.Style { opacity: if (a.transcript.w == 0.0 || a.landing > 0) && !s.items.is_empty() { 0.0 } else { 1.0 } })
+            v.scroll("t-${s.id}", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                // Centered as the composer is, however wide the window: the room past the column
+                // goes to its sides.
+                let pad = ui.Insets { left: TRANSCRIPT_SIDE, top: TRANSCRIPT_TOP, right: TRANSCRIPT_SIDE, bottom: TRANSCRIPT_SIDE }
+                // A scroll view does not center its content across: a full-width column does.
+                v.col("center", ui.Box { style: unplaced, w: .Fill, align: .Center }) { mut v =>
+                    v.col("column", ui.Box { w: .Fixed { pt: column_width(mut v, a) }, gap: TURN_GAP, pad }) { mut v =>
+                        transcript(mut v, a, s, t)
+                        // Not before the server's echo of the message sent: the line would show
+                        // where that message lands, and jump under it a frame or two later.
+                        let echoed = !s.waiting || (s.items.len() > 0 && s.items[s.items.len() - 1].kind == .User)
+                        if s.busy && !tool_running(s) && echoed { working(mut v, s, a.now, t) }
+                    }
+                }
+            }
+            // An empty chat's sun and words, right over the composer it centers with.
+            if at.group { if !s.bot.is_empty() { bot_sheet(mut v, a, s, at, t) } else { empty(mut v, a, s, if a.far_failed { "" } else { a.far }, at, t) } }
+            fades(mut v, a.transcript, main_width(mut v, a) - HAIRLINE * 2.0, t.body)
+            // A list over the transcript's foot hides the jump button rather than lie half over it.
+            let rows = mention_rows(a)
+            let over = a.list_open() || !rows.is_empty()
+            if !over && !a.transcript.at_end() && a.transcript.most - a.transcript.y > JUMP_AFTER { jump(mut v, main_width(mut v, a) - HAIRLINE * 2.0, t) }
+            scroller(mut v, "scroller", a.transcript, t.thumb, { e => .Some(Msg.ScrollDrag { pane: 0, kind: e.kind, dy: e.y - e.start_y }) })
+        if a.picking { model_list(mut v, a, s, t) }
+        if a.weighing && s.meter.context > 0 { context_panel(mut v, a, s, t) }
+        if a.placing && s.items.is_empty() && !s.busy && !a.repo.is_empty() { place_list(mut v, a, s, t) }
+        if !rows.is_empty() && !a.placing && !a.picking { mention_list(mut v, a, rows, t) }
+    }
+    composer(mut v, a, s, l, at, t)
+}
+
+/// Where an empty chat's composition sits: the room under the composer that lifts it to the
+/// middle (`lift`), whether the sun and the words over it are drawn (`group`, `sun`), and how
+/// far they are still there as the first message sends them off (`out`, 1 to 0).
+@derive(Copy, Eq)
+pub struct Centered { lift: f32 = 0.0, group: bool = false, sun: bool = false, out: f32 = 1.0 }
+
+/// An empty chat is one composition in the middle of the card: the sun, "Let's build", the
+/// folder, and under them the composer, centered a little above the middle. When the draft
+/// grows, the composer grows down into the room under it and the rest stays where it is; once
+/// that room is used up the whole grows up. A card too short for it all drops the sun first, then
+/// the words; the field never gives way. As the first message goes the composer travels down to
+/// its place (the `dock` beat) while the sun sets and the words go.
+priv fn centering(mut v: ui.View<Msg>, a: App, s: Chat, l: EditLayout) -> Centered {
+    let fresh = s.items.is_empty() && !s.busy
+    let leaving: Option<u64> = if a.beat("dock") is .Some((k, id)) && id == s.id { .Some(k) } else { .None }
+    if !fresh && leaving is .None { return Centered {} }
+    let (top, room, sun) = placement(mut v, a)
+    if room < 0.0 { return Centered { lift: 0.0, group: false } }
+    if leaving is .Some(k) {
+        let out = 1.0 - (k + 1).to_f32() / DOCK_STEPS.to_f32()
+        return Centered { lift: 0.0, group: out > 0.0, sun, out }
+    }
+    // The composer as it lays out past one line: the field's further lines and what the draft carries.
+    let card = v.height() - HEADER_H - INSET * 2.0
+    let field = std.f32.min(l.lines.len().to_f32() * DRAFT_LINE_H, std.f32.max(DRAFT_LINE_H * 3.0, card * DRAFT_MAX))
+    let carried = if s.images.is_empty() && s.pastes.is_empty() { 0.0 } else { attach_height(mut v, a, s, field_width(mut v, a)) + 6.0 }
+    let grown = field - DRAFT_LINE_H + carried
+    Centered { lift: std.f32.floor(std.f32.max(0.0, room - top - grown)), group: true, sun }
+}
+
+/// Where an empty chat's composition sits with a one-line draft: the room over it (`top`, from
+/// the card's top), all the room the composition leaves (`room`, below 0 when the words do not
+/// fit either), and whether the sun has room.
+priv fn placement(mut v: ui.View<Msg>, a: App) -> (f32, f32, bool) {
+    let card = v.height() - HEADER_H - INSET * 2.0 - HAIRLINE * 2.0
+    // The one-line composer: its outline and padding, the field, the gap, the toolbar, the shadow.
+    let composer = HAIRLINE * 2.0 + 20.0 + DRAFT_LINE_H + 12.0 + 6.0 + 28.0 + SHADOW_H + COMPOSER_FOOT
+    let (sky, words) = composition(mut v, a)
+    let spare = card - words - sky - EMPTY_GAP - composer
+    let sun = spare >= EMPTY_MARGIN * 2.0
+    let room = if sun { spare } else { spare + sky }
+    // A little over the middle reads as the middle.
+    let top = std.f32.floor(std.f32.max(EMPTY_MARGIN * if sun { 1.0 } else { 0.5 }, room / 2.0 - card * 0.04))
+    (top, room, sun)
+}
+
+/// How far under its place the first message of a chat starts as it sends: from where its text
+/// was in the centered field up to the transcript's top, so it reads as the same words moving.
+priv fn dock_dy(mut v: ui.View<Msg>, a: App) -> f32 {
+    let (top, room, sun) = placement(mut v, a)
+    if room < 0.0 { return LAND_DY }
+    let (sky, words) = composition(mut v, a)
+    top + (if sun { sky } else { 0.0 }) + words + EMPTY_GAP + HAIRLINE + 10.0 + 6.0 - TRANSCRIPT_TOP - 8.0
+}
+
+/// How tall an empty chat's composition is over its composer: its picture (`sky`, the sun, or a
+/// new bot's face and Shuffle), which goes first when the card is short, and its words (the title
+/// and folder, or a new bot's name, place, instructions as they have grown, and help).
+priv fn composition(mut v: ui.View<Msg>, a: App) -> (f32, f32) {
+    let s = a.chats[a.current]
+    if s.bot.is_empty() { return (EMPTY_SKY, EMPTY_WORDS + (if !a.far.is_empty() && !a.far_failed { 8.0 + 18.0 } else { 0.0 })) }
+    let lines = std.num.min(notes_layout(mut v, a).lines.len(), NOTES_LINES).to_f32()
+    (BOT_SKY, BOT_WORDS + (lines - 1.0) * DRAFT_LINE_H)
+}
+
+/// The sun's room in an empty chat: the picture, its foot and the gap under it.
+pub const EMPTY_SKY: f32 = SUNRISE_H + 16.0 + 8.0
+
+/// The height of the empty chat's words ("Let's build", the folder, the gap between), the gap
+/// between them and the composer, and the least room over and under the composition.
+pub const EMPTY_WORDS: f32 = 34.0 + 8.0 + 26.0
+pub const EMPTY_GAP: f32 = SPACE_12
+pub const EMPTY_MARGIN: f32 = SPACE_12
+
+/// The title strip over the chat card, the chat list open or closed: the chat's title and its
+/// status, after the button that opens the list beside the traffic lights while it is closed.
+priv fn header(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let title = ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg)
+    let st = if s.status() == Status.Draft { Status.Idle } else { s.status() }
+    let marked = st != Status.Idle || a.beat("settle:${s.id}") is .Some(_)
+    // Closed, the button sits right after the lights (the main pane is `INSET` in already).
+    let lead = if a.sidebar_open { HEADER_LEAD } else { LIGHTS_W - INSET }
+    // The strip less its lead, the button and its gap, its end's padding and the status.
+    let room = main_width(mut v, a) - lead - (if a.sidebar_open { 0.0 } else { 28.0 + 8.0 }) - 16.0 - (if marked { 12.0 + 8.0 } else { 0.0 })
+    // A bot shows its avatar first (a click draws a new one) and its state after its name; a
+    // chat a bot started, the bot it goes back to.
+    let bot = !s.bot.is_empty()
+    let parent: Option<u64> = .None
+    if !s.parent.is_empty() { for i in 0..a.chats.len() { if a.chats[i].id == s.parent && !a.chats[i].bot.is_empty() { parent = .Some(i) } } }
+    let words = if bot && !s.items.is_empty() { let (st, n) = a.bot_state(a.current); bot_words(st, n) } else { "" }
+    let back = if parent is .Some(p) { a.chats[p].bot.clone() } else { "" }
+    let room = room - (if bot { 16.0 + 8.0 } else { 0.0 }) - (if words.is_empty() { 0.0 } else { v.measure_text(words, ui.Font.sized(TEXT_SM, SANS)) + 8.0 }) - (if back.is_empty() { 0.0 } else { v.measure_text(back, ui.Font.sized(TEXT_SM, SANS)) + 16.0 + 8.0 + 8.0 })
+    v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, gap: 8.0, align: .Center, pad: ui.Insets { left: lead, right: 16.0 } }) { mut v =>
+        if !a.sidebar_open { button(mut v, "toggle", "sidebar.left", "Show sidebar", .Ghost, .Icon, .Some(Msg.ToggleSidebar), t) }
+        if parent is .Some(p) {
+            let quiet = v.style(ui.Style { pad: ui.Insets { left: 4.0, right: 6.0 }, ..chip_surface(t, true, false) })
+            v.row("bot", ui.Box { style: quiet, w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center }) { mut v =>
+                v.on_click(Msg.Select { ix: p })
+                v.describe(0u8, "Back to ${back}")
+                avatar(mut v, "face", a.chats[p].seed, 16.0, t)
+                v.text("name", back, ink(mut v, TEXT_SM, SANS, t.muted))
+            }
+            mark_glyph(mut v, "sep", "chevron.right", 10.0, 9.0, 1u8, t.faint, t.faint)
+        }
+        if bot {
+            let face = v.style(button_surface(t, .Ghost, .Icon, true))
+            v.stack("face", ui.Box { style: face, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
+                v.on_click(Msg.Shuffle { ix: a.current })
+                v.describe(0u8, "Draw a new avatar")
+                avatar(mut v, "avatar", s.seed, 16.0, t)
+            }
+        }
+        v.text("title", ellipsize(mut v, s.label(), ui.Font.sized(TEXT_MD, SANS_MEDIUM), room), title)
+        if !words.is_empty() { v.text("state", words, ink(mut v, TEXT_SM, SANS, t.muted)) }
+        if marked {
+            v.row("status", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v => status_mark(mut v, a, s, st, t) }
+        }
+    }
+}
+
+/// Where the chat's title starts in the strip with the chat list open, from the card's left edge.
+pub const HEADER_LEAD: f32 = 12.0
+
+/// How long since `since` (wall ns), as the header and the working line say it.
+pub fn elapsed(since: i64, now: i64) -> str {
+    if since <= 0 || now <= since { return "0s" }
+    duration(((now - since) / 1000000).to_u64())
+}
+
+/// A new chat: what to do and where, centered where the transcript will be.
+priv fn empty(mut v: ui.View<Msg>, a: App, s: Chat, far: str, at: Centered, t: Theme) {
+    let note = ink(mut v, TEXT_SM, SANS, t.muted)
+    let big = ink(mut v, PIXEL_TITLE, PIXEL, t.fg)
+    let place = ink(mut v, TEXT_H2, SANS, t.muted)
+    // Its sun rises once for a new chat, and on the first launch with the title setting in after it.
+    let dawn = if a.beat("dawn") is .Some((k, id)) && id == s.id { (k + 1).to_f32() / DAWN_STEPS.to_f32() } else { 1.0 }
+    // As the first message goes, the sun sets through the horizon and the words go under paper.
+    let rise = std.f32.min(std.f32.min(dawn, hello(a, HELLO_SUN)), at.out)
+    let set = std.f32.min(hello(a, HELLO_TITLE), at.out)
+    v.col("empty", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, gap: 8.0, pad: ui.Insets { bottom: EMPTY_GAP } }) { mut v =>
+        // The style's picture, where nothing is read yet: a dithered sun on its horizon.
+        if at.sun {
+            v.stack("picture", ui.Box { w: .Hug, pad: ui.Insets { bottom: 16.0 } }) { mut v =>
+                sunrise(mut v, "sun", SUNRISE_W, SUNRISE_H, rise, t.faint)
+            }
+        }
+        v.text("title", "Let's build", big)
+        v.text("folder", place_name(s.cwd), place)
+        // A connection to another machine that is not there yet, or why it is not.
+        if !far.is_empty() { v.text("far", far, note) }
+        // Laid last, so it is over the title and the folder: the paper they set in from, painted up
+        // from under them (it takes no room but the column's gap, at its foot).
+        if set < 1.0 {
+            let words = std.f32.ceil(std.f32.max(v.measure_text("Let's build", ui.Font.sized(PIXEL_TITLE, PIXEL)), v.measure_text(place_name(s.cwd), ui.Font.sized(TEXT_H2, SANS))) / FIELD_CELL) * FIELD_CELL + 16.0
+            wipe(mut v, "set", ui.Size { w: SUNRISE_W, h: 0.0 }, ui.Rect.new(std.f32.floor((SUNRISE_W - words) / 2.0 / FIELD_CELL) * FIELD_CELL, -(8.0 + 72.0), words, 72.0), set, t.body)
+        }
+    }
+}
+
+/// The empty chat's picture.
+pub const SUNRISE_W: f32 = 320.0
+pub const SUNRISE_H: f32 = 112.0
+
+/// `w` by `h` scaled down to fit `mw` by `mh`, keeping its shape.
+pub fn fit(w: f32, h: f32, mw: f32, mh: f32) -> (f32, f32) {
+    if w <= 0.0 || h <= 0.0 { return (mw, mh) }
+    let k = std.f32.min(1.0, std.f32.min(mw / w, mh / h))
+    (w * k, h * k)
+}
+
+/// A project's name: its folder, and its machine when that is another one.
+pub fn place_name(cwd: str) -> str {
+    if remote_of(cwd) is .Some(r) { "${folder_name(r.path)} · ${r.name()}" } else { folder_name(cwd) }
+}
+
+/// `path` as the footer shows it: from `~`, and past three folders only its last two.
+pub fn short_path(path: str) -> str {
+    if remote_of(path) is .Some(r) { return "${r.name()}:${short_path(r.path)}" }
+    let p = tilde(path)
+    let parts = p.split("/")
+    if parts.len() <= 4 { return p }
+    "…/${parts[parts.len() - 2]}/${parts[parts.len() - 1]}"
+}
+
+/// `path` with the home folder written as `~`.
+pub fn tilde(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() >= 3 && parts[0].is_empty() && parts[1] == "Users" {
+        let rest = std.text.join(parts.slice(3, parts.len()), "/")
+        return if rest.is_empty() { "~" } else { "~/$rest" }
+    }
+    path.clone()
+}
+
+/// Width of the transcript and composer column.
+pub const COLUMN_W: f32 = 760.0
+
+/// The id of the chat list's scroll view and of the current transcript's.
+pub fn threads_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("lists").child("threads") }
+pub fn transcript_id(chat: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child("t-$chat") }
+/// The Changes view's diff of file `path`, a scroll view of its own.
+pub fn diff_id(path: str) -> ui.Id { ui.key("root").child("review").child("card").child("diff").child("d-$path") }
+pub fn handle_id() -> ui.Id { ui.key("root").child("resize").child("handle") }
+priv fn rename_id(ix: u64) -> ui.Id { threads_id().index(ix).child("row").child("line").child("rename") }
+
+/// A bot's name field in its row, while it is renamed there.
+priv fn bot_rename_id(ix: u64) -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("bots").index(ix).child("row").child("line").child("rename") }
+pub fn search_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("find").child("box").child("field") }
+priv fn models_id() -> ui.Id { list_id("models").child("find").child("box").child("field") }
+priv fn places_id() -> ui.Id { list_id("places").child("find").child("box").child("field") }
+priv fn place_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("projects").child("place").child("panel").child("find").child("box").child("field") }
+/// The panel of a list over the composer (`models`, `places`, `mentions`, `weights`).
+pub fn list_id(key: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child(key).child("place").child("panel") }
+pub fn draft_id() -> ui.Id { lines_id().child("draft") }
+/// A new bot's name field and the editor of its instructions, in its sheet.
+pub fn bot_name_id() -> ui.Id { sheet_id().child("named").child("name").child("field") }
+pub fn notes_id() -> ui.Id { sheet_id().child("notes").child("lines").child("text") }
+pub fn sheet_id() -> ui.Id { card_id().child("body").child("sheet").child("column") }
+/// The draft field's scroll view.
+pub fn lines_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer").child("field").child("lines") }

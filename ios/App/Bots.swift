@@ -38,7 +38,7 @@ struct BotRow: View {
     }
 }
 
-/// The board over a bot's transcript (view.blood's `board`): the chats it started, working ones
+/// The board over a bot's transcript (view/bots.blood's `board`): the chats it started, working ones
 /// first, then the newest four done, and "N earlier" for the rest; each opens, a working one stops.
 struct Board: View {
     let project: Project
@@ -122,7 +122,7 @@ struct BoardRow: View {
     }
 }
 
-/// A new bot before its first message (view.blood's `bot_sheet`): its avatar and Shuffle, its
+/// A new bot before its first message (view/bots.blood's `bot_sheet`): its avatar and Shuffle, its
 /// name, its standing instructions for its notes, where it lives, and what it does.
 struct BotSheet: View {
     let project: Project

@@ -1,0 +1,252 @@
+namespace final
+
+/// Runs `exe` with `args` to its end and gives its output (stdout, then stderr), or `.None`
+/// when it fails, with the output in `err`.
+priv fn run_tool(exe: str, args: Vec<str>, dir: str, mut err: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(exe)
+    for x in args { std.sys.arg(mut cmd, x) }
+    if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
+    let out = try { std.sys.run_bytes(cmd, 0)? } catch { std.sys.IoError { .. } => { err = "$exe did not run"; return .None } }
+    let text = std.text.from_utf8_lossy(out.stdout)
+    let ok = out.status == std.sys.Exit.Code { code: 0 }
+    if !ok {
+        err = "${text}${std.text.from_utf8_lossy(out.stderr)}".trim()
+        return .None
+    }
+    .Some(text)
+}
+
+/// The process groups of every chat's commands, joined by commas for `JOBS_SCRIPT`; "" when none.
+priv fn job_groups(a: App) -> str needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let all: Vec<str> = []
+    for c in a.chats { for g in groups(text_or_none(procs_path(home, c.id))) { all.push("$g") } }
+    std.text.join(all, ",")
+}
+
+/// Lists the processes, then the TCP ports the chats' process groups (`$1`) listen on. The mark
+/// is put together as it runs, so it is not in the script's own command line that `ps` lists.
+pub const JOBS_SCRIPT: str = "exec </dev/null 2>/dev/null\nps -axo pid=,pgid=,etime=,command=\necho final-$$(echo lsof)\nlsof -nP -a -iTCP -sTCP:LISTEN -F pn -g \"$$1\"\n"
+
+/// What each chat's commands left running, from what `JOBS_SCRIPT` printed ("" when no chat has
+/// any); whether that changed.
+priv fn scan_jobs(mut a: App, out: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cut = out.find("final-lsof\n") ?? out.len()
+    let ps = out[0..cut].clone()
+    let ports = listening(if cut < out.len() { out[cut..out.len()] } else { "" })
+    let changed = false
+    for i in 0..a.chats.len() {
+        let g = groups(text_or_none(procs_path(home, a.chats[i].id)))
+        let jobs = if g.is_empty() { [] } else { left_running(ps, g) }
+        // The groups are the chat's commands in the order they ran, the latest last, so the
+        // k-th from the end is its k-th call from the end.
+        let calls: Vec<u64> = []
+        for k in 0..a.chats[i].items.len() { if a.chats[i].items[k].kind == Kind.Tool { calls.push(k) } }
+        for j in 0..jobs.len() {
+            let at = g.len()
+            for k in 0..g.len() { if g[k] == jobs[j].group { at = k } }
+            if at < g.len() && calls.len() >= g.len() - at {
+                let it = a.chats[i].items[calls[calls.len() - (g.len() - at)]]
+                jobs[j].about = if !it.text.trim().is_empty() { it.text.trim() } else { first_line(it.detail).trim() }
+            }
+            for (p, port) in ports { if p == jobs[j].pid { jobs[j].port = port.clone() } }
+        }
+        if jobs != a.chats[i].jobs {
+            a.chats[i].jobs = jobs
+            changed = true
+        }
+    }
+    changed
+}
+
+/// Starts `script` with `/bin/sh` and `args` off the frame loop, unless `kid` runs one already;
+/// whether it started.
+priv fn start_sh(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, script: str, args: Vec<str>) -> bool needs { std.sys.Host } {
+    if !kid.is_empty() { return false }
+    let cmd = std.sys.command("/bin/sh")
+    for x in ["-c", script.clone(), "sh"] { std.sys.arg(mut cmd, x) }
+    for x in args { std.sys.arg(mut cmd, x) }
+    heard.clear()
+    try { kid.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// What the script `kid` runs printed, once it has ended; `.None` while it runs, or when none does.
+priv fn sh_done(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> Option<str> needs { std.sys.Host } {
+    if kid.is_empty() { return .None }
+    let done = false
+    for _ in 0..64u64 {
+        let got = try { poll(mut kid[0], mut heard)? } catch { std.sys.IoError { .. } => .Some(0u64) }
+        if got is .None { break }
+        if got == .Some(0) {
+            done = true
+            break
+        }
+    }
+    if !done { return .None }
+    (kid.remove(0) ?? return .None).abort()
+    let out = std.text.from_utf8_lossy(heard.view_of())
+    heard.clear()
+    .Some(out)
+}
+
+/// Learns what the folder (`$1`) holds, for `App.take_scan`: its branch and uncommitted changes,
+/// and in a repository's top (`$2` is 1) its local branches and the worktrees beside it with
+/// theirs and whether each is merged (its branch moved since it was made, and all of it is in
+/// HEAD). New files count their lines, at most a few megabytes of them read.
+pub const SCAN_SCRIPT: str = "exec </dev/null 2>/dev/null\ncd \"$$1\" || exit 0\nnote() { printf '%s\\t%s\\t%s' \"$$(git -C \"$$1\" status --porcelain --untracked-files=all | wc -l | tr -d ' ')\" \"$$(cd \"$$1\" && git ls-files -o --exclude-standard -z | xargs -0 cat | head -c 4000000 | wc -l | tr -d ' ')\" \"$$(git -C \"$$1\" diff --shortstat HEAD)\"; }\nb=$$(git symbolic-ref --short -q HEAD || git rev-parse --short HEAD)\nprintf 'branch\\t%s\\n' \"$$b\"\n[ -n \"$$b\" ] && printf 'here\\t%s\\n' \"$$(note .)\"\n[ \"$$2\" = 1 ] || exit 0\ngit for-each-ref --sort=-committerdate --format='head%09%(refname:short)' refs/heads\ngit worktree list --porcelain | while IFS= read -r l; do\ncase \"$$l\" in\n'worktree '*) p=$${l#worktree } ;;\n'branch refs/heads/'*) b=$${l#branch refs/heads/}; m=0; log=$$(git reflog show --format=%H \"refs/heads/$$b\"); [ \"$$(git rev-list --count \"HEAD..refs/heads/$$b\")\" = 0 ] && [ \"$$(printf '%s\\n' \"$$log\" | wc -l)\" -gt 1 ] && [ \"$$(printf '%s\\n' \"$$log\" | head -1)\" != \"$$(printf '%s\\n' \"$$log\" | tail -1)\" ] && m=1; printf 'tree\\t%s\\t%s\\t%s\\t%s\\n' \"$$p\" \"$$b\" \"$$m\" \"$$(note \"$$p\")\" ;;\nesac\ndone\n"
+
+/// Prints the uncommitted changes of the folder (`$1`) against HEAD (or against nothing before
+/// the first commit) as a unified diff, then `DIFF_UNTRACKED`, then each untracked file's diff as
+/// all added: git's own settings for diffs left out, at most a few megabytes and files of it.
+pub const DIFF_SCRIPT: str = "exec </dev/null 2>/dev/null\ncd \"$$1\" || exit 0\ng() { git -c core.quotePath=false \"$$@\"; }\nd() { g diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \"$$@\"; }\nbase=$$(git rev-parse --verify -q HEAD || echo 4b825dc642cb6eb9a060e54bf8d69288fbee4904)\nd --relative -M \"$$base\" | head -c 4000000\nprintf '\\nfinal-untracked\\n'\ng ls-files -o --exclude-standard | head -500 | while IFS= read -r f; do d --no-index -- /dev/null \"$$f\"; done | head -c 4000000\n"
+
+/// Makes a worktree in `$2<name>` of the repository at `$1` on a new branch `final/<name>` from
+/// `$4` (HEAD when empty), `<name>` being `$3` with a number after it when a folder or a branch
+/// has it already. Says `final-made <path>` once it is made, else why not.
+pub const TREE_SCRIPT: str = "exec </dev/null 2>&1\nname=$$3\nn=1\nwhile [ -e \"$$2$$name\" ] || git -C \"$$1\" show-ref --verify --quiet \"refs/heads/final/$$name\"; do n=$$((n+1)); name=\"$$3-$$n\"; done\ngit -C \"$$1\" worktree add -b \"final/$$name\" \"$$2$$name\" $${4:+\"$$4\"} && printf 'final-made\\t%s\\n' \"$$2$$name\"\n"
+
+/// Removes worktree `$2` of the repository at `$1` when nothing in it is uncommitted, and its
+/// branch `$3` with it once that is merged.
+pub const PRUNE_SCRIPT: str = "exec </dev/null 2>/dev/null\n[ -z \"$$(git -C \"$$2\" status --porcelain --untracked-files=all)\" ] || exit 0\ngit -C \"$$1\" worktree remove \"$$2\" || exit 0\ncase \"$$3\" in final/*) git -C \"$$1\" branch -d \"$$3\" ;; esac\n"
+
+/// Whether `dir` is the top folder of a git repository.
+priv fn repo_top(dir: str) -> bool needs { std.sys.Process } {
+    let err = ""
+    if run_tool("/usr/bin/git", ["-C", dir.clone(), "rev-parse", "--show-prefix"], "", mut err) is .Some(prefix) { prefix.trim().is_empty() } else { false }
+}
+
+/// How long the composer's chips wait unseen at most (`App.ready`).
+pub const CHIPS_HOLD: i64 = 1000000000
+
+/// Learns what the folder is: a repository's top (where worktrees mirror it whole), whether it
+/// has a commit, and its branch; the rest comes with the next scan (`SCAN_SCRIPT`).
+priv fn learn_folder(mut a: App) needs { std.sys.Process } {
+    a.repo = if repo_top(a.cwd) { a.cwd.clone() } else { "" }
+    let err = ""
+    a.born = !a.repo.is_empty() && run_tool("/usr/bin/git", ["-C", a.cwd.clone(), "rev-parse", "--verify", "--quiet", "HEAD"], "", mut err) is .Some(_)
+    // Outside a repository there is no branch, and the scans leave it so.
+    a.branch = if remote_of(a.cwd) is .Some(_) { "" } else { branch_of(a.cwd) }
+    a.changes = ""
+    a.scanned = remote_of(a.cwd) is .Some(_)
+    a.ready = false
+    a.branches = []
+    a.trees = []
+    a.base = ""
+}
+
+/// The branch `dir` is on (a short commit when detached), or "" outside a repository.
+priv fn branch_of(dir: str) -> str needs { std.sys.Process } {
+    let err = ""
+    if run_tool("/usr/bin/git", ["-C", dir.clone(), "symbolic-ref", "--short", "-q", "HEAD"], "", mut err) is .Some(b) { if !b.trim().is_empty() { return b.trim() } }
+    (run_tool("/usr/bin/git", ["-C", dir.clone(), "rev-parse", "--short", "HEAD"], "", mut err) ?? "").trim()
+}
+
+/// Lists the chat's folder for the @ list off the frame loop: `git ls-files` in a repository,
+/// else the files under it, once a mention starts and what was listed is of another folder or
+/// a few seconds old. True when the list arrived.
+priv fn list_files(mut a: App, mut lister: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, mut dir: str, now: i64) -> bool needs { std.sys.Host } {
+    let cwd = a.chats[a.current].cwd.clone()
+    if a.listing {
+        a.listing = false
+        let stale = cwd != a.files_for || now - a.files_at > 10000000000
+        if lister.is_empty() && stale && remote_of(cwd) is .None {
+            let cmd = std.sys.command("/bin/sh")
+            for x in ["-c", LIST_SCRIPT] { std.sys.arg(mut cmd, x) }
+            std.sys.in_dir(mut cmd, cwd)
+            heard.clear()
+            dir = cwd.clone()
+            try { lister.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return false }
+        }
+    }
+    let out = sh_done(mut lister, mut heard) ?? return false
+    a.files = file_list(out)
+    a.files_for = dir.clone()
+    a.files_at = now
+    true
+}
+
+/// What lists a folder for the @ list: a repository's files (tracked and new, not ignored), else
+/// the files under it but hidden ones, at most a few thousand.
+pub const LIST_SCRIPT: str = "if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard; else find . -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null; fi | head -20000"
+
+/// Moves the window to another folder: it learns the folder and reconnects, and the server
+/// replays that folder's chats.
+priv fn switch_to(mut l: Link, mut a: App, path: str) needs { std.sys.Host, std.os.Libc, Menu } {
+    a.cwd = path.clone()
+    a.search = ""
+    learn_folder(mut a)
+    a.worktree = a.born && Menu.pref(PREF_WORKTREE) == 1.0
+    note_project(mut a)
+    if l.fd >= 0 { close_fd(l.fd) }
+    l = Link {}
+    a.far = ""
+    a.far_failed = false
+    // A bot opened from another machine's row opens once its server there names it.
+    a.back = a.reach.clone()
+    a.reach = ""
+    // What the other folder's server was not seen to get is not this one's.
+    a.unsure.clear()
+    a.reset()
+}
+
+/// Starts making the current chat's worktree beside the repository, on a branch named after the
+/// draft (`TREE_SCRIPT`); the chat it is for, or "" when it could not start. A failure shows in the
+/// chat and keeps the draft.
+priv fn make_worktree(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> str needs { std.sys.Host } {
+    let c = a.current
+    if !a.born {
+        a.making_tree = false
+        a.chats[c].items.push(Item { kind: .Error, text: "This repository has no commits yet, so a worktree of it would be empty.", detail: "Make a first commit, or set the place to Local." })
+        return ""
+    }
+    // From the branch picked in the place list, else from HEAD.
+    if !start_sh(mut kid, mut heard, TREE_SCRIPT, [a.cwd.clone(), "${a.cwd}${WORKTREES}", slugify(a.chats[c].composed()), a.base.clone()]) {
+        a.making_tree = false
+        a.chats[c].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat.", detail: "git did not run." })
+        return ""
+    }
+    a.chats[c].id.clone()
+}
+
+/// Moves chat `id` into the worktree `TREE_SCRIPT` made and sends its draft there, or shows why
+/// none was made.
+priv fn take_worktree(mut a: App, id: str, out: str) {
+    a.making_tree = false
+    let c = a.chats.find_index(|ch| ch.id == id) ?? return
+    for l in out.lines() {
+        if !l.starts_with("final-made\t") { continue }
+        a.chats[c].cwd = l["final-made\t".len()..l.len()].clone()
+        a.base = ""
+        a.send_in(c)
+        return
+    }
+    a.chats[c].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat.", detail: out.trim() })
+}
+
+/// The last part of a path, for the title.
+pub fn folder_name(path: str) -> str {
+    let parts = path.split("/")
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        if !parts[i].is_empty() { return parts[i].clone() }
+    }
+    path.clone()
+}
+
+/// The folder Claude works in: the first argument, else the current directory, else (opened
+/// from the Dock or Finder, in `/`) the folder opened last, else home.
+priv fn folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    let pwd = std.sys.Env.var("PWD") ?? "/"
+    let args = std.os.args()
+    if args.is_empty() {
+        if pwd != "/" && !pwd.is_empty() { return pwd }
+        let recent = load_projects()
+        return if !recent.is_empty() { recent[0].clone() } else { std.sys.Env.var("HOME") ?? "/" }
+    }
+    let a = args[0].clone()
+    if remote_of(a) is .Some(_) { return a }
+    if a.starts_with("/") { std.path.normalize(a) } else { std.path.normalize(std.path.join(pwd, a)) }
+}

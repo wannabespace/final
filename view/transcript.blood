@@ -1,0 +1,773 @@
+namespace final
+
+/// How far from its end the transcript is before the jump-to-latest button shows.
+pub const JUMP_AFTER: f32 = 160.0
+
+/// The widest a message from the person gets.
+pub const BUBBLE_W: f32 = 560.0
+
+/// The user's bubble's padding across and down.
+pub const BUBBLE_PAD_X: f32 = SPACE_6
+pub const BUBBLE_PAD_Y: f32 = SPACE_4
+
+/// A message from the person longer than this many lines shows folded.
+pub const LONG_MESSAGE: u64 = 14
+
+/// How long a copy's check mark shows, in nanoseconds: a settled mark's `HOLD`.
+pub const COPIED_FOR: i64 = HOLD
+
+/// The working band's width.
+pub const MARCH_W: f32 = FIELD_CELL * 36.0
+
+/// The turn's working line: a spinner, a word and the time it has run.
+priv fn working(mut v: ui.View<Msg>, s: Chat, now: i64, t: Theme) {
+    let word = ink(mut v, TEXT_MD, SANS, t.muted)
+    let time = ink(mut v, TEXT_MD, SANS_TABULAR, t.muted)
+    let said = phase(s)
+    let took = elapsed(s.since, now)
+    v.row("working", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 8.0, align: .Center, pad: ui.Insets { top: 2.0 } }) { mut v =>
+        spinner(mut v, "spin", 2.0, t.working, t.still)
+        // Its words to the whole point, so the band after them starts on one.
+        v.text_box("word", said, .Fixed { pt: std.f32.ceil(v.measure_text(said, ui.Font.sized(TEXT_MD, SANS))) }, .Hug, word)
+        v.text_box("time", took, .Fixed { pt: std.f32.ceil(v.measure_text(took, ui.Font.sized(TEXT_MD, SANS_TABULAR))) }, .Hug, time)
+        march(mut v, "band", MARCH_W, FIELD_CELL * 3.0, t.faint, t.still)
+    }
+}
+
+/// Whether the turn's last item is a call being written or run, whose own line says so.
+pub fn tool_running(s: Chat) -> bool {
+    let n = s.items.len()
+    n > 0 && s.items[n - 1].kind == Kind.Tool && !s.items[n - 1].done && !s.stopping
+}
+
+/// What the running turn is doing, for the working line.
+pub fn phase(s: Chat) -> str {
+    if s.stopping { return "Stopping…" }
+    let n = s.items.len()
+    if n == 0 { return "Working…" }
+    let it = s.items[n - 1]
+    if it.done { return "Working…" }
+    if it.kind == Kind.Thinking { return "Thinking…" }
+    if it.kind == Kind.Assistant { return "Writing…" }
+    "Working…"
+}
+
+/// Whether reply `i` is the last one its turn says.
+priv fn final_reply(s: Chat, i: u64) -> bool {
+    let k = i + 1
+    while k < s.items.len() && s.items[k].kind != Kind.User && s.items[k].kind != Kind.Wake {
+        if s.items[k].kind == Kind.Tool || (s.items[k].kind == Kind.Assistant && !s.items[k].text.trim().is_empty()) { return false }
+        k += 1
+    }
+    true
+}
+
+/// Whether item `i` takes part in a run of tool calls: a tool, a reasoning block, or an empty
+/// reply between two.
+priv fn in_run(s: Chat, i: u64) -> bool {
+    let it = s.items[i]
+    it.kind == Kind.Tool || it.kind == Kind.Thinking || (it.kind == Kind.Assistant && it.text.trim().is_empty())
+}
+
+/// Mixes `x` into the stamp `h` (FNV-1a over its eight bytes).
+pub fn mix(h: u64, x: u64) -> u64 {
+    let out = h
+    for k in 0..8u64 { out = (out ^ ((x >> (k * 8)) & 255)).wrapping_mul(1099511628211) }
+    out
+}
+
+/// What items `from..to` show, as a number that changes whenever any of it does: their text,
+/// output and state, their thumbnails, the width they wrap to and what was just copied.
+priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
+    let h: u64 = mix(14695981039346656037, from)
+    h = mix(h, to)
+    h = mix(h, width.to_f64().to_u64())
+    h = mix(h, a.copied.len() + (if a.now - a.copied_at < COPIED_FOR { 1 } else { 0 }))
+    for byte in std.bytes.of_str(a.copied) { h = mix(h, byte.to_u64()) }
+    h = mix(h, a.thumbs.len())
+    h = mix(h, a.pans.stamp())
+    h = mix(h, if a.dark { 1 } else { 0 })
+    // The keyboard in the transcript shows what only the pointer would.
+    h = mix(h, a.focus_bits)
+    if !a.sel.group.is_none() && a.sel.tag >= from && a.sel.tag < to {
+        h = mix(h, a.sel.group.bits)
+        h = mix(h, a.sel.stamp() + (if a.sel.dragging { 1 } else { 0 }) + (if a.sel.focused { 2 } else { 0 }))
+    }
+    for k in from..to {
+        let it = s.items[k]
+        h = mix(h, it.text.len())
+        h = mix(h, it.output.len())
+        h = mix(h, it.detail.len())
+        h = mix(h, it.input.len())
+        h = mix(h, it.ms)
+        h = mix(h, (if it.open { 1 } else { 0 }) + (if it.done { 2 } else { 0 }) + (if it.failed { 4 } else { 0 }))
+        h = mix(h, it.images.len())
+        // A run inside the turn opens from its own first item, not the turn's.
+        h = mix(h, if s.group_open(k) { 1 } else { 0 })
+    }
+    h
+}
+
+/// The transcript's items, with runs of two or more tool calls folded into one line. Turns
+/// before the newest message are settled, so each draws from its memo until something it
+/// shows changes. A long chat draws in full only the turns within a viewport of what the last
+/// frame showed (and one holding a selection); the others are spacers as tall as they were last
+/// drawn (`App.sizes`), or as the mean before they ever were, so the rest stays where it was. A
+/// turn above the viewport whose height is not known yet draws boxed at its old one, and the
+/// window loop moves the scroll by what it turned out to be, both on the next frame
+/// (`keep_turns` in main.blood).
+priv fn transcript(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let n = s.items.len()
+    let width = main_width(mut v, a)
+    let slide = slide(mut v, a)
+    let ts = turns(s)
+    let sizes = a.sizes_of(s.id)
+    let guess = sizes.stand_in(TURN_GUESS)
+    let stamps: Vec<u64> = []
+    let hs: Vec<f32> = []
+    let known: Vec<bool> = []
+    let total = TRANSCRIPT_TOP
+    for (i, j) in ts {
+        let st = stamp(a, s, i, j, width)
+        let (h, fresh) = sizes.at(i, st) ?? (guess, false)
+        stamps.push(st)
+        hs.push(h)
+        known.push(fresh)
+        total += h + TURN_GAP
+    }
+    // The viewport as the last frame showed it. On the end (and opening on it) it is reckoned
+    // from the end, so which turns draw in full does not hang on the guesses above them.
+    let view = if a.transcript.view > 0.0 { a.transcript.view } else { v.height() }
+    let y = if a.transcript.w == 0.0 || a.transcript.follow { std.f32.max(0.0, total - view) } else { a.transcript.y }
+    let clip = v.style(ui.Style { clip_children: true })
+    let top = TRANSCRIPT_TOP
+    // Turns in a row far from the viewport are one spacer, keyed by the first of them.
+    let gap_at: u64 = 0
+    let gap: f32 = -1.0
+    for k in 0..ts.len() {
+        let (i, j) = ts[k]
+        let held = !a.sel.group.is_none() && a.sel.tag >= i && a.sel.tag < j
+        let how = if held { Shown.Full } else { shown(top, hs[k], known[k], y, view, view) }
+        if how == Shown.Gap {
+            if gap < 0.0 {
+                gap_at = i
+                gap = hs[k]
+            } else {
+                gap += TURN_GAP + hs[k]
+            }
+        } else {
+            if gap >= 0.0 { v.spacer("gap$gap_at", .Fill, .Fixed { pt: gap }) }
+            gap = -1.0
+            if how == Shown.Full {
+                v.col_rev("turn$i", stamps[k], ui.Box { style: slide, w: .Fill, gap: TURN_GAP }) { mut v => items(mut v, a, s, i, j, false, t) }
+            } else {
+                v.col("box$i", ui.Box { style: clip, w: .Fill, h: .Fixed { pt: hs[k] } }) { mut v =>
+                    v.col_rev("turn$i", stamps[k], ui.Box { style: slide, w: .Fill, gap: TURN_GAP }) { mut v => items(mut v, a, s, i, j, false, t) }
+                }
+            }
+        }
+        top += hs[k] + TURN_GAP
+    }
+    if gap >= 0.0 { v.spacer("gap$gap_at", .Fill, .Fixed { pt: gap }) }
+    // The running turn shows every call as it goes; it folds once the turn ends.
+    let from = if ts.is_empty() { 0 } else { ts[ts.len() - 1].1 }
+    if from < n { items(mut v, a, s, from, n, s.busy, t) }
+}
+
+/// The transcript's padding over its first block, and the gap between its blocks.
+/// The transcript column's side padding: its text a little in from the composer's edge.
+pub const TRANSCRIPT_SIDE: f32 = COMPOSER_SIDE + SPACE_2
+pub const TRANSCRIPT_TOP: f32 = SPACE_6
+pub const TURN_GAP: f32 = 16.0
+
+/// A turn's height before it has ever been drawn.
+pub const TURN_GUESS: f32 = 240.0
+
+/// The settled turns of `s`, as items `from..to`: each up to the next message from the person,
+/// all before the newest one.
+pub fn turns(s: Chat) -> Vec<(u64, u64)> {
+    let n = s.items.len()
+    let settled: u64 = 0
+    for k in 0..n { if s.items[k].kind == Kind.User { settled = k } }
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < settled {
+        let j = i + 1
+        while j < settled && s.items[j].kind != Kind.User { j += 1 }
+        out.push((i, j))
+        i = j
+    }
+    out
+}
+
+/// The current chat's settled turns as `draw` just drew them: each one's first item and stamp.
+pub fn drawn_turns(mut v: ui.View<Msg>, a: App) -> Vec<(u64, u64)> {
+    let s = a.chats[a.current]
+    let width = main_width(mut v, a)
+    [(i, stamp(a, s, i, j, width)) for (i, j) in turns(s)]
+}
+
+/// Items `from..to`, with runs of two or more tool calls folded into one line unless `live`.
+priv fn items(mut v: ui.View<Msg>, a: App, s: Chat, from: u64, n: u64, live: bool, t: Theme) {
+    let i = from
+    while i < n {
+        if !live && (s.items[i].kind == Kind.Tool || s.items[i].kind == Kind.Thinking) {
+            // A settled turn folds its work, up to its last call, into one line; what the model
+            // said on the way reads inside it, and its final reply stays out.
+            let bound = i
+            while bound < n && s.items[bound].kind != Kind.User && s.items[bound].kind != Kind.Notice && s.items[bound].kind != Kind.Error && s.items[bound].kind != Kind.Wake { bound += 1 }
+            let end = i
+            let tools: u64 = 0
+            for k in i..bound {
+                if s.items[k].kind == Kind.Tool {
+                    tools += 1
+                    end = k + 1
+                }
+            }
+            if tools >= 2 {
+                group(mut v, a, s, i, end, tools, text_width(mut v, a), slide(mut v, a), t)
+                i = end
+                continue
+            }
+        }
+        if s.items[i].kind == Kind.Tool || s.items[i].kind == Kind.Thinking {
+            // Calls and reasoning in a row read as one block, their lines close together.
+            let j = i
+            while j < n && in_run(s, j) { j += 1 }
+            while j > i + 1 && s.items[j - 1].kind == Kind.Assistant { j -= 1 }
+            v.col_ix(i, ui.Box { style: slide(mut v, a), w: .Fill, gap: RUN_GAP }) { mut v =>
+                for k in i..j { item(mut v, a, s, k, t) }
+            }
+            i = j
+            continue
+        }
+        item(mut v, a, s, i, t)
+        i += 1
+    }
+}
+
+/// The style of a transcript block. None: when a call, a run or a thought above opens or
+/// closes, what is under it lands in its new place at once, for sliding it there drew it over
+/// what had just opened (and turning the slide on and off as the view left its end rebuilt
+/// every turn's memo). Inline it away once the branches in flight are merged.
+priv fn slide(mut _v: ui.View<Msg>, _a: App) -> ui.StyleId { ui.StyleId.none() }
+
+/// The space between the lines of a run of calls and reasoning.
+pub const RUN_GAP: f32 = 6.0
+
+/// A run of tool calls as one line ("Ran 5 commands"); a click lists each call under it. While
+/// the run works, its running call shows under the line.
+priv fn group(mut v: ui.View<Msg>, a: App, s: Chat, from: u64, to: u64, tools: u64, width: f32, slide: ui.StyleId, t: Theme) {
+    let sel = a.sel
+    let running = false
+    let failed: u64 = 0
+    let exits: u64 = 0
+    let last = from
+    for k in from..to {
+        let it = s.items[k]
+        if it.kind != Kind.Tool { continue }
+        if !it.done { running = true }
+        if it.failed { failed += 1 }
+        if it.exit > 0 { exits += 1 }
+        last = k
+    }
+    let open = s.group_open(from)
+    let line = v.style(ui.Style {})
+    let verb = v.style(ui.Style { font: ui.Font.sized(TEXT_MD, SANS), color: .Some(t.muted) })
+    let label = v.style(lit_ink(ui.Font.sized(TEXT_MD, SANS), t.muted, t.fg))
+    let chevron = v.style(lit_ink(ui.Font {}, t.muted, t.fg))
+    let bad = ink(mut v, TEXT_MD, SANS, t.destructive)
+    v.col_ix(from, ui.Box { style: slide, gap: 8.0 }) { mut v =>
+        v.row("line", ui.Box { style: line, w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.on_click(Msg.ToggleGroup { ix: from })
+            v.describe(0u8, "${if running { "Running" } else { "Ran" }} $tools commands")
+            v.system_symbol_styled("icon", "square.stack", 14.0, 12.0, 1u8, .StyleInk, v.style(ui.Style { color: .Some(t.muted) }))
+            v.text("verb", if running { "Running" } else { "Ran" }, verb)
+            v.text("label", "$tools commands", label)
+            if failed > 0 { v.text("failed", "· $failed failed", bad) } else if exits > 0 { v.text("failed", if exits == 1 { "· 1 error" } else { "· $exits errors" }, verb) }
+            v.system_symbol_styled("chevron", if open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2u8, .StyleInk, chevron)
+        }
+        if open {
+            let rail = v.style(ui.Style { bg: .Some(t.hairline) })
+            v.row("calls", ui.Box { style: appear(mut v), w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
+                v.rect("rail", ui.Box { style: rail, w: .Fixed { pt: 1.0 }, h: .Fill })
+                v.col("list", ui.Box { w: .Fill, gap: RUN_GAP }) { mut v =>
+                    for k in from..to {
+                        if s.items[k].kind == Kind.Tool { tool(mut v, a, s.items[k], k, false, width - 17.0, slide, t) }
+                        if s.items[k].kind == Kind.Thinking { thinking(mut v, s.items[k], k, false, width - 17.0, a.sel, slide, t) }
+                        if s.items[k].kind == Kind.Assistant && !s.items[k].text.trim().is_empty() {
+                            let g = v.scope_id().index(k)
+                            let parts = parse_markdown(s.items[k].text)
+                            v.col_ix(k, ui.Box { w: .Fill, pad: ui.Insets { top: 2.0, bottom: 2.0 } }) { mut v =>
+                                let copied = if a.now - a.copied_at < COPIED_FOR { a.copied.clone() } else { "" }
+                                markdown(mut v, parts, Theme { fg: t.muted, ..t }, width - 17.0, sel, k, press, { j, text => copy_msg("c$k-$j", j, text) }, { j => copied == "c$k-$j" }, { href => Msg.Url { href: href.clone() } }, a.pans, pan_msg, ui.Id { bits: a.focus_bits })
+                            }
+                            select_input(mut v, sel, g, g, k, leaf_ids(g, parts), press)
+                        }
+                    }
+                }
+            }
+        } else if running {
+            tool(mut v, a, s.items[last], last, false, width, slide, t)
+        }
+    }
+}
+
+priv fn item(mut v: ui.View<Msg>, a: App, s: Chat, i: u64, t: Theme) {
+    let it = s.items[i]
+    let slide = slide(mut v, a)
+    match it.kind {
+        Kind.User => {
+            let bubble = v.style(ui.Style {
+                bg: .Some(t.bubble),
+                pad: ui.Insets { left: BUBBLE_PAD_X, top: BUBBLE_PAD_Y, right: BUBBLE_PAD_X, bottom: BUBBLE_PAD_Y },
+            })
+            let text = ink(mut v, TEXT_BODY, SANS, t.fg)
+            let g = v.scope_id().index(i).child("bubble")
+            // As wide as the column lets it beside its copy button, up to its own widest; the text
+            // wraps inside its padding.
+            let widest = std.f32.min(BUBBLE_W, text_width(mut v, a) + 4.0 - 22.0 - 6.0)
+            // A message just sent lands: it comes up from the composer into its place as it fades in.
+            let landed = if a.beat("landed") is .Some((_, at)) { at == "$i" } else { false }
+            // Its copy button shows with the keyboard on it too.
+            let keyed = a.focus_bits == v.scope_id().index(i).child("copy").child("button").bits
+            // The first message rises from the centered field it left; any other from the composer.
+            let docking = a.beat("dock") is .Some((_, id)) && id == s.id
+            v.row_ix(i, ui.Box { style: if landed { land(mut v, if docking { dock_dy(mut v, a) } else { LAND_DY }) } else { slide }, w: .Fill, justify: .End, align: .End, gap: 6.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                // Copy beside the bubble, on its last line, while the pointer is over the message:
+                // it takes no line of its own.
+                if !it.text.is_empty() {
+                    let done = just_copied(a, "u$i")
+                    let shy = v.style(ui.Style { opacity: if done || keyed { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+                    v.row("copy", ui.Box { style: shy, w: .Hug, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+                        button(mut v, "button", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy message" }, .Ghost, .IconSm, .Some(Msg.Copy { key: "u$i", text: it.text.clone() }), t)
+                    }
+                }
+                v.col("bubble", ui.Box { style: bubble, w: .Hug, max_w: widest, gap: 6.0 }) { mut v =>
+                    if !it.images.is_empty() {
+                        let chip = ink(mut v, TEXT_SM, SANS, t.muted)
+                        let glyph = v.style(ui.Style { color: .Some(t.muted) })
+                        let pic = v.style(ui.Style {})
+                        // Wrapping inside the bubble; a click opens the image.
+                        let widths: Vec<f32> = []
+                        for p in it.images {
+                            let th = a.thumb(p) ?? Thumb { path: "", id: ui.ImageId.none(), w: 0.0, h: 0.0 }
+                            widths.push(if th.id != ui.ImageId.none() { fit(th.w, th.h, THUMB_SIDE, THUMB_SIDE * 0.75).0 } else { 14.0 + 6.0 + v.measure_text("Image", ui.Font.sized(TEXT_SM, SANS)) })
+                        }
+                        let starts = pack_rows(widths, widest - BUBBLE_PAD_X * 2.0, 6.0)
+                        v.col("images", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                            for r in 0..starts.len() {
+                                let end = if r + 1 < starts.len() { starts[r + 1] } else { widths.len() }
+                                v.row_ix(r, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                    for k in starts[r]..end {
+                                        v.row("i$k", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                            if a.thumb(it.images[k]) is .Some(th) && th.id != ui.ImageId.none() {
+                                                let (w, h) = fit(th.w, th.h, THUMB_SIDE, THUMB_SIDE * 0.75)
+                                                v.image_styled("pic", ui.Size { w, h }, th.id, pic)
+                                            } else {
+                                                v.system_symbol_styled("icon", "photo", 14.0, 12.0, 1u8, .StyleInk, glyph)
+                                                v.text("label", "Image", chip)
+                                            }
+                                        }
+                                        v.on_click(Msg.OpenImage { path: it.images[k].clone() })
+                                        v.describe(0u8, "Open image ${k + 1}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !it.text.is_empty() {
+                        let lines = it.text.lines()
+                        let long = lines.len() > LONG_MESSAGE
+                        let shown = if long && !it.open { std.text.join(lines.slice(0, LONG_MESSAGE - 2), "\n") } else { it.text.clone() }
+                        let picked = flow(mut v, "text", [Span { text: shown }], Inks.plain_as(text, TEXT_BODY, SANS), widest - BUBBLE_PAD_X * 2.0, a.sel.cut(g, 0), t.selection, { href => Msg.Url { href: href.clone() } })
+                        if a.sel.focused && a.sel.group == g && !picked.is_empty() {
+                            copy_key(mut v, Msg.Copy { key: "", text: picked.clone() })
+                            quote_key(mut v, Msg.Quote { text: picked })
+                        }
+                        if long {
+                            // Its words line up with the message's, the button's padding out to the left.
+                            v.row("more", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0 - ButtonSize.Sm.metrics().pad } }) { mut v =>
+                                button(mut v, "button", "", if it.open { "Show less" } else { "Show all ${lines.len()} lines" }, .Ghost, .Sm, .Some(Msg.Toggle { ix: i }), t)
+                            }
+                        }
+                    }
+                }
+                select_input(mut v, a.sel, g, g, i, [g.child("text")], press)
+                whole_keys(mut v, a, g, Msg.Copy { key: "u$i", text: it.text.clone() })
+            }
+        }
+        Kind.Assistant => {
+            if it.text.trim().is_empty() { return }
+            let streaming = s.busy && i == s.items.len() - 1
+            let g = v.scope_id().index(i)
+            let parts = parse_markdown(it.text)
+            v.col_ix(i, ui.Box { style: slide, w: .Fill, gap: 6.0 }) { mut v =>
+                let recent = a.now - a.copied_at < COPIED_FOR
+                let w = text_width(mut v, a)
+                markdown(mut v, parts, t, w, a.sel, i, press, { j, text => copy_msg("c$i-$j", j, text) }, { j => recent && a.copied == "c$i-$j" }, { href => Msg.Url { href: href.clone() } }, a.pans, pan_msg, ui.Id { bits: a.focus_bits })
+                // The turn's footer sits under its answer only: the replies on the way keep no room for it.
+                if !streaming && final_reply(s, i) { footer(mut v, a, "a$i", it.text, turn_note(s, i), t) }
+            }
+            // Takes presses over the reply to select its text, and tracks the pointer over it, so
+            // its actions show.
+            select_input(mut v, a.sel, g, g, i, leaf_ids(g, parts), press)
+            whole_keys(mut v, a, g, Msg.Copy { key: "a$i", text: it.text.clone() })
+        }
+        Kind.Tool => tool(mut v, a, it, i, s.busy && i == s.items.len() - 1, text_width(mut v, a), slide, t),
+        Kind.Thinking => thinking(mut v, it, i, s.busy && !it.done, text_width(mut v, a), a.sel, slide, t),
+        Kind.Notice => {
+            // How the turn ended ("Worked for 2m 14s"): its final reply's footer says it, else a
+            // footer of its own.
+            if replied(s, i) { return }
+            v.row_ix(i, ui.Box { style: slide, w: .Fill }) { mut v => footer(mut v, a, "", "", it.text, t) }
+        }
+        Kind.Wake => {
+            // Why a turn nobody sent began: what ended, as Claude Code told the model.
+            let note = ink(mut v, TEXT_MD, SANS, t.muted)
+            let glyph = v.style(ui.Style { color: .Some(t.muted) })
+            v.row_ix(i, ui.Box { style: slide, w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                v.system_symbol_styled("icon", "bell", 14.0, 12.0, 1u8, .StyleInk, glyph)
+                v.text("text", ellipsize(mut v, it.text, ui.Font.sized(TEXT_MD, SANS), text_width(mut v, a) - 14.0 - 6.0), note)
+            }
+        }
+        Kind.Error => {
+            // An inline alert: the plain cause, the raw text in muted mono (folded when long), and
+            // Retry when it ends the chat. Its cause and raw text select as a reply does.
+            let box = v.scope_id().index(i).child("alert")
+            let g = box.child("body")
+            let room = alert_room(text_width(mut v, a))
+            let picked = ""
+            v.col_ix(i, ui.Box { style: slide, w: .Fill }) { mut v =>
+                alert(mut v, "alert", .Destructive, t) { mut v =>
+                    picked = alert_title(mut v, "title", it.text, room, a.sel.cut(g, 0), t, { href => Msg.Url { href: href.clone() } })
+                    if !it.detail.trim().is_empty() {
+                        let got = alert_detail(mut v, "detail", it.detail, room, a.sel.cut(g, 1), it.open, t, { href => Msg.Url { href: href.clone() } })
+                        if !got.is_empty() {
+                            if !picked.is_empty() { picked.push("\n") }
+                            picked.push(got)
+                        }
+                    }
+                    let ends = i == s.items.len() - 1 && !s.busy
+                    if ends || alert_folds(it.detail) {
+                        alert_actions(mut v) { mut v =>
+                            if ends {
+                                button(mut v, "retry", "arrow.clockwise", "Retry", .Outline, .Sm, .Some(Msg.Retry), t)
+                                // Another machine has its own sign-in, which only a terminal there can do.
+                                if remote_of(s.cwd) is .Some(r) && signed_out(it.detail) { button(mut v, "login", "person.crop.circle", "Sign In on ${r.name()}", .Outline, .Sm, .Some(Msg.Terminal { place: r.at(""), login: agent_of(if s.pick.is_empty() { s.model } else { s.pick }).login() }), t) }
+                            }
+                            alert_fold(mut v, it.detail, it.open, Msg.Toggle { ix: i }, t)
+                        }
+                    }
+                }
+                select_input(mut v, a.sel, g, box, i, [g.child("title"), g.child("detail")], press)
+            }
+            selection_keys(mut v, a.sel, g, picked)
+        }
+    }
+}
+
+/// What `markdown` asks for its block `j`: a copy, or the selection's quote.
+priv fn copy_msg(key: str, j: u64, text: str) -> Msg {
+    if j == QUOTE_SELECTION { Msg.Quote { text: text.clone() } } else { Msg.Copy { key: key.clone(), text: text.clone() } }
+}
+
+/// The message for a press over the transcript's text.
+priv fn press(p: Press) -> Msg { Msg.Press { p: p.clone() } }
+
+/// The message for a click on a link.
+priv fn url_msg(href: str) -> Msg { Msg.Url { href: href.clone() } }
+
+/// The message for a sideways wheel over a wide code block or table.
+priv fn pan_msg(key: str, dx: f32, most: f32) -> Msg { Msg.Pan { key: key.clone(), dx, most } }
+
+/// Whether the copy keyed `key` was just made, so its button shows a check.
+priv fn just_copied(a: App, key: str) -> bool { a.copied == key && a.now - a.copied_at < COPIED_FOR }
+
+/// The quiet line that ends a turn: Copy for its final reply `text` (none without one), then how
+/// the turn ended (`note`: "Worked for 2m 14s", "Stopped after 3s").
+priv fn footer(mut v: ui.View<Msg>, a: App, key: str, text: str, note: str, t: Theme) {
+    let quiet = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let copy = !text.is_empty()
+    v.row("footer", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 4.0, align: .Center }) { mut v =>
+        if copy {
+            let done = just_copied(a, key)
+            button(mut v, "copy", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy reply" }, .Ghost, .IconSm, .Some(Msg.Copy { key: key.clone(), text: text.clone() }), t)
+        }
+        if !note.is_empty() { v.text("note", note, quiet) }
+    }
+}
+
+/// How the turn of reply `i` ended, from its notice ("Worked for 2m 14s"), or "".
+pub fn turn_note(s: Chat, i: u64) -> str {
+    let k = i + 1
+    while k < s.items.len() && s.items[k].kind != Kind.User && s.items[k].kind != Kind.Wake {
+        if s.items[k].kind == Kind.Notice { return s.items[k].text.clone() }
+        k += 1
+    }
+    ""
+}
+
+/// Whether notice `i` follows its turn's final reply, whose footer says it.
+pub fn replied(s: Chat, i: u64) -> bool {
+    let k = i
+    while k > 0 {
+        k -= 1
+        let it = s.items[k]
+        if it.kind == Kind.Assistant && !it.text.trim().is_empty() { return true }
+        if it.kind != Kind.Thinking && it.kind != Kind.Assistant { return false }
+    }
+    false
+}
+
+/// The width replies wrap to: the transcript column, less its padding.
+priv fn text_width(mut v: ui.View<Msg>, a: App) -> f32 {
+    std.f32.min(COLUMN_W, main_width(mut v, a)) - TRANSCRIPT_SIDE * 2.0 - SPACE_2
+}
+
+/// A reasoning block. While it streams, its newest paragraph shows faint beside a rail; once
+/// closed it is one quiet line ("Thought" and its first line) that a click opens. A block with
+/// no text shows nothing.
+priv fn thinking(mut v: ui.View<Msg>, it: Item, i: u64, live: bool, width: f32, sel: Selection, slide: ui.StyleId, t: Theme) {
+    let text = plain(it.text).trim()
+    if text.is_empty() { return }
+    let verb = ink(mut v, TEXT_MD, SANS, t.muted)
+    let label = v.style(lit_ink(ui.Font.sized(TEXT_MD, SANS), t.muted, t.fg))
+    let chevron = v.style(lit_ink(ui.Font {}, t.muted, t.fg))
+    let body = ink(mut v, TEXT_MD, SANS, t.muted)
+    let rail = v.style(ui.Style { bg: .Some(t.hairline) })
+    v.col_ix(i, ui.Box { style: slide, w: .Fill, gap: 8.0 }) { mut v =>
+        if !live {
+            // The line less its glyph, its word, the chevron and the gaps between them.
+            let room = width - 14.0 - v.measure_text("Thought", ui.Font.sized(TEXT_MD, SANS)) - 6.0 * 3.0 - 12.0
+            v.row("line", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.on_click(Msg.Toggle { ix: i })
+                v.system_symbol_styled("icon", "brain", 14.0, 12.0, 1u8, .StyleInk, v.style(ui.Style { color: .Some(t.muted) }))
+                v.text("verb", "Thought", verb)
+                v.text("label", ellipsize(mut v, first_line(text).trim(), ui.Font.sized(TEXT_MD, SANS), room), label)
+                v.system_symbol_styled("chevron", if it.open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2u8, .StyleInk, chevron)
+            }
+        }
+        if live || it.open {
+            let shown = if live { last_paragraph(text) } else { text }
+            // Selectable as a reply is: the row takes the presses over it.
+            let g = v.scope_id().child("text")
+            let picked = ""
+            v.row("text", ui.Box { style: if live { ui.StyleId.none() } else { appear(mut v) }, w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
+                v.rect("rail", ui.Box { style: rail, w: .Fixed { pt: 1.0 }, h: .Fill })
+                picked = flow(mut v, "body", [Span { text: shown }], Inks.plain_as(body, TEXT_MD, SANS), width - 17.0, sel.cut(g, 0), t.selection, url_msg)
+            }
+            select_input(mut v, sel, g, g, i, [g.child("body")], press)
+            selection_keys(mut v, sel, g, picked)
+        }
+    }
+}
+
+/// ⌘C and ⇧⌘C for what is selected in `group`, while it holds the keyboard.
+/// C and ⌘C on a block the keyboard is on (`owner`) with nothing selected: `msg` copies all of it.
+priv fn whole_keys(mut v: ui.View<Msg>, a: App, owner: ui.Id, move msg: Msg) {
+    if a.focus_bits != owner.bits || !a.sel.empty() { return }
+    v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods {}, msg.clone())
+    copy_key(mut v, move msg)
+}
+
+priv fn selection_keys(mut v: ui.View<Msg>, sel: Selection, group: ui.Id, picked: str) {
+    if !sel.focused || sel.group != group || picked.is_empty() { return }
+    copy_key(mut v, Msg.Copy { key: "", text: picked.clone() })
+    quote_key(mut v, Msg.Quote { text: picked.clone() })
+}
+
+/// A summary's text without Markdown's bold marks.
+pub fn plain(text: str) -> str { text.replace("**", "") }
+
+/// The last paragraph of `text`.
+pub fn last_paragraph(text: str) -> str {
+    let parts = text.trim().split("\n\n")
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        if !parts[i].trim().is_empty() { return parts[i].trim().clone() }
+    }
+    ""
+}
+
+/// What a tool line says on its right: how long it has run, or its output's lines and how
+/// long it took.
+pub fn tool_note(it: Item, now: i64) -> str {
+    if !it.done { return if it.started > 0 { elapsed(it.started, now) } else { "" } }
+    let parts: Vec<str> = []
+    let lines = it.output.trim().lines().len()
+    if lines == 1 { parts.push("1 line") } else if lines > 1 { parts.push("$lines lines") }
+    if it.ms >= 1000 { parts.push(duration(it.ms)) } else if it.ms >= 100 { parts.push("0.${it.ms / 100}s") }
+    std.text.join(parts, " · ")
+}
+
+/// A tool call is one quiet line ("Ran …"); a click opens the command and its output below it,
+/// selectable, the output with a copy button. While the model writes the command, it streams
+/// into the card; while it runs, the line counts its time.
+priv fn tool(mut v: ui.View<Msg>, a: App, it: Item, i: u64, fresh: bool, width: f32, slide: ui.StyleId, t: Theme) {
+    let now = a.now
+    let line = v.style(ui.Style {})
+    let verb = ink(mut v, TEXT_MD, SANS, if it.failed { t.destructive } else { t.muted })
+    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 }, ..card_surface(t) })
+    let code = ink(mut v, TEXT_SM, MONO, t.fg)
+    let out = ink(mut v, TEXT_SM, MONO, t.muted)
+    let faint = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let bad = ink(mut v, TEXT_SM, SANS_TABULAR, t.destructive)
+    let chevron = v.style(lit_ink(ui.Font {}, t.muted, t.fg))
+    let writing = it.detail.is_empty()
+    let command = if writing { partial_field(it.input, "command") } else { it.detail.clone() }
+    let about = if !it.text.trim().is_empty() { it.text.trim() } else if writing { partial_field(it.input, "description").trim() } else { "" }
+    // The model's words for the call in the sans face; without them the command itself, in mono.
+    let said = !about.is_empty()
+    let face = if said { ui.Font.sized(TEXT_MD, SANS) } else { ui.Font.sized(TEXT_SM, MONO) }
+    let label = v.style(lit_ink(face, t.muted, t.fg))
+    let word = if writing && !it.done { "Writing" } else if !it.done { "Running" } else if it.failed { "Failed" } else { "Ran" }
+    let lines = it.output.trim().lines()
+    let note = tool_note(it, now)
+    let exit = if it.exit > 0 { "exit ${it.exit}" } else { "" }
+    let small = ui.Font.sized(TEXT_SM, SANS_TABULAR)
+    let used = 14.0 + 6.0 + v.measure_text(word, ui.Font.sized(TEXT_MD, SANS)) + 6.0 + 18.0
+        + (if note.is_empty() { 0.0 } else { v.measure_text(note, small) + 6.0 })
+        + (if exit.is_empty() { 0.0 } else { v.measure_text(exit, small) + 6.0 })
+    let label_text = ellipsize(mut v, if said { about } else if !command.trim().is_empty() { command_label(command) } else { "a command…" }, face, width - used)
+    let shown_card = (it.open || !it.done || fresh) && !command.trim().is_empty()
+    v.col_ix(i, ui.Box { style: slide, w: .Fill, gap: 8.0 }) { mut v =>
+        v.row("line", ui.Box { style: line, w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            v.on_click(Msg.Toggle { ix: i })
+            let glyph = v.style(ui.Style { color: .Some(if it.failed { t.destructive } else { t.muted }) })
+            v.system_symbol_styled("icon", "terminal", 14.0, 12.0, 1u8, .StyleInk, glyph)
+            v.text("verb", word, verb)
+            v.text("label", label_text, label)
+            v.system_symbol_styled("chevron", if it.open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2u8, .StyleInk, chevron)
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            if !exit.is_empty() { v.text("exit", exit, bad) }
+            if !note.is_empty() { v.text("count", note, faint) }
+        }
+        if shown_card {
+            let shown = if lines.is_empty() { "" } else {
+                let from = if !it.open && lines.len() > OUTPUT_TAIL { lines.len() - OUTPUT_TAIL } else { 0 }
+                if from > 0 { std.text.join(lines.slice(from, lines.len()), "\n") } else { it.output.trim() }
+            }
+            // The command and its output select as a reply does; a very long output stays one
+            // plain block, for laying out every word of it each frame would cost too much.
+            let g = v.scope_id().child("card")
+            let room = width - 24.0 - HAIRLINE * 2.0
+            let picked = ""
+            // Opened by a click it fades in, dropping from its line; streamed in, it does not.
+            v.stack("card", ui.Box { style: if it.open { appear(mut v) } else { ui.StyleId.none() }, w: .Fill }) { mut v =>
+                v.col("body", ui.Box { style: card, w: .Fill, gap: 8.0 }) { mut v =>
+                    picked = flow(mut v, "command", [Span { text: "$ ${if it.open { command.clone() } else { command_preview(command) }}" }], Inks.plain_as(code, TEXT_SM, MONO), room, a.sel.cut(g, 0), t.selection, url_msg)
+                    if shown.len() > FLOW_MAX { v.text_box("output", shown, .Fill, .Hug, out) }
+                    else if !shown.is_empty() {
+                        let got = flow(mut v, "output", [Span { text: shown }], Inks.plain_as(out, TEXT_SM, MONO), room, a.sel.cut(g, 1), t.selection, url_msg)
+                        if !got.is_empty() {
+                            if !picked.is_empty() { picked.push("\n") }
+                            picked.push(got)
+                        }
+                    }
+                }
+                if it.open && it.done && !lines.is_empty() {
+                    let done = just_copied(a, "o$i")
+                    let keyed = a.focus_bits == v.scope_id().child("copy").child("button").bits
+                    let shy = v.style(ui.Style { opacity: if done || keyed { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+                    v.row("copy", ui.Box { style: shy, w: .Fill, justify: .End, pad: ui.Insets { top: 6.0, right: 6.0 } }) { mut v =>
+                        lit_button(mut v, "button", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy output" }, Msg.Copy { key: "o$i", text: it.output.trim() }, t)
+                    }
+                }
+            }
+            // Takes presses over the card, which also tracks the pointer, so its copy button shows.
+            select_input(mut v, a.sel, g, g, i, [g.child("body").child("command"), g.child("body").child("output")], press)
+            selection_keys(mut v, a.sel, g, picked)
+            whole_keys(mut v, a, g, Msg.Copy { key: "o$i", text: it.output.trim() })
+        }
+    }
+}
+
+/// The most of a command's output its card lays out as selectable text.
+pub const FLOW_MAX: u64 = 24000
+
+/// A running command as its card shows it: its last lines, the same while it streams in and
+/// while it runs, so the card never changes what it shows.
+pub fn command_preview(command: str) -> str {
+    let lines = command.trim_end().lines()
+    let n = lines.len()
+    if n <= COMMAND_LINES { return command.trim_end() }
+    std.text.join(lines.slice(n - COMMAND_LINES, n), "\n")
+}
+
+/// A command as its one line shows it: its first line without the `cd …&&`, `export …;` and
+/// `NAME=…;` set-up in front; a script fed on stdin reads as its program and length.
+pub fn command_label(command: str) -> str {
+    let lines = command.trim().lines()
+    if lines.is_empty() { return "" }
+    let line = lines[0].trim()
+    loop {
+        let setup = line.starts_with("cd ") || line.starts_with("export ") || assigns(line)
+        if !setup { break }
+        let amp = line.find("&&") ?? line.len()
+        let semi = line.find(";") ?? line.len()
+        let at = if amp < semi { amp } else { semi }
+        if at >= line.len() { break }
+        let rest = line[at + (if at == amp { 2 } else { 1 })..line.len()].trim()
+        if rest.is_empty() { break }
+        line = rest
+    }
+    if line.contains("<<") && lines.len() > 2 {
+        let head = line[0..(line.find("<<") ?? line.len())].trim()
+        let program = if head.ends_with(" -") { head[0..head.len() - 2].trim() } else { head }
+        return "${program} script · ${lines.len() - 2} lines"
+    }
+    line
+}
+
+/// Whether `line` starts by setting a shell variable (`NAME=value`).
+priv fn assigns(line: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() && (line.byte(i) == '_' || (line.byte(i) >= 'A' && line.byte(i) <= 'Z') || (line.byte(i) >= 'a' && line.byte(i) <= 'z') || (i > 0 && line.byte(i) >= '0' && line.byte(i) <= '9')) { i += 1 }
+    i > 0 && i < line.len() && line.byte(i) == '='
+}
+
+/// Lines of a running command its card shows.
+pub const COMMAND_LINES: u64 = 4
+
+/// The round button that brings the transcript back to its newest message. It sits at the
+/// transcript's foot on a band of the card's own color, faded in at its top, so it never lies
+/// over a line being read.
+priv fn jump(mut v: ui.View<Msg>, w: f32, t: Theme) {
+    let button = v.style(ui.Style {
+        bg: .Some(t.input),
+        border: .Some(t.hairline_hover),
+        border_w: HAIRLINE,
+    })
+    let fill = v.style(chip_surface(t, true, false))
+    let calm = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), inherit_hover: true })
+    let lit = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+    let solid = v.style(ui.Style { bg: .Some(t.body) })
+    v.col("jump", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        v.col("band", ui.Box { w: .Fill }) { mut v =>
+            fade_edge(mut v, "fade", w, FADE_H, t.body, false)
+            // Centered to the whole point, so its cells stay sharp.
+            v.col("solid", ui.Box { style: solid, w: .Fill, h: .Fixed { pt: JUMP_BAND }, align: .Start, justify: .Center, pad: ui.Insets { left: std.f32.floor((w - 30.0) / 2.0) } }) { mut v =>
+                v.row("button", ui.Box { style: button, w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(HAIRLINE) }) { mut v =>
+                    notch_marks(mut v, t.body, t.hairline_hover)
+                    v.row("lit", ui.Box { style: fill, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.on_click(Msg.Jump)
+                        v.describe(0u8, "Jump to latest")
+                        v.stack("icon", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                            bitmap_styled(mut v, "calm", GLYPH_DOWN, t.muted, calm)
+                            bitmap_styled(mut v, "lit", GLYPH_DOWN, t.fg, lit)
+                        }
+                    }
+                }
+                drop_shadow(mut v, "shadow", 30.0, t.shadow)
+            }
+        }
+    }
+}
+
+/// Height of the band under the jump button, below its fade.
+pub const JUMP_BAND: f32 = 38.0
+
+/// Lines of a running tool's output tailed under its line.
+pub const OUTPUT_TAIL: u64 = 6

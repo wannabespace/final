@@ -29,7 +29,7 @@ public enum Agent: String, CaseIterable, Sendable {
     }
 
     /// The SF Symbol name the Mac's `pixel_mark` draws as this agent's bitmap.
-    /// The agent's own sign-in, run in a terminal on the machine (rpc.blood's `Agent.login`).
+    /// The agent's own sign-in, run in a terminal on the machine (server/rpc.blood's `Agent.login`).
     public var login: String {
         switch self {
         case .claude: "claude auth login"
@@ -88,7 +88,7 @@ private func seriesLabel(_ m: String) -> String {
     return out
 }
 
-/// A model the list offers (chat.blood's `Model`): its series (what a pick keeps), its name now,
+/// A model the list offers (server/chat.blood's `Model`): its series (what a pick keeps), its name now,
 /// what it is for, whether it waits under "Older models", and its reasoning levels.
 public struct Model: Equatable, Sendable, Identifiable {
     public var series: String

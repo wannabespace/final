@@ -1,0 +1,146 @@
+namespace final
+
+/// A bot the window saw on a machine: its folder's address, id, name and seed, and when its
+/// window last saw it (wall ns).
+@derive(Eq, Show)
+pub struct FarBot { place: str, id: str, name: str, seed: u64, at: i64 = 0 }
+
+/// The machine a folder is on as the bot list names it: its own name, or "This Mac".
+pub fn machine_name(place: str) -> str { if remote_of(place) is .Some(r) { r.name() } else { "This Mac" } }
+
+/// The SF Symbol of a folder's machine: its provider's, or a laptop for this Mac.
+pub fn machine_symbol(place: str) -> str { if remote_of(place) is .Some(r) { provider_of(r).symbol() } else { "laptopcomputer" } }
+
+/// The machine part of an address: `ssh://box` for `ssh://box/w`, "" for this Mac's folders.
+pub fn machine_of(place: str) -> str { if remote_of(place) is .Some(r) { r.at("") } else { "" } }
+
+/// The `~/.final/bots` file: one bot a line, its folder, id, seed, when last seen and name.
+pub fn far_text(list: Vec<FarBot>) -> str {
+    let out = ""
+    for b in list { out.push("${b.place}\t${b.id}\t${b.seed}\t${b.at}\t${b.name}\n") }
+    out
+}
+
+pub fn parse_far(text: str) -> Vec<FarBot> {
+    let out: Vec<FarBot> = []
+    for line in text.lines() {
+        let f = fields(line, 5)
+        if f.len() < 5 || f[1].is_empty() { continue }
+        out.push(FarBot { place: f[0].clone(), id: f[1].clone(), seed: f[2].parse_u64() ?? 0, at: f[3].parse_i64() ?? 0, name: f[4].clone() })
+    }
+    out
+}
+
+/// The window's bots (started ones: a new bot's is only the window's) in place of what the file
+/// had for the window's machine, the other machines' kept. Changed or not.
+pub fn App.note_bots(mut s: App) -> bool {
+    let here = machine_of(s.cwd)
+    let list: Vec<FarBot> = []
+    for b in s.far_bots { if machine_of(b.place) != here { list.push(b.clone()) } }
+    for c in s.chats {
+        if c.bot.is_empty() || c.items.is_empty() || c.archived { continue }
+        let old = s.far_bots.filter(|b| b.id == c.id && machine_of(b.place) == here)
+        list.push(FarBot { place: c.cwd.clone(), id: c.id.clone(), name: c.bot.clone(), seed: c.seed, at: if old.is_empty() { s.now } else { old[0].at } })
+    }
+    let same = list.len() == s.far_bots.len() && far_text(list) == far_text(s.far_bots)
+    s.far_bots = list
+    !same
+}
+
+/// The bots the list names from other machines than the window's.
+pub fn App.far(s: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let here = machine_of(s.cwd)
+    for i in 0..s.far_bots.len() { if machine_of(s.far_bots[i].place) != here { out.push(i) } }
+    out
+}
+
+/// The window's bots, in the order they were made: started ones and a new one being made.
+pub fn App.bots(s: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.chats.len() {
+        let c = s.chats[i]
+        if c.bot.is_empty() || c.archived { continue }
+        if c.items.is_empty() && !c.busy && i != s.current { continue }
+        out.push(i)
+    }
+    out
+}
+
+/// The chats chat `id` started, oldest first.
+pub fn App.kids(s: App, id: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if id.is_empty() { return out }
+    for i in 0..s.chats.len() { if s.chats[i].parent == id { out.push(i) } }
+    out
+}
+
+/// Whether chat `i` is in the plain chat list: not a bot, and not started by one (those show
+/// under their bot).
+pub fn App.plain(s: App, i: u64) -> bool {
+    if !s.chats[i].bot.is_empty() { return false }
+    let p = s.chats[i].parent
+    if p.is_empty() { return true }
+    !s.chats.any(|c| c.id == p && !c.bot.is_empty())
+}
+
+/// What the chats chat `i` started have used, all together.
+pub fn App.spent(s: App, i: u64) -> Meter {
+    let m = Meter {}
+    for k in s.kids(s.chats[i].id) { m.add(s.chats[k].meter) }
+    m
+}
+
+/// A bot's state at a glance.
+@derive(Copy, Eq, Show)
+pub enum BotState { Idle, Working, Waiting, NeedsYou, Failed }
+
+/// Bot `i`'s state and how many of the chats it started are working.
+pub fn App.bot_state(s: App, i: u64) -> (BotState, u64) {
+    let working: u64 = 0
+    for k in s.kids(s.chats[i].id) { if s.chats[k].busy { working += 1 } }
+    let st = match s.chats[i].status() {
+        Status.Working => BotState.Working,
+        Status.Failed => BotState.Failed,
+        _ => if working > 0 { BotState.Waiting } else if s.chats[i].unread { BotState.NeedsYou } else { BotState.Idle },
+    }
+    (st, working)
+}
+
+/// A bot's state in words, as its row and header say it.
+pub fn bot_words(st: BotState, working: u64) -> str {
+    match st {
+        BotState.Working => if working > 0 { "Working · $working ${if working == 1 { "agent" } else { "agents" }}" } else { "Working" },
+        BotState.Waiting => "Waiting on $working ${if working == 1 { "agent" } else { "agents" }}",
+        BotState.NeedsYou => "Needs you",
+        BotState.Failed => "Failed",
+        BotState.Idle => "Idle",
+    }
+}
+
+/// Starts a new bot drawn from `seed`, named from it, in the window's folder, and opens it: the
+/// trailing empty chat becomes it.
+pub fn App.new_bot(mut s: App, seed: u64) {
+    let last = s.chats.len() - 1
+    if !s.chats[last].blank() { s.chats.push(s.fresh()) }
+    let c = s.chats.len() - 1
+    s.chats[c].bot = sprite_name(seed)
+    s.chats[c].seed = seed
+    s.chats[c].cwd = s.cwd.clone()
+    s.bot_notes = Editor {}
+    s.bot_name = sprite_name(seed)
+    s.current = c
+    s.transcript = Scrolled { follow: true }
+    s.landing = LANDING
+}
+
+/// A new avatar for bot `i`; one not started yet takes the new seed's name too, unless it was
+/// named by hand. A started bot's server keeps it.
+pub fn App.shuffle(mut s: App, i: u64, seed: u64) {
+    if i >= s.chats.len() || s.chats[i].bot.is_empty() { return }
+    let fresh = s.chats[i].items.is_empty() && !s.chats[i].busy
+    if fresh && s.chats[i].bot == sprite_name(s.chats[i].seed) { s.chats[i].bot = sprite_name(seed) }
+    if fresh && i == s.current && s.bot_name == sprite_name(s.chats[i].seed) { s.bot_name = sprite_name(seed) }
+    s.chats[i].seed = seed
+    if !fresh { s.outbox.push("${records("bot\t${s.chats[i].id}\t${path_there(s.chats[i].cwd)}", [s.chats[i].bot.clone(), "$seed"])}\n") }
+}

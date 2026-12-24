@@ -21,7 +21,9 @@ tree=$(mktemp -d)
 trap 'rm -rf "$tree"' EXIT
 mkdir -p "$tree/lib" "$root/servers"
 cp "$root"/headless/*.blood "$root"/headless/vision.c "$tree"
-for f in chat claude rpc memory procs server agent attach remote vision; do cp "$root/$f.blood" "$tree"; done
+for f in "$root"/server/*.blood; do
+    case $f in *_tests.blood) ;; *) cp "$f" "$tree" ;; esac
+done
 cp "$root/lib/editor.blood" "$tree/lib"
 if ! command -v ld.lld >/dev/null; then
     lld=$(find "$HOME/.rustup/toolchains" -path '*gcc-ld/ld.lld' 2>/dev/null | head -1)

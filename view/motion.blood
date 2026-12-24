@@ -1,0 +1,224 @@
+namespace final
+
+/// A micro-interaction playing: what it answers (`key`: "send", "settle:<chat>", "gauge", ...),
+/// when it began (wall ns), what was there before it (`from`: a mark's name, a gauge's cells), how
+/// many steps it plays and how long it lasts (a settled mark outlasts its steps).
+@derive(Eq, Show)
+pub struct Beat { key: str, at: i64, from: str = "", steps: u64, life: i64 }
+
+/// Starts beat `key` now, from its first step again if it plays: `steps` of `STEP`, kept `life`
+/// (at least its steps).
+pub fn App.strike(mut a: App, key: str, from: str, steps: u64, life: i64) {
+    a.beats = a.beats.filter(|b| b.key != key)
+    a.beats.push(Beat { key: key.clone(), at: a.now, from: from.clone(), steps, life: std.num.max(life, steps.to_i64() * STEP) })
+}
+
+/// Beat `key` while it plays: the step it is on (0 up to its steps; its steps while it holds) and
+/// what was there before it. None once it has played, and always under Reduce Motion, which shows
+/// the end state.
+pub fn App.beat(a: App, key: str) -> Option<(u64, str)> {
+    if a.still { return .None }
+    for b in a.beats {
+        if b.key != key { continue }
+        let gone = a.now - b.at
+        if gone < 0 || gone >= b.life { return .None }
+        return .Some((std.num.min((gone / STEP).to_u64(), b.steps), b.from.clone()))
+    }
+    .None
+}
+
+/// A number that moves whenever a beat's step does, or a held mark comes or goes: the window
+/// draws again only when it changes.
+pub fn App.beat_phase(a: App, now: i64) -> u64 {
+    let h = mix(14695981039346656037, if now - a.copied_at < COPIED_FOR { 1 } else { 0 })
+    for b in a.beats {
+        let gone = now - b.at
+        h = mix(h, if gone >= b.life { 1000 } else { std.num.min((std.num.max(gone, 0) / STEP).to_u64(), b.steps) })
+    }
+    h
+}
+
+
+/// What the window showed of what the beats answer, as `App.notice` last saw it: the chat, its
+/// send button's mark, its gauge's cells, its meter, its model, the archived chats, its messages,
+/// the chats working, the Changes view's files, the chat whose sun last rose, the beats' phase.
+@derive(Eq, Show)
+pub struct Noticed {
+    chat: str = "",
+    send: str = "",
+    cells: u64 = 0,
+    meter: str = "",
+    model: str = "",
+    queued: str = "",
+    stored: u64 = 0,
+    users: u64 = 0,
+    working: Vec<str> = [],
+    diffs_for: str = "",
+    diffs_gen: u64 = 0,
+    files: Vec<str> = [],
+    note: str = "",
+    dawned: str = "",
+    phase: u64 = 0,
+}
+
+/// The send button's mark for chat `s`: Stop while it works with nothing to send, else Send.
+pub fn send_mark(s: Chat) -> str { if s.busy && !s.drafted() { "stop.fill" } else { "arrow.up" } }
+
+/// How many of the meter's gauge cells are on for chat `s`.
+pub fn meter_cells(s: Chat) -> u64 {
+    if s.meter.window == 0 { return 0 }
+    gauge_on(s.meter.context.to_f64().to_f32() / s.meter.window.to_f64().to_f32(), (METER_GAUGE_W / FIELD_CELL).to_f64().to_u64())
+}
+
+/// The micro-interactions' triggers, in one place: what changed since the window last looked
+/// starts its beat (a change that comes with opening another chat starts none: switching is
+/// instant), and the beats that have played go. True when the window should draw again: a beat
+/// began or its step moved.
+pub fn App.notice(mut a: App, now: i64) -> bool {
+    a.now = now
+    let s = a.chats[a.current].clone()
+    let was = a.noticed.clone()
+    let same = was.chat == s.id
+    let send = send_mark(s)
+    if same && send != was.send { a.strike("send", was.send, MORPH_STEPS, 0) }
+    let cells = meter_cells(s)
+    // A new value mid-fill fills on from the cells showing, not from the old value.
+    let showing = if a.beat("gauge") is .Some((k, from)) { fill_at(from.parse_u64() ?? was.cells, was.cells, k) } else { was.cells }
+    if same && cells != was.cells { a.strike("gauge", "${showing}", FILL_STEPS, 0) }
+    // The meter's totals come in as a turn ends: they rise into place.
+    let meter = if s.busy { "" } else { s.meter.line() }
+    if same && !meter.is_empty() && meter != was.meter { a.strike("meter", "", ROLL_STEPS, 0) }
+    let model = a.model_name(a.current)
+    if same && model != was.model { a.strike("model", "", ROLL_STEPS, 0) }
+    // The last message waiting over the composer goes out: its card folds shut with it in.
+    let queued = if s.queue.is_empty() { "" } else if s.queue[0].text.is_empty() { "Image" } else { s.queue[0].text.clone() }
+    if same && queued.is_empty() && !was.queued.is_empty() { a.strike("unqueued", was.queued, 5, ROOM_NS) }
+    let stored: u64 = 0
+    for c in a.chats { if c.archived && !c.items.is_empty() { stored += 1 } }
+    if same && stored != was.stored { a.strike("shelf", "", ROLL_STEPS, 0) }
+    // A message the server has just shown in the chat lands, from the composer.
+    let users: u64 = 0
+    let last: u64 = 0
+    for k in 0..s.items.len() { if s.items[k].kind == Kind.User { users += 1; last = k } }
+    if same && users > was.users && !a.replaying { a.strike("landed", "$last", 2, ROOM_NS) }
+    // A chat that stops working settles into its mark; one finished in view holds a check.
+    let working: Vec<str> = []
+    for c in a.chats {
+        // A bot works while the chats it started do, and settles once the last of them ends.
+        if c.busy || (!c.bot.is_empty() && a.chats.any(|k| k.parent == c.id && k.busy)) { working.push(c.id.clone()); continue }
+        if !was.working.contains(c.id) { continue }
+        let seen = c.status() == Status.Idle || c.status() == Status.Draft
+        a.strike("settle:${c.id}", "", MORPH_STEPS, if seen { HOLD } else { 0 })
+    }
+    // The Changes view's counts, and the files whose counts moved, after a new diff of the same folder.
+    let files: Vec<str> = []
+    let plus: u64 = 0
+    let minus: u64 = 0
+    for f in a.diffs {
+        files.push("${f.path}\t${diff_counts(f)}")
+        plus += f.added
+        minus += f.removed
+    }
+    let note = files_note(a.diffs.len(), plus, minus)
+    if a.diffs_gen != was.diffs_gen && a.diffs_for == was.diffs_for && a.review_shown() {
+        if note != was.note { a.strike("changes", "", ROLL_STEPS, 0) }
+        for k in 0..files.len() { if !was.files.contains(files[k]) && files.len() <= REVIEW_ROLLS { a.strike("file:${a.diffs[k].path}", "", ROLL_STEPS, 0) } }
+    }
+    a.beats = a.beats.filter(|b| now - b.at < b.life + STEP)
+    let phase = a.beat_phase(now)
+    let moved = phase != was.phase
+    a.noticed = Noticed { chat: s.id.clone(), send, cells, meter, model, queued, stored, users, working, diffs_for: a.diffs_for.clone(), diffs_gen: a.diffs_gen, files, note, dawned: was.dawned, phase }
+    moved
+}
+
+/// A gauge's cells at step `k` of its fill from `from` to `to`: a cell a step while that takes
+/// `FILL_STEPS` or fewer, evenly in `FILL_STEPS` past that.
+pub fn fill_at(from: u64, to: u64, k: u64) -> u64 {
+    let d = if to > from { to - from } else { from - to }
+    let n = std.num.min(d, FILL_STEPS)
+    if n == 0 || k + 1 >= n { return to }
+    let moved = d * (k + 1) / n
+    if to > from { from + moved } else { from - moved }
+}
+
+/// The most files a new diff rolls the counts of: past that it is a new folder's worth, not a turn's.
+pub const REVIEW_ROLLS: u64 = 40
+
+/// The first launch (`HELLO_STEPS`), once per install (`~/.final/seen`): the window prints itself
+/// top to bottom through a dithered curtain, the empty chat's sun rises over its horizon, its title
+/// sets in from the left and the composer comes down onto its shadow. Nothing waits for it: the
+/// window takes keys and clicks all the while, and any of them ends it. Each part runs over its
+/// steps of the beat: `(first step, steps)`.
+pub const HELLO_CURTAIN: (u64, u64) = (0, 12)
+pub const HELLO_SUN: (u64, u64) = (6, 10)
+pub const HELLO_TITLE: (u64, u64) = (12, 8)
+pub const HELLO_LAND: (u64, u64) = (19, 4)
+
+/// How high over its place the composer waits on the first launch before it lands.
+pub const LAND_LIFT: f32 = 12.0
+
+/// How far part `at` of the first launch is at its step `k`: 0 before it, 1 once done.
+pub fn hello_part(k: u64, at: (u64, u64)) -> f32 {
+    let (from, n) = at
+    if k < from { return 0.0 }
+    std.f32.min(1.0, (k - from + 1).to_f32() / n.to_f32())
+}
+
+/// How far each part of the first launch is now: all done when it is not playing.
+priv fn hello(a: App, at: (u64, u64)) -> f32 { if a.beat("hello") is .Some((k, _)) { hello_part(k, at) } else { 1.0 } }
+
+/// A new chat's sun rises once (`DAWN_STEPS`): when it is opened with ⌘N or New chat, not when
+/// it is come back to.
+pub fn App.dawn(mut a: App) {
+    let s = a.chats[a.current]
+    if !s.items.is_empty() || s.busy || a.noticed.dawned == s.id { return }
+    a.noticed.dawned = s.id.clone()
+    a.strike("dawn", s.id.clone(), DAWN_STEPS, 0)
+}
+
+/// The style of a box in the transcript that fades in where it opens (on `ui`'s own fade),
+/// without rising: a rise moves on the geometry spring, twice as long, and
+/// what is under it has already landed. Put it on the outermost box that is new: `ui` fades
+/// nothing whose parent is new too. Not on a box with a field that takes the keyboard as it
+/// opens: one clear on its first frame loses that focus.
+priv fn appear(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { fade_enter: true }) }
+
+/// The style of a message just sent, the newest in the chat (never in a turn's memo): it fades in
+/// the same way, rising `LAND_DY` from where the composer is, so it reads as the same words moving up.
+priv fn land(mut v: ui.View<Msg>, dy: f32) -> ui.StyleId { v.style(ui.Style { fade_enter: true, enter_dy: dy }) }
+
+/// How far under its place a message just sent starts.
+pub const LAND_DY: f32 = SPACE_3
+
+/// The style of a slot that grows and shrinks to make room (`View.spring_size`), on `ROOM`.
+priv fn room(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { transition: .Curve(ROOM) }) }
+
+/// The house motion, in one place (the Motion section of the final-ui skill says where each
+/// goes). A box the user opened in the transcript fades in on `ui`'s own fade (200 ms, no bounce:
+/// `appear`); a slot that makes room grows and shrinks on `ROOM`, a spring without bounce, so it
+/// starts fast and settles as an ease-out (the Changes view's, the cards' over the composer).
+/// What goes, goes at once, and so do lists, typing, sending, streaming and the keyboard's
+/// moves. Reduce Motion keeps the fades and drops the slots' travel.
+pub const ROOM: ui.motion.Spring = ui.motion.Spring { duration: 0.22, bounce: 0.0 }
+
+/// `ROOM` in nanoseconds: how long a beat that rides it (a row or a card folding shut) lives.
+pub const ROOM_NS: i64 = 220000000
+
+/// Stepped motion, the pixel way: the micro-interactions answer a click or a change of state in a
+/// few discrete frames `STEP` apart (25 a second; the spinner steps at 10), dither and whole cells
+/// carrying what a fade or a scale would. Each is a `Beat` (`App.beats`): what it answers, when it
+/// began and what was there before. `App.notice` starts the ones a change of state calls for, and
+/// the window draws again only when a beat's step moves, and never once they have played. Reduce
+/// Motion shows each one's end at once. A settled mark (a copy's check, a finished chat's) stays
+/// `HOLD`. The steps each one takes are beside its name: `MORPH_STEPS` for a mark becoming another
+/// (send and stop, a status settling), `ROLL_STEPS` for a number or a label rising into place,
+/// `FILL_STEPS` at most for a gauge filling cell by cell, `DAWN_STEPS` for the empty chat's sun,
+/// `HELLO_STEPS` for the first launch.
+pub const STEP: i64 = 40000000
+pub const HOLD: i64 = 1500000000
+pub const MORPH_STEPS: u64 = 3
+pub const ROLL_STEPS: u64 = 3
+pub const FILL_STEPS: u64 = 4
+pub const DAWN_STEPS: u64 = 4
+pub const HELLO_STEPS: u64 = 30
+pub const DOCK_STEPS: u64 = 6

@@ -1,7 +1,7 @@
 import Foundation
 
 /// A folder on another machine, written where a folder's path goes, as the Mac writes it
-/// (remote.blood): `ssh://[user@]host[:port]/path`. The phone has no folders of its own, so every
+/// (server/remote.blood): `ssh://[user@]host[:port]/path`. The phone has no folders of its own, so every
 /// project it opens is one of these.
 public struct Remote: Equatable, Hashable, Sendable, Codable {
     public var via: String
@@ -79,7 +79,7 @@ public func digits<S: StringProtocol>(_ s: S) -> Bool { !s.isEmpty && s.allSatis
 /// `s` as one word of a shell command.
 public func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
-/// What is typed for a machine (remote.blood's `typed_of`): `[user@]host[:port][:/path]`, an
+/// What is typed for a machine (server/remote.blood's `typed_of`): `[user@]host[:port][:/path]`, an
 /// address, or an `ssh` command line, with what of the command line the phone cannot pass on.
 public struct Typed: Equatable, Sendable {
     public var place = ""
@@ -195,7 +195,7 @@ public enum Script {
     /// The folders the server has chats in, most recently written first: each log's first line.
     public static let projects = #"cd "$HOME/.final/logs" 2>/dev/null || exit 0; ls -t | while IFS= read -r f; do case "$f" in *.log) head -n 1 "$f"; printf '\n' ;; esac; done"#
 
-    /// The diff of `$1` against HEAD, then each untracked file against /dev/null (main.blood's `DIFF_SCRIPT`).
+    /// The diff of `$1` against HEAD, then each untracked file against /dev/null (folder.blood's `DIFF_SCRIPT`).
     public static let diff = #"""
     exec </dev/null 2>/dev/null
     cd "$1" || exit 0
@@ -209,7 +209,7 @@ public enum Script {
 
     public static let untracked = "\nfinal-untracked\n"
 
-    /// The files of `$1` for the @ list (main.blood's `LIST_SCRIPT`).
+    /// The files of `$1` for the @ list (folder.blood's `LIST_SCRIPT`).
     public static let files = #"cd "$1" || exit 0; if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard; else find . -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null; fi | head -20000"#
 
     /// The folder's branch, its changes in short, its local branches and its worktrees (`SCAN_SCRIPT`).
