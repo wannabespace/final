@@ -1,0 +1,22 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+The first release of Final, a native Mac chat client for CLI coding agents.
+
+- Chats with Claude Code, Codex, Antigravity and Grok, each on the agent its model belongs to, read
+  the same way: replies, the shell commands the model ran and their output, its thoughts.
+- Freehand: the model gets one shell, its own memory and a meter of context, tokens, cost and time
+  after every turn; nothing else is turned on in the agents.
+- A server that keeps every chat and goes on with a turn while no window is open.
+- The sidebar: chats grouped by day or model and sorted by last activity or creation, rename,
+  archive with a way back, search through what the chats say.
+- The composer: queued messages, pasted images and long text as chips, files of the folder with @,
+  quoting the transcript, the model list with reasoning levels.
+- The Changes view: what the agent changed in the folder, as a diff to review.
+- Other machines: folders on SSH hosts, Tailscale devices, OrbStack machines and Boat sandboxes,
+  each with its own Final server, which Final puts there.
+- Failures said inline with what to do: sign in, retry, open Terminal.
+- Final's own look: paper and ink on a pixel grid, dithering where a value lies between two inks,
+  a one-time first launch, and the Flag F mark as the app icon.
+- Final.app for Apple silicon, built by `release/build.sh` into a zip and a DMG.
