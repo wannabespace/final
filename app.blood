@@ -192,6 +192,8 @@ pub struct App {
     /// remove when clean, for the window loop.
     switch: Option<str> = .None,
     browsing: bool = false,
+    /// The composer's plus was pressed: the main loop shows the Open panel for files to attach.
+    attaching: bool = false,
     pruning: Option<str> = .None,
     /// Set by Send in a new worktree chat until the window has made the worktree.
     making_tree: bool = false,
@@ -330,20 +332,22 @@ pub fn App.place(mut s: App, path: str) {
 /// what a new one does, else the folder's branch and its changes.
 pub fn App.place_label(s: App) -> str {
     let c = s.chats[s.current]
-    if c.cwd != s.cwd { return if s.tree(c.cwd) is .Some(t) { branch_note(t.branch, t.changes) } else { c.branch() } }
-    let fresh = c.items.is_empty() && !c.busy
+    if c.cwd != s.cwd { return if s.tree(c.cwd) is .Some(t) { t.branch.clone() } else { c.branch() } }
+    // A bot works in its folder (it makes worktrees for what it starts).
+    let fresh = c.items.is_empty() && !c.busy && c.bot.is_empty()
     if fresh && s.worktree && s.born { return if s.base.is_empty() { "New worktree" } else { "New worktree from ${s.base}" } }
-    if s.branch.is_empty() { "Local" } else { branch_note(s.branch, s.changes) }
+    if s.branch.is_empty() { "Local" } else { s.branch.clone() }
 }
 
-/// A branch and its uncommitted changes in short: "main · 3 files", or the branch alone when clean.
-pub fn branch_note(branch: str, changes: str) -> str {
-    if changes.is_empty() { return branch.clone() }
-    // "3 files +12 −4": the files are enough on a chip.
-    let cut = changes.len()
-    for mark in [" +", " −"] { cut = std.num.min(cut, try { changes.find(mark)? } catch { std.NotFound {} => cut }) }
-    "${branch} · ${changes[0..cut]}"
+/// What is uncommitted where the current chat works ("3 files +12 −4", "" when clean or not yet
+/// made), for the changes mark beside the place chip.
+pub fn App.place_changes(s: App) -> str {
+    let c = s.chats[s.current]
+    if c.cwd != s.cwd { return if s.tree(c.cwd) is .Some(t) { t.changes.clone() } else { "" } }
+    if c.items.is_empty() && !c.busy && c.bot.is_empty() && s.worktree && s.born { return "" }
+    s.changes.clone()
 }
+
 
 /// A row of the place list: its name, what picking it does, the place it sets (as `App.place`
 /// takes it), whether it is the chat's, and whether it can be picked.
@@ -1277,6 +1281,8 @@ pub fn App.send_in(mut s: App, c: u64) {
         s.outbox.push("${records("bot\t${s.chats[c].id}\t${path_there(s.chats[c].cwd)}", [s.chats[c].bot.trim(), "${s.chats[c].seed}", s.bot_notes.trim()])}\n")
         s.bot_notes = ""
     }
+    // The first message of the chat in view sends its centered composer down to its place.
+    if c == s.current && s.chats[c].items.is_empty() && !s.chats[c].busy { s.strike("dock", s.chats[c].id.clone(), DOCK_STEPS, 0) }
     // A new chat set to a worktree gets one first; the window loop makes it and sends again.
     if s.chats[c].items.is_empty() && s.chats[c].bot.is_empty() && s.worktree && s.born && !s.repo.is_empty() && s.chats[c].cwd == s.cwd {
         s.making_tree = true
@@ -1576,6 +1582,58 @@ pub fn App.step_level(mut s: App, back: bool) {
     s.level_set = true
 }
 
+/// Enter with a backslash just before the caret and nothing selected: the backslash becomes a
+/// line break instead of the message going, as in Claude Code. True when it did.
+pub fn Editor.break_line(mut e: Editor) -> bool {
+    let (a, b) = e.span()
+    if a != b || a == 0 || e.text.byte(a - 1) != '\\' { return false }
+    e.replace(a - 1, a, "\n")
+    true
+}
+
+/// The models ⌥⌘↑ and ⌥⌘↓ step through, in the model list's order: each agent's newest ones,
+/// only the chat's own agent's once it has started.
+pub fn App.cycle_models(s: App) -> Vec<Model> {
+    let only = s.chat_agent(s.current)
+    let list: Vec<Model> = []
+    for a in AGENTS {
+        if only is .Some(b) && a != b { continue }
+        for m in s.models { if agent_of(m.series) == a && !m.older { list.push(m.clone()) } }
+    }
+    list
+}
+
+/// ⌥⌘↑ / ⌥⌘↓: the model before or after the chat's, picked in place at the chat's reasoning
+/// level when it has that level; past either end it goes round.
+pub fn App.cycle_model(mut s: App, up: bool) {
+    let list = s.cycle_models()
+    if list.is_empty() { return }
+    let (series, level) = split_level(s.chats[s.current].pick)
+    let k = list.len()
+    for j in 0..list.len() { if list[j].series == series { k = j } }
+    let n = list.len()
+    let next = if k == n { if up { n - 1 } else { 0 } } else if up { (k + n - 1) % n } else { (k + 1) % n }
+    let m = list[next].clone()
+    let keep = !level.is_empty() && m.levels.any(|l| l == level)
+    s.pick_model(if keep { "${m.series}@$level" } else { m.series.clone() })
+}
+
+/// ⌥⌘← / ⌥⌘→: the chat's model at the reasoning level below or above its own (its agent's
+/// default below the lowest), in place; at either end it stays.
+pub fn App.cycle_level(mut s: App, back: bool) {
+    let c = s.current
+    let (picked, level) = split_level(s.chats[c].pick)
+    let series = if picked.is_empty() { s.chats[c].model.clone() } else { picked }
+    let all: Vec<str> = [""]
+    for m in s.models { if m.series == series && !m.series.is_empty() { for l in m.levels { all.push(l.clone()) } } }
+    if all.len() < 2 { return }
+    let k: u64 = 0
+    for j in 0..all.len() { if all[j] == level { k = j } }
+    let to = if back { if k == 0 { 0 } else { k - 1 } } else { std.num.min(k + 1, all.len() - 1) }
+    if to == k { return }
+    s.pick_model(if all[to].is_empty() { series } else { "$series@${all[to]}" })
+}
+
 /// Takes row `ix` of the model list (with "" `level` the one it shows): a model is picked at that
 /// level and the list closes; an Older row shows its group's older models or hides them.
 pub fn App.take_model(mut s: App, ix: u64, level: Option<str>) {
@@ -1603,7 +1661,7 @@ pub fn App.archive(mut s: App, ix: u64) {
     s.outbox.push("archive\t${s.chats[ix].id}\n")
     s.chats[ix].archived = true
     // Its row folds shut over `ROOM` (view.blood) rather than go at once.
-    s.strike("gone:${s.chats[ix].id}", "", 5, 300000000)
+    s.strike("gone:${s.chats[ix].id}", "", 5, ROOM_NS)
     // A worktree of the folder no other chat works in (or is set to, not started yet) goes too,
     // when nothing in it is left uncommitted. The window's own folder never does.
     let cwd = s.chats[ix].cwd.clone()
