@@ -464,6 +464,25 @@ int32_t final_window_png(const uint8_t *src, uint64_t slen, const uint8_t *dst, 
     }
 }
 
+// Shows the Open panel for files to attach and writes the ones chosen to `path`, a line
+// each; 1 when any were.
+int32_t final_window_choose_files(const uint8_t *path, uint64_t len) {
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!p) return 0;
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = YES;
+        panel.allowsMultipleSelection = YES;
+        panel.prompt = @"Attach";
+        panel.message = @"Images attach to the message; any other file goes in as its path";
+        if ([panel runModal] != NSModalResponseOK || panel.URLs.count == 0) return 0;
+        NSMutableArray *lines = [NSMutableArray array];
+        for (NSURL *u in panel.URLs) [lines addObject:u.path];
+        return [[lines componentsJoinedByString:@"\n"] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
+    }
+}
+
 // Shows the Open Folder panel and writes the folder chosen to `path`; 1 when one was.
 int32_t final_window_choose_folder(const uint8_t *path, uint64_t len) {
     @autoreleasepool {
