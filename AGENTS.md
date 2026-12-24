@@ -1,0 +1,42 @@
+# AGENTS.md
+
+Everything in this repo is written in English: code, comments, UI text, docs, commit messages.
+
+## What matters most: Freehand and simplicity
+
+This project is a native chat client for CLI coding agents: Claude Code (stream-json, `claude.blood`), and Codex, Antigravity and Grok (their JSON-RPC protocols on stdio, `rpc.blood`, which turns them into Claude Code's lines so the chat reads every agent the same way). A chat runs on the agent its model belongs to, picked in the model list, and keeps it once started. It is written in [Blood](https://github.com/anomalyco/blood) with its `ui` package (read the Blood skill before writing `.blood` code). Every decision follows two principles.
+
+### 1. Freehand (Microsoft Research)
+
+https://github.com/microsoft/FreeHand
+
+Freehand's rule: **give the model a shell, its own memory and a meter, and let it decide everything else.**
+
+- One tool: a shell (`Bash` in Claude Code). No other built-in tools, MCP servers, skills, plugins, hooks or slash commands. What an agent cannot turn off is noted beside its switches in `rpc.blood`.
+- A short system prompt (~200 words) that only describes the runtime. No rules, workflows or reminders.
+- No automatic context compaction: the model manages its own context.
+- A meter: after every turn the model and the user see context size, tokens (with the cached share), cost (where the agent gives one) and elapsed time.
+- No approval prompts inside the loop. The user draws the safety boundary outside (container or VM), not with dialogs.
+- Turn off everything in each agent that can be turned off (CLI flags, environment variables, setting sources, protocol parameters), never by changing the agent's own config or state: what an agent must read lives in Final's folder for it under `~/.final`.
+
+## Other machines
+
+A folder on another machine is an address in place of its path: `ssh://<host>/<path>` (a tailnet device or a host of `~/.ssh/config`) or `boat://<sandbox>/<path>` (`remote.blood`). That machine runs its own Final server, which keeps its chats and memory and goes on with them while no window is there. The window runs `final --attach` there over `ssh` or `boat ssh` (`attach.blood`), which starts the server and joins the two; when `~/.final/bin/build` there is not this app's build, the window puts Final there first. The chat's agent has to be installed and signed in on that machine; the model list there offers only the agents whose command is on its PATH, and a chat whose agent is missing says so. Another provider is one more scheme in `remote_of`, `connect_args` and `MACHINES_SCRIPT`. Not there: the list of what commands leave running, and worktrees. The list of what commands leave running is also Claude Code's only: it comes from `CLAUDE_CODE_SHELL_PREFIX`, which the other agents have no equivalent of.
+
+Another Mac gets the app's own executable. Linux gets `servers/final-linux-<arch>` from beside it, which `headless/build.sh` builds: the server's files with `headless/main.blood` and no `ui`. So `chat`, `claude`, `rpc`, `memory`, `procs`, `server`, `agent`, `attach`, `remote`, `vision` and `lib/editor` must not use `ui`; what only the window needs is in `app.blood` and `lib/editor_view.blood`. Build the servers again after changing any of them.
+
+## Blood workflow
+
+- Run `blood guide` for syntax and laws, `blood guide std` for typed std signatures, `blood guide ui` for the UI kit, `blood guide list` for all topics.
+- Inner loop: edit, then `blood test`. Finish gate: `blood check`, `blood lint`, `blood build`.
+- Run the app with `blood run` (optionally `-- <dir>` for the working directory Claude gets).
+- Testing the UI live without touching the real chats: run the window with another `HOME` (its own server; link `~/.claude`, `~/.claude.json` and `~/Library/Keychains` into it for Claude's login, and `~/.codex`, `~/.gemini` and `~/.grok` for the other agents') on a scratch folder. With `FINAL_DEBUG=1` the window reads `$HOME/.final/inject`, one message a line (`draft <text>`, `send`, `new`, `continue`, `paste`, `stop`, `models`, `findmodel <text>`, `modelstep up|down`, `modellevel`, `entermodel`, `takemodel <row>`, `context`, `select <chat>`, `toggle <item>`, `group <item>`, `places`, `place <path|+|>`, `findplace <text>`, `projects`, `project <path>`, `look [<place>]`, `type <text>`, `enter`, `quote <text>`, `showpaste <n>`, `unpaste <n>`, `openimage <path>`, `recall up|down`, `mstep`, `mtake`, `retry`; `draft` and `quote` read a backslash-n as a newline), as typing would send them, and the pointer and keys as the Mac sends them, to see hover, press and focus: `move x y`, `down x y`, `up x y`, `click x y` (window points; move before a press, as a mouse does), `wheel <dy>` (scrolls up by dy points under the pointer), `tab`, `backtab`. `FINAL_THEME=dark` or `light` holds that theme whatever macOS shows. `ui` text inherits no font or color, and `view_tests.blood` checks every run is set in the app's faces.
+- Before writing a general-purpose piece yourself, check Blood's own packages (`blood guide packages`, `blood map 'NAME.*' --docs`).
+- Hand-written general-purpose code (things any app could reuse, like Markdown rendering) lives in `lib/`, one file per piece with its `_tests.blood` next to it. The app's own files stay in the root.
+
+### 2. Simplicity
+
+- Least code, fewest dependencies, fewest abstractions.
+- Do not add a feature the app can do without.
+- The human-facing side (UI) may be comfortable; the model-facing side stays minimal.
+- When torn between doing more and doing less, do less.

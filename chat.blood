@@ -1,0 +1,646 @@
+namespace final
+
+@derive(Copy, Eq, Show)
+pub enum Kind { User, Thinking, Assistant, Tool, Notice, Error }
+
+/// One entry of the transcript. A tool keeps its description in `text`, its command in
+/// `detail`, its output in `output` and, until the call is whole, its streamed input in
+/// `input`; an error keeps its title in `text` and raw cause in `detail`. A reasoning block
+/// or a reply is `done` once its block closes, a tool once its result is in.
+@derive(Eq, Show)
+pub struct Item {
+    kind: Kind,
+    text: str = "",
+    detail: str = "",
+    id: str = "",
+    output: str = "",
+    done: bool = false,
+    failed: bool = false,
+    open: bool = false,
+    /// A tool call's input as it streams.
+    input: str = "",
+    /// How long a tool call ran, once it has.
+    ms: u64 = 0,
+    /// A command's exit code, when it exited non-zero.
+    exit: u64 = 0,
+    /// Window side: wall nanoseconds when a running tool call was first seen.
+    started: i64 = 0,
+    /// A message's pasted images: PNG files under `~/.final/images`.
+    images: Vec<str> = [],
+}
+
+/// Freehand's meter: context, tokens with the cached share, cost and working time.
+@derive(Copy, Eq, Show)
+pub struct Meter {
+    turns: u64 = 0,
+    context: u64 = 0,
+    window: u64 = 0,
+    tokens: u64 = 0,
+    cached: u64 = 0,
+    cost: f64 = 0.0,
+    /// Whether the agent gives a cost at all; one that does not has none shown.
+    priced: bool = false,
+    ms: u64 = 0,
+    /// The chat's first context reading (the system prompt, the tool, the first message and
+    /// reply) and how many items it came after, for `Chat.context_parts`.
+    base: u64 = 0,
+    base_at: u64 = 0,
+}
+
+/// The meter as one line: only the context before the first turn ends, "" before that is known.
+pub fn Meter.line(m: Meter) -> str {
+    // The context is known from the first reply on; the rest once a turn ends that used any tokens.
+    if m.turns == 0 || m.tokens == 0 { return if m.context > 0 { "context ${count(m.context)}" } else { "" } }
+    let parts: Vec<str> = []
+    if m.context > 0 {
+        if m.window > 0 { parts.push("context ${count(m.context)} / ${count(m.window)}") } else { parts.push("context ${count(m.context)}") }
+    }
+    let share: u64 = if m.tokens > 0 { m.cached * 100 / m.tokens } else { 0 }
+    parts.push("${count(m.tokens)} tokens (${share}% cached)")
+    if m.priced { parts.push(money(m.cost)) }
+    parts.push(duration(m.ms))
+    std.text.join(parts, " · ")
+}
+
+/// 999, 1.2K, 3.4M, 1M.
+pub fn count(n: u64) -> str {
+    if n >= 1000000 {
+        if n % 1000000 == 0 { return "${n / 1000000}M" }
+        return "${n / 1000000}.${n % 1000000 / 100000}M"
+    }
+    if n >= 1000 { return "${n / 1000}.${n % 1000 / 100}K" }
+    "$n"
+}
+
+/// $0.41, <$0.01 for a sliver.
+pub fn money(cost: f64) -> str {
+    let cents = (cost * 100.0 + 0.5).to_u64()
+    if cents == 0 && cost > 0.0 { return "<$0.01" }
+    let s = "$"
+    s.push("${cents / 100}.")
+    if cents % 100 < 10 { s.push("0") }
+    s.push("${cents % 100}")
+    s
+}
+
+/// 9s, 2m 13s, 1h 5m.
+pub fn duration(ms: u64) -> str {
+    let s = ms / 1000
+    if s >= 3600 { return "${s / 3600}h ${s % 3600 / 60}m" }
+    if s >= 60 { return "${s / 60}m ${s % 60}s" }
+    "${s}s"
+}
+
+pub struct Chat {
+    /// Names the chat between the window and the server.
+    id: str,
+    cwd: str,
+    items: Vec<Item> = [],
+    /// The title model's name for the chat (the `chat_title` package), from its first message:
+    /// its text, then the server's `name` record when the message brought images.
+    name: str = "",
+    model: str = "",
+    /// Claude Code's session, resumed when its process has to start again.
+    session: str = "",
+    meter: Meter = Meter {},
+    draft: Editor = Editor {},
+    /// Images pasted into the draft, sent with it.
+    images: Vec<str> = [],
+    /// Long text pasted into the draft, sent after it as a block.
+    pastes: Vec<str> = [],
+    /// Messages sent while a turn runs that Claude Code has not taken in yet. It adds them at
+    /// its next step (after a tool call), or runs them as the next turn.
+    queue: Vec<Item> = [],
+    /// What its commands left running (`procs.blood`), as the window last saw.
+    jobs: Vec<Job> = [],
+    /// The model Claude Code runs with (`--model`, or `set_model` once the chat has started,
+    /// from the next message on); "" is its default.
+    pick: str = "",
+    /// Server side: picked after the chat started, so the next message first sets the model.
+    switched: bool = false,
+    /// Put away from the chat list; its log stays.
+    archived: bool = false,
+    /// From sending until the turn's result.
+    busy: bool = false,
+    /// From sending until the first text or tool call.
+    waiting: bool = false,
+    stopping: bool = false,
+    /// Whether the running turn called a tool.
+    worked: bool = false,
+    /// A message sent to the idle chat whose echo has not come yet: that echo takes in no
+    /// queued message.
+    echo: bool = false,
+    /// Lines waiting to be written to Claude Code's stdin (server side).
+    outbox: Vec<str> = [],
+    /// Control requests sent to Claude Code (interrupts, model switches), for their ids.
+    requests: u64 = 0,
+    /// Set when a turn ends, until the chat is saved to memory (server side).
+    save: bool = false,
+    /// Window side: wall nanoseconds since the running turn was first seen, or 0.
+    since: i64 = 0,
+    /// Window side: a turn finished while another chat was open, not looked at since.
+    unread: bool = false,
+    /// Window side: the runs of tool calls shown open, by their first item.
+    groups: Vec<u64> = [],
+}
+
+/// Opens or closes the run of tool calls starting at item `ix`.
+pub fn Chat.toggle_group(mut s: Chat, ix: u64) {
+    for k in 0..s.groups.len() {
+        if s.groups[k] == ix {
+            let _ = s.groups.remove(k) ?? return
+            return
+        }
+    }
+    s.groups.push(ix)
+}
+
+pub fn Chat.group_open(s: Chat, ix: u64) -> bool {
+    for g in s.groups { if g == ix { return true } }
+    false
+}
+
+pub fn Chat.new(id: str, cwd: str) -> Chat {
+    Chat { id: id.clone(), cwd: cwd.clone() }
+}
+
+/// What Claude Code gets for `text`: from the second message on, the meter line comes first.
+pub fn Chat.message(s: Chat, text: str) -> str {
+    let line = s.meter.line()
+    if line.is_empty() { text.clone() } else { "[meter] turn ${s.meter.turns + 1} · $line\n\n$text" }
+}
+
+/// Server side: queues `text` and the images at `paths` (read as base64 `pngs`) for Claude
+/// Code and gives the record that shows them: `queued` while a turn runs or messages a stopped
+/// turn left wait before it, else `user`.
+pub fn Chat.ask(mut s: Chat, text: str, paths: Vec<str>, pngs: Vec<str>) -> str {
+    if s.switched {
+        s.switched = false
+        s.requests += 1
+        s.outbox.push(model_line(s.pick, s.requests))
+    }
+    s.outbox.push(user_line(s.message(text), pngs))
+    let parts: Vec<str> = [text.clone()]
+    for p in paths { parts.push(p.clone()) }
+    records(if s.busy || !s.queue.is_empty() { "queued" } else { "user" }, parts)
+}
+
+/// Server side: queues an interrupt for the running turn and gives its record, or "" when
+/// there is nothing to stop.
+pub fn Chat.interrupt(mut s: Chat) -> str {
+    if !s.busy || s.stopping { return "" }
+    s.requests += 1
+    s.outbox.push(interrupt_line(s.requests))
+    "stop\t"
+}
+
+/// One entry of a chat's log: a kind, a tab, then a JSON string.
+pub fn record(kind: str, text: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("$kind\t")
+    std.json.push_str(mut b, text)
+    b.to_str() ?? ""
+}
+
+/// A log entry with several JSON strings, each after a tab. JSON escapes tabs, so they split back.
+pub fn records(kind: str, parts: Vec<str>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(kind)
+    for p in parts {
+        b.push_str("\t")
+        std.json.push_str(mut b, p)
+    }
+    b.to_str() ?? ""
+}
+
+/// The JSON strings of `line`, one per tab-separated field, or none when one is broken.
+pub fn decode_all(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in line.split("\t") {
+        out.push(try { std.json.decode<str>(f)? } catch { std.json.Bad { .. } => return [] })
+    }
+    out
+}
+
+/// Server side: the chat rebuilt from its saved log (`log_text`), or `.None` when it is not one.
+/// A turn the log leaves running ended with the server that ran it.
+pub fn Chat.from_log(id: str, log_text: str) -> Option<(Chat, Vec<str>)> {
+    let lines = log_text.lines()
+    if lines.is_empty() || !lines[0].starts_with("cwd\t") { return .None }
+    let s = Chat.new(id, lines[0][4..lines[0].len()].clone())
+    let log: Vec<str> = []
+    for i in 1..lines.len() {
+        if lines[i].is_empty() { continue }
+        if lines[i].starts_with("claude\t") && parse(lines[i][7..lines[i].len()]).is_empty() { continue }
+        s.apply_record(lines[i])
+        log.push(lines[i].clone())
+    }
+    if s.busy {
+        let rec = record("fail", "The server restarted during this turn. Send a message to go on.")
+        s.apply_record(rec)
+        log.push(rec)
+    }
+    s.save = false
+    .Some((s, log))
+}
+
+/// The saved form of a chat's log: its folder, then one record a line.
+pub fn log_text(cwd: str, log: Vec<str>) -> str {
+    let out = "cwd\t$cwd\n"
+    for rec in log { out.push("$rec\n") }
+    out
+}
+
+/// Applies one entry of the chat's log. The server and every window replay the same log, so
+/// they agree on the chat: `user` (a message), `queued` (one sent while a turn runs), `took`
+/// (Claude Code took one in), `claude` (a line of Claude Code's stream), `stop` (an interrupt
+/// was sent), `stopped` (the turn was cut off with its Claude Code) and `fail` (Claude Code
+/// is gone: a title, then any cause).
+pub fn Chat.apply_record(mut s: Chat, line: str) {
+    let f = fields(line, 2)
+    if f.len() < 2 { return }
+    if f[0] == "claude" {
+        for e in move parse(f[1]) { s.apply(move e) }
+        return
+    }
+    if f[0] == "stop" {
+        s.stopping = true
+        return
+    }
+    if f[0] == "stopped" {
+        s.items.push(Item { kind: .Notice, text: "Stopped" })
+        s.halt()
+        return
+    }
+    if f[0] == "took" {
+        // Older logs give no count: one message.
+        s.take(f[1].parse_u64() ?? 1)
+        return
+    }
+    let parts = decode_all(f[1])
+    if parts.is_empty() { return }
+    if f[0] == "pick" {
+        s.pick = parts[0].clone()
+        return
+    }
+    if f[0] == "place" {
+        s.cwd = parts[0].clone()
+        return
+    }
+    if f[0] == "archive" {
+        s.archived = true
+        return
+    }
+    if f[0] == "name" {
+        s.name = fit_title(parts[0])
+        return
+    }
+    if f[0] == "user" {
+        let images: Vec<str> = []
+        for i in 1..parts.len() { images.push(parts[i].clone()) }
+        if s.name.is_empty() && !s.items.any(|it| it.kind == Kind.User) { s.name = name_of(parts[0]) }
+        s.items.push(Item { kind: .User, text: parts[0].clone(), images })
+        s.busy = true
+        s.waiting = true
+        s.echo = true
+    } else if f[0] == "queued" {
+        let images: Vec<str> = []
+        for i in 1..parts.len() { images.push(parts[i].clone()) }
+        s.queue.push(Item { kind: .User, text: parts[0].clone(), images })
+        s.busy = true
+    } else if f[0] == "fail" {
+        s.fail(parts[0], if parts.len() > 1 { parts[1] } else { "" })
+    }
+}
+
+/// `line` cut at its first `n - 1` tabs; the last field keeps any further tabs.
+pub fn fields(line: str, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while out.len() + 1 < n {
+        let tab = try { line.find_from("\t", at)? } catch { std.NotFound {} => break }
+        out.push(line[at..tab].clone())
+        at = tab + 1
+    }
+    out.push(line[at..line.len()].clone())
+    out
+}
+
+/// The title model's name for the first message, else its first clause, cut to fit the chat list.
+pub fn Chat.title(s: Chat) -> str {
+    // The name comes first: an image-only message is named from its images' text, and a chat
+    // just sent is named before the server's echo brings its message.
+    if !s.name.is_empty() { return fit_title(s.name) }
+    for it in s.items {
+        if it.kind == Kind.User {
+            let text = it.text.trim()
+            if text.is_empty() { return "Image" }
+            return fit_title(first_clause(text.lines()[0].trim()))
+        }
+    }
+    "New chat"
+}
+
+/// `line` cut to fit the chat list.
+pub fn fit_title(line: str) -> str {
+    if line.len() <= TITLE_MAX { return line.clone() }
+    "${line[0..line.floor_char_boundary(TITLE_MAX)].trim()}…"
+}
+
+/// The title model's name for a message: its text, or "" for one with no words. A huge
+/// message is read only as far as the model looks.
+pub fn name_of(text: str) -> str {
+    let head = if text.len() > NAME_READ { text[0..text.floor_char_boundary(NAME_READ)].clone() } else { text.clone() }
+    fit_title(chat_title.of(head))
+}
+
+/// Bytes of a message the title model is given: far more than its 96 words.
+priv const NAME_READ: u64 = 16384
+
+/// `line` up to its first ": " or ". " when what comes before reads as a title on its own.
+pub fn first_clause(line: str) -> str {
+    let cut = line.len()
+    for mark in [": ", ". "] {
+        let at = line.find(mark) ?? continue
+        if at >= 12 && at < cut { cut = at }
+    }
+    line[0..cut].trim()
+}
+
+/// A command's exit code and its output, without the notes Claude Code adds: a first line
+/// "Exit code N" and a last line saying the shell's folder was reset.
+pub fn tool_output(raw: str) -> (u64, str) {
+    let text = raw.clone()
+    let exit: u64 = 0
+    if text.starts_with("Exit code ") {
+        let end = text.find("\n") ?? text.len()
+        exit = text[10..end].trim().parse_u64() ?? 0
+        text = if end < text.len() { text[end + 1..text.len()].clone() } else { "" }
+    }
+    let lines = text.trim_end().lines()
+    if lines.len() > 0 && lines[lines.len() - 1].starts_with("Shell cwd was reset to ") {
+        text = std.text.join(lines.slice(0, lines.len() - 1), "\n")
+    }
+    (exit, text)
+}
+
+/// Bytes of a title shown in the chat list.
+pub const TITLE_MAX: u64 = 120
+
+/// A model the list offers: its series (what a pick keeps: "" is Claude Code's default, "opus"
+/// follows each new Opus, a full id stays at its version), the version it runs now ("Opus 5.5"),
+/// what it is for, whether it waits under "Older models", and the reasoning levels it takes
+/// (a pick adds one after an @: "opus@high").
+@derive(Eq, Show)
+pub struct Model { series: str, name: str, about: str, older: bool = false, levels: Vec<str> = [] }
+
+/// The server's `models` record: series, name, about, "older" or "", and the levels joined by
+/// commas, of each model in turn.
+pub fn models_record(list: Vec<Model>) -> str {
+    let parts: Vec<str> = []
+    for m in list {
+        parts.push(m.series.clone())
+        parts.push(m.name.clone())
+        parts.push(m.about.clone())
+        parts.push(if m.older { "older" } else { "" })
+        parts.push(std.text.join(m.levels, ","))
+    }
+    records("models", parts)
+}
+
+/// How many fields each model takes in the `models` record.
+pub const MODEL_FIELDS: u64 = 5
+
+/// A reasoning level as the list names it: "xhigh" is "Extra High".
+pub fn level_label(level: str) -> str {
+    if level.is_empty() { return "Default" }
+    if level == "xhigh" { return "Extra High" }
+    let out = std.text.upper(level[0..1])
+    out.push(level[1..level.len()])
+    out
+}
+
+/// A model's name as the composer shows it: a series or full id reads as its family and
+/// version (claude-opus-5-5 is Opus 5.5, opus is Opus).
+pub fn model_label(pick: str) -> str {
+    let (m, level) = split_level(pick)
+    let name = series_label(m)
+    if level.is_empty() { name } else { "$name · ${level_label(level)}" }
+}
+
+priv fn series_label(m: str) -> str {
+    if m.is_empty() { return "Default model" }
+    if agent_of(m) != Agent.Claude { return model_of(m) }
+    if !m.starts_with("claude-") {
+        let out = std.text.upper(m[0..1])
+        out.push(m[1..m.len()])
+        return out
+    }
+    let rest = m[7..m.len()].clone()
+    let parts = rest.split("-")
+    if parts.is_empty() || parts[0].is_empty() { return m.clone() }
+    let out = std.text.upper(parts[0][0..1])
+    out.push(parts[0][1..parts[0].len()])
+    let version: Vec<str> = []
+    for k in 1..parts.len() { if parts[k].len() <= 2 { version.push(parts[k].clone()) } }
+    if !version.is_empty() { out.push(" ${std.text.join(version, ".")}") }
+    out
+}
+
+/// The worktree branch a chat runs in, or "" for the folder itself.
+pub fn Chat.branch(s: Chat) -> str {
+    let at = try { s.cwd.find(WORKTREES)? } catch { std.NotFound {} => return "" }
+    s.cwd[at + WORKTREES.len()..s.cwd.len()].clone()
+}
+
+/// What follows a project's folder in the folder holding its worktrees: `<repo>.worktrees/<name>`.
+pub const WORKTREES: str = ".worktrees/"
+
+/// Whether a chat working in `chat_cwd` shows in a window on `cwd`: the folder or one of its worktrees.
+pub fn belongs(chat_cwd: str, cwd: str) -> bool {
+    chat_cwd == cwd || chat_cwd.starts_with("$cwd$WORKTREES")
+}
+
+/// Where pasted images are kept.
+pub fn images_dir(home: str) -> str { "$home/.final/images" }
+
+pub fn Chat.toggle(mut s: Chat, ix: u64) {
+    if ix < s.items.len() { s.items[ix].open = !s.items[ix].open }
+}
+
+/// Adds streamed `text` to the open block of `kind` at the end, or starts one.
+priv fn Chat.stream(mut s: Chat, kind: Kind, text: str) {
+    s.waiting = false
+    let last = s.items.len()
+    if last > 0 && s.items[last - 1].kind == kind && !s.items[last - 1].done {
+        s.items[last - 1].text.push(text)
+    } else {
+        s.items.push(Item { kind, text: text.clone() })
+    }
+}
+
+/// Closes the open block of `kind` at the end with its whole `text`, or adds it whole.
+priv fn Chat.close(mut s: Chat, kind: Kind, text: str) {
+    s.waiting = false
+    let last = s.items.len()
+    if last > 0 && s.items[last - 1].kind == kind && !s.items[last - 1].done {
+        s.items[last - 1].text = text.clone()
+        s.items[last - 1].done = true
+    } else {
+        s.items.push(Item { kind, text: text.clone(), done: true })
+    }
+}
+
+/// The newest tool call named `id`, or the item count when there is none.
+priv fn Chat.find_tool(s: Chat, id: str) -> u64 {
+    let i = s.items.len()
+    while i > 0 {
+        i -= 1
+        if s.items[i].kind == Kind.Tool && s.items[i].id == id { return i }
+    }
+    s.items.len()
+}
+
+/// Window side: notes when the newest item, a running tool call, was first seen.
+pub fn Chat.stamp(mut s: Chat, now: i64) {
+    let last = s.items.len()
+    // A call's clock starts once its command is written, not while the model writes it.
+    if last > 0 && s.items[last - 1].kind == Kind.Tool && !s.items[last - 1].done && s.items[last - 1].started == 0 && !s.items[last - 1].detail.is_empty() { s.items[last - 1].started = now }
+    // A call Claude Code sent no time for ran from its start to its result.
+    let k = last
+    while k > 0 && s.items[k - 1].kind != Kind.User {
+        k -= 1
+        let it = s.items[k]
+        if it.kind == Kind.Tool && it.done && it.ms == 0 && it.started > 0 { s.items[k].ms = ((now - it.started) / 1000000).to_u64() }
+    }
+}
+
+pub fn Chat.fail(mut s: Chat, title: str, detail: str) {
+    s.items.push(Item { kind: .Error, text: title.clone(), detail: detail.clone() })
+    s.halt()
+}
+
+/// Ends the running turn without its result. Messages still queued stay in view; Claude Code
+/// never took them in, so they go again ahead of the next message.
+priv fn Chat.halt(mut s: Chat) {
+    s.busy = false
+    s.waiting = false
+    s.stopping = false
+    s.worked = false
+    s.echo = false
+}
+
+pub fn Chat.apply(mut s: Chat, move e: Event) {
+    match move e {
+        Event.Init { model, session } => {
+            s.model = model
+            s.session = session
+        }
+        Event.ThinkStart => {
+            s.waiting = false
+            s.items.push(Item { kind: .Thinking })
+        }
+        Event.ThinkDelta { text } => s.stream(Kind.Thinking, text),
+        Event.Thought { text } => s.close(Kind.Thinking, text),
+        Event.TextStart => {
+            s.waiting = false
+            s.items.push(Item { kind: .Assistant })
+        }
+        Event.TextDelta { text } => s.stream(Kind.Assistant, text),
+        Event.Text { text } => s.close(Kind.Assistant, text),
+        Event.ToolStart { id } => {
+            s.waiting = false
+            s.items.push(Item { kind: .Tool, id })
+        }
+        Event.ToolInput { json } => {
+            let last = s.items.len()
+            if last > 0 && s.items[last - 1].kind == Kind.Tool && s.items[last - 1].detail.is_empty() { s.items[last - 1].input.push(json) }
+        }
+        Event.ToolUse { id, description, command } => {
+            s.waiting = false
+            s.worked = true
+            let i = s.find_tool(id)
+            if i < s.items.len() {
+                s.items[i].text = description
+                s.items[i].detail = command
+                s.items[i].input = ""
+            } else {
+                s.items.push(Item { kind: .Tool, text: description, detail: command, id })
+            }
+        }
+        Event.ToolTime { id, ms } => {
+            let i = s.find_tool(id)
+            if i < s.items.len() { s.items[i].ms = ms }
+        }
+        Event.ToolResult { id, output, failed } => {
+            let (exit, text) = tool_output(output)
+            let i = s.items.len()
+            while i > 0 {
+                i -= 1
+                if s.items[i].kind == Kind.Tool && s.items[i].id == id {
+                    s.items[i].output = text
+                    s.items[i].done = true
+                    s.items[i].exit = exit
+                    // A command that ran and exited non-zero, or that the person stopped, is
+                    // not the tool failing.
+                    s.items[i].failed = failed && exit == 0 && !s.stopping
+                    return
+                }
+            }
+        }
+        Event.Context { tokens } => {
+            if s.meter.base == 0 {
+                s.meter.base = tokens
+                s.meter.base_at = s.items.len()
+            }
+            s.meter.context = tokens
+        }
+        Event.Done { cost, ms, tokens, cached, window, failed, detail } => {
+            s.meter.turns += 1
+            if cost >= 0.0 {
+                s.meter.cost += cost
+                s.meter.priced = true
+            }
+            s.meter.ms += ms
+            s.meter.tokens += tokens
+            s.meter.cached += cached
+            if window > 0 { s.meter.window = window }
+            if s.stopping {
+                s.items.push(Item { kind: .Notice, text: if ms < 1000 { "Stopped" } else { "Stopped after ${duration(ms)}" } })
+            } else if failed {
+                // Claude Code says its error as a reply too: once is enough.
+                let n = s.items.len()
+                if n > 0 && s.items[n - 1].kind == Kind.Assistant && s.items[n - 1].text.trim() == detail.trim() { s.items.truncate(n - 1) }
+                s.items.push(Item { kind: .Error, text: "The turn ended with an error.", detail })
+            } else if s.worked {
+                s.items.push(Item { kind: .Notice, text: "Worked for ${duration(ms)}" })
+            }
+            // A message Claude Code has not taken in yet runs as the next turn.
+            s.busy = !s.queue.is_empty()
+            s.waiting = false
+            s.stopping = false
+            s.worked = false
+            s.echo = false
+            s.save = true
+        }
+        Event.Lost => s.session = "",
+        Event.Taken { count } => s.take(count),
+    }
+}
+
+/// Moves the `count` oldest queued messages into the transcript once Claude Code has taken
+/// them in. The echo of a message sent to an idle chat is that message's, already shown.
+pub fn Chat.take(mut s: Chat, count: u64) {
+    let n = count
+    if s.echo && n > 0 {
+        s.echo = false
+        n -= 1
+    }
+    for _ in 0..n {
+        if s.queue.is_empty() { return }
+        let it = s.queue.remove(0) ?? return
+        s.items.push(move it)
+        s.busy = true
+        s.waiting = true
+    }
+}

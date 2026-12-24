@@ -1,0 +1,124 @@
+namespace final
+
+test "an address names a machine and a path" {
+    assert remote_of("/w") is .None
+    assert remote_of("ssh://box/home/me/app") == .Some(Remote { via: "ssh", host: "box", path: "/home/me/app" })
+    assert remote_of("boat://bx_1") == .Some(Remote { via: "boat", host: "bx_1", path: "" })
+    assert remote_of("ssh://-oProxyCommand=x/w") is .None && remote_of("ssh:///w") is .None
+}
+
+test "a machine is reached by its own command" {
+    let s = connect_args("/h", "/bin", Remote { via: "ssh", host: "box", path: "/w" })
+    assert s[0].starts_with("PATH=/h/.local/bin:/bin:") && !s.contains("StrictHostKeyChecking=accept-new") && s[5] == "ssh" && s[s.len() - 3] == "box" && s[s.len() - 1] == "-ls"
+    assert connect_args("/h", "/bin", Remote { via: "ssh", host: "mini.tail1.ts.net", path: "/w" }).contains("StrictHostKeyChecking=accept-new")
+    let b = connect_args("/h", "/bin", Remote { via: "boat", host: "bx_1", path: "/w" })
+    assert b[5] == "boat" && b[6] == "ssh" && b[8] == "bx_1" && b[9] == "--"
+}
+
+test "the window joins the machine's server, or learns which build it needs" {
+    let builds: Vec<Build> = [Build { system: "Linux aarch64", file: "/s/a", id: 7 }]
+    let s = attach_script(builds)
+    assert s.contains("'Linux aarch64') want=7 ;;") && s.contains("echo \"final-need $$(uname -sm)\"") && s.ends_with("--attach\n")
+    let i = install_script(builds[0], 10)
+    assert i.starts_with("{\n") && i.ends_with("exit 0\n}\n") && i.contains("head -c 10 > new\n") && i.contains("echo 7 > build && echo final-installed")
+}
+
+test "a chat on a machine goes there by its path, and keeps its address here" {
+    let a = App.new("ssh://box/w", "s")
+    a.chats[0].draft.set("hi")
+    a.send()
+    assert a.outbox[0].starts_with("send\ts-1\t/w\t")
+    a.receive(record("place", "/w.worktrees/x").replace("place", "s-9\tplace"))
+    assert a.chats[1].cwd == "ssh://box/w.worktrees/x" || a.chats[0].cwd == "ssh://box/w.worktrees/x"
+}
+
+test "joining again keeps the open chat, its draft and what was not sent" {
+    let a = App.new("ssh://box/w", "s")
+    a.receive("c1\t${record("user", "hello")}")
+    a.select(0)
+    a.chats[0].draft.set("half")
+    a.outbox.push("stop\tc1\n")
+    a.rejoin()
+    assert a.chats.len() == 1 && a.outbox == ["stop\tc1\n"]
+    a.receive("c1\t${record("user", "hello")}")
+    assert a.chats[a.current].id == "c1" && a.chats[a.current].draft.text == "half"
+    // A chat not started yet keeps its draft too.
+    a.new_chat()
+    a.chats[a.current].draft.set("new")
+    a.rejoin()
+    assert a.chats[a.current].draft.text == "new"
+}
+
+test "a machine's folders are read past its greeting" {
+    let m = Machines { open: true, at: "ssh://box", busy: true }
+    m.take_folders("Welcome!\nfinal-folder\n/home/me\napp/\nmy site/\n")
+    assert !m.busy && m.trouble.is_empty() && m.at == "ssh://box/home/me"
+    assert m.sites == [Site { place: "ssh://box/home/me/app", name: "app" }, Site { place: "ssh://box/home/me/my site", name: "my site" }]
+    let top = Machines { at: "ssh://box/" }
+    top.take_folders("final-folder\n/\nhome/\n")
+    assert top.sites == [Site { place: "ssh://box/home", name: "home" }]
+}
+
+test "a machine that does not answer says why" {
+    let m = Machines { at: "ssh://box", busy: true }
+    m.take_folders("ssh: Could not resolve hostname box\n\n")
+    assert !m.busy && m.trouble == "ssh: Could not resolve hostname box"
+}
+
+test "up from a folder ends at the machines" {
+    assert above("ssh://box/home/me") == "ssh://box/home" && above("ssh://box/home") == "ssh://box/" && above("ssh://box/") == "" && above("ssh://box") == ""
+}
+
+test "the tailnet's computers, online first, without those the ssh config names" {
+    let out = "{\"Peer\":{\"a\":{\"DNSName\":\"old.tail1.ts.net.\",\"OS\":\"linux\",\"Online\":false},\"b\":{\"DNSName\":\"mini.tail1.ts.net.\",\"OS\":\"macOS\",\"Online\":true},\"c\":{\"DNSName\":\"phone.tail1.ts.net.\",\"OS\":\"iOS\",\"Online\":true}}}"
+    let m = Machines { sites: [Site { place: "ssh://old", name: "old" }] }
+    m.take_machines("$out\nfinal-boat\n")
+    assert m.trouble.is_empty() && m.sites == [Site { place: "ssh://old", name: "old" }, Site { place: "ssh://mini.tail1.ts.net", name: "mini", about: "Tailscale" }]
+    assert tailnet_sites(out).len() == 2 && tailnet_sites(out)[1].about == "Tailscale, offline"
+    assert place_name("ssh://mini.tail1.ts.net/w/app") == "app · mini"
+}
+
+test "Boat's running sandboxes, or why there are none" {
+    let m = Machines { busy: true }
+    m.take_machines("\nfinal-boat\n{\"sandboxes\":[{\"id\":\"bx_1\",\"name\":\"api\"},{\"id\":\"bx_2\",\"name\":null}]}")
+    assert !m.busy && m.trouble.is_empty() && m.sites.len() == 2 && m.sites[0].name == "api" && m.sites[1].name == "bx_2" && m.sites[1].place == "boat://bx_2"
+    assert boat_sites("[{\"id\":\"bx_3\"}]").len() == 1
+    let out = Machines {}
+    out.take_machines("\nfinal-boat\n{\"code\":\"unauthorized\",\"error\":\"not signed in\"}")
+    assert out.trouble == "Boat is signed out." && out.boat_out
+}
+
+test "an ssh config's hosts and includes" {
+    let c = "Include ~/.orbstack/ssh/config\nHost box web\n  HostName 10.0.0.1\nHost *\n  User me\nhost=box\n"
+    assert ssh_hosts(c) == ["box", "web"]
+    assert ssh_values(c, "include") == ["~/.orbstack/ssh/config"]
+}
+
+test "a folder elsewhere shows its machine" {
+    assert place_name("ssh://box/home/me/app") == "app · box" && place_name("/w/app") == "app"
+    assert short_path("ssh://box/srv/app") == "box:/srv/app"
+}
+
+test "a machine can be typed as ssh takes it" {
+    assert typed_machine("me@box") == .Some("ssh://me@box") && typed_machine(" ssh me@box ") == .Some("ssh://me@box")
+    assert typed_machine("me@box:/srv/app") == .Some("ssh://me@box/srv/app") && typed_machine("boat://b1/w") == .Some("boat://b1/w")
+    assert typed_machine("") is .None && typed_machine("two words") is .None && typed_machine("-oProxyCommand=x") is .None && typed_machine("a/b") is .None
+}
+
+test "typing narrows the machine list, and a path typed in a folder is a place there" {
+    let m = Machines { open: true, sites: [Site { place: "ssh://mini", name: "mini" }, Site { place: "ssh://orb", name: "orb" }], typed: "OR" }
+    assert m.shown() == [1]
+    m.at = "ssh://orb/home"
+    m.typed = "/srv"
+    assert m.typed_place() == .Some("ssh://orb/srv")
+    m.typed = "srv"
+    assert m.typed_place() is .None
+}
+
+test "Terminal signs Claude Code in on the machine, in the project's folder" {
+    let r = remote_of("ssh://me@box/it's") ?? Remote { via: "", host: "", path: "" }
+    let s = terminal_script("/h", "/bin", r, true)
+    assert s.contains("exec ssh -t 'me@box' 'bash -c ") && s.contains("claude auth login")
+    assert !terminal_script("/h", "/bin", r, false).contains("auth login")
+    assert signed_out("Failed to authenticate: OAuth session expired") && !signed_out("API Error: 529 overloaded")
+}

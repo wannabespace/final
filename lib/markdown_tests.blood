@@ -1,0 +1,96 @@
+namespace final
+
+priv fn runs(md: str) -> Vec<Span> { parse_markdown(md)[0].runs.clone() }
+
+test "inline markdown splits into runs by look" {
+    assert runs("a **bold** and `x*y` and [docs](https://d.ev) end") == [
+        Span { text: "a " },
+        Span { text: "bold", look: .Strong },
+        Span { text: " and " },
+        Span { text: "x*y", look: .Code },
+        Span { text: " and " },
+        Span { text: "docs", look: .Link, href: "https://d.ev" },
+        Span { text: " end" },
+    ]
+    assert runs("snake_case and 2 * 3") == [Span { text: "snake_case and 2 * 3" }]
+    assert runs("**see `f`**") == [Span { text: "see ", look: .Strong }, Span { text: "f", look: .Code }]
+    assert runs_text(runs("a ~~gone~~ and ![logo](a.png) and \\*lit\\*")) == "a gone and logo and *lit*"
+}
+
+test "blocks split by kind" {
+    let p = parse_markdown("# Title\n\nFirst line\nsecond line\n\n- one\n- two\n  more\n  - nested\n\n1. first\n2. second\n\n> quoted\n> again\n\n---\n```sh\nls  -la\n```\nafter")
+    assert p[0].kind == Block.Heading && p[0].text == "Title" && p[0].level == 1
+    assert p[1].kind == Block.Paragraph && p[1].text == "First line\nsecond line"
+    assert p[2].kind == Block.Bullet && p[2].text == "one" && p[2].mark == "•"
+    assert p[3].kind == Block.Bullet && p[3].text == "two\nmore"
+    assert p[4].kind == Block.Bullet && p[4].text == "nested" && p[4].level == 1
+    assert p[5].kind == Block.Number && p[5].text == "first" && p[5].mark == "1."
+    assert p[6].kind == Block.Number && p[6].mark == "2."
+    assert p[7].kind == Block.Quote && p[7].text == "quoted\nagain"
+    assert p[8].kind == Block.Rule
+    assert p[9].kind == Block.Code && p[9].text == "ls  -la"
+    assert p[10].kind == Block.Paragraph && p[10].text == "after"
+    assert p.len() == 11
+}
+
+test "an unclosed fence streams as code" {
+    let p = parse_markdown("Here:\n```\nfn main() {\n    **x**")
+    assert p.len() == 2 && p[1].kind == Block.Code && p[1].text == "fn main() {\n    **x**"
+}
+
+test "a table keeps its header and rows" {
+    let p = parse_markdown("| a | **b** |\n|---|---|\n| 1 | `2` |")
+    assert p.len() == 1 && p[0].kind == Block.Table && p[0].cells.len() == 2
+    assert p[0].cells[0][1] == [Span { text: "b", look: .Strong }]
+    assert p[0].cells[1][1] == [Span { text: "2", look: .Code }]
+}
+
+test "a hash without a space is text" {
+    let p = parse_markdown("#hashtag")
+    assert p.len() == 1 && p[0].kind == Block.Paragraph
+}
+
+test "a task list keeps its boxes" {
+    let p = parse_markdown("- [ ] to do\n- [x] done\n- plain")
+    assert p[0].task == md.TaskState.Unchecked && p[0].text == "to do"
+    assert p[1].task == md.TaskState.Checked
+    assert p[2].task == md.TaskState.None && p[2].mark == "•"
+}
+
+test "a block keeps the quotes and lists that hold it" {
+    let p = parse_markdown("- item\n  ```\n  code\n  ```\n  > said\n\n> - in a quote\n>\n> ```\n> quoted code\n> ```")
+    assert p[0].frames == "b" && p[0].kind == Block.Bullet
+    assert p[1].kind == Block.Code && p[1].frames == "b" && p[1].text == "code"
+    assert p[2].kind == Block.Quote && p[2].frames == "bq" && p[2].mark == ""
+    assert p[3].kind == Block.Bullet && p[3].frames == "qb" && p[3].mark == "•"
+    assert p[4].kind == Block.Code && p[4].frames == "q"
+    assert frames_width("qb") == QUOTE_W + BULLET_W && frames_width("n") == NUMBER_W
+    assert unframe("qbq", 'q', 1) == "qb" && unframe("qbq", 'l', 1) == "q" && unframe("bn", 'l', 2) == ""
+}
+
+test "a fence names its language, a table its alignment" {
+    let p = parse_markdown("```rust {.x}\nfn f() {}\n```\n\n| a | b | c |\n|:--|:-:|--:|\n| 1 | 2 | 3 |")
+    assert p[0].lang == "rust"
+    assert p[1].aligns == [md.Align.Left, md.Align.Center, md.Align.Right]
+    assert first_word("  py  ") == "py" && first_word("") == ""
+}
+
+test "struck text and images read as their own runs" {
+    assert runs("a ~~gone~~ b") == [Span { text: "a " }, Span { text: "gone", look: .Strike }, Span { text: " b" }]
+    assert runs("see ![the chart](https://x.y/c.png)") == [Span { text: "see " }, Span { text: "the chart", look: .Link, href: "https://x.y/c.png" }]
+    assert runs("![](https://x.y/c.png)") == [Span { text: "image", look: .Link, href: "https://x.y/c.png" }]
+}
+
+test "headings keep their marks and every level its own look" {
+    let p = parse_markdown("#### Four **b**\n\n###### six")
+    assert p[0].level == 4 && p[0].runs[1] == Span { text: "b", look: .Strong }
+    assert heading_look(1) == (TEXT_H1, SANS_MEDIUM, false) && heading_look(4) == (TEXT_BODY, SANS_SEMIBOLD, false)
+    assert heading_look(6).2 && !heading_look(5).2
+}
+
+test "table columns take their content's width within the room" {
+    assert column_widths([40.0, 60.0], [20.0, 30.0], 200.0, 10.0) == [40.0, 60.0]
+    let w = column_widths([200.0, 100.0], [50.0, 50.0], 210.0, 10.0)
+    assert w[0] > 50.0 && w[1] > 50.0 && std.f32.abs(w[0] + w[1] - 200.0) < 0.01
+    assert column_widths([400.0, 400.0], [300.0, 100.0], 200.0, 10.0) == [CELL_MAX, 100.0]
+}

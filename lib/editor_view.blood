@@ -1,0 +1,279 @@
+namespace final
+
+/// Applies `op`; gives the text to put on the clipboard when it asks for one.
+pub fn Editor.apply(mut e: Editor, op: EditOp) -> Option<str> {
+    let n = e.text.len()
+    match op {
+        EditOp.Insert { text } => e.insert(text),
+        EditOp.Caret { at, extend } => {
+            let to = std.num.min(at, n)
+            e.sel = ui.doc.Selection { anchor: if extend { e.sel.anchor } else { to }, caret: to }
+        },
+        EditOp.Select { from, to } => e.sel = ui.doc.Selection { anchor: std.num.min(from, n), caret: std.num.min(to, n) },
+        EditOp.Erase { at } => {
+            let (a, b) = e.span()
+            if a != b { e.replace(a, b, "") } else {
+                let to = std.num.min(at, n)
+                if to < a { e.replace(to, a, "") } else if to > a { e.replace(a, to, "") }
+            }
+        },
+        EditOp.Press { at, clicks, extend } => {
+            e.held = true
+            let to = std.num.min(at, n)
+            if clicks >= 3 {
+                let (a, b) = hard_line(e.text, to)
+                e.sel = ui.doc.Selection { anchor: a, caret: b }
+            } else if clicks == 2 {
+                let (a, b) = ui.edit_run(std.bytes.of_str(e.text), 0, n, to)
+                e.sel = ui.doc.Selection { anchor: a, caret: b }
+            } else {
+                e.sel = ui.doc.Selection { anchor: if extend { e.sel.anchor } else { to }, caret: to }
+            }
+        },
+        EditOp.Release => e.held = false,
+        EditOp.Undo => if e.doc.apply(e.doc.rev(), .Undo) is .Some(d) { e.landed(d) },
+        EditOp.Redo => if e.doc.apply(e.doc.rev(), .Redo) is .Some(d) { e.landed(d) },
+        EditOp.Copy => {
+            let s = e.selected()
+            if !s.is_empty() { return .Some(s) }
+        },
+        EditOp.Cut => {
+            let s = e.selected()
+            if s.is_empty() { return .None }
+            e.insert("")
+            return .Some(s)
+        },
+        EditOp.Wrap { mark } => e.wrap(mark),
+        EditOp.Compose { text } => e.composing = text.clone(),
+    }
+    .None
+}
+
+/// The line `at` is on, between line breaks.
+pub fn hard_line(text: str, at: u64) -> (u64, u64) {
+    let a = at
+    while a > 0 && text.byte(a - 1) != '\n' { a -= 1 }
+    let b = at
+    while b < text.len() && text.byte(b) != '\n' { b += 1 }
+    (a, b)
+}
+
+/// Lays `e` out in `font` across `width` points, `line_h` points a line: lines break at line
+/// breaks and, past the width, after the spaces before the word that does not fit (a word wider
+/// than the line breaks between graphemes).
+///
+/// Each grapheme is measured on its own and the line as a whole once, and the graphemes' places
+/// are scaled to the whole: `ui` measures through a cache that answers a string it has not seen
+/// with an estimate until the host has measured it, so measuring every prefix of a line (a new
+/// string for each) leaves estimates in long lines, and the caret off the text it is in.
+pub fn layout_editor<Msg>(mut v: ui.View<Msg>, e: Editor, font: ui.Font, width: f32, line_h: f32) -> EditLayout {
+    let text = e.text
+    let bytes = std.bytes.of_str(text)
+    let n = text.len()
+    let lines: Vec<EditLine> = []
+    let s: u64 = 0
+    loop {
+        let (_, hard) = hard_line(text, s)
+        // Where each grapheme boundary of the line sits.
+        let stops: Vec<u64> = [s]
+        let xs: Vec<f32> = [0.0]
+        let p = s
+        // Where the line may break last: after spaces, before a word.
+        let brk: u64 = 0
+        while p < hard {
+            let q = ui.next_utf8_cluster(bytes, p, hard)
+            let nx = xs[xs.len() - 1] + v.measure_text(text[p..q], font)
+            let space = text.byte(p) == ' ' || text.byte(p) == '\t'
+            if !space && nx > width && stops.len() > 1 {
+                // Back to the last break, or break right here inside a long word.
+                let cut = if brk > 0 { brk } else { stops.len() - 1 }
+                let at = stops[cut]
+                let end = cut
+                while end > 0 && (text.byte(stops[end - 1]) == ' ' || text.byte(stops[end - 1]) == '\t') { end -= 1 }
+                lines.push(EditLine { start: s, end: stops[end], stops: stops.slice(0, end + 1), xs: fit_xs(xs.slice(0, end + 1), v.measure_text(text[s..stops[end]], font)) })
+                s = at
+                stops = [s]
+                xs = [0.0]
+                p = s
+                brk = 0
+                continue
+            }
+            if !space && p > s && (text.byte(p - 1) == ' ' || text.byte(p - 1) == '\t') { brk = stops.len() - 1 }
+            stops.push(q)
+            xs.push(nx)
+            p = q
+        }
+        lines.push(EditLine { start: s, end: hard, stops, xs: fit_xs(xs, v.measure_text(text[s..hard], font)) })
+        if hard >= n { break }
+        s = hard + 1
+    }
+    EditLayout { text: text.clone(), sel: e.sel, held: e.held, lines, line_h }
+}
+
+/// `xs`, graphemes' places summed one by one, scaled so the last is `full` (the line measured
+/// whole, with the kerning between them).
+pub fn fit_xs(xs: Vec<f32>, full: f32) -> Vec<f32> {
+    let n = xs.len()
+    if n == 0 || xs[n - 1] <= 0.0 || full <= 0.0 { return xs.clone() }
+    let k = full / xs[n - 1]
+    let out: Vec<f32> = []
+    for x in xs { out.push(x * k) }
+    out
+}
+
+/// The line the caret at `at` shows on: a wrap's boundary belongs to the line after it.
+pub fn EditLayout.line_of(l: EditLayout, at: u64) -> u64 {
+    let i: u64 = 0
+    while i + 1 < l.lines.len() && l.lines[i + 1].start <= at { i += 1 }
+    i
+}
+
+/// Where `at` sits across its line.
+pub fn EditLayout.x_of(l: EditLayout, at: u64) -> f32 {
+    let ln = l.lines[l.line_of(at)]
+    for i in 0..ln.stops.len() { if ln.stops[i] >= at { return ln.xs[i] } }
+    ln.xs[ln.xs.len() - 1]
+}
+
+/// The boundary in line `i` nearest `x`.
+pub fn EditLayout.at_x(l: EditLayout, i: u64, x: f32) -> u64 {
+    let ln = l.lines[i]
+    let best: u64 = 0
+    for k in 0..ln.stops.len() {
+        if std.f32.abs(ln.xs[k] - x) < std.f32.abs(ln.xs[best] - x) { best = k }
+    }
+    ln.stops[best]
+}
+
+/// The boundary under a point in the editor.
+pub fn EditLayout.hit(l: EditLayout, x: f32, y: f32) -> u64 {
+    if y < 0.0 { return 0 }
+    let i = (y / l.line_h).to_u64()
+    if i >= l.lines.len() { return l.text.len() }
+    l.at_x(i, x)
+}
+
+/// What an input event asks of the editor, or `.None` to leave it to the window (Enter, Escape,
+/// Tab, ⌘V and every shortcut the editor has no use for). Shift-Enter breaks the line; ⌘B, ⌘I and
+/// ⌘E put Markdown's bold, italic and code marks around a selection.
+pub fn editor_input(l: EditLayout, ev: ui.InputEvent) -> Option<EditOp> {
+    let text = l.text
+    let n = text.len()
+    let bytes = std.bytes.of_str(text)
+    let (a, b) = if l.sel.anchor <= l.sel.caret { (l.sel.anchor, l.sel.caret) } else { (l.sel.caret, l.sel.anchor) }
+    let caret = l.sel.caret
+    let m = ev.mods
+    match ev.kind {
+        ui.InputKind.Down { button, clicks } => {
+            if !(button is ui.Button.Left) { return .None }
+            .Some(EditOp.Press { at: l.hit(ev.x, ev.y), clicks, extend: m.shift })
+        },
+        ui.InputKind.Move => if l.held { .Some(EditOp.Caret { at: l.hit(ev.x, ev.y), extend: true }) } else { .None },
+        ui.InputKind.Up { .. } | ui.InputKind.Cancel => if l.held { .Some(EditOp.Release) } else { .None },
+        ui.InputKind.Text { text: typed } => {
+            if typed == "\r" || typed == "\n" { return if m.shift || m.opt { .Some(EditOp.Insert { text: "\n" }) } else { .None } }
+            if typed == "\t" || typed.is_empty() { return .None }
+            if typed.byte(0) < 32 || typed.byte(0) == 127 { return .None }
+            .Some(EditOp.Insert { text: typed.clone() })
+        },
+        ui.InputKind.Composing { text: c, .. } => .Some(EditOp.Compose { text: c.clone() }),
+        ui.InputKind.Key { key, .. } => {
+            if key is ui.KeyIn.Space && !m.cmd && !m.ctrl { return .Some(EditOp.Insert { text: " " }) }
+            if key is ui.KeyIn.Enter {
+                return if m.shift || m.opt { .Some(EditOp.Insert { text: "\n" }) } else { .None }
+            }
+            if m.cmd && !m.shift && !m.opt && !m.ctrl && a != b {
+                if key is ui.KeyIn.Char { ch: 'b' } { return .Some(EditOp.Wrap { mark: "**" }) }
+                if key is ui.KeyIn.Char { ch: 'i' } { return .Some(EditOp.Wrap { mark: "_" }) }
+                if key is ui.KeyIn.Char { ch: 'e' } { return .Some(EditOp.Wrap { mark: "`" }) }
+            }
+            let row = l.line_of(caret)
+            if (key is ui.KeyIn.Up || key is ui.KeyIn.Down) && !m.cmd && !m.ctrl {
+                let up = key is ui.KeyIn.Up
+                let at = if up && row == 0 { 0u64 } else if !up && row + 1 >= l.lines.len() { n } else {
+                    l.at_x(if up { row - 1 } else { row + 1 }, l.x_of(caret))
+                }
+                return .Some(EditOp.Caret { at, extend: m.shift })
+            }
+            if (key is ui.KeyIn.Up || key is ui.KeyIn.Down) && m.cmd {
+                // At the end already, ⌘↓ is the window's.
+                if key is ui.KeyIn.Down && !m.shift && a == b && caret == n { return .None }
+                return .Some(EditOp.Caret { at: if key is ui.KeyIn.Up { 0u64 } else { n }, extend: m.shift })
+            }
+            match ui.edit_key(key, m) {
+                ui.EditKey.Pass | ui.EditKey.Paste => .None,
+                ui.EditKey.SelectAll => .Some(EditOp.Select { from: 0, to: n }),
+                // With nothing selected here ⌘C and ⌘X are left to whatever else is selected.
+                ui.EditKey.Copy => if a != b { .Some(EditOp.Copy) } else { .None },
+                ui.EditKey.Cut => if a != b { .Some(EditOp.Cut) } else { .None },
+                ui.EditKey.Undo => .Some(EditOp.Undo),
+                ui.EditKey.Redo => .Some(EditOp.Redo),
+                ui.EditKey.Move { unit, right, extend } => {
+                    // Without Shift a selection collapses to the side the arrow points to.
+                    if !extend && a != b && unit is ui.CaretUnit.Grapheme { return .Some(EditOp.Caret { at: if right { b } else { a }, extend: false }) }
+                    .Some(EditOp.Caret { at: l.step(bytes, caret, right, unit), extend })
+                },
+                ui.EditKey.Delete { unit, right } => .Some(EditOp.Erase { at: l.step(bytes, caret, right, unit) }),
+            }
+        },
+        _ => .None,
+    }
+}
+
+/// Where a caret step from `from` lands: a grapheme or word along the whole text, a line's edge
+/// along the line it shows on.
+priv fn EditLayout.step(l: EditLayout, bytes: [u8], from: u64, right: bool, unit: ui.CaretUnit) -> u64 {
+    if unit is ui.CaretUnit.Line {
+        let ln = l.lines[l.line_of(from)]
+        return if right { ln.end } else { ln.start }
+    }
+    ui.edit_step(bytes, 0, l.text.len(), from, right, unit)
+}
+
+/// Draws the laid-out editor `e`: its lines, the selection behind them and, while `focused`, the
+/// caret; with no text, `hint` in its place. The caller attaches `editor_input` after it.
+pub fn draw_editor<Msg>(mut v: ui.View<Msg>, key: str, l: EditLayout, e: Editor, hint: str, focused: bool, ink: EditInk) {
+    let (a, b) = e.span()
+    let caret = e.sel.caret
+    let row = l.line_of(caret)
+    v.col(key, ui.Box { w: .Fill }) { mut v =>
+        for i in 0..l.lines.len() {
+            let ln = l.lines[i]
+            v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: l.line_h } }) { mut v =>
+                // The selection runs through a line's end when it goes on past it.
+                let s0 = std.num.max(a, ln.start)
+                let s1 = std.num.min(b, ln.end)
+                let past = b > ln.end && i + 1 < l.lines.len()
+                if a < b && (s0 < s1 || (past && s0 <= ln.end)) {
+                    let x0 = l.x_of(s0)
+                    let x1 = if past { l.x_of(ln.end) + 4.0 } else { l.x_of(s1) }
+                    v.row("sel", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x0 } }) { mut v =>
+                        v.rect("r", ui.Box { style: ink.selection, w: .Fixed { pt: x1 - x0 }, h: .Fill })
+                    }
+                }
+                v.row("text", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                    if l.text.is_empty() && e.composing.is_empty() {
+                        v.text("t", hint, ink.hint)
+                    } else if i == row && !e.composing.is_empty() {
+                        v.text("t", "${l.text[ln.start..caret]}${e.composing}${l.text[caret..ln.end]}", ink.text)
+                    } else {
+                        v.text("t", l.text[ln.start..ln.end], ink.text)
+                    }
+                }
+                if focused && i == row {
+                    let x = if e.composing.is_empty() { l.x_of(caret) } else { l.x_of(caret) + v.measure_text(e.composing, v.lookup_style(ink.text).font) }
+                    // On a whole point the bar covers the same pixels wherever it is; at a
+                    // fraction it is smeared over one more or one less and seems to change width.
+                    let x = std.f32.round(x)
+                    v.row("caret", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: 2.0, bottom: 2.0 } }) { mut v =>
+                        v.rect("bar", ui.Box { style: ink.caret, w: .Fixed { pt: 1.5 }, h: .Fill })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Inks the editor draws with: the text, the placeholder, the selection and the caret.
+@derive(Copy)
+pub struct EditInk { text: ui.StyleId, hint: ui.StyleId, selection: ui.StyleId, caret: ui.StyleId }

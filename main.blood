@@ -1,0 +1,1582 @@
+namespace final
+
+@derive(Copy, Eq)
+pub enum Win { Main }
+
+@derive(Eq)
+pub enum Msg {
+    Draft { text: str },
+    /// A change to the draft from its editor.
+    Edit { op: EditOp },
+    Send,
+    Stop,
+    NewChat,
+    Toggle { ix: u64 },
+    Select { ix: u64 },
+    Paste,
+    Unattach { ix: u64 },
+    ToggleSidebar,
+    Resize { kind: ui.DragKind, dx: f32 },
+    /// A scroller thumb drag: `pane` 0 is the transcript, 1 the chat list.
+    ScrollDrag { pane: u8, kind: ui.DragKind, dy: f32 },
+    Jump,
+    Step { up: bool },
+    ToggleGroup { ix: u64 },
+    Copy { key: str, text: str },
+    PasteText,
+    Unpaste { ix: u64 },
+    /// Opens a pasted block's text in a card over the composer, or closes it.
+    ShowPaste { ix: u64 },
+    /// Opens an image of the draft or of a message in the Mac's viewer.
+    OpenImage { path: str },
+    Kill { pid: u64 },
+    Archive { ix: u64 },
+    /// Opens or closes the place list, and sets where the new chat works ("" the folder,
+    /// "+" a new worktree, else a worktree's path).
+    TogglePlaces,
+    Place { path: str },
+    /// Typing over the place list, narrowing it.
+    FindPlace { text: str },
+    /// Opens or closes the project list, switches the window to a folder, and shows the Open
+    /// Folder panel.
+    ToggleProjects,
+    Project { path: str },
+    Browse,
+    /// Lists the folders at a place on another machine, or with "" the machines.
+    Look { place: str },
+    /// Typing over the machine list, and Enter there: into the first place left, else the one typed.
+    TypePlace { text: str },
+    EnterPlace,
+    /// Connects to the project's machine again without waiting.
+    Rejoin,
+    /// Opens a machine in Terminal, to sign Claude Code in there with `login`; "" signs in to Boat.
+    Terminal { place: str, login: bool },
+    /// Opens or closes the composer's model list.
+    ToggleModels,
+    /// Over the model list: typing narrows it, Up / Down move its highlight, Tab / Shift-Tab step
+    /// the highlighted model's reasoning level, Enter takes it; a click takes a row, at a level
+    /// or the one it shows.
+    FindModel { text: str },
+    ModelStep { up: bool },
+    ModelLevel { back: bool },
+    EnterModel,
+    TakeModel { ix: u64, level: Option<str> },
+    PickModel { model: str },
+    CloseModels,
+    /// Opens or closes the meter's breakdown of what fills the context.
+    ToggleContext,
+    Search { text: str },
+    /// ⌘K: the chat list's search, opening the sidebar if it is closed.
+    Find,
+    /// Escape there: clears the search and goes back to the composer.
+    Unfind,
+    Retry,
+    /// Opens a link from a reply in the browser.
+    Url { href: str },
+    /// A press over the transcript's text, selecting it.
+    Press { p: Press },
+    /// ⇧⌘C over a selection: it goes in the draft, quoted.
+    Quote { text: str },
+    /// Opens a new chat that goes on from the current one's transcript.
+    Continue,
+    /// Up or Down in the draft: the messages sent in this chat, back and forth.
+    Recall { up: bool },
+    /// The @ list: takes a file or folder (or with "" the highlighted one) in place of the
+    /// mention, moves its highlight, closes.
+    Mention { path: str },
+    MentionStep { up: bool },
+    Unmention,
+    /// A sideways wheel over a wide code block or table: `key` names it, `most` is how far it goes.
+    Pan { key: str, dx: f32, most: f32 },
+}
+
+/// Lines of a running tool's output tailed under its line.
+pub const OUTPUT_TAIL: u64 = 6
+
+/// Width of the chat list until it is resized.
+pub const SIDEBAR_W: f32 = 260.0
+
+/// Width of the transcript and composer column.
+pub const COLUMN_W: f32 = 760.0
+
+priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let c = a.current
+    // Whatever opens a chat, brings in a paste or takes the button it was pressed on away leaves
+    // the composer ready to type in.
+    let focus = msg is Msg.Quote { .. } | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
+    if focus {
+        cmds.focus(draft_id())
+        a.finding = false
+    }
+    // Anything else done in the window closes the model list.
+    if !(msg is Msg.ToggleModels | Msg.FindModel { .. } | Msg.ModelStep { .. } | Msg.ModelLevel { .. } | Msg.EnterModel | Msg.TakeModel { .. }) { a.picking = false }
+    // A selection belongs to the chat it was made in.
+    if msg is Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } { a.sel.clear() }
+    if !(msg is Msg.TogglePlaces | Msg.FindPlace { .. }) { a.placing = false }
+    if !(msg is Msg.ToggleProjects | Msg.Look { .. } | Msg.TypePlace { .. } | Msg.EnterPlace) { a.choosing = false }
+    if !(msg is Msg.ToggleContext) { a.weighing = false }
+    if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.CloseModels { a.peek = .None }
+    // Stepping through what was sent starts over from any other chat, or once it is sent.
+    if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.Continue { a.recall = 0 }
+    // A new mention starts with its first row.
+    let mention = a.mention()
+    let typed = msg is Msg.Edit { .. } | Msg.Draft { .. }
+    match move msg {
+        Msg.Draft { text } => a.chats[c].draft.set(text),
+        Msg.Edit { op } => if a.chats[c].draft.apply(op) is .Some(text) { a.copy = .Some(text) },
+        Msg.Send => a.send(),
+        Msg.Stop => a.stop(),
+        Msg.NewChat => a.new_chat(),
+        Msg.Toggle { ix } => {
+            if ix < a.chats[c].items.len() && !a.chats[c].items[ix].open { a.opening(ix) }
+            a.chats[c].toggle(ix)
+        }
+        Msg.Select { ix } => a.select(ix),
+        Msg.Paste => a.pasting = true,
+        Msg.Unattach { ix } => a.unattach(ix),
+        Msg.ToggleSidebar => a.sidebar_open = !a.sidebar_open,
+        Msg.Resize { kind, dx } => match kind {
+            ui.DragKind.Start => a.grab_w = .Some(a.sidebar_w),
+            ui.DragKind.Move => if a.grab_w is .Some(from) { a.sidebar_w = std.f32.min(SIDEBAR_MAX, std.f32.max(SIDEBAR_MIN, from + dx)) },
+            ui.DragKind.End | ui.DragKind.Cancel => a.grab_w = .None,
+        },
+        Msg.ScrollDrag { pane, kind, dy } => if pane == 0 { a.transcript.drag(kind, dy) } else { a.threads.drag(kind, dy) },
+        Msg.Jump => a.transcript.to_end(),
+        Msg.Pan { key, dx, most } => a.pans.by(key, dx, most),
+        Msg.Step { up } => a.step(up),
+        Msg.ToggleGroup { ix } => {
+            if !a.chats[c].group_open(ix) { a.opening(ix) }
+            a.chats[c].toggle_group(ix)
+        }
+        Msg.PasteText => a.pasting_text = true,
+        Msg.Unpaste { ix } => a.unpaste(ix),
+        Msg.OpenImage { path } => a.open = .Some(path),
+        Msg.ShowPaste { ix } => a.peek = if a.peek == .Some(ix) { .None } else { .Some(ix) },
+        Msg.Archive { ix } => a.archive(ix),
+        Msg.TogglePlaces => {
+            a.placing = !a.placing
+            a.place_find = ""
+            // A long list is found in by typing, at once.
+            if a.placing && places_long(a) { cmds.focus(places_id()) }
+        }
+        Msg.FindPlace { text } => a.place_find = text,
+        Msg.Place { path } => a.place(path),
+        Msg.ToggleProjects => {
+            a.choosing = !a.choosing
+            a.machines = Machines {}
+        }
+        Msg.Look { place } => look_at(mut a, place, mut cmds),
+        Msg.TypePlace { text } => a.machines.typed = text,
+        Msg.EnterPlace => {
+            let shown = a.machines.shown()
+            if a.machines.typed.trim().is_empty() {
+                // Nothing typed in a folder: that folder is the one wanted.
+                let there = !a.machines.at.is_empty() && !a.machines.busy && a.machines.trouble.is_empty()
+                if there {
+                    a.choosing = false
+                    if a.machines.at != a.cwd { a.switch = .Some(a.machines.at.clone()) }
+                    cmds.focus(draft_id())
+                }
+            } else if !shown.is_empty() { look_at(mut a, a.machines.sites[shown[0]].place.clone(), mut cmds) }
+            else if a.machines.typed_place() is .Some(place) { look_at(mut a, place, mut cmds) }
+        }
+        Msg.Rejoin => a.rejoining = true,
+        Msg.Terminal { place, login } => {
+            a.terminal = .Some(place)
+            a.signing_in = login
+        }
+        Msg.Project { path } => if path != a.cwd { a.switch = .Some(path) },
+        Msg.Browse => a.browsing = true,
+        Msg.ToggleModels => {
+            a.toggle_models()
+            if a.picking { cmds.focus(models_id()) }
+        }
+        Msg.FindModel { text } => a.find_model(text),
+        Msg.ModelStep { up } => a.step_models(up),
+        Msg.ModelLevel { back } => a.step_level(back),
+        Msg.EnterModel => {
+            a.take_model(a.model_ix, .None)
+            cmds.focus(if a.picking { models_id() } else { draft_id() })
+        }
+        Msg.TakeModel { ix, level } => {
+            a.take_model(ix, level)
+            cmds.focus(if a.picking { models_id() } else { draft_id() })
+        }
+        Msg.PickModel { model } => a.pick_model(model),
+        Msg.CloseModels => (),
+        Msg.ToggleContext => a.weighing = !a.weighing,
+        Msg.Kill { pid } => a.kill = .Some(pid),
+        Msg.Search { text } => {
+            // The button that clears the field goes with the text.
+            if text.is_empty() { cmds.focus(search_id()) }
+            a.search = text
+        }
+        Msg.Unfind => a.search = "",
+        Msg.Find => {
+            a.sidebar_open = true
+            a.finding = true
+            cmds.focus(search_id())
+        }
+        Msg.Retry => a.retry(),
+        Msg.Press { p } => a.sel.press(p),
+        Msg.Quote { text } => a.quote(text),
+        Msg.Continue => a.continue_chat(),
+        Msg.Recall { up } => a.recall_step(up),
+        Msg.Mention { path } => {
+            // "" for the highlighted row.
+            let rows = mention_rows(a)
+            if !path.is_empty() { a.take_mention(path) } else if !rows.is_empty() { a.take_mention(rows[std.num.min(a.mention_ix, rows.len() - 1)]) }
+        }
+        Msg.MentionStep { up } => {
+            let n = mention_rows(a).len()
+            if n > 0 { a.mention_ix = if up { if a.mention_ix == 0 { n - 1 } else { a.mention_ix - 1 } } else { (a.mention_ix + 1) % n } }
+        }
+        Msg.Unmention => if a.mention() is .Some((at, _)) { a.unmention = at },
+        Msg.Url { href } => if href.starts_with("http://") || href.starts_with("https://") || href.starts_with("mailto:") { a.url = .Some(href) },
+        Msg.Copy { key, text } => {
+            a.copy = .Some(text)
+            a.copied = key
+            a.copied_at = a.now
+        }
+    }
+    if typed {
+        let d = a.chats[a.current].draft
+        // Escape closes only the mention it was pressed in.
+        if mention_at(d.text, d.sel.caret) is .None { a.unmention = 18446744073709551615 }
+        let now = a.mention()
+        let moved = if now is .Some((at, _)) { if mention is .Some((was, _)) { at != was } else { true } } else { false }
+        if moved {
+            a.mention_ix = 0
+            a.listing = true
+        }
+    }
+}
+
+/// Turns the project list to the folders at a place on another machine, or with "" to the
+/// machines, ready to type over.
+priv fn look_at(mut a: App, place: str, mut cmds: ui.Cmds<Msg>) {
+    a.sidebar_open = true
+    a.choosing = true
+    a.machines = Machines { open: true, at: place.clone(), busy: true }
+    a.look = .Some(place.clone())
+    cmds.focus(place_id())
+}
+
+priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window_with(Win.Main, "Final", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size { w: 1180.0, h: 860.0 },
+            min: .Some(ui.app.Size { w: 720.0, h: 480.0 }),
+        },
+        // The window's own frame follows macOS too, so a light window has a light edge.
+        theme: if a.dark { .Dark } else { .Light },
+    })
+}
+
+/// Pixels a side a pasted image keeps at most: Claude scales anything larger down to it anyway.
+pub const IMAGE_SIDE: u64 = 1568
+
+/// Attaches the clipboard's image to the current draft as a PNG, when it holds one; files
+/// copied in Finder go in as they would dropped.
+priv fn paste_image(mut a: App) needs { std.sys.Host, std.os.Libc, Menu } {
+    a.pasting = false
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = a.next_image(home)
+    try { std.sys.Fs.make_dir_all(images_dir(home))? } catch { std.sys.IoError { .. } => return }
+    let b = std.bytes.Bytes.new()
+    b.push_str(path)
+    if Menu.clip_png(b.view_of(), IMAGE_SIDE.to_i32()) == 1 { a.chats[a.current].images.push(path) }
+}
+
+/// Attaches files dropped on the window to the current draft: images as images, any other
+/// file as its path in the draft, which Claude can read.
+priv fn take_drops(mut a: App) -> bool needs { std.sys.Host, std.os.Libc, Menu } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let list = "$home/.final/drops.txt"
+    let b = std.bytes.Bytes.new()
+    b.push_str(list)
+    if Menu.take_drops(b.view_of()) <= 0 { return false }
+    let text = try { std.sys.Fs.read_text(list)? } catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
+    std.os.unlink_quiet(list)
+    attach_files(mut a, text.lines())
+    true
+}
+
+/// Puts files in the current draft, dropped or pasted: images attach as images, any other file
+/// goes in as its path at the caret, which Claude can read.
+priv fn attach_files(mut a: App, paths: Vec<str>) needs { std.sys.Host, std.os.Libc, Menu } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    // Without the images folder a dropped image goes in as its path instead.
+    let can_copy = try { std.sys.Fs.make_dir_all(images_dir(home))?; true } catch { std.sys.IoError { .. } => false }
+    for path in paths {
+        if path.trim().is_empty() { continue }
+        if can_copy && is_image(path) {
+            let to = a.next_image(home)
+            let src = std.bytes.Bytes.new()
+            src.push_str(path)
+            let dst = std.bytes.Bytes.new()
+            dst.push_str(to)
+            if Menu.png(src.view_of(), dst.view_of(), IMAGE_SIDE.to_i32()) == 1 {
+                a.chats[a.current].images.push(to)
+                continue
+            }
+        }
+        let c = a.current
+        let before = a.chats[c].draft.text[0..a.chats[c].draft.span().0].clone()
+        a.chats[c].draft.insert(if before.is_empty() || before.ends_with(" ") || before.ends_with("\n") { path.clone() } else { " $path" })
+    }
+}
+
+/// Files copied in Finder, as the clipboard holds them; none when it holds none.
+priv fn clip_files() -> Vec<str> needs { std.sys.Host, std.os.Libc, Menu } {
+    let path = "${std.sys.Env.var("HOME") ?? ""}/.final/clip-files.txt"
+    let b = std.bytes.Bytes.new()
+    b.push_str(path)
+    if Menu.clip_files(b.view_of()) <= 0 { return [] }
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] }
+    std.os.unlink_quiet(path)
+    text.lines()
+}
+
+/// Whether a file name reads as an image Claude can look at.
+pub fn is_image(path: str) -> bool {
+    let p = path.trim()
+    for ext in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".tiff", ".bmp", ".PNG", ".JPG", ".JPEG", ".HEIC"] {
+        if p.ends_with(ext) { return true }
+    }
+    false
+}
+
+/// ⌘V: what the clipboard holds goes into the draft. Files copied in Finder go in as they would
+/// dropped; text at the caret, a long one as a block; an image attaches. Text and an image
+/// together paste the text, unless it is empty.
+priv fn paste(mut a: App) needs { std.sys.Host, std.os.Libc, Menu } {
+    a.pasting = false
+    a.pasting_text = false
+    // Files copied in Finder come with their names as text: the files are what is meant.
+    let files = clip_files()
+    if !files.is_empty() { attach_files(mut a, files); return }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = "$home/.final/paste.txt"
+    let b = std.bytes.Bytes.new()
+    b.push_str(path)
+    let saved = Menu.clip_save(b.view_of()) == 1
+    let text = if saved { text_or_none(path) } else { "" }
+    std.os.unlink_quiet(path)
+    // Text and an image together paste the text; with no text in it, the image.
+    if text.trim().is_empty() { paste_image(mut a); return }
+    // Past `PASTE_LINES` it would push the transcript away, so it goes in as a block, a token
+    // in its place at the caret.
+    let c = a.current
+    let lines = text.trim().lines().len()
+    if lines == 1 { a.chats[c].draft.insert(text.trim()) } else if lines <= PASTE_LINES { a.chats[c].draft.insert(text.trim_end()) } else {
+        a.chats[c].pastes.push(text)
+        let before = a.chats[c].draft.text[0..a.chats[c].draft.span().0].clone()
+        let token = paste_token(a.chats[c].pastes.len())
+        a.chats[c].draft.insert(if before.is_empty() || before.ends_with(" ") || before.ends_with("\n") { token } else { " $token" })
+    }
+}
+
+/// The most lines a paste goes into the draft with; a longer one attaches as a block.
+pub const PASTE_LINES: u64 = 12
+
+/// Runs `exe` with `args` to its end and gives its output (stdout, then stderr), or `.None`
+/// when it fails, with the output in `err`.
+priv fn run_tool(exe: str, args: Vec<str>, dir: str, mut err: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(exe)
+    for x in args { std.sys.arg(mut cmd, x) }
+    if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
+    let out = try { std.sys.run_bytes(cmd, 0)? } catch { std.sys.IoError { .. } => { err = "$exe did not run"; return .None } }
+    let text = std.text.from_utf8_lossy(out.stdout)
+    let ok = out.status == std.sys.Exit.Code { code: 0 }
+    if !ok {
+        err = "${text}${std.text.from_utf8_lossy(out.stderr)}".trim()
+        return .None
+    }
+    .Some(text)
+}
+
+/// The process groups of every chat's commands, joined by commas for `JOBS_SCRIPT`; "" when none.
+priv fn job_groups(a: App) -> str needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let all: Vec<str> = []
+    for c in a.chats { for g in groups(text_or_none(procs_path(home, c.id))) { all.push("$g") } }
+    std.text.join(all, ",")
+}
+
+/// Lists the processes, then the TCP ports the chats' process groups (`$1`) listen on. The mark
+/// is put together as it runs, so it is not in the script's own command line that `ps` lists.
+pub const JOBS_SCRIPT: str = "exec </dev/null 2>/dev/null\nps -axo pid=,pgid=,etime=,command=\necho final-$$(echo lsof)\nlsof -nP -a -iTCP -sTCP:LISTEN -F pn -g \"$$1\"\n"
+
+/// What each chat's commands left running, from what `JOBS_SCRIPT` printed ("" when no chat has
+/// any); whether that changed.
+priv fn scan_jobs(mut a: App, out: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cut = out.find("final-lsof\n") ?? out.len()
+    let ps = out[0..cut].clone()
+    let ports = listening(if cut < out.len() { out[cut..out.len()] } else { "" })
+    let changed = false
+    for i in 0..a.chats.len() {
+        let g = groups(text_or_none(procs_path(home, a.chats[i].id)))
+        let jobs = if g.is_empty() { [] } else { left_running(ps, g) }
+        // The groups are the chat's commands in the order they ran, the latest last, so the
+        // k-th from the end is its k-th call from the end.
+        let calls: Vec<u64> = []
+        for k in 0..a.chats[i].items.len() { if a.chats[i].items[k].kind == Kind.Tool { calls.push(k) } }
+        for j in 0..jobs.len() {
+            let at = g.len()
+            for k in 0..g.len() { if g[k] == jobs[j].group { at = k } }
+            if at < g.len() && calls.len() >= g.len() - at {
+                let it = a.chats[i].items[calls[calls.len() - (g.len() - at)]]
+                jobs[j].about = if !it.text.trim().is_empty() { it.text.trim() } else { first_line(it.detail).trim() }
+            }
+            for (p, port) in ports { if p == jobs[j].pid { jobs[j].port = port.clone() } }
+        }
+        if jobs != a.chats[i].jobs {
+            a.chats[i].jobs = jobs
+            changed = true
+        }
+    }
+    changed
+}
+
+/// Starts `script` with `/bin/sh` and `args` off the frame loop, unless `kid` runs one already;
+/// whether it started.
+priv fn start_sh(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, script: str, args: Vec<str>) -> bool needs { std.sys.Host } {
+    if !kid.is_empty() { return false }
+    let cmd = std.sys.command("/bin/sh")
+    for x in ["-c", script.clone(), "sh"] { std.sys.arg(mut cmd, x) }
+    for x in args { std.sys.arg(mut cmd, x) }
+    heard.clear()
+    try { kid.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// What the script `kid` runs printed, once it has ended; `.None` while it runs, or when none does.
+priv fn sh_done(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> Option<str> needs { std.sys.Host } {
+    if kid.is_empty() { return .None }
+    let done = false
+    for _ in 0..64u64 {
+        let got = try { poll(mut kid[0], mut heard)? } catch { std.sys.IoError { .. } => .Some(0u64) }
+        if got is .None { break }
+        if got == .Some(0) {
+            done = true
+            break
+        }
+    }
+    if !done { return .None }
+    (kid.remove(0) ?? return .None).abort()
+    let out = std.text.from_utf8_lossy(heard.view_of())
+    heard.clear()
+    .Some(out)
+}
+
+/// Learns what the folder (`$1`) holds, for `App.take_scan`: its branch and uncommitted changes,
+/// and in a repository's top (`$2` is 1) its local branches and the worktrees beside it with
+/// theirs and whether each is merged (its branch moved since it was made, and all of it is in
+/// HEAD). New files count their lines, at most a few megabytes of them read.
+pub const SCAN_SCRIPT: str = "exec </dev/null 2>/dev/null\ncd \"$$1\" || exit 0\nnote() { printf '%s\\t%s\\t%s' \"$$(git -C \"$$1\" status --porcelain --untracked-files=all | wc -l | tr -d ' ')\" \"$$(cd \"$$1\" && git ls-files -o --exclude-standard -z | xargs -0 cat | head -c 4000000 | wc -l | tr -d ' ')\" \"$$(git -C \"$$1\" diff --shortstat HEAD)\"; }\nb=$$(git symbolic-ref --short -q HEAD || git rev-parse --short HEAD)\nprintf 'branch\\t%s\\n' \"$$b\"\n[ -n \"$$b\" ] && printf 'here\\t%s\\n' \"$$(note .)\"\n[ \"$$2\" = 1 ] || exit 0\ngit for-each-ref --sort=-committerdate --format='head%09%(refname:short)' refs/heads\ngit worktree list --porcelain | while IFS= read -r l; do\ncase \"$$l\" in\n'worktree '*) p=$${l#worktree } ;;\n'branch refs/heads/'*) b=$${l#branch refs/heads/}; m=0; log=$$(git reflog show --format=%H \"refs/heads/$$b\"); [ \"$$(git rev-list --count \"HEAD..refs/heads/$$b\")\" = 0 ] && [ \"$$(printf '%s\\n' \"$$log\" | wc -l)\" -gt 1 ] && [ \"$$(printf '%s\\n' \"$$log\" | head -1)\" != \"$$(printf '%s\\n' \"$$log\" | tail -1)\" ] && m=1; printf 'tree\\t%s\\t%s\\t%s\\t%s\\n' \"$$p\" \"$$b\" \"$$m\" \"$$(note \"$$p\")\" ;;\nesac\ndone\n"
+
+/// Makes a worktree in `$2<name>` of the repository at `$1` on a new branch `final/<name>` from
+/// `$4` (HEAD when empty), `<name>` being `$3` with a number after it when a folder or a branch
+/// has it already. Says `final-made <path>` once it is made, else why not.
+pub const TREE_SCRIPT: str = "exec </dev/null 2>&1\nname=$$3\nn=1\nwhile [ -e \"$$2$$name\" ] || git -C \"$$1\" show-ref --verify --quiet \"refs/heads/final/$$name\"; do n=$$((n+1)); name=\"$$3-$$n\"; done\ngit -C \"$$1\" worktree add -b \"final/$$name\" \"$$2$$name\" $${4:+\"$$4\"} && printf 'final-made\\t%s\\n' \"$$2$$name\"\n"
+
+/// Removes worktree `$2` of the repository at `$1` when nothing in it is uncommitted, and its
+/// branch `$3` with it once that is merged.
+pub const PRUNE_SCRIPT: str = "exec </dev/null 2>/dev/null\n[ -z \"$$(git -C \"$$2\" status --porcelain --untracked-files=all)\" ] || exit 0\ngit -C \"$$1\" worktree remove \"$$2\" || exit 0\ncase \"$$3\" in final/*) git -C \"$$1\" branch -d \"$$3\" ;; esac\n"
+
+/// Whether `dir` is the top folder of a git repository.
+priv fn repo_top(dir: str) -> bool needs { std.sys.Process } {
+    let err = ""
+    if run_tool("/usr/bin/git", ["-C", dir.clone(), "rev-parse", "--show-prefix"], "", mut err) is .Some(prefix) { prefix.trim().is_empty() } else { false }
+}
+
+/// Learns what the folder is: a repository's top (where worktrees mirror it whole), whether it
+/// has a commit, and its branch; the rest comes with the next scan (`SCAN_SCRIPT`).
+priv fn learn_folder(mut a: App) needs { std.sys.Process } {
+    a.repo = if repo_top(a.cwd) { a.cwd.clone() } else { "" }
+    let err = ""
+    a.born = !a.repo.is_empty() && run_tool("/usr/bin/git", ["-C", a.cwd.clone(), "rev-parse", "--verify", "--quiet", "HEAD"], "", mut err) is .Some(_)
+    // Outside a repository there is no branch, and the scans leave it so.
+    a.branch = if remote_of(a.cwd) is .Some(_) { "" } else { branch_of(a.cwd) }
+    a.changes = ""
+    a.branches = []
+    a.trees = []
+    a.base = ""
+}
+
+/// The branch `dir` is on (a short commit when detached), or "" outside a repository.
+priv fn branch_of(dir: str) -> str needs { std.sys.Process } {
+    let err = ""
+    if run_tool("/usr/bin/git", ["-C", dir.clone(), "symbolic-ref", "--short", "-q", "HEAD"], "", mut err) is .Some(b) { if !b.trim().is_empty() { return b.trim() } }
+    (run_tool("/usr/bin/git", ["-C", dir.clone(), "rev-parse", "--short", "HEAD"], "", mut err) ?? "").trim()
+}
+
+/// The text of a file holding one line, unless it is missing or empty.
+priv fn read_line(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None }
+    if text.trim().is_empty() { .None } else { .Some(text.trim()) }
+}
+
+/// A file's text, or "" when there is none to read (not written yet, or not text).
+priv fn text_or_none(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return "", std.Malformed { .. } => return "" }
+}
+
+/// Where the drafts are kept (`App.drafts_file`).
+priv fn drafts_path() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/drafts" }
+
+/// Lists the chat's folder for the @ list off the frame loop: `git ls-files` in a repository,
+/// else the files under it, once a mention starts and what was listed is of another folder or
+/// a few seconds old. True when the list arrived.
+priv fn list_files(mut a: App, mut lister: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, mut dir: str, now: i64) -> bool needs { std.sys.Host } {
+    let cwd = a.chats[a.current].cwd.clone()
+    if a.listing {
+        a.listing = false
+        let stale = cwd != a.files_for || now - a.files_at > 10000000000
+        if lister.is_empty() && stale && remote_of(cwd) is .None {
+            let cmd = std.sys.command("/bin/sh")
+            for x in ["-c", LIST_SCRIPT] { std.sys.arg(mut cmd, x) }
+            std.sys.in_dir(mut cmd, cwd)
+            heard.clear()
+            dir = cwd.clone()
+            try { lister.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return false }
+        }
+    }
+    if lister.is_empty() { return false }
+    let done = false
+    for _ in 0..64u64 {
+        let got = try { poll(mut lister[0], mut heard)? } catch { std.sys.IoError { .. } => .Some(0u64) }
+        if got is .None { break }
+        if got == .Some(0) { done = true; break }
+    }
+    if !done { return false }
+    (lister.remove(0) ?? return false).abort()
+    a.files = file_list(std.text.from_utf8_lossy(heard.view_of()))
+    a.files_for = dir.clone()
+    a.files_at = now
+    heard.clear()
+    true
+}
+
+/// What lists a folder for the @ list: a repository's files (tracked and new, not ignored), else
+/// the files under it but hidden ones, at most a few thousand.
+pub const LIST_SCRIPT: str = "if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard; else find . -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null; fi | head -20000"
+
+/// Where the model picked last is kept: its series, or nothing for Claude Code's default.
+priv fn model_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/model" }
+
+/// Where the model list's recent picks are kept, one a line, newest first.
+priv fn recent_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/models" }
+
+/// Where the recent folders are kept, one a line, newest first.
+priv fn projects_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/projects" }
+
+/// Reads the recent folders, keeping those still there.
+priv fn load_projects() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(projects_file())? } catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] }
+    let out: Vec<str> = []
+    for l in text.lines() {
+        let there = remote_of(l) is .Some(_) || try { let _ = std.sys.Fs.lstat(l)?; true } catch { std.sys.IoError { .. } => false }
+        if !l.trim().is_empty() && there { out.push(l.clone()) }
+    }
+    out
+}
+
+/// Puts the window's folder first in the recent folders and saves them; best-effort.
+priv fn note_project(mut a: App) needs { std.sys.Host } {
+    a.projects = remember_project(a.projects, a.cwd)
+    try { std.sys.write_text(projects_file(), "${std.text.join(a.projects, "\n")}\n")? } catch { std.sys.IoError { .. } => return }
+}
+
+/// Moves the window to another folder: it learns the folder and reconnects, and the server
+/// replays that folder's chats.
+priv fn switch_to(mut l: Link, mut a: App, path: str) needs { std.sys.Host, std.os.Libc, Menu } {
+    a.cwd = path.clone()
+    a.search = ""
+    learn_folder(mut a)
+    a.worktree = a.born && Menu.pref(PREF_WORKTREE) == 1.0
+    note_project(mut a)
+    if l.fd >= 0 { close_fd(l.fd) }
+    l = Link {}
+    a.far = ""
+    a.far_failed = false
+    a.back = ""
+    // What the other folder's server was not seen to get is not this one's.
+    a.unsure.clear()
+    a.reset()
+}
+
+/// Starts listing what `a.look` asks for: the machines (the ssh config's hosts at once, the
+/// tailnet's devices and Boat's sandboxes when they answer) or the folders at a place on one.
+priv fn start_look(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.sys.Host } {
+    let place = a.look.clone() ?? return
+    a.look = .None
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let cmd = std.sys.command("/usr/bin/env")
+    let script = ""
+    if remote_of(place) is .Some(r) {
+        for x in connect_args(home, path, r) { std.sys.arg(mut cmd, x) }
+        script = folders_script(r)
+    } else {
+        let config = read_line("$home/.ssh/config") ?? ""
+        let hosts = ssh_hosts(config)
+        for f in ssh_values(config, "include") {
+            let file = if f.starts_with("~/") { "$home${f[1..f.len()]}" } else if f.starts_with("/") { f.clone() } else { "$home/.ssh/$f" }
+            for h in ssh_hosts(read_line(file) ?? "") { if !hosts.contains(h) { hosts.push(h.clone()) } }
+        }
+        // The machines of the projects opened before come first.
+        for p in a.projects {
+            let r = remote_of(p) ?? continue
+            if !a.machines.sites.any(|s| s.place == r.at("")) { a.machines.sites.push(Site { place: r.at(""), name: r.name(), about: "Used before" }) }
+        }
+        for h in hosts { if !a.machines.sites.any(|s| s.name == h) { a.machines.sites.push(Site { place: "ssh://$h", name: h.clone(), about: "Over SSH" }) } }
+        for x in ["PATH=${tools_path(home, path)}", "/bin/sh", "-c", MACHINES_SCRIPT] { std.sys.arg(mut cmd, x) }
+    }
+    std.sys.in_dir(mut cmd, home)
+    try { looking.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => {
+        a.machines.busy = false
+        a.machines.trouble = "The connection did not start."
+        return
+    } }
+    // One that is gone already says why in its output.
+    let _ = try { looking[0].write_all(std.bytes.of_str(script))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Opens Terminal on a machine, through a script it runs.
+priv fn open_terminal(mut a: App, place: str) needs { std.sys.Host } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    // A folder of this Mac opens with the server's last words, for why it does not start.
+    let script = if remote_of(place) is .Some(r) { terminal_script(home, path, r, a.signing_in) } else if place.is_empty() { boat_login_script(home, path) } else { "#!/bin/sh\ncd ${quoted(place)}\ntail -n 20 \"$$HOME/.final/server.log\"\nexec \"$${SHELL:-/bin/zsh}\" -l\n" }
+    let file = "$home/.final/machine.command"
+    try { std.sys.write_text(file, script)? } catch { std.sys.IoError { .. } => return }
+    let err = ""
+    if run_tool("/bin/chmod", ["700", file.clone()], "", mut err) is .Some(_) { let _ = run_tool("/usr/bin/open", [file], "", mut err) }
+}
+
+/// Keeps the machine list going: starts what was asked, takes in the answer once it is whole,
+/// and drops the connection when the list is closed or moved on. True when the list changed.
+priv fn sync_look(mut a: App, mut looking: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> bool needs { std.sys.Host } {
+    if !looking.is_empty() && (a.look is .Some(_) || !a.choosing || !a.machines.open) { (looking.remove(0) ?? return false).abort() }
+    if a.look is .Some(_) {
+        heard.clear()
+        start_look(mut a, mut looking)
+        return true
+    }
+    if looking.is_empty() { return false }
+    let done = try { poll(mut looking[0], mut heard)? == .Some(0) } catch { std.sys.IoError { .. } => true }
+    if !done { return false }
+    (looking.remove(0) ?? return false).abort()
+    let out = std.text.from_utf8_lossy(heard.view_of())
+    if a.machines.at.is_empty() { a.machines.take_machines(out) } else { a.machines.take_folders(out) }
+    true
+}
+
+/// Starts making the current chat's worktree beside the repository, on a branch named after the
+/// draft (`TREE_SCRIPT`); the chat it is for, or "" when it could not start. A failure shows in the
+/// chat and keeps the draft.
+priv fn make_worktree(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> str needs { std.sys.Host } {
+    let c = a.current
+    if !a.born {
+        a.making_tree = false
+        a.chats[c].items.push(Item { kind: .Error, text: "This repository has no commits yet, so a worktree of it would be empty.", detail: "Make a first commit, or set the place to Local." })
+        return ""
+    }
+    // From the branch picked in the place list, else from HEAD.
+    if !start_sh(mut kid, mut heard, TREE_SCRIPT, [a.cwd.clone(), "${a.cwd}${WORKTREES}", slugify(a.chats[c].composed()), a.base.clone()]) {
+        a.making_tree = false
+        a.chats[c].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat.", detail: "git did not run." })
+        return ""
+    }
+    a.chats[c].id.clone()
+}
+
+/// Moves chat `id` into the worktree `TREE_SCRIPT` made and sends its draft there, or shows why
+/// none was made.
+priv fn take_worktree(mut a: App, id: str, out: str) {
+    a.making_tree = false
+    let c = a.chats.find_index(|ch| ch.id == id) ?? return
+    for l in out.lines() {
+        if !l.starts_with("final-made\t") { continue }
+        a.chats[c].cwd = l["final-made\t".len()..l.len()].clone()
+        a.base = ""
+        a.send_in(c)
+        return
+    }
+    a.chats[c].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat.", detail: out.trim() })
+}
+
+/// The last part of a path, for the title.
+pub fn folder_name(path: str) -> str {
+    let parts = path.split("/")
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        if !parts[i].is_empty() { return parts[i].clone() }
+    }
+    path.clone()
+}
+
+/// The folder Claude works in: the first argument, else the current directory, else (opened
+/// from the Dock or Finder, in `/`) the folder opened last, else home.
+priv fn folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    let pwd = std.sys.Env.var("PWD") ?? "/"
+    let args = std.os.args()
+    if args.is_empty() {
+        if pwd != "/" && !pwd.is_empty() { return pwd }
+        let recent = load_projects()
+        return if !recent.is_empty() { recent[0].clone() } else { std.sys.Env.var("HOME") ?? "/" }
+    }
+    let a = args[0].clone()
+    if remote_of(a) is .Some(_) { return a }
+    if a.starts_with("/") { std.path.normalize(a) } else { std.path.normalize(std.path.join(pwd, a)) }
+}
+
+/// The window's connection to the server: a raw socket, or -1 while there is none.
+priv struct Link {
+    fd: i32 = -1,
+    inbox: std.bytes.Bytes = std.bytes.Bytes.new(),
+    outbox: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// When to try connecting again, in wall nanoseconds.
+    retry: i64 = 0,
+    /// When the connection was made, and whether the server has answered with its build: one
+    /// that never does predates the handshake and is replaced, once.
+    since: i64 = 0,
+    answered: bool = false,
+    replaced: bool = false,
+    /// On another machine: whether its server is joined, the last thing said before that (why it
+    /// is not), and the system to put Final on first ("" none), done once a connection.
+    joined: bool = false,
+    said: str = "",
+    need: str = "",
+    installed: bool = false,
+    /// Connections to the machine that failed in a row, for the wait before the next.
+    fails: u64 = 0,
+    /// When the window started a server for want of one (0: it has not), and how long the
+    /// server's log was then: what it says since is why none answers.
+    started: i64 = 0,
+    log_at: u64 = 0,
+}
+
+/// The builds of Final this app can put on another machine: Linux ones from `servers` beside the
+/// executable, and the app itself for another Mac.
+priv fn builds() -> Vec<Build> needs { std.sys.Host } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return [] }
+    let dir = exe[0..(exe.rfind("/") ?? 0)].clone()
+    let out: Vec<Build> = []
+    for (system, file) in [("Linux aarch64", "$dir/servers/final-linux-arm64"), ("Linux x86_64", "$dir/servers/final-linux-x86_64"), ("Darwin arm64", exe.clone())] {
+        let st = try { std.sys.Fs.stat(file)? } catch { std.sys.IoError { .. } => continue }
+        out.push(Build { system: system.clone(), file: file.clone(), id: (st.modified.ns / 1000000000).to_u64() })
+    }
+    out
+}
+
+/// Opens the connection to the project's machine: to join its server, or first to put Final there.
+priv fn dial_far(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: Remote) needs { std.sys.Host } {
+    let now = std.time.wall_ns()
+    if now < l.retry { return }
+    l.retry = now + 5000000000
+    l.inbox.clear()
+    l.outbox.clear()
+    l.joined = false
+    l.said = ""
+    let list = builds()
+    if l.need.is_empty() { l.outbox.push_str(attach_script(list)) } else {
+        let at = list.find_index(|b| b.system == l.need) ?? {
+            a.far_failed = true
+            a.far = "This Final has no build for ${r.name()} (${l.need})."
+            l.need = ""
+            l.retry = now + 60000000000
+            return
+        }
+        let bytes = try { std.sys.Fs.read(list[at].file)? } catch { std.sys.IoError { .. } => { a.far_failed = true; a.far = "Final's build for ${r.name()} could not be read."; return } }
+        l.outbox.push_str(install_script(list[at], bytes.len()))
+        l.outbox.push_bytes(bytes.view_of())
+    }
+    if !l.need.is_empty() { a.far_failed = false }
+    if a.far.is_empty() || !l.need.is_empty() { a.far = if l.need.is_empty() { "Connecting to ${r.name()}…" } else { "Putting Final on ${r.name()}…" } }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cmd = std.sys.command("/usr/bin/env")
+    for x in connect_args(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", r) { std.sys.arg(mut cmd, x) }
+    std.sys.in_dir(mut cmd, home)
+    try { far.push(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch { std.sys.IoError { .. } => a.far = "The connection to ${r.name()} did not start." }
+}
+
+/// Ends the connection to the project's machine; its server goes on.
+priv fn hang_up(mut far: Vec<std.sys.IoChild>) needs { std.sys.Process } { if !far.is_empty() { (far.remove(0) ?? return).abort() } }
+
+/// Exchanges lines with the server on the project's machine, connecting again when that is lost.
+/// `true` when anything moved.
+priv fn exchange_far(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: Remote) -> bool needs { std.sys.Host } {
+    let note = a.far.clone()
+    if a.rejoining {
+        l.retry = 0
+        a.far = ""
+        a.far_failed = false
+    }
+    a.rejoining = false
+    if far.is_empty() { dial_far(mut l, mut far, mut a, r) }
+    if far.is_empty() { return a.far != note }
+    if l.joined {
+        for line in a.hand_over() {
+            send_images(line, mut l.outbox)
+            l.outbox.push_str(line)
+        }
+    }
+    let alive = true
+    while l.outbox.len() > 0 {
+        let sent = try { far[0].write_some(l.outbox.view_of())? } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => 0,
+            std.sys.IoError { .. } => { alive = false; 0 }
+        }
+        if sent == 0 { break }
+        l.outbox.consume(sent)
+    }
+    let before = l.inbox.len()
+    for _ in 0..64u64 {
+        let n = try { far[0].read_stdout_within(mut l.inbox, 0)? } catch {
+            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => break,
+            std.sys.IoError { .. } => 0,
+        }
+        if n == 0 { alive = false; break }
+        alive = true
+    }
+    let moved = l.inbox.len() != before
+    let again = false
+    for line in take_lines(mut l.inbox) {
+        // The answer to `build` comes after the replay `hello` asks for.
+        if l.joined { if line.starts_with("build\t") { a.settle() } else { a.receive(line) } } else if line == ATTACHED {
+            l.joined = true
+            l.installed = false
+            l.fails = 0
+            a.far = ""
+            a.far_failed = false
+            a.rejoin()
+            // Build 0 is older than any, so it only asks for the answer.
+            l.outbox.push_str("hello\t${r.path}\nbuild\t0\n")
+        } else if line.starts_with(NEED) {
+            l.need = line[NEED.len()..line.len()].trim()
+            again = !l.installed
+            if l.installed { l.said = "Final was put there but does not run." }
+        } else if line == INSTALLED {
+            l.need = ""
+            l.installed = true
+            again = true
+        } else if !line.trim().is_empty() { l.said = line.trim() }
+    }
+    if !alive || again {
+        (far.remove(0) ?? return true).abort()
+        if again { l.retry = 0 } else {
+            a.far_failed = !l.joined && !l.said.is_empty()
+            a.far = if !a.far_failed { "Lost ${r.name()}, connecting again…" } else { "${r.name()}: ${l.said}" }
+            l.need = ""
+            l.installed = false
+            // A link that held is tried again at once; one that keeps failing less and less often,
+            // and one refused for good only on Try Again.
+            l.fails = if l.joined { 0 } else { l.fails + 1 }
+            l.retry = if l.joined { 0 } else if a.far_failed && lasting(l.said) { NEVER } else { std.time.wall_ns() + retry_wait(l.fails) }
+        }
+        l.joined = false
+    }
+    moved || a.far != note
+}
+
+/// Sends the images a `send` line names ahead of it, for a server that cannot read this Mac's files.
+priv fn send_images(line: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } {
+    let f = fields(line.trim_end(), 4)
+    if f[0] != "send" || f.len() < 4 { return }
+    let parts = decode_all(f[3])
+    for i in 1..parts.len() {
+        let png = try { std.sys.Fs.read(parts[i])? } catch { std.sys.IoError { .. } => continue }
+        out.push_str("image\t${folder_name(parts[i])}\t${std.enc.base64_str(png.view_of(), .Standard)}\n")
+    }
+}
+
+/// How long the window waits to connect to a machine again after `fails` failures in a row:
+/// 5 seconds, twice as long each time, at most a minute.
+pub fn retry_wait(fails: u64) -> i64 {
+    let wait: i64 = 5000000000
+    for _ in 1..std.num.min(fails, 5) { wait *= 2 }
+    std.num.min(wait, 60000000000)
+}
+
+/// A time that never comes.
+pub const NEVER: i64 = 9223372036854775807
+
+/// How long a server the window started may take to answer before the window says why it did not.
+pub const SERVER_WAIT: i64 = 10000000000
+
+/// How long a server may take to answer `build` (it loads every log first, then replays the
+/// folder's chats) before the window takes it for one that predates the handshake.
+pub const ANSWER_WAIT: i64 = 30000000000
+
+/// Why the server the window started does not answer: the last thing its log said since.
+priv fn server_trouble(l: Link) -> str needs { std.sys.Env, std.sys.Fs } {
+    let log = text_or_none("${std.sys.Env.var("HOME") ?? ""}/.final/server.log")
+    let said = if l.log_at < log.len() { last_line(log[log.floor_char_boundary(l.log_at)..log.len()]) } else { "" }
+    if said.is_empty() { "The Final server did not start." } else { "The Final server did not start: $said" }
+}
+
+/// Connects to the server, starting it first when none answers, a step a frame so the window
+/// never waits. The server replays every chat of the folder; the window keeps the open chat and
+/// the drafts.
+priv fn connect(mut l: Link, mut a: App) needs { std.sys.Host, std.os.Libc } {
+    let now = std.time.wall_ns()
+    if a.rejoining {
+        a.rejoining = false
+        l.retry = 0
+        l.started = 0
+        a.far = ""
+        a.far_failed = false
+    }
+    if now < l.retry { return }
+    // A server just started is looked for often; one that never came, now and then.
+    l.retry = now + if a.far_failed { 1000000000 } else { 50000000 }
+    let got: Option<std.os.Fd> = try { .Some(std.os.unix_connect(socket_path(std.sys.Env.var("HOME") ?? ""))?) } catch { std.os.Errno { .. } => .None }
+    if move got is .Some(fd) {
+        let blocking = try { std.sys.Net.set_nonblocking(fd, true)?; false } catch { std.sys.IoError { .. } => true }
+        roomy(fd)
+        if blocking {
+            close_fd(std.os.into_raw(move fd))
+            return
+        }
+        l.fd = std.os.into_raw(move fd)
+        l.inbox.clear()
+        l.outbox.clear()
+        // The answer to `build` comes after the replay `hello` asks for.
+        l.outbox.push_str("hello\t${a.cwd}\n")
+        l.outbox.push_str("build\t${build_id()}\n")
+        l.since = std.time.wall_ns()
+        l.answered = false
+        l.started = 0
+        a.far = ""
+        a.far_failed = false
+        a.rejoin()
+        return
+    }
+    if l.started == 0 {
+        let log = "${std.sys.Env.var("HOME") ?? ""}/.final/server.log"
+        l.log_at = try { std.sys.Fs.stat(log)?.len } catch { std.sys.IoError { .. } => 0 }
+        l.started = now
+        start_server()
+    } else if !a.far_failed && now - l.started > SERVER_WAIT {
+        a.far_failed = true
+        a.far = server_trouble(l)
+    } else if !a.far_failed && now - l.started > 1000000000 { a.far = "Starting the Final server…" }
+}
+
+/// Sends the window's requests and applies what the server reported. `true` when anything moved.
+priv fn exchange(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App) -> bool needs { std.sys.Host, std.os.Libc } {
+    if remote_of(a.cwd) is .Some(r) { return exchange_far(mut l, mut far, mut a, r) }
+    let note = a.far.clone()
+    if l.fd < 0 { connect(mut l, mut a) }
+    if l.fd < 0 { return a.far != note }
+    for line in a.hand_over() { l.outbox.push_str(line) }
+    let alive = flush(l.fd, mut l.outbox)
+    let before = l.inbox.len()
+    for _ in 0..64u64 {
+        match recv(l.fd, mut l.inbox) {
+            .Moved => (),
+            .Blocked => break,
+            .Gone => { alive = false; break }
+        }
+    }
+    let moved = l.inbox.len() != before
+    // A replay coming in is the server answering.
+    if moved && !l.answered { l.since = std.time.wall_ns() }
+    for line in take_lines(mut l.inbox) {
+        if line.starts_with("build\t") {
+            l.answered = true
+            a.settle()
+        } else { a.receive(line) }
+    }
+    if !l.answered && !l.replaced && std.time.wall_ns() - l.since > ANSWER_WAIT {
+        l.replaced = true
+        l.outbox.push_str("quit\n")
+    }
+    if !alive {
+        close_fd(l.fd)
+        l.fd = -1
+        l.retry = 0
+    }
+    moved || !alive || a.far != note
+}
+
+/// The app menu's "Restart Server" item and the window's chrome (`menu.m`).
+extern service Menu {
+    fn install() -> i32 = "final_menu_install"
+    fn take() -> i32 = "final_menu_take"
+    /// Remembers the window's frame and lets the title strip drag and zoom it; 1 once set up.
+    fn setup() -> i32 = "final_window_setup"
+    /// The title strip's height, an x range in it that stays clickable (the sidebar toggle),
+    /// and how much of its right end does (the header's buttons).
+    fn chrome(h: f32, a0: f32, a1: f32, w: f32) = "final_window_chrome"
+    fn pref(key: i32) -> f32 = "final_pref_get"
+    /// The clipboard's text saved to a path (1 on success).
+    fn clip_save(path: [u8]) -> i32 = "final_clip_save"
+    /// The files copied in Finder written as paths, one a line, to a path; how many (0 for none).
+    fn clip_files(path: [u8]) -> i32 = "final_clip_files"
+    /// The Dock badge (unread chats) and a bounce while in the background.
+    fn dock(unread: i32, bounce: i32) = "final_window_dock"
+    /// Lets the window take dropped files (1 once set up), hands them over as lines in a file
+    /// (their count), and converts an image file to a PNG of at most a side.
+    fn drops() -> i32 = "final_window_drops"
+    fn take_drops(path: [u8]) -> i32 = "final_window_take_drops"
+    fn png(src: [u8], dst: [u8], side: i32) -> i32 = "final_window_png"
+    /// 1 when the clipboard holds an image and no text.
+    fn clip_image() -> i32 = "final_clip_image"
+    /// An image file's thumbnail as RGBA, fit in a square of a side in points; gives `w << 16 | h`.
+    fn thumb(path: [u8], side: i32, mut out: [u8]) -> i64 = "final_thumb"
+    /// Writes the clipboard's image as a PNG at a path, its sides at most a size; 1 on success.
+    fn clip_png(path: [u8], side: i32) -> i32 = "final_clip_png"
+    fn set_pref(key: i32, value: f32) = "final_pref_set"
+    /// Shows the Open Folder panel and writes the folder chosen to a path; 1 when one was.
+    fn choose_folder(path: [u8]) -> i32 = "final_window_choose_folder"
+    /// 1 while macOS shows the dark appearance.
+    fn dark() -> i32 = "final_window_dark"
+    /// 1 while Reduce Motion is on.
+    fn still() -> i32 = "final_window_still"
+    /// Where the last right click fell (`x << 32 | y` in points), -1 when none came since.
+    fn context_take() -> i64 = "final_menu_context_take"
+    /// Shows a native menu at that click, its titles one a line ("-" a separator); gives the
+    /// line picked or -1. With no titles it only forgets the click.
+    fn context_show(items: [u8]) -> i32 = "final_menu_context_show"
+    /// Presses ⌘C (or with `shift` 1, ⇧⌘C) in the window, as the keyboard would.
+    fn post_key(shift: i32) = "final_menu_post_key"
+}
+
+/// Preference slots kept by `menu.m`.
+pub const PREF_SIDEBAR_W: i32 = 1
+pub const PREF_SIDEBAR_CLOSED: i32 = 2
+pub const PREF_WORKTREE: i32 = 3
+
+/// The id of the chat list's scroll view and of the current transcript's.
+priv fn threads_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("lists").child("threads") }
+priv fn transcript_id(chat: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child("t-$chat") }
+priv fn handle_id() -> ui.Id { ui.key("root").child("resize").child("handle") }
+priv fn search_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("find").child("box").child("search") }
+priv fn models_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child("models").child("place").child("tools").child("panel").child("find").child("box").child("field") }
+priv fn places_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child("places").child("place").child("tools").child("panel").child("find").child("box").child("field") }
+priv fn place_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("projects").child("panel").child("find").child("box").child("place") }
+priv fn draft_id() -> ui.Id { lines_id().child("draft") }
+/// The draft field's scroll view.
+priv fn lines_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer").child("field").child("lines") }
+
+/// Reads the window's scroll views back into `a`, keeps the transcript on its newest message,
+/// and shows the resize cursor over the sidebar's edge. True when the window should draw again.
+priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64) -> bool needs { ui.WindowHost } {
+    let .Some(ix) = r.find_slot(Win.Main) else { return false }
+    let changed = false
+    if move r.take_slot(ix) is .Some(lw) {
+        let id = transcript_id(a.chats[a.current].id)
+        if sync_scroll(mut lw.session.scene, id, mut a.transcript, now) { changed = true }
+        if a.sidebar_open && sync_scroll(mut lw.session.scene, threads_id(), mut a.threads, now) { changed = true }
+        if a.sel.find(lw.session.scene) { changed = true }
+        let typing = lw.session.scene.focused() == draft_id()
+        if typing != a.composing {
+            a.composing = typing
+            changed = true
+        }
+        let finding = lw.session.scene.focused() == search_id() || lw.session.scene.focused() == place_id() || lw.session.scene.focused() == places_id() || lw.session.scene.focused() == models_id()
+        if finding != a.in_search {
+            a.in_search = finding
+            changed = true
+        }
+        // `ui` turns the IME on only for its one-line fields: the draft's editor asks for it
+        // itself, at its caret, so composing (accents, CJK) works there too.
+        if typing {
+            if caret_rect(lw.session.scene, a) is .Some(at) && at != a.ime_at {
+                a.ime_at = at
+                let _ = lw.sh.set_ime_cursor(ui.ImeCursor.at(at, 0, 0))
+            }
+        } else { a.ime_at = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+        if keep_caret(mut lw.session.scene, mut a, typing) { changed = true }
+        let over = a.grab_w is .Some(_) || (a.sidebar_open && lw.session.scene.hovered() == handle_id())
+        let text = !over && lw.session.scene.hovered() == draft_id()
+        if over != a.resize_cursor || text != a.text_cursor {
+            a.resize_cursor = over
+            a.text_cursor = text
+            let _ = lw.sh.set_cursor(if over { ui.PointerCursor.ResizeEW } else if text { ui.PointerCursor.Text } else { ui.PointerCursor.Default })
+        }
+        r.restore_slot(ix, move lw)
+    }
+    changed
+}
+
+/// The chat whose row in the list lies under a point of the window.
+priv fn chat_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> Option<u64> needs { ui.WindowHost } {
+    if !a.sidebar_open { return .None }
+    let .Some(ix) = r.find_slot(Win.Main) else { return .None }
+    let hit: Option<u64> = .None
+    if move r.take_slot(ix) is .Some(lw) {
+        if lw.session.scene.rect_of(threads_id()) is .Some(list) && list.contains(x, y) {
+            for i in 0..a.chats.len() {
+                if !a.listed(i) { continue }
+                if lw.session.scene.rect_of(threads_id().index(i)) is .Some(row) && row.contains(x, y) { hit = .Some(i) }
+            }
+        }
+        r.restore_slot(ix, move lw)
+    }
+    hit
+}
+
+/// A right click: over a chat in the list, a native menu to open or archive it.
+priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost, Menu } {
+    let titles: Vec<str> = []
+    let chat = chat_at(mut r, a, x, y)
+    if chat is .Some(i) {
+        titles.push("Open\tbubble.left")
+        if !a.chats[i].items.is_empty() { titles.push("Archive\tarchivebox") }
+    } else if !a.sel.empty() && a.sel.focused {
+        // Over a selection: what ⌘C and ⇧⌘C do, which the window does as if they were pressed.
+        titles.push("Copy\tdoc.on.doc")
+        titles.push("Quote\ttext.quote")
+    }
+    let b = std.bytes.Bytes.new()
+    for k in 0..titles.len() {
+        if k > 0 { b.push_str("\n") }
+        b.push_str(titles[k])
+    }
+    let k = Menu.context_show(b.view_of())
+    if chat is .None && k >= 0 && k.to_u64() < titles.len() { Menu.post_key(if titles[k.to_u64()].starts_with("Quote") { 1 } else { 0 }) }
+    let .Some(i) = chat else { return }
+    if k < 0 || k.to_u64() >= titles.len() { return }
+    let msg = if titles[k.to_u64()].starts_with("Archive") { Msg.Archive { ix: i } } else { Msg.Select { ix: i } }
+    let _ = r.send(mut a, Win.Main, msg, update)
+}
+
+/// Keeps the draft's field showing what it holds: a field taller than its room scrolls to the
+/// caret as it moves (scrolled by hand, it stays), and one that got shorter comes back from past
+/// its end. True when it scrolled.
+priv fn keep_caret(mut scene: ui.Scene<Msg>, mut a: App, typing: bool) -> bool {
+    let .Some(view) = scene.rect_of(lines_id()) else { return false }
+    let y = scene.eph.scroll_of(lines_id())
+    let range = scene.scroll_range(view.x + 1.0, view.y + view.h / 2.0)
+    let most = if range is .Some(r) && r.key == lines_id().bits { r.most } else { 0.0 }
+    let d = a.chats[a.current].draft
+    if d.text.len() != a.caret_len || d.sel.caret != a.caret_at {
+        // Laid out as it was before: the next frame scrolls.
+        a.caret_len = d.text.len()
+        a.caret_at = d.sel.caret
+        a.caret_due = typing
+        return typing
+    }
+    let dy = if y > most { most - y } else { 0.0 }
+    // The caret is drawn only while it blinks on: until then it waits.
+    if a.caret_due && dy == 0.0 {
+        if caret_rect(scene, a) is .Some(c) {
+            a.caret_due = false
+            dy = if c.y < view.y { c.y - view.y - 2.0 } else if c.y + c.h > view.y + view.h { c.y + c.h - view.y - view.h + 2.0 } else { 0.0 }
+            dy = std.f32.min(std.f32.max(dy, -y), most - y)
+        }
+    }
+    if dy == 0.0 { return false }
+    let _ = scene.eph.scroll_by(lines_id(), dy, most, scene.now_ns)
+    true
+}
+
+/// Where the draft's caret is drawn, in the window.
+priv fn caret_rect(scene: ui.Scene<Msg>, a: App) -> Option<ui.Rect> {
+    // The caret is on one of the editor's lines; it has as many as the text has, at most.
+    let most = a.chats[a.current].draft.text.len() + 1
+    for i in 0..most {
+        let line = draft_id().index(i)
+        if scene.rect_of(line) is .None { return .None }
+        if scene.rect_of(line.child("caret").child("bar")) is .Some(r) { return .Some(r) }
+    }
+    .None
+}
+
+/// The longest side of an image's thumbnail, in points.
+pub const THUMB_SIDE: f32 = 160.0
+
+/// Uploads thumbnails for the current chat's images the window does not hold yet. True when
+/// one arrived.
+priv fn load_thumbs(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs, Menu } {
+    let c = a.current
+    let want: Vec<str> = []
+    for p in a.chats[c].images { want.push(p.clone()) }
+    for it in a.chats[c].items { for p in it.images { want.push(p.clone()) } }
+    let got = false
+    for path in want {
+        if a.thumb(path) is .Some(_) { continue }
+        let b = std.bytes.Bytes.new()
+        b.push_str(held_image(path))
+        let (id, w, h) = provide { std.mem.Arena } {
+            let empty: [u8] = std.slice.new<u8>(0, 0)
+            let code = Menu.thumb(b.view_of(), THUMB_SIDE.to_i32(), mut empty)
+            let w = (code >> 16).to_u64()
+            let h = (code & 65535).to_u64()
+            if code <= 0 { (ui.ImageId.none(), 0u64, 0u64) } else {
+                let px: [u8] = std.slice.new<u8>(w * h * 4, 0)
+                let _ = Menu.thumb(b.view_of(), THUMB_SIDE.to_i32(), mut px)
+                let id = ui.ImageId.none()
+                let _ = r.with_window(Win.Main, { mut sh => id = sh.upload_image(px, w, h) })
+                (id, w, h)
+            }
+        }
+        // A file that is gone or no image still gets an entry, so it is not tried again.
+        a.thumbs.push(Thumb { path: path.clone(), id, w: w.to_f64().to_f32() / 2.0, h: h.to_f64().to_f32() / 2.0 })
+        got = true
+    }
+    got
+}
+
+/// Opens a file in its default app (Preview for an image) without waiting for `open`.
+priv fn open_detached(path: str) needs { std.sys.Host } {
+    let cmd = std.sys.command("/usr/bin/open")
+    std.sys.arg(mut cmd, path)
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true, detached: true }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch { std.sys.IoError { .. } => return }
+    match move child.detach() {
+        .Ok(_) => (),
+        .Err(e) => {
+            let std.sys.IoDetachError { child, .. } = move e
+            child.abort()
+        }
+    }
+}
+
+/// Puts `text` on the clipboard.
+priv fn copy_text(host: u64, text: str) needs { ui.WindowHost } {
+    if host == 0 { return }
+    let b = std.bytes.Bytes.new()
+    b.push_str(text)
+    let _ = ui.WindowHost.clipboard_write(host, b.view_of())
+}
+
+priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+    std.sys.Process.ignore_sigpipe()
+    let l = Link {}
+    let far = Vec.new_linear<std.sys.IoChild>()
+    let looking = Vec.new_linear<std.sys.PipeChild>()
+    let heard = std.bytes.Bytes.new()
+    // The git and ps work, each a script run off the frame loop: the folder's scan (and the
+    // folder it is of), what commands left running, a worktree being made (for the chat named)
+    // and one being removed.
+    let scan = Vec.new_linear<std.sys.PipeChild>()
+    let scan_out = std.bytes.Bytes.new()
+    let scan_for = ""
+    let jobs = Vec.new_linear<std.sys.PipeChild>()
+    let jobs_out = std.bytes.Bytes.new()
+    let tree = Vec.new_linear<std.sys.PipeChild>()
+    let tree_out = std.bytes.Bytes.new()
+    let tree_for = ""
+    let prune = Vec.new_linear<std.sys.PipeChild>()
+    let prune_out = std.bytes.Bytes.new()
+    let looked: i64 = 0
+    let ticked: i64 = 0
+    let scanned: i64 = 0
+    let menu = false
+    let window = false
+    let dropping = false
+    let tabular = false
+    let w = Menu.pref(PREF_SIDEBAR_W)
+    if w >= SIDEBAR_MIN && w <= SIDEBAR_MAX { a.sidebar_w = w }
+    a.sidebar_open = Menu.pref(PREF_SIDEBAR_CLOSED) == 0.0
+    let saved_w = a.sidebar_w
+    let dock_unread: i32 = 0
+    let checked: i64 = 0
+    let checked_at = ""
+    let checked_busy = false
+    // Worktrees are offered for a repository's top folder, where they mirror it whole.
+    learn_folder(mut a)
+    a.worktree = a.born && Menu.pref(PREF_WORKTREE) == 1.0
+    a.projects = load_projects()
+    note_project(mut a)
+    let saved_tree = a.worktree
+    let saved_open = a.sidebar_open
+    a.last_pick = read_line(model_file()) ?? ""
+    for c in 0..a.chats.len() { if a.chats[c].items.is_empty() && !a.chats[c].busy { a.chats[c].pick = a.last_pick.clone() } }
+    let saved_pick = a.last_pick.clone()
+    for line in text_or_none(recent_file()).lines() { if !line.trim().is_empty() && a.recent.len() < RECENT_MODELS { a.recent.push(line.trim()) } }
+    let saved_recent = a.recent.clone()
+    // Drafts come back as their chats do.
+    a.drafts = parse_drafts(text_or_none(drafts_path()))
+    a.restore_draft(a.current)
+    let saved_drafts = drafts_text(a.drafts)
+    let lister = Vec.new_linear<std.sys.PipeChild>()
+    let listed = std.bytes.Bytes.new()
+    let listed_for = ""
+    a.now = std.time.wall_ns()
+    while r.next(mut a, shell, draw, update) {
+        if !menu { menu = Menu.install() == 1 }
+        if !window { window = Menu.setup() == 1 }
+        if window && !dropping { dropping = Menu.drops() == 1 }
+        if dropping && take_drops(mut a) { r.invalidate(Win.Main) }
+        if !tabular {
+            tabular = r.with_window(Win.Main, { mut sh => let _ = sh.font_features(SANS_TABULAR, "tnum") })
+            if tabular { r.invalidate(Win.Main) }
+        }
+        // The server quits; the window then finds none and starts a fresh one.
+        if Menu.take() == 1 { a.outbox.push("quit\n") }
+        if exchange(mut l, mut far, mut a) { r.invalidate(Win.Main) }
+        if a.pasting || a.pasting_text {
+            paste(mut a)
+            r.invalidate(Win.Main)
+        }
+        if a.making_tree && tree_for.is_empty() {
+            tree_for = make_worktree(mut a, mut tree, mut tree_out)
+            r.invalidate(Win.Main)
+        }
+        if sh_done(mut tree, mut tree_out) is .Some(out) {
+            take_worktree(mut a, tree_for, out)
+            tree_for = ""
+            checked = 0
+            r.invalidate(Win.Main)
+        }
+        if a.browsing {
+            a.browsing = false
+            let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
+            let b = std.bytes.Bytes.new()
+            b.push_str(picked)
+            if Menu.choose_folder(b.view_of()) == 1 && read_line(picked) is .Some(path) {
+                if path != a.cwd { a.switch = .Some(path) }
+            }
+        }
+        if a.switch is .Some(path) {
+            hang_up(mut far)
+            switch_to(mut l, mut a, path)
+            saved_tree = a.worktree
+            checked = 0
+            r.invalidate(Win.Main)
+        }
+        a.switch = .None
+        // A worktree whose chats are put away goes, and its branch once merged, when nothing in it
+        // is uncommitted: one with changes stays, listed under the place chip.
+        if prune.is_empty() && a.pruning is .Some(path) {
+            let branch = if a.tree(path) is .Some(t) { t.branch.clone() } else { "" }
+            let _ = start_sh(mut prune, mut prune_out, PRUNE_SCRIPT, [a.cwd.clone(), path.clone(), branch])
+            a.pruning = .None
+        }
+        if sh_done(mut prune, mut prune_out) is .Some(_) { checked = 0 }
+        if sync_look(mut a, mut looking, mut heard) { r.invalidate(Win.Main) }
+        if a.terminal is .Some(place) { open_terminal(mut a, place) }
+        a.terminal = .None
+        if a.open is .Some(path) { open_detached(held_image(path)) }
+        a.open = .None
+        if a.url is .Some(href) {
+            let err = ""
+            let _ = run_tool("/usr/bin/open", [href.clone()], "", mut err)
+        }
+        a.url = .None
+        if a.kill is .Some(pid) {
+            let err = ""
+            let _ = run_tool("/bin/kill", ["$pid"], "", mut err)
+            scanned = 0
+        }
+        a.kill = .None
+        if a.copy is .Some(text) { copy_text(r.window_handle(Win.Main), text) }
+        a.copy = .None
+        let now = std.time.wall_ns()
+        a.now = now
+        if now - looked > 190000000 && (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { inject(mut r, mut a) }
+        if a.watch(now) {
+            r.invalidate(Win.Main)
+            let unread: i32 = 0
+            for ch in a.chats { if ch.unread && !ch.archived { unread += 1 } }
+            Menu.dock(unread, if unread > dock_unread { 1 } else { 0 })
+            dock_unread = unread
+        }
+        if sync_views(mut r, mut a, now) { r.invalidate(Win.Main) }
+        let click = Menu.context_take()
+        if click >= 0 { context_menu(mut r, mut a, (click >> 32).to_f64().to_f32(), (click & 4294967295).to_f64().to_f32()) }
+        if load_thumbs(mut r, mut a) { r.invalidate(Win.Main) }
+        // The worktrees' state, every few seconds and as a turn ends.
+        let at = a.chats[a.current].cwd.clone()
+        let due = now - checked > 3000000000 || at != checked_at || a.chats[a.current].busy != checked_busy
+        if due && scan.is_empty() && remote_of(a.cwd) is .None {
+            checked = now
+            checked_at = at
+            checked_busy = a.chats[a.current].busy
+            scan_for = a.cwd.clone()
+            let _ = start_sh(mut scan, mut scan_out, SCAN_SCRIPT, [a.cwd.clone(), if a.repo.is_empty() { "" } else { "1" }])
+        }
+        // A scan of the folder the window has left is of no use.
+        if sh_done(mut scan, mut scan_out) is .Some(out) { if scan_for == a.cwd && a.take_scan(out) { r.invalidate(Win.Main) } }
+        // The working pulse and clocks, and the copy check mark going away.
+        let lively = a.working() || (a.copied_at > 0 && now - a.copied_at < COPIED_FOR + 100000000)
+        if lively && now - ticked > 100000000 {
+            ticked = now
+            r.invalidate(Win.Main)
+        }
+        // The strip drags over the chat list's top, or the whole width when the list is closed.
+        if a.sidebar_open { Menu.chrome(HEADER_H, a.sidebar_w - 42.0, a.sidebar_w - 6.0, a.sidebar_w) } else { Menu.chrome(HEADER_H, LIGHTS_W - 4.0, LIGHTS_W + 32.0, 100000.0) }
+        if a.last_pick != saved_pick {
+            saved_pick = a.last_pick.clone()
+            let _ = try { std.sys.write_text(model_file(), "$saved_pick\n")?; true } catch { std.sys.IoError { .. } => false }
+        }
+        if a.recent != saved_recent {
+            saved_recent = a.recent.clone()
+            let _ = try { std.sys.write_text(recent_file(), "${std.text.join(saved_recent, "\n")}\n")?; true } catch { std.sys.IoError { .. } => false }
+        }
+        if a.worktree != saved_tree {
+            saved_tree = a.worktree
+            Menu.set_pref(PREF_WORKTREE, if saved_tree { 1.0 } else { 0.0 })
+        }
+        if a.grab_w is .None && (a.sidebar_w != saved_w || a.sidebar_open != saved_open) {
+            saved_w = a.sidebar_w
+            saved_open = a.sidebar_open
+            Menu.set_pref(PREF_SIDEBAR_W, saved_w)
+            Menu.set_pref(PREF_SIDEBAR_CLOSED, if saved_open { 0.0 } else { 1.0 })
+        }
+        if now - scanned > 1000000000 {
+            scanned = now
+            if jobs.is_empty() {
+                let g = job_groups(a)
+                if g.is_empty() { if scan_jobs(mut a, "") { r.invalidate(Win.Main) } } else { let _ = start_sh(mut jobs, mut jobs_out, JOBS_SCRIPT, [g]) }
+            }
+            // The drafts, written once a second when they changed, never as each key is typed.
+            a.keep_drafts()
+            let own = drafts_text(a.drafts)
+            if own != saved_drafts {
+                saved_drafts = own
+                let file = text_or_none(drafts_path())
+                let _ = try { std.sys.write_text(drafts_path(), a.drafts_file(file))?; true } catch { std.sys.IoError { .. } => false }
+            }
+        }
+        if sh_done(mut jobs, mut jobs_out) is .Some(out) { if scan_jobs(mut a, out) { r.invalidate(Win.Main) } }
+        if list_files(mut a, mut lister, mut listed, mut listed_for, now) { r.invalidate(Win.Main) }
+        if now - looked > 200000000 {
+            looked = now
+            // The theme follows macOS's appearance.
+            // Debugging only: FINAL_THEME=dark or light holds one whatever macOS shows.
+            let forced = if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { std.sys.Env.var("FINAL_THEME") ?? "" } else { "" }
+            let dark = if forced.is_empty() { Menu.dark() == 1 } else { forced == "dark" }
+            if dark != a.dark {
+                a.dark = dark
+                r.invalidate(Win.Main)
+            }
+            let still = Menu.still() == 1
+            if still != a.still {
+                a.still = still
+                r.invalidate(Win.Main)
+            }
+            let text = Menu.clip_image() != 1
+            if text != a.clip_text {
+                a.clip_text = text
+                r.invalidate(Win.Main)
+            }
+        }
+    }
+    if l.fd >= 0 { close_fd(l.fd) }
+    Vec.drain_with(move lister) { move p => p.abort() }
+    Vec.drain_with(move looking) { move p => p.abort() }
+    Vec.drain_with(move far) { move p => p.abort() }
+    Vec.drain_with(move scan) { move p => p.abort() }
+    Vec.drain_with(move jobs) { move p => p.abort() }
+    Vec.drain_with(move tree) { move p => p.abort() }
+    Vec.drain_with(move prune) { move p => p.abort() }
+}
+
+/// Debugging only (FINAL_DEBUG=1): messages written one a line to `~/.final/inject`, as typing
+/// would send them (the verbs AGENTS.md lists).
+priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc } {
+    let path = "${std.sys.Env.var("HOME") ?? ""}/.final/inject"
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return, std.Malformed { .. } => return }
+    std.os.unlink_quiet(path)
+    for line in text.lines() {
+        let msg = if line.starts_with("draft ") { Msg.Draft { text: line[6..line.len()].clone().replace("\\n", "\n") } }
+            else if line == "send" { Msg.Send }
+            else if line == "new" { Msg.NewChat }
+            else if line == "continue" { Msg.Continue }
+            else if line == "recall up" { Msg.Recall { up: true } }
+            else if line == "recall down" { Msg.Recall { up: false } }
+            else if line == "mstep" { Msg.MentionStep { up: false } }
+            else if line == "mtake" { Msg.Mention { path: "" } }
+            else if line.starts_with("quote ") { Msg.Quote { text: line[6..line.len()].clone().replace("\\n", "\n") } }
+            else if line.starts_with("openimage ") { Msg.OpenImage { path: line[10..line.len()].clone() } }
+            else if line.starts_with("showpaste ") { Msg.ShowPaste { ix: line[10..line.len()].parse_u64() ?? continue } }
+            else if line.starts_with("unpaste ") { Msg.Unpaste { ix: line[8..line.len()].parse_u64() ?? continue } }
+            else if line == "stop" { Msg.Stop }
+            else if line == "retry" { Msg.Retry }
+            else if line == "models" { Msg.ToggleModels }
+            else if line.starts_with("findmodel ") { Msg.FindModel { text: line[10..line.len()].clone() } }
+            else if line == "modelstep up" { Msg.ModelStep { up: true } }
+            else if line == "modelstep down" { Msg.ModelStep { up: false } }
+            else if line == "modellevel" { Msg.ModelLevel { back: false } }
+            else if line == "entermodel" { Msg.EnterModel }
+            else if line.starts_with("takemodel ") { Msg.TakeModel { ix: line[10..line.len()].parse_u64() ?? continue, level: .None } }
+            else if line == "context" { Msg.ToggleContext }
+            else if line == "paste" { if !a.clip_text { Msg.Paste } else { Msg.PasteText } }
+            else if line.starts_with("place ") { Msg.Place { path: line[6..line.len()].clone() } }
+            else if line == "places" { Msg.TogglePlaces }
+            else if line == "projects" { Msg.ToggleProjects }
+            else if line == "look" { Msg.Look { place: "" } }
+            else if line.starts_with("look ") { Msg.Look { place: line[5..line.len()].clone() } }
+            else if line.starts_with("type ") { Msg.TypePlace { text: line[5..line.len()].clone() } }
+            else if line.starts_with("findplace ") { Msg.FindPlace { text: line[10..line.len()].clone() } }
+            else if line == "enter" { Msg.EnterPlace }
+            else if line.starts_with("project ") { Msg.Project { path: line[8..line.len()].clone() } }
+            else if line.starts_with("select ") { Msg.Select { ix: line[7..line.len()].parse_u64() ?? continue } }
+            else if line.starts_with("toggle ") { Msg.Toggle { ix: line[7..line.len()].parse_u64() ?? continue } }
+            else if line.starts_with("group ") { Msg.ToggleGroup { ix: line[6..line.len()].parse_u64() ?? continue } }
+            else { pointer(mut r, line); continue }
+        let _ = r.send(mut a, Win.Main, msg, update)
+    }
+}
+
+/// Debugging only: `move x y`, `down x y`, `up x y` and `click x y` (window points) and
+/// `wheel dy`, `tab` and `backtab`, posted to the window as the Mac would send them.
+priv fn pointer(mut r: ui.app.Runner<Win, Msg>, line: str) needs { ui.WindowHost } {
+    let f = line.split(" ")
+    let x = if f.len() > 1 { (f[1].parse_u64() ?? 0).to_i32() * 16 } else { 0 }
+    let y = if f.len() > 2 { (f[2].parse_u64() ?? 0).to_i32() * 16 } else { 0 }
+    let _ = r.with_window(Win.Main, |mut sh| {
+        if f[0] == "move" { let _ = sh.post_event(ui.engine.EV_MOVE, 0, x, y) }
+        else if f[0] == "down" { let _ = sh.post_event(ui.engine.EV_DOWN, 0, x, y) }
+        else if f[0] == "up" { let _ = sh.post_event(ui.engine.EV_UP, 0, x, y) }
+        else if f[0] == "click" {
+            let _ = sh.post_event(ui.engine.EV_DOWN, 0, x, y)
+            let _ = sh.post_event(ui.engine.EV_UP, 0, x, y)
+        }
+        else if f[0] == "wheel" { let _ = sh.post_event(ui.engine.EV_SCROLL, 0, 0, x) }
+        else if f[0] == "tab" { let _ = sh.post_event(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_TAB, 0) }
+        else if f[0] == "backtab" { let _ = sh.post_event(ui.engine.EV_KEY, 2, ui.engine.HOST_KEY_TAB, 0) }
+    })
+}
+
+/// Where the bundled fonts are: beside the executable, else under the current directory.
+priv fn fonts_dir() -> str needs { std.sys.Host } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return "assets/fonts" }
+    let cut = exe.len()
+    while cut > 0 && exe.byte(cut - 1) != '/' { cut -= 1 }
+    let dir = "${exe[0..cut]}assets/fonts"
+    let found = try { let _ = std.sys.Fs.lstat("$dir/Geist-Regular.ttf")?; true } catch { std.sys.IoError { .. } => false }
+    if found { dir } else { "assets/fonts" }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        let args = std.os.args()
+        if !args.is_empty() && args[0] == "--serve" {
+            provide { Vision } { serve() }
+            return 0
+        }
+        if !args.is_empty() && args[0] == "--attach" { return attach() }
+        if !args.is_empty() && args[0] == "chat" {
+            return chat_main(args.slice(1, args.len()))
+        }
+        if !args.is_empty() && args[0] == "recall" {
+            recall_main(std.text.join(args.slice(1, args.len()), " "))
+            return 0
+        }
+    }
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+        let a = App.new(folder(), "${std.time.wall_ns()}")
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        r.set_idle_wait_ms(16)
+        let fonts = fonts_dir()
+        r.font(SANS, "$fonts/Geist-Regular.ttf")
+        r.font(SANS_MEDIUM, "$fonts/Geist-Medium.ttf")
+        r.font(MONO, "$fonts/GeistMono-Regular.ttf")
+        r.font(SANS_TABULAR, "$fonts/Geist-Regular.ttf")
+        r.font(SANS_SEMIBOLD, "$fonts/Geist-SemiBold.ttf")
+        run(mut r, mut a)
+        0
+    }
+}

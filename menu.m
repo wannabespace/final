@@ -1,0 +1,482 @@
+// The native pieces `ui` does not have: shortcuts on non-Latin keyboard layouts, the app menu's "Restart Server" item (polled with
+// `final_menu_take`), right-click context menus, the window's chrome (title-strip drag, frame autosave, Dock badge,
+// dropped files), the clipboard's images and text, thumbnails, and two preferences.
+#import <AppKit/AppKit.h>
+#import <Vision/Vision.h>
+#import <Carbon/Carbon.h>
+#import <objc/runtime.h>
+#include <stdint.h>
+#include <string.h>
+
+// Shortcuts on any keyboard layout: `ui` names a ⌘ or Control chord by the character the
+// current layout gives, so on Ukrainian or Russian ⌘C arrives as ⌘с and matches nothing.
+// As native apps do, such a chord names the key's character on the ASCII-capable layout.
+static IMP g_chars_by_mods = NULL;
+
+static NSString *ascii_chars(NSEvent *e) {
+    TISInputSourceRef src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+    if (!src) return nil;
+    CFDataRef data = (CFDataRef)TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData);
+    NSString *out = nil;
+    if (data) {
+        const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(data);
+        UInt32 dead = 0;
+        UniChar chars[4];
+        UniCharCount n = 0;
+        if (UCKeyTranslate(layout, e.keyCode, kUCKeyActionDown, 0, LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask, &dead, 4, &n, chars) == noErr && n > 0) {
+            out = [NSString stringWithCharacters:chars length:n];
+        }
+    }
+    CFRelease(src);
+    return out;
+}
+
+static NSString *final_chars_by_mods(NSEvent *self, SEL _cmd, NSEventModifierFlags mods) {
+    NSString *s = ((NSString *(*)(id, SEL, NSEventModifierFlags))g_chars_by_mods)(self, _cmd, mods);
+    if (self.type != NSEventTypeKeyDown && self.type != NSEventTypeKeyUp) return s;
+    if (!(self.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl))) return s;
+    if (s.length && [s characterAtIndex:0] < 128) return s;
+    NSString *latin = ascii_chars(self);
+    return (latin.length && [latin characterAtIndex:0] >= 32 && [latin characterAtIndex:0] < 127) ? latin : s;
+}
+
+__attribute__((constructor)) static void final_keys_install(void) {
+    Method m = class_getInstanceMethod([NSEvent class], @selector(charactersByApplyingModifiers:));
+    if (m) g_chars_by_mods = method_setImplementation(m, (IMP)final_chars_by_mods);
+}
+
+static int g_restart = 0;
+static id g_target = nil;
+
+@interface FinalMenuTarget : NSObject
+- (void)restartServer:(id)sender;
+@end
+
+@implementation FinalMenuTarget
+- (void)restartServer:(id)sender { (void)sender; g_restart = 1; }
+@end
+
+// Adds the item above the app menu's Quit once the menu exists; 1 once it is there.
+int32_t final_menu_install(void) {
+    if (g_target) return 1;
+    NSMenu *app = NSApp.mainMenu.itemArray.firstObject.submenu;
+    if (!app || app.numberOfItems < 2) return 0;
+    g_target = [[FinalMenuTarget alloc] init];
+    NSInteger at = app.numberOfItems - 1;
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"Restart Server" action:@selector(restartServer:) keyEquivalent:@""];
+    item.target = g_target;
+    [app insertItem:item atIndex:at];
+    [app insertItem:[NSMenuItem separatorItem] atIndex:at + 1];
+    return 1;
+}
+
+// 1 when the item was picked since the last call.
+int32_t final_menu_take(void) {
+    int32_t picked = g_restart;
+    g_restart = 0;
+    return picked;
+}
+
+// The window's chrome: its frame remembered across launches, and its title strip (the top
+// `g_strip` points, but for the traffic lights and the clickable parts) dragging the window
+// and zooming it on a double click, as a native title bar does.
+static float g_strip = 44.0f, g_a0 = 0, g_a1 = 0, g_w = 0;
+static id g_monitor = nil;
+
+// The strip's height, an x range in it that stays clickable, and how wide it is from the left.
+void final_window_chrome(float h, float a0, float a1, float w) {
+    g_strip = h; g_a0 = a0; g_a1 = a1; g_w = w;
+}
+
+static bool in_strip(NSWindow *win, NSEvent *e) {
+    NSView *content = win.contentView;
+    if (!content) return false;
+    NSPoint p = e.locationInWindow;
+    CGFloat top = content.bounds.size.height - p.y;
+    if (top < 0 || top > g_strip) return false;
+    if ((win.styleMask & NSWindowStyleMaskFullScreen) == 0 && p.x < 76 && top < 36) return false;
+    if (p.x >= g_a0 && p.x <= g_a1) return false;
+    if (p.x >= g_w) return false;
+    return true;
+}
+
+int32_t final_window_setup(void) {
+    if (g_monitor) return 1;
+    NSWindow *win = nil;
+    for (NSWindow *w in NSApp.windows) {
+        if ((w.styleMask & NSWindowStyleMaskTitled) && w.isVisible) { win = w; break; }
+    }
+    if (!win) return 0;
+    [win setFrameAutosaveName:@"FinalMain"];
+    // Opened from a terminal, the window comes to the front, ready to type in.
+    [NSApp activateIgnoringOtherApps:YES];
+    [win makeKeyAndOrderFront:nil];
+    g_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
+        NSWindow *w = e.window;
+        if (e.modifierFlags & NSEventModifierFlagControl) return e;
+        if (!w || !(w.styleMask & NSWindowStyleMaskTitled) || !in_strip(w, e)) return e;
+        if (e.clickCount == 2) {
+            NSString *action = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+            if ([action isEqualToString:@"Minimize"]) [w performMiniaturize:nil];
+            else if (![action isEqualToString:@"None"]) [w performZoom:nil];
+            return nil;
+        }
+        [w performWindowDragWithEvent:e];
+        return nil;
+    }];
+    return 1;
+}
+
+// Context menus: a right click (or a Control-click) in the window is held back from `ui`, which
+// has none, and kept until the window asks what lies under it and shows a menu there.
+static NSEvent *g_click = nil;
+static NSInteger g_picked = -1;
+static id g_clicks = nil;
+
+@interface FinalContextTarget : NSObject
+- (void)pick:(NSMenuItem *)sender;
+@end
+
+@implementation FinalContextTarget
+- (void)pick:(NSMenuItem *)sender { g_picked = sender.tag; }
+@end
+
+static id g_context_target = nil;
+
+// Where the last right click fell, `x << 32 | y` in points from the content's top left; -1 when
+// there was none since the last call.
+int64_t final_menu_context_take(void) {
+    if (!g_clicks) {
+        g_clicks = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseDown | NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
+            NSWindow *w = e.window;
+            if (!w || !(w.styleMask & NSWindowStyleMaskTitled) || !w.contentView) return e;
+            if (e.type == NSEventTypeLeftMouseDown && !(e.modifierFlags & NSEventModifierFlagControl)) return e;
+            g_click = e;
+            return nil;
+        }];
+    }
+    if (!g_click) return -1;
+    NSView *content = g_click.window.contentView;
+    NSPoint p = g_click.locationInWindow;
+    int64_t x = MAX(0, (int64_t)lround(p.x));
+    int64_t y = MAX(0, (int64_t)lround(content.bounds.size.height - p.y));
+    if (!g_click.window.isVisible) { g_click = nil; return -1; }
+    return (x << 32) | y;
+}
+
+// Shows a context menu at the last right click: `items` are its titles one a line (UTF-8, `len`
+// bytes), each optionally followed by a tab and an SF Symbol's name, "-" a separator. Gives the line picked, or -1 when the menu closed without a pick.
+int32_t final_menu_context_show(const uint8_t *items, uint64_t len) {
+    NSEvent *e = g_click;
+    g_click = nil;
+    if (!e || !e.window.contentView) return -1;
+    @autoreleasepool {
+        NSString *all = [[NSString alloc] initWithBytes:items length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!all.length) return -1;
+        if (!g_context_target) g_context_target = [[FinalContextTarget alloc] init];
+        NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+        menu.autoenablesItems = NO;
+        NSInteger tag = 0;
+        for (NSString *title in [all componentsSeparatedByString:@"\n"]) {
+            if ([title isEqualToString:@"-"]) [menu addItem:[NSMenuItem separatorItem]];
+            else {
+                // "Title\tsymbol": the item leads with that SF Symbol.
+                NSArray<NSString *> *parts = [title componentsSeparatedByString:@"\t"];
+                NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:parts[0] action:@selector(pick:) keyEquivalent:@""];
+                if (parts.count > 1) item.image = [NSImage imageWithSystemSymbolName:parts[1] accessibilityDescription:nil];
+                item.target = g_context_target;
+                item.tag = tag;
+                [menu addItem:item];
+            }
+            tag += 1;
+        }
+        g_picked = -1;
+        [NSMenu popUpContextMenu:menu withEvent:e forView:e.window.contentView];
+        return (int32_t)g_picked;
+    }
+}
+
+// Presses ⌘C, or ⇧⌘C with `shift`, in the key window, as the keyboard would: a context menu's
+// Copy and Quote do what their keys do over the selection.
+void final_menu_post_key(int32_t shift) {
+    NSWindow *w = NSApp.keyWindow ?: NSApp.mainWindow;
+    if (!w) return;
+    NSEventModifierFlags mods = NSEventModifierFlagCommand | (shift ? NSEventModifierFlagShift : 0);
+    NSString *ch = shift ? @"C" : @"c";
+    NSEventType types[2] = {NSEventTypeKeyDown, NSEventTypeKeyUp};
+    for (int i = 0; i < 2; i++) {
+        NSEvent *e = [NSEvent keyEventWithType:types[i] location:NSZeroPoint modifierFlags:mods timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:w.windowNumber context:nil characters:ch charactersIgnoringModifiers:@"c" isARepeat:NO keyCode:8];
+        if (e) [NSApp postEvent:e atStart:NO];
+    }
+}
+
+static NSString *pref_key(int32_t key) { return [NSString stringWithFormat:@"final.pref.%d", key]; }
+
+float final_pref_get(int32_t key) {
+    return [NSUserDefaults.standardUserDefaults floatForKey:pref_key(key)];
+}
+
+void final_pref_set(int32_t key, float value) {
+    [NSUserDefaults.standardUserDefaults setFloat:value forKey:pref_key(key)];
+}
+
+// 1 when the clipboard holds an image and no text, so ⌘V attaches the image.
+int32_t final_clip_image(void) {
+    NSPasteboard *pb = NSPasteboard.generalPasteboard;
+    if ([pb availableTypeFromArray:@[NSPasteboardTypeString]]) return 0;
+    return [pb availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]] ? 1 : 0;
+}
+
+// Writes the clipboard's image as a PNG at `path` (UTF-8, `len` bytes), scaled down so neither
+// side passes `side` pixels; 1 on success.
+int32_t final_clip_png(const uint8_t *path, uint64_t len, int32_t side) {
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        NSImage *img = [[NSImage alloc] initWithPasteboard:NSPasteboard.generalPasteboard];
+        if (!p || !img) return 0;
+        NSBitmapImageRep *rep = nil;
+        for (NSImageRep *r in img.representations) {
+            if ([r isKindOfClass:[NSBitmapImageRep class]]) { rep = (NSBitmapImageRep *)r; break; }
+        }
+        NSInteger w = rep ? rep.pixelsWide : (NSInteger)img.size.width;
+        NSInteger h = rep ? rep.pixelsHigh : (NSInteger)img.size.height;
+        if (w <= 0 || h <= 0) return 0;
+        double k = (w > side || h > side) ? (double)side / (double)MAX(w, h) : 1.0;
+        NSInteger tw = MAX(1, (NSInteger)lround(w * k)), th = MAX(1, (NSInteger)lround(h * k));
+        NSBitmapImageRep *out = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:tw pixelsHigh:th
+            bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+        if (!out) return 0;
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:out];
+        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+        [img drawInRect:NSMakeRect(0, 0, tw, th) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1.0];
+        [NSGraphicsContext restoreGraphicsState];
+        NSData *png = [out representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        return [png writeToFile:p atomically:YES] ? 1 : 0;
+    }
+}
+
+// The clipboard's text written as UTF-8 to `path`, 1 on success.
+int32_t final_clip_save(const uint8_t *path, uint64_t len) {
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+        if (!p || !s) return 0;
+        return [s writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
+    }
+}
+
+// The files copied in Finder (file URLs on the clipboard) written as paths, one a line, to
+// `path`; gives how many, 0 when it holds none.
+int32_t final_clip_files(const uint8_t *path, uint64_t len) {
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        NSArray<NSURL *> *urls = [NSPasteboard.generalPasteboard readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+        NSMutableArray<NSString *> *paths = [NSMutableArray array];
+        for (NSURL *u in urls) if (u.path) [paths addObject:u.path];
+        if (!p || !paths.count) return 0;
+        return [[paths componentsJoinedByString:@"\n"] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? (int32_t)paths.count : 0;
+    }
+}
+
+// The Dock icon: a badge with `unread` (none at 0), and a bounce when `bounce` is set while
+// the app is in the background.
+void final_window_dock(int32_t unread, int32_t bounce) {
+    NSApp.dockTile.badgeLabel = unread > 0 ? [NSString stringWithFormat:@"%d", unread] : nil;
+    if (bounce && !NSApp.isActive) [NSApp requestUserAttention:NSInformationalRequest];
+}
+
+// 1 while the window is the key window, so a turn ending elsewhere asks for attention.
+int32_t final_window_active(void) { return NSApp.isActive ? 1 : 0; }
+
+/// 1 while macOS shows the dark appearance, 0 for the light one.
+int32_t final_window_dark(void) {
+    NSAppearanceName n = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    return [n isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
+}
+
+// 1 while Reduce Motion is on in System Settings › Accessibility › Display.
+int32_t final_window_still(void) {
+    return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0;
+}
+
+// A thumbnail of the image file at `path`: scaled to fit `side` points square (twice that in
+// pixels), as RGBA rows in `out`. Gives `w << 16 | h` in pixels, or 0 when the file is no
+// image; with `cap` too small it writes nothing and only gives the size.
+int64_t final_thumb(const uint8_t *path, uint64_t len, int32_t side, uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        NSImage *img = p ? [[NSImage alloc] initWithContentsOfFile:p] : nil;
+        if (!img) return 0;
+        CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+        if (!cg) return 0;
+        double w = (double)CGImageGetWidth(cg), h = (double)CGImageGetHeight(cg);
+        if (w <= 0 || h <= 0) return 0;
+        double most = side * 2.0;
+        double k = MIN(1.0, most / MAX(w, h));
+        int64_t tw = MAX(1, (int64_t)lround(w * k)), th = MAX(1, (int64_t)lround(h * k));
+        int64_t code = (tw << 16) | th;
+        if (!out || cap < (uint64_t)(tw * th * 4)) return code;
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(out, (size_t)tw, (size_t)th, 8, (size_t)tw * 4, cs, kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(cs);
+        if (!ctx) return 0;
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, tw, th), cg);
+        CGContextRelease(ctx);
+        return code;
+    }
+}
+
+// Text read off images, by path: an NSNull while Vision still reads it on its queue.
+static NSMutableDictionary<NSString *, id> *g_ocr = nil;
+
+static NSData *final_ocr_read(NSString *p) {
+    VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc] init];
+    req.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+    req.usesLanguageCorrection = YES;
+    if (@available(macOS 13.0, *)) req.automaticallyDetectsLanguage = YES;
+    VNImageRequestHandler *h = [[VNImageRequestHandler alloc] initWithURL:[NSURL fileURLWithPath:p] options:@{}];
+    NSMutableString *text = [NSMutableString string];
+    if ([h performRequests:@[req] error:nil]) {
+        NSArray<VNRecognizedTextObservation *> *obs = [req.results sortedArrayUsingComparator:^NSComparisonResult(VNRecognizedTextObservation *a, VNRecognizedTextObservation *b) {
+            CGFloat ya = a.boundingBox.origin.y + a.boundingBox.size.height, yb = b.boundingBox.origin.y + b.boundingBox.size.height;
+            if (fabs(ya - yb) > 0.01) return ya > yb ? NSOrderedAscending : NSOrderedDescending;
+            return a.boundingBox.origin.x < b.boundingBox.origin.x ? NSOrderedAscending : NSOrderedDescending;
+        }];
+        for (VNRecognizedTextObservation *o in obs) {
+            VNRecognizedText *t = [o topCandidates:1].firstObject;
+            if (t) [text appendFormat:@"%@\n", t.string];
+        }
+    }
+    return [text dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+// The text in the image at a path as UTF-8 (one recognized line a line, top to bottom, in any
+// language Vision reads), copied into out when cap is enough; gives its length either way.
+// Vision can take long (most of a minute when its models are cold), so the first call starts
+// the reading on a background queue and gives -1, as does every call until it is done. The
+// call that copies the text forgets it.
+int64_t final_ocr(const uint8_t *path, uint64_t len, uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!p) return 0;
+        static dispatch_queue_t queue;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            g_ocr = [NSMutableDictionary dictionary];
+            queue = dispatch_queue_create("final.ocr", DISPATCH_QUEUE_SERIAL);
+        });
+        id got;
+        @synchronized (g_ocr) {
+            got = g_ocr[p];
+            if (!got) g_ocr[p] = [NSNull null];
+        }
+        if (!got) {
+            dispatch_async(queue, ^{
+                @autoreleasepool {
+                    NSData *text = final_ocr_read(p);
+                    @synchronized (g_ocr) { g_ocr[p] = text; }
+                }
+            });
+            return -1;
+        }
+        if (got == [NSNull null]) return -1;
+        NSData *text = got;
+        uint64_t n = (uint64_t)text.length;
+        if (out && cap >= n) {
+            memcpy(out, text.bytes, (size_t)n);
+            @synchronized (g_ocr) { [g_ocr removeObjectForKey:p]; }
+        }
+        return (int64_t)n;
+    }
+}
+
+// Files dropped on the window, newest last, until the window takes them.
+static NSMutableArray<NSString *> *g_drops = nil;
+
+static NSDragOperation final_drag_entered(id self, SEL _cmd, id<NSDraggingInfo> info) {
+    (void)self; (void)_cmd;
+    return [info.draggingPasteboard canReadObjectForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}]
+        ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+static BOOL final_drag_perform(id self, SEL _cmd, id<NSDraggingInfo> info) {
+    (void)self; (void)_cmd;
+    NSArray<NSURL *> *urls = [info.draggingPasteboard readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    if (!urls.count) return NO;
+    if (!g_drops) g_drops = [NSMutableArray array];
+    for (NSURL *u in urls) if (u.path) [g_drops addObject:u.path];
+    return YES;
+}
+
+// Lets the window take dropped files: the window passes drags its views decline to its
+// delegate, which learns the two dragging methods here. 1 once set up.
+int32_t final_window_drops(void) {
+    NSWindow *win = nil;
+    for (NSWindow *w in NSApp.windows) {
+        if ((w.styleMask & NSWindowStyleMaskTitled) && w.isVisible) { win = w; break; }
+    }
+    if (!win || !win.delegate) return 0;
+    Class c = [(NSObject *)win.delegate class];
+    class_addMethod(c, @selector(draggingEntered:), (IMP)final_drag_entered, "Q@:@");
+    class_addMethod(c, @selector(draggingUpdated:), (IMP)final_drag_entered, "Q@:@");
+    class_addMethod(c, @selector(performDragOperation:), (IMP)final_drag_perform, "c@:@");
+    [win registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    return 1;
+}
+
+// Writes the dropped files' paths, one a line, to `path` and forgets them; gives how many.
+int32_t final_window_take_drops(const uint8_t *path, uint64_t len) {
+    if (!g_drops.count) return 0;
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        NSString *all = [g_drops componentsJoinedByString:@"\n"];
+        int32_t n = (int32_t)g_drops.count;
+        [g_drops removeAllObjects];
+        return (p && [all writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil]) ? n : 0;
+    }
+}
+
+// Converts the image file at `src` to a PNG at `dst`, sides at most `side` pixels; 1 on success.
+int32_t final_window_png(const uint8_t *src, uint64_t slen, const uint8_t *dst, uint64_t dlen, int32_t side) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:src length:(NSUInteger)slen encoding:NSUTF8StringEncoding];
+        NSString *d = [[NSString alloc] initWithBytes:dst length:(NSUInteger)dlen encoding:NSUTF8StringEncoding];
+        NSImage *img = s ? [[NSImage alloc] initWithContentsOfFile:s] : nil;
+        if (!img || !d) return 0;
+        CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+        if (!cg) return 0;
+        double w = (double)CGImageGetWidth(cg), h = (double)CGImageGetHeight(cg);
+        double k = (w > side || h > side) ? (double)side / MAX(w, h) : 1.0;
+        NSInteger tw = MAX(1, (NSInteger)lround(w * k)), th = MAX(1, (NSInteger)lround(h * k));
+        NSBitmapImageRep *out = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:tw pixelsHigh:th
+            bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+        if (!out) return 0;
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:out];
+        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+        [img drawInRect:NSMakeRect(0, 0, tw, th) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1.0];
+        [NSGraphicsContext restoreGraphicsState];
+        NSData *png = [out representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        return [png writeToFile:d atomically:YES] ? 1 : 0;
+    }
+}
+
+// Shows the Open Folder panel and writes the folder chosen to `path`; 1 when one was.
+int32_t final_window_choose_folder(const uint8_t *path, uint64_t len) {
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!p) return 0;
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = NO;
+        panel.canChooseDirectories = YES;
+        panel.allowsMultipleSelection = NO;
+        panel.canCreateDirectories = YES;
+        panel.prompt = @"Open";
+        panel.message = @"Choose a folder for Claude to work in";
+        if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
+        return [panel.URL.path writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
+    }
+}

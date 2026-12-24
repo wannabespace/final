@@ -1,0 +1,115 @@
+namespace final
+
+test "the prompt names the working directory" {
+    assert prompt("/tmp/x", "/h", CLAUDE_TOOL).contains("The working directory is /tmp/x.")
+}
+
+test "Claude Code gets one Bash tool and the prompt last" {
+    let a = claude_args("/h", "/w", "")
+    assert a.contains("Bash") && a.contains("--strict-mcp-config") && a.contains("claude") && !a.contains("--resume")
+    assert a[a.len() - 2] == "--system-prompt"
+    let m = claude_args("/h", "/w", "", "", "c1")
+    assert m[0] == "CLAUDE_CODE_SHELL_PREFIX=/h/.final/mark" && m[1] == "FINAL_PROCS=/h/.final/procs/c1"
+    let r = claude_args("/h", "/w", "s1")
+    assert r[r.len() - 4] == "--resume" && r[r.len() - 3] == "s1" && r[r.len() - 2] == "--system-prompt"
+}
+
+test "a user line escapes its text" {
+    assert user_line("say \"hi\"\n", []) == "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"say \\\"hi\\\"\\n\"}}\n"
+}
+
+test "pasted images go before the text" {
+    assert user_line("look", ["QUJD"]) == "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"QUJD\"}},{\"type\":\"text\",\"text\":\"look\"}]}}\n"
+}
+
+test "init gives the model" {
+    assert parse("{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-5-5\",\"session_id\":\"s1\"}") == [Event.Init { model: "claude-opus-5-5", session: "s1" }]
+}
+
+test "text streams as a start and deltas" {
+    assert parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}},\"parent_tool_use_id\":null}") == [Event.TextStart]
+    assert parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}},\"parent_tool_use_id\":null}") == [Event.TextDelta { text: "Hi" }]
+}
+
+test "an assistant message gives its context size and tool calls" {
+    let line = "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":2,\"cache_read_input_tokens\":10,\"cache_creation_input_tokens\":5,\"output_tokens\":3},\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\",\"description\":\"List files\"}}]},\"parent_tool_use_id\":null}"
+    assert parse(line) == [Event.Context { tokens: 20 }, Event.ToolUse { id: "t1", description: "List files", command: "ls" }]
+}
+
+test "a tool result reads string and list content" {
+    assert parse("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"a\\nb\",\"is_error\":false}]}}") == [Event.ToolResult { id: "t1", output: "a\nb", failed: false }]
+    assert parse("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t2\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"is_error\":true}]}}") == [Event.ToolResult { id: "t2", output: "x", failed: true }]
+}
+
+test "a result sums what the turn used, not the process" {
+    let line = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":900,\"total_cost_usd\":0.9,\"result\":\"ok\",\"modelUsage\":{\"m\":{\"inputTokens\":9,\"costUSD\":0.9}},\"model_usage_since_last_result\":{\"h\":{\"inputTokens\":1,\"costUSD\":0.1,\"contextWindow\":200000},\"m\":{\"inputTokens\":4,\"outputTokens\":6,\"cacheReadInputTokens\":80,\"cacheCreationInputTokens\":10,\"costUSD\":0.4,\"contextWindow\":1000000}}}"
+    assert parse(line) == [Event.Done { cost: 0.5, ms: 900, tokens: 101, cached: 80, window: 1000000, failed: false, detail: "ok" }]
+}
+
+test "a session that cannot be resumed is let go, and says why" {
+    let line = "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"duration_ms\":0,\"is_error\":true,\"total_cost_usd\":0,\"modelUsage\":{},\"errors\":[\"No conversation found with session ID: x\"],\"startup_failure_reason\":\"resume_target_not_found\"}"
+    assert parse(line) == [Event.Lost, Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: true, detail: "No conversation found with session ID: x" }]
+}
+
+test "a subagent's events and broken lines are ignored" {
+    assert parse("{\"type\":\"stream_event\",\"parent_tool_use_id\":\"t9\",\"event\":{}}").is_empty()
+    assert parse("not json").is_empty()
+}
+
+test "the prompt points at the saved chats and recall" {
+    let p = prompt("/tmp/x", "/h", CLAUDE_TOOL)
+    assert p.contains("saved as Markdown in /h/.final/chats/-tmp-x,") && p.contains("`final recall \"<query>\"`")
+    assert p.contains("`final chat [--in <folder>] [--id <chat>] \"<message>\"`")
+}
+
+test "thinking, text and tool input stream, then close whole" {
+    assert parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}}") == [Event.ThinkStart]
+    assert parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"So\"}}}") == [Event.ThinkDelta { text: "So" }]
+    assert parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}}}") == [Event.ToolStart { id: "t1" }]
+    assert parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\": \\\"ls\"}}}") == [Event.ToolInput { json: "{\"command\": \"ls" }]
+    assert parse("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"So nine.\",\"signature\":\"x\"}]}}") == [Event.Thought { text: "So nine." }]
+    assert parse("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Done.\"}]}}") == [Event.Text { text: "Done." }]
+    assert parse("{\"type\":\"system\",\"subtype\":\"task_notification\",\"tool_use_id\":\"t1\",\"status\":\"completed\",\"duration_ms\":3042}") == [Event.ToolTime { id: "t1", ms: 3042 }]
+    assert Event.ThinkDelta { text: "a" }.live() && Event.ToolInput { json: "" }.live() && !Event.Text { text: "a" }.live() && !Event.ToolTime { id: "t", ms: 1 }.live()
+}
+
+test "a model switch is a control request, the default by name" {
+    assert model_line("opus", 3) == "{\"type\":\"control_request\",\"request_id\":\"model-3\",\"request\":{\"subtype\":\"set_model\",\"model\":\"opus\"}}\n{\"type\":\"control_request\",\"request_id\":\"effort-3\",\"request\":{\"subtype\":\"apply_flag_settings\",\"settings\":{\"effortLevel\":null}}}\n"
+    assert model_line("", 1).contains("\"model\":\"default\"")
+    // A level goes as Claude Code's effort; another agent's pick goes whole, for its peer.
+    let high = model_line("claude-opus-5-6@high", 2)
+    assert high.contains("\"model\":\"claude-opus-5-6\"}") && high.contains("\"effortLevel\":\"high\"")
+    assert model_line("codex:gpt-6.3-astra@low", 4).contains("\"model\":\"codex:gpt-6.3-astra@low\"}}\n") && !model_line("codex:gpt-6.3-astra@low", 4).contains("effort")
+    assert split_level("opus@max") == ("opus", "max") && split_level("opus") == ("opus", "")
+}
+
+test "the agent's PATH starts with the folder final links itself into" {
+    assert cli_path("/h") == "/h/.local/bin/final"
+    assert with_bin("/h", "/usr/bin:/bin") == "/h/.local/bin:/usr/bin:/bin"
+    assert with_bin("/h", "/a:/h/.local/bin") == "/a:/h/.local/bin" && with_bin("/h", "") == "/h/.local/bin"
+}
+
+test "only the Claude Code asked for its models may look up every version" {
+    let off = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
+    assert claude_args("/h", "/w", "", "", "c1").any(|x| x == off) && !claude_args("/h", "/w", "").any(|x| x == off)
+}
+
+test "the model list names each series at its version" {
+    let line = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"init\",\"response\":{\"models\":[{\"value\":\"default\",\"resolvedModel\":\"claude-opus-5-5\",\"description\":\"Opus 5.5 · For complex work\"},{\"value\":\"fable\",\"resolvedModel\":\"claude-fable-5-2\",\"description\":\"Fable 5.2 · For your toughest challenges\"},{\"value\":\"claude-opus-5-6\",\"resolvedModel\":\"claude-opus-5-6\",\"description\":\"For complex work\"},{\"value\":\"claude-opus-4-8\",\"resolvedModel\":\"claude-opus-4-8\",\"description\":\"For complex work\",\"overflow\":true}]}}}"
+    assert catalog(line) == [
+        Model { series: "", name: "Default", about: "Opus 5.5, what Claude Code is set to use" },
+        Model { series: "fable", name: "Fable 5.2", about: "For your toughest challenges" },
+        Model { series: "claude-opus-5-6", name: "Opus 5.6", about: "For complex work" },
+        Model { series: "claude-opus-4-8", name: "Opus 4.8", about: "For complex work", older: true },
+    ]
+    assert catalog("{\"type\":\"system\"}").is_empty() && catalog("nope").is_empty()
+}
+
+test "an earlier version of a series goes with the older models" {
+    let line = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"init\",\"response\":{\"models\":[{\"value\":\"default\",\"resolvedModel\":\"claude-opus-5-5\",\"description\":\"Opus 5.5 · For complex work\"},{\"value\":\"opus\",\"resolvedModel\":\"claude-opus-5-5\",\"description\":\"For complex work\"},{\"value\":\"claude-opus-5-6\",\"resolvedModel\":\"claude-opus-5-6\",\"description\":\"For complex work\"},{\"value\":\"haiku\",\"resolvedModel\":\"claude-haiku-5-5\",\"description\":\"Fastest\"}]}}}"
+    let list = catalog(line)
+    assert !list[0].older && list[1].older && !list[2].older && !list[3].older
+    assert series_version("Opus 5.6") == ("Opus", 5006000) && series_version("Default") == ("Default", 0)
+    assert series_version("GPT-6-Luna") == ("GPT Luna", 6000000) && series_version("GPT-6.1 Terra") == ("GPT Terra", 6001000)
+    assert series_version("Gemini Helium") == ("Gemini Helium", 0)
+}

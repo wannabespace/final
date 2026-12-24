@@ -1,0 +1,243 @@
+namespace final
+
+// Lines trimmed from real transcripts of codex-cli 0.179.0 (app-server), agy 1.6.4 (acp) and
+// grok 2.0.25 (agent stdio), with ids and paths shortened.
+
+priv fn seen(out: Out) -> Vec<Event> {
+    let all: Vec<Event> = []
+    for l in out.lines { for e in parse(l) { all.push(e.clone()) } }
+    all
+}
+
+priv const CODEX_INIT: str = r#"{"id":1,"result":{"userAgent":"final/0.179.0","platformFamily":"unix","platformOs":"macos"}}"#
+priv const CODEX_CONFIG: str = r#"{"id":2,"result":{"config":{"model":"gpt-6.2-sol","mcp_servers":{"browse":{"command":"browse","args":["mcp"],"enabled":true},"node_repl":{"command":"node_repl","args":[],"enabled":true}}},"origins":{}}}"#
+priv const CODEX_THREAD: str = r#"{"id":3,"result":{"thread":{"id":"th1","sessionId":"th1","ephemeral":false,"modelProvider":"openai","model":"gpt-6.2-sol","status":{"type":"idle"},"cwd":"/w","cliVersion":"0.179.0","turns":[]},"model":"gpt-6.2-sol","modelProvider":"openai","cwd":"/w","approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"},"reasoningEffort":"high"}}"#
+
+/// A Codex chat whose first message ("hi") has just been sent as a turn.
+priv fn codex_turn() -> Peer {
+    let p = peer("/h", "/w", "c1", "", "codex:gpt-6.2-sol")
+    let _ = p.send(user_line("hi", []), 1000)
+    let _ = p.read(CODEX_INIT, 1000)
+    let _ = p.read(CODEX_CONFIG, 1000)
+    let _ = p.read(CODEX_THREAD, 1000)
+    let _ = p.read(r#"{"id":10,"result":{"turn":{"id":"turn1","items":[],"status":"inProgress","error":null,"durationMs":null}}}"#, 1000)
+    p
+}
+
+test "a pick names its agent" {
+    assert agent_of("codex:gpt-6.3-astra") == Agent.Codex && model_of("codex:gpt-6.3-astra") == "gpt-6.3-astra"
+    assert agent_of("agy:gemini-helium-high") == Agent.Antigravity && agent_of("grok:grok-4.7") == Agent.Grok
+    assert agent_of("opus") == Agent.Claude && model_of("opus") == "opus" && agent_of("") == Agent.Claude
+}
+
+test "each agent starts with one shell and its defaults off" {
+    let c = rpc_args(Agent.Codex, "/h", "c1")
+    assert c[0] == "codex" && c[1] == "app-server" && c.contains("project_doc_max_bytes=0") && c.contains("agents.enabled=false") && c.contains("plugins")
+    assert c.contains("model_catalog_json=\"/h/.final/codex/models.json\"")
+    let a = rpc_args(Agent.Antigravity, "/h", "c1")
+    assert a.contains("--include-default-customizations=false") && a.contains("final-c1") && a.contains("/h/.final/agy") && a.contains("AGY_CLI_AUTO_COMPACT_OVERRIDE=100%")
+    let g = rpc_args(Agent.Grok, "/h", "c1")
+    assert g[0] == "GROK_HOME=/h/.final/grok" && g.contains("GROK_CLAUDE_SKILLS_ENABLED=0") && g.contains("GROK_MEMORY=0") && g[g.len() - 1] == "stdio"
+    assert rpc_args(Agent.Claude, "/h", "c1").is_empty()
+}
+
+test "the agent definitions give one shell and Final's prompt" {
+    let a = rpc_files(Agent.Antigravity, "/h", "/w", "c1")
+    assert a.len() == 1 && a[0].path == "/h/.final/agy/config/agents/final-c1.md"
+    assert a[0].text.contains("excludeDefaultComponents: true") && a[0].text.contains("  - run_command\n") && a[0].text.contains("The working directory is /w.")
+    let g = rpc_files(Agent.Grok, "/h", "/w", "c1")
+    assert g.len() == 2 && g[0].path == "/h/.final/grok/agents/final-c1.md" && g[0].text.contains("  - run_terminal_cmd\n")
+    assert g[1].path == "/h/.final/grok/config.toml" && g[1].text.contains("\"/h/.agents/skills\"")
+    assert rpc_files(Agent.Codex, "/h", "/w", "c1").is_empty()
+}
+
+test "Codex's catalog loses code mode, apply_patch and the experimental tools" {
+    let json = r#"{"models":[{"slug":"a","shell_type":"unified_exec","apply_patch_tool_type":"freeform","experimental_supported_tools":["clock","x"],"tool_mode":"code_mode_only","base_instructions":"say \"tool_mode\":\"x\", then"},{"slug":"b","tool_mode":"code_mode_only"}]}"#
+    assert codex_models(json) == r#"{"models":[{"slug":"a","shell_type":"unified_exec","experimental_supported_tools":[],"base_instructions":"say \"tool_mode\":\"x\", then"},{"slug":"b"}]}"#
+}
+
+test "Claude Code's lines pass through" {
+    let p = peer("/h", "/w", "c1", "", "opus")
+    assert p.start().is_empty()
+    assert p.send("x\n", 0).requests == ["x\n"]
+    assert p.read("y", 0).lines == ["y"]
+}
+
+test "a Codex chat opens a thread with Final's prompt and its MCP servers off" {
+    let p = peer("/h", "/w", "c1", "", "codex:gpt-6.2-sol")
+    assert p.start()[0].contains("\"method\":\"initialize\"")
+    let sent = p.send(user_line("hi", ["QUJD"]), 1000)
+    assert sent.requests.is_empty() && sent.lines.is_empty()
+    let init = p.read(CODEX_INIT, 1000)
+    assert init.requests.len() == 2 && init.requests[0].contains("\"initialized\"") && init.requests[1].contains("config/read")
+    let cfg = p.read(CODEX_CONFIG, 1000)
+    assert cfg.requests.len() == 1
+    let open = cfg.requests[0].clone()
+    assert open.contains("\"method\":\"thread/start\"") && open.contains("\"mcp_servers\":{\"browse\":{\"enabled\":false},\"node_repl\":{\"enabled\":false}}")
+    assert open.contains("\"approvalPolicy\":\"never\"") && open.contains("The working directory is /w.") && open.contains("\"model\":\"gpt-6.2-sol\"")
+    let started = p.read(CODEX_THREAD, 1200)
+    assert seen(started) == [Event.Init { model: "codex:gpt-6.2-sol", session: "th1" }, Event.Taken { count: 1 }]
+    assert started.requests.len() == 1 && started.requests[0].contains("\"method\":\"turn/start\"") && started.requests[0].contains("\"url\":\"data:image/png;base64,QUJD\"") && started.requests[0].contains("\"text\":\"hi\"")
+}
+
+test "a Codex turn streams its reply and commands and ends with what it used" {
+    let p = codex_turn()
+    assert seen(p.read(r#"{"method":"item/started","params":{"item":{"type":"commandExecution","id":"exec-1","command":"/bin/zsh -lc 'echo hello'","cwd":"/w","status":"inProgress","commandActions":[{"type":"unknown","command":"echo hello"}],"aggregatedOutput":null,"exitCode":null,"durationMs":null},"threadId":"th1","turnId":"turn1"}}"#, 1100)) == [Event.ToolUse { id: "exec-1", description: "", command: "echo hello" }]
+    assert seen(p.read(r#"{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"exec-1","command":"/bin/zsh -lc 'echo hello'","cwd":"/w","status":"completed","aggregatedOutput":"hello\n","exitCode":0,"durationMs":3},"threadId":"th1","turnId":"turn1"}}"#, 1100)) == [Event.ToolResult { id: "exec-1", output: "hello\n", failed: false }, Event.ToolTime { id: "exec-1", ms: 3 }]
+    assert seen(p.read(r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"th1","turnId":"turn1","tokenUsage":{"total":{"totalTokens":9786,"inputTokens":9661,"cachedInputTokens":4763,"outputTokens":125},"last":{"totalTokens":4915,"inputTokens":4895,"cachedInputTokens":4763,"outputTokens":20,"reasoningOutputTokens":0},"modelContextWindow":475000}}}"#, 1100)) == [Event.Context { tokens: 4915 }]
+    assert seen(p.read(r#"{"method":"item/agentMessage/delta","params":{"threadId":"th1","turnId":"turn1","itemId":"msg_1","delta":"Hel"}}"#, 1100)) == [Event.TextStart, Event.TextDelta { text: "Hel" }]
+    assert seen(p.read(r#"{"method":"item/agentMessage/delta","params":{"threadId":"th1","turnId":"turn1","itemId":"msg_1","delta":"lo"}}"#, 1100)) == [Event.TextDelta { text: "lo" }]
+    assert seen(p.read(r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_1","text":"Hello","phase":"final_answer"},"threadId":"th1","turnId":"turn1"}}"#, 1100)) == [Event.Text { text: "Hello" }]
+    let done = p.read(r#"{"method":"turn/completed","params":{"threadId":"th1","turn":{"id":"turn1","items":[],"status":"completed","error":null,"durationMs":4407}}}"#, 5000)
+    assert seen(done) == [Event.Done { cost: -1.0, ms: 4407, tokens: 4915, cached: 4763, window: 475000, failed: false, detail: "" }]
+}
+
+test "a Codex interrupt names the running turn" {
+    let p = codex_turn()
+    let stop = p.send(interrupt_line(1), 2000)
+    assert stop.requests.len() == 1 && stop.requests[0].contains("\"method\":\"turn/interrupt\"") && stop.requests[0].contains("\"threadId\":\"th1\",\"turnId\":\"turn1\"")
+    let done = seen(p.read(r#"{"method":"turn/completed","params":{"threadId":"th1","turn":{"id":"turn1","items":[],"status":"interrupted","error":null,"durationMs":8083}}}"#, 9000))
+    assert done == [Event.Done { cost: -1.0, ms: 8083, tokens: 0, cached: 0, window: 0, failed: false, detail: "" }]
+}
+
+test "a message sent while a Codex turn runs is the next turn" {
+    let p = codex_turn()
+    assert p.send(user_line("next", []), 1500).requests.is_empty()
+    let done = p.read(r#"{"method":"turn/completed","params":{"threadId":"th1","turn":{"id":"turn1","items":[],"status":"completed","error":null,"durationMs":10}}}"#, 2000)
+    assert done.requests.len() == 1 && done.requests[0].contains("\"text\":\"next\"")
+    assert seen(done)[1] == Event.Taken { count: 1 }
+}
+
+test "a model switch reaches Codex's next turn" {
+    let p = codex_turn()
+    assert p.send(model_line("codex:gpt-6.3-astra", 1), 1500).requests.is_empty()
+    let _ = p.send(user_line("next", []), 1500)
+    let done = p.read(r#"{"method":"turn/completed","params":{"threadId":"th1","turn":{"id":"turn1","items":[],"status":"completed","error":null,"durationMs":10}}}"#, 2000)
+    assert done.requests[0].contains("\"model\":\"gpt-6.3-astra\"")
+}
+
+test "a Codex thread that is gone is lost, and the next message starts one" {
+    let p2 = peer("/h", "/w", "c1", "th0", "codex:")
+    let _ = p2.send(user_line("hi", []), 1000)
+    let _ = p2.read(CODEX_INIT, 1000)
+    let cfg = p2.read(CODEX_CONFIG, 1000)
+    assert cfg.requests[0].contains("\"method\":\"thread/resume\"") && cfg.requests[0].contains("\"threadId\":\"th0\"") && cfg.requests[0].contains("\"excludeTurns\":true") && !cfg.requests[0].contains("\"model\"")
+    let lost = p2.read(r#"{"error":{"code":-32600,"message":"no rollout found for thread id th0"},"id":3}"#, 1000)
+    assert seen(lost) == [Event.Lost, Event.Done { cost: -1.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: true, detail: "no rollout found for thread id th0" }]
+    let again = p2.send(user_line("hi", []), 2000)
+    assert again.requests.len() == 1 && again.requests[0].contains("\"method\":\"thread/start\"")
+}
+
+priv const AGY_INIT: str = r#"{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":true,"embeddedContext":true},"sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{}},"_meta":{"antigravity":{"systemPrompt":{"append":true},"turnUsage":true}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.6.4"}},"id":1}"#
+priv const AGY_SESSION: str = r#"{"jsonrpc":"2.0","result":{"sessionId":"s1","models":{"availableModels":[{"modelId":"gemini-helium-high","name":"Gemini Helium (High)"},{"modelId":"gemini-helium-low","name":"Gemini Helium (Low)"},{"modelId":"gemini-4-hydrogen-high","name":"Gemini Hydrogen (High)"}],"currentModelId":"gemini-helium-high"},"configOptions":[{"id":"model","currentValue":"gemini-helium"},{"id":"thought_level","currentValue":"high"}]},"id":3}"#
+
+/// An Antigravity chat whose first message, with an image, has just been sent.
+priv fn agy_turn() -> Peer {
+    let p = peer("/h", "/w", "c1", "", "agy:gemini-helium@low")
+    let _ = p.send(user_line("look", ["QUJD"]), 1000)
+    let _ = p.read(AGY_INIT, 1000)
+    let _ = p.read(AGY_SESSION, 1000)
+    p
+}
+
+test "an Antigravity chat opens a session, sets its model and level, then prompts" {
+    let p = peer("/h", "/w", "c1", "", "agy:gemini-helium@low")
+    assert p.start()[0].contains("\"protocolVersion\":1")
+    let _ = p.send(user_line("look", ["QUJD"]), 1000)
+    let init = p.read(AGY_INIT, 1000)
+    assert init.requests == ["{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}\n"]
+    let open = p.read(AGY_SESSION, 1000)
+    assert seen(open) == [Event.Init { model: "agy:gemini-helium@low", session: "s1" }, Event.Taken { count: 1 }]
+    assert open.requests.len() == 3
+    assert open.requests[0].contains("\"configId\":\"thought_level\",\"value\":\"low\"") && open.requests[1].contains("\"configId\":\"model\",\"value\":\"gemini-helium\"")
+    assert open.requests[2].contains("\"method\":\"session/prompt\"") && open.requests[2].contains("\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"QUJD\"},{\"type\":\"text\",\"text\":\"look\"}]")
+}
+
+test "an Antigravity turn streams thoughts, text and its command, and ends with what it used" {
+    let p = agy_turn()
+    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Checking."},"messageId":"step-1"}}}"#, 1100)) == [Event.ThinkStart, Event.ThinkDelta { text: "Checking." }]
+    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Red."},"messageId":"step-1"}}}"#, 1100)) == [Event.Thought { text: "Checking." }, Event.TextStart, Event.TextDelta { text: "Red." }]
+    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"run_command","args":{"CommandLine":"echo hello","WaitMsBeforeAsync":5000,"toolSummary":"Echo hello"},"status":"in_progress","kind":"execute","title":"echo hello","rawInput":{"CommandLine":"echo hello","WaitMsBeforeAsync":5000,"toolSummary":"Echo hello"}}}}"#, 1100)) == [Event.Text { text: "Red." }, Event.ToolUse { id: "call_1", description: "Echo hello", command: "echo hello" }]
+    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","name":"run_command","status":"completed","kind":"execute","title":"echo hello","rawOutput":{"output":"Command exited with code 0.\n\nCommand output:\nhello\r\n","exit_code":0},"content":[{"type":"content","content":{"type":"text","text":"Command exited with code 0.\n\nCommand output:\nhello\r\n"}}]}}}"#, 1100)) == [Event.ToolResult { id: "call_1", output: "hello\n", failed: false }]
+    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":5839,"size":1048576}}}"#, 1100)) == [Event.Context { tokens: 5839 }]
+    let done = p.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":5028,"outputTokens":71,"cachedReadTokens":740,"cachedWriteTokens":0,"thoughtTokens":30,"totalTokens":5839}},"id":12}"#, 4000)
+    assert seen(done) == [Event.Done { cost: -1.0, ms: 3000, tokens: 5839, cached: 740, window: 1048576, failed: false, detail: "" }]
+}
+
+test "an Antigravity stop cancels the session's turn" {
+    let p = agy_turn()
+    assert p.send(interrupt_line(1), 2000).requests == ["{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s1\"}}\n"]
+    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"failed","kind":"execute","rawOutput":{"output":"Command was terminated by signal or canceled.\n\nNo output from the command.","exit_code":-1}}}}"#, 2100)) == [Event.ToolResult { id: "call_2", output: "", failed: true }]
+    let done = seen(p.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"cancelled","usage":{"inputTokens":900,"outputTokens":10,"cachedReadTokens":0,"totalTokens":910}},"id":12}"#, 2200))
+    assert done == [Event.Done { cost: -1.0, ms: 1200, tokens: 910, cached: 0, window: 0, failed: false, detail: "" }]
+}
+
+test "a permission asked anyway is given, and other client methods are refused" {
+    let p = agy_turn()
+    let asked = p.read(r#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s1","options":[{"optionId":"no","kind":"reject_once"},{"optionId":"yes","kind":"allow_once"}],"toolCall":{}}}"#, 1100)
+    assert asked.requests == ["{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"yes\"}}}\n"]
+    let other = p.read(r#"{"jsonrpc":"2.0","id":"r1","method":"fs/read_text_file","params":{"path":"/w/a"}}"#, 1100)
+    assert other.requests == ["{\"jsonrpc\":\"2.0\",\"id\":\"r1\",\"error\":{\"code\":-32601,\"message\":\"Final does not offer fs/read_text_file\"}}\n"]
+}
+
+priv const GROK_SESSION: str = r#"{"jsonrpc":"2.0","id":3,"result":{"sessionId":"g1","modes":{"currentModeId":"default"},"models":{"currentModelId":"grok-4.7","availableModels":[{"modelId":"default","name":"Auto","_meta":{"totalContextTokens":256000}},{"modelId":"grok-4.7","name":"Grok 4.7","_meta":{"totalContextTokens":256000,"supportsReasoningEffort":true}},{"modelId":"claude-opus-5-6","name":"Claude Opus 5.6","_meta":{"totalContextTokens":300000}}]}}}"#
+
+test "a Grok chat runs as Final's agent and ends with what it used" {
+    let p = peer("/h", "/w", "c1", "", "grok:grok-4.7")
+    let _ = p.send(user_line("/run echo hi", []), 1000)
+    let init = p.read(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"sessionCapabilities":{"list":{},"resume":{},"close":{}}},"_meta":{"agentVersion":"2.0.25"}}}"#, 1000)
+    assert init.requests == ["{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[],\"_meta\":{\"agentProfile\":\"final-c1\",\"yoloMode\":true}}}\n"]
+    let open = p.read(GROK_SESSION, 1000)
+    assert seen(open) == [Event.Init { model: "grok:grok-4.7", session: "g1" }, Event.Taken { count: 1 }]
+    assert open.requests.len() == 2 && open.requests[0].contains("\"configId\":\"model\",\"value\":\"grok-4.7\"")
+    // A leading slash would run one of Grok's commands.
+    assert open.requests[1].contains("\"prompt\":[{\"type\":\"text\",\"text\":\" /run echo hi\"}]")
+    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"run_terminal_command","rawInput":{"command":"echo hi","description":"Print hi"},"_meta":{"x.ai/tool":{"name":"run_terminal_command","kind":"execute"}}}}}"#, 1100)) == [Event.ToolUse { id: "call-1", description: "Print hi", command: "echo hi" }]
+    assert p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"in_progress","rawOutput":{"type":"Bash","output":[104,105,10]}}}}"#, 1100).lines.is_empty()
+    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","kind":"execute","status":"completed","content":[{"type":"content","content":{"type":"text","text":"hi\n"}}],"rawOutput":{"type":"Bash","output":[104,105,10],"output_for_prompt":"hi\n","exit_code":0,"truncated":false}}}}"#, 1100)) == [Event.ToolResult { id: "call-1", output: "hi\n", failed: false }]
+    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It printed hi."}}}}"#, 1100)) == [Event.TextStart, Event.TextDelta { text: "It printed hi." }]
+    let done = p.read(r#"{"jsonrpc":"2.0","id":11,"result":{"stopReason":"end_turn","_meta":{"sessionId":"g1","totalTokens":8035,"modelId":"grok-4.7","usage":{"inputTokens":15378,"outputTokens":385,"totalTokens":15763,"cachedReadTokens":10112,"cacheCreationTokens":0,"reasoningTokens":260,"modelCalls":2,"numTurns":2}}}}"#, 10000)
+    assert seen(done) == [Event.Context { tokens: 8035 }, Event.Text { text: "It printed hi." }, Event.Done { cost: -1.0, ms: 9000, tokens: 15763, cached: 10112, window: 256000, failed: false, detail: "" }]
+}
+
+test "a Grok turn its provider refuses ends with the reason" {
+    let p = peer("/h", "/w", "c1", "", "grok:")
+    let _ = p.send(user_line("hi", []), 1000)
+    let _ = p.read(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#, 1000)
+    let open = p.read(GROK_SESSION, 1000)
+    assert open.requests.len() == 1
+    let done = seen(p.read(r#"{"jsonrpc":"2.0","id":10,"error":{"code":-32602,"message":"Invalid params","data":{"message":"Request blocked: try a less sensitive prompt.","failure":"openai"}}}"#, 4000))
+    assert done == [Event.Done { cost: -1.0, ms: 3000, tokens: 0, cached: 0, window: 256000, failed: true, detail: "Request blocked: try a less sensitive prompt." }]
+}
+
+test "a Grok session that is gone is lost" {
+    let p = peer("/h", "/w", "c1", "g0", "grok:grok-4.7")
+    let _ = p.send(user_line("hi", []), 1000)
+    let init = p.read(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#, 1000)
+    assert init.requests == ["{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/resume\",\"params\":{\"sessionId\":\"g0\",\"cwd\":\"/w\",\"mcpServers\":[],\"_meta\":{\"yoloMode\":true}}}\n"]
+    let lost = seen(p.read(r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Path not found.","data":{"detail":"No such file or directory (os error 2)","code":"FS_NOT_FOUND"}}}"#, 1000))
+    assert lost == [Event.Lost, Event.Done { cost: -1.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: true, detail: "Path not found." }]
+}
+
+test "a model switch reaches an open ACP session, and another agent's is left to the server" {
+    let p = agy_turn()
+    let to = p.send(model_line("agy:gemini-4-hydrogen@high", 1), 1500)
+    assert to.requests.len() == 2 && to.requests[0].contains("\"value\":\"high\"") && to.requests[1].contains("\"value\":\"gemini-4-hydrogen\"")
+    assert p.send(model_line("opus", 2), 1500).requests.is_empty()
+}
+
+test "each agent's model list reads as picks of it" {
+    assert rpc_catalog_requests(Agent.Codex, "/h")[2].contains("model/list")
+    let codex = rpc_catalog(Agent.Codex, r#"{"id":2,"result":{"data":[{"id":"gpt-6.3-astra","model":"gpt-6.3-astra","displayName":"GPT-6.3-Astra","description":"Our most capable and intuitive model.","hidden":false,"isDefault":true},{"id":"gpt-5.5","model":"gpt-5.5","displayName":"GPT-5.5","description":"Older.","hidden":true,"isDefault":false}]}}"#)
+    assert codex == [Model { series: "codex:gpt-6.3-astra", name: "GPT-6.3-Astra", about: "Our most capable and intuitive model." }, Model { series: "codex:gpt-5.5", name: "GPT-5.5", about: "Older.", older: true }]
+    let agy = rpc_catalog(Agent.Antigravity, AGY_SESSION)
+    let levels: Vec<str> = ["low", "medium", "high", "xhigh"]
+    assert agy == [Model { series: "agy:gemini-helium", name: "Gemini Helium", about: "", levels: levels.clone() }, Model { series: "agy:gemini-4-hydrogen", name: "Gemini Hydrogen", about: "", levels }]
+    let grok = rpc_catalog(Agent.Grok, r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"_meta":{"modelState":{"currentModelId":"grok-4.7","availableModels":[{"modelId":"grok-4.7","name":"Grok 4.7","description":"SpaceXAI's most powerful model."},{"modelId":"claude-opus-5-6","name":"Claude Opus 5.6","description":"Anthropic's large model."}]}}}}"#)
+    assert grok == [Model { series: "grok:grok-4.7", name: "Grok 4.7", about: "SpaceXAI's most powerful model." }, Model { series: "grok:claude-opus-5-6", name: "Claude Opus 5.6", about: "Anthropic's large model.", older: true }]
+    assert rpc_catalog(Agent.Codex, "{\"method\":\"account/updated\",\"params\":{}}").is_empty()
+    // A Grok with no list cached yet sends it after its answer, which offers only Auto.
+    assert rpc_catalog(Agent.Grok, r#"{"jsonrpc":"2.0","id":1,"result":{"_meta":{"modelState":{"availableModels":[{"modelId":"default","name":"Auto"}]}}}}"#).is_empty()
+    let later = rpc_catalog(Agent.Grok, r#"{"jsonrpc":"2.0","method":"_x.ai/models/update","params":{"currentModelId":"grok-4.7","availableModels":[{"modelId":"grok-4.7","name":"Grok 4.7"},{"modelId":"grok-4.6","name":"Grok 4.6"}]}}"#)
+    assert later == [Model { series: "grok:grok-4.7", name: "Grok 4.7", about: "" }, Model { series: "grok:grok-4.6", name: "Grok 4.6", about: "", older: true }]
+}

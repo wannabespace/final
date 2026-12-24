@@ -1,0 +1,396 @@
+namespace final
+
+/// Freehand's runtime description: it says what the runtime is and sets no rules.
+/// `tool` says what the agent's shell is (`CLAUDE_TOOL` for Claude Code).
+pub fn prompt(cwd: str, home: str, tool: str) -> str {
+    let p = "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, runs the tools you call and appends their results. Nothing else is decided for you. How you approach the task and how you use your context are yours to manage; your goal is to complete the work as efficiently and accurately as you can.\n\n"
+    p.push("$tool a job that should keep running can be started detached with its output in a file you read later.\n\n")
+    p.push("The person talks to you through a desktop chat window that renders Markdown. The working directory is $cwd.\n\n")
+    p.push("Your memory: after every turn this chat is saved as Markdown in ${chats_dir(home, cwd)}, beside every earlier chat in this working directory; chats of other directories are under ${chats_root(home)}. `final recall \"<query>\"` prints the passages of all of them that best match; they are plain files, so grep and cat work too.\n\n")
+    p.push("Other chats: `final chat [--in <folder>] [--id <chat>] \"<message>\"` starts a chat in Final (in <folder>, else the working directory) or continues chat <id>, waits for its turn to end and prints the reply. The person sees it in the window like any other.\n\n")
+    p.push("Your context is never compacted automatically. Each message from the person after the first starts with one meter line: the turn number, the current context size against the window, tokens and (where known) cost so far, and the elapsed working time.\n\n")
+    p.push("When the work is done, reply without calling a tool: that reply ends your turn, so say what was produced and where.")
+    p
+}
+
+/// Claude Code's shell, as `prompt` tells it.
+pub const CLAUDE_TOOL: str = "Tool: Bash. A call's description is the line the person watching sees for it. You choose each command's timeout, up to two hours;"
+
+/// Where `final` links itself so agents find it on their PATH.
+pub fn cli_path(home: str) -> str { "$home/.local/bin/final" }
+
+/// `path` with `~/.local/bin` (where `final` is linked) in front, unless it is already there.
+pub fn with_bin(home: str, path: str) -> str {
+    let bin = "$home/.local/bin"
+    for d in std.text.split(path, ":") { if d == bin { return path.clone() } }
+    if path.is_empty() { bin } else { "$bin:$path" }
+}
+
+/// Claude Code's built-in plugins, each switched off, plus no auto-compaction and no attribution.
+/// Thinking summaries only reach the window: the model's side is unchanged.
+pub const SETTINGS: str = "{\"enabledPlugins\":{\"cc-plugin-agents-md@builtin\":false,\"cc-plugin-privacy@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false,\"cc-plugin-flag-gate@builtin\":false,\"cc-plugin-flag@builtin\":false,\"cc-plugin-verbs@builtin\":false},\"autoCompactEnabled\":false,\"showThinkingSummaries\":true,\"includeCoAuthoredBy\":false}"
+
+/// `/usr/bin/env`'s arguments: the environment that turns things off, then Claude Code with
+/// one Bash tool, a short prompt and no settings, MCP, plugins, skills or slash commands.
+/// A known `session` is resumed, so the model keeps the conversation. Without a `chat` it only
+/// answers `INIT_LINE`, and the two switches that cut its model list to one version a series stay off.
+pub fn claude_args(home: str, cwd: str, session: str, model: str = "", chat: str = "") -> Vec<str> {
+    let a: Vec<str> = []
+    // Every command goes through the mark script, which notes its process group, so the window
+    // lists what a command leaves running. The model never sees it.
+    if !chat.is_empty() {
+        a.push("CLAUDE_CODE_SHELL_PREFIX=${mark_path(home)}")
+        a.push("FINAL_PROCS=${procs_path(home, chat)}")
+        a.push("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+        a.push("DISABLE_TELEMETRY=1")
+    }
+    for x in [
+        "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+        "CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1",
+        "DISABLE_AUTO_COMPACT=1",
+        "DISABLE_AUTOUPDATER=1",
+        "DISABLE_ERROR_REPORTING=1",
+        "BASH_MAX_TIMEOUT_MS=7200000",
+        // Tool input streams as the model writes it, so the window shows a command being written.
+        "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING=1",
+        "claude",
+        "-p",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--include-partial-messages",
+        // Claude Code echoes each message as it takes it, so one sent mid-turn shows when read.
+        "--replay-user-messages",
+        "--tools",
+        "Bash",
+        "--permission-mode",
+        "bypassPermissions",
+        "--setting-sources",
+        "",
+        "--settings",
+        SETTINGS,
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-chrome",
+    ] { a.push(x.clone()) }
+    let (series, level) = split_level(model)
+    if !series.is_empty() {
+        a.push("--model")
+        a.push(series)
+    }
+    if !level.is_empty() {
+        a.push("--effort")
+        a.push(level)
+    }
+    if !session.is_empty() {
+        a.push("--resume")
+        a.push(session.clone())
+    }
+    a.push("--system-prompt")
+    a.push(prompt(cwd, home, CLAUDE_TOOL))
+    a
+}
+
+/// One stream-json line carrying a message from the person: its text, after any images
+/// (base64 PNGs) pasted with it.
+pub fn user_line(text: str, images: Vec<str>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":")
+    if images.is_empty() {
+        std.json.push_str(mut b, text)
+    } else {
+        b.push_str("[")
+        for png in images {
+            b.push_str("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"")
+            b.push_str(png)
+            b.push_str("\"}},")
+        }
+        b.push_str("{\"type\":\"text\",\"text\":")
+        std.json.push_str(mut b, if text.is_empty() { "(image)" } else { text })
+        b.push_str("}]")
+    }
+    b.push_str("}}\n")
+    b.to_str() ?? ""
+}
+
+/// The stream-json line asking Claude Code for its session's details, the model list among them.
+pub const INIT_LINE: str = "{\"type\":\"control_request\",\"request_id\":\"init\",\"request\":{\"subtype\":\"initialize\"}}\n"
+
+/// The models in Claude Code's answer to `INIT_LINE`: each series named at the version it runs
+/// now ("Opus 5.5"), and the other versions by their full ids; none when `line` is another.
+pub fn catalog(line: str) -> Vec<Model> {
+    try { catalog_of(std.bytes.of_str(line))? } catch { std.json.Bad { .. } => [] }
+}
+
+priv fn catalog_of(bytes: [u8]) -> Vec<Model> fails { std.json.Bad } {
+    let out: Vec<Model> = []
+    let c = std.json.Cursor.new(bytes)
+    if c.str_or("type", "")? != "control_response" { return out }
+    let .Some(r) = c.field("response")?.opt_field("response")? else { return out }
+    let .Some(list) = r.opt_field("models")? else { return out }
+    while list.next_elem()? is .Some(m) {
+        let value = m.str_or("value", "")?
+        let resolved = m.str_or("resolvedModel", value)?
+        // "Opus 5.5 · For complex work": the version is the name, the rest is what it is for.
+        let about = m.str_or("description", "")?
+        let dot = try { about.find_from(" · ", 0)? } catch { std.NotFound {} => 0 }
+        if dot > 0 { about = about[dot + " · ".len()..about.len()].clone() }
+        let levels: Vec<str> = []
+        if m.opt_field("supportedEffortLevels")? is .Some(list) { while list.next_elem()? is .Some(l) { levels.push(l.as_str()?) } }
+        if value == "default" {
+            out.push(Model { series: "", name: "Default", about: "${model_label(resolved)}, what Claude Code is set to use", levels })
+        } else {
+            out.push(Model { series: value, name: model_label(resolved), about, older: m.bool_or("overflow", false)?, levels })
+        }
+    }
+    mark_older(mut out)
+    out
+}
+
+/// Only a series' newest version shows at first: an earlier one goes with the older models.
+pub fn mark_older(mut list: Vec<Model>) {
+    for i in 0..list.len() {
+        if list[i].series.is_empty() { continue }
+        let (family, version) = series_version(list[i].name)
+        if version == 0 { continue }
+        for j in 0..list.len() {
+            if j == i || list[j].series.is_empty() { continue }
+            let (other, later) = series_version(list[j].name)
+            if other == family && later > version { list[i].older = true }
+        }
+    }
+}
+
+/// A model's series and its version as one number: "Opus 5.6" is ("Opus", 5006000) and
+/// "GPT-6-Luna" ("GPT Luna", 6000000). A name with no version is its own series at 0.
+pub fn series_version(name: str) -> (str, u64) {
+    let words: Vec<str> = []
+    let n: u64 = 0
+    for w in name.replace("-", " ").split(" ") {
+        if w.is_empty() { continue }
+        let parts = w.split(".")
+        let v: u64 = 0
+        let number = n == 0 && parts.len() <= 3
+        for k in 0..3u64 {
+            if !number { break }
+            if k >= parts.len() { v = v * 1000; continue }
+            let d = parts[k].parse_u64() ?? 1000
+            if d >= 1000 {
+                number = false
+                break
+            }
+            v = v * 1000 + d
+        }
+        if number && v > 0 { n = v } else { words.push(w.clone()) }
+    }
+    (std.text.join(words, " "), n)
+}
+
+/// A pick's series and its reasoning level: "opus@high" is ("opus", "high"); "" for none.
+pub fn split_level(pick: str) -> (str, str) {
+    let at = try { pick.find("@")? } catch { std.NotFound {} => return (pick.clone(), "") }
+    (pick[0..at].clone(), pick[at + 1..pick.len()].clone())
+}
+
+/// Stream-json lines switching Claude Code's model and reasoning level for the turns after them
+/// ("" is its default): `pick` is a series with its level after an @.
+pub fn model_line(pick: str, n: u64) -> str {
+    let (model, level) = split_level(pick)
+    // Another agent's pick goes whole, for its `Peer` to read.
+    if agent_of(pick) != Agent.Claude { model = pick.clone() }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"type\":\"control_request\",\"request_id\":\"model-$n\",\"request\":{\"subtype\":\"set_model\",\"model\":")
+    std.json.push_str(mut b, if model.is_empty() { "default" } else { model })
+    b.push_str("}}\n")
+    if agent_of(pick) != Agent.Claude { return b.to_str() ?? "" }
+    b.push_str("{\"type\":\"control_request\",\"request_id\":\"effort-$n\",\"request\":{\"subtype\":\"apply_flag_settings\",\"settings\":{\"effortLevel\":")
+    if level.is_empty() { b.push_str("null") } else { std.json.push_str(mut b, level) }
+    b.push_str("}}}\n")
+    b.to_str() ?? ""
+}
+
+/// One stream-json line asking Claude Code to stop the running turn.
+pub fn interrupt_line(n: u64) -> str {
+    "{\"type\":\"control_request\",\"request_id\":\"interrupt-$n\",\"request\":{\"subtype\":\"interrupt\"}}\n"
+}
+
+/// What the chat needs from Claude Code's stream.
+@derive(Eq, Show)
+pub enum Event {
+    Init { model: str, session: str },
+    /// A reasoning block opens, streams its summary, and closes with all of it.
+    ThinkStart,
+    ThinkDelta { text: str },
+    Thought { text: str },
+    /// A reply's text block, the same way.
+    TextStart,
+    TextDelta { text: str },
+    Text { text: str },
+    /// A tool call opens and streams its input (JSON, cut anywhere) before it is whole.
+    ToolStart { id: str },
+    ToolInput { json: str },
+    ToolUse { id: str, description: str, command: str },
+    ToolResult { id: str, output: str, failed: bool },
+    /// How long a tool call ran.
+    ToolTime { id: str, ms: u64 },
+    Context { tokens: u64 },
+    /// What one turn used, with how long it ran.
+    Done { cost: f64, ms: u64, tokens: u64, cached: u64, window: u64, failed: bool, detail: str },
+    /// Claude Code could not resume the chat's session: the next one starts afresh.
+    Lost,
+    /// Claude Code took in `count` messages from the person (its echo). Messages queued while
+    /// a turn runs can be taken in together, one text block each.
+    Taken { count: u64 },
+}
+
+/// Whether an event only streams what a later one repeats whole, so the log can skip it.
+pub fn Event.live(e: Event) -> bool {
+    e is Event.ThinkStart | Event.ThinkDelta { .. } | Event.TextStart | Event.TextDelta { .. } | Event.ToolStart { .. } | Event.ToolInput { .. }
+}
+
+/// The events in one line of Claude Code's stream-json output; a line it can't read gives none.
+pub fn parse(line: str) -> Vec<Event> {
+    let bytes = std.bytes.of_str(line)
+    try { events(bytes)? } catch { std.json.Bad { .. } => [] }
+}
+
+priv fn events(bytes: [u8]) -> Vec<Event> fails { std.json.Bad } {
+    let out: Vec<Event> = []
+    parse_into(mut out, bytes)?
+    out
+}
+
+priv fn parse_into(mut out: Vec<Event>, bytes: [u8]) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    let kind = c.str_or("type", "")?
+    // Subagents never run here (one Bash tool), but their events would carry a parent.
+    if c.opt_field("parent_tool_use_id")? is .Some(_) { return }
+    if kind == "system" {
+        let sub = c.str_or("subtype", "")?
+        if sub == "init" { out.push(Event.Init { model: c.str_or("model", "")?, session: c.str_or("session_id", "")? }) }
+        if sub == "task_notification" { out.push(Event.ToolTime { id: c.str_or("tool_use_id", "")?, ms: c.u64_or("duration_ms", 0)? }) }
+    } else if kind == "stream_event" {
+        let e = c.field("event")?
+        let t = e.str_or("type", "")?
+        if t == "content_block_start" {
+            let block = e.str_or_in("content_block", "type")?
+            if block == "thinking" { out.push(Event.ThinkStart) }
+            if block == "text" { out.push(Event.TextStart) }
+            if block == "tool_use" { out.push(Event.ToolStart { id: e.str_or_in("content_block", "id")? }) }
+        } else if t == "content_block_delta" {
+            if e.opt_field("delta")? is .Some(d) {
+                if d.opt_str("text")? is .Some(text) { out.push(Event.TextDelta { text }) }
+                if d.opt_str("thinking")? is .Some(text) { if !text.is_empty() { out.push(Event.ThinkDelta { text }) } }
+                if d.opt_str("partial_json")? is .Some(json) { if !json.is_empty() { out.push(Event.ToolInput { json }) } }
+            }
+        }
+    } else if kind == "assistant" {
+        let m = c.field("message")?
+        if m.opt_field("usage")? is .Some(u) {
+            let tokens = u.u64_or("input_tokens", 0)? + u.u64_or("cache_read_input_tokens", 0)? + u.u64_or("cache_creation_input_tokens", 0)? + u.u64_or("output_tokens", 0)?
+            out.push(Event.Context { tokens })
+        }
+        let blocks = m.field("content")?
+        while blocks.next_elem()? is .Some(b) {
+            let block = b.str_or("type", "")?
+            if block == "thinking" { out.push(Event.Thought { text: b.str_or("thinking", "")? }) }
+            if block == "text" { out.push(Event.Text { text: b.str_or("text", "")? }) }
+            if block == "tool_use" {
+                let input = b.field("input")?
+                out.push(Event.ToolUse {
+                    id: b.str_or("id", "")?,
+                    description: input.str_or("description", "")?,
+                    command: input.str_or("command", "")?,
+                })
+            }
+        }
+    } else if kind == "user" {
+        if c.bool_or("isReplay", false)? {
+            let count: u64 = 0
+            let m = c.field("message")?
+            if m.opt_field("content")? is .Some(blocks) && blocks.kind()? == std.json.Kind.Array {
+                while blocks.next_elem()? is .Some(b) { if b.str_or("type", "")? == "text" { count += 1 } }
+            }
+            out.push(Event.Taken { count: if count == 0 { 1 } else { count } })
+            return
+        }
+        let m = c.field("message")?
+        if m.opt_field("content")? is .Some(blocks) && blocks.kind()? == std.json.Kind.Array {
+            while blocks.next_elem()? is .Some(b) {
+                if b.str_or("type", "")? == "tool_result" {
+                    out.push(Event.ToolResult {
+                        id: b.str_or("tool_use_id", "")?,
+                        output: content_text(b)?,
+                        failed: b.bool_or("is_error", false)?,
+                    })
+                }
+            }
+        }
+    } else if kind == "result" {
+        let tokens: u64 = 0
+        let cached: u64 = 0
+        // A cost Claude Code does not give is unknown (below zero), not free.
+        let cost: f64 = if c.opt_field("total_cost_usd")? is .Some(_) { 0.0 } else { -1.0 }
+        let window: u64 = 0
+        let most: u64 = 0
+        // This turn's use by model: `modelUsage` and `total_cost_usd` add up the whole process,
+        // which starts again with every new Claude Code.
+        if c.opt_field("model_usage_since_last_result")? is .Some(models) {
+            while models.next_field()? is .Some(f) {
+                let m = f.value
+                let used = m.u64_or("inputTokens", 0)? + m.u64_or("cacheReadInputTokens", 0)? + m.u64_or("cacheCreationInputTokens", 0)? + m.u64_or("outputTokens", 0)?
+                cached += m.u64_or("cacheReadInputTokens", 0)?
+                tokens += used
+                if cost >= 0.0 { cost += m.f64_or("costUSD", 0.0)? }
+                // The window is the chat's model's, the one that did most of the turn.
+                if used >= most {
+                    most = used
+                    window = m.u64_or("contextWindow", window)?
+                }
+            }
+        }
+        if c.str_or("startup_failure_reason", "")? == "resume_target_not_found" { out.push(Event.Lost) }
+        out.push(Event.Done {
+            cost,
+            ms: c.u64_or("duration_ms", 0)?,
+            tokens,
+            cached,
+            window,
+            failed: c.bool_or("is_error", false)?,
+            detail: result_detail(c)?,
+        })
+    }
+}
+
+/// What a result says: its text, else its errors, else its subtype.
+priv fn result_detail(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    let text = c.str_or("result", "")?
+    if !text.is_empty() { return text }
+    let errors: Vec<str> = []
+    if c.opt_field("errors")? is .Some(list) && list.kind()? == std.json.Kind.Array {
+        while list.next_elem()? is .Some(e) { if e.kind()? == std.json.Kind.Str { errors.push(e.as_str()?) } }
+    }
+    if errors.is_empty() { c.str_or("subtype", "")? } else { std.text.join(errors, "\n") }
+}
+
+/// A string field of the object at field `outer`, or "" when either is missing.
+priv fn std.json.Cursor.str_or_in(c: std.json.Cursor, outer: str, key: str) -> str fails { std.json.Bad } {
+    if c.opt_field(outer)? is .Some(o) { o.str_or(key, "")? } else { "" }
+}
+
+/// A tool result's content: a string, or a list of text parts.
+priv fn content_text(b: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(content) = b.opt_field("content")? else { return "" }
+    if content.kind()? == std.json.Kind.Str { return content.as_str()? }
+    let parts: Vec<str> = []
+    if content.kind()? == std.json.Kind.Array {
+        while content.next_elem()? is .Some(p) {
+            if p.opt_str("text")? is .Some(t) { parts.push(t) }
+        }
+    }
+    std.text.join(parts, "\n")
+}
