@@ -122,6 +122,16 @@ pub struct Chat {
     switched: bool = false,
     /// Put away from the chat list; its log stays, and Unarchive brings it back.
     archived: bool = false,
+    /// A bot's name ("" for a plain chat) and the seed its avatar is drawn from (`lib/sprite`):
+    /// a chat that lasts, with its own notes folder (`bot_dir`).
+    bot: str = "",
+    seed: u64 = 0,
+    /// The chat whose agent started this one with `final spawn`, or "".
+    parent: str = "",
+    /// What the chats this one started have used, all together (`Server.spent`, `App.spent`).
+    spent: Meter = Meter {},
+    /// Server side: the chats it started whose turn ended while its own ran, told when it ends.
+    told: Vec<str> = [],
     /// Wall nanoseconds of its last message or reply (`lively` records), by the server's clock:
     /// a window learns it from the `at` line after a chat's replay, then from what comes live.
     active: i64 = 0,
@@ -175,10 +185,26 @@ pub fn Chat.new(id: str, cwd: str) -> Chat {
     Chat { id: id.clone(), cwd: cwd.clone() }
 }
 
-/// What Claude Code gets for `text`: from the second message on, the meter line comes first.
+/// What Claude Code gets for `text`: from the second message on, the meter line comes first,
+/// with what the chats it started have used once there is any.
 pub fn Chat.message(s: Chat, text: str) -> str {
     let line = s.meter.line()
-    if line.is_empty() { text.clone() } else { "[meter] turn ${s.meter.turns + 1} · $line\n\n$text" }
+    if line.is_empty() { return text.clone() }
+    let kids = s.spent.line()
+    if s.spent.turns > 0 && !kids.is_empty() { line.push(" · agents ${kids}") }
+    "[meter] turn ${s.meter.turns + 1} · $line\n\n$text"
+}
+
+/// Adds another chat's meter to `m`: its turns, tokens, cost and time (not its context).
+pub fn Meter.add(mut m: Meter, o: Meter) {
+    m.turns += o.turns
+    m.tokens += o.tokens
+    m.cached += o.cached
+    m.ms += o.ms
+    if o.priced {
+        m.cost += o.cost
+        m.priced = true
+    }
 }
 
 /// Server side: queues `text` and the images at `paths` (read as base64 `pngs`) for Claude
@@ -263,7 +289,9 @@ pub fn log_text(cwd: str, log: Vec<str>) -> str {
 }
 
 /// Applies one entry of the chat's log. The server and every window replay the same log, so
-/// they agree on the chat: `user` (a message), `queued` (one sent while a turn runs), `took`
+/// they agree on the chat: `user` (a message), `wake` (a turn the server began for chats this one
+/// started that ended), `bot` (its name and avatar seed), `parent` (the chat that started it),
+/// `queued` (one sent while a turn runs), `took`
 /// (Claude Code took one in), `claude` (a line of Claude Code's stream), `stop` (an interrupt
 /// was sent), `stopped` (the turn was cut off with its Claude Code) and `fail` (Claude Code
 /// is gone: a title, then any cause).
@@ -311,11 +339,27 @@ pub fn Chat.apply_record(mut s: Chat, line: str) {
         s.name = fit_title(parts[0])
         return
     }
+    if f[0] == "bot" {
+        s.bot = parts[0].clone()
+        if parts.len() > 1 { s.seed = parts[1].parse_u64() ?? s.seed }
+        return
+    }
+    if f[0] == "parent" {
+        s.parent = parts[0].clone()
+        return
+    }
     if f[0] == "user" {
         let images: Vec<str> = []
         for i in 1..parts.len() { images.push(parts[i].clone()) }
         if s.name.is_empty() && !s.items.any(|it| it.kind == Kind.User) { s.name = name_of(parts[0]) }
         s.items.push(Item { kind: .User, text: parts[0].clone(), images })
+        s.busy = true
+        s.waiting = true
+        s.echo = true
+        s.woke = ""
+    } else if f[0] == "wake" {
+        // A turn the server started for the agent: chats it started ended (`Server.wake`).
+        s.items.push(Item { kind: .Wake, text: parts[0].clone() })
         s.busy = true
         s.waiting = true
         s.echo = true
@@ -333,7 +377,7 @@ pub fn Chat.apply_record(mut s: Chat, line: str) {
 /// Whether a record is the chat doing something (a message, a reply, an end), as the chat
 /// list's time since it was last active counts.
 pub fn lively(rec: str) -> bool {
-    rec.starts_with("user\t") || rec.starts_with("queued\t") || rec.starts_with("claude\t") || rec.starts_with("fail\t") || rec.starts_with("stopped\t")
+    rec.starts_with("user\t") || rec.starts_with("wake\t") || rec.starts_with("queued\t") || rec.starts_with("claude\t") || rec.starts_with("fail\t") || rec.starts_with("stopped\t")
 }
 
 /// `line` cut at its first `n - 1` tabs; the last field keeps any further tabs.
@@ -351,8 +395,9 @@ pub fn fields(line: str, n: u64) -> Vec<str> {
 
 /// The title model's name for the first message, else its first clause, cut to fit the chat list.
 pub fn Chat.title(s: Chat) -> str {
-    // The name comes first: an image-only message is named from its images' text, and a chat
-    // just sent is named before the server's echo brings its message.
+    // A bot is its name. Then the name: an image-only message is named from its images' text,
+    // and a chat just sent is named before the server's echo brings its message.
+    if !s.bot.is_empty() { return fit_title(s.bot) }
     if !s.name.is_empty() { return fit_title(s.name) }
     for it in s.items {
         if it.kind == Kind.User {

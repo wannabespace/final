@@ -86,6 +86,8 @@ priv struct Client {
     cwd: str = "",
     /// Set by `follow`: an agent's `final chat` watching one chat (`agent.blood`).
     chat: str = "",
+    /// Set by `kids`: an agent's `final agents` or `final wait` watching the chats one started.
+    kids: str = "",
     inbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     outbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     gone: bool = false,
@@ -115,13 +117,75 @@ pub const IDLE_WAIT: i64 = 600000000000
 /// How long the server stays with no window, no running turn and no Claude Code.
 pub const ALONE_WAIT: i64 = 600000000000
 
-/// Whether the client is shown chat `c`: a window on its folder, or an agent following it.
-priv fn Client.watches(cl: Client, c: Chat) -> bool {
-    if !cl.chat.is_empty() { cl.chat == c.id } else { belongs(c.cwd, cl.cwd) }
+/// Whether client `k` is shown chat `c`: an agent following it or the chat that started it,
+/// or a window it shows in (`Server.shown`).
+priv fn Server.sees(s: Server, k: u64, c: u64) -> bool {
+    if !s.clients[k].kids.is_empty() { return s.chats[c].parent == s.clients[k].kids }
+    if !s.clients[k].chat.is_empty() { return s.clients[k].chat == s.chats[c].id }
+    s.shown(c, s.clients[k].cwd)
+}
+
+/// Whether a window on `cwd` shows chat `c`: one of the folder's, every bot, and the chats a
+/// bot or one of the folder's chats started, wherever they work.
+pub fn Server.shown(s: Server, c: u64, cwd: str) -> bool {
+    if belongs(s.chats[c].cwd, cwd) || !s.chats[c].bot.is_empty() { return true }
+    if s.chats[c].parent.is_empty() { return false }
+    let p = s.index(s.chats[c].parent) ?? return false
+    !s.chats[p].bot.is_empty() || belongs(s.chats[p].cwd, cwd)
+}
+
+/// The chat named `id`, if there is one.
+pub fn Server.index(s: Server, id: str) -> Option<u64> {
+    for c in 0..s.chats.len() { if s.chats[c].id == id { return .Some(c) } }
+    .None
+}
+
+/// How many chats one chat's agent may have working at once (`final spawn` refuses more).
+pub const KIDS_MAX: u64 = 4
+
+/// What the chats `p` started have used, all together.
+pub fn Server.spent(s: Server, p: u64) -> Meter {
+    let m = Meter {}
+    for ch in s.chats { if ch.parent == s.chats[p].id { m.add(ch.meter) } }
+    m
+}
+
+/// How many of the chats `p` started are working.
+pub fn Server.working_kids(s: Server, p: str) -> u64 {
+    let n: u64 = 0
+    for ch in s.chats { if ch.parent == p && ch.busy { n += 1 } }
+    n
+}
+
+/// The turn of chat `c`, which another chat started, ended: that chat hears of it, at once when
+/// it is idle, else when its own turn ends.
+pub fn Server.ended(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let p = s.index(s.chats[c].parent) ?? return
+    if !s.chats[p].told.contains(s.chats[c].id) { s.chats[p].told.push(s.chats[c].id.clone()) }
+    if !s.chats[p].busy { s.wake(p) }
+}
+
+/// Starts a turn of chat `p` telling its agent which of the chats it started ended and what each
+/// said (`ended_note`); the window shows their titles.
+pub fn Server.wake(mut s: Server, p: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.chats[p].told.is_empty() || s.chats[p].archived { return }
+    let notes: Vec<str> = []
+    let titles: Vec<str> = []
+    for id in s.chats[p].told {
+        let c = s.index(id) ?? continue
+        notes.push(ended_note(s.chats[c]))
+        titles.push(s.chats[c].title())
+    }
+    s.chats[p].told.clear()
+    if notes.is_empty() { return }
+    s.chats[p].spent = s.spent(p)
+    let text = std.text.join(notes, "\n\n")
+    s.chats[p].outbox.push(user_line(s.chats[p].message(text), []))
+    s.record(p, record("wake", if titles.len() == 1 { "${titles[0]} ended" } else { "${titles.len()} agents ended: ${std.text.join(titles, ", ")}" }))
 }
 
 /// Every chat, each with the log that rebuilds it, and the windows watching.
-priv struct Server {
+pub struct Server {
     chats: Vec<Chat> = [],
     logs: Vec<Vec<str>> = [],
     clients: Vec<Client> = [],
@@ -164,13 +228,15 @@ pub fn build_id() -> u64 needs { std.sys.Host } {
 priv fn Server.stream(mut s: Server, c: u64, rec: str) {
     s.chats[c].apply_record(rec)
     for i in 0..s.clients.len() {
-        if s.clients[i].watches(s.chats[c]) { s.clients[i].outbox.push_str("${s.chats[c].id}\t$rec\n") }
+        if s.sees(i, c) { s.clients[i].outbox.push_str("${s.chats[c].id}\t$rec\n") }
     }
 }
 
 /// Applies a record to chat `c`, keeps it in the log and passes it to the chat's windows.
-priv fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if rec.is_empty() { return }
+    let named = s.chats[c].name.clone()
+    let was = s.chats[c].busy
     s.chats[c].apply_record(rec)
     if lively(rec) { s.chats[c].active = std.time.wall_ns() }
     s.logs[c].push(rec.clone())
@@ -180,12 +246,31 @@ priv fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.
     // Streamed lines are saved with the turn's end; everything else at once.
     if !rec.starts_with("claude\t") || s.chats[c].save { s.persist(c) }
     for i in 0..s.clients.len() {
-        if s.clients[i].watches(s.chats[c]) { s.clients[i].outbox.push_str("${s.chats[c].id}\t$rec\n") }
+        if s.sees(i, c) { s.clients[i].outbox.push_str("${s.chats[c].id}\t$rec\n") }
+    }
+    // The name the title model gave the first message, for a window that has no title model
+    // (the phone's); it is worked out again from the log, so it is not kept.
+    if s.chats[c].name != named && !rec.starts_with("name\t") {
+        let line = title_line(s.chats[c])
+        for i in 0..s.clients.len() { if s.sees(i, c) { s.clients[i].outbox.push_str(line) } }
     }
     if s.chats[c].save {
         s.chats[c].save = false
         remember(s.chats[c])
     }
+    // A turn that ended: the chat that started this one hears of it, and this one of the chats
+    // it started that ended meanwhile.
+    if was && !s.chats[c].busy {
+        if !s.chats[c].parent.is_empty() { s.ended(c) }
+        s.wake(c)
+    }
+}
+
+/// The line that tells a window the name the title model gave chat `s` (a `title` record, which
+/// windows that name chats themselves pass over), or "" before it has one.
+pub fn title_line(s: Chat) -> str {
+    if s.name.is_empty() { return "" }
+    "${s.id}\t${record("title", s.name)}\n"
 }
 
 /// Writes chat `c`'s log to disk. Best-effort: a failure only costs the chat after a restart.
@@ -252,7 +337,10 @@ priv fn Server.rename(mut s: Server, c: u64) {
 /// Handles one line from window `k`: `build <id>`, `hello <cwd>`, `send <id> <cwd> <json text>
 /// <json image path>…`, `follow <id>`, `stop <id>`, `quit`, or from a window on another machine
 /// `image <name> <base64>` before the message that brings it; `rename <id> <json title>` and
-/// `unarchive <id>` from the chat list.
+/// `unarchive <id>` from the chat list; `bot <id> <cwd> <json name> <json seed> <json notes>` from
+/// a window making a bot; and from an agent's `final spawn` and the commands beside it
+/// (`agent.blood`) `spawn <id> <cwd> <json parent> <json model> <json task>`, `kids <id>` and
+/// `seen <id> <child>`.
 priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
     let f = fields(line, 4)
     if f[0] == "build" && f.len() == 2 {
@@ -264,10 +352,11 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
         s.clients[k].cwd = f[1].clone()
         if !s.models.is_empty() { s.clients[k].outbox.push_str("${s.models}\n") }
         for c in 0..s.chats.len() {
-            if !belongs(s.chats[c].cwd, f[1]) { continue }
+            if !s.shown(c, f[1]) { continue }
             if s.chats[c].cwd != f[1] { s.clients[k].outbox.push_str("${s.chats[c].id}\t${record("place", s.chats[c].cwd)}\n") }
             for rec in s.logs[c] { s.clients[k].outbox.push_str("${s.chats[c].id}\t$rec\n") }
             if s.chats[c].active > 0 { s.clients[k].outbox.push_str("${s.chats[c].id}\tat\t${s.chats[c].active}\n") }
+            s.clients[k].outbox.push_str(title_line(s.chats[c]))
         }
     } else if f[0] == "send" && f.len() == 4 {
         let parts = decode_all(f[3])
@@ -288,11 +377,51 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
             for q in s.chats[c].queue { again.push(user_line(s.chats[c].message(q.text), read_pngs(q.images))) }
             for msg in again { s.chats[c].outbox.push(msg.clone()) }
         }
+        s.chats[c].spent = s.spent(c)
         let rec = s.chats[c].ask(parts[0], paths, pngs)
         s.record(c, rec)
         // A first message with images is named from what they show as well, once Vision has
         // read them (`name_chats`).
         if first && !paths.is_empty() { s.naming.push(Naming { chat: c, text: parts[0].clone(), paths }) }
+    } else if f[0] == "spawn" && f.len() == 4 {
+        // `final spawn`: chat `f[1]` in `f[2]`, started by chat parts[0] on model parts[1] ("" its
+        // own) with the task parts[2]. The answer is `<id>\tspawned`, or `refused` and why.
+        let parts = decode_all(f[3])
+        if parts.len() < 3 || parts[2].trim().is_empty() { return }
+        let why = s.refusal(parts[0], parts[1])
+        if !why.is_empty() {
+            s.clients[k].outbox.push_str("${f[1]}\t${record("refused", why)}\n")
+            return
+        }
+        s.start_kid(f[1], f[2], parts[0], parts[1], parts[2].trim())
+        s.clients[k].outbox.push_str("${f[1]}\tspawned\n")
+    } else if f[0] == "kids" && f.len() == 2 {
+        // `final agents` and `final wait`: the chats `f[1]` started as they are, then `*\tlive`
+        // and what they do from then on.
+        s.clients[k].kids = f[1].clone()
+        for c in 0..s.chats.len() {
+            if s.chats[c].parent != f[1] { continue }
+            for rec in s.logs[c] { s.clients[k].outbox.push_str("${s.chats[c].id}\t$rec\n") }
+        }
+        s.clients[k].outbox.push_str("*\tlive\n")
+    } else if f[0] == "seen" && f.len() == 3 {
+        // The agent of chat `f[1]` read how chat `f[2]` ended: no turn need tell it.
+        let p = s.index(f[1]) ?? return
+        let kept: Vec<str> = []
+        for x in s.chats[p].told { if x != f[2] { kept.push(x.clone()) } }
+        s.chats[p].told = kept
+    } else if f[0] == "bot" && f.len() == 4 {
+        // A bot made or changed in a window: its name and avatar seed, and when it is new the
+        // standing instructions for its notes.
+        let parts = decode_all(f[3])
+        if parts.len() < 2 || parts[0].trim().is_empty() { return }
+        let fresh = s.index(f[1]) is .None
+        let c = s.find(f[1], f[2])
+        s.record(c, records("bot", [parts[0].trim(), parts[1].clone()]))
+        if fresh {
+            s.record(c, record("place", f[2]))
+            write_notes(f[1], if parts.len() > 2 { parts[2].trim() } else { "" })
+        }
     } else if f[0] == "image" && f.len() == 3 {
         keep_image(f[1], f[2])
     } else if f[0] == "pick" && f.len() == 4 {
@@ -333,6 +462,38 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
         let rec = s.chats[c].interrupt()
         s.record(c, rec)
     }
+}
+
+/// Starts chat `id` in `cwd` for chat `parent`, on `pick` ("" the parent's), with `task`.
+pub fn Server.start_kid(mut s: Server, id: str, cwd: str, parent: str, pick: str, task: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let model = if !pick.is_empty() { pick.clone() } else if s.index(parent) is .Some(p) { s.chats[p].pick.clone() } else { "" }
+    let c = s.find(id, cwd)
+    // `parent` first: with it the chat shows in the parent's windows, which then learn its folder.
+    s.record(c, record("parent", parent))
+    s.record(c, record("place", cwd))
+    if !model.is_empty() { s.record(c, record("pick", model)) }
+    let rec = s.chats[c].ask(task, [], [])
+    s.record(c, rec)
+}
+
+/// Why `final spawn` may not start a chat for chat `parent` on `pick`, or "" when it may.
+pub fn Server.refusal(s: Server, parent: str, pick: str) -> str {
+    if s.working_kids(parent) >= KIDS_MAX { return "$KIDS_MAX agents of yours are working, the most at once. `final wait` until one ends." }
+    let (series, _) = split_level(pick)
+    if series.is_empty() || s.catalog.is_empty() || s.catalog.any(|m| m.series == series) { return "" }
+    let names: Vec<str> = []
+    for m in s.catalog { if !m.series.is_empty() && !m.older { names.push(m.series.clone()) } }
+    "No model $series here. The models: ${std.text.join(names, ", ")} (a level may follow an @, as opus@high)."
+}
+
+/// Writes a new bot's notes, its standing instructions, in its folder. Best-effort.
+priv fn write_notes(chat: str, text: str) needs { std.sys.Env, std.sys.Fs } {
+    let dir = bot_dir(std.sys.Env.var("HOME") ?? "", chat)
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        if !std.sys.Fs.exists("$dir/notes.md")? { std.sys.Fs.write_atomic("$dir/notes.md", std.bytes.of_str(if text.is_empty() { "" } else { "$text\n" }).view_of())? }
+        true
+    } catch { std.sys.IoError { .. } => false }
 }
 
 /// Keeps an image a window on another machine sent, under its name in the images folder.
@@ -414,15 +575,17 @@ priv fn Server.find(mut s: Server, id: str, cwd: str) -> u64 {
 
 /// Starts the agent `pick` runs on for a chat in `cwd`, resuming `session`; without a `chat` it
 /// only answers for its model list. Another agent than Claude Code first gets the files it reads.
-priv fn spawn(chat: str, cwd: str, session: str, pick: str) -> std.sys.PipeChild needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+priv fn spawn(chat: str, cwd: str, session: str, pick: str, bot: str = "") -> std.sys.PipeChild needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let cmd = std.sys.command("/usr/bin/env")
     let home = std.sys.Env.var("HOME") ?? ""
     let a = agent_of(pick)
     std.sys.arg(mut cmd, "PATH=${agent_path(home)}")
+    // The chat its commands run in, for `final spawn` and the commands beside it (`agent.blood`).
+    if !chat.is_empty() { std.sys.arg(mut cmd, "FINAL_CHAT=$chat") }
     if a == Agent.Claude {
-        for x in claude_args(home, cwd, session, pick, chat) { std.sys.arg(mut cmd, x) }
+        for x in claude_args(home, cwd, session, pick, chat, bot) { std.sys.arg(mut cmd, x) }
     } else {
-        for f in rpc_files(a, home, cwd, chat) {
+        for f in rpc_files(a, home, cwd, chat, bot) {
             std.sys.Fs.make_dir_all(std.path.parent(f.path) ?? home)?
             std.sys.write_text(f.path, f.text)?
         }
@@ -505,8 +668,8 @@ priv fn step(mut procs: Vec<Proc>, mut s: Server) needs { std.sys.Process, std.s
             continue
         }
         try {
-            let peer = peer(home, s.chats[c].cwd, s.chats[c].id, s.chats[c].session, s.chats[c].pick)
-            procs.push(Proc { chat: c, child: spawn(s.chats[c].id, s.chats[c].cwd, s.chats[c].session, s.chats[c].pick)?, pending: std.bytes.Bytes.new(), peer })
+            let peer = peer(home, s.chats[c].cwd, s.chats[c].id, s.chats[c].session, s.chats[c].pick, s.chats[c].bot)
+            procs.push(Proc { chat: c, child: spawn(s.chats[c].id, s.chats[c].cwd, s.chats[c].session, s.chats[c].pick, s.chats[c].bot)?, pending: std.bytes.Bytes.new(), peer })
         } catch {
             std.sys.IoError { .. } => {
                 s.chats[c].outbox.clear()

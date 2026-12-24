@@ -1,0 +1,274 @@
+import SwiftUI
+import FinalKit
+
+/// The first level: the machines used before, then the providers a new one is reached through.
+struct MachinesView: View {
+    @Environment(AppModel.self) private var model
+    @State private var adding: Provider?
+    @State private var showKey = false
+    @State private var find = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if model.kept.isEmpty {
+                    Welcome { adding = .ssh }
+                        .padding(.vertical, 32)
+                } else {
+                    SectionLabel(text: "Used before").padding(.horizontal, Space.column).padding(.top, 8).padding(.bottom, 6)
+                    ForEach(shown) { m in
+                        NavigationLink(value: Route.machine(m.address)) {
+                            MachineRow(kept: m, machine: model.machines[m.address])
+                        }
+                        .buttonStyle(RowStyle())
+                        .contextMenu {
+                            Button("Forget \(m.remote.name)", systemImage: "trash", role: .destructive) { model.forget(m.address) }
+                        }
+                    }
+                }
+                SectionLabel(text: "Providers").padding(.horizontal, Space.column).padding(.top, 24).padding(.bottom, 6)
+                ForEach(Provider.allCases, id: \.self) { p in
+                    Button { adding = p } label: {
+                        Row(symbol: p.symbol, title: p.title, detail: p.about) { Mark(symbol: "chevron.right") }
+                    }
+                    .buttonStyle(RowStyle())
+                    .accessibilityHint("Adds a machine reached through \(p.title)")
+                }
+                Text("OrbStack and Boat machines live on a Mac: add that Mac over SSH or Tailscale, and open their folders from Final there once.")
+                    .font(Face.secondary).foregroundStyle(Ink.muted)
+                    .padding(.horizontal, Space.column).padding(.top, 12)
+            }
+            .padding(.horizontal, Space.inset)
+        }
+        .background(Ink.surface)
+        .navigationTitle("Machines")
+        .toolbarTitleDisplayMode(.inlineLarge)
+        .searchable(text: $find, prompt: "Find a machine")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showKey = true } label: { Image(systemName: "key.horizontal") }
+                    .accessibilityLabel("This iPhone's key")
+            }
+        }
+        .sheet(item: $adding) { p in AddMachine(provider: p) }
+        .sheet(isPresented: $showKey) { DeviceKeySheet() }
+    }
+
+    private var shown: [Kept.Machine] {
+        let f = find.trimmingCharacters(in: .whitespaces).lowercased()
+        return f.isEmpty ? model.kept : model.kept.filter { $0.address.lowercased().contains(f) }
+    }
+}
+
+extension Provider: @retroactive Identifiable { public var id: String { rawValue } }
+
+/// A pressed row fills with `selected` at once; rows are notched into the paper under them.
+struct RowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Notched().fill(configuration.isPressed ? Ink.pressed : Color.clear))
+            .contentShape(Rectangle())
+    }
+}
+
+struct MachineRow: View {
+    var kept: Kept.Machine
+    var machine: Machine?
+
+    var body: some View {
+        let r = kept.remote
+        Row(symbol: "server.rack", title: r.name, detail: detail) {
+            switch machine?.state {
+            case .failed?: FailedMark()
+            default: Mark(symbol: "chevron.right")
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var detail: String {
+        var parts = [kept.provider.title]
+        let n = kept.projects.count
+        if n > 0 { parts.append(n == 1 ? "1 project" : "\(n) projects") }
+        if case let .failed(why, _)? = machine?.state { parts.append(why) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// The very first screen: the sunrise and what Final is for.
+struct Welcome: View {
+    var add: () -> Void
+    @Environment(AppModel.self) private var model
+    private func demo() {
+        Demo.open(model)
+        model.path = [.machine(Remote(address: Demo.address)!.machine.address), .project(Remote(address: Demo.address)!.at(Demo.path))]
+    }
+    var body: some View {
+        VStack(spacing: 14) {
+            Sunrise().frame(width: 240, height: 84)
+            Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
+            Text("Final on your iPhone is a window onto Final running on your machines: add one to watch and steer its agents.")
+                .font(Face.line).foregroundStyle(Ink.muted).multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+            Button("Add a Machine", action: add).buttonStyle(.final(.primary))
+                .padding(.top, 6)
+            Button("Try the Demo", action: demo).buttonStyle(.final(.ghost, small: true))
+                .accessibilityHint("Opens a machine with sample chats, no server needed")
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Adds a machine reached through a provider: typed as ssh takes it.
+struct AddMachine: View {
+    var provider: Provider
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let typed = Typed(provider == .tailscale && !text.contains(".") && !text.isEmpty && !text.contains("://") && !text.contains(":") ? text : text)
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    Mark(symbol: provider.symbol, ink: Ink.muted, side: 20)
+                    TextField(provider.placeholder, text: $text, prompt: Text(provider == .ssh ? "user@host, host:port or an ssh command" : "user@device or user@device.tailnet.ts.net").foregroundStyle(Ink.muted))
+                        .font(Face.row).foregroundStyle(Ink.fg)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        .focused($focused)
+                        .submitLabel(.go)
+                        .onSubmit(take)
+                }
+                .padding(.horizontal, 12).frame(height: 44)
+                .background(Ink.input)
+                .overlay(Rectangle().strokeBorder(Ink.hairline, lineWidth: CELL))
+                if !typed.hint.isEmpty { AlertCard(kind: .info, title: typed.hint) }
+                if let r = Remote(address: typed.place) {
+                    Text("Connects to \(r.bare) port \(r.port) as \(r.user.isEmpty ? "root" : r.user)\(r.path.isEmpty ? "" : ", in \(r.path)").")
+                        .font(Face.secondary).foregroundStyle(Ink.muted)
+                }
+                Text(provider == .tailscale ? "With the Tailscale app on, this iPhone reaches your devices by name. Final signs in with this iPhone's own key: add it on the machine first." : "Final signs in with this iPhone's own key, never a password: add it to the machine's ~/.ssh/authorized_keys first.")
+                    .font(Face.secondary).foregroundStyle(Ink.muted)
+                KeyLine()
+                Spacer()
+            }
+            .padding(Space.column)
+            .background(Ink.body)
+            .navigationTitle("Add \(provider.title) Machine")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Add", action: take).disabled(typed.place.isEmpty) }
+            }
+            .onAppear { focused = true }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func take() {
+        guard let key = model.add(text, provider: provider) else { return }
+        dismiss()
+        model.path = [.machine(key)]
+    }
+}
+
+/// This iPhone's public key, to copy onto a machine.
+struct KeyLine: View {
+    @State private var copied = false
+    var body: some View {
+        let line = KeyStore.publicLine()
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("THIS IPHONE'S KEY").font(Face.micro).foregroundStyle(Ink.muted)
+                    Spacer()
+                    CopyButton(text: line)
+                    ShareLink(item: line) { Image(systemName: "square.and.arrow.up").font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.muted) }
+                        .accessibilityLabel("Share the key")
+                }
+                Text(line).font(Face.command).foregroundStyle(Ink.fg).textSelection(.enabled).lineLimit(4)
+                Text(fingerprint(line)).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
+            }
+            .padding(12)
+        }
+    }
+}
+
+struct DeviceKeySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Final made this key on this iPhone and keeps it in the Keychain; it never leaves the device. A machine lets this iPhone in once its public half is a line of ~/.ssh/authorized_keys there.")
+                    .font(Face.line).foregroundStyle(Ink.muted)
+                KeyLine()
+                Text("On the machine: echo '<the key>' >> ~/.ssh/authorized_keys").font(Face.command).foregroundStyle(Ink.muted).textSelection(.enabled)
+                Spacer()
+            }
+            .padding(Space.column)
+            .background(Ink.body)
+            .navigationTitle("This iPhone's Key")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+/// A copy button that answers with a check where the tap was, held for a moment.
+struct CopyButton: View {
+    var text: String
+    var label = "Copy"
+    @State private var copied = false
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = text
+            copied = true
+            Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+        } label: {
+            Group {
+                if copied { Mark(symbol: "checkmark", ink: Ink.fg) } else { Image(systemName: "doc.on.doc").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.muted) }
+            }
+            .frame(width: 28, height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ChipStyle())
+        .accessibilityLabel(copied ? "Copied" : label)
+        .sensoryFeedback(.success, trigger: copied) { _, now in now }
+    }
+}
+
+/// How a link stands, where the person reads it: connecting, why it failed and what helps, or a
+/// machine's key to trust the first time.
+struct LinkNote: View {
+    var state: LinkState
+    var machine: Machine
+    var retry: () -> Void
+
+    var body: some View {
+        switch state {
+        case let .connecting(note):
+            HStack(spacing: 8) {
+                Spinner()
+                Text(note).font(Face.secondary).foregroundStyle(Ink.muted)
+            }
+            .accessibilityElement(children: .combine)
+        case let .failed(why, lasting):
+            AlertCard(title: why) {
+                Button("Try Again", action: retry).buttonStyle(.final(.outline, small: true))
+                if lasting && why.contains("refused") { ShareLink(item: KeyStore.publicLine()) { Text("Share This iPhone's Key") }.buttonStyle(.final(.outline, small: true)) }
+            }
+        case let .newHost(name, print, _):
+            let _ = Debug.trustOnce(machine, retry)
+            AlertCard(kind: .info, title: "\(name) is new to this iPhone: trust it once.", detail: "Its key is \(print). Check it on the machine with: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") {
+                Button("Trust \(name)") {
+                    machine.trust()
+                    retry()
+                }
+                .buttonStyle(.final(.outline, small: true))
+            }
+        default: EmptyView()
+        }
+    }
+}

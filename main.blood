@@ -9,11 +9,30 @@ pub enum Msg {
     /// A change to the draft from its editor.
     Edit { op: EditOp },
     Send,
+    /// ⌘Enter: sends now; while the agent works the message waits as Enter's does and the turn
+    /// is interrupted, so the agent reads it at once.
+    SendNow,
     Stop,
     NewChat,
+    /// A new bot, opened to be made; a new avatar for one (its seed's sprite); a new bot's name and
+    /// standing instructions as typed; Stop on a bot's board; a bot seen on another machine opened there.
+    NewBot,
+    Shuffle { ix: u64 },
+    BotName { text: str },
+    BotNotes { text: str },
+    StopKid { ix: u64 },
+    OpenFar { ix: u64 },
+    BoardAll,
     Toggle { ix: u64 },
     Select { ix: u64 },
     Paste,
+    /// The composer's plus: the Mac's Open panel picks files to attach, as a drop would.
+    Attach,
+    /// The composer's microphone (⇧⌘Space): listens into the draft, or stops and keeps what was
+    /// heard; Escape lets the words go (and dismisses a failure); System Settings for a denial.
+    Listen,
+    Unlisten,
+    MicSettings,
     Unattach { ix: u64 },
     ToggleSidebar,
     Resize { kind: ui.DragKind, dx: f32 },
@@ -90,6 +109,10 @@ pub enum Msg {
     ModelStep { up: bool },
     ModelLevel { back: bool },
     EnterModel,
+    /// Without opening the list (⌥⌘↑ / ⌥⌘↓, ⌥⌘← / ⌥⌘→): the model before or after the chat's,
+    /// and its reasoning level below or above, picked in place.
+    CycleModel { up: bool },
+    CycleLevel { back: bool },
     TakeModel { ix: u64, level: Option<str> },
     PickModel { model: str },
     CloseModels,
@@ -100,6 +123,12 @@ pub enum Msg {
     Find,
     /// Escape there: clears the search and goes back to the composer.
     Unfind,
+    /// The keyboard (keys.blood): moves focus in its region or to another, comes home to the
+    /// composer, gives the keyboard to a control, scrolls by a page.
+    Walk { to: Walk },
+    Home,
+    Focus { id: ui.Id },
+    Page { to: Page },
     Retry,
     /// Opens a link from a reply in the browser.
     Url { href: str },
@@ -129,13 +158,13 @@ pub const SIDEBAR_W: f32 = 260.0
 /// Width of the transcript and composer column.
 pub const COLUMN_W: f32 = 760.0
 
-priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let c = a.current
     // Anything done in the window ends the first launch's set piece at once.
     a.beats = a.beats.filter(|b| b.key != "hello")
     // Whatever opens a chat, brings in a paste or takes the button it was pressed on away leaves
     // the composer ready to type in.
-    let focus = msg is Msg.Quote { .. } | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.ToggleChanges | Msg.PickChange { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Unarchive { .. } | Msg.RenameDone { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
+    let focus = msg is Msg.Quote { .. } | Msg.Listen | Msg.Unlisten | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.Attach | Msg.SendNow | Msg.CycleModel { .. } | Msg.CycleLevel { .. } | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.ToggleChanges | Msg.PickChange { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Unarchive { .. } | Msg.RenameDone { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
     if focus {
         cmds.focus(draft_id())
         a.finding = false
@@ -156,24 +185,52 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.CloseModels { a.peek = .None }
     // Stepping through what was sent starts over from any other chat, or once it is sent.
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.Continue { a.recall = 0 }
+    // Doing anything else to the draft keeps the words heard so far, as typed, and the microphone lets go.
+    if msg is Msg.Edit { .. } | Msg.Draft { .. } | Msg.Send | Msg.SendNow | Msg.Paste | Msg.PasteText | Msg.Attach | Msg.Unpaste { .. } | Msg.Quote { .. } | Msg.Mention { .. } | Msg.Recall { .. } | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.Continue { a.keep_heard() }
     // A new mention starts with its first row.
     let mention = a.mention()
     let typed = msg is Msg.Edit { .. } | Msg.Draft { .. }
     match move msg {
         Msg.Draft { text } => a.chats[c].draft.set(text),
         Msg.Edit { op } => if a.chats[c].draft.apply(op) is .Some(text) { a.copy = .Some(text) },
-        Msg.Send => a.send(),
+        // A backslash before the caret makes Enter a new line, as in Claude Code.
+        Msg.Send => if !a.chats[c].draft.break_line() { a.send() },
+        Msg.SendNow => {
+            let busy = a.chats[c].busy
+            a.send()
+            if busy { a.stop() }
+        }
         Msg.Stop => a.stop(),
         Msg.NewChat => {
             a.new_chat()
             a.dawn()
         }
+        Msg.NewBot => {
+            a.new_bot(spread(a.now.to_u64() ^ a.made))
+            a.sidebar_open = true
+        }
+        Msg.Shuffle { ix } => if ix < a.chats.len() { a.shuffle(ix, spread(a.now.to_u64() ^ a.chats[ix].seed)) },
+        Msg.BotName { text } => if a.chats[c].items.is_empty() { a.chats[c].bot = text },
+        Msg.BotNotes { text } => a.bot_notes = text,
+        Msg.StopKid { ix } => if ix < a.chats.len() && a.chats[ix].busy && !a.chats[ix].stopping {
+            a.outbox.push("stop\t${a.chats[ix].id}\n")
+            a.chats[ix].stopping = true
+        },
+        Msg.BoardAll => a.board_all = !a.board_all,
+        Msg.OpenFar { ix } => if ix < a.far_bots.len() {
+            a.reach = a.far_bots[ix].id.clone()
+            a.switch = .Some(a.far_bots[ix].place.clone())
+        },
         Msg.Toggle { ix } => {
             if ix < a.chats[c].items.len() && !a.chats[c].items[ix].open { a.opening(ix) }
             a.chats[c].toggle(ix)
         }
         Msg.Select { ix } => a.select(ix),
         Msg.Paste => a.pasting = true,
+        Msg.Attach => a.attaching = true,
+        Msg.Listen => a.listen(),
+        Msg.Unlisten => a.unlisten(),
+        Msg.MicSettings => a.url = .Some(MIC_SETTINGS),
         Msg.Unattach { ix } => a.unattach(ix),
         Msg.ToggleSidebar => a.sidebar_open = !a.sidebar_open,
         Msg.Resize { kind, dx } => match kind {
@@ -209,11 +266,11 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.Rename { ix } => {
             a.sidebar_open = true
             a.rename(ix)
-            cmds.focus(rename_id(ix))
+            if ix < a.chats.len() { cmds.focus(if a.chats[ix].bot.is_empty() { rename_id(ix) } else { bot_rename_id(ix) }) }
         }
         Msg.RenameText { text } => a.rename_text = text,
         Msg.RenameDone { keep } => a.rename_done(keep),
-        Msg.FocusRename => if a.renaming is .Some(ix) { cmds.focus(rename_id(ix)) },
+        Msg.FocusRename => if a.renaming is .Some(ix) { if ix < a.chats.len() { cmds.focus(if a.chats[ix].bot.is_empty() { rename_id(ix) } else { bot_rename_id(ix) }) } },
         Msg.TogglePlaces => {
             a.placing = !a.placing
             a.place_find = ""
@@ -286,6 +343,8 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.reveal = true
         }
         Msg.ModelLevel { back } => a.step_level(back),
+        Msg.CycleModel { up } => a.cycle_model(up),
+        Msg.CycleLevel { back } => a.cycle_level(back),
         Msg.EnterModel => {
             a.take_model(a.model_ix, .None)
             cmds.focus(if a.picking { models_id() } else { draft_id() })
@@ -307,6 +366,13 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.search = text
         }
         Msg.Unfind => a.search = "",
+        Msg.Walk { to } => a.walk = .Some(to),
+        Msg.Home => {
+            cmds.focus(draft_id())
+            a.held_in = Region.Composer
+        }
+        Msg.Focus { id } => cmds.focus(id),
+        Msg.Page { to } => a.page(to),
         Msg.Find => {
             a.sidebar_open = true
             a.finding = true
@@ -400,6 +466,18 @@ priv fn take_drops(mut a: App) -> bool needs { std.sys.Host, std.os.Libc, Menu }
     true
 }
 
+/// Attaches the files picked in the Open panel the composer's plus shows, as a drop would.
+priv fn pick_files(mut a: App) -> bool needs { std.sys.Host, std.os.Libc, Menu } {
+    let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
+    let b = std.bytes.Bytes.new()
+    b.push_str(picked)
+    if Menu.choose_files(b.view_of()) != 1 { return false }
+    let text = try { std.sys.Fs.read_text(picked)? } catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
+    std.os.unlink_quiet(picked)
+    attach_files(mut a, text.lines())
+    true
+}
+
 /// Puts files in the current draft, dropped or pasted: images attach as images, any other file
 /// goes in as its path at the caret, which Claude can read.
 priv fn attach_files(mut a: App, paths: Vec<str>) needs { std.sys.Host, std.os.Libc, Menu } {
@@ -463,12 +541,16 @@ priv fn paste(mut a: App) needs { std.sys.Host, std.os.Libc, Menu } {
     std.os.unlink_quiet(path)
     // Text and an image together paste the text; with no text in it, the image.
     if text.trim().is_empty() { paste_image(mut a); return }
-    // Past `PASTE_LINES` it would push the transcript away, so it goes in as a block, a token
-    // in its place at the caret.
+    paste_text(mut a, text)
+}
+
+/// Text pasted into the draft at the caret: past `PASTE_LINES` it would push the transcript
+/// away, so it goes in as a block, a token in its place at the caret.
+priv fn paste_text(mut a: App, text: str) {
     let c = a.current
     let lines = text.trim().lines().len()
     if lines == 1 { a.chats[c].draft.insert(text.trim()) } else if lines <= PASTE_LINES { a.chats[c].draft.insert(text.trim_end()) } else {
-        a.chats[c].pastes.push(text)
+        a.chats[c].pastes.push(text.clone())
         let before = a.chats[c].draft.text[0..a.chats[c].draft.span().0].clone()
         let token = paste_token(a.chats[c].pastes.len())
         a.chats[c].draft.insert(if before.is_empty() || before.ends_with(" ") || before.ends_with("\n") { token } else { " $token" })
@@ -710,6 +792,17 @@ priv fn local_zone(now: i64) -> i64 needs { std.sys.Clock } {
 /// Where the recent folders are kept, one a line, newest first.
 priv fn projects_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/projects" }
 
+/// The bots the window has seen on each machine (`FarBot`).
+priv fn far_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/bots-seen" }
+
+priv fn load_far() -> Vec<FarBot> needs { std.sys.Env, std.sys.Fs } {
+    parse_far(try { std.sys.Fs.read_text(far_file())? } catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] })
+}
+
+priv fn save_far(a: App) needs { std.sys.Host } {
+    try { std.sys.write_text(far_file(), far_text(a.far_bots))? } catch { std.sys.IoError { .. } => return }
+}
+
 /// Reads the recent folders, keeping those still there.
 priv fn load_projects() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let text = try { std.sys.Fs.read_text(projects_file())? } catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] }
@@ -744,7 +837,9 @@ priv fn switch_to(mut l: Link, mut a: App, path: str) needs { std.sys.Host, std.
     l = Link {}
     a.far = ""
     a.far_failed = false
-    a.back = ""
+    // A bot opened from another machine's row opens once its server there names it.
+    a.back = a.reach.clone()
+    a.reach = ""
     // What the other folder's server was not seen to get is not this one's.
     a.unsure.clear()
     a.reset()
@@ -980,13 +1075,13 @@ priv struct Link {
     log_at: u64 = 0,
 }
 
-/// The builds of Final this app can put on another machine: Linux ones from `servers` beside the
-/// executable, and the app itself for another Mac.
+/// The builds of Final this app can put on another machine: Linux ones from `servers` in the
+/// app's files (`resources_dir`), and the app itself for another Mac.
 priv fn builds() -> Vec<Build> needs { std.sys.Host } {
     let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return [] }
-    let dir = exe[0..(exe.rfind("/") ?? 0)].clone()
+    let dir = resources_dir()
     let out: Vec<Build> = []
-    for (system, file) in [("Linux aarch64", "$dir/servers/final-linux-arm64"), ("Linux x86_64", "$dir/servers/final-linux-x86_64"), ("Darwin arm64", exe.clone())] {
+    for (system, file) in [("Linux aarch64", "${dir}servers/final-linux-arm64"), ("Linux x86_64", "${dir}servers/final-linux-x86_64"), ("Darwin arm64", exe.clone())] {
         let st = try { std.sys.Fs.stat(file)? } catch { std.sys.IoError { .. } => continue }
         out.push(Build { system: system.clone(), file: file.clone(), id: (st.modified.ns / 1000000000).to_u64() })
     }
@@ -1269,6 +1364,11 @@ extern service Menu {
     fn set_pref(key: i32, value: f32) = "final_pref_set"
     /// Shows the Open Folder panel and writes the folder chosen to a path; 1 when one was.
     fn choose_folder(path: [u8]) -> i32 = "final_window_choose_folder"
+    /// Shows the Open panel for files to attach and writes the ones chosen to `path`, a line
+    /// each; 1 when any were.
+    fn choose_files(path: [u8]) -> i32 = "final_window_choose_files"
+    /// Debugging only: sets the window's content size in points.
+    fn debug_size(w: f32, h: f32) = "final_window_debug_size"
     /// 1 while macOS shows the dark appearance.
     fn dark() -> i32 = "final_window_dark"
     /// 1 while Reduce Motion is on.
@@ -1280,7 +1380,21 @@ extern service Menu {
     fn context_show(items: [u8]) -> i32 = "final_menu_context_show"
     /// Presses ⌘C (or with `shift` 1, ⇧⌘C) in the window, as the keyboard would.
     fn post_key(shift: i32) = "final_menu_post_key"
+    /// The keyboard's menu items (`menu_spec` in keys.blood), built again from it; the one
+    /// clicked since the last call (its line, from 1), 0 for none.
+    fn keys(spec: [u8]) = "final_menu_keys"
+    fn key_command() -> i32 = "final_menu_key_command"
+    /// How long ⌘ has been held alone in the active window, in milliseconds; -1 while it is
+    /// up, or once another key, modifier or click came with it.
+    fn held() -> i32 = "final_window_cmd_held"
+    /// While on, a character typed with no field to take it is kept for the composer (but those
+    /// in `keep`, a region's own keys); the next one kept, -1 when none is left.
+    fn type_home(on: i32, keep: [u8]) = "final_window_type_home"
+    fn typed() -> i32 = "final_window_typed"
 }
+
+/// System Settings' Microphone pane, where a denial is undone.
+pub const MIC_SETTINGS: str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
 
 /// Preference slots kept by `menu.m`.
 pub const PREF_SIDEBAR_W: i32 = 1
@@ -1288,21 +1402,24 @@ pub const PREF_SIDEBAR_CLOSED: i32 = 2
 pub const PREF_WORKTREE: i32 = 3
 
 /// The id of the chat list's scroll view and of the current transcript's.
-priv fn threads_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("lists").child("threads") }
-priv fn transcript_id(chat: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child("t-$chat") }
+pub fn threads_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("lists").child("threads") }
+pub fn transcript_id(chat: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child("t-$chat") }
 /// The Changes view's diff of file `path`, a scroll view of its own.
-priv fn diff_id(path: str) -> ui.Id { ui.key("root").child("review").child("card").child("diff").child("d-$path") }
-priv fn handle_id() -> ui.Id { ui.key("root").child("resize").child("handle") }
+pub fn diff_id(path: str) -> ui.Id { ui.key("root").child("review").child("card").child("diff").child("d-$path") }
+pub fn handle_id() -> ui.Id { ui.key("root").child("resize").child("handle") }
 priv fn rename_id(ix: u64) -> ui.Id { threads_id().index(ix).child("row").child("line").child("rename") }
-priv fn search_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("find").child("box").child("field") }
+
+/// A bot's name field in its row, while it is renamed there.
+priv fn bot_rename_id(ix: u64) -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("bots").index(ix).child("row").child("line").child("rename") }
+pub fn search_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("find").child("box").child("field") }
 priv fn models_id() -> ui.Id { list_id("models").child("find").child("box").child("field") }
 priv fn places_id() -> ui.Id { list_id("places").child("find").child("box").child("field") }
 priv fn place_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("projects").child("place").child("panel").child("find").child("box").child("field") }
 /// The panel of a list over the composer (`models`, `places`, `mentions`, `weights`).
-priv fn list_id(key: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child(key).child("place").child("panel") }
-priv fn draft_id() -> ui.Id { lines_id().child("draft") }
+pub fn list_id(key: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child(key).child("place").child("panel") }
+pub fn draft_id() -> ui.Id { lines_id().child("draft") }
 /// The draft field's scroll view.
-priv fn lines_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer").child("field").child("lines") }
+pub fn lines_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer").child("field").child("lines") }
 
 /// Keeps how tall the turns drawn in full came out (`transcript` in view.blood). A turn drawn
 /// boxed above the viewport moves the scroll by what it turned out to be, so that the next
@@ -1340,10 +1457,11 @@ pub fn keep_turns<Msg>(mut scene: ui.Scene<Msg>, mut a: App, id: ui.Id, turns: V
 
 /// Reads the window's scroll views back into `a`, keeps the transcript on its newest message,
 /// and shows the resize cursor over the sidebar's edge. True when the window should draw again.
-priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: str, turns: Vec<(u64, u64)>) -> bool needs { ui.WindowHost } {
+priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: str, turns: Vec<(u64, u64)>) -> bool needs { ui.WindowHost, Menu } {
     let .Some(ix) = r.find_slot(Win.Main) else { return false }
     let changed = false
     let refocus = false
+    let walked: Option<ui.Id> = .None
     if move r.take_slot(ix) is .Some(lw) {
         let id = transcript_id(a.chats[a.current].id)
         if sync_scroll(mut lw.session.scene, id, mut a.transcript, now) { changed = true }
@@ -1386,6 +1504,49 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
             a.in_search = finding
             changed = true
         }
+        // The focus ring follows the keyboard's control, and the region it is in.
+        let ring = focus_box(lw.session.scene, a)
+        if ring != a.ring {
+            a.ring = ring
+            changed = true
+        }
+        let focused = lw.session.scene.focused()
+        a.held_in = if focused.is_none() { Region.Window } else if lw.session.scene.rect_of(focused) is .Some(f) { region_at(lw.session.scene, f) } else { a.held_in }
+        let bits = if a.held_in == Region.Transcript { focused.bits } else { 0 }
+        if bits != a.focus_bits {
+            a.focus_bits = bits
+            changed = true
+        }
+        // A move of the keyboard asked for: to the control it lands on, scrolled into sight.
+        if a.walk is .Some(w) {
+            a.walk = .None
+            let homes: Vec<(Region, ui.Id)> = [(Region.Sidebar, threads_id().index(a.current).child("row")), (Region.Changes, changes_id().child("files").index(a.diff_ix()))]
+            if walk_to(lw.session.scene, w, focused, a.held_in, draft_id(), homes) is .Some(to) {
+                walked = .Some(to)
+                if lw.session.scene.rect_of(to) is .Some(lands) {
+                    let at = region_at(lw.session.scene, lands)
+                    if at == Region.Transcript && lw.session.scene.rect_of(id) is .Some(view) { a.transcript = revealed(a.transcript, view, lands) }
+                    if at == Region.Sidebar && lw.session.scene.rect_of(threads_id()) is .Some(view) { a.threads = revealed(a.threads, view, lands) }
+                }
+            } else if a.held_in == Region.Transcript && (w == Walk.Up || w == Walk.Down) && lw.session.scene.rect_of(id) is .Some(view) {
+                // Past the last control built: the transcript scrolls on, and the move is tried again there.
+                let s = a.transcript
+                let to = if w == Walk.Up { std.f32.max(0.0, s.y - view.h / 3.0) } else { std.f32.min(s.most, s.y + view.h / 3.0) }
+                if to != s.y {
+                    a.transcript = Scrolled { to: .Some(to), follow: false, ..s }
+                    a.walk = .Some(w)
+                    changed = true
+                }
+            }
+        }
+        // ⌘ held alone shows what each control's keys are, and hides them once let go.
+        let hold = a.held || Menu.held() >= HINT_AFTER
+        let shown = if hold { hints(lw.session.scene, a) } else { [] }
+        if hold != a.hinting || shown != a.hints {
+            a.hinting = hold
+            a.hints = shown
+            changed = true
+        }
         // `ui` turns the IME on only for its one-line fields: the draft's editor asks for it
         // itself, at its caret, so composing (accents, CJK) works there too.
         if typing {
@@ -1406,6 +1567,10 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
     }
     if refocus {
         let _ = r.send(mut a, Win.Main, Msg.FocusRename, update)
+        changed = true
+    }
+    if walked is .Some(to) {
+        let _ = r.send(mut a, Win.Main, Msg.Focus { id: to }, update)
         changed = true
     }
     changed
@@ -1596,7 +1761,7 @@ priv fn copy_text(host: u64, text: str) needs { ui.WindowHost } {
     let _ = ui.WindowHost.clipboard_write(host, b.view_of())
 }
 
-priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, Mic } {
     std.sys.Process.ignore_sigpipe()
     let l = Link {}
     let far = Vec.new_linear<std.sys.IoChild>()
@@ -1623,13 +1788,20 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let looked: i64 = 0
     let joined = joined_at()
     let ticked: i64 = 0
+    let voiced: i64 = 0
     let scanned: i64 = 0
     let menu = false
+    // The keyboard's menu items last sent, when, and what typing with no field keeps out.
+    let menu_was = ""
+    let keyed: u64 = 0
+    let homing = ""
     let window = false
     let dropping = false
     let tabular = false
     let w = Menu.pref(PREF_SIDEBAR_W)
-    if w >= SIDEBAR_MIN && w <= SIDEBAR_MAX { a.sidebar_w = w }
+    // To the whole point, as a drag leaves it: a width saved on a half point (by an older build)
+    // would put every card's edge and every notch on one, blurred.
+    if w >= SIDEBAR_MIN && w <= SIDEBAR_MAX { a.sidebar_w = std.f32.floor(w + 0.5) }
     a.sidebar_open = Menu.pref(PREF_SIDEBAR_CLOSED) == 0.0
     let saved_w = a.sidebar_w
     let dock_unread: i32 = 0
@@ -1642,6 +1814,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     learn_folder(mut a)
     a.worktree = a.born && Menu.pref(PREF_WORKTREE) == 1.0
     a.projects = load_projects()
+    a.far_bots = load_far()
     note_project(mut a)
     let saved_tree = a.worktree
     let saved_open = a.sidebar_open
@@ -1668,7 +1841,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let debug = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
     // The first launch plays its set piece once per install, from its first frame; with Reduce
     // Motion it is skipped and counts as seen.
-    a.still = Menu.still() == 1
+    // Debugging only: FINAL_MOTION=still holds Reduce Motion whatever macOS says.
+    a.still = Menu.still() == 1 || (debug && (std.sys.Env.var("FINAL_MOTION") ?? "") == "still")
     if !has_seen(SEEN_HELLO) {
         if !a.still { a.strike("hello", "", HELLO_STEPS, 0) }
         note_seen(SEEN_HELLO)
@@ -1706,6 +1880,42 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
         // The server quits; the window then finds none and starts a fresh one.
         if Menu.take() == 1 { a.outbox.push("quit\n") }
+        // The keyboard's menu items as they are now, a few times a second; one clicked does what
+        // its key does.
+        if menu && std.perf.now_ns() - keyed > 190000000 {
+            keyed = std.perf.now_ns()
+            let spec = menu_spec(a)
+            if spec != menu_was {
+                let b = std.bytes.Bytes.new()
+                b.push_str(spec)
+                Menu.keys(b.view_of())
+                menu_was = spec
+            }
+        }
+        let tag = Menu.key_command()
+        if tag > 0 {
+            let rows = shortcuts(a)
+            let k = (tag - 1).to_u64()
+            if k < rows.len() && rows[k].on { let _ = r.send(mut a, Win.Main, rows[k].msg.clone(), update) }
+        }
+        // Typing with no field to take it writes in the composer.
+        let home = if a.composing || a.in_search || a.in_rename || a.renaming is .Some(_) || a.list_open() || a.picking { "" } else if a.held_in == Region.Transcript { " jkc" } else { " " }
+        if home != homing {
+            let b = std.bytes.Bytes.new()
+            b.push_str(home)
+            Menu.type_home(if home.is_empty() { 0 } else { 1 }, b.view_of())
+            homing = home
+        }
+        let typed = ""
+        while true {
+            let c = Menu.typed()
+            if c < 0 { break }
+            if std.text.Char.check(c.to_u32()) is .Some(ch) { std.text.push_char(mut typed, ch) }
+        }
+        if !typed.is_empty() {
+            a.chats[a.current].draft.insert(typed)
+            let _ = r.send(mut a, Win.Main, Msg.Home, update)
+        }
         if exchange(mut l, mut far, mut a) { r.invalidate(Win.Main) }
         if a.pasting || a.pasting_text {
             paste(mut a)
@@ -1720,6 +1930,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             tree_for = ""
             checked = 0
             r.invalidate(Win.Main)
+        }
+        if a.attaching {
+            a.attaching = false
+            if pick_files(mut a) { r.invalidate(Win.Main) }
         }
         if a.browsing {
             a.browsing = false
@@ -1750,6 +1964,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if a.terminal is .Some(place) { open_terminal(mut a, place) }
         a.terminal = .None
         if a.projects_changed { save_projects(a) }
+        // The bots this machine has, for the windows on other machines' list (once the replay is in).
+        // Only once the server there has answered: one that never does (a machine gone) leaves
+        // its bots as last seen.
+        if !a.replaying && l.answered && a.note_bots() { save_far(a) }
         a.projects_changed = false
         if a.open is .Some(path) { open_detached(held_image(path)) }
         a.open = .None
@@ -1827,6 +2045,12 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             ticked = now
             r.invalidate(Win.Main)
         }
+        // The microphone: what the window asked of it, then what it hears, 25 times a second
+        // while it listens and never otherwise.
+        if (a.voice.live() || !a.voice.ask.is_empty()) && now - voiced >= VOICE_TICK {
+            voiced = now
+            if a.voice_turn() { r.invalidate(Win.Main) }
+        }
         // The micro-interactions a change calls for, and a frame whenever one's step moves.
         if a.notice(now) { r.invalidate(Win.Main) }
         // The strip, and the gap under it, drag across the window but for the sidebar's toggle.
@@ -1901,7 +2125,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 a.dark = dark
                 r.invalidate(Win.Main)
             }
-            let still = Menu.still() == 1
+            let still = Menu.still() == 1 || (debug && (std.sys.Env.var("FINAL_MOTION") ?? "") == "still")
             if still != a.still {
                 a.still = still
                 r.invalidate(Win.Main)
@@ -1998,7 +2222,7 @@ priv fn FrameLog.keep(mut f: FrameLog) needs { std.sys.Host, std.os.Libc } {
 
 /// Debugging only (FINAL_DEBUG=1): messages written one a line to `~/.final/inject`, as typing
 /// would send them (the verbs AGENTS.md lists).
-priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.WindowHost, std.sys.Host, std.os.Libc } {
+priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
     let path = "${std.sys.Env.var("HOME") ?? ""}/.final/inject"
     let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return "", std.Malformed { .. } => return "" }
     std.os.unlink_quiet(path)
@@ -2006,6 +2230,18 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
         let msg = if line.starts_with("draft ") { Msg.Draft { text: line[6..line.len()].clone().replace("\\n", "\n") } }
             else if line == "send" { Msg.Send }
             else if line == "new" { Msg.NewChat }
+            else if line == "newbot" { Msg.NewBot }
+            else if line.starts_with("avatars") {
+                a.sheet = if line == "avatars off" { .None } else { .Some(line[7..line.len()].trim().parse_u64() ?? 1) }
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("botname ") { Msg.BotName { text: line[8..line.len()].clone() } }
+            else if line.starts_with("botnotes ") { Msg.BotNotes { text: line[9..line.len()].clone() } }
+            else if line == "shuffle" { Msg.Shuffle { ix: a.current } }
+            else if line.starts_with("stopkid ") { Msg.StopKid { ix: line[8..line.len()].parse_u64() ?? continue } }
+            else if line.starts_with("openfar ") { Msg.OpenFar { ix: line[8..line.len()].parse_u64() ?? continue } }
+            else if line == "boardall" { Msg.BoardAll }
             else if line == "continue" { Msg.Continue }
             else if line == "recall up" { Msg.Recall { up: true } }
             else if line == "recall down" { Msg.Recall { up: false } }
@@ -2016,6 +2252,26 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line.starts_with("showpaste ") { Msg.ShowPaste { ix: line[10..line.len()].parse_u64() ?? continue } }
             else if line.starts_with("unpaste ") { Msg.Unpaste { ix: line[8..line.len()].parse_u64() ?? continue } }
             else if line == "stop" { Msg.Stop }
+            // ⌘ held alone and let go, as the badges of what can be pressed show and hide.
+            else if line == "hold cmd" || line == "release cmd" {
+                a.held = line == "hold cmd"
+                r.invalidate(Win.Main)
+                continue
+            }
+            // The microphone as its button presses it (`voice`), a sound file played in as if it
+            // were the microphone (`voice <path>`), and its failures (`voicefail denied|speech|nodevice|<why>`).
+            else if line == "voice" { Msg.Listen }
+            else if line.starts_with("voice ") {
+                a.listen_to(line[6..line.len()].clone())
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("voicefail ") {
+                let why = line[10..line.len()].clone()
+                a.voice = Voice { ask: "cancel", state: if why == "nodevice" { Hearing.NoInput } else if why == "denied" || why == "speech" { Hearing.Denied } else { Hearing.Failed }, why: if why == "denied" { "microphone" } else { why } }
+                r.invalidate(Win.Main)
+                continue
+            }
             else if line == "retry" { Msg.Retry }
             // A one-time set piece or a micro-interaction played again, to review it: `replay hello`, `replay dawn`.
             else if line.starts_with("replay ") {
@@ -2024,6 +2280,15 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
                 if what == "dawn" {
                     a.noticed.dawned = ""
                     a.dawn()
+                }
+                // An empty chat's first message going, without sending it: the draft (or a
+                // greeting) is shown as the chat's first message here only, and the composer docks.
+                if what == "dock" && a.chats[a.current].items.is_empty() && !a.chats[a.current].busy {
+                    let c = a.current
+                    let text = if a.chats[c].draft.text.is_empty() { "Hello" } else { a.chats[c].draft.text.clone() }
+                    a.strike("dock", a.chats[c].id.clone(), DOCK_STEPS, 0)
+                    a.chats[c].items.push(Item { kind: .User, text })
+                    a.chats[c].draft.set("")
                 }
                 r.invalidate(Win.Main)
                 continue
@@ -2062,6 +2327,25 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line.starts_with("takemodel ") { Msg.TakeModel { ix: line[10..line.len()].parse_u64() ?? continue, level: .None } }
             else if line == "context" { Msg.ToggleContext }
             else if line == "paste" { if !a.clip_text { Msg.Paste } else { Msg.PasteText } }
+            // What a paste or a drop brings, without the clipboard or Finder: `pastetext <text>`
+            // (a backslash-n a newline) and `attach <path>`.
+            else if line.starts_with("pastetext ") {
+                paste_text(mut a, line[10..line.len()].clone().replace("\\n", "\n"))
+                r.invalidate(Win.Main)
+                continue
+            }
+            // The window's size in points, as a drag of its corner would set it: `size <w> <h>`.
+            else if line.starts_with("size ") {
+                let f = line.split(" ")
+                if f.len() > 2 { Menu.debug_size((f[1].parse_u64() ?? 1180).to_f32(), (f[2].parse_u64() ?? 860).to_f32()) }
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("attach ") {
+                attach_files(mut a, [line[7..line.len()].clone()])
+                r.invalidate(Win.Main)
+                continue
+            }
             else if line.starts_with("place ") { Msg.Place { path: line[6..line.len()].clone() } }
             else if line == "places" { Msg.TogglePlaces }
             else if line == "changes" { Msg.ToggleChanges }
@@ -2103,7 +2387,7 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
 }
 
 /// Debugging only: `move x y`, `down x y`, `up x y` and `click x y` (window points) and
-/// `wheel dy`, `tab`, `backtab` and `key up|down|escape|enter`, posted to the window as the Mac
+/// `wheel dy`, `tab`, `backtab` and `key [cmd+][shift+][opt+][ctrl+]<key>`, posted to the window as the Mac
 /// would send them.
 priv fn pointer(mut r: ui.app.Runner<Win, Msg>, line: str) needs { ui.WindowHost } {
     let f = line.split(" ")
@@ -2121,18 +2405,54 @@ priv fn pointer(mut r: ui.app.Runner<Win, Msg>, line: str) needs { ui.WindowHost
         else if f[0] == "tab" { let _ = sh.post_event(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_TAB, 0) }
         else if f[0] == "backtab" { let _ = sh.post_event(ui.engine.EV_KEY, 2, ui.engine.HOST_KEY_TAB, 0) }
         else if f[0] == "key" && f.len() > 1 {
-            let code = if f[1] == "up" { ui.engine.HOST_KEY_UP } else if f[1] == "down" { ui.engine.HOST_KEY_DOWN } else if f[1] == "escape" { ui.engine.HOST_KEY_ESCAPE } else { ui.engine.HOST_KEY_ENTER }
-            let _ = sh.post_event(ui.engine.EV_KEY, 0, code, 0)
+            let (mods, code) = inject_key(f[1])
+            let _ = sh.post_event(ui.engine.EV_KEY, mods, code, 0)
         }
     })
 }
 
-/// Where the bundled fonts are: beside the executable, else under the current directory.
+/// A `key` inject line's key as the Mac's window sends it: its modifier bits (`cmd+`, `shift+`,
+/// `opt+`, `ctrl+` before it) and its code: `up`, `down`, `left`, `right`, `escape`, `enter`,
+/// `tab`, `backspace`, `space`, `pageup`, `pagedown`, `home`, `end`, or one character (`cmd+opt+up`,
+/// `ctrl+w`, `cmd+/`).
+pub fn inject_key(spec: str) -> (u32, i32) {
+    let parts = spec.split("+")
+    let mods: u32 = 0
+    // The last part is the key, so "cmd++" is ⌘ and a plus.
+    let name = if spec.ends_with("++") { "+" } else { parts[parts.len() - 1].clone() }
+    for p in parts.slice(0, parts.len() - 1) {
+        if p == "cmd" { mods = mods | 1u32 } else if p == "shift" { mods = mods | 2u32 } else if p == "opt" { mods = mods | 4u32 } else if p == "ctrl" { mods = mods | 8u32 }
+    }
+    let code = match name {
+        "up" => ui.engine.HOST_KEY_UP,
+        "down" => ui.engine.HOST_KEY_DOWN,
+        "left" => ui.engine.HOST_KEY_LEFT,
+        "right" => ui.engine.HOST_KEY_RIGHT,
+        "escape" => ui.engine.HOST_KEY_ESCAPE,
+        "enter" => ui.engine.HOST_KEY_ENTER,
+        "tab" => ui.engine.HOST_KEY_TAB,
+        "backspace" => ui.engine.HOST_KEY_BACKSPACE,
+        "space" => ui.engine.HOST_KEY_SPACE,
+        "pageup" => ui.engine.HOST_KEY_PAGE_UP,
+        "pagedown" => ui.engine.HOST_KEY_PAGE_DOWN,
+        "home" => ui.engine.HOST_KEY_HOME,
+        "end" => ui.engine.HOST_KEY_END,
+        _ => if name.is_empty() { 0 } else { name.byte(0).to_i32() },
+    }
+    (mods, code)
+}
+
+/// Where the app's own files (`assets`, `servers`) are, ending in a slash: beside the executable, or
+/// in Final.app's `Contents/Resources` when the executable is its `Contents/MacOS/final`.
+priv fn resources_dir() -> str needs { std.sys.Host } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return "" }
+    let dir = exe[0..(exe.rfind("/") ?? 0)].clone()
+    if dir.ends_with("/Contents/MacOS") { "${dir[0..dir.len() - 5]}Resources/" } else { "$dir/" }
+}
+
+/// Where the bundled fonts are: in the app's files, else under the current directory.
 priv fn fonts_dir() -> str needs { std.sys.Host } {
-    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return "assets/fonts" }
-    let cut = exe.len()
-    while cut > 0 && exe.byte(cut - 1) != '/' { cut -= 1 }
-    let dir = "${exe[0..cut]}assets/fonts"
+    let dir = "${resources_dir()}assets/fonts"
     let found = try { let _ = std.sys.Fs.lstat("$dir/Geist-Regular.ttf")?; true } catch { std.sys.IoError { .. } => false }
     if found { dir } else { "assets/fonts" }
 }
@@ -2152,8 +2472,9 @@ pub fn main() -> u8 {
             recall_main(std.text.join(args.slice(1, args.len()), " "))
             return 0
         }
+        if !args.is_empty() && agent_verb(args[0]) { return agents_main(args[0], args.slice(1, args.len())) }
     }
-    provide { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, Mic } {
         let a = App.new(folder(), "${std.time.wall_ns()}")
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
