@@ -46,7 +46,7 @@ while no window is there; Final puts itself there (Linux on arm64 or x86_64, or 
 ## Keyboard
 
 Enter sends, Shift-Enter breaks the line, Escape stops the turn. ⌘N new chat, ⌘B sidebar,
-⌘[ and ⌘] previous and next chat, ⌘K search the chats, ⌘D the changes in the folder, ⌘O open a
+⌘[ and ⌘] previous and next chat, ⌘J the next chat that ended unseen, in any folder, ⌘K search the chats, ⌘D the changes in the folder, ⌘O open a
 folder, ⇧⌘O another machine, ⇧⌘C quote the selection, @ a file of the folder, Up and Down in an
 empty draft the messages sent before.
 

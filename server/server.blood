@@ -88,6 +88,8 @@ priv struct Client {
     chat: str = "",
     /// Set by `kids`: an agent's `final agents` or `final wait` watching the chats one started.
     kids: str = "",
+    /// Set by `news`: a window that takes the lines an older one would make chats of (`brief`).
+    news: bool = false,
     inbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     outbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     gone: bool = false,
@@ -173,6 +175,8 @@ priv fn Server.wake(mut s: Server, p: u64) needs { std.sys.Env, std.sys.Fs, std.
 pub struct Server {
     chats: Vec<Chat> = [],
     logs: Vec<Vec<str>> = [],
+    /// What windows on other folders last heard of each chat (`Server.brief`): "" for nothing.
+    briefs: Vec<str> = [],
     clients: Vec<Client> = [],
     /// Set by a window's `quit`: the server stops every chat and exits.
     quit: bool = false,
@@ -241,6 +245,7 @@ pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.s
         s.chats[c].save = false
         remember(s.chats[c])
     }
+    s.tell_news(c)
     // A turn that ended: the chat that started this one hears of it, at once when it is idle, else
     // when its own turn ends; and this one of the chats it started that ended meanwhile.
     if was && !s.chats[c].busy {
@@ -285,9 +290,36 @@ pub fn log_order(name: str) -> str {
     out
 }
 
-/// Loads every saved chat, oldest first, so windows see them as before the restart.
-priv fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs } {
-    let dir = logs_dir(std.sys.Env.var("HOME") ?? "")
+/// Loads every saved chat, oldest first, so windows see them as before the restart. Logs from
+/// before `read` records would load every ended turn unseen: the first load with them marks
+/// those read (`READ_KEPT`).
+pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let kept = "$home/.final/$READ_KEPT"
+    let fresh = !(try { std.sys.Fs.exists(kept)? } catch { std.sys.IoError { .. } => true })
+    s.load_logs(logs_dir(home))
+    // What windows on other folders hear of each from the start.
+    s.briefs = [s.brief(c).0.clone() for c in 0..s.chats.len()]
+    if !fresh { return }
+    for c in 0..s.chats.len() {
+        if !s.chats[c].unread { continue }
+        let rec = record("read", "")
+        s.chats[c].apply_record(rec)
+        s.logs[c].push(rec)
+        s.persist(c)
+        s.briefs[c] = ""
+    }
+    let _ = try {
+        std.sys.Fs.make_dir_all("$home/.final")?
+        std.sys.Fs.write_atomic(kept, std.bytes.of_str("").view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// The file in `~/.final` whose being there says the logs carry `read` records (`Server.load`).
+pub const READ_KEPT: str = "read-kept"
+
+priv fn Server.load_logs(mut s: Server, dir: str) needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
     let names: Vec<str> = []
     for e in entries { if e.name.ends_with(".log") { names.push(e.name.clone()) } }
@@ -321,7 +353,8 @@ priv fn Server.rename(mut s: Server, c: u64) {
 /// Handles one line from window `k`: `build <id>`, `hello <cwd>`, `send <id> <cwd> <json text>
 /// <json image path>…`, `follow <id>`, `stop <id>`, `quit`, or from a window on another machine
 /// `image <name> <base64>` before the message that brings it; `rename <id> <json title>` and
-/// `unarchive <id>` from the chat list; `bot <id> <cwd> <json name> <json seed> <json notes>` from
+/// `unarchive <id>` from the chat list; `read <id>` from a window showing a chat whose turn ended
+/// unseen, `fresh <id>` for a bot's fresh start, and `news` after `hello` from one that takes `brief` lines; `bot <id> <cwd> <json name> <json seed> <json notes>` from
 /// a window making a bot; and from an agent's `final spawn` and the commands beside it
 /// (`agent.blood`) `spawn <id> <cwd> <json parent> <json model> <json task>`, `kids <id>` and
 /// `seen <id> <child>`.
@@ -437,12 +470,66 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
             for rec in s.logs[c] { s.clients[k].outbox.push_str("${f[1]}\t$rec\n") }
         }
         s.clients[k].outbox.push_str("${f[1]}\tlive\n")
+    } else if f[0] == "read" && f.len() == 2 {
+        s.read(s.index(f[1]) ?? return)
+    } else if f[0] == "fresh" && f.len() == 2 {
+        s.fresh(s.index(f[1]) ?? return)
+    } else if f[0] == "news" {
+        s.news(k)
     } else if f[0] == "quit" {
         s.quit = true
     } else if f[0] == "stop" && f.len() == 2 {
         let c = s.find(f[1], "")
         let rec = s.chats[c].interrupt()
         s.record(c, rec)
+    }
+}
+
+/// A window looked at chat `c`: an end of a turn unseen there is seen (a `read` record), in every
+/// window and after a restart. A chat already seen is left as it is, so its log is not written.
+pub fn Server.read(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.chats[c].unread { s.record(c, record("read", "")) }
+}
+
+/// A fresh start for chat `c` (`fresh`, a bot's): a new agent session at its next message,
+/// keeping its transcript, totals, notes and the chats it started. Refused while it works.
+pub fn Server.fresh(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if !s.chats[c].busy { s.record(c, record("fresh", "")) }
+}
+
+/// Window `k` asked for news (`news`, after `hello`): what works or ended unseen in the
+/// folders it does not show, then the mark that what it was sent is whole. From then on it hears
+/// of those chats as they change (`tell_news`), lines an older window would make chats of.
+pub fn Server.news(mut s: Server, k: u64) {
+    s.clients[k].news = true
+    for c in 0..s.chats.len() {
+        if s.shown(c, s.clients[k].cwd) { continue }
+        let (key, line) = s.brief(c)
+        if !key.is_empty() { s.clients[k].outbox.push_str(line) }
+    }
+    s.clients[k].outbox.push_str("${records("brief", ["*"])}\n")
+}
+
+/// What a window on another folder hears of chat `c`: a key that changes when it should hear
+/// again ("" when there is nothing to hear) and the line, `brief` with the chat's id, folder,
+/// title, state (`Chat.news`) and when it was last active.
+pub fn Server.brief(s: Server, c: u64) -> (str, str) {
+    let ch = s.chats[c]
+    let state = ch.news()
+    let line = "${records("brief", [ch.id.clone(), ch.cwd.clone(), ch.title(), state.clone(), "${ch.active}"])}\n"
+    (if state == "idle" { "" } else { "$state\t${ch.title()}\t${ch.cwd}" }, line)
+}
+
+/// Tells the windows that asked for news and do not show chat `c` what changed in it: once
+/// when it starts or ends a turn, is renamed or read, and once as it goes quiet, so they drop it.
+priv fn Server.tell_news(mut s: Server, c: u64) {
+    while s.briefs.len() < s.chats.len() { s.briefs.push("") }
+    let (key, line) = s.brief(c)
+    if key == s.briefs[c] { return }
+    s.briefs[c] = key
+    for k in 0..s.clients.len() {
+        let w = s.clients[k]
+        if w.news && w.chat.is_empty() && w.kids.is_empty() && !s.shown(c, w.cwd) { s.clients[k].outbox.push_str(line) }
     }
 }
 
@@ -632,6 +719,13 @@ priv fn pump(mut p: Proc, mut s: Chat, now: u64, mut lines: Vec<str>) -> bool ne
 
 /// Starts the agent of every chat with something to send and none running, then pumps each.
 priv fn step(mut procs: Vec<Proc>, mut s: Server) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    // A fresh start ends the agent the chat had, so its next message starts a new session.
+    let i: u64 = 0
+    while i < procs.len() {
+        if !s.chats[procs[i].chat].renew { i += 1; continue }
+        abort(procs.remove(i) ?? return)
+    }
+    for ch in mut s.chats { ch.renew = false }
     for c in 0..s.chats.len() {
         if s.chats[c].outbox.is_empty() { continue }
         let running = false

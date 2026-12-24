@@ -28,6 +28,52 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.items.map(\.id) == [0, 1, 2, 3, 4])
 }
 
+@Test func aTurnsEndIsUnseenUntilRead() {
+    var c = Chat(id: "1", cwd: "/w")
+    for line in [records("user", ["go"]), claude(#"{"type":"result","duration_ms":1000}"#)] { c.apply(record: line) }
+    #expect(!c.busy && c.unread)
+    c.apply(record: record("read", ""))
+    #expect(!c.unread)
+    c.apply(record: records("user", ["again"]))
+    c.apply(record: records("fail", ["Claude Code stopped.", ""]))
+    #expect(c.unread)
+    c.apply(record: record("archive", "yes"))
+    #expect(!c.unread)
+}
+
+@Test func briefsReadAsTheServerSendsThem() {
+    let b = Brief(decodeAll(String(records("brief", ["x", "/p2.worktrees/t", "Fix it", "unseen", "9"]).dropFirst(6))))
+    #expect(b?.id == "x" && b?.state == "unseen" && b?.active == 9)
+    #expect(b?.within("/p2") == true && b?.within("/p") == false)
+    #expect(Brief(["*"]) == nil)
+}
+
+@Test func aBannerSaysHowATurnEnded() {
+    var c = Chat(id: "c", cwd: "/w")
+    c.items = [Item(kind: .user, text: "go"), Item(kind: .assistant, text: "\n  All done.\nMore.")]
+    #expect(c.ended == "All done.")
+    c.items.append(Item(kind: .assistant, text: String(repeating: "x", count: 200)))
+    #expect(c.ended == String(repeating: "x", count: 120) + "…")
+    c.items.append(Item(kind: .error, text: "Not signed in"))
+    #expect(c.ended == "Failed: Not signed in")
+    c.items += [Item(kind: .user, text: "again"), Item(kind: .notice, text: "Stopped after 3s")]
+    #expect(c.ended == "Stopped")
+    c.items.append(Item(kind: .user, text: "more"))
+    #expect(c.ended == "Finished")
+}
+
+@Test func aFreshStartEmptiesTheSessionAndTheContext() {
+    var c = Chat(id: "b", cwd: "/w")
+    c.apply(record: record("user", "go"))
+    c.session = "s-1"
+    c.meter.context = 4000
+    c.meter.tokens = 900
+    c.apply(record: record("fresh", ""))
+    #expect(c.session == "" && c.meter.context == 0 && c.meter.tokens == 900)
+    #expect(c.items.last?.text == "Fresh start")
+    #expect(c.freshHandoff(pathThere: "/w") == "Go on from before this fresh start. Your earlier turns are saved at ~/.final/chats/-w/b.md, and your notes are in ~/.final/bots/b/notes.md: read what you need from them.")
+}
+
 @Test func aCommandsTimeIsTheLogs() {
     let use = claude(#"{"type":"assistant","timestamp":"2026-12-24T20:27:26.314Z","message":{"content":[{"type":"tool_use","id":"t1","input":{"command":"sleep 5"}}]}}"#)
     let result = claude(#"{"type":"user","timestamp":"2026-12-24T20:27:31.578Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":""}]}}"#)

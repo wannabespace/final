@@ -85,6 +85,134 @@ test "a window shows its folder's chats, every bot, and what a bot started anywh
     assert s.shown(0, "/w") && s.shown(1, "/w") && !s.shown(2, "/w") && s.shown(3, "/w")
 }
 
+test "a turn's end is unseen until a window reads it, and the log keeps it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        s.record(0, s.chats[0].ask("say hi", [], []))
+        assert !s.chats[0].unread
+        s.record(0, done_json(10))
+        assert s.chats[0].unread
+        s.read(0)
+        assert !s.chats[0].unread && s.logs[0].count(|r| r.starts_with("read\t")) == 1
+        // Read again, nothing is written: only an unseen chat takes the record.
+        s.read(0)
+        assert s.logs[0].count(|r| r.starts_with("read\t")) == 1
+        // The log rebuilds it as it was, seen; one cut before its read is unseen.
+        let (back, _) = Chat.from_log("b", log_text("/w", s.logs[0])) ?? { assert false; return }
+        assert !back.unread
+        let before = s.logs[0].filter(|r| !r.starts_with("read\t"))
+        let (old, _) = Chat.from_log("b", log_text("/w", before)) ?? { assert false; return }
+        assert old.unread
+    }
+}
+
+test "logs from before read records load seen, once" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", "/h")
+        let log = log_text("/w", [records("user", ["hi"]), done_json(10)])
+        std.sys.Fs.make_dir_all("/h/.final/logs")?
+        std.sys.write_text("/h/.final/logs/w-1.log", log)?
+        let s = Server {}
+        s.load()
+        assert s.chats.len() == 1 && !s.chats[0].unread
+        assert std.sys.Fs.exists("/h/.final/read-kept")?
+        assert std.sys.Fs.read_text("/h/.final/logs/w-1.log")?.contains("\nread\t")
+        // With the mark there, a turn that ended unseen loads unseen.
+        std.sys.write_text("/h/.final/logs/w-2.log", log)?
+        let t = Server {}
+        t.load()
+        assert t.chats.len() == 2 && !t.chats[0].unread && t.chats[1].unread
+    }
+}
+
+test "a window that sent news gets the mark after its replay, one that did not gets none" {
+    let s = bot_server()
+    s.clients.push(Client { fd: -1, cwd: "/w" })
+    s.clients.push(Client { fd: -1, cwd: "/w" })
+    s.news(0)
+    assert s.clients[0].news && (s.clients[0].outbox.to_str() ?? "") == "brief\t\"*\"\n"
+    assert !s.clients[1].news && s.clients[1].outbox.len() == 0
+}
+
+test "a window that asked for news hears of other folders' chats as they change; a bot's child never" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = Server {}
+        s.chats.push(Chat.new("p", "/p2"))
+        s.logs.push([])
+        s.chats.push(Chat.new("b", "/p2"))
+        s.logs.push([])
+        s.chats[1].bot = "Pip"
+        s.clients.push(Client { fd: -1, cwd: "/p1" })
+        s.clients.push(Client { fd: -1, cwd: "/p1" })
+        s.clients.push(Client { fd: -1, cwd: "/p2" })
+        s.news(0)
+        s.news(2)
+        // Nothing goes on yet: only the mark.
+        assert (s.clients[0].outbox.to_str() ?? "") == "brief\t\"*\"\n"
+        s.clients[0].outbox.clear()
+        s.clients[2].outbox.clear()
+        s.record(0, s.chats[0].ask("fix it", [], []))
+        s.record(0, done_json(10))
+        s.read(0)
+        let heard = [l.clone() for l in (s.clients[0].outbox.to_str() ?? "").lines() if l.starts_with("brief\t")]
+        assert heard.len() == 3 && heard[0].contains("\"working\"") && heard[1].contains("\"unseen\"") && heard[2].contains("\"idle\"")
+        assert heard[0].starts_with("brief\t\"p\"\t\"/p2\"\t\"Fix it\"")
+        // The window that did not ask, and the one on that folder, hear no brief.
+        assert s.clients[1].outbox.len() == 0 && !(s.clients[2].outbox.to_str() ?? "").contains("brief\t")
+        // A chat the bot started works and ends: its bot hears, the news does not.
+        s.clients[0].outbox.clear()
+        s.start_kid("k", "/p2", "b", "", "task")
+        s.record(2, done_json(10))
+        assert !(s.clients[0].outbox.to_str() ?? "").contains("\"k\"")
+        // A window that asks later hears what ended unseen at once.
+        s.record(0, s.chats[0].ask("again", [], []))
+        s.record(0, done_json(10))
+        s.clients.push(Client { fd: -1, cwd: "/p1" })
+        s.news(3)
+        let first = (s.clients[3].outbox.to_str() ?? "").lines()
+        assert first.len() == 2 && first[0].contains("\"unseen\"") && first[1] == "brief\t\"*\""
+    }
+}
+
+test "fresh empties the session and the context and keeps the totals and the children" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = Server {}
+        s.chats.push(Chat.new("b", "/w"))
+        s.logs.push([])
+        s.chats[0].bot = "Pip"
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        s.record(0, s.chats[0].ask("start one", [], []))
+        s.record(0, "claude\t{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}")
+        s.start_kid("k", "/w", "b", "", "task")
+        s.record(0, done_json(10))
+        s.chats[0].meter.context = 4000
+        let before = s.chats[0].meter
+        assert s.chats[0].session == "s-1"
+        s.fresh(0)
+        let m = s.chats[0].meter
+        assert s.chats[0].session == "" && m.context == 0 && s.chats[0].renew
+        assert m.tokens == before.tokens && m.cost == before.cost && m.turns == before.turns && m.ms == before.ms
+        assert s.chats[0].items[s.chats[0].items.len() - 1].text == "Fresh start"
+        assert s.chats[1].parent == "b" && s.logs[0].any(|l| l.starts_with("fresh\t"))
+        // The log brings it back as it was: replayed, the session stays empty.
+        let again = Chat.new("b", "/w")
+        for l in s.logs[0] { again.apply_record(l) }
+        assert again.session == "" && again.meter.context == 0     }
+}
+
+test "a busy chat refuses a fresh start" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = Server {}
+        s.chats.push(Chat.new("b", "/w"))
+        s.logs.push([])
+        s.chats[0].bot = "Pip"
+        s.record(0, s.chats[0].ask("go", [], []))
+        s.record(0, "claude\t{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}")
+        s.fresh(0)
+        assert s.chats[0].session == "s-1" && !s.logs[0].any(|l| l.starts_with("fresh\t"))
+    }
+}
+
 test "saved chats load in the order they were made" {
     assert log_order("17-2.log") < log_order("17-10.log") && log_order("17-10.log") < log_order("18-1.log")
 }

@@ -8,7 +8,20 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   the same way: replies, the shell commands the model ran and their output, its thoughts.
 - Freehand: the model gets one shell, its own memory and a meter of context, tokens, cost and time
   after every turn; nothing else is turned on in the agents.
-- A server that keeps every chat and goes on with a turn while no window is open.
+- A server that keeps every chat and goes on with a turn while no window is open, and what ended
+  unseen: the done dot outlives a restart and the Mac and the phone agree on it.
+- News from the other folders: the project list marks what works or ended unseen there, the
+  project row shows a dot, the Dock badge counts every folder, and ⌘J opens the next unseen chat.
+- Banners: a turn that ends while Final is behind another app shows macOS's banner with how it
+  ended; a click opens the chat. None for the chats a bot started, or for a bot still waiting on them.
+- A fresh start for a bot: a new agent session with an empty context, keeping its transcript,
+  totals, board and notes, and a draft to send that points it at what came before.
+- A quote from the Changes diff names its file and lines, and takes the lines whole with their marks.
+- `final help` says that `final chat --id` reaches any chat from any shell: a cron job or a hook
+  can wake a bot.
+- An `ssh -i …` line typed in the machine list offers its `~/.ssh/config` block to copy; Final
+  still never writes that file.
+- A Help menu, whose search finds every command of the menus.
 - The sidebar: chats grouped by day or model and sorted by last activity or creation, rename,
   archive with a way back, search through what the chats say.
 - The composer: queued messages, pasted images and long text as chips, files of the folder with @,

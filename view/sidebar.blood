@@ -15,8 +15,11 @@ priv fn sidebar(mut v: ui.View<Msg>, a: App, t: Theme) {
         v.stack("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("content", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         // The window's folder: a click lists the folders opened before and Open Folder.
-        let place = ellipsize(mut v, place_name(a.cwd), ui.Font.sized(TEXT_MD, SANS_MEDIUM), w - SIDE_PAD * 2.0 - ROW_PAD * 2.0 - 16.0 - 12.0 - ROW_GAP * 3.0)
-        head_row(mut v, a, "project", 2.0, a.choosing, Msg.ToggleProjects, "Project: ${place_name(a.cwd)}", if remote_of(a.cwd) is .Some(_) { "server.rack" } else { "folder" }, place, t) { mut v =>
+        // The done dot before its chevron while a chat of another folder ended unseen.
+        let news = a.news_elsewhere()
+        let place = ellipsize(mut v, place_name(a.cwd), ui.Font.sized(TEXT_MD, SANS_MEDIUM), w - SIDE_PAD * 2.0 - ROW_PAD * 2.0 - 16.0 - 12.0 - ROW_GAP * 3.0 - (if news { GLYPH_DOT_W + ROW_GAP } else { 0.0 }))
+        head_row(mut v, a, "project", 2.0, a.choosing, Msg.ToggleProjects, "Project: ${place_name(a.cwd)}${if news { ", news in other folders" } else { "" }}", if remote_of(a.cwd) is .Some(_) { "server.rack" } else { "folder" }, place, t) { mut v =>
+            if news { bitmap(mut v, "news", GLYPH_DOT, t.done) }
             mark_glyph(mut v, "chevron", "chevron.up.chevron.down", 12.0, 10.0, 1u8, t.muted, t.muted)
         }
         // Lit for the new chat in view; a new bot is its own row's.
@@ -435,7 +438,10 @@ priv fn project_list(mut v: ui.View<Msg>, a: App, t: Theme) {
                 let lit = i == a.menu_ix
                 let r = if i < a.projects.len() {
                     let p = a.projects[i]
-                    Row { symbol: if remote_of(p) is .Some(_) { "server.rack" } else { "folder" }, name: place_name(p), detail: short_path(p), checked: p == a.cwd, lit }
+                    // What works or ended unseen there: how many, and the mark a chat's row shows.
+                    let (n, status) = a.news_in(p)
+                    let mark = if status == Status.Working { RowMark.Working } else if status == Status.Failed { RowMark.Failed } else if status == Status.Unread { RowMark.Done } else { RowMark.None }
+                    Row { symbol: if remote_of(p) is .Some(_) { "server.rack" } else { "folder" }, name: place_name(p), detail: short_path(p), end: if n > 0 { "$n" } else { "" }, mark, checked: p == a.cwd, lit }
                 } else if i == a.projects.len() { Row { symbol: "folder.badge.plus", name: "Open Folder…", keys: keys_of(a, "Open Folder…"), lit } }
                 else if i + 1 < menu_len(a) { Row { symbol: "folder", name: "Another Folder on $far…", lit } }
                 else { Row { symbol: "server.rack", name: "Another Machine…", keys: keys_of(a, "Another Machine…"), lit } }
@@ -461,7 +467,7 @@ priv fn machine_list(mut v: ui.View<Msg>, a: App, w: f32, t: Theme) {
             if !p.head.is_empty() { group_label(mut v, i, "", p.head, w, t) }
             // Why it did not answer comes before what may help.
             if p.go == Go.Terminal || p.go == Go.Login {
-                list_alert(mut v, "trouble", .Destructive, m.trouble, w, t)
+                list_alert(mut v, a, "trouble", .Destructive, m.trouble, "", w, t)
                 told = true
             }
             aside_row(mut v, i, Row { lit: i == a.menu_ix, ..p.row.clone() }, p.msg(), if p.forget { .Some(Msg.Forget { place: p.to.clone() }) } else { .None }, "Forget ${p.row.name}", w, t)
@@ -472,10 +478,10 @@ priv fn machine_list(mut v: ui.View<Msg>, a: App, w: f32, t: Theme) {
     else if picks.is_empty() || (m.shown().is_empty() && !m.typed.trim().is_empty() && m.typed_place() is .None) { list_note(mut v, "Nothing by that name.", t) }
     // What an ssh command line typed there gave that belongs in ~/.ssh/config.
     let typed_note = typed_hint(m.typed)
-    if !typed_note.is_empty() { list_alert(mut v, "hint", .Default, typed_note, w, t) }
-    if !told && !m.trouble.is_empty() && m.typed.trim().is_empty() { list_alert(mut v, "trouble", .Destructive, m.trouble, w, t) }
+    if !typed_note.is_empty() { list_alert(mut v, a, "hint", .Default, typed_note, typed_block(m.typed), w, t) }
+    if !told && !m.trouble.is_empty() && m.typed.trim().is_empty() { list_alert(mut v, a, "trouble", .Destructive, m.trouble, "", w, t) }
     let note = machines_note(m)
-    if !note.is_empty() { list_alert(mut v, "none", .Default, note, w, t) }
+    if !note.is_empty() { list_alert(mut v, a, "none", .Default, note, "", w, t) }
 }
 
 /// What the machine list says of itself that is a fact, not a failure: a config with no hosts.
@@ -483,10 +489,17 @@ priv fn machines_note(m: Machines) -> str {
     if m.provider == Provider.Ssh.key() && m.sites.is_empty() && !m.busy && m.trouble.is_empty() && m.typed.trim().is_empty() { "~/.ssh/config names no hosts. Type user@host above." } else { "" }
 }
 
-/// An alert across the panel's row: why a machine or provider did not answer, or a hint.
-priv fn list_alert(mut v: ui.View<Msg>, key: str, kind: AlertKind, text: str, w: f32, t: Theme) {
+/// An alert across the panel's row: why a machine or provider did not answer, or a hint, with
+/// Copy Lines for the lines of `~/.ssh/config` it speaks of (`lines`) when there are any.
+priv fn list_alert(mut v: ui.View<Msg>, a: App, key: str, kind: AlertKind, text: str, lines: str, w: f32, t: Theme) {
     v.col(key, ui.Box { w: .Fill, pad: ui.Insets { top: 2.0, bottom: 2.0 } }) { mut v =>
-        alert(mut v, "alert", kind, t) { mut v => let _ = alert_title(mut v, "title", text, alert_room(w), Cut {}, t, url_msg) }
+        alert(mut v, "alert", kind, t) { mut v =>
+            let _ = alert_title(mut v, "title", text, alert_room(w), Cut {}, t, url_msg)
+            if !lines.is_empty() {
+                let done = just_copied(a, "ssh-lines")
+                alert_actions(mut v) { mut v => button(mut v, "copy", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy Lines" }, .Outline, .Sm, .Some(Msg.Copy { key: "ssh-lines", text: lines.clone() }), t) }
+            }
+        }
     }
 }
 

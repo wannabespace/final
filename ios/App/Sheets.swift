@@ -234,10 +234,11 @@ struct DiffView: View {
 }
 
 /// The meter opened: how full the context is, what fills it, the heaviest items, and Continue
-/// in a new chat.
+/// in a new chat (for a bot, Start Fresh: the same bot with an empty context).
 struct MeterSheet: View {
     let project: Project
     let id: String
+    var fresh: (String) -> Void
     var carry: (String) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -262,11 +263,20 @@ struct MeterSheet: View {
                             SectionLabel(text: "Heaviest")
                             ForEach(heavy) { s in shareRow(s, c) }
                         }
-                        Button("Continue in a New Chat") { carry(c.handoff(pathThere: c.cwd)) }
-                            .buttonStyle(.final(.primary))
-                            .padding(.top, 8)
-                        Text("A new chat starts empty, with a draft pointing the model at this chat's transcript on \(project.machine.name).")
-                            .font(Face.secondary).foregroundStyle(Ink.muted)
+                        if c.isBot {
+                            Button("Start Fresh") { fresh(c.freshHandoff(pathThere: c.cwd)) }
+                                .buttonStyle(.final(.primary))
+                                .disabled(c.busy)
+                                .padding(.top, 8)
+                            Text("Same bot, empty context: its next message starts a new session, with a draft pointing it at its earlier turns and notes on \(project.machine.name).")
+                                .font(Face.secondary).foregroundStyle(Ink.muted)
+                        } else {
+                            Button("Continue in a New Chat") { carry(c.handoff(pathThere: c.cwd)) }
+                                .buttonStyle(.final(.primary))
+                                .padding(.top, 8)
+                            Text("A new chat starts empty, with a draft pointing the model at this chat's transcript on \(project.machine.name).")
+                                .font(Face.secondary).foregroundStyle(Ink.muted)
+                        }
                     }
                     .padding(Space.column)
                 }

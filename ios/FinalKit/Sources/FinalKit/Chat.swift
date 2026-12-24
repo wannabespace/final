@@ -202,7 +202,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var echo = false
     /// Window side: when the running turn was first seen.
     public var since: Date?
-    /// A turn finished while this chat was not looked at.
+    /// A turn ended (a record took `busy` from true to false) and no window has read it since
+    /// (`read`): the server's, so the phone and the Mac agree.
     public var unread = false
     /// A bot's name and the seed of its avatar (`bot` record), and for a chat a bot (or another
     /// chat) started, that chat's id (`parent` record).
@@ -232,6 +233,23 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// Whether the last thing in it is an error: a failed chat.
     public var failed: Bool { !busy && items.last?.kind == .error }
 
+    /// How its last turn ended, as a banner says it (`ended` in app.blood): the reply's first
+    /// line, cut at 120 characters; "Failed: " and the failure's title; "Stopped"; else "Finished".
+    public var ended: String {
+        for it in items.reversed() {
+            if it.kind == .error { return "Failed: \(it.text)" }
+            if it.kind == .notice && it.text.hasPrefix("Stopped") { return "Stopped" }
+            if it.kind == .user || it.kind == .wake { break }
+            guard it.kind == .assistant else { continue }
+            for l in it.text.split(separator: "\n") {
+                let t = l.trimmingCharacters(in: .whitespaces)
+                if t.isEmpty { continue }
+                return t.count <= 120 ? t : String(t.prefix(120)).trimmingCharacters(in: .whitespaces) + "…"
+            }
+        }
+        return "Finished"
+    }
+
     /// How many messages it shows: those sent and those queued.
     public var said: Int { queue.count + items.filter { $0.kind == .user }.count }
 
@@ -247,8 +265,15 @@ public struct Chat: Equatable, Sendable, Identifiable {
         items.append(it)
     }
 
-    /// Applies one entry of the chat's log (server/chat.blood's `apply_record`).
+    /// Applies one entry of the chat's log (server/chat.blood's `apply_record`): a turn's end is
+    /// unseen until a `read` record.
     public mutating func apply(record line: String) {
+        let was = busy
+        applyOne(line)
+        if was && !busy { unread = true }
+    }
+
+    private mutating func applyOne(_ line: String) {
         let f = fields(line, 2)
         guard f.count >= 2 else { return }
         switch f[0] {
@@ -261,6 +286,12 @@ public struct Chat: Equatable, Sendable, Identifiable {
             halt()
             return
         case "took": take(Int(f[1]) ?? 1); return
+        case "read": unread = false; return
+        case "fresh":
+            push(Item(kind: .notice, text: "Fresh start"))
+            session = ""
+            meter.context = 0
+            return
         case "at":
             if let ns = Double(f[1]) {
                 active = Date(timeIntervalSince1970: ns / 1e9)
@@ -274,7 +305,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
         switch f[0] {
         case "pick": pick = first
         case "place": cwd = first
-        case "archive": archived = first != "no"
+        case "archive":
+            archived = first != "no"
+            if archived { unread = false }
         case "name", "title": name = fitTitle(first)
         case "bot":
             bot = first
@@ -426,6 +459,11 @@ public struct Chat: Equatable, Sendable, Identifiable {
 
     /// The draft that starts a chat where this one left off: it names the Markdown file the server
     /// keeps the chat in, for the model to read what it needs.
+    /// What a bot's draft says after a fresh start (`Chat.fresh_handoff` in app.blood).
+    public func freshHandoff(pathThere: String) -> String {
+        "Go on from before this fresh start. Your earlier turns are saved at \(chatsDir("~", pathThere))/\(id).md, and your notes are in ~/.final/bots/\(id)/notes.md: read what you need from them."
+    }
+
     public func handoff(pathThere: String) -> String {
         "Continue from our previous chat, \"\(title)\". Its transcript is saved at \(chatsDir("~", pathThere))/\(id).md: read what you need from it, then go on with the work."
     }
