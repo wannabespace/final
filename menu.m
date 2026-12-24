@@ -180,6 +180,15 @@ void final_menu_keys(const uint8_t *spec, uint64_t len) {
             item.representedObject = @([f[4] isEqualToString:@"1"]);
             [menu addItem:item];
         }
+        // Help, last, holding nothing of ours: macOS gives it the search field that finds every
+        // command of the menus above, and points to it.
+        if (!NSApp.helpMenu) {
+            NSMenu *help = [[NSMenu alloc] initWithTitle:@"Help"];
+            NSMenuItem *top = [[NSMenuItem alloc] initWithTitle:@"Help" action:NULL keyEquivalent:@""];
+            top.submenu = help;
+            [NSApp.mainMenu addItem:top];
+            NSApp.helpMenu = help;
+        }
     }
 }
 

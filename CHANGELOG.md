@@ -21,6 +21,7 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   can wake a bot.
 - An `ssh -i …` line typed in the machine list offers its `~/.ssh/config` block to copy; Final
   still never writes that file.
+- A Help menu, whose search finds every command of the menus.
 - The sidebar: chats grouped by day or model and sorted by last activity or creation, rename,
   archive with a way back, search through what the chats say.
 - The composer: queued messages, pasted images and long text as chips, files of the folder with @,
