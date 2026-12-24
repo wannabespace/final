@@ -1,19 +1,25 @@
 namespace final
 
 /// How `final chat` is called.
-pub const CHAT_USAGE: str = "usage: final chat [--in <folder>] [--id <chat>] [message…]\n\nStarts a chat in Final (in <folder>, else the current directory) or continues chat <id>,\nwaits for the turn to end and prints the reply. The message is the arguments, else stdin.\nThe chat shows in Final's window like any other; its id is printed to stderr.\n"
+priv const CHAT_USAGE: str = "usage: final chat [--in <folder>] [--id <chat>] [message…]\n\nStarts a chat in Final (in <folder>, else the current directory) or continues chat <id>,\nwaits for the turn to end and prints the reply. The message is the arguments, else stdin.\nThe chat shows in Final's window like any other; its id is printed to stderr.\n"
 
-/// What `final chat` was asked: where, which chat ("" a new one), and the message.
-pub struct ChatCall { dir: str = "", id: str = "", text: str = "", bad: bool = false }
+/// What `final chat` or `final spawn` was asked: where ("" the current directory), which chat
+/// (`--id`, "" a new one) or on which model (`--model`, "" the chat's own), and the message.
+pub struct Call { dir: str = "", id: str = "", model: str = "", text: str = "", bad: bool = false }
 
-pub fn chat_call(args: Vec<str>) -> ChatCall {
-    let c = ChatCall {}
+pub fn chat_call(args: Vec<str>) -> Call { call_of(args, "--id") }
+
+pub fn spawn_call(args: Vec<str>) -> Call { call_of(args, "--model") }
+
+/// `args` read with `--in` and `flag`; any other option makes it `bad`.
+priv fn call_of(args: Vec<str>, flag: str) -> Call {
+    let c = Call {}
     let words: Vec<str> = []
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
-        if (a == "--in" || a == "--id") && i + 1 < args.len() {
-            if a == "--in" { c.dir = args[i + 1].clone() } else { c.id = args[i + 1].clone() }
+        if (a == "--in" || a == flag) && i + 1 < args.len() {
+            if a == "--in" { c.dir = args[i + 1].clone() } else if a == "--id" { c.id = args[i + 1].clone() } else { c.model = args[i + 1].clone() }
             i += 2
             continue
         }
@@ -50,10 +56,8 @@ pub fn dial() -> Option<i32> needs { std.sys.Host, std.os.Libc } {
         let .Some(fd) = move connect_any() else { return .None }
         roomy(fd)
         let raw = std.os.into_raw(move fd)
-        let out = std.bytes.Bytes.new()
-        out.push_str("build\t${build_id()}\n")
         let inbox = std.bytes.Bytes.new()
-        let alive = flush(raw, mut out)
+        let alive = send_line(raw, "build\t${build_id()}\n")
         while alive {
             if recv(raw, mut inbox) is .Gone { alive = false }
             for line in take_lines(mut inbox) { if line.starts_with("build\t") { return .Some(raw) } }
@@ -82,39 +86,23 @@ priv fn connect_any() -> Option<std.os.Fd> needs { std.sys.Host, std.os.Libc } {
 pub fn chat_main(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
     std.sys.Process.ignore_sigpipe()
     let call = chat_call(args)
-    if call.bad || (args.len() == 1 && (args[0] == "-h" || args[0] == "help")) {
-        std.sys.Stdio.eprintln(CHAT_USAGE.trim_end())
-        return 2
-    }
+    if call.bad || (args.len() == 1 && (args[0] == "-h" || args[0] == "help")) { return misuse(CHAT_USAGE) }
     if call.text.is_empty() {
         let b = std.bytes.Bytes.new()
-        try { while std.sys.Stdio.read_in(mut b)? > 0 {} } catch { std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("final: could not read the message from stdin")
-            return 1
-        } }
+        try { while std.sys.Stdio.read_in(mut b)? > 0 {} } catch { std.sys.IoError { .. } => return failed("could not read the message from stdin") }
         call.text = (std.text.from_utf8_lossy(b.view_of())).trim()
     }
-    if call.text.is_empty() {
-        std.sys.Stdio.eprintln(CHAT_USAGE.trim_end())
-        return 2
-    }
-    let pwd = std.sys.Env.var("PWD") ?? "/"
-    let dir = if call.dir.is_empty() { pwd.clone() } else if call.dir.starts_with("/") { call.dir.clone() } else { std.path.join(pwd, call.dir) }
+    if call.text.is_empty() { return misuse(CHAT_USAGE) }
+    let dir = std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "/", call.dir))
     let id = if call.id.is_empty() { "${std.time.wall_ns()}-1" } else { call.id.clone() }
-    let .Some(raw) = dial() else {
-        std.sys.Stdio.eprintln("final: the server did not start")
-        return 1
-    }
-    let out = std.bytes.Bytes.new()
-    out.push_str("follow\t$id\n")
-    out.push_str("${records("send\t$id\t${std.path.normalize(dir)}", [call.text.clone()])}\n")
+    let .Some(raw) = dial() else { return failed("the server did not start") }
     std.sys.Stdio.eprintln("final: chat $id (continue it with: final chat --id $id \"…\")")
     let ch = Chat.new(id, dir)
     let inbox = std.bytes.Bytes.new()
     // The server replays the chat as it is up to `live`; this message's record comes next.
     let live = false
     let asked = false
-    let alive = flush(raw, mut out)
+    let alive = send_line(raw, "follow\t$id\n${records("send\t$id\t$dir", [call.text.clone()])}\n")
     while alive {
         if recv(raw, mut inbox) is .Gone { alive = false }
         for line in take_lines(mut inbox) {
@@ -123,52 +111,23 @@ pub fn chat_main(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
             if f[1] == "live" { live = true; continue }
             if live && (f[1].starts_with("user\t") || f[1].starts_with("queued\t")) { asked = true }
             ch.apply_record(f[1])
-            let failed = ch.items.len() > 0 && ch.items[ch.items.len() - 1].kind == Kind.Error
-            if live && !ch.busy && (asked || failed) { alive = false }
+            let errored = ch.items.len() > 0 && ch.items[ch.items.len() - 1].kind == Kind.Error
+            if live && !ch.busy && (asked || errored) { alive = false }
         }
     }
     close_fd(raw)
-    if !asked || ch.busy {
-        std.sys.Stdio.eprintln("final: the server went away")
-        return 1
-    }
+    if !asked || ch.busy { return failed("the server went away") }
     let err = ""
-    let reply = last_reply(ch, mut err) ?? {
-        std.sys.Stdio.eprintln("final: $err")
-        return 1
-    }
-    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("$reply\n"))?; true } catch { std.sys.IoError { .. } => false }
+    let reply = last_reply(ch, mut err) ?? { return failed(err) }
+    say("$reply\n")
     0
 }
 
-/// How the commands that start and steer other chats are called (`final spawn` and the rest).
-/// Whether `final <verb>` is one of them.
+/// Whether `final <verb>` is one of the commands that start and steer other chats.
 pub fn agent_verb(verb: str) -> bool { verb == "spawn" || verb == "agents" || verb == "read" || verb == "send" || verb == "wait" || verb == "stop" }
 
-pub const AGENTS_USAGE: str = "usage: final spawn [--in <folder>] [--model <model>] <task…>\n       final agents\n       final read <id>\n       final send <id> <message…>\n       final wait [<id>…]\n       final stop <id>\n\nRun in a chat of Final, they start other chats on tasks and steer them: `spawn` prints the\nnew chat's id at once, `agents` lists the chats this one started, `wait` returns when one of\nthem (or of those named) ends. Each shows in the window under the chat that started it.\n"
-
-/// What `final spawn` was asked: where ("" the current directory), on which model ("" the
-/// chat's own) and the task.
-pub struct SpawnCall { dir: str = "", model: str = "", text: str = "", bad: bool = false }
-
-pub fn spawn_call(args: Vec<str>) -> SpawnCall {
-    let c = SpawnCall {}
-    let words: Vec<str> = []
-    let i: u64 = 0
-    while i < args.len() {
-        let a = args[i].clone()
-        if (a == "--in" || a == "--model") && i + 1 < args.len() {
-            if a == "--in" { c.dir = args[i + 1].clone() } else { c.model = args[i + 1].clone() }
-            i += 2
-            continue
-        }
-        if a.starts_with("--") { c.bad = true }
-        words.push(a)
-        i += 1
-    }
-    c.text = std.text.join(words, " ").trim()
-    c
-}
+/// How those commands are called.
+priv const AGENTS_USAGE: str = "usage: final spawn [--in <folder>] [--model <model>] <task…>\n       final agents\n       final read <id>\n       final send <id> <message…>\n       final wait [<id>…]\n       final stop <id>\n\nRun in a chat of Final, they start other chats on tasks and steer them: `spawn` prints the\nnew chat's id at once, `agents` lists the chats this one started, `wait` returns when one of\nthem (or of those named) ends. Each shows in the window under the chat that started it.\n"
 
 /// A started chat's state as the commands print it: working, done, failed, stopped, or new.
 pub fn kid_state(ch: Chat) -> str {
@@ -182,7 +141,7 @@ pub fn kid_state(ch: Chat) -> str {
 }
 
 /// Bytes of a line `final agents` prints for what a chat does or said last.
-pub const LAST_MAX: u64 = 200
+priv const LAST_MAX: u64 = 200
 
 /// What a chat does now (its running command's description, else the end of what it is saying)
 /// or, once its turn is over, the start of its last reply or its error; on one line.
@@ -213,7 +172,7 @@ pub fn kid_text(ch: Chat) -> str {
 }
 
 /// Bytes of a reply the turn telling of an ended chat carries; `final read` prints all of it.
-pub const NOTE_MAX: u64 = 1500
+priv const NOTE_MAX: u64 = 1500
 
 /// What the agent of the chat that started `ch` is told once `ch`'s turn ends: which chat, how
 /// it ended and what it said.
@@ -233,11 +192,9 @@ pub fn take_line(mut chats: Vec<Chat>, line: str) -> bool {
     if f.len() < 2 { return false }
     if f[1] == "live" { return true }
     if f[0] == "*" || f[0] == "build" || f[0] == "models" { return false }
-    for i in 0..chats.len() {
-        if chats[i].id == f[0] {
-            chats[i].apply_record(f[1])
-            return false
-        }
+    if chats.find_index(|ch| ch.id == f[0]) is .Some(i) {
+        chats[i].apply_record(f[1])
+        return false
     }
     let ch = Chat.new(f[0], "")
     ch.apply_record(f[1])
@@ -245,20 +202,34 @@ pub fn take_line(mut chats: Vec<Chat>, line: str) -> bool {
     false
 }
 
-/// The chat whose commands these are, from the agent's environment ("" outside a chat).
-priv fn caller() -> str needs { std.sys.Env } { std.sys.Env.var("FINAL_CHAT") ?? "" }
-
 /// Prints `text` on stdout; a closed one is ignored.
 priv fn say(text: str) needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
 }
 
+/// Says how the command is called, or `text` of what was wrong with it: exit status 2.
+priv fn misuse(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text.trim_end())
+    2
+}
+
+/// Says why the command failed: exit status 1.
+priv fn failed(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("final: $why")
+    1
+}
+
+/// Writes `text` to the server; `false` when it went away.
+priv fn send_line(raw: i32, text: str) -> bool needs { std.sys.Net } {
+    let out = std.bytes.Bytes.new()
+    out.push_str(text)
+    flush(raw, mut out)
+}
+
 /// Sends `lines` and reads the chats the server names into `chats` until its replay ends.
 /// `false` when the server went away first.
 priv fn replay(raw: i32, lines: str, mut chats: Vec<Chat>, mut inbox: std.bytes.Bytes) -> bool needs { std.sys.Net } {
-    let out = std.bytes.Bytes.new()
-    out.push_str(lines)
-    if !flush(raw, mut out) { return false }
+    if !send_line(raw, lines) { return false }
     loop {
         if recv(raw, mut inbox) is .Gone { return false }
         for line in take_lines(mut inbox) { if take_line(mut chats, line) { return true } }
@@ -266,24 +237,30 @@ priv fn replay(raw: i32, lines: str, mut chats: Vec<Chat>, mut inbox: std.bytes.
     false
 }
 
+/// Sends `lines`, then waits for the first record of chat `id` that starts with one of `heads`:
+/// that record, or "" when the server went away first.
+priv fn await_record(raw: i32, lines: str, id: str, heads: Vec<str>, mut inbox: std.bytes.Bytes) -> str needs { std.sys.Net } {
+    if !send_line(raw, lines) { return "" }
+    loop {
+        if recv(raw, mut inbox) is .Gone { return "" }
+        for line in take_lines(mut inbox) {
+            let f = fields(line, 2)
+            if f.len() == 2 && f[0] == id && heads.any(|h| f[1].starts_with(h)) { return f[1].clone() }
+        }
+    }
+    ""
+}
+
 /// `final spawn`, `final agents`, `final read`, `final send`, `final wait` and `final stop`:
 /// a chat's agent starts other chats on tasks and steers them.
 pub fn agents_main(verb: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
     std.sys.Process.ignore_sigpipe()
-    let me = caller()
+    // The chat whose commands these are ("" outside a chat).
+    let me = std.sys.Env.var("FINAL_CHAT") ?? ""
     let needs_id = verb == "read" || verb == "send" || verb == "stop"
-    if (args.len() == 1 && (args[0] == "-h" || args[0] == "help")) || (needs_id && args.is_empty()) {
-        std.sys.Stdio.eprintln(AGENTS_USAGE.trim_end())
-        return 2
-    }
-    if me.is_empty() && (verb == "spawn" || verb == "agents" || verb == "wait") {
-        std.sys.Stdio.eprintln("final: ${verb} runs in a chat of Final, whose commands have FINAL_CHAT set")
-        return 2
-    }
-    let .Some(raw) = dial() else {
-        std.sys.Stdio.eprintln("final: the server did not start")
-        return 1
-    }
+    if (args.len() == 1 && (args[0] == "-h" || args[0] == "help")) || (needs_id && args.is_empty()) { return misuse(AGENTS_USAGE) }
+    if me.is_empty() && (verb == "spawn" || verb == "agents" || verb == "wait") { return misuse("final: ${verb} runs in a chat of Final, whose commands have FINAL_CHAT set") }
+    let .Some(raw) = dial() else { return failed("the server did not start") }
     let code = run_verb(raw, me, verb, args)
     close_fd(raw)
     code
@@ -291,138 +268,71 @@ pub fn agents_main(verb: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os
 
 priv fn run_verb(raw: i32, me: str, verb: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
     let inbox = std.bytes.Bytes.new()
-    let chats: Vec<Chat> = []
     if verb == "spawn" {
         let call = spawn_call(args)
-        if call.bad || call.text.is_empty() {
-            std.sys.Stdio.eprintln(AGENTS_USAGE.trim_end())
-            return 2
-        }
-        let pwd = std.sys.Env.var("PWD") ?? "/"
-        let dir = std.path.normalize(if call.dir.is_empty() { pwd.clone() } else if call.dir.starts_with("/") { call.dir.clone() } else { std.path.join(pwd, call.dir) })
+        if call.bad || call.text.is_empty() { return misuse(AGENTS_USAGE) }
+        let dir = std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "/", call.dir))
         let there = try { let _ = std.sys.Fs.lstat(dir)?; true } catch { std.sys.IoError { .. } => false }
-        if !there {
-            std.sys.Stdio.eprintln("final: there is no folder $dir")
-            return 1
-        }
+        if !there { return failed("there is no folder $dir") }
         let id = "${std.time.wall_ns()}-1"
-        let out = std.bytes.Bytes.new()
-        out.push_str("${records("spawn\t$id\t$dir", [me.clone(), call.model.clone(), call.text.clone()])}\n")
-        if !flush(raw, mut out) { return gone() }
-        loop {
-            if recv(raw, mut inbox) is .Gone { return gone() }
-            for line in take_lines(mut inbox) {
-                let f = fields(line, 3)
-                if f.len() < 2 || f[0] != id { continue }
-                if f[1] == "spawned" {
-                    say("$id\n")
-                    return 0
-                }
-                if f[1] == "refused" && f.len() == 3 {
-                    let why = decode_all(f[2])
-                    std.sys.Stdio.eprintln("final: ${if why.is_empty() { "refused" } else { why[0] }}")
-                    return 1
-                }
-            }
+        let rec = await_record(raw, "${records("spawn\t$id\t$dir", [me.clone(), call.model.clone(), call.text.clone()])}\n", id, ["spawned", "refused\t"], mut inbox)
+        if rec.is_empty() { return failed("the server went away") }
+        if rec.starts_with("refused\t") {
+            let why = decode_all(fields(rec, 2)[1])
+            return failed(if why.is_empty() { "refused" } else { why[0] })
         }
-        return gone()
+        say("$id\n")
+        return 0
     }
+    let chats: Vec<Chat> = []
+    let id = if args.is_empty() { "" } else { args[0].clone() }
+    let mine = verb == "agents" || verb == "wait"
+    if !replay(raw, if mine { "kids\t$me\n" } else { "follow\t$id\n" }, mut chats, mut inbox) { return failed("the server went away") }
     if verb == "agents" {
-        if !replay(raw, "kids\t$me\n", mut chats, mut inbox) { return gone() }
-        if chats.is_empty() {
-            say("No agents of yours yet.\n")
-            return 0
-        }
-        let working: u64 = 0
-        for ch in chats { if ch.busy { working += 1 } }
-        let text = "$working of ${chats.len()} working (at most $KIDS_MAX at once).\n"
+        if chats.is_empty() { say("No agents of yours yet.\n"); return 0 }
+        let text = "${chats.count(|ch| ch.busy)} of ${chats.len()} working (at most $KIDS_MAX at once).\n"
         for ch in chats { text.push("\n${kid_text(ch)}\n") }
         say(text)
         return 0
     }
     if verb == "wait" {
-        if !replay(raw, "kids\t$me\n", mut chats, mut inbox) { return gone() }
         // The chats named, else those working now.
-        let targets: Vec<str> = []
-        for a in args { targets.push(a.clone()) }
-        if targets.is_empty() { for ch in chats { if ch.busy { targets.push(ch.id.clone()) } } }
-        if targets.is_empty() {
-            say("None of your agents is working.\n")
-            return 0
-        }
+        let targets = if args.is_empty() { chats.filter(|ch| ch.busy).map(|ch| ch.id.clone()) } else { args.clone() }
+        if targets.is_empty() { say("None of your agents is working.\n"); return 0 }
         loop {
-            for ch in chats {
-                if !targets.contains(ch.id) || ch.busy { continue }
-                return report(raw, me, ch)
-            }
-            if recv(raw, mut inbox) is .Gone { return gone() }
+            if chats.find(|ch| targets.contains(ch.id) && !ch.busy) is .Some(ch) { return report(raw, me, ch) }
+            if recv(raw, mut inbox) is .Gone { return failed("the server went away") }
             for line in take_lines(mut inbox) { let _ = take_line(mut chats, line) }
         }
-        return gone()
+        return failed("the server went away")
     }
-    let id = args[0].clone()
-    if !replay(raw, "follow\t$id\n", mut chats, mut inbox) { return gone() }
-    if chats.is_empty() {
-        std.sys.Stdio.eprintln("final: there is no chat $id")
-        return 1
-    }
+    if chats.is_empty() { return failed("there is no chat $id") }
     let ch = chats[0]
-    if verb == "read" {
-        if ch.busy {
-            let err = ""
-            let so_far = last_reply(ch, mut err) ?? err
-            say("${kid_text(ch)}\n${if so_far.is_empty() { "" } else { "\n$so_far\n" }}")
-            return 0
-        }
-        return report(raw, me, ch)
-    }
+    // A chat still working is read as it is, and not taken as read.
+    if verb == "read" { return report(raw, if ch.busy { "" } else { me }, ch) }
     if verb == "send" {
         let text = std.text.join(args.slice(1, args.len()), " ").trim()
-        if text.is_empty() {
-            std.sys.Stdio.eprintln(AGENTS_USAGE.trim_end())
-            return 2
-        }
-        let out = std.bytes.Bytes.new()
-        out.push_str("${records("send\t$id\t${ch.cwd}", [text])}\n")
-        if !flush(raw, mut out) { return gone() }
+        if text.is_empty() { return misuse(AGENTS_USAGE) }
         // Its echo says it got there.
-        loop {
-            if recv(raw, mut inbox) is .Gone { return gone() }
-            for line in take_lines(mut inbox) {
-                let f = fields(line, 2)
-                if f.len() < 2 || f[0] != id { continue }
-                if f[1].starts_with("user\t") { say("Sent.\n"); return 0 }
-                if f[1].starts_with("queued\t") { say("Sent; it is working and takes it in at its next step.\n"); return 0 }
-            }
-        }
-        return gone()
+        let echo = await_record(raw, "${records("send\t$id\t${ch.cwd}", [text])}\n", id, ["user\t", "queued\t"], mut inbox)
+        if echo.is_empty() { return failed("the server went away") }
+        say(if echo.starts_with("user\t") { "Sent.\n" } else { "Sent; it is working and takes it in at its next step.\n" })
+        return 0
     }
     if verb == "stop" {
-        let out = std.bytes.Bytes.new()
-        out.push_str("stop\t$id\n")
-        if !flush(raw, mut out) { return gone() }
+        if !send_line(raw, "stop\t$id\n") { return failed("the server went away") }
         say(if ch.busy { "Stopping $id.\n" } else { "$id is not working.\n" })
         return 0
     }
-    std.sys.Stdio.eprintln(AGENTS_USAGE.trim_end())
-    2
+    misuse(AGENTS_USAGE)
 }
 
-/// Prints how chat `ch` ended and its last reply, and tells the server the calling chat has
-/// read it, so no turn tells it again.
+/// Prints chat `ch`'s state and last reply and, for a calling chat `me`, tells the server it has
+/// read how `ch` ended, so no turn tells it again.
 priv fn report(raw: i32, me: str, ch: Chat) -> u8 needs { std.sys.Net, std.sys.Stdio } {
     let err = ""
     let said = last_reply(ch, mut err) ?? err
     say("${kid_text(ch)}\n${if said.is_empty() { "" } else { "\n$said\n" }}")
-    if !me.is_empty() {
-        let out = std.bytes.Bytes.new()
-        out.push_str("seen\t$me\t${ch.id}\n")
-        let _ = flush(raw, mut out)
-    }
+    if !me.is_empty() { let _ = send_line(raw, "seen\t$me\t${ch.id}\n") }
     0
-}
-
-priv fn gone() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("final: the server went away")
-    1
 }

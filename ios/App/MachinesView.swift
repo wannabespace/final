@@ -99,10 +99,6 @@ struct MachineRow: View {
 struct Welcome: View {
     var add: () -> Void
     @Environment(AppModel.self) private var model
-    private func demo() {
-        Demo.open(model)
-        model.path = [.machine(Remote(address: Demo.address)!.machine.address), .project(Remote(address: Demo.address)!.at(Demo.path))]
-    }
     var body: some View {
         VStack(spacing: 14) {
             Sunrise().frame(width: 240, height: 84)
@@ -112,7 +108,7 @@ struct Welcome: View {
                 .padding(.horizontal, 24)
             Button("Add a Machine", action: add).buttonStyle(.final(.primary))
                 .padding(.top, 6)
-            Button("Try the Demo", action: demo).buttonStyle(.final(.ghost, small: true))
+            Button("Try the Demo") { Demo.open(model) }.buttonStyle(.final(.ghost, small: true))
                 .accessibilityHint("Opens a machine with sample chats, no server needed")
         }
         .frame(maxWidth: .infinity)
@@ -128,7 +124,7 @@ struct AddMachine: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        let typed = Typed(provider == .tailscale && !text.contains(".") && !text.isEmpty && !text.contains("://") && !text.contains(":") ? text : text)
+        let typed = Typed(text)
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
@@ -175,7 +171,6 @@ struct AddMachine: View {
 
 /// This iPhone's public key, to copy onto a machine.
 struct KeyLine: View {
-    @State private var copied = false
     var body: some View {
         let line = KeyStore.publicLine()
         Card {
@@ -207,10 +202,7 @@ struct DeviceKeySheet: View {
                 Spacer()
             }
             .padding(Space.column)
-            .background(Ink.body)
-            .navigationTitle("This iPhone's Key")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .sheetPage("This iPhone's Key") { dismiss() }
         }
         .presentationDetents([.medium])
     }

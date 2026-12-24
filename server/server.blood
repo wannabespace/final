@@ -135,10 +135,7 @@ pub fn Server.shown(s: Server, c: u64, cwd: str) -> bool {
 }
 
 /// The chat named `id`, if there is one.
-pub fn Server.index(s: Server, id: str) -> Option<u64> {
-    for c in 0..s.chats.len() { if s.chats[c].id == id { return .Some(c) } }
-    .None
-}
+pub fn Server.index(s: Server, id: str) -> Option<u64> { s.chats.find_index(|ch| ch.id == id) }
 
 /// How many chats one chat's agent may have working at once (`final spawn` refuses more).
 pub const KIDS_MAX: u64 = 4
@@ -151,23 +148,11 @@ pub fn Server.spent(s: Server, p: u64) -> Meter {
 }
 
 /// How many of the chats `p` started are working.
-pub fn Server.working_kids(s: Server, p: str) -> u64 {
-    let n: u64 = 0
-    for ch in s.chats { if ch.parent == p && ch.busy { n += 1 } }
-    n
-}
-
-/// The turn of chat `c`, which another chat started, ended: that chat hears of it, at once when
-/// it is idle, else when its own turn ends.
-pub fn Server.ended(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    let p = s.index(s.chats[c].parent) ?? return
-    if !s.chats[p].told.contains(s.chats[c].id) { s.chats[p].told.push(s.chats[c].id.clone()) }
-    if !s.chats[p].busy { s.wake(p) }
-}
+pub fn Server.working_kids(s: Server, p: str) -> u64 { s.chats.count(|ch| ch.parent == p && ch.busy) }
 
 /// Starts a turn of chat `p` telling its agent which of the chats it started ended and what each
 /// said (`ended_note`); the window shows their titles.
-pub fn Server.wake(mut s: Server, p: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn Server.wake(mut s: Server, p: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if s.chats[p].told.is_empty() || s.chats[p].archived { return }
     let notes: Vec<str> = []
     let titles: Vec<str> = []
@@ -227,9 +212,12 @@ pub fn build_id() -> u64 needs { std.sys.Host } {
 /// block repeats it whole.
 priv fn Server.stream(mut s: Server, c: u64, rec: str) {
     s.chats[c].apply_record(rec)
-    for i in 0..s.clients.len() {
-        if s.sees(i, c) { s.clients[i].outbox.push_str("${s.chats[c].id}\t$rec\n") }
-    }
+    s.tell(c, "${s.chats[c].id}\t$rec\n")
+}
+
+/// Passes `text` to every client shown chat `c`.
+priv fn Server.tell(mut s: Server, c: u64, text: str) {
+    for i in 0..s.clients.len() { if s.sees(i, c) { s.clients[i].outbox.push_str(text) } }
 }
 
 /// Applies a record to chat `c`, keeps it in the log and passes it to the chat's windows.
@@ -245,23 +233,21 @@ pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.s
     if lively(rec) && (!rec.starts_with("claude\t") || s.chats[c].save) { s.logs[c].push("at\t${s.chats[c].active}") }
     // Streamed lines are saved with the turn's end; everything else at once.
     if !rec.starts_with("claude\t") || s.chats[c].save { s.persist(c) }
-    for i in 0..s.clients.len() {
-        if s.sees(i, c) { s.clients[i].outbox.push_str("${s.chats[c].id}\t$rec\n") }
-    }
+    s.tell(c, "${s.chats[c].id}\t$rec\n")
     // The name the title model gave the first message, for a window that has no title model
     // (the phone's); it is worked out again from the log, so it is not kept.
-    if s.chats[c].name != named && !rec.starts_with("name\t") {
-        let line = title_line(s.chats[c])
-        for i in 0..s.clients.len() { if s.sees(i, c) { s.clients[i].outbox.push_str(line) } }
-    }
+    if s.chats[c].name != named && !rec.starts_with("name\t") { s.tell(c, title_line(s.chats[c])) }
     if s.chats[c].save {
         s.chats[c].save = false
         remember(s.chats[c])
     }
-    // A turn that ended: the chat that started this one hears of it, and this one of the chats
-    // it started that ended meanwhile.
+    // A turn that ended: the chat that started this one hears of it, at once when it is idle, else
+    // when its own turn ends; and this one of the chats it started that ended meanwhile.
     if was && !s.chats[c].busy {
-        if !s.chats[c].parent.is_empty() { s.ended(c) }
+        if !s.chats[c].parent.is_empty() && s.index(s.chats[c].parent) is .Some(p) {
+            if !s.chats[p].told.contains(s.chats[c].id) { s.chats[p].told.push(s.chats[c].id.clone()) }
+            if !s.chats[p].busy { s.wake(p) }
+        }
         s.wake(c)
     }
 }
@@ -292,9 +278,7 @@ pub fn log_order(name: str) -> str {
     let out = ""
     for part in base.split("-") {
         // Numbers padded to one width compare as numbers.
-        let digits = !part.is_empty()
-        for c in std.bytes.of_str(part) { if c < '0' || c > '9' { digits = false } }
-        if digits { for _ in part.len()..20u64 { out.push("0") } }
+        if digits(part) { for _ in part.len()..20u64 { out.push("0") } }
         out.push(part)
         out.push("-")
     }
@@ -407,9 +391,7 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
     } else if f[0] == "seen" && f.len() == 3 {
         // The agent of chat `f[1]` read how chat `f[2]` ended: no turn need tell it.
         let p = s.index(f[1]) ?? return
-        let kept: Vec<str> = []
-        for x in s.chats[p].told { if x != f[2] { kept.push(x.clone()) } }
-        s.chats[p].told = kept
+        s.chats[p].told.retain(|x| x != f[2])
     } else if f[0] == "bot" && f.len() == 4 {
         // A bot made or changed in a window: its name and avatar seed, and when it is new the
         // standing instructions for its notes.
@@ -481,8 +463,7 @@ pub fn Server.refusal(s: Server, parent: str, pick: str) -> str {
     if s.working_kids(parent) >= KIDS_MAX { return "$KIDS_MAX agents of yours are working, the most at once. `final wait` until one ends." }
     let (series, _) = split_level(pick)
     if series.is_empty() || s.catalog.is_empty() || s.catalog.any(|m| m.series == series) { return "" }
-    let names: Vec<str> = []
-    for m in s.catalog { if !m.series.is_empty() && !m.older { names.push(m.series.clone()) } }
+    let names = s.catalog.filter(|m| !m.series.is_empty() && !m.older).map(|m| m.series.clone())
     "No model $series here. The models: ${std.text.join(names, ", ")} (a level may follow an @, as opus@high)."
 }
 
@@ -562,7 +543,7 @@ priv fn image_text(path: str) -> Option<str> needs { Vision } {
 
 /// The chat named `id`, made in `cwd` when it is new.
 priv fn Server.find(mut s: Server, id: str, cwd: str) -> u64 {
-    for c in 0..s.chats.len() { if s.chats[c].id == id { return c } }
+    if s.index(id) is .Some(c) { return c }
     s.chats.push(Chat.new(id, cwd))
     s.logs.push([])
     let c = s.chats.len() - 1

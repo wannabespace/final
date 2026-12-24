@@ -72,15 +72,7 @@ struct ChatView: View {
 
     enum Sheet: Identifiable {
         case tool(Item), meter, changes, models, place
-        var id: String {
-            switch self {
-            case let .tool(i): "tool\(i.id)"
-            case .meter: "meter"
-            case .changes: "changes"
-            case .models: "models"
-            case .place: "place"
-            }
-        }
+        var id: String { if case let .tool(i) = self { "tool\(i.id)" } else { "\(self)" } }
     }
 
     var chat: Chat? { project.chat(id) }
@@ -431,10 +423,7 @@ struct ToolSheet: View {
                 }
                 .padding(Space.column)
             }
-            .background(Ink.body)
-            .navigationTitle(item.text.isEmpty ? commandLabel(item.detail) : item.text)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .sheetPage(item.text.isEmpty ? commandLabel(item.detail) : item.text) { dismiss() }
         }
         .presentationDetents([.medium, .large])
     }

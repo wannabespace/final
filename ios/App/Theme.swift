@@ -36,21 +36,16 @@ enum Face {
 
     static let reply = sans(16)
     static let row = sans(16)
-    static let rowMedium = sans(16, .medium)
     static let line = sans(15, .regular, .subheadline)
     static let secondary = sans(13, .regular, .footnote)
     static let micro = sans(12, .medium, .caption)
     static let code = mono(13.5, .callout)
     static let command = mono(13, .footnote)
-    static let h1 = sans(22, .medium, .title2)
-    static let h2 = sans(19, .medium, .title3)
-    static let h3 = sans(17, .medium, .headline)
 }
 
-/// Spacing: the Mac's `INSET` and the turn rhythm (24 between turns, 16 inside one).
+/// Spacing: the Mac's `INSET` and the transcript's rhythm (16 between its pieces).
 enum Space {
     static let inset: CGFloat = 8
-    static let turn: CGFloat = 24
     static let item: CGFloat = 16
     static let row: CGFloat = 44
     static let column: CGFloat = 16

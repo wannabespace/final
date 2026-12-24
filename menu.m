@@ -124,7 +124,7 @@ static NSMenu *key_menu(NSString *title) {
     NSMenu *bar = NSApp.mainMenu;
     for (NSMenuItem *top in bar.itemArray) if ([top.title isEqualToString:title] && top.submenu) return top.submenu;
     NSInteger at = bar.numberOfItems;
-    NSString *after = [title isEqualToString:@"File"] ? nil : [title isEqualToString:@"Go"] ? @"View" : nil;
+    NSString *after = [title isEqualToString:@"Go"] ? @"View" : nil;
     NSString *before = [title isEqualToString:@"Chat"] ? @"Window" : [title isEqualToString:@"Edit"] ? @"View" : [title isEqualToString:@"View"] ? @"Window" : nil;
     if ([title isEqualToString:@"File"]) at = 1;
     for (NSInteger i = 0; i < bar.numberOfItems; i++) {
@@ -157,16 +157,11 @@ void final_menu_keys(const uint8_t *spec, uint64_t len) {
             NSArray *f = [lines[i] componentsSeparatedByString:@"\t"];
             if (f.count < 6) continue;
             NSMenu *menu = key_menu(f[0]);
-            // The app's items after macOS's own in a menu that has them, behind a separator.
-            if (![opened containsObject:f[0]]) {
-                [opened addObject:f[0]];
-                if (menu.numberOfItems > 0) {
-                    NSMenuItem *sep = [NSMenuItem separatorItem];
-                    sep.tag = -77;
-                    [menu addItem:sep];
-                }
-            }
-            if ([f[5] isEqualToString:@"1"] && menu.numberOfItems > 0) {
+            // The app's items after macOS's own in a menu that has them, behind a separator, and one
+            // before an item that asks for it.
+            BOOL first = ![opened containsObject:f[0]];
+            [opened addObject:f[0]];
+            if ((first || [f[5] isEqualToString:@"1"]) && menu.numberOfItems > 0) {
                 NSMenuItem *sep = [NSMenuItem separatorItem];
                 sep.tag = -77;
                 [menu addItem:sep];

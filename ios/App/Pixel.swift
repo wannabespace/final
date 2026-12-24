@@ -2,13 +2,12 @@ import SwiftUI
 import FinalKit
 
 // Final's drawing primitives (pixel.blood over lib/dither.blood), ported once: one grid of
-// whole-point cells, notched corners, dithered fades, shadows, fields and gauges, and marks drawn
+// whole-point cells, notched corners, dithered fades, fields and gauges, and marks drawn
 // from small bitmaps. Every surface takes the style from these, never from a hand-drawn rect.
 
 /// One cell of the grid: 1pt (three device pixels on an iPhone). Decorative fields use 2pt.
 let CELL: CGFloat = 1
 let FIELD: CGFloat = 2
-let SHADOW_H: CGFloat = 6
 
 /// Ordered dithering on a 4 by 4 Bayer tile: 17 levels.
 enum Dither {
@@ -47,36 +46,9 @@ enum Dither {
 struct DitherBox: View {
     var level: Double
     var ink: Color
-    var cell: CGFloat = CELL
     var body: some View {
-        Canvas { ctx, size in ctx.fill(Dither.path(CGRect(origin: .zero, size: size), cell: cell) { _, _ in level }, with: .color(ink)) }
+        Canvas { ctx, size in ctx.fill(Dither.path(CGRect(origin: .zero, size: size), cell: CELL) { _, _ in level }, with: .color(ink)) }
             .accessibilityHidden(true)
-    }
-}
-
-/// A box whose level runs from `top` at its first row to `bottom` at its last: a scroll edge's
-/// fade, a shadow's falloff.
-struct DitherRamp: View {
-    var top: Double
-    var bottom: Double
-    var ink: Color
-    var cell: CGFloat = FIELD
-    var body: some View {
-        Canvas { ctx, size in
-            let rows = max(1, Int((size.height / cell).rounded()))
-            ctx.fill(Dither.path(CGRect(origin: .zero, size: size), cell: cell) { r, _ in rows <= 1 ? top : top + (bottom - top) * (Double(r) + 0.5) / Double(rows) }, with: .color(ink))
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-/// The hard pixel shadow under what floats: three rows of field cells from a checkerboard to a
-/// sparse dot, inset a notch at each end.
-struct DitherShadow: View {
-    var body: some View {
-        DitherRamp(top: 0.5, bottom: 0.125, ink: Ink.shadow)
-            .padding(.horizontal, 2)
-            .frame(height: SHADOW_H)
     }
 }
 
@@ -161,31 +133,42 @@ enum Glyph {
     }
 }
 
-/// A mark by its SF Symbol's name: Final's bitmap of it where it has one, else the symbol. At
-/// `level` under 1 its cells are dithered (a disabled mark). `scale` points a cell.
+/// A mark by its SF Symbol's name: Final's bitmap of it where it has one, else the symbol.
+/// `scale` points a cell.
 struct Mark: View {
     var symbol: String
     var ink: Color = Ink.muted
     var scale: CGFloat = 1
-    var level: Double = 1
     var side: CGFloat? = nil
 
     var body: some View {
         if let bits = Glyph.of(symbol) {
-            let (c, r) = Glyph.size(bits)
-            Canvas { ctx, size in
-                let ox = ((size.width - CGFloat(c) * scale) / 2).rounded(.down), oy = ((size.height - CGFloat(r) * scale) / 2).rounded(.down)
-                var p = Path()
-                for y in 0..<r { for x in 0..<c where Glyph.lit(bits, x, y) && Dither.on(level, x, y) { p.addRect(CGRect(x: ox + CGFloat(x) * scale, y: oy + CGFloat(y) * scale, width: scale, height: scale)) } }
-                ctx.fill(p, with: .color(ink))
-            }
-            .frame(width: side ?? CGFloat(c) * scale, height: side ?? CGFloat(r) * scale)
-            .accessibilityHidden(true)
+            BitmapView(bits: bits, ink: ink, scale: scale, side: side).accessibilityHidden(true)
         } else {
             Image(systemName: symbol).font(.system(size: 13 * scale, weight: .medium)).foregroundStyle(ink)
                 .frame(width: side, height: side)
                 .accessibilityHidden(true)
         }
+    }
+}
+
+/// A raw bitmap at `scale` points a cell, centered on whole points in a box `side` points square.
+struct BitmapView: View {
+    var bits: String
+    var ink: Color
+    var scale: CGFloat = 1
+    var level: Double = 1
+    var side: CGFloat? = nil
+
+    var body: some View {
+        let (c, r) = Glyph.size(bits)
+        Canvas { ctx, size in
+            let ox = ((size.width - CGFloat(c) * scale) / 2).rounded(.down), oy = ((size.height - CGFloat(r) * scale) / 2).rounded(.down)
+            var p = Path()
+            for y in 0..<r { for x in 0..<c where Glyph.lit(bits, x, y) && Dither.on(level, x, y) { p.addRect(CGRect(x: ox + CGFloat(x) * scale, y: oy + CGFloat(y) * scale, width: scale, height: scale)) } }
+            ctx.fill(p, with: .color(ink))
+        }
+        .frame(width: side ?? CGFloat(c) * scale, height: side ?? CGFloat(r) * scale)
     }
 }
 
@@ -242,21 +225,6 @@ struct Spinner: View {
         }
         .frame(width: side, height: side)
         .accessibilityLabel("Working")
-    }
-}
-
-/// The working band: a ramp from `faint` to nothing marching a field cell every 100 ms.
-struct WorkingBand: View {
-    @Environment(\.accessibilityReduceMotion) private var still
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.1)) { t in
-            let step = still ? 0 : Int(t.date.timeIntervalSinceReferenceDate * 10)
-            Canvas { ctx, size in
-                ctx.fill(Dither.path(CGRect(origin: .zero, size: size), cell: FIELD) { _, k in 1 - Double((k + 12 * 64 - step % (12 * 64)) % 12) / 12 }, with: .color(Ink.faint))
-            }
-        }
-        .frame(height: FIELD * 2)
-        .accessibilityHidden(true)
     }
 }
 

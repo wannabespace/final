@@ -45,11 +45,8 @@ struct ModelPicker: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(Ink.body)
+            .sheetPage("Model") { dismiss() }
             .searchable(text: $find, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a model")
-            .navigationTitle("Model")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
     }
@@ -63,8 +60,7 @@ struct ModelPicker: View {
 
     private func take(_ pick: String) {
         if project.chat(id)?.items.isEmpty == false { project.pick(id, pick) } else { model.picks[key] = pick }
-        Kept.lastModel = pick
-        Kept.recentModels = [pick] + Kept.recentModels.filter { $0 != pick }
+        Kept.use(pick)
         dismiss()
     }
 }
@@ -129,10 +125,7 @@ struct PlacePicker: View {
                 if loading { HStack { Spinner(); Text("Looking…").font(Face.secondary).foregroundStyle(Ink.muted) }.listRowBackground(Color.clear) }
             }
             .scrollContentBackground(.hidden)
-            .background(Ink.body)
-            .navigationTitle("Place")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .sheetPage("Place") { dismiss() }
             .task { await scan() }
         }
         .presentationDetents([.medium, .large])
@@ -201,10 +194,7 @@ struct ChangesView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Ink.body)
-            .navigationTitle("Changes")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .sheetPage("Changes") { dismiss() }
             .refreshable { await load() }
             .task { await load() }
         }
@@ -281,10 +271,7 @@ struct MeterSheet: View {
                     .padding(Space.column)
                 }
             }
-            .background(Ink.body)
-            .navigationTitle("Context")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .sheetPage("Context") { dismiss() }
         }
         .presentationDetents([.medium, .large])
     }

@@ -180,10 +180,7 @@ struct Composer: View {
         let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let images = draft.images
         let p = pick
-        if !p.isEmpty {
-            Kept.lastModel = p
-            Kept.recentModels = [p] + Kept.recentModels.filter { $0 != p }
-        }
+        if !p.isEmpty { Kept.use(p) }
         model.askToNotify()
         draft = Kept.Draft()
         Kept.setDraft(key, draft)
