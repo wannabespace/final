@@ -70,7 +70,7 @@ priv fn keys(mut v: ui.View<Msg>, a: App) {
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Unmention)
     } else {
         if a.composing && !list { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Send) }
-        v.key(ui.KeyIn.Escape, ui.Mods {}, if list || a.weighing || a.peek is .Some(_) { Msg.CloseModels } else if a.in_search { Msg.Unfind } else if a.review_shown() { Msg.ToggleChanges } else { Msg.Stop })
+        v.key(ui.KeyIn.Escape, ui.Mods {}, if list || a.weighing || a.peek is .Some(_) { Msg.CloseModels } else if a.voice.live() { Msg.Unlisten } else if a.in_search { Msg.Unfind } else if a.review_shown() { Msg.ToggleChanges } else { Msg.Stop })
     }
     if a.in_search && !a.choosing && !a.search.trim().is_empty() {
         // Enter opens the first chat found.
@@ -98,6 +98,7 @@ priv fn keys(mut v: ui.View<Msg>, a: App) {
     v.key(ui.KeyIn.Char { ch: '[' }, cmd, Msg.Step { up: true })
     v.key(ui.KeyIn.Char { ch: ']' }, cmd, Msg.Step { up: false })
     v.key(ui.KeyIn.Down, cmd, Msg.Jump)
+    v.key(ui.KeyIn.Space, ui.Mods { cmd: true, shift: true }, Msg.Listen)
     // ⌘V pastes into the draft (an image attaches), focused or not; the search field keeps its own.
     if !a.clip_text { v.key(ui.KeyIn.Char { ch: 'v' }, cmd, Msg.Paste) } else if !a.in_search && !a.in_rename { v.key(ui.KeyIn.Char { ch: 'v' }, cmd, Msg.PasteText) }
 }
@@ -2236,6 +2237,7 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, l: EditLayout, at: Center
         jobs(mut v, s, room, t)
         queued(mut v, a, s, room, t)
         paste_card(mut v, a, s, room, t)
+        voice_card(mut v, a, room, t)
         v.col("composer", ui.Box { style: box, w: .Fill, gap: 6.0 }) { mut v =>
             notch_marks(mut v, t.body, t.hairline)
             // The editor's lines wrap to the box's inside: the column less its padding and the box's.
@@ -2269,10 +2271,15 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, l: EditLayout, at: Center
             // Unseen until what they say is known (`App.ready`), so the place chip does not grow
             // and push the model chip aside a moment after the window opens.
             let known = v.style(ui.Style { opacity: if a.ready { 1.0 } else { 0.0 } })
-            let model = ellipsize(mut v, a.model_name(a.current), ui.Font.sized(TEXT_SM, SANS), MODEL_CHIP_W)
-            // What the chips and Send leave the meter.
+            // What the chips and Send leave the meter; in a narrow window the model's name is cut to
+            // what is left rather than run under the microphone and Send.
             let place = place_word(a, s)
-            let chips = ATTACH_W + 4.0 + (if place.is_empty() { 0.0 } else { chip_width(mut v, ellipsize(mut v, place, ui.Font.sized(TEXT_SM, SANS), PLACE_CHIP_W), true) + 4.0 }) + chip_width(mut v, model, true) + 4.0 + changes_width(mut v, a) + 12.0 + 28.0 + 4.0
+            let fixed = ATTACH_W + 4.0 + (if place.is_empty() { 0.0 } else { chip_width(mut v, ellipsize(mut v, place, ui.Font.sized(TEXT_SM, SANS), PLACE_CHIP_W), true) + 4.0 }) + 4.0 + changes_width(mut v, a) + 12.0 + ATTACH_W + SPACE_2 + 28.0 + 4.0
+            let named = std.f32.max(0.0, width - fixed - chip_width(mut v, "", true))
+            let model = ellipsize(mut v, a.model_name(a.current), ui.Font.sized(TEXT_SM, SANS), std.f32.min(MODEL_CHIP_W, named))
+            let chips = fixed + chip_width(mut v, model, true)
+            // Listening, the microphone's waveform takes the meter's room, as many bars as fit.
+            let bars = if a.voice.live() { wave_fit(width - chips) } else { 0 }
             v.row("tools", ui.Box { style: known, w: .Fill, gap: SPACE_2, align: .Center }) { mut v =>
                 attach_chip(mut v, t)
                 place_chip(mut v, a, s, false, t)
@@ -2282,7 +2289,8 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, l: EditLayout, at: Center
                 // Last of the chips, so a count that changes as the agent works moves nothing.
                 changes_mark(mut v, a, t)
                 v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-                meter(mut v, a, s, width - chips, t)
+                if a.voice.live() { ears(mut v, a, agent, width - chips - mic_width(bars) + ATTACH_W, t) } else { meter(mut v, a, s, width - chips, t) }
+                mic_chip(mut v, a, bars, t)
                 // It turns into what it does next: Send into Stop as a message goes, and back.
                 let mark = send_mark(s)
                 let (k, from) = a.beat("send") ?? (MORPH_STEPS, "")
@@ -2311,6 +2319,7 @@ pub const COMPOSER_FOOT: f32 = 14.0
 pub fn draft_hint(a: App, s: Chat, agent: Agent) -> str {
     let who = if agent == Agent.Claude { "Claude" } else { agent.title() }
     if a.making_tree { return "Making a worktree…" }
+    if a.voice.live() { return "Listening… Esc lets it go" }
     if s.busy { return "$who reads this at its next step · Esc stops it" }
     if s.items.is_empty() { return "Ask $who to build, fix or explain anything · @ adds a file" }
     "Reply to $who"
@@ -2390,6 +2399,66 @@ pub fn meter_totals(rest: str) -> Vec<str> {
 
 /// The attach chip's side.
 pub const ATTACH_W: f32 = H_CONTROL
+
+/// The microphone (⇧⌘Space), after the meter: a click listens into the draft and another keeps
+/// what was heard; Escape lets it go. While it listens it holds the waveform of what it hears and
+/// stays filled, as a chip whose list is open does; while its last words come it waits.
+priv fn mic_chip(mut v: ui.View<Msg>, a: App, bars: u64, t: Theme) {
+    let on = a.voice.live()
+    let box = v.style(ui.Style { bg: if on { .Some(t.selected) } else { .None }, hover_bg: .Some(if on { t.selected } else { t.accent }), pressed_bg: .Some(t.selected), pad: ui.Insets { left: if on { MIC_PAD } else { 0.0 } } })
+    let waved = bars > 0
+    let box = if waved { box } else { v.style(ui.Style { bg: if on { .Some(t.selected) } else { .None }, hover_bg: .Some(if on { t.selected } else { t.accent }), pressed_bg: .Some(t.selected) }) }
+    v.row("mic", ui.Box { style: box, w: .Fixed { pt: mic_width(bars) }, h: .Fixed { pt: ATTACH_W }, gap: SPACE_3, align: .Center, justify: if waved { .Start } else { .Center } }) { mut v =>
+        notch_marks(mut v, t.input, ui.Color.clear())
+        if a.voice.state != Hearing.Finishing { v.on_click(Msg.Listen) }
+        v.describe(0u8, if on { "Stop dictating" } else { "Dictate" })
+        if waved { wave(mut v, "wave", a.voice.bars, bars, WAVE_ROWS, t.fg, t.still) }
+        press_glyph(mut v, "icon", "mic", MIC_GLYPH_W, 12.0, 1u8, if on { t.fg } else { t.muted }, t.fg)
+    }
+}
+
+/// The microphone's width: its glyph's square, and while it listens a waveform of `bars` before it.
+pub fn mic_width(bars: u64) -> f32 { if bars > 0 { MIC_PAD + (bars * 2 - 1).to_f32() * FIELD_CELL + SPACE_3 + MIC_GLYPH_W + MIC_PAD } else { ATTACH_W } }
+
+/// How many of the waveform's bars fit in `room` beside the microphone's square: all of them, or
+/// as many as fit, or none under a handful (the filled square says it listens on its own).
+pub fn wave_fit(room: f32) -> u64 {
+    let spare = room - (mic_width(1) - ATTACH_W) + FIELD_CELL * 2.0
+    if spare < FIELD_CELL * 2.0 * 6.0 { return 0 }
+    std.num.min(WAVE_BARS, std.f32.floor(spare / (FIELD_CELL * 2.0)).to_f64().to_u64())
+}
+/// The microphone chip's padding at its ends while it holds the waveform, and its glyph's box.
+pub const MIC_PAD: f32 = SPACE_4
+pub const MIC_GLYPH_W: f32 = 14.0
+
+/// While the microphone is on, in the meter's room before it: whose ears hear the chat (by its
+/// agent), or that macOS is asking for the microphone, or that the last words are coming.
+priv fn ears(mut v: ui.View<Msg>, a: App, agent: Agent, room: f32, t: Theme) {
+    let said = if a.voice.state == Hearing.Asking { "Asking for the microphone…" } else if a.voice.state == Hearing.Finishing { "Transcribing…" } else { agent.ears().title() }
+    let font = ui.Font.sized(TEXT_XS, SANS)
+    let said = ellipsize(mut v, said, font, std.f32.max(0.0, room - SPACE_8))
+    // A whole number of points wide, so the microphone after it stays on the grid.
+    let face = ink(mut v, TEXT_XS, SANS, t.muted)
+    v.row("ears", ui.Box { w: .Fixed { pt: std.f32.ceil(v.measure_text(said, font)) + SPACE_2 } }) { mut v => v.text("said", said, face) }
+}
+
+/// Why the microphone cannot listen, above the composer, with what may help: System Settings for
+/// a denial, Try Again otherwise, and a dismiss.
+priv fn voice_card(mut v: ui.View<Msg>, a: App, room: f32, t: Theme) {
+    let up = a.voice.failed()
+    v.col("voice", ui.Box { style: drawer(mut v), w: .Fill, h: .Fixed { pt: if up { ALERT_BAR_H + SPACE_4 } else { 0.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if up {
+            let denied = a.voice.state == Hearing.Denied
+            let fix = if denied { "Open Settings" } else { "Try Again" }
+            let actions = button_width(mut v, "gear", fix, .Sm) + SPACE_3 + H_ICON_SM
+            alert_bar(mut v, "card", if a.voice.state == Hearing.Failed { .Destructive } else { .Default }, a.voice.trouble(), room - 2.0 - 16.0 - 10.0 * 3.0 - actions, t) { mut v =>
+                if denied { button(mut v, "settings", "gear", fix, .Outline, .Sm, .Some(Msg.MicSettings), t) } else { button(mut v, "again", "arrow.clockwise", fix, .Outline, .Sm, .Some(Msg.Listen), t) }
+                button(mut v, "close", "xmark", "Dismiss", .Ghost, .IconSm, .Some(Msg.Unlisten), t)
+            }
+        }
+    }
+}
 
 /// The composer's first control, a plus that picks files to attach as a drop does: images
 /// attach, any other file goes in as its path. Notched and filled as the chips are.

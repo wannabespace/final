@@ -182,6 +182,110 @@ test "the meter sits in the composer's toolbar: the totals, the context, its gau
     assert scene.rect_of(ui.key("root").child("panes").child("main").child("card").child("bottom").child("meter")) is .None
 }
 
+test "listening, the microphone holds the waveform before Send, the words heard in the hint's ink" {
+    let a = sample_app()
+    a.chats[1].draft.set("Fix")
+    a.listen()
+    let _ = a.hear(Hearing.Listening, 0.8, "the build")
+    let tools = composer_id().child("tools")
+    for width in [720.0f32, 1180.0, 1503.0] {
+        let (scene, fb) = drawn(a, width)
+        if width > 1000.0 { assert scene.rect_of(tools.child("mic").child("wave")) is .Some(_) }
+        let model = scene.rect_of(tools.child("model")) ?? { assert false; return }
+        let mic = scene.rect_of(tools.child("mic")) ?? { assert false; return }
+        let send = scene.rect_of(tools.child("send")) ?? { assert false; return }
+        let ears = scene.rect_of(tools.child("ears")) ?? { assert false; return }
+        assert scene.rect_of(tools.child("meter")) is .None
+        assert model.x + model.w <= ears.x && ears.x + ears.w <= mic.x && mic.x + mic.w <= send.x
+        assert mic.x == std.f32.floor(mic.x) && mic.y == std.f32.floor(mic.y) && mic.w >= ATTACH_W
+        let bytes = scene.slab.v.decl.bytes
+        for r in fb.runs { assert r.face >= SANS || std.text.from_utf8_lossy(bytes[r.byte_off.to_u64()..r.byte_off.to_u64() + r.byte_len.to_u64()]) == "⌘N" }
+        assert shows_text(scene, " the build") && shows_text(scene, "Fix")
+    }
+    // With Reduce Motion the waveform is a gauge of the level now.
+    a.still = true
+    let (scene, _) = drawn(a, 1180.0)
+    assert scene.rect_of(tools.child("mic").child("wave").child("gauge")) is .Some(_)
+    a.still = false
+    // At rest it is a square like the plus, and the meter is back.
+    a.unlisten()
+    let (scene, _) = drawn(a, 1180.0)
+    assert (scene.rect_of(tools.child("mic")) ?? { assert false; return }).w == ATTACH_W && scene.rect_of(tools.child("meter")) is .Some(_)
+}
+
+test "dictating into an empty chat's centred composer leaves it where it is, and Send takes the words" {
+    let a = App.new("/Users/x/proj", "s")
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    settle(mut scene, mut sh, a)
+    let centred = scene.rect_of(composer_id()) ?? { assert false; return }
+    a.listen()
+    let _ = a.hear(Hearing.Listening, 0.7, "run the tests")
+    scene.invalidate()
+    settle(mut scene, mut sh, a)
+    let listening = scene.rect_of(composer_id()) ?? { assert false; return }
+    assert listening.y == centred.y && listening.h == centred.h
+    assert scene.rect_of(composer_id().child("tools").child("mic").child("wave")) is .Some(_)
+    // Send keeps the words as typed, lets the microphone go, and the message leaves as a message does.
+    let _ = on(mut a, Msg.Send, ui.Cmds.new())
+    assert !a.voice.live() && a.voice.ask == "cancel" && a.chats[a.current].draft.text.is_empty()
+    assert a.outbox.len() == 1 && a.outbox[0].contains("run the tests")
+}
+
+test "a microphone it cannot use says what to do over the composer" {
+    let a = sample_app()
+    let card = ui.key("root").child("panes").child("main").child("card").child("bottom").child("voice").child("card")
+    for (state, why, fix) in [(Hearing.Denied, "microphone", "Open Settings"), (Hearing.NoInput, "", "Try Again"), (Hearing.Failed, "The recognizer stopped.", "Try Again")] {
+        a.voice = Voice { state, why: why.clone() }
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        settle(mut scene, mut sh, a)
+        assert scene.rect_of(card) is .Some(_)
+        assert shows_text(scene, fix)
+        // In full, or cut short at the card's room.
+        let fb = ui.engine.FrameBuffers.new()
+        fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+        ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, ui.tokens.Theme.Dark, mut fb)
+        let said = false
+        for r in fb.runs {
+            let off = r.byte_off.to_u64()
+            let t = std.text.from_utf8_lossy(scene.slab.v.decl.bytes[off..off + r.byte_len.to_u64()])
+            if t.len() > 12 && a.voice.trouble().starts_with(t.replace("…", "")) { said = true }
+        }
+        assert said
+    }
+}
+
+test "the waveform takes as many bars as its room holds, and none in a narrow one" {
+    assert wave_fit(1000.0) == WAVE_BARS && wave_fit(0.0) == 0 && wave_fit(-40.0) == 0
+    let n = wave_fit(40.0)
+    assert n > 0 && n < WAVE_BARS && mic_width(n) - ATTACH_W <= 40.0
+    assert mic_width(0) == ATTACH_W && mic_width(WAVE_BARS) == 34.0 + 4.0 * WAVE_BARS.to_f32()
+}
+
+test "a narrow window cuts the model's name and keeps the chips clear of the microphone and Send" {
+    let a = sample_app()
+    a.chats[1].pick = "claude-some-very-long-model-name-from-a-provider-20261231-preview[1m]"
+    a.repo = "/Users/x/proj"
+    a.born = true
+    a.branch = "feature/a-rather-long-branch-name"
+    a.changes = "3 files +12 −4"
+    let tools = composer_id().child("tools")
+    for width in [640.0f32, 720.0, 900.0] {
+        for listening in [false, true] {
+            if listening { a.listen() } else { a.unlisten() }
+            let (scene, _) = drawn(a, width)
+            let model = scene.rect_of(tools.child("model")) ?? { assert false; return }
+            let mic = scene.rect_of(tools.child("mic")) ?? { assert false; return }
+            let send = scene.rect_of(tools.child("send")) ?? { assert false; return }
+            let box = scene.rect_of(composer_id()) ?? { assert false; return }
+            let place = scene.rect_of(tools.child("place")) ?? { assert false; return }
+            assert place.x + place.w <= model.x
+            assert model.x + model.w <= mic.x && mic.x + mic.w <= send.x && send.x + send.w <= box.x + box.w
+        }
+    }
+}
+
 test "in the narrowest window the meter gives way, the gauge last, and never pushes Send" {
     let a = sample_app()
     a.chats[1].pick = "claude-some-very-long-model-name-from-a-provider-20261231-preview[1m]"

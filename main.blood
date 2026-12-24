@@ -19,6 +19,11 @@ pub enum Msg {
     Paste,
     /// The composer's plus: the Mac's Open panel picks files to attach, as a drop would.
     Attach,
+    /// The composer's microphone (⇧⌘Space): listens into the draft, or stops and keeps what was
+    /// heard; Escape lets the words go (and dismisses a failure); System Settings for a denial.
+    Listen,
+    Unlisten,
+    MicSettings,
     Unattach { ix: u64 },
     ToggleSidebar,
     Resize { kind: ui.DragKind, dx: f32 },
@@ -162,7 +167,7 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     a.beats = a.beats.filter(|b| b.key != "hello")
     // Whatever opens a chat, brings in a paste or takes the button it was pressed on away leaves
     // the composer ready to type in.
-    let focus = msg is Msg.Quote { .. } | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.Attach | Msg.SendNow | Msg.CycleModel { .. } | Msg.CycleLevel { .. } | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.ToggleChanges | Msg.PickChange { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Unarchive { .. } | Msg.RenameDone { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
+    let focus = msg is Msg.Quote { .. } | Msg.Listen | Msg.Unlisten | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.Attach | Msg.SendNow | Msg.CycleModel { .. } | Msg.CycleLevel { .. } | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.ToggleChanges | Msg.PickChange { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Unarchive { .. } | Msg.RenameDone { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
     if focus {
         cmds.focus(draft_id())
         a.finding = false
@@ -183,6 +188,8 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.CloseModels { a.peek = .None }
     // Stepping through what was sent starts over from any other chat, or once it is sent.
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.Continue { a.recall = 0 }
+    // Doing anything else to the draft keeps the words heard so far, as typed, and the microphone lets go.
+    if msg is Msg.Edit { .. } | Msg.Draft { .. } | Msg.Send | Msg.SendNow | Msg.Paste | Msg.PasteText | Msg.Attach | Msg.Unpaste { .. } | Msg.Quote { .. } | Msg.Mention { .. } | Msg.Recall { .. } | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.Continue { a.keep_heard() }
     // A new mention starts with its first row.
     let mention = a.mention()
     let typed = msg is Msg.Edit { .. } | Msg.Draft { .. }
@@ -208,6 +215,9 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.Select { ix } => a.select(ix),
         Msg.Paste => a.pasting = true,
         Msg.Attach => a.attaching = true,
+        Msg.Listen => a.listen(),
+        Msg.Unlisten => a.unlisten(),
+        Msg.MicSettings => a.url = .Some(MIC_SETTINGS),
         Msg.Unattach { ix } => a.unattach(ix),
         Msg.ToggleSidebar => a.sidebar_open = !a.sidebar_open,
         Msg.Resize { kind, dx } => match kind {
@@ -1341,6 +1351,9 @@ extern service Menu {
     fn post_key(shift: i32) = "final_menu_post_key"
 }
 
+/// System Settings' Microphone pane, where a denial is undone.
+pub const MIC_SETTINGS: str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+
 /// Preference slots kept by `menu.m`.
 pub const PREF_SIDEBAR_W: i32 = 1
 pub const PREF_SIDEBAR_CLOSED: i32 = 2
@@ -1655,7 +1668,7 @@ priv fn copy_text(host: u64, text: str) needs { ui.WindowHost } {
     let _ = ui.WindowHost.clipboard_write(host, b.view_of())
 }
 
-priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, Mic } {
     std.sys.Process.ignore_sigpipe()
     let l = Link {}
     let far = Vec.new_linear<std.sys.IoChild>()
@@ -1682,6 +1695,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let looked: i64 = 0
     let joined = joined_at()
     let ticked: i64 = 0
+    let voiced: i64 = 0
     let scanned: i64 = 0
     let menu = false
     let window = false
@@ -1894,6 +1908,12 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             ticked = now
             r.invalidate(Win.Main)
         }
+        // The microphone: what the window asked of it, then what it hears, 25 times a second
+        // while it listens and never otherwise.
+        if (a.voice.live() || !a.voice.ask.is_empty()) && now - voiced >= VOICE_TICK {
+            voiced = now
+            if a.voice_turn() { r.invalidate(Win.Main) }
+        }
         // The micro-interactions a change calls for, and a frame whenever one's step moves.
         if a.notice(now) { r.invalidate(Win.Main) }
         // The strip, and the gap under it, drag across the window but for the sidebar's toggle.
@@ -2083,6 +2103,20 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line.starts_with("showpaste ") { Msg.ShowPaste { ix: line[10..line.len()].parse_u64() ?? continue } }
             else if line.starts_with("unpaste ") { Msg.Unpaste { ix: line[8..line.len()].parse_u64() ?? continue } }
             else if line == "stop" { Msg.Stop }
+            // The microphone as its button presses it (`voice`), a sound file played in as if it
+            // were the microphone (`voice <path>`), and its failures (`voicefail denied|speech|nodevice|<why>`).
+            else if line == "voice" { Msg.Listen }
+            else if line.starts_with("voice ") {
+                a.listen_to(line[6..line.len()].clone())
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("voicefail ") {
+                let why = line[10..line.len()].clone()
+                a.voice = Voice { ask: "cancel", state: if why == "nodevice" { Hearing.NoInput } else if why == "denied" || why == "speech" { Hearing.Denied } else { Hearing.Failed }, why: if why == "denied" { "microphone" } else { why } }
+                r.invalidate(Win.Main)
+                continue
+            }
             else if line == "retry" { Msg.Retry }
             // A one-time set piece or a micro-interaction played again, to review it: `replay hello`, `replay dawn`.
             else if line.starts_with("replay ") {
@@ -2279,7 +2313,7 @@ pub fn main() -> u8 {
             return 0
         }
     }
-    provide { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, Mic } {
         let a = App.new(folder(), "${std.time.wall_ns()}")
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
