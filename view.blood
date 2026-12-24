@@ -41,7 +41,9 @@ priv fn draw(_id: Win, a: App, mut v: ui.View<Msg>) {
         v.row("panes", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if a.sidebar_open { sidebar(mut v, a, t) }
             chat(mut v, a, s, t)
+            review_room(mut v, a, t)
         }
+        if a.review_shown() { review(mut v, a, t) }
         if a.sidebar_open { resizer(mut v, a) }
     }
 }
@@ -58,7 +60,7 @@ priv fn keys(mut v: ui.View<Msg>, a: App) {
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Unmention)
     } else {
         if a.composing && !list { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Send) }
-        v.key(ui.KeyIn.Escape, ui.Mods {}, if list || a.weighing || a.peek is .Some(_) { Msg.CloseModels } else if a.in_search { Msg.Unfind } else { Msg.Stop })
+        v.key(ui.KeyIn.Escape, ui.Mods {}, if list || a.weighing || a.peek is .Some(_) { Msg.CloseModels } else if a.in_search { Msg.Unfind } else if a.review_shown() { Msg.ToggleChanges } else { Msg.Stop })
     }
     if a.in_search && !a.choosing && !a.search.trim().is_empty() {
         // Enter opens the first chat found.
@@ -90,6 +92,7 @@ priv fn keys(mut v: ui.View<Msg>, a: App) {
     v.key(ui.KeyIn.Char { ch: 'n' }, cmd, Msg.NewChat)
     v.key(ui.KeyIn.Char { ch: 'b' }, cmd, Msg.ToggleSidebar)
     v.key(ui.KeyIn.Char { ch: 'k' }, cmd, Msg.Find)
+    v.key(ui.KeyIn.Char { ch: 'd' }, cmd, Msg.ToggleChanges)
     v.key(ui.KeyIn.Char { ch: '[' }, cmd, Msg.Step { up: true })
     v.key(ui.KeyIn.Char { ch: ']' }, cmd, Msg.Step { up: false })
     v.key(ui.KeyIn.Down, cmd, Msg.Jump)
@@ -465,8 +468,15 @@ priv fn resizer(mut v: ui.View<Msg>, a: App) {
 }
 
 /// The main pane's width: the window less the chat list and the card's insets.
-priv fn main_width(mut v: ui.View<Msg>, a: App) -> f32 {
+priv fn pane_width(mut v: ui.View<Msg>, a: App) -> f32 {
     v.width() - (if a.sidebar_open { a.sidebar_w } else { INSET }) - INSET
+}
+
+/// The chat card's width: the main pane less the Changes view beside it and the gap between.
+priv fn main_width(mut v: ui.View<Msg>, a: App) -> f32 {
+    let pane = pane_width(mut v, a)
+    let side = if a.review_shown() { review_width(pane) } else { 0.0 }
+    if side > 0.0 { pane - side - INSET } else { pane }
 }
 
 /// The main pane: the chat inset as a rounded card, under the toggle's strip when the list is closed.
@@ -1220,7 +1230,6 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
     let disabled = (!s.busy && nothing) || a.making_tree
     let button = v.style(ui.Style { bg: .Some(t.button), hover_bg: .Some(t.button_hover), radius: RADIUS_LG, opacity: if disabled { 0.5 } else { 1.0 } })
     let glyph = v.style(ui.Style { color: .Some(t.button_fg) })
-    let meter = ink(mut v, TEXT_XS, SANS_TABULAR, t.muted)
     let fresh = s.items.is_empty() && !s.busy
     // The inside of a card over the composer: the column less its sides, the card's padding and outline.
     let room = std.f32.min(COLUMN_W, main_width(mut v, a)) - COMPOSER_SIDE * 2.0 - 12.0 - 6.0 - HAIRLINE * 2.0
@@ -1279,7 +1288,17 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
         let rest = if whole.is_empty() || room - head_w < 60.0 { "" } else { ellipsize(mut v, whole, small, room - head_w) }
         let used = if line.is_empty() { 0.0 } else { head_w + v.measure_text(rest, small) + 24.0 }
         v.row("meter", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets { left: 8.0, top: 8.0, right: 8.0 } }) { mut v =>
-            v.text("folder", ellipsize(mut v, if a.far.is_empty() || a.far_failed { short_path(s.cwd) } else { a.far.clone() }, ui.Font.sized(TEXT_XS, SANS_TABULAR), room - used), meter)
+            // A folder on this Mac opens in Finder.
+            let here = a.far.is_empty() && remote_of(s.cwd) is .None
+            let folder = v.style(ui.Style { font: ui.Font.sized(TEXT_XS, SANS_TABULAR), color: .Some(t.muted), hover_color: .Some(if here { t.fg } else { t.muted }), inherit_hover: true })
+            let place = ellipsize(mut v, if a.far.is_empty() || a.far_failed { short_path(s.cwd) } else { a.far.clone() }, ui.Font.sized(TEXT_XS, SANS_TABULAR), room - used)
+            v.row("folder", ui.Box { w: .Hug }) { mut v =>
+                if here {
+                    v.on_click(Msg.OpenFile { path: s.cwd.clone() })
+                    v.describe(0u8, "Show in Finder")
+                }
+                v.text("path", place, folder)
+            }
             v.row("gap", ui.Box { w: .Fill }) { mut _v => }
             // A click on the meter shows what fills the context.
             if !line.is_empty() {
@@ -1344,14 +1363,16 @@ priv fn place_symbol(a: App) -> str {
 }
 
 /// Where the chat works, first in the toolbar: a list to pick from in a new chat in a
-/// repository's top folder, read-only once the chat has started (its branch and changes);
-/// none outside a repository. A `ghost` lays it out unseen, for a list that lines up after it.
+/// repository's top folder; once the chat has started (or outside a repository's top) its
+/// branch and changes, which open the Changes view; a plain label on another machine; none
+/// outside a repository. A `ghost` lays it out unseen, for a list that lines up after it.
 priv fn place_chip(mut v: ui.View<Msg>, a: App, s: Chat, ghost: bool, t: Theme) {
     let fresh = s.items.is_empty() && !s.busy
     let picks = fresh && !a.repo.is_empty()
     if !picks && s.branch().is_empty() && a.branch.is_empty() { return }
     let label = ellipsize(mut v, a.place_label(), ui.Font.sized(TEXT_SM, SANS), PLACE_CHIP_W)
-    chip(mut v, "place", place_symbol(a), label, if picks { .Some(a.placing && !ghost) } else { .None }, if picks && !ghost { .Some(Msg.TogglePlaces) } else { .None }, t)
+    let msg: Option<Msg> = if ghost { .None } else if picks { .Some(Msg.TogglePlaces) } else if a.can_review() { .Some(Msg.ToggleChanges) } else { .None }
+    chip(mut v, "place", place_symbol(a), label, if picks { .Some(a.placing && !ghost) } else { .None }, msg, t)
 }
 
 /// The widest the place chip's words get.
@@ -1861,3 +1882,242 @@ priv fn paste_card(mut v: ui.View<Msg>, a: App, s: Chat, room: f32, t: Theme) {
 
 /// The tallest a pasted block's text gets in its card before it scrolls.
 pub const PASTE_CARD_H: f32 = 220.0
+
+
+/// The Changes view's narrowest and widest beside the chat card, and the narrowest the chat
+/// card gets beside it.
+pub const REVIEW_MIN: f32 = 440.0
+pub const REVIEW_MAX: f32 = 720.0
+pub const CHAT_MIN: f32 = 640.0
+
+/// How many files the Changes view lists before its list scrolls, and how many lines of a
+/// file's diff it shows.
+pub const REVIEW_ROWS: u64 = 8
+pub const DIFF_SHOWN: u64 = 1500
+
+/// The selection's tag for the Changes view's diff, past any transcript item's.
+pub const DIFF_TAG: u64 = 1099511627776
+
+/// The Changes view's width beside the chat card in a main pane `pane` wide: what the chat
+/// card leaves it, at most `REVIEW_MAX`; 0 when that is under `REVIEW_MIN`, where it covers the
+/// chat card instead.
+pub fn review_width(pane: f32) -> f32 {
+    let w = std.f32.min(REVIEW_MAX, pane - CHAT_MIN - INSET)
+    if w < REVIEW_MIN { 0.0 } else { w }
+}
+
+/// The room the Changes view takes beside the chat card, growing and shrinking on a spring so
+/// the chat card glides aside.
+priv fn review_room(mut v: ui.View<Msg>, a: App, t: Theme) {
+    let side = if a.review_shown() { review_width(pane_width(mut v, a)) } else { 0.0 }
+    v.col("review", ui.Box { w: .Fixed { pt: if side > 0.0 { side + INSET } else { 0.0 } }, h: .Fill }) { mut v => if !t.still { v.spring_size() } }
+}
+
+/// The Changes view: a card beside the chat card (over it in a narrow window) listing what is
+/// uncommitted in the chat's folder, and the picked file's diff under the list.
+priv fn review(mut v: ui.View<Msg>, a: App, t: Theme) {
+    let pane = pane_width(mut v, a)
+    let side = review_width(pane)
+    let cover = side == 0.0
+    let width = if cover { pane } else { side }
+    let card = v.style(ui.Style { bg: .Some(t.body), radius: RADIUS_PANEL, border: .Some(t.hairline), border_w: HAIRLINE, clip_children: true, fade_enter: true, enter_dy: rise(t, 4.0) })
+    let pad = ui.Insets { left: if !cover { 0.0 } else if a.sidebar_open { a.sidebar_w } else { INSET }, top: if a.sidebar_open { INSET } else { HEADER_H }, right: INSET, bottom: INSET }
+    v.row("review", ui.Box { w: .Fill, h: .Fill, justify: .End, pad }) { mut v =>
+        v.col("card", ui.Box { style: card, w: .Fixed { pt: width }, h: .Fill }) { mut v => review_body(mut v, a, width - HAIRLINE * 2.0, t) }
+    }
+}
+
+/// The Changes view's inside, `w` wide: its title and counts, the files, the picked one's diff.
+priv fn review_body(mut v: ui.View<Msg>, a: App, w: f32, t: Theme) {
+    let title = ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg)
+    let count = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let note = ink(mut v, TEXT_SM, SANS, t.muted)
+    let ready = a.diffs_for == a.chats[a.current].cwd
+    let n = if ready { a.diffs.len() } else { 0 }
+    let plus: u64 = 0
+    let minus: u64 = 0
+    for f in a.diffs { plus += f.added; minus += f.removed }
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, right: 8.0 } }) { mut v =>
+        v.text("title", "Changes", title)
+        if n > 0 { v.text("count", files_note(n, plus, minus), count) }
+        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+        icon_button(mut v, "close", "xmark", "Close changes", Msg.ToggleChanges, t)
+    }
+    // Nothing until the first diff is in: a blank, never a premature "no changes".
+    if !ready { return }
+    if n == 0 {
+        v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { bottom: 44.0 } }) { mut v => v.text("text", "Nothing uncommitted", note) }
+        return
+    }
+    let ix = a.diff_ix()
+    let shown = std.num.min(n, REVIEW_ROWS).to_f64().to_f32()
+    v.scroll("files", ui.Box { w: .Fill, max_h: shown * 28.0 + (shown - 1.0) * 2.0, gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
+        for i in 0..n { change_row(mut v, i, a.diffs[i], i == ix, w - 16.0, t) }
+    }
+    let f = a.diffs[ix]
+    let rule = v.style(ui.Style { bg: .Some(t.hairline) })
+    v.rect("rule", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: HAIRLINE } })
+    diff_head(mut v, a, f, w, t)
+    v.stack("diff", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.scroll("d-${f.path}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let h: u64 = mix(mix(mix(14695981039346656037, a.diffs_gen), ix), w.to_f64().to_u64())
+            h = mix(h, a.pans.stamp())
+            h = mix(h, if a.dark { 1 } else { 0 })
+            if a.sel.tag == DIFF_TAG { h = mix(h, a.sel.stamp() + (if a.sel.dragging { 1 } else { 0 }) + (if a.sel.focused { 2 } else { 0 })) }
+            v.col_rev("lines", h, ui.Box { w: .Fill, pad: ui.Insets { top: 2.0, bottom: 16.0 } }) { mut v =>
+                v.col("body", ui.Box { w: .Fill }) { mut v => diff_lines(mut v, a, f, w, t) }
+            }
+        }
+        fades(mut v, a.diff_scroll, t.body, t.body_clear)
+        scroller(mut v, "scroller", a.diff_scroll, t.thumb, { e => .Some(Msg.ScrollDrag { pane: 2, kind: e.kind, dy: e.y - e.start_y }) })
+    }
+}
+
+/// How many files and lines changed, as the Changes view's title says it: "3 files +12 −4".
+pub fn files_note(n: u64, plus: u64, minus: u64) -> str {
+    let out = if n == 1 { "1 file" } else { "$n files" }
+    if plus > 0 { out.push(" +$plus") }
+    if minus > 0 { out.push(" −$minus") }
+    out
+}
+
+/// A changed file in the Changes view's list, `w` wide: its change as a letter, its name and
+/// folder, and its lines gained and lost; a click shows its diff.
+priv fn change_row(mut v: ui.View<Msg>, i: u64, f: FileDiff, picked: bool, w: f32, t: Theme) {
+    let box = v.style(ui.Style { bg: if picked { .Some(t.selected) } else { .None }, hover_bg: .Some(if picked { t.selected } else { t.accent }), pressed_bg: .Some(t.selected), radius: RADIUS_LG, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } })
+    let tone = if f.change == Change.Added || f.change == Change.Untracked { t.done } else if f.change == Change.Deleted { t.destructive } else { t.muted }
+    let letter = ink(mut v, TEXT_XS, SANS_MEDIUM, tone)
+    let name = ink(mut v, TEXT_MD, SANS, t.fg)
+    let dir = ink(mut v, TEXT_SM, SANS, t.muted)
+    let count = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let small = ui.Font.sized(TEXT_SM, SANS_TABULAR)
+    let counts = diff_counts(f)
+    let file = folder_name(f.path)
+    let at = if f.path.len() > file.len() { f.path[0..f.path.len() - file.len() - 1].clone() } else { "" }
+    // The row less its padding, the letter, the gaps and the counts.
+    let room = w - 16.0 - 12.0 - 8.0 * 3.0 - v.measure_text(counts, small)
+    let file_shown = ellipsize(mut v, file, ui.Font.sized(TEXT_MD, SANS), room)
+    let left = room - v.measure_text(file_shown, ui.Font.sized(TEXT_MD, SANS))
+    v.row_ix(i, ui.Box { style: box, w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center }) { mut v =>
+        v.on_click(Msg.PickChange { path: f.path.clone() })
+        v.describe(0u8, "${change_word(f.change)} ${f.path}")
+        v.text_box("change", change_letter(f.change), .Fixed { pt: 12.0 }, .Hug, letter)
+        v.text("name", file_shown, name)
+        if !at.is_empty() && left > 40.0 { v.text("at", ellipsize(mut v, at, ui.Font.sized(TEXT_SM, SANS), left), dir) }
+        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+        if !counts.is_empty() { v.text("counts", counts, count) }
+    }
+}
+
+/// A file's lines gained and lost in short: "+12 −4"; "" when none.
+pub fn diff_counts(f: FileDiff) -> str {
+    let out = ""
+    if f.added > 0 { out.push("+${f.added}") }
+    if f.removed > 0 { out.push(if out.is_empty() { "−${f.removed}" } else { " −${f.removed}" }) }
+    out
+}
+
+/// Over the picked file's diff: its path, which opens it in its default app (while it is
+/// there), and the path it had before a rename.
+priv fn diff_head(mut v: ui.View<Msg>, a: App, f: FileDiff, w: f32, t: Theme) {
+    let live = f.change != Change.Deleted
+    let box = v.style(ui.Style { hover_bg: .Some(if live { t.accent } else { t.body_clear }), pressed_bg: .Some(if live { t.selected } else { t.body_clear }), radius: RADIUS_LG, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } })
+    let path = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, MONO), color: .Some(t.fg) })
+    let glyph = v.style(ui.Style { color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true, opacity: 0.0, hover_opacity: .Some(1.0) })
+    let from = ink(mut v, TEXT_SM, SANS, t.muted)
+    let was = if f.from.is_empty() { "" } else { "from ${f.from}" }
+    let room = w - 16.0 - 16.0 - 14.0 - 6.0 - (if was.is_empty() { 0.0 } else { std.f32.min(v.measure_text(was, ui.Font.sized(TEXT_SM, SANS)), (w - 32.0) * 0.4) + 8.0 })
+    v.row("file", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
+        v.row("open", ui.Box { style: box, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+            if live {
+                v.on_click(Msg.OpenFile { path: "${a.chats[a.current].cwd}/${f.path}" })
+                v.describe(0u8, "Open ${f.path}")
+            }
+            v.text("path", ellipsize(mut v, f.path, ui.Font.sized(TEXT_SM, MONO), room), path)
+            if live { v.system_symbol_styled("icon", "arrow.up.forward", 12.0, 10.0, 1u8, .StyleInk, glyph) }
+        }
+        if !was.is_empty() { v.text("from", ellipsize(mut v, was, ui.Font.sized(TEXT_SM, SANS), (w - 32.0) * 0.4), from) }
+    }
+}
+
+/// File `f`'s diff in mono, `w` wide: a quiet gutter of line numbers, added and removed lines
+/// tinted, hunks parted by their headers; its text selects as a code block's does and scrolls
+/// sideways when wider than the view. A binary file, or one with no lines
+/// changed, is a line saying so.
+priv fn diff_lines(mut v: ui.View<Msg>, a: App, f: FileDiff, w: f32, t: Theme) {
+    let quiet = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: 16.0, top: 6.0 } })
+    if f.binary || f.lines.is_empty() {
+        let why = if f.binary { "Binary file, not shown" } else if f.change == Change.Renamed { "Renamed, no lines changed" } else if f.change == Change.Added || f.change == Change.Untracked { "Empty file" } else { "No lines changed" }
+        v.text("note", why, quiet)
+        return
+    }
+    let code = ink(mut v, TEXT_SM, MONO, t.fg)
+    let hunk = ink(mut v, TEXT_SM, MONO, t.muted)
+    let num = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, MONO), color: .Some(t.faint), pad: ui.Insets { left: 12.0 } })
+    let added = v.style(ui.Style { bg: .Some(t.diff_added) })
+    let removed = v.style(ui.Style { bg: .Some(t.diff_removed) })
+    let clip = v.style(ui.Style { clip_children: true })
+    let mono = ui.Font.sized(TEXT_SM, MONO)
+    let k = Inks.plain_as(code, TEXT_SM, MONO)
+    let n = std.num.min(f.lines.len(), DIFF_SHOWN)
+    let top: u64 = 0
+    for i in 0..n { top = std.num.max(top, std.num.max(f.lines[i].old, f.lines[i].new)) }
+    let digits = "$top".len()
+    let zeros = ""
+    for _ in 0..digits { zeros.push("0") }
+    let gutter = 12.0 + v.measure_text(zeros, mono) + 12.0
+    // A hunk's header and git's notes show in the gutter's layer, a blank line in their place in
+    // the text, so they part the hunks without being copied with them.
+    let text = ""
+    for i in 0..n {
+        if i > 0 { text.push("\n") }
+        let l = f.lines[i]
+        if l.mark != Mark.Hunk && l.mark != Mark.Note { text.push(l.text.replace("\t", "    ")) }
+    }
+    let lines = lay(mut v, [Span { text }], k, 1000000000.0)
+    let full: f32 = 0.0
+    for l in lines { full = std.f32.max(full, line_width(mut v, l, k)) }
+    let shown = w - gutter - 12.0
+    let (x, most) = pan_of(a.pans, "diff", full, shown)
+    let picked = ""
+    let g = v.scope_id().child("sheet")
+    v.stack("sheet", ui.Box { w: .Fill }) { mut v =>
+        v.col("tints", ui.Box { w: .Fill }) { mut v =>
+            for i in 0..n {
+                let l = f.lines[i]
+                let at = if l.mark == Mark.Hunk || l.mark == Mark.Note { "" } else if l.mark == Mark.Removed { "${l.old}" } else { "${l.new}" }
+                let pad = ""
+                for _ in at.len()..digits { pad.push(" ") }
+                v.row_ix(i, ui.Box { style: if l.mark == Mark.Added { added } else if l.mark == Mark.Removed { removed } else { ui.StyleId.none() }, w: .Fill }) { mut v =>
+                    v.text_box("n", "${pad}${at}", .Fixed { pt: gutter }, .Hug, num)
+                    if l.mark == Mark.Hunk || l.mark == Mark.Note { v.text("t", l.text, hunk) }
+                }
+            }
+        }
+        v.row("code", ui.Box { w: .Fill, pad: ui.Insets { left: gutter, right: 12.0 } }) { mut v =>
+            v.stack("pan", ui.Box { style: clip, w: .Fill }) { mut v =>
+                // Anchored to the end of a row `x` short of it, the text starts `x` left of the view.
+                v.row("lines", ui.Box { w: .Fixed { pt: full + 4.0 - x }, justify: .End }) { mut v =>
+                    v.col("at", ui.Box { w: .Fixed { pt: full + 4.0 } }) { mut v => picked = flow_lines(mut v, "text", lines, k, a.sel.cut(g, 0), t.selection, url_msg) }
+                }
+            }
+        }
+    }
+    // One handler takes both a sideways wheel and the presses that select: a handler inside the
+    // one that selects would keep the presses from it.
+    let leaves: Vec<ui.Id> = [g.child("code").child("pan").child("lines").child("at").child("text")]
+    let dragging = a.sel.dragging && a.sel.group == g
+    v.on_input({ move e =>
+        if most > 0.0 && e.kind is ui.InputKind.Wheel { dx, dy, .. } && std.f32.abs(dx) > std.f32.abs(dy) { return ui.Reply.Send(pan_msg("diff", dx, most)) }
+        let push = match e.kind {
+            ui.InputKind.Down { button, .. } => if button is ui.Button.Left { Push.Down } else { return ui.Reply.Pass },
+            ui.InputKind.Move => if dragging { Push.Move } else { return ui.Reply.Pass },
+            ui.InputKind.Up { .. } | ui.InputKind.Cancel => if dragging { Push.Up } else { return ui.Reply.Pass },
+            _ => return ui.Reply.Pass,
+        }
+        let clicks = if e.kind is ui.InputKind.Down { clicks, .. } { clicks } else { 1u32 }
+        ui.Reply.Send(press(Press { push, x: e.rect.x + e.x, y: e.rect.y + e.y, clicks, group: g, owner: g, tag: DIFF_TAG, leaves: leaves.clone() }))
+    })
+    selection_keys(mut v, a.sel, g, picked)
+    if f.lines.len() > n { v.text("more", "${f.lines.len() - n} more lines not shown", quiet) }
+}
