@@ -208,6 +208,12 @@ pub struct App {
     found: bool = false,
     /// What works or ended unseen in the machine's other folders, as its server told it (`brief`).
     elsewhere: Vec<Brief> = [],
+    /// The turns' ends a banner was decided for (`App.ring`): a chat's `<id>#<items>`, a brief's
+    /// `<id>#<active>`; and whether what was unseen as the replay ended is among them.
+    rung: Vec<str> = [],
+    primed: bool = false,
+    /// Whether a message went this run: macOS is asked for banners at the first.
+    sent: bool = false,
     /// Whether the window is in front (`Menu.active`): only then is the open chat looked at.
     /// With FINAL_DEBUG, `away` holds it back until `front` (the inject lines).
     active: bool = true,
@@ -365,16 +371,18 @@ pub fn App.next_unseen(s: App) -> Option<str> {
     if far is .Some(b) { .Some(s.elsewhere[b].id.clone()) } else { .None }
 }
 
-/// Opens the unseen chat that ended longest ago (`next_unseen`): here at once, or in its folder,
-/// which the window moves to and opens it in once that folder's server names it.
-pub fn App.open_unseen(mut s: App) {
-    let id = s.next_unseen() ?? return
+/// Opens the unseen chat that ended longest ago (`next_unseen`).
+pub fn App.open_unseen(mut s: App) { s.open_id(s.next_unseen() ?? return) }
+
+/// Opens chat `id`: here at once, or in the folder a brief names, which the window moves to
+/// and opens it in once that folder's server names it.
+pub fn App.open_id(mut s: App, id: str) {
     if s.chats.find_index(|c| c.id == id) is .Some(i) {
         s.select(i)
         return
     }
     let b = s.elsewhere.find(|b| b.id == id) ?? return
-    s.reach = id
+    s.reach = id.clone()
     s.switch = .Some(b.cwd.clone())
 }
 
@@ -623,6 +631,7 @@ pub fn App.rejoin(mut s: App) {
     s.outbox = unsent
     s.replaying = true
     s.found = false
+    s.primed = false
     s.elsewhere.clear()
     // On a blank chat, a chat asked for before the connection (a bot opened from another
     // machine's row) is still the one to open once it comes.
@@ -871,6 +880,7 @@ pub fn App.send_in(mut s: App, c: u64) {
     // Its kept draft goes too, before the chat's key changes from its folder's to its id.
     let key = s.draft_key(c)
     s.drafts = s.drafts.filter(|d| d.key != key)
+    s.sent = true
     s.post(c, text, s.chats[c].images.clone())
     s.chats[c].draft.set("")
     s.chats[c].pastes.clear()
@@ -1210,4 +1220,67 @@ pub fn unmarked(line: str) -> str {
 /// search, past titles).
 pub fn Chat.says(c: Chat, part: str) -> bool {
     c.items.any(|it| (it.kind == Kind.User || it.kind == Kind.Assistant) && contains_folded(it.text, part))
+}
+
+/// A banner the window shows: its title, its text, the chat it opens and the turn it is for.
+@derive(Eq, Show)
+pub struct Banner { title: str, text: str, chat: str, key: str }
+
+/// The banner for chat `i`'s turn's end: its title (a bot's name) and how it ended (`ended`).
+/// None for a chat another chat started (its bot hears of it), one put away, or one whose own
+/// chats still work (it is waiting, not asking).
+pub fn App.banner(s: App, i: u64) -> Option<(str, str)> {
+    let ch = s.chats[i]
+    if !ch.parent.is_empty() || ch.archived || s.chats.any(|k| k.parent == ch.id && k.busy) { return .None }
+    .Some((ch.title(), ended(ch)))
+}
+
+/// How chat `ch`'s last turn ended, as its banner says it: the reply's first line, cut at
+/// `BANNER_MAX`; "Failed: " and the failure's title; "Stopped"; else "Finished".
+pub fn ended(ch: Chat) -> str {
+    let i = ch.items.len()
+    while i > 0 {
+        i -= 1
+        let it = ch.items[i]
+        if it.kind == Kind.Error { return "Failed: ${it.text}" }
+        if it.kind == Kind.Notice && it.text.starts_with("Stopped") { return "Stopped" }
+        if it.kind == Kind.User || it.kind == Kind.Wake { break }
+        if it.kind != Kind.Assistant { continue }
+        for l in it.text.lines() {
+            let t = l.trim()
+            if t.is_empty() { continue }
+            if t.len() <= BANNER_MAX { return t.clone() }
+            return "${t[0..t.floor_char_boundary(BANNER_MAX)].trim()}…"
+        }
+    }
+    "Finished"
+}
+
+/// Characters of a reply a banner keeps.
+pub const BANNER_MAX: u64 = 120
+
+/// What rings now: each turn's end that is unseen and was not decided before, once the replay is
+/// whole and while the window is behind another app (`active` false). What was unseen when the
+/// replay ended, or ends while the window is in front, rings nothing then or later.
+pub fn App.ring(mut s: App) -> Vec<Banner> {
+    let out: Vec<Banner> = []
+    if !s.found || s.replaying { return out }
+    for i in 0..s.chats.len() {
+        if !s.chats[i].unread || s.chats[i].busy { continue }
+        let key = "${s.chats[i].id}#${s.chats[i].items.len()}"
+        if s.rung.any(|k| k == key) { continue }
+        s.rung.push(key.clone())
+        if !s.primed || s.active { continue }
+        if s.banner(i) is .Some((title, text)) { out.push(Banner { title, text, chat: s.chats[i].id.clone(), key }) }
+    }
+    for b in s.elsewhere.clone() {
+        if b.status == Status.Working { continue }
+        let key = "${b.id}#${b.active}"
+        if s.rung.any(|k| k == key) { continue }
+        s.rung.push(key.clone())
+        if !s.primed || s.active { continue }
+        out.push(Banner { title: b.title.clone(), text: "${if b.status == Status.Failed { "Failed" } else { "Finished" }} in ${place_name(b.cwd)}", chat: b.id.clone(), key })
+    }
+    s.primed = true
+    out
 }

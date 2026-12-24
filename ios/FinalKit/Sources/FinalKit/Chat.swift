@@ -233,6 +233,23 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// Whether the last thing in it is an error: a failed chat.
     public var failed: Bool { !busy && items.last?.kind == .error }
 
+    /// How its last turn ended, as a banner says it (`ended` in app.blood): the reply's first
+    /// line, cut at 120 characters; "Failed: " and the failure's title; "Stopped"; else "Finished".
+    public var ended: String {
+        for it in items.reversed() {
+            if it.kind == .error { return "Failed: \(it.text)" }
+            if it.kind == .notice && it.text.hasPrefix("Stopped") { return "Stopped" }
+            if it.kind == .user || it.kind == .wake { break }
+            guard it.kind == .assistant else { continue }
+            for l in it.text.split(separator: "\n") {
+                let t = l.trimmingCharacters(in: .whitespaces)
+                if t.isEmpty { continue }
+                return t.count <= 120 ? t : String(t.prefix(120)).trimmingCharacters(in: .whitespaces) + "…"
+            }
+        }
+        return "Finished"
+    }
+
     /// How many messages it shows: those sent and those queued.
     public var said: Int { queue.count + items.filter { $0.kind == .user }.count }
 

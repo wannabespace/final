@@ -1,8 +1,9 @@
 // The native pieces `ui` does not have: shortcuts on non-Latin keyboard layouts, the app menu's "Restart Server" item (polled with
 // `final_menu_take`), right-click context menus, the window's chrome (title-strip drag, frame autosave, Dock badge,
-// dropped files), the clipboard's images and text, thumbnails, and two preferences.
+// dropped files), the clipboard's images and text, thumbnails, two preferences, and banners.
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#import <UserNotifications/UserNotifications.h>
 #import <objc/runtime.h>
 #include <stdint.h>
 #include <string.h>
@@ -637,5 +638,80 @@ int32_t final_window_choose_folder(const uint8_t *path, uint64_t len) {
         panel.message = @"Choose a folder for Claude to work in";
         if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
         return [panel.URL.path writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
+    }
+}
+
+// Banners for turns that end while Final is behind another app. macOS keeps them for a bundle
+// only: run bare (`blood run`), there is no bundle identifier and these do nothing and give 0.
+// A click keeps the chat's id for `final_notify_take` and brings Final forward; one that comes
+// while Final is in front shows nothing.
+@interface FinalBanners : NSObject <UNUserNotificationCenterDelegate>
+@end
+
+static NSString *g_banner_chat = nil;
+
+@implementation FinalBanners
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center willPresentNotification:(UNNotification *)n
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
+    done(UNNotificationPresentationOptionNone);
+}
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)r
+         withCompletionHandler:(void (^)(void))done {
+    NSString *chat = r.notification.request.content.userInfo[@"chat"];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([chat isKindOfClass:NSString.class]) g_banner_chat = chat;
+        [NSApp activateIgnoringOtherApps:YES];
+    });
+    done();
+}
+@end
+
+static FinalBanners *g_banners = nil;
+
+static UNUserNotificationCenter *final_banner_center(void) {
+    if (!NSBundle.mainBundle.bundleIdentifier) return nil;
+    UNUserNotificationCenter *c = UNUserNotificationCenter.currentNotificationCenter;
+    if (!g_banners) { g_banners = [FinalBanners new]; c.delegate = g_banners; }
+    return c;
+}
+
+static NSString *final_banner_str(const uint8_t *s, uint64_t len) {
+    return [[NSString alloc] initWithBytes:s length:(NSUInteger)len encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+// Asks macOS once for banners with their sound; 1 when it was asked.
+int32_t final_notify_ask(void) {
+    UNUserNotificationCenter *c = final_banner_center();
+    if (!c) return 0;
+    [c requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound completionHandler:^(BOOL ok, NSError *e) {}];
+    return 1;
+}
+
+// Shows a banner with `title` and `body` for `chat`, one per `key` (a turn of it); 1 when posted.
+int32_t final_notify_post(const uint8_t *title, uint64_t tlen, const uint8_t *body, uint64_t blen,
+                          const uint8_t *chat, uint64_t clen, const uint8_t *key, uint64_t klen) {
+    UNUserNotificationCenter *c = final_banner_center();
+    if (!c) return 0;
+    @autoreleasepool {
+        UNMutableNotificationContent *n = [UNMutableNotificationContent new];
+        n.title = final_banner_str(title, tlen);
+        n.body = final_banner_str(body, blen);
+        n.sound = UNNotificationSound.defaultSound;
+        NSString *id = final_banner_str(chat, clen);
+        n.threadIdentifier = id;
+        n.userInfo = @{ @"chat": id };
+        [c addNotificationRequest:[UNNotificationRequest requestWithIdentifier:final_banner_str(key, klen) content:n trigger:nil] withCompletionHandler:nil];
+        return 1;
+    }
+}
+
+// Writes the id of the chat whose banner was clicked to `path` and forgets it; 1 when there was one.
+int32_t final_notify_take(const uint8_t *path, uint64_t len) {
+    if (!final_banner_center() || !g_banner_chat) return 0;
+    @autoreleasepool {
+        NSString *p = final_banner_str(path, len);
+        NSString *id = g_banner_chat;
+        g_banner_chat = nil;
+        return [id writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
     }
 }

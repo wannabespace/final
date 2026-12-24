@@ -48,6 +48,20 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(Brief(["*"]) == nil)
 }
 
+@Test func aBannerSaysHowATurnEnded() {
+    var c = Chat(id: "c", cwd: "/w")
+    c.items = [Item(kind: .user, text: "go"), Item(kind: .assistant, text: "\n  All done.\nMore.")]
+    #expect(c.ended == "All done.")
+    c.items.append(Item(kind: .assistant, text: String(repeating: "x", count: 200)))
+    #expect(c.ended == String(repeating: "x", count: 120) + "…")
+    c.items.append(Item(kind: .error, text: "Not signed in"))
+    #expect(c.ended == "Failed: Not signed in")
+    c.items += [Item(kind: .user, text: "again"), Item(kind: .notice, text: "Stopped after 3s")]
+    #expect(c.ended == "Stopped")
+    c.items.append(Item(kind: .user, text: "more"))
+    #expect(c.ended == "Finished")
+}
+
 @Test func aCommandsTimeIsTheLogs() {
     let use = claude(#"{"type":"assistant","timestamp":"2026-12-24T20:27:26.314Z","message":{"content":[{"type":"tool_use","id":"t1","input":{"command":"sleep 5"}}]}}"#)
     let result = claude(#"{"type":"user","timestamp":"2026-12-24T20:27:31.578Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":""}]}}"#)

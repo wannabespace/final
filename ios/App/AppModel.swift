@@ -126,10 +126,11 @@ final class AppModel {
     private func finished(_ chat: Chat, in p: Project) {
         UNUserNotificationCenter.current().setBadgeCount(unread)
         if active && p.watching == chat.id { return }
+        // As on the Mac: none for a chat another chat started, or one whose own chats still work.
+        if !chat.parent.isEmpty || p.chats.contains(where: { $0.parent == chat.id && $0.busy }) { return }
         let n = UNMutableNotificationContent()
         n.title = chat.title
-        let last = chat.items.last
-        n.body = last?.kind == .error ? last!.text : last?.kind == .notice ? "\(last!.text) on \(p.machine.name)" : "Finished on \(p.machine.name)"
+        n.body = chat.ended
         n.subtitle = p.name
         n.sound = .default
         n.threadIdentifier = p.address

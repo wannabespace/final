@@ -12,6 +12,8 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   unseen: the done dot outlives a restart and the Mac and the phone agree on it.
 - News from the other folders: the project list marks what works or ended unseen there, the
   project row shows a dot, the Dock badge counts every folder, and ⌘J opens the next unseen chat.
+- Banners: a turn that ends while Final is behind another app shows macOS's banner with how it
+  ended; a click opens the chat. None for the chats a bot started, or for a bot still waiting on them.
 - The sidebar: chats grouped by day or model and sorted by last activity or creation, rename,
   archive with a way back, search through what the chats say.
 - The composer: queued messages, pasted images and long text as chips, files of the folder with @,
