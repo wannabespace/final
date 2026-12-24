@@ -17,6 +17,8 @@ The first release of Final, a native Mac chat client for CLI coding agents.
 - A fresh start for a bot: a new agent session with an empty context, keeping its transcript,
   totals, board and notes, and a draft to send that points it at what came before.
 - A quote from the Changes diff names its file and lines, and takes the lines whole with their marks.
+- `final help` says that `final chat --id` reaches any chat from any shell: a cron job or a hook
+  can wake a bot.
 - The sidebar: chats grouped by day or model and sorted by last activity or creation, rename,
   archive with a way back, search through what the chats say.
 - The composer: queued messages, pasted images and long text as chips, files of the folder with @,
