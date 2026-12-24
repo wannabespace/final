@@ -14,11 +14,25 @@ pub enum Msg {
     SendNow,
     Stop,
     NewChat,
+    /// A new bot, opened to be made; a new avatar for one (its seed's sprite); a new bot's name and
+    /// standing instructions as typed; Stop on a bot's board; a bot seen on another machine opened there.
+    NewBot,
+    Shuffle { ix: u64 },
+    BotName { text: str },
+    BotNotes { text: str },
+    StopKid { ix: u64 },
+    OpenFar { ix: u64 },
+    BoardAll,
     Toggle { ix: u64 },
     Select { ix: u64 },
     Paste,
     /// The composer's plus: the Mac's Open panel picks files to attach, as a drop would.
     Attach,
+    /// The composer's microphone (⇧⌘Space): listens into the draft, or stops and keeps what was
+    /// heard; Escape lets the words go (and dismisses a failure); System Settings for a denial.
+    Listen,
+    Unlisten,
+    MicSettings,
     Unattach { ix: u64 },
     ToggleSidebar,
     Resize { kind: ui.DragKind, dx: f32 },
@@ -162,7 +176,7 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     a.beats = a.beats.filter(|b| b.key != "hello")
     // Whatever opens a chat, brings in a paste or takes the button it was pressed on away leaves
     // the composer ready to type in.
-    let focus = msg is Msg.Quote { .. } | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.Attach | Msg.SendNow | Msg.CycleModel { .. } | Msg.CycleLevel { .. } | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.ToggleChanges | Msg.PickChange { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Unarchive { .. } | Msg.RenameDone { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
+    let focus = msg is Msg.Quote { .. } | Msg.Listen | Msg.Unlisten | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.Attach | Msg.SendNow | Msg.CycleModel { .. } | Msg.CycleLevel { .. } | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.ToggleChanges | Msg.PickChange { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Unarchive { .. } | Msg.RenameDone { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
     if focus {
         cmds.focus(draft_id())
         a.finding = false
@@ -183,6 +197,8 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.CloseModels { a.peek = .None }
     // Stepping through what was sent starts over from any other chat, or once it is sent.
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.Continue { a.recall = 0 }
+    // Doing anything else to the draft keeps the words heard so far, as typed, and the microphone lets go.
+    if msg is Msg.Edit { .. } | Msg.Draft { .. } | Msg.Send | Msg.SendNow | Msg.Paste | Msg.PasteText | Msg.Attach | Msg.Unpaste { .. } | Msg.Quote { .. } | Msg.Mention { .. } | Msg.Recall { .. } | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.Continue { a.keep_heard() }
     // A new mention starts with its first row.
     let mention = a.mention()
     let typed = msg is Msg.Edit { .. } | Msg.Draft { .. }
@@ -201,6 +217,22 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.new_chat()
             a.dawn()
         }
+        Msg.NewBot => {
+            a.new_bot(spread(a.now.to_u64() ^ a.made))
+            a.sidebar_open = true
+        }
+        Msg.Shuffle { ix } => if ix < a.chats.len() { a.shuffle(ix, spread(a.now.to_u64() ^ a.chats[ix].seed)) },
+        Msg.BotName { text } => if a.chats[c].items.is_empty() { a.chats[c].bot = text },
+        Msg.BotNotes { text } => a.bot_notes = text,
+        Msg.StopKid { ix } => if ix < a.chats.len() && a.chats[ix].busy && !a.chats[ix].stopping {
+            a.outbox.push("stop\t${a.chats[ix].id}\n")
+            a.chats[ix].stopping = true
+        },
+        Msg.BoardAll => a.board_all = !a.board_all,
+        Msg.OpenFar { ix } => if ix < a.far_bots.len() {
+            a.reach = a.far_bots[ix].id.clone()
+            a.switch = .Some(a.far_bots[ix].place.clone())
+        },
         Msg.Toggle { ix } => {
             if ix < a.chats[c].items.len() && !a.chats[c].items[ix].open { a.opening(ix) }
             a.chats[c].toggle(ix)
@@ -208,6 +240,9 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.Select { ix } => a.select(ix),
         Msg.Paste => a.pasting = true,
         Msg.Attach => a.attaching = true,
+        Msg.Listen => a.listen(),
+        Msg.Unlisten => a.unlisten(),
+        Msg.MicSettings => a.url = .Some(MIC_SETTINGS),
         Msg.Unattach { ix } => a.unattach(ix),
         Msg.ToggleSidebar => a.sidebar_open = !a.sidebar_open,
         Msg.Resize { kind, dx } => match kind {
@@ -243,11 +278,11 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.Rename { ix } => {
             a.sidebar_open = true
             a.rename(ix)
-            cmds.focus(rename_id(ix))
+            if ix < a.chats.len() { cmds.focus(if a.chats[ix].bot.is_empty() { rename_id(ix) } else { bot_rename_id(ix) }) }
         }
         Msg.RenameText { text } => a.rename_text = text,
         Msg.RenameDone { keep } => a.rename_done(keep),
-        Msg.FocusRename => if a.renaming is .Some(ix) { cmds.focus(rename_id(ix)) },
+        Msg.FocusRename => if a.renaming is .Some(ix) { if ix < a.chats.len() { cmds.focus(if a.chats[ix].bot.is_empty() { rename_id(ix) } else { bot_rename_id(ix) }) } },
         Msg.TogglePlaces => {
             a.placing = !a.placing
             a.place_find = ""
@@ -762,6 +797,17 @@ priv fn local_zone(now: i64) -> i64 needs { std.sys.Clock } {
 /// Where the recent folders are kept, one a line, newest first.
 priv fn projects_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/projects" }
 
+/// The bots the window has seen on each machine (`FarBot`).
+priv fn far_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/bots-seen" }
+
+priv fn load_far() -> Vec<FarBot> needs { std.sys.Env, std.sys.Fs } {
+    parse_far(try { std.sys.Fs.read_text(far_file())? } catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] })
+}
+
+priv fn save_far(a: App) needs { std.sys.Host } {
+    try { std.sys.write_text(far_file(), far_text(a.far_bots))? } catch { std.sys.IoError { .. } => return }
+}
+
 /// Reads the recent folders, keeping those still there.
 priv fn load_projects() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let text = try { std.sys.Fs.read_text(projects_file())? } catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] }
@@ -796,7 +842,9 @@ priv fn switch_to(mut l: Link, mut a: App, path: str) needs { std.sys.Host, std.
     l = Link {}
     a.far = ""
     a.far_failed = false
-    a.back = ""
+    // A bot opened from another machine's row opens once its server there names it.
+    a.back = a.reach.clone()
+    a.reach = ""
     // What the other folder's server was not seen to get is not this one's.
     a.unsure.clear()
     a.reset()
@@ -1341,6 +1389,9 @@ extern service Menu {
     fn post_key(shift: i32) = "final_menu_post_key"
 }
 
+/// System Settings' Microphone pane, where a denial is undone.
+pub const MIC_SETTINGS: str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+
 /// Preference slots kept by `menu.m`.
 pub const PREF_SIDEBAR_W: i32 = 1
 pub const PREF_SIDEBAR_CLOSED: i32 = 2
@@ -1353,6 +1404,9 @@ priv fn transcript_id(chat: str) -> ui.Id { ui.key("root").child("panes").child(
 priv fn diff_id(path: str) -> ui.Id { ui.key("root").child("review").child("card").child("diff").child("d-$path") }
 priv fn handle_id() -> ui.Id { ui.key("root").child("resize").child("handle") }
 priv fn rename_id(ix: u64) -> ui.Id { threads_id().index(ix).child("row").child("line").child("rename") }
+
+/// A bot's name field in its row, while it is renamed there.
+priv fn bot_rename_id(ix: u64) -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("bots").index(ix).child("row").child("line").child("rename") }
 priv fn search_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("find").child("box").child("field") }
 priv fn models_id() -> ui.Id { list_id("models").child("find").child("box").child("field") }
 priv fn places_id() -> ui.Id { list_id("places").child("find").child("box").child("field") }
@@ -1655,7 +1709,7 @@ priv fn copy_text(host: u64, text: str) needs { ui.WindowHost } {
     let _ = ui.WindowHost.clipboard_write(host, b.view_of())
 }
 
-priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, Mic } {
     std.sys.Process.ignore_sigpipe()
     let l = Link {}
     let far = Vec.new_linear<std.sys.IoChild>()
@@ -1682,6 +1736,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let looked: i64 = 0
     let joined = joined_at()
     let ticked: i64 = 0
+    let voiced: i64 = 0
     let scanned: i64 = 0
     let menu = false
     let window = false
@@ -1703,6 +1758,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     learn_folder(mut a)
     a.worktree = a.born && Menu.pref(PREF_WORKTREE) == 1.0
     a.projects = load_projects()
+    a.far_bots = load_far()
     note_project(mut a)
     let saved_tree = a.worktree
     let saved_open = a.sidebar_open
@@ -1817,6 +1873,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if a.terminal is .Some(place) { open_terminal(mut a, place) }
         a.terminal = .None
         if a.projects_changed { save_projects(a) }
+        // The bots this machine has, for the windows on other machines' list (once the replay is in).
+        // Only once the server there has answered: one that never does (a machine gone) leaves
+        // its bots as last seen.
+        if !a.replaying && l.answered && a.note_bots() { save_far(a) }
         a.projects_changed = false
         if a.open is .Some(path) { open_detached(held_image(path)) }
         a.open = .None
@@ -1893,6 +1953,12 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if a.working() && now - ticked > 100000000 {
             ticked = now
             r.invalidate(Win.Main)
+        }
+        // The microphone: what the window asked of it, then what it hears, 25 times a second
+        // while it listens and never otherwise.
+        if (a.voice.live() || !a.voice.ask.is_empty()) && now - voiced >= VOICE_TICK {
+            voiced = now
+            if a.voice_turn() { r.invalidate(Win.Main) }
         }
         // The micro-interactions a change calls for, and a frame whenever one's step moves.
         if a.notice(now) { r.invalidate(Win.Main) }
@@ -2073,6 +2139,18 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
         let msg = if line.starts_with("draft ") { Msg.Draft { text: line[6..line.len()].clone().replace("\\n", "\n") } }
             else if line == "send" { Msg.Send }
             else if line == "new" { Msg.NewChat }
+            else if line == "newbot" { Msg.NewBot }
+            else if line.starts_with("avatars") {
+                a.sheet = if line == "avatars off" { .None } else { .Some(line[7..line.len()].trim().parse_u64() ?? 1) }
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("botname ") { Msg.BotName { text: line[8..line.len()].clone() } }
+            else if line.starts_with("botnotes ") { Msg.BotNotes { text: line[9..line.len()].clone() } }
+            else if line == "shuffle" { Msg.Shuffle { ix: a.current } }
+            else if line.starts_with("stopkid ") { Msg.StopKid { ix: line[8..line.len()].parse_u64() ?? continue } }
+            else if line.starts_with("openfar ") { Msg.OpenFar { ix: line[8..line.len()].parse_u64() ?? continue } }
+            else if line == "boardall" { Msg.BoardAll }
             else if line == "continue" { Msg.Continue }
             else if line == "recall up" { Msg.Recall { up: true } }
             else if line == "recall down" { Msg.Recall { up: false } }
@@ -2083,6 +2161,20 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line.starts_with("showpaste ") { Msg.ShowPaste { ix: line[10..line.len()].parse_u64() ?? continue } }
             else if line.starts_with("unpaste ") { Msg.Unpaste { ix: line[8..line.len()].parse_u64() ?? continue } }
             else if line == "stop" { Msg.Stop }
+            // The microphone as its button presses it (`voice`), a sound file played in as if it
+            // were the microphone (`voice <path>`), and its failures (`voicefail denied|speech|nodevice|<why>`).
+            else if line == "voice" { Msg.Listen }
+            else if line.starts_with("voice ") {
+                a.listen_to(line[6..line.len()].clone())
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("voicefail ") {
+                let why = line[10..line.len()].clone()
+                a.voice = Voice { ask: "cancel", state: if why == "nodevice" { Hearing.NoInput } else if why == "denied" || why == "speech" { Hearing.Denied } else { Hearing.Failed }, why: if why == "denied" { "microphone" } else { why } }
+                r.invalidate(Win.Main)
+                continue
+            }
             else if line == "retry" { Msg.Retry }
             // A one-time set piece or a micro-interaction played again, to review it: `replay hello`, `replay dawn`.
             else if line.starts_with("replay ") {
@@ -2278,8 +2370,9 @@ pub fn main() -> u8 {
             recall_main(std.text.join(args.slice(1, args.len()), " "))
             return 0
         }
+        if !args.is_empty() && agent_verb(args[0]) { return agents_main(args[0], args.slice(1, args.len())) }
     }
-    provide { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, Mic } {
         let a = App.new(folder(), "${std.time.wall_ns()}")
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()

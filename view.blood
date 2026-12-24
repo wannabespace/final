@@ -55,6 +55,32 @@ priv fn draw(_id: Win, a: App, mut v: ui.View<Msg>) {
         // The first launch's curtain, over all of it, taking no input.
         let front = hello(a, HELLO_CURTAIN)
         if front < 1.0 { curtain(mut v, "hello", v.width(), v.height(), front, t.surface, t.faint) }
+        if a.sheet is .Some(from) { avatar_sheet(mut v, from, t) }
+    }
+}
+
+/// To review the avatars (`avatars <seed>`, with FINAL_DEBUG): 64 seeds from `from` at 48
+/// points with their names, and the same at 16 as a sidebar row shows them, over the window.
+priv fn avatar_sheet(mut v: ui.View<Msg>, from: u64, t: Theme) {
+    let paper = v.style(ui.Style { bg: .Some(t.body) })
+    let name = ink(mut v, TEXT_XS, SANS, t.muted)
+    v.col("sheet", ui.Box { style: paper, w: .Fill, h: .Fill, gap: 16.0, align: .Center, pad: ui.Insets { top: 24.0 } }) { mut v =>
+        for r in 0..4u64 {
+            v.row_at("big", r, ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
+                for k in 0..16u64 {
+                    let seed = from + r * 16 + k
+                    v.col_at("cell", k, ui.Box { w: .Fixed { pt: 72.0 }, gap: 6.0, align: .Center }) { mut v =>
+                        avatar(mut v, "face", seed, 48.0, t)
+                        v.text("name", sprite_name(seed), name)
+                    }
+                }
+            }
+        }
+        for r in 0..2u64 {
+            v.row_at("small", r, ui.Box { w: .Hug, gap: 12.0, pad: ui.Insets { top: if r == 0 { 12.0 } else { 0.0 } } }) { mut v =>
+                for k in 0..32u64 { avatar(mut v, "face-$k", from + r * 32 + k, 16.0, t) }
+            }
+        }
     }
 }
 
@@ -70,7 +96,7 @@ priv fn keys(mut v: ui.View<Msg>, a: App) {
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Unmention)
     } else {
         if a.composing && !list { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Send) }
-        v.key(ui.KeyIn.Escape, ui.Mods {}, if list || a.weighing || a.peek is .Some(_) { Msg.CloseModels } else if a.in_search { Msg.Unfind } else if a.review_shown() { Msg.ToggleChanges } else { Msg.Stop })
+        v.key(ui.KeyIn.Escape, ui.Mods {}, if list || a.weighing || a.peek is .Some(_) { Msg.CloseModels } else if a.voice.live() { Msg.Unlisten } else if a.in_search { Msg.Unfind } else if a.review_shown() { Msg.ToggleChanges } else { Msg.Stop })
     }
     if a.in_search && !a.choosing && !a.search.trim().is_empty() {
         // Enter opens the first chat found.
@@ -98,6 +124,7 @@ priv fn keys(mut v: ui.View<Msg>, a: App) {
     v.key(ui.KeyIn.Char { ch: '[' }, cmd, Msg.Step { up: true })
     v.key(ui.KeyIn.Char { ch: ']' }, cmd, Msg.Step { up: false })
     v.key(ui.KeyIn.Down, cmd, Msg.Jump)
+    v.key(ui.KeyIn.Space, ui.Mods { cmd: true, shift: true }, Msg.Listen)
     // ⌘V pastes into the draft (an image attaches), focused or not; the search field keeps its own.
     if !a.clip_text { v.key(ui.KeyIn.Char { ch: 'v' }, cmd, Msg.Paste) } else if !a.in_search && !a.in_rename { v.key(ui.KeyIn.Char { ch: 'v' }, cmd, Msg.PasteText) }
 }
@@ -236,8 +263,8 @@ priv fn sidebar(mut v: ui.View<Msg>, a: App, t: Theme) {
         let kept: u64 = 0
         let found = false
         for i in 0..a.chats.len() {
-            if a.kept(i) { kept += 1 }
-            if a.listed(i) { found = true }
+            if a.kept(i) && a.plain(i) { kept += 1 }
+            if a.listed(i) && a.plain(i) { found = true }
         }
         let shown = kept > 6 || !a.search.is_empty() || a.finding
         if shown {
@@ -245,6 +272,8 @@ priv fn sidebar(mut v: ui.View<Msg>, a: App, t: Theme) {
                 search_field(mut v, "box", "Search chats", a.search, .Some(Msg.Search { text: "" }), t, { move text => Msg.Search { text } })
             }
         }
+        // Bots first, over the chats: they are what the person works with most.
+        bots_section(mut v, a, t)
         // The label names a list that is there: with no chats the empty chat speaks alone. It
         // stays put over the list, holding the button that groups and sorts it.
         if kept > 0 || !a.search.trim().is_empty() {
@@ -331,11 +360,111 @@ priv fn sidebar(mut v: ui.View<Msg>, a: App, t: Theme) {
     }
 }
 
+/// The Bots section, first in the list: a label with New Bot beside it, then each bot with the
+/// chats it started that are working or have news nested under it, then the bots the window saw
+/// on other machines. With none yet, one row offers to make one.
+priv fn bots_section(mut v: ui.View<Msg>, a: App, t: Theme) {
+    let bots = a.bots()
+    let far = a.far()
+    let w = a.sidebar_w - SIDE_PAD * 2.0
+    // Machines are named only when the bots in view are not all on one.
+    let machines: Vec<str> = []
+    if !bots.is_empty() { machines.push(machine_of(a.cwd)) }
+    for j in far { if !machines.contains(machine_of(a.far_bots[j].place)) { machines.push(machine_of(a.far_bots[j].place)) } }
+    let named = machines.len() > 1
+    v.row("bots-head", ui.Box { w: .Fill, h: .Fixed { pt: CHATS_HEAD_H }, pad: ui.Insets { left: SIDE_PAD, right: SIDE_PAD + ROW_PAD - ARRANGE_INSET } }) { mut v =>
+        section_label(mut v, "label", "", "Bots", w - ROW_PAD + ARRANGE_INSET - 22.0, ui.Insets { left: 10.0, top: LIST_HEAD_TOP, right: 10.0, bottom: 6.0 }, t)
+        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+        v.col("new", ui.Box { w: .Hug, pad: ui.Insets { top: 10.0 } }) { mut v => button(mut v, "button", "plus", "New bot", .Ghost, .IconSm, .Some(Msg.NewBot), t) }
+    }
+    if bots.is_empty() && far.is_empty() {
+        let row = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected) })
+        let hint = ink(mut v, TEXT_MD, SANS, t.muted)
+        v.col("invite", ui.Box { w: .Fill, pad: ui.Insets { left: SIDE_PAD, right: SIDE_PAD } }) { mut v =>
+        v.stack("row", ui.Box { style: row, w: .Fill, h: .Fixed { pt: BOT_ROW_H } }) { mut v =>
+            notch_marks(mut v, t.surface, ui.Color.clear())
+            v.on_click(Msg.NewBot)
+            v.describe(0u8, "New bot")
+            v.row("line", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: ROW_PAD, right: ROW_PAD } }) { mut v =>
+                avatar(mut v, "face", BOT_HINT_SEED, BOT_FACE, t)
+                v.text("label", "Make a bot: give it tasks, it starts agents", hint)
+            }
+        }
+        }
+    }
+    v.col("bots", ui.Box { w: .Fill, gap: LIST_GAP, pad: ui.Insets { left: SIDE_PAD, right: SIDE_PAD } }) { mut v =>
+        for i in bots {
+            chat_row_in(mut v, a, i, 0.0, named, t)
+            // Under it, indented to its name, what it started that works, has news or is open.
+            for k in a.kids(a.chats[i].id) {
+                let c = a.chats[k]
+                if !(c.busy || c.unread || c.status() == Status.Failed || k == a.current) { continue }
+                chat_row_in(mut v, a, k, BOT_FACE + ROW_GAP, false, t)
+            }
+        }
+        for j in far { far_row(mut v, a, j, t) }
+    }
+}
+
+/// How far under the list's top a list's label ("Bots") sits: the "Chats" label's, off the scale
+/// until that one folds in (`VIEW_OFF_SCALE`), so the two read as one kind.
+pub const LIST_HEAD_TOP: f32 = 14.0
+
+/// A bot's row is a chat's (`chat_row_in`) with its avatar before both lines.
+pub const BOT_ROW_H: f32 = CHAT_ROW_H
+pub const BOT_FACE: f32 = 24.0
+
+/// The seed of the avatar that stands for a bot not made yet.
+pub const BOT_HINT_SEED: u64 = 7
+
+/// A bot's state as the chat list's status mark shows it.
+pub fn bot_status(st: BotState) -> Status {
+    match st {
+        BotState.Working | BotState.Waiting => Status.Working,
+        BotState.NeedsYou => Status.Unread,
+        BotState.Failed => Status.Failed,
+        BotState.Idle => Status.Idle,
+    }
+}
+
+/// A bot the window saw on another machine: its avatar, name and machine, and when it was seen;
+/// a click opens its folder there, and the bot.
+priv fn far_row(mut v: ui.View<Msg>, a: App, j: u64, t: Theme) {
+    let row = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected) })
+    let name_ink = ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg)
+    let state_ink = ink(mut v, TEXT_SM, SANS, t.muted)
+    let glyph = v.style(ui.Style { color: .Some(t.muted) })
+    let b = a.far_bots[j]
+    let room = a.sidebar_w - SIDE_PAD * 2.0 - ROW_PAD * 2.0 - BOT_FACE - ROW_GAP
+    v.stack_at("far", j, ui.Box { style: row, w: .Fill, h: .Fixed { pt: BOT_ROW_H } }) { mut v =>
+        notch_marks(mut v, t.surface, ui.Color.clear())
+        v.on_click(Msg.OpenFar { ix: j })
+        v.describe(0u8, "${b.name} on ${machine_name(b.place)}")
+        v.row("line", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: ROW_PAD, right: ROW_PAD } }) { mut v =>
+            avatar(mut v, "face", b.seed, BOT_FACE, t)
+            v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.text("name", ellipsize(mut v, b.name, ui.Font.sized(TEXT_MD, SANS_MEDIUM), room), name_ink)
+                v.row("state", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                    v.system_symbol_styled("machine", machine_symbol(b.place), 12.0, 10.0, 1u8, .StyleInk, glyph)
+                    let when = ago(b.at, a.now)
+                    let seen = if b.at <= 0 { "" } else if when == "now" { " · seen just now" } else { " · seen $when ago" }
+                    v.text("place", ellipsize(mut v, "${machine_name(b.place)}$seen", ui.Font.sized(TEXT_SM, SANS), room - 16.0), state_ink)
+                }
+            }
+        }
+    }
+}
+
 /// A chat's row in the list: a worktree's glyph, the title (a field while it is renamed), a
 /// worktree's changes in short, and at the end a slot of its own for the chat's status, or at
 /// rest the time since it was last active, swapped on hover for the archive button (an archived
 /// chat's: unarchive, as a click on its row).
-priv fn chat_row(mut v: ui.View<Msg>, a: App, i: u64, t: Theme) {
+priv fn chat_row(mut v: ui.View<Msg>, a: App, i: u64, t: Theme) { chat_row_in(mut v, a, i, 0.0, false, t) }
+
+/// `chat_row` `indent` in from the left (a chat a bot started, under the bot's name). A bot's
+/// row leads with its avatar, its second line saying its state and model, and its machine when
+/// `named` (the bots in view are on more than one).
+priv fn chat_row_in(mut v: ui.View<Msg>, a: App, i: u64, indent: f32, named: bool, t: Theme) {
     // A row keeps its fill while the pointer is on its archive button (`inherit_hover`).
     let row = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected), inherit_hover: true })
     // The picked chat's fill is a checkerboard of `grain`, drawn under its lines.
@@ -350,12 +479,14 @@ priv fn chat_row(mut v: ui.View<Msg>, a: App, i: u64, t: Theme) {
     let c = a.chats[i]
     let on = i == a.current
     let editing = a.renaming == .Some(i)
-    let st = if on && c.status() == Status.Draft { Status.Idle } else { c.status() }
-    // The row's inner width: the list's and the row's padding off.
-    let room = a.sidebar_w - SIDE_PAD * 2.0 - ROW_PAD * 2.0
+    let bot = !c.bot.is_empty()
+    let st = if bot { bot_status(a.bot_state(i).0) } else if on && c.status() == Status.Draft { Status.Idle } else { c.status() }
+    let lead = indent + (if bot { BOT_FACE + ROW_GAP } else { 0.0 })
+    // The row's inner width: the list's and the row's padding off, and what leads it.
+    let room = a.sidebar_w - SIDE_PAD * 2.0 - ROW_PAD * 2.0 - lead
     let side = if editing { ROW_PAD - 1.0 } else { ROW_PAD }
     // Two lines, or one when the second would say nothing (nothing chosen to show, say).
-    let m = row_meta(a, i)
+    let m = if bot { bot_meta(a, i, named) } else { row_meta(a, i) }
     let h = if m.empty() { ROW_H } else { CHAT_ROW_H }
     let top = if m.empty() { (ROW_H - LINE_H) / 2.0 } else { LINE_TOP }
     // Just archived, it folds shut on `ROOM` and the rows under it close over where it was.
@@ -369,12 +500,15 @@ priv fn chat_row(mut v: ui.View<Msg>, a: App, i: u64, t: Theme) {
             }
             if !editing && !leaving {
                 v.on_click(if c.archived { Msg.Unarchive { ix: i } } else { Msg.Select { ix: i } })
-                v.describe(0u8, if c.archived { "Unarchive ${c.label()}" } else { c.label() })
+                v.describe(0u8, if c.archived { "Unarchive ${c.label()}" } else if bot { "${c.label()}, ${m.time}" } else { c.label() })
+            }
+            if bot {
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: side + indent } }) { mut v => avatar(mut v, "avatar", c.seed, BOT_FACE, t) }
             }
             // Line one: the title (a field while it is renamed), and at its end a slot of its own
             // for the status, swapped on hover for the archive button, so the title is never
             // under it whatever state the row is in.
-            v.row("line", ui.Box { w: .Fill, h: .Fill, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: side, top, right: side, bottom: h - top - LINE_H } }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Fill, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: side + lead, top, right: side, bottom: h - top - LINE_H } }) { mut v =>
                 if editing {
                     let field = v.style(ui.Style { bg: .Some(t.input_clear), font: ui.Font.sized(TEXT_MD, SANS), color: .Some(t.fg), caret_ink: .Some(t.primary), pad: ui.Insets { left: 0.0, right: 0.0 } })
                     v.field("rename", "Chat title", a.rename_text, ui.FieldSpec { h: .Fixed { pt: LINE_H }, style: field }, { move text => Msg.RenameText { text } })
@@ -406,7 +540,7 @@ priv fn chat_row(mut v: ui.View<Msg>, a: App, i: u64, t: Theme) {
             // branch and changes. Past its room the changes go first, then the branch, then the
             // model is cut; the time stays.
             if m.empty() { return }
-            v.row("meta", ui.Box { w: .Fill, h: .Fill, gap: BUTTON_GAP, align: .Center, pad: ui.Insets { left: side, top: META_TOP, right: side, bottom: CHAT_ROW_H - META_TOP - META_H } }) { mut v =>
+            v.row("meta", ui.Box { w: .Fill, h: .Fill, gap: BUTTON_GAP, align: .Center, pad: ui.Insets { left: side + lead, top: META_TOP, right: side, bottom: CHAT_ROW_H - META_TOP - META_H } }) { mut v =>
                 let dot = " · "
                 let glyph_w = if m.model.is_empty() { 0.0 } else { 12.0 + BUTTON_GAP }
                 let time_w = v.measure_text(m.time, meta_font)
@@ -423,6 +557,12 @@ priv fn chat_row(mut v: ui.View<Msg>, a: App, i: u64, t: Theme) {
                 }
                 if !m.model.is_empty() { mark_glyph(mut v, "agent", agent_symbol(agent_of(c.series())), 12.0, 10.0, 1u8, t.muted, t.muted) }
                 if !head.is_empty() { v.text("when", if placed && !head.is_empty() { "$head ·" } else { head }, meta_ink) }
+                // A bot's machine, at the end, when the bots in view are not all on one.
+                if !m.machine.is_empty() {
+                    v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                    v.system_symbol_styled("machine", machine_symbol(c.cwd), 11.0, 10.0, 1u8, .StyleInk, v.style(ui.Style { color: .Some(t.muted) }))
+                    v.text("machine", m.machine, meta_ink)
+                }
                 if placed {
                     // A worktree's branch, merged in green; what is uncommitted there after it, as the
                     // composer shows it (`changes_count`).
@@ -449,7 +589,16 @@ priv fn chat_row(mut v: ui.View<Msg>, a: App, i: u64, t: Theme) {
 /// (how long it has worked while it works, else how long ago it was last active), and a
 /// worktree chat's branch and its changes in short.
 @derive(Eq, Show)
-pub struct Meta { model: str, time: str, place: str, changes: str }
+pub struct Meta { model: str, time: str, place: str, changes: str, machine: str = "" }
+
+/// What a bot's row's second line says: its state where a chat's says its time (a new one, that
+/// it waits for a task), its model, and its machine when `named`.
+pub fn bot_meta(a: App, i: u64, named: bool) -> Meta {
+    let c = a.chats[i]
+    let (st, n) = a.bot_state(i)
+    let state = if c.items.is_empty() && !c.busy { "New" } else { bot_words(st, n) }
+    Meta { model: if a.show_model { a.model_short(i) } else { "" }, time: state, place: "", changes: "", machine: if named { machine_name(c.cwd) } else { "" } }
+}
 
 pub fn row_meta(a: App, i: u64) -> Meta {
     let c = a.chats[i]
@@ -965,7 +1114,8 @@ pub fn App.notice(mut a: App, now: i64) -> bool {
     // A chat that stops working settles into its mark; one finished in view holds a check.
     let working: Vec<str> = []
     for c in a.chats {
-        if c.busy { working.push(c.id.clone()); continue }
+        // A bot works while the chats it started do, and settles once the last of them ends.
+        if c.busy || (!c.bot.is_empty() && a.chats.any(|k| k.parent == c.id && k.busy)) { working.push(c.id.clone()); continue }
         if !was.working.contains(c.id) { continue }
         let seen = c.status() == Status.Idle || c.status() == Status.Draft
         a.strike("settle:${c.id}", "", MORPH_STEPS, if seen { HOLD } else { 0 })
@@ -1275,6 +1425,8 @@ priv fn chat(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
 }
 
 priv fn card_body(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let kids = a.kids(s.id)
+    if !kids.is_empty() { board(mut v, a, s, kids, t) }
     // The draft laid out once, for the composer and for where an empty chat centers it.
     let l = layout_editor(mut v, s.draft, ui.Font.sized(TEXT_BODY, SANS), field_width(mut v, a), DRAFT_LINE_H)
     let at = centering(mut v, a, s, l)
@@ -1290,6 +1442,7 @@ priv fn card_body(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
                 // A scroll view does not center its content across: a full-width column does.
                 v.col("center", ui.Box { style: unplaced, w: .Fill, align: .Center }) { mut v =>
                     v.col("column", ui.Box { w: .Fixed { pt: column_width(mut v, a) }, gap: TURN_GAP, pad }) { mut v =>
+                        if s.items.is_empty() && !s.busy && !s.bot.is_empty() { bot_sheet(mut v, a, s, t) }
                         transcript(mut v, a, s, t)
                         // Not before the server's echo of the message sent: the line would show
                         // where that message lands, and jump under it a frame or two later.
@@ -1327,6 +1480,8 @@ pub struct Centered { lift: f32 = 0.0, group: bool = false, sun: bool = false, o
 /// the words; the field never gives way. As the first message goes the composer travels down to
 /// its place (the `dock` beat) while the sun sets and the words go.
 priv fn centering(mut v: ui.View<Msg>, a: App, s: Chat, l: EditLayout) -> Centered {
+    // A new bot's sheet holds the card: its composer waits where it will stay.
+    if !s.bot.is_empty() { return Centered {} }
     let fresh = s.items.is_empty() && !s.busy
     let leaving: Option<u64> = if a.beat("dock") is .Some((k, id)) && id == s.id { .Some(k) } else { .None }
     if !fresh && leaving is .None { return Centered {} }
@@ -1421,9 +1576,36 @@ priv fn header(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
     let lead = if a.sidebar_open { HEADER_LEAD } else { LIGHTS_W - INSET }
     // The strip less its lead, the button and its gap, its end's padding and the status.
     let room = main_width(mut v, a) - lead - (if a.sidebar_open { 0.0 } else { 28.0 + 8.0 }) - 16.0 - (if marked { 12.0 + 8.0 } else { 0.0 })
+    // A bot shows its avatar first (a click draws a new one) and its state after its name; a
+    // chat a bot started, the bot it goes back to.
+    let bot = !s.bot.is_empty()
+    let parent: Option<u64> = .None
+    if !s.parent.is_empty() { for i in 0..a.chats.len() { if a.chats[i].id == s.parent && !a.chats[i].bot.is_empty() { parent = .Some(i) } } }
+    let words = if bot && !s.items.is_empty() { let (st, n) = a.bot_state(a.current); bot_words(st, n) } else { "" }
+    let back = if parent is .Some(p) { a.chats[p].bot.clone() } else { "" }
+    let room = room - (if bot { 16.0 + 8.0 } else { 0.0 }) - (if words.is_empty() { 0.0 } else { v.measure_text(words, ui.Font.sized(TEXT_SM, SANS)) + 8.0 }) - (if back.is_empty() { 0.0 } else { v.measure_text(back, ui.Font.sized(TEXT_SM, SANS)) + 16.0 + 8.0 + 8.0 })
     v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, gap: 8.0, align: .Center, pad: ui.Insets { left: lead, right: 16.0 } }) { mut v =>
         if !a.sidebar_open { button(mut v, "toggle", "sidebar.left", "Show sidebar", .Ghost, .Icon, .Some(Msg.ToggleSidebar), t) }
+        if parent is .Some(p) {
+            let quiet = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected), pad: ui.Insets { left: 4.0, right: 6.0 } })
+            v.row("bot", ui.Box { style: quiet, w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center }) { mut v =>
+                v.on_click(Msg.Select { ix: p })
+                v.describe(0u8, "Back to ${back}")
+                avatar(mut v, "face", a.chats[p].seed, 16.0, t)
+                v.text("name", back, ink(mut v, TEXT_SM, SANS, t.muted))
+            }
+            mark_glyph(mut v, "sep", "chevron.right", 10.0, 9.0, 1u8, t.faint, t.faint)
+        }
+        if bot {
+            let face = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected) })
+            v.stack("face", ui.Box { style: face, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
+                v.on_click(Msg.Shuffle { ix: a.current })
+                v.describe(0u8, "Draw a new avatar")
+                avatar(mut v, "avatar", s.seed, 16.0, t)
+            }
+        }
         v.text("title", ellipsize(mut v, s.label(), ui.Font.sized(TEXT_MD, SANS_MEDIUM), room), title)
+        if !words.is_empty() { v.text("state", words, ink(mut v, TEXT_SM, SANS, t.muted)) }
         if marked {
             v.row("status", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v => status_mark(mut v, a, s, st, t) }
         }
@@ -1465,6 +1647,125 @@ priv fn empty(mut v: ui.View<Msg>, a: App, s: Chat, far: str, at: Centered, t: T
         if set < 1.0 {
             let words = std.f32.ceil(std.f32.max(v.measure_text("Let's build", ui.Font.sized(PIXEL_TITLE, PIXEL)), v.measure_text(place_name(s.cwd), ui.Font.sized(TEXT_H2, SANS))) / FIELD_CELL) * FIELD_CELL + 16.0
             wipe(mut v, "set", ui.Size { w: SUNRISE_W, h: 0.0 }, ui.Rect.new(std.f32.floor((SUNRISE_W - words) / 2.0 / FIELD_CELL) * FIELD_CELL, -(8.0 + 72.0), words, 72.0), set, t.body)
+        }
+    }
+}
+
+/// How far down a new bot's sheet starts in its transcript.
+pub const BOT_SHEET_TOP: f32 = 72.0
+
+/// A new bot, before its first message: what makes it, over its composer. Its avatar (a click,
+/// or Shuffle, draws a new one), its name, its standing instructions for its notes, and where it
+/// lives; the composer under it picks its model, and its first message is its first task.
+priv fn bot_sheet(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let note = ink(mut v, TEXT_SM, SANS, t.muted)
+    let label = ink(mut v, TEXT_SM, SANS_MEDIUM, t.muted)
+    let glyph = v.style(ui.Style { color: .Some(t.muted) })
+    let w = std.f32.min(420.0, column_width(mut v, a) - 56.0)
+    let field = v.style(ui.Style { bg: .Some(t.input), border: .Some(t.hairline), border_w: HAIRLINE, font: ui.Font.sized(TEXT_MD, SANS), color: .Some(t.fg), caret_ink: .Some(t.primary), pad: ui.Insets { left: 10.0, right: 10.0 } })
+    let big = v.style(ui.Style { bg: .Some(t.input), border: .Some(t.hairline), border_w: HAIRLINE, font: ui.Font.sized(TEXT_H2, SANS_MEDIUM), color: .Some(t.fg), caret_ink: .Some(t.primary), pad: ui.Insets { left: 10.0, right: 10.0 } })
+    v.col("sheet", ui.Box { w: .Fill, align: .Center, gap: 12.0, pad: ui.Insets { top: BOT_SHEET_TOP } }) { mut v =>
+        let face = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected) })
+        v.stack("face", ui.Box { style: face, w: .Fixed { pt: 64.0 + 16.0 }, h: .Fixed { pt: 64.0 + 16.0 }, align: .Center, justify: .Center }) { mut v =>
+            notch_marks(mut v, t.body, ui.Color.clear())
+            v.on_click(Msg.Shuffle { ix: a.current })
+            v.describe(0u8, "Draw a new avatar")
+            v.col("pad", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => avatar(mut v, "avatar", s.seed, 64.0, t) }
+        }
+        button(mut v, "shuffle", "shuffle", "Shuffle", .Ghost, .Sm, .Some(Msg.Shuffle { ix: a.current }), t)
+        v.col("fields", ui.Box { w: .Fixed { pt: w }, gap: 6.0 }) { mut v =>
+            v.text("name-label", "Name", label)
+            v.field("name", "Bot name", s.bot, ui.FieldSpec { h: .Fixed { pt: 36.0 }, style: big }, { move text => Msg.BotName { text } })
+            v.text("notes-label", "Standing instructions", label)
+            v.field("notes", "Optional: how it works, what it knows", a.bot_notes, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: field }, { move text => Msg.BotNotes { text } })
+            v.text("notes-note", "Kept in its own notes file, which the bot reads and rewrites itself.", note)
+            v.row("where", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                v.system_symbol_styled("machine", machine_symbol(s.cwd), 12.0, 10.0, 1u8, .StyleInk, glyph)
+                v.text("place", ellipsize(mut v, "Lives on ${machine_name(s.cwd)} · ${place_name(s.cwd)}", ui.Font.sized(TEXT_SM, SANS), w - 18.0), note)
+            }
+            v.text("how", "Give it a task below. It plans, starts agents with final spawn, and is told when each ends.", note)
+        }
+    }
+}
+
+/// The board over a bot's transcript: the chats it started, the working ones first, each with its
+/// state, model, place, meter and last line; a click opens one, and a working one can be stopped.
+/// Its head adds up what they used, beside the bot's own meter under the composer.
+priv fn board(mut v: ui.View<Msg>, a: App, s: Chat, kids: Vec<u64>, t: Theme) {
+    let w = column_width(mut v, a) - 56.0
+    let total = a.spent(a.current)
+    let working: u64 = 0
+    for k in kids { if a.chats[k].busy { working += 1 } }
+    let order: Vec<u64> = []
+    for k in kids { if a.chats[k].busy { order.push(k) } }
+    let n = kids.len()
+    // The newest of those done, as many as the board shows.
+    let shown_done: u64 = 0
+    for j in 0..n {
+        let k = kids[n - 1 - j]
+        if a.chats[k].busy || (shown_done >= BOARD_DONE && !a.board_all) { continue }
+        order.push(k)
+        shown_done += 1
+    }
+    let earlier = n - order.len()
+    let head = "${n} ${if n == 1 { "agent" } else { "agents" }}${if working > 0 { " · $working working" } else { "" }}"
+    let sum = total.line()
+    let rule = v.style(ui.Style { bg: .Some(t.hairline) })
+    v.col("board", ui.Box { w: .Fill, align: .Center }) { mut v =>
+        v.col("column", ui.Box { w: .Fixed { pt: w }, gap: 1.0, pad: ui.Insets { top: 10.0, bottom: 10.0 } }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                section_label(mut v, "label", "", head, 0.0, ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 4.0 }, t)
+                v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                if !sum.is_empty() { v.text("sum", sum, ink(mut v, TEXT_XS, SANS_TABULAR, t.muted)) }
+            }
+            for k in order { board_row(mut v, a, k, w, t) }
+            if earlier > 0 || a.board_all && n > BOARD_DONE + working {
+                v.row("more", ui.Box { w: .Hug, pad: ui.Insets { left: 4.0, top: 4.0 } }) { mut v =>
+                    button(mut v, "button", if a.board_all { "chevron.up" } else { "chevron.down" }, if a.board_all { "Fewer" } else { "${earlier} earlier" }, .Ghost, .Sm, .Some(Msg.BoardAll), t)
+                }
+            }
+        }
+        v.row("rule", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: HAIRLINE } }) { mut _v => }
+    }
+}
+
+/// How many chats a bot started that are done its board shows, the newest.
+pub const BOARD_DONE: u64 = 4
+
+pub const BOARD_ROW_H: f32 = 40.0
+
+/// One chat on a bot's board: its status, title, model and place over its last line; at its end
+/// what it used, and Stop under the pointer while it works.
+priv fn board_row(mut v: ui.View<Msg>, a: App, k: u64, w: f32, t: Theme) {
+    // Its own hover only: the rows share a parent, which would light them all.
+    let row = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected) })
+    let c = a.chats[k]
+    let used = if c.meter.tokens > 0 { "${count(c.meter.tokens)}${if c.meter.priced { " · ${money(c.meter.cost)}" } else { "" }}" } else { "" }
+    let about = "${model_label(c.pick)} · ${if c.branch().is_empty() { place_name(c.cwd) } else { c.branch() }}"
+    let last = kid_last(c)
+    let room = w - 20.0 - 12.0 - 8.0 - (if used.is_empty() { 0.0 } else { v.measure_text(used, ui.Font.sized(TEXT_SM, SANS_TABULAR)) + 8.0 }) - 30.0
+    v.stack_ix(k, ui.Box { style: row, w: .Fill, h: .Fixed { pt: BOARD_ROW_H } }) { mut v =>
+        notch_marks(mut v, t.body, ui.Color.clear())
+        v.on_click(Msg.Select { ix: k })
+        v.describe(0u8, "${c.label()}, ${kid_state(c)}")
+        // An agent just started comes in as a message sent does.
+        v.row("line", ui.Box { style: land(mut v, LAND_DY), w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 10.0, right: 10.0 } }) { mut v =>
+            v.row("mark", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center }) { mut v => status_mark(mut v, a, c, c.status(), t) }
+            v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.row("top", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    let name = ellipsize(mut v, c.label(), ui.Font.sized(TEXT_MD, SANS_MEDIUM), room * 0.6)
+                    v.text("title", name, ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg))
+                    v.text("about", ellipsize(mut v, about, ui.Font.sized(TEXT_SM, SANS), room - v.measure_text(name, ui.Font.sized(TEXT_MD, SANS_MEDIUM)) - 8.0), ink(mut v, TEXT_SM, SANS, t.muted))
+                }
+                if !last.is_empty() { v.text("last", ellipsize(mut v, last, ui.Font.sized(TEXT_SM, SANS), room), ink(mut v, TEXT_SM, SANS, if c.status() == Status.Failed { t.destructive } else { t.muted })) }
+            }
+            if !used.is_empty() { v.text("used", used, ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)) }
+            v.stack("end", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 } }) { mut v =>
+                if c.busy {
+                    let shy = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+                    v.row("stop", ui.Box { style: shy, w: .Fill, h: .Fill, justify: .End }) { mut v => button(mut v, "button", "stop.fill", "Stop ${c.label()}", .Ghost, .IconSm, .Some(Msg.StopKid { ix: k }), t) }
+                }
+            }
         }
     }
 }
@@ -2242,6 +2543,7 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, l: EditLayout, at: Center
         jobs(mut v, s, room, t)
         queued(mut v, a, s, room, t)
         paste_card(mut v, a, s, room, t)
+        voice_card(mut v, a, room, t)
         v.col("composer", ui.Box { style: box, w: .Fill, gap: 6.0 }) { mut v =>
             notch_marks(mut v, t.body, t.hairline)
             // The editor's lines wrap to the box's inside: the column less its padding and the box's.
@@ -2275,10 +2577,15 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, l: EditLayout, at: Center
             // Unseen until what they say is known (`App.ready`), so the place chip does not grow
             // and push the model chip aside a moment after the window opens.
             let known = v.style(ui.Style { opacity: if a.ready { 1.0 } else { 0.0 } })
-            let model = ellipsize(mut v, a.model_name(a.current), ui.Font.sized(TEXT_SM, SANS), MODEL_CHIP_W)
-            // What the chips and Send leave the meter.
+            // What the chips and Send leave the meter; in a narrow window the model's name is cut to
+            // what is left rather than run under the microphone and Send.
             let place = place_word(a, s)
-            let chips = ATTACH_W + SPACE_2 + (if place.is_empty() { 0.0 } else { chip_width(mut v, ellipsize(mut v, place, ui.Font.sized(TEXT_SM, SANS), PLACE_CHIP_W), true) + SPACE_2 }) + chip_width(mut v, model, true) + SPACE_2 + changes_width(mut v, a) + SPACE_6 + H_CONTROL + SPACE_2
+            let fixed = ATTACH_W + SPACE_2 + (if place.is_empty() { 0.0 } else { chip_width(mut v, ellipsize(mut v, place, ui.Font.sized(TEXT_SM, SANS), PLACE_CHIP_W), true) + SPACE_2 }) + SPACE_2 + changes_width(mut v, a) + SPACE_6 + ATTACH_W + SPACE_2 + H_CONTROL + SPACE_2
+            let named = std.f32.max(0.0, width - fixed - chip_width(mut v, "", true))
+            let model = ellipsize(mut v, a.model_name(a.current), ui.Font.sized(TEXT_SM, SANS), std.f32.min(MODEL_CHIP_W, named))
+            let chips = fixed + chip_width(mut v, model, true)
+            // Listening, the microphone's waveform takes the meter's room, as many bars as fit.
+            let bars = if a.voice.live() { wave_fit(width - chips) } else { 0 }
             v.row("tools", ui.Box { style: known, w: .Fill, gap: SPACE_2, align: .Center }) { mut v =>
                 attach_chip(mut v, t)
                 place_chip(mut v, a, s, false, t)
@@ -2288,7 +2595,8 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, l: EditLayout, at: Center
                 // Last of the chips, so a count that changes as the agent works moves nothing.
                 changes_mark(mut v, a, t)
                 v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-                meter(mut v, a, s, width - chips, t)
+                if a.voice.live() { ears(mut v, a, agent, width - chips - mic_width(bars) + ATTACH_W, t) } else { meter(mut v, a, s, width - chips, t) }
+                mic_chip(mut v, a, bars, t)
                 // It turns into what it does next: Send into Stop as a message goes, and back.
                 let mark = send_mark(s)
                 let (k, from) = a.beat("send") ?? (MORPH_STEPS, "")
@@ -2315,8 +2623,10 @@ pub const COMPOSER_FOOT: f32 = 14.0
 /// What the empty field says, by what the chat is doing: what a new chat can do and the @ that
 /// is nowhere in sight, what a message written while the agent works does, or a reply.
 pub fn draft_hint(a: App, s: Chat, agent: Agent) -> str {
-    let who = if agent == Agent.Claude { "Claude" } else { agent.title() }
+    let who = if !s.bot.is_empty() { s.bot.clone() } else if agent == Agent.Claude { "Claude" } else { agent.title() }
     if a.making_tree { return "Making a worktree…" }
+    if a.voice.live() { return "Listening… Esc lets it go" }
+    if !s.bot.is_empty() && s.items.is_empty() && !s.busy { return "Give $who a task" }
     if s.busy { return "$who reads this at its next step · Esc stops it" }
     if s.items.is_empty() { return "Ask $who to build, fix or explain anything · @ adds a file" }
     "Reply to $who"
@@ -2400,6 +2710,66 @@ pub fn meter_totals(rest: str) -> Vec<str> {
 /// The attach chip's side.
 pub const ATTACH_W: f32 = H_CONTROL
 
+/// The microphone (⇧⌘Space), after the meter: a click listens into the draft and another keeps
+/// what was heard; Escape lets it go. While it listens it holds the waveform of what it hears and
+/// stays filled, as a chip whose list is open does; while its last words come it waits.
+priv fn mic_chip(mut v: ui.View<Msg>, a: App, bars: u64, t: Theme) {
+    let on = a.voice.live()
+    let box = v.style(ui.Style { bg: if on { .Some(t.selected) } else { .None }, hover_bg: .Some(if on { t.selected } else { t.accent }), pressed_bg: .Some(t.selected), pad: ui.Insets { left: if on { MIC_PAD } else { 0.0 } } })
+    let waved = bars > 0
+    let box = if waved { box } else { v.style(ui.Style { bg: if on { .Some(t.selected) } else { .None }, hover_bg: .Some(if on { t.selected } else { t.accent }), pressed_bg: .Some(t.selected) }) }
+    v.row("mic", ui.Box { style: box, w: .Fixed { pt: mic_width(bars) }, h: .Fixed { pt: ATTACH_W }, gap: SPACE_3, align: .Center, justify: if waved { .Start } else { .Center } }) { mut v =>
+        notch_marks(mut v, t.input, ui.Color.clear())
+        if a.voice.state != Hearing.Finishing { v.on_click(Msg.Listen) }
+        v.describe(0u8, if on { "Stop dictating" } else { "Dictate" })
+        if waved { wave(mut v, "wave", a.voice.bars, bars, WAVE_ROWS, t.fg, t.still) }
+        press_glyph(mut v, "icon", "mic", MIC_GLYPH_W, 12.0, 1u8, if on { t.fg } else { t.muted }, t.fg)
+    }
+}
+
+/// The microphone's width: its glyph's square, and while it listens a waveform of `bars` before it.
+pub fn mic_width(bars: u64) -> f32 { if bars > 0 { MIC_PAD + (bars * 2 - 1).to_f32() * FIELD_CELL + SPACE_3 + MIC_GLYPH_W + MIC_PAD } else { ATTACH_W } }
+
+/// How many of the waveform's bars fit in `room` beside the microphone's square: all of them, or
+/// as many as fit, or none under a handful (the filled square says it listens on its own).
+pub fn wave_fit(room: f32) -> u64 {
+    let spare = room - (mic_width(1) - ATTACH_W) + FIELD_CELL * 2.0
+    if spare < FIELD_CELL * 2.0 * 6.0 { return 0 }
+    std.num.min(WAVE_BARS, std.f32.floor(spare / (FIELD_CELL * 2.0)).to_f64().to_u64())
+}
+/// The microphone chip's padding at its ends while it holds the waveform, and its glyph's box.
+pub const MIC_PAD: f32 = SPACE_4
+pub const MIC_GLYPH_W: f32 = 14.0
+
+/// While the microphone is on, in the meter's room before it: whose ears hear the chat (by its
+/// agent), or that macOS is asking for the microphone, or that the last words are coming.
+priv fn ears(mut v: ui.View<Msg>, a: App, agent: Agent, room: f32, t: Theme) {
+    let said = if a.voice.state == Hearing.Asking { "Asking for the microphone…" } else if a.voice.state == Hearing.Finishing { "Transcribing…" } else { agent.ears().title() }
+    let font = ui.Font.sized(TEXT_XS, SANS)
+    let said = ellipsize(mut v, said, font, std.f32.max(0.0, room - SPACE_8))
+    // A whole number of points wide, so the microphone after it stays on the grid.
+    let face = ink(mut v, TEXT_XS, SANS, t.muted)
+    v.row("ears", ui.Box { w: .Fixed { pt: std.f32.ceil(v.measure_text(said, font)) + SPACE_2 } }) { mut v => v.text("said", said, face) }
+}
+
+/// Why the microphone cannot listen, above the composer, with what may help: System Settings for
+/// a denial, Try Again otherwise, and a dismiss.
+priv fn voice_card(mut v: ui.View<Msg>, a: App, room: f32, t: Theme) {
+    let up = a.voice.failed()
+    v.col("voice", ui.Box { style: drawer(mut v), w: .Fill, h: .Fixed { pt: if up { ALERT_BAR_H + SPACE_4 } else { 0.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if up {
+            let denied = a.voice.state == Hearing.Denied
+            let fix = if denied { "Open Settings" } else { "Try Again" }
+            let actions = button_width(mut v, "gear", fix, .Sm) + SPACE_3 + H_ICON_SM
+            alert_bar(mut v, "card", if a.voice.state == Hearing.Failed { .Destructive } else { .Default }, a.voice.trouble(), room - 2.0 - 16.0 - 10.0 * 3.0 - actions, t) { mut v =>
+                if denied { button(mut v, "settings", "gear", fix, .Outline, .Sm, .Some(Msg.MicSettings), t) } else { button(mut v, "again", "arrow.clockwise", fix, .Outline, .Sm, .Some(Msg.Listen), t) }
+                button(mut v, "close", "xmark", "Dismiss", .Ghost, .IconSm, .Some(Msg.Unlisten), t)
+            }
+        }
+    }
+}
+
 /// The composer's first control, a plus that picks files to attach as a drop does: images
 /// attach, any other file goes in as its path. Notched and filled as the chips are.
 priv fn attach_chip(mut v: ui.View<Msg>, t: Theme) {
@@ -2454,7 +2824,7 @@ pub const MENTIONS_W: f32 = 360.0
 /// The place chip's icon: a branch for a worktree, new or made, else a folder.
 priv fn place_symbol(a: App) -> str {
     let c = a.chats[a.current]
-    if c.cwd != a.cwd || (c.items.is_empty() && !c.busy && a.worktree && a.born) { "arrow.triangle.branch" } else { "folder" }
+    if c.cwd != a.cwd || (c.items.is_empty() && !c.busy && c.bot.is_empty() && a.worktree && a.born) { "arrow.triangle.branch" } else { "folder" }
 }
 
 /// Where the chat works, first in the toolbar: a list to pick from in a new chat in a
@@ -2467,7 +2837,8 @@ priv fn place_chip(mut v: ui.View<Msg>, a: App, s: Chat, ghost: bool, t: Theme) 
     let label = ellipsize(mut v, word, ui.Font.sized(TEXT_SM, SANS), PLACE_CHIP_W)
     // While the machine is reached, the chip says how that goes, a plain label.
     if place_joining(a) { return chip(mut v, "place", "server.rack", label, .None, .None, .None, t) }
-    let picks = s.items.is_empty() && !s.busy && !a.repo.is_empty()
+    // A bot lives in its folder: the place list is for chats.
+    let picks = s.items.is_empty() && !s.busy && !a.repo.is_empty() && s.bot.is_empty()
     // Once the chat has started its place is settled: the chip is a label, and the changes mark
     // beside it opens what moved there.
     let msg: Option<Msg> = if ghost || !picks { .None } else { .Some(Msg.TogglePlaces) }
