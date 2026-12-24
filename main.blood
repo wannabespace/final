@@ -123,6 +123,8 @@ pub const COLUMN_W: f32 = 760.0
 
 priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let c = a.current
+    // Anything done in the window ends the first launch's set piece at once.
+    a.beats = a.beats.filter(|b| b.key != "hello")
     // Whatever opens a chat, brings in a paste or takes the button it was pressed on away leaves
     // the composer ready to type in.
     let focus = msg is Msg.Quote { .. } | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.ToggleChanges | Msg.PickChange { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Unarchive { .. } | Msg.RenameDone { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
@@ -152,7 +154,10 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.Edit { op } => if a.chats[c].draft.apply(op) is .Some(text) { a.copy = .Some(text) },
         Msg.Send => a.send(),
         Msg.Stop => a.stop(),
-        Msg.NewChat => a.new_chat(),
+        Msg.NewChat => {
+            a.new_chat()
+            a.dawn()
+        }
         Msg.Toggle { ix } => {
             if ix < a.chats[c].items.len() && !a.chats[c].items[ix].open { a.opening(ix) }
             a.chats[c].toggle(ix)
@@ -643,6 +648,24 @@ priv fn list_files(mut a: App, mut lister: Vec<std.sys.PipeChild>, mut heard: st
 pub const LIST_SCRIPT: str = "if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard; else find . -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null; fi | head -20000"
 
 /// Where the model picked last is kept: its series, or nothing for Claude Code's default.
+/// The one-time set pieces played on this install, one name a line (`~/.final/seen`).
+priv fn seen_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/seen" }
+
+/// The first launch's name in `~/.final/seen`.
+pub const SEEN_HELLO: str = "hello"
+
+/// Whether set piece `name` has played on this install.
+priv fn has_seen(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for line in text_or_none(seen_file()).lines() { if line.trim() == name { return true } }
+    false
+}
+
+/// Notes that set piece `name` has played, so it never plays again.
+priv fn note_seen(name: str) needs { std.sys.Host } {
+    let had = text_or_none(seen_file())
+    let _ = try { std.sys.write_text(seen_file(), "${had}${name}\n")?; true } catch { std.sys.IoError { .. } => false }
+}
+
 priv fn model_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/model" }
 
 /// Where the model list's recent picks are kept, one a line, newest first.
@@ -1581,6 +1604,13 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let listed_for = ""
     a.now = std.time.wall_ns()
     let debug = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
+    // The first launch plays its set piece once per install, from its first frame; with Reduce
+    // Motion it is skipped and counts as seen.
+    a.still = Menu.still() == 1
+    if !has_seen(SEEN_HELLO) {
+        if !a.still { a.strike("hello", "", HELLO_STEPS, 0) }
+        note_seen(SEEN_HELLO)
+    }
     let frames_mode = if debug { std.sys.Env.var("FINAL_FRAMES") ?? "" } else { "" }
     let fl = FrameLog { on: !frames_mode.is_empty(), shots: frames_mode == "shots" }
     if fl.shots { let _ = try { std.sys.Fs.make_dir_all("${std.sys.Env.var("HOME") ?? ""}/.final/shots")?; true } catch { std.sys.IoError { .. } => false } }
@@ -1728,12 +1758,13 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             let _ = start_sh(mut diff, mut diff_out, DIFF_SCRIPT, [place])
         }
         if sh_done(mut diff, mut diff_out) is .Some(out) { if diff_for == a.chats[a.current].cwd && a.take_diff(diff_for, out) { r.invalidate(Win.Main) } }
-        // The working pulse and clocks, and the copy check mark going away.
-        let lively = a.working() || (a.copied_at > 0 && now - a.copied_at < COPIED_FOR + 100000000)
-        if lively && now - ticked > 100000000 {
+        // The working pulse and clocks.
+        if a.working() && now - ticked > 100000000 {
             ticked = now
             r.invalidate(Win.Main)
         }
+        // The micro-interactions a change calls for, and a frame whenever one's step moves.
+        if a.notice(now) { r.invalidate(Win.Main) }
         // The strip, and the gap under it, drag across the window but for the sidebar's toggle.
         if a.sidebar_open { Menu.chrome(HEADER_H + INSET, a.sidebar_w - 42.0, a.sidebar_w - 6.0, 100000.0) } else { Menu.chrome(HEADER_H + INSET, LIGHTS_W - 4.0, LIGHTS_W + 32.0, 100000.0) }
         if a.last_pick != saved_pick {
@@ -1910,6 +1941,17 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line.starts_with("unpaste ") { Msg.Unpaste { ix: line[8..line.len()].parse_u64() ?? continue } }
             else if line == "stop" { Msg.Stop }
             else if line == "retry" { Msg.Retry }
+            // A one-time set piece or a micro-interaction played again, to review it: `replay hello`, `replay dawn`.
+            else if line.starts_with("replay ") {
+                let what = line[7..line.len()].clone()
+                if what == "hello" { a.strike("hello", "", HELLO_STEPS, 0) }
+                if what == "dawn" {
+                    a.noticed.dawned = ""
+                    a.dawn()
+                }
+                r.invalidate(Win.Main)
+                continue
+            }
             // Failure surfaces, to look at without breaking anything: an error item that ends
             // the chat (`error <cause>|<raw text>`), a failed link to the project's machine
             // (`farfail <why>`), and a machine that did not answer (`trouble <place>|<why>`).
