@@ -656,6 +656,7 @@ pub const ROLL_STEPS: u64 = 3
 pub const FILL_STEPS: u64 = 6
 pub const DAWN_STEPS: u64 = 6
 pub const HELLO_STEPS: u64 = 30
+pub const DOCK_STEPS: u64 = 5
 
 /// A micro-interaction playing: what it answers (`key`: "send", "settle:<chat>", "gauge", ...),
 /// when it began (wall ns), what was there before it (`from`: a mark's name, a gauge's cells), how
@@ -850,7 +851,7 @@ priv fn appear(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { fade_ente
 
 /// The style of a message just sent, the newest in the chat (never in a turn's memo): it fades in
 /// on `FADE` rising `LAND_DY` from where the composer is, so it reads as the same words moving up.
-priv fn land(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { fade_enter: true, enter_dy: LAND_DY }) }
+priv fn land(mut v: ui.View<Msg>, dy: f32) -> ui.StyleId { v.style(ui.Style { fade_enter: true, enter_dy: dy }) }
 
 /// How far under its place a message just sent starts.
 pub const LAND_DY: f32 = 12.0
@@ -1060,6 +1061,9 @@ priv fn chat(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
 }
 
 priv fn card_body(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    // The draft laid out once, for the composer and for where an empty chat centers it.
+    let l = layout_editor(mut v, s.draft, ui.Font.sized(TEXT_BODY, SANS), field_width(mut v, a), DRAFT_LINE_H)
+    let at = centering(mut v, a, s, l)
     v.stack("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             // Its end is known only once it is laid out, so a chat just opened stays blank until
             // it is (`App.landing`) rather than show its top and jump to its end. (Its content, not the
@@ -1072,7 +1076,6 @@ priv fn card_body(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
                 // A scroll view does not center its content across: a full-width column does.
                 v.col("center", ui.Box { style: unplaced, w: .Fill, align: .Center }) { mut v =>
                     v.col("column", ui.Box { w: .Fixed { pt: column_width(mut v, a) }, gap: TURN_GAP, pad }) { mut v =>
-                        if s.items.is_empty() && !s.busy { empty(mut v, a, s, if a.far_failed { "" } else { a.far }, t) }
                         transcript(mut v, a, s, t)
                         // Not before the server's echo of the message sent: the line would show
                         // where that message lands, and jump under it a frame or two later.
@@ -1081,6 +1084,8 @@ priv fn card_body(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
                     }
                 }
             }
+            // An empty chat's sun and words, right over the composer it centers with.
+            if at.group { empty(mut v, a, s, if a.far_failed { "" } else { a.far }, at, t) }
             fades(mut v, a.transcript, main_width(mut v, a) - HAIRLINE * 2.0, t.body)
             // A list over the transcript's foot hides the jump button rather than lie half over it.
             let rows = mention_rows(a)
@@ -1092,8 +1097,105 @@ priv fn card_body(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
         if a.placing && s.items.is_empty() && !s.busy && !a.repo.is_empty() { place_list(mut v, a, s, t) }
         if !rows.is_empty() && !a.placing && !a.picking { mention_list(mut v, a, rows, t) }
     }
-    composer(mut v, a, s, t)
+    composer(mut v, a, s, l, at, t)
 }
+
+/// Where an empty chat's composition sits: the room under the composer that lifts it to the
+/// middle (`lift`), whether the sun and the words over it are drawn (`group`, `sun`), and how
+/// far they are still there as the first message sends them off (`out`, 1 to 0).
+@derive(Copy, Eq)
+pub struct Centered { lift: f32 = 0.0, group: bool = false, sun: bool = false, out: f32 = 1.0 }
+
+/// An empty chat is one composition in the middle of the card: the sun, "Let's build", the
+/// folder, and under them the composer, centered a little above the middle. When the draft
+/// grows, the composer grows down into the room under it and the rest stays where it is; once
+/// that room is used up the whole grows up. A card too short for it all drops the sun first, then
+/// the words; the field never gives way. As the first message goes the composer travels down to
+/// its place (the `dock` beat) while the sun sets and the words go.
+priv fn centering(mut v: ui.View<Msg>, a: App, s: Chat, l: EditLayout) -> Centered {
+    let fresh = s.items.is_empty() && !s.busy
+    let leaving: Option<u64> = if a.beat("dock") is .Some((k, id)) && id == s.id { .Some(k) } else { .None }
+    if !fresh && leaving is .None { return Centered {} }
+    let (top, room, sun) = placement(mut v, a)
+    if room < 0.0 { return Centered { lift: 0.0, group: false } }
+    if leaving is .Some(k) {
+        let out = 1.0 - (k + 1).to_f32() / DOCK_STEPS.to_f32()
+        return Centered { lift: 0.0, group: out > 0.0, sun, out }
+    }
+    // The composer as it lays out past one line: the field's further lines and what the draft carries.
+    let card = v.height() - HEADER_H - INSET * 2.0
+    let field = std.f32.min(l.lines.len().to_f32() * DRAFT_LINE_H, std.f32.max(DRAFT_LINE_H * 3.0, card * DRAFT_MAX))
+    let carried = if s.images.is_empty() && s.pastes.is_empty() { 0.0 } else { attach_height(mut v, a, s, field_width(mut v, a)) + 6.0 }
+    let grown = field - DRAFT_LINE_H + carried
+    Centered { lift: std.f32.floor(std.f32.max(0.0, room - top - grown)), group: true, sun }
+}
+
+/// Where an empty chat's composition sits with a one-line draft: the room over it (`top`, from
+/// the card's top), all the room the composition leaves (`room`, below 0 when the words do not
+/// fit either), and whether the sun has room.
+priv fn placement(mut v: ui.View<Msg>, a: App) -> (f32, f32, bool) {
+    let card = v.height() - HEADER_H - INSET * 2.0 - HAIRLINE * 2.0
+    // The one-line composer: its outline and padding, the field, the gap, the toolbar, the shadow.
+    let composer = HAIRLINE * 2.0 + 20.0 + DRAFT_LINE_H + 12.0 + 6.0 + 28.0 + SHADOW_H + COMPOSER_FOOT
+    let words = EMPTY_WORDS + (if !a.far.is_empty() && !a.far_failed { 8.0 + 18.0 } else { 0.0 })
+    let spare = card - words - EMPTY_SKY - EMPTY_GAP - composer
+    let sun = spare >= EMPTY_MARGIN * 2.0
+    let room = if sun { spare } else { spare + EMPTY_SKY }
+    // A little over the middle reads as the middle.
+    let top = std.f32.floor(std.f32.max(EMPTY_MARGIN * if sun { 1.0 } else { 0.5 }, room / 2.0 - card * 0.04))
+    (top, room, sun)
+}
+
+/// How far under its place the first message of a chat starts as it sends: from where its text
+/// was in the centered field up to the transcript's top, so it reads as the same words moving.
+priv fn dock_dy(mut v: ui.View<Msg>, a: App) -> f32 {
+    let (top, room, sun) = placement(mut v, a)
+    if room < 0.0 { return LAND_DY }
+    top + (if sun { EMPTY_SKY } else { 0.0 }) + EMPTY_WORDS + EMPTY_GAP + HAIRLINE + 10.0 + 6.0 - TRANSCRIPT_TOP - 8.0
+}
+
+/// The sun's room in an empty chat: the picture, its foot and the gap under it.
+pub const EMPTY_SKY: f32 = SUNRISE_H + 16.0 + 8.0
+
+/// The height of the empty chat's words ("Let's build", the folder, the gap between), the gap
+/// between them and the composer, and the least room over and under the composition.
+pub const EMPTY_WORDS: f32 = 34.0 + 8.0 + 26.0
+pub const EMPTY_GAP: f32 = 32.0
+pub const EMPTY_MARGIN: f32 = 32.0
+
+/// The editor's width in the composer: the column less its sides, the box's padding and outline.
+priv fn field_width(mut v: ui.View<Msg>, a: App) -> f32 {
+    std.f32.min(COLUMN_W, main_width(mut v, a)) - COMPOSER_SIDE * 2.0 - 16.0 - 10.0 - HAIRLINE * 2.0
+}
+
+/// How tall what the draft carries lays out in `room`: its rows as `attachments` packs them.
+priv fn attach_height(mut v: ui.View<Msg>, a: App, s: Chat, room: f32) -> f32 {
+    let n = s.images.len()
+    let widths: Vec<f32> = []
+    let heights: Vec<f32> = []
+    for i in 0..n {
+        let th = a.thumb(s.images[i]) ?? Thumb { path: "", id: ui.ImageId.none(), w: 0.0, h: 0.0 }
+        let (w, h) = if th.id != ui.ImageId.none() { fit(th.w, th.h, 96.0, 56.0) } else { (0.0f32, 0.0f32) }
+        widths.push(if w > 0.0 { w } else { attach_chip_w(mut v, "Image ${i + 1}") })
+        heights.push(if w > 0.0 { h } else { ATTACH_CHIP_H })
+    }
+    for i in 0..s.pastes.len() {
+        widths.push(attach_chip_w(mut v, paste_label(s.pastes, i)))
+        heights.push(ATTACH_CHIP_H)
+    }
+    let starts = pack_rows(widths, room, 6.0)
+    let total: f32 = 2.0
+    for r in 0..starts.len() {
+        let end = if r + 1 < starts.len() { starts[r + 1] } else { widths.len() }
+        let tall: f32 = 0.0
+        for k in starts[r]..end { tall = std.f32.max(tall, heights[k]) }
+        total += tall + (if r > 0 { 6.0 } else { 0.0 })
+    }
+    total
+}
+
+/// A pasted block's or a missing image's chip: its padding and its x.
+pub const ATTACH_CHIP_H: f32 = 5.0 + 18.0 + 5.0
 
 /// The title strip over the chat card, the chat list open or closed: the chat's title and its
 /// status, after the button that opens the list beside the traffic lights while it is closed.
@@ -1124,18 +1226,21 @@ pub fn elapsed(since: i64, now: i64) -> str {
 }
 
 /// A new chat: what to do and where, centered where the transcript will be.
-priv fn empty(mut v: ui.View<Msg>, a: App, s: Chat, far: str, t: Theme) {
+priv fn empty(mut v: ui.View<Msg>, a: App, s: Chat, far: str, at: Centered, t: Theme) {
     let note = ink(mut v, TEXT_SM, SANS, t.muted)
     let big = ink(mut v, PIXEL_TITLE, PIXEL, t.fg)
     let place = ink(mut v, TEXT_H2, SANS, t.muted)
     // Its sun rises once for a new chat, and on the first launch with the title setting in after it.
     let dawn = if a.beat("dawn") is .Some((k, id)) && id == s.id { (k + 1).to_f32() / DAWN_STEPS.to_f32() } else { 1.0 }
-    let rise = std.f32.min(dawn, hello(a, HELLO_SUN))
-    let set = hello(a, HELLO_TITLE)
-    v.col("empty", ui.Box { w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { top: 200.0 - SUNRISE_H - 16.0 } }) { mut v =>
+    // As the first message goes, the sun sets through the horizon and the words go under paper.
+    let rise = std.f32.min(std.f32.min(dawn, hello(a, HELLO_SUN)), at.out)
+    let set = std.f32.min(hello(a, HELLO_TITLE), at.out)
+    v.col("empty", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, gap: 8.0, pad: ui.Insets { bottom: EMPTY_GAP } }) { mut v =>
         // The style's picture, where nothing is read yet: a dithered sun on its horizon.
-        v.stack("picture", ui.Box { w: .Hug, pad: ui.Insets { bottom: 16.0 } }) { mut v =>
-            sunrise(mut v, "sun", SUNRISE_W, SUNRISE_H, rise, t.faint)
+        if at.sun {
+            v.stack("picture", ui.Box { w: .Hug, pad: ui.Insets { bottom: 16.0 } }) { mut v =>
+                sunrise(mut v, "sun", SUNRISE_W, SUNRISE_H, rise, t.faint)
+            }
         }
         v.text("title", "Let's build", big)
         v.text("folder", place_name(s.cwd), place)
@@ -1463,7 +1568,9 @@ priv fn item(mut v: ui.View<Msg>, a: App, s: Chat, i: u64, t: Theme) {
             let widest = std.f32.min(BUBBLE_W, text_width(mut v, a) + 4.0 - 22.0 - 6.0)
             // A message just sent lands: it comes up from the composer into its place as it fades in.
             let landed = if a.beat("landed") is .Some((_, at)) { at == "$i" } else { false }
-            v.row_ix(i, ui.Box { style: if landed { land(mut v) } else { slide }, w: .Fill, justify: .End, align: .End, gap: 6.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+            // The first message rises from the centered field it left; any other from the composer.
+            let docking = a.beat("dock") is .Some((_, id)) && id == s.id
+            v.row_ix(i, ui.Box { style: if landed { land(mut v, if docking { dock_dy(mut v, a) } else { LAND_DY }) } else { slide }, w: .Fill, justify: .End, align: .End, gap: 6.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
                 // Copy beside the bubble, on its last line, while the pointer is over the message:
                 // it takes no line of its own.
                 if !it.text.is_empty() {
@@ -1893,7 +2000,7 @@ pub const JUMP_BAND: f32 = 38.0
 /// carries, the field, and a toolbar: attach, where the chat works, its model, the meter and
 /// send. The meter keeps the context and its gauge in sight; the last turn's totals stand before
 /// them while the field is empty (as it is when a turn has just ended) and under the pointer.
-priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, l: EditLayout, at: Centered, t: Theme) {
     let box = v.style(ui.Style {
         bg: .Some(t.input),
         border: .Some(t.hairline),
@@ -1922,12 +2029,11 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
         v.col("composer", ui.Box { style: box, w: .Fill, gap: 6.0 }) { mut v =>
             notch_marks(mut v, t.body, t.hairline)
             // The editor's lines wrap to the box's inside: the column less its padding and the box's.
-            let width = std.f32.min(COLUMN_W, main_width(mut v, a)) - COMPOSER_SIDE * 2.0 - 16.0 - 10.0 - HAIRLINE * 2.0
+            let width = field_width(mut v, a)
             if !s.images.is_empty() || !s.pastes.is_empty() { attachments(mut v, a, s, width, t) }
             let agent = agent_of(if s.pick.is_empty() { s.model } else { s.pick })
             // The placeholder teaches what is not in sight, cut to the field's width.
             let hint = ellipsize(mut v, draft_hint(a, s, agent), font, width)
-            let l = layout_editor(mut v, s.draft, font, width, DRAFT_LINE_H)
             // Up and Down step through the messages sent, or the @ list while it is open.
             let mentioning = mention_rows(a).len() > 0
             let back = a.can_recall(true)
@@ -1975,6 +2081,13 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
         let land = hello(a, HELLO_LAND)
         if land < 1.0 { landing_shadow(mut v, "shadow", column - COMPOSER_SIDE * 2.0, (land * SHADOW_ROWS.to_f32() + 0.5).to_f64().to_u64(), std.f32.floor((1.0 - land) * LAND_LIFT / FIELD_CELL + 0.5) * FIELD_CELL, t.shadow) }
         else { drop_shadow(mut v, "shadow", column - COMPOSER_SIDE * 2.0, t.shadow) }
+        // In an empty chat, the room that lifts the composition to the middle: it closes as the
+        // first message goes and opens as a new chat dawns, on `ROOM`; anything else (a chat
+        // picked in the list, a line typed) sets it at once.
+        let moving = (a.beat("dock") is .Some((_, id)) && id == s.id) || (a.beat("dawn") is .Some((_, id)) && id == s.id)
+        v.row("lift", ui.Box { style: v.style(ui.Style { transition: .Curve(ROOM) }), w: .Fill, h: .Fixed { pt: at.lift } }) { mut v =>
+            if moving && !t.still { v.spring_size() }
+        }
     }
 }
 
