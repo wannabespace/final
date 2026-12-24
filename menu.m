@@ -191,10 +191,11 @@ int32_t final_menu_context_show(const uint8_t *items, uint64_t len) {
         for (NSString *title in [all componentsSeparatedByString:@"\n"]) {
             if ([title isEqualToString:@"-"]) [menu addItem:[NSMenuItem separatorItem]];
             else {
-                // "Title\tsymbol": the item leads with that SF Symbol.
+                // "Title\tsymbol": the item leads with that SF Symbol; "Title\tsymbol\toff" only says something.
                 NSArray<NSString *> *parts = [title componentsSeparatedByString:@"\t"];
                 NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:parts[0] action:@selector(pick:) keyEquivalent:@""];
-                if (parts.count > 1) item.image = [NSImage imageWithSystemSymbolName:parts[1] accessibilityDescription:nil];
+                if (parts.count > 1 && parts[1].length) item.image = [NSImage imageWithSystemSymbolName:parts[1] accessibilityDescription:nil];
+                if (parts.count > 2 && [parts[2] isEqualToString:@"off"]) item.enabled = NO;
                 item.target = g_context_target;
                 item.tag = tag;
                 [menu addItem:item];
