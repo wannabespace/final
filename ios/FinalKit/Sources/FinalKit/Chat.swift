@@ -1,0 +1,507 @@
+import Foundation
+
+/// What an item of the transcript is (chat.blood's `Kind`). `wake` begins a turn the agent
+/// started on its own; its text is why.
+public enum Kind: Sendable, Equatable { case user, thinking, assistant, tool, notice, error, wake }
+
+/// One entry of the transcript. A tool keeps its description in `text`, its command in `detail`,
+/// its output in `output` and, until the call is whole, its streamed input in `input`; an error
+/// keeps its title in `text` and raw cause in `detail`.
+public struct Item: Equatable, Sendable, Identifiable {
+    public var kind: Kind
+    public var text = ""
+    public var detail = ""
+    public var callID = ""
+    public var output = ""
+    public var done = false
+    public var failed = false
+    public var input = ""
+    public var ms = 0
+    public var exit = 0
+    /// Window side: when a running tool call was first seen.
+    public var started: Date?
+    public var images: [String] = []
+    /// Position in its chat, stable for the life of the chat (items are only appended).
+    public var id = 0
+
+    public init(kind: Kind, text: String = "", detail: String = "", callID: String = "", done: Bool = false, images: [String] = []) {
+        self.kind = kind; self.text = text; self.detail = detail; self.callID = callID; self.done = done; self.images = images
+    }
+}
+
+/// Freehand's meter: context, tokens with the cached share, cost and working time.
+public struct Meter: Equatable, Sendable {
+    public var turns = 0
+    public var context = 0
+    public var window = 0
+    public var tokens = 0
+    public var cached = 0
+    public var cost = 0.0
+    public var priced = false
+    public var ms = 0
+    public var base = 0
+    public var baseAt = 0
+
+    public init() {}
+
+    /// The meter as one line: only the context before the first turn ends, "" before that is known.
+    public var line: String {
+        if turns == 0 || tokens == 0 { return context > 0 ? "context \(count(context))" : "" }
+        var parts: [String] = []
+        if context > 0 { parts.append(window > 0 ? "context \(count(context)) / \(count(window))" : "context \(count(context))") }
+        let share = tokens > 0 ? cached * 100 / tokens : 0
+        parts.append("\(count(tokens)) tokens (\(share)% cached)")
+        if priced { parts.append(money(cost)) }
+        parts.append(duration(ms))
+        return parts.joined(separator: " · ")
+    }
+
+    /// Adds another meter's totals (a bot's agents, all together).
+    public mutating func add(_ m: Meter) {
+        turns += m.turns; tokens += m.tokens; cached += m.cached; cost += m.cost; priced = priced || m.priced; ms += m.ms
+    }
+
+    /// The totals alone, as a bot's board and meter say what its agents used.
+    public var totals: String {
+        guard tokens > 0 else { return "" }
+        let share = cached * 100 / tokens
+        return (["\(count(tokens)) tokens (\(share)% cached)"] + (priced ? [money(cost)] : []) + [duration(ms)]).joined(separator: " · ")
+    }
+
+    /// How full the context is: 0 under 80%, 1 from 80%, 2 from 95%.
+    public var fill: Int {
+        guard window > 0 else { return 0 }
+        let p = context * 100 / window
+        return p >= 95 ? 2 : p >= 80 ? 1 : 0
+    }
+
+    public var share: Double { window > 0 ? min(1, Double(context) / Double(window)) : 0 }
+}
+
+/// 999, 1.2K, 3.4M, 1M.
+public func count(_ n: Int) -> String {
+    if n >= 1_000_000 { return n % 1_000_000 == 0 ? "\(n / 1_000_000)M" : "\(n / 1_000_000).\(n % 1_000_000 / 100_000)M" }
+    if n >= 1000 { return "\(n / 1000).\(n % 1000 / 100)K" }
+    return "\(n)"
+}
+
+/// $0.41, <$0.01 for a sliver.
+public func money(_ cost: Double) -> String {
+    let cents = Int(cost * 100 + 0.5)
+    if cents == 0 && cost > 0 { return "<$0.01" }
+    return "$\(cents / 100)." + (cents % 100 < 10 ? "0" : "") + "\(cents % 100)"
+}
+
+/// 9s, 2m 13s, 1h 5m.
+public func duration(_ ms: Int) -> String {
+    let s = ms / 1000
+    if s >= 3600 { return "\(s / 3600)h \(s % 3600 / 60)m" }
+    if s >= 60 { return "\(s / 60)m \(s % 60)s" }
+    return "\(s)s"
+}
+
+/// How long ago, as the chat list says it: "now", "5m", "3h", "2d", "3w", "4mo", "1y".
+public func ago(_ then: Date, now: Date = Date()) -> String {
+    let s = max(0, Int(now.timeIntervalSince(then)))
+    if s < 60 { return "now" }
+    if s < 3600 { return "\(s / 60)m" }
+    if s < 86400 { return "\(s / 3600)h" }
+    if s < 7 * 86400 { return "\(s / 86400)d" }
+    if s < 30 * 86400 { return "\(s / (7 * 86400))w" }
+    if s < 365 * 86400 { return "\(s / (30 * 86400))mo" }
+    return "\(s / (365 * 86400))y"
+}
+
+/// Bytes of a title shown in the chat list.
+public let titleMax = 120
+
+/// `line` cut to fit the chat list.
+public func fitTitle(_ line: String) -> String {
+    if line.utf8.count <= titleMax { return line }
+    var cut = ""
+    for ch in line { if cut.utf8.count + ch.utf8.count > titleMax { break }; cut.append(ch) }
+    return cut.trimmingCharacters(in: .whitespaces) + "…"
+}
+
+/// `line` up to its first ": " or ". " when what comes before reads as a title on its own.
+public func firstClause(_ line: String) -> String {
+    var cut = line.endIndex
+    for mark in [": ", ". "] {
+        if let r = line.range(of: mark), line.distance(from: line.startIndex, to: r.lowerBound) >= 12, r.lowerBound < cut { cut = r.lowerBound }
+    }
+    return String(line[..<cut]).trimmingCharacters(in: .whitespaces)
+}
+
+/// A command's exit code and its output, without the notes Claude Code adds.
+public func toolOutput(_ raw: String) -> (Int, String) {
+    var text = raw
+    var exit = 0
+    if text.hasPrefix("Exit code ") {
+        let end = text.firstIndex(of: "\n") ?? text.endIndex
+        exit = Int(text[text.index(text.startIndex, offsetBy: 10)..<end].trimmingCharacters(in: .whitespaces)) ?? 0
+        text = end < text.endIndex ? String(text[text.index(after: end)...]) : ""
+    }
+    var trimmed = Substring(text)
+    while let c = trimmed.last, c.isWhitespace { trimmed = trimmed.dropLast() }
+    let lines = trimmed.components(separatedBy: "\n")
+    if let last = lines.last, last.hasPrefix("Shell cwd was reset to ") {
+        text = lines.dropLast().joined(separator: "\n")
+    }
+    return (exit, text)
+}
+
+/// A command as its line shows it: its first line with its `cd …&&` / `export …;` set-up cut.
+public func commandLabel(_ command: String) -> String {
+    let lines = command.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
+    guard var line = lines.first?.trimmingCharacters(in: .whitespaces), !line.isEmpty else { return "" }
+    func assigns(_ l: String) -> Bool {
+        var i = l.startIndex
+        while i < l.endIndex, l[i] == "_" || l[i].isLetter || (i > l.startIndex && l[i].isNumber) { i = l.index(after: i) }
+        return i > l.startIndex && i < l.endIndex && l[i] == "="
+    }
+    while line.hasPrefix("cd ") || line.hasPrefix("export ") || assigns(line) {
+        let amp = line.range(of: "&&")?.lowerBound ?? line.endIndex
+        let semi = line.firstIndex(of: ";") ?? line.endIndex
+        let at = min(amp, semi)
+        if at >= line.endIndex { break }
+        let rest = line[line.index(at, offsetBy: at == amp ? 2 : 1)...].trimmingCharacters(in: .whitespaces)
+        if rest.isEmpty { break }
+        line = rest
+    }
+    if line.contains("<<"), lines.count > 2 {
+        var head = line[..<(line.range(of: "<<")?.lowerBound ?? line.endIndex)].trimmingCharacters(in: .whitespaces)
+        if head.hasSuffix(" -") { head = String(head.dropLast(2)).trimmingCharacters(in: .whitespaces) }
+        return "\(head) script · \(lines.count - 2) lines"
+    }
+    return line
+}
+
+/// What follows a project's folder in the folder holding its worktrees.
+public let worktrees = ".worktrees/"
+
+/// Whether a chat working in `chatCwd` shows in a window on `cwd`: the folder or one of its worktrees.
+public func belongs(_ chatCwd: String, _ cwd: String) -> Bool { chatCwd == cwd || chatCwd.hasPrefix(cwd + worktrees) }
+
+/// One chat as the window sees it: the server's log replayed (chat.blood's `Chat`, window side).
+public struct Chat: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var cwd: String
+    public var items: [Item] = []
+    public var name = ""
+    public var model = ""
+    public var session = ""
+    public var meter = Meter()
+    public var queue: [Item] = []
+    public var pick = ""
+    public var archived = false
+    /// When it was last active, by the server's clock.
+    public var active: Date?
+    /// When its first message went: the first `at` record, or for a chat started here, its first echo.
+    public var started: Date?
+    public var busy = false
+    public var waiting = false
+    public var stopping = false
+    public var worked = false
+    public var woke = ""
+    public var echo = false
+    /// Window side: when the running turn was first seen.
+    public var since: Date?
+    /// A turn finished while this chat was not looked at.
+    public var unread = false
+    /// A bot's name and the seed of its avatar (`bot` record), and for a chat a bot (or another
+    /// chat) started, that chat's id (`parent` record).
+    public var bot = ""
+    public var seed: UInt64 = 0
+    public var parent = ""
+
+    public init(id: String, cwd: String) { self.id = id; self.cwd = cwd }
+
+    public var agent: Agent { Agent.of(pick) }
+
+    /// Whether it has nothing yet: a new chat.
+    public var blank: Bool { items.isEmpty && queue.isEmpty && !busy }
+
+    /// The name, else its first message's first clause, cut to fit the chat list.
+    public var title: String {
+        if !bot.isEmpty { return fitTitle(bot) }
+        if !name.isEmpty { return fitTitle(name) }
+        if let first = items.first(where: { $0.kind == .user }) {
+            let text = first.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { return "Image" }
+            return fitTitle(firstClause(text.components(separatedBy: "\n")[0].trimmingCharacters(in: .whitespaces)))
+        }
+        return "New chat"
+    }
+
+    /// Whether the last thing in it is an error: a failed chat.
+    public var failed: Bool { !busy && items.last?.kind == .error }
+
+    /// How many messages it shows: those sent and those queued.
+    public var said: Int { queue.count + items.filter { $0.kind == .user }.count }
+
+    /// The worktree branch it runs in, or "" for the folder itself.
+    public var branch: String {
+        guard let r = cwd.range(of: worktrees) else { return "" }
+        return String(cwd[r.upperBound...])
+    }
+
+    private mutating func push(_ item: Item) {
+        var it = item
+        it.id = items.count
+        items.append(it)
+    }
+
+    /// Applies one entry of the chat's log (chat.blood's `apply_record`).
+    public mutating func apply(record line: String) {
+        let f = fields(line, 2)
+        guard f.count >= 2 else { return }
+        switch f[0] {
+        case "claude":
+            for e in parseEvents(f[1]) { apply(e) }
+            return
+        case "stop": stopping = true; return
+        case "stopped":
+            push(Item(kind: .notice, text: "Stopped"))
+            halt()
+            return
+        case "took": take(Int(f[1]) ?? 1); return
+        case "at":
+            if let ns = Double(f[1]) {
+                active = Date(timeIntervalSince1970: ns / 1e9)
+                if started == nil { started = active }
+            }
+            return
+        default: break
+        }
+        let parts = decodeAll(f[1])
+        guard let first = parts.first else { return }
+        switch f[0] {
+        case "pick": pick = first
+        case "place": cwd = first
+        case "archive": archived = first != "no"
+        case "name", "title": name = fitTitle(first)
+        case "bot":
+            bot = first
+            if parts.count > 1, let s = UInt64(parts[1]) { seed = s }
+        case "parent": parent = first
+        case "wake":
+            // A turn the server started for a bot: chats it started ended.
+            push(Item(kind: .wake, text: first))
+            busy = true; waiting = true; echo = true; woke = ""
+        case "user":
+            push(Item(kind: .user, text: first, images: Array(parts.dropFirst())))
+            busy = true; waiting = true; echo = true; woke = ""
+        case "queued":
+            queue.append(Item(kind: .user, text: first, images: Array(parts.dropFirst())))
+            busy = true
+        case "fail": fail(first, parts.count > 1 ? parts[1] : "")
+        default: break
+        }
+    }
+
+    public mutating func fail(_ title: String, _ detail: String) {
+        push(Item(kind: .error, text: title, detail: detail))
+        halt()
+    }
+
+    private mutating func halt() {
+        busy = false; waiting = false; stopping = false; worked = false; echo = false
+    }
+
+    private mutating func stream(_ kind: Kind, _ text: String) {
+        waiting = false
+        if let last = items.indices.last, items[last].kind == kind, !items[last].done { items[last].text += text } else { push(Item(kind: kind, text: text)) }
+    }
+
+    private mutating func close(_ kind: Kind, _ text: String) {
+        waiting = false
+        if let last = items.indices.last, items[last].kind == kind, !items[last].done {
+            items[last].text = text
+            items[last].done = true
+        } else { push(Item(kind: kind, text: text, done: true)) }
+    }
+
+    private func findTool(_ id: String) -> Int? { items.lastIndex { $0.kind == .tool && $0.callID == id } }
+
+    public mutating func apply(_ e: Event) {
+        switch e {
+        case let .initialized(model, session):
+            self.model = model
+            self.session = session
+            if !busy && !woke.isEmpty {
+                push(Item(kind: .wake, text: woke))
+                busy = true; waiting = true; woke = ""
+            }
+        case .thinkStart:
+            waiting = false
+            push(Item(kind: .thinking))
+        case let .thinkDelta(t): stream(.thinking, t)
+        case let .thought(t): close(.thinking, t)
+        case .textStart:
+            waiting = false
+            push(Item(kind: .assistant))
+        case let .textDelta(t): stream(.assistant, t)
+        case let .text(t): close(.assistant, t)
+        case let .toolStart(id):
+            waiting = false
+            push(Item(kind: .tool, callID: id))
+        case let .toolInput(json):
+            if let last = items.indices.last, items[last].kind == .tool, items[last].detail.isEmpty { items[last].input += json }
+        case let .toolUse(id, description, command):
+            waiting = false
+            worked = true
+            if let i = findTool(id) {
+                items[i].text = description
+                items[i].detail = command
+                items[i].input = ""
+            } else { push(Item(kind: .tool, text: description, detail: command, callID: id)) }
+        case let .toolTime(id, ms):
+            if let i = findTool(id) { items[i].ms = ms }
+        case let .ended(summary):
+            if !busy { woke = summary }
+        case let .toolResult(id, output, failed):
+            let (exit, text) = toolOutput(output)
+            if let i = findTool(id) {
+                items[i].output = text
+                items[i].done = true
+                items[i].exit = exit
+                items[i].failed = failed && exit == 0 && !stopping
+            }
+        case let .context(tokens):
+            if meter.base == 0 {
+                meter.base = tokens
+                meter.baseAt = items.count
+            }
+            meter.context = tokens
+        case let .done(cost, ms, tokens, cached, window, failed, detail):
+            meter.turns += 1
+            if cost >= 0 { meter.cost += cost; meter.priced = true }
+            meter.ms += ms
+            meter.tokens += tokens
+            meter.cached += cached
+            if window > 0 { meter.window = window }
+            if stopping {
+                push(Item(kind: .notice, text: ms < 1000 ? "Stopped" : "Stopped after \(duration(ms))"))
+            } else if failed {
+                if let last = items.last, last.kind == .assistant, last.text.trimmingCharacters(in: .whitespacesAndNewlines) == detail.trimmingCharacters(in: .whitespacesAndNewlines) { items.removeLast() }
+                push(Item(kind: .error, text: "The turn ended with an error.", detail: detail))
+            } else if worked {
+                push(Item(kind: .notice, text: "Worked for \(duration(ms))"))
+            }
+            busy = !queue.isEmpty
+            waiting = false; stopping = false; worked = false; echo = false
+        case .lost: session = ""
+        case let .taken(count): take(count)
+        }
+    }
+
+    /// Moves the `count` oldest queued messages into the transcript once the agent took them in.
+    public mutating func take(_ count: Int) {
+        var n = count
+        if echo && n > 0 { echo = false; n -= 1 }
+        for _ in 0..<n {
+            guard !queue.isEmpty else { return }
+            push(queue.removeFirst())
+            busy = true
+            waiting = true
+        }
+    }
+
+    /// Window side: notes when the newest item, a running tool call, was first seen, and gives a
+    /// call that ended with no time of its own the time it took.
+    public mutating func stamp(_ now: Date) {
+        if let last = items.indices.last, items[last].kind == .tool, !items[last].done, items[last].started == nil, !items[last].detail.isEmpty { items[last].started = now }
+        var k = items.count
+        while k > 0 && items[k - 1].kind != .user {
+            k -= 1
+            let it = items[k]
+            if it.kind == .tool, it.done, it.ms == 0, let s = it.started { items[k].ms = Int(now.timeIntervalSince(s) * 1000) }
+        }
+        if busy { if since == nil { since = now } } else { since = nil }
+    }
+
+    /// The `k`-th message from the end the person sent (from 1).
+    public func sentBack(_ k: Int) -> String? {
+        guard k > 0 else { return nil }
+        let sent = items.reversed().filter { $0.kind == .user && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return k <= sent.count ? sent[k - 1].text : nil
+    }
+
+    /// The draft that starts a chat where this one left off: it names the Markdown file the server
+    /// keeps the chat in, for the model to read what it needs.
+    public func handoff(pathThere: String) -> String {
+        "Continue from our previous chat, \"\(title)\". Its transcript is saved at \(chatsDir("~", pathThere))/\(id).md: read what you need from it, then go on with the work."
+    }
+}
+
+/// Where a working directory's chats are kept as Markdown (memory.blood's `chats_dir`).
+public func chatsDir(_ home: String, _ cwd: String) -> String {
+    var slug: [UInt8] = []
+    for c in cwd.utf8 {
+        if (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) { slug.append(c) } else if c < 0x80 || c >= 0xC0 { slug.append(0x2D) }
+    }
+    return "\(home)/.final/chats/" + String(decoding: slug, as: UTF8.self)
+}
+
+/// The chat list's group for a chat last active (or started) at `at` (app.blood's `day_group`):
+/// Today, Yesterday, Previous 7 days, Previous 30 days, a month of the last twelve, then the year.
+public func dayGroup(_ at: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+    let back = calendar.dateComponents([.day], from: calendar.startOfDay(for: at), to: calendar.startOfDay(for: now)).day ?? 0
+    if back <= 0 { return "Today" }
+    if back == 1 { return "Yesterday" }
+    if back <= 7 { return "Previous 7 days" }
+    if back <= 30 { return "Previous 30 days" }
+    let d = calendar.dateComponents([.year, .month], from: at), t = calendar.dateComponents([.year, .month], from: now)
+    let months = (t.year! - d.year!) * 12 + t.month! - d.month!
+    if months >= 12 { return "\(d.year!)" }
+    let f = DateFormatter()
+    f.calendar = calendar
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = d.year == t.year ? "LLLL" : "LLLL yyyy"
+    return f.string(from: at)
+}
+
+// MARK: Bots (app.blood's `bot_state`, agent.blood's `kid_state` and `kid_last`)
+
+/// A bot's state at a glance.
+public enum BotState: Sendable, Equatable { case new, idle, working, waiting, needsYou, failed }
+
+public extension Chat {
+    var isBot: Bool { !bot.isEmpty }
+
+    /// A started chat's state: working, done, failed, stopped, or new.
+    var kidState: String {
+        if busy { return "working" }
+        guard let last = items.last else { return "new" }
+        if last.kind == .error { return "failed" }
+        if last.kind == .notice && last.text.hasPrefix("Stopped") { return "stopped" }
+        return "done"
+    }
+
+    /// What it does now (its running command, else the end of what it says) or, once its turn
+    /// is over, the start of its last reply or its error; one line.
+    var kidLast: String {
+        for it in items.reversed() {
+            if it.kind == .user || it.kind == .wake { break }
+            let text = it.kind == .tool ? (it.text.isEmpty ? it.detail : it.text) : it.kind == .assistant || it.kind == .error ? it.text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            if text.isEmpty { continue }
+            let lines = text.components(separatedBy: "\n")
+            let line = (busy ? lines.last! : lines.first!).trimmingCharacters(in: .whitespaces)
+            return line.count <= 200 ? line : String(line.prefix(200)) + "…"
+        }
+        return ""
+    }
+}
+
+/// A bot's state in words, as its row and header say it.
+public func botWords(_ st: BotState, _ working: Int) -> String {
+    let agents = working == 1 ? "agent" : "agents"
+    switch st {
+    case .new: return "New"
+    case .working: return working > 0 ? "Working · \(working) \(agents)" : "Working"
+    case .waiting: return "Waiting on \(working) \(agents)"
+    case .needsYou: return "Needs you"
+    case .failed: return "Failed"
+    case .idle: return "Idle"
+    }
+}

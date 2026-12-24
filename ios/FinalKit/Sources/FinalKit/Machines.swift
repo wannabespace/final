@@ -1,0 +1,296 @@
+import Foundation
+
+/// A folder on another machine, written where a folder's path goes, as the Mac writes it
+/// (remote.blood): `ssh://[user@]host[:port]/path`. The phone has no folders of its own, so every
+/// project it opens is one of these.
+public struct Remote: Equatable, Hashable, Sendable, Codable {
+    public var via: String
+    /// The machine as ssh takes it: `[user@]host[:port]`.
+    public var host: String
+    public var path: String
+
+    public init(via: String = "ssh", host: String, path: String = "") { self.via = via; self.host = host; self.path = path }
+
+    /// The machine and path in address `cwd`, or nil for a plain path.
+    public init?(address cwd: String) {
+        for via in ["ssh", "boat"] {
+            let head = via + "://"
+            guard cwd.hasPrefix(head) else { continue }
+            let rest = cwd.dropFirst(head.count)
+            let cut = rest.firstIndex(of: "/") ?? rest.endIndex
+            let host = String(rest[..<cut])
+            if host.isEmpty || host.hasPrefix("-") { return nil }
+            self.init(via: via, host: host, path: String(rest[cut...]))
+            return
+        }
+        return nil
+    }
+
+    public func at(_ path: String) -> String { "\(via)://\(host)\(path)" }
+    public var address: String { at(path) }
+    public var machine: Remote { Remote(via: via, host: host, path: "") }
+
+    /// The user before the host, "" when none is given.
+    public var user: String {
+        guard let at = host.lastIndex(of: "@") else { return "" }
+        return String(host[..<at])
+    }
+
+    /// The host alone, without its user and port.
+    public var bare: String {
+        var h = host
+        if let at = h.lastIndex(of: "@") { h = String(h[h.index(after: at)...]) }
+        if hasPort(h), let c = h.lastIndex(of: ":") { h = String(h[..<c]) }
+        return h
+    }
+
+    public var port: Int {
+        guard hasPort(host), let c = host.lastIndex(of: ":") else { return 22 }
+        return Int(host[host.index(after: c)...]) ?? 22
+    }
+
+    /// The machine as the app names it: a tailnet's device without the tailnet.
+    public var name: String {
+        let b = bare
+        if b.hasSuffix(".ts.net"), let dot = b.firstIndex(of: ".") { return String(b[..<dot]) }
+        return b
+    }
+}
+
+/// Where machines come from on a phone. The Mac's providers list their machines by running a
+/// command on the Mac (`tailscale status`, `orb list`, `boat list`); a phone has none of those,
+/// so here a provider is a way to reach a machine you name.
+public enum Provider: String, CaseIterable, Sendable, Codable {
+    case ssh, tailscale
+
+    public var title: String { self == .ssh ? "SSH" : "Tailscale" }
+    public var symbol: String { self == .ssh ? "terminal" : "network" }
+    public var about: String { self == .ssh ? "Any host this iPhone can reach" : "A device of your tailnet, by name" }
+    public var placeholder: String { self == .ssh ? "user@host:port" : "device name" }
+}
+
+public func hasPort(_ host: String) -> Bool {
+    guard let c = host.lastIndex(of: ":") else { return false }
+    return digits(host[host.index(after: c)...])
+}
+
+public func digits<S: StringProtocol>(_ s: S) -> Bool { !s.isEmpty && s.allSatisfy { $0.isASCII && $0.isNumber } }
+
+/// `s` as one word of a shell command.
+public func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+/// What is typed for a machine (remote.blood's `typed_of`): `[user@]host[:port][:/path]`, an
+/// address, or an `ssh` command line, with what of the command line the phone cannot pass on.
+public struct Typed: Equatable, Sendable {
+    public var place = ""
+    public var key = ""
+    public var jump = ""
+    public var opts = false
+
+    public init(_ text: String) {
+        let words = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard !words.isEmpty else { return }
+        var dest = "", port = "", user = ""
+        if words[0] == "ssh" {
+            var i = 1
+            while i < words.count {
+                let w = words[i]
+                i += 1
+                if !dest.isEmpty { break }
+                if !w.hasPrefix("-") || w.count < 2 { dest = w; continue }
+                let flag = String(w.prefix(2))
+                if !"bcDEeFIiJLlmOopQRSWw".contains(flag.last!) { continue }
+                let value = w.count > 2 ? String(w.dropFirst(2)) : i < words.count ? words[i] : ""
+                if w.count == 2 { i += 1 }
+                switch flag {
+                case "-p": port = value
+                case "-l": user = value
+                case "-i": key = value
+                case "-J": jump = value
+                default: opts = true
+                }
+            }
+        } else if words.count == 1 { dest = words[0] }
+        guard !dest.isEmpty else { return }
+        if !user.isEmpty && !dest.contains("@") && !dest.contains("://") { dest = "\(user)@\(dest)" }
+        var at = ""
+        if dest.contains("://") { at = dest } else if let c = dest.firstIndex(of: ":") {
+            let rest = dest[dest.index(after: c)...]
+            let cut = rest.firstIndex(of: "/") ?? rest.endIndex
+            if rest.hasPrefix("/") { at = "ssh://\(dest[..<c])\(rest)" } else if digits(rest[..<cut]) { at = "ssh://\(dest)" } else { return }
+        } else if dest.contains("/") { return } else { at = "ssh://\(dest)" }
+        if !port.isEmpty, let r = Remote(address: at), !hasPort(r.host) { at = "ssh://\(r.host):\(port)\(r.path)" }
+        if let r = Remote(address: at), r.via == "ssh" { place = at }
+    }
+
+    /// What to do with what an `ssh` command line gave that the phone does not take.
+    public var hint: String {
+        guard let r = Remote(address: place) else { return "" }
+        var add: [String] = []
+        if !key.isEmpty { add.append("its key") }
+        if !jump.isEmpty { add.append("a jump host") }
+        if add.isEmpty && !opts { return "" }
+        let what = add.isEmpty ? "its options" : add.joined(separator: " and ")
+        return "This iPhone connects with its own key and no ssh config: \(r.name) is reached without \(what)."
+    }
+}
+
+/// Why a connection to machine `name` failed, said as what to do about it.
+public func trouble(_ out: String, _ name: String) -> String {
+    let s = out.lowercased()
+    if s.contains("host key has changed") || s.contains("identification has changed") { return "\(name)'s host key has changed: check why before trusting it again." }
+    if s.contains("permission denied") || s.contains("refused this iphone") || s.contains("allauthenticationoptionsfailed") { return "\(name) refused this iPhone's key: add it to ~/.ssh/authorized_keys there." }
+    if s.contains("could not resolve") || s.contains("nodename nor servname") || s.contains("no address") || s.contains("unknown host") { return "No machine is named \(name)." }
+    if s.contains("timed out") || s.contains("timeout") || s.contains("no route to host") || s.contains("network is unreachable") || s.contains("connection refused") || s.contains("connection reset") || s.contains("closed") || s.contains("eof") { return "\(name) does not answer; trying again." }
+    if s.contains("glibc_") { return "\(name)'s Linux is too old for Final (it needs glibc 2.34)." }
+    let last = lastLine(out)
+    return last.isEmpty ? "\(name) did not answer." : "\(name): \(last)"
+}
+
+/// Whether a failure will not mend by trying again: only a person can fix it.
+public func lasting(_ trouble: String) -> Bool {
+    trouble.contains("refused this iPhone") || trouble.contains("host key has changed") || trouble.contains("is new to this iPhone") || trouble.contains("No machine is named") || trouble.contains("Final is not on")
+}
+
+public func lastLine(_ out: String) -> String {
+    out.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty } ?? ""
+}
+
+/// The scripts the phone runs on a machine. The Mac runs most of them on its own folders; the
+/// phone runs them over a second ssh channel, so the server needs no new requests.
+public enum Script {
+    /// What `final --attach` prints once it is joined to the server.
+    public static let attached = "final-attached"
+    public static let need = "final-need "
+
+    /// Joins the server, or says Final is not there (the phone cannot put it there: the Mac app
+    /// does, the first time it opens a folder on that machine). A Mac's Final is the app, linked
+    /// at ~/.local/bin/final.
+    public static let attach = #"""
+    export PATH="$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin"
+    f="$HOME/.final/bin/final"
+    [ -x "$f" ] || f="$HOME/.local/bin/final"
+    [ -x "$f" ] || { echo "final-need $(uname -sm)"; exit 0; }
+    exec "$f" --attach
+
+    """#
+
+    static let mark = "final-out"
+
+    /// `script` run by sh with `args`, its words after a mark the reader finds past any login noise.
+    public static func command(_ script: String, _ args: [String] = []) -> String {
+        let body = "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:$HOME/.local/bin\"; printf '\(mark)\\n'; " + script
+        return "sh -c " + quoted(body) + " sh " + args.map(quoted).joined(separator: " ")
+    }
+
+    /// What a `command` printed after its mark.
+    public static func output(_ raw: String) -> String? {
+        guard let r = raw.range(of: mark + "\n") else { return nil }
+        return String(raw[r.upperBound...])
+    }
+
+    /// The folders in `$1` (the home folder when empty): where it is, then one a line.
+    public static let folders = #"if [ -n "$1" ]; then cd "$1" || exit 1; else cd || exit 1; fi; printf '%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$'; exit 0"#
+
+    /// The folders the server has chats in, most recently written first: each log's first line.
+    public static let projects = #"cd "$HOME/.final/logs" 2>/dev/null || exit 0; ls -t | while IFS= read -r f; do case "$f" in *.log) head -n 1 "$f"; printf '\n' ;; esac; done"#
+
+    /// The diff of `$1` against HEAD, then each untracked file against /dev/null (main.blood's `DIFF_SCRIPT`).
+    public static let diff = #"""
+    exec </dev/null 2>/dev/null
+    cd "$1" || exit 0
+    g() { git -c core.quotePath=false "$@"; }
+    d() { g diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$@"; }
+    base=$(git rev-parse --verify -q HEAD || echo 4b825dc642cb6eb9a060e54bf8d69288fbee4904)
+    d --relative -M "$base" | head -c 4000000
+    printf '\nfinal-untracked\n'
+    g ls-files -o --exclude-standard | head -500 | while IFS= read -r f; do d --no-index -- /dev/null "$f"; done | head -c 4000000
+    """#
+
+    public static let untracked = "\nfinal-untracked\n"
+
+    /// The files of `$1` for the @ list (main.blood's `LIST_SCRIPT`).
+    public static let files = #"cd "$1" || exit 0; if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard; else find . -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null; fi | head -20000"#
+
+    /// The folder's branch, its changes in short, its local branches and its worktrees (`SCAN_SCRIPT`).
+    public static let scan = #"""
+    exec </dev/null 2>/dev/null
+    cd "$1" || exit 0
+    note() { printf '%s\t%s\t%s' "$(git -C "$1" status --porcelain --untracked-files=all | wc -l | tr -d ' ')" "$(cd "$1" && git ls-files -o --exclude-standard -z | xargs -0 cat | head -c 4000000 | wc -l | tr -d ' ')" "$(git -C "$1" diff --shortstat HEAD)"; }
+    b=$(git symbolic-ref --short -q HEAD || git rev-parse --short HEAD)
+    printf 'branch\t%s\n' "$b"
+    [ -n "$b" ] && printf 'here\t%s\n' "$(note .)"
+    [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] && printf 'top\n'
+    git rev-parse --verify -q HEAD >/dev/null && printf 'born\n'
+    git for-each-ref --sort=-committerdate --format='head%09%(refname:short)' refs/heads
+    git worktree list --porcelain | while IFS= read -r l; do
+    case "$l" in
+    'worktree '*) p=${l#worktree } ;;
+    'branch refs/heads/'*) b=${l#branch refs/heads/}; m=0; log=$(git reflog show --format=%H "refs/heads/$b"); [ "$(git rev-list --count "HEAD..refs/heads/$b")" = 0 ] && [ "$(printf '%s\n' "$log" | wc -l)" -gt 1 ] && [ "$(printf '%s\n' "$log" | head -1)" != "$(printf '%s\n' "$log" | tail -1)" ] && m=1; printf 'tree\t%s\t%s\t%s\t%s\n' "$p" "$b" "$m" "$(note "$p")" ;;
+    esac
+    done
+    """#
+
+    /// Makes a worktree `$2<name>` of `$1` on `final/<name>` from `$4` (`TREE_SCRIPT`).
+    public static let tree = #"""
+    exec </dev/null 2>&1
+    name=$3
+    n=1
+    while [ -e "$2$name" ] || git -C "$1" show-ref --verify --quiet "refs/heads/final/$name"; do n=$((n+1)); name="$3-$n"; done
+    git -C "$1" worktree add -b "final/$name" "$2$name" ${4:+"$4"} && printf 'final-made\t%s\n' "$2$name"
+    """#
+
+    /// What chat `$1`'s commands left running: its process groups, a mark, then `ps`.
+    public static let jobs = #"cat "$HOME/.final/procs/$1" 2>/dev/null; echo final-ps; ps -axo pid=,pgid=,etime=,command= 2>/dev/null"#
+
+    /// Stops process `$1`, as the Mac's stop button does.
+    public static let kill = #"kill "$1""#
+
+    /// An image the server keeps, as base64.
+    public static let image = #"base64 < "$1" | tr -d '\n'"#
+}
+
+/// The folders the server has chats in, from what `Script.projects` printed: each project's
+/// folder once (a worktree's chats count for its repository), newest first.
+public func parseProjects(_ out: String) -> [(path: String, chats: Int)] {
+    var order: [String] = []
+    var counts: [String: Int] = [:]
+    for l in out.components(separatedBy: "\n") where l.hasPrefix("cwd\t") {
+        var p = String(l.dropFirst(4))
+        if let r = p.range(of: worktrees) { p = String(p[..<r.lowerBound]) }
+        if counts[p] == nil { order.append(p) }
+        counts[p, default: 0] += 1
+    }
+    return order.map { ($0, counts[$0] ?? 0) }
+}
+
+/// The folders `Script.folders` printed: where it is, then the folders in it.
+public func parseFolders(_ out: String) -> (at: String, folders: [String])? {
+    let lines = out.components(separatedBy: "\n")
+    guard let first = lines.first, first.hasPrefix("/") else { return nil }
+    let names = lines.dropFirst().compactMap { l -> String? in
+        let t = l.trimmingCharacters(in: .whitespaces)
+        return t.count >= 2 && t.hasSuffix("/") ? String(t.dropLast()) : nil
+    }
+    return (first.trimmingCharacters(in: .whitespaces), names)
+}
+
+/// A branch name from a message: its first few words, lowercase, joined by dashes.
+public func slugify(_ text: String) -> String {
+    var out = ""
+    var words = 0
+    var gap = false
+    for c in text.trimmingCharacters(in: .whitespacesAndNewlines).utf8 {
+        let lower = c >= 65 && c <= 90 ? c + 32 : c
+        if (lower >= 97 && lower <= 122) || (lower >= 48 && lower <= 57) {
+            if gap && !out.isEmpty {
+                words += 1
+                if words >= 5 || out.count >= 40 { break }
+                out += "-"
+            }
+            out.append(Character(Unicode.Scalar(lower)))
+            gap = false
+        } else { gap = true }
+    }
+    return out.isEmpty ? "chat" : out
+}
