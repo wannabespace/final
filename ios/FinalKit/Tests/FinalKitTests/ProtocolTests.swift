@@ -28,7 +28,7 @@ import Foundation
     let start = #"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t1"}}}"#
     #expect(parseEvents(start) == [.toolStart(id: "t1")])
     let use = #"{"type":"assistant","parent_tool_use_id":null,"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":90,"output_tokens":5},"content":[{"type":"tool_use","id":"t1","input":{"command":"ls","description":"List"}}]}}"#
-    #expect(parseEvents(use) == [.context(tokens: 105), .toolUse(id: "t1", description: "List", command: "ls")])
+    #expect(parseEvents(use) == [.context(tokens: 105), .toolUse(id: "t1", description: "List", command: "ls", at: 0)])
     let sub = #"{"type":"assistant","parent_tool_use_id":"x","message":{"content":[]}}"#
     #expect(parseEvents(sub).isEmpty)
     let result = #"{"type":"result","duration_ms":2500,"is_error":false,"total_cost_usd":0.1,"model_usage_since_last_result":{"m":{"inputTokens":100,"cacheReadInputTokens":50,"outputTokens":10,"costUSD":0.25,"contextWindow":200000}}}"#
