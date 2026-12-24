@@ -262,6 +262,9 @@ struct MeterSheet: View {
                         }
                         Gauge(share: c.meter.share, ink: Ink.fg, width: nil, height: 10)
                         Text(c.meter.line).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
+                        if c.isBot, !project.spent(id).totals.isEmpty {
+                            Text("agents " + project.spent(id).totals).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
+                        }
                         SectionLabel(text: "What fills it")
                         ForEach(c.contextShares) { s in shareRow(s, c) }
                         let heavy = c.heaviest(5)

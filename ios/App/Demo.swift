@@ -86,7 +86,29 @@ enum Demo {
         d.unread = true
         var e = chat("demo-5", [record("user", "Tidy up the old migration scripts"), record("archive", "yes")], ago: 86400 * 9)
         e.archived = true
-        return [e, d, c, b, a]
+        // A bot, and the agents it started: the login fix, dark mode at work, a failed deploy and
+        // four small ones done, so its board shows "2 earlier".
+        let small = ["Bump the lockfile", "Write the changelog entry", "Check the API docs build", "Rename the theme tokens"].enumerated().map { i, task in
+            chat("demo-k\(i)", [record("pick", "claude-sonnet-4-5"), record("parent", "demo-bot"), record("user", task),
+                claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done: \#(task.lowercased()), nothing else touched."}]}}"#),
+                claude(#"{"type":"result","subtype":"success","total_cost_usd":0.02,"duration_ms":21000,"model_usage_since_last_result":{"claude-sonnet-4-5":{"inputTokens":200,"cacheReadInputTokens":9000,"cacheCreationInputTokens":0,"outputTokens":300,"costUSD":0.02,"contextWindow":200000}}}"#)],
+                ago: Double(4000 - i * 600))
+        }
+        var kidA = a, kidB = b, kidC = c
+        kidA.apply(record: record("parent", "demo-bot"))
+        kidB.apply(record: record("parent", "demo-bot"))
+        kidC.apply(record: record("parent", "demo-bot"))
+        let bot = chat("demo-bot", [
+            records("bot", ["Miso", "42"]),
+            record("pick", "claude-opus-4-5"),
+            record("user", "Get the release ready: the CI login test, dark mode in settings, and a preview deploy."),
+            claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"I split it into three agents: the login test, dark mode, and the preview deploy, plus four small chores. I'll check each as it ends."}]}}"#),
+            done,
+            record("wake", "Why does the login test fail on CI ended"),
+            claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"The login fix is in: expiry now uses `setUTCHours`, and all 12 tests pass in UTC. The preview deploy failed because Claude Code is signed out on that machine; it needs you to sign in there. Dark mode is still working."}]}}"#),
+            done,
+        ], ago: 120)
+        return small + [e, d, kidC, kidB, kidA, bot]
     }
 
     private static func canned(_ script: String) -> String {
@@ -137,7 +159,8 @@ enum Debug {
             if let r = Remote(address: a), !r.path.isEmpty { model.path.append(.project(r.address)) }
         }
         if let c = d.string(forKey: "chat"), case let .project(a)? = model.path.last {
-            model.path.append(.chat(a, c))
+            // "newbot" opens a new bot being made, as the + in the Bots section does.
+            model.path.append(.chat(a, c == "newbot" ? (model.projects[a]?.newBot(freshSeed()) ?? c) : c))
             if let p = d.string(forKey: "pick") { model.picks[a + "#" + c] = p }
         }
         if let s = d.string(forKey: "sheet") { pendingSheet = s }

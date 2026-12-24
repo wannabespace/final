@@ -71,7 +71,7 @@ struct Composer: View {
                     Button { sheet = .models } label: { Chip(symbol: Agent.of(pick).symbol, label: pick.isEmpty ? "Model" : project.label(pick)) }
                         .buttonStyle(ChipStyle())
                         .accessibilityLabel("Model, \(pick.isEmpty ? "none" : project.label(pick))")
-                    if chat?.items.isEmpty ?? true {
+                    if chat?.items.isEmpty ?? true, !(chat?.isBot ?? false) {
                         Button { sheet = .place } label: { Chip(symbol: placeSymbol, label: placeLabel) }
                             .buttonStyle(ChipStyle())
                             .accessibilityLabel("Place, \(placeLabel)")
@@ -145,6 +145,7 @@ struct Composer: View {
         if making { return "Making a worktree…" }
         if ears.live { return "Listening…" }
         if busy { return "\(who) reads this at its next step" }
+        if let c = chat, c.isBot, c.blank { return "Give \(c.bot.isEmpty ? "it" : c.bot) a task" }
         return chat?.items.isEmpty ?? true ? "Ask \(who) anything · @ adds a file" : "Reply to \(who)"
     }
 
@@ -197,7 +198,7 @@ struct Composer: View {
                 withAnimation(Motion.room) { project.send(id, cwd: String(line.dropFirst(11)), text: text, images: images, pick: p) }
             }
         } else {
-            withAnimation(Motion.room) { project.send(id, cwd: place, text: text, images: images, pick: chat == nil ? p : "") }
+            withAnimation(Motion.room) { project.send(id, cwd: place, text: text, images: images, pick: chat?.blank ?? true ? p : "") }
         }
     }
 

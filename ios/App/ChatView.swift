@@ -98,16 +98,13 @@ struct ChatView: View {
         .navigationTitle(c?.blank == false ? c!.title : "New Chat")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text(c?.blank == false ? c!.title : "New Chat").font(Face.line.weight(.medium)).foregroundStyle(Ink.fg).lineLimit(1)
-                    Text(subtitle(c)).font(Face.micro).foregroundStyle(Ink.muted).lineLimit(1)
-                }
-                .accessibilityElement(children: .combine)
-            }
+            ToolbarItem(placement: .principal) { header(c) }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Changes", systemImage: "plusminus") { sheet = .changes }
+                    if let c, c.isBot, !c.blank {
+                        Button("New Avatar", systemImage: "shuffle") { project.shuffle(id, freshSeed()) }
+                    }
                     if let c, !c.blank {
                         Button("Context", systemImage: "gauge.with.dots.needle.33percent") { sheet = .meter }
                         Button("Rename", systemImage: "pencil") { rename = c.title; renaming = true }
@@ -152,6 +149,40 @@ struct ChatView: View {
     @State private var renaming = false
     @State private var rename = ""
 
+    /// The title strip: a bot leads with its avatar and says its state; a chat a bot started
+    /// names its bot under its title, a tap on which goes back to it.
+    @ViewBuilder private func header(_ c: Chat?) -> some View {
+        let title = c?.blank == false || c?.isBot == true ? c!.title : "New Chat"
+        VStack(spacing: 1) {
+            HStack(spacing: 6) {
+                if let c, c.isBot { Avatar(seed: c.seed, side: 16) }
+                Text(title).font(Face.line.weight(.medium)).foregroundStyle(Ink.fg).lineLimit(1)
+            }
+            if let c, c.isBot {
+                let (st, n) = project.botState(c)
+                Text(botWords(st, n) + " · " + project.machine.name).font(Face.micro).foregroundStyle(Ink.muted).lineLimit(1)
+            } else if let c, let b = project.chat(c.parent), b.isBot {
+                Button { toBot(b.id) } label: {
+                    HStack(spacing: 4) {
+                        Avatar(seed: b.seed, side: 8)
+                        Text(b.title + " · " + subtitle(c)).font(Face.micro).foregroundStyle(Ink.muted).lineLimit(1)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Started by \(b.title)")
+            } else {
+                Text(subtitle(c)).font(Face.micro).foregroundStyle(Ink.muted).lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Back to the bot that started this chat when it is the screen under it, else to it.
+    private func toBot(_ bot: String) {
+        if model.path.count >= 2, model.path[model.path.count - 2] == .chat(project.address, bot) { model.path.removeLast() }
+        else { model.path.append(.chat(project.address, bot)) }
+    }
+
     private func subtitle(_ c: Chat?) -> String {
         var parts = [project.name]
         if let c, !c.branch.isEmpty { parts.append(c.branch) }
@@ -163,6 +194,7 @@ struct ChatView: View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Space.item) {
+                    if c.isBot { Board(project: project, bot: c) { model.path.append(.chat(project.address, $0)) } }
                     ForEach(pieces(c)) { p in
                         PieceView(piece: p, chat: c, project: project, open: { sheet = .tool($0) })
                             .id(p.id)
@@ -227,9 +259,13 @@ struct EmptyChat: View {
         ScrollView {
             VStack(spacing: 18) {
                 Spacer(minLength: 40)
-                Sunrise(rise: rise).frame(width: 260, height: 92)
-                Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
-                Text(project.name).font(Face.line).foregroundStyle(Ink.muted).padding(.top, -10)
+                if let b = project.chat(id), b.isBot {
+                    BotSheet(project: project, bot: b)
+                } else {
+                    Sunrise(rise: rise).frame(width: 260, height: 92)
+                    Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
+                    Text(project.name).font(Face.line).foregroundStyle(Ink.muted).padding(.top, -10)
+                }
                 Composer(project: project, id: id, sheet: $sheet, centered: true)
                     .matchedGeometryEffect(id: "composer", in: space)
                     .padding(.horizontal, -Space.column + 8)

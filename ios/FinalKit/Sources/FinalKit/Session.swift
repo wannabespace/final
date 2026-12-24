@@ -139,7 +139,73 @@ public final class Project: Identifiable {
     public var name: String { path.split(separator: "/").last.map(String.init) ?? path }
 
     /// The chats the list shows, newest first, and those put away.
-    public var listed: [Chat] { chats.filter { !$0.archived }.reversed() }
+    /// The plain chats: not bots, and not started by one (those show under their bot).
+    public var listed: [Chat] { chats.filter { !$0.archived && plain($0) }.reversed() }
+
+    // MARK: Bots
+
+    /// The bots, in the order they were made: started ones, and one being made while it is open.
+    public var bots: [Chat] { chats.filter { $0.isBot && !$0.archived && (!$0.blank || $0.id == watching) } }
+
+    /// The chats chat `id` started, oldest first.
+    public func kids(_ id: String) -> [Chat] { id.isEmpty ? [] : chats.filter { $0.parent == id } }
+
+    /// Whether a chat belongs in the plain list.
+    public func plain(_ c: Chat) -> Bool {
+        if c.isBot { return false }
+        if c.parent.isEmpty { return true }
+        return !chats.contains { $0.id == c.parent && $0.isBot }
+    }
+
+    /// What the chats bot `id` started have used, all together.
+    public func spent(_ id: String) -> Meter {
+        var m = Meter()
+        for k in kids(id) { m.add(k.meter) }
+        return m
+    }
+
+    /// A bot's state and how many of the chats it started are working.
+    public func botState(_ b: Chat) -> (BotState, Int) {
+        let working = kids(b.id).filter(\.busy).count
+        if b.blank { return (.new, working) }
+        if b.busy { return (.working, working) }
+        if b.failed { return (.failed, working) }
+        if working > 0 { return (.waiting, working) }
+        return (b.unread ? .needsYou : .idle, working)
+    }
+
+    /// What a new bot's person wrote for its notes, until its first message makes it.
+    public var botNotes: [String: String] = [:]
+
+    /// A new bot drawn from `seed` and named from it, in this folder; made on the server with
+    /// its first message.
+    public func newBot(_ seed: UInt64) -> String {
+        var c = Chat(id: newID(), cwd: path)
+        c.bot = spriteName(seed)
+        c.seed = seed
+        chats.append(c)
+        return c.id
+    }
+
+    /// A new avatar for bot `id`; one not started yet takes the new seed's name too, unless it
+    /// was named by hand. A started bot's server keeps it.
+    public func shuffle(_ id: String, _ seed: UInt64) {
+        guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].isBot else { return }
+        if chats[i].blank {
+            if chats[i].bot == spriteName(chats[i].seed) { chats[i].bot = spriteName(seed) }
+        } else {
+            outbox.append(records("bot\t\(id)\t\(chats[i].cwd)", [chats[i].bot, "\(seed)"]) + "\n")
+            flush()
+        }
+        chats[i].seed = seed
+    }
+
+    /// Names a bot not started yet.
+    public func nameBot(_ id: String, _ name: String) {
+        guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].blank else { return }
+        chats[i].bot = name
+    }
+
     public var archived: [Chat] { chats.filter { $0.archived }.reversed() }
 
     public func chat(_ id: String) -> Chat? { chats.first { $0.id == id } }
@@ -321,7 +387,18 @@ public final class Project: Identifiable {
         guard !text.isEmpty || !images.isEmpty else { return }
         defer { offline?(id, text) }
         let place = cwd ?? chat(id)?.cwd ?? path
-        if chat(id) == nil {
+        if let i = chats.firstIndex(where: { $0.id == id }), chats[i].blank {
+            // A new bot is made first, with its standing instructions for its notes.
+            if chats[i].isBot {
+                let name = chats[i].bot.trimmingCharacters(in: .whitespacesAndNewlines)
+                outbox.append(records("bot\t\(id)\t\(place)", [name.isEmpty ? spriteName(chats[i].seed) : name, "\(chats[i].seed)", (botNotes[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)]) + "\n")
+                botNotes[id] = nil
+            }
+            if !pick.isEmpty {
+                chats[i].pick = pick
+                outbox.append(records("pick\t\(id)\t\(place)", [pick]) + "\n")
+            }
+        } else if chat(id) == nil {
             var c = Chat(id: id, cwd: place)
             c.pick = pick
             chats.append(c)
@@ -346,6 +423,13 @@ public final class Project: Identifiable {
     public func rename(_ id: String, _ name: String) {
         let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, let i = chats.firstIndex(where: { $0.id == id }), t != chats[i].title else { return }
+        // A bot's name is its `bot` record's.
+        if chats[i].isBot {
+            outbox.append(records("bot\t\(id)\t\(chats[i].cwd)", [t, "\(chats[i].seed)"]) + "\n")
+            chats[i].bot = t
+            flush()
+            return
+        }
         outbox.append(record("rename\t\(id)", t) + "\n")
         chats[i].name = fitTitle(t)
         flush()

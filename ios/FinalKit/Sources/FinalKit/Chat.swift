@@ -56,6 +56,18 @@ public struct Meter: Equatable, Sendable {
         return parts.joined(separator: " · ")
     }
 
+    /// Adds another meter's totals (a bot's agents, all together).
+    public mutating func add(_ m: Meter) {
+        turns += m.turns; tokens += m.tokens; cached += m.cached; cost += m.cost; priced = priced || m.priced; ms += m.ms
+    }
+
+    /// The totals alone, as a bot's board and meter say what its agents used.
+    public var totals: String {
+        guard tokens > 0 else { return "" }
+        let share = cached * 100 / tokens
+        return (["\(count(tokens)) tokens (\(share)% cached)"] + (priced ? [money(cost)] : []) + [duration(ms)]).joined(separator: " · ")
+    }
+
     /// How full the context is: 0 under 80%, 1 from 80%, 2 from 95%.
     public var fill: Int {
         guard window > 0 else { return 0 }
@@ -196,6 +208,11 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var since: Date?
     /// A turn finished while this chat was not looked at.
     public var unread = false
+    /// A bot's name and the seed of its avatar (`bot` record), and for a chat a bot (or another
+    /// chat) started, that chat's id (`parent` record).
+    public var bot = ""
+    public var seed: UInt64 = 0
+    public var parent = ""
 
     public init(id: String, cwd: String) { self.id = id; self.cwd = cwd }
 
@@ -206,6 +223,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
 
     /// The name, else its first message's first clause, cut to fit the chat list.
     public var title: String {
+        if !bot.isEmpty { return fitTitle(bot) }
         if !name.isEmpty { return fitTitle(name) }
         if let first = items.first(where: { $0.kind == .user }) {
             let text = first.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -262,6 +280,14 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "place": cwd = first
         case "archive": archived = first != "no"
         case "name", "title": name = fitTitle(first)
+        case "bot":
+            bot = first
+            if parts.count > 1, let s = UInt64(parts[1]) { seed = s }
+        case "parent": parent = first
+        case "wake":
+            // A turn the server started for a bot: chats it started ended.
+            push(Item(kind: .wake, text: first))
+            busy = true; waiting = true; echo = true; woke = ""
         case "user":
             push(Item(kind: .user, text: first, images: Array(parts.dropFirst())))
             busy = true; waiting = true; echo = true; woke = ""
@@ -433,4 +459,49 @@ public func dayGroup(_ at: Date, now: Date = Date(), calendar: Calendar = .curre
     f.locale = Locale(identifier: "en_US_POSIX")
     f.dateFormat = d.year == t.year ? "LLLL" : "LLLL yyyy"
     return f.string(from: at)
+}
+
+// MARK: Bots (app.blood's `bot_state`, agent.blood's `kid_state` and `kid_last`)
+
+/// A bot's state at a glance.
+public enum BotState: Sendable, Equatable { case new, idle, working, waiting, needsYou, failed }
+
+public extension Chat {
+    var isBot: Bool { !bot.isEmpty }
+
+    /// A started chat's state: working, done, failed, stopped, or new.
+    var kidState: String {
+        if busy { return "working" }
+        guard let last = items.last else { return "new" }
+        if last.kind == .error { return "failed" }
+        if last.kind == .notice && last.text.hasPrefix("Stopped") { return "stopped" }
+        return "done"
+    }
+
+    /// What it does now (its running command, else the end of what it says) or, once its turn
+    /// is over, the start of its last reply or its error; one line.
+    var kidLast: String {
+        for it in items.reversed() {
+            if it.kind == .user || it.kind == .wake { break }
+            let text = it.kind == .tool ? (it.text.isEmpty ? it.detail : it.text) : it.kind == .assistant || it.kind == .error ? it.text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            if text.isEmpty { continue }
+            let lines = text.components(separatedBy: "\n")
+            let line = (busy ? lines.last! : lines.first!).trimmingCharacters(in: .whitespaces)
+            return line.count <= 200 ? line : String(line.prefix(200)) + "…"
+        }
+        return ""
+    }
+}
+
+/// A bot's state in words, as its row and header say it.
+public func botWords(_ st: BotState, _ working: Int) -> String {
+    let agents = working == 1 ? "agent" : "agents"
+    switch st {
+    case .new: return "New"
+    case .working: return working > 0 ? "Working · \(working) \(agents)" : "Working"
+    case .waiting: return "Waiting on \(working) \(agents)"
+    case .needsYou: return "Needs you"
+    case .failed: return "Failed"
+    case .idle: return "Idle"
+    }
 }

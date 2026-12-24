@@ -41,6 +41,7 @@ struct ChatsView: View {
                 LinkNote(state: project.state, machine: project.machine) { project.retry() }
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
+            if find.isEmpty || !shown(project.bots).isEmpty { bots }
             ForEach(groups, id: \.0) { g in
                 Section {
                     ForEach(g.1) { c in row(c) }
@@ -101,8 +102,13 @@ struct ChatsView: View {
                 .accessibilityLabel("Group and sort chats")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { model.path.append(.chat(project.address, project.newID())) } label: { Image(systemName: "square.and.pencil") }
-                    .accessibilityLabel("New chat")
+                Menu {
+                    Button("New Chat", systemImage: "square.and.pencil") { model.path.append(.chat(project.address, project.newID())) }
+                    Button("New Bot", systemImage: "person.crop.square") { newBot() }
+                } label: { Image(systemName: "square.and.pencil") } primaryAction: {
+                    model.path.append(.chat(project.address, project.newID()))
+                }
+                .accessibilityLabel("New chat")
             }
         }
         .overlay {
@@ -122,11 +128,11 @@ struct ChatsView: View {
         .refreshable { project.retry() }
     }
 
-    @ViewBuilder private func row(_ c: Chat) -> some View {
+    @ViewBuilder private func row(_ c: Chat, indent: CGFloat = 0) -> some View {
         NavigationLink(value: Route.chat(project.address, c.id)) { ChatRow(chat: c, model: project.label(c.pick.isEmpty ? c.model : c.pick), shows: groupBy == "model" ? shows.subtracting(["model"]) : shows) }
             .listRowBackground(Ink.surface)
             .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))
+            .listRowInsets(EdgeInsets(top: 0, leading: Space.column + indent, bottom: 0, trailing: Space.column))
             .simultaneousGesture(TapGesture().onEnded { if c.archived { project.unarchive(c.id) } })
             .swipeActions(edge: .trailing) {
                 if c.archived {
@@ -147,6 +153,52 @@ struct ChatsView: View {
                     if let s = c.started { Text("Started " + exact(s)) }
                 }
             }
+    }
+
+    private func newBot() {
+        let id = project.newBot(freshSeed())
+        model.path.append(.chat(project.address, id))
+    }
+
+    /// Bots come first: each with what it started that works, has news or failed under it.
+    @ViewBuilder private var bots: some View {
+        Section {
+            if project.bots.isEmpty {
+                Button(action: newBot) {
+                    HStack(spacing: Scale.space5) {
+                        Mark(symbol: "plus", scale: 2, side: 24)
+                        Text("Make a bot: give it tasks, it starts agents").font(Face.line).foregroundStyle(Ink.muted)
+                    }
+                    .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Ink.surface).listRowSeparator(.hidden)
+            }
+            ForEach(shown(project.bots)) { b in
+                NavigationLink(value: Route.chat(project.address, b.id)) { BotRow(bot: b, project: project) }
+                    .listRowBackground(Ink.surface).listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))
+                    .swipeActions(edge: .trailing) {
+                        Button("Archive", systemImage: "archivebox") { withAnimation(Motion.room) { project.archive(b.id) } }.tint(Ink.muted)
+                    }
+                    .contextMenu {
+                        Button("Rename", systemImage: "pencil") { title = b.title; renaming = b }
+                        Button("New Avatar", systemImage: "shuffle") { project.shuffle(b.id, freshSeed()) }
+                        Button("Archive", systemImage: "archivebox") { project.archive(b.id) }
+                    }
+                ForEach(project.kids(b.id).filter { $0.busy || $0.unread || $0.failed }) { k in
+                    row(k, indent: 34)
+                }
+            }
+        } header: {
+            HStack {
+                SectionLabel(text: "Bots")
+                Button(action: newBot) { Mark(symbol: "plus", side: 28) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("New bot")
+            }
+            .padding(.top, 10)
+        }
     }
 
     /// Chats whose title or words hold what is typed.
