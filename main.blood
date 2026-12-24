@@ -72,13 +72,15 @@ pub enum Msg {
     Look { place: str },
     Provider { key: str },
     LookBack,
+    /// Takes a machine used before off the machine list, and its folders off the recent ones.
+    Forget { place: str },
     /// Typing over the machine list, and Enter there: the highlighted row (the first left).
     TypePlace { text: str },
     EnterPlace,
     /// Connects to the project's machine again without waiting.
     Rejoin,
     /// Opens a machine in Terminal, to sign Claude Code in there with `login`; "" signs in to Boat.
-    Terminal { place: str, login: bool },
+    Terminal { place: str, login: str },
     /// Opens or closes the composer's model list.
     ToggleModels,
     /// Over the model list: typing narrows it, Up / Down move its highlight, Tab / Shift-Tab step
@@ -147,7 +149,7 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     // Taking a row with Enter sends its own message, which closes the list.
     let listing = msg is Msg.MenuStep { .. } | Msg.MenuTake
     if !listing && !(msg is Msg.TogglePlaces | Msg.FindPlace { .. }) { a.placing = false }
-    if !listing && !(msg is Msg.ToggleProjects | Msg.Look { .. } | Msg.Provider { .. } | Msg.LookBack | Msg.TypePlace { .. } | Msg.EnterPlace) { a.choosing = false }
+    if !listing && !(msg is Msg.ToggleProjects | Msg.Look { .. } | Msg.Provider { .. } | Msg.LookBack | Msg.Forget { .. } | Msg.TypePlace { .. } | Msg.EnterPlace) { a.choosing = false }
     // The arrangement stays open while it is picked from, so each pick is seen in the list.
     if !listing && !(msg is Msg.Arrange | Msg.GroupBy { .. } | Msg.SortBy { .. } | Msg.ToggleShow { .. }) { a.arranging = false }
     if !(msg is Msg.ToggleContext) { a.weighing = false }
@@ -250,6 +252,12 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             look_at(mut a, "", mut cmds)
             a.machines.provider = key
             a.menu_ix = a.machines.start()
+        }
+        Msg.Forget { place } => {
+            a.projects = forget_machine(a.projects, place)
+            a.projects_changed = true
+            a.machines.sites.retain(|s| s.place != place)
+            if a.menu_ix >= menu_len(a) { a.menu_ix = if menu_len(a) > 0 { menu_len(a) - 1 } else { 0 } }
         }
         Msg.LookBack => if back_msg(a) is .Some(m) { cmds.send(m) } else {
             a.choosing = false
@@ -716,6 +724,11 @@ priv fn load_projects() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
 /// Puts the window's folder first in the recent folders and saves them; best-effort.
 priv fn note_project(mut a: App) needs { std.sys.Host } {
     a.projects = remember_project(a.projects, a.cwd)
+    save_projects(a)
+}
+
+/// Saves the recent folders; best-effort.
+priv fn save_projects(a: App) needs { std.sys.Host } {
     try { std.sys.write_text(projects_file(), "${std.text.join(a.projects, "\n")}\n")? } catch { std.sys.IoError { .. } => return }
 }
 
@@ -821,7 +834,7 @@ priv fn open_terminal(mut a: App, place: str) needs { std.sys.Host } {
     let home = std.sys.Env.var("HOME") ?? ""
     let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
     // A folder of this Mac opens with the server's last words, for why it does not start.
-    let script = if remote_of(place) is .Some(r) { terminal_script(home, path, r, a.signing_in) } else if place.is_empty() { login_script(home, path, provider_named(a.machines.provider)) } else { "#!/bin/sh\ncd ${quoted(place)}\ntail -n 20 \"$$HOME/.final/server.log\"\nexec \"$${SHELL:-/bin/zsh}\" -l\n" }
+    let script = if remote_of(place) is .Some(r) { terminal_script(home, path, r, a.signing_in) } else if place.is_empty() { login_script(home, path, a.signing_in) } else { "#!/bin/sh\ncd ${quoted(place)}\ntail -n 20 \"$$HOME/.final/server.log\"\nexec \"$${SHELL:-/bin/zsh}\" -l\n" }
     let file = "$home/.final/machine.command"
     try { std.sys.write_text(file, script)? } catch { std.sys.IoError { .. } => return }
     let err = ""
@@ -1089,7 +1102,7 @@ priv fn exchange_far(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: 
         (far.remove(0) ?? return true).abort()
         if again { l.retry = 0 } else {
             a.far_failed = !l.joined && !l.said.is_empty()
-            a.far = if !a.far_failed { "Lost ${r.name()}, connecting again…" } else { trouble(l.said, r.name()) }
+            a.far = if !a.far_failed { "Lost ${r.name()}, connecting again…" } else if lasting(l.said) { trouble(l.said, r.name()) } else { "${trouble(l.said, r.name())} Trying again…" }
             l.need = ""
             l.installed = false
             // A link that held is tried again at once; one that keeps failing less and less often,
@@ -1736,6 +1749,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if sync_look(mut a, mut looking, mut heard) { r.invalidate(Win.Main) }
         if a.terminal is .Some(place) { open_terminal(mut a, place) }
         a.terminal = .None
+        if a.projects_changed { save_projects(a) }
+        a.projects_changed = false
         if a.open is .Some(path) { open_detached(held_image(path)) }
         a.open = .None
         if a.url is .Some(href) {
@@ -2070,6 +2085,7 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line == "enter" { Msg.EnterPlace }
             else if line.starts_with("provider ") { Msg.Provider { key: line[9..line.len()].clone() } }
             else if line == "back" { Msg.LookBack }
+            else if line.starts_with("forget ") { Msg.Forget { place: line[7..line.len()].clone() } }
             else if line.starts_with("project ") { Msg.Project { path: line[8..line.len()].clone() } }
             else if line.starts_with("search ") { Msg.Search { text: line[7..line.len()].clone() } }
             else if line.starts_with("rename ") { Msg.Rename { ix: line[7..line.len()].parse_u64() ?? continue } }
