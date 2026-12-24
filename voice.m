@@ -15,8 +15,8 @@
 #define INFO_PLIST "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" \
     "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" \
     "<plist version=\"1.0\"><dict>\n" \
-    "<key>NSMicrophoneUsageDescription</key><string>Final listens while you dictate a message, and only then.</string>\n" \
-    "<key>NSSpeechRecognitionUsageDescription</key><string>Final turns what you dictate into text on this Mac.</string>\n" \
+    "<key>NSMicrophoneUsageDescription</key><string>Final uses the microphone only while you dictate a message.</string>\n" \
+    "<key>NSSpeechRecognitionUsageDescription</key><string>Final turns what you dictate into the text of your message.</string>\n" \
     "</dict></plist>\n"
 __attribute__((used, section("__TEXT,__info_plist"))) static const char info_plist[sizeof(INFO_PLIST) - 1] = INFO_PLIST;
 
