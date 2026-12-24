@@ -84,12 +84,6 @@ pub struct App {
     rename_wait: u64 = 0,
     /// Whether the chat list's Archived section is open.
     show_archived: bool = false,
-    /// A new bot's standing instructions, as typed under its avatar until its first message
-    /// takes them to its notes.
-    bot_notes: Editor = Editor {},
-    /// A new bot's name as its field shows it: its generated name until the person types one;
-    /// empty, the bot keeps the generated name, shown as the field's placeholder.
-    bot_name: str = "",
     /// Bots the window has seen on each machine (`~/.final/bots`), so the list names the bots of
     /// machines it is not on: read when the window starts, kept as this machine's change.
     far_bots: Vec<FarBot> = [],
@@ -330,7 +324,8 @@ pub fn Chat.drafted(s: Chat) -> bool { !s.draft.text.trim().is_empty() || !s.ima
 
 /// The chat's name in the list: its title, or for a chat not started yet, its draft's.
 pub fn Chat.label(s: Chat) -> str {
-    if !s.items.is_empty() || !s.name.is_empty() || !s.drafted() { return s.title() }
+    // A bot is its name, its task being written or not.
+    if !s.bot.is_empty() || !s.items.is_empty() || !s.name.is_empty() || !s.drafted() { return s.title() }
     // The draft is named as its message will be once sent.
     let text = s.composed()
     if text.is_empty() { return "Image" }
@@ -362,7 +357,8 @@ pub struct Kept { key: str, text: str, pastes: Vec<str> = [], images: Vec<str> =
 /// What names chat `i`'s draft in `~/.final/drafts`: its id, or for a chat not started (whose
 /// id is new each launch) the folder's new chat.
 pub fn App.draft_key(s: App, i: u64) -> str {
-    if s.chats[i].items.is_empty() && !s.chats[i].busy { "new:${s.chats[i].cwd}" } else { s.chats[i].id.clone() }
+    // A new bot's is its own (the window's only, as the bot is), never the folder's new chat's.
+    if s.chats[i].blank() && s.chats[i].bot.is_empty() { "new:${s.chats[i].cwd}" } else { s.chats[i].id.clone() }
 }
 
 /// Notes every chat's draft in `drafts`: a written one replaces what was kept for it, an empty
@@ -372,7 +368,7 @@ pub fn App.keep_drafts(mut s: App) {
         let key = s.draft_key(i)
         let kept = s.drafts.filter(|d| d.key != key)
         let c = s.chats[i]
-        if c.drafted() && !c.archived { kept.push(Kept { key, text: c.draft.text.clone(), pastes: c.pastes.clone(), images: c.images.clone() }) }
+        if c.drafted() && !c.archived && !(c.blank() && !c.bot.is_empty()) { kept.push(Kept { key, text: c.draft.text.clone(), pastes: c.pastes.clone(), images: c.images.clone() }) }
         s.drafts = kept
     }
 }
@@ -507,13 +503,9 @@ pub fn App.keep_sizes(mut s: App, move z: Sizes) {
 
 /// Opens a fresh chat, reusing the newest one while it is still empty.
 pub fn App.new_chat(mut s: App) {
-    // A bot left before its first message was never made.
+    // A new bot left before its first message stays, as New, until it is archived.
     let last = s.chats.len() - 1
-    if s.chats[last].blank() && !s.chats[last].bot.is_empty() {
-        s.chats[last].bot = ""
-        s.chats[last].seed = 0
-    }
-    if !s.chats[s.chats.len() - 1].blank() {
+    if !s.chats[last].blank() || !s.chats[last].bot.is_empty() {
         let c = s.fresh()
         s.chats.push(c)
     }
@@ -539,10 +531,14 @@ pub fn App.rejoin(mut s: App) {
     let open = s.chats[s.current].id.clone()
     let blank = s.chats[s.current].blank()
     let place = s.chats[s.current].cwd.clone()
+    // New bots are the window's alone: the server's replay does not bring them back.
+    let news = s.chats.filter(|c| c.blank() && !c.bot.is_empty())
     s.reset()
     s.outbox = unsent
     s.replaying = true
-    s.back = if blank { "" } else { open }
+    // On a blank chat, a chat asked for before the connection (a bot opened from another
+    // machine's row) is still the one to open once it comes.
+    s.back = if blank { s.back.clone() } else { open.clone() }
     // A new chat set to work in a worktree stays there, with its own draft.
     if blank && place != s.cwd {
         s.chats[0].cwd = place
@@ -551,6 +547,9 @@ pub fn App.rejoin(mut s: App) {
         s.chats[0].images.clear()
         s.restore_draft(0)
     }
+    let at = news.find_index(|c| c.id == open)
+    for k in 0..news.len() { try { s.chats.insert(k, news[k].clone())? } catch { std.NotFound {} => return } }
+    s.current = at ?? news.len()
 }
 
 /// A `send` line handed to the server and not yet echoed back, and how many messages its chat
@@ -766,9 +765,8 @@ pub fn App.send_in(mut s: App, c: u64) {
     if text.is_empty() && s.chats[c].images.is_empty() { return }
     // A new bot is made first, with its standing instructions for its notes.
     if s.chats[c].items.is_empty() && !s.chats[c].bot.is_empty() {
-        s.outbox.push("${records("bot\t${s.chats[c].id}\t${path_there(s.chats[c].cwd)}", [s.chats[c].bot.trim(), "${s.chats[c].seed}", s.bot_notes.text.trim()])}\n")
-        s.bot_notes = Editor {}
-        s.bot_name = ""
+        s.outbox.push("${records("bot\t${s.chats[c].id}\t${path_there(s.chats[c].cwd)}", [s.chats[c].bot.trim(), "${s.chats[c].seed}", s.chats[c].notes.text.trim()])}\n")
+        s.chats[c].notes = Editor {}
     }
     // The first message of the chat in view sends its centered composer down to its place.
     if c == s.current && s.chats[c].items.is_empty() && !s.chats[c].busy { s.strike("dock", s.chats[c].id.clone(), DOCK_STEPS, 0) }
@@ -885,8 +883,9 @@ pub fn Editor.break_line(mut e: Editor) -> bool {
 
 /// Asks the server to put chat `ix` away, and opens another when it was open.
 pub fn App.archive(mut s: App, ix: u64) {
-    if ix >= s.chats.len() || s.chats[ix].items.is_empty() { return }
-    s.outbox.push("archive\t${s.chats[ix].id}\n")
+    // A new bot is put away too; only the window had it.
+    if ix >= s.chats.len() || (s.chats[ix].items.is_empty() && s.chats[ix].bot.is_empty()) { return }
+    if !s.chats[ix].items.is_empty() { s.outbox.push("archive\t${s.chats[ix].id}\n") }
     s.chats[ix].archived = true
     // Its row folds shut over `ROOM` (view/motion.blood) rather than go at once.
     s.strike("gone:${s.chats[ix].id}", "", 5, ROOM_NS)
