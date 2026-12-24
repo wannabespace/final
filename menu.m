@@ -485,9 +485,6 @@ void final_window_dock(int32_t unread, int32_t bounce) {
     if (bounce && !NSApp.isActive) [NSApp requestUserAttention:NSInformationalRequest];
 }
 
-// 1 while the window is the key window, so a turn ending elsewhere asks for attention.
-int32_t final_window_active(void) { return NSApp.isActive ? 1 : 0; }
-
 /// 1 while macOS shows the dark appearance, 0 for the light one.
 int32_t final_window_dark(void) {
     NSAppearanceName n = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
