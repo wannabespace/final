@@ -114,3 +114,15 @@ import Foundation
     #expect(fingerprint(line).hasPrefix("SHA256:"))
     #expect(slugify("Fix the Login bug, please now and later") == "fix-the-login-bug-please")
 }
+
+@Test func forgettingAMachineForgetsItsKey() {
+    let address = "ssh://qa@forget-test.local:2222"
+    let id = Remote(address: address)!.hostID
+    #expect(id == "[forget-test.local]:2222")
+    Kept.machines = Kept.machines + [Kept.Machine(address: address, provider: .ssh)]
+    KnownHosts.trust(id, "ssh-ed25519 AAAA")
+    #expect(KnownHosts().known(id) == "ssh-ed25519 AAAA")
+    Kept.forget(address)
+    #expect(KnownHosts().known(id) == nil)
+    #expect(!Kept.machines.contains { $0.address == address })
+}
