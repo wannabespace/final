@@ -1,6 +1,6 @@
 import Foundation
 
-// The server's line protocol, as server.blood and chat.blood write it. A window sends lines such as
+// The server's line protocol, as server/server.blood and server/chat.blood write it. A window sends lines such as
 // "send\t<id>\t<cwd>\t<json text>\t<json image>…" and gets back "<chat id>\t<record>": a kind, a tab,
 // then one or more JSON strings each after a tab ("claude" records carry a raw stream-json line).
 

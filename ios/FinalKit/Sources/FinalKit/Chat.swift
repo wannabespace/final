@@ -1,6 +1,6 @@
 import Foundation
 
-/// What an item of the transcript is (chat.blood's `Kind`). `wake` begins a turn the agent
+/// What an item of the transcript is (server/chat.blood's `Kind`). `wake` begins a turn the agent
 /// started on its own; its text is why.
 public enum Kind: Sendable, Equatable { case user, thinking, assistant, tool, notice, error, wake }
 
@@ -182,7 +182,7 @@ public let worktrees = ".worktrees/"
 /// Whether a chat working in `chatCwd` shows in a window on `cwd`: the folder or one of its worktrees.
 public func belongs(_ chatCwd: String, _ cwd: String) -> Bool { chatCwd == cwd || chatCwd.hasPrefix(cwd + worktrees) }
 
-/// One chat as the window sees it: the server's log replayed (chat.blood's `Chat`, window side).
+/// One chat as the window sees it: the server's log replayed (server/chat.blood's `Chat`, window side).
 public struct Chat: Equatable, Sendable, Identifiable {
     public var id: String
     public var cwd: String
@@ -251,7 +251,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         items.append(it)
     }
 
-    /// Applies one entry of the chat's log (chat.blood's `apply_record`).
+    /// Applies one entry of the chat's log (server/chat.blood's `apply_record`).
     public mutating func apply(record line: String) {
         let f = fields(line, 2)
         guard f.count >= 2 else { return }
@@ -434,7 +434,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     }
 }
 
-/// Where a working directory's chats are kept as Markdown (memory.blood's `chats_dir`).
+/// Where a working directory's chats are kept as Markdown (server/memory.blood's `chats_dir`).
 public func chatsDir(_ home: String, _ cwd: String) -> String {
     var slug: [UInt8] = []
     for c in cwd.utf8 {
@@ -443,7 +443,7 @@ public func chatsDir(_ home: String, _ cwd: String) -> String {
     return "\(home)/.final/chats/" + String(decoding: slug, as: UTF8.self)
 }
 
-/// The chat list's group for a chat last active (or started) at `at` (app.blood's `day_group`):
+/// The chat list's group for a chat last active (or started) at `at` (chat_list.blood's `day_group`):
 /// Today, Yesterday, Previous 7 days, Previous 30 days, a month of the last twelve, then the year.
 public func dayGroup(_ at: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
     let back = calendar.dateComponents([.day], from: calendar.startOfDay(for: at), to: calendar.startOfDay(for: now)).day ?? 0
@@ -461,7 +461,7 @@ public func dayGroup(_ at: Date, now: Date = Date(), calendar: Calendar = .curre
     return f.string(from: at)
 }
 
-// MARK: Bots (app.blood's `bot_state`, agent.blood's `kid_state` and `kid_last`)
+// MARK: Bots (bots.blood's `bot_state`, server/agent.blood's `kid_state` and `kid_last`)
 
 /// A bot's state at a glance.
 public enum BotState: Sendable, Equatable { case new, idle, working, waiting, needsYou, failed }

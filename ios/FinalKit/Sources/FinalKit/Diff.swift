@@ -113,7 +113,7 @@ public func diffCounts(_ files: [FileDiff]) -> String {
     return line
 }
 
-/// A process a command left running (procs.blood's `Job`).
+/// A process a command left running (server/procs.blood's `Job`).
 public struct Job: Equatable, Sendable, Identifiable {
     public var pid: Int
     public var group: Int
