@@ -175,6 +175,8 @@ priv fn Server.wake(mut s: Server, p: u64) needs { std.sys.Env, std.sys.Fs, std.
 pub struct Server {
     chats: Vec<Chat> = [],
     logs: Vec<Vec<str>> = [],
+    /// What windows on other folders last heard of each chat (`Server.brief`): "" for nothing.
+    briefs: Vec<str> = [],
     clients: Vec<Client> = [],
     /// Set by a window's `quit`: the server stops every chat and exits.
     quit: bool = false,
@@ -243,6 +245,7 @@ pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.s
         s.chats[c].save = false
         remember(s.chats[c])
     }
+    s.tell_news(c)
     // A turn that ended: the chat that started this one hears of it, at once when it is idle, else
     // when its own turn ends; and this one of the chats it started that ended meanwhile.
     if was && !s.chats[c].busy {
@@ -295,6 +298,8 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
     let kept = "$home/.final/$READ_KEPT"
     let fresh = !(try { std.sys.Fs.exists(kept)? } catch { std.sys.IoError { .. } => true })
     s.load_logs(logs_dir(home))
+    // What windows on other folders hear of each from the start.
+    s.briefs = [s.brief(c).0.clone() for c in 0..s.chats.len()]
     if !fresh { return }
     for c in 0..s.chats.len() {
         if !s.chats[c].unread { continue }
@@ -302,6 +307,7 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
         s.chats[c].apply_record(rec)
         s.logs[c].push(rec)
         s.persist(c)
+        s.briefs[c] = ""
     }
     let _ = try {
         std.sys.Fs.make_dir_all("$home/.final")?
@@ -483,11 +489,40 @@ pub fn Server.read(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.s
     if s.chats[c].unread { s.record(c, record("read", "")) }
 }
 
-/// Window `k` asked for news (`news`, after `hello`): from now on it is sent lines an older
-/// window would make chats of, and first the mark that what it was sent is whole.
+/// Window `k` asked for news (`news`, after `hello`): what works or ended unseen in the
+/// folders it does not show, then the mark that what it was sent is whole. From then on it hears
+/// of those chats as they change (`tell_news`), lines an older window would make chats of.
 pub fn Server.news(mut s: Server, k: u64) {
     s.clients[k].news = true
+    for c in 0..s.chats.len() {
+        if s.shown(c, s.clients[k].cwd) { continue }
+        let (key, line) = s.brief(c)
+        if !key.is_empty() { s.clients[k].outbox.push_str(line) }
+    }
     s.clients[k].outbox.push_str("${records("brief", ["*"])}\n")
+}
+
+/// What a window on another folder hears of chat `c`: a key that changes when it should hear
+/// again ("" when there is nothing to hear) and the line, `brief` with the chat's id, folder,
+/// title, state (`Chat.news`) and when it was last active.
+pub fn Server.brief(s: Server, c: u64) -> (str, str) {
+    let ch = s.chats[c]
+    let state = ch.news()
+    let line = "${records("brief", [ch.id.clone(), ch.cwd.clone(), ch.title(), state.clone(), "${ch.active}"])}\n"
+    (if state == "idle" { "" } else { "$state\t${ch.title()}\t${ch.cwd}" }, line)
+}
+
+/// Tells the windows that asked for news and do not show chat `c` what changed in it: once
+/// when it starts or ends a turn, is renamed or read, and once as it goes quiet, so they drop it.
+priv fn Server.tell_news(mut s: Server, c: u64) {
+    while s.briefs.len() < s.chats.len() { s.briefs.push("") }
+    let (key, line) = s.brief(c)
+    if key == s.briefs[c] { return }
+    s.briefs[c] = key
+    for k in 0..s.clients.len() {
+        let w = s.clients[k]
+        if w.news && w.chat.is_empty() && w.kids.is_empty() && !s.shown(c, w.cwd) { s.clients[k].outbox.push_str(line) }
+    }
 }
 
 /// Starts chat `id` in `cwd` for chat `parent`, on `pick` ("" the parent's), with `task`.

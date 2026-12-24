@@ -20,7 +20,10 @@ struct MachineView: View {
                 ForEach(rows, id: \.path) { p in
                     NavigationLink(value: Route.project(machine.remote.at(p.path))) {
                         Row(symbol: "folder", title: (p.path as NSString).lastPathComponent, detail: detail(p)) {
-                            if let proj = model.projects[machine.remote.at(p.path)], proj.chats.contains(where: \.busy) { Spinner() }
+                            // What works or ended unseen there, as a chat's status slot shows it.
+                            let news = model.news(machine, p.path)
+                            if news.count > 0 { Text("\(news.count)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted) }
+                            if news.state == 0 { Spinner() } else if news.state == 2 { FailedMark() } else if news.state == 1 { DoneDot() }
                             Mark(symbol: "chevron.right")
                         }
                     }

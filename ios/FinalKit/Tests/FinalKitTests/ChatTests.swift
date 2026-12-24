@@ -41,6 +41,13 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(!c.unread)
 }
 
+@Test func briefsReadAsTheServerSendsThem() {
+    let b = Brief(decodeAll(String(records("brief", ["x", "/p2.worktrees/t", "Fix it", "unseen", "9"]).dropFirst(6))))
+    #expect(b?.id == "x" && b?.state == "unseen" && b?.active == 9)
+    #expect(b?.within("/p2") == true && b?.within("/p") == false)
+    #expect(Brief(["*"]) == nil)
+}
+
 @Test func aCommandsTimeIsTheLogs() {
     let use = claude(#"{"type":"assistant","timestamp":"2026-12-24T20:27:26.314Z","message":{"content":[{"type":"tool_use","id":"t1","input":{"command":"sleep 5"}}]}}"#)
     let result = claude(#"{"type":"user","timestamp":"2026-12-24T20:27:31.578Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":""}]}}"#)

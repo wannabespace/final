@@ -98,6 +98,26 @@ public final class Machine: Identifiable {
 /// showed before it (app.blood's `Unsure`).
 struct Unsure { var chat: String; var line: String; var had: Int }
 
+/// A chat of another folder on the machine, as its server tells of it (`brief` in
+/// server/server.blood): its id, folder, title, state (`working`, `unseen`, `failed`, `idle`)
+/// and when it was last active (wall nanoseconds).
+public struct Brief: Equatable, Sendable {
+    public var id: String
+    public var cwd: String
+    public var title: String
+    public var state: String
+    public var active: Double
+
+    public init?(_ parts: [String]) {
+        guard parts.count >= 5, parts != ["*"] else { return nil }
+        id = parts[0]; cwd = parts[1]; title = parts[2]; state = parts[3]
+        active = Double(parts[4]) ?? 0
+    }
+
+    /// Whether it is in folder `path` or one of its worktrees.
+    public func within(_ path: String) -> Bool { cwd == path || cwd.hasPrefix(path + worktrees) }
+}
+
 /// One project on a machine as a window sees it (app.blood's `App`): its server's chats, kept
 /// by a `final --attach` link that is made again whenever it drops.
 @MainActor @Observable
@@ -114,6 +134,8 @@ public final class Project: Identifiable {
     public var watching: String?
     /// Whether the server said the state it sent on this link is whole (the `brief` mark).
     public var found = false
+    /// What works or ended unseen in the machine's other folders, as its server tells it.
+    public var elsewhere: [Brief] = []
     /// Called when a turn ends live (not in a replay), for the notification.
     @ObservationIgnored public var finished: ((Chat) -> Void)?
     @ObservationIgnored var outbox: [String] = []
@@ -335,6 +357,7 @@ public final class Project: Identifiable {
         chats = []
         replaying = true
         found = false
+        elsewhere = []
     }
 
     /// The server has replayed its chats: a message it shows no sign of getting goes again.
@@ -360,7 +383,12 @@ public final class Project: Identifiable {
         }
         // Not a chat: the mark that the state is whole, after `news`.
         if f[0] == "brief" {
-            if decodeAll(f[1]) == ["*"] { found = true }
+            let parts = decodeAll(f[1])
+            if parts == ["*"] { found = true }
+            if let b = Brief(parts) {
+                elsewhere.removeAll { $0.id == b.id }
+                if b.state != "idle" { elsewhere.append(b) }
+            }
             return
         }
         if !replaying, f[1].hasPrefix("user\t") || f[1].hasPrefix("queued\t"), let k = unsure.firstIndex(where: { $0.chat == f[0] }) { unsure.remove(at: k) }

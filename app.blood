@@ -206,6 +206,8 @@ pub struct App {
     /// Whether the server has said the state it sent on this connection is whole (the `brief`
     /// mark that answers `news`); an older server never does.
     found: bool = false,
+    /// What works or ended unseen in the machine's other folders, as its server told it (`brief`).
+    elsewhere: Vec<Brief> = [],
     /// Whether the window is in front (`Menu.active`): only then is the open chat looked at.
     /// With FINAL_DEBUG, `away` holds it back until `front` (the inject lines).
     active: bool = true,
@@ -317,8 +319,64 @@ pub fn App.look(mut s: App) -> bool {
     true
 }
 
-/// How many chats ended unseen, for the Dock badge.
-pub fn App.unseen(s: App) -> u64 { s.chats.count(|ch| ch.unread && !ch.archived) }
+/// How many chats ended unseen, here and in the machine's other folders: the Dock badge's count.
+pub fn App.unseen(s: App) -> u64 { s.chats.count(|ch| ch.unread && !ch.archived) + s.elsewhere.count(|b| b.status != Status.Working) }
+
+/// A chat of another folder on the project's machine, as its server tells of it (`brief`): its
+/// id, its folder's address, its title, how it is (working, unseen, failed) and when it was last active.
+@derive(Eq, Show)
+pub struct Brief { id: str, cwd: str, title: str, status: Status, active: i64 = 0 }
+
+/// Takes a `brief` line's parts: the chat in place of what was heard of it before, gone once idle.
+pub fn App.take_brief(mut s: App, parts: Vec<str>) {
+    s.elsewhere.retain(|b| b.id != parts[0])
+    let status = if parts[3] == "working" { Status.Working } else if parts[3] == "unseen" { Status.Unread } else if parts[3] == "failed" { Status.Failed } else { return }
+    s.elsewhere.push(Brief { id: parts[0].clone(), cwd: address(s.cwd, parts[1]), title: parts[2].clone(), status, active: parts[4].parse_i64() ?? 0 })
+}
+
+/// What a folder of the project list has going on elsewhere: how many of its chats work and the
+/// spinner, else how many ended unseen and the done dot (the failed mark when one failed); none.
+pub fn App.news_in(s: App, place: str) -> (u64, Status) {
+    let here = s.elsewhere.filter(|b| belongs(b.cwd, place))
+    let working = here.count(|b| b.status == Status.Working)
+    if working > 0 { return (working, Status.Working) }
+    if here.is_empty() { return (0, Status.Idle) }
+    (here.len(), if here.any(|b| b.status == Status.Failed) { Status.Failed } else { Status.Unread })
+}
+
+/// Whether a chat of another folder ended unseen, for the project row's dot.
+pub fn App.news_elsewhere(s: App) -> bool { s.elsewhere.any(|b| b.status != Status.Working) }
+
+/// The unseen chat that ended longest ago: this folder's first, else another's; its id.
+pub fn App.next_unseen(s: App) -> Option<str> {
+    let best: Option<u64> = .None
+    for i in 0..s.chats.len() {
+        if !s.chats[i].unread || s.chats[i].archived { continue }
+        if best is .Some(b) { if s.chats[b].active <= s.chats[i].active { continue } }
+        best = .Some(i)
+    }
+    if best is .Some(b) { return .Some(s.chats[b].id.clone()) }
+    let far: Option<u64> = .None
+    for k in 0..s.elsewhere.len() {
+        if s.elsewhere[k].status == Status.Working { continue }
+        if far is .Some(b) { if s.elsewhere[b].active <= s.elsewhere[k].active { continue } }
+        far = .Some(k)
+    }
+    if far is .Some(b) { .Some(s.elsewhere[b].id.clone()) } else { .None }
+}
+
+/// Opens the unseen chat that ended longest ago (`next_unseen`): here at once, or in its folder,
+/// which the window moves to and opens it in once that folder's server names it.
+pub fn App.open_unseen(mut s: App) {
+    let id = s.next_unseen() ?? return
+    if s.chats.find_index(|c| c.id == id) is .Some(i) {
+        s.select(i)
+        return
+    }
+    let b = s.elsewhere.find(|b| b.id == id) ?? return
+    s.reach = id
+    s.switch = .Some(b.cwd.clone())
+}
 
 /// Whether any chat is working, so the window keeps its clock and pulse moving.
 pub fn App.working(s: App) -> bool { s.chats.any(|c| c.busy) }
@@ -565,6 +623,7 @@ pub fn App.rejoin(mut s: App) {
     s.outbox = unsent
     s.replaying = true
     s.found = false
+    s.elsewhere.clear()
     // On a blank chat, a chat asked for before the connection (a bot opened from another
     // machine's row) is still the one to open once it comes.
     s.back = if blank { s.back.clone() } else { open.clone() }
@@ -987,10 +1046,11 @@ pub fn App.stop(mut s: App) {
 pub fn App.receive(mut s: App, line: str) {
     let f = fields(line, 2)
     if f.len() < 2 { return }
-    // Not a chat: the mark that the state is whole (`news`).
+    // Not a chat: a chat of another folder, or the mark that the state is whole (`news`).
     if f[0] == "brief" {
         let parts = decode_all(f[1])
         if parts == ["*"] { s.found = true }
+        if parts.len() >= 5 { s.take_brief(parts) }
         return
     }
     if f[0] == "models" {
