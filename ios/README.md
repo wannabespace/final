@@ -36,4 +36,4 @@ Liquid Glass is for what floats over content and belongs to iOS: the navigation 
 
 ## Release
 
-`ios/release.sh` archives for devices: with no team an unsigned archive (proof it builds for arm64 devices); with `--team` a signed archive and `Final.ipa`; with `--validate` or `--upload` it hands it to App Store Connect. The bundle identifier is `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` (proposed `dev.final.ios`), the team `DEVELOPMENT_TEAM`. `TestFlight.md` has what TestFlight asks for beyond the build.
+`ios/release.sh` archives for devices: with no team an unsigned archive (proof it builds for arm64 devices); with `--team` a signed archive and `Final.ipa`; with `--validate` or `--upload` it hands it to App Store Connect. The bundle identifier is `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` (proposed `com.wannabespace.final`), the team `DEVELOPMENT_TEAM`. `TestFlight.md` has what TestFlight asks for beyond the build.

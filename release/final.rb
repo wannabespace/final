@@ -18,6 +18,6 @@ cask "final" do
   zap trash: [
     "~/.final",
     "~/.local/bin/final",
-    "~/Library/Preferences/dev.final.app.plist",
+    "~/Library/Preferences/com.wannabespace.final.plist",
   ]
 end

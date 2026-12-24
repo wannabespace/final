@@ -5,7 +5,7 @@ import Security
 /// The device's own ssh key, made on first use and kept in the Keychain, never leaving this
 /// device: only its public half is shown, to add to a machine's authorized_keys.
 public enum KeyStore {
-    static let service = "dev.final.ssh"
+    static let service = "com.wannabespace.final.ssh"
     static let account = "ed25519"
 
     public static func key() -> Curve25519.Signing.PrivateKey {

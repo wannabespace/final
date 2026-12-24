@@ -11,7 +11,7 @@
 # servers/ are built again (headless/build.sh) when any of their sources is newer; REUSE_SERVERS=1
 # takes the ones there as they are. Apple silicon only.
 set -eu
-BUNDLE_ID=dev.final.app
+BUNDLE_ID=com.wannabespace.final
 
 die() { echo "release/build.sh: $*" >&2; exit 1; }
 identity=${1:-}
