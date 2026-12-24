@@ -1,0 +1,804 @@
+namespace final
+
+/// The editor's width in the composer: the column less its sides, the box's padding and outline.
+priv fn field_width(mut v: ui.View<Msg>, a: App) -> f32 {
+    std.f32.min(COLUMN_W, main_width(mut v, a)) - COMPOSER_SIDE * 2.0 - 16.0 - 10.0 - HAIRLINE * 2.0
+}
+
+/// How tall what the draft carries lays out in `room`: its rows as `attachments` packs them.
+priv fn attach_height(mut v: ui.View<Msg>, a: App, s: Chat, room: f32) -> f32 {
+    let n = s.images.len()
+    let widths: Vec<f32> = []
+    let heights: Vec<f32> = []
+    for i in 0..n {
+        let th = a.thumb(s.images[i]) ?? Thumb { path: "", id: ui.ImageId.none(), w: 0.0, h: 0.0 }
+        let (w, h) = if th.id != ui.ImageId.none() { fit(th.w, th.h, 96.0, 56.0) } else { (0.0f32, 0.0f32) }
+        widths.push(if w > 0.0 { w } else { attach_chip_w(mut v, "Image ${i + 1}") })
+        heights.push(if w > 0.0 { h } else { ATTACH_CHIP_H })
+    }
+    for i in 0..s.pastes.len() {
+        widths.push(attach_chip_w(mut v, paste_label(s.pastes, i)))
+        heights.push(ATTACH_CHIP_H)
+    }
+    let starts = pack_rows(widths, room, 6.0)
+    let total: f32 = 2.0
+    for r in 0..starts.len() {
+        let end = if r + 1 < starts.len() { starts[r + 1] } else { widths.len() }
+        let tall: f32 = 0.0
+        for k in starts[r]..end { tall = std.f32.max(tall, heights[k]) }
+        total += tall + (if r > 0 { 6.0 } else { 0.0 })
+    }
+    total
+}
+
+/// A pasted block's or a missing image's chip: its padding and its x.
+pub const ATTACH_CHIP_H: f32 = 5.0 + 18.0 + 5.0
+
+/// The composer: what waits its turn above it (a failed link, running processes, queued
+/// messages, a pasted block's text), then one notched box over its shadow: what the draft
+/// carries, the field, and a toolbar: attach, where the chat works, its model, the meter and
+/// send. The meter keeps the context and its gauge in sight; the last turn's totals stand before
+/// them while the field is empty (as it is when a turn has just ended) and under the pointer.
+priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, l: EditLayout, at: Centered, t: Theme) {
+    let box = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 10.0, right: 10.0, bottom: 10.0 }, ..field_surface(t, .Outline, false) })
+    let font = ui.Font.sized(TEXT_BODY, SANS)
+    let edit_ink = EditInk {
+        text: ink(mut v, TEXT_BODY, SANS, t.fg),
+        hint: ink(mut v, TEXT_BODY, SANS, t.muted),
+        selection: v.style(ui.Style { bg: .Some(t.selection) }),
+        caret: v.style(ui.Style { bg: .Some(t.primary) }),
+    }
+    let nothing = !s.drafted()
+    let stop = s.busy && nothing
+    let disabled = (!s.busy && nothing) || a.making_tree
+    // The inside of a card over the composer: the column less its sides, the card's padding and outline.
+    let room = std.f32.min(COLUMN_W, main_width(mut v, a)) - COMPOSER_SIDE * 2.0 - 12.0 - 6.0 - HAIRLINE * 2.0
+    let column = column_width(mut v, a)
+    v.col("bottom", ui.Box { w: .Fixed { pt: column }, pad: ui.Insets { left: COMPOSER_SIDE, right: COMPOSER_SIDE, bottom: COMPOSER_FOOT } }) { mut v =>
+        link_card(mut v, a, room, t)
+        jobs(mut v, s, room, t)
+        queued(mut v, a, s, room, t)
+        paste_card(mut v, a, s, room, t)
+        voice_card(mut v, a, room, t)
+        v.col("composer", ui.Box { style: box, w: .Fill, gap: 6.0 }) { mut v =>
+            notch_marks(mut v, t.body, t.hairline)
+            // The editor's lines wrap to the box's inside: the column less its padding and the box's.
+            let width = field_width(mut v, a)
+            if !s.images.is_empty() || !s.pastes.is_empty() { attachments(mut v, a, s, width, t) }
+            let agent = agent_of(if s.pick.is_empty() { s.model } else { s.pick })
+            // The placeholder teaches what is not in sight, cut to the field's width.
+            let hint = ellipsize(mut v, draft_hint(a, s, agent), font, width)
+            // Up and Down step through the messages sent, or the @ list while it is open.
+            let mentioning = mention_rows(a).len() > 0
+            let back = a.can_recall(true)
+            let on = a.can_recall(false)
+            // Past four in ten of the chat card's height the field scrolls inside, the caret kept in view.
+            let card_h = v.height() - HEADER_H - INSET * 2.0
+            v.col("field", ui.Box { w: .Fill, pad: ui.Insets { top: 6.0, bottom: 6.0 } }) { mut v =>
+                v.scroll("lines", ui.Box { w: .Fill, max_h: std.f32.max(DRAFT_LINE_H * 3.0, card_h * DRAFT_MAX) }) { mut v =>
+                    draw_editor(mut v, "draft", l, s.draft, hint, a.composing, edit_ink)
+                    v.on_input({ move e =>
+                        if e.kind is ui.InputKind.Key { key, .. } && !e.mods.cmd && !e.mods.shift && !e.mods.opt {
+                            // ⌃P and ⌃N are Up and Down here too.
+                            let up = (key is ui.KeyIn.Up && !e.mods.ctrl) || (e.mods.ctrl && key is ui.KeyIn.Char { ch: 'p' })
+                            if up || (key is ui.KeyIn.Down && !e.mods.ctrl) || (e.mods.ctrl && key is ui.KeyIn.Char { ch: 'n' }) {
+                                if mentioning { return ui.Reply.Send(Msg.MentionStep { up }) }
+                                if (up && back) || (!up && on) { return ui.Reply.Send(Msg.Recall { up }) }
+                            }
+                        }
+                        if editor_input(l, e) is .Some(op) { ui.Reply.Send(Msg.Edit { op }) } else { ui.Reply.Pass }
+                    })
+                }
+            }
+            // Unseen until what they say is known (`App.ready`), so the place chip does not grow
+            // and push the model chip aside a moment after the window opens.
+            let known = v.style(ui.Style { opacity: if a.ready { 1.0 } else { 0.0 } })
+            // What the chips and Send leave the meter; in a narrow window the model's name is cut to
+            // what is left rather than run under the microphone and Send.
+            let place = place_word(a, s)
+            let fixed = ATTACH_W + SPACE_2 + (if place.is_empty() { 0.0 } else { chip_width(mut v, ellipsize(mut v, place, ui.Font.sized(TEXT_SM, SANS), PLACE_CHIP_W), true) + SPACE_2 }) + SPACE_2 + changes_width(mut v, a) + SPACE_6 + ATTACH_W + SPACE_2 + H_CONTROL + SPACE_2
+            let named = std.f32.max(0.0, width - fixed - chip_width(mut v, "", true))
+            let model = ellipsize(mut v, a.model_name(a.current), ui.Font.sized(TEXT_SM, SANS), std.f32.min(MODEL_CHIP_W, named))
+            let chips = fixed + chip_width(mut v, model, true)
+            // Listening, the microphone's waveform takes the meter's room, as many bars as fit.
+            let bars = if a.voice.live() { wave_fit(width - chips) } else { 0 }
+            v.row("tools", ui.Box { style: known, w: .Fill, gap: SPACE_2, align: .Center }) { mut v =>
+                attach_chip(mut v, t)
+                place_chip(mut v, a, s, false, t)
+                // A change mid-chat applies from the next message on.
+                let rolled: Option<u64> = if a.beat("model") is .Some((k, _)) { .Some(k) } else { .None }
+                chip(mut v, "model", agent_symbol(agent), model, .Some(a.picking), .Some(Msg.ToggleModels), rolled, t)
+                // Last of the chips, so a count that changes as the agent works moves nothing.
+                changes_mark(mut v, a, t)
+                v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                if a.voice.live() { ears(mut v, a, agent, width - chips - mic_width(bars) + ATTACH_W, t) } else { meter(mut v, a, s, width - chips, t) }
+                mic_chip(mut v, a, bars, t)
+                // It turns into what it does next: Send into Stop as a message goes, and back.
+                let mark = send_mark(s)
+                let (k, from) = a.beat("send") ?? (MORPH_STEPS, "")
+                morph_button(mut v, "send", if k < MORPH_STEPS { from } else { "" }, mark, k, if stop { "Stop" } else if s.busy { "Send at the next step" } else { "Send" }, .Primary, .Icon, if disabled { .None } else if stop { .Some(Msg.Stop) } else { .Some(Msg.Send) }, t)
+            }
+        }
+        // On the first launch it comes down onto its shadow as the shadow grows under it.
+        let land = hello(a, HELLO_LAND)
+        if land < 1.0 { landing_shadow(mut v, "shadow", column - COMPOSER_SIDE * 2.0, (land * SHADOW_ROWS.to_f32() + 0.5).to_f64().to_u64(), std.f32.floor((1.0 - land) * LAND_LIFT / FIELD_CELL + 0.5) * FIELD_CELL, t.shadow) }
+        else { drop_shadow(mut v, "shadow", column - COMPOSER_SIDE * 2.0, t.shadow) }
+        // In an empty chat, the room that lifts the composition to the middle: it closes as the
+        // first message goes and opens as a new chat dawns, on `ROOM`; anything else (a chat
+        // picked in the list, a line typed) sets it at once.
+        let moving = (a.beat("dock") is .Some((_, id)) && id == s.id) || (a.beat("dawn") is .Some((_, id)) && id == s.id)
+        v.row("lift", ui.Box { style: v.style(ui.Style { transition: .Curve(ROOM) }), w: .Fill, h: .Fixed { pt: at.lift } }) { mut v =>
+            if moving && !t.still { v.spring_size() }
+        }
+    }
+}
+
+/// The room under the composer's shadow, to the chat card's foot.
+pub const COMPOSER_FOOT: f32 = 14.0
+
+/// What the empty field says, by what the chat is doing: what a new chat can do and the @ that
+/// is nowhere in sight, what a message written while the agent works does, or a reply.
+pub fn draft_hint(a: App, s: Chat, agent: Agent) -> str {
+    let who = if !s.bot.is_empty() { s.bot.clone() } else if agent == Agent.Claude { "Claude" } else { agent.title() }
+    if a.making_tree { return "Making a worktree…" }
+    if a.voice.live() { return "Listening… Esc lets it go" }
+    if !s.bot.is_empty() && s.items.is_empty() && !s.busy { return "Give $who a task" }
+    if s.busy { return "$who reads this at its next step · Esc stops it" }
+    if s.items.is_empty() { return "Ask $who to build, fix or explain anything · @ adds a file" }
+    "Reply to $who"
+}
+
+/// The meter in the composer: the last turn's totals, the context against its window, and the
+/// window's gauge, in `room` at most. The totals give way first, a part at a time from the
+/// end, and step out while a draft is written; a click
+/// opens the breakdown of what fills the context. Before the first reading it is blank.
+priv fn meter(mut v: ui.View<Msg>, a: App, s: Chat, room: f32, t: Theme) {
+    // While a turn runs only the context is current; the totals wait for its end.
+    let line = if s.busy { Meter { turns: 0, ..s.meter }.line() } else { s.meter.line() }
+    if line.is_empty() { return }
+    let small = ui.Font.sized(TEXT_XS, SANS_TABULAR)
+    let (full_head, whole) = meter_parts(line)
+    let gauged = s.meter.window > 0
+    let pad = SPACE_4
+    let gauge_w = if gauged { METER_GAUGE_W + SPACE_3 } else { 0.0 }
+    // In a narrow window the context drops its word, then (with a gauge to read) its numbers.
+    let head = full_head.clone()
+    if gauged && pad * 2.0 + v.measure_text(head, small) + gauge_w > room { head = head.replace("context ", "") }
+    if gauged && pad * 2.0 + v.measure_text(head, small) + gauge_w > room { head = "" }
+    let fixed = pad * 2.0 + v.measure_text(head, small) + gauge_w
+    // The totals, a whole part at a time while they fit, each closed by the dot before the context.
+    let rest = ""
+    for part in meter_totals(whole) {
+        let next = "$rest$part · "
+        if v.measure_text(next, small) > room - fixed { break }
+        rest = next
+    }
+    let live = s.meter.context > 0
+    let open = a.weighing && live
+    // While a draft is written the totals step out (the breakdown has them): the meter keeps
+    // to the right, so the context and its gauge stay put, and the meter's fill under the
+    // pointer or the keyboard is no wider than what it shows.
+    if s.drafted() && !open { rest = "" }
+    let hit = v.style(quiet_surface(t, live, open))
+    let face = v.style(quiet_ink(t, true))
+    let shy = v.style(lit_ink(small, t.muted, t.fg))
+    // Near the window's end the context reads in full ink, at its very end in destructive.
+    let full = s.meter.fill()
+    let warn = v.style(lit_ink(small, if full == 2 { t.destructive } else if full == 1 { t.fg } else { t.muted }, if full == 2 { t.destructive } else { t.fg }))
+    // A click on the meter shows what fills the context: it fills under the pointer as a chip
+    // does, and stays filled while its breakdown is open.
+    v.row("meter", ui.Box { style: hit, w: .Hug, h: .Fixed { pt: H_CONTROL }, gap: SPACE_3, align: .Center, pad: ui.Insets { left: pad, right: pad } }) { mut v =>
+        notch_marks(mut v, t.input, ui.Color.clear())
+        if live {
+            v.on_click(Msg.ToggleContext)
+            v.describe(0u8, line)
+        }
+        // A turn's totals rise into place as it ends, as an odometer's wheels turn.
+        let rolling = a.beat("meter")
+        // To the whole point, so the meter's left edge after the gap is on one.
+        let words_w = std.f32.ceil(v.measure_text(rest, small) + v.measure_text(head, small))
+        v.row("words", ui.Box { style: if rolling is .Some(_) { roll_box(mut v) } else { ui.StyleId.none() }, w: .Fixed { pt: words_w }, align: .Center }) { mut v =>
+            if !rest.is_empty() {
+                v.text("rest", rest, shy)
+                if rolling is .Some((k, _)) { roll(mut v, k) }
+            }
+            if !head.is_empty() {
+                v.text("line", head, if full > 0 { warn } else { face })
+                if rolling is .Some((k, _)) { roll(mut v, k) }
+            }
+        }
+        // How full the window is, the reading in density: it inks as the words do, and fills to
+        // a new reading a cell a step.
+        if gauged {
+            let on = meter_cells(s)
+            let shown = if a.beat("gauge") is .Some((k, from)) { fill_at(from.parse_u64() ?? on, on, k) } else { on }
+            gauge_cells(mut v, "gauge", METER_GAUGE_W, FIELD_CELL * 3.0, shown, if full == 2 { t.destructive } else if full == 1 { t.fg } else { t.muted })
+        }
+    }
+}
+
+/// The meter line's totals after its context part, one a part: " · 52K tokens · 2s" is
+/// ["52K tokens", "2s"].
+pub fn meter_totals(rest: str) -> Vec<str> {
+    [p.clone() for p in rest.split(" · ") if !p.trim().is_empty()]
+}
+
+/// The attach chip's side.
+pub const ATTACH_W: f32 = H_CONTROL
+
+/// The microphone (⇧⌘Space), after the meter: a click listens into the draft and another keeps
+/// what was heard; Escape lets it go. While it listens it holds the waveform of what it hears and
+/// stays filled, as a chip whose list is open does; while its last words come it waits.
+priv fn mic_chip(mut v: ui.View<Msg>, a: App, bars: u64, t: Theme) {
+    let on = a.voice.live()
+    let box = v.style(ui.Style { pad: ui.Insets { left: if on { MIC_PAD } else { 0.0 } }, ..chip_surface(t, true, on) })
+    let waved = bars > 0
+    let box = if waved { box } else { v.style(chip_surface(t, true, on)) }
+    v.row("mic", ui.Box { style: box, w: .Fixed { pt: mic_width(bars) }, h: .Fixed { pt: ATTACH_W }, gap: SPACE_3, align: .Center, justify: if waved { .Start } else { .Center } }) { mut v =>
+        notch_marks(mut v, t.input, ui.Color.clear())
+        if a.voice.state != Hearing.Finishing { v.on_click(Msg.Listen) }
+        v.describe(0u8, if on { "Stop dictating" } else { "Dictate" })
+        if waved { wave(mut v, "wave", a.voice.bars, bars, WAVE_ROWS, t.fg, t.still) }
+        press_glyph(mut v, "icon", "mic", MIC_GLYPH_W, 12.0, 1u8, if on { t.fg } else { t.muted }, t.fg)
+    }
+}
+
+/// The microphone's width: its glyph's square, and while it listens a waveform of `bars` before it.
+pub fn mic_width(bars: u64) -> f32 { if bars > 0 { MIC_PAD + (bars * 2 - 1).to_f32() * FIELD_CELL + SPACE_3 + MIC_GLYPH_W + MIC_PAD } else { ATTACH_W } }
+
+/// How many of the waveform's bars fit in `room` beside the microphone's square: all of them, or
+/// as many as fit, or none under a handful (the filled square says it listens on its own).
+pub fn wave_fit(room: f32) -> u64 {
+    let spare = room - (mic_width(1) - ATTACH_W) + FIELD_CELL * 2.0
+    if spare < FIELD_CELL * 2.0 * 6.0 { return 0 }
+    std.num.min(WAVE_BARS, std.f32.floor(spare / (FIELD_CELL * 2.0)).to_f64().to_u64())
+}
+/// The microphone chip's padding at its ends while it holds the waveform, and its glyph's box.
+pub const MIC_PAD: f32 = SPACE_4
+pub const MIC_GLYPH_W: f32 = 14.0
+
+/// While the microphone is on, in the meter's room before it: whose ears hear the chat (by its
+/// agent), or that macOS is asking for the microphone, or that the last words are coming.
+priv fn ears(mut v: ui.View<Msg>, a: App, agent: Agent, room: f32, t: Theme) {
+    let said = if a.voice.state == Hearing.Asking { "Asking for the microphone…" } else if a.voice.state == Hearing.Finishing { "Transcribing…" } else { agent.ears().title() }
+    let font = ui.Font.sized(TEXT_XS, SANS)
+    let said = ellipsize(mut v, said, font, std.f32.max(0.0, room - SPACE_8))
+    // A whole number of points wide, so the microphone after it stays on the grid.
+    let face = ink(mut v, TEXT_XS, SANS, t.muted)
+    v.row("ears", ui.Box { w: .Fixed { pt: std.f32.ceil(v.measure_text(said, font)) + SPACE_2 } }) { mut v => v.text("said", said, face) }
+}
+
+/// Why the microphone cannot listen, above the composer, with what may help: System Settings for
+/// a denial, Try Again otherwise, and a dismiss.
+priv fn voice_card(mut v: ui.View<Msg>, a: App, room: f32, t: Theme) {
+    let up = a.voice.failed()
+    v.col("voice", ui.Box { style: drawer(mut v), w: .Fill, h: .Fixed { pt: if up { ALERT_BAR_H + SPACE_4 } else { 0.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if up {
+            let denied = a.voice.state == Hearing.Denied
+            let fix = if denied { "Open Settings" } else { "Try Again" }
+            let actions = button_width(mut v, "gear", fix, .Sm) + SPACE_3 + H_ICON_SM
+            alert_bar(mut v, "card", if a.voice.state == Hearing.Failed { .Destructive } else { .Default }, a.voice.trouble(), room - 2.0 - 16.0 - 10.0 * 3.0 - actions, t) { mut v =>
+                if denied { button(mut v, "settings", "gear", fix, .Outline, .Sm, .Some(Msg.MicSettings), t) } else { button(mut v, "again", "arrow.clockwise", fix, .Outline, .Sm, .Some(Msg.Listen), t) }
+                button(mut v, "close", "xmark", "Dismiss", .Ghost, .IconSm, .Some(Msg.Unlisten), t)
+            }
+        }
+    }
+}
+
+/// The composer's first control, a plus that picks files to attach as a drop does: images
+/// attach, any other file goes in as its path. Notched and filled as the chips are.
+priv fn attach_chip(mut v: ui.View<Msg>, t: Theme) {
+    let box = v.style(chip_surface(t, true, false))
+    v.row("attach", ui.Box { style: box, w: .Fixed { pt: ATTACH_W }, h: .Fixed { pt: ATTACH_W }, align: .Center, justify: .Center }) { mut v =>
+        notch_marks(mut v, t.input, ui.Color.clear())
+        v.on_click(Msg.Attach)
+        v.describe(0u8, "Attach files")
+        press_glyph(mut v, "icon", "plus", 14.0, 12.0, 1u8, t.muted, t.fg)
+    }
+}
+
+/// The meter's gauge of the context window, at its end in the toolbar.
+pub const METER_GAUGE_W: f32 = FIELD_CELL * 20.0
+
+/// The composer's padding on the left, where its field and chips start; the meter row's inset
+/// at its ends, where the meter's breakdown lines up.
+pub const COMPOSER_PAD: f32 = SPACE_8
+pub const METER_INSET: f32 = SPACE_1
+
+/// Height of a line in the composer's editor.
+pub const DRAFT_LINE_H: f32 = 20.0
+
+/// The share of the chat card's height the draft's field grows to before it scrolls.
+pub const DRAFT_MAX: f32 = 0.4
+
+/// The @ list's rows: the folder's files and folders that what follows the @ matches.
+pub fn mention_rows(a: App) -> Vec<str> {
+    if !a.composing { return [] }
+    let (_, part) = a.mention() ?? return []
+    match_files(a.files, part, MENTIONS)
+}
+
+/// The @ list, over the transcript's foot at the composer's left: a row a file or folder and
+/// the folder it is in, the highlighted one Enter takes; a click takes any.
+priv fn mention_list(mut v: ui.View<Msg>, a: App, rows: Vec<str>, t: Theme) {
+    let s = a.chats[a.current]
+    popover(mut v, a, s, "mentions", At.Toolbar, MENTIONS_W, t) { mut v =>
+        for i in 0..rows.len() {
+            let path = rows[i]
+            let dir = path.ends_with("/")
+            let name = folder_name(path)
+            let at = if path.len() > name.len() + (if dir { 1 } else { 0 }) { path[0..path.len() - name.len() - (if dir { 1 } else { 0 })].clone() } else { "" }
+            list_row(mut v, i, Row { symbol: if dir { "folder" } else { "doc" }, name: if dir { "$name/" } else { name }, detail: at, lit: i == a.mention_ix }, .Some(Msg.Mention { path: path.clone() }), MENTIONS_W - (MENU_PAD + HAIRLINE) * 2.0, t)
+        }
+    }
+}
+
+/// The @ list's width.
+pub const MENTIONS_W: f32 = 360.0
+
+/// The place chip's icon: a branch for a worktree, new or made, else a folder.
+priv fn place_symbol(a: App) -> str {
+    let c = a.chats[a.current]
+    if c.cwd != a.cwd || (c.items.is_empty() && !c.busy && c.bot.is_empty() && a.worktree && a.born) { "arrow.triangle.branch" } else { "folder" }
+}
+
+/// Where the chat works, first in the toolbar: a list to pick from in a new chat in a
+/// repository's top folder; once the chat has started (or outside a repository's top) its
+/// branch and changes, which open the Changes view; a plain label on another machine; none
+/// outside a repository. A `ghost` lays it out unseen, for a list that lines up after it.
+priv fn place_chip(mut v: ui.View<Msg>, a: App, s: Chat, ghost: bool, t: Theme) {
+    let word = place_word(a, s)
+    if word.is_empty() { return }
+    let label = ellipsize(mut v, word, ui.Font.sized(TEXT_SM, SANS), PLACE_CHIP_W)
+    // While the machine is reached, the chip says how that goes, a plain label.
+    if place_joining(a) { return chip(mut v, "place", "server.rack", label, .None, .None, .None, t) }
+    // A bot lives in its folder: the place list is for chats.
+    let picks = s.items.is_empty() && !s.busy && !a.repo.is_empty() && s.bot.is_empty()
+    // Once the chat has started its place is settled: the chip is a label, and the changes mark
+    // beside it opens what moved there.
+    let msg: Option<Msg> = if ghost || !picks { .None } else { .Some(Msg.TogglePlaces) }
+    chip(mut v, "place", place_symbol(a), label, if picks { .Some(a.placing && !ghost) } else { .None }, msg, .None, t)
+}
+
+/// The place chip's word, "" for no chip: how reaching the project's machine goes while it is
+/// reached, else the chat's branch and changes (`App.place_label`); none outside a repository.
+pub fn place_word(a: App, s: Chat) -> str {
+    if place_joining(a) { return a.far.clone() }
+    let picks = s.items.is_empty() && !s.busy && !a.repo.is_empty()
+    if !picks && s.branch().is_empty() && a.branch.is_empty() { return "" }
+    // A folder outside any repository the window knows of has no branch to show: no chip, not an empty one.
+    a.place_label()
+}
+
+/// What is uncommitted where the chat works, beside its chips, only while there is some: a dot
+/// and how many files, `muted`, a control without chrome that opens the Changes view (⌘D) and
+/// stays `selected` while it shows. The place chip says where; this says that something moved
+/// there, and the Changes view says what.
+priv fn changes_mark(mut v: ui.View<Msg>, a: App, t: Theme) {
+    let note = a.place_changes()
+    if note.is_empty() || !a.can_review() { return }
+    let open = a.review_shown()
+    let box = v.style(ui.Style { pad: ui.Insets { left: SPACE_4, right: SPACE_4 }, ..chip_surface(t, true, open) })
+    let font = ui.Font.sized(TEXT_SM, SANS_TABULAR)
+    v.row("changes", ui.Box { style: box, w: .Hug, h: .Fixed { pt: H_CONTROL }, gap: SPACE_2, align: .Center }) { mut v =>
+        notch_marks(mut v, t.input, ui.Color.clear())
+        v.on_click(Msg.ToggleChanges)
+        v.describe(0u8, "Changes: ${note}")
+        changes_count(mut v, note, v.style(lit_ink(font, t.muted, t.fg)), t)
+    }
+}
+
+/// How many files are uncommitted, as every place that says so shows it (the composer's mark,
+/// a worktree chat's row): the dot and the count, `SPACE_2` apart, `muted`, in `ink`'s face.
+/// The lines (+12 −4) are the Changes view's to say. `note` is a tree's changes ("3 files +12 −4").
+priv fn changes_count(mut v: ui.View<Msg>, note: str, ink: ui.StyleId, t: Theme) {
+    let files = note.split(" ")[0].clone()
+    let w = std.f32.ceil(v.measure_text(files, ui.Font.sized(TEXT_SM, SANS_TABULAR)))
+    v.row("count", ui.Box { w: .Hug, gap: SPACE_2, align: .Center }) { mut v =>
+        bitmap(mut v, "dot", GLYPH_DOT, t.muted)
+        v.text_box("files", files, .Fixed { pt: w }, .Hug, ink)
+    }
+}
+
+/// `changes_count`'s width.
+pub fn changes_count_w(mut v: ui.View<Msg>, note: str) -> f32 {
+    GLYPH_DOT_W + SPACE_2 + std.f32.ceil(v.measure_text(note.split(" ")[0], ui.Font.sized(TEXT_SM, SANS_TABULAR)))
+}
+
+/// The changes mark's dot, as wide as `GLYPH_DOT` is in cells.
+pub const GLYPH_DOT_W: f32 = 4.0
+
+/// The changes mark's width and the gap after it, 0 when it is not there.
+priv fn changes_width(mut v: ui.View<Msg>, a: App) -> f32 {
+    let note = a.place_changes()
+    if note.is_empty() || !a.can_review() { return 0.0 }
+    SPACE_4 * 2.0 + changes_count_w(mut v, note) + SPACE_2
+}
+
+/// Whether the project's machine is being reached ("Connecting to mini…"), not yet failed.
+priv fn place_joining(a: App) -> bool { !a.far.is_empty() && !a.far_failed }
+
+/// The widest the place chip's and the model chip's words get.
+pub const PLACE_CHIP_W: f32 = 240.0
+pub const MODEL_CHIP_W: f32 = 200.0
+
+/// A worktree's state under its name in the place list.
+pub fn tree_note(t: Tree) -> str {
+    if !t.changes.is_empty() { return t.changes.clone() }
+    if t.merged { "Merged" } else { "No changes" }
+}
+
+/// The place chip's list, open above it: the folder itself, a new worktree (once the
+/// repository has a commit), the worktrees there are and the branches a new one can start
+/// from, a check by the chat's; past a few rows a field over them narrows the list.
+priv fn place_list(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let rows = a.place_rows()
+    let finding = places_long(a)
+    let inner = PLACES_W - (MENU_PAD + HAIRLINE) * 2.0
+    popover(mut v, a, s, "places", At.Place, PLACES_W, t) { mut v =>
+        if finding { find_field(mut v, Find.Places, "Find a branch or worktree", a.place_find, t) } else { list_keys(mut v) }
+        v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Place) - (if finding { ROW_H + MENU_PAD } else { 0.0 }) - MENU_PAD * 2.0 }) { mut v =>
+            for i in 0..rows.len() {
+                let r = rows[i]
+                list_row(mut v, i, Row { symbol: place_row_symbol(r.path), name: r.name.clone(), detail: r.about.clone(), checked: r.picked, lit: i == a.menu_ix, live: r.live }, menu_msg(a, i), inner, t)
+            }
+            if rows.is_empty() { list_note(mut v, "Nothing by that name.", t) }
+        }
+    }
+}
+
+/// The place list's width.
+pub const PLACES_W: f32 = 300.0
+
+/// A place row's glyph, by what picking it does: the folder itself, a new worktree from HEAD, a
+/// worktree there is, or a branch a new worktree starts from.
+pub fn place_row_symbol(path: str) -> str {
+    if path.is_empty() { "folder" } else if path == "+" { "plus.square.on.square" } else if path.starts_with("+") { "arrow.triangle.pull" } else { "arrow.triangle.branch" }
+}
+
+/// Whether the place list is long enough for a field that narrows it.
+pub fn places_long(a: App) -> bool {
+    !a.place_find.is_empty() || a.all_places().len() > PLACES_SHOWN
+}
+
+/// The model chip's list, open above the chip: a field that narrows it, the recent picks, then
+/// each agent's newest models under its label, a check by the chat's own and the highlight
+/// Up / Down move; under the rows, the highlighted model's reasoning level, which Tab steps. A
+/// model's name says what it is: its maker's blurb is left out.
+priv fn model_list(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let rows = a.model_rows()
+    let lit: Option<ModelRow> = if a.model_ix < rows.len() && rows[a.model_ix].kind == RowKind.Pick { .Some(rows[a.model_ix].clone()) } else { .None }
+    let levels = if lit is .Some(r) { !r.levels.is_empty() } else { false }
+    let inner = MODELS_W - (MENU_PAD + HAIRLINE) * 2.0
+    popover(mut v, a, s, "models", At.Model, MODELS_W, t) { mut v =>
+        find_field(mut v, Find.Models, "Find a model", a.model_find, t)
+        v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Model) - ROW_H - MENU_PAD - (if levels { ROW_H + HAIRLINE } else { 0.0 }) - MENU_PAD * 2.0 }) { mut v =>
+            // Recent picks and what a search finds mix agents: their rows name the agent (and level).
+            let mixed = true
+            for i in 0..rows.len() {
+                let r = rows[i].clone()
+                if r.kind == RowKind.Head {
+                    group_label(mut v, i, r.symbol, r.name, inner, t)
+                    mixed = r.name == "Recent"
+                    continue
+                }
+                let older = r.kind == RowKind.Older
+                list_row(mut v, i, Row { name: r.name.clone(), detail: if mixed && !older { r.about.clone() } else { "" }, tail: if older { if a.older.is_empty() { "chevron.down" } else { "chevron.up" } } else { "" }, checked: r.checked, lit: i == a.model_ix }, .Some(Msg.TakeModel { ix: i, level: .None }), inner, t)
+            }
+            if rows.is_empty() { list_note(mut v, "No model by that name.", t) }
+        }
+        if lit is .Some(r) && levels { level_strip(mut v, a, r, t) }
+    }
+}
+
+/// The highlighted model's reasoning level under the model list's rows: Tab or the arrows step
+/// it, and a click on the row or Enter picks the model at it.
+priv fn level_strip(mut v: ui.View<Msg>, a: App, r: ModelRow, t: Theme) {
+    let value = level_label(a.row_level(r))
+    separator(mut v, "rule", "", MODELS_W - (MENU_PAD + HAIRLINE) * 2.0, t)
+    v.row("level", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 4.0, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: 4.0 } }) { mut v =>
+        v.text("label", "Reasoning", ink(mut v, TEXT_SM, SANS, t.muted))
+        v.row("gap", ui.Box { w: .Fill }) { mut _v => () }
+        button(mut v, "less", "chevron.left", "Lower reasoning", .Ghost, .IconSm, .Some(Msg.ModelLevel { back: true }), t)
+        // To the whole point, so the button before it stays on one.
+        v.text_box("value", value, .Fixed { pt: std.f32.ceil(v.measure_text(value, ui.Font.sized(TEXT_SM, SANS_MEDIUM))) }, .Hug, ink(mut v, TEXT_SM, SANS_MEDIUM, t.fg))
+        button(mut v, "more", "chevron.right", "Higher reasoning", .Ghost, .IconSm, .Some(Msg.ModelLevel { back: false }), t)
+    }
+}
+
+/// The meter's breakdown, open above it on the right: the context against the window, what
+/// fills it part by part, and the items that take the most, then Continue in a new chat.
+priv fn context_panel(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let m = s.meter
+    let inner = CONTEXT_W - (MENU_PAD + HAIRLINE) * 2.0
+    popover(mut v, a, s, "weights", At.Meter, CONTEXT_W, t) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseModels)
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v =>
+            v.text("title", "Context", ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg))
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            v.text("size", if m.window > 0 { "${count(m.context)} of ${count(m.window)} · ${share(m.context, m.window)}" } else { count(m.context) }, ink(mut v, TEXT_SM, SANS_TABULAR, t.muted))
+            if m.window > 0 { gauge(mut v, "gauge", SHARE_W, FIELD_CELL * 3.0, m.context.to_f64().to_f32() / m.window.to_f64().to_f32(), t.fg) }
+        }
+        v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Meter) - ROW_H * 2.0 - HAIRLINE - MENU_PAD * 3.0 - H_SM }) { mut v =>
+            let parts = s.context_parts()
+            for i in 0..parts.len() {
+                list_row(mut v, i, Row { symbol: part_symbol(parts[i].label), name: parts[i].label.clone(), end: "${count(parts[i].tokens)} · ${share(parts[i].tokens, m.context)}", share: part_of(parts[i].tokens, m.context) }, .None, inner, t)
+            }
+            let top = s.heaviest(CONTEXT_TOP)
+            if !top.is_empty() {
+                group_label(mut v, parts.len(), "", "Largest", inner, t)
+                for i in 0..top.len() {
+                    list_row(mut v, parts.len() + i, Row { symbol: part_symbol(top[i].note), name: top[i].label.clone(), detail: top[i].note.clone(), end: count(top[i].tokens), share: part_of(top[i].tokens, m.context) }, .None, inner, t)
+                }
+            }
+        }
+        separator(mut v, "rule", "", inner, t)
+        // Nothing is compacted: a full context goes on in a new chat that reads this one.
+        v.col("continue", ui.Box { w: .Fill, pad: ui.Insets { top: MENU_PAD } }) { mut v =>
+            list_row(mut v, 0, Row { symbol: "arrow.uturn.forward", name: "Continue in a new chat" }, .Some(Msg.Continue), inner, t)
+        }
+        // A whole number of points tall, so the panel's top, which its foot sets, is on one.
+        v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: H_SM }, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v =>
+            v.text("note", "The total is ${agent_of(if s.pick.is_empty() { s.model } else { s.pick }).title()}'s; its parts are estimated.", ink(mut v, TEXT_XS, SANS, t.muted))
+        }
+    }
+}
+
+/// What `part` is of `whole`, 0..1, for a gauge.
+pub fn part_of(part: u64, whole: u64) -> f32 {
+    if whole == 0 { return 0.0 }
+    std.f32.min(1.0, part.to_f64().to_f32() / whole.to_f64().to_f32())
+}
+
+/// The SF Symbol of a part of the context, or of an item's kind, in the meter's breakdown.
+pub fn part_symbol(label: str) -> str {
+    if label.starts_with("System") { return "gearshape" }
+    if label.contains("message") || label == "Message" { return "person" }
+    if label.starts_with("Repl") { return "text.bubble" }
+    if label.starts_with("Reason") { return "brain" }
+    if label == "Command output" { return "text.alignleft" }
+    "terminal"
+}
+
+/// The meter line split after its context part ("context 12K / 1M"), which takes a colour of
+/// its own as the window fills; the rest keeps its " · ".
+pub fn meter_parts(line: str) -> (str, str) {
+    if !line.starts_with("context ") { return ("", line.clone()) }
+    let at = try { line.find(" · ")? } catch { std.NotFound {} => return (line.clone(), "") }
+    (line[0..at].clone(), line[at..line.len()].clone())
+}
+
+/// The model list's width.
+pub const MODELS_W: f32 = 280.0
+
+/// The breakdown's width, and how many of the largest items it lists.
+pub const CONTEXT_W: f32 = 340.0
+pub const CONTEXT_TOP: u64 = 5
+
+/// `part` of `whole` in whole percent, "<1%" for a sliver.
+pub fn share(part: u64, whole: u64) -> str {
+    if whole == 0 { return "" }
+    let p = part * 100 / whole
+    if p == 0 && part > 0 { "<1%" } else { "$p%" }
+}
+
+/// Messages sent while Claude works, until it takes them in at its next step. Interrupt stops
+/// the turn, so Claude reads them at once.
+priv fn queued(mut v: ui.View<Msg>, a: App, s: Chat, room: f32, t: Theme) {
+    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 6.0, right: 6.0, bottom: 6.0 }, ..card_surface(t) })
+    let label = ink(mut v, TEXT_SM, SANS_MEDIUM, t.muted)
+    let text = ink(mut v, TEXT_MD, SANS, t.muted)
+    let n = s.queue.len().to_f64().to_f32()
+    // The last one going out folds its card shut over `ROOM` with its words still in it, as it
+    // lands in the transcript over the composer, rather than leave an empty slot closing.
+    let gone = if s.queue.is_empty() && a.beat("unqueued") is .Some((_, text)) { text } else { "" }
+    let shown: Vec<str> = if gone.is_empty() { [if q.text.is_empty() { "Image" } else { q.text.clone() } for q in s.queue] } else { [gone.clone()] }
+    // "Next" and "Then" take the same room, so the messages line up.
+    let word = std.f32.max(v.measure_text("Next", ui.Font.sized(TEXT_SM, SANS_MEDIUM)), v.measure_text("Then", ui.Font.sized(TEXT_SM, SANS_MEDIUM))) + 1.0
+    let stop = if s.stopping { "Interrupting…" } else { "Interrupt" }
+    v.col("queued", ui.Box { style: drawer(mut v), w: .Fill, h: .Fixed { pt: if n == 0.0 { 0.0 } else { 12.0 + n * 28.0 + (n - 1.0) * 2.0 + 8.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if !shown.is_empty() {
+            v.col("queue", ui.Box { style: card, w: .Fill, gap: 2.0 }) { mut v =>
+                notch_marks(mut v, t.body, t.hairline)
+                for i in 0..shown.len() {
+                    // Interrupt only while a turn runs: an idle chat sends the next one itself.
+                    let chip_on = i == 0 && s.busy && gone.is_empty()
+                    let used = word + 8.0 * (if chip_on { 3.0 } else { 2.0 }) + (if chip_on { button_width(mut v, "stop.circle", stop, .Sm) } else { 0.0 })
+                    v.row_ix(i, ui.Box { w: .Fill, gap: 8.0, align: .Center, h: .Fixed { pt: 28.0 } }) { mut v =>
+                        v.text_box("label", if i == 0 { "Next" } else { "Then" }, .Fixed { pt: word }, .Hug, label)
+                        v.text("text", ellipsize(mut v, shown[i], ui.Font.sized(TEXT_MD, SANS), room - used), text)
+                        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                        // While the turn stops, the button waits, disabled.
+                        if chip_on { button(mut v, "interrupt", "stop.circle", stop, .Outline, .Sm, if s.stopping { .None } else { .Some(Msg.Stop) }, t) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Why the project's machine cannot be reached, above the composer, with what may help.
+priv fn link_card(mut v: ui.View<Msg>, a: App, room: f32, t: Theme) {
+    v.col("link", ui.Box { style: drawer(mut v), w: .Fill, h: .Fixed { pt: if a.far_failed { ALERT_BAR_H + 8.0 } else { 0.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if a.far_failed {
+            // The bar's text gets what its mark, its buttons and the gaps between them leave.
+            let actions = button_width(mut v, "terminal", "Terminal", .Sm) + 6.0 + button_width(mut v, "arrow.clockwise", "Try Again", .Sm)
+            alert_bar(mut v, "card", .Destructive, a.far, room - 2.0 - 16.0 - 10.0 * 3.0 - actions, t) { mut v =>
+                button(mut v, "terminal", "terminal", "Terminal", .Outline, .Sm, .Some(Msg.Terminal { place: a.cwd.clone(), login: "" }), t)
+                button(mut v, "again", "arrow.clockwise", "Try Again", .Outline, .Sm, .Some(Msg.Rejoin), t)
+            }
+        }
+    }
+}
+
+/// What the chat's commands left running, above the composer: each command, how long it has
+/// run and a button that stops it.
+priv fn jobs(mut v: ui.View<Msg>, s: Chat, room: f32, t: Theme) {
+    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 6.0, right: 6.0, bottom: 6.0 }, ..card_surface(t) })
+    let command = ink(mut v, TEXT_SM, MONO, t.muted)
+    let time = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let about = ink(mut v, TEXT_MD, SANS, t.muted)
+    let link = v.style(lit_ink(ui.Font.sized(TEXT_SM, SANS_TABULAR), t.link, t.fg))
+    // Past a few, the list scrolls inside the card so the composer keeps its place.
+    let shown = std.num.min(s.jobs.len(), JOBS_SHOWN).to_f64().to_f32()
+    let list = shown * 26.0 + (shown - 1.0) * 2.0
+    v.col("running", ui.Box { style: drawer(mut v), w: .Fill, h: .Fixed { pt: if shown == 0.0 { 0.0 } else { 12.0 + list + 8.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if !s.jobs.is_empty() {
+            v.col("jobs", ui.Box { style: card, w: .Fill }) { mut v =>
+                notch_marks(mut v, t.body, t.hairline)
+                v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: list }, gap: 2.0 }) { mut v =>
+                for j in s.jobs {
+                    let age = duration(j.secs * 1000)
+                    let address = if j.port.is_empty() { "" } else { "localhost:${j.port}" }
+                    let right = 60.0 + v.measure_text(age, ui.Font.sized(TEXT_SM, SANS_TABULAR)) + (if address.is_empty() { 0.0 } else { v.measure_text(address, ui.Font.sized(TEXT_SM, SANS_TABULAR)) + 8.0 })
+                    // The agent's words for the command first, the process it left after them.
+                    let said = if j.about.is_empty() { "" } else { ellipsize(mut v, j.about, ui.Font.sized(TEXT_MD, SANS), (room - right) * 0.55) }
+                    let used = if said.is_empty() { 0.0 } else { v.measure_text(said, ui.Font.sized(TEXT_MD, SANS)) + 8.0 }
+                    v.row_ix(j.pid, ui.Box { w: .Fill, gap: 8.0, align: .Center, h: .Fixed { pt: 26.0 } }) { mut v =>
+                        bitmap(mut v, "dot", GLYPH_DOT, t.done)
+                        if !said.is_empty() { v.text("about", said, about) }
+                        v.text("command", ellipsize(mut v, j.command, ui.Font.sized(TEXT_SM, MONO), room - right - used), command)
+                        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                        if !address.is_empty() {
+                            v.row("open", ui.Box { w: .Hug }) { mut v =>
+                                v.on_click(Msg.Url { href: "http://${address}" })
+                                v.text("address", address, link)
+                            }
+                        }
+                        v.text("age", age, time)
+                        button(mut v, "stop", "xmark", "Stop process", .Ghost, .IconSm, .Some(Msg.Kill { pid: j.pid }), t)
+                    }
+                }
+                }
+            }
+        }
+    }
+}
+
+/// How many running processes show before their list scrolls.
+pub const JOBS_SHOWN: u64 = 4
+
+/// The slot of a card over the composer, as tall as the card and the gap under it (none when
+/// it is gone), growing and shrinking on `ROOM` so the card slides out from behind the composer.
+priv fn drawer(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { clip_children: true, transition: .Curve(ROOM) })
+}
+
+/// What the draft carries, wrapping onto more rows as the room runs out: image thumbnails (a
+/// click opens the image, the x drops it) and pasted blocks as chips (a click opens the text in
+/// a card over the composer, the x drops it and its token).
+priv fn attachments(mut v: ui.View<Msg>, a: App, s: Chat, room: f32, t: Theme) {
+    // A chip rests on `selected`; `accent` is laid over it under the pointer.
+    let chip = v.style(ui.Style { bg: .Some(t.selected) })
+    // The chip keeps its fill while the pointer is on its x.
+    let lit = v.style(ui.Style { pad: ui.Insets { left: SPACE_4, right: SPACE_2 }, inherit_hover: true, ..chip_surface(t, true, false) })
+    let font = ui.Font.sized(TEXT_SM, SANS)
+    let label = v.style(lit_ink(font, t.muted, t.fg))
+    let glyph = v.style(lit_ink(ui.Font {}, t.muted, t.fg))
+    let pic = v.style(ui.Style {})
+    let shade = v.style(ui.Style { bg: .Some(t.input), border: .Some(t.hairline_hover), border_w: HAIRLINE })
+    let shade_lit = v.style(chip_surface(t, true, false))
+    let unx = v.style(chip_surface(t, true, false))
+    // Each piece's width, so they wrap as words do.
+    let n = s.images.len()
+    let widths: Vec<f32> = []
+    let sizes: Vec<(f32, f32)> = []
+    for i in 0..n {
+        let th = a.thumb(s.images[i]) ?? Thumb { path: "", id: ui.ImageId.none(), w: 0.0, h: 0.0 }
+        let (w, h) = if th.id != ui.ImageId.none() { fit(th.w, th.h, 96.0, 56.0) } else { (0.0f32, 0.0f32) }
+        sizes.push((w, h))
+        widths.push(if w > 0.0 { w } else { attach_chip_w(mut v, "Image ${i + 1}") })
+    }
+    for i in 0..s.pastes.len() { widths.push(attach_chip_w(mut v, paste_label(s.pastes, i))) }
+    let starts = pack_rows(widths, room, SPACE_3)
+    v.col("images", ui.Box { w: .Fill, gap: SPACE_3, pad: ui.Insets { top: SPACE_1 } }) { mut v =>
+        for r in 0..starts.len() {
+            let end = if r + 1 < starts.len() { starts[r + 1] } else { widths.len() }
+            v.row_ix(r, ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                for k in starts[r]..end {
+                    if k < n && sizes[k].0 > 0.0 {
+                        let (w, h) = sizes[k]
+                        let th = a.thumb(s.images[k]) ?? continue
+                        v.stack_ix(k, ui.Box { w: .Hug }) { mut v =>
+                            v.row("open", ui.Box { w: .Hug }) { mut v =>
+                                v.image_styled("pic", ui.Size { w, h }, th.id, pic)
+                                v.on_click(Msg.OpenImage { path: s.images[k].clone() })
+                                v.describe(0u8, "Open image ${k + 1}")
+                            }
+                            v.row("x", ui.Box { w: .Fixed { pt: w }, justify: .End, pad: ui.Insets { top: SPACE_1, right: SPACE_1 } }) { mut v =>
+                                v.row("button", ui.Box { style: shade, w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 } }) { mut v =>
+                                    v.row("lit", ui.Box { style: shade_lit, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                        v.on_click(Msg.Unattach { ix: k })
+                                        v.describe(0u8, "Remove image")
+                                        mark_glyph(mut v, "icon", "xmark", 10.0, 8.0, 2u8, t.muted, t.fg)
+                                    }
+                                }
+                            }
+                        }
+                        continue
+                    }
+                    let paste = k >= n
+                    let ix = if paste { k - n } else { k }
+                    v.row_ix(k, ui.Box { style: chip, w: .Hug }) { mut v =>
+                        v.row("lit", ui.Box { style: lit, w: .Hug, h: .Fixed { pt: H_CONTROL }, gap: SPACE_3, align: .Center }) { mut v =>
+                            v.on_click(if paste { Msg.ShowPaste { ix } } else { Msg.Unattach { ix } })
+                            v.describe(0u8, if paste { "Show pasted text ${ix + 1}" } else { "Remove image" })
+                            v.system_symbol_styled("kind", if paste { "doc.plaintext" } else { "photo" }, 14.0, 12.0, 1u8, .StyleInk, glyph)
+                            // To the whole point, so the x after it lands on one.
+                            let word = if paste { paste_label(s.pastes, ix) } else { "Image ${ix + 1}" }
+                            v.text_box("label", word, .Fixed { pt: std.f32.ceil(v.measure_text(word, font)) }, .Hug, label)
+                            v.row("x", ui.Box { style: unx, w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.on_click(if paste { Msg.Unpaste { ix } } else { Msg.Unattach { ix } })
+                                v.describe(0u8, if paste { "Remove pasted text" } else { "Remove image" })
+                                mark_glyph(mut v, "icon", "xmark", 12.0, 9.0, 2u8, t.muted, t.fg)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A pasted block's chip: its token's number and its lines.
+pub fn paste_label(pastes: Vec<str>, ix: u64) -> str { "Pasted ${ix + 1} · ${pastes[ix].trim_end().lines().len()} lines" }
+
+/// An attachment chip's width with `label` on it: its padding, glyphs, gaps and the word.
+priv fn attach_chip_w(mut v: ui.View<Msg>, label: str) -> f32 {
+    SPACE_4 + 14.0 + SPACE_3 + std.f32.ceil(v.measure_text(label, ui.Font.sized(TEXT_SM, SANS))) + SPACE_3 + 18.0 + SPACE_2
+}
+
+/// A pasted block's text in a card over the composer, in mono, scrolling past a few lines; its
+/// x closes it.
+priv fn paste_card(mut v: ui.View<Msg>, a: App, s: Chat, room: f32, t: Theme) {
+    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 4.0, right: 6.0, bottom: 8.0 }, ..card_surface(t) })
+    let ix = a.peek ?? 1000000
+    let open = ix < s.pastes.len()
+    let lines = if open { s.pastes[ix].trim_end().lines().len() } else { 0 }
+    let body = std.f32.min(PASTE_CARD_H, lines.to_f64().to_f32() * 18.0 + 4.0)
+    let _ = room
+    v.col("paste", ui.Box { style: drawer(mut v), w: .Fill, h: .Fixed { pt: if open { 4.0 + 28.0 + body + 8.0 + 8.0 } else { 0.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if open {
+            v.col("card", ui.Box { style: card, w: .Fill, gap: 0.0 }) { mut v =>
+                notch_marks(mut v, t.body, t.hairline)
+                v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center }) { mut v =>
+                    v.system_symbol_styled("icon", "doc.plaintext", 14.0, 12.0, 1u8, .StyleInk, v.style(ui.Style { color: .Some(t.muted) }))
+                    v.text("label", paste_label(s.pastes, ix), ink(mut v, TEXT_SM, SANS_MEDIUM, t.muted))
+                    v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                    button(mut v, "close", "xmark", "Close pasted text", .Ghost, .IconSm, .Some(Msg.ShowPaste { ix }), t)
+                }
+                v.scroll("text", ui.Box { w: .Fill, h: .Fixed { pt: body } }) { mut v =>
+                    v.text_box("t", s.pastes[ix].trim_end(), .Fill, .Hug, ink(mut v, TEXT_SM, MONO, t.fg))
+                }
+            }
+        }
+    }
+}
+
+/// The tallest a pasted block's text gets in its card before it scrolls.
+pub const PASTE_CARD_H: f32 = 220.0
