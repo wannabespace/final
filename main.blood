@@ -558,6 +558,9 @@ priv fn repo_top(dir: str) -> bool needs { std.sys.Process } {
     if run_tool("/usr/bin/git", ["-C", dir.clone(), "rev-parse", "--show-prefix"], "", mut err) is .Some(prefix) { prefix.trim().is_empty() } else { false }
 }
 
+/// How long the composer's chips wait unseen at most (`App.ready`).
+pub const CHIPS_HOLD: i64 = 1000000000
+
 /// Learns what the folder is: a repository's top (where worktrees mirror it whole), whether it
 /// has a commit, and its branch; the rest comes with the next scan (`SCAN_SCRIPT`).
 priv fn learn_folder(mut a: App) needs { std.sys.Process } {
@@ -567,6 +570,8 @@ priv fn learn_folder(mut a: App) needs { std.sys.Process } {
     // Outside a repository there is no branch, and the scans leave it so.
     a.branch = if remote_of(a.cwd) is .Some(_) { "" } else { branch_of(a.cwd) }
     a.changes = ""
+    a.scanned = remote_of(a.cwd) is .Some(_)
+    a.ready = false
     a.branches = []
     a.trees = []
     a.base = ""
@@ -1136,15 +1141,49 @@ priv fn draft_id() -> ui.Id { lines_id().child("draft") }
 /// The draft field's scroll view.
 priv fn lines_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer").child("field").child("lines") }
 
+/// Keeps how tall the turns drawn in full came out (`transcript` in view.blood). A turn drawn
+/// boxed above the viewport moves the scroll by what it turned out to be, so that the next
+/// frame draws it at its height with nothing on screen moving. True when the scroll moved or
+/// a chat just opened is ready to show.
+pub fn keep_turns<Msg>(mut scene: ui.Scene<Msg>, mut a: App, id: ui.Id, turns: Vec<(u64, u64)>) -> bool {
+    let col = id.child("center").child("column")
+    let z = a.sizes_of(a.chats[a.current].id)
+    let shift: f32 = 0.0
+    // Whether every turn drawn in full was as tall as `transcript` reckoned it.
+    let exact = true
+    for (i, st) in turns {
+        if scene.rect_of(col.child("box$i")) is .Some(b) {
+            if scene.rect_of(col.child("box$i").child("turn$i")) is .Some(r) {
+                shift += r.h - b.h
+                z.note(i, st, r.h)
+                exact = false
+            }
+        } else if scene.rect_of(col.child("turn$i")) is .Some(r) {
+            if !(z.at(i, st) is .Some((h, true)) && std.f32.abs(h - r.h) < 0.5) { exact = false }
+            z.note(i, st, r.h)
+        }
+    }
+    a.keep_sizes(z)
+    // A chat just opened shows once a frame drew its end as it is.
+    let was = a.landing
+    if a.landing > 0 { a.landing = if exact { 0 } else { a.landing - 1 } }
+    if shift == 0.0 { return was != a.landing }
+    let y = std.f32.max(0.0, a.transcript.y + shift)
+    let _ = scene.eph.scroll_by(id, y - a.transcript.y, std.f32.MAX, scene.now_ns)
+    a.transcript.y = y
+    true
+}
+
 /// Reads the window's scroll views back into `a`, keeps the transcript on its newest message,
 /// and shows the resize cursor over the sidebar's edge. True when the window should draw again.
-priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64) -> bool needs { ui.WindowHost } {
+priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: str, turns: Vec<(u64, u64)>) -> bool needs { ui.WindowHost } {
     let .Some(ix) = r.find_slot(Win.Main) else { return false }
     let changed = false
     let refocus = false
     if move r.take_slot(ix) is .Some(lw) {
         let id = transcript_id(a.chats[a.current].id)
         if sync_scroll(mut lw.session.scene, id, mut a.transcript, now) { changed = true }
+        if chat == a.chats[a.current].id && keep_turns(mut lw.session.scene, mut a, id, turns) { changed = true }
         // A transcript drawn once and not found under its point (a list over it) shows anyway.
         if a.transcript.w == 0.0 && lw.session.scene.rect_of(id) is .Some(_) {
             a.transcript.w = -1.0
@@ -1416,6 +1455,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let saved_w = a.sidebar_w
     let dock_unread: i32 = 0
     let checked: i64 = 0
+    // When the composer's chips began to wait (`App.ready`).
+    let held: i64 = 0
     let checked_at = ""
     let checked_busy = false
     // Worktrees are offered for a repository's top folder, where they mirror it whole.
@@ -1445,11 +1486,18 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let drawn: u64 = 0
     let drew: u64 = 0
     let hw = if fl.on { std.perf.HwCounters.open() } else { std.perf.HwCounters.none() }
+    // The current chat's turns as the main window last drew them, for `keep_turns`.
+    let drawn_chat = ""
+    let drawn_turns_now: Vec<(u64, u64)> = []
     while r.next(mut a, shell, { id, s, mut v =>
         let t = std.perf.now_ns()
         draw(id, s, mut v)
         drew = std.perf.now_ns()
         drawn += drew - t
+        if id == Win.Main {
+            drawn_chat = s.chats[s.current].id.clone()
+            drawn_turns_now = drawn_turns(mut v, s)
+        }
     }, update) {
         if fl.on {
             fl.note(mut r, drawn, drew, std.perf.now_ns(), hw.read().cycles ?? 0)
@@ -1533,7 +1581,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             Menu.dock(unread, if unread > dock_unread { 1 } else { 0 })
             dock_unread = unread
         }
-        if sync_views(mut r, mut a, now) { r.invalidate(Win.Main) }
+        if sync_views(mut r, mut a, now, drawn_chat, drawn_turns_now) { r.invalidate(Win.Main) }
         let click = Menu.context_take()
         if click >= 0 { context_menu(mut r, mut a, (click >> 32).to_f64().to_f32(), (click & 4294967295).to_f64().to_f32()) }
         if load_thumbs(mut r, mut a) { r.invalidate(Win.Main) }
@@ -1546,6 +1594,16 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             checked_busy = a.chats[a.current].busy
             scan_for = a.cwd.clone()
             let _ = start_sh(mut scan, mut scan_out, SCAN_SCRIPT, [a.cwd.clone(), if a.repo.is_empty() { "" } else { "1" }])
+        }
+        // The composer's chips wait for the folder's scan and the server's replay, but not for
+        // a slow scan (a large repository) or a server still starting.
+        if !a.ready {
+            if held == 0 { held = now }
+            if (a.scanned && l.answered) || now - held > CHIPS_HOLD {
+                a.ready = true
+                held = 0
+                r.invalidate(Win.Main)
+            }
         }
         // A scan of the folder the window has left is of no use.
         if sh_done(mut scan, mut scan_out) is .Some(out) {

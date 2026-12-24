@@ -420,6 +420,22 @@ test "an open list leaves the composer where it was" {
     assert c.x == o.x && c.y == o.y && c.w == o.w && c.h == o.h
 }
 
+test "the composer's chips wait unseen in their own room until the folder's scan is in" {
+    let a = App.new("/Users/x/proj", "s")
+    a.repo = "/Users/x/proj"
+    a.branch = "main"
+    let composer = ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer")
+    a.ready = false
+    let (held, _) = drawn(a, 1180.0)
+    a.ready = true
+    let (shown, _) = drawn(a, 1180.0)
+    let h = held.rect_of(composer) ?? { assert false; return }
+    let s = shown.rect_of(composer) ?? { assert false; return }
+    assert h.x == s.x && h.y == s.y && h.w == s.w && h.h == s.h
+    a.scanned = false
+    assert a.take_scan("branch\tmain\n") && a.scanned
+}
+
 test "the working line waits for the message sent to land, so it does not jump under it" {
     let a = App.new("/Users/x/proj", "s")
     a.chats[a.current].busy = true
@@ -924,4 +940,76 @@ test "the lists take the keyboard as the Mac's window sends it, and give it back
         host(mut sh, ui.engine.EV_UP, 0, x, y, mut scene, mut a)
         assert !a.picking && a.chats.len() == 1
     }
+}
+
+/// One turn of the window loop over a chat: a frame drawn, then what `sync_views` does with it.
+priv fn looped(mut w: ui.Scene<Msg>, mut a: App, mut sh: ui.Window) {
+    w.invalidate()
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    let id = transcript_id(a.chats[a.current].id)
+    let _ = sync_scroll(mut w, id, mut a.transcript, 0)
+    let turns = drawn_turns(mut w.slab.v, a)
+    let _ = keep_turns(mut w, mut a, id, turns)
+}
+
+/// A settled turn drawn in full on screen, and where.
+priv fn on_screen(w: ui.Scene<Msg>, a: App, view: ui.Rect) -> (ui.Id, f32) {
+    let col = transcript_id(a.chats[a.current].id).child("center").child("column")
+    for (i, _) in turns(a.chats[a.current]) {
+        let id = col.child("turn$i")
+        if w.rect_of(id) is .Some(r) && r.y < view.y + view.h && r.y + r.h > view.y { return (id, r.y) }
+    }
+    (col, 0.0)
+}
+
+/// Whether a spacer or a boxed turn shows in the transcript's viewport.
+priv fn gap_shows(w: ui.Scene<Msg>, a: App, view: ui.Rect) -> bool {
+    let col = transcript_id(a.chats[a.current].id).child("center").child("column")
+    for (i, _) in turns(a.chats[a.current]) {
+        for key in ["gap$i", "box$i"] {
+            if w.rect_of(col.child(key)) is .Some(r) && r.h > 0.0 && r.y < view.y + view.h && r.y + r.h > view.y { return true }
+        }
+    }
+    false
+}
+
+test "a long chat draws the turns near its viewport, however long it grows" {
+    let counts: Vec<u64> = []
+    for n in [40u64, 160] {
+        let a = long_app(n)
+        a.transcript = Scrolled { follow: true }
+        let w = ui.Scene.new<Msg>(1180.0, 860.0)
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+        let view = w.rect_of(transcript_id("long")) ?? { assert false; return }
+        assert a.transcript.at_end() && !gap_shows(w, a, view)
+        counts.push(w.node_count())
+    }
+    assert counts[1] <= counts[0] + 2 && counts[1] < 1000
+}
+
+test "scrolling a long chat from its end to its top shows no gap, nothing jumps, and the jump to the end lands" {
+    let a = long_app(60)
+    a.transcript = Scrolled { follow: true }
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+    let id = transcript_id("long")
+    let view = w.rect_of(id) ?? { assert false; return }
+    let steps: u64 = 0
+    while a.transcript.y > 0.0 && steps < 500 {
+        let (turn, before) = on_screen(w, a, view)
+        let by = std.f32.min(300.0, a.transcript.y)
+        // As a wheel does: the view moves, and the frame after it reads where to.
+        let _ = w.eph.scroll_by(id, 0.0 - by, a.transcript.most, w.now_ns)
+        looped(mut w, mut a, mut sh)
+        let after = (w.rect_of(turn) ?? { assert false; return }).y
+        assert std.f32.abs(after - before - by) < 0.5
+        assert !gap_shows(w, a, view)
+        steps += 1
+    }
+    assert steps > 10 && a.transcript.y == 0.0
+    a.transcript.to_end()
+    for _ in 0..4u64 { looped(mut w, mut a, mut sh) }
+    assert a.transcript.at_end() && !gap_shows(w, a, view)
 }

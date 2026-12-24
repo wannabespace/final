@@ -701,17 +701,17 @@ priv fn chat(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
 
 priv fn card_body(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
     v.stack("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            // Its end is known only once it is laid out, so a chat just opened keeps its first frame
-            // blank rather than show its top and jump to its end on the next. (Its content, not the
+            // Its end is known only once it is laid out, so a chat just opened stays blank until
+            // it is (`App.landing`) rather than show its top and jump to its end. (Its content, not the
             // view: one drawn clear is not found under a point, and is never read back.)
-            let unplaced = v.style(ui.Style { opacity: if a.transcript.w == 0.0 && !s.items.is_empty() { 0.0 } else { 1.0 } })
+            let unplaced = v.style(ui.Style { opacity: if (a.transcript.w == 0.0 || a.landing > 0) && !s.items.is_empty() { 0.0 } else { 1.0 } })
             v.scroll("t-${s.id}", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
                 // Centered as the composer is, however wide the window: the room past the column
                 // goes to its sides.
-                let pad = ui.Insets { left: 28.0, top: 12.0, right: 28.0, bottom: 28.0 }
+                let pad = ui.Insets { left: 28.0, top: TRANSCRIPT_TOP, right: 28.0, bottom: 28.0 }
                 // A scroll view does not center its content across: a full-width column does.
                 v.col("center", ui.Box { style: unplaced, w: .Fill, align: .Center }) { mut v =>
-                    v.col("column", ui.Box { w: .Fill, max_w: COLUMN_W, gap: 16.0, pad }) { mut v =>
+                    v.col("column", ui.Box { w: .Fill, max_w: COLUMN_W, gap: TURN_GAP, pad }) { mut v =>
                         if s.items.is_empty() && !s.busy { empty(mut v, s, if a.far_failed { "" } else { a.far }, t) }
                         transcript(mut v, a, s, t)
                         // Not before the server's echo of the message sent: the line would show
@@ -860,27 +860,99 @@ priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
 
 /// The transcript's items, with runs of two or more tool calls folded into one line. Turns
 /// before the newest message are settled, so each draws from its memo until something it
-/// shows changes.
+/// shows changes. A long chat draws in full only the turns within a viewport of what the last
+/// frame showed (and one holding a selection); the others are spacers as tall as they were last
+/// drawn (`App.sizes`), or as the mean before they ever were, so the rest stays where it was. A
+/// turn above the viewport whose height is not known yet draws boxed at its old one, and the
+/// window loop moves the scroll by what it turned out to be, both on the next frame
+/// (`keep_turns` in main.blood).
 priv fn transcript(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let n = s.items.len()
+    let width = main_width(mut v, a)
+    let slide = slide(mut v, a)
+    let ts = turns(s)
+    let sizes = a.sizes_of(s.id)
+    let guess = sizes.mean(TURN_GUESS)
+    let stamps: Vec<u64> = []
+    let hs: Vec<f32> = []
+    let known: Vec<bool> = []
+    let total = TRANSCRIPT_TOP
+    for (i, j) in ts {
+        let st = stamp(a, s, i, j, width)
+        let (h, fresh) = sizes.at(i, st) ?? (guess, false)
+        stamps.push(st)
+        hs.push(h)
+        known.push(fresh)
+        total += h + TURN_GAP
+    }
+    // The viewport as the last frame showed it. On the end (and opening on it) it is reckoned
+    // from the end, so which turns draw in full does not hang on the guesses above them.
+    let view = if a.transcript.view > 0.0 { a.transcript.view } else { v.height() }
+    let y = if a.transcript.w == 0.0 || a.transcript.follow { std.f32.max(0.0, total - view) } else { a.transcript.y }
+    let clip = v.style(ui.Style { clip_children: true })
+    let top = TRANSCRIPT_TOP
+    // Turns in a row far from the viewport are one spacer, keyed by the first of them.
+    let gap_at: u64 = 0
+    let gap: f32 = -1.0
+    for k in 0..ts.len() {
+        let (i, j) = ts[k]
+        let held = !a.sel.group.is_none() && a.sel.tag >= i && a.sel.tag < j
+        let how = if held { Shown.Full } else { shown(top, hs[k], known[k], y, view, view) }
+        if how == Shown.Gap {
+            if gap < 0.0 {
+                gap_at = i
+                gap = hs[k]
+            } else {
+                gap += TURN_GAP + hs[k]
+            }
+        } else {
+            if gap >= 0.0 { v.spacer("gap$gap_at", .Fill, .Fixed { pt: gap }) }
+            gap = -1.0
+            if how == Shown.Full {
+                v.col_rev("turn$i", stamps[k], ui.Box { style: slide, w: .Fill, gap: TURN_GAP }) { mut v => items(mut v, a, s, i, j, false, t) }
+            } else {
+                v.col("box$i", ui.Box { style: clip, w: .Fill, h: .Fixed { pt: hs[k] } }) { mut v =>
+                    v.col_rev("turn$i", stamps[k], ui.Box { style: slide, w: .Fill, gap: TURN_GAP }) { mut v => items(mut v, a, s, i, j, false, t) }
+                }
+            }
+        }
+        top += hs[k] + TURN_GAP
+    }
+    if gap >= 0.0 { v.spacer("gap$gap_at", .Fill, .Fixed { pt: gap }) }
+    // The running turn shows every call as it goes; it folds once the turn ends.
+    let from = if ts.is_empty() { 0 } else { ts[ts.len() - 1].1 }
+    if from < n { items(mut v, a, s, from, n, s.busy, t) }
+}
+
+/// The transcript's padding over its first block, and the gap between its blocks.
+pub const TRANSCRIPT_TOP: f32 = 12.0
+pub const TURN_GAP: f32 = 16.0
+
+/// A turn's height before it has ever been drawn.
+pub const TURN_GUESS: f32 = 240.0
+
+/// The settled turns of `s`, as items `from..to`: each up to the next message from the person,
+/// all before the newest one.
+pub fn turns(s: Chat) -> Vec<(u64, u64)> {
     let n = s.items.len()
     let settled: u64 = 0
     for k in 0..n { if s.items[k].kind == Kind.User { settled = k } }
-    let width = main_width(mut v, a)
-    let slide = slide(mut v, a)
+    let out: Vec<(u64, u64)> = []
     let i: u64 = 0
-    while i < n {
-        if i < settled {
-            // A settled run, up to the next message from the person: one memo.
-            let j = i + 1
-            while j < settled && s.items[j].kind != Kind.User { j += 1 }
-            v.col_rev("turn$i", stamp(a, s, i, j, width), ui.Box { style: slide, w: .Fill, gap: 16.0 }) { mut v => items(mut v, a, s, i, j, false, t) }
-            i = j
-            continue
-        }
-        // The running turn shows every call as it goes; it folds once the turn ends.
-        items(mut v, a, s, i, n, s.busy, t)
-        i = n
+    while i < settled {
+        let j = i + 1
+        while j < settled && s.items[j].kind != Kind.User { j += 1 }
+        out.push((i, j))
+        i = j
     }
+    out
+}
+
+/// The current chat's settled turns as `draw` just drew them: each one's first item and stamp.
+pub fn drawn_turns(mut v: ui.View<Msg>, a: App) -> Vec<(u64, u64)> {
+    let s = a.chats[a.current]
+    let width = main_width(mut v, a)
+    [(i, stamp(a, s, i, j, width)) for (i, j) in turns(s)]
 }
 
 /// Items `from..to`, with runs of two or more tool calls folded into one line unless `live`.
@@ -1495,7 +1567,10 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
                     })
                 }
             }
-            v.row("tools", ui.Box { w: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: -6.0 } }) { mut v =>
+            // Unseen until what they say is known (`App.ready`), so the place chip does not grow
+            // and push the model chip aside a moment after the window opens.
+            let known = v.style(ui.Style { opacity: if a.ready { 1.0 } else { 0.0 } })
+            v.row("tools", ui.Box { style: known, w: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: -6.0 } }) { mut v =>
                 place_chip(mut v, a, s, false, t)
                 // A change mid-chat applies from the next message on.
                 chip(mut v, "model", agent_symbol(agent_of(if s.pick.is_empty() { s.model } else { s.pick })), a.model_name(a.current), .Some(a.picking), .Some(Msg.ToggleModels), t)
