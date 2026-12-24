@@ -17,7 +17,7 @@ pub enum Msg {
     Unattach { ix: u64 },
     ToggleSidebar,
     Resize { kind: ui.DragKind, dx: f32 },
-    /// A scroller thumb drag: `pane` 0 is the transcript, 1 the chat list.
+    /// A scroller thumb drag: `pane` 0 is the transcript, 1 the chat list, 2 the Changes view's diff.
     ScrollDrag { pane: u8, kind: ui.DragKind, dy: f32 },
     Jump,
     Step { up: bool },
@@ -29,6 +29,8 @@ pub enum Msg {
     ShowPaste { ix: u64 },
     /// Opens an image of the draft or of a message in the Mac's viewer.
     OpenImage { path: str },
+    /// Opens a file in its default app, or a folder in Finder.
+    OpenFile { path: str },
     Kill { pid: u64 },
     Archive { ix: u64 },
     /// The chat list's Archived section: opens or closes, and brings a chat back.
@@ -45,6 +47,9 @@ pub enum Msg {
     Place { path: str },
     /// Typing over the place list, narrowing it.
     FindPlace { text: str },
+    /// Opens or closes the Changes view, and picks the file whose diff it shows.
+    ToggleChanges,
+    PickChange { path: str },
     /// Opens or closes the project list, switches the window to a folder, and shows the Open
     /// Folder panel.
     ToggleProjects,
@@ -111,7 +116,7 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let c = a.current
     // Whatever opens a chat, brings in a paste or takes the button it was pressed on away leaves
     // the composer ready to type in.
-    let focus = msg is Msg.Quote { .. } | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Unarchive { .. } | Msg.RenameDone { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
+    let focus = msg is Msg.Quote { .. } | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.ToggleChanges | Msg.PickChange { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Unarchive { .. } | Msg.RenameDone { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
     if focus {
         cmds.focus(draft_id())
         a.finding = false
@@ -120,6 +125,8 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if !(msg is Msg.ToggleModels | Msg.FindModel { .. } | Msg.ModelStep { .. } | Msg.ModelLevel { .. } | Msg.EnterModel | Msg.TakeModel { .. }) { a.picking = false }
     // A selection belongs to the chat it was made in.
     if msg is Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } { a.sel.clear() }
+    // And one in a diff to the file it was made in.
+    if msg is Msg.PickChange { .. } | Msg.ToggleChanges && a.sel.tag == DIFF_TAG { a.sel.clear() }
     if !(msg is Msg.TogglePlaces | Msg.FindPlace { .. }) { a.placing = false }
     if !(msg is Msg.ToggleProjects | Msg.Look { .. } | Msg.TypePlace { .. } | Msg.EnterPlace) { a.choosing = false }
     if !(msg is Msg.ToggleContext) { a.weighing = false }
@@ -148,7 +155,7 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             ui.DragKind.Move => if a.grab_w is .Some(from) { a.sidebar_w = std.f32.min(SIDEBAR_MAX, std.f32.max(SIDEBAR_MIN, from + dx)) },
             ui.DragKind.End | ui.DragKind.Cancel => a.grab_w = .None,
         },
-        Msg.ScrollDrag { pane, kind, dy } => if pane == 0 { a.transcript.drag(kind, dy) } else { a.threads.drag(kind, dy) },
+        Msg.ScrollDrag { pane, kind, dy } => if pane == 0 { a.transcript.drag(kind, dy) } else if pane == 2 { a.diff_scroll.drag(kind, dy) } else { a.threads.drag(kind, dy) },
         Msg.Jump => a.transcript.to_end(),
         Msg.Pan { key, dx, most } => a.pans.by(key, dx, most),
         Msg.Step { up } => a.step(up),
@@ -159,6 +166,7 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.PasteText => a.pasting_text = true,
         Msg.Unpaste { ix } => a.unpaste(ix),
         Msg.OpenImage { path } => a.open = .Some(path),
+        Msg.OpenFile { path } => a.open = .Some(path),
         Msg.ShowPaste { ix } => a.peek = if a.peek == .Some(ix) { .None } else { .Some(ix) },
         Msg.Archive { ix } => a.archive(ix),
         Msg.ToggleArchived => a.show_archived = !a.show_archived,
@@ -177,6 +185,11 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.placing && places_long(a) { cmds.focus(places_id()) }
         }
         Msg.FindPlace { text } => a.place_find = text,
+        Msg.ToggleChanges => if a.reviewing || a.can_review() {
+            a.reviewing = !a.reviewing
+            a.diff_due = a.reviewing
+        },
+        Msg.PickChange { path } => a.diff_pick = path,
         Msg.Place { path } => a.place(path),
         Msg.ToggleProjects => {
             a.choosing = !a.choosing
@@ -493,6 +506,11 @@ priv fn sh_done(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> 
 /// theirs and whether each is merged (its branch moved since it was made, and all of it is in
 /// HEAD). New files count their lines, at most a few megabytes of them read.
 pub const SCAN_SCRIPT: str = "exec </dev/null 2>/dev/null\ncd \"$$1\" || exit 0\nnote() { printf '%s\\t%s\\t%s' \"$$(git -C \"$$1\" status --porcelain --untracked-files=all | wc -l | tr -d ' ')\" \"$$(cd \"$$1\" && git ls-files -o --exclude-standard -z | xargs -0 cat | head -c 4000000 | wc -l | tr -d ' ')\" \"$$(git -C \"$$1\" diff --shortstat HEAD)\"; }\nb=$$(git symbolic-ref --short -q HEAD || git rev-parse --short HEAD)\nprintf 'branch\\t%s\\n' \"$$b\"\n[ -n \"$$b\" ] && printf 'here\\t%s\\n' \"$$(note .)\"\n[ \"$$2\" = 1 ] || exit 0\ngit for-each-ref --sort=-committerdate --format='head%09%(refname:short)' refs/heads\ngit worktree list --porcelain | while IFS= read -r l; do\ncase \"$$l\" in\n'worktree '*) p=$${l#worktree } ;;\n'branch refs/heads/'*) b=$${l#branch refs/heads/}; m=0; log=$$(git reflog show --format=%H \"refs/heads/$$b\"); [ \"$$(git rev-list --count \"HEAD..refs/heads/$$b\")\" = 0 ] && [ \"$$(printf '%s\\n' \"$$log\" | wc -l)\" -gt 1 ] && [ \"$$(printf '%s\\n' \"$$log\" | head -1)\" != \"$$(printf '%s\\n' \"$$log\" | tail -1)\" ] && m=1; printf 'tree\\t%s\\t%s\\t%s\\t%s\\n' \"$$p\" \"$$b\" \"$$m\" \"$$(note \"$$p\")\" ;;\nesac\ndone\n"
+
+/// Prints the uncommitted changes of the folder (`$1`) against HEAD (or against nothing before
+/// the first commit) as a unified diff, then `DIFF_UNTRACKED`, then each untracked file's diff as
+/// all added: git's own settings for diffs left out, at most a few megabytes and files of it.
+pub const DIFF_SCRIPT: str = "exec </dev/null 2>/dev/null\ncd \"$$1\" || exit 0\ng() { git -c core.quotePath=false \"$$@\"; }\nd() { g diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \"$$@\"; }\nbase=$$(git rev-parse --verify -q HEAD || echo 4b825dc642cb6eb9a060e54bf8d69288fbee4904)\nd --relative -M \"$$base\" | head -c 4000000\nprintf '\\nfinal-untracked\\n'\ng ls-files -o --exclude-standard | head -500 | while IFS= read -r f; do d --no-index -- /dev/null \"$$f\"; done | head -c 4000000\n"
 
 /// Makes a worktree in `$2<name>` of the repository at `$1` on a new branch `final/<name>` from
 /// `$4` (HEAD when empty), `<name>` being `$3` with a number after it when a folder or a branch
@@ -1073,6 +1091,8 @@ pub const PREF_WORKTREE: i32 = 3
 /// The id of the chat list's scroll view and of the current transcript's.
 priv fn threads_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("lists").child("threads") }
 priv fn transcript_id(chat: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child("t-$chat") }
+/// The Changes view's diff of file `path`, a scroll view of its own.
+priv fn diff_id(path: str) -> ui.Id { ui.key("root").child("review").child("card").child("diff").child("d-$path") }
 priv fn handle_id() -> ui.Id { ui.key("root").child("resize").child("handle") }
 priv fn rename_id(ix: u64) -> ui.Id { threads_id().index(ix).child("row").child("line").child("rename") }
 priv fn search_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("find").child("box").child("search") }
@@ -1092,6 +1112,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64) -> bool
         let id = transcript_id(a.chats[a.current].id)
         if sync_scroll(mut lw.session.scene, id, mut a.transcript, now) { changed = true }
         if a.sidebar_open && sync_scroll(mut lw.session.scene, threads_id(), mut a.threads, now) { changed = true }
+        if a.review_shown() && !a.diffs.is_empty() && sync_scroll(mut lw.session.scene, diff_id(a.diffs[a.diff_ix()].path), mut a.diff_scroll, now) { changed = true }
         if a.sel.find(lw.session.scene) { changed = true }
         let typing = lw.session.scene.focused() == draft_id()
         if typing != a.composing {
@@ -1299,6 +1320,11 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let tree_for = ""
     let prune = Vec.new_linear<std.sys.PipeChild>()
     let prune_out = std.bytes.Bytes.new()
+    // The Changes view's diff, the folder it is of, and whether the chat worked when it last looked.
+    let diff = Vec.new_linear<std.sys.PipeChild>()
+    let diff_out = std.bytes.Bytes.new()
+    let diff_for = ""
+    let diffed_busy = false
     let looked: i64 = 0
     let ticked: i64 = 0
     let scanned: i64 = 0
@@ -1428,7 +1454,25 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             let _ = start_sh(mut scan, mut scan_out, SCAN_SCRIPT, [a.cwd.clone(), if a.repo.is_empty() { "" } else { "1" }])
         }
         // A scan of the folder the window has left is of no use.
-        if sh_done(mut scan, mut scan_out) is .Some(out) { if scan_for == a.cwd && a.take_scan(out) { r.invalidate(Win.Main) } }
+        if sh_done(mut scan, mut scan_out) is .Some(out) {
+            if scan_for == a.cwd && a.take_scan(out) {
+                a.diff_due = true
+                r.invalidate(Win.Main)
+            }
+        }
+        // The Changes view's diff: as it opens, for the chat it shows, as a turn ends and when
+        // the scan sees the changes move.
+        if a.chats[a.current].busy != diffed_busy {
+            diffed_busy = a.chats[a.current].busy
+            if !diffed_busy { a.diff_due = true }
+        }
+        let place = a.chats[a.current].cwd.clone()
+        if a.review_shown() && diff.is_empty() && (a.diff_due || place != a.diffs_for) {
+            a.diff_due = false
+            diff_for = place.clone()
+            let _ = start_sh(mut diff, mut diff_out, DIFF_SCRIPT, [place])
+        }
+        if sh_done(mut diff, mut diff_out) is .Some(out) { if diff_for == a.chats[a.current].cwd && a.take_diff(diff_for, out) { r.invalidate(Win.Main) } }
         // The working pulse and clocks, and the copy check mark going away.
         let lively = a.working() || (a.copied_at > 0 && now - a.copied_at < COPIED_FOR + 100000000)
         if lively && now - ticked > 100000000 {
@@ -1502,6 +1546,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     Vec.drain_with(move jobs) { move p => p.abort() }
     Vec.drain_with(move tree) { move p => p.abort() }
     Vec.drain_with(move prune) { move p => p.abort() }
+    Vec.drain_with(move diff) { move p => p.abort() }
 }
 
 /// Debugging only (FINAL_DEBUG=1): messages written one a line to `~/.final/inject`, as typing
@@ -1536,6 +1581,9 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost
             else if line == "paste" { if !a.clip_text { Msg.Paste } else { Msg.PasteText } }
             else if line.starts_with("place ") { Msg.Place { path: line[6..line.len()].clone() } }
             else if line == "places" { Msg.TogglePlaces }
+            else if line == "changes" { Msg.ToggleChanges }
+            else if line.starts_with("changefile ") { Msg.PickChange { path: line[11..line.len()].clone() } }
+            else if line.starts_with("openfile ") { Msg.OpenFile { path: line[9..line.len()].clone() } }
             else if line == "projects" { Msg.ToggleProjects }
             else if line == "look" { Msg.Look { place: "" } }
             else if line.starts_with("look ") { Msg.Look { place: line[5..line.len()].clone() } }

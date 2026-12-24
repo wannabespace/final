@@ -1,0 +1,137 @@
+namespace final
+
+/// What became of a file since the last commit.
+@derive(Copy, Eq, Show)
+pub enum Change { Modified, Added, Deleted, Renamed, Untracked }
+
+/// A line of a unified diff: unchanged, added, removed, a hunk's header (`@@ -1,3 +1,4 @@`)
+/// or git's note under a line (`\ No newline at end of file`).
+@derive(Copy, Eq, Show)
+pub enum Mark { Same, Added, Removed, Hunk, Note }
+
+/// One line of a file's diff, as git printed it (its sign included), and its number in the
+/// old and the new file (0 where it has none).
+@derive(Eq, Show)
+pub struct DiffLine { mark: Mark, text: str, old: u64 = 0, new: u64 = 0 }
+
+/// One file of a diff: its path (the new one for a rename, `from` the old), what became of it,
+/// how many lines it gained and lost, whether git called it binary, and its lines.
+@derive(Eq, Show)
+pub struct FileDiff {
+    path: str,
+    from: str = "",
+    change: Change = Change.Modified,
+    added: u64 = 0,
+    removed: u64 = 0,
+    binary: bool = false,
+    lines: Vec<DiffLine> = [],
+}
+
+/// The files of a unified diff as `git diff` prints it (with its `a/` and `b/` prefixes), in
+/// its order. Text cut off mid-file keeps what came.
+pub fn parse_diff(text: str) -> Vec<FileDiff> {
+    let out: Vec<FileDiff> = []
+    let in_hunk = false
+    let old: u64 = 0
+    let new: u64 = 0
+    for l in text.lines() {
+        if l.starts_with("diff --git ") {
+            out.push(FileDiff { path: header_path(l[11..l.len()].clone()) })
+            in_hunk = false
+            continue
+        }
+        if out.is_empty() { continue }
+        let f = out.len() - 1
+        if l.starts_with("@@ ") {
+            in_hunk = true
+            old = hunk_start(l, "-")
+            new = hunk_start(l, "+")
+            out[f].lines.push(DiffLine { mark: Mark.Hunk, text: l.clone() })
+            continue
+        }
+        if in_hunk {
+            if l.starts_with("+") {
+                out[f].lines.push(DiffLine { mark: Mark.Added, text: l.clone(), new })
+                out[f].added += 1
+                new += 1
+            } else if l.starts_with("-") {
+                out[f].lines.push(DiffLine { mark: Mark.Removed, text: l.clone(), old })
+                out[f].removed += 1
+                old += 1
+            } else if l.starts_with("\\") {
+                out[f].lines.push(DiffLine { mark: Mark.Note, text: l.clone() })
+            } else {
+                out[f].lines.push(DiffLine { mark: Mark.Same, text: l.clone(), old, new })
+                old += 1
+                new += 1
+            }
+            continue
+        }
+        // The file's header, before its first hunk.
+        if l.starts_with("new file mode") { out[f].change = Change.Added }
+        else if l.starts_with("deleted file mode") { out[f].change = Change.Deleted }
+        else if l.starts_with("rename from ") {
+            out[f].change = Change.Renamed
+            out[f].from = unquote(l[12..l.len()].clone())
+        }
+        else if l.starts_with("rename to ") { out[f].path = unquote(l[10..l.len()].clone()) }
+        else if l.starts_with("--- ") && out[f].change != Change.Renamed { if side_path(l[4..l.len()].clone()) is .Some(p) { out[f].path = p } }
+        else if l.starts_with("+++ ") { if side_path(l[4..l.len()].clone()) is .Some(p) { out[f].path = p } }
+        else if (l.starts_with("Binary files ") && l.ends_with(" differ")) || l == "GIT binary patch" { out[f].binary = true }
+    }
+    out
+}
+
+/// The path in a `diff --git a/<path> b/<path>` header, for a file whose header names it
+/// nowhere else (a binary file, a change of mode): its two halves are alike.
+priv fn header_path(rest: str) -> str {
+    let s = unquote(rest)
+    if s.len() >= 7 && s.starts_with("a/") && (s.len() - 1) % 2 == 0 {
+        let half = (s.len() - 1) / 2
+        if s.is_char_boundary(half) && s.byte(half) == ' ' && s[2..half] == s[half + 3..s.len()] { return s[2..half].clone() }
+    }
+    if s.starts_with("a/") { s[2..s.len()].clone() } else { s }
+}
+
+/// The path on a `---` or `+++` line without its `a/` or `b/`; none for `/dev/null`.
+priv fn side_path(rest: str) -> Option<str> {
+    let s = unquote(rest.trim_end())
+    if s == "/dev/null" { return .None }
+    if s.starts_with("a/") || s.starts_with("b/") { .Some(s[2..s.len()].clone()) } else { .Some(s) }
+}
+
+/// A path git put in quotes for its odd characters, without them.
+priv fn unquote(s: str) -> str {
+    if s.len() >= 2 && s.starts_with("\"") && s.ends_with("\"") { s[1..s.len() - 1].clone() } else { s.clone() }
+}
+
+/// Where a hunk starts in the old (`side` "-") or new ("+") file, from its header.
+priv fn hunk_start(l: str, side: str) -> u64 {
+    let at = try { l.find(" $side")? } catch { std.NotFound {} => return 0 }
+    let start = at + 2
+    let end = start
+    while end < l.len() && l.byte(end) >= '0' && l.byte(end) <= '9' { end += 1 }
+    l[start..end].parse_u64() ?? 0
+}
+
+/// The one-letter mark of a change, as `git status` and editors show it.
+pub fn change_letter(c: Change) -> str {
+    match c {
+        Change.Modified => "M",
+        Change.Added => "A",
+        Change.Deleted => "D",
+        Change.Renamed => "R",
+        Change.Untracked => "U",
+    }
+}
+
+/// A change in words, for a screen reader.
+pub fn change_word(c: Change) -> str {
+    match c {
+        Change.Modified => "Modified",
+        Change.Added => "Added",
+        Change.Deleted => "Deleted",
+        Change.Renamed => "Renamed",
+        Change.Untracked => "Untracked",
+    }
+}
