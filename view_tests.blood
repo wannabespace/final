@@ -794,18 +794,26 @@ test "the chat search reads what the chats say, and the breakdown names its part
     assert part_symbol("Command output") == "text.alignleft" && part_symbol("Commands") == "terminal" && part_symbol("Reasoning") == "brain"
 }
 
-test "an idle chat's row ends in how long ago it was active, and the strip names the chat open or closed" {
+test "an idle chat's row says how long ago it was active under its title, and the strip names the chat open or closed" {
     let a = sample_app()
     let hour: i64 = 3600000000000
     a.now = 10 * hour
     a.chats[0].active = 7 * hour
     let (scene, _) = drawn(a, 1180.0)
-    let line = threads_id().index(0).child("row").child("line")
-    let when = scene.rect_of(line.child("mark").child("status").child("when")) ?? { assert false; return }
-    let title = scene.rect_of(line.child("title")) ?? { assert false; return }
-    assert when.x >= title.x + title.w && when.h < 20.0
-    // The open chat failed: its row and the strip show that, not a time.
-    assert scene.rect_of(threads_id().index(1).child("row").child("line").child("mark").child("status").child("when")) is .None
+    let row = threads_id().index(0).child("row")
+    let when = scene.rect_of(row.child("meta").child("when")) ?? { assert false; return }
+    let title = scene.rect_of(row.child("line").child("title")) ?? { assert false; return }
+    let box = scene.rect_of(row) ?? { assert false; return }
+    assert when.y >= title.y + title.h && when.h < 20.0 && when.y + when.h <= box.y + box.h && box.h == CHAT_ROW_H
+    // The open chat failed: its mark is on the title's line, at its end.
+    assert scene.rect_of(threads_id().index(1).child("row").child("line").child("mark").child("status")) is .Some(_)
+    // With nothing to show under it, a row is one line.
+    a.show_time = false
+    a.show_model = false
+    a.show_place = false
+    let (flat, _) = drawn(a, 1180.0)
+    let one = flat.rect_of(threads_id().index(0).child("row")) ?? { assert false; return }
+    assert one.h == ROW_H && flat.rect_of(threads_id().index(0).child("row").child("meta")) is .None
     let header = ui.key("root").child("panes").child("main").child("header")
     let head = scene.rect_of(header.child("title")) ?? { assert false; return }
     assert head.y + head.h <= HEADER_H && head.x > a.sidebar_w
@@ -1277,4 +1285,87 @@ test "a new diff of more files than REVIEW_ROLLS rolls its counts and none of it
     let _ = a.notice(a.now + STEP)
     assert a.beat("changes") is .Some(_)
     assert a.beats.len() == 1
+}
+
+
+/// `n` chats an hour apart, the newest open.
+priv fn many_app(n: u64) -> App {
+    let hour: i64 = 3600000000000
+    let a = sample_app()
+    a.now = 100000 * hour
+    let chats: Vec<Chat> = []
+    for k in 0..n {
+        let c = Chat.new("m$k", "/Users/x/proj")
+        c.items.push(Item { kind: .User, text: "Chat number $k about something" })
+        c.items.push(Item { kind: .Assistant, text: "Done." })
+        c.pick = if k % 2 == 0 { "opus" } else { "haiku" }
+        c.active = a.now - (n - k).to_i64() * hour
+        c.started = c.active
+        chats.push(c)
+    }
+    a.chats = chats
+    a.current = n - 1
+    a
+}
+
+test "the chat list's arrangement drops from its button: group, sort and show, checked, all its rows reachable" {
+    let a = sample_app()
+    a.arranging = true
+    let (scene, _) = drawn(a, 1180.0)
+    let side = ui.key("root").child("panes").child("side").child("body").child("content")
+    let button = scene.rect_of(side.child("head").child("arrange").child("button")) ?? { assert false; return }
+    let panel = scene.rect_of(side.child("lists").child("arrange").child("place").child("panel")) ?? { assert false; return }
+    assert std.f32.abs(panel.x + panel.w - (button.x + button.w)) < 0.5 && panel.y >= button.y + button.h
+    for i in 0..8u64 { assert scene.rect_of(side.child("lists").child("arrange").child("place").child("panel").child("rows").index(i)) is .Some(_) }
+    assert menu_len(a) == 8 && arranged(a, 0) && !arranged(a, 1) && arranged(a, 3) && !arranged(a, 4) && arranged(a, 5) && arranged(a, 6) && arranged(a, 7)
+    assert arrange_msg(2) == Msg.GroupBy { by: GroupBy.Nothing } && arrange_msg(4) == Msg.SortBy { by: SortBy.Created } && arrange_msg(7) == Msg.ToggleShow { part: 2 }
+    assert a.list_open()
+}
+
+test "a long chat list builds only the rows near its viewport, its spacers keeping its height" {
+    let a = many_app(300)
+    let (scene, _) = drawn(a, 1180.0)
+    let built: u64 = 0
+    for i in 0..300u64 { if scene.rect_of(threads_id().index(i)) is .Some(_) { built += 1 } }
+    assert built > 10 && built < 60
+    // The newest are at the top; the oldest are a spacer until the list is scrolled to them.
+    assert scene.rect_of(threads_id().index(299)) is .Some(_) && scene.rect_of(threads_id().index(0)) is .None
+    let slots = a.slots()
+    let last = slots[slots.len() - 1]
+    a.threads.y = last.y
+    let (far, _) = drawn(a, 1180.0)
+    assert far.rect_of(threads_id().index(0)) is .Some(_) && far.rect_of(threads_id().index(299)) is .None
+    // Every row is as tall as the slot says.
+    let row = far.rect_of(threads_id().index(0)) ?? { assert false; return }
+    assert row.h == last.h && last.h == CHAT_ROW_H
+}
+
+test "a row's second line says what is chosen to show, and how long a running chat has worked" {
+    let a = many_app(3)
+    let m = row_meta(a, 0)
+    assert m.model == "Opus" && m.time == "3h" && m.place.is_empty()
+    a.chats[0].busy = true
+    a.chats[0].since = a.now - 75000000000
+    assert row_meta(a, 0).time == "1m 15s"
+    // Inside a model's own group the model is not said again.
+    a.group_by = GroupBy.Model
+    assert row_meta(a, 0).model.is_empty()
+    a.group_by = GroupBy.Date
+    a.show_model = false
+    a.show_time = false
+    assert row_meta(a, 1).empty() && a.row_h(1) == ROW_H
+}
+
+test "showing less keeps the chat at the top of the list where it was" {
+    let a = many_app(60)
+    let before = a.slots()
+    a.threads.y = before[20].y + 5.0
+    // Hiding the model leaves every row two lines: nothing moves.
+    a.toggle_show(0)
+    assert a.threads.to is .None
+    a.toggle_show(2)
+    a.toggle_show(1)
+    // Now rows are one line: the chat that was at the top is asked to be there again.
+    let after = a.slots()
+    assert after[20].h == ROW_H && a.threads.to == .Some(after[20].y + 5.0)
 }

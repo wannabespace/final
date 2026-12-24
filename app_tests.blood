@@ -355,3 +355,153 @@ test "the Changes view is only for a folder git knows on this Mac" {
     far.branch = "main"
     assert !far.can_review()
 }
+
+
+/// Wall ns of `h` o'clock on a date, on a clock `zone` seconds east of UTC.
+priv fn wall(y: i32, m: std.time.Month, d: std.time.Day, h: i64, zone: i64) -> i64 {
+    let day = try { std.time.days_from_civil(std.time.date(y, m, d)?) } catch { std.Malformed { .. } => 0 }
+    (day * 86400 + h * 3600 - zone) * 1000000000
+}
+
+test "the chat list's days are the local clock's, across midnight, a month's end and a new year" {
+    let zone: i64 = 7200
+    let sec: i64 = 1000000000
+    // Just after midnight: a minute before it was yesterday, there and not in UTC.
+    let now = wall(2026, 12, 24, 0, zone) + 30 * sec
+    assert day_group(now - 60 * sec, now, zone) == "Yesterday"
+    assert day_group(now - 20 * sec, now, zone) == "Today"
+    assert day_group(now - 60 * sec, now, 0) == "Today"
+    // The same chat moves on as the day turns, with nothing but the clock changing.
+    let at = wall(2026, 12, 23, 22, zone)
+    assert day_group(at, wall(2026, 12, 23, 23, zone), zone) == "Today"
+    assert day_group(at, wall(2026, 12, 24, 1, zone), zone) == "Yesterday"
+    assert day_group(at, wall(2026, 12, 30, 1, zone), zone) == "Previous 7 days"
+    assert day_group(at, wall(2026, 12, 31, 1, zone), zone) == "Previous 30 days"
+    // A month's end: the day before March 1 is February 28 in a common year.
+    let march = wall(2027, 3, 1, 9, zone)
+    assert day_group(wall(2027, 2, 28, 23, zone), march, zone) == "Yesterday"
+    assert day_group(wall(2027, 2, 22, 9, zone), march, zone) == "Previous 7 days"
+    assert day_group(wall(2027, 1, 30, 9, zone), march, zone) == "Previous 30 days"
+    assert day_group(wall(2027, 1, 20, 9, zone), march, zone) == "January"
+    // Over a new year the month carries its year, and a year back it is the year alone.
+    let jan = wall(2027, 1, 5, 9, zone)
+    assert day_group(wall(2026, 12, 1, 9, zone), jan, zone) == "December 2026"
+    assert day_group(wall(2026, 2, 3, 9, zone), jan, zone) == "February 2026"
+    assert day_group(wall(2026, 1, 3, 9, zone), jan, zone) == "2026"
+    assert day_group(wall(2024, 6, 3, 9, zone), jan, zone) == "2024"
+    // A clock a little ahead of the server's is still today.
+    assert day_group(jan + 60 * sec, jan, zone) == "Today"
+}
+
+priv fn dated_chat(id: str, model: str, active: i64, started: i64) -> Chat {
+    let c = Chat.new(id, "/p")
+    c.items.push(Item { kind: .User, text: id.clone() })
+    c.pick = model.clone()
+    c.active = active
+    c.started = started
+    c
+}
+
+priv fn listed_app() -> App {
+    let hour: i64 = 3600000000000
+    let a = App.new("/p", "s")
+    a.now = 1000 * hour
+    // Made in this order (index), active in another, started in a third.
+    a.chats = [
+        dated_chat("old", "opus", a.now - 50 * hour, a.now - 900 * hour),
+        dated_chat("busy", "haiku", a.now - 1 * hour, a.now - 30 * hour),
+        dated_chat("mid", "opus", a.now - 3 * hour, a.now - 2 * hour),
+        Chat.new("blank", "/p"),
+    ]
+    a.current = 3
+    a
+}
+
+priv fn ids(a: App, ixs: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in ixs { out.push(a.chats[i].id.clone()) }
+    out
+}
+
+test "the chat list sorts by last activity or by when chats started, and groups without splitting a group" {
+    let a = listed_app()
+    assert ids(a, a.order()) == ["busy", "mid", "old"]
+    let shelves = a.shelves()
+    assert shelves.len() == 2 && shelves[0].label == "Today" && ids(a, shelves[0].chats) == ["busy", "mid"] && shelves[1].label == "Previous 7 days"
+    a.sort_by = SortBy.Created
+    assert ids(a, a.order()) == ["mid", "busy", "old"]
+    // Grouped by started day under Created: busy started yesterday.
+    assert a.shelves()[1].label == "Yesterday"
+    // By model, a model's group goes where its newest chat falls, and keeps all of them.
+    a.sort_by = SortBy.Active
+    a.group_by = GroupBy.Model
+    let by = a.shelves()
+    assert by.len() == 2 && by[0].label == "Haiku" && by[1].label == "Opus" && ids(a, by[1].chats) == ["mid", "old"] && by[0].symbol == "asterisk"
+    a.group_by = GroupBy.Nothing
+    assert a.shelves().len() == 1 && a.shelves()[0].label.is_empty()
+}
+
+test "keyboard order follows the list as it shows, under every grouping" {
+    let a = listed_app()
+    a.models = [Model { series: "opus", name: "Opus", about: "" }, Model { series: "haiku", name: "Haiku", about: "" }]
+    a.chats.push(dated_chat("new", "haiku", a.now - 2000000000, a.now - 2000000000))
+    a.group_by = GroupBy.Model
+    // Haiku's group (newest first) is shown first, so ⌘] goes busy after new, then mid.
+    assert ids(a, a.order()) == ["new", "busy", "mid", "old"]
+    a.select(4)
+    a.step(false)
+    assert a.chats[a.current].id == "busy"
+    a.step(false)
+    assert a.chats[a.current].id == "mid"
+    a.step(true)
+    a.step(true)
+    assert a.chats[a.current].id == "new"
+    // A search narrows the order and keeps it.
+    a.search = "o"
+    assert ids(a, a.order()) == ["old"]
+}
+
+test "the chat list's arrangement outlasts the window, and words it does not know change nothing" {
+    let a = App.new("/p", "s")
+    assert a.arrangement() == "date active show=model,time,place"
+    a.group_by = GroupBy.Model
+    a.sort_by = SortBy.Created
+    a.show_model = false
+    let b = App.new("/p", "s")
+    b.arrange(a.arrangement())
+    assert b.group_by == GroupBy.Model && b.sort_by == SortBy.Created && !b.show_model && b.show_time && b.show_place
+    b.arrange("none show=")
+    assert b.group_by == GroupBy.Nothing && b.sort_by == SortBy.Created && !b.show_time && !b.show_place
+    b.arrange("sideways  ")
+    assert b.group_by == GroupBy.Nothing
+}
+
+test "a chat is active when a message goes or a turn ends, not while the turn streams" {
+    let a = App.new("/p", "s")
+    a.now = 100
+    a.receive("c1\t${records("user", ["hi"])}")
+    assert a.chats[0].active == 100 && a.chats[0].started == 100 && a.chats[0].busy
+    a.now = 200
+    a.receive("c1\tclaude\t{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}")
+    assert a.chats[0].active == 100
+    a.now = 300
+    a.receive("c1\tclaude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"hello\"}")
+    assert !a.chats[0].busy && a.chats[0].active == 300 && a.chats[0].started == 100
+    // A log's `at` records: the first is when it started, the last when it was last active.
+    let c = Chat.new("c2", "/p")
+    c.apply_record("at\t50")
+    c.apply_record("at\t80")
+    assert c.started == 50 && c.active == 80
+}
+
+test "a row's menu says when, to the minute, on the local clock" {
+    let today = try { std.time.date(2026, 12, 24)? } catch { std.Malformed { .. } => return }
+    let at = std.time.at_offset(std.time.Timestamp { ns: wall(2026, 12, 24, 9, 0) + 5 * 60000000000 }, 0)
+    assert exact_time(at, today) == "Today at 09:05"
+    let y = std.time.at_offset(std.time.Timestamp { ns: wall(2026, 12, 23, 14, 0) }, 0)
+    assert exact_time(y, today) == "Yesterday at 14:00"
+    let dec = std.time.at_offset(std.time.Timestamp { ns: wall(2026, 12, 3, 23, 0) + 59 * 60000000000 }, 0)
+    assert exact_time(dec, today) == "Dec 3 at 23:59"
+    let old = std.time.at_offset(std.time.Timestamp { ns: wall(2025, 7, 14, 8, 0) }, 0)
+    assert exact_time(old, today) == "Jul 14, 2025 at 08:00"
+}
