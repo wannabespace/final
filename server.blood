@@ -172,7 +172,11 @@ priv fn Server.stream(mut s: Server, c: u64, rec: str) {
 priv fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if rec.is_empty() { return }
     s.chats[c].apply_record(rec)
+    if lively(rec) { s.chats[c].active = std.time.wall_ns() }
     s.logs[c].push(rec.clone())
+    // When it was last active goes in the log with each message and each turn's end, so it
+    // outlives the server (a rename or an archive writes the log too, but is not activity).
+    if lively(rec) && (!rec.starts_with("claude\t") || s.chats[c].save) { s.logs[c].push("at\t${s.chats[c].active}") }
     // Streamed lines are saved with the turn's end; everything else at once.
     if !rec.starts_with("claude\t") || s.chats[c].save { s.persist(c) }
     for i in 0..s.clients.len() {
@@ -225,6 +229,8 @@ priv fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs } {
             std.Malformed { .. } => continue,
         }
         if move Chat.from_log(name[0..name.len() - 4].clone(), text) is .Some((chat, log)) {
+            // A log from before `at` records: last active when it was last written.
+            if chat.active == 0 { chat.active = try { std.sys.Fs.lstat("$dir/$name")?.modified.ns } catch { std.sys.IoError { .. } => 0 } }
             s.chats.push(move chat)
             s.logs.push(move log)
             s.rename(s.chats.len() - 1)
@@ -245,7 +251,8 @@ priv fn Server.rename(mut s: Server, c: u64) {
 
 /// Handles one line from window `k`: `build <id>`, `hello <cwd>`, `send <id> <cwd> <json text>
 /// <json image path>…`, `follow <id>`, `stop <id>`, `quit`, or from a window on another machine
-/// `image <name> <base64>` before the message that brings it.
+/// `image <name> <base64>` before the message that brings it; `rename <id> <json title>` and
+/// `unarchive <id>` from the chat list.
 priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
     let f = fields(line, 4)
     if f[0] == "build" && f.len() == 2 {
@@ -260,6 +267,7 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
             if !belongs(s.chats[c].cwd, f[1]) { continue }
             if s.chats[c].cwd != f[1] { s.clients[k].outbox.push_str("${s.chats[c].id}\t${record("place", s.chats[c].cwd)}\n") }
             for rec in s.logs[c] { s.clients[k].outbox.push_str("${s.chats[c].id}\t$rec\n") }
+            if s.chats[c].active > 0 { s.clients[k].outbox.push_str("${s.chats[c].id}\tat\t${s.chats[c].active}\n") }
         }
     } else if f[0] == "send" && f.len() == 4 {
         let parts = decode_all(f[3])
@@ -300,6 +308,16 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
         let rec = s.chats[c].interrupt()
         s.record(c, rec)
         s.record(c, record("archive", "yes"))
+    } else if f[0] == "unarchive" && f.len() == 2 {
+        let c = s.find(f[1], "")
+        s.record(c, record("archive", "no"))
+    } else if f[0] == "rename" && f.len() == 3 {
+        let parts = decode_all(f[2])
+        if parts.is_empty() || parts[0].trim().is_empty() { return }
+        let c = s.find(f[1], "")
+        // A name given by hand stands: Vision's, still to come, does not replace it.
+        s.naming.retain(|n| n.chat != c)
+        s.record(c, record("name", parts[0].trim()))
     } else if f[0] == "follow" && f.len() == 2 {
         s.clients[k].chat = f[1].clone()
         // The chat as it is, then `live`: the follower's own message comes next.

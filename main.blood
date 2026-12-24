@@ -31,6 +31,14 @@ pub enum Msg {
     OpenImage { path: str },
     Kill { pid: u64 },
     Archive { ix: u64 },
+    /// The chat list's Archived section: opens or closes, and brings a chat back.
+    ToggleArchived,
+    Unarchive { ix: u64 },
+    /// A chat's title edited in its row: starts (a double click, the row's menu), what is typed,
+    /// and its end, kept (Enter, a click elsewhere) or not (Escape).
+    Rename { ix: u64 },
+    RenameText { text: str },
+    RenameDone { keep: bool },
     /// Opens or closes the place list, and sets where the new chat works ("" the folder,
     /// "+" a new worktree, else a worktree's path).
     TogglePlaces,
@@ -103,7 +111,7 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let c = a.current
     // Whatever opens a chat, brings in a paste or takes the button it was pressed on away leaves
     // the composer ready to type in.
-    let focus = msg is Msg.Quote { .. } | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
+    let focus = msg is Msg.Quote { .. } | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Unarchive { .. } | Msg.RenameDone { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
     if focus {
         cmds.focus(draft_id())
         a.finding = false
@@ -153,6 +161,15 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.OpenImage { path } => a.open = .Some(path),
         Msg.ShowPaste { ix } => a.peek = if a.peek == .Some(ix) { .None } else { .Some(ix) },
         Msg.Archive { ix } => a.archive(ix),
+        Msg.ToggleArchived => a.show_archived = !a.show_archived,
+        Msg.Unarchive { ix } => a.unarchive(ix),
+        Msg.Rename { ix } => {
+            a.sidebar_open = true
+            a.rename(ix)
+            cmds.focus(rename_id(ix))
+        }
+        Msg.RenameText { text } => a.rename_text = text,
+        Msg.RenameDone { keep } => a.rename_done(keep),
         Msg.TogglePlaces => {
             a.placing = !a.placing
             a.place_find = ""
@@ -1057,6 +1074,7 @@ pub const PREF_WORKTREE: i32 = 3
 priv fn threads_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("lists").child("threads") }
 priv fn transcript_id(chat: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child("t-$chat") }
 priv fn handle_id() -> ui.Id { ui.key("root").child("resize").child("handle") }
+priv fn rename_id(ix: u64) -> ui.Id { threads_id().index(ix).child("row").child("line").child("rename") }
 priv fn search_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("find").child("box").child("search") }
 priv fn models_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child("models").child("place").child("tools").child("panel").child("find").child("box").child("field") }
 priv fn places_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child("places").child("place").child("tools").child("panel").child("find").child("box").child("field") }
@@ -1079,6 +1097,15 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64) -> bool
         if typing != a.composing {
             a.composing = typing
             changed = true
+        }
+        // A title being edited is kept once its field loses the keyboard, as Enter keeps it.
+        if a.renaming is .Some(ix) {
+            let renaming = lw.session.scene.focused() == rename_id(ix)
+            if a.in_rename && !renaming { a.rename_done(true) }
+            if renaming != a.in_rename {
+                a.in_rename = renaming
+                changed = true
+            }
         }
         let finding = lw.session.scene.focused() == search_id() || lw.session.scene.focused() == place_id() || lw.session.scene.focused() == places_id() || lw.session.scene.focused() == models_id()
         if finding != a.in_search {
@@ -1106,7 +1133,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64) -> bool
     changed
 }
 
-/// The chat whose row in the list lies under a point of the window.
+/// The chat whose row in the list (an archived one's too) lies under a point of the window.
 priv fn chat_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> Option<u64> needs { ui.WindowHost } {
     if !a.sidebar_open { return .None }
     let .Some(ix) = r.find_slot(Win.Main) else { return .None }
@@ -1114,7 +1141,7 @@ priv fn chat_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> Optio
     if move r.take_slot(ix) is .Some(lw) {
         if lw.session.scene.rect_of(threads_id()) is .Some(list) && list.contains(x, y) {
             for i in 0..a.chats.len() {
-                if !a.listed(i) { continue }
+                if !a.listed(i) && !(a.archive_open() && a.stored(i)) { continue }
                 if lw.session.scene.rect_of(threads_id().index(i)) is .Some(row) && row.contains(x, y) { hit = .Some(i) }
             }
         }
@@ -1123,13 +1150,17 @@ priv fn chat_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> Optio
     hit
 }
 
-/// A right click: over a chat in the list, a native menu to open or archive it.
+/// A right click: over a chat in the list, a native menu to rename or archive it (an archived
+/// one's to bring it back).
 priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost, Menu } {
     let titles: Vec<str> = []
     let chat = chat_at(mut r, a, x, y)
     if chat is .Some(i) {
-        titles.push("Open\tbubble.left")
-        if !a.chats[i].items.is_empty() { titles.push("Archive\tarchivebox") }
+        if a.chats[i].archived { titles.push("Unarchive\tarrow.uturn.backward") }
+        else if !a.chats[i].items.is_empty() {
+            titles.push("Rename\tpencil")
+            titles.push("Archive\tarchivebox")
+        }
     } else if !a.sel.empty() && a.sel.focused {
         // Over a selection: what ⌘C and ⇧⌘C do, which the window does as if they were pressed.
         titles.push("Copy\tdoc.on.doc")
@@ -1144,7 +1175,8 @@ priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32)
     if chat is .None && k >= 0 && k.to_u64() < titles.len() { Menu.post_key(if titles[k.to_u64()].starts_with("Quote") { 1 } else { 0 }) }
     let .Some(i) = chat else { return }
     if k < 0 || k.to_u64() >= titles.len() { return }
-    let msg = if titles[k.to_u64()].starts_with("Archive") { Msg.Archive { ix: i } } else { Msg.Select { ix: i } }
+    let picked = titles[k.to_u64()]
+    let msg = if picked.starts_with("Archive") { Msg.Archive { ix: i } } else if picked.starts_with("Rename") { Msg.Rename { ix: i } } else { Msg.Unarchive { ix: i } }
     let _ = r.send(mut a, Win.Main, msg, update)
 }
 
@@ -1403,8 +1435,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             ticked = now
             r.invalidate(Win.Main)
         }
-        // The strip drags over the chat list's top, or the whole width when the list is closed.
-        if a.sidebar_open { Menu.chrome(HEADER_H, a.sidebar_w - 42.0, a.sidebar_w - 6.0, a.sidebar_w) } else { Menu.chrome(HEADER_H, LIGHTS_W - 4.0, LIGHTS_W + 32.0, 100000.0) }
+        // The strip, and the gap under it, drag across the window but for the sidebar's toggle.
+        if a.sidebar_open { Menu.chrome(HEADER_H + INSET, a.sidebar_w - 42.0, a.sidebar_w - 6.0, 100000.0) } else { Menu.chrome(HEADER_H + INSET, LIGHTS_W - 4.0, LIGHTS_W + 32.0, 100000.0) }
         if a.last_pick != saved_pick {
             saved_pick = a.last_pick.clone()
             let _ = try { std.sys.write_text(model_file(), "$saved_pick\n")?; true } catch { std.sys.IoError { .. } => false }
@@ -1511,6 +1543,12 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost
             else if line.starts_with("findplace ") { Msg.FindPlace { text: line[10..line.len()].clone() } }
             else if line == "enter" { Msg.EnterPlace }
             else if line.starts_with("project ") { Msg.Project { path: line[8..line.len()].clone() } }
+            else if line.starts_with("search ") { Msg.Search { text: line[7..line.len()].clone() } }
+            else if line.starts_with("rename ") { Msg.Rename { ix: line[7..line.len()].parse_u64() ?? continue } }
+            else if line.starts_with("retitle ") {
+                let _ = r.send(mut a, Win.Main, Msg.RenameText { text: line[8..line.len()].clone() }, update)
+                Msg.RenameDone { keep: true }
+            }
             else if line.starts_with("select ") { Msg.Select { ix: line[7..line.len()].parse_u64() ?? continue } }
             else if line.starts_with("toggle ") { Msg.Toggle { ix: line[7..line.len()].parse_u64() ?? continue } }
             else if line.starts_with("group ") { Msg.ToggleGroup { ix: line[6..line.len()].parse_u64() ?? continue } }
