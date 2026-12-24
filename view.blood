@@ -57,7 +57,7 @@ priv fn draw(_id: Win, a: App, mut v: ui.View<Msg>) {
 priv fn keys(mut v: ui.View<Msg>, a: App) {
     let cmd = ui.Mods { cmd: true }
     // Away from the composer, and while a list is open, Enter presses what Tab moved to, as Space does.
-    let list = a.picking || a.placing || a.choosing
+    let list = a.picking || a.placing || a.choosing || a.arranging
     let mentions = mention_rows(a)
     if a.composing && !list && !mentions.is_empty() {
         // The @ list takes Enter and Escape while it is open.
@@ -70,14 +70,8 @@ priv fn keys(mut v: ui.View<Msg>, a: App) {
     }
     if a.in_search && !a.choosing && !a.search.trim().is_empty() {
         // Enter opens the first chat found.
-        let i = a.chats.len()
-        while i > 0 {
-            i -= 1
-            if a.listed(i) {
-                v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Select { ix: i })
-                break
-            }
-        }
+        let found = a.order()
+        if !found.is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Select { ix: found[0] }) }
     }
     v.key(ui.KeyIn.Char { ch: 'o' }, cmd, Msg.Browse)
     v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true, shift: true }, Msg.Look { place: "" })
@@ -229,13 +223,48 @@ priv fn sidebar(mut v: ui.View<Msg>, a: App, t: Theme) {
                 search_field(mut v, "box", "Search chats", a.search, .Some(Msg.Search { text: "" }), t, { move text => Msg.Search { text } })
             }
         }
+        // The label names a list that is there: with no chats the empty chat speaks alone. It
+        // stays put over the list, holding the button that groups and sorts it.
+        if kept > 0 || !a.search.trim().is_empty() {
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: CHATS_HEAD_H }, pad: ui.Insets { left: SIDE_PAD, right: SIDE_PAD + ROW_PAD - ARRANGE_INSET } }) { mut v =>
+                // Over groups that carry their own rules it is the word alone.
+                let rule = if a.group_by == GroupBy.Nothing { a.sidebar_w - SIDE_PAD * 2.0 - ROW_PAD + ARRANGE_INSET - 22.0 } else { 0.0 }
+                section_label(mut v, "folder", "", "Chats", rule, ui.Insets { left: 10.0, top: 14.0, right: 10.0, bottom: 6.0 }, t)
+                v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                v.col("arrange", ui.Box { w: .Hug, pad: ui.Insets { top: 10.0 } }) { mut v =>
+                    button(mut v, "button", "line.3.horizontal.decrease", "Group and sort chats", .Ghost, .IconSm, .Some(Msg.Arrange), t)
+                }
+            }
+        }
         v.stack("lists", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.scroll("threads", ui.Box { w: .Fill, h: .Fill, gap: 1.0, pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: SIDE_PAD, bottom: 12.0 } }) { mut v =>
-                // The label names a list that is there: with no chats the empty chat speaks alone.
-                if kept > 0 || !a.search.trim().is_empty() { section_label(mut v, "folder", "", "Chats", a.sidebar_w - SIDE_PAD * 2.0, ui.Insets { left: 10.0, top: 14.0, right: 10.0, bottom: 6.0 }, t) }
+            v.scroll("threads", ui.Box { w: .Fill, h: .Fill, gap: LIST_GAP, pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: SIDE_PAD, bottom: 12.0 } }) { mut v =>
                 if !found && !a.search.trim().is_empty() { v.text("none", "Nothing by that name.", none) }
                 let n = a.chats.len()
-                for k in 0..n { if a.listed(n - 1 - k) || (a.chats[n - 1 - k].archived && a.matches(n - 1 - k) && a.beat("gone:${a.chats[n - 1 - k].id}") is .Some(_)) { chat_row(mut v, a, n - 1 - k, t) } }
+                // The rows are the list's own children whatever their group, so a chat whose
+                // group changes (a day turning, a message sent) keeps its row. Only those near
+                // the viewport are built (a row folding shut and one being renamed always are);
+                // a spacer stands for each run of the others.
+                let view = if a.threads.view > 0.0 { a.threads.view } else { v.height() }
+                let lo = a.threads.y - LIST_MARGIN
+                let hi = a.threads.y + view + LIST_MARGIN
+                let skipped: f32 = 0.0
+                let spacers: u64 = 0
+                for s in a.slots() {
+                    let pinned = if s.chat is .Some(i) { a.leaving(i) || a.renaming == .Some(i) } else { false }
+                    if !pinned && (s.y + s.h < lo || s.y > hi) {
+                        skipped += s.h + LIST_GAP
+                        continue
+                    }
+                    if skipped > 0.0 {
+                        v.rect("skip$spacers", ui.Box { w: .Fill, h: .Fixed { pt: skipped - LIST_GAP } })
+                        spacers += 1
+                        skipped = 0.0
+                    }
+                    // A group's label sits nearer its own chats than the ones above it.
+                    if s.chat is .Some(i) { chat_row(mut v, a, i, t) }
+                    else { section_label(mut v, "shelf:${s.label}", s.symbol, s.label, a.sidebar_w - SIDE_PAD * 2.0, ui.Insets { left: 10.0, top: if s.first { LABEL_TOP_FIRST } else { LABEL_TOP }, right: 10.0, bottom: LABEL_BOTTOM }, t) }
+                }
+                if skipped > 0.0 { v.rect("skip$spacers", ui.Box { w: .Fill, h: .Fixed { pt: skipped - LIST_GAP } }) }
                 // What was archived waits at the foot, behind a section of its own; a search
                 // looks there too.
                 let stored: u64 = 0
@@ -261,11 +290,16 @@ priv fn sidebar(mut v: ui.View<Msg>, a: App, t: Theme) {
                             mark_glyph(mut v, "chevron", if open { "chevron.down" } else { "chevron.right" }, 10.0, 9.0, 1u8, t.muted, t.fg)
                         }
                     }
-                    if open { for k in 0..n { if a.stored(n - 1 - k) { chat_row(mut v, a, n - 1 - k, t) } } }
+                    if open {
+                        let ixs: Vec<u64> = []
+                        for i in 0..n { if a.stored(i) { ixs.push(i) } }
+                        for i in a.sorted(ixs) { chat_row(mut v, a, i, t) }
+                    }
                 }
             }
             fades(mut v, a.threads, a.sidebar_w, t.surface)
             scroller(mut v, "scroller", a.threads, t.thumb, { e => .Some(Msg.ScrollDrag { pane: 1, kind: e.kind, dy: e.y - e.start_y }) })
+            if a.arranging { arrange_list(mut v, a, t) }
         }
         }
         if a.choosing { project_list(mut v, a, t) }
@@ -278,75 +312,61 @@ priv fn sidebar(mut v: ui.View<Msg>, a: App, t: Theme) {
 /// rest the time since it was last active, swapped on hover for the archive button (an archived
 /// chat's: unarchive, as a click on its row).
 priv fn chat_row(mut v: ui.View<Msg>, a: App, i: u64, t: Theme) {
-    let row_pad = ui.Insets { left: ROW_PAD, top: 0.0, right: ROW_PAD, bottom: 0.0 }
     // A row keeps its fill while the pointer is on its archive button (`inherit_hover`).
     let row = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected), inherit_hover: true })
-    // The picked chat's fill is a checkerboard of `grain`, drawn under its line.
+    // The picked chat's fill is a checkerboard of `grain`, drawn under its lines.
     let picked = v.style(ui.Style {})
     let editing_box = v.style(ui.Style { bg: .Some(t.input), border: .Some(t.hairline_hover), border_w: HAIRLINE })
-    let title = v.style(ui.Style { font: ui.Font.sized(TEXT_MD, SANS), color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
-    let title_on = ink(mut v, TEXT_MD, SANS, t.fg)
-    let changes_ink = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
-    let when_ink = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    // A chat is the list's primary voice, a two-line block whose title has content's ink and
+    // size, read or not; the labels over its groups are the quiet one (`section_label`), so one
+    // is never taken for the other.
+    let title = ink(mut v, TEXT_MD, SANS, t.fg)
+    let meta_font = ui.Font.sized(TEXT_SM, SANS_TABULAR)
+    let meta_ink = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
     let c = a.chats[i]
     let on = i == a.current
     let editing = a.renaming == .Some(i)
-    let branch = c.branch()
     let st = if on && c.status() == Status.Draft { Status.Idle } else { c.status() }
-    // The row's inner width: the list's and the row's padding off; the title runs to the end.
+    // The row's inner width: the list's and the row's padding off.
     let room = a.sidebar_w - SIDE_PAD * 2.0 - ROW_PAD * 2.0
+    let side = if editing { ROW_PAD - 1.0 } else { ROW_PAD }
+    // Two lines, or one when the second would say nothing (nothing chosen to show, say).
+    let m = row_meta(a, i)
+    let h = if m.empty() { ROW_H } else { CHAT_ROW_H }
+    let top = if m.empty() { (ROW_H - LINE_H) / 2.0 } else { LINE_TOP }
     // Just archived, it folds shut on `ROOM` and the rows under it close over where it was.
     let leaving = c.archived && !a.archive_open() && a.beat("gone:${c.id}") is .Some(_)
-    v.col_ix(i, ui.Box { style: if leaving { drawer(mut v) } else { ui.StyleId.none() }, w: .Fill, h: .Fixed { pt: if leaving { 0.0 } else { 30.0 } } }) { mut v =>
+    v.col_ix(i, ui.Box { style: if leaving { drawer(mut v) } else { ui.StyleId.none() }, w: .Fill, h: .Fixed { pt: if leaving { 0.0 } else { h } } }) { mut v =>
         if leaving { v.spring_size() }
-        v.stack("row", ui.Box { style: if editing { editing_box } else if on { picked } else { row }, w: .Fill, h: .Fixed { pt: 30.0 } }) { mut v =>
+        v.stack("row", ui.Box { style: if editing { editing_box } else if on { picked } else { row }, w: .Fill, h: .Fixed { pt: h } }) { mut v =>
             notch_marks(mut v, t.surface, if editing { t.hairline_hover } else { ui.Color.clear() })
             if on && !editing {
-                dithered_notched(mut v, "fill", a.sidebar_w - SIDE_PAD * 2.0, 30.0, 0.5, t.grain, t.surface)
+                dithered_notched(mut v, "fill", a.sidebar_w - SIDE_PAD * 2.0, h, 0.5, t.grain, t.surface)
             }
             if !editing && !leaving {
                 v.on_click(if c.archived { Msg.Unarchive { ix: i } } else { Msg.Select { ix: i } })
                 v.describe(0u8, if c.archived { "Unarchive ${c.label()}" } else { c.label() })
             }
-            v.row("line", ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center, pad: if editing { ui.Insets { left: ROW_PAD - 1.0, right: ROW_PAD - 1.0 } } else { row_pad } }) { mut v =>
-                if !branch.is_empty() {
-                    // A worktree's state: merged in green, uncommitted changes in full ink.
-                    let tree = a.tree(c.cwd) ?? Tree { path: "", branch: "" }
-                    let mark = v.style(ui.Style { color: .Some(if tree.merged { t.done } else if !tree.changes.is_empty() { t.fg } else { t.muted }) })
-                    v.system_symbol_styled("branch", if tree.merged { "arrow.triangle.merge" } else { "arrow.triangle.branch" }, 13.0, 11.0, 1u8, .StyleInk, mark)
-                }
+            // Line one: the title (a field while it is renamed), and at its end a slot of its own
+            // for the status, swapped on hover for the archive button, so the title is never
+            // under it whatever state the row is in.
+            v.row("line", ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center, pad: ui.Insets { left: side, top, right: side, bottom: h - top - LINE_H } }) { mut v =>
                 if editing {
                     let field = v.style(ui.Style { bg: .Some(t.input_clear), font: ui.Font.sized(TEXT_MD, SANS), color: .Some(t.fg), caret_ink: .Some(t.primary), pad: ui.Insets { left: 0.0, right: 0.0 } })
-                    v.field("rename", "Chat title", a.rename_text, ui.FieldSpec { h: .Fixed { pt: 24.0 }, style: field }, { move text => Msg.RenameText { text } })
+                    v.field("rename", "Chat title", a.rename_text, ui.FieldSpec { h: .Fixed { pt: LINE_H }, style: field }, { move text => Msg.RenameText { text } })
                     // Enter keeps what is typed, Escape leaves the title as it was.
                     v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.RenameDone { keep: true })
                     v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.RenameDone { keep: false })
                     return
                 }
-                // A worktree's changes in short, at the row's end when the title still has room.
-                let changes = if branch.is_empty() { "" } else { (a.tree(c.cwd) ?? Tree { path: "", branch: "" }).changes.clone() }
-                // The end keeps its own room for the status or the time, or the archive button on
-                // hover, so the title is never under it whatever state the row is in.
-                // Settling, its mark stands where the spinner was, in place of how long ago.
                 let settling = a.beat("settle:${c.id}") is .Some(_)
-                let idle = st == Status.Idle && !settling
-                let when = if idle && c.active > 0 && !c.items.is_empty() { ago(c.active, a.now) } else { "" }
-                let slot_w = if when.is_empty() { 22.0 } else { std.f32.max(22.0, v.measure_text(when, ui.Font.sized(TEXT_SM, SANS_TABULAR))) }
-                let slot = !idle || !c.items.is_empty()
-                // The title's room: the glyph, the slot and the gaps before them off.
-                let left = room - (if branch.is_empty() { 0.0 } else { 13.0 + 7.0 }) - (if slot { 7.0 + slot_w + 7.0 } else { 0.0 })
-                let note_w = if changes.is_empty() { 0.0 } else { v.measure_text(changes, ui.Font.sized(TEXT_SM, SANS_TABULAR)) + 7.0 }
-                let noted = note_w > 0.0 && left - note_w - (if slot { 0.0 } else { 7.0 }) >= CHANGES_ROOM
-                let fits = left - (if noted { note_w + (if slot { 0.0 } else { 7.0 }) } else { 0.0 })
-                v.text("title", ellipsize(mut v, c.label(), ui.Font.sized(TEXT_MD, SANS), fits), if on { title_on } else { title })
-                if slot || noted { v.row("gap", ui.Box { w: .Fill }) { mut _v => } }
-                if noted { v.text("changes", changes, changes_ink) }
+                let slot = !c.items.is_empty() || st != Status.Idle || settling
+                v.text("title", ellipsize(mut v, c.label(), ui.Font.sized(TEXT_MD, SANS), room - (if slot { 7.0 + 22.0 } else { 0.0 })), title)
                 if slot {
-                    v.stack("mark", ui.Box { w: .Fixed { pt: slot_w }, h: .Fixed { pt: 22.0 } }) { mut v =>
+                    v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                    v.stack("mark", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 } }) { mut v =>
                         let calm = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(if c.items.is_empty() { 1.0 } else { 0.0 }), inherit_hover: true })
-                        v.row("status", ui.Box { style: calm, w: .Fill, h: .Fill, align: .Center, justify: if when.is_empty() { .Center } else { .End } }) { mut v =>
-                            if when.is_empty() { status_mark(mut v, a, c, st, t) } else { v.text("when", when, when_ink) }
-                        }
+                        v.row("status", ui.Box { style: calm, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => status_mark(mut v, a, c, st, t) }
                         if !c.items.is_empty() {
                             let shy = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
                             v.row("archive", ui.Box { style: shy, w: .Fill, h: .Fill, justify: .End }) { mut v =>
@@ -355,6 +375,37 @@ priv fn chat_row(mut v: ui.View<Msg>, a: App, i: u64, t: Theme) {
                             }
                         }
                     }
+                }
+            }
+            // Line two, quiet: the model (with its agent's glyph; not inside a model's own group),
+            // how long ago (how long it has worked, while it works), and for a worktree chat its
+            // branch and changes. Past its room the changes go first, then the branch, then the
+            // model is cut; the time stays.
+            if m.empty() { return }
+            v.row("meta", ui.Box { w: .Fill, h: .Fill, gap: 5.0, align: .Center, pad: ui.Insets { left: side, top: META_TOP, right: side, bottom: CHAT_ROW_H - META_TOP - META_H } }) { mut v =>
+                let dot = " · "
+                let glyph_w = if m.model.is_empty() { 0.0 } else { 12.0 + 5.0 }
+                let time_w = v.measure_text(m.time, meta_font)
+                let head_w = v.measure_text(m.model, meta_font) + (if m.model.is_empty() || m.time.is_empty() { 0.0 } else { v.measure_text(dot, meta_font) }) + time_w
+                let place_w = if m.place.is_empty() { 0.0 } else { 5.0 + 11.0 + 5.0 + v.measure_text(" ·${m.place}", meta_font) }
+                let changes_w = if m.changes.is_empty() { 0.0 } else { v.measure_text("${dot}${m.changes}", meta_font) }
+                // The branch is cut to its room, but dropped when only a few letters would show.
+                let changed = changes_w > 0.0 && glyph_w + head_w + place_w + changes_w <= room
+                let placed = place_w > 0.0 && room - glyph_w - head_w - (5.0 + 11.0 + 5.0 + v.measure_text(" ·", meta_font)) >= 48.0
+                let head = if m.model.is_empty() { m.time.clone() } else {
+                    let tail = if m.time.is_empty() { "" } else { "${dot}${m.time}" }
+                    let left = room - glyph_w - v.measure_text(tail, meta_font) - (if placed { std.f32.min(place_w, 5.0 + 11.0 + 5.0 + 48.0) } else { 0.0 })
+                    "${ellipsize(mut v, m.model, meta_font, left)}$tail"
+                }
+                if !m.model.is_empty() { mark_glyph(mut v, "agent", agent_symbol(agent_of(c.series())), 12.0, 10.0, 1u8, t.muted, t.muted) }
+                if !head.is_empty() { v.text("when", if placed && !head.is_empty() { "$head ·" } else { head }, meta_ink) }
+                if placed {
+                    // A worktree's state: merged in green, uncommitted changes in full ink.
+                    let tree = a.tree(c.cwd) ?? Tree { path: "", branch: "" }
+                    let mark = v.style(ui.Style { color: .Some(if tree.merged { t.done } else if !tree.changes.is_empty() { t.fg } else { t.muted }) })
+                    v.system_symbol_styled("branch", if tree.merged { "arrow.triangle.merge" } else { "arrow.triangle.branch" }, 11.0, 10.0, 1u8, .StyleInk, mark)
+                    let rest = room - glyph_w - head_w - 5.0 - 11.0 - 5.0 - v.measure_text(" ·", meta_font)
+                    v.text("place", ellipsize(mut v, if changed { "${m.place}${dot}${m.changes}" } else { m.place.clone() }, meta_font, rest), meta_ink)
                 }
             }
         }
@@ -367,6 +418,83 @@ priv fn chat_row(mut v: ui.View<Msg>, a: App, i: u64, t: Theme) {
         }
     }
 }
+
+/// What a chat row's second line says: the model (none inside a model's own group), the time
+/// (how long it has worked while it works, else how long ago it was last active), and a
+/// worktree chat's branch and its changes in short.
+@derive(Eq, Show)
+pub struct Meta { model: str, time: str, place: str, changes: str }
+
+pub fn row_meta(a: App, i: u64) -> Meta {
+    let c = a.chats[i]
+    let model = if !a.show_model || a.group_by == GroupBy.Model { "" } else { a.model_short(i) }
+    let time = if !a.show_time { "" } else if c.busy && c.since > 0 { elapsed(c.since, a.now) } else if c.active > 0 && !c.items.is_empty() { ago(c.active, a.now) } else { "" }
+    let place = if a.show_place { c.branch() } else { "" }
+    let changes = if place.is_empty() { "" } else { (a.tree(c.cwd) ?? Tree { path: "", branch: "" }).changes.clone() }
+    Meta { model, time, place, changes }
+}
+
+/// Whether a meta line says nothing, so its row is one line.
+pub fn Meta.empty(m: Meta) -> bool { m.model.is_empty() && m.time.is_empty() && m.place.is_empty() }
+
+/// Chat `i`'s row's height: two lines, or one when its second would say nothing.
+pub fn App.row_h(a: App, i: u64) -> f32 { if row_meta(a, i).empty() { ROW_H } else { CHAT_ROW_H } }
+
+/// An entry of the chat list above its Archived section, where it starts and how tall it is:
+/// a group's label, or chat `chat`'s row (one folding shut counts for nothing).
+@derive(Eq, Show)
+pub struct Slot { chat: Option<u64> = .None, label: str = "", symbol: str = "", first: bool = false, y: f32, h: f32 }
+
+/// The chat list's entries in order, each laid one `LIST_GAP` after the one before, as the list
+/// lays them: its rows and labels have fixed heights, so the list builds only those near its
+/// viewport and stands a spacer for the rest.
+pub fn App.slots(a: App) -> Vec<Slot> {
+    let out: Vec<Slot> = []
+    let y: f32 = 0.0
+    let shelves = a.shelves()
+    for k in 0..shelves.len() {
+        let sh = shelves[k]
+        if sh.chats.is_empty() { continue }
+        if !sh.label.is_empty() {
+            let h = (if k == 0 { LABEL_TOP_FIRST } else { LABEL_TOP }) + LABEL_BOTTOM + SECTION_LINE
+            out.push(Slot { label: sh.label.clone(), symbol: sh.symbol.clone(), first: k == 0, y, h })
+            y += h + LIST_GAP
+        }
+        for i in sh.chats {
+            let h = if a.leaving(i) { 0.0 } else { a.row_h(i) }
+            out.push(Slot { chat: .Some(i), y, h })
+            y += h + LIST_GAP
+        }
+    }
+    out
+}
+
+/// Shows or hides part `part` of the rows' second line (0 the model, 1 the time, 2 a
+/// worktree's), keeping the chat at the top of the list where it was when rows change height.
+pub fn App.toggle_show(mut a: App, part: u64) {
+    let before = a.slots()
+    let anchor: Option<Slot> = .None
+    for s in before { if s.chat is .Some(_) && s.y + s.h > a.threads.y { anchor = .Some(s.clone()); break } }
+    if part == 0 { a.show_model = !a.show_model } else if part == 1 { a.show_time = !a.show_time } else { a.show_place = !a.show_place }
+    let .Some(was) = anchor else { return }
+    for s in a.slots() { if s.chat == was.chat { if s.y != was.y { a.threads.to = .Some(std.f32.max(0.0, s.y - (was.y - a.threads.y))) }; return } }
+}
+
+/// The chat list's gap between entries, its labels' padding above (the first and the others)
+/// and below, and how far past its viewport it builds rows.
+pub const LIST_GAP: f32 = 1.0
+pub const LABEL_TOP_FIRST: f32 = 6.0
+pub const LABEL_TOP: f32 = 18.0
+pub const LABEL_BOTTOM: f32 = 4.0
+pub const LIST_MARGIN: f32 = 600.0
+
+/// A chat row's height, and where its two lines sit in it: the title's (as tall as the archive
+/// button at its end) and the quiet one under it.
+pub const CHAT_ROW_H: f32 = 44.0
+pub const LINE_TOP: f32 = 3.0
+pub const LINE_H: f32 = 22.0
+pub const META_TOP: f32 = 24.0
+pub const META_H: f32 = 16.0
 
 /// How long ago `at` was (wall ns), as a chat's row says it: now, 5m, 3h, 2d, 3w, 4mo, 2y.
 pub fn ago(at: i64, now: i64) -> str {
@@ -381,8 +509,58 @@ pub fn ago(at: i64, now: i64) -> str {
     "${d / 365}y"
 }
 
-/// The least a chat row's title keeps before its worktree's changes give way.
-pub const CHANGES_ROOM: f32 = 90.0
+/// The chats' label's height over the list, and how far the button at its end sits in from the
+/// rows' ends (its glyph's on the column of their times and marks).
+pub const CHATS_HEAD_H: f32 = 34.0
+pub const ARRANGE_INSET: f32 = 5.0
+
+/// The chat list's arrangement, dropping from the button at the chats' label: what it groups
+/// by and what it sorts by (one of each, checked), and what its rows show (any of them). It stays
+/// open while it is picked from, so each pick is seen in the list behind it.
+priv fn arrange_list(mut v: ui.View<Msg>, a: App, t: Theme) {
+    let w = std.f32.min(ARRANGE_W, a.sidebar_w - SIDE_PAD * 2.0)
+    popover(mut v, a, a.chats[a.current], "arrange", At.Arrange, w, t) { mut v =>
+        let inner = w - (MENU_PAD + HAIRLINE) * 2.0
+        list_keys(mut v)
+        v.col("rows", ui.Box { w: .Fill }) { mut v =>
+            for i in 0..ARRANGE_ROWS.len() {
+                if i == 0 || i == 3 || i == 5 { group_label(mut v, i, "", if i == 0 { "Group by" } else if i == 3 { "Sort by" } else { "Show" }, inner, t) }
+                list_row(mut v, i, Row { name: ARRANGE_ROWS[i], checked: arranged(a, i), lit: i == a.menu_ix }, .Some(arrange_msg(i)), inner, t)
+            }
+        }
+    }
+}
+
+/// The arrangement list's width and its rows' names.
+pub const ARRANGE_W: f32 = 200.0
+pub const ARRANGE_ROWS: [str; 8] = ["Date", "Model", "None", "Last activity", "Created", "Model", "Time", "Worktree"]
+
+/// Whether row `i` of the arrangement list is checked: the grouping and order picked, and each
+/// part the rows show.
+pub fn arranged(a: App, i: u64) -> bool {
+    match i {
+        0 => a.group_by == GroupBy.Date,
+        1 => a.group_by == GroupBy.Model,
+        2 => a.group_by == GroupBy.Nothing,
+        3 => a.sort_by == SortBy.Active,
+        4 => a.sort_by == SortBy.Created,
+        5 => a.show_model,
+        6 => a.show_time,
+        _ => a.show_place,
+    }
+}
+
+/// What row `i` of the arrangement list does.
+pub fn arrange_msg(i: u64) -> Msg {
+    match i {
+        0 => Msg.GroupBy { by: GroupBy.Date },
+        1 => Msg.GroupBy { by: GroupBy.Model },
+        2 => Msg.GroupBy { by: GroupBy.Nothing },
+        3 => Msg.SortBy { by: SortBy.Active },
+        4 => Msg.SortBy { by: SortBy.Created },
+        _ => Msg.ToggleShow { part: i - 5 },
+    }
+}
 
 /// The project row's list, open under it: the folders opened before, a check by the window's
 /// own, then Open Folder and Another Machine with their shortcuts.
@@ -428,7 +606,7 @@ priv fn machine_list(mut v: ui.View<Msg>, a: App, w: f32, t: Theme) {
                 trouble_alert(mut v, m.trouble, w, t)
                 told = true
             }
-            list_row(mut v, i, Row { lit: i == a.menu_ix, ..p.row.clone() }, p.msg(), w, t)
+            aside_row(mut v, i, Row { lit: i == a.menu_ix, ..p.row.clone() }, p.msg(), if p.forget { .Some(Msg.Forget { place: p.to.clone() }) } else { .None }, "Forget ${p.row.name}", w, t)
         }
     }
     let busy = if m.busy { if remote_of(m.at) is .Some(r) { "Connecting to ${r.name()}…" } else { "Looking for machines…" } } else { "" }
@@ -456,7 +634,7 @@ pub const FIND_H: f32 = 40.0
 
 /// A row of the machine list and what taking it does; `head` labels the group it starts.
 @derive(Eq, Show)
-priv struct Pick { row: Row, go: Go = Go.Nothing, to: str = "", head: str = "" }
+priv struct Pick { row: Row, go: Go = Go.Nothing, to: str = "", head: str = "", forget: bool = false }
 
 @derive(Copy, Eq, Show)
 priv enum Go { Nothing, Look, Provider, Project, Terminal, Login }
@@ -467,8 +645,8 @@ priv fn Pick.msg(p: Pick) -> Option<Msg> {
         Go.Look => .Some(Msg.Look { place: p.to.clone() }),
         Go.Provider => .Some(Msg.Provider { key: p.to.clone() }),
         Go.Project => .Some(Msg.Project { path: p.to.clone() }),
-        Go.Terminal => .Some(Msg.Terminal { place: p.to.clone(), login: false }),
-        Go.Login => .Some(Msg.Terminal { place: "", login: true }),
+        Go.Terminal => .Some(Msg.Terminal { place: p.to.clone(), login: "" }),
+        Go.Login => .Some(Msg.Terminal { place: "", login: p.to.clone() }),
     }
 }
 
@@ -492,7 +670,7 @@ priv fn machine_picks(m: Machines, cwd: str) -> Vec<Pick> {
         let first = true
         for i in shown {
             let s = m.sites[i]
-            out.push(Pick { row: Row { symbol: "server.rack", name: s.name.clone(), detail: s.detail(top), tail: "chevron.right" }, go: Go.Look, to: s.place.clone(), head: if top && first && typed.is_empty() { "Used before" } else { "" } })
+            out.push(Pick { row: Row { symbol: "server.rack", name: s.name.clone(), detail: s.detail(top), tail: "chevron.right" }, go: Go.Look, to: s.place.clone(), head: if top && first && typed.is_empty() { "Used before" } else { "" }, forget: top && !s.hidden })
             first = false
             if s.shares && here { out.push(Pick { row: Row { symbol: "folder", name: "${folder_name(cwd)} in ${s.name}", detail: "This folder, inside it" }, go: Go.Project, to: "${s.place}$cwd" }) }
         }
@@ -514,7 +692,7 @@ priv fn machine_picks(m: Machines, cwd: str) -> Vec<Pick> {
     // or trust in a new machine; and sign in to a provider that is signed out.
     if !m.trouble.is_empty() && typed.is_empty() {
         if !m.at.is_empty() { out.push(Pick { row: Row { symbol: "terminal", name: "Connect in Terminal" }, go: Go.Terminal, to: m.at.clone() }) }
-        else if m.signed_out { out.push(Pick { row: Row { symbol: "person.crop.circle", name: "Sign In to ${provider_named(m.provider).name()}", detail: "In Terminal" }, go: Go.Login }) }
+        else if m.signed_out { out.push(Pick { row: Row { symbol: "person.crop.circle", name: "Sign In to ${provider_named(m.provider).name()}", detail: "In Terminal" }, go: Go.Login, to: provider_named(m.provider).login() }) }
     }
     out
 }
@@ -538,10 +716,10 @@ pub fn back_msg(a: App) -> Option<Msg> {
 /// Where a popover opens: over the composer from its first chip (the place chip, the @ list),
 /// from the model chip, or by the meter at the column's right; or under the sidebar's project row.
 @derive(Copy, Eq)
-priv enum At { Toolbar, Model, Meter, Project }
+priv enum At { Toolbar, Model, Meter, Project, Arrange }
 
 /// Whether a list is open that a click anywhere else closes (the @ list goes as typing moves on).
-pub fn App.list_open(a: App) -> bool { a.picking || a.placing || a.choosing || a.weighing }
+pub fn App.list_open(a: App) -> bool { a.picking || a.placing || a.choosing || a.weighing || a.arranging }
 
 /// Under an open list, the whole window: a click anywhere off the list closes it and does
 /// nothing else, as a menu's does.
@@ -566,11 +744,14 @@ priv fn popover(mut v: ui.View<Msg>, a: App, s: Chat, key: str, at: At, w: f32, 
         pad: ui.Insets.all(MENU_PAD),
     })
     let hidden = v.style(ui.Style { opacity: 0.0 })
-    let below = at == At.Project
-    let right = at == At.Meter
+    // The project list drops from its row across the sidebar, the chat list's arrangement from its
+    // button at the chats' label, its right edge on the button's.
+    let below = at == At.Project || at == At.Arrange
+    let right = at == At.Meter || at == At.Arrange
+    let across = at == At.Project
     // A list comes and goes at once, as a menu does: most are opened from the keyboard or
     // typed into, and a field that fades in from clear loses the focus it was given.
-    v.col(key, ui.Box { w: .Fill, h: .Fill, justify: if below { .Start } else { .End }, align: .Center, pad: if below { ui.Insets { left: SIDE_PAD, top: PROJECT_ROW_H + POPOVER_GAP, right: SIDE_PAD } } else { ui.Insets.unset() } }) { mut v =>
+    v.col(key, ui.Box { w: .Fill, h: .Fill, justify: if below { .Start } else { .End }, align: .Center, pad: if across { ui.Insets { left: SIDE_PAD, top: PROJECT_ROW_H + POPOVER_GAP, right: SIDE_PAD } } else if below { ui.Insets { top: POPOVER_GAP, right: SIDE_PAD + ROW_PAD - ARRANGE_INSET } } else { ui.Insets.unset() } }) { mut v =>
         // Laid out as the toolbar is (the composer's insets and its own), so the panel's edge is
         // the control's.
         // As wide as the composer's column, so the panel's cells land on whole points as its do.
@@ -579,11 +760,11 @@ priv fn popover(mut v: ui.View<Msg>, a: App, s: Chat, key: str, at: At, w: f32, 
                 // An unseen place chip, so the list starts where the model chip does.
                 v.row("ghost", ui.Box { style: hidden, w: .Hug, pad: ui.Insets { right: 4.0 } }) { mut v => place_chip(mut v, a, s, true, t) }
             }
-            v.col("panel", ui.Box { style: panel, w: if below { .Fill } else { .Fixed { pt: w } } }) { mut v =>
+            v.col("panel", ui.Box { style: panel, w: if across { .Fill } else { .Fixed { pt: w } } }) { mut v =>
                 // The project list drops over the sidebar's paper; the others rise over the chat card's.
                 notch_marks(mut v, if below { t.surface } else { t.body }, t.hairline)
                 body(mut v)
-                shadow_below(mut v, "shadow", if below { a.sidebar_w - SIDE_PAD * 2.0 } else { w }, MENU_PAD + HAIRLINE, t.shadow)
+                shadow_below(mut v, "shadow", if across { a.sidebar_w - SIDE_PAD * 2.0 } else { w }, MENU_PAD + HAIRLINE, t.shadow)
             }
         }
     }
@@ -867,13 +1048,19 @@ pub const ROW_ICON_W: f32 = 16.0 + ROW_GAP
 /// One row of any list, `w` its panel's inside: one line, its name and detail cut to the room
 /// its end leaves; notched, flat `accent` under the pointer, the `grain` checkerboard while `lit`
 /// (where Up and Down are), a click sends `msg`. A row with a `share` shows it as a gauge.
-priv fn list_row(mut v: ui.View<Msg>, i: u64, r: Row, move msg: Option<Msg>, w: f32, t: Theme) {
+priv fn list_row(mut v: ui.View<Msg>, i: u64, r: Row, move msg: Option<Msg>, w: f32, t: Theme) { aside_row(mut v, i, r, msg, .None, "", w, t) }
+
+/// `list_row` whose end, under the pointer, swaps its glyph for a button doing `aside`, named
+/// `aside_name` (as a chat row's archive button).
+priv fn aside_row(mut v: ui.View<Msg>, i: u64, r: Row, move msg: Option<Msg>, move aside: Option<Msg>, aside_name: str, w: f32, t: Theme) {
     let click = r.live && msg is .Some(_)
+    let has_aside = aside is .Some(_)
+    // A row keeps its fill while the pointer is on its button (`inherit_hover`).
     let style = v.style(ui.Style {
         hover_bg: if click && !r.lit { .Some(t.accent) } else { .None },
         pressed_bg: if click { .Some(t.selected) } else { .None },
         opacity: if r.live { 1.0 } else { 0.5 },
-        inherit_hover: false,
+        inherit_hover: has_aside,
     })
     let line = v.style(ui.Style { pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD }, inherit_hover: true })
     let name_font = ui.Font.sized(TEXT_MD, SANS)
@@ -905,7 +1092,14 @@ priv fn list_row(mut v: ui.View<Msg>, i: u64, r: Row, move msg: Option<Msg>, w: 
             if !r.end.is_empty() { v.text("end", r.end, ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)) }
             if r.share >= 0.0 { gauge(mut v, "share", SHARE_W, FIELD_CELL * 3.0, r.share, t.muted) }
             if !r.keys.is_empty() { kbd(mut v, "keys", r.keys, t) }
-            if !r.tail.is_empty() { mark_glyph(mut v, "tail", r.tail, 12.0, 10.0, 1u8, t.muted, lit_ink) }
+            if move aside is .Some(m) {
+                v.stack("aside", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .End }) { mut v =>
+                    let calm = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), inherit_hover: true })
+                    v.row("tail", ui.Box { style: calm, w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => if !r.tail.is_empty() { mark_glyph(mut v, "glyph", r.tail, 12.0, 10.0, 1u8, t.muted, lit_ink) } }
+                    let shy = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+                    v.row("button", ui.Box { style: shy, w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => button(mut v, "button", "xmark", aside_name, .Ghost, .IconSm, .Some(move m), t) }
+                }
+            } else if !r.tail.is_empty() { mark_glyph(mut v, "tail", r.tail, 12.0, 10.0, 1u8, t.muted, lit_ink) }
             if r.checked { mark_glyph(mut v, "check", "checkmark", 12.0, 11.0, 2u8, t.fg, t.fg) }
         }
     }
@@ -969,6 +1163,7 @@ priv fn list_keys(mut v: ui.View<Msg>) {
 
 /// How many rows the place, project or machine list holds, whichever is open, for Up and Down.
 pub fn menu_len(a: App) -> u64 {
+    if a.arranging { return ARRANGE_ROWS.len() }
     if a.placing { return a.place_rows().len() }
     if a.machines.open { return machine_picks(a.machines, a.cwd).len() }
     a.projects.len() + (if remote_of(a.cwd) is .Some(_) { 3 } else { 2 })
@@ -977,6 +1172,7 @@ pub fn menu_len(a: App) -> u64 {
 /// What row `i` of the open place or project list does: a place or folder to take, Open Folder,
 /// another folder beside a remote project, another machine; none for a row that cannot be taken.
 pub fn menu_msg(a: App, i: u64) -> Option<Msg> {
+    if a.arranging { return if i < ARRANGE_ROWS.len() { .Some(arrange_msg(i)) } else { .None } }
     if a.placing {
         let rows = a.place_rows()
         if i < rows.len() && rows[i].live { return .Some(Msg.Place { path: rows[i].path.clone() }) }
@@ -1561,7 +1757,7 @@ priv fn item(mut v: ui.View<Msg>, a: App, s: Chat, i: u64, t: Theme) {
                             if ends {
                                 button(mut v, "retry", "arrow.clockwise", "Retry", .Outline, .Sm, .Some(Msg.Retry), t)
                                 // Another machine has its own sign-in, which only a terminal there can do.
-                                if remote_of(s.cwd) is .Some(r) && signed_out(it.detail) { button(mut v, "login", "person.crop.circle", "Sign In on ${r.name()}", .Outline, .Sm, .Some(Msg.Terminal { place: r.at(""), login: true }), t) }
+                                if remote_of(s.cwd) is .Some(r) && signed_out(it.detail) { button(mut v, "login", "person.crop.circle", "Sign In on ${r.name()}", .Outline, .Sm, .Some(Msg.Terminal { place: r.at(""), login: agent_of(if s.pick.is_empty() { s.model } else { s.pick }).login() }), t) }
                             }
                             alert_fold(mut v, it.detail, it.open, Msg.Toggle { ix: i }, t)
                         }
@@ -1757,7 +1953,7 @@ priv fn tool(mut v: ui.View<Msg>, a: App, it: Item, i: u64, fresh: bool, width: 
             // Opened by a click it fades in, dropping from its line; streamed in, it does not.
             v.stack("card", ui.Box { style: if it.open { appear(mut v) } else { ui.StyleId.none() }, w: .Fill }) { mut v =>
                 v.col("body", ui.Box { style: card, w: .Fill, gap: 8.0 }) { mut v =>
-                    picked = flow(mut v, "command", [Span { text: "$$ ${if it.open { command.clone() } else { command_preview(command) }}" }], Inks.plain_as(code, TEXT_SM, MONO), room, a.sel.cut(g, 0), t.selection, url_msg)
+                    picked = flow(mut v, "command", [Span { text: "$ ${if it.open { command.clone() } else { command_preview(command) }}" }], Inks.plain_as(code, TEXT_SM, MONO), room, a.sel.cut(g, 0), t.selection, url_msg)
                     if shown.len() > FLOW_MAX { v.text_box("output", shown, .Fill, .Hug, out) }
                     else if !shown.is_empty() {
                         let got = flow(mut v, "output", [Span { text: shown }], Inks.plain_as(out, TEXT_SM, MONO), room, a.sel.cut(g, 1), t.selection, url_msg)
@@ -2274,7 +2470,7 @@ priv fn link_card(mut v: ui.View<Msg>, a: App, room: f32, t: Theme) {
             // The bar's text gets what its mark, its buttons and the gaps between them leave.
             let actions = button_width(mut v, "terminal", "Terminal", .Sm) + 6.0 + button_width(mut v, "arrow.clockwise", "Try Again", .Sm)
             alert_bar(mut v, "card", .Destructive, a.far, room - 2.0 - 16.0 - 10.0 * 3.0 - actions, t) { mut v =>
-                button(mut v, "terminal", "terminal", "Terminal", .Outline, .Sm, .Some(Msg.Terminal { place: a.cwd.clone(), login: false }), t)
+                button(mut v, "terminal", "terminal", "Terminal", .Outline, .Sm, .Some(Msg.Terminal { place: a.cwd.clone(), login: "" }), t)
                 button(mut v, "again", "arrow.clockwise", "Try Again", .Outline, .Sm, .Some(Msg.Rejoin), t)
             }
         }
