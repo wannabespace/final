@@ -485,6 +485,12 @@ public final class Project: Identifiable {
         flush()
     }
 
+    /// A fresh start for bot `id` (`fresh`): its server ends its agent session, keeping the rest.
+    public func fresh(_ id: String) {
+        outbox.append("fresh\t\(id)\n")
+        flush()
+    }
+
     /// The person looked at chat `id`: an end of a turn unseen there is seen, and the server told
     /// (`read`), so every window agrees.
     public func seen(_ id: String) {

@@ -68,6 +68,8 @@ struct ChatView: View {
     @State private var sheet: Sheet?
     @State private var jobs: [Job] = []
     @State private var atEnd = true
+    /// Bumped when a bot's fresh start puts its hand-over in the draft, so the composer reads it.
+    @State private var handed = 0
     @Namespace private var space
 
     enum Sheet: Identifiable {
@@ -114,7 +116,12 @@ struct ChatView: View {
         .sheet(item: $sheet) { s in
             switch s {
             case let .tool(i): ToolSheet(item: i)
-            case .meter: MeterSheet(project: project, id: id) { text in
+            case .meter: MeterSheet(project: project, id: id, fresh: { text in
+                sheet = nil
+                project.fresh(id)
+                Kept.setDraft(project.address + "#" + id, Kept.Draft(text: text))
+                handed += 1
+            }) { text in
                 sheet = nil
                 let new = project.newID()
                 Kept.setDraft(project.address + "#" + new, Kept.Draft(text: text))
@@ -218,6 +225,7 @@ struct ChatView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Composer(project: project, id: id, sheet: $sheet)
+                    .id(handed)
                     .matchedGeometryEffect(id: "composer", in: space)
             }
         }

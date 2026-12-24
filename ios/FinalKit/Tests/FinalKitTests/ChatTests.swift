@@ -62,6 +62,18 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.ended == "Finished")
 }
 
+@Test func aFreshStartEmptiesTheSessionAndTheContext() {
+    var c = Chat(id: "b", cwd: "/w")
+    c.apply(record: record("user", "go"))
+    c.session = "s-1"
+    c.meter.context = 4000
+    c.meter.tokens = 900
+    c.apply(record: record("fresh", ""))
+    #expect(c.session == "" && c.meter.context == 0 && c.meter.tokens == 900)
+    #expect(c.items.last?.text == "Fresh start")
+    #expect(c.freshHandoff(pathThere: "/w") == "Go on from before this fresh start. Your earlier turns are saved at ~/.final/chats/-w/b.md, and your notes are in ~/.final/bots/b/notes.md: read what you need from them.")
+}
+
 @Test func aCommandsTimeIsTheLogs() {
     let use = claude(#"{"type":"assistant","timestamp":"2026-12-24T20:27:26.314Z","message":{"content":[{"type":"tool_use","id":"t1","input":{"command":"sleep 5"}}]}}"#)
     let result = claude(#"{"type":"user","timestamp":"2026-12-24T20:27:31.578Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":""}]}}"#)

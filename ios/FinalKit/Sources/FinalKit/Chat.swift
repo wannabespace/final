@@ -287,6 +287,11 @@ public struct Chat: Equatable, Sendable, Identifiable {
             return
         case "took": take(Int(f[1]) ?? 1); return
         case "read": unread = false; return
+        case "fresh":
+            push(Item(kind: .notice, text: "Fresh start"))
+            session = ""
+            meter.context = 0
+            return
         case "at":
             if let ns = Double(f[1]) {
                 active = Date(timeIntervalSince1970: ns / 1e9)
@@ -454,6 +459,11 @@ public struct Chat: Equatable, Sendable, Identifiable {
 
     /// The draft that starts a chat where this one left off: it names the Markdown file the server
     /// keeps the chat in, for the model to read what it needs.
+    /// What a bot's draft says after a fresh start (`Chat.fresh_handoff` in app.blood).
+    public func freshHandoff(pathThere: String) -> String {
+        "Go on from before this fresh start. Your earlier turns are saved at \(chatsDir("~", pathThere))/\(id).md, and your notes are in ~/.final/bots/\(id)/notes.md: read what you need from them."
+    }
+
     public func handoff(pathThere: String) -> String {
         "Continue from our previous chat, \"\(title)\". Its transcript is saved at \(chatsDir("~", pathThere))/\(id).md: read what you need from it, then go on with the work."
     }
