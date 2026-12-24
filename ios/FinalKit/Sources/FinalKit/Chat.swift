@@ -47,13 +47,8 @@ public struct Meter: Equatable, Sendable {
     /// The meter as one line: only the context before the first turn ends, "" before that is known.
     public var line: String {
         if turns == 0 || tokens == 0 { return context > 0 ? "context \(count(context))" : "" }
-        var parts: [String] = []
-        if context > 0 { parts.append(window > 0 ? "context \(count(context)) / \(count(window))" : "context \(count(context))") }
-        let share = tokens > 0 ? cached * 100 / tokens : 0
-        parts.append("\(count(tokens)) tokens (\(share)% cached)")
-        if priced { parts.append(money(cost)) }
-        parts.append(duration(ms))
-        return parts.joined(separator: " · ")
+        if context == 0 { return totals }
+        return (window > 0 ? "context \(count(context)) / \(count(window))" : "context \(count(context))") + " · " + totals
     }
 
     /// Adds another meter's totals (a bot's agents, all together).
@@ -178,9 +173,6 @@ public func commandLabel(_ command: String) -> String {
 
 /// What follows a project's folder in the folder holding its worktrees.
 public let worktrees = ".worktrees/"
-
-/// Whether a chat working in `chatCwd` shows in a window on `cwd`: the folder or one of its worktrees.
-public func belongs(_ chatCwd: String, _ cwd: String) -> Bool { chatCwd == cwd || chatCwd.hasPrefix(cwd + worktrees) }
 
 /// One chat as the window sees it: the server's log replayed (server/chat.blood's `Chat`, window side).
 public struct Chat: Equatable, Sendable, Identifiable {

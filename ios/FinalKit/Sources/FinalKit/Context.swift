@@ -71,12 +71,6 @@ extension Chat {
             let note = it.kind == .user ? "Message" : it.kind == .assistant ? "Reply" : it.kind == .thinking ? "Reasoning" : "Command"
             all.append(Share(label: label.isEmpty ? "Image" : label, note: note, tokens: sum * rest / total))
         }
-        var out: [Share] = []
-        while out.count < n, !all.isEmpty {
-            var best = 0
-            for k in 1..<all.count where all[k].tokens > all[best].tokens { best = k }
-            out.append(all.remove(at: best))
-        }
-        return out
+        return Array(all.sorted { $0.tokens > $1.tokens }.prefix(n))
     }
 }

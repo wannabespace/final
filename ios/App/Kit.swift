@@ -44,10 +44,9 @@ extension ButtonStyle where Self == FinalButtonStyle {
 struct IconButton: View {
     var symbol: String
     var label: String
-    var ink: Color = Ink.muted
     var action: () -> Void
     var body: some View {
-        Button(action: action) { Mark(symbol: symbol, ink: ink, side: 20) }
+        Button(action: action) { Mark(symbol: symbol, side: 20) }
             .buttonStyle(.final(.ghost, small: true))
             .accessibilityLabel(label)
     }
@@ -55,27 +54,11 @@ struct IconButton: View {
 
 /// A level 3 box: square, a one-cell hairline (tool cards, code, alerts).
 struct Card<Content: View>: View {
-    var fill: Color = Ink.input
     @ViewBuilder var content: Content
     var body: some View {
         content
-            .background(fill)
+            .background(Ink.input)
             .overlay(Rectangle().strokeBorder(Ink.hairline, lineWidth: CELL))
-    }
-}
-
-/// A box of chrome that stays put: notched, a one-cell hairline, the dithered shadow under it.
-struct Chrome<Content: View>: View {
-    var fill: Color = Ink.input
-    var shadow = true
-    @ViewBuilder var content: Content
-    var body: some View {
-        VStack(spacing: 0) {
-            content
-                .background(Notched().fill(fill))
-                .overlay(Notched().strokeBorder(Ink.hairline, lineWidth: CELL))
-            if shadow { DitherShadow() }
-        }
     }
 }
 
@@ -123,30 +106,12 @@ extension AlertCard where Actions == EmptyView {
 
 /// The failed mark: a shape of its own, never only a color.
 struct FailedMark: View {
-    var scale: CGFloat = 1
-    var body: some View { BitmapView(bits: Glyph.failed, ink: Ink.destructive, scale: scale).accessibilityLabel("Failed") }
+    var body: some View { BitmapView(bits: Glyph.failed, ink: Ink.destructive).accessibilityLabel("Failed") }
 }
 
 /// The unread dot, in `done`.
 struct DoneDot: View {
     var body: some View { BitmapView(bits: Glyph.dot, ink: Ink.done, scale: 2).accessibilityLabel("Finished") }
-}
-
-/// A raw bitmap at `scale` points a cell.
-struct BitmapView: View {
-    var bits: String
-    var ink: Color
-    var scale: CGFloat = 1
-    var level: Double = 1
-    var body: some View {
-        let (c, r) = Glyph.size(bits)
-        Canvas { ctx, _ in
-            var p = Path()
-            for y in 0..<r { for x in 0..<c where Glyph.lit(bits, x, y) && Dither.on(level, x, y) { p.addRect(CGRect(x: CGFloat(x) * scale, y: CGFloat(y) * scale, width: scale, height: scale)) } }
-            ctx.fill(p, with: .color(ink))
-        }
-        .frame(width: CGFloat(c) * scale, height: CGFloat(r) * scale)
-    }
 }
 
 /// Every list's quiet section label ("CHATS", "ARCHIVED", a list's group): uppercase muted, with
@@ -178,29 +143,6 @@ struct Separator: View {
     }
 }
 
-/// A square field that narrows a list.
-struct SearchField: View {
-    var placeholder: String
-    @Binding var text: String
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.muted).accessibilityHidden(true)
-            TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundStyle(Ink.muted))
-                .font(Face.row).foregroundStyle(Ink.fg)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .submitLabel(.search)
-            if !text.isEmpty {
-                Button { text = "" } label: { Mark(symbol: "xmark", ink: Ink.muted, side: 24) }
-                    .buttonStyle(.plain).accessibilityLabel("Clear")
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
-        .background(Ink.input)
-        .overlay(Rectangle().strokeBorder(Ink.hairline, lineWidth: CELL))
-    }
-}
-
 /// A list's row (a list in a sheet, the machine list): an optional muted glyph, the name, a muted
 /// detail where it says something the name does not, and at its end a value, a chevron or the
 /// check of what is chosen. Picked rows lie on the grain checkerboard.
@@ -209,7 +151,6 @@ struct Row<Trailing: View>: View {
     var title: String
     var detail: String = ""
     var picked = false
-    var dim = false
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
@@ -223,14 +164,23 @@ struct Row<Trailing: View>: View {
         .padding(.horizontal, 12)
         .frame(minHeight: Space.row)
         .background { if picked { Picked() } }
-        .opacity(dim ? 0.5 : 1)
         .contentShape(Rectangle())
     }
 }
 
 extension Row where Trailing == EmptyView {
-    init(symbol: String? = nil, title: String, detail: String = "", picked: Bool = false, dim: Bool = false) {
-        self.init(symbol: symbol, title: title, detail: detail, picked: picked, dim: dim) { EmptyView() }
+    init(symbol: String? = nil, title: String, detail: String = "") {
+        self.init(symbol: symbol, title: title, detail: detail) { EmptyView() }
+    }
+}
+
+extension View {
+    /// A sheet's page: on paper, its title inline, Done to close it.
+    func sheetPage(_ title: String, done: @escaping () -> Void) -> some View {
+        background(Ink.body)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: done) } }
     }
 }
 
@@ -248,12 +198,11 @@ struct QuietButtonStyle: ButtonStyle {
 struct Chip: View {
     var symbol: String
     var label: String
-    var chevron = true
     var body: some View {
         HStack(spacing: 6) {
             Mark(symbol: symbol, ink: Ink.muted, side: 14)
             Text(label).font(Face.secondary.weight(.medium)).foregroundStyle(Ink.muted).lineLimit(1)
-            if chevron { Mark(symbol: "chevron.up.chevron.down", ink: Ink.muted) }
+            Mark(symbol: "chevron.up.chevron.down", ink: Ink.muted)
         }
         .padding(.horizontal, 8)
         .frame(height: 32)

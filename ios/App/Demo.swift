@@ -33,6 +33,7 @@ enum Demo {
         if !model.kept.contains(where: { $0.address == address }) {
             model.kept.append(Kept.Machine(address: address, provider: .ssh, projects: [path]))
         }
+        model.path = [.machine(address), .project(key)]
     }
 
     private static func claude(_ json: String) -> String { "claude\t" + json }
@@ -150,10 +151,7 @@ enum Debug {
     static func launch(_ model: AppModel) {
         let d = UserDefaults.standard
         if d.string(forKey: "hello") == "NO" { model.hello = false }
-        if d.bool(forKey: "demo") {
-            Demo.open(model)
-            model.path = [.machine(Remote(address: Demo.address)!.machine.address), .project(Remote(address: Demo.address)!.at(Demo.path))]
-        }
+        if d.bool(forKey: "demo") { Demo.open(model) }
         if let a = d.string(forKey: "open"), let key = model.add(a, provider: .ssh) {
             model.path = [.machine(key)]
             if let r = Remote(address: a), !r.path.isEmpty { model.path.append(.project(r.address)) }
@@ -187,9 +185,7 @@ enum Debug {
         let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let v = { (k: String) in q.first { $0.name == k }?.value }
         switch url.host() {
-        case "demo":
-            Demo.open(model)
-            model.path = [.machine(Remote(address: Demo.address)!.machine.address), .project(Remote(address: Demo.address)!.at(Demo.path))]
+        case "demo": Demo.open(model)
         case "open":
             guard let a = v("address"), let key = model.add(a, provider: .ssh) else { return }
             model.path = [.machine(key)]

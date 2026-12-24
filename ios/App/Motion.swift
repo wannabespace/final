@@ -10,8 +10,6 @@ enum Motion {
     static let room = Animation.spring(duration: Double(roomMs) / 1000, bounce: 0)
     /// One step of a beat (the step counts are generated in Tokens.swift from view/motion.blood).
     static let step: Duration = .milliseconds(stepMs)
-    /// How long a settled mark stays.
-    static let hold: Duration = .milliseconds(holdMs)
 }
 
 /// A beat: when `value` changes, `content` is drawn at steps 0..<`steps` (a step every `stepMs`) with

@@ -45,11 +45,6 @@ public struct KnownHosts: HostKeys {
         all[host] = key
         UserDefaults.standard.set(all, forKey: "knownHosts")
     }
-    public static func forget(_ host: String) {
-        var all = (UserDefaults.standard.dictionary(forKey: "knownHosts") as? [String: String]) ?? [:]
-        all[host] = nil
-        UserDefaults.standard.set(all, forKey: "knownHosts")
-    }
 }
 
 /// What the app keeps on the device: the machines used before, the projects opened on each, the
@@ -95,6 +90,12 @@ public enum Kept {
     public static var lastModel: String {
         get { UserDefaults.standard.string(forKey: "lastModel") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "lastModel") }
+    }
+
+    /// A model picked: the last pick, and the first of the recent ones.
+    public static func use(_ pick: String) {
+        lastModel = pick
+        recentModels = [pick] + recentModels.filter { $0 != pick }
     }
 
     public static func draft(_ key: String) -> Draft { load("draft." + key, Draft()) }

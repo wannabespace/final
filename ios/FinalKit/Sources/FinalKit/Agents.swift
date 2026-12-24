@@ -20,15 +20,8 @@ public enum Agent: String, CaseIterable, Sendable {
     }
 
     /// Who the composer's hint names ("Ask Claude…").
-    public var who: String {
-        switch self { case .claude: "Claude"; case .codex: "Codex"; case .antigravity: "Antigravity"; case .grok: "Grok" }
-    }
+    public var who: String { self == .claude ? "Claude" : title }
 
-    public var command: String {
-        switch self { case .claude: "claude"; case .codex: "codex"; case .antigravity: "agy"; case .grok: "grok" }
-    }
-
-    /// The SF Symbol name the Mac's `pixel_mark` draws as this agent's bitmap.
     /// The agent's own sign-in, run in a terminal on the machine (server/rpc.blood's `Agent.login`).
     public var login: String {
         switch self {
@@ -42,12 +35,9 @@ public enum Agent: String, CaseIterable, Sendable {
     /// Who turns this chat's speech into text (voice.blood's `Agent.ears`). Each provider has a
     /// speech model, but none is offered under the sign-in its CLI keeps, and Final holds no key:
     /// so every agent's chats are heard by Apple's recognizer on the device.
-    public var ears: String {
-        switch self {
-        case .claude, .codex, .antigravity, .grok: "On this iPhone"
-        }
-    }
+    public var ears: String { "On this iPhone" }
 
+    /// The SF Symbol name the Mac's `pixel_mark` draws as this agent's bitmap.
     public var symbol: String {
         switch self { case .claude: "asterisk"; case .codex: "curlybraces"; case .antigravity: "atom"; case .grok: "bolt" }
     }
