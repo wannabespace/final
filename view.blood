@@ -446,13 +446,12 @@ priv fn popover(mut v: ui.View<Msg>, a: App, s: Chat, key: str, at: At, w: f32, 
         border: .Some(t.hairline),
         border_w: HAIRLINE,
         pad: ui.Insets.all(MENU_PAD),
-        fade_enter: true,
-        fade_exit: true,
-        enter_dy: rise(t, if at == At.Project { -4.0 } else { 4.0 }),
     })
     let hidden = v.style(ui.Style { opacity: 0.0 })
     let below = at == At.Project
     let right = at == At.Meter
+    // A list comes and goes at once, as a menu does: most are opened from the keyboard or
+    // typed into, and a field that fades in from clear loses the focus it was given.
     v.col(key, ui.Box { w: .Fill, h: .Fill, justify: if below { .Start } else { .End }, align: .Center, pad: if below { ui.Insets { left: SIDE_PAD, top: PROJECT_ROW_H + POPOVER_GAP, right: SIDE_PAD } } else { ui.Insets.unset() } }) { mut v =>
         // Laid out as the toolbar is (the composer's insets and its own), so the panel's edge is
         // the control's.
@@ -491,8 +490,25 @@ pub const POPOVER_MAX: f32 = 400.0
 /// The padding inside a list's panel; its rows round to the panel's radius less it.
 pub const MENU_PAD: f32 = 4.0
 
-/// How far something that appears rises as it fades in: nowhere with Reduce Motion on.
-priv fn rise(t: Theme, dy: f32) -> f32 { if t.still { 0.0 } else { dy } }
+/// The house motion, in one place (the Motion section of the final-ui skill says where each
+/// goes). Two curves, both springs without bounce, so they start fast and settle as an ease-out:
+/// `FADE`, what a box the user opened in the transcript fades in on (`ui`'s own fade, kept
+/// here by name for whatever else fades), and `ROOM`, what a slot that makes room grows and
+/// shrinks on (the Changes view's, the cards' over the composer). What goes, goes at once, and
+/// so do lists, typing, sending, streaming and the keyboard's moves. Reduce Motion keeps the
+/// fades and drops the slots' travel.
+pub const FADE: ui.motion.Spring = ui.motion.Spring { duration: 0.2, bounce: 0.0 }
+pub const ROOM: ui.motion.Spring = ui.motion.Spring { duration: 0.28, bounce: 0.0 }
+
+/// The style of a box in the transcript that fades in where it opens (on `ui`'s own fade,
+/// which is `FADE`), without rising: a rise moves on the geometry spring, twice as long, and
+/// what is under it has already landed. Put it on the outermost box that is new: `ui` fades
+/// nothing whose parent is new too. Not on a box with a field that takes the keyboard as it
+/// opens: one clear on its first frame loses that focus.
+priv fn appear(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { fade_enter: true }) }
+
+/// The style of a slot that grows and shrinks to make room (`View.spring_size`), on `ROOM`.
+priv fn room(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { transition: .Curve(ROOM) }) }
 
 /// A row of a list: a leading SF Symbol (or none), its name and a muted detail after it on the
 /// same line, and at its end the shortcut that does the same (`keys`), a value (`end`), a
@@ -686,16 +702,23 @@ priv fn chat(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
 
 priv fn card_body(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
     v.stack("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // Its end is known only once it is laid out, so a chat just opened stays blank until
+            // it is (`App.landing`) rather than show its top and jump to its end. (Its content, not the
+            // view: one drawn clear is not found under a point, and is never read back.)
+            let unplaced = v.style(ui.Style { opacity: if (a.transcript.w == 0.0 || a.landing > 0) && !s.items.is_empty() { 0.0 } else { 1.0 } })
             v.scroll("t-${s.id}", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
                 // Centered as the composer is, however wide the window: the room past the column
                 // goes to its sides.
-                let pad = ui.Insets { left: 28.0, top: 12.0, right: 28.0, bottom: 28.0 }
+                let pad = ui.Insets { left: 28.0, top: TRANSCRIPT_TOP, right: 28.0, bottom: 28.0 }
                 // A scroll view does not center its content across: a full-width column does.
-                v.col("center", ui.Box { w: .Fill, align: .Center }) { mut v =>
-                    v.col("column", ui.Box { w: .Fixed { pt: column_width(mut v, a) }, gap: 16.0, pad }) { mut v =>
+                v.col("center", ui.Box { style: unplaced, w: .Fill, align: .Center }) { mut v =>
+                    v.col("column", ui.Box { w: .Fixed { pt: column_width(mut v, a) }, gap: TURN_GAP, pad }) { mut v =>
                         if s.items.is_empty() && !s.busy { empty(mut v, s, if a.far_failed { "" } else { a.far }, t) }
                         transcript(mut v, a, s, t)
-                        if s.busy && !tool_running(s) { working(mut v, s, a.now, t) }
+                        // Not before the server's echo of the message sent: the line would show
+                        // where that message lands, and jump under it a frame or two later.
+                        let echoed = !s.waiting || (s.items.len() > 0 && s.items[s.items.len() - 1].kind == .User)
+                        if s.busy && !tool_running(s) && echoed { working(mut v, s, a.now, t) }
                     }
                 }
             }
@@ -830,7 +853,6 @@ priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
     h = mix(h, a.thumbs.len())
     h = mix(h, a.pans.stamp())
     h = mix(h, if a.dark { 1 } else { 0 })
-    h = mix(h, if sliding(a) { 1 } else { 0 })
     if !a.sel.group.is_none() && a.sel.tag >= from && a.sel.tag < to {
         h = mix(h, a.sel.group.bits)
         h = mix(h, a.sel.stamp() + (if a.sel.dragging { 1 } else { 0 }) + (if a.sel.focused { 2 } else { 0 }))
@@ -852,27 +874,99 @@ priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
 
 /// The transcript's items, with runs of two or more tool calls folded into one line. Turns
 /// before the newest message are settled, so each draws from its memo until something it
-/// shows changes.
+/// shows changes. A long chat draws in full only the turns within a viewport of what the last
+/// frame showed (and one holding a selection); the others are spacers as tall as they were last
+/// drawn (`App.sizes`), or as the mean before they ever were, so the rest stays where it was. A
+/// turn above the viewport whose height is not known yet draws boxed at its old one, and the
+/// window loop moves the scroll by what it turned out to be, both on the next frame
+/// (`keep_turns` in main.blood).
 priv fn transcript(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    let n = s.items.len()
+    let width = main_width(mut v, a)
+    let slide = slide(mut v, a)
+    let ts = turns(s)
+    let sizes = a.sizes_of(s.id)
+    let guess = sizes.stand_in(TURN_GUESS)
+    let stamps: Vec<u64> = []
+    let hs: Vec<f32> = []
+    let known: Vec<bool> = []
+    let total = TRANSCRIPT_TOP
+    for (i, j) in ts {
+        let st = stamp(a, s, i, j, width)
+        let (h, fresh) = sizes.at(i, st) ?? (guess, false)
+        stamps.push(st)
+        hs.push(h)
+        known.push(fresh)
+        total += h + TURN_GAP
+    }
+    // The viewport as the last frame showed it. On the end (and opening on it) it is reckoned
+    // from the end, so which turns draw in full does not hang on the guesses above them.
+    let view = if a.transcript.view > 0.0 { a.transcript.view } else { v.height() }
+    let y = if a.transcript.w == 0.0 || a.transcript.follow { std.f32.max(0.0, total - view) } else { a.transcript.y }
+    let clip = v.style(ui.Style { clip_children: true })
+    let top = TRANSCRIPT_TOP
+    // Turns in a row far from the viewport are one spacer, keyed by the first of them.
+    let gap_at: u64 = 0
+    let gap: f32 = -1.0
+    for k in 0..ts.len() {
+        let (i, j) = ts[k]
+        let held = !a.sel.group.is_none() && a.sel.tag >= i && a.sel.tag < j
+        let how = if held { Shown.Full } else { shown(top, hs[k], known[k], y, view, view) }
+        if how == Shown.Gap {
+            if gap < 0.0 {
+                gap_at = i
+                gap = hs[k]
+            } else {
+                gap += TURN_GAP + hs[k]
+            }
+        } else {
+            if gap >= 0.0 { v.spacer("gap$gap_at", .Fill, .Fixed { pt: gap }) }
+            gap = -1.0
+            if how == Shown.Full {
+                v.col_rev("turn$i", stamps[k], ui.Box { style: slide, w: .Fill, gap: TURN_GAP }) { mut v => items(mut v, a, s, i, j, false, t) }
+            } else {
+                v.col("box$i", ui.Box { style: clip, w: .Fill, h: .Fixed { pt: hs[k] } }) { mut v =>
+                    v.col_rev("turn$i", stamps[k], ui.Box { style: slide, w: .Fill, gap: TURN_GAP }) { mut v => items(mut v, a, s, i, j, false, t) }
+                }
+            }
+        }
+        top += hs[k] + TURN_GAP
+    }
+    if gap >= 0.0 { v.spacer("gap$gap_at", .Fill, .Fixed { pt: gap }) }
+    // The running turn shows every call as it goes; it folds once the turn ends.
+    let from = if ts.is_empty() { 0 } else { ts[ts.len() - 1].1 }
+    if from < n { items(mut v, a, s, from, n, s.busy, t) }
+}
+
+/// The transcript's padding over its first block, and the gap between its blocks.
+pub const TRANSCRIPT_TOP: f32 = 12.0
+pub const TURN_GAP: f32 = 16.0
+
+/// A turn's height before it has ever been drawn.
+pub const TURN_GUESS: f32 = 240.0
+
+/// The settled turns of `s`, as items `from..to`: each up to the next message from the person,
+/// all before the newest one.
+pub fn turns(s: Chat) -> Vec<(u64, u64)> {
     let n = s.items.len()
     let settled: u64 = 0
     for k in 0..n { if s.items[k].kind == Kind.User { settled = k } }
-    let width = main_width(mut v, a)
-    let slide = slide(mut v, a)
+    let out: Vec<(u64, u64)> = []
     let i: u64 = 0
-    while i < n {
-        if i < settled {
-            // A settled run, up to the next message from the person: one memo.
-            let j = i + 1
-            while j < settled && s.items[j].kind != Kind.User { j += 1 }
-            v.col_rev("turn$i", stamp(a, s, i, j, width), ui.Box { style: slide, w: .Fill, gap: 16.0 }) { mut v => items(mut v, a, s, i, j, false, t) }
-            i = j
-            continue
-        }
-        // The running turn shows every call as it goes; it folds once the turn ends.
-        items(mut v, a, s, i, n, s.busy, t)
-        i = n
+    while i < settled {
+        let j = i + 1
+        while j < settled && s.items[j].kind != Kind.User { j += 1 }
+        out.push((i, j))
+        i = j
     }
+    out
+}
+
+/// The current chat's settled turns as `draw` just drew them: each one's first item and stamp.
+pub fn drawn_turns(mut v: ui.View<Msg>, a: App) -> Vec<(u64, u64)> {
+    let s = a.chats[a.current]
+    let width = main_width(mut v, a)
+    [(i, stamp(a, s, i, j, width)) for (i, j) in turns(s)]
 }
 
 /// Items `from..to`, with runs of two or more tool calls folded into one line unless `live`.
@@ -914,16 +1008,11 @@ priv fn items(mut v: ui.View<Msg>, a: App, s: Chat, from: u64, n: u64, live: boo
     }
 }
 
-/// Whether the transcript's blocks slide when a tool call above them opens or closes: the one
-/// motion the app keeps besides the calls' own. Not while it follows its end (the bottom stays
-/// still), while the chat list is dragged wider (what rewraps would trail the hand), or with
-/// Reduce Motion on.
-pub fn sliding(a: App) -> bool { !a.transcript.follow && a.grab_w is .None && !a.still }
-
-/// The style of a transcript block: sliding to its new place when `sliding`.
-priv fn slide(mut v: ui.View<Msg>, a: App) -> ui.StyleId {
-    if sliding(a) { v.style(ui.Style { animate: true }) } else { ui.StyleId.none() }
-}
+/// The style of a transcript block. None: when a call, a run or a thought above opens or
+/// closes, what is under it lands in its new place at once, for sliding it there drew it over
+/// what had just opened (and turning the slide on and off as the view left its end rebuilt
+/// every turn's memo). Inline it away once the branches in flight are merged.
+priv fn slide(mut _v: ui.View<Msg>, _a: App) -> ui.StyleId { ui.StyleId.none() }
 
 /// The space between the lines of a run of calls and reasoning.
 pub const RUN_GAP: f32 = 6.0
@@ -962,7 +1051,7 @@ priv fn group(mut v: ui.View<Msg>, a: App, s: Chat, from: u64, to: u64, tools: u
         }
         if open {
             let rail = v.style(ui.Style { bg: .Some(t.hairline) })
-            v.row("calls", ui.Box { style: v.style(ui.Style { fade_enter: true, enter_dy: rise(t, -4.0) }), w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
+            v.row("calls", ui.Box { style: appear(mut v), w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
                 v.rect("rail", ui.Box { style: rail, w: .Fixed { pt: 1.0 }, h: .Fill })
                 v.col("list", ui.Box { w: .Fill, gap: RUN_GAP }) { mut v =>
                     for k in from..to {
@@ -1217,7 +1306,7 @@ priv fn thinking(mut v: ui.View<Msg>, it: Item, i: u64, live: bool, width: f32, 
             // Selectable as a reply is: the row takes the presses over it.
             let g = v.scope_id().child("text")
             let picked = ""
-            v.row("text", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
+            v.row("text", ui.Box { style: if live { ui.StyleId.none() } else { appear(mut v) }, w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
                 v.rect("rail", ui.Box { style: rail, w: .Fixed { pt: 1.0 }, h: .Fill })
                 picked = flow(mut v, "body", [Span { text: shown }], Inks.plain_as(body, TEXT_MD, SANS), width - 17.0, sel.cut(g, 0), t.selection, url_msg)
             }
@@ -1266,7 +1355,7 @@ priv fn tool(mut v: ui.View<Msg>, a: App, it: Item, i: u64, fresh: bool, width: 
     let now = a.now
     let line = v.style(ui.Style {})
     let verb = ink(mut v, TEXT_MD, SANS, if it.failed { t.destructive } else { t.muted })
-    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 }, fade_enter: true, enter_dy: rise(t, -4.0), ..card_surface(t) })
+    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 }, ..card_surface(t) })
     let code = ink(mut v, TEXT_SM, MONO, t.fg)
     let out = ink(mut v, TEXT_SM, MONO, t.muted)
     let faint = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
@@ -1311,7 +1400,8 @@ priv fn tool(mut v: ui.View<Msg>, a: App, it: Item, i: u64, fresh: bool, width: 
             let g = v.scope_id().child("card")
             let room = width - 24.0 - HAIRLINE * 2.0
             let picked = ""
-            v.stack("card", ui.Box { w: .Fill }) { mut v =>
+            // Opened by a click it fades in, dropping from its line; streamed in, it does not.
+            v.stack("card", ui.Box { style: if it.open { appear(mut v) } else { ui.StyleId.none() }, w: .Fill }) { mut v =>
                 v.col("body", ui.Box { style: card, w: .Fill, gap: 8.0 }) { mut v =>
                     picked = flow(mut v, "command", [Span { text: "$$ ${if it.open { command.clone() } else { command_preview(command) }}" }], Inks.plain_as(code, TEXT_SM, MONO), room, a.sel.cut(g, 0), t.selection, url_msg)
                     if shown.len() > FLOW_MAX { v.text_box("output", shown, .Fill, .Hug, out) }
@@ -1397,10 +1487,9 @@ priv fn jump(mut v: ui.View<Msg>, w: f32, t: Theme) {
     let fill = v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected) })
     let calm = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), inherit_hover: true })
     let lit = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
-    let band = v.style(ui.Style { fade_enter: true, fade_exit: true })
     let solid = v.style(ui.Style { bg: .Some(t.body) })
     v.col("jump", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-        v.col("band", ui.Box { style: band, w: .Fill }) { mut v =>
+        v.col("band", ui.Box { w: .Fill }) { mut v =>
             fade_edge(mut v, "fade", w, FADE_H, t.body, false)
             // Centered to the whole point, so its cells stay sharp.
             v.col("solid", ui.Box { style: solid, w: .Fill, h: .Fixed { pt: JUMP_BAND }, align: .Start, justify: .Center, pad: ui.Insets { left: std.f32.floor((w - 30.0) / 2.0) } }) { mut v =>
@@ -1484,7 +1573,10 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
                     })
                 }
             }
-            v.row("tools", ui.Box { w: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: -6.0 } }) { mut v =>
+            // Unseen until what they say is known (`App.ready`), so the place chip does not grow
+            // and push the model chip aside a moment after the window opens.
+            let known = v.style(ui.Style { opacity: if a.ready { 1.0 } else { 0.0 } })
+            v.row("tools", ui.Box { style: known, w: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: -6.0 } }) { mut v =>
                 place_chip(mut v, a, s, false, t)
                 // A change mid-chat applies from the next message on.
                 chip(mut v, "model", agent_symbol(agent_of(if s.pick.is_empty() { s.model } else { s.pick })), a.model_name(a.current), .Some(a.picking), .Some(Msg.ToggleModels), t)
@@ -1861,9 +1953,9 @@ priv fn jobs(mut v: ui.View<Msg>, s: Chat, room: f32, t: Theme) {
 pub const JOBS_SHOWN: u64 = 4
 
 /// The slot of a card over the composer, as tall as the card and the gap under it (none when
-/// it is gone); it changes at once.
+/// it is gone), growing and shrinking on `ROOM` so the card slides out from behind the composer.
 priv fn drawer(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { clip_children: true })
+    v.style(ui.Style { clip_children: true, transition: .Curve(ROOM) })
 }
 
 /// `w` by `h` scaled down to fit `mw` by `mh`, keeping its shape.
@@ -2037,7 +2129,7 @@ pub fn review_width(pane: f32) -> f32 {
 /// the chat card glides aside.
 priv fn review_room(mut v: ui.View<Msg>, a: App, t: Theme) {
     let side = if a.review_shown() { review_width(pane_width(mut v, a)) } else { 0.0 }
-    v.col("review", ui.Box { w: .Fixed { pt: if side > 0.0 { side + INSET } else { 0.0 } }, h: .Fill }) { mut v => if !t.still { v.spring_size() } }
+    v.col("review", ui.Box { style: room(mut v), w: .Fixed { pt: if side > 0.0 { side + INSET } else { 0.0 } }, h: .Fill }) { mut v => if !t.still { v.spring_size() } }
 }
 
 /// The Changes view: a card beside the chat card (over it in a narrow window) listing what is
@@ -2047,8 +2139,10 @@ priv fn review(mut v: ui.View<Msg>, a: App, t: Theme) {
     let side = review_width(pane)
     let cover = side == 0.0
     let width = if cover { pane } else { side }
-    let card = v.style(ui.Style { bg: .Some(t.body), border: .Some(t.hairline), border_w: HAIRLINE, fade_enter: true, enter_dy: rise(t, 4.0) })
+    let card = v.style(ui.Style { bg: .Some(t.body), border: .Some(t.hairline), border_w: HAIRLINE })
     let pad = ui.Insets { left: if !cover { 0.0 } else if a.sidebar_open { a.sidebar_w } else { INSET }, top: HEADER_H + INSET, right: INSET, bottom: INSET }
+    // The card is there, opaque, from its first frame, and the chat makes room under it: a
+    // card fading in would show the chat's composer through it as it moves aside.
     v.row("review", ui.Box { w: .Fill, h: .Fill, justify: .End, pad }) { mut v =>
         v.col("card", ui.Box { style: card, w: .Fixed { pt: width }, h: .Fill, pad: ui.Insets.all(HAIRLINE) }) { mut v =>
             notch_marks(mut v, t.surface, t.hairline)

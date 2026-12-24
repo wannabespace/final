@@ -558,6 +558,9 @@ priv fn repo_top(dir: str) -> bool needs { std.sys.Process } {
     if run_tool("/usr/bin/git", ["-C", dir.clone(), "rev-parse", "--show-prefix"], "", mut err) is .Some(prefix) { prefix.trim().is_empty() } else { false }
 }
 
+/// How long the composer's chips wait unseen at most (`App.ready`).
+pub const CHIPS_HOLD: i64 = 1000000000
+
 /// Learns what the folder is: a repository's top (where worktrees mirror it whole), whether it
 /// has a commit, and its branch; the rest comes with the next scan (`SCAN_SCRIPT`).
 priv fn learn_folder(mut a: App) needs { std.sys.Process } {
@@ -567,6 +570,8 @@ priv fn learn_folder(mut a: App) needs { std.sys.Process } {
     // Outside a repository there is no branch, and the scans leave it so.
     a.branch = if remote_of(a.cwd) is .Some(_) { "" } else { branch_of(a.cwd) }
     a.changes = ""
+    a.scanned = remote_of(a.cwd) is .Some(_)
+    a.ready = false
     a.branches = []
     a.trees = []
     a.base = ""
@@ -1136,15 +1141,55 @@ priv fn draft_id() -> ui.Id { lines_id().child("draft") }
 /// The draft field's scroll view.
 priv fn lines_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer").child("field").child("lines") }
 
+/// Keeps how tall the turns drawn in full came out (`transcript` in view.blood). A turn drawn
+/// boxed above the viewport moves the scroll by what it turned out to be, so that the next
+/// frame draws it at its height with nothing on screen moving. True when the scroll moved or
+/// a chat just opened is ready to show.
+pub fn keep_turns<Msg>(mut scene: ui.Scene<Msg>, mut a: App, id: ui.Id, turns: Vec<(u64, u64)>) -> bool {
+    let col = id.child("center").child("column")
+    let z = a.sizes_of(a.chats[a.current].id)
+    let shift: f32 = 0.0
+    // Whether every turn drawn in full was as tall as `transcript` reckoned it.
+    let exact = true
+    for (i, st) in turns {
+        if scene.rect_of(col.child("box$i")) is .Some(b) {
+            if scene.rect_of(col.child("box$i").child("turn$i")) is .Some(r) {
+                shift += r.h - b.h
+                z.note(i, st, r.h)
+                exact = false
+            }
+        } else if scene.rect_of(col.child("turn$i")) is .Some(r) {
+            if !(z.at(i, st) is .Some((h, true)) && std.f32.abs(h - r.h) < 0.5) { exact = false }
+            z.note(i, st, r.h)
+        }
+    }
+    z.hold()
+    a.keep_sizes(z)
+    // A chat just opened shows once a frame drew its end as it is.
+    let was = a.landing
+    if a.landing > 0 { a.landing = if exact { 0 } else { a.landing - 1 } }
+    if shift == 0.0 { return was != a.landing }
+    let y = std.f32.max(0.0, a.transcript.y + shift)
+    let _ = scene.eph.scroll_by(id, y - a.transcript.y, std.f32.MAX, scene.now_ns)
+    a.transcript.y = y
+    true
+}
+
 /// Reads the window's scroll views back into `a`, keeps the transcript on its newest message,
 /// and shows the resize cursor over the sidebar's edge. True when the window should draw again.
-priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64) -> bool needs { ui.WindowHost } {
+priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: str, turns: Vec<(u64, u64)>) -> bool needs { ui.WindowHost } {
     let .Some(ix) = r.find_slot(Win.Main) else { return false }
     let changed = false
     let refocus = false
     if move r.take_slot(ix) is .Some(lw) {
         let id = transcript_id(a.chats[a.current].id)
         if sync_scroll(mut lw.session.scene, id, mut a.transcript, now) { changed = true }
+        if chat == a.chats[a.current].id && keep_turns(mut lw.session.scene, mut a, id, turns) { changed = true }
+        // A transcript drawn once and not found under its point (a list over it) shows anyway.
+        if a.transcript.w == 0.0 && lw.session.scene.rect_of(id) is .Some(_) {
+            a.transcript.w = -1.0
+            changed = true
+        }
         if a.sidebar_open && sync_scroll(mut lw.session.scene, threads_id(), mut a.threads, now) { changed = true }
         if a.review_shown() && !a.diffs.is_empty() && sync_scroll(mut lw.session.scene, diff_id(a.diffs[a.diff_ix()].path), mut a.diff_scroll, now) { changed = true }
         if a.sel.find(lw.session.scene) { changed = true }
@@ -1411,6 +1456,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let saved_w = a.sidebar_w
     let dock_unread: i32 = 0
     let checked: i64 = 0
+    // When the composer's chips began to wait (`App.ready`).
+    let held: i64 = 0
     let checked_at = ""
     let checked_busy = false
     // Worktrees are offered for a repository's top folder, where they mirror it whole.
@@ -1433,7 +1480,30 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let listed = std.bytes.Bytes.new()
     let listed_for = ""
     a.now = std.time.wall_ns()
-    while r.next(mut a, shell, draw, update) {
+    let debug = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
+    let frames_mode = if debug { std.sys.Env.var("FINAL_FRAMES") ?? "" } else { "" }
+    let fl = FrameLog { on: !frames_mode.is_empty(), shots: frames_mode == "shots" }
+    if fl.shots { let _ = try { std.sys.Fs.make_dir_all("${std.sys.Env.var("HOME") ?? ""}/.final/shots")?; true } catch { std.sys.IoError { .. } => false } }
+    let drawn: u64 = 0
+    let drew: u64 = 0
+    let hw = if fl.on { std.perf.HwCounters.open() } else { std.perf.HwCounters.none() }
+    // The current chat's turns as the main window last drew them, for `keep_turns`.
+    let drawn_chat = ""
+    let drawn_turns_now: Vec<(u64, u64)> = []
+    while r.next(mut a, shell, { id, s, mut v =>
+        let t = std.perf.now_ns()
+        draw(id, s, mut v)
+        drew = std.perf.now_ns()
+        drawn += drew - t
+        if id == Win.Main {
+            drawn_chat = s.chats[s.current].id.clone()
+            drawn_turns_now = drawn_turns(mut v, s)
+        }
+    }, update) {
+        if fl.on {
+            fl.note(mut r, drawn, drew, std.perf.now_ns(), hw.read().cycles ?? 0)
+            drawn = 0
+        }
         if !menu { menu = Menu.install() == 1 }
         if !window { window = Menu.setup() == 1 }
         if window && !dropping { dropping = Menu.drops() == 1 }
@@ -1504,7 +1574,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         a.copy = .None
         let now = std.time.wall_ns()
         a.now = now
-        if now - looked > 190000000 && (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { inject(mut r, mut a) }
+        if now - looked > 190000000 && debug { fl.took(inject(mut r, mut a)) }
         if a.watch(now) {
             r.invalidate(Win.Main)
             let unread: i32 = 0
@@ -1512,7 +1582,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             Menu.dock(unread, if unread > dock_unread { 1 } else { 0 })
             dock_unread = unread
         }
-        if sync_views(mut r, mut a, now) { r.invalidate(Win.Main) }
+        if sync_views(mut r, mut a, now, drawn_chat, drawn_turns_now) { r.invalidate(Win.Main) }
         let click = Menu.context_take()
         if click >= 0 { context_menu(mut r, mut a, (click >> 32).to_f64().to_f32(), (click & 4294967295).to_f64().to_f32()) }
         if load_thumbs(mut r, mut a) { r.invalidate(Win.Main) }
@@ -1526,6 +1596,17 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             scan_for = a.cwd.clone()
             let _ = start_sh(mut scan, mut scan_out, SCAN_SCRIPT, [a.cwd.clone(), if a.repo.is_empty() { "" } else { "1" }])
         }
+        // The composer's chips wait for the folder's scan, the server's replay and the models
+        // (which a server just started asks the agents for), but not for
+        // a slow scan (a large repository) or a server still starting.
+        if !a.ready {
+            if held == 0 { held = now }
+            if (a.scanned && l.answered && !a.models.is_empty()) || now - held > CHIPS_HOLD {
+                a.ready = true
+                held = 0
+                r.invalidate(Win.Main)
+            }
+        }
         // A scan of the folder the window has left is of no use.
         if sh_done(mut scan, mut scan_out) is .Some(out) {
             if scan_for == a.cwd && a.take_scan(out) {
@@ -1533,14 +1614,15 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 r.invalidate(Win.Main)
             }
         }
-        // The Changes view's diff: as it opens, for the chat it shows, as a turn ends and when
-        // the scan sees the changes move.
+        // The Changes view's diff: for the chat it shows, as a turn ends and when the scan sees
+        // the changes move, while it is open; and once for each folder before it opens, so it
+        // opens with its files rather than fill them in a few frames later.
         if a.chats[a.current].busy != diffed_busy {
             diffed_busy = a.chats[a.current].busy
             if !diffed_busy { a.diff_due = true }
         }
         let place = a.chats[a.current].cwd.clone()
-        if a.review_shown() && diff.is_empty() && (a.diff_due || place != a.diffs_for) {
+        if diff.is_empty() && ((a.review_shown() && a.diff_due) || (a.can_review() && place != a.diffs_for)) {
             a.diff_due = false
             diff_for = place.clone()
             let _ = start_sh(mut diff, mut diff_out, DIFF_SCRIPT, [place])
@@ -1578,6 +1660,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 let g = job_groups(a)
                 if g.is_empty() { if scan_jobs(mut a, "") { r.invalidate(Win.Main) } } else { let _ = start_sh(mut jobs, mut jobs_out, JOBS_SCRIPT, [g]) }
             }
+            if fl.on { fl.keep() }
             // The drafts, written once a second when they changed, never as each key is typed.
             a.keep_drafts()
             let own = drafts_text(a.drafts)
@@ -1610,7 +1693,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 r.invalidate(Win.Main)
             }
         }
+        if fl.on { fl.left = std.perf.now_ns() }
     }
+    hw.close()
     if l.fd >= 0 { close_fd(l.fd) }
     Vec.drain_with(move lister) { move p => p.abort() }
     Vec.drain_with(move looking) { move p => p.abort() }
@@ -1622,11 +1707,81 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     Vec.drain_with(move diff) { move p => p.abort() }
 }
 
+/// Debugging only (FINAL_DEBUG=1 with FINAL_FRAMES=1): one line a presented frame in
+/// `~/.final/frames`, kept once a second: `t` the milliseconds since the window opened,
+/// `gap` those since the frame before, `draw` those `draw` took, `after` those from its end to
+/// the turn's (layout, paint, present and any wait for input), `turn` the whole turn's, `cpu`
+/// the millions of cycles the process ran since the frame before (no waiting in it), the phases that ran
+/// (B build, L layout, P paint), the node count, and the inject lines taken since the frame
+/// before. With FINAL_FRAMES=shots the frames in the second after an inject line are kept
+/// too, as `~/.final/shots/<n>.png`, to compare by eye (saving them slows those frames).
+struct FrameLog {
+    on: bool = false
+    shots: bool = false
+    start: u64 = 0
+    shown: u64 = 0
+    left: u64 = 0
+    cause: str = ""
+    lines: Vec<str> = []
+    kept: u64 = 0
+    cycles: u64 = 0
+    work: u64 = 0
+    shoot: u64 = 0
+    shot: u64 = 0
+}
+
+/// Notes the frame the turn that just ended presented, if it did, with `drawn` nanoseconds of
+/// `draw` in it, the last of which ended at `drew`.
+priv fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64, drew: u64, now: u64, cycles: u64) needs { ui.WindowHost, std.sys.Host } {
+    let turn = if f.left == 0 { 0 } else { now - f.left }
+    let spent = if f.cycles == 0 || cycles < f.cycles { 0 } else { cycles - f.cycles }
+    f.cycles = cycles
+    let .Some(ix) = r.find_slot(Win.Main) else { return }
+    if move r.take_slot(ix) is .Some(lw) {
+        let shown = lw.session.scene.shown_ns
+        f.work += spent
+        if shown != f.shown {
+            if f.start == 0 { f.start = shown }
+            let gap = if f.shown == 0 { 0 } else { shown - f.shown }
+            f.shown = shown
+            let ran = ""
+            for p in lw.session.scene.slab.ran { ran = "$ran${match p { .Build => "B", .Layout => "L", .Paint => "P", .Present => "" }}" }
+            f.lines.push("t ${(shown - f.start) / 1000000} gap ${ms(gap)} draw ${ms(drawn)} after ${if drawn > 0 { ms(now - drew) } else { "-" }} turn ${ms(turn)} cpu ${f.work / 1000000}.${f.work / 100000 % 10}Mc ${if ran.is_empty() { "-" } else { ran }} nodes ${lw.session.scene.slab.v.decl.len()}${if f.cause.is_empty() { "" } else { "  <- ${f.cause}" }}")
+            f.cause = ""
+            f.work = 0
+            if f.shots && f.shoot > 0 {
+                f.shoot -= 1
+                f.shot += 1
+                let _ = lw.sh.screenshot("${std.sys.Env.var("HOME") ?? ""}/.final/shots/${f.shot}.png")
+            }
+        }
+        r.restore_slot(ix, move lw)
+    }
+}
+
+/// Nanoseconds as milliseconds with one decimal.
+priv fn ms(ns: u64) -> str { "${ns / 1000000}.${ns / 100000 % 10}" }
+
+/// Takes the inject lines `text` as the cause of the next frame, and with shots on starts keeping frames.
+priv fn FrameLog.took(mut f: FrameLog, text: str) {
+    if text.is_empty() { return }
+    let joined = std.text.join(text.trim().lines(), "; ")
+    f.cause = if f.cause.is_empty() { joined } else { "${f.cause}; $joined" }
+    if f.shots { f.shoot = 60 }
+}
+
+/// Writes the log out when it has grown.
+priv fn FrameLog.keep(mut f: FrameLog) needs { std.sys.Host, std.os.Libc } {
+    if f.lines.len() == f.kept { return }
+    f.kept = f.lines.len()
+    let _ = try { std.sys.write_text("${std.sys.Env.var("HOME") ?? ""}/.final/frames", "${std.text.join(f.lines, "\n")}\n")?; true } catch { std.sys.IoError { .. } => false }
+}
+
 /// Debugging only (FINAL_DEBUG=1): messages written one a line to `~/.final/inject`, as typing
 /// would send them (the verbs AGENTS.md lists).
-priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc } {
+priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.WindowHost, std.sys.Host, std.os.Libc } {
     let path = "${std.sys.Env.var("HOME") ?? ""}/.final/inject"
-    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return, std.Malformed { .. } => return }
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return "", std.Malformed { .. } => return "" }
     std.os.unlink_quiet(path)
     for line in text.lines() {
         let msg = if line.starts_with("draft ") { Msg.Draft { text: line[6..line.len()].clone().replace("\\n", "\n") } }
@@ -1704,6 +1859,7 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost
             else { pointer(mut r, line); continue }
         let _ = r.send(mut a, Win.Main, msg, update)
     }
+    text
 }
 
 /// Debugging only: `move x y`, `down x y`, `up x y` and `click x y` (window points) and

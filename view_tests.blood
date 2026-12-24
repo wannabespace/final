@@ -16,6 +16,8 @@ priv fn sample_app() -> App {
     w.items.push(Item { kind: .User, text: "fix it" })
     a.chats = [w, c]
     a.current = 1
+    // Drawn before, as a chat open for a while is: its transcript shows from the first frame.
+    a.transcript.w = -1.0
     a
 }
 
@@ -400,10 +402,92 @@ priv fn glided(p: (f32, f32, f32, f32)) -> bool {
     std.f32.abs(after - before) > 4.0 && mid > lo + 1.0 && mid < hi - 1.0 && first >= lo && first <= hi
 }
 
-test "a run opened above slides what is under it down, and the transcript lets go of its end" {
+test "a run opened above puts what is under it in its new place at once" {
     let a = sample_app()
     a.transcript = Scrolled { follow: true }
-    assert glided(path_of(mut a, Msg.ToggleGroup { ix: 2 }, transcript_id("c1").child("center").child("column").index(7)))
+    let (before, first, _, after) = path_of(mut a, Msg.ToggleGroup { ix: 2 }, transcript_id("c1").child("center").child("column").index(7))
+    assert after > before + 4.0 && first == after
+}
+
+/// The alpha `id` showed at in the last frame, or -1 when it did not show.
+priv fn alpha_of(scene: ui.Scene<Msg>, id: ui.Id) -> f32 {
+    let shown = scene.slab.shown
+    for i in 0..shown.id.len() {
+        if shown.id[i] == id { return shown.alpha[i] }
+    }
+    -1.0
+}
+
+test "the model list comes and goes at once, its find field holding the keyboard" {
+    let a = App.new("/Users/x/proj", "s")
+    a.repo = "/Users/x/proj"
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let ms: u64 = 1000000
+    for k in 1..4u64 { frame(mut w, mut a, mut sh, k * 16 * ms) }
+    let list = ui.key("root").child("panes").child("main").child("card").child("body").child("models")
+    ui.dispatch_with(mut w, mut a, Msg.ToggleModels, |a, mut v| draw(Win.Main, a, mut v), moved)
+    frame(mut w, mut a, mut sh, 80 * ms)
+    assert alpha_of(w, list) == 1.0
+    ui.dispatch_with(mut w, mut a, Msg.ToggleModels, |a, mut v| draw(Win.Main, a, mut v), moved)
+    frame(mut w, mut a, mut sh, 1200 * ms)
+    assert alpha_of(w, list) < 0.0
+}
+
+test "an open list leaves the composer where it was" {
+    let a = App.new("/Users/x/proj", "s")
+    a.repo = "/Users/x/proj"
+    let composer = ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer")
+    let (closed, _) = drawn(a, 1180.0)
+    a.picking = true
+    let (open, _) = drawn(a, 1180.0)
+    let c = closed.rect_of(composer) ?? { assert false; return }
+    let o = open.rect_of(composer) ?? { assert false; return }
+    assert c.x == o.x && c.y == o.y && c.w == o.w && c.h == o.h
+}
+
+test "the composer's chips wait unseen in their own room until the folder's scan is in" {
+    let a = App.new("/Users/x/proj", "s")
+    a.repo = "/Users/x/proj"
+    a.branch = "main"
+    let composer = ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer")
+    a.ready = false
+    let (held, _) = drawn(a, 1180.0)
+    a.ready = true
+    let (shown, _) = drawn(a, 1180.0)
+    let h = held.rect_of(composer) ?? { assert false; return }
+    let s = shown.rect_of(composer) ?? { assert false; return }
+    assert h.x == s.x && h.y == s.y && h.w == s.w && h.h == s.h
+    a.scanned = false
+    assert a.take_scan("branch\tmain\n") && a.scanned
+}
+
+test "the working line waits for the message sent to land, so it does not jump under it" {
+    let a = App.new("/Users/x/proj", "s")
+    a.chats[a.current].busy = true
+    a.chats[a.current].waiting = true
+    let line = transcript_id(a.chats[a.current].id).child("center").child("column").child("working")
+    let (sent, _) = drawn(a, 1180.0)
+    assert sent.rect_of(line) is .None
+    a.chats[a.current].items.push(Item { kind: .User, text: "hi" })
+    let (echoed, _) = drawn(a, 1180.0)
+    let r = echoed.rect_of(line) ?? { assert false; return }
+    let msg = echoed.rect_of(transcript_id(a.chats[a.current].id).child("center").child("column").index(0)) ?? { assert false; return }
+    assert r.y > msg.y
+}
+
+test "a chat just opened keeps its transcript clear until it knows where its end is" {
+    let a = sample_app()
+    a.transcript = Scrolled { follow: true }
+    let center = transcript_id("c1").child("center")
+    let (first, _) = drawn(a, 1180.0)
+    assert alpha_of(first, center) == 0.0
+    let now: i64 = 5000000000
+    let _ = sync_scroll(mut first, transcript_id("c1"), mut a.transcript, now)
+    // Opening on its end is the view's own move: no scroller.
+    assert a.transcript.w > 0.0 && a.transcript.at_end() && !a.transcript.visible(now)
+    let (next, _) = drawn(a, 1180.0)
+    assert alpha_of(next, center) == 1.0
 }
 
 test "the transcript column is centered over the composer, however wide the window" {
@@ -895,4 +979,101 @@ test "an error is an inline alert with Retry, and Sign In for a machine signed o
     let text = std.text.from_utf8_lossy(scene.slab.v.decl.bytes)
     assert text.contains("Retry") && text.contains("Sign In on mini")
     for r in fb.runs { assert r.face >= SANS || std.text.from_utf8_lossy(scene.slab.v.decl.bytes[r.byte_off.to_u64()..r.byte_off.to_u64() + r.byte_len.to_u64()]) == "⌘N" }
+}
+
+
+/// One turn of the window loop over a chat: a frame drawn, then what `sync_views` does with it.
+priv fn looped(mut w: ui.Scene<Msg>, mut a: App, mut sh: ui.Window) {
+    w.invalidate()
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    let id = transcript_id(a.chats[a.current].id)
+    let _ = sync_scroll(mut w, id, mut a.transcript, 0)
+    let turns = drawn_turns(mut w.slab.v, a)
+    let _ = keep_turns(mut w, mut a, id, turns)
+}
+
+/// A settled turn drawn in full on screen, and where.
+priv fn on_screen(w: ui.Scene<Msg>, a: App, view: ui.Rect) -> (ui.Id, f32) {
+    let col = transcript_id(a.chats[a.current].id).child("center").child("column")
+    for (i, _) in turns(a.chats[a.current]) {
+        let id = col.child("turn$i")
+        if w.rect_of(id) is .Some(r) && r.y < view.y + view.h && r.y + r.h > view.y { return (id, r.y) }
+    }
+    (col, 0.0)
+}
+
+/// Whether a spacer or a boxed turn shows in the transcript's viewport.
+priv fn gap_shows(w: ui.Scene<Msg>, a: App, view: ui.Rect) -> bool {
+    let col = transcript_id(a.chats[a.current].id).child("center").child("column")
+    for (i, _) in turns(a.chats[a.current]) {
+        for key in ["gap$i", "box$i"] {
+            if w.rect_of(col.child(key)) is .Some(r) && r.h > 0.0 && r.y < view.y + view.h && r.y + r.h > view.y { return true }
+        }
+    }
+    false
+}
+
+test "a long chat draws the turns near its viewport, however long it grows" {
+    let counts: Vec<u64> = []
+    for n in [40u64, 160] {
+        let a = long_app(n)
+        a.transcript = Scrolled { follow: true }
+        let w = ui.Scene.new<Msg>(1180.0, 860.0)
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+        let view = w.rect_of(transcript_id("long")) ?? { assert false; return }
+        assert a.transcript.at_end() && !gap_shows(w, a, view)
+        counts.push(w.node_count())
+    }
+    assert counts[1] <= counts[0] + 2 && counts[1] < 1000
+}
+
+test "scrolling a long chat from its end to its top shows no gap, nothing jumps, and the jump to the end lands" {
+    let a = long_app(60)
+    a.transcript = Scrolled { follow: true }
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+    let id = transcript_id("long")
+    let view = w.rect_of(id) ?? { assert false; return }
+    let steps: u64 = 0
+    while a.transcript.y > 0.0 && steps < 500 {
+        let (turn, before) = on_screen(w, a, view)
+        let by = std.f32.min(300.0, a.transcript.y)
+        // As a wheel does: the view moves, and the frame after it reads where to.
+        let _ = w.eph.scroll_by(id, 0.0 - by, a.transcript.most, w.now_ns)
+        looped(mut w, mut a, mut sh)
+        let after = (w.rect_of(turn) ?? { assert false; return }).y
+        assert std.f32.abs(after - before - by) < 0.5
+        assert !gap_shows(w, a, view)
+        steps += 1
+    }
+    assert steps > 10 && a.transcript.y == 0.0
+    a.transcript.to_end()
+    for _ in 0..4u64 { looped(mut w, mut a, mut sh) }
+    assert a.transcript.at_end() && !gap_shows(w, a, view)
+}
+
+test "a long chat on its end stays there as the Changes view narrows it, from the frame after the rewrap" {
+    let a = long_app(60)
+    a.transcript = Scrolled { follow: true }
+    let w = ui.Scene.new<Msg>(1500.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    for _ in 0..8u64 { looped(mut w, mut a, mut sh) }
+    let id = transcript_id("long")
+    a.branch = "main"
+    a.reviewing = true
+    a.diffs = parse_diff("diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n")
+    a.diffs_for = "/Users/x/proj"
+    for k in 0..4u64 {
+        w.invalidate()
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+        let r = w.rect_of(id) ?? { assert false; return }
+        let range = w.scroll_range(r.x + 1.0, r.y + r.h / 2.0) ?? { assert false; return }
+        // The frame that rewraps shows its end where the last frame left it: `ui` scrolls from
+        // the top, and the new end is known only once that frame is laid out.
+        assert k == 0 || std.f32.abs(w.eph.scroll_of(id) - range.most) < 0.5
+        let _ = sync_scroll(mut w, id, mut a.transcript, 0)
+        let _ = keep_turns(mut w, mut a, id, drawn_turns(mut w.slab.v, a))
+    }
 }
