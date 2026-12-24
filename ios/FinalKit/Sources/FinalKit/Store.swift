@@ -81,6 +81,16 @@ public enum Kept {
         set { save("machines", newValue) }
     }
 
+    /// Forgets a machine: it leaves the list and its key is trusted no more, so one set up again
+    /// (a new key) is asked about once, not refused for good.
+    public static func forget(_ address: String) {
+        machines.removeAll { $0.address == address }
+        let id = Machine(address: address, provider: .ssh).remote.hostID
+        var all = (UserDefaults.standard.dictionary(forKey: "knownHosts") as? [String: String]) ?? [:]
+        all[id] = nil
+        UserDefaults.standard.set(all, forKey: "knownHosts")
+    }
+
     /// The last four model picks, newest first.
     public static var recentModels: [String] {
         get { load("recentModels", []) }

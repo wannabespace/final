@@ -25,8 +25,11 @@ pub struct Item {
     ms: u64 = 0,
     /// A command's exit code, when it exited non-zero.
     exit: u64 = 0,
-    /// Window side: wall nanoseconds when a running tool call was first seen.
+    /// Window side: wall nanoseconds when a running tool call was first seen, for its live timer.
     started: i64 = 0,
+    /// When the call was whole by the agent's clock (ms), from its line in the log: with its
+    /// result's, how long it ran, the same every time the log is read.
+    at: i64 = 0,
     /// A message's pasted images: PNG files under `~/.final/images`.
     images: Vec<str> = [],
 }
@@ -64,14 +67,15 @@ pub fn Meter.line(m: Meter) -> str {
     std.text.join(parts, " · ")
 }
 
-/// 999, 1.2K, 3.4M, 1M.
+/// 999, 1.2K, 12.3K, 475K, 1M, 2.5M: a tenth only under a hundred and only when it is not 0.
 pub fn count(n: u64) -> str {
-    if n >= 1000000 {
-        if n % 1000000 == 0 { return "${n / 1000000}M" }
-        return "${n / 1000000}.${n % 1000000 / 100000}M"
-    }
-    if n >= 1000 { return "${n / 1000}.${n % 1000 / 100}K" }
+    if n >= 1000000 { return counted(n / 1000000, n % 1000000 / 100000, "M") }
+    if n >= 1000 { return counted(n / 1000, n % 1000 / 100, "K") }
     "$n"
+}
+
+priv fn counted(whole: u64, tenth: u64, unit: str) -> str {
+    if whole >= 100 || tenth == 0 { "$whole$unit" } else { "$whole.$tenth$unit" }
 }
 
 /// $0.41, <$0.01 for a sliver.
@@ -106,6 +110,9 @@ pub struct Chat {
     session: str = "",
     meter: Meter = Meter {},
     draft: Editor = Editor {},
+    /// Window side: a new bot's standing instructions as its sheet holds them, sent with its first
+    /// message for its notes.
+    notes: Editor = Editor {},
     /// Images pasted into the draft, sent with it.
     images: Vec<str> = [],
     /// Long text pasted into the draft, sent after it as a block.
@@ -563,18 +570,12 @@ priv fn Chat.find_tool(s: Chat, id: str) -> u64 {
     s.items.len()
 }
 
-/// Window side: notes when the newest item, a running tool call, was first seen.
+/// Window side: notes when the newest item, a running tool call, was first seen, for its live
+/// timer. Once it ends, how long it ran is the log's (`Item.ms`).
 pub fn Chat.stamp(mut s: Chat, now: i64) {
     let last = s.items.len()
     // A call's clock starts once its command is written, not while the model writes it.
     if last > 0 && s.items[last - 1].kind == Kind.Tool && !s.items[last - 1].done && s.items[last - 1].started == 0 && !s.items[last - 1].detail.is_empty() { s.items[last - 1].started = now }
-    // A call Claude Code sent no time for ran from its start to its result.
-    let k = last
-    while k > 0 && s.items[k - 1].kind != Kind.User {
-        k -= 1
-        let it = s.items[k]
-        if it.kind == Kind.Tool && it.done && it.ms == 0 && it.started > 0 { s.items[k].ms = ((now - it.started) / 1000000).to_u64() }
-    }
 }
 
 pub fn Chat.fail(mut s: Chat, title: str, detail: str) {
@@ -625,7 +626,7 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             let last = s.items.len()
             if last > 0 && s.items[last - 1].kind == Kind.Tool && s.items[last - 1].detail.is_empty() { s.items[last - 1].input.push(json) }
         }
-        Event.ToolUse { id, description, command } => {
+        Event.ToolUse { id, description, command, at } => {
             s.waiting = false
             s.worked = true
             let i = s.find_tool(id)
@@ -633,8 +634,9 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
                 s.items[i].text = description
                 s.items[i].detail = command
                 s.items[i].input = ""
+                s.items[i].at = at
             } else {
-                s.items.push(Item { kind: .Tool, text: description, detail: command, id })
+                s.items.push(Item { kind: .Tool, text: description, detail: command, id, at })
             }
         }
         Event.ToolTime { id, ms } => {
@@ -642,7 +644,7 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             if i < s.items.len() { s.items[i].ms = ms }
         }
         Event.Ended { summary } => if !s.busy { s.woke = summary },
-        Event.ToolResult { id, output, failed } => {
+        Event.ToolResult { id, output, failed, at } => {
             let (exit, text) = tool_output(output)
             let i = s.items.len()
             while i > 0 {
@@ -654,6 +656,8 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
                     // A command that ran and exited non-zero, or that the person stopped, is
                     // not the tool failing.
                     s.items[i].failed = failed && exit == 0 && !s.stopping
+                    // How long it ran is the log's to say (the agent's own time, else its lines'), never the window's clock.
+                    if s.items[i].ms == 0 && s.items[i].at > 0 && at >= s.items[i].at { s.items[i].ms = (at - s.items[i].at).to_u64() }
                     return
                 }
             }

@@ -65,8 +65,8 @@ final class AppModel {
     }
 
     func forget(_ address: String) {
-        kept.removeAll { $0.address == address }
-        Kept.machines = kept
+        Kept.forget(address)
+        kept = Kept.machines
         for (k, p) in projects where p.machine.id == address { p.stop(); projects[k] = nil }
         machines[address]?.drop()
         machines[address] = nil

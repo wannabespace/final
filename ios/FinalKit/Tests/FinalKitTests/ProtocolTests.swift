@@ -28,7 +28,7 @@ import Foundation
     let start = #"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t1"}}}"#
     #expect(parseEvents(start) == [.toolStart(id: "t1")])
     let use = #"{"type":"assistant","parent_tool_use_id":null,"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":90,"output_tokens":5},"content":[{"type":"tool_use","id":"t1","input":{"command":"ls","description":"List"}}]}}"#
-    #expect(parseEvents(use) == [.context(tokens: 105), .toolUse(id: "t1", description: "List", command: "ls")])
+    #expect(parseEvents(use) == [.context(tokens: 105), .toolUse(id: "t1", description: "List", command: "ls", at: 0)])
     let sub = #"{"type":"assistant","parent_tool_use_id":"x","message":{"content":[]}}"#
     #expect(parseEvents(sub).isEmpty)
     let result = #"{"type":"result","duration_ms":2500,"is_error":false,"total_cost_usd":0.1,"model_usage_since_last_result":{"m":{"inputTokens":100,"cacheReadInputTokens":50,"outputTokens":10,"costUSD":0.25,"contextWindow":200000}}}"#
@@ -54,6 +54,7 @@ import Foundation
     #expect(modelLabel("") == "Default model")
     #expect(count(1234) == "1.2K")
     #expect(count(2_000_000) == "2M")
+    #expect(count(2000) == "2K" && count(475_000) == "475K" && count(1_048_576) == "1M" && count(12_345) == "12.3K")
     #expect(money(0.004) == "<$0.01")
     #expect(money(1.5) == "$1.50")
     #expect(duration(134_000) == "2m 14s")

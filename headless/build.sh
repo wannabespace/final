@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds Final's server for Linux into servers/, where the app finds it to put on another machine
-# (remote.blood). It holds the server's files alone: ui's own C needs a Linux desktop to build.
+# (server/remote.blood). It holds the server's files alone: ui's own C needs a Linux desktop to build.
 #
 #   headless/build.sh [arm64|x86_64]…      both without arguments
 #

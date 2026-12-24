@@ -24,8 +24,22 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.items.last?.text == "Worked for 3s")
     #expect(c.meter.turns == 1)
     #expect(!c.meter.priced)
-    #expect(c.meter.line == "context 0 / 1.0K · 15 tokens (0% cached) · 3s" || c.meter.line == "15 tokens (0% cached) · 3s")
+    #expect(c.meter.line == "15 tokens (0% cached) · 3s")
     #expect(c.items.map(\.id) == [0, 1, 2, 3, 4])
+}
+
+@Test func aCommandsTimeIsTheLogs() {
+    let use = claude(#"{"type":"assistant","timestamp":"2026-12-24T20:27:26.314Z","message":{"content":[{"type":"tool_use","id":"t1","input":{"command":"sleep 5"}}]}}"#)
+    let result = claude(#"{"type":"user","timestamp":"2026-12-24T20:27:31.578Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":""}]}}"#)
+    for late in [0.0, 3600.0] {
+        var c = Chat(id: "1", cwd: "/w")
+        c.apply(record: records("user", ["go"]))
+        c.apply(record: use)
+        c.stamp(Date(timeIntervalSince1970: 1000))
+        c.apply(record: result)
+        c.stamp(Date(timeIntervalSince1970: 1000 + late))
+        #expect(c.items[1].ms == 5264)
+    }
 }
 
 @Test func queuedMessagesWaitForTheirEcho() {

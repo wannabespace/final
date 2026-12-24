@@ -29,7 +29,6 @@ public final class Machine: Identifiable {
     public init(remote: Remote, provider: Provider) { self.remote = remote.machine; self.provider = provider }
 
     public var name: String { remote.name }
-    var hostID: String { remote.port == 22 ? remote.bare : "[\(remote.bare)]:\(remote.port)" }
 
     /// The connection, made again when it was lost.
     public func connection() async throws -> SSHConnection {
@@ -54,7 +53,7 @@ public final class Machine: Identifiable {
     /// Trusts the key the machine showed, from now on.
     public func trust() {
         guard case let .newHost(_, _, key) = state else { return }
-        KnownHosts.trust(hostID, key)
+        KnownHosts.trust(remote.hostID, key)
         state = .idle
     }
 

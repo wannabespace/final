@@ -49,8 +49,8 @@ priv fn keys(mut v: ui.View<Msg>, a: App) {
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Unmention)
     } else if a.composing && !list { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Send) }
     if a.in_search && !a.choosing && !a.search.trim().is_empty() {
-        // Enter opens the first chat found.
-        let found = a.order()
+        // Enter opens the first chat found, an archived one when it is all there is.
+        let found = a.found()
         if !found.is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Select { ix: found[0] }) }
     }
     // The shortcuts (keys.blood) that can be done now, where the keyboard is.
@@ -69,9 +69,10 @@ pub const COMPOSER_SIDE: f32 = 24.0
 /// spinner settles into what it ended as (`MORPH_STEPS`): the done dot, the failed mark, or, for a
 /// chat finished in view, a check that holds for `HOLD` and gives way to how long ago.
 priv fn status_mark(mut v: ui.View<Msg>, a: App, c: Chat, st: Status, t: Theme) {
-    if st != Status.Working && a.beat("settle:${c.id}") is .Some((k, _)) {
+    if st != Status.Working && st != Status.Stopped && a.beat("settle:${c.id}") is .Some((k, _)) {
         let (to, ink) = match st {
             Status.Unread => (GLYPH_DOT, t.done),
+            Status.Stopped => (GLYPH_STOP, t.muted),
             Status.Failed => (GLYPH_FAILED, t.destructive),
             _ => (GLYPH_CHECK, t.done),
         }
@@ -87,6 +88,7 @@ priv fn status_mark(mut v: ui.View<Msg>, a: App, c: Chat, st: Status, t: Theme) 
     match st {
         Status.Working => spinner(mut v, "status", 2.0, t.working, t.still),
         Status.Unread => bitmap(mut v, "status", GLYPH_DOT, t.done),
+        Status.Stopped => bitmap(mut v, "status", GLYPH_STOP, t.muted),
         Status.Failed => bitmap(mut v, "status", GLYPH_FAILED, t.destructive),
         Status.Draft => v.system_symbol_styled("status", "pencil", 12.0, 10.0, 1u8, .StyleInk, v.style(ui.Style { color: .Some(t.muted) })),
         Status.Idle => (),
@@ -109,16 +111,25 @@ priv fn fades(mut v: ui.View<Msg>, s: Scrolled, w: f32, solid: ui.Color) {
 
 /// The chat list's right edge, dragged to resize it.
 priv fn resizer(mut v: ui.View<Msg>, a: App) {
-    v.col("resize", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: a.sidebar_w - 3.0 } }) { mut v =>
+    v.col("resize", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: side_w(mut v, a) - 3.0 } }) { mut v =>
         v.rect("handle", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fill })
         v.on_drag({ e => .Some(Msg.Resize { kind: e.kind, dx: e.x - e.start_x }) })
         v.describe(0u8, "Resize sidebar")
     }
 }
 
+/// The sidebar's width in this window: the person's, narrowed in a small window so the chat card
+/// keeps `MAIN_MIN` (at the smallest, 600 wide, the sidebar is `SIDEBAR_MIN`).
+pub fn side_w(mut v: ui.View<Msg>, a: App) -> f32 { sidebar_width(a.sidebar_w, v.width()) }
+
+pub fn sidebar_width(want: f32, window: f32) -> f32 { if window <= 0.0 { want } else { std.f32.max(SIDEBAR_MIN, std.f32.min(want, std.f32.floor(window - MAIN_MIN))) } }
+
+/// The narrowest the main pane gets while the sidebar can still give way.
+pub const MAIN_MIN: f32 = 400.0
+
 /// The main pane's width: the window less the chat list and the card's insets.
 priv fn pane_width(mut v: ui.View<Msg>, a: App) -> f32 {
-    v.width() - (if a.sidebar_open { a.sidebar_w } else { INSET }) - INSET
+    v.width() - (if a.sidebar_open { side_w(mut v, a) } else { INSET }) - INSET
 }
 
 /// The chat card's width: the main pane less the Changes view beside it and the gap between.
@@ -173,7 +184,7 @@ priv fn card_body(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
                         // Not before the server's echo of the message sent: the line would show
                         // where that message lands, and jump under it a frame or two later.
                         let echoed = !s.waiting || (s.items.len() > 0 && s.items[s.items.len() - 1].kind == .User)
-                        if s.busy && !tool_running(s) && echoed { working(mut v, s, a.now, t) }
+                        if s.busy && !tool_running(s) && echoed { working(mut v, a, s, t) }
                     }
                 }
             }
@@ -232,7 +243,8 @@ priv fn placement(mut v: ui.View<Msg>, a: App) -> (f32, f32, bool) {
     let composer = HAIRLINE * 2.0 + 20.0 + DRAFT_LINE_H + 12.0 + 6.0 + 28.0 + SHADOW_H + COMPOSER_FOOT
     let (sky, words) = composition(mut v, a)
     let spare = card - words - sky - EMPTY_GAP - composer
-    let sun = spare >= EMPTY_MARGIN * 2.0
+    // The sun and its horizon whole, or not at all: a card too short or too narrow drops it.
+    let sun = spare >= EMPTY_MARGIN * 2.0 && main_width(mut v, a) >= SUNRISE_W + EMPTY_MARGIN * 2.0
     let room = if sun { spare } else { spare + sky }
     // A little over the middle reads as the middle.
     let top = std.f32.floor(std.f32.max(EMPTY_MARGIN * if sun { 1.0 } else { 0.5 }, room / 2.0 - card * 0.04))
@@ -296,13 +308,14 @@ priv fn header(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
             }
             mark_glyph(mut v, "sep", "chevron.right", 10.0, 9.0, 1u8, t.faint, t.faint)
         }
-        if bot {
+        // A new bot's face is drawn again with a click; a started one's is who it is.
+        if bot && s.blank() {
             v.stack("face", ui.Box { style: v.style(button_surface(t, .Ghost, .Icon, true)), w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
                 v.on_click(Msg.Shuffle { ix: a.current })
                 v.describe(0u8, "Draw a new avatar")
                 avatar(mut v, "avatar", s.seed, 16.0, t)
             }
-        }
+        } else if bot { avatar(mut v, "face", s.seed, 16.0, t) }
         v.text("title", ellipsize(mut v, s.label(), ui.Font.sized(TEXT_MD, SANS_MEDIUM), room), title)
         if !words.is_empty() { v.text("state", words, ink(mut v, TEXT_SM, SANS, t.muted)) }
         if marked {
@@ -338,13 +351,16 @@ priv fn empty(mut v: ui.View<Msg>, a: App, s: Chat, far: str, at: Centered, t: T
             }
         }
         v.text("title", "Let's build", big)
-        v.text("folder", place_name(s.cwd), place)
+        // On one line, as every label: a long folder name ends in an ellipsis.
+        let room = text_width(mut v, a)
+        let folder = ellipsize(mut v, place_name(s.cwd), ui.Font.sized(TEXT_H2, SANS), room)
+        v.text("folder", folder, place)
         // A connection to another machine that is not there yet, or why it is not.
-        if !far.is_empty() { v.text("far", far, note) }
+        if !far.is_empty() { v.text("far", ellipsize(mut v, far, ui.Font.sized(TEXT_SM, SANS), room), note) }
         // Laid last, so it is over the title and the folder: the paper they set in from, painted up
         // from under them (it takes no room but the column's gap, at its foot).
         if set < 1.0 {
-            let words = std.f32.ceil(std.f32.max(v.measure_text("Let's build", ui.Font.sized(PIXEL_TITLE, PIXEL)), v.measure_text(place_name(s.cwd), ui.Font.sized(TEXT_H2, SANS))) / FIELD_CELL) * FIELD_CELL + 16.0
+            let words = std.f32.ceil(std.f32.max(v.measure_text("Let's build", ui.Font.sized(PIXEL_TITLE, PIXEL)), v.measure_text(folder, ui.Font.sized(TEXT_H2, SANS))) / FIELD_CELL) * FIELD_CELL + 16.0
             wipe(mut v, "set", ui.Size { w: SUNRISE_W, h: 0.0 }, ui.Rect.new(std.f32.floor((SUNRISE_W - words) / 2.0 / FIELD_CELL) * FIELD_CELL, -(8.0 + 72.0), words, 72.0), set, t.body)
         }
     }
@@ -397,6 +413,18 @@ pub fn handle_id() -> ui.Id { ui.key("root").child("resize").child("handle") }
 priv fn rename_id(ix: u64) -> ui.Id { threads_id().index(ix).child("row").child("line").child("rename") }
 
 /// A bot's name field in its row, while it is renamed there.
+/// The sidebar's row of the chat in view, where ⌃Tab enters the sidebar: New chat's for a new
+/// chat, a bot's (or one it started) under the bots, else the chat list's.
+pub fn side_row_id(a: App) -> ui.Id {
+    let c = a.current
+    if a.chats[c].blank() && a.chats[c].bot.is_empty() { ui.key("root").child("panes").child("side").child("body").child("content").child("new").child("row") } else { chat_row_id(a, c) }
+}
+
+/// Chat `c`'s row in the sidebar: under the bots for a bot and what it started, else in the list.
+pub fn chat_row_id(a: App, c: u64) -> ui.Id {
+    if a.plain(c) { threads_id().index(c).child("row") } else { ui.key("root").child("panes").child("side").child("body").child("content").child("bots").index(c).child("row") }
+}
+
 priv fn bot_rename_id(ix: u64) -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("bots").index(ix).child("row").child("line").child("rename") }
 pub fn search_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("find").child("box").child("field") }
 priv fn models_id() -> ui.Id { list_id("models").child("find").child("box").child("field") }

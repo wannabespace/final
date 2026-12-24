@@ -18,8 +18,11 @@ public struct Item: Equatable, Sendable, Identifiable {
     public var input = ""
     public var ms = 0
     public var exit = 0
-    /// Window side: when a running tool call was first seen.
+    /// Window side: when a running tool call was first seen, for its live timer.
     public var started: Date?
+    /// When the call was whole by the agent's clock (ms), from its line in the log: with its
+    /// result's, how long it ran, the same every time the log is read.
+    public var at = 0
     public var images: [String] = []
     /// Position in its chat, stable for the life of the chat (items are only appended).
     public var id = 0
@@ -73,10 +76,11 @@ public struct Meter: Equatable, Sendable {
     public var share: Double { window > 0 ? min(1, Double(context) / Double(window)) : 0 }
 }
 
-/// 999, 1.2K, 3.4M, 1M.
+/// 999, 1.2K, 12.3K, 475K, 1M, 2.5M: a tenth only under a hundred and only when it is not 0.
 public func count(_ n: Int) -> String {
-    if n >= 1_000_000 { return n % 1_000_000 == 0 ? "\(n / 1_000_000)M" : "\(n / 1_000_000).\(n % 1_000_000 / 100_000)M" }
-    if n >= 1000 { return "\(n / 1000).\(n % 1000 / 100)K" }
+    func short(_ whole: Int, _ tenth: Int, _ unit: String) -> String { whole >= 100 || tenth == 0 ? "\(whole)\(unit)" : "\(whole).\(tenth)\(unit)" }
+    if n >= 1_000_000 { return short(n / 1_000_000, n % 1_000_000 / 100_000, "M") }
+    if n >= 1000 { return short(n / 1000, n % 1000 / 100, "K") }
     return "\(n)"
 }
 
@@ -339,25 +343,32 @@ public struct Chat: Equatable, Sendable, Identifiable {
             push(Item(kind: .tool, callID: id))
         case let .toolInput(json):
             if let last = items.indices.last, items[last].kind == .tool, items[last].detail.isEmpty { items[last].input += json }
-        case let .toolUse(id, description, command):
+        case let .toolUse(id, description, command, at):
             waiting = false
             worked = true
             if let i = findTool(id) {
                 items[i].text = description
                 items[i].detail = command
                 items[i].input = ""
-            } else { push(Item(kind: .tool, text: description, detail: command, callID: id)) }
+                items[i].at = at
+            } else {
+                var it = Item(kind: .tool, text: description, detail: command, callID: id)
+                it.at = at
+                push(it)
+            }
         case let .toolTime(id, ms):
             if let i = findTool(id) { items[i].ms = ms }
         case let .ended(summary):
             if !busy { woke = summary }
-        case let .toolResult(id, output, failed):
+        case let .toolResult(id, output, failed, at):
             let (exit, text) = toolOutput(output)
             if let i = findTool(id) {
                 items[i].output = text
                 items[i].done = true
                 items[i].exit = exit
                 items[i].failed = failed && exit == 0 && !stopping
+                // How long it ran is the log's to say, never the window's clock.
+                if items[i].ms == 0 && items[i].at > 0 && at >= items[i].at { items[i].ms = at - items[i].at }
             }
         case let .context(tokens):
             if meter.base == 0 {
@@ -399,16 +410,10 @@ public struct Chat: Equatable, Sendable, Identifiable {
         }
     }
 
-    /// Window side: notes when the newest item, a running tool call, was first seen, and gives a
-    /// call that ended with no time of its own the time it took.
+    /// Window side: notes when the newest item, a running tool call, was first seen, for its live
+    /// timer. Once it ends, how long it ran is the log's (`Item.ms`).
     public mutating func stamp(_ now: Date) {
         if let last = items.indices.last, items[last].kind == .tool, !items[last].done, items[last].started == nil, !items[last].detail.isEmpty { items[last].started = now }
-        var k = items.count
-        while k > 0 && items[k - 1].kind != .user {
-            k -= 1
-            let it = items[k]
-            if it.kind == .tool, it.done, it.ms == 0, let s = it.started { items[k].ms = Int(now.timeIntervalSince(s) * 1000) }
-        }
         if busy { if since == nil { since = now } } else { since = nil }
     }
 

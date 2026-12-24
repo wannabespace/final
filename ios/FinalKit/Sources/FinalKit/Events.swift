@@ -12,8 +12,10 @@ public enum Event: Equatable, Sendable {
     case text(String)
     case toolStart(id: String)
     case toolInput(String)
-    case toolUse(id: String, description: String, command: String)
-    case toolResult(id: String, output: String, failed: Bool)
+    /// `at` is when its line was written by the agent's clock (ms since 1970, 0 without a
+    /// `timestamp`): a call's and its result's say how long it ran, as the log keeps it.
+    case toolUse(id: String, description: String, command: String, at: Int)
+    case toolResult(id: String, output: String, failed: Bool, at: Int)
     case toolTime(id: String, ms: Int)
     case ended(summary: String)
     case context(tokens: Int)
@@ -28,6 +30,16 @@ private func str(_ o: Obj?, _ k: String, _ d: String = "") -> String { (o?[k] as
 private func int(_ o: Obj?, _ k: String, _ d: Int = 0) -> Int { (o?[k] as? NSNumber)?.intValue ?? d }
 private func dbl(_ o: Obj?, _ k: String) -> Double { (o?[k] as? NSNumber)?.doubleValue ?? 0 }
 private func bool(_ o: Obj?, _ k: String) -> Bool { (o?[k] as? NSNumber)?.boolValue ?? false }
+
+/// When a line was written, from its `timestamp` (RFC 3339), in ms since 1970; 0 without one.
+private func stampMs(_ o: Obj) -> Int {
+    let text = str(o, "timestamp")
+    if text.isEmpty { return 0 }
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let d = f.date(from: text) ?? ISO8601DateFormatter().date(from: text) { return Int((d.timeIntervalSince1970 * 1000).rounded()) }
+    return 0
+}
 
 /// The events in one line of Claude Code's stream-json output; a line it can't read gives none.
 public func parseEvents(_ line: String) -> [Event] {
@@ -72,7 +84,7 @@ public func parseEvents(_ line: String) -> [Event] {
             case "text": out.append(.text(str(b, "text")))
             case "tool_use":
                 let input = b["input"] as? Obj
-                out.append(.toolUse(id: str(b, "id"), description: str(input, "description"), command: str(input, "command")))
+                out.append(.toolUse(id: str(b, "id"), description: str(input, "description"), command: str(input, "command"), at: stampMs(c)))
             default: break
             }
         }
@@ -85,7 +97,7 @@ public func parseEvents(_ line: String) -> [Event] {
             return out
         }
         for b in (m?["content"] as? [Obj]) ?? [] where str(b, "type") == "tool_result" {
-            out.append(.toolResult(id: str(b, "tool_use_id"), output: contentText(b), failed: bool(b, "is_error")))
+            out.append(.toolResult(id: str(b, "tool_use_id"), output: contentText(b), failed: bool(b, "is_error"), at: stampMs(c)))
         }
     case "result":
         var tokens = 0, cached = 0, window = 0, most = 0

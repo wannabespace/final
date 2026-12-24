@@ -49,6 +49,9 @@ public struct Remote: Equatable, Hashable, Sendable, Codable {
         return Int(host[host.index(after: c)...]) ?? 22
     }
 
+    /// The name its key is trusted under, as ssh's known_hosts writes it.
+    public var hostID: String { port == 22 ? bare : "[\(bare)]:\(port)" }
+
     /// The machine as the app names it: a tailnet's device without the tailnet.
     public var name: String {
         let b = bare
