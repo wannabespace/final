@@ -46,15 +46,72 @@ __attribute__((constructor)) static void final_keys_install(void) {
 }
 
 static int g_restart = 0;
+static int g_command = 0;
 static id g_target = nil;
 
 @interface FinalMenuTarget : NSObject
 - (void)restartServer:(id)sender;
+- (void)chatCommand:(id)sender;
 @end
 
 @implementation FinalMenuTarget
 - (void)restartServer:(id)sender { (void)sender; g_restart = 1; }
+- (void)chatCommand:(NSMenuItem *)sender { g_command = (int)sender.tag; }
+// The Chat menu shows the composer's keys and runs them on a click, but leaves a key press to
+// the window, whose own bindings (tested, and fed by the debug inject lines) take it: while a
+// key goes down its items are off, so the menu never takes the key first.
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action != @selector(chatCommand:)) return YES;
+    NSEvent *e = NSApp.currentEvent;
+    return !(e && e.type == NSEventTypeKeyDown);
+}
 @end
+
+// One Chat menu item: its title, its key with its modifiers, and the command the window takes.
+static void chat_item(NSMenu *menu, NSString *title, NSString *key, NSEventModifierFlags mods, int tag) {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:@selector(chatCommand:) keyEquivalent:key];
+    item.keyEquivalentModifierMask = mods;
+    item.target = g_target;
+    item.tag = tag;
+    [menu addItem:item];
+}
+
+static NSString *fkey(unichar c) { return [NSString stringWithCharacters:&c length:1]; }
+
+// The menu bar's Chat menu, before Window: the composer's keys, where macOS's Help search finds
+// them. The tags are `menu_command` in main.blood.
+static void chat_menu(void) {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Chat"];
+    NSEventModifierFlags cmd = NSEventModifierFlagCommand, opt = NSEventModifierFlagOption, shift = NSEventModifierFlagShift;
+    // Only chords with ⌘: a plain key (Enter, @, an arrow) stays the field's alone.
+    chat_item(menu, @"Send Now, Interrupting", @"\r", cmd, 2);
+    chat_item(menu, @"Stop", @".", cmd, 4);
+    chat_item(menu, @"Attach Files…", @"a", cmd | shift, 5);
+    [menu addItem:[NSMenuItem separatorItem]];
+    chat_item(menu, @"Choose Model…", @"/", cmd, 8);
+    chat_item(menu, @"Previous Model", fkey(NSUpArrowFunctionKey), cmd | opt, 9);
+    chat_item(menu, @"Next Model", fkey(NSDownArrowFunctionKey), cmd | opt, 10);
+    chat_item(menu, @"Less Reasoning", fkey(NSLeftArrowFunctionKey), cmd | opt, 11);
+    chat_item(menu, @"More Reasoning", fkey(NSRightArrowFunctionKey), cmd | opt, 12);
+    [menu addItem:[NSMenuItem separatorItem]];
+    chat_item(menu, @"Where It Works…", @"d", cmd | shift, 13);
+    chat_item(menu, @"Changes", @"d", cmd, 14);
+    chat_item(menu, @"What Fills the Context", @"", 0, 15);
+    NSMenuItem *top = [[NSMenuItem alloc] initWithTitle:@"Chat" action:NULL keyEquivalent:@""];
+    top.submenu = menu;
+    NSInteger at = NSApp.mainMenu.numberOfItems;
+    for (NSInteger i = 0; i < NSApp.mainMenu.numberOfItems; i++) {
+        if ([[NSApp.mainMenu itemAtIndex:i].title isEqualToString:@"Window"]) { at = i; break; }
+    }
+    [NSApp.mainMenu insertItem:top atIndex:at];
+}
+
+// The Chat menu item clicked since the last call (its tag), 0 when none was.
+int32_t final_menu_command(void) {
+    int32_t picked = g_command;
+    g_command = 0;
+    return picked;
+}
 
 // Adds the item above the app menu's Quit once the menu exists; 1 once it is there.
 int32_t final_menu_install(void) {
@@ -72,6 +129,7 @@ int32_t final_menu_install(void) {
         [app insertItem:[[NSMenuItem alloc] initWithTitle:@"About Final" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""] atIndex:0];
         [app insertItem:[NSMenuItem separatorItem] atIndex:1];
     }
+    chat_menu();
     return 1;
 }
 
@@ -478,6 +536,34 @@ int32_t final_window_png(const uint8_t *src, uint64_t slen, const uint8_t *dst, 
         [NSGraphicsContext restoreGraphicsState];
         NSData *png = [out representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         return [png writeToFile:d atomically:YES] ? 1 : 0;
+    }
+}
+
+// Debugging only: sets the window's content to `w` by `h` points, as a drag of its corner would.
+void final_window_debug_size(float w, float h) {
+    for (NSWindow *win in NSApp.windows) {
+        if (!win.isVisible || win.contentView == nil) continue;
+        [win setContentSize:NSMakeSize(w, h)];
+        break;
+    }
+}
+
+// Shows the Open panel for files to attach and writes the ones chosen to `path`, a line
+// each; 1 when any were.
+int32_t final_window_choose_files(const uint8_t *path, uint64_t len) {
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!p) return 0;
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = YES;
+        panel.allowsMultipleSelection = YES;
+        panel.prompt = @"Attach";
+        panel.message = @"Images attach to the message; any other file goes in as its path";
+        if ([panel runModal] != NSModalResponseOK || panel.URLs.count == 0) return 0;
+        NSMutableArray *lines = [NSMutableArray array];
+        for (NSURL *u in panel.URLs) [lines addObject:u.path];
+        return [[lines componentsJoinedByString:@"\n"] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
     }
 }
 
