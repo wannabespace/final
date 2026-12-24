@@ -58,12 +58,23 @@ Foundations are adapted from the Tamery UI skill and rewritten for Blood's `ui` 
 
 ## Motion
 
-- **Reduce Motion** (macOS, read with the appearance) turns every slide off: rows, blocks and the cards over the composer jump to their place, what appears fades in place with no `enter_dy` (`rise`), and the spring-sized slots size at once. `Theme.still` carries it to every style.
-- **Frequency is the budget.** Anything keyboard-driven or repeated (typing, sending, streaming, filtering the chat list) is instant.
-- **What comes or goes never makes the rest jump.** A following transcript glides to its end on a damped spring; blocks under one that opens or closes slide (`animate`, only while the transcript is not following its end; opening one above the end lets go of it); chat rows slide, fading in and out; the cards over the composer sit in spring-sized slots (`View.spring_size`) and slide out from behind it.
-- Rare state changes (a card opening) may animate 150–250ms with the house curve `cubic-bezier(0.32, 0.72, 0, 1)`. No whole-panel fades, no hover layout shifts.
-- Motion comes from `ui` itself, never a hand-made clock: `fade_enter` / `fade_exit` (with a small `enter_dy`) on what appears or goes (a tool card, an opened reasoning or run, every popover, queued messages, background processes, the jump button); `ui.kit.spinner` in `working` wherever something runs (the chat row, the title strip, the working line). Streamed text never fades.
-- A hidden control still holds its space; a hover-revealed one never moves out from under the pointer.
+The whole system is a few lines near `appear` in `view.blood`: two named springs, both without bounce (they start fast and settle as an ease-out), and two style helpers. Reuse them; no durations or curves at call sites.
+
+| Token | Spring | Used for |
+|---|---|---|
+| `FADE` | 200ms, no bounce (`ui`'s own fade, `ui.motion.SWIFT`) | `appear(v)`: what the user opened in the transcript (a tool call's card, a run's calls, a Thought's text) fades in where it opens |
+| `ROOM` | 280ms, no bounce | `room(v)` / `drawer(v)` with `View.spring_size`: a slot that makes room (the Changes view's, the cards' over the composer) grows and shrinks |
+
+- **Reduce Motion** (macOS, read with the appearance) keeps the fades and drops all travel: the slots size at once (`Theme.still`, which also drops any `enter_dy`).
+- **Frequency is the budget.** Anything keyboard-driven or repeated is instant: typing, sending, streaming, the lists (model, place, project, @, the meter's), filtering, the keyboard's highlight, the jump button, switching chats, the sidebar.
+- **What goes, goes at once.** No `fade_exit`: a ghost fading over what is under it, or over a click target, reads as lag.
+- **What comes or goes never makes the rest jump, nor drawn over.** What is under a block that opens lands in its new place on the first frame (no `animate` slide in the transcript: it drew the blocks over what had just opened); the opened block fades in on top of nothing. A following transcript keeps its end; a chat just opened draws its transcript clear for its first frame, until its end is known, instead of its top and then a jump. The working line waits for the server's echo of the message sent, so it never shows where that message lands.
+- `ui` fades in only the **outermost new box** (`fade_enter` under a parent that is new too does nothing), so put `appear` there. Never on a box with a field that takes the keyboard as it opens: one clear on its first frame loses the focus it was given.
+- A `.Curve` transition opts a box into FLIP moves too: give one only to what never moves as a whole within its parent (the slots).
+- Motion comes from `ui` itself, never a hand-made clock; `ui.kit.spinner` in `working` wherever something runs. Streamed text never fades.
+- A hidden control still holds its space; a hover-revealed one never moves out from under the pointer. Hover and press fills change on the paint-only path, at once.
+- **Micro-interactions** (a later pass) build on the same two tokens: a small physical answer on the controls touched most and rarely (send, copy turning into a check, a message leaving the composer and landing in the transcript, a queued message going out, archive, the status mark changing state, a chat row finishing). Never on typing, streaming, scrolling or the keyboard's lists. `ui` animates opacity (`fade_enter`, `opacity` and the hover/pressed opacities), position (FLIP with `animate` or a `.Curve`, `enter_dy`), fixed size (`spring_size`), style properties on a node that opts in, and any number a view works out itself (`View.spring`, which redraws every frame: not in a long transcript). It has no scale or rotation transform, so a press "pop" is a size or opacity change, not a scale.
+- Measure with `FINAL_FRAMES=1` (AGENTS.md): an opening or closing is one rebuild frame (`B`) followed only by paint frames (`P`, under 1ms); a frame with `turn` over 16ms is a dropped frame at 60Hz.
 
 ## Tokens (`theme.blood`)
 
