@@ -48,29 +48,7 @@ The primitives are in `pixel.blood` (marks, notches, fades, shadows, gauges, the
    **`ui` text inherits nothing**: every text gets its own style with a font and a color (`ink(v, size, face, color)`); a text with `StyleId.none()` falls back to the system face. Glyphs Geist lacks (⌘, ■, ✓, ▸) are the app's bitmaps (`mark_glyph`), SF Symbols or the system face, never a fallback.
    **A label never wraps**: one-line text is cut with `ellipsize` to the room its row really gives (padding, gaps and neighbours measured); a wrong budget wraps it into a two-line box that draws off-center.
 8. **Corners are notches, never radii** (see The style): chrome that knows its paper is notched, everything else square. There are no radius tokens.
-9. **Keyboard-complete.** The keys are Claude Code's where a Mac agrees, the same for every agent, and the Chat menu in the menu bar is where they are listed (its items take a click; their keys go to the window, so a key never fires twice); nothing in the composer spells them out but its placeholder. See the table below. Opening a chat, a paste, a quote, a mention or a toolbar choice returns focus to the composer. Tab moves through every control (in the composer: attach, place, model, meter, send) and Space or Enter presses it; while a list is open Enter presses its row instead of sending. A key with only ⌥ is never a shortcut: on a Mac layout it types a character (⌥P is π). Every icon-only control tells a screen reader its name (`v.describe(0u8, name)`).
-
-   | Keys | What they do |
-   |---|---|
-   | Enter | send; while the agent works the message waits for its next step |
-   | ⌘Enter | send now: interrupt the turn so it reads this at once |
-   | ⇧Enter, ⌥Enter, \ then Enter | a new line |
-   | Escape | stop the turn; close the open list, card or Changes view first |
-   | ⌘. , ⌃C (while it works) | stop the turn |
-   | ↑ / ↓, ⌃P / ⌃N | in an empty draft (or at its first / last line), the messages sent in this chat |
-   | @ | at the start of a word, the folder's files (↑ ↓ move, Enter or Tab takes one) |
-   | ⌘/ | the model list |
-   | ⌥⌘↑ / ⌥⌘↓ | the previous / next model (in a started chat, of its own agent only) |
-   | ⌥⌘← / ⌥⌘→ | less / more reasoning |
-   | ⇧⌘A | attach files (as the + does) |
-   | ⇧⌘D | where the chat works (a new chat in a repository); ⌘D the Changes view |
-   | ⌘V | paste at the caret (an image, or text past 12 lines, as a chip and a `[Pasted N]` token; files copied in Finder as their paths, images among them as thumbnails) |
-   | ⇧⌘C | quote the transcript's selection into the draft |
-   | ⌘B / ⌘I / ⌘E | Markdown bold / italic / code around the selection |
-   | ⌃A ⌃E ⌃B ⌃F ⌃D ⌃H ⌃K ⌃U ⌃W, ⌥ and ⌘ arrows | the Mac's text keys; ⌃W erases the word before the caret |
-   | ⌘N, ⌘[ / ⌘], ⌘K, ⌘↓, ⌘O, ⌘B | new chat, previous / next chat, search the chats, newest message, Open Folder, the sidebar |
-
-   Not there, and why: Escape twice to rewind (Final cannot fork an agent's session at a message, so it would be fake), ⌃L or ⌘K to clear (⌘K is search; ⌘A then Delete clears), ⌃R history search (↑ / ↓ and ⌘K cover it), ⌃V for images (⌘V does it; ⌃V is the Mac's page down), `!` shell mode (the model owns the shell; Terminal is one click away), ⌃Y (no kill ring), ⌥P / ⌥T (they type π and †).
+9. **Keyboard-complete.** Everything a pointer does has a key; see **Keyboard** below for the model and the table. A key with only ⌥ is never a shortcut: on a Mac layout it types a character (⌥P is π). Every icon-only control tells a screen reader its name (`v.describe(0u8, name)`).
 10. **Disabled = half there and no pointer events**: 50% opacity on the whole control (Interrupt while the turn stops), or, for a notched box, whose knocked-out corners would show through half opacity, its mark dithered at half (Send with nothing to send).
 11. **Failures are inline, never a toast or dialog.** An error is help, not an alarm: an `alert` (a level 3 card with a hairline, square), its destructive mark (the `GLYPH_FAILED` bitmap, a shape of its own) beside the plain cause as a title in full-ink medium 13, the raw text under it in muted mono 12 that folds past 8 lines (its first 6 and "Show all N lines"), and real buttons for what may help (Outline Sm: Retry, Sign In on …, Terminal, Try Again) in a row under the text. In a slot of fixed height (over the composer) it is one line, `alert_bar`, notched as the cards there are: the mark, the cause cut to its room, the buttons at its end. Never red text, never red monospace, never a red fill.
 12. **A value the app does not know yet is blank**, never a premature 0 (the meter before the first result).
@@ -124,6 +102,57 @@ The stop square and the send arrow are bitmaps of one weight, so the two read as
 - **An error** is an inline alert (rule 11): its cause, the raw text in muted mono folding when long, and Retry when it ends the chat (with Sign In on the machine when it is signed out there); both texts select as a reply does.
 - **The meter** is in the composer's toolbar, right, before Send, in 11 tabular digits: tokens (cached share), cost (left out for an agent that gives none, never a $0.00), elapsed, then context / window and its gauge; while a turn runs only the context, the rest is the last turn's. A narrow window drops the totals a whole part at a time from the left, then the word "context", then the numbers; the gauge goes last. While there is a draft the totals step back (unseen until the pointer is on the meter or its breakdown is open) and the context and its gauge stay: after every turn the whole reading is there until the person starts typing, and one hover away after that, so Freehand's meter is never more than a glance off. Where the chat works is the place chip's and the sidebar's project row's to say; the meter carries no path. It is what the model sees too. At its end a gauge of the window (`METER_GAUGE_W`, solid over what is used, a quarter over the rest), in the context words' ink. It is a control without chrome: under the pointer its text goes `fg` on a square `accent` fill, and the fill stays `selected` while its breakdown is open. A click on it opens the breakdown, the same popover over it on the right (340 wide, as tall as it needs): the context against the window with its gauge, its parts (system prompt and tool, your messages, replies, reasoning, commands, command output) as one-line rows with their share and a gauge whose density is it, the five largest items under a "Largest" label, then "Continue in a new chat", which opens a chat in the same place and model with a draft that names this one's Markdown transcript under `~/.final/chats` for the model to read: nothing is ever summarised or compacted for it. The context part of the meter is `muted` until 80% of the window, `fg` from 80%, `destructive` from 95%. The total is Claude Code's; the parts are the transcript's sizes scaled to it, after the first reading less the first message as the prompt and tool.
 - **Away from the window**: the Dock badge counts chats finished unseen and bounces once when one finishes.
+
+## Keyboard (`keys.blood`)
+
+**One table, `shortcuts(a)`**: each row is an action's key and modifiers, its menu and title, the area it works in, the control it belongs to (`at`), its `Msg` and whether it can be done now. From it come the window's key bindings (`keys` in `view.blood`), the menu bar (`menu_spec` → `final_menu_keys` in `menu.m`: File, Edit, View, Go and Chat; a click on an item sends its row's `Msg`; while a key is down the items are disabled, so the window takes the key and it never fires twice), the badges shown while ⌘ is held (`hints`), and this table. A new shortcut is a row there and nothing else; `keys_tests.blood` checks that no area has a chord twice and that every ⌘ or ⌃ chord has a menu item.
+
+**Areas**: the sidebar, the transcript, the composer and the Changes view (`Region`; the one that has the keyboard is `a.held_in`, from the focused control's box). ⌃Tab and ⌃⇧Tab go to the next and previous area (the composer's draft, the sidebar's open chat, the Changes view's picked file, the transcript's newest control); ⌘L or Escape comes home to the composer; typing a character with nothing focused goes into the draft (`final_window_type_home` in `menu.m`). Tab and ⇧Tab go through every control in the order they are drawn, through all the areas. In the sidebar, the transcript and the Changes view ↑ and ↓ go from control to control in the area (passing over a small button inside another, which Tab still reaches), Return or Space presses it (opens a chat, folds or unfolds a tool line, picks a file), and the area scrolls to keep it in sight. In the transcript J and K are ↓ and ↑, Space and ⇧Space page, and C or ⌘C copies the message, tool output or code block the keyboard is on. Page Up, Page Down, Home and End scroll the area that has the keyboard wherever no field needs them.
+
+**Focus is one ring** (`focus_ring` in `kit.blood`, colour `focus`): a whole-cell notched outline round the control the keyboard is on, drawn over the view once per frame (`a.ring`, from `focus_box`), only while focus is visible (the keyboard moved it) and never round a field, whose caret says it. It stands at least 3:1 off both papers and every fill it can ring (`theme_tests.blood`), so it is never mistaken for picked (the checkerboard), hover or selected. Focus is never lost: a list, a card, the search or the Changes view that closes, an archive, a chat switch or a restore gives it back to the draft.
+
+**Hold ⌘** for `HINT_AFTER` (500 ms) with nothing else pressed and every control that has a key shows it (`kbd_badges`): a kbd badge in `input` with a `hairline_hover` notched edge, at the end of a row or across the foot of a chip, on whole points, as an overlay that moves nothing. While a list is open its rows show ⌘1 to ⌘9 instead. Any other key, a click, a scroll, another modifier or the window losing key (⌘Tab) hides them at once, so a quick ⌘C or a ⌘⇧→ never flashes them; letting go hides them. Holding costs one build and nothing while held. `menu.m` reads the modifiers with a local event monitor (flags changed, key down, mouse down, scroll) and `final_window_cmd_held` says for how long ⌘ alone has been down.
+
+| Keys | What they do | Where |
+|---|---|---|
+| ⌘N | New Chat | File |
+| ⇧⌘N | New Bot | File |
+| ⌘O / ⇧⌘O | Open Folder… / Another Machine… (the machine list) | File |
+| ⌘P | Switch Project… (the project list; the app prints nothing) | File |
+| ⌘K | Find Chats | Edit |
+| ⌘B | Hide / Show Sidebar (in the draft with a selection, bold) | View |
+| ⌘D | Show / Hide Changes | View |
+| ⇧⌘K | Group and Sort Chats… | View |
+| ⌃Tab / ⌃⇧Tab | Next / Previous Area | View |
+| ⌘L | Go to Composer | View |
+| ⌘[ / ⌘] | Previous / Next Chat | Go |
+| ⌘↓ | Newest Message (outside the draft) | Go |
+| ⌘1 … ⌘9 | the chats in the order the list shows them; in an open list, its rows | Go |
+| Enter | send; while the agent works the message waits for its next step | the draft |
+| ⌘Enter | Send Now, Interrupting | Chat |
+| ⇧Enter, ⌥Enter, \ then Enter | a new line | the draft |
+| ⌘. , ⌃C (while it works) | Stop | Chat |
+| ⇧⌘A | Attach Files… | Chat |
+| ⌘/ | Choose Model… | Chat |
+| ⌥⌘↑ / ⌥⌘↓ | Previous / Next Model (in a started chat, of its own agent only) | Chat |
+| ⌥⌘← / ⌥⌘→ | Less / More Reasoning | Chat |
+| ⇧⌘D | Where It Works… (a new chat in a repository) | Chat |
+| (no key) | What Fills the Context | Chat |
+| ⇧⌘Space | Dictate (the microphone; again, or Escape, stops it) | Chat |
+| ⌘R | Rename Chat | Chat |
+| ⌃⌘A | Archive Chat / Restore Chat (Mail's key for Archive) | Chat |
+| Escape | close the open list, card, search or Changes view; else come home to the composer; there, stop the turn | everywhere |
+| ↑ / ↓ | the previous / next control | sidebar, transcript, Changes |
+| ↑ / ↓, ⌃P / ⌃N | in an empty draft (or at its first / last line), the messages sent in this chat | the draft |
+| K / J, Space / ⇧Space, C | previous / next, a page down / up, copy | transcript |
+| Page Up / Page Down, Home / End | a page, the top / the end | the area with the keyboard |
+| @ | at the start of a word, the folder's files (↑ ↓ move, Enter or Tab takes one) | the draft |
+| ⌘V | paste at the caret (an image, or text past 12 lines, as a chip and a `[Pasted N]` token; files copied in Finder as their paths, images among them as thumbnails) | the draft |
+| ⇧⌘C | quote the transcript's selection into the draft | transcript |
+| ⌘B / ⌘I / ⌘E | Markdown bold / italic / code around the selection | the draft |
+| ⌃A ⌃E ⌃B ⌃F ⌃D ⌃H ⌃K ⌃U ⌃W, ⌥ and ⌘ arrows | the Mac's text keys; ⌃W erases the word before the caret | the draft |
+
+Chosen against the Mac's own: ⌘Tab, ⌘Space, ⌘H, ⌘M, ⌘Q, ⌘W, ⌘,, ⌘` and ⌃↑/⌃↓/⌃←/⌃→ (Mission Control, Spaces) are the system's and stay free; nothing is ⌥ alone, which types characters on most layouts, and ⌥⌘ arrows type nothing anywhere. Not there, and why: Escape twice to rewind (Final cannot fork an agent's session at a message, so it would be fake), ⌃L or ⌘K to clear (⌘K is search; ⌘A then Delete clears), ⌃R history search (↑ / ↓ and ⌘K cover it), ⌃V for images (⌘V does it; ⌃V is the Mac's page down), `!` shell mode (the model owns the shell; Terminal is one click away), ⌃Y (no kill ring), ⌥P / ⌥T (they type π and †), text size (the app has no zoom).
 
 ## Bots
 

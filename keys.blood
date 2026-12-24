@@ -1,0 +1,368 @@
+namespace final
+
+// The keyboard: the regions focus moves between, the one table of shortcuts (`shortcuts`) that
+// the window's bindings, the menu bar, the hold-⌘ badges and the skill's table all come from,
+// and where the focus ring and the badges go. Window side only: it uses `ui`.
+
+/// The regions of the window the keyboard moves between, in the order ⌃Tab goes (`Window`:
+/// focus is in none of them), and where a shortcut works (`Window` anywhere, `List` while a
+/// list is open over the window).
+@derive(Copy, Eq, Show)
+pub enum Region { Window, Sidebar, Transcript, Composer, Changes, List }
+
+/// A move of the keyboard's focus: to the control before or after it in its region (`Up`,
+/// `Down`), or to the next or the previous region (`Next`, `Back`, ⌃Tab and ⌃⇧Tab).
+@derive(Copy, Eq, Show)
+pub enum Walk { Up, Down, Next, Back }
+
+/// A scroll by the keyboard of the region that has it (the transcript elsewhere): a page up or
+/// down, or to the top or the end.
+@derive(Copy, Eq, Show)
+pub enum Page { Up, Down, Top, End }
+
+/// How long ⌘ is held alone before the controls show their keys, in milliseconds: past the
+/// slowest ⌘ chord typed by hand (a ⌘ press and the key after it are 100 to 300 ms apart), well
+/// short of a reader's patience.
+pub const HINT_AFTER: i32 = 500
+
+/// One shortcut: a key and its modifiers, the menu bar's menu it is in (`""` for a key that only
+/// works in a region and has no menu item), its title there, the region it works in, the control
+/// whose badge shows it while ⌘ is held (none: no badge), what it does, and whether it can be
+/// done now (an item that cannot shows greyed, its key does nothing).
+pub struct Shortcut {
+    key: ui.KeyIn,
+    mods: ui.Mods,
+    menu: str,
+    title: str,
+    area: Region = Region.Window,
+    at: ui.Id = ui.Id.none(),
+    msg: Msg,
+    on: bool = true,
+    /// A separator before it in its menu.
+    gap: bool = false,
+}
+
+/// The key of a menu item that has none (`What Fills the Context`): never bound.
+pub const NO_KEY: ui.KeyIn = ui.KeyIn.Hotkey { id: 0 }
+
+/// The menu bar's menus that hold shortcuts, in their order. `Edit`, `View` and `Window` are
+/// macOS's own, and gain these items after theirs.
+pub const MENUS: [str; 5] = ["File", "Edit", "View", "Go", "Chat"]
+
+/// Every shortcut of the window as it is now, in a fixed order (a menu item's tag is its place
+/// here). Rows for the same key and modifiers never both apply at once (`keys_tests`).
+pub fn shortcuts(a: App) -> Vec<Shortcut> {
+    let cmd = ui.Mods { cmd: true }
+    let shift_cmd = ui.Mods { cmd: true, shift: true }
+    let ctrl = ui.Mods { ctrl: true }
+    let none = ui.Mods {}
+    let c = a.current
+    let s = a.chats[c]
+    let list = a.list_open() || a.picking
+    let typing = a.composing || a.in_search || a.in_rename
+    // Away from every field and list: the keys a field would take are the window's.
+    let free = !typing && !list
+    let side = root_id().child("panes").child("side")
+    let content = side.child("body").child("content")
+    let tools = bottom_id().child("composer").child("tools")
+    let out: Vec<Shortcut> = []
+    out.push(Shortcut { key: letter('n'), mods: cmd, menu: "File", title: "New Chat", at: content.child("new").child("row"), msg: Msg.NewChat })
+    out.push(Shortcut { key: letter('n'), mods: shift_cmd, menu: "File", title: "New Bot", at: content.child("bots-head").child("new").child("button"), msg: Msg.NewBot, on: a.sidebar_open })
+    out.push(Shortcut { key: letter('o'), mods: cmd, menu: "File", title: "Open Folder…", msg: Msg.Browse })
+    out.push(Shortcut { key: letter('o'), mods: shift_cmd, menu: "File", title: "Another Machine…", msg: Msg.Look { place: "" } })
+    out.push(Shortcut { key: letter('p'), mods: cmd, menu: "File", title: "Switch Project…", at: content.child("project").child("row"), msg: Msg.ToggleProjects, on: a.sidebar_open })
+    out.push(Shortcut { key: letter('k'), mods: cmd, menu: "Edit", title: "Find Chats", at: content.child("find").child("box"), msg: Msg.Find, on: a.sidebar_open })
+    out.push(Shortcut { key: letter('b'), mods: cmd, menu: "View", title: if a.sidebar_open { "Hide Sidebar" } else { "Show Sidebar" }, at: if a.sidebar_open { side.child("top").child("toggle") } else { root_id().child("panes").child("main").child("header").child("toggle") }, msg: Msg.ToggleSidebar })
+    out.push(Shortcut { key: letter('d'), mods: cmd, menu: "View", title: if a.review_shown() { "Hide Changes" } else { "Show Changes" }, at: if a.review_shown() { changes_id().child("head").child("close") } else { tools.child("changes") }, msg: Msg.ToggleChanges, on: a.can_review() })
+    out.push(Shortcut { key: letter('k'), mods: shift_cmd, menu: "View", title: "Group and Sort Chats…", at: content.child("head").child("arrange").child("button"), msg: Msg.Arrange, on: a.sidebar_open && a.slots().len() > 0 })
+    out.push(Shortcut { key: ui.KeyIn.Tab, mods: ctrl, menu: "View", title: "Next Area", msg: Msg.Walk { to: Walk.Next }, on: !list })
+    out.push(Shortcut { key: ui.KeyIn.Tab, mods: ui.Mods { ctrl: true, shift: true }, menu: "View", title: "Previous Area", msg: Msg.Walk { to: Walk.Back }, on: !list })
+    out.push(Shortcut { key: letter('l'), mods: cmd, menu: "View", title: "Go to Composer", msg: Msg.Home })
+    out.push(Shortcut { key: letter('['), mods: cmd, menu: "Go", title: "Previous Chat", msg: Msg.Step { up: true } })
+    out.push(Shortcut { key: letter(']'), mods: cmd, menu: "Go", title: "Next Chat", msg: Msg.Step { up: false } })
+    out.push(Shortcut { key: ui.KeyIn.Down, mods: cmd, menu: "Go", title: "Newest Message", at: card_id().child("body").child("jump").child("band").child("solid").child("button"), msg: Msg.Jump, on: !a.composing })
+    // ⌘1 to ⌘9: the chats in the order the list shows them, or the open list's rows.
+    let order = a.order()
+    let rows = list_rows(a)
+    for n in 0..9u64 {
+        let key = letter('1' + n.to_u32())
+        if n < order.len() { out.push(Shortcut { key, mods: cmd, menu: "Go", title: "Chat ${n + 1}", at: threads_id().index(order[n]), msg: Msg.Select { ix: order[n] }, on: !list }) }
+        else { out.push(Shortcut { key, mods: cmd, menu: "Go", title: "Chat ${n + 1}", msg: Msg.Home, on: false }) }
+        if n < rows.len() { out.push(Shortcut { key, mods: cmd, menu: "", title: "Row ${n + 1} of the open list", area: Region.List, at: rows[n].0, msg: rows[n].1.clone() }) }
+    }
+    let started = !s.items.is_empty()
+    // The composer's (its branch's table, as Claude Code's where a Mac agrees).
+    let opt_cmd = ui.Mods { cmd: true, opt: true }
+    out.push(Shortcut { key: ui.KeyIn.Enter, mods: cmd, menu: "Chat", title: "Send Now, Interrupting", msg: Msg.SendNow, on: a.composing && !list })
+    out.push(Shortcut { key: letter('.'), mods: cmd, menu: "Chat", title: "Stop", at: tools.child("send"), msg: Msg.Stop, on: s.busy })
+    out.push(Shortcut { key: letter('c'), mods: ctrl, menu: "", title: "Stop, as in a terminal", msg: Msg.Stop, on: s.busy })
+    out.push(Shortcut { key: letter('a'), mods: shift_cmd, menu: "Chat", title: "Attach Files…", at: tools.child("attach"), msg: Msg.Attach })
+    out.push(Shortcut { key: ui.KeyIn.Space, mods: shift_cmd, menu: "Chat", title: if a.voice.live() { "Stop Dictation" } else { "Dictate" }, at: tools.child("mic"), msg: Msg.Listen, on: a.voice.state != Hearing.Finishing })
+    out.push(Shortcut { key: letter('/'), mods: cmd, menu: "Chat", title: "Choose Model…", at: tools.child("model"), msg: Msg.ToggleModels, gap: true })
+    out.push(Shortcut { key: ui.KeyIn.Up, mods: opt_cmd, menu: "Chat", title: "Previous Model", msg: Msg.CycleModel { up: true } })
+    out.push(Shortcut { key: ui.KeyIn.Down, mods: opt_cmd, menu: "Chat", title: "Next Model", msg: Msg.CycleModel { up: false } })
+    out.push(Shortcut { key: ui.KeyIn.Left, mods: opt_cmd, menu: "Chat", title: "Less Reasoning", msg: Msg.CycleLevel { back: true } })
+    out.push(Shortcut { key: ui.KeyIn.Right, mods: opt_cmd, menu: "Chat", title: "More Reasoning", msg: Msg.CycleLevel { back: false } })
+    out.push(Shortcut { key: letter('d'), mods: shift_cmd, menu: "Chat", title: "Where It Works…", at: tools.child("place"), msg: Msg.TogglePlaces, on: !started && !s.busy && !a.repo.is_empty(), gap: true })
+    out.push(Shortcut { key: NO_KEY, mods: none, menu: "Chat", title: "What Fills the Context", msg: Msg.ToggleContext, on: s.meter.context > 0 })
+    out.push(Shortcut { key: letter('r'), mods: cmd, menu: "Chat", title: "Rename Chat", msg: Msg.Rename { ix: c }, on: started && a.sidebar_open, gap: true })
+    // Mail's key for Archive; the same key brings an archived chat back.
+    out.push(Shortcut { key: letter('a'), mods: ui.Mods { cmd: true, ctrl: true }, menu: "Chat", title: if s.archived { "Restore Chat" } else { "Archive Chat" }, msg: if s.archived { Msg.Unarchive { ix: c } } else { Msg.Archive { ix: c } }, on: started })
+    // Keys of a region, not in the menu bar. Escape closes what is open, else comes home to the
+    // composer, and there stops the turn.
+    let mentions = a.composing && !list && !mention_rows(a).is_empty()
+    let away = !a.composing && !a.in_rename
+    let escape = if list || a.weighing || a.peek is .Some(_) { Msg.CloseModels } else if a.voice.live() { Msg.Unlisten } else if a.in_search { Msg.Unfind } else if a.review_shown() && (a.composing || a.held_in == Region.Changes) { Msg.ToggleChanges } else if away { Msg.Home } else { Msg.Stop }
+    out.push(Shortcut { key: ui.KeyIn.Escape, mods: none, menu: "", title: "Close, go back to the composer, or stop", msg: escape, on: !mentions })
+    let walks = free && (a.held_in == Region.Sidebar || a.held_in == Region.Transcript || a.held_in == Region.Changes)
+    out.push(Shortcut { key: ui.KeyIn.Up, mods: none, menu: "", title: "Previous control in the area", area: a.held_in, msg: Msg.Walk { to: Walk.Up }, on: walks })
+    out.push(Shortcut { key: ui.KeyIn.Down, mods: none, menu: "", title: "Next control in the area", area: a.held_in, msg: Msg.Walk { to: Walk.Down }, on: walks })
+    let reading = free && a.held_in == Region.Transcript
+    out.push(Shortcut { key: letter('k'), mods: none, menu: "", title: "Previous in the transcript", area: Region.Transcript, msg: Msg.Walk { to: Walk.Up }, on: reading })
+    out.push(Shortcut { key: letter('j'), mods: none, menu: "", title: "Next in the transcript", area: Region.Transcript, msg: Msg.Walk { to: Walk.Down }, on: reading })
+    out.push(Shortcut { key: ui.KeyIn.Space, mods: none, menu: "", title: "Page down", area: Region.Transcript, msg: Msg.Page { to: Page.Down }, on: reading })
+    out.push(Shortcut { key: ui.KeyIn.Space, mods: ui.Mods { shift: true }, menu: "", title: "Page up", area: Region.Transcript, msg: Msg.Page { to: Page.Up }, on: reading })
+    out.push(Shortcut { key: ui.KeyIn.PageUp, mods: none, menu: "", title: "Page up", msg: Msg.Page { to: Page.Up }, on: !list })
+    out.push(Shortcut { key: ui.KeyIn.PageDown, mods: none, menu: "", title: "Page down", msg: Msg.Page { to: Page.Down }, on: !list })
+    out.push(Shortcut { key: ui.KeyIn.Home, mods: none, menu: "", title: "To the top", msg: Msg.Page { to: Page.Top }, on: free })
+    out.push(Shortcut { key: ui.KeyIn.End, mods: none, menu: "", title: "To the end", msg: Msg.Page { to: Page.End }, on: free })
+    out
+}
+
+/// A letter, digit or sign key.
+pub fn letter(ch: u32) -> ui.KeyIn { ui.KeyIn.Char { ch } }
+
+/// The rows of the open list that can be taken, in order, as their boxes' ids and what taking
+/// each does: the first nine take ⌘1 to ⌘9.
+pub fn list_rows(a: App) -> Vec<(ui.Id, Msg)> {
+    let out: Vec<(ui.Id, Msg)> = []
+    if a.picking {
+        let rows = a.model_rows()
+        for i in 0..rows.len() { if rows[i].kind != RowKind.Head { out.push((list_id("models").child("rows").index(i), Msg.TakeModel { ix: i, level: .None })) } }
+        return out
+    }
+    let at = if a.placing { list_id("places").child("rows") } else if a.arranging { root_id().child("panes").child("side").child("body").child("content").child("lists").child("arrange").child("place").child("panel").child("rows") } else { root_id().child("panes").child("side").child("body").child("projects").child("place").child("panel").child("rows") }
+    if !(a.placing || a.arranging || a.choosing) { return out }
+    for i in 0..menu_len(a) { if menu_msg(a, i) is .Some(m) { out.push((at.index(i), m)) } }
+    out
+}
+
+/// How a key and its modifiers are written, as the menu bar writes them: "⌘N", "⌃⇧⇥", "⌘↓".
+pub fn chord(key: ui.KeyIn, mods: ui.Mods) -> str {
+    let out = ""
+    if mods.ctrl { out.push("⌃") }
+    if mods.opt { out.push("⌥") }
+    if mods.shift { out.push("⇧") }
+    if mods.cmd { out.push("⌘") }
+    let name = match key {
+        ui.KeyIn.Tab => "⇥",
+        ui.KeyIn.Enter => "↩",
+        ui.KeyIn.Escape => "⎋",
+        ui.KeyIn.Backspace => "⌫",
+        ui.KeyIn.Delete => "⌦",
+        ui.KeyIn.Space => "Space",
+        ui.KeyIn.Home => "Home",
+        ui.KeyIn.End => "End",
+        ui.KeyIn.PageUp => "Page Up",
+        ui.KeyIn.PageDown => "Page Down",
+        ui.KeyIn.Left => "←",
+        ui.KeyIn.Right => "→",
+        ui.KeyIn.Up => "↑",
+        ui.KeyIn.Down => "↓",
+        ui.KeyIn.Char { ch } => std.text.ascii_upper_str(std.text.from_scalar(ch)),
+        _ => "",
+    }
+    out.push(name)
+    out
+}
+
+/// The keys of the shortcut titled `title`, as `chord` writes them, or "".
+pub fn keys_of(a: App, title: str) -> str {
+    for s in shortcuts(a) { if s.title == title { return chord(s.key, s.mods) } }
+    ""
+}
+
+/// The menu bar's items as `menu.m` builds them, a line each in the table's order (a line's
+/// number is its item's tag): menu, title, key, modifiers (⌘ 1, ⇧ 2, ⌥ 4, ⌃ 8), 1 when it
+/// can be done and 1 for a separator before it, apart by tabs. A shortcut of a region has an empty line, so the tags hold.
+pub fn menu_spec(a: App) -> str {
+    let out = ""
+    for s in shortcuts(a) {
+        if !s.menu.is_empty() {
+            let bits: u64 = (if s.mods.cmd { 1 } else { 0 }) + (if s.mods.shift { 2 } else { 0 }) + (if s.mods.opt { 4 } else { 0 }) + (if s.mods.ctrl { 8 } else { 0 })
+            out.push("${s.menu}\t${s.title}\t${menu_key(s.key)}\t$bits\t${if s.on { "1" } else { "0" }}\t${if s.gap { "1" } else { "0" }}")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// A key as `menu.m` reads it: a character, or a name for one that has none.
+pub fn menu_key(key: ui.KeyIn) -> str {
+    match key {
+        ui.KeyIn.Tab => "tab",
+        ui.KeyIn.Enter => "return",
+        ui.KeyIn.Escape => "escape",
+        ui.KeyIn.Left => "left",
+        ui.KeyIn.Right => "right",
+        ui.KeyIn.Up => "up",
+        ui.KeyIn.Down => "down",
+        ui.KeyIn.Char { ch } => std.text.from_scalar(ch),
+        _ => "",
+    }
+}
+
+/// The window's root, its sidebar, the transcript's card (and the lists over it), the composer
+/// under it and the Changes view.
+pub fn root_id() -> ui.Id { ui.key("root") }
+pub fn sidebar_id() -> ui.Id { root_id().child("panes").child("side") }
+pub fn card_id() -> ui.Id { root_id().child("panes").child("main").child("card") }
+pub fn bottom_id() -> ui.Id { card_id().child("bottom") }
+pub fn changes_id() -> ui.Id { root_id().child("review").child("card") }
+
+/// The region a box of the window lies in: the one holding its centre.
+pub fn region_at<Msg>(scene: ui.Scene<Msg>, r: ui.Rect) -> Region {
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    if holds(scene, changes_id(), x, y) { return Region.Changes }
+    if holds(scene, sidebar_id(), x, y) { return Region.Sidebar }
+    if holds(scene, bottom_id(), x, y) { return Region.Composer }
+    if holds(scene, card_id(), x, y) { return Region.Transcript }
+    Region.Window
+}
+
+/// The most an icon button measures each way.
+pub const BUTTON_MOST: f32 = 40.0
+
+/// Whether box `r` lies within box `o`, and is smaller.
+pub fn inside(r: ui.Rect, o: ui.Rect) -> bool {
+    r.x >= o.x && r.y >= o.y && r.x + r.w <= o.x + o.w && r.y + r.h <= o.y + o.h && r.w * r.h < o.w * o.h
+}
+
+/// Whether box `id` of the window holds the point.
+pub fn holds<Msg>(scene: ui.Scene<Msg>, id: ui.Id, x: f32, y: f32) -> bool {
+    if scene.rect_of(id) is .Some(b) { b.contains(x, y) } else { false }
+}
+
+/// Where the focus ring draws: round the control that has the keyboard, while focus shows (moved
+/// there by the keyboard), and never round a field, which shows its caret.
+pub fn focus_box<Msg>(scene: ui.Scene<Msg>, a: App) -> Option<ui.Rect> {
+    let f = scene.focused()
+    if f.is_none() || !scene.focus_visible() || a.composing || a.in_search || a.in_rename { return .None }
+    let .Some(r) = scene.rect_of(f) else { return .None }
+    // A message in the transcript is ringed with room round its words.
+    if region_at(scene, r) == Region.Transcript && r.h > FOCUS_TALL { return .Some(ui.Rect.new(r.x - FOCUS_OUT, r.y - FOCUS_OUT, r.w + FOCUS_OUT * 2.0, r.h + FOCUS_OUT * 2.0)) }
+    .Some(r)
+}
+
+/// Past this height a focused box in the transcript is a block of text, ringed `FOCUS_OUT` out.
+pub const FOCUS_TALL: f32 = 40.0
+pub const FOCUS_OUT: f32 = SPACE_3
+
+/// The controls Tab stops at, in its order (the order they are drawn in), with their boxes; not
+/// the sidebar's edge, which only the pointer drags.
+pub fn stops<Msg>(scene: ui.Scene<Msg>) -> Vec<(ui.Id, ui.Rect)> {
+    let out: Vec<(ui.Id, ui.Rect)> = []
+    for t in scene.routing.displayed.tabs {
+        let id = ui.Id { bits: t.owner.key }
+        if id == handle_id() { continue }
+        if scene.rect_of(id) is .Some(r) { if r.w > 0.0 && r.h > 0.0 { out.push((id, r)) } }
+    }
+    out
+}
+
+/// Where `walk` takes the keyboard from control `from` in region `held` (`draft` is the
+/// composer's field, `home` the control a region is entered at when it has one): the stop
+/// before or after it in its region, or the first stop of the next or previous region that has
+/// one (the transcript is entered at its last stop on screen). None to stay.
+pub fn walk_to<Msg>(scene: ui.Scene<Msg>, walk: Walk, from: ui.Id, held: Region, draft: ui.Id, homes: Vec<(Region, ui.Id)>) -> Option<ui.Id> {
+    // Arrows pass over a small button inside another control (a code block's copy, a row's
+    // archive): Tab reaches it, and the keys of the control around it do what it does.
+    let all = stops(scene)
+    let ins: Vec<(ui.Id, Region)> = []
+    for s in all {
+        let inner = false
+        if s.1.w <= BUTTON_MOST && s.1.h <= BUTTON_MOST { for o in all { if o.0 != s.0 && inside(s.1, o.1) { inner = true } } }
+        if !inner || walk == Walk.Next || walk == Walk.Back { ins.push((s.0, region_at(scene, s.1))) }
+    }
+    if walk == Walk.Up || walk == Walk.Down {
+        let mine: Vec<ui.Id> = []
+        for s in ins { if s.1 == held { mine.push(s.0) } }
+        if mine.is_empty() { return .None }
+        let at = mine.len()
+        for k in 0..mine.len() { if mine[k] == from { at = k } }
+        // From outside the region (or a control no longer built), Up starts at its end.
+        if at == mine.len() { return .Some(if walk == Walk.Up { mine[mine.len() - 1] } else { mine[0] }) }
+        if walk == Walk.Up { return if at > 0 { .Some(mine[at - 1]) } else { .None } }
+        return if at + 1 < mine.len() { .Some(mine[at + 1]) } else { .None }
+    }
+    let order = [Region.Sidebar, Region.Transcript, Region.Composer, Region.Changes]
+    let k: u64 = 2
+    for i in 0..4u64 { if order[i] == held { k = i } }
+    for step in 1..5u64 {
+        let r = order[if walk == Walk.Next { (k + step) % 4 } else { (k + 4 - step) % 4 }]
+        if r == Region.Composer { return .Some(draft) }
+        for h in homes { if h.0 == r && scene.rect_of(h.1) is .Some(_) { return .Some(h.1) } }
+        let found: Option<ui.Id> = .None
+        for s in ins {
+            if s.1 == r {
+                found = .Some(s.0)
+                // The transcript is read from its newest: the last stop on screen.
+                if r != Region.Transcript { break }
+            }
+        }
+        if found is .Some(_) { return found }
+    }
+    .None
+}
+
+/// A shortcut's badge while ⌘ is held: its keys and the box of its control.
+@derive(Eq)
+pub struct Hint { keys: str, at: ui.Rect }
+
+/// The badges for what can be pressed now: each shortcut that can be done, works here and has a
+/// control on screen.
+pub fn hints<Msg>(scene: ui.Scene<Msg>, a: App) -> Vec<Hint> {
+    let list = a.list_open() || a.picking
+    let out: Vec<Hint> = []
+    for s in shortcuts(a) {
+        if !s.on || s.at.is_none() || (s.area == Region.List) != list { continue }
+        if scene.rect_of(s.at) is .Some(r) { if r.w > 0.0 && r.h > 0.0 { out.push(Hint { keys: chord(s.key, s.mods), at: r }) } }
+    }
+    out
+}
+
+/// Scrolls the region that has the keyboard (the transcript but in the sidebar and the Changes
+/// view) a page, or to its top or end.
+pub fn App.page(mut a: App, to: Page) {
+    if a.held_in == Region.Sidebar { a.threads = paged(a.threads, to) }
+    else if a.held_in == Region.Changes && a.review_shown() { a.diff_scroll = paged(a.diff_scroll, to) }
+    else {
+        a.transcript = paged(a.transcript, to)
+        if to == Page.End { a.transcript.to_end() }
+    }
+}
+
+/// `s` asked to go a page (a viewport less a line) or to an end.
+pub fn paged(s: Scrolled, to: Page) -> Scrolled {
+    let step = std.f32.max(s.view - PAGE_KEEP, PAGE_KEEP)
+    let y = match to {
+        Page.Up => std.f32.max(0.0, s.y - step),
+        Page.Down => std.f32.min(s.most, s.y + step),
+        Page.Top => 0.0,
+        Page.End => s.most,
+    }
+    Scrolled { to: .Some(y), follow: false, ..s }
+}
+
+/// What a page keeps in sight of the one before: a line or so.
+pub const PAGE_KEEP: f32 = 40.0
+
+/// `s` asked to scroll the least that shows box `r` whole in its viewport `view` (window
+/// points), with a margin; unchanged when it shows.
+pub fn revealed(s: Scrolled, view: ui.Rect, r: ui.Rect) -> Scrolled {
+    let margin = SPACE_12
+    if r.y < view.y + margin { return Scrolled { to: .Some(std.f32.max(0.0, s.y - (view.y + margin - r.y))), follow: false, ..s } }
+    if r.y + r.h > view.y + view.h - margin { return Scrolled { to: .Some(std.f32.min(s.most, s.y + (r.y + r.h - view.y - view.h + margin))), follow: false, ..s } }
+    s
+}
