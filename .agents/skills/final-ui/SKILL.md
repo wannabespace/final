@@ -141,7 +141,7 @@ The whole system is a few lines near `appear` in `view.blood`: two named springs
 | Token | Spring | Used for |
 |---|---|---|
 | `FADE` | 200ms, no bounce (`ui`'s own fade, `ui.motion.SWIFT`) | `appear(v)`: what the user opened in the transcript (a tool call's card, a run's calls, a Thought's text) fades in where it opens |
-| `ROOM` | 280ms, no bounce | `room(v)` / `drawer(v)` with `View.spring_size`: a slot that makes room (the Changes view's, the cards' over the composer) grows and shrinks |
+| `ROOM` (`ROOM_NS`) | 220ms, no bounce | `room(v)` / `drawer(v)` with `View.spring_size`: a slot that makes room (the Changes view's, the cards' over the composer) grows and shrinks; a row or card folding shut lives as long |
 
 - **Reduce Motion** (macOS, read with the appearance) keeps the fades and drops all travel: the slots size at once (`Theme.still`, which also drops any `enter_dy`).
 - **Frequency is the budget.** Anything keyboard-driven or repeated is instant: typing, sending, streaming, the lists (model, place, project, @, the meter's), filtering, the keyboard's highlight, the jump button, switching chats, the sidebar.
@@ -155,29 +155,29 @@ The whole system is a few lines near `appear` in `view.blood`: two named springs
 
 ### Micro-interactions
 
-Every frequent action answers at once with a small physical response that also says what happened, in the style's own medium: a few discrete steps, dither standing in for opacity. They live beside `FADE` and `ROOM` in `view.blood`: `STEP` (60 ms, so about 16 Hz), `HOLD` (1.5 s, a settled mark's stay), and a step count each (`MORPH_STEPS` 3, `ROLL_STEPS` 3, `FILL_STEPS` 6, `DAWN_STEPS` 6, `HELLO_STEPS` 30). A **beat** (`App.strike(key, from, steps, life)`, read with `App.beat(key)`) is one of them playing: the step it is on and what was there before. All of them are struck in one place, `App.notice`, which the main loop runs each turn: it compares what the window shows with what it showed and asks for a frame only when a beat's step moves, so an idle window draws nothing.
+Every frequent action answers at once with a small physical response that also says what happened, in the style's own medium: a few discrete steps, dither standing in for opacity. They live beside `FADE` and `ROOM` in `view.blood`: `STEP` (40 ms, 25 Hz), `HOLD` (1.5 s, a settled mark's stay), and a step count each (`MORPH_STEPS` 3, `ROLL_STEPS` 3, `FILL_STEPS` 4, `DAWN_STEPS` 4, `HELLO_STEPS` 30). A **beat** (`App.strike(key, from, steps, life)`, read with `App.beat(key)`) is one of them playing: the step it is on and what was there before. All of them are struck in one place, `App.notice`, which the main loop runs each turn: it compares what the window shows with what it showed and asks for a frame only when a beat's step moves, so an idle window draws nothing.
 
 | What | Trigger | Steps, duration | Why |
 |---|---|---|---|
 | Press | a kit Button, a chip, a bitmap mark held down | instant: the label and mark drop one point (a pressed-opacity swap, paint-only), back on release | the finger is answered before anything happens |
-| Send ↔ stop | the send button's mark changing (a turn starts, ends, or a draft is typed while one runs) | Bayer crossfade between the two bitmaps in a fixed box, 3 steps, 180 ms | the button shows what it will do next, and that it heard |
-| Message lands | the server's echo of the message sent (not a replay) | `land`: fades in on `FADE` from 12 pt below, 300 ms; a chat's first message rises from the centered field it left (`dock_dy`) | the message visibly leaves the composer for its place |
-| Dock | an empty chat's first message sent (`App.send_in`; `replay dock` plays it without sending) | 5 steps, 300 ms: the room that lifts the composer closes on `ROOM` (it travels down to its place), the sun sets back through its horizon and the words go under the paper's wipe, while the message rises to the transcript's top; the field keeps its focus and takes typing all the while; Reduce Motion cuts | the chat has started: the composition gives way to the conversation |
+| Send ↔ stop | the send button's mark changing (a turn starts, ends, or a draft is typed while one runs) | Bayer crossfade between the two bitmaps in a fixed box, 3 steps, 120 ms | the button shows what it will do next, and that it heard |
+| Message lands | the server's echo of the message sent (not a replay) | `land`: fades in on `ui`'s fade from `LAND_DY` (6 pt) below; a chat's first message rises from the centered field it left (`dock_dy`) | the message visibly leaves the composer for its place |
+| Dock | an empty chat's first message sent (`App.send_in`; `replay dock` plays it without sending) | `DOCK_STEPS` 6, 240 ms: the room that lifts the composer closes on `ROOM` (220 ms; it travels down to its place), the sun sets back through its horizon and the words go under the paper's wipe, while the message rises to the transcript's top; the field keeps its focus and takes typing all the while; Reduce Motion cuts | the chat has started: the composition gives way to the conversation |
 | Copy → check | any copy button (reply, message, code block, tool output, diff) | instant swap, held `HOLD`; in the turn's stamp | confirms the copy where the click was; no dither, it sits in a memo |
-| Status settles | a chat stops working | ring → done dot / failed mark / check, 3 steps, 180 ms; a chat finished in view holds the check `HOLD` | "finished" is told apart from "never ran", in the row and the title strip |
-| Gauge fills | the context gauge's cell count changing | a cell a step (evenly past 6), up to 6 steps, 360 ms; a new value mid-fill goes on from the cells showing | the density is the value: its change is read as growth |
-| Meter rolls | the meter's totals arriving at a turn's end | the line rises 9 → 0 pt through a clip, 3 steps, 180 ms | the numbers are new, and that is where to look |
+| Status settles | a chat stops working | ring → done dot / failed mark / check, 3 steps, 120 ms; a chat finished in view holds the check `HOLD` | "finished" is told apart from "never ran", in the row and the title strip |
+| Gauge fills | the context gauge's cell count changing | a cell a step (evenly past 4), up to 4 steps, 160 ms; a new value mid-fill goes on from the cells showing | the density is the value: its change is read as growth |
+| Meter rolls | the meter's totals arriving at a turn's end | the line rises 9 → 0 pt through a clip, 3 steps, 120 ms | the numbers are new, and that is where to look |
 | Model chip | the model picked changing | the label rises the same way, 3 steps | confirms the pick where the list closed |
-| Archive | a chat archived from its row | the row closes over `ROOM` (`drawer`), the Archived count rises, 300 ms | the rest closes over it, so the list never jumps |
-| Queue goes out | the last queued message sent | its card folds shut over `ROOM` with its words still in it, 300 ms | the card leaves with what it held, not as an empty slot |
+| Archive | a chat archived from its row | the row closes over `ROOM` (`drawer`), the Archived count rises, 220 ms | the rest closes over it, so the list never jumps |
+| Queue goes out | the last queued message sent | its card folds shut over `ROOM` with its words still in it, 220 ms | the card leaves with what it held, not as an empty slot |
 | Changes counts | a new diff of the same folder while the view is open | the head's counts and each changed file's (up to 40 files) rise, 3 steps | after a turn, what moved is what to read |
-| Dawn | a new blank chat opened (once per chat) | the sun rises through the horizon, 6 steps, 360 ms; coming from a chat with messages, the composer travels up to the middle on `ROOM` with it | the empty state greets once; never again for that chat. Picking a chat in the list never moves the composer: it is where that chat has it at once |
-| First launch | once per install (`~/.final/seen`, one name a line) | 30 steps, 1.8 s: the window prints top to bottom through a dithered curtain, the sun rises, the title sets in from the left, the composer comes down onto its shadow | a one-time set piece; typing or a click on any control ends it, and the window takes them all the while |
+| Dawn | a new blank chat opened (once per chat) | the sun rises through the horizon, 4 steps, 160 ms; coming from a chat with messages, the composer travels up to the middle on `ROOM` with it | the empty state greets once; never again for that chat. Picking a chat in the list never moves the composer: it is where that chat has it at once |
+| First launch | once per install (`~/.final/seen`, one name a line) | 30 steps, 1.2 s: the window prints top to bottom through a dithered curtain, the sun rises, the title sets in from the left, the composer comes down onto its shadow | a one-time set piece; typing or a click on any control ends it, and the window takes them all the while |
 | Hover | pointer over rows and chips | instant flat fill, never animated | it is the most frequent thing of all |
 
 Rules for adding one:
 - **Earn it**: it answers a deliberate, occasional act or a state change the user waits for. Never on typing, streaming, scrolling, keyboard-driven lists, switching chats or hover. A beat is struck only for the chat in view (`same`), so switching chats plays nothing.
-- **Steps, not curves**: `STEP` times a small count, under 400 ms (the first launch alone is longer, once). Name its step count beside the others; no durations at call sites.
+- **Steps, not curves**: `STEP` times a small count, 160 ms at most (the first launch alone is longer, once): an answer reads as crisp at 3 or 4 steps of 40 ms and as slow past 200 ms. Name its step count beside the others; no durations at call sites.
 - **Never wait for it, never shift layout**: the work happens at once and the beat only draws over it; a morphing mark keeps its box (`view_tests.blood` checks the send button's at every step).
 - **Interruptible**: striking a key again starts it over from its first step, from what showed.
 - **Reduce Motion** shows the end state: `App.beat` is None under `Theme.still`.
@@ -200,7 +200,7 @@ The mark is the **Flag F**: an F whose stem is a flagpole and whose two arms are
 
 ## Tokens (`theme.blood`)
 
-Two inks on three steps of neutral paper, solid one-cell borders, two inks for dithered levels (`grain`, `shadow`), and three hues: the blue of the send button, `done` and `destructive`. Text pairs keep 4.5:1: `muted` is 6.0 to 7.2 on every dark level and 4.6 to 5.7 on every light one, `fg` 13 to 18. **The theme follows macOS's appearance** (`Theme.dark()` / `Theme.light()`, read from `NSApp.effectiveAppearance`).
+Two inks on three steps of neutral paper, solid one-cell borders, two inks for dithered levels (`grain`, `shadow`), and three hues: the blue of the send button, `done` and `destructive`. Text pairs keep 4.5:1: `muted` is 6.0 to 7.2 on every dark level and 5.5 to 6.7 on every light one, and stays over 4.5 on every fill a row takes (hover, pressed, the picked checkerboard's average) in both, `fg` 13 to 18; `destructive` and light `done` are dark enough to be text (4.5 on the three papers). `theme_tests.blood` computes these from the tokens, so a token change that breaks one fails there. **The theme follows macOS's appearance** (`Theme.dark()` / `Theme.light()`, read from `NSApp.effectiveAppearance`).
 
 | Token | Role | Dark | Light |
 |---|---|---|---|
@@ -208,7 +208,7 @@ Two inks on three steps of neutral paper, solid one-cell borders, two inks for d
 | body | the chat card, the Changes card | `#191919` | `#f8f8f6` |
 | input | raised: composer, tool cards, menus, code | `#1f1f1f` | `#ffffff` |
 | fg / primary / link | ink, the caret, links | `#ededed` | `#141414` |
-| muted / working | secondary text, the spinner | `#a1a1a1` | `#676764` |
+| muted / working | secondary text, the spinner | `#a1a1a1` | `#5c5c59` |
 | faint | decoration only (rules, line numbers, the sunrise, the working band) | `#5c5c5c` | `#a6a6a2` |
 | bubble | the user's turn | `#242424` | `#e8e8e4` |
 | hairline / hairline_hover | one-cell borders; hover's and Outline's, dotted rules | `#2b2b2b` / `#404040` | `#dcdcd8` / `#bdbdb8` |
@@ -216,10 +216,30 @@ Two inks on three steps of neutral paper, solid one-cell borders, two inks for d
 | shadow | the dithered shadow under what floats | `#000000` | `#c2c2bd` |
 | accent / selected | hover / pressed (fg tints, alpha in linear light) | fg 1% / 2.2% | fg 10.3% / 20% |
 | button / button_hover / button_press / button_fg | the send button | `#006eff` / `#3282ff` / `#0058cc` / `#eff6ff` | `#006eff` / `#0d63df` / `#0050b8` / `#eff6ff` |
-| destructive | failures | `#ff6467` | `#e7000b` |
-| done | finished unseen, added | `#00bc7d` | `#16a34a` |
+| destructive | failures | `#ff6467` | `#c8000a` |
+| done | finished unseen, added | `#00bc7d` | `#117a37` |
 | diff_added / diff_removed | a diff's line tints | done 4% / destructive 4% | done 14% / destructive 12% |
 | thumb / pill / selection | scroller, inline code, selected text | fg 4% / fg 2.3% / blue 14% | fg 29% / fg 20% / blue 45% |
 | body_clear, surface_clear, input_clear | their color at 0%: no fill where a state needs one | | |
 
 Fonts: **Geist** (400, 500, 600), **Geist Mono**, and **Geist Pixel Square** (the empty chat's title only), bundled in `assets/fonts` and loaded from beside the executable (SIL OFL, `assets/fonts/OFL.txt`). Geist Pixel Square is a TTF made from the `geist` npm package 1.10.0's `dist/fonts/geist-pixel/GeistPixel-Square.woff2` (its tables unpacked as they are), since the WOFF2 did not load through `ui`'s font loader.
+
+## The scale (`theme.blood`, `view.blood`'s motion block)
+
+Every number a view writes is one of these, by name. `design_tests.blood` reads the source and fails on a literal colour, a type size off the scale or a spacing value off it (in `view.blood` a short, counted list of leftovers in parts being rewritten elsewhere, which may only shrink); `view_tests.blood` checks that every box with an edge, outside the views that scroll text, lands on whole points at six widths with each list open.
+
+| Dimension | Tokens | Values (pt) | Use |
+|---|---|---|---|
+| Spacing | `SPACE_1` … `SPACE_12` (`SPACE_n` = n field cells) | 2, 4, 6, 8, 10, 12, 16, 24 | every gap, padding and inset; a cell (1) only for an outline or a press's drop |
+| Heights | `H_ICON_SM`, `H_SM`, `H_CONTROL`, `H_ROW`, `H_ROW_LG`, `H_BAR` | 22, 24, 28, 30, 32, 40 | a bitmap mark's button in a row; a small button; a button or chip; a list row, a field, the title strip; a sidebar row; a one-line card over the composer, a view's head |
+| Type | `TEXT_XS` … `TEXT_H1`, `TEXT_CODE`, `PIXEL_TITLE` | 11, 12, 13, 14, 15, 17, 20; 12.5; 26.32 | the roles in rule 7, nothing between them |
+| Outlines, notches | `HAIRLINE`, `CELL`, `NOTCH` | 1, 1, 2 cells | one outline width, one notch for every level |
+| Glyph boxes | a row's glyph 16 (`ROW_ICON_W` with its gap), a tool line's 14, a chevron or check 12, a button's by size (Default 14, Sm 12, Icon 16, IconSm 14) | even | a bitmap mark (even sides) centred in an even box lands on whole points |
+| Dither levels | 16/16 solid, 8 the checkerboard (picked, rules), 4 a quarter (a gauge's rest), 8 → 2 the shadow, 16 → 0 a fade | | each with one meaning, the table in The style |
+| Motion | `STEP` 40 ms with `MORPH_STEPS`/`ROLL_STEPS` 3, `FILL_STEPS`/`DAWN_STEPS` 4; `ROOM` 220 ms (`ROOM_NS`); `ui`'s fade for what opens; `HELLO_STEPS` 30 once | 120, 160, 220 ms; 1.2 s once | press and hover instant; a mark or a number changing 120 ms; a gauge or the sun 160 ms; a slot making room 220 ms; lists, switching chats, typing and sending instant; what goes, goes at once |
+
+**One anatomy for every control.** A glyph, then `SPACE_3` (a button's `BUTTON_GAP`) or `ROW_GAP` (`SPACE_4`, a row's) to its words, words to the whole point (`text_box` of the measured width, ceiled) before any mark after them, a trailing value, kbd hint, chevron or check last, after a spacer. States are the kit's and the same everywhere: hover the flat `accent`, pressed `selected` and a one-cell drop of mark and label, picked and lit the `grain` checkerboard, keyboard focus `selected` with a `faint` ring on an outline that is there, clear, at rest; disabled half there. A row is `list_row` (`H_ROW`), a button `button`, a field `search_field`, a section label `section_label`, a failure `alert` or `alert_bar`, a rule `separator`.
+
+**Do not.** Write a number the scale names; write a colour; draw a radius; put a dither or a notch inside the transcript's memo; set words before a mark without ceiling their width; lean on a negative padding (`ui` ignores it: the composer's toolbar's `left: -6` does nothing); animate a list, a keystroke, a chat switch or a send past its first frame; let an exit take longer than nothing.
+
+**Before adding UI**, check: is there a control for this job already (rule 1)? Is it a kit component or a `list_row`, and if not, do two places need the new variant? Are its sizes `H_*` and its gaps `SPACE_*`? Are its glyph boxes even and its words ceiled before a mark, so it lands on whole points (`view_tests` will say)? Are its inks text-safe on every fill it can sit on (`theme_tests`)? Does it answer at once, and if it moves, is it one of the motion tokens and gone under Reduce Motion?
