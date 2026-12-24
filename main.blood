@@ -20,6 +20,7 @@ pub enum Msg {
     Shuffle { ix: u64 },
     BotName { text: str },
     BotNotes { text: str },
+    NoteEdit { op: EditOp },
     StopKid { ix: u64 },
     OpenFar { ix: u64 },
     BoardAll,
@@ -210,8 +211,12 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.sidebar_open = true
         }
         Msg.Shuffle { ix } => if ix < a.chats.len() { a.shuffle(ix, spread(a.now.to_u64() ^ a.chats[ix].seed)) },
-        Msg.BotName { text } => if a.chats[c].items.is_empty() { a.chats[c].bot = text },
-        Msg.BotNotes { text } => a.bot_notes = text,
+        Msg.BotName { text } => if a.chats[c].items.is_empty() {
+            a.bot_name = text.clone()
+            a.chats[c].bot = if text.trim().is_empty() { sprite_name(a.chats[c].seed) } else { text }
+        },
+        Msg.BotNotes { text } => a.bot_notes.set(text),
+        Msg.NoteEdit { op } => if a.bot_notes.apply(op) is .Some(text) { a.copy = .Some(text) },
         Msg.StopKid { ix } => if ix < a.chats.len() && a.chats[ix].busy && !a.chats[ix].stopping {
             a.outbox.push("stop\t${a.chats[ix].id}\n")
             a.chats[ix].stopping = true
@@ -540,6 +545,11 @@ priv fn paste(mut a: App) needs { std.sys.Host, std.os.Libc, Menu } {
     let text = if saved { text_or_none(path) } else { "" }
     std.os.unlink_quiet(path)
     // Text and an image together paste the text; with no text in it, the image.
+    // Into a new bot's instructions while they have the keyboard, as words.
+    if a.noting {
+        if !text.trim().is_empty() { a.bot_notes.insert(text.trim_end()) }
+        return
+    }
     if text.trim().is_empty() { paste_image(mut a); return }
     paste_text(mut a, text)
 }
@@ -1418,6 +1428,10 @@ priv fn place_id() -> ui.Id { ui.key("root").child("panes").child("side").child(
 /// The panel of a list over the composer (`models`, `places`, `mentions`, `weights`).
 pub fn list_id(key: str) -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("body").child(key).child("place").child("panel") }
 pub fn draft_id() -> ui.Id { lines_id().child("draft") }
+/// A new bot's name field and the editor of its instructions, in its sheet.
+pub fn bot_name_id() -> ui.Id { sheet_id().child("named").child("name").child("field") }
+pub fn notes_id() -> ui.Id { sheet_id().child("notes").child("lines").child("text") }
+pub fn sheet_id() -> ui.Id { card_id().child("body").child("sheet").child("column") }
 /// The draft field's scroll view.
 pub fn lines_id() -> ui.Id { ui.key("root").child("panes").child("main").child("card").child("bottom").child("composer").child("field").child("lines") }
 
@@ -1483,6 +1497,13 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
         let typing = lw.session.scene.focused() == draft_id()
         if typing != a.composing {
             a.composing = typing
+            changed = true
+        }
+        let noting = lw.session.scene.focused() == notes_id()
+        let in_sheet = noting || lw.session.scene.focused() == bot_name_id()
+        if noting != a.noting || in_sheet != a.in_sheet {
+            a.noting = noting
+            a.in_sheet = in_sheet
             changed = true
         }
         // A title being edited is kept once its field loses the keyboard, as Enter keeps it.
@@ -1899,7 +1920,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             if k < rows.len() && rows[k].on { let _ = r.send(mut a, Win.Main, rows[k].msg.clone(), update) }
         }
         // Typing with no field to take it writes in the composer.
-        let home = if a.composing || a.in_search || a.in_rename || a.renaming is .Some(_) || a.list_open() || a.picking { "" } else if a.held_in == Region.Transcript { " jkc" } else { " " }
+        let home = if a.typing() || a.renaming is .Some(_) || a.list_open() || a.picking { "" } else if a.held_in == Region.Transcript { " jkc" } else { " " }
         if home != homing {
             let b = std.bytes.Bytes.new()
             b.push_str(home)
@@ -2236,8 +2257,14 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
                 r.invalidate(Win.Main)
                 continue
             }
+            // The kit's gallery over the window, or away again.
+            else if line == "gallery" {
+                a.gallery = !a.gallery
+                r.invalidate(Win.Main)
+                continue
+            }
             else if line.starts_with("botname ") { Msg.BotName { text: line[8..line.len()].clone() } }
-            else if line.starts_with("botnotes ") { Msg.BotNotes { text: line[9..line.len()].clone() } }
+            else if line.starts_with("botnotes ") { Msg.BotNotes { text: line[9..line.len()].clone().replace("\\n", "\n") } }
             else if line == "shuffle" { Msg.Shuffle { ix: a.current } }
             else if line.starts_with("stopkid ") { Msg.StopKid { ix: line[8..line.len()].parse_u64() ?? continue } }
             else if line.starts_with("openfar ") { Msg.OpenFar { ix: line[8..line.len()].parse_u64() ?? continue } }
