@@ -46,7 +46,7 @@ test "no two shortcuts that work at once share a key" {
         let list = a.list_open() || a.picking
         let here = if list { Region.List } else { a.held_in }
         let live: Vec<Shortcut> = []
-        for s in rows { if s.on && (s.area == Region.Window || s.area == here) { live.push(s.clone()) } }
+        for s in rows { if s.on && s.key != NO_KEY && (s.area == Region.Window || s.area == here) { live.push(s.clone()) } }
         for i in 0..live.len() {
             for j in i + 1..live.len() {
                 let twice = if live[i].key == live[j].key && live[i].mods == live[j].mods { "${live[i].title} and ${live[j].title}" } else { "" }
@@ -61,8 +61,10 @@ test "every chord with ⌘ or ⌃ has a menu item, and every item a title" {
         let rows = shortcuts(a)
         for s in rows {
             if !(s.mods.cmd || s.mods.ctrl) { continue }
+            // Its own item, or (another key for the same thing, as ⌃C for Stop) the item it is the
+            // other key of.
             let found = false
-            for m in rows { if !m.menu.is_empty() && m.key == s.key && m.mods == s.mods { found = true } }
+            for m in rows { if !m.menu.is_empty() && ((m.key == s.key && m.mods == s.mods) || m.msg == s.msg) { found = true } }
             let missing = if found { "" } else { s.title.clone() }
             assert missing == ""
         }
@@ -76,9 +78,11 @@ test "the menu's spec has a line a shortcut, so a tag names its row" {
     let lines = spec.split("\n")
     // The spec ends in a newline: one more piece than rows.
     assert lines.len() == shortcuts(a).len() + 1
-    assert spec.contains("File\tNew Chat\tn\t1\t1")
-    assert spec.contains("View\tNext Area\ttab\t8\t1")
-    assert spec.contains("Chat\tArchive Chat\ta\t9\t1")
+    assert spec.contains("File\tNew Chat\tn\t1\t1\t0")
+    assert spec.contains("View\tNext Area\ttab\t8\t1\t0")
+    assert spec.contains("Chat\tArchive Chat\ta\t9\t1\t0")
+    assert spec.contains("Chat\tPrevious Model\tup\t5\t1\t0")
+    assert spec.contains("Chat\tWhat Fills the Context\t\t0\t")
 }
 
 test "keys are written as the menu bar writes them" {
@@ -143,8 +147,8 @@ test "Up and Down move in the region, ⌃Tab goes round the regions" {
     assert scene.rect_of(read) is .Some(r) && region_at(scene, r) == Region.Transcript
     assert walk_to(scene, Walk.Next, read, Region.Transcript, draft_id(), none) == .Some(draft_id())
     assert walk_to(scene, Walk.Back, read, Region.Transcript, draft_id(), none) is .Some(_)
-    let homes: Vec<(Region, ui.Id)> = [(Region.Sidebar, threads_id().index(a.current))]
-    assert walk_to(scene, Walk.Next, draft_id(), Region.Composer, draft_id(), homes) == .Some(threads_id().index(a.current))
+    let homes: Vec<(Region, ui.Id)> = [(Region.Sidebar, threads_id().index(a.current).child("row"))]
+    assert walk_to(scene, Walk.Next, draft_id(), Region.Composer, draft_id(), homes) == .Some(threads_id().index(a.current).child("row"))
 }
 
 /// Where `update` sends the keyboard on `msg`, or none.
@@ -201,4 +205,56 @@ test "a page goes a viewport less a line, and stops at the ends" {
     assert paged(s, Page.End).to == .Some(1000.0)
     let r = revealed(s, ui.Rect.new(0.0, 0.0, 100.0, 500.0), ui.Rect.new(0.0, 520.0, 100.0, 30.0))
     assert r.to == .Some(174.0)
+}
+
+priv fn turn(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut a, move msg, mut cmds)
+    cmds
+}
+
+/// A key as the Mac's window sends it (`mods`: ⌘ 1, ⇧ 2, ⌥ 4, ⌃ 8), and the frame after it.
+priv fn press_key(mut sh: ui.Window, mods: u32, code: i32, mut scene: ui.Scene<Msg>, mut a: App) needs { ui.WindowHost } {
+    let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: 0 }, mut scene, mut a, |a, mut v| draw(Win.Main, a, mut v), turn)
+    let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+}
+
+test "a session without the pointer: a chat by number, its model list, the sidebar, archive and back" {
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    provide { ui.WindowHost } {
+        let a = keyed_app()
+        a.current = 0
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        for _ in 0..2u64 { let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v)) }
+        // ⌘1 opens the chat the list shows first, ready to type in.
+        let first = a.order()[0]
+        press_key(mut sh, 1, 49, mut scene, mut a)
+        assert a.current == first && scene.focused() == draft_id()
+        // ⌘/ opens the model list; Escape closes it and gives the keyboard back.
+        press_key(mut sh, 1, 47, mut scene, mut a)
+        assert a.picking
+        press_key(mut sh, 0, ui.engine.HOST_KEY_ESCAPE, mut scene, mut a)
+        assert !a.picking && scene.focused() == draft_id()
+        // ⌘B closes the sidebar and opens it again.
+        press_key(mut sh, 1, 98, mut scene, mut a)
+        assert !a.sidebar_open
+        press_key(mut sh, 1, 98, mut scene, mut a)
+        assert a.sidebar_open
+        // ⌃⌘A archives the chat (a new one opens); Tab reaches the Archived section, Return opens
+        // it, Tab reaches the chat, and Return brings it back.
+        press_key(mut sh, 9, 97, mut scene, mut a)
+        assert a.chats[first].archived && a.current != first
+        let shelf = threads_id().child("shelf").child("archived")
+        let row = threads_id().index(first).child("row")
+        for _ in 0..30u64 { if scene.focused() != shelf { press_key(mut sh, 0, ui.engine.HOST_KEY_TAB, mut scene, mut a) } }
+        assert scene.focused() == shelf
+        press_key(mut sh, 0, ui.engine.HOST_KEY_ENTER, mut scene, mut a)
+        assert a.archive_open()
+        for _ in 0..30u64 { if scene.focused() != row { press_key(mut sh, 0, ui.engine.HOST_KEY_TAB, mut scene, mut a) } }
+        assert scene.focused() == row
+        press_key(mut sh, 0, ui.engine.HOST_KEY_ENTER, mut scene, mut a)
+        assert !a.chats[first].archived && a.current == first
+        // ⌘N: a new chat.
+        press_key(mut sh, 1, 110, mut scene, mut a)
+        assert a.chats[a.current].items.is_empty()
+    }
 }

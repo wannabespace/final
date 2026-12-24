@@ -9,11 +9,16 @@ pub enum Msg {
     /// A change to the draft from its editor.
     Edit { op: EditOp },
     Send,
+    /// ⌘Enter: sends now; while the agent works the message waits as Enter's does and the turn
+    /// is interrupted, so the agent reads it at once.
+    SendNow,
     Stop,
     NewChat,
     Toggle { ix: u64 },
     Select { ix: u64 },
     Paste,
+    /// The composer's plus: the Mac's Open panel picks files to attach, as a drop would.
+    Attach,
     Unattach { ix: u64 },
     ToggleSidebar,
     Resize { kind: ui.DragKind, dx: f32 },
@@ -90,6 +95,10 @@ pub enum Msg {
     ModelStep { up: bool },
     ModelLevel { back: bool },
     EnterModel,
+    /// Without opening the list (⌥⌘↑ / ⌥⌘↓, ⌥⌘← / ⌥⌘→): the model before or after the chat's,
+    /// and its reasoning level below or above, picked in place.
+    CycleModel { up: bool },
+    CycleLevel { back: bool },
     TakeModel { ix: u64, level: Option<str> },
     PickModel { model: str },
     CloseModels,
@@ -141,7 +150,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     a.beats = a.beats.filter(|b| b.key != "hello")
     // Whatever opens a chat, brings in a paste or takes the button it was pressed on away leaves
     // the composer ready to type in.
-    let focus = msg is Msg.Quote { .. } | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.ToggleChanges | Msg.PickChange { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Unarchive { .. } | Msg.RenameDone { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
+    let focus = msg is Msg.Quote { .. } | Msg.Continue | Msg.Mention { .. } | Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.Paste | Msg.PasteText | Msg.Attach | Msg.SendNow | Msg.CycleModel { .. } | Msg.CycleLevel { .. } | Msg.ToggleSidebar | Msg.Jump | Msg.Unattach { .. } | Msg.Unpaste { .. } | Msg.Place { .. } | Msg.ToggleChanges | Msg.PickChange { .. } | Msg.PickModel { .. } | Msg.CloseModels | Msg.Project { .. } | Msg.Stop | Msg.Kill { .. } | Msg.Archive { .. } | Msg.Unarchive { .. } | Msg.RenameDone { .. } | Msg.Resize { .. } | Msg.ScrollDrag { .. } | Msg.Unfind
     if focus {
         cmds.focus(draft_id())
         a.finding = false
@@ -168,7 +177,13 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         Msg.Draft { text } => a.chats[c].draft.set(text),
         Msg.Edit { op } => if a.chats[c].draft.apply(op) is .Some(text) { a.copy = .Some(text) },
-        Msg.Send => a.send(),
+        // A backslash before the caret makes Enter a new line, as in Claude Code.
+        Msg.Send => if !a.chats[c].draft.break_line() { a.send() },
+        Msg.SendNow => {
+            let busy = a.chats[c].busy
+            a.send()
+            if busy { a.stop() }
+        }
         Msg.Stop => a.stop(),
         Msg.NewChat => {
             a.new_chat()
@@ -180,6 +195,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.Select { ix } => a.select(ix),
         Msg.Paste => a.pasting = true,
+        Msg.Attach => a.attaching = true,
         Msg.Unattach { ix } => a.unattach(ix),
         Msg.ToggleSidebar => a.sidebar_open = !a.sidebar_open,
         Msg.Resize { kind, dx } => match kind {
@@ -292,6 +308,8 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.reveal = true
         }
         Msg.ModelLevel { back } => a.step_level(back),
+        Msg.CycleModel { up } => a.cycle_model(up),
+        Msg.CycleLevel { back } => a.cycle_level(back),
         Msg.EnterModel => {
             a.take_model(a.model_ix, .None)
             cmds.focus(if a.picking { models_id() } else { draft_id() })
@@ -413,6 +431,18 @@ priv fn take_drops(mut a: App) -> bool needs { std.sys.Host, std.os.Libc, Menu }
     true
 }
 
+/// Attaches the files picked in the Open panel the composer's plus shows, as a drop would.
+priv fn pick_files(mut a: App) -> bool needs { std.sys.Host, std.os.Libc, Menu } {
+    let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
+    let b = std.bytes.Bytes.new()
+    b.push_str(picked)
+    if Menu.choose_files(b.view_of()) != 1 { return false }
+    let text = try { std.sys.Fs.read_text(picked)? } catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
+    std.os.unlink_quiet(picked)
+    attach_files(mut a, text.lines())
+    true
+}
+
 /// Puts files in the current draft, dropped or pasted: images attach as images, any other file
 /// goes in as its path at the caret, which Claude can read.
 priv fn attach_files(mut a: App, paths: Vec<str>) needs { std.sys.Host, std.os.Libc, Menu } {
@@ -476,12 +506,16 @@ priv fn paste(mut a: App) needs { std.sys.Host, std.os.Libc, Menu } {
     std.os.unlink_quiet(path)
     // Text and an image together paste the text; with no text in it, the image.
     if text.trim().is_empty() { paste_image(mut a); return }
-    // Past `PASTE_LINES` it would push the transcript away, so it goes in as a block, a token
-    // in its place at the caret.
+    paste_text(mut a, text)
+}
+
+/// Text pasted into the draft at the caret: past `PASTE_LINES` it would push the transcript
+/// away, so it goes in as a block, a token in its place at the caret.
+priv fn paste_text(mut a: App, text: str) {
     let c = a.current
     let lines = text.trim().lines().len()
     if lines == 1 { a.chats[c].draft.insert(text.trim()) } else if lines <= PASTE_LINES { a.chats[c].draft.insert(text.trim_end()) } else {
-        a.chats[c].pastes.push(text)
+        a.chats[c].pastes.push(text.clone())
         let before = a.chats[c].draft.text[0..a.chats[c].draft.span().0].clone()
         let token = paste_token(a.chats[c].pastes.len())
         a.chats[c].draft.insert(if before.is_empty() || before.ends_with(" ") || before.ends_with("\n") { token } else { " $token" })
@@ -1282,6 +1316,11 @@ extern service Menu {
     fn set_pref(key: i32, value: f32) = "final_pref_set"
     /// Shows the Open Folder panel and writes the folder chosen to a path; 1 when one was.
     fn choose_folder(path: [u8]) -> i32 = "final_window_choose_folder"
+    /// Shows the Open panel for files to attach and writes the ones chosen to `path`, a line
+    /// each; 1 when any were.
+    fn choose_files(path: [u8]) -> i32 = "final_window_choose_files"
+    /// Debugging only: sets the window's content size in points.
+    fn debug_size(w: f32, h: f32) = "final_window_debug_size"
     /// 1 while macOS shows the dark appearance.
     fn dark() -> i32 = "final_window_dark"
     /// 1 while Reduce Motion is on.
@@ -1427,7 +1466,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
         // A move of the keyboard asked for: to the control it lands on, scrolled into sight.
         if a.walk is .Some(w) {
             a.walk = .None
-            let homes: Vec<(Region, ui.Id)> = [(Region.Sidebar, threads_id().index(a.current)), (Region.Changes, changes_id().child("files").index(a.diff_ix()))]
+            let homes: Vec<(Region, ui.Id)> = [(Region.Sidebar, threads_id().index(a.current).child("row")), (Region.Changes, changes_id().child("files").index(a.diff_ix()))]
             if walk_to(lw.session.scene, w, focused, a.held_in, draft_id(), homes) is .Some(to) {
                 walked = .Some(to)
                 if lw.session.scene.rect_of(to) is .Some(lands) {
@@ -1696,7 +1735,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let dropping = false
     let tabular = false
     let w = Menu.pref(PREF_SIDEBAR_W)
-    if w >= SIDEBAR_MIN && w <= SIDEBAR_MAX { a.sidebar_w = w }
+    // To the whole point, as a drag leaves it: a width saved on a half point (by an older build)
+    // would put every card's edge and every notch on one, blurred.
+    if w >= SIDEBAR_MIN && w <= SIDEBAR_MAX { a.sidebar_w = std.f32.floor(w + 0.5) }
     a.sidebar_open = Menu.pref(PREF_SIDEBAR_CLOSED) == 0.0
     let saved_w = a.sidebar_w
     let dock_unread: i32 = 0
@@ -1735,7 +1776,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let debug = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
     // The first launch plays its set piece once per install, from its first frame; with Reduce
     // Motion it is skipped and counts as seen.
-    a.still = Menu.still() == 1
+    // Debugging only: FINAL_MOTION=still holds Reduce Motion whatever macOS says.
+    a.still = Menu.still() == 1 || (debug && (std.sys.Env.var("FINAL_MOTION") ?? "") == "still")
     if !has_seen(SEEN_HELLO) {
         if !a.still { a.strike("hello", "", HELLO_STEPS, 0) }
         note_seen(SEEN_HELLO)
@@ -1823,6 +1865,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             tree_for = ""
             checked = 0
             r.invalidate(Win.Main)
+        }
+        if a.attaching {
+            a.attaching = false
+            if pick_files(mut a) { r.invalidate(Win.Main) }
         }
         if a.browsing {
             a.browsing = false
@@ -2004,7 +2050,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 a.dark = dark
                 r.invalidate(Win.Main)
             }
-            let still = Menu.still() == 1
+            let still = Menu.still() == 1 || (debug && (std.sys.Env.var("FINAL_MOTION") ?? "") == "still")
             if still != a.still {
                 a.still = still
                 r.invalidate(Win.Main)
@@ -2101,7 +2147,7 @@ priv fn FrameLog.keep(mut f: FrameLog) needs { std.sys.Host, std.os.Libc } {
 
 /// Debugging only (FINAL_DEBUG=1): messages written one a line to `~/.final/inject`, as typing
 /// would send them (the verbs AGENTS.md lists).
-priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.WindowHost, std.sys.Host, std.os.Libc } {
+priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
     let path = "${std.sys.Env.var("HOME") ?? ""}/.final/inject"
     let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return "", std.Malformed { .. } => return "" }
     std.os.unlink_quiet(path)
@@ -2132,6 +2178,15 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
                 if what == "dawn" {
                     a.noticed.dawned = ""
                     a.dawn()
+                }
+                // An empty chat's first message going, without sending it: the draft (or a
+                // greeting) is shown as the chat's first message here only, and the composer docks.
+                if what == "dock" && a.chats[a.current].items.is_empty() && !a.chats[a.current].busy {
+                    let c = a.current
+                    let text = if a.chats[c].draft.text.is_empty() { "Hello" } else { a.chats[c].draft.text.clone() }
+                    a.strike("dock", a.chats[c].id.clone(), DOCK_STEPS, 0)
+                    a.chats[c].items.push(Item { kind: .User, text })
+                    a.chats[c].draft.set("")
                 }
                 r.invalidate(Win.Main)
                 continue
@@ -2170,6 +2225,25 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line.starts_with("takemodel ") { Msg.TakeModel { ix: line[10..line.len()].parse_u64() ?? continue, level: .None } }
             else if line == "context" { Msg.ToggleContext }
             else if line == "paste" { if !a.clip_text { Msg.Paste } else { Msg.PasteText } }
+            // What a paste or a drop brings, without the clipboard or Finder: `pastetext <text>`
+            // (a backslash-n a newline) and `attach <path>`.
+            else if line.starts_with("pastetext ") {
+                paste_text(mut a, line[10..line.len()].clone().replace("\\n", "\n"))
+                r.invalidate(Win.Main)
+                continue
+            }
+            // The window's size in points, as a drag of its corner would set it: `size <w> <h>`.
+            else if line.starts_with("size ") {
+                let f = line.split(" ")
+                if f.len() > 2 { Menu.debug_size((f[1].parse_u64() ?? 1180).to_f32(), (f[2].parse_u64() ?? 860).to_f32()) }
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("attach ") {
+                attach_files(mut a, [line[7..line.len()].clone()])
+                r.invalidate(Win.Main)
+                continue
+            }
             else if line.starts_with("place ") { Msg.Place { path: line[6..line.len()].clone() } }
             else if line == "places" { Msg.TogglePlaces }
             else if line == "changes" { Msg.ToggleChanges }
@@ -2237,7 +2311,8 @@ priv fn pointer(mut r: ui.app.Runner<Win, Msg>, line: str) needs { ui.WindowHost
 
 /// A `key` inject line's key as the Mac's window sends it: its modifier bits (`cmd+`, `shift+`,
 /// `opt+`, `ctrl+` before it) and its code: `up`, `down`, `left`, `right`, `escape`, `enter`,
-/// `tab`, `backspace`, `space`, `pageup`, `pagedown`, `home`, `end`, or a character.
+/// `tab`, `backspace`, `space`, `pageup`, `pagedown`, `home`, `end`, or one character (`cmd+opt+up`,
+/// `ctrl+w`, `cmd+/`).
 pub fn inject_key(spec: str) -> (u32, i32) {
     let parts = spec.split("+")
     let mods: u32 = 0

@@ -56,6 +56,7 @@ static id g_target = nil;
 - (void)restartServer:(id)sender { (void)sender; g_restart = 1; }
 @end
 
+
 // Adds the item above the app menu's Quit once the menu exists; 1 once it is there.
 int32_t final_menu_install(void) {
     if (g_target) return 1;
@@ -83,7 +84,7 @@ int32_t final_menu_take(void) {
 }
 
 // The keyboard (keys.blood). The menu bar's items for the window's shortcuts, built from the
-// spec the window sends when it changes: a line each, "menu\ttitle\tkey\tmodifiers\ton", the
+// spec the window sends when it changes: a line each, "menu\ttitle\tkey\tmodifiers\ton\tgap", the
 // line's number its tag, an empty line a key with no item. An item shows its key and runs on a
 // click, but leaves a key press to the window, whose bindings take it where the keyboard is:
 // while a key goes down the items are off, so the menu never takes the key first.
@@ -155,7 +156,7 @@ void final_menu_keys(const uint8_t *spec, uint64_t len) {
         NSArray *lines = [s componentsSeparatedByString:@"\n"];
         for (NSUInteger i = 0; i < lines.count; i++) {
             NSArray *f = [lines[i] componentsSeparatedByString:@"\t"];
-            if (f.count < 5) continue;
+            if (f.count < 6) continue;
             NSMenu *menu = key_menu(f[0]);
             // The app's items after macOS's own in a menu that has them, behind a separator.
             if (![opened containsObject:f[0]]) {
@@ -165,6 +166,11 @@ void final_menu_keys(const uint8_t *spec, uint64_t len) {
                     sep.tag = -77;
                     [menu addItem:sep];
                 }
+            }
+            if ([f[5] isEqualToString:@"1"] && menu.numberOfItems > 0) {
+                NSMenuItem *sep = [NSMenuItem separatorItem];
+                sep.tag = -77;
+                [menu addItem:sep];
             }
             NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:f[1] action:@selector(keyCommand:) keyEquivalent:key_equivalent(f[2])];
             int bits = [f[3] intValue];
@@ -654,6 +660,34 @@ int32_t final_window_png(const uint8_t *src, uint64_t slen, const uint8_t *dst, 
         [NSGraphicsContext restoreGraphicsState];
         NSData *png = [out representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         return [png writeToFile:d atomically:YES] ? 1 : 0;
+    }
+}
+
+// Debugging only: sets the window's content to `w` by `h` points, as a drag of its corner would.
+void final_window_debug_size(float w, float h) {
+    for (NSWindow *win in NSApp.windows) {
+        if (!win.isVisible || win.contentView == nil) continue;
+        [win setContentSize:NSMakeSize(w, h)];
+        break;
+    }
+}
+
+// Shows the Open panel for files to attach and writes the ones chosen to `path`, a line
+// each; 1 when any were.
+int32_t final_window_choose_files(const uint8_t *path, uint64_t len) {
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!p) return 0;
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = YES;
+        panel.allowsMultipleSelection = YES;
+        panel.prompt = @"Attach";
+        panel.message = @"Images attach to the message; any other file goes in as its path";
+        if ([panel runModal] != NSModalResponseOK || panel.URLs.count == 0) return 0;
+        NSMutableArray *lines = [NSMutableArray array];
+        for (NSURL *u in panel.URLs) [lines addObject:u.path];
+        return [[lines componentsJoinedByString:@"\n"] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
     }
 }
 
