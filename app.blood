@@ -63,6 +63,19 @@ pub struct App {
     rename_wait: u64 = 0,
     /// Whether the chat list's Archived section is open.
     show_archived: bool = false,
+    /// How the chat list groups and sorts its chats (`~/.final/list`), and whether the list
+    /// that picks them is open.
+    group_by: GroupBy = GroupBy.Date,
+    sort_by: SortBy = SortBy.Active,
+    arranging: bool = false,
+    /// What a chat row's second line shows: its model, its time, a worktree chat's branch and
+    /// changes. With none of them a row is one line, its name and status.
+    show_model: bool = true,
+    show_time: bool = true,
+    show_place: bool = true,
+    /// Window side: the local clock's offset east of UTC in seconds, which the chat list's days
+    /// are counted in.
+    zone: i64 = 0,
     pasting_text: bool = false,
     /// The git repository the folder is in ("" outside one), and whether new chats start in a
     /// worktree of it.
@@ -307,20 +320,21 @@ pub fn App.place(mut s: App, path: str) {
 /// what a new one does, else the folder's branch and its changes.
 pub fn App.place_label(s: App) -> str {
     let c = s.chats[s.current]
-    if c.cwd != s.cwd { return if s.tree(c.cwd) is .Some(t) { branch_note(t.branch, t.changes) } else { c.branch() } }
+    if c.cwd != s.cwd { return if s.tree(c.cwd) is .Some(t) { t.branch.clone() } else { c.branch() } }
     let fresh = c.items.is_empty() && !c.busy
     if fresh && s.worktree && s.born { return if s.base.is_empty() { "New worktree" } else { "New worktree from ${s.base}" } }
-    if s.branch.is_empty() { "Local" } else { branch_note(s.branch, s.changes) }
+    if s.branch.is_empty() { "Local" } else { s.branch.clone() }
 }
 
-/// A branch and its uncommitted changes in short: "main · 3 files", or the branch alone when clean.
-pub fn branch_note(branch: str, changes: str) -> str {
-    if changes.is_empty() { return branch.clone() }
-    // "3 files +12 −4": the files are enough on a chip.
-    let cut = changes.len()
-    for mark in [" +", " −"] { cut = std.num.min(cut, try { changes.find(mark)? } catch { std.NotFound {} => cut }) }
-    "${branch} · ${changes[0..cut]}"
+/// What is uncommitted where the current chat works ("3 files +12 −4", "" when clean or not yet
+/// made), for the changes mark beside the place chip.
+pub fn App.place_changes(s: App) -> str {
+    let c = s.chats[s.current]
+    if c.cwd != s.cwd { return if s.tree(c.cwd) is .Some(t) { t.changes.clone() } else { "" } }
+    if c.items.is_empty() && !c.busy && s.worktree && s.born { return "" }
+    s.changes.clone()
 }
+
 
 /// A row of the place list: its name, what picking it does, the place it sets (as `App.place`
 /// takes it), whether it is the chat's, and whether it can be picked.
@@ -410,12 +424,7 @@ pub fn slugify(text: str) -> str {
 
 /// Opens the chat above (`up`) or below the current one in the chat list.
 pub fn App.step(mut s: App, up: bool) {
-    let shown: Vec<u64> = []
-    let n = s.chats.len()
-    for k in 0..n {
-        let i = n - 1 - k
-        if s.listed(i) { shown.push(i) }
-    }
+    let shown = s.order()
     for k in 0..shown.len() {
         if shown[k] != s.current { continue }
         if up && k > 0 { s.select(shown[k - 1]) }
@@ -608,6 +617,146 @@ pub fn App.listed(s: App, i: u64) -> bool { s.kept(i) && s.matches(i) }
 /// Whether chat `i` is what the chat list's filter asks for.
 pub fn App.matches(s: App, i: u64) -> bool {
     s.search.trim().is_empty() || contains_folded(s.chats[i].label(), s.search.trim()) || s.chats[i].says(s.search.trim())
+}
+
+/// How the chat list groups its chats: by the day they fall on (Today, Yesterday, ...), by
+/// their model, or not at all.
+@derive(Copy, Eq, Show)
+pub enum GroupBy { Date, Model, Nothing }
+
+/// How the chat list orders its chats, newest first: by when each was last active (a message,
+/// a turn's end) or by when it started.
+@derive(Copy, Eq, Show)
+pub enum SortBy { Active, Created }
+
+/// A run of the chat list under one label ("" for none).
+@derive(Eq, Show)
+pub struct Shelf { label: str, symbol: str = "", chats: Vec<u64> = [] }
+
+/// When chat `s` counts as last active, or for a chat not started yet, now.
+pub fn Chat.touched(s: Chat, now: i64) -> i64 { if s.active > 0 { s.active } else { now } }
+
+/// When chat `s` started: its first message, or as `touched` for a log from before `at` records.
+pub fn Chat.begun(s: Chat, now: i64) -> i64 { if s.started > 0 { s.started } else { s.touched(now) } }
+
+/// Whether chat `i` was just archived from the list and still folds shut in its place.
+pub fn App.leaving(s: App, i: u64) -> bool { s.chats[i].archived && s.matches(i) && s.beat("gone:${s.chats[i].id}") is .Some(_) }
+
+/// Chats `ixs` in the chat list's order, newest first: by when each started for Created, else
+/// by when each was last active; ties by index, the order they were made in.
+pub fn App.sorted(s: App, ixs: Vec<u64>) -> Vec<u64> {
+    let up = ixs.clone()
+    up.sort_u64()
+    let down: Vec<u64> = []
+    let n = up.len()
+    for k in 0..n { down.push(up[n - 1 - k]) }
+    if s.sort_by == SortBy.Active { down.sort_by_key({ i => 0 - s.chats[i].touched(s.now) }) }
+    else { down.sort_by_key({ i => 0 - s.chats[i].begun(s.now) }) }
+    down
+}
+
+/// The chat list as it shows: its chats (and one just archived, folding shut) in order under
+/// the labels of their groups. A label goes where its first chat falls, so a group is never
+/// split.
+pub fn App.shelves(s: App) -> Vec<Shelf> {
+    let ixs: Vec<u64> = []
+    for i in 0..s.chats.len() { if s.listed(i) || s.leaving(i) { ixs.push(i) } }
+    let order = s.sorted(ixs)
+    if s.group_by == GroupBy.Nothing { return [Shelf { label: "", chats: order }] }
+    let out: Vec<Shelf> = []
+    for i in order {
+        let (label, symbol) = s.shelf_of(i)
+        let k = for j in 0..out.len() { if out[j].label == label { break j } } else { out.len() }
+        if k == out.len() { out.push(Shelf { label, symbol }) }
+        out[k].chats.push(i)
+    }
+    out
+}
+
+/// The label of the group chat `i` is under, and its glyph (a model's agent).
+pub fn App.shelf_of(s: App, i: u64) -> (str, str) {
+    if s.group_by == GroupBy.Model {
+        let name = s.model_short(i)
+        return (if name.is_empty() { "Default model" } else { name }, agent_symbol(agent_of(s.chats[i].series())))
+    }
+    let at = if s.sort_by == SortBy.Created { s.chats[i].begun(s.now) } else { s.chats[i].touched(s.now) }
+    (day_group(at, s.now, s.zone), "")
+}
+
+/// The chats Up and Down (⌘[ / ⌘]) step through, in the order the list shows them.
+pub fn App.order(s: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for sh in s.shelves() { for i in sh.chats { if s.listed(i) { out.push(i) } } }
+    out
+}
+
+/// A moment on the local clock as a chat row's menu says it, `today` being the local date:
+/// "Today at 14:05", "Yesterday at 09:12", "Dec 20 at 09:12", "Dec 20, 2025 at 09:12".
+pub fn exact_time(at: std.time.DateTime, today: std.time.Date) -> str {
+    let back = std.time.days_from_civil(today) - std.time.days_from_civil(at.date)
+    let out = if back == 0 { "Today" } else if back == 1 { "Yesterday" } else { "${std.time.month_short(at.date.month)} ${at.date.day.to_u64()}" }
+    if back > 1 && at.date.year != today.year { out.push(", ${at.date.year}") }
+    out.push(" at ")
+    if at.time.hour < 10 { out.push("0") }
+    out.push("${at.time.hour.to_u64()}:")
+    if at.time.minute < 10 { out.push("0") }
+    out.push("${at.time.minute.to_u64()}")
+    out
+}
+
+/// The day a wall time (ns) falls on, `zone` seconds east of UTC: days since 1970-01-01 there.
+pub fn day_of(at: i64, zone: i64) -> i64 {
+    let sec = at / 1000000000 + zone
+    if sec >= 0 { sec / 86400 } else { (sec - 86399) / 86400 }
+}
+
+/// The date group of a chat active at `at`, seen at `now` (wall ns, `zone` seconds east of
+/// UTC): Today, Yesterday, the previous 7 and 30 days, then the month for the year before
+/// ("November", "December 2025" across a new year), then the year.
+pub fn day_group(at: i64, now: i64, zone: i64) -> str {
+    let today = day_of(now, zone)
+    let day = day_of(at, zone)
+    let back = today - day
+    if back <= 0 { return "Today" }
+    if back == 1 { return "Yesterday" }
+    if back <= 7 { return "Previous 7 days" }
+    if back <= 30 { return "Previous 30 days" }
+    let d = std.time.civil_from_days(std.num.max(day, 0))
+    let t = std.time.civil_from_days(std.num.max(today, 0))
+    let months = (t.year.to_i64() - d.year.to_i64()) * 12 + t.month.to_i64() - d.month.to_i64()
+    if months >= 12 { return "${d.year}" }
+    let name = std.time.month_long(d.month)
+    if d.year == t.year { name } else { "$name ${d.year}" }
+}
+
+/// The chat list's grouping, order and what its rows show as `~/.final/list` keeps them:
+/// "date active show=model,time,place".
+pub fn App.arrangement(s: App) -> str {
+    let g = match s.group_by { GroupBy.Date => "date", GroupBy.Model => "model", GroupBy.Nothing => "none" }
+    let shown: Vec<str> = []
+    if s.show_model { shown.push("model") }
+    if s.show_time { shown.push("time") }
+    if s.show_place { shown.push("place") }
+    "$g ${if s.sort_by == SortBy.Created { "created" } else { "active" }} show=${std.text.join(shown, ",")}"
+}
+
+/// Takes the chat list's grouping and order from what `arrangement` wrote; a word it does not
+/// know leaves that choice as it is.
+pub fn App.arrange(mut s: App, text: str) {
+    for w in text.trim().split(" ") {
+        if w == "date" { s.group_by = GroupBy.Date }
+        if w == "model" { s.group_by = GroupBy.Model }
+        if w == "none" { s.group_by = GroupBy.Nothing }
+        if w == "active" { s.sort_by = SortBy.Active }
+        if w == "created" { s.sort_by = SortBy.Created }
+        if w.starts_with("show=") {
+            let list = w[5..w.len()].clone()
+            let parts = list.split(",")
+            s.show_model = parts.contains("model")
+            s.show_time = parts.contains("time")
+            s.show_place = parts.contains("place")
+        }
+    }
 }
 
 /// Whether chat `i` is under the chat list's Archived section: put away and matching the filter.
@@ -966,6 +1115,8 @@ pub fn App.send_in(mut s: App, c: u64) {
     s.chats[c].unfail()
     let text = s.chats[c].composed()
     if text.is_empty() && s.chats[c].images.is_empty() { return }
+    // The first message of the chat in view sends its centered composer down to its place.
+    if c == s.current && s.chats[c].items.is_empty() && !s.chats[c].busy { s.strike("dock", s.chats[c].id.clone(), DOCK_STEPS, 0) }
     // A new chat set to a worktree gets one first; the window loop makes it and sends again.
     if s.chats[c].items.is_empty() && s.worktree && s.born && !s.repo.is_empty() && s.chats[c].cwd == s.cwd {
         s.making_tree = true
@@ -1096,6 +1247,19 @@ pub fn App.model_name(s: App, c: u64) -> str {
     let at = if level.is_empty() { "" } else { " · ${level_label(level)}" }
     for m in s.models { if m.series == series && !m.series.is_empty() { return "${m.name}$at" } }
     model_label(pick)
+}
+
+/// The model chat `s` runs on: its pick, else what Claude Code's default turned out to be.
+pub fn Chat.series(s: Chat) -> str { if s.pick.is_empty() { s.model.clone() } else { s.pick.clone() } }
+
+/// The model chat `c` runs on as its row and its group say it: the model list's name for it,
+/// without a reasoning level ("Opus 5.5"); "" while it is not known.
+pub fn App.model_short(s: App, c: u64) -> str {
+    let pick = s.chats[c].series()
+    if pick.is_empty() { return "" }
+    let (series, _) = split_level(pick)
+    for m in s.models { if m.series == series && !series.is_empty() { return m.name.clone() } }
+    model_label(series)
 }
 
 /// The agent chat `c` keeps once it has started (a session does not move between agents).
@@ -1252,6 +1416,58 @@ pub fn App.step_level(mut s: App, back: bool) {
     s.level_set = true
 }
 
+/// Enter with a backslash just before the caret and nothing selected: the backslash becomes a
+/// line break instead of the message going, as in Claude Code. True when it did.
+pub fn Editor.break_line(mut e: Editor) -> bool {
+    let (a, b) = e.span()
+    if a != b || a == 0 || e.text.byte(a - 1) != '\\' { return false }
+    e.replace(a - 1, a, "\n")
+    true
+}
+
+/// The models ⌥⌘↑ and ⌥⌘↓ step through, in the model list's order: each agent's newest ones,
+/// only the chat's own agent's once it has started.
+pub fn App.cycle_models(s: App) -> Vec<Model> {
+    let only = s.chat_agent(s.current)
+    let list: Vec<Model> = []
+    for a in AGENTS {
+        if only is .Some(b) && a != b { continue }
+        for m in s.models { if agent_of(m.series) == a && !m.older { list.push(m.clone()) } }
+    }
+    list
+}
+
+/// ⌥⌘↑ / ⌥⌘↓: the model before or after the chat's, picked in place at the chat's reasoning
+/// level when it has that level; past either end it goes round.
+pub fn App.cycle_model(mut s: App, up: bool) {
+    let list = s.cycle_models()
+    if list.is_empty() { return }
+    let (series, level) = split_level(s.chats[s.current].pick)
+    let k = list.len()
+    for j in 0..list.len() { if list[j].series == series { k = j } }
+    let n = list.len()
+    let next = if k == n { if up { n - 1 } else { 0 } } else if up { (k + n - 1) % n } else { (k + 1) % n }
+    let m = list[next].clone()
+    let keep = !level.is_empty() && m.levels.any(|l| l == level)
+    s.pick_model(if keep { "${m.series}@$level" } else { m.series.clone() })
+}
+
+/// ⌥⌘← / ⌥⌘→: the chat's model at the reasoning level below or above its own (its agent's
+/// default below the lowest), in place; at either end it stays.
+pub fn App.cycle_level(mut s: App, back: bool) {
+    let c = s.current
+    let (picked, level) = split_level(s.chats[c].pick)
+    let series = if picked.is_empty() { s.chats[c].model.clone() } else { picked }
+    let all: Vec<str> = [""]
+    for m in s.models { if m.series == series && !m.series.is_empty() { for l in m.levels { all.push(l.clone()) } } }
+    if all.len() < 2 { return }
+    let k: u64 = 0
+    for j in 0..all.len() { if all[j] == level { k = j } }
+    let to = if back { if k == 0 { 0 } else { k - 1 } } else { std.num.min(k + 1, all.len() - 1) }
+    if to == k { return }
+    s.pick_model(if all[to].is_empty() { series } else { "$series@${all[to]}" })
+}
+
 /// Takes row `ix` of the model list (with "" `level` the one it shows): a model is picked at that
 /// level and the list closes; an Older row shows its group's older models or hides them.
 pub fn App.take_model(mut s: App, ix: u64, level: Option<str>) {
@@ -1361,7 +1577,7 @@ pub fn App.receive(mut s: App, line: str) {
     for i in 0..s.chats.len() {
         if s.chats[i].id == f[0] {
             s.chats[i].apply_record(f[1])
-            if lively(f[1]) { s.chats[i].active = s.now }
+            if s.lively_in(i, f[1]) { s.chats[i].active = s.now }
             s.chats[i].cwd = address(s.cwd, s.chats[i].cwd)
             s.chats[i].stamp(s.now)
             return
@@ -1372,6 +1588,7 @@ pub fn App.receive(mut s: App, line: str) {
     let c = Chat.new(f[0], s.cwd)
     c.apply_record(f[1])
     if lively(f[1]) { c.active = s.now }
+    if lively(f[1]) && !s.replaying && c.started == 0 { c.started = s.now }
     c.cwd = address(s.cwd, c.cwd)
     let back = !s.back.is_empty() && c.id == s.back
     try { s.chats.insert(at, move c)? } catch { std.NotFound {} => return }
@@ -1383,6 +1600,15 @@ pub fn App.receive(mut s: App, line: str) {
         s.back = ""
         s.current = at
     }
+}
+
+/// Whether record `rec`, just applied to chat `i`, makes it active now: a message, a failure,
+/// a stop or a turn's end, but not the lines a turn streams, so two chats at work keep their
+/// places in the list until one ends. A chat started here starts with its first.
+pub fn App.lively_in(mut s: App, i: u64, rec: str) -> bool {
+    if !lively(rec) || (rec.starts_with("claude\t") && s.chats[i].busy) { return false }
+    if !s.replaying && s.chats[i].started == 0 { s.chats[i].started = s.now }
+    true
 }
 
 /// Item `ix` of the current chat opens: with more under it, the transcript stops following its
