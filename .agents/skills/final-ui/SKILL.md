@@ -116,6 +116,7 @@ The stop square and the send arrow are bitmaps of one weight, so the two read as
 | Keys | What they do | Where |
 |---|---|---|
 | ⌘N | New Chat | File |
+| ⇧⌘N | New Bot | File |
 | ⌘O / ⇧⌘O | Open Folder… / Another Machine… (the machine list) | File |
 | ⌘P | Switch Project… (the project list; the app prints nothing) | File |
 | ⌘K | Find Chats | Edit |
@@ -137,6 +138,7 @@ The stop square and the send arrow are bitmaps of one weight, so the two read as
 | ⌥⌘← / ⌥⌘→ | Less / More Reasoning | Chat |
 | ⇧⌘D | Where It Works… (a new chat in a repository) | Chat |
 | (no key) | What Fills the Context | Chat |
+| ⇧⌘Space | Dictate (the microphone; again, or Escape, stops it) | Chat |
 | ⌘R | Rename Chat | Chat |
 | ⌃⌘A | Archive Chat / Restore Chat (Mail's key for Archive) | Chat |
 | Escape | close the open list, card, search or Changes view; else come home to the composer; there, stop the turn | everywhere |
@@ -151,6 +153,23 @@ The stop square and the send arrow are bitmaps of one weight, so the two read as
 | ⌃A ⌃E ⌃B ⌃F ⌃D ⌃H ⌃K ⌃U ⌃W, ⌥ and ⌘ arrows | the Mac's text keys; ⌃W erases the word before the caret | the draft |
 
 Chosen against the Mac's own: ⌘Tab, ⌘Space, ⌘H, ⌘M, ⌘Q, ⌘W, ⌘,, ⌘` and ⌃↑/⌃↓/⌃←/⌃→ (Mission Control, Spaces) are the system's and stay free; nothing is ⌥ alone, which types characters on most layouts, and ⌥⌘ arrows type nothing anywhere. Not there, and why: Escape twice to rewind (Final cannot fork an agent's session at a message, so it would be fake), ⌃L or ⌘K to clear (⌘K is search; ⌘A then Delete clears), ⌃R history search (↑ / ↓ and ⌘K cover it), ⌃V for images (⌘V does it; ⌃V is the Mac's page down), `!` shell mode (the model owns the shell; Terminal is one click away), ⌃Y (no kill ring), ⌥P / ⌥T (they type π and †), text size (the app has no zoom).
+
+## Bots
+
+- **Bots come first in the sidebar**: a "Bots" label with a + (New bot, Ghost IconSm) above the Chats label; with none, one quiet invite row ("Make a bot: give it tasks, it starts agents"). A bot's row is the chat row (`chat_row_in`), not a parallel one: its avatar (`BOT_FACE` 24) before both lines, its name on line one with the status slot at its end, and on line two its model and its state where a chat says its time: New, Idle, Working, "Waiting on 2 agents", "Needs you" (a reply unseen), Failed. Under it, indented to its name, the chats it started that work, have news, failed or are open, as the same rows. Plain chats keep their list under Chats, without bots or their children.
+- **Machines** show only when they differ: when the bots in view are on more than one machine, each bot's meta line ends with its machine's glyph and name ("This Mac", "mini"); a bot of a machine the window is not on is one row from `~/.final/bots-seen` (its avatar, name, the machine and "seen 2h ago"), and a click opens that machine and the bot once its server names it.
+- **A bot's view** is its chat with a board over the transcript: "N agents · K working" and the total of what they used, then a row per chat it started (`BOARD_ROW_H` 40: status mark, title, model · branch or folder, last line in `muted` or `destructive` when it failed, what it used; Stop on hover while it works), working ones first, then the newest `BOARD_DONE` (4) done, and "N earlier" that opens all ("Fewer" closes). A click opens that chat; its header leads with the bot's avatar and name, a click on which goes back. The header of a bot shows its 16pt avatar (a click shuffles it while the bot is new) and its state.
+- **Making a bot** is the empty bot itself (`bot_sheet`): a 64pt avatar and Shuffle, its Name (a generated default) and Standing instructions (kept in its notes file, not a prompt), where it lives ("This Mac · bots"), and a line saying what it does; the composer says "Give Acorn a task". Giving it a task is writing to it.
+- **The avatar** (`lib/sprite.blood`, `avatar` in `pixel.blood`): a mirrored 8 by 8 sprite from the seed, its cells whole points of the field grid, ink and a dithered shade in one of `AVATAR_HUES` (8) hues per paper (`HUES_DARK`, `HUES_LIGHT`, measured against both papers in `view_tests`). A sprite that reads as mush, crumbs or a symbol is drawn again from the next seed (`sprite_reads`).
+
+## Voice
+
+The microphone is the last chip before Send (`mic_chip`, the `mic` bitmap): a click or ⇧⌘Space listens, another keeps what was heard; Escape lets the words go and leaves the draft as it was (`Voice.before`). Typing, sending, pasting, switching chats or anything else done to the draft keeps the words as typed and lets the microphone go. It never sends.
+
+- **Where the words go**: at the caret, a space from the words around them (`Editor.dictate`), in the placeholder's ink while they are partial (`Editor.heard`, drawn by `draw_editor`) and in the text's once final. One undo takes them out.
+- **The waveform** (`wave` in `pixel.blood`) is inside the chip while it listens, in the meter's room (the meter gives way to a quiet label: whose ears, "Asking for the microphone…", "Transcribing…"). One bar a field cell wide per tick, a cell apart, newest on the right, odd heights about the middle row from the real level (`loudness`: -55 to -10 dBFS; `bar_cells`), so silence is a dotted line and nothing moves without sound; the oldest quarter dithers away. As many bars as the room holds (`wave_fit`), none in the narrowest window, where the filled square says it listens. Reduce Motion: a stepped gauge of the level now.
+- **Cost**: the level is read 25 times a second only while it listens (`VOICE_TICK`), each a rebuild frame of about 6M cycles; idle draws nothing.
+- **Failures** come as an alert bar over the composer (`voice_card`): denied (Open Settings, the Microphone pane), no microphone, or the recognizer's own words (Try Again), with a dismiss. Words heard before a failure stay in the draft.
 
 ## Motion
 
