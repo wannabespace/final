@@ -1,0 +1,135 @@
+import Foundation
+
+/// What the chat needs from an agent's stream (claude.blood's `Event`): every agent's lines
+/// reach the window as Claude Code's stream-json, so one reader serves them all.
+public enum Event: Equatable, Sendable {
+    case initialized(model: String, session: String)
+    case thinkStart
+    case thinkDelta(String)
+    case thought(String)
+    case textStart
+    case textDelta(String)
+    case text(String)
+    case toolStart(id: String)
+    case toolInput(String)
+    case toolUse(id: String, description: String, command: String)
+    case toolResult(id: String, output: String, failed: Bool)
+    case toolTime(id: String, ms: Int)
+    case ended(summary: String)
+    case context(tokens: Int)
+    case done(cost: Double, ms: Int, tokens: Int, cached: Int, window: Int, failed: Bool, detail: String)
+    case lost
+    case taken(count: Int)
+}
+
+private typealias Obj = [String: Any]
+
+private func str(_ o: Obj?, _ k: String, _ d: String = "") -> String { (o?[k] as? String) ?? d }
+private func int(_ o: Obj?, _ k: String, _ d: Int = 0) -> Int { (o?[k] as? NSNumber)?.intValue ?? d }
+private func dbl(_ o: Obj?, _ k: String) -> Double { (o?[k] as? NSNumber)?.doubleValue ?? 0 }
+private func bool(_ o: Obj?, _ k: String) -> Bool { (o?[k] as? NSNumber)?.boolValue ?? false }
+
+/// The events in one line of Claude Code's stream-json output; a line it can't read gives none.
+public func parseEvents(_ line: String) -> [Event] {
+    guard let data = line.data(using: .utf8),
+          let c = (try? JSONSerialization.jsonObject(with: data)) as? Obj else { return [] }
+    var out: [Event] = []
+    if c["parent_tool_use_id"] != nil, !(c["parent_tool_use_id"] is NSNull) { return [] }
+    let kind = str(c, "type")
+    switch kind {
+    case "system":
+        let sub = str(c, "subtype")
+        if sub == "init" { out.append(.initialized(model: str(c, "model"), session: str(c, "session_id"))) }
+        if sub == "task_notification" {
+            out.append(.toolTime(id: str(c, "tool_use_id"), ms: int(c, "duration_ms")))
+            let summary = str(c, "summary")
+            if !summary.isEmpty { out.append(.ended(summary: summary)) }
+        }
+    case "stream_event":
+        guard let e = c["event"] as? Obj else { return [] }
+        let t = str(e, "type")
+        if t == "content_block_start" {
+            let block = e["content_block"] as? Obj
+            switch str(block, "type") {
+            case "thinking": out.append(.thinkStart)
+            case "text": out.append(.textStart)
+            case "tool_use": out.append(.toolStart(id: str(block, "id")))
+            default: break
+            }
+        } else if t == "content_block_delta", let d = e["delta"] as? Obj {
+            if let text = d["text"] as? String { out.append(.textDelta(text)) }
+            if let text = d["thinking"] as? String, !text.isEmpty { out.append(.thinkDelta(text)) }
+            if let json = d["partial_json"] as? String, !json.isEmpty { out.append(.toolInput(json)) }
+        }
+    case "assistant":
+        guard let m = c["message"] as? Obj else { return [] }
+        if let u = m["usage"] as? Obj {
+            out.append(.context(tokens: int(u, "input_tokens") + int(u, "cache_read_input_tokens") + int(u, "cache_creation_input_tokens") + int(u, "output_tokens")))
+        }
+        for b in (m["content"] as? [Obj]) ?? [] {
+            switch str(b, "type") {
+            case "thinking": out.append(.thought(str(b, "thinking")))
+            case "text": out.append(.text(str(b, "text")))
+            case "tool_use":
+                let input = b["input"] as? Obj
+                out.append(.toolUse(id: str(b, "id"), description: str(input, "description"), command: str(input, "command")))
+            default: break
+            }
+        }
+    case "user":
+        let m = c["message"] as? Obj
+        if bool(c, "isReplay") {
+            var count = 0
+            if let blocks = m?["content"] as? [Obj] { count = blocks.filter { str($0, "type") == "text" }.count }
+            out.append(.taken(count: count == 0 ? 1 : count))
+            return out
+        }
+        for b in (m?["content"] as? [Obj]) ?? [] where str(b, "type") == "tool_result" {
+            out.append(.toolResult(id: str(b, "tool_use_id"), output: contentText(b), failed: bool(b, "is_error")))
+        }
+    case "result":
+        var tokens = 0, cached = 0, window = 0, most = 0
+        var cost: Double = c["total_cost_usd"] != nil ? 0 : -1
+        if let models = c["model_usage_since_last_result"] as? Obj {
+            // Keys in a stable order, so the window is picked the same way every time.
+            for key in models.keys.sorted() {
+                let m = models[key] as? Obj
+                let used = int(m, "inputTokens") + int(m, "cacheReadInputTokens") + int(m, "cacheCreationInputTokens") + int(m, "outputTokens")
+                cached += int(m, "cacheReadInputTokens")
+                tokens += used
+                if cost >= 0 { cost += dbl(m, "costUSD") }
+                if used >= most {
+                    most = used
+                    window = int(m, "contextWindow", window)
+                }
+            }
+        }
+        if str(c, "startup_failure_reason") == "resume_target_not_found" { out.append(.lost) }
+        out.append(.done(cost: cost, ms: int(c, "duration_ms"), tokens: tokens, cached: cached, window: window, failed: bool(c, "is_error"), detail: resultDetail(c)))
+    default: break
+    }
+    return out
+}
+
+/// Whether an event only streams what a later one repeats whole.
+public extension Event {
+    var live: Bool {
+        switch self {
+        case .thinkStart, .thinkDelta, .textStart, .textDelta, .toolStart, .toolInput: true
+        default: false
+        }
+    }
+}
+
+private func resultDetail(_ c: Obj) -> String {
+    let text = str(c, "result")
+    if !text.isEmpty { return text }
+    let errors = ((c["errors"] as? [Any]) ?? []).compactMap { $0 as? String }
+    return errors.isEmpty ? str(c, "subtype") : errors.joined(separator: "\n")
+}
+
+private func contentText(_ b: Obj) -> String {
+    if let s = b["content"] as? String { return s }
+    let parts = ((b["content"] as? [Obj]) ?? []).compactMap { $0["text"] as? String }
+    return parts.joined(separator: "\n")
+}

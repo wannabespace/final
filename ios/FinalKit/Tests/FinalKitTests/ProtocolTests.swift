@@ -1,0 +1,70 @@
+import Testing
+import Foundation
+@testable import FinalKit
+
+@Test func recordsRoundTrip() {
+    let line = records("send\tios-1\t/home/x", ["hi \"there\"\n\ttab", "/img/a.png"])
+    let f = fields(line, 4)
+    #expect(f[0] == "send")
+    #expect(f[1] == "ios-1")
+    #expect(f[2] == "/home/x")
+    #expect(decodeAll(f[3]) == ["hi \"there\"\n\ttab", "/img/a.png"])
+}
+
+@Test func jsonStringsDecodeEscapes() {
+    #expect(decodeJSONString("\"a\\u00e9\\ud83d\\ude00b\"") == "aé😀b")
+    #expect(decodeJSONString("\"broken") == nil)
+    #expect(decodeAll("\"ok\"\tnot json") == [])
+    #expect(jsonString("\u{1}") == "\"\\u0001\"")
+}
+
+@Test func linesSplitKeepTheTail() {
+    var buf = Array("a\tb\nc\npart".utf8)
+    #expect(takeLines(&buf) == ["a\tb", "c"])
+    #expect(String(decoding: buf, as: UTF8.self) == "part")
+}
+
+@Test func streamJsonEvents() {
+    let start = #"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t1"}}}"#
+    #expect(parseEvents(start) == [.toolStart(id: "t1")])
+    let use = #"{"type":"assistant","parent_tool_use_id":null,"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":90,"output_tokens":5},"content":[{"type":"tool_use","id":"t1","input":{"command":"ls","description":"List"}}]}}"#
+    #expect(parseEvents(use) == [.context(tokens: 105), .toolUse(id: "t1", description: "List", command: "ls")])
+    let sub = #"{"type":"assistant","parent_tool_use_id":"x","message":{"content":[]}}"#
+    #expect(parseEvents(sub).isEmpty)
+    let result = #"{"type":"result","duration_ms":2500,"is_error":false,"total_cost_usd":0.1,"model_usage_since_last_result":{"m":{"inputTokens":100,"cacheReadInputTokens":50,"outputTokens":10,"costUSD":0.25,"contextWindow":200000}}}"#
+    #expect(parseEvents(result) == [.done(cost: 0.25, ms: 2500, tokens: 160, cached: 50, window: 200000, failed: false, detail: "")])
+    #expect(parseEvents("not json").isEmpty)
+    let replay = #"{"type":"user","isReplay":true,"message":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}"#
+    #expect(parseEvents(replay) == [.taken(count: 2)])
+}
+
+@Test func modelsRecord() {
+    let rec = records("models", ["", "Default", "Opus 5.5", "", "low,high", "codex:gpt-6", "GPT-6", "", "older", ""])
+    let models = parseModels(fields(rec, 2)[1])
+    #expect(models.count == 2)
+    #expect(models[0].levels == ["low", "high"])
+    #expect(models[1].agent == .codex)
+    #expect(models[1].older)
+}
+
+@Test func labels() {
+    #expect(modelLabel("claude-opus-5-5") == "Opus 5.5")
+    #expect(modelLabel("opus@xhigh") == "Opus · Extra High")
+    #expect(modelLabel("codex:gpt-6-luna") == "gpt-6-luna")
+    #expect(modelLabel("") == "Default model")
+    #expect(count(1234) == "1.2K")
+    #expect(count(2_000_000) == "2M")
+    #expect(money(0.004) == "<$0.01")
+    #expect(money(1.5) == "$1.50")
+    #expect(duration(134_000) == "2m 14s")
+    #expect(commandLabel("cd /x && export A=1; npm test") == "npm test")
+    #expect(commandLabel("python3 - <<'EOF'\nprint(1)\nprint(2)\nEOF") == "python3 script · 2 lines")
+    #expect(firstClause("Make the tests pass: all of them") == "Make the tests pass")
+    #expect(chatsDir("~", "/home/u/my proj") == "~/.final/chats/-home-u-my-proj")
+}
+
+@Test func toolOutputDropsNotes() {
+    let (exit, text) = toolOutput("Exit code 2\nboom\nShell cwd was reset to /x\n")
+    #expect(exit == 2)
+    #expect(text == "boom")
+}

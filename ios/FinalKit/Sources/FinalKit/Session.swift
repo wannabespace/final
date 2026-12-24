@@ -1,0 +1,384 @@
+import Foundation
+import Observation
+import CryptoKit
+
+/// How a link to a machine stands, said as the composer's place line says it.
+public enum LinkState: Equatable, Sendable {
+    case idle
+    case connecting(String)
+    case joined
+    /// Why it failed, and whether trying again on its own could mend it.
+    case failed(String, lasting: Bool)
+    /// The machine's key is new to this device: the person trusts it once.
+    case newHost(name: String, fingerprint: String, key: String)
+}
+
+/// One machine: its ssh connection, shared by every project open on it and by the scripts the
+/// phone runs there (folders, projects, the diff).
+@MainActor @Observable
+public final class Machine: Identifiable {
+    public let remote: Remote
+    public let provider: Provider
+    public var state: LinkState = .idle
+    /// The folders the server there has chats in, newest first; nil until asked.
+    public var projects: [(path: String, chats: Int)]?
+    public nonisolated var id: String { remote.address }
+    @ObservationIgnored private var conn: SSHConnection?
+    @ObservationIgnored private var dialing: Task<SSHConnection, Error>?
+
+    public init(remote: Remote, provider: Provider) { self.remote = remote.machine; self.provider = provider }
+
+    public var name: String { remote.name }
+    var hostID: String { remote.port == 22 ? remote.bare : "[\(remote.bare)]:\(remote.port)" }
+
+    /// The connection, made again when it was lost.
+    public func connection() async throws -> SSHConnection {
+        if let c = conn, c.isActive { return c }
+        if let d = dialing { return try await d.value }
+        let r = remote
+        let key = KeyStore.key()
+        let task = Task.detached { try await SSHConnection.connect(host: r.bare, port: r.port, user: r.user.isEmpty ? "root" : r.user, key: key, keys: KnownHosts()) }
+        dialing = task
+        defer { dialing = nil }
+        do {
+            let c = try await task.value
+            conn = c
+            if case .newHost = state { state = .idle }
+            return c
+        } catch let SSHFailure.newHost(fp, key) {
+            state = .newHost(name: name, fingerprint: fp, key: key)
+            throw SSHFailure.newHost(fingerprint: fp, key: key)
+        }
+    }
+
+    /// Trusts the key the machine showed, from now on.
+    public func trust() {
+        guard case let .newHost(_, _, key) = state else { return }
+        KnownHosts.trust(hostID, key)
+        state = .idle
+    }
+
+    /// Runs `script` there with `args` and gives what it printed.
+    /// Answers scripts without a link (the demo).
+    public var canned: ((String) -> String)?
+
+    public func run(_ script: String, _ args: [String] = []) async throws -> String {
+        if let canned { return canned(script) }
+        let c = try await connection()
+        let raw = try await c.run(Script.command(script, args))
+        return Script.output(raw) ?? raw
+    }
+
+    /// Asks the server's machine which folders it has chats in.
+    public func loadProjects() async {
+        do {
+            projects = parseProjects(try await run(Script.projects))
+            if case .failed = state { state = .idle }
+        } catch let SSHFailure.newHost(fp, key) {
+            state = .newHost(name: name, fingerprint: fp, key: key)
+        } catch {
+            let why = trouble(String(describing: error), name)
+            state = .failed(why, lasting: lasting(why))
+        }
+    }
+
+    /// The folders in `path` there (the home folder for ""): where that is, and its folders.
+    public func folders(_ path: String) async throws -> (at: String, folders: [String]) {
+        let out = try await run(Script.folders, [path])
+        guard let f = parseFolders(out) else { throw SSHFailure.other(lastLine(out)) }
+        return f
+    }
+
+    public func drop() {
+        conn?.close()
+        conn = nil
+    }
+}
+
+/// A `send` line handed to the server and not yet echoed back, and how many messages its chat
+/// showed before it (app.blood's `Unsure`).
+struct Unsure { var chat: String; var line: String; var had: Int }
+
+/// One project on a machine as a window sees it (app.blood's `App`): its server's chats, kept
+/// by a `final --attach` link that is made again whenever it drops.
+@MainActor @Observable
+public final class Project: Identifiable {
+    public let machine: Machine
+    /// The folder on the machine.
+    public let path: String
+    public var chats: [Chat] = []
+    public var models: [Model] = []
+    public var state: LinkState = .idle
+    /// Whether the server has replayed its chats since the link was made.
+    public var ready = false
+    /// The chat on screen, so a turn finishing there is not unread.
+    public var watching: String?
+    /// Called when a turn ends live (not in a replay), for the notification.
+    @ObservationIgnored public var finished: ((Chat) -> Void)?
+    @ObservationIgnored var outbox: [String] = []
+    @ObservationIgnored var unsure: [Unsure] = []
+    /// Messages sent on the link before this one, not yet echoed: the replay says which arrived.
+    @ObservationIgnored var carried: [Unsure] = []
+    @ObservationIgnored var replaying = false
+    @ObservationIgnored var channel: SSHChannel?
+    @ObservationIgnored var loop: Task<Void, Never>?
+    @ObservationIgnored var fails = 0
+    @ObservationIgnored var kick: CheckedContinuation<Void, Never>?
+    @ObservationIgnored let seed: String
+    @ObservationIgnored var made = 0
+
+    public nonisolated var id: String { "\(machine.id)\(path)" }
+
+    public init(machine: Machine, path: String) {
+        self.machine = machine
+        self.path = path
+        seed = String(Int(Date().timeIntervalSince1970 * 1000))
+    }
+
+    public var address: String { machine.remote.at(path) }
+    public var name: String { path.split(separator: "/").last.map(String.init) ?? path }
+
+    /// The chats the list shows, newest first, and those put away.
+    public var listed: [Chat] { chats.filter { !$0.archived }.reversed() }
+    public var archived: [Chat] { chats.filter { $0.archived }.reversed() }
+
+    public func chat(_ id: String) -> Chat? { chats.first { $0.id == id } }
+
+    /// A new chat's id: unique to this device's run, as a window's are.
+    public func newID() -> String {
+        made += 1
+        return "\(seed)-\(made)"
+    }
+
+    // MARK: The link
+
+    public func start() {
+        guard loop == nil else { return }
+        loop = Task { [weak self] in await self?.run() }
+    }
+
+    public func stop() {
+        loop?.cancel()
+        loop = nil
+        channel?.close()
+        channel = nil
+        state = .idle
+    }
+
+    /// Connects again now, after a failure the person has dealt with (Try Again).
+    public func retry() {
+        fails = 0
+        if let k = kick { kick = nil; k.resume() } else if loop == nil { start() }
+    }
+
+    private func wait(_ seconds: Double) async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            kick = c
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(seconds))
+                guard let self, let k = self.kick else { return }
+                self.kick = nil
+                k.resume()
+            }
+        }
+    }
+
+    private func run() async {
+        while !Task.isCancelled {
+            var joined = false
+            var said = ""
+            do {
+                if case .failed = state {} else { state = .connecting("Connecting to \(machine.name)…") }
+                let conn = try await machine.connection()
+                let ch = try await conn.open("bash -ls")
+                channel = ch
+                ch.write(Script.attach)
+                var buf: [UInt8] = []
+                read: for await o in ch.output {
+                    guard case let .bytes(b) = o else { break read }
+                    buf += b
+                    for l in takeLines(&buf) {
+                        if joined {
+                            if l.hasPrefix("build\t") { settle() } else { receive(l) }
+                        } else if l == Script.attached {
+                            joined = true
+                            fails = 0
+                            state = .joined
+                            rejoin()
+                            ch.write("hello\t\(path)\nbuild\t0\n")
+                            flush()
+                        } else if l.hasPrefix(Script.need) {
+                            said = "Final is not on \(machine.name) (\(l.dropFirst(Script.need.count))): open a folder there once from Final on a Mac, which puts it there."
+                            break read
+                        } else if !l.trimmingCharacters(in: .whitespaces).isEmpty {
+                            said += l + "\n"
+                        }
+                    }
+                }
+                ch.close()
+                channel = nil
+                if !said.hasPrefix("Final is not on") { said = trouble(said.isEmpty ? "connection closed" : said, machine.name) }
+            } catch let SSHFailure.newHost(fp, _) {
+                state = .newHost(name: machine.name, fingerprint: fp, key: "")
+                if case let .newHost(_, _, key) = machine.state { state = .newHost(name: machine.name, fingerprint: fp, key: key) }
+                await wait(3600)
+                continue
+            } catch {
+                said = trouble(String(describing: error), machine.name)
+            }
+            channel = nil
+            if Task.isCancelled { break }
+            ready = ready && joined
+            if joined {
+                state = .connecting("Lost \(machine.name), connecting again…")
+                continue
+            }
+            fails += 1
+            let lasts = lasting(said)
+            state = .failed(said, lasting: lasts)
+            await wait(lasts ? 3600 : min(60, 5 * pow(2, Double(min(fails, 5) - 1))))
+        }
+    }
+
+    /// Writes what waits for the server, once it is joined.
+    func flush() {
+        guard state == .joined, let ch = channel, !outbox.isEmpty else { return }
+        let out = outbox
+        outbox = []
+        for line in out {
+            if line.hasPrefix("send\t") {
+                let id = fields(line, 3)[1]
+                let had = unsure.filter { $0.chat == id }.count + (chat(id)?.said ?? 0)
+                unsure.append(Unsure(chat: id, line: line, had: had))
+                // The images it names go first, for a server that cannot read this device's files.
+                for path in decodeAll(fields(line, 4).last ?? "").dropFirst() {
+                    if let data = FileManager.default.contents(atPath: path) {
+                        ch.write("image\t\((path as NSString).lastPathComponent)\t\(data.base64EncodedString())\n")
+                    }
+                }
+            }
+            ch.write(line)
+        }
+    }
+
+    /// Starts over on a new link, which replays every chat: what was not sent yet is kept.
+    func rejoin() {
+        carried = unsure
+        unsure = []
+        chats = []
+        replaying = true
+    }
+
+    /// The server has replayed its chats: a message it shows no sign of getting goes again.
+    func settle() {
+        replaying = false
+        ready = true
+        // Only what went on an earlier link: what was sent on this one is answered after the replay.
+        var again: [String] = []
+        for u in carried where (chat(u.chat)?.said ?? 0) <= u.had { again.append(u.line) }
+        carried = []
+        outbox = again + outbox
+        flush()
+    }
+
+    /// Applies one line from the server: a chat id, a tab, then a record.
+    public func receive(_ line: String) {
+        let f = fields(line, 2)
+        guard f.count == 2 else { return }
+        if f[0] == "models" {
+            let list = parseModels(f[1])
+            if !list.isEmpty { models = list }
+            return
+        }
+        if !replaying, f[1].hasPrefix("user\t") || f[1].hasPrefix("queued\t"), let k = unsure.firstIndex(where: { $0.chat == f[0] }) { unsure.remove(at: k) }
+        let now = Date()
+        if let i = chats.firstIndex(where: { $0.id == f[0] }) {
+            let was = chats[i].busy
+            chats[i].apply(record: f[1])
+            if lively(f[1]) && !replaying { chats[i].active = now }
+            chats[i].stamp(now)
+            if was && !chats[i].busy && !replaying {
+                if watching != chats[i].id { chats[i].unread = true }
+                finished?(chats[i])
+            }
+            return
+        }
+        var c = Chat(id: f[0], cwd: path)
+        c.apply(record: f[1])
+        if lively(f[1]) && !replaying { c.active = now }
+        chats.append(c)
+    }
+
+    // MARK: What the person does
+
+    /// Sends `text` (and the images at `images`) in chat `id`, made in `cwd` when new. While a
+    /// turn runs it goes at once too: the agent takes it in at its next step.
+    /// Takes what is sent instead of a server (the demo).
+    public var offline: ((_ id: String, _ text: String) -> Void)?
+
+    public func send(_ id: String, cwd: String? = nil, text: String, images: [String] = [], pick: String = "") {
+        guard !text.isEmpty || !images.isEmpty else { return }
+        defer { offline?(id, text) }
+        let place = cwd ?? chat(id)?.cwd ?? path
+        if chat(id) == nil {
+            var c = Chat(id: id, cwd: place)
+            c.pick = pick
+            chats.append(c)
+            if !pick.isEmpty { outbox.append(records("pick\t\(id)\t\(place)", [pick]) + "\n") }
+        }
+        outbox.append(records("send\t\(id)\t\(place)", [text] + images) + "\n")
+        if let i = chats.firstIndex(where: { $0.id == id }) {
+            if !chats[i].busy { chats[i].waiting = true }
+            chats[i].busy = true
+            if chats[i].since == nil { chats[i].since = Date() }
+        }
+        flush()
+    }
+
+    public func interrupt(_ id: String) {
+        guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].busy, !chats[i].stopping else { return }
+        outbox.append("stop\t\(id)\n")
+        chats[i].stopping = true
+        flush()
+    }
+
+    public func rename(_ id: String, _ name: String) {
+        let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, let i = chats.firstIndex(where: { $0.id == id }), t != chats[i].title else { return }
+        outbox.append(record("rename\t\(id)", t) + "\n")
+        chats[i].name = fitTitle(t)
+        flush()
+    }
+
+    public func archive(_ id: String) {
+        guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        outbox.append("archive\t\(id)\n")
+        chats[i].archived = true
+        flush()
+    }
+
+    public func unarchive(_ id: String) {
+        guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        outbox.append("unarchive\t\(id)\n")
+        chats[i].archived = false
+        flush()
+    }
+
+    /// Picks the model of a started chat: the next message sets it first.
+    public func pick(_ id: String, _ pick: String) {
+        guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].pick != pick else { return }
+        chats[i].pick = pick
+        outbox.append(records("pick\t\(id)\t\(chats[i].cwd)", [pick]) + "\n")
+        flush()
+    }
+
+    public func seen(_ id: String) {
+        if let i = chats.firstIndex(where: { $0.id == id }), chats[i].unread { chats[i].unread = false }
+    }
+
+    /// The models a chat may pick: once it has started, only its own agent's.
+    public func choices(for chat: Chat?) -> [Model] {
+        guard let c = chat, !c.items.isEmpty else { return models }
+        return models.filter { $0.agent == c.agent }
+    }
+}

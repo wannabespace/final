@@ -1,0 +1,503 @@
+import SwiftUI
+import FinalKit
+import CryptoKit
+
+/// One piece of the transcript as the screen shows it.
+enum Piece: Identifiable {
+    case user(Item)
+    case reply(Item)
+    case thought(Item)
+    case run([Item])
+    case notice(Item)
+    case error(Item)
+    case wake(Item)
+    case footer(turn: Int, reply: String, worked: String)
+
+    var id: String {
+        switch self {
+        case let .user(i), let .reply(i), let .thought(i), let .notice(i), let .error(i), let .wake(i): "\(i.id)"
+        case let .run(items): "run\(items[0].id)"
+        case let .footer(turn, _, _): "foot\(turn)"
+        }
+    }
+}
+
+/// The transcript as pieces: commands in a row (and the reasoning between them) are one run; a
+/// turn that ended gets its footer.
+func pieces(_ chat: Chat) -> [Piece] {
+    var out: [Piece] = []
+    var run: [Item] = []
+    var reply = "", turnMs = 0, turn = 0, open = false, worked = ""
+    func flushRun() { if !run.isEmpty { out.append(.run(run)); run = [] } }
+    func foot() {
+        if open && (!reply.isEmpty || !worked.isEmpty) { out.append(.footer(turn: turn, reply: reply, worked: worked)) }
+        reply = ""; turnMs = 0; open = false; worked = ""
+    }
+    for it in chat.items {
+        switch it.kind {
+        case .tool:
+            run.append(it); turnMs += it.ms
+            continue
+        case .thinking where !run.isEmpty:
+            run.append(it)
+            continue
+        default: break
+        }
+        flushRun()
+        switch it.kind {
+        case .user: foot(); turn += 1; open = true; out.append(.user(it))
+        case .assistant: reply = it.text; out.append(.reply(it))
+        case .thinking: out.append(.thought(it))
+        case .notice where it.text.hasPrefix("Worked for"): worked = it.text
+        case .notice: out.append(.notice(it))
+        case .error: out.append(.error(it))
+        case .wake: foot(); turn += 1; open = true; out.append(.wake(it))
+        case .tool: break
+        }
+    }
+    flushRun()
+    if !chat.busy { foot() }
+    return out
+}
+
+/// A chat: its transcript, the composer floating over its foot, the meter in the bar.
+struct ChatView: View {
+    let project: Project
+    let id: String
+    @Environment(AppModel.self) private var model
+    @State private var sheet: Sheet?
+    @State private var jobs: [Job] = []
+    @State private var atEnd = true
+    @Namespace private var space
+
+    enum Sheet: Identifiable {
+        case tool(Item), meter, changes, models, place
+        var id: String {
+            switch self {
+            case let .tool(i): "tool\(i.id)"
+            case .meter: "meter"
+            case .changes: "changes"
+            case .models: "models"
+            case .place: "place"
+            }
+        }
+    }
+
+    var chat: Chat? { project.chat(id) }
+
+    var body: some View {
+        let c = chat
+        Group {
+            if let c, !c.blank {
+                transcript(c)
+            } else {
+                EmptyChat(project: project, id: id, sheet: $sheet, space: space)
+            }
+        }
+        .background(Ink.body)
+        .navigationTitle(c?.blank == false ? c!.title : "New Chat")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text(c?.blank == false ? c!.title : "New Chat").font(Face.line.weight(.medium)).foregroundStyle(Ink.fg).lineLimit(1)
+                    Text(subtitle(c)).font(Face.micro).foregroundStyle(Ink.muted).lineLimit(1)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button("Changes", systemImage: "plusminus") { sheet = .changes }
+                    if let c, !c.blank {
+                        Button("Context", systemImage: "gauge.with.dots.needle.33percent") { sheet = .meter }
+                        Button("Rename", systemImage: "pencil") { rename = c.title; renaming = true }
+                        Button(c.archived ? "Unarchive" : "Archive", systemImage: "archivebox") { c.archived ? project.unarchive(id) : project.archive(id) }
+                    }
+                } label: { Image(systemName: "ellipsis") }
+                .accessibilityLabel("More")
+            }
+        }
+        .alert("Rename Chat", isPresented: $renaming) {
+            TextField("Title", text: $rename)
+            Button("Rename") { project.rename(id, rename) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(item: $sheet) { s in
+            switch s {
+            case let .tool(i): ToolSheet(item: i)
+            case .meter: MeterSheet(project: project, id: id) { text in
+                sheet = nil
+                let new = project.newID()
+                Kept.setDraft(project.address + "#" + new, Kept.Draft(text: text))
+                model.path.removeLast()
+                model.path.append(.chat(project.address, new))
+            }
+            case .changes: ChangesView(project: project, cwd: chat?.cwd ?? project.path)
+            case .models: ModelPicker(project: project, id: id)
+            case .place: PlacePicker(project: project, id: id)
+            }
+        }
+        .onAppear {
+            project.watching = id; project.seen(id)
+            if let s = Debug.pendingSheet {
+                Debug.pendingSheet = nil
+                Task { try? await Task.sleep(for: .milliseconds(600)); sheet = s == "models" ? .models : s == "place" ? .place : s == "changes" ? .changes : s == "meter" ? .meter : nil }
+            }
+        }
+        .onDisappear { if project.watching == id { project.watching = nil } }
+        .onChange(of: chat?.unread) { _, now in if now == true && model.active { project.seen(id) } }
+        .task(id: chat?.busy) { await loadJobs() }
+    }
+
+    @State private var renaming = false
+    @State private var rename = ""
+
+    private func subtitle(_ c: Chat?) -> String {
+        var parts = [project.name]
+        if let c, !c.branch.isEmpty { parts.append(c.branch) }
+        parts.append(project.machine.name)
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder private func transcript(_ c: Chat) -> some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.item) {
+                    ForEach(pieces(c)) { p in
+                        PieceView(piece: p, chat: c, project: project, open: { sheet = .tool($0) })
+                            .id(p.id)
+                    }
+                    if c.busy { Working(chat: c).id("working") }
+                    if !jobs.isEmpty { JobsCard(jobs: jobs) { stop($0) } }
+                    Color.clear.frame(height: 1).id("end")
+                        .onAppear { atEnd = true }.onDisappear { atEnd = false }
+                }
+                .padding(.horizontal, Space.column)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: c.items.count) { if atEnd { withAnimation(Motion.room) { reader.scrollTo("end", anchor: .bottom) } } }
+            .onChange(of: c.items.last?.text.count) { if atEnd { reader.scrollTo("end", anchor: .bottom) } }
+            .overlay(alignment: .bottomTrailing) {
+                if !atEnd {
+                    Button { withAnimation(Motion.room) { reader.scrollTo("end", anchor: .bottom) } } label: {
+                        Mark(symbol: "arrow.down", ink: Ink.fg, side: 40)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .padding(Space.column)
+                    .accessibilityLabel("Jump to the end")
+                    .appear()
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Composer(project: project, id: id, sheet: $sheet)
+                    .matchedGeometryEffect(id: "composer", in: space)
+            }
+        }
+    }
+
+    private func loadJobs() async {
+        guard let c = chat, !c.blank else { return }
+        if let out = try? await project.machine.run(Script.jobs, [c.id]) { jobs = leftRunning(out) }
+    }
+
+    private func stop(_ job: Job) {
+        Task {
+            _ = try? await project.machine.run(Script.kill, ["-\(job.group)"])
+            try? await Task.sleep(for: .milliseconds(300))
+            await loadJobs()
+        }
+    }
+}
+
+/// An empty chat: the sunrise, "Let's build" and the folder, and the composer under them; the
+/// first message sends the composer down to the foot.
+struct EmptyChat: View {
+    let project: Project
+    let id: String
+    @Binding var sheet: ChatView.Sheet?
+    var space: Namespace.ID
+    @State private var rise = 0.0
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                Spacer(minLength: 40)
+                Sunrise(rise: rise).frame(width: 260, height: 92)
+                Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
+                Text(project.name).font(Face.line).foregroundStyle(Ink.muted).padding(.top, -10)
+                Composer(project: project, id: id, sheet: $sheet, centered: true)
+                    .matchedGeometryEffect(id: "composer", in: space)
+                    .padding(.horizontal, -Space.column + 8)
+                    .padding(.top, 8)
+                LinkNote(state: project.state, machine: project.machine) { project.retry() }
+            }
+            .padding(.horizontal, Space.column)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .task {
+            guard !still else { rise = 1; return }
+            for k in 1...Motion.dawnSteps {
+                try? await Task.sleep(for: Motion.step)
+                rise = Double(k) / Double(Motion.dawnSteps)
+            }
+        }
+    }
+}
+
+struct PieceView: View {
+    var piece: Piece
+    var chat: Chat
+    var project: Project
+    var open: (Item) -> Void
+
+    var body: some View {
+        switch piece {
+        case let .user(i): UserBubble(item: i, project: project).land()
+        case let .reply(i): MarkdownView(text: i.text).padding(.vertical, 2)
+        case let .thought(i): ThoughtLine(item: i)
+        case let .run(items): RunView(items: items, open: open, folds: !(chat.busy && items.last?.id == chat.items.last?.id))
+        case let .notice(i): Text(i.text).font(Face.secondary).foregroundStyle(Ink.muted).frame(maxWidth: .infinity, alignment: .center)
+        case let .error(i): ErrorCard(item: i, chat: chat, project: project, last: i.id == chat.items.last?.id)
+        case let .wake(i):
+            HStack(spacing: 8) {
+                Image(systemName: "bell").font(.system(size: 12)).foregroundStyle(Ink.muted)
+                Text(i.text.isEmpty ? "The agent started this turn itself" : i.text).font(Face.secondary).foregroundStyle(Ink.muted)
+            }
+            .accessibilityElement(children: .combine)
+        case let .footer(_, reply, worked): Footer(reply: reply, worked: worked)
+        }
+    }
+}
+
+/// What the person sent: a bubble at the right, its images above it, held to make a context menu.
+struct UserBubble: View {
+    var item: Item
+    var project: Project
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            if !item.images.isEmpty {
+                HStack { ForEach(item.images, id: \.self) { RemoteImage(machine: project.machine, path: $0).frame(width: 88, height: 88).clipShape(Notched()) } }
+            }
+            if !item.text.isEmpty {
+                Text(item.text).font(Face.reply).foregroundStyle(Ink.fg)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(Notched().fill(Ink.bubble))
+                    .contextMenu { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text } }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 40)
+        .padding(.top, 8)
+    }
+}
+
+/// The model's reasoning: one muted line that opens into what it thought.
+struct ThoughtLine: View {
+    var item: Item
+    @State private var open = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { withAnimation(Motion.room) { open.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Text(item.done ? "Thought" : "Thinking").font(Face.line).foregroundStyle(Ink.muted)
+                    Mark(symbol: open ? "chevron.down" : "chevron.right")
+                }
+                .frame(minHeight: 28)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(open ? "Hides the reasoning" : "Shows the reasoning")
+            if open { MarkdownView(text: item.text, muted: true).padding(.leading, 12).appear() }
+        }
+    }
+}
+
+/// A run of commands: while it runs each shows; once over it folds into one line ("Ran 4
+/// commands · 1 error") that opens.
+struct RunView: View {
+    var items: [Item]
+    var open: (Item) -> Void
+    var folds: Bool
+    @State private var shown = false
+
+    var body: some View {
+        let tools = items.filter { $0.kind == .tool }
+        let failed = tools.filter(\.failed).count
+        VStack(alignment: .leading, spacing: 2) {
+            if folds && tools.count > 1 {
+                Button { withAnimation(Motion.room) { shown.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Text("Ran \(tools.count) commands").font(Face.line).foregroundStyle(Ink.muted)
+                        if failed > 0 { Text("· \(failed == 1 ? "1 error" : "\(failed) errors")").font(Face.line).foregroundStyle(Ink.destructive) }
+                        Mark(symbol: shown ? "chevron.down" : "chevron.right")
+                    }
+                    .frame(minHeight: 32)
+                }
+                .buttonStyle(.plain)
+            }
+            if !folds || tools.count <= 1 || shown {
+                ForEach(items) { it in
+                    if it.kind == .tool { ToolLine(item: it) { open(it) } } else { ThoughtLine(item: it) }
+                }
+                .padding(.leading, folds && tools.count > 1 ? 10 : 0)
+            }
+        }
+    }
+}
+
+/// A command: its plain label (or the agent's description of it) and its status; a tap opens the
+/// command and its output.
+struct ToolLine: View {
+    var item: Item
+    var tap: () -> Void
+    var body: some View {
+        Button(action: tap) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Group {
+                    if !item.done { Spinner() } else if item.failed { FailedMark() } else { Text("$").font(Face.command).foregroundStyle(Ink.faint) }
+                }
+                .frame(width: 14)
+                Text(label).font(Face.command).foregroundStyle(item.done ? Ink.muted : Ink.fg).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 4)
+                if item.done && item.ms >= 1000 { Text(duration(item.ms)).font(Face.micro.monospacedDigit()).foregroundStyle(Ink.faint) }
+                if item.failed && item.exit != 0 { Text("exit \(item.exit)").font(Face.micro.monospacedDigit()).foregroundStyle(Ink.destructive) }
+            }
+            .frame(minHeight: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(item.failed ? "Failed command" : item.done ? "Command" : "Running command"): \(label)")
+        .accessibilityHint("Shows the command and its output")
+    }
+
+    var label: String { !item.text.isEmpty ? item.text : commandLabel(item.detail) }
+}
+
+/// A command and what it printed, whole.
+struct ToolSheet: View {
+    var item: Item
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    SectionLabel(text: "Command")
+                    CodeBlock(lang: "sh", text: item.detail.isEmpty ? item.text : item.detail)
+                    SectionLabel(text: item.failed ? "Output · exit \(item.exit)" : "Output")
+                    if item.output.isEmpty { Text(item.done ? "No output" : "Running…").font(Face.secondary).foregroundStyle(Ink.muted) }
+                    else { CodeBlock(lang: "", text: item.output) }
+                }
+                .padding(Space.column)
+            }
+            .background(Ink.body)
+            .navigationTitle(item.text.isEmpty ? commandLabel(item.detail) : item.text)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+/// The foot of a turn: a copy of the reply, then how long it worked on a dotted rule.
+struct Footer: View {
+    var reply: String
+    var worked: String
+    var body: some View {
+        HStack(spacing: 6) {
+            if !reply.isEmpty { CopyButton(text: reply, label: "Copy the reply") }
+            Separator(label: worked.isEmpty ? nil : worked)
+        }
+        .padding(.top, -6)
+    }
+}
+
+/// The working line under a turn in progress: the spinner, what it does now and for how long.
+struct Working: View {
+    var chat: Chat
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { t in
+            HStack(spacing: 10) {
+                Spinner()
+                Text(chat.stopping ? "Stopping" : chat.waiting ? "Starting \(chat.agent.title)" : "Working").font(Face.line).foregroundStyle(Ink.muted)
+                if let s = chat.since { Text(duration(Int(t.date.timeIntervalSince(s) * 1000))).font(Face.line.monospacedDigit()).foregroundStyle(Ink.faint) }
+                Spacer()
+            }
+        }
+        .frame(minHeight: 28)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// An error that ended a turn: the cause in words, the raw text, and Retry; a sign-in problem
+/// says how to sign in on that machine.
+struct ErrorCard: View {
+    var item: Item
+    var chat: Chat
+    var project: Project
+    var last: Bool
+
+    var body: some View {
+        let signIn = needsSignIn(item.text + " " + item.detail)
+        AlertCard(title: signIn ? "\(chat.agent.title) is not signed in on \(project.machine.name)." : item.text, detail: signIn ? "Sign in there once: run \(chat.agent.command)\(chat.agent == .claude ? " and type /login" : " login") in a terminal on \(project.machine.name), then try again.\n\n" + item.detail : item.detail) {
+            if last, let text = chat.sentBack(1) {
+                Button("Retry") { project.send(chat.id, text: text) }.buttonStyle(.final(.outline, small: true))
+            }
+            CopyButton(text: item.text + "\n" + item.detail, label: "Copy the error")
+        }
+    }
+}
+
+func needsSignIn(_ s: String) -> Bool {
+    let l = s.lowercased()
+    return ["not logged in", "please run /login", "login required", "not signed in", "unauthorized", "401", "auth required", "codex login", "sign in"].contains { l.contains($0) }
+}
+
+/// What a chat's commands left running, each with Stop.
+struct JobsCard: View {
+    var jobs: [Job]
+    var stop: (Job) -> Void
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("LEFT RUNNING").font(Face.micro).foregroundStyle(Ink.muted).padding(.horizontal, 12).padding(.top, 10)
+                ForEach(jobs) { j in
+                    HStack {
+                        Text(shortCommand(j.command)).font(Face.command).foregroundStyle(Ink.fg).lineLimit(1)
+                        Text(duration(j.secs * 1000)).font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted)
+                        Spacer()
+                        Button("Stop") { stop(j) }.buttonStyle(.final(.destructive, small: true))
+                    }
+                    .padding(.horizontal, 12).frame(minHeight: 44)
+                }
+            }
+        }
+    }
+}
+
+/// An image the server keeps on its machine, fetched once over ssh and cached here.
+struct RemoteImage: View {
+    let machine: Machine
+    let path: String
+    @State private var image: UIImage?
+    var body: some View {
+        ZStack {
+            if let image { Image(uiImage: image).resizable().scaledToFill() } else { DitherBox(level: 0.25, ink: Ink.grain) }
+        }
+        .clipped()
+        .task {
+            if FileManager.default.fileExists(atPath: path), let i = UIImage(contentsOfFile: path) { image = i; return }
+            let cache = Kept.images.appendingPathComponent(SHA256.hash(data: Data((machine.id + path).utf8)).prefix(12).map { String(format: "%02x", $0) }.joined() + ".img")
+            if let i = UIImage(contentsOfFile: cache.path) { image = i; return }
+            guard let out = try? await machine.run(Script.image, [path]), let data = Data(base64Encoded: out.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+            try? data.write(to: cache)
+            image = UIImage(data: data)
+        }
+        .accessibilityLabel("Image")
+    }
+}

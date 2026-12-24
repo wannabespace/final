@@ -1,0 +1,180 @@
+import SwiftUI
+import FinalKit
+
+/// A machine with no link, seeded with chats, for trying Final without a server (App Review,
+/// screenshots, a first look). Sending in it plays a short canned turn.
+@MainActor
+enum Demo {
+    static let address = "ssh://demo@final.demo"
+    static let path = "/home/demo/final"
+
+    static func open(_ model: AppModel) {
+        let machine = model.machine(address)
+        machine.canned = canned
+        machine.projects = [(path, 4)]
+        let key = Remote(address: address)!.at(path)
+        let p = model.projects[key] ?? Project(machine: machine, path: path)
+        if model.projects[key] == nil {
+            model.projects[key] = p
+            p.models = [
+                Model(series: "claude-opus-4-5", name: "Claude Opus 4.5", about: "Most capable", levels: []),
+                Model(series: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", about: "Fast and capable"),
+                Model(series: "codex:gpt-5.2-codex", name: "GPT-5.2 Codex", about: "Codex", levels: ["low", "medium", "high"]),
+                Model(series: "grok:grok-code-fast", name: "Grok Code Fast", about: "Grok"),
+            ]
+            p.chats = chats()
+            p.state = .joined
+            p.ready = true
+            p.offline = { [weak p] id, text in
+                guard let p else { return }
+                Task { await reply(p, id, text) }
+            }
+        }
+        if !model.kept.contains(where: { $0.address == address }) {
+            model.kept.append(Kept.Machine(address: address, provider: .ssh, projects: [path]))
+        }
+    }
+
+    private static func claude(_ json: String) -> String { "claude\t" + json }
+
+    private static func chat(_ id: String, _ lines: [String], busy: Bool = false, ago: Double) -> Chat {
+        var c = Chat(id: id, cwd: path)
+        for l in lines { c.apply(record: l) }
+        c.active = Date().addingTimeInterval(-ago)
+        c.busy = busy
+        if busy { c.since = Date().addingTimeInterval(-74) }
+        return c
+    }
+
+    static func chats() -> [Chat] {
+        let tool = { (id: String, cmd: String, desc: String, out: String, err: Bool) -> [String] in [
+            claude(#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"\#(id)","name":"Bash","input":{"command":"\#(cmd)","description":"\#(desc)"}}]}}"#),
+            claude(#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"\#(id)","content":"\#(out)","is_error":\#(err)}]}}"#),
+        ] }
+        let done = claude(#"{"type":"result","subtype":"success","total_cost_usd":0.42,"duration_ms":134000,"model_usage_since_last_result":{"claude-opus-4-5":{"inputTokens":1200,"cacheReadInputTokens":38000,"cacheCreationInputTokens":4000,"outputTokens":2100,"costUSD":0.42,"contextWindow":200000}}}"#)
+        let a = chat("demo-1", [
+            record("pick", "claude-opus-4-5"),
+            record("user", "Why does the login test fail on CI but not locally?"),
+            claude(#"{"type":"system","subtype":"init","model":"claude-opus-4-5","session_id":"s1"}"#),
+            claude(#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"CI runs in UTC; the test builds a date at local midnight."}]}}"#),
+        ] + tool("t1", "npm test -- login", "Run the login tests", "FAIL test/login.test.ts\\n  expired session\\n    expected 401, got 200\\nexit 1", true)
+          + tool("t2", "grep -rn \\\"setHours\\\" src/session.ts", "", "42:  end.setHours(24, 0, 0, 0)", false)
+          + tool("t3", "TZ=UTC npm test -- login", "Run them in UTC as CI does", "FAIL expired session", true)
+          + tool("t4", "npm test -- login", "", "PASS test/login.test.ts (12 tests)", false) + [
+            claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"The session's expiry is computed at **local midnight** (`setHours(24, 0, 0, 0)` in `src/session.ts`), so on CI, which runs in UTC, a session made late in the day expires early.\n\nI changed it to `setUTCHours`:\n\n```ts\nend.setUTCHours(24, 0, 0, 0)\n```\n\n| Where | Before | After |\n|---|---|---|\n| Local (UTC+2) | pass | pass |\n| CI (UTC) | **fail** | pass |\n\nAll 12 login tests pass both ways."}]}}"#),
+            done,
+        ], ago: 300)
+        let b = chat("demo-2", [
+            record("pick", "codex:gpt-5.2-codex@high"),
+            record("user", "Add a dark mode toggle to the settings page"),
+            claude(#"{"type":"system","subtype":"init","model":"gpt-5.2-codex","session_id":"s2"}"#),
+        ] + tool("t5", "ls src/settings", "", "Page.tsx\\nTheme.ts", false) + [
+            claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"Reading the settings page and the theme store first."}]}}"#),
+            claude(#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t6","name":"Bash","input":{"command":"sed -n 1,80p src/settings/Page.tsx","description":"Read the settings page"}}]}}"#),
+        ], busy: true, ago: 10)
+        var c = chat("demo-3", [
+            record("pick", "claude-sonnet-4-5"),
+            record("user", "Deploy the preview branch"),
+            records("fail", ["Claude Code is not signed in on this machine", "Invalid API key · Please run /login"]),
+        ], ago: 3600)
+        c.unread = false
+        var d = chat("demo-4", [
+            record("user", "Summarise what changed in the API this week"),
+            claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"Three endpoints changed: `/v2/users` gained paging, `/v2/orders` lost the `legacy` field, and `/v2/auth/refresh` now rotates tokens."}]}}"#),
+            done,
+        ], ago: 86400 * 2)
+        d.unread = true
+        var e = chat("demo-5", [record("user", "Tidy up the old migration scripts"), record("archive", "yes")], ago: 86400 * 9)
+        e.archived = true
+        return [e, d, c, b, a]
+    }
+
+    private static func canned(_ script: String) -> String {
+        if script == Script.diff {
+            return "diff --git a/src/session.ts b/src/session.ts\nindex 1..2 100644\n--- a/src/session.ts\n+++ b/src/session.ts\n@@ -40,5 +40,5 @@ export function expiry(now: Date) {\n   const end = new Date(now)\n-  end.setHours(24, 0, 0, 0)\n+  end.setUTCHours(24, 0, 0, 0)\n   return end\n }\n" + Script.untracked
+        }
+        if script == Script.scan { return "branch\tmain\nhere\t1\t0\t1 file changed\ntop\nborn\nhead\tmain\ntree\t\(path)\tmain\t0\t\ntree\t\(path)/.worktrees/dark-mode\tfinal/dark-mode\t0\t\n" }
+        if script == Script.files { return "src/session.ts\nsrc/settings/Page.tsx\nsrc/settings/Theme.ts\ntest/login.test.ts\npackage.json\nREADME.md\n" }
+        if script == Script.jobs { return "" }
+        if script == Script.folders { return "\(path)\nsrc/\ntest/\n" }
+        return ""
+    }
+
+    /// A canned turn: the message lands, a command runs, the reply streams in.
+    private static func reply(_ p: Project, _ id: String, _ text: String) async {
+        func say(_ r: String) { p.receive(id + "\t" + r) }
+        try? await Task.sleep(for: .milliseconds(400))
+        say(record("user", text))
+        say(claude(#"{"type":"system","subtype":"init","model":"claude-opus-4-5","session_id":"d"}"#))
+        try? await Task.sleep(for: .milliseconds(600))
+        say(claude(#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"x1","name":"Bash","input":{"command":"git status --short","description":"See what changed"}}]}}"#))
+        try? await Task.sleep(for: .milliseconds(900))
+        say(claude(#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"x1","content":" M src/session.ts","is_error":false}]}}"#))
+        let words = "This is the demo: on your own machine the agent would work on this now. One file has changed, src/session.ts; open Changes from the menu to see its diff.".split(separator: " ")
+        say(claude(#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}"#))
+        for w in words {
+            try? await Task.sleep(for: .milliseconds(60))
+            say(claude(#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"text":"\#(w) "}}}"#))
+        }
+        say(claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"\#(words.joined(separator: " "))"}]}}"#))
+        say(claude(#"{"type":"result","subtype":"success","total_cost_usd":0.03,"duration_ms":3200,"model_usage_since_last_result":{"claude-opus-4-5":{"inputTokens":300,"cacheReadInputTokens":12000,"cacheCreationInputTokens":0,"outputTokens":120,"costUSD":0.03,"contextWindow":200000}}}"#))
+    }
+}
+
+/// Launch arguments and the final:// link, to open screens with seeded state (as the Mac app's
+/// inject file): -demo YES, -open <address>, -chat <id>, -sheet models|place|changes|meter, -hello NO.
+@MainActor
+enum Debug {
+    static func launch(_ model: AppModel) {
+        let d = UserDefaults.standard
+        if d.string(forKey: "hello") == "NO" { model.hello = false }
+        if d.bool(forKey: "demo") {
+            Demo.open(model)
+            model.path = [.machine(Remote(address: Demo.address)!.machine.address), .project(Remote(address: Demo.address)!.at(Demo.path))]
+        }
+        if let a = d.string(forKey: "open"), let key = model.add(a, provider: .ssh) {
+            model.path = [.machine(key)]
+            if let r = Remote(address: a), !r.path.isEmpty { model.path.append(.project(r.address)) }
+        }
+        if let c = d.string(forKey: "chat"), case let .project(a)? = model.path.last {
+            model.path.append(.chat(a, c))
+            if let p = d.string(forKey: "pick") { model.picks[a + "#" + c] = p }
+        }
+        if let s = d.string(forKey: "sheet") { pendingSheet = s }
+    }
+
+    static var pendingSheet: String?
+    /// -send <text>: sends it once in the chat opened with -chat, when the link is up.
+    static var pendingSend = UserDefaults.standard.string(forKey: "send")
+
+    /// -trust YES (debug builds): trusts a new machine's key without the tap, for a scripted run.
+    static func trustOnce(_ m: Machine, _ retry: @escaping () -> Void) -> Bool {
+        #if DEBUG
+        guard UserDefaults.standard.bool(forKey: "trust") else { return false }
+        Task { @MainActor in m.trust(); retry() }
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// final://demo, final://open?address=<address>&chat=<id>
+    static func open(_ url: URL, _ model: AppModel) {
+        guard url.scheme == "final" else { return }
+        let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let v = { (k: String) in q.first { $0.name == k }?.value }
+        switch url.host() {
+        case "demo":
+            Demo.open(model)
+            model.path = [.machine(Remote(address: Demo.address)!.machine.address), .project(Remote(address: Demo.address)!.at(Demo.path))]
+        case "open":
+            guard let a = v("address"), let key = model.add(a, provider: .ssh) else { return }
+            model.path = [.machine(key)]
+            if let r = Remote(address: a), !r.path.isEmpty {
+                model.path.append(.project(r.address))
+                if let c = v("chat") { model.path.append(.chat(r.address, c)) }
+            }
+        default: break
+        }
+    }
+}

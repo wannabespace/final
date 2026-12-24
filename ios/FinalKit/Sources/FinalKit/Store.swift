@@ -1,0 +1,111 @@
+import Foundation
+import CryptoKit
+import Security
+
+/// The device's own ssh key, made on first use and kept in the Keychain, never leaving this
+/// device: only its public half is shown, to add to a machine's authorized_keys.
+public enum KeyStore {
+    static let service = "dev.final.ssh"
+    static let account = "ed25519"
+
+    public static func key() -> Curve25519.Signing.PrivateKey {
+        #if DEBUG
+        // The simulator may be handed a key file of the Mac it runs on (README: testing).
+        if let path = ProcessInfo.processInfo.environment["FINAL_KEY_FILE"] ?? UserDefaults.standard.string(forKey: "FinalKeyFile"),
+           let pem = try? String(contentsOfFile: path, encoding: .utf8), let k = DeviceKey.fromOpenSSH(pem) { return k }
+        #endif
+        if let raw = read(), let k = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) { return k }
+        let k = DeviceKey.make()
+        save(k.rawRepresentation)
+        return k
+    }
+
+    public static func publicLine() -> String { DeviceKey.authorizedLine(key(), comment: "final@iphone") }
+
+    private static func read() -> Data? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account, kSecReturnData as String: true]
+        var out: CFTypeRef?
+        return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
+    }
+
+    private static func save(_ data: Data) {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account,
+                                kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        SecItemDelete(q as CFDictionary)
+        SecItemAdd(q as CFDictionary, nil)
+    }
+}
+
+/// Machines' keys as this device first trusted them.
+public struct KnownHosts: HostKeys {
+    public init() {}
+    public func known(_ host: String) -> String? { (UserDefaults.standard.dictionary(forKey: "knownHosts") as? [String: String])?[host] }
+    public static func trust(_ host: String, _ key: String) {
+        var all = (UserDefaults.standard.dictionary(forKey: "knownHosts") as? [String: String]) ?? [:]
+        all[host] = key
+        UserDefaults.standard.set(all, forKey: "knownHosts")
+    }
+    public static func forget(_ host: String) {
+        var all = (UserDefaults.standard.dictionary(forKey: "knownHosts") as? [String: String]) ?? [:]
+        all[host] = nil
+        UserDefaults.standard.set(all, forKey: "knownHosts")
+    }
+}
+
+/// What the app keeps on the device: the machines used before, the projects opened on each, the
+/// recent model picks, and each chat's draft.
+public enum Kept {
+    public struct Machine: Codable, Equatable, Sendable, Identifiable {
+        public var address: String
+        public var provider: Provider
+        public var projects: [String] = []
+        public var id: String { address }
+        public init(address: String, provider: Provider, projects: [String] = []) { self.address = address; self.provider = provider; self.projects = projects }
+        public var remote: Remote { Remote(address: address) ?? Remote(host: address) }
+    }
+
+    public struct Draft: Codable, Equatable, Sendable {
+        public var text = ""
+        public var images: [String] = []
+        public var pastes: [String] = []
+        public init(text: String = "", images: [String] = [], pastes: [String] = []) { self.text = text; self.images = images; self.pastes = pastes }
+        public var isEmpty: Bool { text.isEmpty && images.isEmpty && pastes.isEmpty }
+    }
+
+    static func load<T: Decodable>(_ key: String, _ fallback: T) -> T {
+        guard let d = UserDefaults.standard.data(forKey: key), let v = try? JSONDecoder().decode(T.self, from: d) else { return fallback }
+        return v
+    }
+
+    static func save<T: Encodable>(_ key: String, _ value: T) {
+        if let d = try? JSONEncoder().encode(value) { UserDefaults.standard.set(d, forKey: key) }
+    }
+
+    public static var machines: [Machine] {
+        get { load("machines", []) }
+        set { save("machines", newValue) }
+    }
+
+    /// The last four model picks, newest first.
+    public static var recentModels: [String] {
+        get { load("recentModels", []) }
+        set { save("recentModels", Array(newValue.prefix(4))) }
+    }
+
+    public static var lastModel: String {
+        get { UserDefaults.standard.string(forKey: "lastModel") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "lastModel") }
+    }
+
+    public static func draft(_ key: String) -> Draft { load("draft." + key, Draft()) }
+    public static func setDraft(_ key: String, _ d: Draft) {
+        if d.isEmpty { UserDefaults.standard.removeObject(forKey: "draft." + key) } else { save("draft." + key, d) }
+    }
+
+    /// Where pasted and picked images wait before they are sent, and those fetched from a machine.
+    public static var images: URL {
+        let u = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("images", isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+}
