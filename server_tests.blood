@@ -1,0 +1,86 @@
+namespace final
+
+/// A server with one bot, `b`, as a window made it.
+priv fn bot_server() -> Server {
+    let s = Server {}
+    s.chats.push(Chat.new("b", "/w"))
+    s.logs.push([])
+    s.chats[0].bot = "Pip"
+    s.chats[0].pick = "haiku"
+    s
+}
+
+/// The Claude Code line ending a turn that used `tokens`.
+priv fn done_json(tokens: u64) -> str {
+    "claude\t{\"type\":\"result\",\"duration_ms\":2000,\"total_cost_usd\":0.01,\"model_usage_since_last_result\":{\"m\":{\"inputTokens\":$tokens,\"costUSD\":0.01}}}"
+}
+
+test "a spawned chat knows its parent, works where it was told, on the parent's model" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        s.start_kid("k1", "/w.worktrees/a", "b", "", "write a.txt")
+        let k = s.index("k1") ?? 0
+        assert k == 1 && s.chats[k].parent == "b" && s.chats[k].cwd == "/w.worktrees/a" && s.chats[k].pick == "haiku" && s.chats[k].busy
+        assert s.logs[k][0] == record("parent", "b") && s.chats[k].outbox.len() == 1
+        // Another model when one is named.
+        s.start_kid("k2", "/w", "b", "sonnet", "write b.txt")
+        assert s.chats[2].pick == "sonnet" && s.working_kids("b") == 2
+    }
+}
+
+test "spawning stops at the most working at once, and an unknown model says which there are" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        for i in 0..KIDS_MAX { s.start_kid("k$i", "/w", "b", "", "task") }
+        assert s.refusal("b", "").contains("$KIDS_MAX agents of yours are working")
+        assert s.refusal("other", "") == ""
+        s.catalog = [Model { series: "haiku", name: "Haiku 4.5", about: "" }, Model { series: "opus", name: "Opus 5.5", about: "" }]
+        assert s.refusal("other", "opus@high") == "" && s.refusal("other", "gpt").contains("The models: haiku, opus")
+    }
+}
+
+test "a child that ends wakes its idle parent with what it said, and the meter counts it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        s.start_kid("k1", "/w", "b", "", "write a.txt")
+        s.record(1, "claude\t{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Wrote a.txt.\"}]}}")
+        s.record(1, done_json(3000))
+        assert !s.chats[1].busy && s.chats[0].busy && s.chats[0].told.is_empty()
+        let n = s.chats[0].items.len()
+        assert s.chats[0].items[n - 1].kind == Kind.Wake && s.chats[0].items[n - 1].text == "Write a.txt ended"
+        let sent = s.chats[0].outbox[s.chats[0].outbox.len() - 1]
+        assert sent.contains("[final] Agent k1 (Write a.txt) ended: done.\\nWrote a.txt.")
+        assert s.spent(0).tokens == 3000 && s.spent(0).turns == 1
+    }
+}
+
+test "children that end during the parent's turn are told together when it ends, unless it read them" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        s.record(0, s.chats[0].ask("split it", [], []))
+        s.start_kid("k1", "/w", "b", "", "one")
+        s.start_kid("k2", "/w", "b", "", "two")
+        s.start_kid("k3", "/w", "b", "", "three")
+        s.record(1, done_json(10))
+        s.record(2, done_json(10))
+        s.record(3, done_json(10))
+        assert s.chats[0].told == ["k1", "k2", "k3"]
+        // `final wait` reported k3 to the bot.
+        let kept: Vec<str> = []
+        for x in s.chats[0].told { if x != "k3" { kept.push(x.clone()) } }
+        s.chats[0].told = kept
+        s.record(0, done_json(10))
+        let n = s.chats[0].items.len()
+        assert s.chats[0].busy && s.chats[0].items[n - 1].text == "2 agents ended: One, Two"
+    }
+}
+
+test "a window shows its folder's chats, every bot, and what a bot started anywhere" {
+    let s = bot_server()
+    s.chats[0].cwd = "/elsewhere"
+    s.chats.push(Chat.new("k", "/tmp/x"))
+    s.chats[1].parent = "b"
+    s.chats.push(Chat.new("plain", "/tmp/y"))
+    s.chats.push(Chat.new("mine", "/w.worktrees/t"))
+    assert s.shown(0, "/w") && s.shown(1, "/w") && !s.shown(2, "/w") && s.shown(3, "/w")
+}
