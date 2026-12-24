@@ -35,6 +35,12 @@ pub enum Msg {
     Archive { ix: u64 },
     /// The chat list's Archived section: opens or closes, and brings a chat back.
     ToggleArchived,
+    /// The chat list's grouping and order: opens or closes the list that picks them, and picks.
+    Arrange,
+    GroupBy { by: GroupBy },
+    SortBy { by: SortBy },
+    /// Shows or hides a part of the rows' second line: 0 the model, 1 the time, 2 a worktree's.
+    ToggleShow { part: u64 },
     Unarchive { ix: u64 },
     /// A chat's title edited in its row: starts (a double click, the row's menu), what is typed,
     /// and its end, kept (Enter, a click elsewhere) or not (Escape).
@@ -66,13 +72,15 @@ pub enum Msg {
     Look { place: str },
     Provider { key: str },
     LookBack,
+    /// Takes a machine used before off the machine list, and its folders off the recent ones.
+    Forget { place: str },
     /// Typing over the machine list, and Enter there: the highlighted row (the first left).
     TypePlace { text: str },
     EnterPlace,
     /// Connects to the project's machine again without waiting.
     Rejoin,
     /// Opens a machine in Terminal, to sign Claude Code in there with `login`; "" signs in to Boat.
-    Terminal { place: str, login: bool },
+    Terminal { place: str, login: str },
     /// Opens or closes the composer's model list.
     ToggleModels,
     /// Over the model list: typing narrows it, Up / Down move its highlight, Tab / Shift-Tab step
@@ -141,7 +149,9 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     // Taking a row with Enter sends its own message, which closes the list.
     let listing = msg is Msg.MenuStep { .. } | Msg.MenuTake
     if !listing && !(msg is Msg.TogglePlaces | Msg.FindPlace { .. }) { a.placing = false }
-    if !listing && !(msg is Msg.ToggleProjects | Msg.Look { .. } | Msg.Provider { .. } | Msg.LookBack | Msg.TypePlace { .. } | Msg.EnterPlace) { a.choosing = false }
+    if !listing && !(msg is Msg.ToggleProjects | Msg.Look { .. } | Msg.Provider { .. } | Msg.LookBack | Msg.Forget { .. } | Msg.TypePlace { .. } | Msg.EnterPlace) { a.choosing = false }
+    // The arrangement stays open while it is picked from, so each pick is seen in the list.
+    if !listing && !(msg is Msg.Arrange | Msg.GroupBy { .. } | Msg.SortBy { .. } | Msg.ToggleShow { .. }) { a.arranging = false }
     if !(msg is Msg.ToggleContext) { a.weighing = false }
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.CloseModels { a.peek = .None }
     // Stepping through what was sent starts over from any other chat, or once it is sent.
@@ -186,6 +196,15 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.ShowPaste { ix } => a.peek = if a.peek == .Some(ix) { .None } else { .Some(ix) },
         Msg.Archive { ix } => a.archive(ix),
         Msg.ToggleArchived => a.show_archived = !a.show_archived,
+        Msg.Arrange => {
+            a.arranging = !a.arranging
+            // The highlight starts on the grouping picked.
+            a.menu_ix = match a.group_by { GroupBy.Date => 0, GroupBy.Model => 1, GroupBy.Nothing => 2 }
+            if !a.arranging { cmds.focus(draft_id()) }
+        }
+        Msg.GroupBy { by } => a.group_by = by,
+        Msg.SortBy { by } => a.sort_by = by,
+        Msg.ToggleShow { part } => a.toggle_show(part),
         Msg.Unarchive { ix } => a.unarchive(ix),
         Msg.Rename { ix } => {
             a.sidebar_open = true
@@ -233,6 +252,12 @@ priv fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             look_at(mut a, "", mut cmds)
             a.machines.provider = key
             a.menu_ix = a.machines.start()
+        }
+        Msg.Forget { place } => {
+            a.projects = forget_machine(a.projects, place)
+            a.projects_changed = true
+            a.machines.sites.retain(|s| s.place != place)
+            if a.menu_ix >= menu_len(a) { a.menu_ix = if menu_len(a) > 0 { menu_len(a) - 1 } else { 0 } }
         }
         Msg.LookBack => if back_msg(a) is .Some(m) { cmds.send(m) } else {
             a.choosing = false
@@ -671,6 +696,17 @@ priv fn model_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?
 /// Where the model list's recent picks are kept, one a line, newest first.
 priv fn recent_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/models" }
 
+/// How the chat list groups and sorts its chats (`App.arrangement`).
+priv fn list_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/list" }
+
+/// The local clock's offset east of UTC at `now` (wall ns), in seconds; 0 when the zone is unknown.
+priv fn local_zone(now: i64) -> i64 needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: now }
+    let l = try { std.time.local(t)? } catch { std.sys.IoError { .. } => return 0 }
+    let u = std.time.utc(t)
+    (std.time.days_from_civil(l.date) - std.time.days_from_civil(u.date)) * 86400 + (l.time.hour.to_i64() - u.time.hour.to_i64()) * 3600 + (l.time.minute.to_i64() - u.time.minute.to_i64()) * 60
+}
+
 /// Where the recent folders are kept, one a line, newest first.
 priv fn projects_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/projects" }
 
@@ -688,6 +724,11 @@ priv fn load_projects() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
 /// Puts the window's folder first in the recent folders and saves them; best-effort.
 priv fn note_project(mut a: App) needs { std.sys.Host } {
     a.projects = remember_project(a.projects, a.cwd)
+    save_projects(a)
+}
+
+/// Saves the recent folders; best-effort.
+priv fn save_projects(a: App) needs { std.sys.Host } {
     try { std.sys.write_text(projects_file(), "${std.text.join(a.projects, "\n")}\n")? } catch { std.sys.IoError { .. } => return }
 }
 
@@ -793,7 +834,7 @@ priv fn open_terminal(mut a: App, place: str) needs { std.sys.Host } {
     let home = std.sys.Env.var("HOME") ?? ""
     let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
     // A folder of this Mac opens with the server's last words, for why it does not start.
-    let script = if remote_of(place) is .Some(r) { terminal_script(home, path, r, a.signing_in) } else if place.is_empty() { login_script(home, path, provider_named(a.machines.provider)) } else { "#!/bin/sh\ncd ${quoted(place)}\ntail -n 20 \"$$HOME/.final/server.log\"\nexec \"$${SHELL:-/bin/zsh}\" -l\n" }
+    let script = if remote_of(place) is .Some(r) { terminal_script(home, path, r, a.signing_in) } else if place.is_empty() { login_script(home, path, a.signing_in) } else { "#!/bin/sh\ncd ${quoted(place)}\ntail -n 20 \"$$HOME/.final/server.log\"\nexec \"$${SHELL:-/bin/zsh}\" -l\n" }
     let file = "$home/.final/machine.command"
     try { std.sys.write_text(file, script)? } catch { std.sys.IoError { .. } => return }
     let err = ""
@@ -939,13 +980,13 @@ priv struct Link {
     log_at: u64 = 0,
 }
 
-/// The builds of Final this app can put on another machine: Linux ones from `servers` beside the
-/// executable, and the app itself for another Mac.
+/// The builds of Final this app can put on another machine: Linux ones from `servers` in the
+/// app's files (`resources_dir`), and the app itself for another Mac.
 priv fn builds() -> Vec<Build> needs { std.sys.Host } {
     let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return [] }
-    let dir = exe[0..(exe.rfind("/") ?? 0)].clone()
+    let dir = resources_dir()
     let out: Vec<Build> = []
-    for (system, file) in [("Linux aarch64", "$dir/servers/final-linux-arm64"), ("Linux x86_64", "$dir/servers/final-linux-x86_64"), ("Darwin arm64", exe.clone())] {
+    for (system, file) in [("Linux aarch64", "${dir}servers/final-linux-arm64"), ("Linux x86_64", "${dir}servers/final-linux-x86_64"), ("Darwin arm64", exe.clone())] {
         let st = try { std.sys.Fs.stat(file)? } catch { std.sys.IoError { .. } => continue }
         out.push(Build { system: system.clone(), file: file.clone(), id: (st.modified.ns / 1000000000).to_u64() })
     }
@@ -1061,7 +1102,7 @@ priv fn exchange_far(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: 
         (far.remove(0) ?? return true).abort()
         if again { l.retry = 0 } else {
             a.far_failed = !l.joined && !l.said.is_empty()
-            a.far = if !a.far_failed { "Lost ${r.name()}, connecting again…" } else { trouble(l.said, r.name()) }
+            a.far = if !a.far_failed { "Lost ${r.name()}, connecting again…" } else if lasting(l.said) { trouble(l.said, r.name()) } else { "${trouble(l.said, r.name())} Trying again…" }
             l.need = ""
             l.installed = false
             // A link that held is tried again at once; one that keeps failing less and less often,
@@ -1411,9 +1452,16 @@ priv fn chat_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> Optio
     hit
 }
 
+/// Wall time `at` as `exact_time` says it on this Mac's clock, `now` naming today.
+priv fn local_time(at: i64, now: i64) -> str needs { std.sys.Clock } {
+    let when = try { std.time.local(std.time.Timestamp { ns: at })? } catch { std.sys.IoError { .. } => std.time.utc(std.time.Timestamp { ns: at }) }
+    let today = try { std.time.local(std.time.Timestamp { ns: now })? } catch { std.sys.IoError { .. } => std.time.utc(std.time.Timestamp { ns: now }) }
+    exact_time(when, today.date)
+}
+
 /// A right click: over a chat in the list, a native menu to rename or archive it (an archived
 /// one's to bring it back).
-priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost, Menu } {
+priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost, Menu, std.sys.Clock } {
     let titles: Vec<str> = []
     let chat = chat_at(mut r, a, x, y)
     if chat is .Some(i) {
@@ -1421,6 +1469,13 @@ priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32)
         else if !a.chats[i].items.is_empty() {
             titles.push("Rename\tpencil")
             titles.push("Archive\tarchivebox")
+        }
+        // When it was, to the minute, under what can be done with it, as lines that do nothing.
+        let c = a.chats[i]
+        if c.active > 0 && !c.items.is_empty() {
+            titles.push("-")
+            titles.push("Last active ${local_time(c.active, a.now)}\tclock\toff")
+            titles.push("Started ${local_time(c.begun(a.now), a.now)}\tcalendar\toff")
         }
     } else if !a.sel.empty() && a.sel.focused {
         // Over a selection: what ⌘C and ⇧⌘C do, which the window does as if they were pressed.
@@ -1437,7 +1492,7 @@ priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32)
     let .Some(i) = chat else { return }
     if k < 0 || k.to_u64() >= titles.len() { return }
     let picked = titles[k.to_u64()]
-    let msg = if picked.starts_with("Archive") { Msg.Archive { ix: i } } else if picked.starts_with("Rename") { Msg.Rename { ix: i } } else { Msg.Unarchive { ix: i } }
+    let msg = if picked.starts_with("Archive") { Msg.Archive { ix: i } } else if picked.starts_with("Rename") { Msg.Rename { ix: i } } else if picked.starts_with("Unarchive") { Msg.Unarchive { ix: i } } else { return }
     let _ = r.send(mut a, Win.Main, msg, update)
 }
 
@@ -1597,6 +1652,13 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let saved_pick = a.last_pick.clone()
     for line in text_or_none(recent_file()).lines() { if !line.trim().is_empty() && a.recent.len() < RECENT_MODELS { a.recent.push(line.trim()) } }
     let saved_recent = a.recent.clone()
+    a.arrange(read_line(list_file()) ?? "")
+    let saved_list = a.arrangement()
+    // The chat list's days are the local clock's: a day that turns while the window stays open
+    // moves its chats on (Today to Yesterday) with one frame, and none while it does not.
+    a.zone = local_zone(std.time.wall_ns())
+    let zoned = std.time.wall_ns()
+    let today = day_of(zoned, a.zone)
     // Drafts come back as their chats do.
     a.drafts = parse_drafts(text_or_none(drafts_path()))
     a.restore_draft(a.current)
@@ -1689,6 +1751,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if sync_look(mut a, mut looking, mut heard) { r.invalidate(Win.Main) }
         if a.terminal is .Some(place) { open_terminal(mut a, place) }
         a.terminal = .None
+        if a.projects_changed { save_projects(a) }
+        a.projects_changed = false
         if a.open is .Some(path) { open_detached(held_image(path)) }
         a.open = .None
         if a.url is .Some(href) {
@@ -1776,6 +1840,18 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if a.recent != saved_recent {
             saved_recent = a.recent.clone()
             let _ = try { std.sys.write_text(recent_file(), "${std.text.join(saved_recent, "\n")}\n")?; true } catch { std.sys.IoError { .. } => false }
+        }
+        if a.arrangement() != saved_list {
+            saved_list = a.arrangement()
+            let _ = try { std.sys.write_text(list_file(), "$saved_list\n")?; true } catch { std.sys.IoError { .. } => false }
+        }
+        if now - zoned > 60000000000 {
+            zoned = now
+            a.zone = local_zone(now)
+        }
+        if day_of(now, a.zone) != today {
+            today = day_of(now, a.zone)
+            r.invalidate(Win.Main)
         }
         if a.worktree != saved_tree {
             saved_tree = a.worktree
@@ -1997,6 +2073,13 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line == "menustep down" { Msg.MenuStep { up: false } }
             else if line == "menutake" { Msg.MenuTake }
             else if line == "projects" { Msg.ToggleProjects }
+            else if line == "arrange" { Msg.Arrange }
+            else if line == "groupby date" { Msg.GroupBy { by: GroupBy.Date } }
+            else if line == "groupby model" { Msg.GroupBy { by: GroupBy.Model } }
+            else if line == "groupby none" { Msg.GroupBy { by: GroupBy.Nothing } }
+            else if line == "sortby active" { Msg.SortBy { by: SortBy.Active } }
+            else if line == "sortby created" { Msg.SortBy { by: SortBy.Created } }
+            else if line.starts_with("show ") { Msg.ToggleShow { part: if line == "show model" { 0 } else if line == "show time" { 1 } else { 2 } } }
             else if line == "look" { Msg.Look { place: "" } }
             else if line.starts_with("look ") { Msg.Look { place: line[5..line.len()].clone() } }
             else if line.starts_with("type ") { Msg.TypePlace { text: line[5..line.len()].clone() } }
@@ -2004,6 +2087,7 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line == "enter" { Msg.EnterPlace }
             else if line.starts_with("provider ") { Msg.Provider { key: line[9..line.len()].clone() } }
             else if line == "back" { Msg.LookBack }
+            else if line.starts_with("forget ") { Msg.Forget { place: line[7..line.len()].clone() } }
             else if line.starts_with("project ") { Msg.Project { path: line[8..line.len()].clone() } }
             else if line.starts_with("search ") { Msg.Search { text: line[7..line.len()].clone() } }
             else if line.starts_with("rename ") { Msg.Rename { ix: line[7..line.len()].parse_u64() ?? continue } }
@@ -2035,7 +2119,7 @@ priv fn pointer(mut r: ui.app.Runner<Win, Msg>, line: str) needs { ui.WindowHost
             let _ = sh.post_event(ui.engine.EV_DOWN, 0, x, y)
             let _ = sh.post_event(ui.engine.EV_UP, 0, x, y)
         }
-        else if f[0] == "wheel" { let _ = sh.post_event(ui.engine.EV_SCROLL, 0, 0, x) }
+        else if f[0] == "wheel" { let _ = sh.post_event(ui.engine.EV_SCROLL, 0, 0, if f.len() > 1 { (f[1].parse_i64() ?? 0).to_i32() * 16 } else { 0 }) }
         else if f[0] == "tab" { let _ = sh.post_event(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_TAB, 0) }
         else if f[0] == "backtab" { let _ = sh.post_event(ui.engine.EV_KEY, 2, ui.engine.HOST_KEY_TAB, 0) }
         else if f[0] == "key" && f.len() > 1 {
@@ -2045,12 +2129,17 @@ priv fn pointer(mut r: ui.app.Runner<Win, Msg>, line: str) needs { ui.WindowHost
     })
 }
 
-/// Where the bundled fonts are: beside the executable, else under the current directory.
+/// Where the app's own files (`assets`, `servers`) are, ending in a slash: beside the executable, or
+/// in Final.app's `Contents/Resources` when the executable is its `Contents/MacOS/final`.
+priv fn resources_dir() -> str needs { std.sys.Host } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return "" }
+    let dir = exe[0..(exe.rfind("/") ?? 0)].clone()
+    if dir.ends_with("/Contents/MacOS") { "${dir[0..dir.len() - 5]}Resources/" } else { "$dir/" }
+}
+
+/// Where the bundled fonts are: in the app's files, else under the current directory.
 priv fn fonts_dir() -> str needs { std.sys.Host } {
-    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return "assets/fonts" }
-    let cut = exe.len()
-    while cut > 0 && exe.byte(cut - 1) != '/' { cut -= 1 }
-    let dir = "${exe[0..cut]}assets/fonts"
+    let dir = "${resources_dir()}assets/fonts"
     let found = try { let _ = std.sys.Fs.lstat("$dir/Geist-Regular.ttf")?; true } catch { std.sys.IoError { .. } => false }
     if found { dir } else { "assets/fonts" }
 }

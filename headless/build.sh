@@ -4,15 +4,17 @@
 #
 #   headless/build.sh [arm64|x86_64]…      both without arguments
 #
-# Needs ld.lld (brew install lld, or Rust's own) and, for each, a musl sysroot in
-# BLOOD_MUSL_SYSROOT holding usr/lib/<arch>-linux-musl/{crt1.o,libc.a}. TARGET_LIBC=gnu links
-# against glibc instead, from a Linux tree of that architecture with glibc's and gcc's files
-# (libc6-dev, libgcc-dev) named by GNU_ROOT_<arch>: an OrbStack machine's is
-# ~/OrbStack/<machine>, so with an arm64 Ubuntu machine named sandbox
+# Each is linked static against musl, so it runs on any Linux of that architecture (an old
+# glibc, Alpine). It needs ld.lld (brew install lld, or Rust's own) and a Linux tree of that
+# architecture holding musl's and gcc's files: by default the OrbStack machine
+# final-build-<arch>, whose files OrbStack shows at ~/OrbStack/<machine>. Once:
 #
-#   TARGET_LIBC=gnu GNU_ROOT_arm64=~/OrbStack/sandbox headless/build.sh arm64
+#   orb create --arch arm64 ubuntu:noble final-build-arm64
+#   orb create --arch amd64 ubuntu:noble final-build-amd64
+#   for a in arm64 amd64; do orb -m final-build-$a -u root sh -c 'apt-get update && apt-get install -y musl-dev libgcc-13-dev'; done
 #
-# A server linked so runs where glibc is 2.34 or later (Ubuntu 22.04, Debian 12, Amazon Linux 2023).
+# MUSL_ROOT_<arch> names another such tree (any Linux of that architecture with musl's and gcc's
+# development files).
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 tree=$(mktemp -d)
@@ -33,13 +35,15 @@ real=$(command -v ld.lld)
 for arch; do
     cpu=$arch
     [ "$arch" = arm64 ] && cpu=aarch64
-    gnu=$(eval echo "\${GNU_ROOT_$arch:-}")
-    if [ "${TARGET_LIBC:-musl}" = gnu ] && [ -n "$gnu" ]; then
-        # ld.lld given the tree: its start files by path, its libraries on the search path.
-        lib=$gnu/usr/lib/$cpu-linux-gnu
-        gcc=$(ls -d "$gnu/usr/lib/gcc/$cpu-linux-gnu/"* | tail -1)
-        mkdir -p "$tree/ld-$arch"
-        cat > "$tree/ld-$arch/ld.lld" <<EOF
+    orb=$arch
+    [ "$arch" = x86_64 ] && orb=amd64
+    sys=$(eval echo "\${MUSL_ROOT_$arch:-$HOME/OrbStack/final-build-$orb}")
+    lib=$sys/usr/lib/$cpu-linux-musl
+    gcc=$(ls -d "$sys/usr/lib/gcc/$cpu-linux-gnu/"* 2>/dev/null | tail -1)
+    [ -f "$lib/crt1.o" ] && [ -n "$gcc" ] || { echo "headless/build.sh: no musl tree for $arch at '$sys' (see the setup above)" >&2; exit 1; }
+    # ld.lld given the tree: its start files by path, its libraries on the search path.
+    mkdir -p "$tree/ld-$arch"
+    cat > "$tree/ld-$arch/ld.lld" <<EOF
 #!/bin/sh
 for a; do
     shift
@@ -49,11 +53,8 @@ for a; do
     esac
     set -- "\$@" "\$a"
 done
-exec '$real' --sysroot='$gnu' -L'$lib' -L'$gcc' "\$@"
+exec '$real' --sysroot='$sys' -L'$lib' -L'$gcc' "\$@"
 EOF
-        chmod 755 "$tree/ld-$arch/ld.lld"
-        PATH=$tree/ld-$arch:$PATH blood build --release --target "$cpu-linux-gnu" -o "$root/servers/final-linux-$arch"
-    else
-        blood build --release --target "$cpu-linux-${TARGET_LIBC:-musl}" -o "$root/servers/final-linux-$arch"
-    fi
+    chmod 755 "$tree/ld-$arch/ld.lld"
+    PATH=$tree/ld-$arch:$PATH BLOOD_MUSL_SYSROOT=$sys blood build --release --target "$cpu-linux-musl" -o "$root/servers/final-linux-$arch"
 done
