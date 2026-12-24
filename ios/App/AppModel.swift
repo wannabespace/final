@@ -96,6 +96,7 @@ final class AppModel {
     var unread: Int { projects.values.reduce(0) { $0 + $1.chats.filter(\.unread).count } }
 
     func askToNotify() {
+        if UserDefaults.standard.bool(forKey: "quiet") { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 

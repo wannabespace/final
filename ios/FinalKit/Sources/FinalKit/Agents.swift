@@ -29,6 +29,25 @@ public enum Agent: String, CaseIterable, Sendable {
     }
 
     /// The SF Symbol name the Mac's `pixel_mark` draws as this agent's bitmap.
+    /// The agent's own sign-in, run in a terminal on the machine (rpc.blood's `Agent.login`).
+    public var login: String {
+        switch self {
+        case .claude: "claude auth login"
+        case .codex: "codex login --device-auth"
+        case .antigravity: "agy login"
+        case .grok: "grok login"
+        }
+    }
+
+    /// Who turns this chat's speech into text (voice.blood's `Agent.ears`). Each provider has a
+    /// speech model, but none is offered under the sign-in its CLI keeps, and Final holds no key:
+    /// so every agent's chats are heard by Apple's recognizer on the device.
+    public var ears: String {
+        switch self {
+        case .claude, .codex, .antigravity, .grok: "On this iPhone"
+        }
+    }
+
     public var symbol: String {
         switch self { case .claude: "asterisk"; case .codex: "curlybraces"; case .antigravity: "atom"; case .grok: "bolt" }
     }

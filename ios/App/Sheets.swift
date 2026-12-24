@@ -257,10 +257,10 @@ struct MeterSheet: View {
                 if let c = project.chat(id) {
                     VStack(alignment: .leading, spacing: 16) {
                         HStack(alignment: .firstTextBaseline) {
-                            Text("\(c.meter.fill)%").font(Face.sans(34, .medium).monospacedDigit()).foregroundStyle(Ink.fg)
+                            Text("\(Int(c.meter.share * 100))%").font(Face.sans(34, .medium).monospacedDigit()).foregroundStyle(Ink.fg)
                             Text(c.meter.window > 0 ? "of \(count(c.meter.window)) tokens" : "context").font(Face.line).foregroundStyle(Ink.muted)
                         }
-                        Gauge(share: c.meter.share, ink: Ink.fg, width: UIScreen.main.bounds.width - 2 * Space.column, height: 10)
+                        Gauge(share: c.meter.share, ink: Ink.fg, width: nil, height: 10)
                         Text(c.meter.line).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
                         SectionLabel(text: "What fills it")
                         ForEach(c.contextShares) { s in shareRow(s, c) }
@@ -289,7 +289,7 @@ struct MeterSheet: View {
     private func shareRow(_ s: Share, _ c: Chat) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(s.label).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
+                Text(s.label).font(Face.line).foregroundStyle(Ink.fg).lineLimit(2)
                 if !s.note.isEmpty { Text(s.note).font(Face.micro).foregroundStyle(Ink.muted) }
             }
             Spacer()

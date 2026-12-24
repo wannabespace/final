@@ -184,6 +184,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var archived = false
     /// When it was last active, by the server's clock.
     public var active: Date?
+    /// When its first message went: the first `at` record, or for a chat started here, its first echo.
+    public var started: Date?
     public var busy = false
     public var waiting = false
     public var stopping = false
@@ -246,7 +248,10 @@ public struct Chat: Equatable, Sendable, Identifiable {
             return
         case "took": take(Int(f[1]) ?? 1); return
         case "at":
-            if let ns = Double(f[1]) { active = Date(timeIntervalSince1970: ns / 1e9) }
+            if let ns = Double(f[1]) {
+                active = Date(timeIntervalSince1970: ns / 1e9)
+                if started == nil { started = active }
+            }
             return
         default: break
         }
@@ -410,4 +415,22 @@ public func chatsDir(_ home: String, _ cwd: String) -> String {
         if (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) { slug.append(c) } else if c < 0x80 || c >= 0xC0 { slug.append(0x2D) }
     }
     return "\(home)/.final/chats/" + String(decoding: slug, as: UTF8.self)
+}
+
+/// The chat list's group for a chat last active (or started) at `at` (app.blood's `day_group`):
+/// Today, Yesterday, Previous 7 days, Previous 30 days, a month of the last twelve, then the year.
+public func dayGroup(_ at: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+    let back = calendar.dateComponents([.day], from: calendar.startOfDay(for: at), to: calendar.startOfDay(for: now)).day ?? 0
+    if back <= 0 { return "Today" }
+    if back == 1 { return "Yesterday" }
+    if back <= 7 { return "Previous 7 days" }
+    if back <= 30 { return "Previous 30 days" }
+    let d = calendar.dateComponents([.year, .month], from: at), t = calendar.dateComponents([.year, .month], from: now)
+    let months = (t.year! - d.year!) * 12 + t.month! - d.month!
+    if months >= 12 { return "\(d.year!)" }
+    let f = DateFormatter()
+    f.calendar = calendar
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = d.year == t.year ? "LLLL" : "LLLL yyyy"
+    return f.string(from: at)
 }

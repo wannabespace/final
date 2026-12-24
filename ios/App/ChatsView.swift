@@ -10,6 +10,30 @@ struct ChatsView: View {
     @State private var showArchived = false
     @State private var renaming: Chat?
     @State private var title = ""
+    /// How the list is arranged, as the Mac keeps it: "date active show=model,time,place".
+    @AppStorage("list") private var arrangement = "date active show=model,time,place"
+
+    private var groupBy: String { arrangement.split(separator: " ").first.map(String.init) ?? "date" }
+    private var sortBy: String { arrangement.split(separator: " ").count > 1 ? String(arrangement.split(separator: " ")[1]) : "active" }
+    private var shows: Set<String> { Set((arrangement.components(separatedBy: "show=").last ?? "").split(separator: ",").map(String.init)) }
+    private func arrange(group: String? = nil, sort: String? = nil, toggle: String? = nil) {
+        var s = shows
+        if let t = toggle { if s.contains(t) { s.remove(t) } else { s.insert(t) } }
+        arrangement = "\(group ?? groupBy) \(sort ?? sortBy) show=" + ["model", "time", "place"].filter { s.contains($0) }.joined(separator: ",")
+    }
+
+    /// The chats not archived, in groups: by day (of last activity, or of starting under Created),
+    /// by model, or one group; newest first inside each, a group where its first chat falls.
+    private var groups: [(String, [Chat])] {
+        let when = { (c: Chat) in (sortBy == "created" ? c.started : c.active) ?? c.active ?? .distantPast }
+        let list = shown(project.listed).sorted { when($0) > when($1) }
+        var out: [(String, [Chat])] = []
+        for c in list {
+            let key = groupBy == "date" ? dayGroup(when(c)) : groupBy == "model" ? project.label(c.pick.isEmpty ? c.model : c.pick) : "Chats"
+            if let i = out.firstIndex(where: { $0.0 == key }) { out[i].1.append(c) } else { out.append((key, [c])) }
+        }
+        return out
+    }
 
     var body: some View {
         List {
@@ -17,10 +41,10 @@ struct ChatsView: View {
                 LinkNote(state: project.state, machine: project.machine) { project.retry() }
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
-            Section {
-                ForEach(shown(project.listed)) { c in row(c) }
-            } header: {
-                if !project.listed.isEmpty { SectionLabel(text: "Chats").padding(.top, 4) }
+            ForEach(groups, id: \.0) { g in
+                Section {
+                    ForEach(g.1) { c in row(c) }
+                } header: { SectionLabel(text: g.0).padding(.top, 10) }
             }
             if !project.archived.isEmpty {
                 Section {
@@ -59,6 +83,24 @@ struct ChatsView: View {
                 .accessibilityElement(children: .combine)
             }
             ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("Group by", selection: Binding(get: { groupBy }, set: { arrange(group: $0) })) {
+                        Text("Date").tag("date"); Text("Model").tag("model"); Text("None").tag("none")
+                    }
+                    .pickerStyle(.menu)
+                    Picker("Sort by", selection: Binding(get: { sortBy }, set: { arrange(sort: $0) })) {
+                        Text("Last Activity").tag("active"); Text("Created").tag("created")
+                    }
+                    .pickerStyle(.menu)
+                    Section("Show") {
+                        Toggle("Model", isOn: Binding(get: { shows.contains("model") }, set: { _ in arrange(toggle: "model") }))
+                        Toggle("Time", isOn: Binding(get: { shows.contains("time") }, set: { _ in arrange(toggle: "time") }))
+                        Toggle("Worktree", isOn: Binding(get: { shows.contains("place") }, set: { _ in arrange(toggle: "place") }))
+                    }
+                } label: { Image(systemName: "line.3.horizontal.decrease") }
+                .accessibilityLabel("Group and sort chats")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button { model.path.append(.chat(project.address, project.newID())) } label: { Image(systemName: "square.and.pencil") }
                     .accessibilityLabel("New chat")
             }
@@ -81,7 +123,7 @@ struct ChatsView: View {
     }
 
     @ViewBuilder private func row(_ c: Chat) -> some View {
-        NavigationLink(value: Route.chat(project.address, c.id)) { ChatRow(chat: c, model: project.label(c.pick.isEmpty ? c.model : c.pick)) }
+        NavigationLink(value: Route.chat(project.address, c.id)) { ChatRow(chat: c, model: project.label(c.pick.isEmpty ? c.model : c.pick), shows: groupBy == "model" ? shows.subtracting(["model"]) : shows) }
             .listRowBackground(Ink.surface)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))
@@ -100,6 +142,10 @@ struct ChatsView: View {
                 Button("Rename", systemImage: "pencil") { title = c.title; renaming = c }
                 if c.archived { Button("Unarchive", systemImage: "arrow.uturn.backward") { project.unarchive(c.id) } }
                 else { Button("Archive", systemImage: "archivebox") { project.archive(c.id) } }
+                Section {
+                    if let a = c.active { Text("Last active " + exact(a)) }
+                    if let s = c.started { Text("Started " + exact(s)) }
+                }
             }
     }
 
@@ -111,34 +157,63 @@ struct ChatsView: View {
     }
 }
 
-/// One chat in the list: its title, a branch glyph for a worktree chat, and at its end its status
-/// (working, finished unseen, failed) or how long ago it was last active.
+/// One chat in the list, two lines (the Mac's `chat_row`): the title with its status slot at the
+/// end, then what the arrangement shows of the model, the time and a worktree's branch.
 struct ChatRow: View {
     var chat: Chat
     var model: String
+    var shows: Set<String>
 
     var body: some View {
-        HStack(spacing: 10) {
-            if !chat.branch.isEmpty { Image(systemName: "arrow.triangle.branch").font(.system(size: 13)).foregroundStyle(Ink.muted).accessibilityHidden(true) }
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
                 Text(chat.title).font(Face.row).foregroundStyle(Ink.fg).lineLimit(1)
-                Text(meta).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                Spacer(minLength: 8)
+                Status(chat: chat).frame(width: 22, alignment: .trailing)
             }
-            Spacer(minLength: 8)
-            Status(chat: chat)
+            if !shows.isEmpty {
+                TimelineView(.periodic(from: .now, by: chat.busy ? 1 : 30)) { t in
+                    HStack(spacing: 6) {
+                        if shows.contains("model") {
+                            Mark(symbol: chat.agent.symbol, ink: Ink.muted)
+                            Text(model).lineLimit(1)
+                        }
+                        if shows.contains("time"), let when = time(t.date) { Text(when).monospacedDigit().layoutPriority(1) }
+                        if shows.contains("place"), !chat.branch.isEmpty {
+                            Image(systemName: "arrow.triangle.branch").font(.system(size: 11))
+                            Text(chat.branch).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    .font(Face.secondary).foregroundStyle(Ink.muted)
+                }
+            }
         }
-        .frame(minHeight: 56)
+        .frame(minHeight: shows.isEmpty ? 44 : 56)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
-    /// The second line: the model, and a worktree's branch.
-    private var meta: String {
-        var parts = [chat.pick.isEmpty && chat.model.isEmpty ? chat.agent.title : model]
-        if !chat.branch.isEmpty { parts.append(chat.branch) }
-        if chat.archived { parts.append("Archived") }
-        return parts.joined(separator: " · ")
+    /// How long ago it was last active, or while it works how long it has worked.
+    private func time(_ now: Date) -> String? {
+        if chat.busy, let s = chat.since { return duration(Int(now.timeIntervalSince(s) * 1000)) }
+        return chat.active.map { ago($0, now: now) }
     }
+}
+
+/// "Today at 14:05", "Dec 20 at 09:12": the row's menu says when exactly.
+func exact(_ d: Date) -> String {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US")
+    f.dateFormat = "HH:mm"
+    let cal = Calendar.current
+    let day: String
+    if cal.isDateInToday(d) { day = "Today" } else if cal.isDateInYesterday(d) { day = "Yesterday" } else {
+        let g = DateFormatter()
+        g.locale = Locale(identifier: "en_US")
+        g.dateFormat = cal.component(.year, from: d) == cal.component(.year, from: Date()) ? "MMM d" : "MMM d, yyyy"
+        day = g.string(from: d)
+    }
+    return day + " at " + f.string(from: d)
 }
 
 /// A chat's status slot: the spinner while it works, the done dot finished unseen, the failed
@@ -154,9 +229,8 @@ struct Status: View {
                 } else if chat.busy { Spinner() }
                 else if chat.failed { FailedMark() }
                 else if chat.unread { DoneDot() }
-                else if let a = chat.active { TimelineView(.periodic(from: .now, by: 30)) { t in Text(ago(a, now: t.date)).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted) } }
             }
-            .frame(minWidth: 24, alignment: .trailing)
+
         }
     }
 }

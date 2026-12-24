@@ -61,7 +61,7 @@ enum Demo {
           + tool("t2", "grep -rn \\\"setHours\\\" src/session.ts", "", "42:  end.setHours(24, 0, 0, 0)", false)
           + tool("t3", "TZ=UTC npm test -- login", "Run them in UTC as CI does", "FAIL expired session", true)
           + tool("t4", "npm test -- login", "", "PASS test/login.test.ts (12 tests)", false) + [
-            claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"The session's expiry is computed at **local midnight** (`setHours(24, 0, 0, 0)` in `src/session.ts`), so on CI, which runs in UTC, a session made late in the day expires early.\n\nI changed it to `setUTCHours`:\n\n```ts\nend.setUTCHours(24, 0, 0, 0)\n```\n\n| Where | Before | After |\n|---|---|---|\n| Local (UTC+2) | pass | pass |\n| CI (UTC) | **fail** | pass |\n\nAll 12 login tests pass both ways."}]}}"#),
+            claude(#"{"type":"assistant","message":{"usage":{"input_tokens":1200,"cache_read_input_tokens":38000,"cache_creation_input_tokens":4000,"output_tokens":2100},"content":[{"type":"text","text":"The session's expiry is computed at **local midnight** (`setHours(24, 0, 0, 0)` in `src/session.ts`), so on CI, which runs in UTC, a session made late in the day expires early.\n\nI changed it to `setUTCHours`:\n\n```ts\nend.setUTCHours(24, 0, 0, 0)\n```\n\n| Where | Before | After |\n|---|---|---|\n| Local (UTC+2) | pass | pass |\n| CI (UTC) | **fail** | pass |\n\nAll 12 login tests pass both ways."}]}}"#),
             done,
         ], ago: 300)
         let b = chat("demo-2", [

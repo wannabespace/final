@@ -1,0 +1,39 @@
+# Final for iOS
+
+Final on an iPhone: a window onto the Final server on your machines (a Mac, a Linux box, a tailnet device, an OrbStack or Boat machine reached through its Mac), to watch and steer agents that run there.
+
+## Build and run
+
+Needs Xcode 26 or later and xcodegen.
+
+```sh
+swift ios/gen.swift                 # tokens from theme.blood and pixel.blood, the version from package.blood
+cd ios && xcodegen generate         # Final.xcodeproj from project.yml (not checked in)
+open Final.xcodeproj                # or build from the command line:
+xcodebuild -project Final.xcodeproj -scheme Final -destination 'platform=iOS Simulator,name=iPhone 18 Pro' build
+(cd FinalKit && swift test)         # the protocol, the model, the readers, the sprite
+```
+
+Launch arguments open screens with seeded state, as the Mac's inject file does: `-demo YES` (a machine with sample chats and no server), `-open ssh://user@host:port/path`, `-chat <id>`, `-pick <model>`, `-send <text>` (sent once the link is up), `-sheet models|place|changes|meter`, `-hello NO` (skips the first launch), `-quiet YES` (no notification prompt). Debug builds also take `-trust YES` (a new host key without the tap) and `-FinalKeyFile <path>` (an unencrypted OpenSSH ed25519 key file in place of the Keychain's, for a simulator that must sign in as the Mac does). `final://demo` and `final://open?address=<address>&chat=<id>` do the same as links.
+
+To try it against a real server on the simulator, the machine must take this device's key: tap the key button on the Machines screen and add the line to `~/.ssh/authorized_keys` there, then add the machine as `user@host`.
+
+## Architecture
+
+The phone cannot run the agents, so it is one more window. The Mac window reaches a server elsewhere by running `final --attach` over `ssh` and speaking the server's line protocol on that pipe; the phone does the same over its own SSH client (Apple's [swift-nio-ssh](https://github.com/apple/swift-nio-ssh), the only dependency). So:
+
+- it works with every machine the Mac works with, and the server needs no listener, no pairing and no new protocol;
+- ssh stays the boundary: the phone makes an ed25519 key on first use and keeps it in the Keychain (this device only, after first unlock), shows its public line to add to `authorized_keys`, trusts a host key once (its fingerprint shown), and never asks for or keeps a password;
+- what the Mac runs as scripts over ssh (the Changes diff, the @ file list, the folder browser, worktrees, the jobs a chat left running and stopping them, a sent image) the phone runs as commands on a second channel of the same connection.
+
+Rejected: a TCP or WebSocket listener on the server (a new network surface to secure, TLS, pairing codes, and still no reach through NAT) and a relay (a service to run and trust with every chat). Real push would need one of those: a small service holding an APNs key that the server tells when a turn ends. Without it the phone notifies while it is connected or in the background time iOS gives it.
+
+`FinalKit` (a Swift package) holds what is not a view: `Protocol` (records, fields, JSON strings), `Events` (Claude Code's stream-json, which every agent's stream becomes on the server), `Chat` (records into a chat, as `chat.blood`), `Context` (the meter's breakdown), `Machines` (addresses, providers, the scripts and their readers), `Diff`, `Markdown`, `Sprite` (a bot's avatar, the same cells as `lib/sprite.blood`), `SSH`, `Store` (the Keychain key, known hosts, drafts) and `Session` (a machine and a project's link: join, replay, settle, send, stop, and the messages a dropped link must send again). `App` holds the views: `Pixel` (the dither and pixel primitives), `Kit` (the components on them), `Theme` and the generated `Tokens`, and one file a screen.
+
+## Glass and dither
+
+Liquid Glass is for what floats over content and belongs to iOS: the navigation bars, the composer, the jump-to-end button, sheets, the search field. Dither is for what is drawn inside content: fills, picked rows, section rules, the shadow under chrome, gauges, the spinner and status marks, the sunrise. Never glass inside the transcript's flow, and never dither on glass.
+
+## Release
+
+`ios/release.sh` archives for devices: with no team an unsigned archive (proof it builds for arm64 devices); with `--team` a signed archive and `Final.ipa`; with `--validate` or `--upload` it hands it to App Store Connect. The bundle identifier is `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` (proposed `dev.final.ios`), the team `DEVELOPMENT_TEAM`. `TestFlight.md` has what TestFlight asks for beyond the build.

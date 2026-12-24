@@ -82,3 +82,21 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     c.apply(record: records("user", ["Fix it"]))
     #expect(c.handoff(pathThere: "/home/u/p").contains("~/.final/chats/-home-u-p/9-2.md"))
 }
+
+@Test func groupsByDay() {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "UTC")!
+    let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 10))!
+    let back = { (d: Int) in cal.date(byAdding: .day, value: -d, to: now)! }
+    #expect(dayGroup(back(0), now: now, calendar: cal) == "Today")
+    #expect(dayGroup(back(1), now: now, calendar: cal) == "Yesterday")
+    #expect(dayGroup(back(7), now: now, calendar: cal) == "Previous 7 days")
+    #expect(dayGroup(back(30), now: now, calendar: cal) == "Previous 30 days")
+    #expect(dayGroup(back(60), now: now, calendar: cal) == "October")
+    #expect(dayGroup(cal.date(from: DateComponents(year: 2026, month: 1, day: 5))!, now: now, calendar: cal) == "January")
+    #expect(dayGroup(cal.date(from: DateComponents(year: 2025, month: 12, day: 30))!, now: now, calendar: cal) == "2025")
+    var c = Chat(id: "1", cwd: "/w")
+    c.apply(record: "at\t1798128404664411218")
+    c.apply(record: "at\t1798128504664411218")
+    #expect(c.started! < c.active!)
+}

@@ -296,6 +296,7 @@ public final class Project: Identifiable {
             let was = chats[i].busy
             chats[i].apply(record: f[1])
             if lively(f[1]) && !replaying { chats[i].active = now }
+            if chats[i].started == nil && f[1].hasPrefix("user\t") { chats[i].started = now }
             chats[i].stamp(now)
             if was && !chats[i].busy && !replaying {
                 if watching != chats[i].id { chats[i].unread = true }

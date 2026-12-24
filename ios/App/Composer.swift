@@ -18,6 +18,9 @@ struct Composer: View {
     @State private var camera = false
     @State private var files: [String]?
     @State private var making = false
+    @State private var ears = Listener()
+    /// The draft as it was when listening began: what is heard goes after it.
+    @State private var before = ""
     @FocusState private var focused: Bool
 
     var key: String { project.address + "#" + id }
@@ -39,6 +42,16 @@ struct Composer: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 if !draft.images.isEmpty { thumbs }
+                if ears.live {
+                    HStack(spacing: 10) {
+                        Waveform(bars: ears.bars).frame(maxWidth: 160)
+                        Text("Listening · \(Agent.of(pick).ears)").font(Face.micro).foregroundStyle(Ink.muted)
+                    }
+                    .padding(.horizontal, 8).padding(.top, 10)
+                    .appear()
+                }
+                if case let .denied(why) = ears.state { AlertCard(kind: .info, title: why).padding(.horizontal, 4).padding(.top, 4) }
+                if case let .failed(why) = ears.state { AlertCard(title: why).padding(.horizontal, 4).padding(.top, 4) }
                 TextField(placeholder, text: $draft.text, axis: .vertical)
                     .font(Face.reply).foregroundStyle(Ink.fg)
                     .lineLimit(1...8)
@@ -62,17 +75,25 @@ struct Composer: View {
                             .accessibilityLabel("Place, \(placeLabel)")
                     }
                     Spacer(minLength: 4)
-                    if let c = chat, c.meter.turns > 0 {
+                    if let c = chat, c.meter.context > 0 {
                         Button { sheet = .meter } label: {
                             HStack(spacing: 6) {
                                 if c.meter.window > 0 { Gauge(share: c.meter.share, width: 24, height: 6) }
-                                Roll(value: c.meter.context) { Text(c.meter.window > 0 ? "\(c.meter.fill)%" : count(c.meter.context)).font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted) }
+                                Roll(value: c.meter.context) { Text(c.meter.window > 0 ? "\(Int(c.meter.share * 100))%" : count(c.meter.context)).font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted) }
                             }
                         }
                         .buttonStyle(QuietButtonStyle())
-                        .accessibilityLabel(c.meter.window > 0 ? "Context \(c.meter.fill) percent full" : "Context \(count(c.meter.context)) tokens")
+                        .accessibilityLabel(c.meter.window > 0 ? "Context \(Int(c.meter.share * 100)) percent full" : "Context \(count(c.meter.context)) tokens")
                     }
-                    SendStop(stop: busy && !canSend, enabled: canSend || busy, stopping: chat?.stopping ?? false) { act() }
+                    Button {
+                        if ears.live { ears.stop() } else { before = draft.text; Task { await ears.start() } }
+                    } label: {
+                        Image(systemName: ears.live ? "mic.fill" : "mic").font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(ears.live ? Ink.fg : Ink.muted).frame(width: 36, height: 36).contentShape(Rectangle())
+                    }
+                    .buttonStyle(ChipStyle())
+                    .accessibilityLabel(ears.live ? "Stop listening" : "Dictate")
+                    SendStop(stop: busy && !canSend, enabled: canSend || busy, stopping: chat?.stopping ?? false) { if ears.live { ears.stop() }; act() }
                 }
                 .padding(.horizontal, 4).padding(.bottom, 4)
             }
@@ -93,6 +114,10 @@ struct Composer: View {
             act()
         }
         .onChange(of: draft) { _, d in Kept.setDraft(key, d) }
+        .onChange(of: ears.words) { _, w in
+            guard !w.isEmpty else { return }
+            draft.text = before.isEmpty ? w : before + (before.hasSuffix(" ") || before.hasSuffix("\n") ? "" : " ") + w
+        }
         .onChange(of: photos) { _, items in Task { await load(items) } }
         .onChange(of: mention != nil) { _, on in if on && files == nil { Task { await loadFiles() } } }
         .sheet(isPresented: $camera) { CameraPicker { save($0) }.ignoresSafeArea() }

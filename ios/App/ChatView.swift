@@ -444,7 +444,7 @@ struct ErrorCard: View {
 
     var body: some View {
         let signIn = needsSignIn(item.text + " " + item.detail)
-        AlertCard(title: signIn ? "\(chat.agent.title) is not signed in on \(project.machine.name)." : item.text, detail: signIn ? "Sign in there once: run \(chat.agent.command)\(chat.agent == .claude ? " and type /login" : " login") in a terminal on \(project.machine.name), then try again.\n\n" + item.detail : item.detail) {
+        AlertCard(title: signIn ? "\(chat.agent.title) is not signed in on \(project.machine.name)." : item.text, detail: signIn ? "Sign in there once: run \(chat.agent.login) in a terminal on \(project.machine.name), then try again.\n\n" + item.detail : item.detail) {
             if last, let text = chat.sentBack(1) {
                 Button("Retry") { project.send(chat.id, text: text) }.buttonStyle(.final(.outline, small: true))
             }

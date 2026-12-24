@@ -1,4 +1,5 @@
 import SwiftUI
+import FinalKit
 
 // Final's drawing primitives (pixel.blood over lib/dither.blood), ported once: one grid of
 // whole-point cells, notched corners, dithered fades, shadows, fields and gauges, and marks drawn
@@ -217,7 +218,7 @@ struct Morph: View {
 /// The working mark: a ring of eight dots, its head stepping one dot every 100 ms with a dithered
 /// tail; with Reduce Motion the ring stands at half.
 struct Spinner: View {
-    var dot: CGFloat = 2
+    var dot: CGFloat = 3
     var ink: Color = Ink.working
     @Environment(\.accessibilityReduceMotion) private var still
 
@@ -261,7 +262,7 @@ struct WorkingBand: View {
 struct Gauge: View {
     var share: Double
     var ink: Color = Ink.muted
-    var width: CGFloat = 40
+    var width: CGFloat? = 40
     var height: CGFloat = 8
 
     var body: some View {
@@ -273,6 +274,7 @@ struct Gauge: View {
             ctx.fill(Dither.path(CGRect(x: split, y: 0, width: size.width - split, height: size.height), cell: FIELD) { _, _ in 0.25 }, with: .color(ink))
         }
         .frame(width: width, height: height)
+        .frame(maxWidth: width == nil ? .infinity : nil)
         .accessibilityHidden(true)
     }
 }
@@ -331,6 +333,31 @@ struct Curtain: View {
             if edge < size.height { ctx.fill(Dither.path(CGRect(x: 0, y: edge, width: size.width, height: FIELD), cell: FIELD) { _, _ in 0.5 }, with: .color(Ink.faint)) }
         }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A bot's avatar: its seed's sprite (FinalKit's `sprite`, the Mac's lib/sprite), a cell `side / 8`
+/// points, in its hue, its shade cells that hue dithered half on.
+struct Avatar: View {
+    var seed: UInt64
+    var side: CGFloat = 32
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let s = sprite(seed, hues: avatarHues)
+        let v = (scheme == .dark ? huesDark : huesLight)[Int(s.hue % avatarHues)]
+        let ink = Color(red: Double(v >> 16 & 0xff) / 255, green: Double(v >> 8 & 0xff) / 255, blue: Double(v & 0xff) / 255)
+        Canvas { ctx, _ in
+            let cell = (side / CGFloat(spriteSide)).rounded(.down)
+            for y in 0..<spriteSide {
+                for x in 0..<spriteSide where s.at(x, y) != 0 {
+                    let r = CGRect(x: CGFloat(x) * cell, y: CGFloat(y) * cell, width: cell, height: cell)
+                    ctx.fill(Dither.path(r, cell: CELL) { _, _ in s.at(x, y) == 2 ? 0.5 : 1 }, with: .color(ink))
+                }
+            }
+        }
+        .frame(width: side, height: side)
         .accessibilityHidden(true)
     }
 }

@@ -31,6 +31,12 @@ Another Mac gets the app's own executable. Linux gets `servers/final-linux-<arch
 
 The mark is the Flag F (the final-ui skill's Brand section; sources and `build.sh` in `assets/brand`). The window finds its files (`assets`, `servers`) beside the executable, or in `Contents/Resources` when it is Final.app's (`resources_dir` in `main.blood`), so `blood run` and the app work alike. `release/build.sh` makes Final.app, its zip and DMG in `dist/`, signed ad hoc, or given a Developer ID identity and a notarytool profile, signed, notarized and stapled; `release/RELEASE.md` is the checklist. The version is `package.blood`'s, the build number the count of commits.
 
+## iOS
+
+`ios/` is Final for iPhone (Swift 6, SwiftUI, iOS 26): one more window onto a Final server, never a server itself. It opens an SSH connection to the machine (Apple's swift-nio-ssh, its only dependency), runs `final --attach` there and speaks the server's own lines on that pipe, exactly as the Mac window does over `ssh`; what the Mac runs as scripts over ssh (the diff, the folder list, worktrees, what commands leave running, an image) the phone runs on a second channel of the same connection. So the server has no network surface of its own and ssh stays the boundary: the phone signs in with an ed25519 key it made and keeps in the Keychain (its public line is shown to add to `~/.ssh/authorized_keys`), trusts a host key once, and never takes a password. The phone cannot put Final on a machine: a machine gets it the first time the Mac opens a folder there.
+
+`ios/FinalKit` is the logic with its tests (`swift test`): the line protocol, the chat model and its records (ported from `chat.blood`, `claude.blood`, `app.blood`), the scripts, the readers of their output, and the avatar sprite (`lib/sprite.blood`, the same cells from the same seed). `ios/App` is the views and the pixel kit. `swift ios/gen.swift` writes `ios/App/Tokens.swift` from `theme.blood` and `pixel.blood` and `ios/Version.xcconfig` from `package.blood`: run it after changing a colour, a glyph or the version. A change to the server's lines, `chat.blood`'s records or the scripts in `main.blood` needs its twin in FinalKit. The server sends one record only windows without the title model use: `title` (`title_line` in `server.blood`), the name that model gave a chat. `ios/README.md` says how to build, run and release it.
+
 ## Blood workflow
 
 - Run `blood guide` for syntax and laws, `blood guide std` for typed std signatures, `blood guide ui` for the UI kit, `blood guide list` for all topics.

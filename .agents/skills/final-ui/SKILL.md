@@ -166,6 +166,10 @@ The mark is the **Flag F**: an F whose stem is a flagpole and whose two arms are
 - **Where it lives**: the app icon (the Dock, the app switcher, About Final, Finder), the README and the repository. Not in the window: the empty chat keeps its sunrise.
 - **Never**: stretch it or set its cells unequal, rotate it, soften or round its cells, set it in two colours, put it on a busy picture, redraw it in another face, or animate it in the chrome.
 
+## iOS
+
+The iPhone app (`ios/`) is the same style on a phone's terms: the same tokens (generated from `theme.blood` and `pixel.blood` by `ios/gen.swift`, the Mac's translucent inks converted from linear to sRGB blending), the same bitmap glyphs, notches, dithered shadows, gauges, spinner and sunrise, ported once in `ios/App/Pixel.swift` and composed through `ios/App/Kit.swift`. **Glass and dither**: Liquid Glass is for what floats over content and comes from iOS (the bars, the composer, the jump button, sheets, the search field); dither is for what is drawn inside content (fills, picked rows, rules, shadows, gauges, state marks, the sunrise). Never glass inside the transcript's flow, never dither on glass. Lists that pop over the composer on the Mac are sheets with detents on the phone; hover becomes press (the label drops a point, the fill answers at once); right-click menus are context menus and swipe actions. Text follows Dynamic Type from each face's text style; Reduce Motion stills the spinner, the band and the set pieces.
+
 ## Tokens (`theme.blood`)
 
 Two inks on three steps of neutral paper, solid one-cell borders, two inks for dithered levels (`grain`, `shadow`), and three hues: the blue of the send button, `done` and `destructive`. Text pairs keep 4.5:1: `muted` is 6.0 to 7.2 on every dark level and 4.6 to 5.7 on every light one, `fg` 13 to 18. **The theme follows macOS's appearance** (`Theme.dark()` / `Theme.light()`, read from `NSApp.effectiveAppearance`).
