@@ -39,6 +39,8 @@ priv fn draw(_id: Win, a: App, mut v: ui.View<Msg>) {
     keys(mut v, a)
     let root = v.style(ui.Style { bg: .Some(t.surface) })
     v.stack("root", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
+        // Declared first, so the open list's own panel lies over it.
+        catcher(mut v, a)
         v.row("panes", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if a.sidebar_open { sidebar(mut v, a, t) }
             chat(mut v, a, s, t)
@@ -73,20 +75,6 @@ priv fn keys(mut v: ui.View<Msg>, a: App) {
                 break
             }
         }
-    }
-    if a.in_search && a.choosing && a.machines.open { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.EnterPlace) }
-    // Over the place list Enter picks the first row left.
-    if a.in_search && a.placing {
-        let rows = a.place_rows()
-        if !rows.is_empty() && rows[0].live { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Place { path: rows[0].path.clone() }) }
-    }
-    // Over the model list Up / Down move its highlight, Enter takes it and Tab steps its level.
-    if a.in_search && a.picking {
-        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.ModelStep { up: true })
-        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.ModelStep { up: false })
-        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.EnterModel)
-        v.key(ui.KeyIn.Tab, ui.Mods {}, Msg.ModelLevel { back: false })
-        v.key(ui.KeyIn.Tab, ui.Mods { shift: true }, Msg.ModelLevel { back: true })
     }
     v.key(ui.KeyIn.Char { ch: 'o' }, cmd, Msg.Browse)
     v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true, shift: true }, Msg.Look { place: "" })
@@ -125,18 +113,21 @@ priv fn small_button(mut v: ui.View<Msg>, key: str, symbol: str, name: str, move
 }
 
 /// A chip in the composer's toolbar: an SF Symbol and a word, muted, filled on hover; one that
-/// opens a list (`list` is whether it is open) has a chevron after the word.
+/// opens a list (`list` is whether it is open) ends in the pop-up glyph and keeps the pressed
+/// fill while its list is open, so the list reads as its own.
 priv fn chip(mut v: ui.View<Msg>, key: str, symbol: str, label: str, list: Option<bool>, move msg: Option<Msg>, t: Theme) {
     let live = msg is .Some(_)
-    let box = v.style(ui.Style { hover_bg: .Some(if live { t.accent } else { t.body_clear }), pressed_bg: .Some(if live { t.selected } else { t.body_clear }), radius: RADIUS_LG, pad: ui.Insets { left: 8.0, top: 0.0, right: 9.0, bottom: 0.0 } })
-    let word = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), hover_color: .Some(if live { t.fg } else { t.muted }), inherit_hover: true })
-    let glyph = v.style(ui.Style { color: .Some(t.muted), hover_color: .Some(if live { t.fg } else { t.muted }), inherit_hover: true })
+    let open = if list is .Some(o) { o } else { false }
+    let box = v.style(ui.Style { bg: if open { .Some(t.selected) } else { .None }, hover_bg: .Some(if open { t.selected } else if live { t.accent } else { t.body_clear }), pressed_bg: .Some(if live { t.selected } else { t.body_clear }), radius: RADIUS_LG, pad: ui.Insets { left: 8.0, top: 0.0, right: 9.0, bottom: 0.0 } })
+    let ink_at = if open { t.fg } else { t.muted }
+    let word = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(ink_at), hover_color: .Some(if live { t.fg } else { t.muted }), inherit_hover: true })
+    let glyph = v.style(ui.Style { color: .Some(ink_at), hover_color: .Some(if live { t.fg } else { t.muted }), inherit_hover: true })
     v.row(key, ui.Box { style: box, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
         if move msg is .Some(m) { v.on_click(move m) }
         v.describe(if live { 0u8 } else { ui.DISABLED }, label)
         v.system_symbol_styled("icon", symbol, 14.0, 12.0, 1u8, .StyleInk, glyph)
         v.text("label", label, word)
-        if list is .Some(open) { v.system_symbol_styled("chevron", if open { "chevron.up" } else { "chevron.down" }, 10.0, 9.0, 1u8, .StyleInk, glyph) }
+        if list is .Some(_) { v.system_symbol_styled("chevron", "chevron.up.chevron.down", 10.0, 9.0, 1u8, .StyleInk, glyph) }
     }
 }
 
@@ -145,10 +136,9 @@ priv fn chip_width(mut v: ui.View<Msg>, label: str) -> f32 {
     8.0 + 14.0 + 6.0 + v.measure_text(label, ui.Font.sized(TEXT_SM, SANS)) + 9.0
 }
 
-/// The chat list's padding on each side, its rows', a list row's in a panel, and the composer column's sides.
+/// The chat list's padding on each side, its rows', and the composer column's sides.
 pub const SIDE_PAD: f32 = 8.0
 pub const ROW_PAD: f32 = 10.0
-pub const MENU_ROW_PAD: f32 = 10.0
 pub const COMPOSER_SIDE: f32 = 24.0
 
 /// A small round mark: a chat's status, an error.
@@ -376,94 +366,96 @@ pub fn ago(at: i64, now: i64) -> str {
 /// The least a chat row's title keeps before its worktree's changes give way.
 pub const CHANGES_ROOM: f32 = 90.0
 
-/// The project row's list, open over the chat list under it: the folders opened before, a
-/// check by the window's own, then Open Folder; a click anywhere else closes it.
+/// The project row's list, open under it: the folders opened before, a check by the window's
+/// own, then Open Folder and Another Machine with their shortcuts.
 priv fn project_list(mut v: ui.View<Msg>, a: App, t: Theme) {
-    let panel = menu_panel(mut v, t)
-    v.row("close", ui.Box { w: .Fill, h: .Fill }) { mut v => v.on_click(Msg.CloseModels) }
-    v.col("projects", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: SIDE_PAD, top: 36.0, right: SIDE_PAD } }) { mut v =>
-        v.col("panel", ui.Box { style: panel, w: .Fill, gap: 2.0 }) { mut v =>
-            // The panel's room for a row's text: less the list's, the panel's and the row's padding, and the check.
-            let room = a.sidebar_w - SIDE_PAD * 2.0 - MENU_PAD * 2.0 - MENU_ROW_PAD * 2.0 - 12.0 - 10.0 - ROW_ICON_W
-            if a.machines.open { machine_list(mut v, a.machines, room, t); return }
-            for i in 0..a.projects.len() {
-                let p = a.projects[i]
-                let about = ellipsize(mut v, short_path(p), ui.Font.sized(TEXT_SM, SANS), room)
-                menu_row_icon(mut v, i, if remote_of(p) is .Some(_) { "server.rack" } else { "folder" }, ellipsize(mut v, place_name(p), ui.Font.sized(TEXT_MD, SANS_MEDIUM), room), about, p == a.cwd, .Some(Msg.Project { path: p.clone() }), t)
+    let w = a.sidebar_w - SIDE_PAD * 2.0
+    let far = if remote_of(a.cwd) is .Some(r) { r.name() } else { "" }
+    popover(mut v, a, a.chats[a.current], "projects", At.Project, w, t) { mut v =>
+        let inner = w - (MENU_PAD + HAIRLINE) * 2.0
+        if a.machines.open { machine_list(mut v, a.machines, inner, t); return }
+        list_keys(mut v)
+        v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Project) - MENU_PAD * 2.0 }) { mut v =>
+            for i in 0..menu_len(a) {
+                let lit = i == a.menu_ix
+                let r = if i < a.projects.len() {
+                    let p = a.projects[i]
+                    Row { symbol: if remote_of(p) is .Some(_) { "server.rack" } else { "folder" }, name: place_name(p), detail: short_path(p), checked: p == a.cwd, lit }
+                } else if i == a.projects.len() { Row { symbol: "folder.badge.plus", name: "Open Folder…", keys: "⌘O", lit } }
+                else if i + 1 < menu_len(a) { Row { symbol: "folder", name: "Another Folder on $far…", lit } }
+                else { Row { symbol: "server.rack", name: "Another Machine…", keys: "⇧⌘O", lit } }
+                list_row(mut v, i, r, menu_msg(a, i), inner, t)
             }
-            // A row with a shortcut gives the check's room to the shortcut and the gap before it.
-            let open_room = keyed_room(mut v, room, "⌘O")
-            menu_row_keys(mut v, a.projects.len(), "folder.badge.plus", ellipsize(mut v, "Open Folder…", ui.Font.sized(TEXT_MD, SANS_MEDIUM), open_room), ellipsize(mut v, "Choose any folder", ui.Font.sized(TEXT_SM, SANS), open_room), "⌘O", false, .Some(Msg.Browse), t)
-            if remote_of(a.cwd) is .Some(r) {
-                menu_row_icon(mut v, a.projects.len() + 2, "folder", ellipsize(mut v, "Another Folder on ${r.name()}…", ui.Font.sized(TEXT_MD, SANS_MEDIUM), room), "Beside this one", false, .Some(Msg.Look { place: above(a.cwd) }), t)
-            }
-            let far_room = keyed_room(mut v, room, "⇧⌘O")
-            menu_row_keys(mut v, a.projects.len() + 1, "server.rack", ellipsize(mut v, "Another Machine…", ui.Font.sized(TEXT_MD, SANS_MEDIUM), far_room), ellipsize(mut v, "Tailscale, SSH or Boat", ui.Font.sized(TEXT_SM, SANS), far_room), "⇧⌘O", false, .Some(Msg.Look { place: "" }), t)
         }
     }
-}
-
-/// A list row's room for its text when it ends in shortcut `keys` rather than a check.
-priv fn keyed_room(mut v: ui.View<Msg>, room: f32, keys: str) -> f32 {
-    room + 12.0 + 10.0 - v.measure_text(keys, ui.Font.sized(TEXT_XS, ui.FACE_REGULAR)) - 10.0
 }
 
 /// The project list on other machines: the machines, then the folders of the one clicked, each
 /// opening the folders in it, until one is opened as the project.
-priv fn machine_list(mut v: ui.View<Msg>, m: Machines, room: f32, t: Theme) {
-    let font = ui.Font.sized(TEXT_MD, SANS_MEDIUM)
-    let note = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: 10.0, top: 7.0, right: 10.0, bottom: 7.0 } })
+priv fn machine_list(mut v: ui.View<Msg>, m: Machines, w: f32, t: Theme) {
+    let note = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: MENU_ROW_PAD, top: 7.0, right: MENU_ROW_PAD, bottom: 7.0 } })
     let up = above(m.at)
-    let glyph = v.style(ui.Style { color: .Some(t.muted) })
-    let box = v.style(ui.Style { bg: .Some(t.accent), radius: RADIUS_LG, border: .Some(t.body_clear), hover_border: .Some(t.hairline), border_w: HAIRLINE, pad: ui.Insets { left: 9.0, top: 0.0, right: 8.0, bottom: 0.0 } })
-    let field = v.style(ui.Style { bg: .Some(t.body_clear), font: ui.Font.sized(TEXT_MD, SANS), color: .Some(if m.typed.is_empty() { t.muted } else { t.fg }), caret_ink: .Some(t.primary) })
-    v.col("find", ui.Box { w: .Fill, pad: ui.Insets { bottom: 2.0 } }) { mut v =>
-        v.row("box", ui.Box { style: box, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 7.0, align: .Center }) { mut v =>
-            v.system_symbol_styled("icon", "magnifyingglass", 14.0, 11.0, 1u8, .StyleInk, glyph)
-            v.field("place", if m.at.is_empty() { "Find, or type user@host" } else { "Find, or type a /path" }, m.typed, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: field }, { move text => Msg.TypePlace { text } })
-        }
-    }
+    find_field(mut v, Find.Machines, if m.at.is_empty() { "Find, or type user@host" } else { "Find, or type a /path" }, m.typed, t)
     if remote_of(m.at) is .Some(r) {
         if !m.busy && m.trouble.is_empty() {
-            menu_row_icon(mut v, 0, "folder", ellipsize(mut v, "Open ${folder_name(m.at)}", font, room), ellipsize(mut v, short_path(m.at), ui.Font.sized(TEXT_SM, SANS), room), false, .Some(Msg.Project { path: m.at.clone() }), t)
+            list_row(mut v, 0, Row { symbol: "folder", name: "Open ${folder_name(m.at)}", detail: short_path(m.at) }, .Some(Msg.Project { path: m.at.clone() }), w, t)
         }
-        menu_row_icon(mut v, 1, "chevron.left", "Back", if up.is_empty() || !m.trouble.is_empty() { "All machines" } else { ellipsize(mut v, short_path(up), ui.Font.sized(TEXT_SM, SANS), room) }, false, .Some(Msg.Look { place: if m.trouble.is_empty() { up } else { "" } }), t)
-        if m.busy { v.text("wait", ellipsize(mut v, "Connecting to ${r.name()}…", ui.Font.sized(TEXT_SM, SANS), room), note) }
+        list_row(mut v, 1, Row { symbol: "chevron.left", name: "Back", detail: if up.is_empty() || !m.trouble.is_empty() { "All machines" } else { short_path(up) } }, .Some(Msg.Look { place: if m.trouble.is_empty() { up } else { "" } }), w, t)
+        if m.busy { v.text("wait", ellipsize(mut v, "Connecting to ${r.name()}…", ui.Font.sized(TEXT_SM, SANS), w - MENU_ROW_PAD * 2.0), note) }
     }
     // Past a few, the rows scroll inside the panel.
     let shown = m.shown()
-    let long = shown.len() > SITES_SHOWN
-    if long {
-        v.scroll("sites", ui.Box { w: .Fill, h: .Fixed { pt: 340.0 }, gap: 2.0 }) { mut v => site_rows(mut v, m, room, t) }
+    if shown.len() > SITES_SHOWN {
+        v.scroll("sites", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H * SITES_SHOWN.to_f64().to_f32() } }) { mut v => site_rows(mut v, m, w, t) }
     } else if !shown.is_empty() {
-        v.col("sites", ui.Box { w: .Fill, gap: 2.0 }) { mut v => site_rows(mut v, m, room, t) }
+        v.col("sites", ui.Box { w: .Fill }) { mut v => site_rows(mut v, m, w, t) }
     }
     if m.busy && m.at.is_empty() { v.text("wait", "Looking for machines…", note) }
     // What is typed, when it is a place the list does not name.
     if m.typed_place() is .Some(place) && !shown.any(|i| m.sites[i].name == m.typed.trim()) {
-        menu_row_icon(mut v, 2, "arrow.right", ellipsize(mut v, if m.at.is_empty() { "Connect to ${m.typed.trim()}" } else { "Go to ${m.typed.trim()}" }, font, room), "", false, .Some(Msg.Look { place }), t)
+        list_row(mut v, 2, Row { symbol: "arrow.right", name: if m.at.is_empty() { "Connect to ${m.typed.trim()}" } else { "Go to ${m.typed.trim()}" } }, .Some(Msg.Look { place }), w, t)
     } else if shown.is_empty() && !m.sites.is_empty() { v.text("none", "Nothing by that name.", note) }
     if !m.trouble.is_empty() && m.typed.is_empty() {
         v.text_box("trouble", m.trouble, .Fill, .Hug, note)
         // Terminal can ask for what this connection could not: a password, or trust in a new machine.
-        if !m.at.is_empty() { menu_row_icon(mut v, 3, "terminal", ellipsize(mut v, "Connect in Terminal", font, room), ellipsize(mut v, "To enter a password or trust it", ui.Font.sized(TEXT_SM, SANS), room), false, .Some(Msg.Terminal { place: m.at.clone(), login: false }), t) }
-        else if m.boat_out { menu_row_icon(mut v, 3, "person.crop.circle", "Sign In to Boat", "In Terminal", false, .Some(Msg.Terminal { place: "", login: true }), t) }
+        if !m.at.is_empty() { list_row(mut v, 3, Row { symbol: "terminal", name: "Connect in Terminal", detail: "To enter a password or trust it" }, .Some(Msg.Terminal { place: m.at.clone(), login: false }), w, t) }
+        else if m.boat_out { list_row(mut v, 3, Row { symbol: "person.crop.circle", name: "Sign In to Boat", detail: "In Terminal" }, .Some(Msg.Terminal { place: "", login: true }), w, t) }
     }
 }
 
-priv fn site_rows(mut v: ui.View<Msg>, m: Machines, room: f32, t: Theme) {
+priv fn site_rows(mut v: ui.View<Msg>, m: Machines, w: f32, t: Theme) {
     for i in m.shown() {
         let s = m.sites[i]
-        menu_row_icon(mut v, i, if m.at.is_empty() { "server.rack" } else { "folder" }, ellipsize(mut v, s.name, ui.Font.sized(TEXT_MD, SANS_MEDIUM), room), ellipsize(mut v, s.about, ui.Font.sized(TEXT_SM, SANS), room), false, .Some(Msg.Look { place: s.place.clone() }), t)
+        list_row(mut v, i, Row { symbol: if m.at.is_empty() { "server.rack" } else { "folder" }, name: s.name.clone(), detail: s.about.clone() }, .Some(Msg.Look { place: s.place.clone() }), w, t)
     }
 }
 
 /// How many machines or folders show before their list scrolls.
 pub const SITES_SHOWN: u64 = 8
 
-/// A list's panel over the window: raised and rounded; it shows and goes at once.
-priv fn menu_panel(mut v: ui.View<Msg>, t: Theme) -> ui.StyleId {
-    v.style(ui.Style {
+/// Where a popover opens: over the composer from its first chip (the place chip, the @ list),
+/// from the model chip, or by the meter at the column's right; or under the sidebar's project row.
+@derive(Copy, Eq)
+priv enum At { Toolbar, Model, Meter, Project }
+
+/// Whether a list is open that a click anywhere else closes (the @ list goes as typing moves on).
+pub fn App.list_open(a: App) -> bool { a.picking || a.placing || a.choosing || a.weighing }
+
+/// Under an open list, the whole window: a click anywhere off the list closes it and does
+/// nothing else, as a menu's does.
+priv fn catcher(mut v: ui.View<Msg>, a: App) {
+    if !a.list_open() { return }
+    v.rect("catch", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: false }), w: .Fill, h: .Fill })
+    v.on_click(Msg.CloseModels)
+    v.decorative()
+}
+
+/// Every list that opens from a control: one raised, rounded panel `w` wide at its control
+/// (`at`), its left or right edge on the control's, a small gap off it, that fades in rising
+/// from it and fades out; `body` lays out its rows, which scroll inside `popover_room`.
+@inline
+priv fn popover(mut v: ui.View<Msg>, a: App, s: Chat, key: str, at: At, w: f32, t: Theme, body: |mut ui.View<Msg>| -> ()) {
+    let panel = v.style(ui.Style {
         overlay: true,
         bg: .Some(t.input),
         border: .Some(t.hairline),
@@ -473,57 +465,192 @@ priv fn menu_panel(mut v: ui.View<Msg>, t: Theme) -> ui.StyleId {
         shadow_blur: 24.0,
         shadow_dy: 8.0,
         shadow_alpha: t.shade_menu,
+        fade_enter: true,
+        fade_exit: true,
+        enter_dy: rise(t, if at == At.Project { -4.0 } else { 4.0 }),
     })
+    let hidden = v.style(ui.Style { opacity: 0.0 })
+    let below = at == At.Project
+    let right = at == At.Meter
+    v.col(key, ui.Box { w: .Fill, h: .Fill, justify: if below { .Start } else { .End }, align: .Center, pad: if below { ui.Insets { left: SIDE_PAD, top: PROJECT_ROW_H + POPOVER_GAP, right: SIDE_PAD } } else { ui.Insets.unset() } }) { mut v =>
+        // Laid out as the toolbar is (the composer's insets and its own), so the panel's edge is
+        // the control's.
+        v.row("place", ui.Box { w: .Fill, max_w: if below { 0.0 } else { COLUMN_W }, justify: if right { .End } else { .Start }, pad: if below { ui.Insets.unset() } else { ui.Insets { left: if right { 0.0 } else { COMPOSER_SIDE + 16.0 + HAIRLINE }, right: if right { COMPOSER_SIDE } else { 0.0 }, bottom: POPOVER_GAP } } }) { mut v =>
+            if at == At.Model {
+                // An unseen place chip, so the list starts where the model chip does.
+                v.row("ghost", ui.Box { style: hidden, w: .Hug, pad: ui.Insets { right: 4.0 } }) { mut v => place_chip(mut v, a, s, true, t) }
+            }
+            v.col("panel", ui.Box { style: panel, w: if below { .Fill } else { .Fixed { pt: w } } }) { mut v => body(mut v) }
+        }
+    }
 }
+
+/// The gap between a popover and its control; the height of the project row it drops from.
+pub const POPOVER_GAP: f32 = 6.0
+pub const PROJECT_ROW_H: f32 = 32.0
+
+/// The tallest a popover gets: a list `POPOVER_MAX` (the meter's breakdown, which is no list,
+/// all it holds), or less where the window has less room (the transcript over the composer, the
+/// sidebar under the project row).
+priv fn popover_room(mut v: ui.View<Msg>, a: App, at: At) -> f32 {
+    let room = if at == At.Project { v.height() - HEADER_H - PROJECT_ROW_H - POPOVER_GAP - 12.0 }
+        else { (if a.transcript.view > 0.0 { a.transcript.view } else { v.height() - 160.0 }) - POPOVER_GAP - 8.0 }
+    std.f32.max(120.0, if at == At.Meter { room } else { std.f32.min(POPOVER_MAX, room) })
+}
+
+/// The tallest a list gets in a tall window, short of an empty chat's title.
+pub const POPOVER_MAX: f32 = 400.0
 
 /// The padding inside a list's panel; its rows round to the panel's radius less it.
 pub const MENU_PAD: f32 = 4.0
 
-/// The tallest a list over the transcript gets before it scrolls: the transcript's own height,
-/// less the gaps around the list.
-priv fn list_room(mut v: ui.View<Msg>, a: App) -> f32 {
-    std.f32.max(120.0, (if a.transcript.view > 0.0 { a.transcript.view } else { v.height() - 160.0 }) - 14.0)
-}
-
 /// How far something that appears rises as it fades in: nowhere with Reduce Motion on.
 priv fn rise(t: Theme, dy: f32) -> f32 { if t.still { 0.0 } else { dy } }
 
-/// A row of a list's panel: a name, what it is under it, a check when it is the one chosen;
-/// one without a message is faded and does nothing.
-priv fn menu_row(mut v: ui.View<Msg>, i: u64, name: str, about: str, picked: bool, move msg: Option<Msg>, t: Theme) {
-    menu_row_keys(mut v, i, "", name, about, "", picked, move msg, t)
+/// A row of a list: a leading SF Symbol (or none), its name and a muted detail after it on the
+/// same line, and at its end the shortcut that does the same (`keys`), a value (`end`), a
+/// glyph (`tail`) or a check. `lit` is where Up and Down have moved; a row that is not `live`
+/// is faded and does nothing.
+@derive(Eq, Show)
+priv struct Row {
+    symbol: str = "",
+    name: str,
+    detail: str = "",
+    keys: str = "",
+    end: str = "",
+    tail: str = "",
+    checked: bool = false,
+    lit: bool = false,
+    live: bool = true,
 }
 
-/// A list's row led by an SF Symbol (muted, full ink under the pointer) that says what kind of
-/// place or action it is.
-priv fn menu_row_icon(mut v: ui.View<Msg>, i: u64, symbol: str, name: str, about: str, picked: bool, move msg: Option<Msg>, t: Theme) {
-    menu_row_keys(mut v, i, symbol, name, about, "", picked, move msg, t)
-}
+/// A list's rows: their height, their padding, and the gap between their parts.
+pub const ROW_H: f32 = 30.0
+pub const MENU_ROW_PAD: f32 = 10.0
+pub const ROW_GAP: f32 = 8.0
 
 /// What a row's leading glyph takes from its text: the glyph and the gap after it.
-pub const ROW_ICON_W: f32 = 16.0 + 10.0
+pub const ROW_ICON_W: f32 = 16.0 + ROW_GAP
 
-/// A list's row with the shortcut that does the same (`keys`, in the system face for ⌘) at its end.
-priv fn menu_row_keys(mut v: ui.View<Msg>, i: u64, symbol: str, name: str, about: str, keys: str, picked: bool, move msg: Option<Msg>, t: Theme) {
-    let live = msg is .Some(_)
-    let pad = ui.Insets { left: MENU_ROW_PAD, top: 7.0, right: MENU_ROW_PAD, bottom: 7.0 }
-    let style = if picked { v.style(ui.Style { bg: .Some(t.accent), hover_bg: .Some(t.selected), pressed_bg: .Some(t.selected), radius: RADIUS_PANEL - MENU_PAD, pad }) }
-        else if live { v.style(ui.Style { hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected), radius: RADIUS_PANEL - MENU_PAD, pad }) }
-        else { v.style(ui.Style { radius: RADIUS_PANEL - MENU_PAD, pad, opacity: 0.5 }) }
-    let label = ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg)
-    let note = ink(mut v, TEXT_SM, SANS, t.muted)
-    let check = v.style(ui.Style { color: .Some(t.fg) })
-    let glyph = v.style(ui.Style { color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
-    v.row_ix(i, ui.Box { style, w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-        if move msg is .Some(m) { v.on_click(move m) }
-        if !symbol.is_empty() { v.system_symbol_styled("icon", symbol, 16.0, 13.0, 1u8, .StyleInk, glyph) }
-        v.col("text", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-            v.text("label", name, label)
-            if !about.is_empty() { v.text("about", about, note) }
-        }
-        if !keys.is_empty() { v.text("keys", keys, ink(mut v, TEXT_XS, ui.FACE_REGULAR, t.muted)) }
-        if picked { v.system_symbol_styled("check", "checkmark", 12.0, 11.0, 2u8, .StyleInk, check) }
+/// One row of any list, `w` its panel's inside: one line, its name and detail cut to the room
+/// its end leaves; filled on hover and while `lit`, a click sends `msg`.
+priv fn list_row(mut v: ui.View<Msg>, i: u64, r: Row, move msg: Option<Msg>, w: f32, t: Theme) {
+    let click = r.live && msg is .Some(_)
+    let style = v.style(ui.Style {
+        bg: if r.lit { .Some(t.accent) } else { .None },
+        hover_bg: if click { .Some(t.accent) } else { .None },
+        pressed_bg: if click { .Some(t.selected) } else { .None },
+        radius: RADIUS_PANEL - MENU_PAD,
+        pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD },
+        opacity: if r.live { 1.0 } else { 0.5 },
+    })
+    let name_font = ui.Font.sized(TEXT_MD, SANS)
+    let detail_font = ui.Font.sized(TEXT_SM, SANS)
+    let end_font = ui.Font.sized(TEXT_SM, SANS_TABULAR)
+    let keys_font = ui.Font.sized(TEXT_XS, ui.FACE_REGULAR)
+    let glyph = v.style(ui.Style { color: .Some(t.muted), hover_color: .Some(if click { t.fg } else { t.muted }), inherit_hover: true })
+    // The text's room: the row less its padding, its glyph, the gap before the spacer, and what
+    // its end holds with the gaps before each.
+    let room = w - MENU_ROW_PAD * 2.0 - ROW_GAP - (if r.symbol.is_empty() { 0.0 } else { ROW_ICON_W })
+        - (if r.keys.is_empty() { 0.0 } else { v.measure_text(r.keys, keys_font) + ROW_GAP })
+        - (if r.end.is_empty() { 0.0 } else { v.measure_text(r.end, end_font) + ROW_GAP })
+        - (if r.tail.is_empty() { 0.0 } else { 12.0 + ROW_GAP })
+        - (if r.checked { 12.0 + ROW_GAP } else { 0.0 })
+    let name = ellipsize(mut v, r.name, name_font, room)
+    let left = room - v.measure_text(name, name_font) - ROW_GAP
+    // A detail shows only where it can say something; cut to a few letters it says nothing.
+    let detail = if r.detail.is_empty() || left < 48.0 { "" } else { ellipsize(mut v, r.detail, detail_font, left) }
+    v.row_ix(i, ui.Box { style, w: .Fill, h: .Fixed { pt: ROW_H }, gap: ROW_GAP, align: .Center }) { mut v =>
+        if move msg is .Some(m) { if r.live { v.on_click(move m) } }
+        v.describe(if r.live { 0u8 } else { ui.DISABLED }, r.name)
+        if !r.symbol.is_empty() { v.system_symbol_styled("icon", r.symbol, 16.0, 13.0, 1u8, .StyleInk, glyph) }
+        v.text("label", name, ink(mut v, TEXT_MD, SANS, t.fg))
+        if !detail.is_empty() { v.text("detail", detail, ink(mut v, TEXT_SM, SANS, t.muted)) }
+        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+        if !r.end.is_empty() { v.text("end", r.end, ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)) }
+        if !r.keys.is_empty() { v.text("keys", r.keys, ink(mut v, TEXT_XS, ui.FACE_REGULAR, t.muted)) }
+        if !r.tail.is_empty() { v.system_symbol_styled("tail", r.tail, 12.0, 10.0, 1u8, .StyleInk, glyph) }
+        if r.checked { v.system_symbol_styled("check", "checkmark", 12.0, 11.0, 2u8, .StyleInk, v.style(ui.Style { color: .Some(t.fg) })) }
     }
+}
+
+/// A group's quiet label in a list: uppercase muted micro type, after its glyph when it has one,
+/// as the sidebar's "Chats" is; `i` is its place among the list's rows.
+priv fn section(mut v: ui.View<Msg>, i: u64, symbol: str, label: str, t: Theme) {
+    let glyph = v.style(ui.Style { color: .Some(t.muted) })
+    v.row_at("section", i, ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, top: if i == 0 { 6.0 } else { 12.0 }, right: MENU_ROW_PAD, bottom: 4.0 } }) { mut v =>
+        if !symbol.is_empty() { v.system_symbol_styled("icon", symbol, 12.0, 10.0, 1u8, .StyleInk, glyph) }
+        v.text("label", std.text.upper(label), ink(mut v, TEXT_XS, SANS_MEDIUM, t.muted))
+    }
+}
+
+/// Whose list a find field narrows.
+@derive(Copy, Eq)
+priv enum Find { Models, Places, Machines }
+
+/// The field on top of a list that narrows it as you type, holding the list's keys while it has
+/// focus (a one-line field would take Up and Down for its caret): Up / Down move the highlight,
+/// Enter takes it, Escape closes; over the model list Tab / Shift-Tab step the reasoning level.
+priv fn find_field(mut v: ui.View<Msg>, which: Find, hint: str, value: str, t: Theme) {
+    let glyph = v.style(ui.Style { color: .Some(t.muted) })
+    let box = v.style(ui.Style { bg: .Some(t.accent), radius: RADIUS_PANEL - MENU_PAD, pad: ui.Insets { left: MENU_ROW_PAD, top: 0.0, right: 8.0, bottom: 0.0 } })
+    let field = v.style(ui.Style { bg: .Some(t.body_clear), font: ui.Font.sized(TEXT_MD, SANS), color: .Some(if value.is_empty() { t.muted } else { t.fg }), caret_ink: .Some(t.primary) })
+    let spec = ui.FieldSpec { h: .Fixed { pt: ROW_H - 2.0 }, style: field }
+    v.col("find", ui.Box { w: .Fill, pad: ui.Insets { bottom: MENU_PAD } }) { mut v =>
+        v.row("box", ui.Box { style: box, w: .Fill, h: .Fixed { pt: ROW_H }, gap: ROW_GAP, align: .Center }) { mut v =>
+            v.system_symbol_styled("icon", "magnifyingglass", 16.0, 12.0, 1u8, .StyleInk, glyph)
+            match which {
+                Find.Models => {
+                    v.field("field", hint, value, spec, { move text => Msg.FindModel { text } })
+                    v.on_key(ui.KeyIn.Up, ui.Mods {}, Msg.ModelStep { up: true })
+                    v.on_key(ui.KeyIn.Down, ui.Mods {}, Msg.ModelStep { up: false })
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.EnterModel)
+                    v.on_key(ui.KeyIn.Tab, ui.Mods {}, Msg.ModelLevel { back: false })
+                    v.on_key(ui.KeyIn.Tab, ui.Mods { shift: true }, Msg.ModelLevel { back: true })
+                }
+                Find.Places => {
+                    v.field("field", hint, value, spec, { move text => Msg.FindPlace { text } })
+                    v.on_key(ui.KeyIn.Up, ui.Mods {}, Msg.MenuStep { up: true })
+                    v.on_key(ui.KeyIn.Down, ui.Mods {}, Msg.MenuStep { up: false })
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.MenuTake)
+                }
+                Find.Machines => {
+                    v.field("field", hint, value, spec, { move text => Msg.TypePlace { text } })
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.EnterPlace)
+                }
+            }
+            v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseModels)
+        }
+    }
+}
+
+/// A list's keys while it has no field: Up / Down move its highlight, Enter takes it.
+priv fn list_keys(mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Up, ui.Mods {}, Msg.MenuStep { up: true })
+    v.key(ui.KeyIn.Down, ui.Mods {}, Msg.MenuStep { up: false })
+    v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.MenuTake)
+}
+
+/// How many rows the place or project list holds, whichever is open, for Up and Down.
+pub fn menu_len(a: App) -> u64 {
+    if a.placing { return a.place_rows().len() }
+    a.projects.len() + (if remote_of(a.cwd) is .Some(_) { 3 } else { 2 })
+}
+
+/// What row `i` of the open place or project list does: a place or folder to take, Open Folder,
+/// another folder beside a remote project, another machine; none for a row that cannot be taken.
+pub fn menu_msg(a: App, i: u64) -> Option<Msg> {
+    if a.placing {
+        let rows = a.place_rows()
+        if i < rows.len() && rows[i].live { return .Some(Msg.Place { path: rows[i].path.clone() }) }
+        return .None
+    }
+    let n = menu_len(a)
+    if i < a.projects.len() { .Some(Msg.Project { path: a.projects[i].clone() }) }
+    else if i == a.projects.len() { .Some(Msg.Browse) }
+    else if i + 1 < n { .Some(Msg.Look { place: above(a.cwd) }) }
+    else if i < n { .Some(Msg.Look { place: "" }) }
+    else { .None }
 }
 
 /// The chat list's right edge, dragged to resize it.
@@ -572,12 +699,14 @@ priv fn card_body(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
                 }
             }
             fades(mut v, a.transcript, t.body, t.body_clear)
-            if !a.transcript.at_end() && a.transcript.most - a.transcript.y > JUMP_AFTER { jump(mut v, t) }
+            // A list over the transcript's foot hides the jump button rather than lie half over it.
+            let rows = mention_rows(a)
+            let over = a.list_open() || !rows.is_empty()
+            if !over && !a.transcript.at_end() && a.transcript.most - a.transcript.y > JUMP_AFTER { jump(mut v, t) }
             scroller(mut v, "scroller", a.transcript, t.thumb, { e => .Some(Msg.ScrollDrag { pane: 0, kind: e.kind, dy: e.y - e.start_y }) })
         if a.picking { model_list(mut v, a, s, t) }
         if a.weighing && s.meter.context > 0 { context_panel(mut v, a, s, t) }
         if a.placing && s.items.is_empty() && !s.busy && !a.repo.is_empty() { place_list(mut v, a, s, t) }
-        let rows = mention_rows(a)
         if !rows.is_empty() && !a.placing && !a.picking { mention_list(mut v, a, rows, t) }
     }
     composer(mut v, a, s, t)
@@ -1370,13 +1499,14 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
         let (head, whole) = meter_parts(line)
         let head_w = v.measure_text(head, small)
         let rest = if whole.is_empty() || room - head_w < 60.0 { "" } else { ellipsize(mut v, whole, small, room - head_w) }
-        let used = if line.is_empty() { 0.0 } else { head_w + v.measure_text(rest, small) + 24.0 }
-        v.row("meter", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets { left: 8.0, top: 8.0, right: 8.0 } }) { mut v =>
-            // A folder on this Mac opens in Finder.
+        let used = if line.is_empty() { 0.0 } else { head_w + v.measure_text(rest, small) + 30.0 }
+        v.row("meter", ui.Box { w: .Fill, gap: 12.0, align: .Center, pad: ui.Insets { left: 2.0, top: 6.0, right: 2.0 } }) { mut v =>
+            // A folder on this Mac opens in Finder: it fills under the pointer as the meter does.
             let here = a.far.is_empty() && remote_of(s.cwd) is .None
+            let at = v.style(ui.Style { hover_bg: if here { .Some(t.accent) } else { .None }, pressed_bg: if here { .Some(t.selected) } else { .None }, radius: RADIUS_MD, pad: ui.Insets { left: 6.0, top: 2.0, right: 6.0, bottom: 2.0 } })
             let folder = v.style(ui.Style { font: ui.Font.sized(TEXT_XS, SANS_TABULAR), color: .Some(t.muted), hover_color: .Some(if here { t.fg } else { t.muted }), inherit_hover: true })
-            let place = ellipsize(mut v, if a.far.is_empty() || a.far_failed { short_path(s.cwd) } else { a.far.clone() }, ui.Font.sized(TEXT_XS, SANS_TABULAR), room - used)
-            v.row("folder", ui.Box { w: .Hug }) { mut v =>
+            let place = ellipsize(mut v, if a.far.is_empty() || a.far_failed { short_path(s.cwd) } else { a.far.clone() }, ui.Font.sized(TEXT_XS, SANS_TABULAR), room - used - 12.0)
+            v.row("folder", ui.Box { style: at, w: .Hug }) { mut v =>
                 if here {
                     v.on_click(Msg.OpenFile { path: s.cwd.clone() })
                     v.describe(0u8, "Show in Finder")
@@ -1384,15 +1514,18 @@ priv fn composer(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
                 v.text("path", place, folder)
             }
             v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-            // A click on the meter shows what fills the context.
+            // A click on the meter shows what fills the context: it fills under the pointer as a
+            // control does, and stays filled while its breakdown is open.
             if !line.is_empty() {
-                let hit = v.style(ui.Style { color: .Some(t.muted), hover_color: .Some(t.fg) })
+                let live = s.meter.context > 0
+                let open = a.weighing && live
+                let hit = v.style(ui.Style { bg: if open { .Some(t.selected) } else { .None }, hover_bg: if live { .Some(if open { t.selected } else { t.accent }) } else { .None }, pressed_bg: if live { .Some(t.selected) } else { .None }, radius: RADIUS_MD, pad: ui.Insets { left: 6.0, top: 2.0, right: 6.0, bottom: 2.0 }, color: .Some(t.muted), hover_color: .Some(t.fg) })
                 let face = v.style(ui.Style { font: ui.Font.sized(TEXT_XS, SANS_TABULAR), color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
                 // Near the window's end the context reads in full ink, at its very end in destructive.
                 let full = s.meter.fill()
                 let warn = v.style(ui.Style { font: ui.Font.sized(TEXT_XS, SANS_TABULAR), color: .Some(if full == 2 { t.destructive } else if full == 1 { t.fg } else { t.muted }), hover_color: .Some(if full == 2 { t.destructive } else { t.fg }), inherit_hover: true })
                 v.row("context", ui.Box { style: hit, w: .Hug }) { mut v =>
-                    if s.meter.context > 0 {
+                    if live {
                         v.on_click(Msg.ToggleContext)
                         v.describe(0u8, line)
                     }
@@ -1417,22 +1550,17 @@ pub fn mention_rows(a: App) -> Vec<str> {
     match_files(a.files, part, MENTIONS)
 }
 
-/// The @ list, over the bottom of the transcript at the composer's left: a row a file or folder,
-/// the highlighted one Enter takes; a click takes any.
+/// The @ list, over the transcript's foot at the composer's left: a row a file or folder and
+/// the folder it is in, the highlighted one Enter takes; a click takes any.
 priv fn mention_list(mut v: ui.View<Msg>, a: App, rows: Vec<str>, t: Theme) {
-    let panel = menu_panel(mut v, t)
-    let room = MENTIONS_W - (MENU_PAD + HAIRLINE + MENU_ROW_PAD) * 2.0 - 12.0 - 10.0 - ROW_ICON_W
-    v.col("mentions", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center }) { mut v =>
-        v.row("place", ui.Box { w: .Fill, max_w: COLUMN_W, pad: ui.Insets { left: COMPOSER_SIDE + 6.0, bottom: 6.0 } }) { mut v =>
-            v.col("panel", ui.Box { style: panel, w: .Fixed { pt: MENTIONS_W }, gap: 2.0 }) { mut v =>
-                for i in 0..rows.len() {
-                    let path = rows[i]
-                    let dir = path.ends_with("/")
-                    let name = folder_name(path)
-                    let at = if path.len() > name.len() + (if dir { 1 } else { 0 }) { path[0..path.len() - name.len() - (if dir { 1 } else { 0 })].clone() } else { "" }
-                    menu_row_icon(mut v, i, if dir { "folder" } else { "doc" }, ellipsize(mut v, if dir { "$name/" } else { name }, ui.Font.sized(TEXT_MD, SANS_MEDIUM), room), ellipsize(mut v, at, ui.Font.sized(TEXT_SM, SANS), room), i == a.mention_ix, .Some(Msg.Mention { path: path.clone() }), t)
-                }
-            }
+    let s = a.chats[a.current]
+    popover(mut v, a, s, "mentions", At.Toolbar, MENTIONS_W, t) { mut v =>
+        for i in 0..rows.len() {
+            let path = rows[i]
+            let dir = path.ends_with("/")
+            let name = folder_name(path)
+            let at = if path.len() > name.len() + (if dir { 1 } else { 0 }) { path[0..path.len() - name.len() - (if dir { 1 } else { 0 })].clone() } else { "" }
+            list_row(mut v, i, Row { symbol: if dir { "folder" } else { "doc" }, name: if dir { "$name/" } else { name }, detail: at, lit: i == a.mention_ix }, .Some(Msg.Mention { path: path.clone() }), MENTIONS_W - (MENU_PAD + HAIRLINE) * 2.0, t)
         }
     }
 }
@@ -1469,42 +1597,20 @@ pub fn tree_note(t: Tree) -> str {
 }
 
 /// The place chip's list, open above it: the folder itself, a new worktree (once the
-/// repository has a commit) and the worktrees there are, a check by the chat's.
+/// repository has a commit), the worktrees there are and the branches a new one can start
+/// from, a check by the chat's; past a few rows a field over them narrows the list.
 priv fn place_list(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
-    let panel = menu_panel(mut v, t)
-    let _ = s
     let rows = a.place_rows()
-    // Past a few rows a field over them narrows the list, as over the machine list.
     let finding = places_long(a)
-    // A row's text: the panel less its padding, its outline, the row's own and the check.
-    let room = PLACES_W - (MENU_PAD + HAIRLINE + MENU_ROW_PAD) * 2.0 - 12.0 - 10.0 - ROW_ICON_W
-    v.row("close", ui.Box { w: .Fill, h: .Fill }) { mut v => v.on_click(Msg.CloseModels) }
-    v.col("places", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center }) { mut v =>
-        v.row("place", ui.Box { w: .Fill, max_w: COLUMN_W, pad: ui.Insets { left: COMPOSER_SIDE + 16.0, bottom: 6.0 } }) { mut v =>
-            v.row("tools", ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets { left: -6.0 } }) { mut v =>
-                v.col("panel", ui.Box { style: panel, w: .Fixed { pt: PLACES_W }, gap: 2.0 }) { mut v =>
-                    if finding {
-                        let glyph = v.style(ui.Style { color: .Some(t.muted) })
-                        let box = v.style(ui.Style { bg: .Some(t.accent), radius: RADIUS_LG, border: .Some(t.body_clear), hover_border: .Some(t.hairline), border_w: HAIRLINE, pad: ui.Insets { left: 9.0, top: 0.0, right: 8.0, bottom: 0.0 } })
-                        let field = v.style(ui.Style { bg: .Some(t.body_clear), font: ui.Font.sized(TEXT_MD, SANS), color: .Some(if a.place_find.is_empty() { t.muted } else { t.fg }), caret_ink: .Some(t.primary) })
-                        v.col("find", ui.Box { w: .Fill, pad: ui.Insets { bottom: 2.0 } }) { mut v =>
-                            v.row("box", ui.Box { style: box, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 7.0, align: .Center }) { mut v =>
-                                v.system_symbol_styled("icon", "magnifyingglass", 14.0, 11.0, 1u8, .StyleInk, glyph)
-                                v.field("field", "Find a branch or worktree", a.place_find, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: field }, { move text => Msg.FindPlace { text } })
-                            }
-                        }
-                    }
-                    v.scroll("rows", ui.Box { w: .Fill, max_h: list_room(mut v, a) - (if finding { 40.0 } else { 0.0 }) - MENU_PAD * 2.0, gap: 2.0 }) { mut v =>
-                        for i in 0..rows.len() {
-                            let r = rows[i]
-                            let name = ellipsize(mut v, r.name, ui.Font.sized(TEXT_MD, SANS_MEDIUM), room)
-                            let about = ellipsize(mut v, r.about, ui.Font.sized(TEXT_SM, SANS), room)
-                            menu_row_icon(mut v, i, place_row_symbol(r.path), name, about, r.picked, if r.live { .Some(Msg.Place { path: r.path.clone() }) } else { .None }, t)
-                        }
-                        if rows.is_empty() { v.text("none", "Nothing by that name.", v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: 10.0, top: 7.0, right: 10.0, bottom: 7.0 } })) }
-                    }
-                }
+    let inner = PLACES_W - (MENU_PAD + HAIRLINE) * 2.0
+    popover(mut v, a, s, "places", At.Toolbar, PLACES_W, t) { mut v =>
+        if finding { find_field(mut v, Find.Places, "Find a branch or worktree", a.place_find, t) } else { list_keys(mut v) }
+        v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Toolbar) - (if finding { ROW_H + MENU_PAD } else { 0.0 }) - MENU_PAD * 2.0 }) { mut v =>
+            for i in 0..rows.len() {
+                let r = rows[i]
+                list_row(mut v, i, Row { symbol: place_row_symbol(r.path), name: r.name.clone(), detail: r.about.clone(), checked: r.picked, lit: i == a.menu_ix, live: r.live }, menu_msg(a, i), inner, t)
             }
+            if rows.is_empty() { v.text("none", "Nothing by that name.", v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: MENU_ROW_PAD, top: 7.0, right: MENU_ROW_PAD, bottom: 7.0 } })) }
         }
     }
 }
@@ -1523,82 +1629,33 @@ pub fn places_long(a: App) -> bool {
     !a.place_find.is_empty() || a.all_places().len() > PLACES_SHOWN
 }
 
-/// The model chip's list, open over the bottom of the transcript above the chip: a field that
-/// narrows it, the recent picks, then each agent's newest models under its label, a check by the
-/// chat's own and the highlight Up / Down move; under the rows, the highlighted model's reasoning
-/// level, which Tab steps. A click on a row picks it, anywhere else closes the list.
+/// The model chip's list, open above the chip: a field that narrows it, the recent picks, then
+/// each agent's newest models under its label, a check by the chat's own and the highlight
+/// Up / Down move; under the rows, the highlighted model's reasoning level, which Tab steps. A
+/// model's name says what it is: its maker's blurb is left out.
 priv fn model_list(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
-    let panel = menu_panel(mut v, t)
-    let hidden = v.style(ui.Style { opacity: 0.0 })
     let rows = a.model_rows()
     let lit: Option<ModelRow> = if a.model_ix < rows.len() && rows[a.model_ix].kind == RowKind.Pick { .Some(rows[a.model_ix].clone()) } else { .None }
     let levels = if lit is .Some(r) { !r.levels.is_empty() } else { false }
-    // A row's text: the panel less its padding, its outline, the row's own, its glyph and the check.
-    let room = MODELS_W - (MENU_PAD + HAIRLINE + MENU_ROW_PAD) * 2.0 - 12.0 - 10.0 - ROW_ICON_W
-    v.row("close", ui.Box { w: .Fill, h: .Fill }) { mut v => v.on_click(Msg.CloseModels) }
-    v.col("models", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center }) { mut v =>
-        // Laid out as the toolbar is (the composer's insets, its own, an unseen place chip), so
-        // the list starts where the model chip does.
-        v.row("place", ui.Box { w: .Fill, max_w: COLUMN_W, pad: ui.Insets { left: COMPOSER_SIDE + 16.0, bottom: 6.0 } }) { mut v =>
-            v.row("tools", ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets { left: -6.0 } }) { mut v =>
-                v.row("ghost", ui.Box { style: hidden, w: .Hug }) { mut v => place_chip(mut v, a, s, true, t) }
-                v.col("panel", ui.Box { style: panel, w: .Fixed { pt: MODELS_W }, gap: 2.0 }) { mut v =>
-                    let glyph = v.style(ui.Style { color: .Some(t.muted) })
-                    let box = v.style(ui.Style { bg: .Some(t.accent), radius: RADIUS_LG, border: .Some(t.body_clear), hover_border: .Some(t.hairline), border_w: HAIRLINE, pad: ui.Insets { left: 9.0, top: 0.0, right: 8.0, bottom: 0.0 } })
-                    let field = v.style(ui.Style { bg: .Some(t.body_clear), font: ui.Font.sized(TEXT_MD, SANS), color: .Some(if a.model_find.is_empty() { t.muted } else { t.fg }), caret_ink: .Some(t.primary) })
-                    v.col("find", ui.Box { w: .Fill, pad: ui.Insets { bottom: 2.0 } }) { mut v =>
-                        v.row("box", ui.Box { style: box, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 7.0, align: .Center }) { mut v =>
-                            v.system_symbol_styled("icon", "magnifyingglass", 14.0, 11.0, 1u8, .StyleInk, glyph)
-                            v.field("field", "Find a model", a.model_find, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: field }, { move text => Msg.FindModel { text } })
-                        }
-                    }
-                    v.scroll("rows", ui.Box { w: .Fill, max_h: list_room(mut v, a) - 40.0 - (if levels { LEVEL_H } else { 0.0 }) - MENU_PAD * 2.0, gap: 2.0 }) { mut v =>
-                        for i in 0..rows.len() {
-                            let r = rows[i].clone()
-                            if r.kind == RowKind.Head {
-                                model_group(mut v, i, r.symbol, r.name, t)
-                                continue
-                            }
-                            let name = ellipsize(mut v, r.name, ui.Font.sized(TEXT_MD, SANS_MEDIUM), room)
-                            let about = ellipsize(mut v, r.about, ui.Font.sized(TEXT_SM, SANS), room)
-                            model_row(mut v, i, if r.kind == RowKind.Older { "clock.arrow.circlepath" } else { r.symbol }, name, about, r.checked, i == a.model_ix, Msg.TakeModel { ix: i, level: .None }, t)
-                        }
-                        if rows.is_empty() { v.text("none", "No model by that name.", v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: 10.0, top: 7.0, right: 10.0, bottom: 7.0 } })) }
-                    }
-                    if move lit is .Some(r) && levels { level_strip(mut v, a, r, t) }
+    let inner = MODELS_W - (MENU_PAD + HAIRLINE) * 2.0
+    popover(mut v, a, s, "models", At.Model, MODELS_W, t) { mut v =>
+        find_field(mut v, Find.Models, "Find a model", a.model_find, t)
+        v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Model) - ROW_H - MENU_PAD - (if levels { ROW_H + HAIRLINE } else { 0.0 }) - MENU_PAD * 2.0 }) { mut v =>
+            // Recent picks and what a search finds mix agents: their rows name the agent (and level).
+            let mixed = true
+            for i in 0..rows.len() {
+                let r = rows[i].clone()
+                if r.kind == RowKind.Head {
+                    section(mut v, i, r.symbol, r.name, t)
+                    mixed = r.name == "Recent"
+                    continue
                 }
+                let older = r.kind == RowKind.Older
+                list_row(mut v, i, Row { name: r.name.clone(), detail: if mixed && !older { r.about.clone() } else { "" }, tail: if older { if a.older.is_empty() { "chevron.down" } else { "chevron.up" } } else { "" }, checked: r.checked, lit: i == a.model_ix }, .Some(Msg.TakeModel { ix: i, level: .None }), inner, t)
             }
+            if rows.is_empty() { v.text("none", "No model by that name.", v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), pad: ui.Insets { left: MENU_ROW_PAD, top: 7.0, right: MENU_ROW_PAD, bottom: 7.0 } })) }
         }
-    }
-}
-
-/// A group's quiet label in the model list: its agent's glyph and name, muted.
-priv fn model_group(mut v: ui.View<Msg>, i: u64, symbol: str, name: str, t: Theme) {
-    let glyph = v.style(ui.Style { color: .Some(t.muted) })
-    v.row_ix(i, ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, top: if i == 0 { 4.0 } else { 10.0 }, right: MENU_ROW_PAD, bottom: 2.0 } }) { mut v =>
-        if !symbol.is_empty() { v.system_symbol_styled("icon", symbol, 12.0, 10.0, 1u8, .StyleInk, glyph) }
-        v.text("label", name, ink(mut v, TEXT_XS, SANS_MEDIUM, t.muted))
-    }
-}
-
-/// A model list's row: a glyph (or its room), a name and what it is under it, a check by the
-/// chat's model; the highlight Up / Down move fills it as hover does.
-priv fn model_row(mut v: ui.View<Msg>, i: u64, symbol: str, name: str, about: str, checked: bool, lit: bool, move msg: Msg, t: Theme) {
-    let pad = ui.Insets { left: MENU_ROW_PAD, top: 7.0, right: MENU_ROW_PAD, bottom: 7.0 }
-    let style = v.style(ui.Style { bg: if lit { .Some(t.accent) } else { .None }, hover_bg: .Some(t.accent), pressed_bg: .Some(t.selected), radius: RADIUS_PANEL - MENU_PAD, pad })
-    let label = ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg)
-    let note = ink(mut v, TEXT_SM, SANS, t.muted)
-    let check = v.style(ui.Style { color: .Some(t.fg) })
-    let glyph = v.style(ui.Style { color: .Some(t.muted), hover_color: .Some(t.fg), inherit_hover: true })
-    v.row_ix(i, ui.Box { style, w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-        v.on_click(move msg)
-        v.describe(0u8, name)
-        if symbol.is_empty() { v.rect("icon", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 13.0 } }) } else { v.system_symbol_styled("icon", symbol, 16.0, 13.0, 1u8, .StyleInk, glyph) }
-        v.col("text", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-            v.text("label", name, label)
-            if !about.is_empty() { v.text("about", about, note) }
-        }
-        if checked { v.system_symbol_styled("check", "checkmark", 12.0, 11.0, 2u8, .StyleInk, check) }
+        if lit is .Some(r) && levels { level_strip(mut v, a, r, t) }
     }
 }
 
@@ -1608,7 +1665,7 @@ priv fn level_strip(mut v: ui.View<Msg>, a: App, r: ModelRow, t: Theme) {
     let rule = v.style(ui.Style { bg: .Some(t.hairline) })
     let value = level_label(a.row_level(r))
     v.rect("rule", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: HAIRLINE } })
-    v.row("level", ui.Box { w: .Fill, h: .Fixed { pt: LEVEL_H - HAIRLINE - 2.0 }, gap: 4.0, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: 4.0 } }) { mut v =>
+    v.row("level", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 4.0, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: 4.0 } }) { mut v =>
         v.text("label", "Reasoning", ink(mut v, TEXT_SM, SANS, t.muted))
         v.row("gap", ui.Box { w: .Fill }) { mut _v => () }
         small_button(mut v, "less", "chevron.left", "Lower reasoning", Msg.ModelLevel { back: true }, t)
@@ -1617,69 +1674,39 @@ priv fn level_strip(mut v: ui.View<Msg>, a: App, r: ModelRow, t: Theme) {
     }
 }
 
-/// The height of the model list's reasoning row, with its rule.
-pub const LEVEL_H: f32 = 34.0
-
 /// The meter's breakdown, open above it on the right: the context against the window, what
-/// fills it part by part, and the items that take the most; a click anywhere else closes it.
+/// fills it part by part, and the items that take the most, then Continue in a new chat.
 priv fn context_panel(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
-    let panel = menu_panel(mut v, t)
-    let title = ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg)
-    let name = ink(mut v, TEXT_MD, SANS, t.fg)
-    let num = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
-    let note = ink(mut v, TEXT_SM, SANS, t.muted)
-    let section = ink(mut v, TEXT_XS, SANS_MEDIUM, t.muted)
-    let glyph = v.style(ui.Style { color: .Some(t.muted) })
     let line = v.style(ui.Style { bg: .Some(t.hairline) })
-    let pad = ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0 }
     let m = s.meter
-    let font = ui.Font.sized(TEXT_MD, SANS)
-    v.row("close", ui.Box { w: .Fill, h: .Fill }) { mut v => v.on_click(Msg.CloseModels) }
-    v.col("weights", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center }) { mut v =>
-        v.row("place", ui.Box { w: .Fill, max_w: COLUMN_W, justify: .End, pad: ui.Insets { right: COMPOSER_SIDE, bottom: 2.0 } }) { mut v =>
-            v.scroll("panel", ui.Box { style: panel, w: .Fixed { pt: CONTEXT_W }, max_h: list_room(mut v, a), gap: 2.0 }) { mut v =>
-                v.row("head", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 10.0, top: 7.0, right: 10.0, bottom: 5.0 } }) { mut v =>
-                    v.text("title", "Context", title)
-                    v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-                    v.text("size", if m.window > 0 { "${count(m.context)} of ${count(m.window)} · ${share(m.context, m.window)}" } else { count(m.context) }, num)
-                }
-                v.col("parts", ui.Box { w: .Fill }) { mut v =>
-                    let parts = s.context_parts()
-                    for i in 0..parts.len() {
-                        v.row_ix(i, ui.Box { w: .Fill, gap: 8.0, align: .Center, pad }) { mut v =>
-                            v.system_symbol_styled("icon", part_symbol(parts[i].label), 14.0, 12.0, 1u8, .StyleInk, glyph)
-                            v.text("name", parts[i].label, name)
-                            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-                            v.text("n", "${count(parts[i].tokens)} · ${share(parts[i].tokens, m.context)}", num)
-                        }
-                    }
-                }
-                let top = s.heaviest(CONTEXT_TOP)
-                if !top.is_empty() {
-                    v.rect("rule", ui.Box { style: line, w: .Fill, h: .Fixed { pt: HAIRLINE } })
-                    v.row("largest", ui.Box { w: .Fill, pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 2.0 } }) { mut v => v.text("label", "LARGEST", section) }
-                    v.col("top", ui.Box { w: .Fill }) { mut v =>
-                        for i in 0..top.len() {
-                            let n = count(top[i].tokens)
-                            // The name gets what the row leaves after its kind, its count and the gaps.
-                            let room = CONTEXT_W - (MENU_PAD + HAIRLINE + 10.0) * 2.0 - 14.0 - 8.0 * 4.0 - v.measure_text(top[i].note, ui.Font.sized(TEXT_SM, SANS)) - v.measure_text(n, ui.Font.sized(TEXT_SM, SANS_TABULAR))
-                            v.row_ix(i, ui.Box { w: .Fill, gap: 8.0, align: .Center, pad }) { mut v =>
-                                v.system_symbol_styled("icon", part_symbol(top[i].note), 14.0, 12.0, 1u8, .StyleInk, glyph)
-                                v.text("name", ellipsize(mut v, top[i].label, font, room), name)
-                                v.text("kind", top[i].note, note)
-                                v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-                                v.text("n", n, num)
-                            }
-                        }
-                    }
-                }
-                v.rect("rule2", ui.Box { style: line, w: .Fill, h: .Fixed { pt: HAIRLINE } })
-                // Nothing is compacted: a full context goes on in a new chat that reads this one.
-                menu_row_icon(mut v, 0, "arrow.uturn.forward", "Continue in a new chat", "It reads what it needs from this one's transcript", false, .Some(Msg.Continue), t)
-                v.row("foot", ui.Box { w: .Fill, pad: ui.Insets { left: 10.0, top: 4.0, right: 10.0, bottom: 7.0 } }) { mut v =>
-                    v.text("note", "The total is ${agent_of(if s.pick.is_empty() { s.model } else { s.pick }).title()}'s; its parts are estimated from the transcript.", ink(mut v, TEXT_XS, SANS, t.muted))
+    let inner = CONTEXT_W - (MENU_PAD + HAIRLINE) * 2.0
+    popover(mut v, a, s, "weights", At.Meter, CONTEXT_W, t) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseModels)
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v =>
+            v.text("title", "Context", ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg))
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            v.text("size", if m.window > 0 { "${count(m.context)} of ${count(m.window)} · ${share(m.context, m.window)}" } else { count(m.context) }, ink(mut v, TEXT_SM, SANS_TABULAR, t.muted))
+        }
+        v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Meter) - ROW_H * 2.0 - HAIRLINE - MENU_PAD * 3.0 - 22.0 }) { mut v =>
+            let parts = s.context_parts()
+            for i in 0..parts.len() {
+                list_row(mut v, i, Row { symbol: part_symbol(parts[i].label), name: parts[i].label.clone(), end: "${count(parts[i].tokens)} · ${share(parts[i].tokens, m.context)}" }, .None, inner, t)
+            }
+            let top = s.heaviest(CONTEXT_TOP)
+            if !top.is_empty() {
+                section(mut v, parts.len(), "", "Largest", t)
+                for i in 0..top.len() {
+                    list_row(mut v, parts.len() + i, Row { symbol: part_symbol(top[i].note), name: top[i].label.clone(), detail: top[i].note.clone(), end: count(top[i].tokens) }, .None, inner, t)
                 }
             }
+        }
+        v.rect("rule", ui.Box { style: line, w: .Fill, h: .Fixed { pt: HAIRLINE } })
+        // Nothing is compacted: a full context goes on in a new chat that reads this one.
+        v.col("continue", ui.Box { w: .Fill, pad: ui.Insets { top: MENU_PAD } }) { mut v =>
+            list_row(mut v, 0, Row { symbol: "arrow.uturn.forward", name: "Continue in a new chat" }, .Some(Msg.Continue), inner, t)
+        }
+        v.row("foot", ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, top: 2.0, right: MENU_ROW_PAD, bottom: 6.0 } }) { mut v =>
+            v.text("note", "The total is ${agent_of(if s.pick.is_empty() { s.model } else { s.pick }).title()}'s; its parts are estimated.", ink(mut v, TEXT_XS, SANS, t.muted))
         }
     }
 }
@@ -1703,7 +1730,7 @@ pub fn meter_parts(line: str) -> (str, str) {
 }
 
 /// The model list's width.
-pub const MODELS_W: f32 = 264.0
+pub const MODELS_W: f32 = 280.0
 
 /// The breakdown's width, and how many of the largest items it lists.
 pub const CONTEXT_W: f32 = 340.0
@@ -2005,7 +2032,7 @@ priv fn review(mut v: ui.View<Msg>, a: App, t: Theme) {
     let cover = side == 0.0
     let width = if cover { pane } else { side }
     let card = v.style(ui.Style { bg: .Some(t.body), radius: RADIUS_PANEL, border: .Some(t.hairline), border_w: HAIRLINE, clip_children: true, fade_enter: true, enter_dy: rise(t, 4.0) })
-    let pad = ui.Insets { left: if !cover { 0.0 } else if a.sidebar_open { a.sidebar_w } else { INSET }, top: if a.sidebar_open { INSET } else { HEADER_H }, right: INSET, bottom: INSET }
+    let pad = ui.Insets { left: if !cover { 0.0 } else if a.sidebar_open { a.sidebar_w } else { INSET }, top: HEADER_H + INSET, right: INSET, bottom: INSET }
     v.row("review", ui.Box { w: .Fill, h: .Fill, justify: .End, pad }) { mut v =>
         v.col("card", ui.Box { style: card, w: .Fixed { pt: width }, h: .Fill }) { mut v => review_body(mut v, a, width - HAIRLINE * 2.0, t) }
     }
@@ -2035,8 +2062,8 @@ priv fn review_body(mut v: ui.View<Msg>, a: App, w: f32, t: Theme) {
     }
     let ix = a.diff_ix()
     let shown = std.num.min(n, REVIEW_ROWS).to_f64().to_f32()
-    v.scroll("files", ui.Box { w: .Fill, max_h: shown * 28.0 + (shown - 1.0) * 2.0, gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
-        for i in 0..n { change_row(mut v, i, a.diffs[i], i == ix, w - 16.0, t) }
+    v.scroll("files", ui.Box { w: .Fill, max_h: shown * ROW_H + (shown - 1.0), gap: 1.0, pad: ui.Insets { left: SIDE_PAD, right: SIDE_PAD } }) { mut v =>
+        for i in 0..n { change_row(mut v, i, a.diffs[i], i == ix, w - SIDE_PAD * 2.0, t) }
     }
     let f = a.diffs[ix]
     let rule = v.style(ui.Style { bg: .Some(t.hairline) })
@@ -2068,7 +2095,7 @@ pub fn files_note(n: u64, plus: u64, minus: u64) -> str {
 /// A changed file in the Changes view's list, `w` wide: its change as a letter, its name and
 /// folder, and its lines gained and lost; a click shows its diff.
 priv fn change_row(mut v: ui.View<Msg>, i: u64, f: FileDiff, picked: bool, w: f32, t: Theme) {
-    let box = v.style(ui.Style { bg: if picked { .Some(t.selected) } else { .None }, hover_bg: .Some(if picked { t.selected } else { t.accent }), pressed_bg: .Some(t.selected), radius: RADIUS_LG, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } })
+    let box = v.style(ui.Style { bg: if picked { .Some(t.selected) } else { .None }, hover_bg: .Some(if picked { t.selected } else { t.accent }), pressed_bg: .Some(t.selected), radius: RADIUS_LG, pad: ui.Insets { left: ROW_PAD, top: 0.0, right: ROW_PAD, bottom: 0.0 } })
     let tone = if f.change == Change.Added || f.change == Change.Untracked { t.done } else if f.change == Change.Deleted { t.destructive } else { t.muted }
     let letter = ink(mut v, TEXT_XS, SANS_MEDIUM, tone)
     let name = ink(mut v, TEXT_MD, SANS, t.fg)
@@ -2079,10 +2106,10 @@ priv fn change_row(mut v: ui.View<Msg>, i: u64, f: FileDiff, picked: bool, w: f3
     let file = folder_name(f.path)
     let at = if f.path.len() > file.len() { f.path[0..f.path.len() - file.len() - 1].clone() } else { "" }
     // The row less its padding, the letter, the gaps and the counts.
-    let room = w - 16.0 - 12.0 - 8.0 * 3.0 - v.measure_text(counts, small)
+    let room = w - ROW_PAD * 2.0 - 12.0 - 8.0 * 3.0 - v.measure_text(counts, small)
     let file_shown = ellipsize(mut v, file, ui.Font.sized(TEXT_MD, SANS), room)
     let left = room - v.measure_text(file_shown, ui.Font.sized(TEXT_MD, SANS))
-    v.row_ix(i, ui.Box { style: box, w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center }) { mut v =>
+    v.row_ix(i, ui.Box { style: box, w: .Fill, h: .Fixed { pt: ROW_H }, gap: 8.0, align: .Center }) { mut v =>
         v.on_click(Msg.PickChange { path: f.path.clone() })
         v.describe(0u8, "${change_word(f.change)} ${f.path}")
         v.text_box("change", change_letter(f.change), .Fixed { pt: 12.0 }, .Hug, letter)
