@@ -387,6 +387,7 @@ public final class Project: Identifiable {
         guard !text.isEmpty || !images.isEmpty else { return }
         defer { offline?(id, text) }
         let place = cwd ?? chat(id)?.cwd ?? path
+        if chat(id) == nil { chats.append(Chat(id: id, cwd: place)) }
         if let i = chats.firstIndex(where: { $0.id == id }), chats[i].blank {
             // A new bot is made first, with its standing instructions for its notes.
             if chats[i].isBot {
@@ -398,11 +399,6 @@ public final class Project: Identifiable {
                 chats[i].pick = pick
                 outbox.append(records("pick\t\(id)\t\(place)", [pick]) + "\n")
             }
-        } else if chat(id) == nil {
-            var c = Chat(id: id, cwd: place)
-            c.pick = pick
-            chats.append(c)
-            if !pick.isEmpty { outbox.append(records("pick\t\(id)\t\(place)", [pick]) + "\n") }
         }
         outbox.append(records("send\t\(id)\t\(place)", [text] + images) + "\n")
         if let i = chats.firstIndex(where: { $0.id == id }) {

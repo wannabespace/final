@@ -32,7 +32,7 @@ Rejected: a TCP or WebSocket listener on the server (a new network surface to se
 
 ## Glass and dither
 
-Liquid Glass is for what floats over content and belongs to iOS: the navigation bars, the composer, the jump-to-end button, sheets, the search field. Dither is for what is drawn inside content: fills, picked rows, section rules, the shadow under chrome, gauges, the spinner and status marks, the sunrise. Never glass inside the transcript's flow, and never dither on glass.
+Liquid Glass is for what floats over content and belongs to iOS: the navigation bars, the composer, the jump-to-end button, sheets, the search field. Dither is for what is drawn inside content: fills, picked rows, section rules, gauges, the spinner and status marks, the sunrise. Never glass inside the transcript's flow, and never dither on glass.
 
 ## Release
 

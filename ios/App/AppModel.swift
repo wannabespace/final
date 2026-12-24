@@ -53,12 +53,7 @@ final class AppModel {
     /// Adds a machine as typed; nil when it cannot be one.
     @discardableResult
     func add(_ typed: String, provider: Provider) -> String? {
-        var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        if provider == .tailscale, !text.contains("."), !text.contains("://") {
-            // A tailnet device by its MagicDNS name: the user before it stays.
-            text = text.contains("@") ? text : text
-        }
-        let t = Typed(text)
+        let t = Typed(typed.trimmingCharacters(in: .whitespacesAndNewlines))
         guard let r = Remote(address: t.place) else { return nil }
         let key = r.machine.address
         if !kept.contains(where: { $0.address == key }) {

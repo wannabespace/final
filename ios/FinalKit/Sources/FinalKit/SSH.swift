@@ -98,7 +98,7 @@ private final class ChannelHandler: ChannelDuplexHandler, @unchecked Sendable {
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        if event is ChannelEvent, case ChannelEvent.inputClosed = event as! ChannelEvent { sink.yield(.end) }
+        if case ChannelEvent.inputClosed? = event as? ChannelEvent { sink.yield(.end) }
         context.fireUserInboundEventTriggered(event)
     }
 
@@ -117,10 +117,11 @@ private final class ChannelHandler: ChannelDuplexHandler, @unchecked Sendable {
 /// Keeps the first error the connection meets (NIOSSH sends them down the pipeline) and closes it.
 private final class ConnectionErrors: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = Any
-    let failure: FirstError
-    init(failure: FirstError) { self.failure = failure }
+    private let lock = NSLock()
+    private var error: Error?
+    var first: Error? { lock.withLock { error } }
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        failure.set(error)
+        lock.withLock { if self.error == nil { self.error = error } }
         context.close(promise: nil)
     }
 }
@@ -151,19 +152,19 @@ public final class SSHConnection: Sendable {
     public var isActive: Bool { channel.isActive }
 
     /// Connects to `host`:`port` as `user`, checking the machine's key against `keys`.
-    public static func connect(host: String, port: Int, user: String, key: Curve25519.Signing.PrivateKey, keys: HostKeys, timeout: TimeInterval = 10) async throws -> SSHConnection {
+    public static func connect(host: String, port: Int, user: String, key: Curve25519.Signing.PrivateKey, keys: HostKeys) async throws -> SSHConnection {
         let (lost, lostSink) = AsyncStream<Void>.makeStream()
-        let failure = FirstError()
+        let errors = ConnectionErrors()
         let id = port == 22 ? host : "[\(host)]:\(port)"
         let bootstrap = ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .connectTimeout(.seconds(Int64(timeout)))
+            .connectTimeout(.seconds(10))
             .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
             .channelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_KEEPALIVE), value: 1)
             .channelInitializer { ch in
                 ch.eventLoop.makeCompletedFuture {
                     let ssh = NIOSSHHandler(role: .client(.init(userAuthDelegate: KeyAuth(user: user, key: NIOSSHPrivateKey(ed25519Key: key)), serverAuthDelegate: HostCheck(host: id, keys: keys))), allocator: ch.allocator, inboundChildChannelInitializer: nil)
                     try ch.pipeline.syncOperations.addHandler(ssh)
-                    try ch.pipeline.syncOperations.addHandler(ConnectionErrors(failure: failure))
+                    try ch.pipeline.syncOperations.addHandler(errors)
                 }
             }
         let channel: Channel
@@ -182,8 +183,8 @@ public final class SSHConnection: Sendable {
             channel.close(promise: nil)
             // Why it failed is known once the connection has gone.
             for await _ in lost { break }
-            if let e = failure.get() as? SSHFailure { throw e }
-            if let e = failure.get() { throw SSHFailure.other(String(describing: e)) }
+            if let e = errors.first as? SSHFailure { throw e }
+            if let e = errors.first { throw SSHFailure.other(String(describing: e)) }
             throw error
         }
         return conn
@@ -209,14 +210,13 @@ public final class SSHConnection: Sendable {
         } catch let e as SSHFailure { throw e } catch { throw SSHFailure.other(String(describing: error)) }
     }
 
-    /// Runs `command` and gives all it printed once it ends.
-    public func run(_ command: String, input: String? = nil, limit: Int = 8_000_000) async throws -> String {
+    /// Runs `command` and gives all it printed once it ends, up to 8 MB.
+    public func run(_ command: String) async throws -> String {
         let ch = try await open(command)
-        if let input { ch.write(input) }
         var bytes: [UInt8] = []
         for await o in ch.output {
             switch o {
-            case let .bytes(b): if bytes.count < limit { bytes.append(contentsOf: b) }
+            case let .bytes(b): if bytes.count < 8_000_000 { bytes.append(contentsOf: b) }
             case .end: ch.close()
             }
         }
@@ -224,13 +224,6 @@ public final class SSHConnection: Sendable {
     }
 
     public func close() { channel.close(promise: nil) }
-}
-
-private final class FirstError: @unchecked Sendable {
-    private let lock = NSLock()
-    private var error: Error?
-    func set(_ e: Error?) { lock.lock(); if error == nil { error = e }; lock.unlock() }
-    func get() -> Error? { lock.lock(); defer { lock.unlock() }; return error }
 }
 
 /// The device's key: an Ed25519 key made on it, its public half as an authorized_keys line.
