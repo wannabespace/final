@@ -428,7 +428,7 @@ priv fn machine_list(mut v: ui.View<Msg>, a: App, w: f32, t: Theme) {
                 trouble_alert(mut v, m.trouble, w, t)
                 told = true
             }
-            list_row(mut v, i, Row { lit: i == a.menu_ix, ..p.row.clone() }, p.msg(), w, t)
+            aside_row(mut v, i, Row { lit: i == a.menu_ix, ..p.row.clone() }, p.msg(), if p.forget { .Some(Msg.Forget { place: p.to.clone() }) } else { .None }, "Forget ${p.row.name}", w, t)
         }
     }
     let busy = if m.busy { if remote_of(m.at) is .Some(r) { "Connecting to ${r.name()}…" } else { "Looking for machines…" } } else { "" }
@@ -456,7 +456,7 @@ pub const FIND_H: f32 = 40.0
 
 /// A row of the machine list and what taking it does; `head` labels the group it starts.
 @derive(Eq, Show)
-priv struct Pick { row: Row, go: Go = Go.Nothing, to: str = "", head: str = "" }
+priv struct Pick { row: Row, go: Go = Go.Nothing, to: str = "", head: str = "", forget: bool = false }
 
 @derive(Copy, Eq, Show)
 priv enum Go { Nothing, Look, Provider, Project, Terminal, Login }
@@ -467,8 +467,8 @@ priv fn Pick.msg(p: Pick) -> Option<Msg> {
         Go.Look => .Some(Msg.Look { place: p.to.clone() }),
         Go.Provider => .Some(Msg.Provider { key: p.to.clone() }),
         Go.Project => .Some(Msg.Project { path: p.to.clone() }),
-        Go.Terminal => .Some(Msg.Terminal { place: p.to.clone(), login: false }),
-        Go.Login => .Some(Msg.Terminal { place: "", login: true }),
+        Go.Terminal => .Some(Msg.Terminal { place: p.to.clone(), login: "" }),
+        Go.Login => .Some(Msg.Terminal { place: "", login: p.to.clone() }),
     }
 }
 
@@ -492,7 +492,7 @@ priv fn machine_picks(m: Machines, cwd: str) -> Vec<Pick> {
         let first = true
         for i in shown {
             let s = m.sites[i]
-            out.push(Pick { row: Row { symbol: "server.rack", name: s.name.clone(), detail: s.detail(top), tail: "chevron.right" }, go: Go.Look, to: s.place.clone(), head: if top && first && typed.is_empty() { "Used before" } else { "" } })
+            out.push(Pick { row: Row { symbol: "server.rack", name: s.name.clone(), detail: s.detail(top), tail: "chevron.right" }, go: Go.Look, to: s.place.clone(), head: if top && first && typed.is_empty() { "Used before" } else { "" }, forget: top && !s.hidden })
             first = false
             if s.shares && here { out.push(Pick { row: Row { symbol: "folder", name: "${folder_name(cwd)} in ${s.name}", detail: "This folder, inside it" }, go: Go.Project, to: "${s.place}$cwd" }) }
         }
@@ -514,7 +514,7 @@ priv fn machine_picks(m: Machines, cwd: str) -> Vec<Pick> {
     // or trust in a new machine; and sign in to a provider that is signed out.
     if !m.trouble.is_empty() && typed.is_empty() {
         if !m.at.is_empty() { out.push(Pick { row: Row { symbol: "terminal", name: "Connect in Terminal" }, go: Go.Terminal, to: m.at.clone() }) }
-        else if m.signed_out { out.push(Pick { row: Row { symbol: "person.crop.circle", name: "Sign In to ${provider_named(m.provider).name()}", detail: "In Terminal" }, go: Go.Login }) }
+        else if m.signed_out { out.push(Pick { row: Row { symbol: "person.crop.circle", name: "Sign In to ${provider_named(m.provider).name()}", detail: "In Terminal" }, go: Go.Login, to: provider_named(m.provider).login() }) }
     }
     out
 }
@@ -867,13 +867,19 @@ pub const ROW_ICON_W: f32 = 16.0 + ROW_GAP
 /// One row of any list, `w` its panel's inside: one line, its name and detail cut to the room
 /// its end leaves; notched, flat `accent` under the pointer, the `grain` checkerboard while `lit`
 /// (where Up and Down are), a click sends `msg`. A row with a `share` shows it as a gauge.
-priv fn list_row(mut v: ui.View<Msg>, i: u64, r: Row, move msg: Option<Msg>, w: f32, t: Theme) {
+priv fn list_row(mut v: ui.View<Msg>, i: u64, r: Row, move msg: Option<Msg>, w: f32, t: Theme) { aside_row(mut v, i, r, msg, .None, "", w, t) }
+
+/// `list_row` whose end, under the pointer, swaps its glyph for a button doing `aside`, named
+/// `aside_name` (as a chat row's archive button).
+priv fn aside_row(mut v: ui.View<Msg>, i: u64, r: Row, move msg: Option<Msg>, move aside: Option<Msg>, aside_name: str, w: f32, t: Theme) {
     let click = r.live && msg is .Some(_)
+    let has_aside = aside is .Some(_)
+    // A row keeps its fill while the pointer is on its button (`inherit_hover`).
     let style = v.style(ui.Style {
         hover_bg: if click && !r.lit { .Some(t.accent) } else { .None },
         pressed_bg: if click { .Some(t.selected) } else { .None },
         opacity: if r.live { 1.0 } else { 0.5 },
-        inherit_hover: false,
+        inherit_hover: has_aside,
     })
     let line = v.style(ui.Style { pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD }, inherit_hover: true })
     let name_font = ui.Font.sized(TEXT_MD, SANS)
@@ -905,7 +911,14 @@ priv fn list_row(mut v: ui.View<Msg>, i: u64, r: Row, move msg: Option<Msg>, w: 
             if !r.end.is_empty() { v.text("end", r.end, ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)) }
             if r.share >= 0.0 { gauge(mut v, "share", SHARE_W, FIELD_CELL * 3.0, r.share, t.muted) }
             if !r.keys.is_empty() { kbd(mut v, "keys", r.keys, t) }
-            if !r.tail.is_empty() { mark_glyph(mut v, "tail", r.tail, 12.0, 10.0, 1u8, t.muted, lit_ink) }
+            if move aside is .Some(m) {
+                v.stack("aside", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .End }) { mut v =>
+                    let calm = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), inherit_hover: true })
+                    v.row("tail", ui.Box { style: calm, w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => if !r.tail.is_empty() { mark_glyph(mut v, "glyph", r.tail, 12.0, 10.0, 1u8, t.muted, lit_ink) } }
+                    let shy = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+                    v.row("button", ui.Box { style: shy, w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => button(mut v, "button", "xmark", aside_name, .Ghost, .IconSm, .Some(move m), t) }
+                }
+            } else if !r.tail.is_empty() { mark_glyph(mut v, "tail", r.tail, 12.0, 10.0, 1u8, t.muted, lit_ink) }
             if r.checked { mark_glyph(mut v, "check", "checkmark", 12.0, 11.0, 2u8, t.fg, t.fg) }
         }
     }
@@ -1561,7 +1574,7 @@ priv fn item(mut v: ui.View<Msg>, a: App, s: Chat, i: u64, t: Theme) {
                             if ends {
                                 button(mut v, "retry", "arrow.clockwise", "Retry", .Outline, .Sm, .Some(Msg.Retry), t)
                                 // Another machine has its own sign-in, which only a terminal there can do.
-                                if remote_of(s.cwd) is .Some(r) && signed_out(it.detail) { button(mut v, "login", "person.crop.circle", "Sign In on ${r.name()}", .Outline, .Sm, .Some(Msg.Terminal { place: r.at(""), login: true }), t) }
+                                if remote_of(s.cwd) is .Some(r) && signed_out(it.detail) { button(mut v, "login", "person.crop.circle", "Sign In on ${r.name()}", .Outline, .Sm, .Some(Msg.Terminal { place: r.at(""), login: agent_of(if s.pick.is_empty() { s.model } else { s.pick }).login() }), t) }
                             }
                             alert_fold(mut v, it.detail, it.open, Msg.Toggle { ix: i }, t)
                         }
@@ -2274,7 +2287,7 @@ priv fn link_card(mut v: ui.View<Msg>, a: App, room: f32, t: Theme) {
             // The bar's text gets what its mark, its buttons and the gaps between them leave.
             let actions = button_width(mut v, "terminal", "Terminal", .Sm) + 6.0 + button_width(mut v, "arrow.clockwise", "Try Again", .Sm)
             alert_bar(mut v, "card", .Destructive, a.far, room - 2.0 - 16.0 - 10.0 * 3.0 - actions, t) { mut v =>
-                button(mut v, "terminal", "terminal", "Terminal", .Outline, .Sm, .Some(Msg.Terminal { place: a.cwd.clone(), login: false }), t)
+                button(mut v, "terminal", "terminal", "Terminal", .Outline, .Sm, .Some(Msg.Terminal { place: a.cwd.clone(), login: "" }), t)
                 button(mut v, "again", "arrow.clockwise", "Try Again", .Outline, .Sm, .Some(Msg.Rejoin), t)
             }
         }
