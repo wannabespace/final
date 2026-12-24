@@ -7,7 +7,7 @@ Final on an iPhone: a window onto the Final server on your machines (a Mac, a Li
 Needs Xcode 26 or later and xcodegen.
 
 ```sh
-swift ios/gen.swift                 # tokens from theme.blood and pixel.blood, the version from package.blood
+swift ios/gen.swift                 # tokens from theme.blood, pixel.blood and view/motion.blood, the version from package.blood
 cd ios && xcodegen generate         # Final.xcodeproj from project.yml (not checked in)
 open Final.xcodeproj                # or build from the command line:
 xcodebuild -project Final.xcodeproj -scheme Final -destination 'platform=iOS Simulator,name=iPhone 18 Pro' build
