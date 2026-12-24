@@ -572,7 +572,7 @@ pub fn phase(s: Chat) -> str {
 /// Whether reply `i` is the last one its turn says.
 priv fn final_reply(s: Chat, i: u64) -> bool {
     let k = i + 1
-    while k < s.items.len() && s.items[k].kind != Kind.User {
+    while k < s.items.len() && s.items[k].kind != Kind.User && s.items[k].kind != Kind.Wake {
         if s.items[k].kind == Kind.Tool || (s.items[k].kind == Kind.Assistant && !s.items[k].text.trim().is_empty()) { return false }
         k += 1
     }
@@ -657,7 +657,7 @@ priv fn items(mut v: ui.View<Msg>, a: App, s: Chat, from: u64, n: u64, live: boo
             // A settled turn folds its work, up to its last call, into one line; what the model
             // said on the way reads inside it, and its final reply stays out.
             let bound = i
-            while bound < n && s.items[bound].kind != Kind.User && s.items[bound].kind != Kind.Notice && s.items[bound].kind != Kind.Error { bound += 1 }
+            while bound < n && s.items[bound].kind != Kind.User && s.items[bound].kind != Kind.Notice && s.items[bound].kind != Kind.Error && s.items[bound].kind != Kind.Wake { bound += 1 }
             let end = i
             let tools: u64 = 0
             for k in i..bound {
@@ -771,9 +771,19 @@ priv fn item(mut v: ui.View<Msg>, a: App, s: Chat, i: u64, t: Theme) {
             })
             let text = ink(mut v, TEXT_BODY, SANS, t.fg)
             let g = v.scope_id().index(i).child("bubble")
-            // As wide as the column lets it, up to its own widest; the text wraps inside its padding.
-            let widest = std.f32.min(BUBBLE_W, text_width(mut v, a) + 4.0)
-            v.row_ix(i, ui.Box { style: slide, w: .Fill, justify: .End, pad: ui.Insets { top: 8.0 } }) { mut v =>
+            // As wide as the column lets it beside its copy button, up to its own widest; the text
+            // wraps inside its padding.
+            let widest = std.f32.min(BUBBLE_W, text_width(mut v, a) + 4.0 - 22.0 - 6.0)
+            v.row_ix(i, ui.Box { style: slide, w: .Fill, justify: .End, align: .End, gap: 6.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                // Copy beside the bubble, on its last line, while the pointer is over the message:
+                // it takes no line of its own.
+                if !it.text.is_empty() {
+                    let done = just_copied(a, "u$i")
+                    let shy = v.style(ui.Style { opacity: if done { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+                    v.row("copy", ui.Box { style: shy, w: .Hug, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+                        small_button(mut v, "button", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy message" }, Msg.Copy { key: "u$i", text: it.text.clone() }, t)
+                    }
+                }
                 v.col("bubble", ui.Box { style: bubble, w: .Hug, max_w: widest, gap: 6.0 }) { mut v =>
                     if !it.images.is_empty() {
                         let chip = ink(mut v, TEXT_SM, SANS, t.muted)
@@ -835,8 +845,8 @@ priv fn item(mut v: ui.View<Msg>, a: App, s: Chat, i: u64, t: Theme) {
                 let recent = a.now - a.copied_at < COPIED_FOR
                 let w = text_width(mut v, a)
                 leaves = markdown(mut v, it.text, t, w, a.sel, i, press, { j, text => copy_msg("c$i-$j", j, text) }, { j => recent && a.copied == "c$i-$j" }, { href => Msg.Url { href: href.clone() } }, a.pans, pan_msg)
-                // Copy sits under the turn's answer only: the replies on the way keep no room for it.
-                if !streaming && final_reply(s, i) { actions(mut v, a, "a$i", it.text, t) }
+                // The turn's footer sits under its answer only: the replies on the way keep no room for it.
+                if !streaming && final_reply(s, i) { footer(mut v, a, "a$i", it.text, turn_note(s, i), t) }
             }
             // Takes presses over the reply to select its text, and tracks the pointer over it, so
             // its actions show.
@@ -845,12 +855,18 @@ priv fn item(mut v: ui.View<Msg>, a: App, s: Chat, i: u64, t: Theme) {
         Kind.Tool => tool(mut v, a, it, i, s.busy && i == s.items.len() - 1, text_width(mut v, a), slide, t),
         Kind.Thinking => thinking(mut v, it, i, s.busy && !it.done, text_width(mut v, a), a.sel, slide, t),
         Kind.Notice => {
-            // How the turn ended ("Worked for 2m 14s"), as a quiet divider.
-            let faint = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
-            let rule = v.style(ui.Style { bg: .Some(t.hairline) })
-            v.row_ix(i, ui.Box { style: slide, w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                v.text("text", it.text, faint)
-                v.rect("rule", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+            // How the turn ended ("Worked for 2m 14s"): its final reply's footer says it, else a
+            // footer of its own.
+            if replied(s, i) { return }
+            v.row_ix(i, ui.Box { style: slide, w: .Fill }) { mut v => footer(mut v, a, "", "", it.text, t) }
+        }
+        Kind.Wake => {
+            // Why a turn nobody sent began: what ended, as Claude Code told the model.
+            let note = ink(mut v, TEXT_MD, SANS, t.muted)
+            let glyph = v.style(ui.Style { color: .Some(t.muted) })
+            v.row_ix(i, ui.Box { style: slide, w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                v.system_symbol_styled("icon", "bell", 14.0, 12.0, 1u8, .StyleInk, glyph)
+                v.text("text", ellipsize(mut v, it.text, ui.Font.sized(TEXT_MD, SANS), text_width(mut v, a) - 14.0 - 6.0), note)
             }
         }
         Kind.Error => {
@@ -906,13 +922,40 @@ priv fn pan_msg(key: str, dx: f32, most: f32) -> Msg { Msg.Pan { key: key.clone(
 /// Whether the copy keyed `key` was just made, so its button shows a check.
 priv fn just_copied(a: App, key: str) -> bool { a.copied == key && a.now - a.copied_at < COPIED_FOR }
 
-/// A reply's actions under it, shown while the pointer is over the reply: Copy.
-priv fn actions(mut v: ui.View<Msg>, a: App, key: str, text: str, t: Theme) {
-    let copied = a.copied == key && a.now - a.copied_at < COPIED_FOR
-    let bar = v.style(ui.Style { opacity: if copied { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
-    v.row("actions", ui.Box { style: bar, w: .Hug, gap: 2.0, align: .Center }) { mut v =>
-        icon_button(mut v, "copy", if copied { "checkmark" } else { "doc.on.doc" }, if copied { "Copied" } else { "Copy reply" }, Msg.Copy { key: key.clone(), text: text.clone() }, t)
+/// The quiet line that ends a turn: Copy for its final reply `text` (none without one), then how
+/// the turn ended (`note`: "Worked for 2m 14s", "Stopped after 3s").
+priv fn footer(mut v: ui.View<Msg>, a: App, key: str, text: str, note: str, t: Theme) {
+    let quiet = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let copy = !text.is_empty()
+    v.row("footer", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 4.0, align: .Center }) { mut v =>
+        if copy {
+            let done = just_copied(a, key)
+            small_button(mut v, "copy", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy reply" }, Msg.Copy { key: key.clone(), text: text.clone() }, t)
+        }
+        if !note.is_empty() { v.text("note", note, quiet) }
     }
+}
+
+/// How the turn of reply `i` ended, from its notice ("Worked for 2m 14s"), or "".
+pub fn turn_note(s: Chat, i: u64) -> str {
+    let k = i + 1
+    while k < s.items.len() && s.items[k].kind != Kind.User && s.items[k].kind != Kind.Wake {
+        if s.items[k].kind == Kind.Notice { return s.items[k].text.clone() }
+        k += 1
+    }
+    ""
+}
+
+/// Whether notice `i` follows its turn's final reply, whose footer says it.
+pub fn replied(s: Chat, i: u64) -> bool {
+    let k = i
+    while k > 0 {
+        k -= 1
+        let it = s.items[k]
+        if it.kind == Kind.Assistant && !it.text.trim().is_empty() { return true }
+        if it.kind != Kind.Thinking && it.kind != Kind.Assistant { return false }
+    }
+    false
 }
 
 /// The width replies wrap to: the transcript column, less its padding.
@@ -1032,7 +1075,7 @@ priv fn tool(mut v: ui.View<Msg>, a: App, it: Item, i: u64, fresh: bool, width: 
         v.row("line", ui.Box { style: line, w: .Fill, gap: 6.0, align: .Center }) { mut v =>
             v.on_click(Msg.Toggle { ix: i })
             let glyph = v.style(ui.Style { color: .Some(if it.failed { t.destructive } else { t.muted }) })
-            v.system_symbol_styled("icon", tool_symbol(command), 14.0, 12.0, 1u8, .StyleInk, glyph)
+            v.system_symbol_styled("icon", "terminal", 14.0, 12.0, 1u8, .StyleInk, glyph)
             v.text("verb", word, verb)
             v.text("label", label_text, label)
             v.system_symbol_styled("chevron", if it.open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2u8, .StyleInk, chevron)
@@ -1112,38 +1155,6 @@ pub fn command_label(command: str) -> str {
         return "${program} script · ${lines.len() - 2} lines"
     }
     line
-}
-
-/// The SF Symbol a command's line shows, by the program it runs.
-pub fn tool_symbol(command: str) -> str {
-    let line = command_label(command)
-    while assigns(line) {
-        let at = line.find(" ") ?? return "terminal"
-        line = line[at + 1..line.len()].trim()
-    }
-    let end = line.find(" ") ?? line.len()
-    let program = line[0..end].clone()
-    let slash = program.len()
-    while slash > 0 && program.byte(slash - 1) != '/' { slash -= 1 }
-    let name = program[slash..program.len()].clone()
-    let writes = name == "tee" || (name == "cat" && line.contains(">"))
-    if writes { return "square.and.pencil" }
-    let groups: Vec<(str, Vec<str>)> = [
-        ("arrow.triangle.branch", ["git", "gh"]),
-        ("magnifyingglass", ["grep", "rg", "find", "fd", "ag", "mdfind", "which"]),
-        ("doc.text", ["cat", "head", "tail", "sed", "less", "wc", "awk", "jq", "diff", "nl"]),
-        ("folder", ["ls", "tree", "cd", "pwd", "mkdir", "du", "stat"]),
-        ("trash", ["rm", "rmdir", "unlink"]),
-        ("doc.on.doc", ["cp", "mv", "ln", "touch", "chmod", "tar", "unzip", "zip"]),
-        ("globe", ["curl", "wget", "ssh", "scp", "ping", "dig"]),
-        ("chevron.left.forwardslash.chevron.right", ["python", "python3", "node", "bun", "deno", "ruby", "perl", "osascript", "swift"]),
-        ("hammer", ["blood", "make", "cargo", "go", "npm", "pnpm", "yarn", "npx", "xcodebuild", "clang", "cc", "brew", "pip", "pip3"]),
-        ("gearshape", ["ps", "kill", "pkill", "lsof", "top", "defaults", "launchctl"]),
-        ("arrow.up.forward.app", ["open"]),
-        ("clock", ["sleep", "date"]),
-    ]
-    for (symbol, names) in groups { for n in names { if n == name { return symbol.clone() } } }
-    "terminal"
 }
 
 /// Whether `line` starts by setting a shell variable (`NAME=value`).
