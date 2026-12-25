@@ -26,8 +26,8 @@ struct FrameLog {
 }
 
 /// Notes the frame the turn that just ended presented, if it did, with `drawn` nanoseconds of
-/// `draw` in it, the last of which ended at `drew`.
-pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64, drew: u64, now: u64, cycles: u64, chat: str, visible: bool) needs { ui.WindowHost, std.sys.Host } {
+/// `draw` in it, the last of which ended at `drew` for a window `built` points wide.
+pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64, drew: u64, built: f32, now: u64, cycles: u64, chat: str, visible: bool) needs { ui.WindowHost, std.sys.Host } {
     let turn = if f.left == 0 { 0 } else { now - f.left }
     let spent = if f.cycles == 0 || cycles < f.cycles { 0 } else { cycles - f.cycles }
     f.cycles = cycles
@@ -46,7 +46,10 @@ pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64
             let ran = ""
             for p in lw.session.scene.slab.ran { ran = "$ran${match p { .Build => "B", .Layout => "L", .Paint => "P", .Present => "" }}" }
             let (y, most) = scroll_now(mut lw.session.scene, transcript_id(chat))
-            f.lines.push("t ${(shown - f.start) / 1000000} gap ${ms(gap)} draw ${ms(drawn)} after ${if drawn > 0 { ms(now - drew) } else { "-" }} turn ${ms(turn)} cpu ${f.work / 1000000}.${f.work / 100000 % 10}Mc ${if ran.is_empty() { "-" } else { ran }} nodes ${lw.session.scene.slab.v.decl.len()} chat ${chat} shown ${if visible { "1" } else { "0" }} y ${y} most ${most}${if f.cause.is_empty() { "" } else { "  <- ${f.cause}" }}")
+            // The width the frame was laid out at (the window's, as it was presented), not the
+            // viewport now, which an event routed since may have moved on.
+            let laid = if lw.session.scene.rect_of(ui.key("root")) is .Some(root) { root.w } else { -1.0 }
+            f.lines.push("t ${(shown - f.start) / 1000000} gap ${ms(gap)} draw ${ms(drawn)} after ${if drawn > 0 { ms(now - drew) } else { "-" }} turn ${ms(turn)} cpu ${f.work / 1000000}.${f.work / 100000 % 10}Mc ${if ran.is_empty() { "-" } else { ran }} nodes ${lw.session.scene.slab.v.decl.len()} chat ${chat} shown ${if visible { "1" } else { "0" }} y ${y} most ${most} win ${laid} built ${built}${if f.cause.is_empty() { "" } else { "  <- ${f.cause}" }}")
             f.cause = ""
             f.work = 0
             if now < f.shoot_until {
@@ -66,6 +69,25 @@ priv fn scroll_now<Msg>(mut scene: ui.Scene<Msg>, id: ui.Id) -> (f32, f32) {
     let .Some(range) = scene.scroll_range(r.x + 1.0, r.y + r.h / 2.0) else { return (-1.0, -1.0) }
     if range.key != id.bits { return (-1.0, -1.0) }
     (scene.eph.scroll_of(id), range.most)
+}
+
+/// The frames of a frame log laid out for a window wider or narrower than the one `draw` last
+/// drew for: frames of a live resize that `ui` laid out again without drawing, whose text keeps
+/// the lines and the widths of the size before.
+pub fn size_faults(log: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in log.split("\n") {
+        let w = line.split("  <- ")[0].split(" ")
+        let (t, win, built) = ("", -1.0f32, -1.0f32)
+        for i in 0..w.len() {
+            if i + 1 >= w.len() { break }
+            if w[i] == "t" { t = w[i + 1].clone() }
+            else if w[i] == "win" { win = num_of(w[i + 1]) }
+            else if w[i] == "built" { built = num_of(w[i + 1]) }
+        }
+        if win >= 0.0 && built > 0.0 && std.f32.abs(win - built) > 0.5 { out.push("t $t: laid out $win wide, drawn for $built") }
+    }
+    out
 }
 
 priv fn num_of(s: str) -> f32 { try { std.num.parse_f64(s)?.to_f32() } catch { std.Malformed { .. } => -1.0 } }
@@ -151,8 +173,9 @@ pub fn FrameLog.keep(mut f: FrameLog) needs { std.sys.Host, std.os.Libc } {
     let home = std.sys.Env.var("HOME") ?? ""
     let text = "${std.text.join(f.lines, "\n")}\n"
     write_quiet("$home/.final/frames", text)
-    // What it shows wrong with the transcript's scroll, beside it.
+    // What it shows wrong with the transcript's scroll and with the size it was drawn for, beside it.
     let faults = scroll_faults(text)
+    for s in size_faults(text) { faults.push(s.clone()) }
     write_quiet("$home/.final/frame-faults", if faults.is_empty() { "" } else { "${std.text.join(faults, "\n")}\n" })
 }
 
@@ -196,7 +219,8 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line == "recall up" { Msg.Recall { up: true } }
             else if line == "recall down" { Msg.Recall { up: false } }
             else if line == "mstep" { Msg.MentionStep { up: false } }
-            else if line == "mtake" { Msg.Mention { path: "" } }
+            else if line == "mtake" { if slash_rows(a).is_empty() { Msg.Mention { path: "" } } else { Msg.Slash { name: "", tab: false } } }
+            else if line == "mtab" { Msg.Slash { name: "", tab: true } }
             else if line.starts_with("quote ") { Msg.Quote { text: line[6..line.len()].clone().replace("\\n", "\n") } }
             else if line.starts_with("openimage ") { Msg.OpenImage { path: line[10..line.len()].clone() } }
             else if line.starts_with("showpaste ") { Msg.ShowPaste { ix: line[10..line.len()].parse_u64() ?? continue } }
@@ -356,6 +380,19 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line == "look" { Msg.Look { place: "" } }
             else if line.starts_with("look ") { Msg.Look { place: line[5..line.len()].clone() } }
             else if line.starts_with("findplace ") { Msg.FindPlace { text: line[10..line.len()].clone() } }
+            // The Line list's level that names a new worktree: open it, type its name, draw another
+            // (from a seed given, for a picture that is the same each time), take it from a branch.
+            else if line == "newtree" { Msg.NewTree }
+            else if line.starts_with("treename ") { Msg.TreeName { text: line[9..line.len()].clone() } }
+            else if line == "treeshuffle" { Msg.TreeShuffle }
+            else if line.starts_with("treeshuffle ") {
+                a.tree_seed = line[12..line.len()].parse_u64() ?? continue
+                a.tree_typed = ""
+                r.invalidate(Win.Main)
+                continue
+            }
+            else if line.starts_with("treebase ") { Msg.TakeTree { base: line[9..line.len()].clone() } }
+            else if line == "taketree" { Msg.MenuTake }
             else if line == "enter" { Msg.EnterPlace }
             else if line.starts_with("provider ") { Msg.Provider { key: line[9..line.len()].clone().replace("\"\"", "") } }
             else if line == "back" { Msg.LookBack }

@@ -144,7 +144,7 @@ struct PlacePicker: View {
         for l in out.components(separatedBy: "\n") {
             let f = l.components(separatedBy: "\t")
             if f.first == "branch", f.count > 1 { branch = f[1] }
-            if f.first == "tree", f.count > 2, f[1] != project.path, f[1].hasPrefix(project.path + "/" + worktrees) { t.append((f[1], f[2])) }
+            if f.first == "tree", f.count > 2, f[1] != project.path, f[1].hasPrefix(project.path + worktrees) { t.append((f[1], f[2])) }
         }
         git = out.contains("branch\t") && !branch.isEmpty
         trees = t

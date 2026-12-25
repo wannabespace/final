@@ -163,7 +163,9 @@ struct Composer: View {
         if chat == nil && place == "+" {
             making = true
             Task {
-                let made = try? await project.machine.run(Script.tree, [project.path, project.path + "/" + worktrees, slugify(text), ""])
+                // Named as the Mac names one it was not told the name of: a drawn readable name.
+                let name = readableName(UInt64.random(in: 0...UInt64.max))
+                let made = try? await project.machine.run(Script.tree, [project.path, project.path + worktrees + name, name, ""])
                 let line = made?.components(separatedBy: "\n").first { $0.hasPrefix("final-made\t") }
                 making = false
                 guard let line else { return }

@@ -1,6 +1,11 @@
 import Testing
 @testable import FinalKit
 
+/// A new worktree's name from the same seeds as lib/sprite_tests.blood's.
+@Test func readableNamesMatchTheMac() {
+    #expect(readableName(0) == "zesty-maple" && readableName(1) == "eager-lumen" && readableName(42) == "bright-mochi" && readableName(2026) == "sunny-umi")
+}
+
 /// The same seeds as the Blood version draws (lib/sprite.blood on the bots branch, checked with blood test).
 @Test func spritesMatchTheMac() {
     let gold: [(UInt64, String, UInt64, String)] = [

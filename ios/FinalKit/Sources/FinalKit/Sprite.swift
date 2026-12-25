@@ -119,6 +119,21 @@ public let spriteNames = [
 
 public func spriteName(_ seed: UInt64) -> String { spriteNames[Int(spread(seed ^ 0x2545f4914f6cdd1d) % 64)] }
 
+/// Words a readable name starts with (lib/sprite.blood's NAME_WORDS).
+public let nameWords = [
+    "calm", "swift", "brave", "bright", "quiet", "lucky", "sunny", "misty",
+    "tidy", "eager", "gentle", "jolly", "merry", "nimble", "plucky", "rosy",
+    "snug", "steady", "sturdy", "witty", "zesty", "amber", "coral", "dusky",
+    "frosty", "golden", "hazy", "lively", "mellow", "rapid", "silver", "keen",
+]
+
+/// A name `seed` gives that is a branch and a folder as it is ("calm-juno"): a new worktree's
+/// (`readable_name` in lib/sprite.blood).
+public func readableName(_ seed: UInt64) -> String {
+    let h = spread(seed ^ 0x9e3779b97f4a7c15)
+    return nameWords[Int(h % 32)] + "-" + spriteNames[Int((h / 32) % 64)].lowercased()
+}
+
 /// The avatars' hues (theme.blood's HUES_DARK and HUES_LIGHT).
 public let avatarHues: UInt64 = 8
 public let huesDark: [UInt32] = [0xff7a6b, 0xf2b23e, 0x9ccf5a, 0x3ccf9e, 0x5ab4ff, 0xab8cff, 0xf47ab8, 0xd7b48c]

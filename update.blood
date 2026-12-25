@@ -65,10 +65,17 @@ pub enum Msg {
     FocusRename,
     /// The machine list's field asks for the keyboard again (`place_wait`).
     FocusPlace,
-    /// Opens or closes the place list, and sets where the new chat works ("" the folder,
-    /// "+" a new worktree, else a worktree's path).
+    /// Opens or closes the place list, and sets where the new chat works ("" the folder, else a
+    /// worktree's path).
     TogglePlaces,
     Place { path: str },
+    /// The Line list's level that names a new worktree: opens it (and goes back to the list), what
+    /// is typed as the name, another name drawn, and the name taken with the branch it starts
+    /// from ("" the folder's HEAD).
+    NewTree,
+    TreeName { text: str },
+    TreeShuffle,
+    TakeTree { base: str },
     /// Typing over the place list, narrowing it.
     FindPlace { text: str },
     /// The merged worktrees' banner at the sidebar's foot (view/tidy.blood): opens or closes its
@@ -161,6 +168,10 @@ pub enum Msg {
     Mention { path: str },
     MentionStep { up: bool },
     Unmention,
+    /// The / list (`view/slash.blood`): takes a command (with "" the highlighted one) as Enter
+    /// does, or as Tab (`tab`), which completes one that takes words. Up, Down and Escape are
+    /// the @ list's.
+    Slash { name: str, tab: bool },
     /// A sideways wheel over a wide code block or table: `key` names it, `most` is how far it goes.
     Pan { key: str, dx: f32, most: f32 },
 }
@@ -187,7 +198,8 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is Msg.PickChange { .. } | Msg.ToggleChanges && a.sel.tag == DIFF_TAG { a.sel.clear() }
     // Taking a row with Enter sends its own message, which closes the list.
     let listing = msg is Msg.MenuStep { .. } | Msg.MenuTake
-    if !listing && !(msg is Msg.TogglePlaces | Msg.FindPlace { .. }) { a.placing = false }
+    if !listing && !(msg is Msg.TogglePlaces | Msg.FindPlace { .. } | Msg.NewTree | Msg.TreeName { .. } | Msg.TreeShuffle | Msg.TakeTree { .. }) { a.placing = false }
+    if !a.placing { a.naming = false }
     if !listing && !(msg is Msg.ToggleProjects | Msg.ToggleWhere | Msg.Look { .. } | Msg.Provider { .. } | Msg.LookBack | Msg.CloseMachines | Msg.Forget { .. } | Msg.TypePlace { .. } | Msg.EnterPlace | Msg.FocusPlace) { a.choosing = false }
     // The arrangement stays open while it is picked from, so each pick is seen in the list.
     if !listing && !(msg is Msg.Arrange | Msg.GroupBy { .. } | Msg.SortBy { .. } | Msg.ToggleShow { .. }) { a.arranging = false }
@@ -204,7 +216,8 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.Continue { a.recall = 0 }
     // A new mention starts with its first row.
     let mention = a.mention()
-    let typed = msg is Msg.Edit { .. } | Msg.Draft { .. }
+    let slash = a.slash()
+    let typed = msg is Msg.Edit { .. } | Msg.Draft { .. } | Msg.Slash { .. }
     // The project list opens at the Where chip, or under the sidebar's row (where the machine
     // list starts when it is not open).
     let at_chip = msg is Msg.ToggleWhere
@@ -297,6 +310,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.FocusRename => if a.renaming is .Some(ix) { if ix < a.chats.len() { cmds.focus(if a.chats[ix].bot.is_empty() { rename_id(ix) } else { bot_rename_id(ix) }) } },
         Msg.TogglePlaces => {
             a.placing = !a.placing
+            a.naming = false
             a.place_find = ""
             // The highlight starts on the chat's own place.
             let rows = a.place_rows()
@@ -309,6 +323,34 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.place_find = text
             a.menu_ix = 0
         }
+        Msg.NewTree => {
+            a.naming = !a.naming && a.placing
+            let c = a.current
+            if a.naming {
+                // A name planned already is the field's again; else a new one is drawn.
+                if a.planned() { a.tree_typed = if a.chats[c].tree == a.drawn_tree(a.tree_seed) { "" } else { a.chats[c].tree.clone() } }
+                else {
+                    a.tree_seed = spread(a.now.to_u64() ^ a.tree_seed)
+                    a.tree_typed = ""
+                }
+                let base = if a.planned() { a.chats[c].base.clone() } else { "" }
+                a.menu_ix = a.base_rows().find_index(|b| b == base) ?? 0
+                cmds.focus(tree_id())
+            } else {
+                a.menu_ix = a.place_rows().find_index(|r| r.path == "+") ?? 0
+                cmds.focus(places_id())
+            }
+        }
+        Msg.TreeName { text } => a.tree_typed = text,
+        Msg.TreeShuffle => {
+            a.tree_seed = spread(a.now.to_u64() ^ a.tree_seed)
+            a.tree_typed = ""
+            cmds.focus(tree_id())
+        }
+        Msg.TakeTree { base } => if a.take_tree(base) {
+            a.placing = false
+            cmds.focus(draft_id())
+        },
         Msg.Tidy => {
             a.toggle_tidy()
             cmds.focus(if a.tidy.open && !a.spares().is_empty() { tidy_row_id(0) } else { tidy_button_id() })
@@ -464,11 +506,13 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !path.is_empty() { a.take_mention(path) } else if !rows.is_empty() { a.take_mention(rows[std.num.min(a.mention_ix, rows.len() - 1)]) }
         }
         Msg.MentionStep { up } => {
-            let n = mention_rows(a).len()
+            let slashes = slash_rows(a).len()
+            let n = if slashes > 0 { slashes } else { mention_rows(a).len() }
             if n > 0 { a.mention_ix = if up { if a.mention_ix == 0 { n - 1 } else { a.mention_ix - 1 } } else { (a.mention_ix + 1) % n } }
             a.reveal = true
         }
-        Msg.Unmention => if a.mention() is .Some((at, _)) { a.unmention = at },
+        Msg.Unmention => if a.mention() is .Some((at, _)) { a.unmention = at } else if a.slash() is .Some(s) { a.unmention = s.at },
+        Msg.Slash { name, tab } => if a.take_slash(name, tab) is .Some(m) { cmds.send(m) },
         Msg.Url { href } => if href.starts_with("http://") || href.starts_with("https://") || href.starts_with("mailto:") { a.url = .Some(href) },
         Msg.Copy { key, text } => {
             a.copy = .Some(text)
@@ -483,13 +527,18 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if typed {
         let d = a.chats[a.current].draft
         // Escape closes only the mention it was pressed in.
-        if mention_at(d.text, d.sel.caret) is .None { a.unmention = 18446744073709551615 }
+        if mention_at(d.text, d.sel.caret) is .None && slash_at(d.text, d.sel.caret) is .None { a.unmention = 18446744073709551615 }
         let now = a.mention()
         let moved = if now is .Some((at, _)) { if mention is .Some((was, _)) { at != was } else { true } } else { false }
         if moved {
             a.mention_ix = 0
             a.listing = true
         }
+        // A / list starts on its first row, as what is typed after the slash narrows it, and
+        // reads the person's commands again as it opens.
+        let typed_slash = a.slash()
+        if typed_slash != slash { a.mention_ix = 0 }
+        if typed_slash is .Some(now) { if !(slash is .Some(was) && was.at == now.at) { a.yours_due = true } }
     }
 }
 

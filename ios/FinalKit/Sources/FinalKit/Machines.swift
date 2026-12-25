@@ -234,13 +234,10 @@ public enum Script {
     done
     """#
 
-    /// Makes a worktree `$2<name>` of `$1` on `final/<name>` from `$4` (`TREE_SCRIPT`).
+    /// Makes a worktree in folder `$2` of `$1` on a new branch `$3` from `$4` (`TREE_SCRIPT`).
     public static let tree = #"""
     exec </dev/null 2>&1
-    name=$3
-    n=1
-    while [ -e "$2$name" ] || git -C "$1" show-ref --verify --quiet "refs/heads/final/$name"; do n=$((n+1)); name="$3-$n"; done
-    git -C "$1" worktree add -b "final/$name" "$2$name" ${4:+"$4"} && printf 'final-made\t%s\n' "$2$name"
+    git -C "$1" worktree add -b "$3" "$2" ${4:+"$4"} && printf 'final-made\t%s\n' "$2"
     """#
 
     /// What chat `$1`'s commands left running: its process groups, a mark, then `ps`.
@@ -278,22 +275,15 @@ public func parseFolders(_ out: String) -> (at: String, folders: [String])? {
     return (first.trimmingCharacters(in: .whitespaces), names)
 }
 
-/// A branch name from a message: its first few words, lowercase, joined by dashes.
-public func slugify(_ text: String) -> String {
-    var out = ""
-    var words = 0
-    var gap = false
-    for c in text.trimmingCharacters(in: .whitespacesAndNewlines).utf8 {
-        let lower = c >= 65 && c <= 90 ? c + 32 : c
-        if (lower >= 97 && lower <= 122) || (lower >= 48 && lower <= 57) {
-            if gap && !out.isEmpty {
-                words += 1
-                if words >= 5 || out.count >= 40 { break }
-                out += "-"
-            }
-            out.append(Character(Unicode.Scalar(lower)))
-            gap = false
-        } else { gap = true }
+/// Why `name` cannot name a new worktree and its branch ("" when it can): `tree_name_trouble` in
+/// places.blood, word for word.
+public func treeNameTrouble(_ name: String, branches: [String], trees: [String]) -> String {
+    if name.isEmpty { return "" }
+    if branches.contains(name) { return "A branch named \(name) exists." }
+    if trees.contains(name) { return "A worktree named \(name) exists." }
+    for b in name.utf8 where b <= 32 || b == 127 || "~^:?*[\\".utf8.contains(b) { return "A branch name cannot have spaces or any of ~ ^ : ? * [ \\" }
+    if name.hasPrefix("-") || name.hasPrefix("/") || name.hasSuffix("/") || name.hasSuffix(".") || name.hasSuffix(".lock") || name.contains("..") || name.contains("//") || name.contains("@{") {
+        return "A branch name cannot start with - or /, end with / or . or .lock, or have .. or // or @{ in it."
     }
-    return out.isEmpty ? "chat" : out
+    return ""
 }

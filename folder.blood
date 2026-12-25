@@ -101,14 +101,13 @@ pub const SCAN_SCRIPT: str = "exec </dev/null 2>/dev/null\ncd \"$$1\" || exit 0\
 /// all added: git's own settings for diffs left out, at most a few megabytes and files of it.
 pub const DIFF_SCRIPT: str = "exec </dev/null 2>/dev/null\ncd \"$$1\" || exit 0\ng() { git -c core.quotePath=false \"$$@\"; }\nd() { g diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \"$$@\"; }\nbase=$$(git rev-parse --verify -q HEAD || echo 4b825dc642cb6eb9a060e54bf8d69288fbee4904)\nd --relative -M \"$$base\" | head -c 4000000\nprintf '\\nfinal-untracked\\n'\ng ls-files -o --exclude-standard | head -500 | while IFS= read -r f; do d --no-index -- /dev/null \"$$f\"; done | head -c 4000000\n"
 
-/// Makes a worktree in `$2<name>` of the repository at `$1` on a new branch `final/<name>` from
-/// `$4` (HEAD when empty), `<name>` being `$3` with a number after it when a folder or a branch
-/// has it already. Says `final-made <path>` once it is made, else why not.
-pub const TREE_SCRIPT: str = "exec </dev/null 2>&1\nname=$$3\nn=1\nwhile [ -e \"$$2$$name\" ] || git -C \"$$1\" show-ref --verify --quiet \"refs/heads/final/$$name\"; do n=$$((n+1)); name=\"$$3-$$n\"; done\ngit -C \"$$1\" worktree add -b \"final/$$name\" \"$$2$$name\" $${4:+\"$$4\"} && printf 'final-made\\t%s\\n' \"$$2$$name\"\n"
+/// Makes a worktree in folder `$2` of the repository at `$1` on a new branch `$3` from `$4` (HEAD
+/// when empty). Says `final-made <path>` once it is made, else git's words for why not.
+pub const TREE_SCRIPT: str = "exec </dev/null 2>&1\ngit -C \"$$1\" worktree add -b \"$$3\" \"$$2\" $${4:+\"$$4\"} && printf 'final-made\\t%s\\n' \"$$2\"\n"
 
 /// Removes worktree `$2` of the repository at `$1` when nothing in it is uncommitted, and its
-/// branch `$3` with it once that is merged.
-pub const PRUNE_SCRIPT: str = "exec </dev/null 2>/dev/null\n[ -z \"$$(git -C \"$$2\" status --porcelain --untracked-files=all)\" ] || exit 0\ngit -C \"$$1\" worktree remove \"$$2\" || exit 0\ncase \"$$3\" in final/*) git -C \"$$1\" branch -d \"$$3\" ;; esac\n"
+/// branch `$3` with it once that is merged (`branch -d` deletes no other).
+pub const PRUNE_SCRIPT: str = "exec </dev/null 2>/dev/null\n[ -z \"$$(git -C \"$$2\" status --porcelain --untracked-files=all)\" ] || exit 0\ngit -C \"$$1\" worktree remove \"$$2\" || exit 0\n[ -z \"$$3\" ] || git -C \"$$1\" branch -d \"$$3\"\n"
 
 /// Whether `dir` is the top folder of a git repository.
 priv fn repo_top(dir: str) -> bool needs { std.sys.Process } {
@@ -132,7 +131,6 @@ priv fn learn_folder(mut a: App) needs { std.sys.Process } {
     a.ready = false
     a.branches = []
     a.trees = []
-    a.base = ""
 }
 
 /// The branch `dir` is on (a short commit when detached), or "" outside a repository.
@@ -193,9 +191,9 @@ priv fn switch_to(mut l: Link, mut a: App, path: str) needs { std.sys.Host, std.
     if carry is .Some(k) { a.carry(k) }
 }
 
-/// Starts making the current chat's worktree beside the repository, on a branch named after the
-/// draft (`TREE_SCRIPT`); the chat it is for, or "" when it could not start. A failure shows in the
-/// chat and keeps the draft.
+/// Starts making the current chat's worktree beside the repository, its folder and its branch
+/// named as the chat's plan says (`TREE_SCRIPT`); the chat it is for, or "" when it could not
+/// start. A failure shows in the chat and keeps the draft.
 priv fn make_worktree(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> str needs { std.sys.Host } {
     let c = a.current
     if !a.born {
@@ -203,8 +201,16 @@ priv fn make_worktree(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut heard: st
         a.chats[c].items.push(Item { kind: .Error, text: "This repository has no commits yet, so a worktree of it would be empty.", detail: "Make a first commit, or set the place to Local." })
         return ""
     }
-    // From the branch picked in the place list, else from HEAD.
-    if !start_sh(mut kid, mut heard, TREE_SCRIPT, [a.cwd.clone(), "${a.cwd}${WORKTREES}", slugify(a.chats[c].composed()), a.base.clone()]) {
+    // A name that became a branch's or a worktree's since it was given is refused as the field would.
+    let name = a.chats[c].tree.clone()
+    let trouble = a.tree_trouble(name)
+    if !trouble.is_empty() {
+        a.making_tree = false
+        a.chats[c].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat.", detail: "${trouble} Pick another name in the Line list." })
+        return ""
+    }
+    // From the branch picked under its name, else from HEAD.
+    if !start_sh(mut kid, mut heard, TREE_SCRIPT, [a.cwd.clone(), "${a.cwd}${WORKTREES}${name}", name.clone(), a.chats[c].base.clone()]) {
         a.making_tree = false
         a.chats[c].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat.", detail: "git did not run." })
         return ""
@@ -220,7 +226,8 @@ priv fn take_worktree(mut a: App, id: str, out: str) {
     for l in out.lines() {
         if !l.starts_with("final-made\t") { continue }
         a.chats[c].cwd = l["final-made\t".len()..l.len()].clone()
-        a.base = ""
+        a.chats[c].tree = ""
+        a.chats[c].base = ""
         a.send_in(c)
         return
     }

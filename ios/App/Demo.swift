@@ -116,7 +116,7 @@ enum Demo {
         if script == Script.diff {
             return "diff --git a/src/session.ts b/src/session.ts\nindex 1..2 100644\n--- a/src/session.ts\n+++ b/src/session.ts\n@@ -40,5 +40,5 @@ export function expiry(now: Date) {\n   const end = new Date(now)\n-  end.setHours(24, 0, 0, 0)\n+  end.setUTCHours(24, 0, 0, 0)\n   return end\n }\n" + Script.untracked
         }
-        if script == Script.scan { return "branch\tmain\nhere\t1\t0\t1 file changed\ntop\nborn\nhead\tmain\ntree\t\(path)\tmain\t0\t\ntree\t\(path)/.worktrees/dark-mode\tfinal/dark-mode\t0\t\n" }
+        if script == Script.scan { return "branch\tmain\nhere\t1\t0\t1 file changed\ntop\nborn\nhead\tmain\ntree\t\(path)\tmain\t0\t\ntree\t\(path).worktrees/dark-mode\tdark-mode\t0\t\n" }
         if script == Script.files { return "src/session.ts\nsrc/settings/Page.tsx\nsrc/settings/Theme.ts\ntest/login.test.ts\npackage.json\nREADME.md\n" }
         if script == Script.jobs { return "" }
         if script == Script.folders { return "\(path)\nsrc/\ntest/\n" }

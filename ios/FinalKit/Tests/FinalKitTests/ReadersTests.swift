@@ -112,7 +112,15 @@ import Foundation
     let line = DeviceKey.authorizedLine(key, comment: "final@iphone")
     #expect(line.hasPrefix("ssh-ed25519 "))
     #expect(fingerprint(line).hasPrefix("SHA256:"))
-    #expect(slugify("Fix the Login bug, please now and later") == "fix-the-login-bug-please")
+}
+
+@Test func aWorktreesNameIsRefusedAsTheMacRefusesIt() {
+    let b = ["main", "dev"], w = ["fix"]
+    #expect(treeNameTrouble("calm-juno", branches: b, trees: w) == "" && treeNameTrouble("fix/login", branches: b, trees: w) == "" && treeNameTrouble("", branches: b, trees: w) == "")
+    #expect(treeNameTrouble("dev", branches: b, trees: w) == "A branch named dev exists.")
+    #expect(treeNameTrouble("fix", branches: b, trees: w) == "A worktree named fix exists.")
+    for n in ["fix login", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b", "tab\there"] { #expect(treeNameTrouble(n, branches: b, trees: w) == "A branch name cannot have spaces or any of ~ ^ : ? * [ \\") }
+    for n in ["-x", "/x", "x/", "x.", "x.lock", "a..b", "a//b", "a@{b"] { #expect(treeNameTrouble(n, branches: b, trees: w) == "A branch name cannot start with - or /, end with / or . or .lock, or have .. or // or @{ in it.") }
 }
 
 @Test func forgettingAMachineForgetsItsKey() {

@@ -1,0 +1,308 @@
+namespace final
+
+// The / list: a command typed at the start of a line of the draft does what the window can
+// already do, as a row of `shortcuts` (keys.blood) does it, and the person's own commands
+// (`~/.final/commands`) put their text in the draft for them to send. Nothing here reaches the
+// model but what the person sends; the agents' own slash commands stay off.
+
+/// A command of the / list: the word typed after the slash, the shortcut whose action it does,
+/// named by its title in `shortcuts` (`also`: its title in its other state), its glyph, whether
+/// it is about where the chat works (the Place section) rather than the chat, and what the words
+/// typed after it are, for one that takes some (`takes`).
+@derive(Eq, Show)
+pub struct Command { name: str, title: str, also: str = "", symbol: str, place: bool = false, takes: str = "" }
+
+/// The built-in commands, in the order the list shows them: a new action gets its command by a
+/// line here naming its shortcut's title (`slash_tests` fails on a title `shortcuts` lacks).
+pub fn commands() -> Vec<Command> {
+    [
+        Command { name: "new", title: "New Chat", symbol: "square.and.pencil" },
+        Command { name: "model", title: "Choose Model…", symbol: "cpu", takes: "A model's name and level, or Enter for the list" },
+        Command { name: "stop", title: "Stop", symbol: "stop.fill" },
+        Command { name: "context", title: "What Fills the Context", symbol: "chart.bar" },
+        Command { name: "continue", title: "Continue in a New Chat", symbol: "arrow.uturn.forward" },
+        Command { name: "fresh", title: "Start Fresh", symbol: "arrow.counterclockwise" },
+        Command { name: "rename", title: "Rename Chat", symbol: "pencil", takes: "A new title, or Enter to edit it in the list" },
+        Command { name: "attach", title: "Attach Files…", symbol: "paperclip" },
+        Command { name: "search", title: "Find Chats", symbol: "magnifyingglass" },
+        Command { name: "bot", title: "New Bot", symbol: "person.crop.circle" },
+        Command { name: "project", title: "Switch Project…", symbol: "folder", place: true },
+        Command { name: "folder", title: "Open Folder…", symbol: "folder.badge.plus", place: true },
+        Command { name: "machine", title: "Add Machine…", symbol: "server.rack", place: true },
+        Command { name: "branch", title: "Branch or Worktree…", symbol: "arrow.triangle.branch", place: true },
+        Command { name: "changes", title: "Show Changes", also: "Hide Changes", symbol: "plusminus", place: true },
+    ]
+}
+
+/// A command being typed: where its slash is in the draft, the word after it, and, once a space
+/// follows the word (`spaced`), what is typed after that space (`arg`).
+@derive(Eq, Show)
+pub struct SlashAt { at: u64, name: str, spaced: bool = false, arg: str = "" }
+
+/// The command being typed at `caret`: a slash that is the first thing on its line (at the
+/// draft's start, or after a new line and any spaces), not inside a code fence, followed by a word
+/// with no slash in it. So a path (`src/a.blood`, `/Users/me`), a URL or a slash mid-sentence
+/// is never one.
+pub fn slash_at(text: str, caret: u64) -> Option<SlashAt> {
+    let start = caret
+    while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
+    let p = start
+    while p < caret && (text.byte(p) == ' ' || text.byte(p) == '\t') { p += 1 }
+    if p >= caret || text.byte(p) != '/' { return .None }
+    let e = p + 1
+    while e < caret && text.byte(e) != ' ' && text.byte(e) != '\t' { e += 1 }
+    let name = text[p + 1..e].clone()
+    if name.contains("/") || in_fence(text, start) { return .None }
+    if e == caret { return .Some(SlashAt { at: p, name }) }
+    .Some(SlashAt { at: p, name, spaced: true, arg: text[e + 1..caret].clone() })
+}
+
+/// Whether a line starting at `upto` is inside a fenced code block: after an odd number of fences.
+priv fn in_fence(text: str, upto: u64) -> bool {
+    let open = false
+    for l in text[0..upto].clone().lines() {
+        let s = l.trim()
+        if s.starts_with("```") || s.starts_with("~~~") { open = !open }
+    }
+    open
+}
+
+/// The current draft's command, unless Escape closed it (its place is the @ list's `unmention`,
+/// as the two never open at once) or a selection is there.
+pub fn App.slash(s: App) -> Option<SlashAt> {
+    let c = s.chats[s.current]
+    let (a, b) = c.draft.span()
+    if a != b { return .None }
+    let t = slash_at(c.draft.text, b) ?? return .None
+    if t.at == s.unmention { return .None }
+    .Some(t)
+}
+
+/// A row of the / list: the command's name, glyph, words and keys, its section (`""` while what
+/// is typed ranks the rows), and what taking it does: a shortcut's message, the person's text, or
+/// for a command that takes words, what they name (`pick`, the model).
+pub struct SlashRow {
+    name: str,
+    symbol: str,
+    words: str,
+    keys: str = "",
+    section: str = "",
+    msg: Option<Msg> = .None,
+    text: str = "",
+    takes: str = "",
+    pick: str = "",
+}
+
+/// The / list's rows for the current draft: every command that can be done now when only the
+/// slash is typed, by section; those that what follows it fits, best first; or, once a command
+/// that takes words has them, that command alone with what they name. None when nothing fits:
+/// the list closes and the text goes as typed.
+pub fn slash_rows(a: App) -> Vec<SlashRow> {
+    if !a.composing { return [] }
+    let t = a.slash() ?? return []
+    slash_rows_for(a, t)
+}
+
+pub fn slash_rows_for(a: App, t: SlashAt) -> Vec<SlashRow> {
+    let all = slash_all(a)
+    if t.spaced {
+        let .Some(found) = all.find(|r| r.name == t.name && !r.takes.is_empty()) else { return [] }
+        let r = SlashRow { section: "", ..found }
+        let arg = t.arg.trim()
+        if arg.is_empty() { return [SlashRow { words: r.takes.clone(), ..r }] }
+        if r.name == "model" {
+            let (pick, label) = a.model_by_words(arg) ?? return []
+            return [SlashRow { words: label, pick, ..r }]
+        }
+        return [SlashRow { words: "“$arg”", ..r }]
+    }
+    if t.name.is_empty() { return all }
+    let out: Vec<SlashRow> = []
+    for k in 0..4u64 { for r in all { if slash_fit(r.name, r.words, t.name) == .Some(k) { out.push(SlashRow { section: "", ..r.clone() }) } } }
+    out
+}
+
+/// Every command that can be done now: the built-in ones whose shortcut can (`Shortcut.on`), then
+/// the person's own.
+pub fn slash_all(a: App) -> Vec<SlashRow> {
+    let keys = shortcuts(a)
+    let out: Vec<SlashRow> = []
+    for c in commands() {
+        let .Some(s) = keys.find(|s| s.title == c.title || (!c.also.is_empty() && s.title == c.also)) else { continue }
+        if !s.on { continue }
+        let words = if s.title.ends_with("…") { s.title[0..s.title.len() - 3].clone() } else { s.title.clone() }
+        let keyed = !(s.key is ui.KeyIn.Hotkey { .. })
+        out.push(SlashRow { name: c.name.clone(), symbol: c.symbol.clone(), words, keys: if keyed { chord(s.key, s.mods) } else { "" }, section: if c.place { "Place" } else { "Chat" }, msg: .Some(s.msg.clone()), takes: c.takes.clone() })
+    }
+    for y in a.yours { out.push(SlashRow { name: y.name.clone(), symbol: "text.quote", words: y.text.lines()[0].clone(), section: "Yours", text: y.text.clone() }) }
+    out
+}
+
+/// How well `part`, typed after the slash, fits a command named `name` that says `words`, best
+/// first: the name starts with it, a word of what it says does, the name holds its letters in
+/// order, what it says holds it. None when it does not fit.
+pub fn slash_fit(name: str, words: str, part: str) -> Option<u64> {
+    let p = std.text.lower(part)
+    let n = std.text.lower(name)
+    let w = std.text.lower(words)
+    if n.starts_with(p) { return .Some(0) }
+    if w.split(" ").any(|x| x.starts_with(p)) { return .Some(1) }
+    if in_order(n, p) { return .Some(2) }
+    if w.contains(p) { return .Some(3) }
+    .None
+}
+
+/// Whether `text` holds the letters of `part` in their order.
+priv fn in_order(text: str, part: str) -> bool {
+    let j: u64 = 0
+    for i in 0..text.len() { if j < part.len() && text.byte(i) == part.byte(j) { j += 1 } }
+    j == part.len()
+}
+
+/// Whether a / list may be open: a command is being typed that some command fits. Escape's row in
+/// `shortcuts` asks this, where `slash_rows` (made from `shortcuts`) cannot be.
+pub fn App.slashing(a: App) -> bool {
+    if !a.composing { return false }
+    let t = a.slash() ?? return false
+    if t.spaced { return commands().any(|c| c.name == t.name && !c.takes.is_empty()) }
+    t.name.is_empty() || commands().any(|c| slash_fit(c.name, c.title, t.name) is .Some(_)) || a.yours.any(|y| slash_fit(y.name, y.text, t.name) is .Some(_))
+}
+
+/// The model words after /model name, as the model list's search reads them, with a reasoning
+/// level of it as the last word when there is one ("opus high"): what picking it picks and how its
+/// chip will name it. A started chat finds only its own agent's; a newest version before an older.
+pub fn App.model_by_words(s: App, words: str) -> Option<(str, str)> {
+    let only = s.chat_agent(s.current)
+    let parts = std.text.lower(words.trim()).split(" ").filter(|w| !w.is_empty())
+    if parts.is_empty() { return .None }
+    for cut in 0..2u64 {
+        if cut == 1 && parts.len() < 2 { break }
+        let find = ""
+        for i in 0..parts.len() - cut {
+            if i > 0 { find.push(" ") }
+            find.push(parts[i])
+        }
+        let level = if cut == 1 { parts[parts.len() - 1].clone() } else { "" }
+        for older in [false, true] {
+            for m in s.models {
+                let a = agent_of(m.series)
+                if m.older != older || (only is .Some(b) && a != b) { continue }
+                if !std.text.lower("${m.name} ${m.series} ${a.title()}").contains(find) { continue }
+                if level.is_empty() { return .Some((m.series.clone(), m.name.clone())) }
+                for l in m.levels { if std.text.lower(l) == level || std.text.lower(level_label(l)) == level { return .Some(("${m.series}@$l", "${m.name} · ${level_label(l)}")) } }
+            }
+        }
+    }
+    .None
+}
+
+/// Takes row `name` of the / list (`""` the highlighted one) as Enter does, or Tab (`tab`): Tab
+/// completes a command that takes words and has none yet, ready for them; else the command leaves
+/// the draft, with the space after it, and what does it is given back to send, or done here for
+/// words typed after it (a model picked, a title given). The person's own command puts its text
+/// where it was typed. The rest of the draft stays.
+pub fn App.take_slash(mut a: App, name: str, tab: bool) -> Option<Msg> {
+    let t = a.slash() ?? return .None
+    let rows = slash_rows_for(a, t)
+    if rows.is_empty() { return .None }
+    let r = if name.is_empty() { rows[std.num.min(a.mention_ix, rows.len() - 1)].clone() } else { rows.find(|r| r.name == name) ?? return .None }
+    let c = a.current
+    let caret = a.chats[c].draft.sel.caret
+    a.mention_ix = 0
+    if !r.text.is_empty() {
+        a.chats[c].draft.replace(t.at, caret, r.text)
+        return .None
+    }
+    if tab && !r.takes.is_empty() && !t.spaced {
+        a.chats[c].draft.replace(t.at, caret, "/${r.name} ")
+        return .None
+    }
+    let end = if caret < a.chats[c].draft.text.len() && a.chats[c].draft.text.byte(caret) == ' ' { caret + 1 } else { caret }
+    a.chats[c].draft.replace(t.at, end, "")
+    let arg = t.arg.trim()
+    if !arg.is_empty() && r.name == "model" {
+        a.pick_model(r.pick)
+        return .None
+    }
+    if !arg.is_empty() && r.name == "rename" {
+        a.renaming = .Some(c)
+        a.rename_text = arg
+        a.rename_done(true)
+        return .None
+    }
+    r.msg
+}
+
+/// The person's own command: its name and the text it puts in the draft.
+@derive(Eq, Show)
+pub struct Yours { name: str, text: str }
+
+/// Where the person's own commands are, which the window reads as a / list opens (the server
+/// never does).
+pub fn commands_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/commands" }
+
+/// The person's own commands from their file's text: a line a command, its name (a leading slash
+/// allowed), a space, and the text it puts in the draft, `\n` a new line in it; blank lines and
+/// those starting with # are passed over. A line that is no command is left out, and a note says
+/// which and why.
+pub fn read_yours(text: str) -> (Vec<Yours>, Vec<str>) {
+    let out: Vec<Yours> = []
+    let notes: Vec<str> = []
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let l = lines[i].trim()
+        if l.is_empty() || l.starts_with("#") { continue }
+        let from: u64 = if l.starts_with("/") { 1 } else { 0 }
+        let cut = from
+        while cut < l.len() && l.byte(cut) != ' ' && l.byte(cut) != '\t' { cut += 1 }
+        let name = l[from..cut].clone()
+        let body = l[cut..l.len()].clone().trim()
+        let at = "~/.final/commands, line ${i + 1}"
+        if name.is_empty() || !name_ok(name) { notes.push("$at: “${l[0..cut].clone()}” is not a name.") }
+        else if body.is_empty() { notes.push("$at: /$name has no text after it.") }
+        else if commands().any(|c| c.name == name) || out.any(|y| y.name == name) { notes.push("$at: /$name is taken.") }
+        else { out.push(Yours { name, text: body.replace("\\n", "\n") }) }
+    }
+    (out, notes)
+}
+
+priv fn name_ok(name: str) -> bool {
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+/// The / list, where the @ list opens over the transcript's foot at the composer's left: a row a
+/// command, its glyph, its name, what it does and its keys; under section labels while only the
+/// slash is typed, then a quiet line saying where the person's own go (or what in that file was
+/// left out). The highlighted row is the one Enter takes; a click takes any.
+priv fn slash_list(mut v: ui.View<Msg>, a: App, rows: Vec<SlashRow>, t: Theme) {
+    let s = a.chats[a.current]
+    // As wide as it is, or as the composer in a narrow window, so its keys stay in sight.
+    let w = std.f32.min(SLASH_W, column_width(mut v, a) - COMPOSER_SIDE * 2.0)
+    let inner = w - (MENU_PAD + HAIRLINE) * 2.0
+    let whole = rows.any(|r| !r.section.is_empty())
+    popover(mut v, a, s, "commands", At.Toolbar, w, t) { mut v =>
+        v.scroll("rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Toolbar) - MENU_PAD * 2.0 }) { mut v =>
+            let shown = ""
+            for i in 0..rows.len() {
+                let r = rows[i]
+                if !r.section.is_empty() && r.section != shown {
+                    group_label(mut v, i, "", r.section, inner, t)
+                    shown = r.section.clone()
+                }
+                list_row(mut v, i, Row { symbol: r.symbol.clone(), name: "/${r.name}", detail: r.words.clone(), keys: r.keys.clone(), lit: i == a.mention_ix }, .Some(Msg.Slash { name: r.name.clone(), tab: false }), inner, t)
+            }
+            if whole {
+                let note = if a.yours_notes.is_empty() { if a.yours.is_empty() { "Add your own to ~/.final/commands: a name, then its text." } else { "" } }
+                    else if a.yours_notes.len() == 1 { a.yours_notes[0].clone() } else { "${a.yours_notes[0]} And ${a.yours_notes.len() - 1} more." }
+                if !note.is_empty() { list_note(mut v, ellipsize(mut v, note, ui.Font.sized(TEXT_SM, SANS), inner - MENU_ROW_PAD * 2.0), t) }
+            }
+        }
+    }
+}
+
+/// The / list's width.
+pub const SLASH_W: f32 = 400.0

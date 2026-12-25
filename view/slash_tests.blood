@@ -1,0 +1,229 @@
+namespace final
+
+/// An app with its chat started, in a repository, with the sidebar open: most commands apply.
+priv fn slash_app(draft: str) -> App {
+    let a = App.new("/Users/x/proj", "s")
+    a.composing = true
+    a.sidebar_open = true
+    a.chats[0].draft.set(draft)
+    a
+}
+
+priv fn start_chat(mut a: App) {
+    a.chats[0].items.push(Item { kind: .User, text: "hello" })
+    a.chats[0].items.push(Item { kind: .Assistant, text: "Hi." })
+}
+
+priv fn slash_names(rows: Vec<SlashRow>) -> Vec<str> { [r.name.clone() for r in rows] }
+
+/// What taking /`name` in a draft of it alone gives back to send.
+priv fn took_slash(mut a: App, name: str) -> Option<Msg> {
+    a.chats[0].draft.set("/$name")
+    a.take_slash("", false)
+}
+
+test "a / opens commands only as the first thing on a line, outside code, before any other slash" {
+    assert slash_at("/", 1) == .Some(SlashAt { at: 0, name: "" })
+    assert slash_at("/mo", 3) == .Some(SlashAt { at: 0, name: "mo" })
+    assert slash_at("fix it\n  /mo", 12) == .Some(SlashAt { at: 9, name: "mo" })
+    assert slash_at("/model op", 9) == .Some(SlashAt { at: 0, name: "model", spaced: true, arg: "op" })
+    // Mid-sentence, in a path or a URL, it is text.
+    assert slash_at("see /mo", 7) is .None
+    assert slash_at("src/a.blood", 4) is .None
+    assert slash_at("/Users/me", 9) is .None
+    assert slash_at("https://x", 8) is .None
+    // Inside a code fence it is code; after the fence closes, a command again.
+    assert slash_at("```\n/mo", 7) is .None
+    assert slash_at("```\nx\n```\n/mo", 13) == .Some(SlashAt { at: 10, name: "mo" })
+    // Escape closes the one it was pressed in.
+    let a = slash_app("/mo")
+    a.unmention = 0
+    assert a.slash() is .None && slash_rows(a).is_empty()
+}
+
+test "every command names a shortcut that exists, and none is named twice" {
+    let titles = [s.title.clone() for s in shortcuts(App.new("/Users/x/proj", "s"))]
+    let seen: Vec<str> = []
+    for c in commands() {
+        // A shortcut that toggles has one of its two titles at a time.
+        assert titles.contains(c.title) || (!c.also.is_empty() && titles.contains(c.also))
+        assert !seen.contains(c.name)
+        seen.push(c.name.clone())
+    }
+}
+
+test "the bare slash lists what can be done now by section; typing narrows and ranks them" {
+    let a = slash_app("/")
+    let rows = slash_rows(a)
+    assert rows[0].name == "new" && rows[0].section == "Chat" && rows[0].keys == "⌘N" && rows[0].words == "New Chat"
+    assert rows.any(|r| r.name == "folder" && r.section == "Place" && r.words == "Open Folder")
+    // The model's row says its keys; ranked rows have no sections.
+    a.chats[0].draft.set("/mo")
+    let ranked = slash_rows(a)
+    assert ranked[0].name == "model" && ranked[0].keys == "⌘/" && ranked[0].section == ""
+    // A word of what it does finds it: Line's list is Branch or Worktree.
+    a.repo = "/Users/x/proj"
+    a.branch = "main"
+    a.chats[0].draft.set("/work")
+    assert slash_names(slash_rows(a)) == ["branch"]
+    // Names first, then words, then letters in order.
+    a.chats[0].draft.set("/ch")
+    let ch = slash_names(slash_rows(a))
+    assert ch[0] == "changes" && ch.contains("model")
+    a.chats[0].draft.set("/mdl")
+    assert slash_names(slash_rows(a)) == ["model"]
+}
+
+test "commands show only where they apply" {
+    let a = slash_app("/")
+    let idle = slash_names(slash_rows(a))
+    // A new chat: nothing to stop, rename, continue or start fresh, no branch outside a repository.
+    for n in ["stop", "rename", "continue", "fresh", "branch", "context", "changes"] { assert !idle.contains(n) }
+    start_chat(mut a)
+    a.chats[0].busy = true
+    a.chats[0].meter.context = 1200
+    let busy = slash_names(slash_rows(a))
+    for n in ["stop", "rename", "continue", "context"] { assert busy.contains(n) }
+    assert !busy.contains("fresh")
+    // A bot starts fresh rather than continuing elsewhere.
+    a.chats[0].bot = "Ada"
+    a.chats[0].busy = false
+    let bot = slash_names(slash_rows(a))
+    assert bot.contains("fresh") && !bot.contains("continue") && !bot.contains("stop")
+    // A repository's new chat has its Line list.
+    let r = slash_app("/")
+    r.repo = "/Users/x/proj"
+    r.branch = "main"
+    assert slash_names(slash_rows(r)).contains("branch") && slash_names(slash_rows(r)).contains("changes")
+}
+
+test "taking a command leaves the rest of the draft and gives back what does it" {
+    let a = slash_app("/new keep this")
+    a.chats[0].draft.sel = ui.doc.Selection { anchor: 4, caret: 4 }
+    assert a.take_slash("", false) is .Some(Msg.NewChat)
+    assert a.chats[0].draft.text == "keep this"
+    a.chats[0].draft.set("fix the login\n/att")
+    assert a.take_slash("", false) is .Some(Msg.Attach)
+    assert a.chats[0].draft.text == "fix the login\n"
+    // A click takes its own row, whichever is highlighted.
+    a.chats[0].draft.set("/")
+    assert a.take_slash("folder", false) is .Some(Msg.Browse)
+}
+
+test "each command sends its shortcut's message" {
+    let a = slash_app("")
+    assert took_slash(mut a, "new") is .Some(Msg.NewChat)
+    assert took_slash(mut a, "model") is .Some(Msg.ToggleModels)
+    assert took_slash(mut a, "attach") is .Some(Msg.Attach)
+    assert took_slash(mut a, "search") is .Some(Msg.Find)
+    assert took_slash(mut a, "bot") is .Some(Msg.NewBot)
+    assert took_slash(mut a, "project") is .Some(Msg.ToggleProjects)
+    assert took_slash(mut a, "folder") is .Some(Msg.Browse)
+    assert took_slash(mut a, "machine") is .Some(Msg.Look { .. })
+    a.repo = "/Users/x/proj"
+    a.branch = "main"
+    assert took_slash(mut a, "branch") is .Some(Msg.TogglePlaces)
+    assert took_slash(mut a, "changes") is .Some(Msg.ToggleChanges)
+    start_chat(mut a)
+    a.chats[0].meter.context = 1200
+    assert took_slash(mut a, "context") is .Some(Msg.ToggleContext)
+    assert took_slash(mut a, "continue") is .Some(Msg.Continue)
+    assert took_slash(mut a, "rename") is .Some(Msg.Rename { .. })
+    a.chats[0].busy = true
+    assert took_slash(mut a, "stop") is .Some(Msg.Stop)
+    a.chats[0].busy = false
+    a.chats[0].bot = "Ada"
+    assert took_slash(mut a, "fresh") is .Some(Msg.Fresh)
+    // With the sidebar closed, the project list opens at the Where chip.
+    let b = slash_app("")
+    b.sidebar_open = false
+    assert took_slash(mut b, "project") is .Some(Msg.ToggleWhere)
+}
+
+test "Tab completes a command that takes words; Enter does it, with them or without" {
+    let a = slash_app("/mo")
+    assert a.take_slash("", true) is .None
+    assert a.chats[0].draft.text == "/model "
+    // Waiting for its words, the list holds the command alone and says what they are.
+    let wait = slash_rows(a)
+    assert slash_names(wait) == ["model"] && wait[0].words.starts_with("A model's name") && wait[0].section == ""
+    a.models = [Model { series: "opus", name: "Opus 5", about: "", levels: ["low", "high"] }, Model { series: "sonnet", name: "Sonnet 5", about: "" }]
+    a.chats[0].draft.set("/model opus high")
+    assert slash_rows(a)[0].words == "Opus 5 · High"
+    assert a.take_slash("", false) is .None
+    assert a.chats[0].pick == "opus@high" && a.chats[0].draft.text == ""
+    a.chats[0].draft.set("/model son")
+    assert a.take_slash("", false) is .None
+    assert a.chats[0].pick == "sonnet"
+    // Words that name no model close the list: the text goes as typed.
+    a.chats[0].draft.set("/model gpt")
+    assert slash_rows(a).is_empty()
+    // Without words Enter opens the list.
+    a.chats[0].draft.set("/model ")
+    assert a.take_slash("", false) is .Some(Msg.ToggleModels)
+    // A started chat is named by the words after /rename.
+    start_chat(mut a)
+    a.chats[0].draft.set("/rename Login fix")
+    assert a.take_slash("", false) is .None
+    assert a.chats[0].name == "Login fix" && a.renaming is .None
+    // A command that takes no words is done by Tab too.
+    a.chats[0].draft.set("/ne")
+    assert a.take_slash("", true) is .Some(Msg.NewChat)
+}
+
+test "what fits no command closes the list and is left to send as typed" {
+    let a = slash_app("/zzz")
+    assert slash_rows(a).is_empty() && !a.slashing() && a.take_slash("", false) is .None
+    assert a.chats[0].draft.text == "/zzz"
+    // A command's name and then words it does not take is text too.
+    a.chats[0].draft.set("/new chat please")
+    assert slash_rows(a).is_empty()
+    a.chats[0].draft.set("/Users/me/notes.md says")
+    assert slash_rows(a).is_empty()
+}
+
+test "the person's commands file: a name and its text a line, bad lines left out with a note" {
+    let (none, quiet) = read_yours("")
+    assert none.is_empty() && quiet.is_empty()
+    let (yours, notes) = read_yours("# mine\n\nreview Review this branch for bugs.\n/test Run the tests.\\nFix what fails.\nbad! text\nempty\nnew Taken.\nreview Again.\n")
+    assert yours == [Yours { name: "review", text: "Review this branch for bugs." }, Yours { name: "test", text: "Run the tests.\nFix what fails." }]
+    assert notes.len() == 4 && notes[0] == "~/.final/commands, line 5: “bad!” is not a name." && notes[2].contains("/new is taken")
+    // They list under Yours and put their text where the command was typed.
+    let a = slash_app("look first\n/rev")
+    a.yours = yours
+    let rows = slash_rows(a)
+    assert rows[0].name == "review" && rows[0].words == "Review this branch for bugs."
+    a.chats[0].draft.set("/")
+    assert slash_rows(a).any(|r| r.name == "test" && r.section == "Yours" && r.words == "Run the tests.")
+    a.chats[0].draft.set("look first\n/rev")
+    assert a.take_slash("", false) is .None
+    assert a.chats[0].draft.text == "look first\nReview this branch for bugs."
+}
+
+test "the / list opens over the composer, Down moves, Enter does the command, Escape leaves the text" {
+    let a = slash_app("/")
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    settle(mut scene, mut sh, a)
+    scene.input_with(mut a, .Focus { id: draft_id() }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle(mut scene, mut sh, a)
+    assert scene.rect_of(list_id("commands")) is .Some(_)
+    assert shows_text(scene, "/new") && shows_text(scene, "CHAT") && shows_text(scene, "PLACE")
+    a.chats[0].draft.set("/at")
+    scene.invalidate()
+    settle(mut scene, mut sh, a)
+    scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Down, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.mention_ix == 1
+    scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Up, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.mention_ix == 0
+    // Escape closes the list and leaves the text.
+    scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert slash_rows(a).is_empty() && a.chats[0].draft.text == "/at"
+    // Typing on opens it again; Enter takes the command, and nothing is sent.
+    a.chats[0].draft.set("/ne")
+    a.unmention = 18446744073709551615
+    scene.invalidate()
+    settle(mut scene, mut sh, a)
+    scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.chats[0].draft.text == "" && a.chats[0].items.is_empty()
+}
