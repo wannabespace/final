@@ -322,7 +322,7 @@ priv fn group(mut v: ui.View<Msg>, a: App, s: Chat, from: u64, to: u64, tools: u
                             let g = v.scope_id().index(k)
                             let parts = a.link_parts(s.cwd, parse_markdown(s.items[k].text))
                             v.col_ix(k, ui.Box { w: .Fill, pad: ui.Insets { top: 2.0, bottom: 2.0 } }) { mut v =>
-                                markdown(mut v, parts, Theme { fg: t.muted, ..t }, width - 17.0, sel, k, press, { j, text => copy_msg("c$k-$j", j, text) }, { j => just_copied(a, "c$k-$j") }, url_msg, a.pans, pan_msg, ui.Id { bits: a.focus_bits }, { mut v, j, room => pictures(mut v, a, s, k, parts[j].pics, room, t) }, { _ => .None })
+                                markdown(mut v, parts, Theme { fg: t.muted, ..t }, width - 17.0, sel, k, press, { j, text => copy_msg("c$k-$j", j, text) }, { j => just_copied(a, "c$k-$j") }, url_msg, a.pans, pan_msg, ui.Id { bits: a.focus_bits }, { mut v, j, room => pictures(mut v, a, s, k, parts[j].pics, room, t) })
                             }
                             select_input(mut v, sel, g, g, k, leaf_ids(g, parts), press)
                         }
@@ -425,20 +425,19 @@ priv fn item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Theme)
             let streaming = s.busy && i == s.items.len() - 1
             let g = v.scope_id().index(i)
             let parts = a.link_parts(s.cwd, parse_markdown(if streaming { settled_markdown(it.text) } else { it.text.clone() }))
-            // The choices of the question the chat waits on are its list's items, live (`App.answers_at`).
-            let answers = a.answers_at(s, i)
-            let live = if answers.is_empty() { [] } else { a.choice_parts.clone() }
-            // A question answered with its choices shows which, as a settled turn is drawn.
-            let ticked = if answers.is_empty() && !streaming && final_reply(s, i) { chosen_parts(s, i, parts) } else { [] }
-            // The question the chat waits on keeps its choices' room while they are not live yet.
-            let kept = if answers.is_empty() && !streaming && final_reply(s, i) && !s.question().is_empty() { option_parts(parts, choices_of(it.text).len()) } else { [] }
-            // Several questions it waits on show one at a time, where they stand (`steps`).
-            let stepping = a.stepping(s, i)
-            let parts = if stepping { parts.slice(0, a.steps_from) } else { parts }
+            // A question it ends on with answers to pick from is one card (`App.asking`), after the
+            // reply's prose: live while the chat waits on it, its record once the chat went on.
+            let asked: Option<(Vec<Part>, Ask<Msg>)> = if streaming || !final_reply(s, i) { .None } else { a.asking(s, i, parts) }
+            let parts = if asked is .Some((prose, _)) { prose.clone() } else { parts }
             v.col_ix(i, ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
                 let w = text_width(pane)
-                markdown(mut v, parts, t, w, a.sel, i, press, { j, text => copy_msg("c$i-$j", j, text) }, { j => just_copied(a, "c$i-$j") }, url_msg, a.pans, pan_msg, ui.Id { bits: a.focus_bits }, { mut v, j, room => pictures(mut v, a, s, i, parts[j].pics, room, t) }, { j => if ticked.contains(j) { .Some(Choice { msg: .None, name: "Answered", chosen: true }) } else if kept.contains(j) { .Some(Choice { msg: .None, kept: true }) } else { choice_at(live, answers, j) } })
-                if stepping { steps(mut v, a, i, w, t) }
+                markdown(mut v, parts, t, w, a.sel, i, press, { j, text => copy_msg("c$i-$j", j, text) }, { j => just_copied(a, "c$i-$j") }, url_msg, a.pans, pan_msg, ui.Id { bits: a.focus_bits }, { mut v, j, room => pictures(mut v, a, s, i, parts[j].pics, room, t) })
+                if move asked is .Some((_, ask)) {
+                    if !parts.is_empty() { v.row("ask-gap", ui.Box { w: .Fill, h: .Fixed { pt: SPACE_3 } }) { mut _v => } }
+                    let answers = a.answers_at(s, i)
+                    let cw = ask_width(mut v, ask.pages, w)
+                    ask_card(mut v, "ask", move ask, cw, t, { _k, n => Msg.Answer { text: answers[n].clone() } })
+                }
                 // The turn's footer sits under its answer only: the replies on the way keep no room for it.
                 if !streaming && final_reply(s, i) { footer(mut v, a, s, i, "a$i", it.text, turn_note(s, i), t) }
             }
@@ -634,25 +633,11 @@ priv fn footer(mut v: ui.View<Msg>, a: App, s: Chat, at: u64, key: str, text: st
     let notice = turn_notice(s, at)
     let commits = if notice is .Some(_) { turn_commits(s, at) } else { [] }
     let open = if notice is .Some(n) { s.items[n].open } else { false }
-    // The question the chat waits on: its list's items are the choices, which this line says
-    // once; "A or B?" has a button for each. The row's height is fixed: live or not, nothing moves.
-    let answers = if copy { a.answers_at(s, at) } else { [] }
     v.col("foot", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
         v.row("footer", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 4.0, align: .Center }) { mut v =>
             if copy {
                 let done = just_copied(a, key)
                 button(mut v, "copy", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy reply" }, .Ghost, .IconSm, .Some(Msg.Copy { key: key.clone(), text: text.clone() }), t)
-            }
-            if !answers.is_empty() {
-                if a.choice_parts.is_empty() && a.asked.is_empty() {
-                    v.row("options", ui.Box { w: .Hug, gap: SPACE_2, align: .Center, pad: ui.Insets { left: 2.0, right: 4.0 } }) { mut v =>
-                        for n in 0..answers.len() { button(mut v, "o$n", "", answers[n], .Outline, .Sm, .Some(Msg.Answer { text: answers[n].clone() }), t) }
-                    }
-                    v.text("hint", "or type your own", quiet)
-                } else {
-                    v.text("hint", if a.asked.is_empty() { "Or type your own answer" } else { "Or type one answer to all" }, quiet)
-                }
-                if !note.is_empty() || !commits.is_empty() { v.text("then", "·", quiet) }
             }
             if !note.is_empty() { v.text("note", note, quiet) }
             if !commits.is_empty() {
@@ -667,94 +652,6 @@ priv fn footer(mut v: ui.View<Msg>, a: App, s: Chat, at: u64, key: str, text: st
             }
         }
     }
-}
-
-/// The several questions a reply ends asking (`App.asked`), one at a time in a stack of pages as
-/// tall as the tallest, so moving between them moves nothing round them: its count, a dot each,
-/// Back, and the page of the one asked, its choices live (its pick, coming back, ticked). A pick
-/// slides it out to the left and the next in from the right; Back the other way; under Reduce
-/// Motion they swap.
-priv fn steps(mut v: ui.View<Msg>, a: App, i: u64, w: f32, t: Theme) {
-    let n = a.asked.len()
-    let at = std.num.min(a.step, n - 1)
-    let quiet = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
-    let clip = v.style(ui.Style { clip_children: true })
-    let slide = a.beat("steps")
-    v.col("steps", ui.Box { w: .Fill, gap: SPACE_2, pad: ui.Insets { top: SPACE_3 } }) { mut v =>
-        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: H_SM }, gap: SPACE_3, align: .Center }) { mut v =>
-            v.text("count", "Question ${at + 1} of $n", quiet)
-            v.row("dots", ui.Box { w: .Hug, gap: SPACE_1, align: .Center }) { mut v =>
-                for k in 0..n { bitmap(mut v, "d$k", GLYPH_DOT, if k == at { t.fg } else if !a.picks[k].is_empty() { t.muted } else { t.faint }) }
-            }
-            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-            if at > 0 { button(mut v, "back", "chevron.left", "Back", .Ghost, .Sm, .Some(Msg.AnswerBack), t) }
-        }
-        v.stack("pages", ui.Box { style: clip, w: .Fill }) { mut v =>
-            v.describe(0u8, "Question ${at + 1} of $n: ${a.asked[at].question}")
-            for k in 0..n {
-                let (x, shown) = page_place(k, at, slide)
-                v.row_ix(k, ui.Box { style: v.style(ui.Style { opacity: shown }), w: .Fill }) { mut v =>
-                    let shift = if x >= 0.0 { ui.Box { w: .Fill, pad: ui.Insets { left: x } } } else { ui.Box { w: .Fixed { pt: w - x }, justify: .End } }
-                    v.row("shift", shift) { mut v =>
-                        v.col("page", ui.Box { w: .Fixed { pt: w } }) { mut v =>
-                            let q = a.asked[k]
-                            let parts = parse_markdown(page_text(q))
-                            let rows = option_parts(parts, q.choices.len())
-                            let live = k == at
-                            markdown(mut v, parts, t, w, Selection {}, i, press, { j, text => copy_msg("q$i-$k-$j", j, text) }, { _ => false }, url_msg, a.pans, pan_msg, ui.Id { bits: a.focus_bits }, { mut _v, _, _ => false }, { j => page_choice(rows, q.choices, a.picks[k], live, j) })
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Where page `k` of several questions stands while question `at` is asked, and how much of it
-/// shows: the one asked in place, the rest hidden; while `slide` plays (its step, and "on" or
-/// "back"), the one asked comes in from the side it goes and the one before leaves by the other,
-/// fading, eased out.
-priv fn page_place(k: u64, at: u64, slide: Option<(u64, str)>) -> (f32, f32) {
-    let .Some((step, way)) = slide else { return (0.0, if k == at { 1.0 } else { 0.0 }) }
-    let on = way == "on"
-    let left = 1.0 - step.to_f64().to_f32() / SLIDE_STEPS.to_f64().to_f32()
-    let p = 1.0 - left * left
-    let dir: f32 = if on { 1.0 } else { -1.0 }
-    if k == at { return (dir * (1.0 - p) * SLIDE_PT, p) }
-    let was = if on { at.to_i64() - 1 } else { at.to_i64() + 1 }
-    // The one leaving is gone by half way, so the two are seldom over each other.
-    if k.to_i64() == was { return (-dir * p * SLIDE_PT, std.f32.max(0.0, 1.0 - 2.0 * p)) }
-    (0.0, 0.0)
-}
-
-/// How far a question of several slides as it comes or goes.
-const SLIDE_PT: f32 = 28.0
-
-/// A page of several questions as Markdown: the question as the reply put it, then its choices.
-pub fn page_text(q: Asked) -> str {
-    let out = q.lead.clone()
-    out.push("\n")
-    for k in 0..q.choices.len() { out.push("\n${k + 1}. ${q.choices[k]}") }
-    out
-}
-
-/// Choice row `j` of a page of several questions (`rows` its choices' blocks): live on the page
-/// asked, the one picked before ticked.
-priv fn page_choice(rows: Vec<u64>, choices: Vec<str>, picked: str, live: bool, j: u64) -> Option<Choice<Msg>> {
-    let n = rows.find_index(|r| r == j) ?? return .None
-    if n >= choices.len() { return .None }
-    let chosen = picked == choices[n]
-    if !live { return .Some(Choice { msg: .None, name: if chosen { "Picked" } else { "" }, chosen, kept: true }) }
-    .Some(Choice { msg: .Some(Msg.Answer { text: choices[n].clone() }), name: "Answer ${n + 1}: ${choices[n]}", chosen })
-}
-
-/// The choice block `j` of a reply is, when its list's items are live (`live`, their blocks, and
-/// `answers`, their words): a click sends its words as the person's answer.
-priv fn choice_at(live: Vec<u64>, answers: Vec<str>, j: u64) -> Option<Choice<Msg>> {
-    for n in 0..live.len() {
-        if live[n] == j && n < answers.len() { return .Some(Choice { msg: .Some(Msg.Answer { text: answers[n].clone() }), name: "Answer ${n + 1}: ${answers[n]}" }) }
-    }
-    .None
 }
 
 /// A commit as one quiet line: its hash in mono, then its subject, cut to fit.

@@ -30,44 +30,77 @@ pub fn steps_start(parts: Vec<Part>, qs: Vec<Asked>) -> Option<u64> {
     .Some(j)
 }
 
-/// The blocks of a reply's `parts` that are each of its several questions' choices: the list
-/// items right after where each is asked; none when one is not found.
-pub fn steps_parts(parts: Vec<Part>, qs: Vec<Asked>) -> Vec<Vec<u64>> {
-    let j = steps_start(parts, qs) ?? return []
-    let out: Vec<Vec<u64>> = []
-    for q in qs {
-        let key = q.question.replace("`", "")
-        while j < parts.len() && !parts[j].text.replace("`", "").replace("**", "").contains(key) { j += 1 }
-        let these: Vec<u64> = []
-        let k = j + 1
-        while k < parts.len() && these.len() < q.choices.len() && parts[k].kind is Block.Bullet | Block.Number {
-            these.push(k)
-            k += 1
-        }
-        if these.len() != q.choices.len() { return [] }
-        out.push(these)
-        j = k
-    }
-    out
-}
-
-/// The blocks of reply `i`'s `parts` that are the choices the person's next message answered
-/// with: one, or one for each of several questions; read from the transcript, never kept.
-pub fn chosen_parts(s: Chat, i: u64, parts: Vec<Part>) -> Vec<u64> {
+/// The card reply `i` of chat `s` ends on (`parts`, its blocks), when it asks with answers to
+/// pick from, and the blocks drawn as prose before it: the question's sentence goes to the card's
+/// head, and the choices' list into its rows. Live while the chat waits on it and the window has
+/// its choices (`answers_at`, one page at a time for several, sliding as `steps` plays); kept,
+/// drawn the same and taking nothing, while the chat waits and they are not read yet; settled
+/// once the chat went on, with what the person's next message picked (`chosen_of`, `picks_of`),
+/// read from the transcript. None for a reply that asks no such question, for a list that is not
+/// the reply's own last, and for several questions that Escape returned to the reply's text.
+pub fn App.asking(a: App, s: Chat, i: u64, parts: Vec<Part>) -> Option<(Vec<Part>, Ask<Msg>)> {
     let text = s.items[i].text
-    if chosen_of(s, i) is .Some(n) {
-        let ps = option_parts(parts, choices_of(text).len())
-        return if n < ps.len() { [ps[n]] } else { [] }
-    }
-    let qs = questions_of(text)
-    if qs.len() < 2 { return [] }
+    let q = question_of(text)
+    if q.is_empty() { return .None }
     let k = i + 1
     while k < s.items.len() && s.items[k].kind != Kind.User { k += 1 }
-    if k >= s.items.len() { return [] }
-    let picks = picks_of(qs, s.items[k].text)
-    let groups = steps_parts(parts, qs)
-    if picks.len() != groups.len() { return [] }
-    [groups[g][picks[g]] for g in 0..groups.len()]
+    let said = if k < s.items.len() { s.items[k].text.clone() } else { "" }
+    let waits = k >= s.items.len() && !s.question().is_empty()
+    let live = !a.answers_at(s, i).is_empty()
+    let qs = questions_of(text)
+    if qs.len() >= 2 && steps_start(parts, qs) is .Some(j) {
+        if waits && a.stepless == "${s.id}#${s.count()}" { return .None }
+        let stepping = a.stepping(s, i)
+        let picks = if stepping || waits { [] } else { picks_of(qs, said) }
+        let pages: Vec<AskPage> = []
+        for g in 0..qs.len() {
+            let picked: Option<u64> = if stepping { qs[g].choices.find_index(|c| g < a.picks.len() && c == a.picks[g]) } else if g < picks.len() { .Some(picks[g]) } else { .None }
+            pages.push(AskPage { question: qs[g].lead.clone(), choices: qs[g].choices.clone(), picked })
+        }
+        let at = if stepping { std.num.min(a.step, qs.len() - 1) } else { 0 }
+        let state = if stepping { AskState.Live } else if waits { AskState.Kept } else { AskState.Settled }
+        let slide: Option<(f32, bool)> = if stepping && a.beat("steps") is .Some((st, way)) { .Some((1.0 - st.to_f64().to_f32() / SLIDE_STEPS.to_f64().to_f32(), way == "on")) } else { .None }
+        return .Some((parts.slice(0, j), Ask { pages, at, state, slide, back: if stepping && at > 0 { .Some(Msg.AnswerBack) } else { .None }, other: if state == AskState.Settled { .None } else { .Some(Msg.Home) }, other_label: "Type one answer to all" }))
+    }
+    let cs = choices_of(text)
+    if cs.is_empty() { return .None }
+    let rows = option_parts(parts, cs.len())
+    if rows.is_empty() && cs.len() != 2 { return .None }
+    let state = if live { AskState.Live } else if waits { AskState.Kept } else { AskState.Settled }
+    let prose: Vec<Part> = []
+    for j in 0..parts.len() { if !rows.contains(j) { prose.push(parts[j].clone()) } }
+    // The question's paragraph is the last left, after its list or before it: it loses its question.
+    if !prose.is_empty() && prose[prose.len() - 1].kind == Block.Paragraph {
+        if without_question(prose[prose.len() - 1], q) is .Some(p) { prose[prose.len() - 1] = p } else { prose = prose.slice(0, prose.len() - 1) }
+    }
+    let page = AskPage { question: q.clone(), choices: cs, picked: if state == AskState.Settled { chosen_of(s, i) } else { .None } }
+    .Some((prose, Ask { pages: [page], state, other: if state == AskState.Settled { .None } else { .Some(Msg.Home) }, other_label: "Type your own answer" }))
+}
+
+/// Paragraph `p` without the question `q` it ends on, as the card's head says it: none when
+/// nothing is left of it; as it is when it does not end on those words.
+pub fn without_question(p: Part, q: str) -> Option<Part> {
+    let runs: Vec<Span> = if p.runs.is_empty() { [Span { text: p.text.clone() }] } else { p.runs.clone() }
+    let all = std.text.join([r.text.clone() for r in runs], "")
+    let tail = all.trim_end()
+    if !tail.ends_with(q) { return .Some(p.clone()) }
+    let cut = all.len() - (tail.len() - q.len())
+    while cut > 0 && !runs.is_empty() {
+        let last = runs.len() - 1
+        let n = runs[last].text.len()
+        if n <= cut {
+            cut -= n
+            runs = runs.slice(0, last)
+        } else {
+            runs[last].text = runs[last].text[0..n - cut].clone()
+            cut = 0
+        }
+    }
+    while !runs.is_empty() && runs[runs.len() - 1].text.trim().is_empty() { runs = runs.slice(0, runs.len() - 1) }
+    if runs.is_empty() { return .None }
+    let last = runs.len() - 1
+    runs[last].text = runs[last].text.trim_end().clone()
+    .Some(Part { runs: runs.clone(), text: std.text.join([r.text.clone() for r in runs], ""), ..p.clone() })
 }
 
 /// Whether reply `i` of chat `s` shows its several questions one at a time: it is the one the
@@ -111,7 +144,6 @@ pub fn App.note_answers(mut a: App) -> bool {
                 let qs = questions_of(s.items[i].text)
                 if qs.len() >= 2 && steps_start(parts, qs) is .Some(j) {
                     a.asked = qs
-                    a.steps_from = j
                     a.picks = ["" for _ in a.asked]
                     a.choice_parts = []
                     a.choices = a.asked[0].choices.clone()
