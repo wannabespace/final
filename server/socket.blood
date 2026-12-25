@@ -1,0 +1,77 @@
+namespace final
+
+// The non-blocking socket I/O the server, a window's link and the `final` command share.
+
+/// What one socket call did: moved bytes, had nothing to move now, or the peer is gone.
+@derive(Copy)
+priv enum Io { Moved, Blocked, Gone }
+
+priv fn io_of(err: std.sys.IoError) -> Io {
+    match err.kind {
+        .WouldBlock => .Blocked,
+        .Other(code) => if code == std.os.EINTR || code == std.os.EAGAIN { .Blocked } else { .Gone },
+        _ => .Gone,
+    }
+}
+
+/// Reads what raw socket `fd` has onto `into`.
+pub fn recv(fd: i32, mut into: std.bytes.Bytes) -> Io needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let got: Io = try {
+        if std.sys.Net.recv_upto(f, mut into, 65536)? == 0 { .Gone } else { .Moved }
+    } catch { err => io_of(err) }
+    let _ = std.os.into_raw(move f)
+    got
+}
+
+/// Writes as much of `out` to raw socket `fd` as it takes now and keeps the rest. `false` once
+/// the peer is gone.
+pub fn flush(fd: i32, mut out: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let sent: u64 = 0
+    let ok = true
+    while sent < out.len() {
+        let step = try { std.sys.Net.send_from(f, out, sent)? } catch {
+            err => {
+                if io_of(err) is .Gone { ok = false }
+                break
+            }
+        }
+        sent += step
+    }
+    let _ = std.os.into_raw(move f)
+    out.consume(sent)
+    ok
+}
+
+/// Socket buffers a window's replay moves through. The default (8 KB on macOS) lets the server
+/// send only that much per loop, which makes a long history take seconds.
+priv const SOCKET_BUFFER: i32 = 4194304
+
+/// Gives socket `fd` roomy send and receive buffers; a refusal leaves the defaults.
+pub fn roomy(fd: std.os.Fd) needs { std.os.Libc } {
+    let _ = try {
+        std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_SNDBUF, SOCKET_BUFFER)?
+        std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_RCVBUF, SOCKET_BUFFER)?
+        true
+    } catch { std.os.Errno { .. } => false }
+}
+
+pub fn close_fd(fd: i32) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(std.os.from_raw(fd))
+}
+
+/// Cuts every complete line off `pending`, keeping the unfinished tail.
+pub fn take_lines(mut pending: std.bytes.Bytes) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let bytes = pending.view_of()
+    for i in 0..bytes.len() {
+        if bytes[i] == 10u8 {
+            out.push(std.text.from_utf8_slice(bytes[start..i]) ?? "")
+            start = i + 1
+        }
+    }
+    pending.consume(start)
+    out
+}

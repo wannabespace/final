@@ -20,20 +20,19 @@ enum PictureState {
     var why: String? {
         switch self {
         case .gone: "Not there any more"
-        case let .big(n): "Too large to show here (\(FoldersSheet.size(n)))"
+        case let .big(n): "Too large to show here (\(sizeWords(n)))"
         case let .failed(w): w
         default: nil
         }
     }
 }
 
-/// Fetches pictures once and keeps them: in memory while the app runs (the `heldMost` used
-/// last), on disk across launches (under `picturesKept` together, the oldest going, as the
-/// Mac keeps its copies).
+/// Fetches pictures once and keeps them: in memory while the app runs (the 48 used last), on
+/// disk across launches (under `picturesKept` together, the oldest going, as the Mac keeps its
+/// copies).
 @MainActor final class Pictures {
     static let shared = Pictures()
-    static let heldMost = 48
-    private var held = Recent<UIImage>(most: heldMost)
+    private var held = Recent<UIImage>(most: 48)
 
     func load(_ r: PictureRef) async -> PictureState {
         if let i = held.get(r.id) { return .image(i) }
@@ -67,14 +66,9 @@ enum PictureState {
     }
 }
 
-/// The pictures of one message, so the viewer swipes between them.
-struct PictureSet: Equatable {
-    var refs: [PictureRef] = []
-}
-
 extension EnvironmentValues {
-    /// The reply's pictures and where they are, for its Markdown's image blocks.
-    @Entry var pictures = PictureSet()
+    /// The reply's pictures, so the viewer swipes between them, for its Markdown's image blocks.
+    @Entry var pictures: [PictureRef] = []
     /// The machine and folder a reply's picture paths are read from.
     @Entry var pictureBase: (machine: Machine?, cwd: String)? = nil
 }
@@ -139,7 +133,7 @@ struct PictureBlock: View {
             let at = pictureAt(p.dest, cwd: base?.cwd ?? "")
             return at.isEmpty ? nil : PictureRef(machine: base?.machine, path: at, alt: p.alt)
         }
-        let all = set.refs.isEmpty ? refs : set.refs
+        let all = set.isEmpty ? refs : set
         if refs.count == 1 {
             Picture(ref: refs[0], all: all).frame(maxWidth: .infinity, maxHeight: 400, alignment: .leading).clipShape(Notched())
         } else if !refs.isEmpty {

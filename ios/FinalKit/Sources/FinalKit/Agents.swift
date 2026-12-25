@@ -5,10 +5,7 @@ public enum Agent: String, CaseIterable, Sendable {
     case claude, codex, antigravity, grok
 
     public static func of(_ pick: String) -> Agent {
-        if pick.hasPrefix("codex:") { return .codex }
-        if pick.hasPrefix("agy:") { return .antigravity }
-        if pick.hasPrefix("grok:") { return .grok }
-        return .claude
+        allCases.first { !$0.prefix.isEmpty && pick.hasPrefix($0.prefix) } ?? .claude
     }
 
     public var prefix: String {
@@ -102,12 +99,7 @@ public let startingModels: [Model] = [
 /// The models in the server's `models` record: five fields a model.
 public func parseModels(_ record: String) -> [Model] {
     let parts = decodeAll(record)
-    var out: [Model] = []
-    var i = 0
-    while i + 5 <= parts.count {
-        out.append(Model(series: parts[i], name: parts[i + 1], about: parts[i + 2], older: parts[i + 3] == "older",
-                         levels: parts[i + 4].split(separator: ",").map(String.init)))
-        i += 5
+    return stride(from: 0, to: parts.count - 4, by: 5).map { i in
+        Model(series: parts[i], name: parts[i + 1], about: parts[i + 2], older: parts[i + 3] == "older", levels: parts[i + 4].split(separator: ",").map(String.init))
     }
-    return out
 }

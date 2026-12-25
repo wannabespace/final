@@ -6,6 +6,10 @@ namespace final
 // `~/.final/backup/logs-<date>` as it was, a database that fails its check to
 // `~/.final/backup/broken-<time>`; only the database's own older copies are let go.
 
+/// Where the store before the database kept each chat's log, `<id>.log`, which a start moves in
+/// (`migrate_logs`).
+pub fn logs_dir(home: str) -> str { "$home/.final/logs" }
+
 /// Where the logs a migration moved, the database's copies and what was put aside are kept.
 pub fn backup_dir(home: str) -> str { "${home}/.final/backup" }
 
@@ -39,7 +43,7 @@ pub fn store_start(home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
 /// already has (all of it, or the first part with more since) takes only what is new, so a run
 /// cut off anywhere goes on where it stopped. What the person should hear of logs left where
 /// they were ("" when every one moved).
-pub fn migrate_logs(home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+priv fn migrate_logs(home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
     let dir = logs_dir(home)
     let names = log_names(dir)
     if names.is_empty() { return "" }
@@ -94,8 +98,7 @@ pub fn migrate_logs(home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
 /// The logs in `dir`, oldest first.
 priv fn log_names(dir: str) -> Vec<str> needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
-    let names: Vec<str> = []
-    for e in entries { if e.name.ends_with(".log") && e.name.len() > 4 { names.push(e.name.clone()) } }
+    let names = [e.name.clone() for e in entries if e.name.ends_with(".log") && e.name.len() > 4]
     names.sort_by_key({ n => log_order(n) })
     names
 }
@@ -109,20 +112,15 @@ pub fn import_log(mut db: Sql, mut back: Sql, id: str, text: str, mtime: i64) ->
     let .Some((orig, _)) = Chat.read_log(id, text) else { return .Kept("it is not a log of Final's") }
     // A log with neither `at` records nor dated lines was last active when it was last written.
     if orig.active == 0 { orig.active = mtime }
-    let recs: Vec<str> = []
-    for line in text.lines().slice(1, text.lines().len()) { if !line.is_empty() { recs.push(slim_record(line)) } }
-    // 0: it has all of it, and more since; 1 + n: it had n records of it before.
-    let got = try {
+    let recs = [slim_record(line) for line in text.lines().slice(1, text.lines().len()) if !line.is_empty()]
+    // How many records of it the store had: the first of the log's, the rest written now.
+    let had = try {
         let have = store_all(mut db, id)?
-        if !is_prefix(have, recs) { if is_prefix(recs, have) { 0 } else { ALL_RECORDS_CUT } } else if have.len() == recs.len() { ALL_THERE } else {
-            let ch = rebuilt(id, orig.cwd, recs, orig.active)
-            store_write(mut db, ch, have.len(), recs.slice(have.len(), recs.len()))?
-            have.len() + 1
-        }
+        // Not the start of the log: all of it is there, the chat went on since, or it is another chat.
+        if !is_prefix(have, recs) { return if is_prefix(recs, have) { .In } else { .Kept("the database has another chat of that id") } }
+        if have.len() < recs.len() { store_write(mut db, rebuilt(id, orig.cwd, recs, orig.active), have.len(), recs.slice(have.len(), recs.len()))? }
+        have.len()
     } catch { SqlError { message, .. } => return .Kept("the database did not take it: ${message}") }
-    if got == ALL_RECORDS_CUT { return .Kept("the database has another chat of that id") }
-    // All of it is there already, as the first of more records: the chat went on since.
-    if got == 0 { return .In }
     // Read back as a start would: the row, then the records.
     let same = try {
         let rows = back.rows("SELECT row, cwd FROM chats WHERE id = ?", [SqlVal.Text(id.clone())])?
@@ -135,18 +133,16 @@ pub fn import_log(mut db: Sql, mut back: Sql, id: str, text: str, mtime: i64) ->
         }
     } catch { SqlError { .. } => false }
     if same { return .In }
-    if got == ALL_THERE { return .Kept("it would not read the same from the database") }
     // Taken out again: what was there before it stays.
-    let _ = try {
-        let had = store_records(mut db, id, 0, got - 1)?
-        store_cut(mut db, id, got - 1, rebuilt(id, orig.cwd, had, orig.active))?
-        true
-    } catch { SqlError { .. } => false }
+    if had < recs.len() {
+        let _ = try {
+            let before = store_records(mut db, id, 0, had)?
+            store_cut(mut db, id, had, rebuilt(id, orig.cwd, before, orig.active))?
+            true
+        } catch { SqlError { .. } => false }
+    }
     .Kept("it would not read the same from the database")
 }
-
-priv const ALL_RECORDS_CUT: u64 = 18446744073709551615
-priv const ALL_THERE: u64 = 18446744073709551614
 
 /// Chat `id` as records `recs` in folder `cwd` make it, last active at `active` when they do
 /// not say.
@@ -163,15 +159,11 @@ pub fn shows_same(a: Chat, b: Chat) -> bool {
 }
 
 /// Whether `a` is `b`, or the start of it.
-pub fn is_prefix(a: [str], b: [str]) -> bool {
-    if a.len() > b.len() { return false }
-    for i in 0..a.len() { if a[i] != b[i] { return false } }
-    true
-}
+pub fn is_prefix(a: [str], b: [str]) -> bool { a.len() <= b.len() && std.slice.eq(a, b[0..a.len()]) }
 
 /// Moves `path` to `dir`/`name` (made when missing), never over a file there: a name taken gets
 /// a number. Whether it moved (a path that is not there has nothing to move).
-pub fn move_aside(path: str, dir: str, name: str) -> bool needs { std.sys.Fs } {
+priv fn move_aside(path: str, dir: str, name: str) -> bool needs { std.sys.Fs } {
     if !(std.sys.Fs.exists(path) ?? false) { return !path.ends_with(".log") }
     try {
         std.sys.Fs.make_dir_all(dir)?
@@ -211,26 +203,22 @@ pub fn backup_begin(home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
         if std.sys.Fs.exists("${src}-wal")? { let _ = std.sys.Fs.copy_file("${src}-wal", "${part}-wal")? }
         true
     } catch { std.sys.IoError { .. } => false }
-    if made { part } else { drop_part(part); "" }
+    if made { part } else { drop_db(part); "" }
 }
 
 /// `final --check <file>`: opens a copy of the database whole (closing it folds its `-wal` in)
 /// and runs SQLite's integrity check; prints `ok`, or what is wrong and exits 1.
 pub fn check_main(path: str) -> u8 needs { std.sys.Host } {
-    let found = try {
+    let found: Vec<str> = try {
         let db = Sql.open(path)?
         defer { db.close() }
         let f = db.integrity()?
         let v = db.version()?
-        let wrong: Vec<str> = if f.is_empty() && v != STORE_VERSION { ["it is at schema ${v}"] } else { f }
-        wrong
-    } catch { SqlError { message, .. } => { let m: Vec<str> = [message]; m } }
-    if found.is_empty() {
-        let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("ok\n"))?; true } catch { std.sys.IoError { .. } => false }
-        return 0
-    }
-    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("${found[0]}\n"))?; true } catch { std.sys.IoError { .. } => false }
-    1
+        if f.is_empty() && v != STORE_VERSION { ["it is at schema ${v}"] } else { f }
+    } catch { SqlError { message, .. } => [message] }
+    let said = if found.is_empty() { "ok" } else { found[0].clone() }
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("${said}\n"))?; true } catch { std.sys.IoError { .. } => false }
+    if found.is_empty() { 0 } else { 1 }
 }
 
 /// Ends the copy at `part`: found sound, it is named (and the oldest copies past `BACKUPS` go),
@@ -243,14 +231,14 @@ pub fn backup_end(home: str, part: str, sound: bool) needs { std.sys.Fs } {
             for i in BACKUPS..copies.len() { let _ = try { std.sys.Fs.remove("${backup_dir(home)}/${copies[i]}")?; true } catch { std.sys.IoError { .. } => false } }
         }
     }
-    drop_part(part)
+    drop_db(part)
 }
 
 /// How long the end of a copy's name is that its kept name has not: `.<ns>.part`.
 priv const PART_END: u64 = 15
 
-priv fn drop_part(part: str) needs { std.sys.Fs } {
-    for end in ["", "-wal", "-shm"] { let _ = try { std.sys.Fs.remove("${part}${end}")?; true } catch { std.sys.IoError { .. } => false } }
+priv fn drop_db(path: str) needs { std.sys.Fs } {
+    for end in ["", "-wal", "-shm"] { let _ = try { std.sys.Fs.remove("${path}${end}")?; true } catch { std.sys.IoError { .. } => false } }
 }
 
 /// What is wrong with the database itself when it is damaged ("" when it checks whole, or it
@@ -266,8 +254,7 @@ pub fn store_sound(home: str) -> str needs { std.sys.Fs } {
 /// The database's copies, newest first.
 pub fn backups(home: str) -> Vec<str> needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(backup_dir(home))? } catch { std.sys.IoError { .. } => [] }
-    let names: Vec<str> = []
-    for e in entries { if e.name.starts_with("final-") && e.name.ends_with(".db") { names.push(e.name.clone()) } }
+    let names = [e.name.clone() for e in entries if e.name.starts_with("final-") && e.name.ends_with(".db")]
     names.sort()
     names.reverse()
     names
@@ -289,7 +276,7 @@ pub fn restore(home: str, why: str) -> str needs { std.sys.Fs, std.sys.Clock } {
             true
         } catch { std.sys.IoError { .. } => false, SqlError { .. } => false }
         if ok { from = b; break }
-        for end in ["", "-wal", "-shm"] { let _ = try { std.sys.Fs.remove("${path}${end}")?; true } catch { std.sys.IoError { .. } => false } }
+        drop_db(path)
     }
     let made = try { let db = store_open(home, true)?; db.close(); true } catch { SqlError { .. } => false }
     if !made { return "Final's database failed its check (${why}) and was put aside in ${aside}, and a new one could not be made, so no chats were loaded." }
@@ -302,11 +289,10 @@ pub fn restore(home: str, why: str) -> str needs { std.sys.Fs, std.sys.Clock } {
 /// it does not have (or the records it lacks of them), then the turns each chat's Markdown has
 /// past those it has (`md_turns`): what the person and the model said, though not the commands
 /// run nor the meter of those turns. What was taken back and what could not be.
-pub fn take_back(home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+priv fn take_back(home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
     let logs: u64 = 0
     let dirs = try { std.sys.Fs.list(backup_dir(home))? } catch { std.sys.IoError { .. } => [] }
-    let folders: Vec<str> = []
-    for d in dirs { if d.name.starts_with("logs-") { folders.push(d.name.clone()) } }
+    let folders = [d.name.clone() for d in dirs if d.name.starts_with("logs-")]
     folders.sort()
     let _ = try {
         let db = store_at(home)?
@@ -363,7 +349,7 @@ priv fn take_turns(home: str, id: str, md: str) -> i64 needs { std.sys.Fs, std.s
             let parts: Vec<str> = [t.said.clone()]
             for p in t.images { parts.push(p.clone()) }
             recs.push(records("user", parts))
-            for r in t.replies { recs.push("claude\t{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${js(r)}}]}}") }
+            for r in t.replies { recs.push("claude\t{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(r)}}]}}") }
             recs.push("claude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":0,\"result\":\"\"}")
         }
         let ch = rebuilt(id, if have.is_empty() { cwd.clone() } else { store_cwd(mut db, id)? }, recs, 0)

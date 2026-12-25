@@ -35,37 +35,22 @@ public let freeShare = 3
 /// The kinds of what Final keeps, in the order the review lists them (`held_keys`).
 public let heldKeys = ["db", "backup", "chats", "bots", "images", "pictures", "logs", "agents"]
 
-/// A kind's name as the review says it (`held_name`).
-public func heldName(_ key: String) -> String {
-    switch key {
-    case "all": "All of Final's folder"
-    case "db": "Chats"
-    case "backup": "Backups"
-    case "chats": "Markdown copies"
-    case "bots": "Bots' folders"
-    case "images": "Pasted images"
-    case "pictures": "Picture copies"
-    case "logs": "Server log"
-    case "agents": "Agents' folders"
-    default: key
-    }
-}
+/// Each kind's name as the review says it (`held_name`) and what it is, whether Final needs it
+/// and what frees it, in a few words (`held_about`).
+private let heldWords: [String: (name: String, about: String)] = [
+    "all": ("All of Final's folder", "Everything Final keeps"),
+    "db": ("Chats", "Every chat you have"),
+    "backup": ("Backups", "Copies of the chats"),
+    "chats": ("Markdown copies", "The chats as text"),
+    "bots": ("Bots' folders", "What bots keep"),
+    "images": ("Pasted images", "Sent in messages"),
+    "pictures": ("Picture copies", "Made again, nothing lost"),
+    "logs": ("Server log", "Not needed, nothing lost"),
+    "agents": ("Agents' folders", "The agents' sessions"),
+]
 
-/// What a kind is, whether Final needs it and what frees it, in a few words (`held_about`).
-public func heldAbout(_ key: String) -> String {
-    switch key {
-    case "all": "Everything Final keeps"
-    case "db": "Every chat you have"
-    case "backup": "Copies of the chats"
-    case "chats": "The chats as text"
-    case "bots": "What bots keep"
-    case "images": "Sent in messages"
-    case "pictures": "Made again, nothing lost"
-    case "logs": "Not needed, nothing lost"
-    case "agents": "The agents' sessions"
-    default: ""
-    }
-}
+public func heldName(_ key: String) -> String { heldWords[key]?.name ?? key }
+public func heldAbout(_ key: String) -> String { heldWords[key]?.about ?? "" }
 
 /// The size past which a kind warns (`held_most`).
 public func heldMost(_ key: String) -> Int {

@@ -78,10 +78,10 @@ public final class Machine: Identifiable {
         state = .idle
     }
 
-    /// Runs `script` there with `args` and gives what it printed.
     /// Answers scripts without a link (the demo).
     public var canned: ((String) -> String)?
 
+    /// Runs `script` there with `args` and gives what it printed.
     public func run(_ script: String, _ args: [String] = []) async throws -> String {
         if let canned { return canned(script) }
         let raw = await collect(try await open(Script.command(script, args)))
@@ -93,8 +93,8 @@ public final class Machine: Identifiable {
         do {
             projects = parseProjects(try await run(Script.projects))
             if case .failed = state { state = .idle }
-        } catch let SSHFailure.newHost(fp, key) {
-            state = .newHost(name: name, fingerprint: fp, key: key)
+        } catch SSHFailure.newHost {
+            // `connection()` has said so in `state`.
         } catch {
             let why = trouble(String(describing: error), name)
             state = .failed(why, lasting: lasting(why))
@@ -202,10 +202,10 @@ public final class Project: Identifiable {
     }
 
     public var address: String { machine.remote.at(path) }
-    public var name: String { path.split(separator: "/").last.map(String.init) ?? path }
+    public var name: String { folderName(path) }
 
-    /// The chats the list shows, newest first, and those put away.
-    /// The plain chats: not bots, and not started by one (those show under their bot).
+    /// The chats the list shows, newest first: the plain chats, not bots, and not started by one
+    /// (those show under their bot).
     public var listed: [Chat] { chats.filter { !$0.archived && plain($0) }.reversed() }
 
     // MARK: Bots
@@ -224,11 +224,7 @@ public final class Project: Identifiable {
     }
 
     /// What the chats bot `id` started have used, all together.
-    public func spent(_ id: String) -> Meter {
-        var m = Meter()
-        for k in kids(id) { m.add(k.meter) }
-        return m
-    }
+    public func spent(_ id: String) -> Meter { kids(id).reduce(into: Meter()) { $0.add($1.meter) } }
 
     /// A bot's state and how many of the chats it started are working.
     public func botState(_ b: Chat) -> (BotState, Int) {
@@ -271,8 +267,7 @@ public final class Project: Identifiable {
         if chats[i].blank {
             if chats[i].bot == spriteName(chats[i].seed) { chats[i].bot = spriteName(seed) }
         } else {
-            outbox.append(records("bot\t\(id)\t\(chats[i].cwd)", [chats[i].bot, "\(seed)"]) + "\n")
-            flush()
+            say(records("bot\t\(id)\t\(chats[i].cwd)", [chats[i].bot, "\(seed)"]))
         }
         chats[i].seed = seed
     }
@@ -283,6 +278,7 @@ public final class Project: Identifiable {
         chats[i].bot = name
     }
 
+    /// The chats put away, newest first.
     public var archived: [Chat] { chats.filter { $0.archived }.reversed() }
 
     public func chat(_ id: String) -> Chat? { chats.first { $0.id == id } }
@@ -365,7 +361,6 @@ public final class Project: Identifiable {
                     }
                 }
                 ch.close()
-                channel = nil
                 if !said.hasPrefix("Final is not on") { said = trouble(said.isEmpty ? "connection closed" : said, machine.name) }
             } catch let SSHFailure.newHost(fp, _) {
                 state = .newHost(name: machine.name, fingerprint: fp, key: "")
@@ -387,6 +382,12 @@ public final class Project: Identifiable {
             state = .failed(said, lasting: lasts)
             await wait(lasts ? 3600 : min(60, 5 * pow(2, Double(min(fails, 5) - 1))))
         }
+    }
+
+    /// Hands `line` to the server, now or once it is joined.
+    func say(_ line: String) {
+        outbox.append(line + "\n")
+        flush()
     }
 
     /// Writes what waits for the server, once it is joined.
@@ -460,8 +461,7 @@ public final class Project: Identifiable {
     public func more(_ id: String, all: Bool = false) {
         guard paging.isEmpty, let c = chat(id), c.whole, c.earlier > 0 else { return }
         paging = id
-        outbox.append(records("page", all ? [id, "\(c.earlier)", "all"] : [id, "\(c.earlier)"]) + "\n")
-        flush()
+        say(records("page", all ? [id, "\(c.earlier)", "all"] : [id, "\(c.earlier)"]))
     }
 
     /// Whether earlier turns of chat `id` are on their way.
@@ -482,16 +482,14 @@ public final class Project: Identifiable {
         guard f != askedFind else { return }
         askedFind = f
         if !f.isEmpty && chats.contains(where: { !$0.whole || $0.earlier > 0 }) {
-            outbox.append(record("find", f) + "\n")
-            flush()
+            say(record("find", f))
         }
     }
 
     /// The store's note was read: no window shows it again (`store\tseen`).
     public func closeNote() {
         note = ""
-        outbox.append("store\tseen\n")
-        flush()
+        say("store\tseen")
     }
 
     /// Applies one line from the server: a chat id, a tab, then a record.
@@ -595,11 +593,11 @@ public final class Project: Identifiable {
 
     // MARK: What the person does
 
-    /// Sends `text` (and the images at `images`) in chat `id`, made in `cwd` when new. While a
-    /// turn runs it goes at once too: the agent takes it in at its next step.
     /// Takes what is sent instead of a server (the demo).
     public var offline: ((_ id: String, _ text: String) -> Void)?
 
+    /// Sends `text` (and the images at `images`) in chat `id`, made in `cwd` when new. While a
+    /// turn runs it goes at once too: the agent takes it in at its next step.
     public func send(_ id: String, cwd: String? = nil, text: String, images: [String] = [], pick: String = "") {
         guard !text.isEmpty || !images.isEmpty else { return }
         defer { offline?(id, text) }
@@ -634,9 +632,8 @@ public final class Project: Identifiable {
 
     public func interrupt(_ id: String) {
         guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].busy, !chats[i].stopping else { return }
-        outbox.append("stop\t\(id)\n")
         chats[i].stopping = true
-        flush()
+        say("stop\t\(id)")
     }
 
     public func rename(_ id: String, _ name: String) {
@@ -644,42 +641,33 @@ public final class Project: Identifiable {
         guard !t.isEmpty, let i = chats.firstIndex(where: { $0.id == id }), t != chats[i].title else { return }
         // A bot's name is its `bot` record's.
         if chats[i].isBot {
-            outbox.append(records("bot\t\(id)\t\(chats[i].cwd)", [t, "\(chats[i].seed)"]) + "\n")
             chats[i].bot = t
-            flush()
+            say(records("bot\t\(id)\t\(chats[i].cwd)", [t, "\(chats[i].seed)"]))
             return
         }
-        outbox.append(record("rename\t\(id)", t) + "\n")
         chats[i].name = fitTitle(t)
-        flush()
+        say(record("rename\t\(id)", t))
     }
 
-    public func archive(_ id: String) {
-        guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
-        outbox.append("archive\t\(id)\n")
-        chats[i].archived = true
-        flush()
-    }
+    public func archive(_ id: String) { putAway(id, true) }
+    public func unarchive(_ id: String) { putAway(id, false) }
 
-    public func unarchive(_ id: String) {
+    private func putAway(_ id: String, _ away: Bool) {
         guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
-        outbox.append("unarchive\t\(id)\n")
-        chats[i].archived = false
-        flush()
+        chats[i].archived = away
+        say((away ? "archive\t" : "unarchive\t") + id)
     }
 
     /// Picks the model of a started chat: the next message sets it first.
     public func pick(_ id: String, _ pick: String) {
         guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].pick != pick else { return }
         chats[i].pick = pick
-        outbox.append(records("pick\t\(id)\t\(chats[i].cwd)", [pick]) + "\n")
-        flush()
+        say(records("pick\t\(id)\t\(chats[i].cwd)", [pick]))
     }
 
     /// A fresh start for bot `id` (`fresh`): its server ends its agent session, keeping the rest.
     public func fresh(_ id: String) {
-        outbox.append("fresh\t\(id)\n")
-        flush()
+        say("fresh\t\(id)")
     }
 
     /// The person looked at chat `id`: an end of a turn unseen there is seen, and the server told
@@ -687,8 +675,7 @@ public final class Project: Identifiable {
     public func seen(_ id: String) {
         guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].unread else { return }
         chats[i].unread = false
-        outbox.append("read\t\(id)\n")
-        flush()
+        say("read\t\(id)")
     }
 
     /// The models a chat may pick: once it has started, only its own agent's.

@@ -1,4 +1,6 @@
 import Testing
+import Foundation
+@testable import FinalKit
 
 @Test func aLongReplyIsCutAtItsParagraphs() {
     #expect(replyParts("One.\n\nTwo.") == ["One.\n\nTwo."])
@@ -10,8 +12,6 @@ import Testing
     let fence = "A.\n\n```\nx\n\ny\n\nz\n```\n\nB."
     #expect(replyParts(fence, most: 2) == ["A.\n\n```\nx\n\ny\n\nz\n```", "B."])
 }
-import Foundation
-@testable import FinalKit
 
 // lib/pr_link_tests.blood, lib/paths_tests.blood and lib/commits_tests.blood, as the phone reads them.
 

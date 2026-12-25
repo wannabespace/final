@@ -233,11 +233,7 @@ public enum Script {
     public static let jobs = #"cat "$HOME/.final/procs/$1" 2>/dev/null; echo final-ps; ps -axo pid=,pgid=,etime=,command= 2>/dev/null"#
 
     /// Stops process `$1`, as the Mac's stop button does.
-    public static let kill = #"kill "$1""#
-
-    /// An image the server keeps, as base64.
-    public static let image = #"base64 < "$1" | tr -d '\n'"#
-}
+    public static let kill = #"kill "$1""#}
 
 /// The folders the server has chats in, from what `Script.projects` printed: each project's
 /// folder once (a worktree's chats count for its repository), newest first.
@@ -262,19 +258,6 @@ public func parseFolders(_ out: String) -> (at: String, folders: [String])? {
         return t.count >= 2 && t.hasSuffix("/") ? String(t.dropLast()) : nil
     }
     return (first.trimmingCharacters(in: .whitespaces), names)
-}
-
-/// Why `name` cannot name a new worktree and its branch ("" when it can): `tree_name_trouble` in
-/// places.blood, word for word.
-public func treeNameTrouble(_ name: String, branches: [String], trees: [String]) -> String {
-    if name.isEmpty { return "" }
-    if branches.contains(name) { return "A branch named \(name) exists." }
-    if trees.contains(name) { return "A worktree named \(name) exists." }
-    for b in name.utf8 where b <= 32 || b == 127 || "~^:?*[\\".utf8.contains(b) { return "A branch name cannot have spaces or any of ~ ^ : ? * [ \\" }
-    if name.hasPrefix("-") || name.hasPrefix("/") || name.hasSuffix("/") || name.hasSuffix(".") || name.hasSuffix(".lock") || name.contains("..") || name.contains("//") || name.contains("@{") {
-        return "A branch name cannot start with - or /, end with / or . or .lock, or have .. or // or @{ in it."
-    }
-    return ""
 }
 
 /// What is uncommitted in short, from the three numbers `Script.scan` prints (folder.blood's

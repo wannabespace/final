@@ -206,12 +206,16 @@ extension Row where Trailing == EmptyView {
 }
 
 extension View {
-    /// A sheet's page: on paper, its title inline, Done to close it.
-    func sheetPage(_ title: String, done: @escaping () -> Void) -> some View {
-        background(Ink.body)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: done) } }
+    /// A sheet's page: on paper in a navigation stack of its own, its title inline, Done to
+    /// close it.
+    func sheetPage(_ title: String, detents: Set<PresentationDetent> = [.medium, .large], done: @escaping () -> Void) -> some View {
+        NavigationStack {
+            background(Ink.body)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: done) } }
+        }
+        .presentationDetents(detents)
     }
 }
 
@@ -246,5 +250,41 @@ struct ChipStyle: ButtonStyle {
         configuration.label
             .offset(y: configuration.isPressed ? 1 : 0)
             .background(Notched().fill(configuration.isPressed ? Ink.pressed : Color.clear))
+    }
+}
+
+/// A pressed row fills with `selected` at once; rows are notched into the paper under them.
+struct RowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Notched().fill(configuration.isPressed ? Ink.pressed : Color.clear))
+            .contentShape(Rectangle())
+    }
+}
+
+struct PressDown: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label.offset(y: configuration.isPressed ? 1 : 0) }
+}
+
+/// A copy button that answers with a check where the tap was, held for a moment.
+struct CopyButton: View {
+    var text: String
+    var label = "Copy"
+    @State private var copied = false
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = text
+            copied = true
+            Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+        } label: {
+            Group {
+                if copied { Mark(symbol: "checkmark", ink: Ink.fg) } else { Image(systemName: "doc.on.doc").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.muted) }
+            }
+            .frame(width: 28, height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ChipStyle())
+        .accessibilityLabel(copied ? "Copied" : label)
+        .sensoryFeedback(.success, trigger: copied) { _, now in now }
     }
 }

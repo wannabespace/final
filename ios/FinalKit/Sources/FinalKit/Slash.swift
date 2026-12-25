@@ -38,18 +38,17 @@ public let slashCommands: [SlashCommand] = [
 /// Rename and Continue once it has started (a bot: Start Fresh while it rests, never Continue);
 /// where it works only before its first message.
 public func slashOn(_ c: Chat?) -> [String: String] {
-    var on: [String: String] = ["new": "New Chat", "model": "Choose Model…", "attach": "Attach Photos…", "bot": "New Bot"]
-    let started = !(c?.blank ?? true)
-    let bot = c?.isBot ?? false
-    if c?.busy == true { on["stop"] = "Stop" }
+    let started = !(c?.blank ?? true), bot = c?.isBot ?? false, busy = c?.busy == true
+    var names: Set = ["new", "model", "attach", "bot"]
+    if busy { names.insert("stop") }
     if started {
-        on["context"] = "What Fills the Context"
-        on["rename"] = bot ? "Rename Bot" : "Rename Chat"
-        if bot { if c?.busy != true { on["fresh"] = "Start Fresh" } } else { on["continue"] = "Continue in a New Chat" }
+        names.formUnion(["context", "rename"])
+        if !bot { names.insert("continue") } else if !busy { names.insert("fresh") }
     } else if !bot {
-        on["worktree"] = "Branch or Worktree…"
+        names.insert("worktree")
     }
-    return on
+    let shown = slashCommands.filter { names.contains($0.name) }
+    return Dictionary(uniqueKeysWithValues: shown.map { ($0.name, bot && !$0.also.isEmpty ? $0.also : $0.title) })
 }
 
 /// A command being typed (view/slash.blood's `SlashAt`): where its slash is, the word after it,

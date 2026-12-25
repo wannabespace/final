@@ -30,19 +30,18 @@ enum Piece: Identifiable {
 func pieces(_ chat: Chat) -> [Piece] {
     var out: [Piece] = []
     var run: [Item] = []
-    var reply = "", turnMs = 0, turn = 0, open = false, worked = ""
+    var reply = "", turn = 0, open = false, worked = ""
     var tools: [Item] = []
     func flushRun() { if !run.isEmpty { out.append(.run(run)); run = [] } }
     func foot() {
         // The commits its commands said they made, once the turn has ended (`turn_commits`).
         if open && (!reply.isEmpty || !worked.isEmpty) { out.append(.footer(turn: turn, reply: reply, worked: worked, commits: worked.isEmpty ? [] : turnCommits(tools))) }
-        reply = ""; turnMs = 0; open = false; worked = ""; tools = []
+        reply = ""; open = false; worked = ""; tools = []
     }
     for it in chat.items {
-        if it.kind == .tool { tools.append(it) }
         switch it.kind {
         case .tool:
-            run.append(it); turnMs += it.ms
+            run.append(it); tools.append(it)
             continue
         case .thinking where !run.isEmpty:
             run.append(it)
@@ -81,7 +80,7 @@ struct ChatView: View {
     @State private var anchor: String?
     /// Bumped when a bot's fresh start puts its hand-over in the draft, so the composer reads it.
     @State private var handed = 0
-    /// Its worktree was removed (asked of the machine as it opens: `Script.gone`).
+    /// Its worktree was removed (asked of the machine as it opens: `Script.goneAll`).
     @State private var gone = false
     @Namespace private var space
 
@@ -174,7 +173,7 @@ struct ChatView: View {
             project.show(id)
             if let s = Debug.pendingSheet {
                 Debug.pendingSheet = nil
-                Task { try? await Task.sleep(for: .milliseconds(600)); sheet = s == "models" ? .models : s == "place" ? .place : s == "meter" ? .meter : nil }
+                Task { try? await Task.sleep(for: .milliseconds(600)); sheet = ["models": .models, "place": .place, "meter": .meter][s] }
             }
         }
         .onDisappear { if project.watching == id { project.watching = nil } }
@@ -330,7 +329,7 @@ struct ChatView: View {
             // A chat that was only a row starts again at its end once its log is in: a short one
             // would otherwise keep the offset of the placeholder it replaced.
             .id(c.whole)
-            .onChange(of: c.whole) { Task { @MainActor in try? await Task.sleep(for: .milliseconds(150)); atEnd = true } }
+            .onChange(of: c.whole) { Task { try? await Task.sleep(for: .milliseconds(150)); atEnd = true } }
             #if DEBUG
             .onChange(of: Debug.Inject.shared.count) {
                 let l = Debug.Inject.shared.line
@@ -369,7 +368,8 @@ struct ChatView: View {
             }
             .task(id: c.cwd) {
                 guard c.inWorktree, project.machine.id != Demo.address else { return }
-                gone = ((try? await project.machine.run(Script.gone, [c.cwd])) ?? "").contains("gone")
+                let out = (try? await project.machine.run(Script.goneAll, [c.cwd])) ?? ""
+                gone = !goneOf(out, [c.cwd]).isEmpty
                 project.machine.markGone(c.cwd, gone)
             }
         }
@@ -439,7 +439,7 @@ struct PieceView: View {
     var chat: Chat
     var project: Project
     var open: (Item) -> Void
-    var say: (Said) -> Void = { _ in }
+    var say: (Said) -> Void
 
     var body: some View {
         switch piece {
@@ -475,10 +475,10 @@ struct PieceView: View {
                 Button("Select Text…", systemImage: "selection.pin.in.out") { say(.select(i.text)) }
             }
             .environment(\.pictureBase, (project.machine, chat.cwd))
-            .environment(\.pictures, PictureSet(refs: namedPictures(i.text).compactMap { p in
+            .environment(\.pictures, namedPictures(i.text).compactMap { p in
                 let at = pictureAt(p.dest, cwd: chat.cwd)
                 return at.isEmpty ? nil : PictureRef(machine: project.machine, path: at, alt: p.alt)
-            }))
+            })
     }
 }
 
@@ -496,7 +496,7 @@ enum Said {
 struct UserBubble: View {
     var item: Item
     var project: Project
-    var again: (String) -> Void = { _ in }
+    var again: (String) -> Void
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if !item.images.isEmpty {
@@ -606,20 +606,17 @@ struct ToolSheet: View {
     var item: Item
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    SectionLabel(text: "Command")
-                    CodeBlock(lang: "sh", text: item.detail.isEmpty ? item.text : item.detail)
-                    SectionLabel(text: item.failed ? "Output · exit \(item.exit)" : "Output")
-                    if item.output.isEmpty { Text(item.done ? "No output" : "Running…").font(Face.secondary).foregroundStyle(Ink.muted) }
-                    else { CodeBlock(lang: "", text: item.output, tints: item.tints) }
-                }
-                .padding(Space.column)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                SectionLabel(text: "Command")
+                CodeBlock(lang: "sh", text: item.detail.isEmpty ? item.text : item.detail)
+                SectionLabel(text: item.failed ? "Output · exit \(item.exit)" : "Output")
+                if item.output.isEmpty { Text(item.done ? "No output" : "Running…").font(Face.secondary).foregroundStyle(Ink.muted) }
+                else { CodeBlock(lang: "", text: item.output, tints: item.tints) }
             }
-            .sheetPage(item.text.isEmpty ? commandLabel(item.detail) : item.text) { dismiss() }
+            .padding(Space.column)
         }
-        .presentationDetents([.medium, .large])
+        .sheetPage(item.text.isEmpty ? commandLabel(item.detail) : item.text) { dismiss() }
     }
 }
 

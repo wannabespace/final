@@ -91,4 +91,5 @@ extension Motion {
     static let dawnSteps = 4
     static let helloSteps = 30
     static let dockSteps = 6
+    static let slideSteps = 4
 }

@@ -26,7 +26,7 @@ struct BotRow: View {
                 }
                 HStack(spacing: 6) {
                     Mark(symbol: bot.agent.symbol, ink: Ink.muted)
-                    Text(project.label(bot.pick.isEmpty ? bot.model : bot.pick)).lineLimit(1)
+                    Text(project.label(bot)).lineLimit(1)
                     Text(botWords(st, n)).foregroundStyle(st == .failed ? Ink.destructive : st == .needsYou ? Ink.fg : Ink.muted).lineLimit(1).layoutPriority(1)
                 }
                 .font(Face.secondary).foregroundStyle(Ink.muted)
@@ -52,18 +52,12 @@ struct BotStrip: View {
         let kids = project.kidsLabel(bot.id)
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Scale.space2) {
-                strip(symbol: "folder", label: bot.foldersLabel, said: "Folders") { open(.folders) }
-                if !timers.isEmpty { strip(symbol: "clock", label: timers, said: "Schedules") { open(.schedules) } }
+                strip(label: bot.foldersLabel, said: "Folders", sheet: .folders) { Mark(symbol: "folder", ink: Ink.muted, side: 14) }
+                if !timers.isEmpty { strip(label: timers, said: "Schedules", sheet: .schedules) { Mark(symbol: "clock", ink: Ink.muted, side: 14) } }
                 if !kids.isEmpty {
-                    Button { open(.agents) } label: {
-                        HStack(spacing: 6) {
-                            if kids.hasSuffix(" working") { Spinner() } else { Mark(symbol: "person.2", ink: Ink.muted, side: 14) }
-                            Text(kids).font(Face.secondary.weight(.medium)).foregroundStyle(Ink.muted).lineLimit(1)
-                        }
-                        .padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
+                    strip(label: kids, said: "Agents", sheet: .agents, digits: false) {
+                        if kids.hasSuffix(" working") { Spinner() } else { Mark(symbol: "person.2", ink: Ink.muted, side: 14) }
                     }
-                    .buttonStyle(ChipStyle())
-                    .accessibilityLabel("Agents: \(kids)")
                 }
             }
             .padding(.horizontal, Space.column - 8)
@@ -72,11 +66,11 @@ struct BotStrip: View {
         .background(Ink.body)
     }
 
-    private func strip(symbol: String, label: String, said: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func strip(label: String, said: String, sheet: ChatView.Sheet, digits: Bool = true, @ViewBuilder mark: () -> some View) -> some View {
+        Button { open(sheet) } label: {
             HStack(spacing: 6) {
-                Mark(symbol: symbol, ink: Ink.muted, side: 14)
-                Text(label).font(Face.secondary.weight(.medium).monospacedDigit()).foregroundStyle(Ink.muted).lineLimit(1)
+                mark()
+                Text(label).font(digits ? Face.secondary.weight(.medium).monospacedDigit() : Face.secondary.weight(.medium)).foregroundStyle(Ink.muted).lineLimit(1)
             }
             .padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
         }
@@ -96,51 +90,43 @@ struct AgentsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            let kids = project.kidsNow(bot)
-            List {
-                ForEach(kids) { k in
-                    HStack(spacing: Scale.space4) {
-                        Button { open(k.id) } label: {
-                            HStack(spacing: Scale.space4) {
-                                Status(chat: k).frame(width: 14)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(k.title).font(Face.line.weight(.medium)).foregroundStyle(Ink.fg).lineLimit(1)
-                                    let d = project.kidDetail(k)
-                                    if !d.isEmpty { Text(d).font(Face.secondary).foregroundStyle(k.failed ? Ink.destructive : Ink.muted).lineLimit(2) }
-                                }
-                                Spacer(minLength: 4)
+        let kids = project.kidsNow(bot), said = project.kidsLabel(bot)
+        List {
+            ForEach(kids) { k in
+                HStack(spacing: Scale.space4) {
+                    Button { open(k.id) } label: {
+                        HStack(spacing: Scale.space4) {
+                            Status(chat: k).frame(width: 14)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(k.title).font(Face.line.weight(.medium)).foregroundStyle(Ink.fg).lineLimit(1)
+                                let d = project.kidDetail(k)
+                                if !d.isEmpty { Text(d).font(Face.secondary).foregroundStyle(k.failed ? Ink.destructive : Ink.muted).lineLimit(2) }
                             }
-                            .frame(minHeight: 52)
-                            .contentShape(Rectangle())
+                            Spacer(minLength: 4)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(k.title), \(k.kidState)")
-                        .accessibilityHint("Opens it; a message there steers it")
-                        if k.busy { IconButton(symbol: "stop.fill", label: "Stop \(k.title)") { project.interrupt(k.id) } }
+                        .frame(minHeight: 52)
+                        .contentShape(Rectangle())
                     }
-                    .listRowBackground(Ink.input)
-                    .swipeActions(edge: .trailing) {
-                        if k.busy { Button("Stop", systemImage: "stop.fill", role: .destructive) { project.interrupt(k.id) } }
-                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(k.title), \(k.kidState)")
+                    .accessibilityHint("Opens it; a message there steers it")
+                    if k.busy { IconButton(symbol: "stop.fill", label: "Stop \(k.title)") { project.interrupt(k.id) } }
                 }
-                let sum = project.spent(bot).totals
-                if !sum.isEmpty {
-                    Text("All together: " + sum).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
-                        .listRowBackground(Color.clear)
+                .listRowBackground(Ink.input)
+                .swipeActions(edge: .trailing) {
+                    if k.busy { Button("Stop", systemImage: "stop.fill", role: .destructive) { project.interrupt(k.id) } }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .overlay { if kids.isEmpty { Text("It has started nothing yet").font(Face.line).foregroundStyle(Ink.muted) } }
-            .sheetPage(project.kidsLabel(bot).isEmpty ? "Agents" : project.kidsLabel(bot).capitalizedFirst) { dismiss() }
+            let sum = project.spent(bot).totals
+            if !sum.isEmpty {
+                Text("All together: " + sum).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
+                    .listRowBackground(Color.clear)
+            }
         }
-        .presentationDetents([.medium, .large])
+        .scrollContentBackground(.hidden)
+        .overlay { if kids.isEmpty { Text("It has started nothing yet").font(Face.line).foregroundStyle(Ink.muted) } }
+        .sheetPage(said.isEmpty ? "Agents" : said.prefix(1).uppercased() + said.dropFirst()) { dismiss() }
     }
-}
-
-extension String {
-    /// "2 working" as a title: "2 working"; "agents" as "Agents".
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
 /// A bot's folders (view/bots.blood's `folder_list`): the first, where its turns run, the others
@@ -156,70 +142,67 @@ struct FoldersSheet: View {
     var body: some View {
         let bot = project.chat(id) ?? Chat(id: id, cwd: project.path)
         let list = bot.places
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(Array(list.enumerated()), id: \.element) { i, p in
-                        // A tap makes one the first, where its turns run (`folder_rows`).
-                        Button { first = p } label: {
-                            Row(symbol: "folder", title: folderName(p), detail: i == 0 ? "Its turns run here" : p, picked: i == 0) {
-                                if i == 0 { Mark(symbol: "checkmark", ink: Ink.fg) }
-                            }
+        List {
+            Section {
+                ForEach(Array(list.enumerated()), id: \.element) { i, p in
+                    // A tap makes one the first, where its turns run (`folder_rows`).
+                    Button { first = p } label: {
+                        Row(symbol: "folder", title: folderName(p), detail: i == 0 ? "Its turns run here" : p, picked: i == 0) {
+                            if i == 0 { Mark(symbol: "checkmark", ink: Ink.fg) }
                         }
-                        .disabled(i == 0 || !bot.mayMove)
+                    }
+                    .disabled(i == 0 || !bot.mayMove)
+                    .listRowBackground(Ink.input)
+                    .swipeActions(edge: .trailing) {
+                        if list.count > 1 && (i > 0 || bot.mayMove) {
+                            Button("Remove", systemImage: "minus.circle") { removing = p }.tint(Ink.destructive)
+                        }
+                    }
+                    .accessibilityHint(i == 0 ? "" : "Makes it the first folder")
+                }
+                if list.count < foldersMax {
+                    Button { adding = true } label: { Row(symbol: "folder.badge.plus", title: "Add Folder…") }
                         .listRowBackground(Ink.input)
-                        .swipeActions(edge: .trailing) {
-                            if list.count > 1 && (i > 0 || bot.mayMove) {
-                                Button("Remove", systemImage: "minus.circle") { removing = p }.tint(Ink.destructive)
-                            }
-                        }
-                        .accessibilityHint(i == 0 ? "" : "Makes it the first folder")
-                    }
-                    if list.count < foldersMax {
-                        Button { adding = true } label: { Row(symbol: "folder.badge.plus", title: "Add Folder…") }
-                            .listRowBackground(Ink.input)
-                    }
-                    if !bot.blank {
-                        // Its own folder, what it keeps across its contexts, as its server counts it.
-                        Row(symbol: "tray.full", title: "Its own folder", detail: bot.keptFiles == 0 ? "Nothing yet" : "\(bot.keptFiles) \(bot.keptFiles == 1 ? "file" : "files") · \(FoldersSheet.size(bot.keptBytes))")
-                            .listRowBackground(Ink.input)
-                    }
-                } footer: {
-                    Text(bot.mayMove
-                         ? "A new first folder starts it fresh there: its transcript, notes and agents stay. Swipe a folder to remove it."
-                         : "It works now: its first folder can change once its turn ends.")
-                        .font(Face.micro).foregroundStyle(Ink.muted)
                 }
-            }
-            .scrollContentBackground(.hidden)
-            .sheetPage("Folders") { dismiss() }
-            .sheet(isPresented: $adding) {
-                FolderBrowser(machine: project.machine) { path in
-                    adding = false
-                    project.botFolder(id, .add, path)
+                if !bot.blank {
+                    // Its own folder, what it keeps across its contexts, as its server counts it.
+                    Row(symbol: "tray.full", title: "Its own folder", detail: bot.keptFiles == 0 ? "Nothing yet" : "\(bot.keptFiles) \(bot.keptFiles == 1 ? "file" : "files") · \(sizeWords(bot.keptBytes))")
+                        .listRowBackground(Ink.input)
                 }
-            }
-            .confirmationDialog(first.map { "Make \(folderName($0)) the first folder?" } ?? "", isPresented: Binding(get: { first != nil }, set: { if !$0 { first = nil } }), titleVisibility: .visible) {
-                Button("Make First") { if let p = first { project.botFolder(id, .first, p) }; first = nil }
-            } message: {
-                Text(bot.blank ? "Its turns will run there." : "\(bot.bot)'s turns run there from now on, in a fresh session.")
-            }
-            .confirmationDialog(removing.map { "Remove \(folderName($0)) from \(bot.bot)'s folders?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-                Button("Remove", role: .destructive) { if let p = removing { project.botFolder(id, .remove, p) }; removing = nil }
-            } message: {
-                Text("The folder itself stays as it is.")
+            } footer: {
+                Text(bot.mayMove
+                     ? "A new first folder starts it fresh there: its transcript, notes and agents stay. Swipe a folder to remove it."
+                     : "It works now: its first folder can change once its turn ends.")
+                    .font(Face.micro).foregroundStyle(Ink.muted)
             }
         }
-        .presentationDetents([.medium, .large])
+        .scrollContentBackground(.hidden)
+        .sheetPage("Folders") { dismiss() }
+        .sheet(isPresented: $adding) {
+            FolderBrowser(machine: project.machine) { path in
+                adding = false
+                project.botFolder(id, .add, path)
+            }
+        }
+        .confirmationDialog(first.map { "Make \(folderName($0)) the first folder?" } ?? "", isPresented: Binding(get: { first != nil }, set: { if !$0 { first = nil } }), titleVisibility: .visible) {
+            Button("Make First") { if let p = first { project.botFolder(id, .first, p) }; first = nil }
+        } message: {
+            Text(bot.blank ? "Its turns will run there." : "\(bot.bot)'s turns run there from now on, in a fresh session.")
+        }
+        .confirmationDialog(removing.map { "Remove \(folderName($0)) from \(bot.bot)'s folders?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
+            Button("Remove", role: .destructive) { if let p = removing { project.botFolder(id, .remove, p) }; removing = nil }
+        } message: {
+            Text("The folder itself stays as it is.")
+        }
     }
+}
 
-    /// A size as the window says it (`size_words` in bots.blood): "812 bytes", "4 KB", "1.2 MB".
-    static func size(_ b: Int) -> String {
-        if b < 1024 { return "\(b) \(b == 1 ? "byte" : "bytes")" }
-        if b < 1024 * 1024 { return "\((b + 512) / 1024) KB" }
-        let tenths = (b * 10 + 512 * 1024) / (1024 * 1024)
-        return "\(tenths / 10).\(tenths % 10) MB"
-    }
+/// A size as the window says it (`size_words` in bots.blood): "812 bytes", "4 KB", "1.2 MB".
+func sizeWords(_ b: Int) -> String {
+    if b < 1024 { return "\(b) \(b == 1 ? "byte" : "bytes")" }
+    if b < 1024 * 1024 { return "\((b + 512) / 1024) KB" }
+    let tenths = (b * 10 + 512 * 1024) / (1024 * 1024)
+    return "\(tenths / 10).\(tenths % 10) MB"
 }
 
 /// A bot's schedules (view/bots.blood's `schedule_list`): each one's task, how often in words
@@ -234,47 +217,39 @@ struct Schedules: View {
     var body: some View {
         let today = Schedules.today()
         let bot = project.chat(id) ?? Chat(id: id, cwd: project.path)
-        NavigationStack {
-            List {
-                if let why = project.refused[id] {
-                    AlertCard(title: "Not removed", detail: why).listRowBackground(Color.clear).listRowSeparator(.hidden)
-                }
-                Section {
-                    ForEach(Array(bot.schedules.enumerated()), id: \.offset) { n, x in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(x.line).font(Face.line).foregroundStyle(Ink.fg).lineLimit(2)
-                            Text(x.words(today: today)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
-                        }
-                        .frame(minHeight: 44, alignment: .leading)
-                        .accessibilityElement(children: .combine)
-                        .listRowBackground(Ink.input)
-                        .swipeActions(edge: .trailing) {
-                            Button("Remove", systemImage: "trash") { removing = n }.tint(Ink.destructive)
-                        }
-                        .accessibilityAction(named: "Remove") { removing = n }
-                    }
-                } footer: {
-                    Text("\(bot.bot) sets its schedules itself. Swipe one to remove it.").font(Face.micro).foregroundStyle(Ink.muted)
-                }
+        List {
+            if let why = project.refused[id] {
+                AlertCard(title: "Not removed", detail: why).listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
-            .scrollContentBackground(.hidden)
-            .sheetPage("Schedules") { dismiss() }
-            .confirmationDialog(removing.flatMap { n in n < bot.schedules.count ? "Remove “\(bot.schedules[n].line)”?" : nil } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-                Button("Remove Schedule", role: .destructive) { if let n = removing { project.unschedule(id, n) }; removing = nil }
-            } message: {
-                Text("It will not run again.")
+            Section {
+                ForEach(Array(bot.schedules.enumerated()), id: \.offset) { n, x in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(x.line).font(Face.line).foregroundStyle(Ink.fg).lineLimit(2)
+                        Text(x.words(today: today)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                    }
+                    .frame(minHeight: 44, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .listRowBackground(Ink.input)
+                    .swipeActions(edge: .trailing) {
+                        Button("Remove", systemImage: "trash") { removing = n }.tint(Ink.destructive)
+                    }
+                    .accessibilityAction(named: "Remove") { removing = n }
+                }
+            } footer: {
+                Text("\(bot.bot) sets its schedules itself. Swipe one to remove it.").font(Face.micro).foregroundStyle(Ink.muted)
             }
         }
-        .presentationDetents([.medium, .large])
+        .scrollContentBackground(.hidden)
+        .sheetPage("Schedules") { dismiss() }
+        .confirmationDialog(removing.flatMap { n in n < bot.schedules.count ? "Remove “\(bot.schedules[n].line)”?" : nil } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
+            Button("Remove Schedule", role: .destructive) { if let n = removing { project.unschedule(id, n) }; removing = nil }
+        } message: {
+            Text("It will not run again.")
+        }
     }
 
     /// Today's date on this phone's clock, as a machine's clock text starts ("2026-12-25").
-    static func today() -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: Date())
-    }
+    static func today() -> String { Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()) }
 }
 
 /// A new bot's opening over its composer (view/bots.blood's `opening_row`): a reply of its own,

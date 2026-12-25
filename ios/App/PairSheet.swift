@@ -18,30 +18,27 @@ struct PairSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: Space.item) {
-                switch step {
-                case .ask:
-                    Text("Pair with \(link.mac.isEmpty ? "your Mac" : link.mac)?").font(Face.row).foregroundStyle(Ink.fg)
-                    Text("It will add the machines that Mac picks, and trust their keys. Through: \(link.host)").font(Face.secondary).foregroundStyle(Ink.muted)
-                    HStack {
-                        Button("Cancel") { dismiss() }.buttonStyle(.final(.ghost))
-                        Button("Pair") { knock() }.buttonStyle(.final(.primary))
-                    }
-                case .knocking:
-                    Text("Check this code on the Mac").font(Face.secondary).foregroundStyle(Ink.muted)
-                    Text(digits).font(Face.pixelTitle).foregroundStyle(Ink.fg)
-                    Text("Reaching \(link.host)… The Mac adds this iPhone once you see the same digits there.").font(Face.secondary).foregroundStyle(Ink.muted)
-                case let .done(out):
-                    Text(out.words).font(Face.row).foregroundStyle(Ink.fg)
-                    Button("Done") { dismiss() }.buttonStyle(.final())
+        VStack(alignment: .leading, spacing: Space.item) {
+            switch step {
+            case .ask:
+                Text("Pair with \(link.mac.isEmpty ? "your Mac" : link.mac)?").font(Face.row).foregroundStyle(Ink.fg)
+                Text("It will add the machines that Mac picks, and trust their keys. Through: \(link.host)").font(Face.secondary).foregroundStyle(Ink.muted)
+                HStack {
+                    Button("Cancel") { dismiss() }.buttonStyle(.final(.ghost))
+                    Button("Pair") { knock() }.buttonStyle(.final(.primary))
                 }
-                Spacer()
+            case .knocking:
+                Text("Check this code on the Mac").font(Face.secondary).foregroundStyle(Ink.muted)
+                Text(digits).font(Face.pixelTitle).foregroundStyle(Ink.fg)
+                Text("Reaching \(link.host)… The Mac adds this iPhone once you see the same digits there.").font(Face.secondary).foregroundStyle(Ink.muted)
+            case let .done(out):
+                Text(out.words).font(Face.row).foregroundStyle(Ink.fg)
+                Button("Done") { dismiss() }.buttonStyle(.final())
             }
-            .padding(Space.item)
-            .sheetPage("Pair") { dismiss() }
+            Spacer()
         }
-        .presentationDetents([.medium])
+        .padding(Space.item)
+        .sheetPage("Pair", detents: [.medium]) { dismiss() }
     }
 
     private func knock() {

@@ -31,10 +31,7 @@ public struct Arrangement: Equatable, Sendable {
 
     /// `App.arrangement`, without the Chats section's fold, which the phone has not.
     public var text: String {
-        var shown: [String] = []
-        if showModel { shown.append("model") }
-        if showTime { shown.append("time") }
-        if showPlace { shown.append("place") }
+        let shown = [("model", showModel), ("time", showTime), ("place", showPlace)].filter { $0.1 }.map { $0.0 }
         return "\(group.rawValue) \(created ? "created" : "active") show=" + shown.joined(separator: ",")
     }
 }
@@ -108,4 +105,22 @@ public func shelves(_ chats: [Chat], _ a: Arrangement, model: (Chat) -> String, 
         if let k = out.firstIndex(where: { $0.0 == label }) { out[k].1.append(c) } else { out.append((label, [c])) }
     }
     return out
+}
+
+/// The chat list's group for a chat last active (or started) at `at` (chat_list.blood's `day_group`):
+/// Today, Yesterday, Previous 7 days, Previous 30 days, a month of the last twelve, then the year.
+public func dayGroup(_ at: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+    let back = calendar.dateComponents([.day], from: calendar.startOfDay(for: at), to: calendar.startOfDay(for: now)).day ?? 0
+    if back <= 0 { return "Today" }
+    if back == 1 { return "Yesterday" }
+    if back <= 7 { return "Previous 7 days" }
+    if back <= 30 { return "Previous 30 days" }
+    let d = calendar.dateComponents([.year, .month], from: at), t = calendar.dateComponents([.year, .month], from: now)
+    let months = (t.year! - d.year!) * 12 + t.month! - d.month!
+    if months >= 12 { return "\(d.year!)" }
+    let f = DateFormatter()
+    f.calendar = calendar
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = d.year == t.year ? "LLLL" : "LLLL yyyy"
+    return f.string(from: at)
 }

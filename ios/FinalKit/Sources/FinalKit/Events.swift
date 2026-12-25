@@ -123,16 +123,6 @@ public func parseEvents(_ line: String) -> [Event] {
     return out
 }
 
-/// Whether an event only streams what a later one repeats whole.
-public extension Event {
-    var live: Bool {
-        switch self {
-        case .thinkStart, .thinkDelta, .textStart, .textDelta, .toolStart, .toolInput: true
-        default: false
-        }
-    }
-}
-
 private func resultDetail(_ c: Obj) -> String {
     let text = str(c, "result")
     if !text.isEmpty { return text }

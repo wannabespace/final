@@ -274,19 +274,15 @@ public func askingOf(_ text: String) -> Asking? {
     let cs = choicesOf(text)
     if cs.isEmpty { return nil }
     let blocks = asksBlocks(ending(text))
-    // The list is the last block (under its question), or the one before a short question line.
-    if choices(blocks[blocks.count - 1]) == cs { return Asking(body: dropBlocks(text, 1, keep: listLead(blocks[blocks.count - 1])), choices: cs, several: []) }
+    // The list is the last block (under its question line, kept when its items go), or the one
+    // before a short question line.
+    let lead = blocks[blocks.count - 1].components(separatedBy: "\n")[0]
+    if choices(blocks[blocks.count - 1]) == cs { return Asking(body: dropBlocks(text, 1, keep: listItem(lead) ? nil : lead), choices: cs, several: []) }
     if blocks.count >= 2, choices(blocks[blocks.count - 2]) == cs {
         let q = blocks[blocks.count - 1]
         return Asking(body: dropBlocks(text, 2, keep: nil) + "\n\n" + q, choices: cs, several: [])
     }
     return Asking(body: text, choices: cs, several: [])
-}
-
-/// The question line a list block starts with, kept when its items go.
-private func listLead(_ b: String) -> String? {
-    let first = b.components(separatedBy: "\n")[0]
-    return listItem(first) ? nil : first
 }
 
 /// `text` without its last `n` blocks (as `asksBlocks` reads them), `keep` put back in their place.
@@ -305,27 +301,26 @@ private func dropBlocks(_ text: String, _ n: Int, keep: String?) -> String {
 }
 
 extension Chat {
-    /// The question the last turn's final reply ends asking (server/chat.blood's `Chat.asking`),
-    /// read from its items as its turn ends: none for a turn that failed or was stopped. The
-    /// server's own reading comes in each `list` record (`asksAs`), so a chat not opened has it too.
-    func endsAsking() -> String {
+    /// The last turn's final reply: none for a turn that failed or was stopped.
+    private var finalReply: Item? {
         for it in items.reversed() {
-            if it.kind == .error || (it.kind == .notice && it.text.hasPrefix("Stopped")) || it.kind == .user || it.kind == .wake { return "" }
-            if it.kind == .assistant && !it.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return questionOf(it.text) }
+            if it.kind == .error || (it.kind == .notice && it.text.hasPrefix("Stopped")) || it.kind == .user || it.kind == .wake { return nil }
+            if it.kind == .assistant && !it.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return it }
         }
-        return ""
+        return nil
     }
+
+    /// The question the last turn's final reply ends asking (server/chat.blood's `Chat.asking`),
+    /// read from its items as its turn ends. The server's own reading comes in each `list`
+    /// record (`asksAs`), so a chat not opened has it too.
+    func endsAsking() -> String { finalReply.map { questionOf($0.text) } ?? "" }
 
     /// The reply the chat waits on the person for, with what it asks to pick: the last turn's
     /// final reply, when the chat asks (`asksAs`, the one reading of whether it does) and the
     /// question comes with something to pick; nil while the chat works.
     public var asking: (id: Int, ask: Asking)? {
-        guard !busy, whole, !asksAs.isEmpty else { return nil }
-        for it in items.reversed() {
-            if it.kind == .error || (it.kind == .notice && it.text.hasPrefix("Stopped")) || it.kind == .user || it.kind == .wake { return nil }
-            if it.kind == .assistant && !it.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return askingOf(it.text).map { (it.id, $0) } }
-        }
-        return nil
+        guard !busy, whole, !asksAs.isEmpty, let it = finalReply else { return nil }
+        return askingOf(it.text).map { (it.id, $0) }
     }
 }
 

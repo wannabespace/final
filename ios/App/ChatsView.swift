@@ -15,7 +15,7 @@ struct ChatsView: View {
 
     /// The chats not archived under the labels of their groups (`shelves`).
     private var groups: [(String, [Chat])] {
-        shelves(shown(project.listed), Arrangement(arranged), model: { project.label($0.pick.isEmpty ? $0.model : $0.pick) }, place: { whereFrom($0, machine: nil) })
+        shelves(shown(project.listed), Arrangement(arranged), model: { project.label($0) }, place: { whereFrom($0, machine: nil) })
     }
 
     var body: some View {
@@ -111,7 +111,7 @@ struct ChatsView: View {
     }
 
     @ViewBuilder private func row(_ c: Chat, indent: CGFloat = 0) -> some View {
-        NavigationLink(value: Route.chat(project.address, c.id)) { ChatRow(chat: c, model: project.label(c.pick.isEmpty ? c.model : c.pick), arranged: Arrangement(arranged), place: rowPlace(c, Arrangement(arranged), many: manyStarts(project.listed), machine: nil, gone: project.machine.gone.contains(c.cwd)), needsYou: project.needsYou(c)) }
+        NavigationLink(value: Route.chat(project.address, c.id)) { ChatRow(chat: c, model: project.label(c), arranged: Arrangement(arranged), place: rowPlace(c, Arrangement(arranged), many: manyStarts(project.listed), machine: nil, gone: project.machine.gone.contains(c.cwd)), needsYou: project.needsYou(c)) }
             .listRowBackground(Ink.surface)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: Space.column + indent, bottom: 0, trailing: Space.column))
@@ -207,13 +207,8 @@ struct ChatRow: View {
     var needsYou = false
 
     /// What its second line shows: no model inside a model's own group (`row_meta`).
-    private var shows: Set<String> {
-        var s: Set<String> = []
-        if arranged.showModel && arranged.group != .model { s.insert("model") }
-        if arranged.showTime { s.insert("time") }
-        if !place.isEmpty { s.insert("place") }
-        return s
-    }
+    private var showsModel: Bool { arranged.showModel && arranged.group != .model }
+    private var showsLine: Bool { showsModel || arranged.showTime || !place.isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -222,16 +217,16 @@ struct ChatRow: View {
                 Spacer(minLength: 8)
                 Status(chat: chat).frame(width: 22, alignment: .trailing)
             }
-            if !shows.isEmpty {
+            if showsLine {
                 TimelineView(.periodic(from: .now, by: chat.busy ? 1 : 30)) { t in
                     HStack(spacing: 6) {
-                        if shows.contains("model") {
+                        if showsModel {
                             Mark(symbol: chat.agent.symbol, ink: Ink.muted)
                             Text(model).lineLimit(1)
                         }
-                        if shows.contains("time") && needsYou {
-                            (Text("Needs you").foregroundStyle(Ink.fg) + Text(chat.active.map { " · " + ago($0, now: t.date) } ?? "")).monospacedDigit().lineLimit(1).layoutPriority(1)
-                        } else if shows.contains("time"), let when = time(t.date) { Text(when).monospacedDigit().layoutPriority(1) }
+                        if arranged.showTime && needsYou {
+                            Text("\(Text("Needs you").foregroundStyle(Ink.fg))\(chat.active.map { " · " + ago($0, now: t.date) } ?? "")").monospacedDigit().lineLimit(1).layoutPriority(1)
+                        } else if arranged.showTime, let when = time(t.date) { Text(when).monospacedDigit().layoutPriority(1) }
                         if !place.isEmpty {
                             Image(systemName: place == "Removed" ? "folder.badge.minus" : chat.branch.isEmpty ? "folder" : "arrow.triangle.branch").font(.system(size: 11))
                             Text(place).lineLimit(1).truncationMode(.middle)
@@ -241,7 +236,7 @@ struct ChatRow: View {
                 }
             }
         }
-        .frame(minHeight: shows.isEmpty ? 44 : 56)
+        .frame(minHeight: showsLine ? 56 : 44)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -255,18 +250,12 @@ struct ChatRow: View {
 
 /// "Today at 14:05", "Dec 20 at 09:12": the row's menu says when exactly.
 func exact(_ d: Date) -> String {
+    let cal = Calendar.current
     let f = DateFormatter()
     f.locale = Locale(identifier: "en_US")
-    f.dateFormat = "HH:mm"
-    let cal = Calendar.current
-    let day: String
-    if cal.isDateInToday(d) { day = "Today" } else if cal.isDateInYesterday(d) { day = "Yesterday" } else {
-        let g = DateFormatter()
-        g.locale = Locale(identifier: "en_US")
-        g.dateFormat = cal.component(.year, from: d) == cal.component(.year, from: Date()) ? "MMM d" : "MMM d, yyyy"
-        day = g.string(from: d)
-    }
-    return day + " at " + f.string(from: d)
+    let day = cal.isDateInToday(d) ? "'Today'" : cal.isDateInYesterday(d) ? "'Yesterday'" : cal.component(.year, from: d) == cal.component(.year, from: Date()) ? "MMM d" : "MMM d, yyyy"
+    f.dateFormat = day + " 'at' HH:mm"
+    return f.string(from: d)
 }
 
 /// A chat's status slot: the spinner while it works, the done dot finished unseen, the failed
@@ -283,7 +272,6 @@ struct Status: View {
                 else if chat.failed { FailedMark() }
                 else if chat.unread { DoneDot() }
             }
-
         }
     }
 }

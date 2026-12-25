@@ -134,12 +134,12 @@ public protocol Exec: AnyObject, Sendable {
     func close()
 }
 
-/// All a command printed once it ends, up to 8 MB.
-public func collect(_ ch: any Exec) async -> String {
+/// All a command printed once it ends, up to `most` bytes (8 MB).
+public func collect(_ ch: any Exec, most: Int = 8_000_000) async -> String {
     var bytes: [UInt8] = []
     for await o in ch.output {
         switch o {
-        case let .bytes(b): if bytes.count < 8_000_000 { bytes.append(contentsOf: b) }
+        case let .bytes(b): if bytes.count < most { bytes.append(contentsOf: b) }
         case .end: ch.close()
         }
     }
@@ -234,17 +234,7 @@ public final class SSHConnection: Sendable {
     }
 
     /// Runs `command` and gives all it printed once it ends, up to 8 MB.
-    public func run(_ command: String) async throws -> String {
-        let ch = try await open(command)
-        var bytes: [UInt8] = []
-        for await o in ch.output {
-            switch o {
-            case let .bytes(b): if bytes.count < 8_000_000 { bytes.append(contentsOf: b) }
-            case .end: ch.close()
-            }
-        }
-        return String(decoding: bytes, as: UTF8.self)
-    }
+    public func run(_ command: String) async throws -> String { await collect(try await open(command)) }
 
     public func close() { channel.close(promise: nil) }
 }

@@ -48,14 +48,19 @@ final class AppModel {
     func project(_ address: String) -> Project {
         if let p = projects[address] { return p }
         let r = Remote(address: address) ?? Remote(host: address)
-        let p = Project(machine: machine(r.machine.address), path: r.path)
+        let p = linked(Project(machine: machine(r.machine.address), path: r.path))
+        projects[address] = p
+        remember(project: address)
+        return p
+    }
+
+    /// A project whose turns that end ring, its link started.
+    private func linked(_ p: Project) -> Project {
         p.finished = { [weak self, weak p] chat in
             guard let self, let p else { return }
             self.finished(chat, in: p)
         }
-        projects[address] = p
         p.start()
-        remember(project: address)
         return p
     }
 
@@ -77,13 +82,7 @@ final class AppModel {
     /// Links each machine kept that has no link of its every chat yet (the demo's has its own).
     func linkEverywhere() {
         for m in kept.prefix(8) where everywhere[m.address] == nil && m.address != Demo.address {
-            let p = Project(machine: machine(m.address), path: "*")
-            p.finished = { [weak self, weak p] chat in
-                guard let self, let p else { return }
-                self.finished(chat, in: p)
-            }
-            everywhere[m.address] = p
-            p.start()
+            everywhere[m.address] = linked(Project(machine: machine(m.address), path: "*"))
         }
     }
 
@@ -162,18 +161,13 @@ final class AppModel {
     /// machine's other open projects hear of it.
     func news(_ m: Machine, _ path: String) -> (count: Int, state: Int) {
         var working = Set<String>(), ended = Set<String>(), failed = false
-        for p in projects.values where p.machine.id == m.id {
-            if p.path == path {
-                for c in p.chats where !c.archived && c.parent.isEmpty {
-                    if c.busy { working.insert(c.id) } else if c.unread { ended.insert(c.id); failed = failed || c.failed }
-                }
-            }
-            for b in p.elsewhere where b.within(path) {
-                if b.state == "working" { working.insert(b.id) } else { ended.insert(b.id); failed = failed || b.state == "failed" }
-            }
-        }
-        for c in everywhere[m.id]?.chats ?? [] where !c.archived && c.parent.isEmpty && c.home == path {
+        let open = projects.values.filter { $0.machine.id == m.id }
+        let chats = open.filter { $0.path == path }.flatMap(\.chats) + (everywhere[m.id]?.chats ?? []).filter { $0.home == path }
+        for c in chats where !c.archived && c.parent.isEmpty {
             if c.busy { working.insert(c.id) } else if c.unread { ended.insert(c.id); failed = failed || c.failed }
+        }
+        for b in open.flatMap(\.elsewhere) where b.within(path) {
+            if b.state == "working" { working.insert(b.id) } else { ended.insert(b.id); failed = failed || b.state == "failed" }
         }
         if !working.isEmpty { return (working.count, 0) }
         return (ended.count, ended.isEmpty ? 3 : failed ? 2 : 1)
@@ -263,6 +257,13 @@ final class AppModel {
         Kept.setDraft(was, Kept.Draft())
         places[was] = nil
         open(project: address, chat: nid)
+    }
+
+    /// Picks a model for chat `id` as the model list does: a started chat's own, else what it
+    /// will be made with.
+    func choose(_ pick: String, for id: String, in p: Project) {
+        if p.chat(id)?.items.isEmpty == false { p.pick(id, pick) } else { picks[p.address + "#" + id] = pick }
+        Kept.use(pick)
     }
 
     func open(project address: String, chat: String?) {

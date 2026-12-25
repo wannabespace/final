@@ -96,15 +96,6 @@ import Foundation
     #expect(fingerprint(line).hasPrefix("SHA256:"))
 }
 
-@Test func aWorktreesNameIsRefusedAsTheMacRefusesIt() {
-    let b = ["main", "dev"], w = ["fix"]
-    #expect(treeNameTrouble("calm-juno", branches: b, trees: w) == "" && treeNameTrouble("fix/login", branches: b, trees: w) == "" && treeNameTrouble("", branches: b, trees: w) == "")
-    #expect(treeNameTrouble("dev", branches: b, trees: w) == "A branch named dev exists.")
-    #expect(treeNameTrouble("fix", branches: b, trees: w) == "A worktree named fix exists.")
-    for n in ["fix login", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b", "tab\there"] { #expect(treeNameTrouble(n, branches: b, trees: w) == "A branch name cannot have spaces or any of ~ ^ : ? * [ \\") }
-    for n in ["-x", "/x", "x/", "x.", "x.lock", "a..b", "a//b", "a@{b"] { #expect(treeNameTrouble(n, branches: b, trees: w) == "A branch name cannot start with - or /, end with / or . or .lock, or have .. or // or @{ in it.") }
-}
-
 @Test func forgettingAMachineForgetsItsKey() {
     let address = "ssh://qa@forget-test.local:2222"
     let id = Remote(address: address)!.hostID

@@ -5,11 +5,11 @@ priv const CHAT_USAGE: str = "usage: final chat [--in <folder>] [--id <chat>] [-
 
 /// What `final chat` or `final spawn` was asked: where ("" the current directory), which chat
 /// (`--id`, "" a new one) or on which model (`--model`, "" the chat's own), and the message.
-pub struct Call { dir: str = "", id: str = "", model: str = "", text: str = "", bad: bool = false, show: bool = false, window: str = "" }
+priv struct Call { dir: str = "", id: str = "", model: str = "", text: str = "", bad: bool = false, show: bool = false, window: str = "" }
 
-pub fn chat_call(args: Vec<str>) -> Call { call_of(args, "--id") }
+priv fn chat_call(args: Vec<str>) -> Call { call_of(args, "--id") }
 
-pub fn spawn_call(args: Vec<str>) -> Call { call_of(args, "--model") }
+priv fn spawn_call(args: Vec<str>) -> Call { call_of(args, "--model") }
 
 /// `args` read with `--in` and `flag`; any other option makes it `bad`.
 priv fn call_of(args: Vec<str>, flag: str) -> Call {
@@ -274,22 +274,18 @@ priv fn bot_shell() -> Option<Chat> needs { std.sys.Host, std.os.Libc } {
     let me = std.sys.Env.var("FINAL_CHAT") ?? ""
     if me.is_empty() { return .None }
     let .Some((raw, build)) = dial_build() else { return .None }
-    if build < build_id() {
-        close_fd(raw)
-        return .None
-    }
+    defer { close_fd(raw) }
+    if build < build_id() { return .None }
     let chats: Vec<Chat> = []
     let inbox = std.bytes.Bytes.new()
-    let ok = replay(raw, "facts\t$me\n", mut chats, mut inbox)
-    close_fd(raw)
-    if !ok { return .None }
+    if !replay(raw, "facts\t$me\n", mut chats, mut inbox) { return .None }
     let ch = chats.find(|c| c.id == me) ?? return .None
     if ch.bot.is_empty() { .None } else { .Some(ch) }
 }
 
 /// Applies one server line, `<id>\t<record>`, to the chat of `chats` it names, adding the chat
 /// when new. `true` for the line that ends the replay (`<id>\tlive` or `*\tlive`).
-pub fn take_line(mut chats: Vec<Chat>, line: str) -> bool {
+priv fn take_line(mut chats: Vec<Chat>, line: str) -> bool {
     let f = fields(line, 2)
     if f.len() < 2 { return false }
     if f[1] == "live" { return true }
@@ -315,6 +311,12 @@ priv fn misuse(text: str) -> u8 needs { std.sys.Stdio } {
     2
 }
 
+/// Says why the server refused, as its `refused` record `rec` gives it: exit status 1.
+priv fn refused(rec: str) -> u8 needs { std.sys.Stdio } {
+    let why = decode_all(fields(rec, 2)[1])
+    failed(if why.is_empty() { "refused" } else { why[0] })
+}
+
 /// Says why the command failed: exit status 1.
 priv fn failed(why: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("final: $why")
@@ -336,7 +338,6 @@ priv fn replay(raw: i32, lines: str, mut chats: Vec<Chat>, mut inbox: std.bytes.
         if recv(raw, mut inbox) is .Gone { return false }
         for line in take_lines(mut inbox) { if take_line(mut chats, line) { return true } }
     }
-    false
 }
 
 /// Sends `lines`, then waits for the first record of chat `id` that starts with one of `heads`:
@@ -350,7 +351,6 @@ priv fn await_record(raw: i32, lines: str, id: str, heads: Vec<str>, mut inbox: 
             if f.len() == 2 && f[0] == id && heads.any(|h| f[1].starts_with(h)) { return f[1].clone() }
         }
     }
-    ""
 }
 
 /// `final spawn`: a chat's agent starts another chat on a task.
@@ -362,7 +362,7 @@ pub fn agents_main(verb: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os
     if me.is_empty() { return misuse("final: ${verb} runs in a chat of Final, whose commands have FINAL_CHAT set") }
     // A FINAL_CHAT that names no chat is said to be wrong, not taken for a chat with no agents.
     let home = std.sys.Env.var("HOME") ?? ""
-    if !me.is_empty() && !known_chat(home, me) { return failed("FINAL_CHAT is $me, which is no chat of Final") }
+    if !known_chat(home, me) { return failed("FINAL_CHAT is $me, which is no chat of Final") }
     if verb == "schedule" { return schedule_main(me, args) }
     let call = spawn_call(args)
     if call.bad || call.text.is_empty() { return misuse(bot_usage()) }
@@ -375,10 +375,7 @@ pub fn agents_main(verb: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os
     let rec = await_record(raw, "${records("spawn\t$id\t$dir", [me.clone(), call.model.clone(), call.text.clone()])}\n", id, ["spawned", "refused\t"], mut inbox)
     close_fd(raw)
     if rec.is_empty() { return failed("the server went away") }
-    if rec.starts_with("refused\t") {
-        let why = decode_all(fields(rec, 2)[1])
-        return failed(if why.is_empty() { "refused" } else { why[0] })
-    }
+    if rec.starts_with("refused\t") { return refused(rec) }
     say("$id\n${transcript_path(home, dir, id)}\n")
     0
 }
@@ -394,32 +391,24 @@ pub fn schedule_call(args: Vec<str>) -> (str, str) {
 /// `final schedule`: bot `me` lists its schedules, adds one or removes one, then lists them.
 priv fn schedule_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
     let .Some((raw, build)) = dial_build() else { return failed("the server did not start") }
-    if build < build_id() {
-        close_fd(raw)
-        return failed("Final's server here is an older build, which has no schedules; it is replaced once no turn runs")
-    }
+    defer { close_fd(raw) }
+    if build < build_id() { return failed("Final's server here is an older build, which has no schedules; it is replaced once no turn runs") }
     let inbox = std.bytes.Bytes.new()
     if !args.is_empty() {
         let line = if args[0] == "--remove" {
-            if args.len() != 2 { close_fd(raw); return misuse(bot_usage()) }
+            if args.len() != 2 { return misuse(bot_usage()) }
             "unschedule\t$me\t${args[1]}\n"
         } else {
             let (when, task) = schedule_call(args)
-            if task.is_empty() { close_fd(raw); return misuse(bot_usage()) }
+            if task.is_empty() { return misuse(bot_usage()) }
             "${records("schedule\t$me", [when, task])}\n"
         }
         let rec = await_record(raw, line, me, ["scheduled", "refused\t"], mut inbox)
-        if rec.is_empty() { close_fd(raw); return failed("the server went away") }
-        if rec.starts_with("refused\t") {
-            close_fd(raw)
-            let why = decode_all(fields(rec, 2)[1])
-            return failed(if why.is_empty() { "refused" } else { why[0] })
-        }
+        if rec.is_empty() { return failed("the server went away") }
+        if rec.starts_with("refused\t") { return refused(rec) }
     }
     let chats: Vec<Chat> = []
-    let ok = replay(raw, "facts\t$me\n", mut chats, mut inbox)
-    close_fd(raw)
-    if !ok { return failed("the server went away") }
+    if !replay(raw, "facts\t$me\n", mut chats, mut inbox) { return failed("the server went away") }
     let ch = chats.find(|c| c.id == me) ?? return failed("there is no chat $me")
     if ch.bot.is_empty() { return failed("only a bot has schedules") }
     say(schedules_text(ch.schedules, std.time.wall_ns()))
@@ -429,12 +418,7 @@ priv fn schedule_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.o
 /// Whether the store at `home` keeps chat `id` (or, not moved in yet, has its log), read
 /// without the server.
 pub fn known_chat(home: str, id: str) -> bool needs { std.sys.Fs } {
-    if std.sys.Fs.exists("${logs_dir(home)}/$id.log") ?? false { return true }
-    try {
-        let db = Sql.read(store_path(home))?
-        defer { db.close() }
-        !store_cwd(mut db, id)?.is_empty()
-    } catch { SqlError { .. } => false }
+    (std.sys.Fs.exists("${logs_dir(home)}/$id.log") ?? false) || !(chat_cwd(home, id) ?? "").is_empty()
 }
 
 /// The folder chat `id` works in, as the store at `home` keeps it; `.None` when the store does
@@ -448,7 +432,7 @@ pub fn chat_cwd(home: str, id: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// How `final export` is called.
-pub const EXPORT_USAGE: str = "final export [<folder>]
+priv const EXPORT_USAGE: str = "final export [<folder>]
     Writes every chat Final keeps to <folder> (a new ~/.final/export-<time> when none is
     named) as the logs Final kept before its database, one <id>.log a chat, never over a file
     that is there. An older Final reads them from ~/.final/logs: quit Final, run

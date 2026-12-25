@@ -122,7 +122,6 @@ enum Demo {
     private static func canned(_ script: String) -> String {
         if script == Script.scan { return "branch\tmain\nhere\t1\t1\t1\ntop\nborn\nhead\tmain\ntree\t\(path)\tmain\t0\t\ntree\t\(path).worktrees/dark-mode\tdark-mode\t0\t\n" }
         if script == Script.files { return "src/session.ts\nsrc/settings/Page.tsx\nsrc/settings/Theme.ts\ntest/login.test.ts\npackage.json\nREADME.md\n" }
-        if script == Script.jobs { return "" }
         if script == Script.folders { return "\(path)\nsrc/\ntest/\n" }
         return ""
     }
@@ -213,13 +212,10 @@ enum Debug {
     static var pendingSend = UserDefaults.standard.string(forKey: "send")
 
     /// -trust YES (debug builds): trusts a new machine's key without the tap, for a scripted run.
-    static func trustOnce(_ m: Machine, _ retry: @escaping () -> Void) -> Bool {
+    static func trustOnce(_ m: Machine, _ retry: @escaping () -> Void) {
         #if DEBUG
-        guard UserDefaults.standard.bool(forKey: "trust") else { return false }
+        guard UserDefaults.standard.bool(forKey: "trust") else { return }
         Task { @MainActor in m.trust(); retry() }
-        return true
-        #else
-        return false
         #endif
     }
 

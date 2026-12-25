@@ -1,0 +1,79 @@
+namespace final
+
+// The images a message brings: one a window on another machine sent, kept here; each read as
+// base64 for the agent; and the text Vision reads off them, to name a chat.
+
+/// Words of images' text the title model reads (`MAX_IMAGE_TOKENS` in chat_title).
+priv const IMAGE_WORDS: u64 = 64
+
+/// A chat to name from its first message and the text Vision reads off its images, in order.
+priv struct Naming {
+    chat: u64,
+    text: str,
+    paths: Vec<str>,
+    texts: Vec<str> = [],
+}
+
+/// Keeps an image a window on another machine sent, under its name in the images folder.
+priv fn keep_image(name: str, data: str) needs { std.sys.Env, std.sys.Fs } {
+    if name.is_empty() || name.contains("/") || name.starts_with(".") { return }
+    let dir = images_dir(std.sys.Env.var("HOME") ?? "")
+    // Best-effort: the message goes without an image that could not be kept.
+    let _ = try {
+        let png = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard)?
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("$dir/$name", png.view_of())?
+        true
+    } catch { std.Malformed { .. } => false, std.sys.IoError { .. } => false }
+}
+
+/// The images at `paths` as base64, leaving out any that cannot be read.
+priv fn read_pngs(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for p in paths {
+        let png = try { std.sys.Fs.read(p)? } catch { std.sys.IoError { .. } => continue }
+        out.push(std.enc.base64_str(png, .Standard))
+    }
+    out
+}
+
+/// Where an image a window names is here: its path, or for one sent over, the images folder.
+pub fn held_image(path: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if (try { let _ = std.sys.Fs.lstat(path)?; true } catch { std.sys.IoError { .. } => false }) { return path.clone() }
+    let cut = path.rfind("/") ?? return path.clone()
+    "${images_dir(std.sys.Env.var("HOME") ?? "")}${path[cut..path.len()]}"
+}
+
+/// Names each chat in `naming` whose images Vision has read, leaving the rest for a later loop.
+pub fn Server.name_chats(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
+    let i: u64 = 0
+    while i < s.naming.len() {
+        while s.naming[i].texts.len() < s.naming[i].paths.len() {
+            let .Some(text) = image_text(s.naming[i].paths[s.naming[i].texts.len()]) else { break }
+            s.naming[i].texts.push(text)
+            // The model reads only so many words of images: the rest need not be read.
+            if chat_title.words("", s.naming[i].texts).len() >= IMAGE_WORDS {
+                let read = s.naming[i].texts.len()
+                s.naming[i].paths.truncate(read)
+            }
+        }
+        if s.naming[i].texts.len() < s.naming[i].paths.len() { i += 1; continue }
+        let n = s.naming.remove(i) ?? return
+        s.record(n.chat, record("name", chat_title.with_images(n.text, n.texts)))
+        // A name that comes after the turn ended goes to memory too.
+        if !s.chats[n.chat].busy && s.chats[n.chat].items.len() > 1 { remember(s.chats[n.chat]) }
+    }
+}
+
+/// The text Vision reads off the image at `path` (`vision.m`), "" when it reads none, or `.None`
+/// while it is still reading.
+priv fn image_text(path: str) -> Option<str> needs { Vision } {
+    let p = std.bytes.of_str(path)
+    let none: Vec<u8> = []
+    let n = Vision.ocr(p.view_of(), mut none.view_of_mut())
+    if n < 0 { return .None }
+    if n == 0 { return .Some("") }
+    let out = std.bytes.Bytes.zeroed(n.to_u64())
+    let _ = Vision.ocr(p.view_of(), mut out.slice_mut(0, n.to_u64()))
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}

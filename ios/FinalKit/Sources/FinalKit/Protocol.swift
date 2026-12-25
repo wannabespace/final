@@ -33,15 +33,8 @@ public let listFields = 26
 /// Whether `text` holds `part`, ignoring ASCII case; other bytes compare as they are
 /// (server/chat.blood's `contains_folded`).
 public func containsFolded(_ text: String, _ part: String) -> Bool {
-    if part.isEmpty { return true }
     func fold(_ s: String) -> [UInt8] { s.utf8.map { $0 >= 65 && $0 <= 90 ? $0 + 32 : $0 } }
-    let t = fold(text), p = fold(part)
-    guard p.count <= t.count else { return false }
-    outer: for i in 0...(t.count - p.count) {
-        for j in 0..<p.count where t[i + j] != p[j] { continue outer }
-        return true
-    }
-    return false
+    return fold(text).contains(fold(part))
 }
 
 /// The number a record's one JSON string holds, as `earlier` and `paged` send it (`first_number`).

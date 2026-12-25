@@ -210,7 +210,7 @@ struct TableBlock: View {
                 GridRow { ForEach(header.indices, id: \.self) { cell(header[$0], $0, head: true) } }
                 Rectangle().fill(Ink.hairlineHover).frame(height: CELL).gridCellUnsizedAxes(.horizontal)
                 ForEach(rows.indices, id: \.self) { r in
-                    GridRow { ForEach(header.indices, id: \.self) { cell(r < rows.count && $0 < rows[r].count ? rows[r][$0] : "", $0, head: false) } }
+                    GridRow { ForEach(header.indices, id: \.self) { cell($0 < rows[r].count ? rows[r][$0] : "", $0, head: false) } }
                     if r < rows.count - 1 { Rectangle().fill(Ink.hairline).frame(height: CELL).gridCellUnsizedAxes(.horizontal) }
                 }
             }

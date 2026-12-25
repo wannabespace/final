@@ -102,24 +102,21 @@ struct StorageSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    if disk.total > 0 {
-                        line(name: "Free on the disk", about: "Of \(bytesWords(disk.total)) in all", size: disk.free, warn: disk.low)
-                    }
-                    ForEach(disk.rows, id: \.key) { h in
-                        line(name: heldName(h.key), about: heldAbout(h.key), size: h.bytes, warn: disk.tooLarge(h.key, h.bytes))
-                    }
-                } footer: {
-                    Text("Archiving a chat frees no space. Nothing is cleared from this iPhone: Final on a Mac clears that Mac's picture copies and server log.")
-                        .font(Face.micro).foregroundStyle(Ink.muted)
+        List {
+            Section {
+                if disk.total > 0 {
+                    line(name: "Free on the disk", about: "Of \(bytesWords(disk.total)) in all", size: disk.free, warn: disk.low)
                 }
+                ForEach(disk.rows, id: \.key) { h in
+                    line(name: heldName(h.key), about: heldAbout(h.key), size: h.bytes, warn: disk.tooLarge(h.key, h.bytes))
+                }
+            } footer: {
+                Text("Archiving a chat frees no space. Nothing is cleared from this iPhone: Final on a Mac clears that Mac's picture copies and server log.")
+                    .font(Face.micro).foregroundStyle(Ink.muted)
             }
-            .scrollContentBackground(.hidden)
-            .sheetPage("Final on \(name)") { dismiss() }
         }
-        .presentationDetents([.large])
+        .scrollContentBackground(.hidden)
+        .sheetPage("Final on \(name)", detents: [.large]) { dismiss() }
     }
 
     /// One part: its name and what it is, its size at the end, "Too large" (or "Nearly full") when it warns.

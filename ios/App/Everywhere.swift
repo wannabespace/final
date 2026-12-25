@@ -40,7 +40,7 @@ struct EverywhereView: View {
         let f = find.trimmingCharacters(in: .whitespaces)
         let found = all.filter { $0.project.matches($0.chat, find) || containsFolded(whereFrom($0.chat, machine: named($0, all)), f) }
         let shelved = shelves(found.map(\.chat), Arrangement(arranged),
-            model: { c in by[key(c)].map { $0.project.label(c.pick.isEmpty ? c.model : c.pick) } ?? c.model },
+            model: { c in by[key(c)].map { $0.project.label(c) } ?? c.model },
             place: { c in by[key(c)].map { whereFrom(c, machine: named($0, all)) } ?? "" })
         return shelved.map { ($0.0, $0.1.compactMap { by[key($0)] }) }
     }
@@ -59,19 +59,19 @@ struct EverywhereView: View {
             let all = lines
             let many = manyStarts(all.map(\.chat))
             ForEach(groups, id: \.0) { g in
-              Section {
-               ForEach(g.1) { l in
-                Button {
-                    model.open(project: l.project.machine.remote.at(l.chat.home), chat: l.chat.id)
-                } label: {
-                    ChatRow(chat: l.chat, model: l.project.label(l.chat.pick.isEmpty ? l.chat.model : l.chat.pick), arranged: Arrangement(arranged), place: rowPlace(l.chat, Arrangement(arranged), many: many, machine: named(l, all), gone: l.project.machine.gone.contains(l.chat.cwd)), needsYou: l.project.needsYou(l.chat))
-                }
-                .buttonStyle(RowStyle())
-                .listRowBackground(Ink.surface)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))
-               }
-              } header: { if !g.0.isEmpty { SectionLabel(text: g.0).padding(.top, 10) } }
+                Section {
+                    ForEach(g.1) { l in
+                        Button {
+                            model.open(project: l.project.machine.remote.at(l.chat.home), chat: l.chat.id)
+                        } label: {
+                            ChatRow(chat: l.chat, model: l.project.label(l.chat), arranged: Arrangement(arranged), place: rowPlace(l.chat, Arrangement(arranged), many: many, machine: named(l, all), gone: l.project.machine.gone.contains(l.chat.cwd)), needsYou: l.project.needsYou(l.chat))
+                        }
+                        .buttonStyle(RowStyle())
+                        .listRowBackground(Ink.surface)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))
+                    }
+                } header: { if !g.0.isEmpty { SectionLabel(text: g.0).padding(.top, 10) } }
             }
         }
         .listStyle(.plain)

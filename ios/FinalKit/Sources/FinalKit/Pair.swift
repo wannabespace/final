@@ -164,14 +164,7 @@ public struct SSHDoor: Door {
         defer { conn.close() }
         let ch = try await conn.open("final-knock")
         ch.write(line)
-        var bytes: [UInt8] = []
-        for await o in ch.output {
-            switch o {
-            case let .bytes(b): if bytes.count < 1_000_000 { bytes.append(contentsOf: b) }
-            case .end: ch.close()
-            }
-        }
-        return String(decoding: bytes, as: UTF8.self)
+        return await collect(ch, most: 1_000_000)
     }
 }
 

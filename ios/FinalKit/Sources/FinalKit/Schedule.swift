@@ -24,13 +24,9 @@ public struct Schedule: Equatable, Sendable {
 
 /// The `schedules` record's parts, six a schedule (`parse_schedules`).
 public func parseSchedules(_ parts: [String]) -> [Schedule] {
-    var out: [Schedule] = []
-    var i = 0
-    while i + 6 <= parts.count {
-        out.append(Schedule(when: parts[i], task: parts[i + 1], next: Int64(parts[i + 2]) ?? 0, last: Int64(parts[i + 3]) ?? 0, missed: Int(parts[i + 4]) ?? 0, local: parts[i + 5]))
-        i += 6
+    stride(from: 0, to: parts.count - 5, by: 6).map { i in
+        Schedule(when: parts[i], task: parts[i + 1], next: Int64(parts[i + 2]) ?? 0, last: Int64(parts[i + 3]) ?? 0, missed: Int(parts[i + 4]) ?? 0, local: parts[i + 5])
     }
-    return out
 }
 
 /// A cron expression in words where that is plain, else as written (`cron_words`).

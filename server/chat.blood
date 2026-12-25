@@ -60,11 +60,8 @@ pub fn Meter.line(m: Meter) -> str {
     // The context is known from the first reply on; the rest once a turn ends that used any tokens.
     if m.turns == 0 || m.tokens == 0 { return if m.context > 0 { "context ${count(m.context)}" } else { "" } }
     let parts: Vec<str> = []
-    if m.context > 0 {
-        if m.window > 0 { parts.push("context ${count(m.context)} / ${count(m.window)}") } else { parts.push("context ${count(m.context)}") }
-    }
-    let share: u64 = if m.tokens > 0 { m.cached * 100 / m.tokens } else { 0 }
-    parts.push("${count(m.tokens)} tokens (${share}% cached)")
+    if m.context > 0 { parts.push("context ${count(m.context)}${if m.window > 0 { " / ${count(m.window)}" } else { "" }}") }
+    parts.push("${count(m.tokens)} tokens (${m.cached * 100 / m.tokens}% cached)")
     if m.priced { parts.push(money(m.cost)) }
     parts.push(duration(m.ms))
     std.text.join(parts, " · ")
@@ -82,13 +79,12 @@ priv fn counted(whole: u64, tenth: u64, unit: str) -> str {
 }
 
 /// $0.41, <$0.01 for a sliver.
-pub fn money(cost: f64) -> str {
+priv fn money(cost: f64) -> str {
     let cents = (cost * 100.0 + 0.5).to_u64()
     if cents == 0 && cost > 0.0 { return "<$0.01" }
+    let c = cents % 100
     let s = "$"
-    s.push("${cents / 100}.")
-    if cents % 100 < 10 { s.push("0") }
-    s.push("${cents % 100}")
+    s.push("${cents / 100}.${if c < 10 { "0" } else { "" }}$c")
     s
 }
 
@@ -250,7 +246,7 @@ pub fn Chat.ended(ch: Chat) -> str {
 }
 
 /// Characters of a reply a banner keeps.
-pub const BANNER_MAX: u64 = 120
+priv const BANNER_MAX: u64 = 120
 
 /// The question the last turn's final reply ended asking the person, or "": read once as the
 /// turn ends (`Chat.asking`), kept as the chat folds and sent in its `list` record.
@@ -312,10 +308,10 @@ pub fn list_record(s: Chat) -> str {
 priv fn yes(b: bool) -> str { if b { "yes" } else { "" } }
 
 /// How many fields a `list` record has at least: an older server's has no question (the 27th).
-pub const LIST_FIELDS: u64 = 26
+priv const LIST_FIELDS: u64 = 26
 
 /// Takes a `list` record's fields (`list_line`): the chat as its row shows it, its transcript not here.
-pub fn Chat.take_list(mut s: Chat, p: Vec<str>) {
+priv fn Chat.take_list(mut s: Chat, p: Vec<str>) {
     if p.len() < LIST_FIELDS { return }
     s.cwd = p[0].clone()
     s.name = p[1].clone()
@@ -365,19 +361,10 @@ pub fn contains_folded(text: str, part: str) -> bool { (try std.text.find_fold_f
 
 /// Opens or closes the run of tool calls starting at item `ix`.
 pub fn Chat.toggle_group(mut s: Chat, ix: u64) {
-    for k in 0..s.groups.len() {
-        if s.groups[k] == ix {
-            let _ = s.groups.remove(k) ?? return
-            return
-        }
-    }
-    s.groups.push(ix)
+    if s.groups.contains(ix) { s.groups.retain(|g| g != ix) } else { s.groups.push(ix) }
 }
 
-pub fn Chat.group_open(s: Chat, ix: u64) -> bool {
-    for g in s.groups { if g == ix { return true } }
-    false
-}
+pub fn Chat.group_open(s: Chat, ix: u64) -> bool { s.groups.contains(ix) }
 
 pub fn Chat.new(id: str, cwd: str) -> Chat {
     Chat { id: id.clone(), cwd: cwd.clone() }
@@ -393,7 +380,8 @@ pub fn Chat.message(s: Chat, text: str) -> str {
     "[meter] turn ${s.meter.turns + 1} · $line\n\n$text"
 }
 
-/// Adds another chat's meter to `m`: its turns, tokens, cost and time (not its context).
+/// Adds `o` to `m` (a turn's use, or another chat's meter): its turns, tokens, cost and time,
+/// not its context.
 pub fn Meter.add(mut m: Meter, o: Meter) {
     m.turns += o.turns
     m.tokens += o.tokens
@@ -430,22 +418,13 @@ pub fn Chat.interrupt(mut s: Chat) -> str {
 }
 
 /// One entry of a chat's log: a kind, a tab, then a JSON string.
-pub fn record(kind: str, text: str) -> str {
-    let b = std.bytes.Bytes.new()
-    b.push_str("$kind\t")
-    std.json.push_str(mut b, text)
-    b.to_str() ?? ""
-}
+pub fn record(kind: str, text: str) -> str { "$kind\t${std.json.encode(text)}" }
 
 /// A log entry with several JSON strings, each after a tab. JSON escapes tabs, so they split back.
 pub fn records(kind: str, parts: Vec<str>) -> str {
-    let b = std.bytes.Bytes.new()
-    b.push_str(kind)
-    for p in parts {
-        b.push_str("\t")
-        std.json.push_str(mut b, p)
-    }
-    b.to_str() ?? ""
+    let out = kind.clone()
+    for p in parts { out.push("\t${std.json.encode(p)}") }
+    out
 }
 
 /// The JSON strings of `line`, one per tab-separated field, or none when one is broken.
@@ -457,8 +436,6 @@ pub fn decode_all(line: str) -> Vec<str> {
     out
 }
 
-/// Server side: the chat rebuilt from its saved log (`log_text`), or `.None` when it is not one.
-/// A turn the log leaves running ended with the server that ran it.
 /// The record that ends a turn the log leaves running: it ended with the server that ran it.
 pub fn halted() -> str { record("fail", "The server restarted during this turn. Send a message to go on.") }
 
@@ -516,115 +493,84 @@ pub fn Chat.apply_record(mut s: Chat, line: str) {
 priv fn Chat.apply_one(mut s: Chat, line: str) {
     let f = fields(line, 2)
     if f.len() < 2 { return }
-    if f[0] == "claude" {
-        for e in move parse(f[1]) { s.apply(move e) }
-        return
-    }
-    if f[0] == "stop" {
-        s.stopping = true
-        return
-    }
-    if f[0] == "stopped" {
-        s.items.push(Item { kind: .Notice, text: "Stopped" })
-        s.asks_as = ""
-        s.halt()
-        return
-    }
-    // A fresh start: the agent's session and its context go, the transcript and totals stay.
-    if f[0] == "fresh" {
-        s.items.push(Item { kind: .Notice, text: "Fresh start" })
-        s.session = ""
-        s.meter.context = 0
-        s.renew = true
-        return
-    }
-    if f[0] == "read" {
-        s.unread = false
-        return
-    }
-    if f[0] == "took" {
-        // Older logs give no count: one message.
-        s.take(f[1].parse_u64() ?? 1)
-        return
-    }
-    if f[0] == "at" {
-        s.active = f[1].parse_i64() ?? s.active
-        if s.started == 0 { s.started = s.active }
-        return
-    }
-    let parts = decode_all(f[1])
-    // What a bot keeps in its folder: how many files, how many bytes.
-    if f[0] == "kept" {
-        if parts.len() == 2 {
-            s.kept_files = parts[0].parse_u64() ?? 0
-            s.kept_bytes = parts[1].parse_u64() ?? 0
+    match f[0] {
+        "claude" => { for e in move parse(f[1]) { s.apply(move e) } }
+        "stop" => s.stopping = true,
+        "stopped" => {
+            s.items.push(Item { kind: .Notice, text: "Stopped" })
+            s.asks_as = ""
+            s.halt()
         }
-        return
+        // A fresh start: the agent's session and its context go, the transcript and totals stay.
+        "fresh" => {
+            s.items.push(Item { kind: .Notice, text: "Fresh start" })
+            s.session = ""
+            s.meter.context = 0
+            s.renew = true
+        }
+        "read" => s.unread = false,
+        // Older logs give no count: one message.
+        "took" => s.take(f[1].parse_u64() ?? 1),
+        "at" => {
+            s.active = f[1].parse_i64() ?? s.active
+            if s.started == 0 { s.started = s.active }
+        }
+        _ => s.apply_strings(f[0], decode_all(f[1])),
     }
-    // A bot's folders past its first, the whole list each time: none is a list too.
-    if f[0] == "folders" {
+}
+
+/// A record of JSON strings (`records`): none for one that does not read.
+priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
+    // A bot's folders past its first and its schedules, the whole list each time: none is a list too.
+    if kind == "folders" {
         s.folders = parts
         return
     }
-    // A bot's schedules, the whole list each time: none is a list too.
-    if f[0] == "schedules" {
+    if kind == "schedules" {
         s.schedules = parse_schedules(parts)
         return
     }
-    if f[0] == "missed" && !parts.is_empty() {
-        s.items.push(Item { kind: .Notice, text: "Missed: ${parts[0]}" })
-        return
-    }
     if parts.is_empty() { return }
-    if f[0] == "list" {
-        s.take_list(parts)
-        return
-    }
-    if f[0] == "pick" {
-        s.pick = parts[0].clone()
-        return
-    }
-    if f[0] == "place" {
-        s.cwd = parts[0].clone()
-        return
-    }
-    if f[0] == "archive" {
-        s.archived = parts[0] != "no"
-        // Put away is seen.
-        if s.archived { s.unread = false }
-        return
-    }
-    if f[0] == "name" {
-        s.name = fit_title(parts[0])
-        return
-    }
-    if f[0] == "bot" {
-        s.bot = parts[0].clone()
-        if parts.len() > 1 { s.seed = parts[1].parse_u64() ?? s.seed }
-        return
-    }
-    if f[0] == "parent" {
-        s.parent = parts[0].clone()
-        return
-    }
-    if f[0] == "user" || f[0] == "wake" {
-        if f[0] == "user" {
-            if s.name.is_empty() && !s.items.any(|it| it.kind == Kind.User) { s.name = name_of(parts[0]) }
-            s.items.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()) })
-        } else {
-            // A turn the server started for the agent: chats it started ended (`Server.wake`).
-            s.items.push(Item { kind: .Wake, text: parts[0].clone() })
+    match kind {
+        "kept" => if parts.len() == 2 {
+            s.kept_files = parts[0].parse_u64() ?? 0
+            s.kept_bytes = parts[1].parse_u64() ?? 0
+        },
+        "missed" => s.items.push(Item { kind: .Notice, text: "Missed: ${parts[0]}" }),
+        "list" => s.take_list(parts),
+        "pick" => s.pick = parts[0].clone(),
+        "place" => s.cwd = parts[0].clone(),
+        "archive" => {
+            s.archived = parts[0] != "no"
+            // Put away is seen.
+            if s.archived { s.unread = false }
         }
-        s.busy = true
-        s.waiting = true
-        s.echo = true
-        s.woke = ""
-        s.asks_as = ""
-    } else if f[0] == "queued" {
-        s.queue.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()) })
-        s.busy = true
-    } else if f[0] == "fail" {
-        s.fail(parts[0], if parts.len() > 1 { parts[1] } else { "" })
+        "name" => s.name = fit_title(parts[0]),
+        "bot" => {
+            s.bot = parts[0].clone()
+            if parts.len() > 1 { s.seed = parts[1].parse_u64() ?? s.seed }
+        }
+        "parent" => s.parent = parts[0].clone(),
+        "user" | "wake" => {
+            if kind == "user" {
+                if s.name.is_empty() && !s.items.any(|it| it.kind == Kind.User) { s.name = name_of(parts[0]) }
+                s.items.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()) })
+            } else {
+                // A turn the server started for the agent: chats it started ended (`Server.wake`).
+                s.items.push(Item { kind: .Wake, text: parts[0].clone() })
+            }
+            s.busy = true
+            s.waiting = true
+            s.echo = true
+            s.woke = ""
+            s.asks_as = ""
+        }
+        "queued" => {
+            s.queue.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()) })
+            s.busy = true
+        }
+        "fail" => s.fail(parts[0], if parts.len() > 1 { parts[1] } else { "" }),
+        _ => {}
     }
 }
 
@@ -645,17 +591,7 @@ pub fn Chat.news(s: Chat) -> str {
 }
 
 /// `line` cut at its first `n - 1` tabs; the last field keeps any further tabs.
-pub fn fields(line: str, n: u64) -> Vec<str> {
-    let out: Vec<str> = []
-    let at: u64 = 0
-    while out.len() + 1 < n {
-        let tab = try { line.find_from("\t", at)? } catch { std.NotFound {} => break }
-        out.push(line[at..tab].clone())
-        at = tab + 1
-    }
-    out.push(line[at..line.len()].clone())
-    out
-}
+pub fn fields(line: str, n: u64) -> Vec<str> { std.text.splitn(line, "\t", n) }
 
 /// The title model's name for the first message, else its first clause, cut to fit the chat list.
 pub fn Chat.title(s: Chat) -> str {
@@ -688,7 +624,7 @@ pub fn name_of(text: str) -> str {
 
 /// A name that stops on a word leading into more ("Add a /health endpoint and") stops before it,
 /// with an ellipsis, so it never reads as a phrase cut off.
-pub fn whole_name(name: str) -> str {
+priv fn whole_name(name: str) -> str {
     let words = name.trim().split(" ")
     if words.len() < 3 { return name.clone() }
     let last = std.text.lower(words[words.len() - 1])
@@ -711,7 +647,7 @@ pub fn first_clause(line: str) -> str {
 
 /// A command's exit code and its output, without the notes Claude Code adds: a first line
 /// "Exit code N" and a last line saying the shell's folder was reset.
-pub fn tool_output(raw: str) -> (u64, str) {
+priv fn tool_output(raw: str) -> (u64, str) {
     let text = raw.clone()
     let exit: u64 = 0
     if text.starts_with("Exit code ") {
@@ -727,7 +663,7 @@ pub fn tool_output(raw: str) -> (u64, str) {
 }
 
 /// Bytes of a title shown in the chat list.
-pub const TITLE_MAX: u64 = 120
+priv const TITLE_MAX: u64 = 120
 
 /// A model the list offers: its series (what a pick keeps: "" is Claude Code's default, "opus"
 /// follows each new Opus, a full id stays at its version), the version it runs now ("Opus 5.5"),
@@ -757,10 +693,11 @@ pub const MODEL_FIELDS: u64 = 5
 pub fn level_label(level: str) -> str {
     if level.is_empty() { return "Default" }
     if level == "xhigh" { return "Extra High" }
-    let out = std.text.upper(level[0..1])
-    out.push(level[1..level.len()])
-    out
+    capital(level)
 }
+
+/// `w` with its first letter upper case.
+priv fn capital(w: str) -> str { "${std.text.upper(w[0..1])}${w[1..w.len()]}" }
 
 /// A model's name as the composer shows it: a series or full id reads as its family and
 /// version (claude-opus-5-5 is Opus 5.5, opus is Opus).
@@ -773,16 +710,10 @@ pub fn model_label(pick: str) -> str {
 priv fn series_label(m: str) -> str {
     if m.is_empty() { return "Default model" }
     if agent_of(m) != Agent.Claude { return model_of(m) }
-    if !m.starts_with("claude-") {
-        let out = std.text.upper(m[0..1])
-        out.push(m[1..m.len()])
-        return out
-    }
-    let rest = m[7..m.len()].clone()
-    let parts = rest.split("-")
-    if parts.is_empty() || parts[0].is_empty() { return m.clone() }
-    let out = std.text.upper(parts[0][0..1])
-    out.push(parts[0][1..parts[0].len()])
+    if !m.starts_with("claude-") { return capital(m) }
+    let parts = m[7..m.len()].clone().split("-")
+    if parts[0].is_empty() { return m.clone() }
+    let out = capital(parts[0])
     let version: Vec<str> = []
     for k in 1..parts.len() { if parts[k].len() <= 2 { version.push(parts[k].clone()) } }
     if !version.is_empty() { out.push(" ${std.text.join(version, ".")}") }
@@ -791,7 +722,7 @@ priv fn series_label(m: str) -> str {
 
 /// The worktree branch a chat runs in, or "" for the folder itself.
 pub fn Chat.branch(s: Chat) -> str {
-    let at = try { s.cwd.find(WORKTREES)? } catch { std.NotFound {} => return "" }
+    let at = s.cwd.find(WORKTREES) ?? return ""
     s.cwd[at + WORKTREES.len()..s.cwd.len()].clone()
 }
 
@@ -810,26 +741,16 @@ pub fn Chat.toggle(mut s: Chat, ix: u64) {
     if ix < s.items.len() { s.items[ix].open = !s.items[ix].open }
 }
 
-/// Adds streamed `text` to the open block of `kind` at the end, or starts one.
-priv fn Chat.stream(mut s: Chat, kind: Kind, text: str) {
+/// Adds streamed `text` to the open block of `kind` at the end, or starts one; `whole` closes
+/// it with all of its text.
+priv fn Chat.stream(mut s: Chat, kind: Kind, text: str, whole: bool = false) {
     s.waiting = false
     let last = s.items.len()
     if last > 0 && s.items[last - 1].kind == kind && !s.items[last - 1].done {
-        s.items[last - 1].text.push(text)
+        if whole { s.items[last - 1].text = text.clone() } else { s.items[last - 1].text.push(text) }
+        s.items[last - 1].done = whole
     } else {
-        s.items.push(Item { kind, text: text.clone() })
-    }
-}
-
-/// Closes the open block of `kind` at the end with its whole `text`, or adds it whole.
-priv fn Chat.close(mut s: Chat, kind: Kind, text: str) {
-    s.waiting = false
-    let last = s.items.len()
-    if last > 0 && s.items[last - 1].kind == kind && !s.items[last - 1].done {
-        s.items[last - 1].text = text.clone()
-        s.items[last - 1].done = true
-    } else {
-        s.items.push(Item { kind, text: text.clone(), done: true })
+        s.items.push(Item { kind, text: text.clone(), done: whole })
     }
 }
 
@@ -885,13 +806,13 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             s.items.push(Item { kind: .Thinking })
         }
         Event.ThinkDelta { text } => s.stream(Kind.Thinking, text),
-        Event.Thought { text } => s.close(Kind.Thinking, text),
+        Event.Thought { text } => s.stream(Kind.Thinking, text, true),
         Event.TextStart => {
             s.waiting = false
             s.items.push(Item { kind: .Assistant })
         }
         Event.TextDelta { text } => s.stream(Kind.Assistant, text),
-        Event.Text { text } => s.close(Kind.Assistant, text),
+        Event.Text { text } => s.stream(Kind.Assistant, text, true),
         Event.ToolStart { id } => {
             s.waiting = false
             s.items.push(Item { kind: .Tool, id })
@@ -919,24 +840,19 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
         }
         Event.Ended { summary } => if !s.busy { s.woke = summary },
         Event.ToolResult { id, output, failed, at } => {
+            let i = s.find_tool(id)
+            if i == s.items.len() { return }
             let (exit, said) = tool_output(output)
             let (text, tints) = term_text(said)
-            let i = s.items.len()
-            while i > 0 {
-                i -= 1
-                if s.items[i].kind == Kind.Tool && s.items[i].id == id {
-                    s.items[i].output = text
-                    s.items[i].tints = tints
-                    s.items[i].done = true
-                    s.items[i].exit = exit
-                    // A command that ran and exited non-zero, or that the person stopped, is
-                    // not the tool failing.
-                    s.items[i].failed = failed && exit == 0 && !s.stopping
-                    // How long it ran is the log's to say (the agent's own time, else its lines'), never the window's clock.
-                    if s.items[i].ms == 0 && s.items[i].at > 0 && at >= s.items[i].at { s.items[i].ms = (at - s.items[i].at).to_u64() }
-                    return
-                }
-            }
+            s.items[i].output = text
+            s.items[i].tints = tints
+            s.items[i].done = true
+            s.items[i].exit = exit
+            // A command that ran and exited non-zero, or that the person stopped, is
+            // not the tool failing.
+            s.items[i].failed = failed && exit == 0 && !s.stopping
+            // How long it ran is the log's to say (the agent's own time, else its lines'), never the window's clock.
+            if s.items[i].ms == 0 && s.items[i].at > 0 && at >= s.items[i].at { s.items[i].ms = (at - s.items[i].at).to_u64() }
         }
         Event.Context { tokens } => {
             if s.meter.base == 0 {
@@ -946,14 +862,7 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             s.meter.context = tokens
         }
         Event.Done { cost, ms, tokens, cached, window, failed, detail } => {
-            s.meter.turns += 1
-            if cost >= 0.0 {
-                s.meter.cost += cost
-                s.meter.priced = true
-            }
-            s.meter.ms += ms
-            s.meter.tokens += tokens
-            s.meter.cached += cached
+            s.meter.add(Meter { turns: 1, cost, priced: cost >= 0.0, ms, tokens, cached })
             if window > 0 { s.meter.window = window }
             if s.stopping {
                 s.items.push(Item { kind: .Notice, text: if ms < 1000 { "Stopped" } else { "Stopped after ${duration(ms)}" } })
@@ -966,12 +875,9 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
                 s.items.push(Item { kind: .Notice, text: "Worked for ${duration(ms)}" })
             }
             s.asks_as = s.asking()
+            s.halt()
             // A message Claude Code has not taken in yet runs as the next turn.
             s.busy = !s.queue.is_empty()
-            s.waiting = false
-            s.stopping = false
-            s.worked = false
-            s.echo = false
             s.save = true
         }
         Event.Lost => s.session = "",

@@ -39,12 +39,12 @@ public enum KeyStore {
 /// Machines' keys as this device first trusted them.
 public struct KnownHosts: HostKeys {
     public init() {}
-    public func known(_ host: String) -> String? { (UserDefaults.standard.dictionary(forKey: "knownHosts") as? [String: String])?[host] }
-    public static func trust(_ host: String, _ key: String) {
-        var all = (UserDefaults.standard.dictionary(forKey: "knownHosts") as? [String: String]) ?? [:]
-        all[host] = key
-        UserDefaults.standard.set(all, forKey: "knownHosts")
+    static var all: [String: String] {
+        get { (UserDefaults.standard.dictionary(forKey: "knownHosts") as? [String: String]) ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "knownHosts") }
     }
+    public func known(_ host: String) -> String? { Self.all[host] }
+    public static func trust(_ host: String, _ key: String) { all[host] = key }
 }
 
 /// What the app keeps on the device: the machines used before, the projects opened on each, the
@@ -85,10 +85,7 @@ public enum Kept {
     /// (a new key) is asked about once, not refused for good.
     public static func forget(_ address: String) {
         machines.removeAll { $0.address == address }
-        let id = Machine(address: address, provider: .ssh).remote.hostID
-        var all = (UserDefaults.standard.dictionary(forKey: "knownHosts") as? [String: String]) ?? [:]
-        all[id] = nil
-        UserDefaults.standard.set(all, forKey: "knownHosts")
+        KnownHosts.all[Machine(address: address, provider: .ssh).remote.hostID] = nil
     }
 
     /// The last four model picks, newest first.

@@ -34,10 +34,6 @@ extension Agent {
 }
 
 extension Script {
-    /// Says `gone` when folder `$1` is not there (the Mac learns it from `TIDY_SCRIPT`'s scan,
-    /// which the phone does not run).
-    public static let gone = #"[ -d "$1" ] || echo gone"#
-
     /// Says `gone\t<folder>` for each of the folders given that is not there: the worktrees of
     /// the rows in view, all in one call, so a row says Removed with no check of its own.
     public static let goneAll = #"for d in "$@"; do [ -d "$d" ] || printf 'gone\t%s\n' "$d"; done; exit 0"#
@@ -45,12 +41,7 @@ extension Script {
 
 /// The folders `Script.goneAll` said are gone, of those it was asked about.
 public func goneOf(_ out: String, _ asked: [String]) -> Set<String> {
-    var out2: Set<String> = []
-    for l in out.components(separatedBy: "\n") where l.hasPrefix("gone\t") {
-        let p = String(l.dropFirst(5))
-        if asked.contains(p) { out2.insert(p) }
-    }
-    return out2
+    Set(out.components(separatedBy: "\n").filter { $0.hasPrefix("gone\t") }.map { String($0.dropFirst(5)) }).intersection(asked)
 }
 
 extension Chat {

@@ -6,20 +6,6 @@ namespace final
 @derive(Eq, Show)
 pub struct SheetRow { mark: Mark = Mark.Same, text: str, num: u64 = 0, head: bool = false }
 
-/// The rows of `files`, at most `FENCE_ROWS`, each file's lines after its name when it has one (a
-/// rename's as "old → new").
-priv fn sheet_rows(files: Vec<FileDiff>) -> Vec<SheetRow> {
-    let out: Vec<SheetRow> = []
-    for f in files {
-        if !f.path.is_empty() { out.push(SheetRow { text: if f.from.is_empty() { f.path.clone() } else { "${f.from} → ${f.path}" }, head: true }) }
-        for l in f.lines {
-            if out.len() >= FENCE_ROWS { return out }
-            out.push(SheetRow { mark: l.mark, text: l.text.clone(), num: if l.mark == Mark.Removed { l.old } else if l.mark == Mark.Hunk || l.mark == Mark.Note { 0 } else { l.new } })
-        }
-    }
-    out
-}
-
 /// Whether row `r` shows in the layer under the text (a file's name, a hunk's header, git's
 /// note) and is a blank line in the text itself, so it parts the lines without being copied.
 pub fn SheetRow.aside(r: SheetRow) -> bool { r.head || r.mark == Mark.Hunk || r.mark == Mark.Note }
@@ -33,17 +19,6 @@ pub fn sheet_text(rows: Vec<SheetRow>) -> str {
         if !rows[i].aside() { text.push(rows[i].text.replace("\t", "    ")) }
     }
     text
-}
-
-/// The digits of a sheet's widest number, and its gutter's width in `font` (the bar, the numbers,
-/// room on both sides).
-priv fn sheet_gutter<Msg>(mut v: ui.View<Msg>, rows: Vec<SheetRow>, font: ui.Font) -> (u64, f32) {
-    let top: u64 = 0
-    for r in rows { top = std.num.max(top, r.num) }
-    let digits = if top == 0 { 0 } else { "$top".len() }
-    let zeros = ""
-    for _ in 0..digits { zeros.push("0") }
-    (digits, 12.0 + v.measure_text(zeros, font) + 12.0)
 }
 
 /// The layer under a sheet's text: each row's tint flush
@@ -62,12 +37,10 @@ priv fn sheet_tints<Msg>(mut v: ui.View<Msg>, rows: Vec<SheetRow>, digits: u64, 
         for i in 0..rows.len() {
             let r = rows[i]
             let at = if r.aside() || r.num == 0 { "" } else { "${r.num}" }
-            let pad = ""
-            for _ in at.len()..digits { pad.push(" ") }
             let lit = !r.head && (r.mark == Mark.Added || r.mark == Mark.Removed)
             v.row_ix(i, ui.Box { style: if !lit { ui.StyleId.none() } else if r.mark == Mark.Added { added } else { removed }, w: .Fill }) { mut v =>
                 v.rect("bar", ui.Box { style: if !lit { ui.StyleId.none() } else if r.mark == Mark.Added { gain } else { loss }, w: .Fixed { pt: CELL * 2.0 }, h: .Fill })
-                v.text_box("n", "${pad}${at}", .Fixed { pt: gutter - CELL * 2.0 }, .Hug, num)
+                v.text_box("n", "${std.text.repeat(" ", digits - at.len())}${at}", .Fixed { pt: gutter - CELL * 2.0 }, .Hug, num)
                 if r.head { v.text("t", r.text, head) } else if r.aside() { v.text("t", r.text, hunk) }
             }
         }
@@ -80,20 +53,17 @@ pub fn diff_sheet<Msg>(mut v: ui.View<Msg>, rows: Vec<SheetRow>, k: Inks, size: 
     let lines = lay(mut v, [Span { text: sheet_text(rows) }], k, 1000000000.0)
     let full: f32 = 0.0
     for l in lines { full = std.f32.max(full, line_width(mut v, l, k)) }
-    let (digits, gutter) = sheet_gutter(mut v, rows, ui.Font.sized(size, MONO))
+    // The gutter holds the bar and the widest number, with room on both sides.
+    let top: u64 = 0
+    for r in rows { top = std.num.max(top, r.num) }
+    let digits = if top == 0 { 0 } else { "$top".len() }
+    let gutter = 12.0 + v.measure_text(std.text.repeat("0", digits), ui.Font.sized(size, MONO)) + 12.0
     let (x, most) = pan_of(pans, key, full, room - gutter - SHEET_PAD)
-    let clip = v.style(ui.Style { clip_children: true })
     let got = ""
     v.stack("sheet", ui.Box { w: .Fill }) { mut v =>
         sheet_tints(mut v, rows, digits, gutter, size, t)
         v.row("code", ui.Box { w: .Fill, pad: ui.Insets { left: gutter, right: SHEET_PAD } }) { mut v =>
-            v.stack("pan", ui.Box { style: clip, w: .Fill }) { mut v =>
-                // Anchored to the end of a row `x` short of it, the text starts `x` left of the view.
-                v.row("lines", ui.Box { w: .Fixed { pt: full + 4.0 - x }, justify: .End }) { mut v =>
-                    v.col("at", ui.Box { w: .Fixed { pt: full + 4.0 } }) { mut v => got = flow_lines(mut v, "text", lines, k, cut, mark, open) }
-                }
-                pan_edges(mut v, x, most, t)
-            }
+            pan_box(mut v, x, most, full, t) { mut v => got = flow_lines(mut v, "text", lines, k, cut, mark, open) }
         }
     }
     (got, most)
@@ -103,13 +73,22 @@ pub fn diff_sheet<Msg>(mut v: ui.View<Msg>, rows: Vec<SheetRow>, k: Inks, size: 
 pub const SHEET_PAD: f32 = 14.0
 
 /// The rows a code fence draws as a diff: a `diff` or `patch` fence's, or one with no language
-/// that is surely a unified diff; none for any other, or for one that changes no line.
+/// that is surely a unified diff; none for any other, or for one that changes no line. At most
+/// `FENCE_ROWS`, each file's lines after its name when it has one (a rename's as "old → new").
 pub fn fence_rows(lang: str, text: str) -> Vec<SheetRow> {
     if !(lang == "diff" || lang == "patch" || (lang.is_empty() && is_unified_diff(text))) { return [] }
     let files = parse_patch(text)
     if !files.any(|f| f.lines.any(|l| l.mark == Mark.Added || l.mark == Mark.Removed)) { return [] }
-    sheet_rows(files)
+    let out: Vec<SheetRow> = []
+    for f in files {
+        if !f.path.is_empty() { out.push(SheetRow { text: if f.from.is_empty() { f.path.clone() } else { "${f.from} → ${f.path}" }, head: true }) }
+        for l in f.lines {
+            if out.len() >= FENCE_ROWS { return out }
+            out.push(SheetRow { mark: l.mark, text: l.text.clone(), num: if l.mark == Mark.Removed { l.old } else if l.mark == Mark.Hunk || l.mark == Mark.Note { 0 } else { l.new } })
+        }
+    }
+    out
 }
 
 /// The most rows a fence draws as a diff; past them the rest is not drawn.
-pub const FENCE_ROWS: u64 = 4000
+priv const FENCE_ROWS: u64 = 4000

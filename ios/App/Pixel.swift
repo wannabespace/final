@@ -97,27 +97,12 @@ struct Picked: View {
 /// Final's own marks (pixel.blood), 1 cell = 1 point at scale 1.
 enum Glyph {
 
-    /// The bitmap for an SF Symbol's name the app draws itself, or nil where the symbol stays.
-    static func of(_ symbol: String) -> String? {
-        switch symbol {
-        case "chevron.right": right
-        case "chevron.left": left
-        case "chevron.down": open
-        case "chevron.up": close
-        case "chevron.up.chevron.down": updown
-        case "checkmark": check
-        case "xmark": x
-        case "arrow.up": up
-        case "arrow.down": down
-        case "stop.fill": stop
-        case "plus": plus
-        case "asterisk": claude
-        case "curlybraces": codex
-        case "atom": antigravity
-        case "bolt": grok
-        default: nil
-        }
-    }
+    /// The bitmap for each SF Symbol's name the app draws itself; the others stay symbols.
+    static let of: [String: String] = [
+        "chevron.right": right, "chevron.left": left, "chevron.down": open, "chevron.up": close,
+        "chevron.up.chevron.down": updown, "checkmark": check, "xmark": x, "arrow.up": up, "arrow.down": down,
+        "stop.fill": stop, "plus": plus, "asterisk": claude, "curlybraces": codex, "atom": antigravity, "bolt": grok,
+    ]
 
     static func size(_ bits: String) -> (Int, Int) {
         let rows = bits.split(separator: "|")
@@ -141,7 +126,7 @@ struct Mark: View {
     var side: CGFloat? = nil
 
     var body: some View {
-        if let bits = Glyph.of(symbol) {
+        if let bits = Glyph.of[symbol] {
             BitmapView(bits: bits, ink: ink, scale: scale, side: side).accessibilityHidden(true)
         } else {
             Image(systemName: symbol).font(.system(size: 13 * scale, weight: .medium)).foregroundStyle(ink)

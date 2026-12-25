@@ -115,7 +115,8 @@ struct Composer: View {
             .glassEffect(.regular, in: Notched(step: 2))
             .padding(.horizontal, 8)
             .padding(.bottom, centered ? 0 : 6)
-        }        .onAppear {
+        }
+        .onAppear {
             guard !loaded else { return }
             draft = Kept.draft(key)
             loaded = true
@@ -186,7 +187,7 @@ struct Composer: View {
         draft.text = rest
         let arg = t.arg.trimmingCharacters(in: .whitespaces)
         switch r.name {
-        case "model" where !r.pick.isEmpty: choose(r.pick)
+        case "model" where !r.pick.isEmpty: model.choose(r.pick, for: id, in: project)
         case "model": sheet = .models
         case "rename" where !arg.isEmpty: project.rename(id, arg)
         case "stop": project.interrupt(id)
@@ -195,12 +196,6 @@ struct Composer: View {
         case "attach": picking = true
         default: command(r)
         }
-    }
-
-    /// Picks a model as the model list does.
-    private func choose(_ p: String) {
-        if chat?.items.isEmpty == false { project.pick(id, p) } else { model.picks[key] = p }
-        Kept.use(p)
     }
 
     /// Up: the message sent before the one shown (from an empty draft, the last); Down: the one
@@ -344,10 +339,6 @@ struct SendStop: View {
     }
 }
 
-struct PressDown: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { configuration.label.offset(y: configuration.isPressed ? 1 : 0) }
-}
-
 /// Messages sent while the agent works, until it takes them in at its next step, as the Mac's
 /// queue card: "Next", then "Then", and Interrupt, which stops the turn so it reads them at once.
 struct Queue: View {
@@ -396,19 +387,19 @@ struct SlashList: View {
     }
 
     private var list: some View {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { k, r in
-                    if !r.section.isEmpty, k == 0 || rows[k - 1].section != r.section {
-                        SectionLabel(text: r.section, rule: false).padding(.horizontal, 12).padding(.top, k == 0 ? 8 : 4)
-                    }
-                    Button { take(r) } label: { Row(symbol: r.symbol, title: "/" + r.name, detail: r.words) }
-                        .buttonStyle(RowStyle())
-                        .accessibilityLabel("/\(r.name), \(r.words)")
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { k, r in
+                if !r.section.isEmpty, k == 0 || rows[k - 1].section != r.section {
+                    SectionLabel(text: r.section, rule: false).padding(.horizontal, 12).padding(.top, k == 0 ? 8 : 4)
                 }
-                if !note.isEmpty {
-                    Text(note).font(Face.micro).foregroundStyle(Ink.muted).padding(.horizontal, 12).padding(.vertical, 8)
-                }
+                Button { take(r) } label: { Row(symbol: r.symbol, title: "/" + r.name, detail: r.words) }
+                    .buttonStyle(RowStyle())
+                    .accessibilityLabel("/\(r.name), \(r.words)")
             }
+            if !note.isEmpty {
+                Text(note).font(Face.micro).foregroundStyle(Ink.muted).padding(.horizontal, 12).padding(.vertical, 8)
+            }
+        }
     }
 }
 

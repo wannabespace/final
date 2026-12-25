@@ -73,15 +73,6 @@ struct MachinesView: View {
 
 extension Provider: @retroactive Identifiable { public var id: String { rawValue } }
 
-/// A pressed row fills with `selected` at once; rows are notched into the paper under them.
-struct RowStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(Notched().fill(configuration.isPressed ? Ink.pressed : Color.clear))
-            .contentShape(Rectangle())
-    }
-}
-
 struct MachineRow: View {
     var kept: Kept.Machine
     var machine: Machine?
@@ -144,18 +135,18 @@ struct AddMachine: View {
         let typed = Typed(text)
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 8) {
-                    Mark(symbol: provider.symbol, ink: Ink.muted, side: 20)
-                    TextField(provider.placeholder, text: $text, prompt: Text(provider == .ssh ? "user@host, host:port or an ssh command" : "user@device or user@device.tailnet.ts.net").foregroundStyle(Ink.muted))
-                        .font(Face.row).foregroundStyle(Ink.fg)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        .focused($focused)
-                        .submitLabel(.go)
-                        .onSubmit(take)
+                Card {
+                    HStack(spacing: 8) {
+                        Mark(symbol: provider.symbol, ink: Ink.muted, side: 20)
+                        TextField(provider.placeholder, text: $text, prompt: Text(provider == .ssh ? "user@host, host:port or an ssh command" : "user@device or user@device.tailnet.ts.net").foregroundStyle(Ink.muted))
+                            .font(Face.row).foregroundStyle(Ink.fg)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                            .focused($focused)
+                            .submitLabel(.go)
+                            .onSubmit(take)
+                    }
+                    .padding(.horizontal, 12).frame(height: 44)
                 }
-                .padding(.horizontal, 12).frame(height: 44)
-                .background(Ink.input)
-                .overlay(Rectangle().strokeBorder(Ink.hairline, lineWidth: CELL))
                 if !typed.hint.isEmpty { AlertCard(kind: .info, title: typed.hint) }
                 if let r = Remote(address: typed.place) {
                     Text("Connects to \(r.bare) port \(r.port) as \(r.user.isEmpty ? "root" : r.user)\(r.path.isEmpty ? "" : ", in \(r.path)").")
@@ -210,44 +201,18 @@ struct KeyLine: View {
 struct DeviceKeySheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Final made this key on this iPhone and keeps it in the Keychain; it never leaves the device. A machine lets this iPhone in once its public half is a line of ~/.ssh/authorized_keys there.")
-                    .font(Face.line).foregroundStyle(Ink.muted)
-                KeyLine()
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("On the machine:").font(Face.line).foregroundStyle(Ink.muted)
-                    Text("echo '<the key>' >> ~/.ssh/authorized_keys").font(Face.command).foregroundStyle(Ink.fg).textSelection(.enabled)
-                }
-                Spacer()
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Final made this key on this iPhone and keeps it in the Keychain; it never leaves the device. A machine lets this iPhone in once its public half is a line of ~/.ssh/authorized_keys there.")
+                .font(Face.line).foregroundStyle(Ink.muted)
+            KeyLine()
+            VStack(alignment: .leading, spacing: 4) {
+                Text("On the machine:").font(Face.line).foregroundStyle(Ink.muted)
+                Text("echo '<the key>' >> ~/.ssh/authorized_keys").font(Face.command).foregroundStyle(Ink.fg).textSelection(.enabled)
             }
-            .padding(Space.column)
-            .sheetPage("This iPhone's Key") { dismiss() }
+            Spacer()
         }
-        .presentationDetents([.medium])
-    }
-}
-
-/// A copy button that answers with a check where the tap was, held for a moment.
-struct CopyButton: View {
-    var text: String
-    var label = "Copy"
-    @State private var copied = false
-    var body: some View {
-        Button {
-            UIPasteboard.general.string = text
-            copied = true
-            Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
-        } label: {
-            Group {
-                if copied { Mark(symbol: "checkmark", ink: Ink.fg) } else { Image(systemName: "doc.on.doc").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.muted) }
-            }
-            .frame(width: 28, height: 28)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(ChipStyle())
-        .accessibilityLabel(copied ? "Copied" : label)
-        .sensoryFeedback(.success, trigger: copied) { _, now in now }
+        .padding(Space.column)
+        .sheetPage("This iPhone's Key", detents: [.medium]) { dismiss() }
     }
 }
 

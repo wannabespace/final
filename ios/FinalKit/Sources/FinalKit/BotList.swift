@@ -16,6 +16,53 @@ public func botOpening(_ bot: Chat, machine: String, notes: String) -> String {
     return "I'm \(name), and I work in \(folderName(bot.cwd)) on \(machine). Give me a task and I'll start agents on it and come back with what they did; I can also run it on a schedule. I keep notes in my own folder\(kept)."
 }
 
+// MARK: Bots (bots.blood's `bot_state`, server/agent.blood's `kid_state` and `kid_last`)
+
+/// A bot's state at a glance.
+public enum BotState: Sendable, Equatable { case new, idle, working, waiting, needsYou, failed }
+
+public extension Chat {
+    var isBot: Bool { !bot.isEmpty }
+
+    /// A started chat's state: working, done, failed, stopped, or new.
+    var kidState: String {
+        if busy { return "working" }
+        if count == 0 { return "new" }
+        switch endMark {
+        case "error": return "failed"
+        case "stopped": return "stopped"
+        default: return "done"
+        }
+    }
+
+    /// What it does now (its running command, else the end of what it says) or, once its turn
+    /// is over, the start of its last reply or its error; one line.
+    var kidLast: String {
+        for it in items.reversed() {
+            if it.kind == .user || it.kind == .wake { break }
+            let text = it.kind == .tool ? (it.text.isEmpty ? it.detail : it.text) : it.kind == .assistant || it.kind == .error ? it.text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            if text.isEmpty { continue }
+            let lines = text.components(separatedBy: "\n")
+            let line = (busy ? lines.last! : lines.first!).trimmingCharacters(in: .whitespaces)
+            return line.count <= 200 ? line : String(line.prefix(200)) + "…"
+        }
+        return ""
+    }
+}
+
+/// A bot's state in words, as its row and header say it.
+public func botWords(_ st: BotState, _ working: Int) -> String {
+    let agents = working == 1 ? "agent" : "agents"
+    switch st {
+    case .new: return "New"
+    case .working: return working > 0 ? "Working · \(working) \(agents)" : "Working"
+    case .waiting: return "Waiting on \(working) \(agents)"
+    case .needsYou: return "Needs you"
+    case .failed: return "Failed"
+    case .idle: return "Idle"
+    }
+}
+
 public extension Project {
     /// What bot `id` started, as its agents list has it (`App.kids_now`): the chats at work in the
     /// order they started, then those that ended unseen, then the rest, each run newest first.
@@ -104,8 +151,7 @@ extension Project {
             return
         }
         if list[0] != chats[i].cwd && chats[i].busy { return }
-        outbox.append(records("folders\t\(id)", list) + "\n")
-        flush()
+        say(records("folders\t\(id)", list))
     }
 
     /// Removes bot `id`'s schedule `n` (0 the first), as its list's button does; the server
@@ -113,7 +159,6 @@ extension Project {
     public func unschedule(_ id: String, _ n: Int) {
         guard let c = chat(id), c.isBot, n >= 0, n < c.schedules.count else { return }
         refused[id] = nil
-        outbox.append("unschedule\t\(id)\t\(n + 1)\n")
-        flush()
+        say("unschedule\t\(id)\t\(n + 1)")
     }
 }

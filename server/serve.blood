@@ -1,0 +1,241 @@
+namespace final
+
+// `final --serve`: the server's process, its socket and its loop, the copies of its database
+// while it runs, and how a window starts one.
+
+/// The server's socket, in `~/.final`.
+pub fn socket_path(home: str) -> str { "$home/.final/server.sock" }
+
+/// How long the server stays with no window, no running turn and no Claude Code.
+priv const ALONE_WAIT: i64 = 600000000000
+
+/// When the executable was built (its modification time in seconds), or 0 when unknown. A
+/// window built later than its server replaces it.
+pub fn build_id() -> u64 needs { std.sys.Host } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return 0 }
+    let st = try { std.sys.Fs.lstat(exe)? } catch { std.sys.IoError { .. } => return 0 }
+    (st.modified.ns / 1000000000).to_u64()
+}
+
+/// A copy of the database being checked by another process (`check_main`).
+priv struct Checking { child: std.sys.PipeChild, part: str, out: std.bytes.Bytes }
+
+/// Copies the database and has the copy checked whole, as the server starts and once a day
+/// while it runs, when no turn does; takes in the checks that ended. A copy that fails is
+/// followed by a check of the database itself, and one of that which fails restores it
+/// (`restore`): the server then goes, so the windows join the one that loads it.
+priv fn Server.back_up(mut s: Server, mut checks: Vec<Checking>) needs { std.sys.Host } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let now = std.time.wall_ns()
+    if checks.is_empty() && now - s.backed >= BACKUP_EVERY && !s.chats.any(|ch| ch.busy) {
+        s.backed = now
+        let part = backup_begin(home)
+        let started = !part.is_empty() && try {
+            let me = std.sys.Process.self_path()?
+            let cmd = std.sys.command(me)
+            std.sys.arg(mut cmd, "--check")
+            std.sys.arg(mut cmd, part)
+            checks.push(Checking { child: std.sys.spawn_stdin(cmd)?, part: part.clone(), out: std.bytes.Bytes.new() })
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !started && !part.is_empty() { backup_end(home, part, false) }
+    }
+    let i: u64 = 0
+    while i < checks.len() {
+        let done = try { poll(mut checks[i].child, mut checks[i].out)? == .Some(0) } catch { std.sys.IoError { .. } => true }
+        if !done { i += 1; continue }
+        let q = checks.remove(i) ?? return
+        let Checking { child, part, out } = move q
+        child.abort()
+        let said = (out.to_str() ?? "").trim()
+        backup_end(home, part, said == "ok")
+        if said == "ok" { continue }
+        std.sys.Stdio.eprintln("final: a copy of the store failed its check (${said})")
+        let why = store_sound(home)
+        if why.is_empty() { continue }
+        s.note = restore(home, why)
+        s.keep_state("note", s.note)
+        s.quit = true
+    }
+}
+
+/// Accepts every waiting window.
+priv fn accept_all(listener: i32, mut s: Server) needs { std.sys.Net, std.os.Libc } {
+    loop {
+        let l = std.os.from_raw(listener)
+        let next: Option<std.os.Fd> = try { .Some(std.os.unix_accept(l)?) } catch { std.os.Errno { .. } => .None }
+        let _ = std.os.into_raw(move l)
+        let .Some(fd) = move next else { break }
+        let blocking = try { std.sys.Net.set_nonblocking(fd, true)?; false } catch { std.sys.IoError { .. } => true }
+        roomy(fd)
+        let raw = std.os.into_raw(move fd)
+        if blocking { close_fd(raw) } else { s.clients.push(Client { fd: raw }) }
+    }
+}
+
+/// Reads and handles what every window sent, then writes what each is owed and drops the
+/// windows that closed.
+priv fn serve_clients(mut s: Server) needs { std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
+    for k in 0..s.clients.len() {
+        if recv(s.clients[k].fd, mut s.clients[k].inbox) is .Gone { s.clients[k].gone = true }
+        for line in take_lines(mut s.clients[k].inbox) { s.handle(k, line) }
+    }
+    let k: u64 = 0
+    while k < s.clients.len() {
+        if !flush(s.clients[k].fd, mut s.clients[k].outbox) { s.clients[k].gone = true }
+        if !s.clients[k].gone { k += 1; continue }
+        close_fd(s.clients[k].fd)
+        let _ = s.clients.remove(k) ?? return
+    }
+}
+
+/// Writes the script every command runs through (see `MARK`), and the folder it notes groups in.
+priv fn write_mark(home: str) needs { std.sys.Host } {
+    let path = mark_path(home)
+    let ok = try {
+        std.sys.Fs.make_dir_all("$home/.final/procs")?
+        std.sys.write_text(path, MARK)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ok { return }
+    let cmd = std.sys.command("/bin/chmod")
+    std.sys.arg(mut cmd, "755")
+    std.sys.arg(mut cmd, path)
+    let _ = try { std.sys.run_bytes(cmd, 0)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Links `~/.local/bin/final` to this executable, so every agent can call `final recall`.
+/// A real file already there is left alone.
+priv fn install_cli(home: str) needs { std.sys.Host } {
+    let me = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return }
+    let link = cli_path(home)
+    let taken = try { std.sys.Fs.lstat(link)?.kind != std.sys.FileKind.Symlink } catch { std.sys.IoError { .. } => false }
+    if taken { return }
+    let _ = try { std.sys.Fs.make_dir_all("$home/.local/bin")?; true } catch { std.sys.IoError { .. } => false }
+    let cmd = std.sys.command("/bin/ln")
+    std.sys.arg(mut cmd, "-sfn")
+    std.sys.arg(mut cmd, me)
+    std.sys.arg(mut cmd, link)
+    let _ = try { std.sys.run_bytes(cmd, 0)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// `final --serve`: runs every chat's Claude Code, so chats go on after their window closes,
+/// and replays each chat to the windows that open on its folder. Exits at once when another
+/// server already answers.
+pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
+    std.sys.Process.ignore_sigpipe()
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = socket_path(home)
+    try { std.sys.Fs.make_dir_all("$home/.final")? } catch { std.sys.IoError { .. } => return }
+    write_mark(home)
+    install_cli(home)
+    let probe: Option<std.os.Fd> = try { .Some(std.os.unix_connect(path)?) } catch { std.os.Errno { .. } => .None }
+    if move probe is .Some(fd) {
+        close_fd(std.os.into_raw(move fd))
+        return
+    }
+    std.os.unlink_quiet(path)
+    let l = try { std.os.unix_listen(path, 16)? } catch { std.os.Errno { .. } => return }
+    let blocking = try { std.sys.Net.set_nonblocking(l, true)?; false } catch { std.sys.IoError { .. } => true }
+    if blocking {
+        close_fd(std.os.into_raw(move l))
+        return
+    }
+    let listener = std.os.into_raw(move l)
+    // Nothing of an agent runs yet: what only grew while one did is cut back.
+    prune_procs(all_procs(home))
+    drop_profiles(home)
+    let s = Server { build: build_id() }
+    s.load()
+    let checks = Vec.new_linear<Checking>()
+    // A window waiting already is answered before the agents are asked for their models.
+    accept_all(listener, mut s)
+    serve_clients(mut s)
+    let procs = Vec.new_linear<Proc>()
+    let asking = ask_models(home)
+    let asked = std.time.wall_ns()
+    let running = true
+    let alone: i64 = 0
+    while running {
+        accept_all(listener, mut s)
+        serve_clients(mut s)
+        // What bots scheduled, looked at once a second.
+        let at = std.time.wall_ns()
+        if at - s.ticked >= 1000000000 {
+            s.ticked = at
+            s.tick(at)
+        }
+        step(mut procs, mut s)
+        take_models(mut asking, asked, mut s)
+        s.name_chats()
+        serve_clients(mut s)
+        s.back_up(mut checks)
+        let busy = s.chats.any(|ch| ch.busy)
+        if s.newer && !busy { s.quit = true }
+        // A server nobody uses goes; a window or `final chat` starts it again.
+        let now = std.time.wall_ns()
+        if !s.clients.is_empty() || busy || !procs.is_empty() || !s.naming.is_empty() || s.timed { alone = 0 } else if alone == 0 { alone = now } else if now - alone > ALONE_WAIT { s.quit = true }
+        if s.quit {
+            running = false
+            for c in 0..s.chats.len() { s.persist(c) }
+        }
+        std.time.sleep(std.time.millis(10))
+    }
+    // The path goes first, so a window that sees this server gone never finds its socket.
+    std.os.unlink_quiet(path)
+    close_fd(listener)
+    for c in s.clients { close_fd(c.fd) }
+    Vec.drain_with(move procs) { move p => abort(move p) }
+    Vec.drain_with(move asking) { move q =>
+        let Asking { child, .. } = move q
+        child.abort()
+    }
+    Vec.drain_with(move checks) { move q =>
+        let Checking { child, part, .. } = move q
+        child.abort()
+        backup_end(home, part, false)
+    }
+}
+
+/// Starts `cmd` on its own, outside this process's group and without waiting for it, its output
+/// to `out`.
+pub fn spawn_detached(cmd: std.sys.Command, move out: std.sys.Stream) needs { std.sys.Host } {
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: out, stderr: .MergeStdout, own_group: true, reset_sigpipe: true, detached: true }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch { std.sys.IoError { .. } => return }
+    match move child.detach() {
+        .Ok(_) => (),
+        .Err(e) => {
+            let std.sys.IoDetachError { child, .. } = move e
+            child.abort()
+        }
+    }
+}
+
+/// Runs `final --serve` on its own, outside this window's process group, so it outlives it.
+pub fn start_server() needs { std.sys.Host } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    // Without its folder the server has nowhere to log, so it would not start.
+    try { std.sys.Fs.make_dir_all("$home/.final")? } catch { std.sys.IoError { .. } => return }
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return }
+    let cmd = std.sys.command(exe)
+    std.sys.arg(mut cmd, "--serve")
+    std.sys.in_dir(mut cmd, home)
+    rotate_log(home)
+    spawn_detached(cmd, std.sys.Stream.File { path: log_path(home), append: true })
+}
+
+/// The most `server.log` holds before a server starting moves it to `server.log.1` (the one
+/// before goes): its lines are what went wrong, so a megabyte is years of them, and a server
+/// that failed in a loop costs a megabyte or two, never the disk.
+pub const LOG_MAX: u64 = 1048576
+
+/// What a server writes (its stdout and stderr, opened to append by the process that starts it).
+pub fn log_path(home: str) -> str { "$home/.final/server.log" }
+
+/// Moves `server.log` aside past `LOG_MAX`, before a server opens it. A server still writing
+/// to it goes on writing to the moved file, which a rename never cuts.
+pub fn rotate_log(home: str) needs { std.sys.Fs } {
+    let path = log_path(home)
+    let big = try { std.sys.Fs.stat(path)?.len > LOG_MAX } catch { std.sys.IoError { .. } => false }
+    if big { let _ = try { std.sys.Fs.rename(path, "${path}.1")?; true } catch { std.sys.IoError { .. } => false } }
+}

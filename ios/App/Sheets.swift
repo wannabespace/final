@@ -22,34 +22,31 @@ struct ModelPicker: View {
         let f = find.lowercased()
         let shown = choices.filter { f.isEmpty || $0.name.lowercased().contains(f) || $0.series.lowercased().contains(f) || $0.agent.title.lowercased().contains(f) }
         let recent = f.isEmpty ? Kept.recentModels.filter { r in choices.contains { $0.series == splitLevel(r).0 } } : []
-        NavigationStack {
-            List {
-                if choices.isEmpty, let c = project.chat(id) {
-                    // A started chat keeps its agent, and its machine's server has not listed that agent's models.
-                    Text("\(c.agent.title) has not listed its models on \(project.machine.name). The chat goes on with \(c.model.isEmpty ? "its model" : modelLabel(c.model)).")
-                        .font(Face.secondary).foregroundStyle(Ink.muted)
-                }
-                if !recent.isEmpty {
-                    Section { ForEach(recent, id: \.self) { r in recentRow(r) } }
-                    header: { SectionLabel(text: "Recent", rule: false) }
-                }
-                ForEach(Agent.allCases, id: \.self) { a in
-                    let ms = shown.filter { $0.agent == a && (older || !$0.older || !f.isEmpty) }
-                    if !ms.isEmpty {
-                        Section {
-                            ForEach(ms) { m in ModelRow(m: m, current: current, ran: ran(m)) { take($0) } }
-                        } header: { SectionLabel(text: a.title, symbol: a.symbol, rule: false) }
-                    }
-                }
-                if f.isEmpty, choices.contains(where: \.older), !older {
-                    Button("Older Models") { withAnimation(Motion.room) { older = true } }.font(Face.line).foregroundStyle(Ink.muted)
+        List {
+            if choices.isEmpty, let c = project.chat(id) {
+                // A started chat keeps its agent, and its machine's server has not listed that agent's models.
+                Text("\(c.agent.title) has not listed its models on \(project.machine.name). The chat goes on with \(c.model.isEmpty ? "its model" : modelLabel(c.model)).")
+                    .font(Face.secondary).foregroundStyle(Ink.muted)
+            }
+            if !recent.isEmpty {
+                Section { ForEach(recent, id: \.self) { r in recentRow(r) } }
+                header: { SectionLabel(text: "Recent", rule: false) }
+            }
+            ForEach(Agent.allCases, id: \.self) { a in
+                let ms = shown.filter { $0.agent == a && (older || !$0.older || !f.isEmpty) }
+                if !ms.isEmpty {
+                    Section {
+                        ForEach(ms) { m in ModelRow(m: m, current: current, ran: ran(m)) { take($0) } }
+                    } header: { SectionLabel(text: a.title, symbol: a.symbol, rule: false) }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .sheetPage("Model") { dismiss() }
-            .searchable(text: $find, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a model")
+            if f.isEmpty, choices.contains(where: \.older), !older {
+                Button("Older Models") { withAnimation(Motion.room) { older = true } }.font(Face.line).foregroundStyle(Ink.muted)
+            }
         }
-        .presentationDetents([.medium, .large])
+        .scrollContentBackground(.hidden)
+        .searchable(text: $find, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a model")
+        .sheetPage("Model") { dismiss() }
     }
 
     /// A recent pick as the Mac's list has it: the model's name now, its agent and level beside.
@@ -70,8 +67,7 @@ struct ModelPicker: View {
     }
 
     private func take(_ pick: String) {
-        if project.chat(id)?.items.isEmpty == false { project.pick(id, pick) } else { model.picks[key] = pick }
-        Kept.use(pick)
+        model.choose(pick, for: id, in: project)
         dismiss()
     }
 }
@@ -134,46 +130,43 @@ struct PlacePicker: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if !isBot { Section {
-                    pickRow("Local", detail: branch.isEmpty ? project.path : branch, symbol: "laptopcomputer", value: project.path)
-                    if git { pickRow("New worktree", detail: "A branch of its own, named from the first message", symbol: "plus", value: "+") }
-                } footer: { if !git && !loading { Text("Not a git repository: chats work in the folder itself.").font(Face.secondary) } } }
-                if !trees.isEmpty && !isBot {
-                    Section {
-                        ForEach(trees, id: \.path) { t in pickRow((t.path as NSString).lastPathComponent, detail: t.branch, symbol: "arrow.triangle.branch", value: t.path) }
-                    } header: { SectionLabel(text: "Worktrees", rule: false) }
-                }
-                if loading && !isBot { HStack { Spinner(); Text("Looking…").font(Face.secondary).foregroundStyle(Ink.muted) }.listRowBackground(Color.clear) }
-                // Another folder, on this machine or another: the chat starts there, by that
-                // machine's link (`App.place_new`).
-                ForEach(elsewhere, id: \.machine.address) { e in
-                    let m = model.machine(e.machine.address)
-                    Section {
-                        if isBot && e.machine.address == project.machine.id {
-                            Row(symbol: "folder", title: (project.path as NSString).lastPathComponent, detail: project.path, picked: true) { Mark(symbol: "checkmark", ink: Ink.fg) }
-                                .listRowBackground(Ink.input)
-                        }
-                        ForEach(e.paths, id: \.self) { path in
-                            Button { go(e.machine.remote.at(path)) } label: {
-                                Row(symbol: "folder", title: (path as NSString).lastPathComponent, detail: (path as NSString).deletingLastPathComponent)
-                            }
-                            .listRowBackground(Ink.input)
-                        }
-                        Button { browsing = m } label: { Row(symbol: "folder.badge.plus", title: "Other Folder…") }
-                            .listRowBackground(Ink.input)
-                    } header: { SectionLabel(text: m.name, rule: false) }
-                }
+        List {
+            if !isBot { Section {
+                pickRow("Local", detail: branch.isEmpty ? project.path : branch, symbol: "laptopcomputer", value: project.path)
+                if git { pickRow("New worktree", detail: "A branch of its own, named from the first message", symbol: "plus", value: "+") }
+            } footer: { if !git && !loading { Text("Not a git repository: chats work in the folder itself.").font(Face.secondary) } } }
+            if !trees.isEmpty && !isBot {
+                Section {
+                    ForEach(trees, id: \.path) { t in pickRow((t.path as NSString).lastPathComponent, detail: t.branch, symbol: "arrow.triangle.branch", value: t.path) }
+                } header: { SectionLabel(text: "Worktrees", rule: false) }
             }
-            .scrollContentBackground(.hidden)
-            .sheetPage(isBot ? "Folder" : "Place") { dismiss() }
-            .task { if !isBot { await scan() } }
-            .sheet(item: $browsing) { m in
-                FolderBrowser(machine: m) { path in browsing = nil; go(m.remote.at(path)) }
+            if loading && !isBot { HStack { Spinner(); Text("Looking…").font(Face.secondary).foregroundStyle(Ink.muted) }.listRowBackground(Color.clear) }
+            // Another folder, on this machine or another: the chat starts there, by that
+            // machine's link (`App.place_new`).
+            ForEach(elsewhere, id: \.machine.address) { e in
+                let m = model.machine(e.machine.address)
+                Section {
+                    if isBot && e.machine.address == project.machine.id {
+                        Row(symbol: "folder", title: (project.path as NSString).lastPathComponent, detail: project.path, picked: true) { Mark(symbol: "checkmark", ink: Ink.fg) }
+                            .listRowBackground(Ink.input)
+                    }
+                    ForEach(e.paths, id: \.self) { path in
+                        Button { go(e.machine.remote.at(path)) } label: {
+                            Row(symbol: "folder", title: (path as NSString).lastPathComponent, detail: (path as NSString).deletingLastPathComponent)
+                        }
+                        .listRowBackground(Ink.input)
+                    }
+                    Button { browsing = m } label: { Row(symbol: "folder.badge.plus", title: "Other Folder…") }
+                        .listRowBackground(Ink.input)
+                } header: { SectionLabel(text: m.name, rule: false) }
             }
         }
-        .presentationDetents([.medium, .large])
+        .scrollContentBackground(.hidden)
+        .sheetPage(isBot ? "Folder" : "Place") { dismiss() }
+        .task { if !isBot { await scan() } }
+        .sheet(item: $browsing) { m in
+            FolderBrowser(machine: m) { path in browsing = nil; go(m.remote.at(path)) }
+        }
     }
 
     /// Starts it in folder `address` instead, its draft going along.
@@ -191,14 +184,12 @@ struct PlacePicker: View {
 
     private func scan() async {
         let out = (try? await project.machine.run(Script.scan, [project.path])) ?? ""
-        var t: [(String, String)] = []
-        for l in out.components(separatedBy: "\n") {
+        branch = scanChanges(out).branch
+        git = !branch.isEmpty
+        trees = out.components(separatedBy: "\n").compactMap { l in
             let f = l.components(separatedBy: "\t")
-            if f.first == "branch", f.count > 1 { branch = f[1] }
-            if f.first == "tree", f.count > 2, f[1] != project.path, f[1].hasPrefix(project.path + worktrees) { t.append((f[1], f[2])) }
+            return f.first == "tree" && f.count > 2 && f[1].hasPrefix(project.path + worktrees) ? (f[1], f[2]) : nil
         }
-        git = out.contains("branch\t") && !branch.isEmpty
-        trees = t
         loading = false
     }
 }
@@ -213,51 +204,48 @@ struct MeterSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                if let c = project.chat(id) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        // Against its window when the agent says one, as the Mac's head row: else its size alone.
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(c.meter.window > 0 ? share(c.meter.context, c.meter.window) : count(c.meter.context)).font(Face.sans(34, .medium).monospacedDigit()).foregroundStyle(c.meter.fill == 2 ? Ink.destructive : Ink.fg)
-                            Text(c.meter.window > 0 ? "\(count(c.meter.context)) of \(count(c.meter.window)) tokens" : "tokens in context").font(Face.line.monospacedDigit()).foregroundStyle(Ink.muted)
-                        }
-                        if c.meter.window > 0 { Gauge(share: c.meter.share, ink: c.meter.fill == 2 ? Ink.destructive : Ink.fg, width: nil, height: 10) }
-                        // The chat's whole reading: tokens with the cached share, cost where the agent gives one, the time it worked.
-                        if !c.meter.totals.isEmpty { used(c.isBot ? "Its own turns" : "Used", c.meter.totals) }
-                        if c.isBot, !project.spent(id).totals.isEmpty {
-                            used("Agents", project.spent(id).totals)
-                            used("Total", c.meter.plus(project.spent(id)).totals)
-                        }
-                        SectionLabel(text: "What fills it")
-                        ForEach(c.contextShares) { s in shareRow(s, c) }
-                        let heavy = c.heaviest(5)
-                        if !heavy.isEmpty {
-                            SectionLabel(text: "Heaviest")
-                            ForEach(heavy) { s in shareRow(s, c) }
-                        }
-                        if c.isBot {
-                            Button("Start Fresh") { fresh(c.freshHandoff(pathThere: c.cwd)) }
-                                .buttonStyle(.final(.primary))
-                                .disabled(c.busy)
-                                .padding(.top, 8)
-                            Text("Same bot, empty context: its next message starts a new session, with a draft pointing it at its earlier turns and notes on \(project.machine.name).")
-                                .font(Face.secondary).foregroundStyle(Ink.muted)
-                        } else {
-                            Button("Continue in a New Chat") { carry(c.handoff(pathThere: c.cwd)) }
-                                .buttonStyle(.final(.primary))
-                                .padding(.top, 8)
-                            Text("A new chat starts empty, with a draft pointing the model at this chat's transcript on \(project.machine.name).")
-                                .font(Face.secondary).foregroundStyle(Ink.muted)
-                        }
-                        Text("The total is \(c.agent.title)'s; its parts are estimated.").font(Face.micro).foregroundStyle(Ink.muted)
+        ScrollView {
+            if let c = project.chat(id) {
+                VStack(alignment: .leading, spacing: 16) {
+                    // Against its window when the agent says one, as the Mac's head row: else its size alone.
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(c.meter.window > 0 ? share(c.meter.context, c.meter.window) : count(c.meter.context)).font(Face.sans(34, .medium).monospacedDigit()).foregroundStyle(c.meter.fill == 2 ? Ink.destructive : Ink.fg)
+                        Text(c.meter.window > 0 ? "\(count(c.meter.context)) of \(count(c.meter.window)) tokens" : "tokens in context").font(Face.line.monospacedDigit()).foregroundStyle(Ink.muted)
                     }
-                    .padding(Space.column)
+                    if c.meter.window > 0 { Gauge(share: c.meter.share, ink: c.meter.fill == 2 ? Ink.destructive : Ink.fg, width: nil, height: 10) }
+                    // The chat's whole reading: tokens with the cached share, cost where the agent gives one, the time it worked.
+                    if !c.meter.totals.isEmpty { used(c.isBot ? "Its own turns" : "Used", c.meter.totals) }
+                    if c.isBot, !project.spent(id).totals.isEmpty {
+                        used("Agents", project.spent(id).totals)
+                        used("Total", c.meter.plus(project.spent(id)).totals)
+                    }
+                    SectionLabel(text: "What fills it")
+                    ForEach(c.contextShares) { s in shareRow(s, c) }
+                    let heavy = c.heaviest(5)
+                    if !heavy.isEmpty {
+                        SectionLabel(text: "Heaviest")
+                        ForEach(heavy) { s in shareRow(s, c) }
+                    }
+                    if c.isBot {
+                        Button("Start Fresh") { fresh(c.freshHandoff(pathThere: c.cwd)) }
+                            .buttonStyle(.final(.primary))
+                            .disabled(c.busy)
+                            .padding(.top, 8)
+                        Text("Same bot, empty context: its next message starts a new session, with a draft pointing it at its earlier turns and notes on \(project.machine.name).")
+                            .font(Face.secondary).foregroundStyle(Ink.muted)
+                    } else {
+                        Button("Continue in a New Chat") { carry(c.handoff(pathThere: c.cwd)) }
+                            .buttonStyle(.final(.primary))
+                            .padding(.top, 8)
+                        Text("A new chat starts empty, with a draft pointing the model at this chat's transcript on \(project.machine.name).")
+                            .font(Face.secondary).foregroundStyle(Ink.muted)
+                    }
+                    Text("The total is \(c.agent.title)'s; its parts are estimated.").font(Face.micro).foregroundStyle(Ink.muted)
                 }
+                .padding(Space.column)
             }
-            .sheetPage("Context") { dismiss() }
         }
-        .presentationDetents([.medium, .large])
+        .sheetPage("Context") { dismiss() }
     }
 
     private func used(_ what: String, _ totals: String) -> some View {
@@ -292,18 +280,15 @@ struct SelectSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            Selectable(text: text, picked: $picked, quote: quote)
-                .padding(.horizontal, Space.column - 5)
-                .sheetPage("Select Text") { dismiss() }
-                .toolbar {
-                    ToolbarItem(placement: .bottomBar) {
-                        Button(picked.isEmpty ? "Quote All" : "Quote Selection", systemImage: "text.quote") { quote(picked.isEmpty ? text : picked) }
-                            .labelStyle(.titleAndIcon)
-                    }
+        Selectable(text: text, picked: $picked, quote: quote)
+            .padding(.horizontal, Space.column - 5)
+            .toolbar {
+                ToolbarItem(placement: .bottomBar) {
+                    Button(picked.isEmpty ? "Quote All" : "Quote Selection", systemImage: "text.quote") { quote(picked.isEmpty ? text : picked) }
+                        .labelStyle(.titleAndIcon)
                 }
-        }
-        .presentationDetents([.large])
+            }
+            .sheetPage("Select Text", detents: [.large]) { dismiss() }
     }
 }
 
