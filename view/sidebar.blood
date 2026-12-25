@@ -271,7 +271,9 @@ priv fn chat_row_in(mut v: ui.View<Msg>, a: App, i: u64, indent: f32, named: boo
     let top = if m.empty() { (ROW_H - LINE_H) / 2.0 } else { LINE_TOP }
     // Just archived, it folds shut on `ROOM` and the rows under it close over where it was.
     let leaving = c.archived && !a.archive_open() && a.beat("gone:${c.id}") is .Some(_)
-    v.col_ix(i, ui.Box { style: if leaving { drawer(mut v) } else { ui.StyleId.none() }, w: .Fill, h: .Fixed { pt: if leaving { 0.0 } else { h } } }) { mut v =>
+    // A row of a machine whose tie does not hold is as last seen: at half, its marks still.
+    let live = a.live_row(i)
+    v.col_ix(i, ui.Box { style: if leaving { drawer(mut v) } else if !live { v.style(ui.Style { opacity: 0.5 }) } else { ui.StyleId.none() }, w: .Fill, h: .Fixed { pt: if leaving { 0.0 } else { h } } }) { mut v =>
         if leaving { v.spring_size() }
         v.stack("row", ui.Box { style: if editing { editing_box } else if on { picked } else { row }, w: .Fill, h: .Fixed { pt: h } }) { mut v =>
             notch_marks(mut v, t.surface, if editing { t.hairline_hover } else { ui.Color.clear() })
@@ -304,7 +306,7 @@ priv fn chat_row_in(mut v: ui.View<Msg>, a: App, i: u64, indent: f32, named: boo
                     v.row("gap", ui.Box { w: .Fill }) { mut _v => }
                     v.stack("mark", ui.Box { w: .Fixed { pt: H_ICON_SM }, h: .Fixed { pt: H_ICON_SM } }) { mut v =>
                         let calm = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(if c.unstarted() { 1.0 } else { 0.0 }), inherit_hover: true })
-                        v.row("status", ui.Box { style: calm, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => status_mark(mut v, a, c, st, t) }
+                        v.row("status", ui.Box { style: calm, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => status_mark(mut v, a, c, st, if live { t } else { Theme { still: true, ..t } }) }
                         if !c.unstarted() {
                             v.row("archive", ui.Box { style: v.style(shown_on_hover(ui.Style {})), w: .Fill, h: .Fill, justify: .End }) { mut v =>
                                 if c.archived { button(mut v, "button", "arrow.uturn.backward", "Unarchive chat", .Ghost, .IconSm, .Some(Msg.Unarchive { ix: i }), t) }
@@ -626,7 +628,7 @@ priv fn project_picks(a: App) -> Vec<Pick> {
 priv fn machine_list(mut v: ui.View<Msg>, a: App, w: f32, t: Theme) {
     let m = a.machines
     find_field(mut v, Find.Machines, machines_hint(m), m.typed, t)
-    let picks = machine_picks(m, a.cwd)
+    let picks = machine_rows(a)
     let typed = !m.typed.trim().is_empty()
     let phase = a.look_phase()
     // The level's label and what it says of itself go after Back, before what answers it.
@@ -720,7 +722,7 @@ pub const FIND_H: f32 = 40.0
 priv struct Pick { row: Row, go: Go = Go.Nothing, to: str = "", head: str = "", symbol: str = "", forget: bool = false }
 
 @derive(Copy, Eq, Show)
-priv enum Go { Nothing, Look, Provider, Back, Project, Browse, Terminal, Login }
+priv enum Go { Nothing, Look, Provider, Back, Project, Browse, Terminal, Login, Stay }
 
 priv fn Pick.msg(p: Pick) -> Option<Msg> {
     match p.go {
@@ -732,7 +734,24 @@ priv fn Pick.msg(p: Pick) -> Option<Msg> {
         Go.Browse => .Some(Msg.Browse),
         Go.Terminal => .Some(Msg.Terminal { place: p.to.clone(), login: "" }),
         Go.Login => .Some(Msg.Terminal { place: "", login: p.to.clone() }),
+        Go.Stay => .Some(Msg.Stay { place: p.to.clone() }),
     }
+}
+
+/// The machine list's rows (`machine_picks`) with, on a level of a machine's folders after its Open,
+/// Stay connected, checked while it is: its detail says how its tie goes (`App.tie_words`).
+/// Not for the window's own machine, whose link is the window's.
+priv fn machine_rows(a: App) -> Vec<Pick> {
+    let out = machine_picks(a.machines, a.cwd)
+    let m = a.machines
+    if remote_of(m.at) is .None || !m.typed.trim().is_empty() || !m.trouble.is_empty() { return out }
+    let h = machine_of(m.at)
+    if h == machine_of(a.cwd) { return out }
+    let words = a.tie_words(h)
+    let at = std.num.min(2u64, out.len())
+    let stay = Pick { row: Row { symbol: "arrow.left.arrow.right", name: "Stay connected", detail: if words.is_empty() { "Off" } else { words }, checked: a.linked.contains(h) }, go: Go.Stay, to: h.clone() }
+    try { out.insert(at, stay.clone())? } catch { std.NotFound { .. } => out.push(stay) }
+    out
 }
 
 /// The machine list's rows on its level, in the order Up / Down and Enter go through them: Back,
@@ -838,7 +857,7 @@ pub fn menu_len(a: App) -> u64 {
     if a.tidy.open { return if a.tidy.sure || a.tidy.busy || !a.tidy.said.is_empty() { 0 } else { a.spares().len() } }
     if a.arranging { return ARRANGE_ROWS.len() }
     if a.placing { return if a.naming { a.base_rows().len() } else { a.place_rows().len() } }
-    if a.machines.open { return machine_picks(a.machines, a.cwd).len() }
+    if a.machines.open { return machine_rows(a).len() }
     project_picks(a).len()
 }
 
@@ -865,7 +884,7 @@ pub fn menu_msg(a: App, i: u64) -> Option<Msg> {
         if i < rows.len() && rows[i].live { return .Some(if rows[i].path == "+" { Msg.NewTree } else if !rows[i].branch.is_empty() { Msg.Branch { name: rows[i].branch.clone() } } else { Msg.Place { path: rows[i].path.clone() } }) }
         return .None
     }
-    let picks = if a.machines.open { machine_picks(a.machines, a.cwd) } else { project_picks(a) }
+    let picks = if a.machines.open { machine_rows(a) } else { project_picks(a) }
     if i < picks.len() { picks[i].msg() } else { .None }
 }
 

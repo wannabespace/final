@@ -1,0 +1,205 @@
+namespace final
+
+// Ties: besides its own link, the window keeps one to this Mac's server (when the window's
+// folder is on another machine) and to every machine added that is set to stay connected
+// (`~/.final/linked`). Each is the same `final --attach` over that machine's own way in,
+// saying `hello` to every folder (`*`): its server sends a row a chat and the row again as one
+// changes, so the window's lists, badge and banners hear of every machine at once. Nothing is
+// polled; the links themselves are in `link.blood` (`sync_ties`).
+
+/// A link the window keeps to a machine besides its own.
+@derive(Eq, Show)
+pub struct Tie {
+    /// The machine: an address with no path, "" for this Mac.
+    machine: str,
+    /// How the link goes, or why it failed ("" while it holds), and whether that is why it failed.
+    note: str = "",
+    failed: bool = false,
+    /// It failed in a way that fails again until something is done (a refused key, a changed host
+    /// key): it waits for Try Again or for Terminal.
+    lasting: bool = false,
+    /// Set to connect again at once (Try Again, a sign-in done in Terminal).
+    again: bool = false,
+    /// Joined to the machine's server, and whether its rows are whole (it answered `build`).
+    joined: bool = false,
+    whole: bool = false,
+    /// The chats its rows named since it joined: once whole, the machine's others are gone.
+    seen: Vec<str> = [],
+    /// Whether what was unseen as its rows came whole is decided, so it rings nothing later.
+    primed: bool = false,
+    /// Its provider said it is stopped: it is left alone, and looked at again a minute on.
+    asleep: bool = false,
+    /// The models its server offers (`models`), the agents it has.
+    models: Vec<Model> = [],
+    /// Debugging only: the state it is held in (`tie <machine> <state>` in the inject).
+    held: str = "",
+}
+
+/// A tie's state at a glance.
+@derive(Copy, Eq, Show)
+pub enum TieState { Off, Asleep, Linking, Live, Lost, Refused }
+
+/// The most machines the window keeps ties to at once, those added last first.
+pub const TIES_MAX: u64 = 8
+
+pub fn Tie.state(t: Tie) -> TieState {
+    if !t.held.is_empty() { return tie_state_named(t.held) }
+    if t.asleep { return .Asleep }
+    if t.whole { return .Live }
+    if t.failed && t.lasting { return .Refused }
+    if t.failed || (!t.note.is_empty() && !t.note.starts_with("Connecting") && !t.note.starts_with("Putting")) { return .Lost }
+    .Linking
+}
+
+/// The state an inject line names.
+pub fn tie_state_named(word: str) -> TieState {
+    if word == "live" { .Live } else if word == "lost" { .Lost } else if word == "refused" { .Refused } else if word == "asleep" { .Asleep } else if word == "off" { .Off } else { .Linking }
+}
+
+/// The machines the window wants ties to: this Mac when the window is on another machine, then
+/// the machines added that stay connected, at most `TIES_MAX`. Never the window's own.
+pub fn App.tie_wanted(s: App) -> Vec<str> {
+    let here = machine_of(s.cwd)
+    let out: Vec<str> = []
+    if !here.is_empty() { out.push("") }
+    for h in s.hosts {
+        if out.len() >= TIES_MAX { break }
+        if h != here && s.linked.contains(h) && !out.contains(h) { out.push(h.clone()) }
+    }
+    out
+}
+
+/// The tie to machine `m`, if there is one.
+pub fn App.tie(s: App, m: str) -> Option<Tie> { s.ties.find(|t| t.machine == m) }
+
+/// Whether chat `i`'s row is live: of the window's machine, or of a machine whose tie holds.
+pub fn App.live_row(s: App, i: u64) -> bool {
+    let m = machine_of(s.chats[i].cwd)
+    if m == machine_of(s.cwd) { return true }
+    if s.tie(m) is .Some(t) { t.state() == TieState.Live } else { false }
+}
+
+/// The machines added that stay connected when `~/.final/linked` was never written: every one
+/// but those that cost to reach.
+pub fn linked_at_first(hosts: Vec<str>) -> Vec<str> {
+    [h.clone() for h in hosts if if remote_of(h) is .Some(r) { !provider_of(r).costs() } else { false }]
+}
+
+/// Whether machine `h` stays connected, and takes it on or off; a tie is made or ended by the
+/// window loop.
+pub fn App.stay(mut s: App, h: str) {
+    if s.linked.contains(h) { s.linked.retain(|x| x != h) } else { s.linked = add_host(s.linked, h) }
+    s.projects_changed = true
+}
+
+/// What a machine's tie says of it, as its row in the machine and project lists does: its state,
+/// and live, the agents it has. "" for a machine that does not stay connected.
+pub fn App.tie_words(s: App, h: str) -> str {
+    let r = remote_of(h) ?? return ""
+    if h == machine_of(s.cwd) { return "" }
+    let costs = provider_of(r).costs()
+    if !s.linked.contains(h) { return if costs { "Off · ${provider_of(r).name()} bills while a sandbox runs" } else { "" } }
+    let t = s.tie(h) ?? return "Not connected (${TIES_MAX} are)"
+    match t.state() {
+        TieState.Live => {
+            if costs { return "Live · Keeps this sandbox running" }
+            let agents: Vec<str> = []
+            for m in t.models { let name = agent_of(m.series).title(); if !agents.contains(name) { agents.push(name) } }
+            if agents.is_empty() { "Live" } else { "Live · ${std.text.join(agents, ", ")}" }
+        }
+        TieState.Linking => "Connecting…",
+        TieState.Asleep => "Stopped",
+        TieState.Lost => "Did not answer · trying again",
+        TieState.Refused => t.note.clone(),
+        TieState.Off => "Off",
+    }
+}
+
+/// A tie to machine `m` joined its server: its rows come again, and until they are whole the
+/// window keeps those it had, as last seen.
+pub fn App.tie_join(mut s: App, m: str) {
+    let k = s.ties.find_index(|t| t.machine == m) ?? return
+    s.ties[k].joined = true
+    s.ties[k].whole = false
+    s.ties[k].primed = false
+    s.ties[k].seen = []
+    s.elsewhere.retain(|b| machine_of(b.cwd) != m)
+    // Its server sends what an open chat records only to a link that opened it: the chats of it
+    // the window holds whole are opened again.
+    let theirs = [id.clone() for id in s.opening if s.machine_of_chat(id) == m]
+    s.opening.retain(|id| !theirs.contains(id))
+    for c in s.chats { if machine_of(c.cwd) == m && c.whole && !c.unstarted() { s.outbox.push("open\t${c.id}\n") } }
+}
+
+/// A tie to machine `m` is lost: its rows stay, as last seen.
+pub fn App.tie_lost(mut s: App, m: str) {
+    let k = s.ties.find_index(|t| t.machine == m) ?? return
+    s.ties[k].joined = false
+    s.ties[k].whole = false
+}
+
+/// Applies one line from machine `m`'s server, as `App.receive` does the window's own: its
+/// models, what it says of chats it shows no row of (an older server's `brief`), the mark
+/// that its rows are whole (the answer to `build`), and its chats, whose folders are addresses
+/// on it.
+pub fn App.tie_line(mut s: App, m: str, line: str) {
+    let k = s.ties.find_index(|t| t.machine == m) ?? return
+    if line.starts_with("build\t") {
+        s.ties[k].whole = true
+        let gone = [c.id.clone() for c in s.chats if machine_of(c.cwd) == m && !s.ties[k].seen.contains(c.id) && !c.blank()]
+        s.drop_chats(gone)
+        s.settle_for(m)
+        return
+    }
+    let f = fields(line, 2)
+    if f.len() < 2 { return }
+    if f[0] == "models" {
+        let list = read_models(decode_all(f[1]))
+        if !list.is_empty() { s.ties[k].models = list }
+        return
+    }
+    if f[0] == "brief" {
+        let parts = decode_all(f[1])
+        if parts.len() >= 5 { s.take_brief_at(m, parts) }
+        return
+    }
+    if f[0] == "store" || f[0] == "found" { return }
+    if !s.ties[k].seen.contains(f[0]) { s.ties[k].seen.push(f[0].clone()) }
+    s.receive_chat(if m.is_empty() { "" } else { m.clone() }, line)
+}
+
+/// Forgets chats `ids`, the open one staying open.
+pub fn App.drop_chats(mut s: App, ids: Vec<str>) {
+    if ids.is_empty() { return }
+    let open = s.chats[s.current].id.clone()
+    s.chats.retain(|c| !ids.contains(c.id))
+    if s.chats.is_empty() { s.chats.push(s.fresh()) }
+    s.current = s.chats.find_index(|c| c.id == open) ?? (s.chats.len() - 1)
+}
+
+/// Forgets the chats of machines that are neither the window's nor tied: a tie ended (its
+/// machine forgotten, or set not to stay connected), or the window moved off one.
+pub fn App.drop_untied(mut s: App) {
+    let here = machine_of(s.cwd)
+    let gone = [c.id.clone() for c in s.chats if machine_of(c.cwd) != here && !s.ties.any(|t| t.machine == machine_of(c.cwd))]
+    s.drop_chats(gone)
+    s.elsewhere.retain(|b| machine_of(b.cwd) == here || s.ties.any(|t| t.machine == machine_of(b.cwd)))
+}
+
+/// The machines whose rows are whole now: the window's own once its server answered (`own`),
+/// and each tie's that holds.
+pub fn App.live_machines(s: App, own: bool) -> Vec<str> {
+    let out: Vec<str> = if own { [machine_of(s.cwd)] } else { [] }
+    for t in s.ties { if t.whole { out.push(t.machine.clone()) } }
+    out
+}
+
+/// How the link to the chat in view's machine goes, as the composer's card says it: its words,
+/// whether that is why it failed, and the place Terminal opens. A tie's for a chat of another
+/// machine, the window's own else.
+pub fn App.link_note(s: App) -> (str, bool, str) {
+    let c = s.chats[s.current]
+    let m = machine_of(c.cwd)
+    if m == machine_of(s.cwd) { return (s.far.clone(), s.far_failed, s.cwd.clone()) }
+    if s.tie(m) is .Some(t) { (t.note.clone(), t.failed && !t.asleep, c.cwd.clone()) } else { ("", false, c.cwd.clone()) }
+}

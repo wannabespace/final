@@ -1,0 +1,131 @@
+namespace final
+
+/// A row of machine `m`'s server for chat `id` in `path`, asked once, `unread` or not.
+priv fn tie_row(id: str, path: str, unread: bool) -> str {
+    let c = Chat.new(id, path)
+    c.name = "Fix the login"
+    c.items.push(Item { kind: .User, text: "fix it" })
+    c.unread = unread
+    c.active = 5
+    list_line(c).trim_end().clone()
+}
+
+test "a window ties this Mac when it is elsewhere, and every machine added that stays connected, never a costly one unbidden" {
+    let a = App.new("/w", "s")
+    a.hosts = ["ssh://mini", "boat://bx_1", "ssh://box"]
+    a.linked = linked_at_first(a.hosts)
+    assert a.linked == ["ssh://mini", "ssh://box"]
+    assert a.tie_wanted() == ["ssh://mini", "ssh://box"]
+    // On mini: this Mac instead of mini.
+    a.cwd = "ssh://mini/home/v/api"
+    assert a.tie_wanted() == ["", "ssh://box"]
+    // Set not to stay connected, and back; adding a costly machine leaves it off.
+    a.stay("ssh://box")
+    assert a.tie_wanted() == [""]
+    a.stay("ssh://box")
+    a.add_host("boat://bx_2/w")
+    assert !a.linked.contains("boat://bx_2") && a.hosts.contains("boat://bx_2")
+    a.add_host("ssh://new/w")
+    assert a.linked[0] == "ssh://new"
+    // At most TIES_MAX.
+    a.cwd = "/w"
+    a.hosts = [ "ssh://m$i" for i in 0..20u64 ]
+    a.linked = a.hosts.clone()
+    assert a.tie_wanted().len() == TIES_MAX && a.tie_wanted()[0] == "ssh://m0"
+}
+
+test "a tie's rows are chats of its machine: live once whole, as last seen once lost, gone once its server no longer has them" {
+    let a = App.new("/w", "s")
+    a.ties = [Tie { machine: "ssh://mini" }]
+    a.tie_join("ssh://mini")
+    a.tie_line("ssh://mini", tie_row("m1", "/home/v/api", false))
+    a.tie_line("ssh://mini", tie_row("m2", "/home/v/api", false))
+    let i = a.chats.find_index(|c| c.id == "m1") ?? 99
+    assert i < a.chats.len() && a.chats[i].cwd == "ssh://mini/home/v/api" && !a.live_row(i)
+    a.tie_line("ssh://mini", "build\t7")
+    assert a.live_row(a.chats.find_index(|c| c.id == "m1") ?? 0) && a.listed(a.chats.find_index(|c| c.id == "m1") ?? 0)
+    // The fresh chat stays last, the window's own.
+    assert a.chats[a.chats.len() - 1].blank() && a.chats[a.current].blank()
+    a.tie_lost("ssh://mini")
+    assert a.chats.any(|c| c.id == "m1") && !a.live_row(a.chats.find_index(|c| c.id == "m1") ?? 0)
+    // Joined again, only m1 is still there.
+    a.tie_join("ssh://mini")
+    a.tie_line("ssh://mini", tie_row("m1", "/home/v/api", false))
+    a.tie_line("ssh://mini", "build\t7")
+    assert a.chats.any(|c| c.id == "m1") && !a.chats.any(|c| c.id == "m2")
+    // The window's own link starting over keeps them.
+    a.rejoin()
+    assert a.chats.any(|c| c.id == "m1") && a.chats[a.current].blank()
+    // The machine no longer tied: its chats go.
+    a.ties = []
+    a.drop_untied()
+    assert !a.chats.any(|c| c.id == "m1")
+}
+
+test "what is sent for a tie's chat goes by its link, the rest by the window's" {
+    let a = App.new("/w", "s")
+    a.ties = [Tie { machine: "ssh://mini" }]
+    a.tie_join("ssh://mini")
+    a.tie_line("ssh://mini", tie_row("m1", "/home/v/api", false))
+    a.tie_line("ssh://mini", "build\t7")
+    let own = a.chats[a.current].id.clone()
+    a.outbox = ["stop\tm1\n", "stop\t$own\n", "${records("page", ["m1", "3"])}\n", "${record("find", "x")}\n"]
+    let mine = a.hand_over()
+    assert mine == ["stop\t$own\n", "${record("find", "x")}\n"]
+    let theirs = a.hand_over_to("ssh://mini")
+    assert theirs.len() == 2 && theirs[0] == "stop\tm1\n" && a.outbox.is_empty()
+    // A message to it waits for its echo, and goes again only when its server shows no sign of it.
+    a.outbox = ["${records("send\tm1\t/home/v/api", ["again"])}\n"]
+    let _ = a.hand_over_to("ssh://mini")
+    assert a.unsure.len() == 1
+    a.settle()
+    assert a.unsure.len() == 1 && a.outbox.is_empty()
+    a.settle_for("ssh://mini")
+    assert a.unsure.is_empty() && a.outbox.len() == 1
+}
+
+test "another machine's unseen chats count once, ring once its rows are whole, with where" {
+    let a = App.new("/w", "s")
+    a.found = true
+    a.active = false
+    a.ties = [Tie { machine: "ssh://mini" }]
+    a.tie_join("ssh://mini")
+    a.tie_line("ssh://mini", tie_row("m1", "/home/v/api", true))
+    assert a.unseen() == 1 && a.ring().is_empty()
+    a.tie_line("ssh://mini", "build\t7")
+    // What was unseen as its rows came whole rings nothing.
+    assert a.ring().is_empty() && a.unseen() == 1 && a.next_unseen() == .Some("m1")
+    a.tie_line("ssh://mini", tie_row("m3", "/home/v/api", true))
+    let rung = a.ring()
+    assert rung.len() == 1 && rung[0].chat == "m3" && rung[0].text.ends_with(" on mini")
+    assert a.news_in("ssh://mini/home/v/api") == (2u64, Status.Unread)
+}
+
+test "a tie's state in words, the machine's row in the lists" {
+    let a = App.new("/w", "s")
+    a.hosts = ["ssh://mini", "boat://bx_1"]
+    a.linked = ["ssh://mini"]
+    assert a.tie_words("ssh://mini") == "Not connected (8 are)"
+    assert a.tie_words("boat://bx_1") == "Off · Boat bills while a sandbox runs"
+    a.ties = [Tie { machine: "ssh://mini", note: "Connecting to mini…" }]
+    assert a.tie_words("ssh://mini") == "Connecting…" && a.host_detail("ssh://mini") == "Connecting…"
+    a.ties[0].models = [Model { series: "opus", name: "Opus", about: "" }, Model { series: "gpt-5", name: "GPT-5", about: "" }]
+    a.ties[0].whole = true
+    assert a.tie_words("ssh://mini").starts_with("Live · ")
+    a.ties[0].whole = false
+    a.ties[0].note = "Lost mini, connecting again…"
+    assert a.tie_words("ssh://mini") == "Did not answer · trying again"
+    a.ties[0].failed = true
+    a.ties[0].lasting = true
+    a.ties[0].note = trouble("Permission denied (publickey).", "mini")
+    assert a.ties[0].state() == TieState.Refused && a.tie_words("ssh://mini") == a.ties[0].note
+    a.ties[0].asleep = true
+    assert a.tie_words("ssh://mini") == "Stopped"
+    a.ties[0].held = "live"
+    assert a.ties[0].state() == TieState.Live
+}
+
+test "a stand-in machine is the command fake-hosts names for its host" {
+    let text = "mini\t/usr/bin/env HOME=/tmp/m2\nbox\tsh -c 'sleep 600'\n"
+    assert fake_host(text, "mini") == "/usr/bin/env HOME=/tmp/m2" && fake_host(text, "box") == "sh -c 'sleep 600'" && fake_host(text, "nas") == ""
+}
