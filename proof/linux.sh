@@ -7,7 +7,7 @@ set -u
 W=$GITHUB_WORKSPACE
 OUT=$W/out
 mkdir -p "$OUT/shots" "$OUT/logs"
-export BLOOD_CC=/usr/bin/clang-23
+export BLOOD_CC=${CLANG:-/usr/bin/clang}
 shot() { import -window root "$OUT/shots/$1.png" 2>>"$OUT/logs/import.txt" || echo "shot $1 failed" >>"$OUT/logs/import.txt"; }
 step() { echo "== $*"; }
 
