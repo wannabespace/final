@@ -93,6 +93,9 @@ struct BlockView: View {
 struct CodeBlock: View {
     var lang: String
     var text: String
+    /// A command's output's runs in a terminal's colours and marks (`termTinted`).
+    var tints: [Tint] = []
+    @Environment(\.self) private var env
     var body: some View {
         Card {
             VStack(alignment: .leading, spacing: 0) {
@@ -103,7 +106,7 @@ struct CodeBlock: View {
                 }
                 .padding(.leading, 12).padding(.trailing, 4).frame(height: 30)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    Text(lang == "diff" || lang == "patch" ? CodeBlock.tinted(text) : AttributedString(text)).font(Face.code).foregroundStyle(Ink.fg).textSelection(.enabled).fixedSize()
+                    Text(!tints.isEmpty ? CodeBlock.term(text, tints, env) : lang == "diff" || lang == "patch" ? CodeBlock.tinted(text) : AttributedString(text)).font(Face.code).foregroundStyle(Ink.fg).textSelection(.enabled).fixedSize()
                         .padding(.horizontal, 12).padding(.bottom, 12)
                 }
             }
@@ -125,6 +128,64 @@ extension CodeBlock {
             out += a
         }
         return out
+    }
+}
+
+extension CodeBlock {
+    /// A command's output as a terminal shows it (view/term.blood's `term_runs`): the sixteen
+    /// named colours are the theme's (`Ink.ansi`), the rest as given, moved toward the ink until
+    /// they read on the card; bold is the full ink, since the mono face has no heavier weight;
+    /// dim and italic read as the output's own ink; underlined text and an OSC 8 link are a
+    /// link's run, struck-out text a struck one, and inverse swaps the ink and the card.
+    static func term(_ text: String, _ tints: [Tint], _ env: EnvironmentValues) -> AttributedString {
+        let s = Array(text.unicodeScalars)
+        var out = AttributedString()
+        var at = 0
+        func piece(_ a: Int, _ b: Int) -> AttributedString { AttributedString(String(String.UnicodeScalarView(s[a..<b]))) }
+        for t in tints {
+            let a = max(t.from, at), b = min(t.to, s.count)
+            guard b > a else { continue }
+            if a > at { out += piece(at, a) }
+            var run = piece(a, b)
+            let ink = color(t.fg) ?? (t.marks & Tint.bold != 0 ? Ink.fg : nil)
+            let paper = color(t.bg)
+            let (fg, bg) = t.marks & Tint.inverse != 0 ? (paper ?? Ink.input, Optional(ink ?? Ink.fg)) : (ink, paper)
+            if let fg { run.foregroundColor = readable(fg, on: bg ?? Ink.input, env) }
+            if let bg { run.backgroundColor = bg }
+            if !t.href.isEmpty || t.marks & Tint.underline != 0 { run.underlineStyle = .single }
+            if !t.href.isEmpty, let u = URL(string: t.href) { run.link = u }
+            if t.marks & Tint.struck != 0 { run.strikethroughStyle = .single }
+            out += run
+            at = b
+        }
+        if at < s.count { out += piece(at, s.count) }
+        return out
+    }
+
+    /// A tint's colour on this theme, or none for the terminal's own (view/term.blood's `term_color`).
+    static func color(_ c: UInt32) -> Color? {
+        if c == 0 { return nil }
+        func rgb(_ v: UInt32) -> Color { Color(red: Double(v >> 16 & 0xff) / 255, green: Double(v >> 8 & 0xff) / 255, blue: Double(v & 0xff) / 255) }
+        if c & Tint.trueColor != 0 { return rgb(c & 0xFFFFFF) }
+        let k = Int(c - 1)
+        if k < 16 { return Ink.ansi[k] }
+        if k >= 232 { let g = UInt32(8 + (k - 232) * 10); return rgb(g << 16 | g << 8 | g) }
+        func cube(_ x: Int) -> UInt32 { x == 0 ? 0 : UInt32(55 + x * 40) }
+        let n = k - 16
+        return rgb(cube(n / 36) << 16 | cube(n / 6 % 6) << 8 | cube(n % 6))
+    }
+
+    /// `c`, moved toward the ink in quarter steps until it reads 4.5:1 on `paper`, or the ink.
+    static func readable(_ c: Color, on paper: Color, _ env: EnvironmentValues) -> Color {
+        func lum(_ x: Color) -> Float { let r = x.resolve(in: env); return 0.2126 * r.linearRed + 0.7152 * r.linearGreen + 0.0722 * r.linearBlue }
+        func contrast(_ a: Float, _ b: Float) -> Float { (max(a, b) + 0.05) / (min(a, b) + 0.05) }
+        let p = lum(paper)
+        let ink = contrast(lum(Ink.fg), p) >= contrast(lum(Ink.input), p) ? Ink.fg : Ink.input
+        for k in 0..<4 {
+            let m = c.mix(with: ink, by: Double(k) * 0.25, in: .device)
+            if contrast(lum(m), p) >= 4.5 { return m }
+        }
+        return ink
     }
 }
 

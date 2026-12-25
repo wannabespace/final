@@ -380,6 +380,7 @@ struct SelectSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .bottomBar) {
                         Button(picked.isEmpty ? "Quote All" : "Quote Selection", systemImage: "text.quote") { quote(picked.isEmpty ? text : picked) }
+                            .labelStyle(.titleAndIcon)
                     }
                 }
         }

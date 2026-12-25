@@ -11,13 +11,13 @@ enum Piece: Identifiable {
     case notice(Item)
     case error(Item)
     case wake(Item)
-    case footer(turn: Int, reply: String, worked: String)
+    case footer(turn: Int, reply: String, worked: String, commits: [Commit])
 
     var id: String {
         switch self {
         case let .user(i), let .reply(i), let .thought(i), let .notice(i), let .error(i), let .wake(i): "\(i.id)"
         case let .run(items): "run\(items[0].id)"
-        case let .footer(turn, _, _): "foot\(turn)"
+        case let .footer(turn, _, _, _): "foot\(turn)"
         }
     }
 }
@@ -28,12 +28,15 @@ func pieces(_ chat: Chat) -> [Piece] {
     var out: [Piece] = []
     var run: [Item] = []
     var reply = "", turnMs = 0, turn = 0, open = false, worked = ""
+    var tools: [Item] = []
     func flushRun() { if !run.isEmpty { out.append(.run(run)); run = [] } }
     func foot() {
-        if open && (!reply.isEmpty || !worked.isEmpty) { out.append(.footer(turn: turn, reply: reply, worked: worked)) }
-        reply = ""; turnMs = 0; open = false; worked = ""
+        // The commits its commands said they made, once the turn has ended (`turn_commits`).
+        if open && (!reply.isEmpty || !worked.isEmpty) { out.append(.footer(turn: turn, reply: reply, worked: worked, commits: worked.isEmpty ? [] : turnCommits(tools))) }
+        reply = ""; turnMs = 0; open = false; worked = ""; tools = []
     }
     for it in chat.items {
+        if it.kind == .tool { tools.append(it) }
         switch it.kind {
         case .tool:
             run.append(it); turnMs += it.ms
@@ -105,6 +108,8 @@ struct ChatView: View {
             }
             if l.hasPrefix("unschedule "), let n = Int(l.dropFirst(11)) { project.unschedule(id, n) }
             if l.hasPrefix("quote ") { say(.quote(String(l.dropFirst(6)))) }
+            if l == "tool", let t = chat?.items.last(where: { $0.kind == .tool }) { sheet = .tool(t) }
+            if l.hasPrefix("tappath ") { tapped = (String(l.dropFirst(8)), 0) }
             if l.hasPrefix("again ") { say(.again(String(l.dropFirst(6)))) }
             if l.hasPrefix("selecttext ") { say(.select(String(l.dropFirst(11)).replacingOccurrences(of: "\\n", with: "\n"))) }
             if l.hasPrefix("where ") { sheet = nil; model.move(project, id, to: project.machine.remote.at(String(l.dropFirst(6)))) }
@@ -164,6 +169,8 @@ struct ChatView: View {
 
     @State private var renaming = false
     @State private var rename = ""
+    /// A path tapped in a reply, with its line: Copy Path or Quote.
+    @State private var tapped: (String, Int)?
 
     /// Continue in a New Chat: a new chat in this one's place, its draft the hand-over.
     private func carry(_ text: String) {
@@ -291,6 +298,18 @@ struct ChatView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
+            // A path in a reply is on the chat's machine, which the phone cannot open: a tap offers its words.
+            .environment(\.openURL, OpenURLAction { url in
+                guard let p = linkedPath(url) else { return .systemAction }
+                tapped = p
+                return .handled
+            })
+            .confirmationDialog(tapped.map { $0.1 > 0 ? "\($0.0):\($0.1)" : $0.0 } ?? "", isPresented: Binding(get: { tapped != nil }, set: { if !$0 { tapped = nil } }), titleVisibility: .visible) {
+                if let (p, l) = tapped {
+                    Button("Copy Path") { UIPasteboard.general.string = l > 0 ? "\(p):\(l)" : p }
+                    Button("Quote") { toDraft(l > 0 ? "\(p):\(l)" : p, quoted: true) }
+                }
+            } message: { Text("A file on \(project.machine.name)") }
             // A chat that was only a row starts again at its end once its log is in: a short one
             // would otherwise keep the offset of the placeholder it replaced.
             .id(c.whole)
@@ -398,18 +417,11 @@ struct PieceView: View {
         switch piece {
         case let .user(i): UserBubble(item: i, project: project, again: { say(.again($0)) }).land()
         case let .reply(i):
-            MarkdownView(text: i.text).padding(.vertical, 2)
-                .contentShape(Rectangle())
-                .contextMenu {
-                    Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = i.text }
-                    Button("Quote", systemImage: "text.quote") { say(.quote(i.text)) }
-                    Button("Select Text…", systemImage: "selection.pin.in.out") { say(.select(i.text)) }
-                }
-                .environment(\.pictureBase, (project.machine, chat.cwd))
-                .environment(\.pictures, PictureSet(refs: namedPictures(i.text).compactMap { p in
-                    let at = pictureAt(p.dest, cwd: chat.cwd)
-                    return at.isEmpty ? nil : PictureRef(machine: project.machine, path: at, alt: p.alt)
-                }))
+            if let a = chat.asking, a.id == i.id {
+                AskView(ask: a.ask) { project.send(chat.id, text: $0) }
+            } else {
+                reply(i)
+            }
         case let .thought(i): ThoughtLine(item: i)
         case let .run(items): RunView(items: items, open: open, folds: !(chat.busy && items.last?.id == chat.items.last?.id))
         case let .notice(i): Text(i.text).font(Face.secondary).foregroundStyle(Ink.muted).frame(maxWidth: .infinity, alignment: .center)
@@ -420,8 +432,24 @@ struct PieceView: View {
                 Text(i.text.isEmpty ? "The agent started this turn itself" : i.text).font(Face.secondary).foregroundStyle(Ink.muted)
             }
             .accessibilityElement(children: .combine)
-        case let .footer(_, reply, worked): Footer(reply: reply, worked: worked)
+        case let .footer(_, reply, worked, commits): Footer(reply: reply, worked: worked, commits: commits)
         }
+    }
+
+    /// A reply: its Markdown with what it names linked; held, Copy, Quote and Select Text….
+    private func reply(_ i: Item) -> some View {
+        MarkdownView(text: linkReply(i.text)).padding(.vertical, 2)
+            .contentShape(Rectangle())
+            .contextMenu {
+                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = i.text }
+                Button("Quote", systemImage: "text.quote") { say(.quote(i.text)) }
+                Button("Select Text…", systemImage: "selection.pin.in.out") { say(.select(i.text)) }
+            }
+            .environment(\.pictureBase, (project.machine, chat.cwd))
+            .environment(\.pictures, PictureSet(refs: namedPictures(i.text).compactMap { p in
+                let at = pictureAt(p.dest, cwd: chat.cwd)
+                return at.isEmpty ? nil : PictureRef(machine: project.machine, path: at, alt: p.alt)
+            }))
     }
 }
 
@@ -556,7 +584,7 @@ struct ToolSheet: View {
                     CodeBlock(lang: "sh", text: item.detail.isEmpty ? item.text : item.detail)
                     SectionLabel(text: item.failed ? "Output · exit \(item.exit)" : "Output")
                     if item.output.isEmpty { Text(item.done ? "No output" : "Running…").font(Face.secondary).foregroundStyle(Ink.muted) }
-                    else { CodeBlock(lang: "", text: item.output) }
+                    else { CodeBlock(lang: "", text: item.output, tints: item.tints) }
                 }
                 .padding(Space.column)
             }
@@ -566,16 +594,46 @@ struct ToolSheet: View {
     }
 }
 
-/// The foot of a turn: a copy of the reply, then how long it worked on a dotted rule.
+/// The foot of a turn: a copy of the reply, then how long it worked on a dotted rule, then the
+/// commits its commands made, quietly: one as its hash and subject, more behind "3 commits".
 struct Footer: View {
     var reply: String
     var worked: String
+    var commits: [Commit] = []
+    @State private var open = false
     var body: some View {
-        HStack(spacing: 6) {
-            if !reply.isEmpty { CopyButton(text: reply, label: "Copy the reply") }
-            Separator(label: worked.isEmpty ? nil : worked)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                if !reply.isEmpty { CopyButton(text: reply, label: "Copy the reply") }
+                Separator(label: worked.isEmpty ? nil : worked)
+            }
+            if commits.count == 1 { line(commits[0]) }
+            else if commits.count > 1 {
+                Button { withAnimation(Motion.room) { open.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Text("\(commits.count) commits").font(Face.secondary).foregroundStyle(Ink.muted)
+                        Mark(symbol: open ? "chevron.up" : "chevron.down")
+                    }
+                    .frame(minHeight: 32).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(commits.count) commits")
+                .accessibilityHint(open ? "Hides them" : "Shows them")
+                if open { ForEach(commits, id: \.hash) { line($0) }.appear() }
+            }
         }
         .padding(.top, -6)
+    }
+
+    private func line(_ c: Commit) -> some View {
+        HStack(spacing: 8) {
+            Text(c.hash.prefix(7)).font(Face.command).foregroundStyle(Ink.faint)
+            Text(c.subject).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+        }
+        .frame(minHeight: 24)
+        .contextMenu { Button("Copy Hash", systemImage: "doc.on.doc") { UIPasteboard.general.string = c.hash } }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Commit \(c.hash.prefix(7)): \(c.subject)")
     }
 }
 
@@ -643,3 +701,86 @@ struct JobsCard: View {
 }
 
 /// An image the server keeps on its machine, fetched once over ssh and cached here.
+
+/// A reply that ends asking the person to pick (lib/asks.blood): its words, then its choices as
+/// buttons where its list was, a tap sending that answer. Several questions show one at a time,
+/// sliding sideways as each is picked, and go as one message after the last.
+struct AskView: View {
+    var ask: Asking
+    var send: (String) -> Void
+    @State private var step = 0
+    @State private var picks: [String] = []
+    @State private var forward = true
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !ask.body.isEmpty { MarkdownView(text: linkReply(ask.body)).padding(.vertical, 2) }
+            if ask.several.isEmpty {
+                options(ask.choices) { send($0) }
+            } else {
+                let q = ask.several[min(step, ask.several.count - 1)]
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(q.lead).font(Face.reply).foregroundStyle(Ink.fg).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Text("\(step + 1) of \(ask.several.count)").font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted)
+                    }
+                    options(q.choices, picked: step < picks.count ? picks[step] : "") { take($0) }
+                    if step > 0 {
+                        Button { forward = false; withAnimation(still ? nil : Motion.room) { step -= 1 } } label: {
+                            Label("Previous Question", systemImage: "chevron.left").font(Face.secondary)
+                        }
+                        .buttonStyle(.plain).foregroundStyle(Ink.muted).frame(minHeight: 32)
+                    }
+                }
+                .id(step)
+                .transition(still ? .opacity : .push(from: forward ? .trailing : .leading))
+                .clipped()
+            }
+        }
+        #if DEBUG
+        // `askpick <choice>`: a tap on that choice.
+        .onChange(of: Debug.Inject.shared.count) {
+            let l = Debug.Inject.shared.line
+            guard l.hasPrefix("askpick ") else { return }
+            let c = String(l.dropFirst(8))
+            if ask.several.isEmpty { send(c) } else { take(c) }
+        }
+        #endif
+    }
+
+    private func take(_ c: String) {
+        if picks.count < ask.several.count { picks = Array(repeating: "", count: ask.several.count) }
+        picks[step] = c
+        if step + 1 < ask.several.count {
+            forward = true
+            withAnimation(still ? nil : Motion.room) { step += 1 }
+        } else {
+            send(answersText(ask.several, picks))
+        }
+    }
+
+    /// The choices as rows that look like what they are: buttons, each sending its words.
+    private func options(_ cs: [String], picked: String = "", tap: @escaping (String) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(cs, id: \.self) { c in
+                Button { tap(c) } label: {
+                    HStack(spacing: 10) {
+                        Text(c).font(Face.reply).foregroundStyle(Ink.fg).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Image(systemName: c == picked ? "checkmark" : "arrow.up").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.muted)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(Notched().fill(Ink.input))
+                    .overlay(Notched().strokeBorder(c == picked ? Ink.fg : Ink.hairlineHover, lineWidth: CELL))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressDown())
+                .accessibilityLabel(c)
+                .accessibilityHint(ask.several.isEmpty || step + 1 == ask.several.count ? "Sends this as your answer" : "Picks this and shows the next question")
+            }
+        }
+    }
+}

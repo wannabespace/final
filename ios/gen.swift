@@ -53,6 +53,13 @@ for (name, rgb, a) in dark where !name.hasSuffix("_clear") {
     guard let l = light.first(where: { $0.0 == name }) else { continue }
     out += "    static let \(camel(name)) = dyn(\(rgb), \(l.1), \(srgbAlpha(rgb, darkBody, Double(a)!)), \(srgbAlpha(l.1, lightBody, Double(l.2)!)))\n"
 }
+// A command's output's sixteen named colours (theme.blood's ANSI_DARK and ANSI_LIGHT), in order.
+func hexes(_ name: String) -> [String] {
+    guard let m = matches("pub const \(name): \\[u64; 16\\] = \\[([^\\]]+)\\]", themeSrc).first else { fatalError("no \(name) in theme.blood") }
+    return m[0].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+}
+let ansiDark = hexes("ANSI_DARK"), ansiLight = hexes("ANSI_LIGHT")
+out += "    static let ansi: [Color] = [" + zip(ansiDark, ansiLight).map { "dyn(\($0), \($1))" }.joined(separator: ", ") + "]\n"
 out += "}\n\nextension Glyph {\n"
 let pixel = read("pixel.blood")
 for g in matches(#"pub const GLYPH_(\w+): str = "([.#|]+)""#, pixel) {
