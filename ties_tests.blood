@@ -158,18 +158,18 @@ test "a bot not yet made goes to the machine it is set to; its folders are that 
     let a = App.new("/w", "s")
     a.new_bot(7)
     let c = a.current
-    // Picked before it is made, a folder is where it works: the first.
+    // Set to a project, a folder picked goes after it.
     a.bot_folder(FolderOp.Add, "/w/other")
-    assert a.chats[c].cwd == "/w/other" && a.bot_folders(c) == ["/w/other", "/w"]
+    assert a.chats[c].cwd == "/w" && a.bot_folders(c) == ["/w", "/w/other"]
     a.bot_folder(FolderOp.Add, "ssh://mini/srv/app")
     assert a.chats[c].cwd == "ssh://mini/srv/app" && a.bot_folders(c) == ["ssh://mini/srv/app"] && a.linked.contains("ssh://mini")
     a.bot_folder(FolderOp.Add, "ssh://mini/srv/lib")
-    assert a.bot_folders(c) == ["ssh://mini/srv/lib", "ssh://mini/srv/app"]
+    assert a.bot_folders(c) == ["ssh://mini/srv/app", "ssh://mini/srv/lib"]
     // Each folder picked is one click away in the project list after.
     assert a.projects.contains("/w/other") && a.projects.contains("ssh://mini/srv/lib")
 }
 
-test "a new bot set to the home folder, with no project open, drops it for the folder picked; a made one adds after" {
+test "a new bot set to the home folder, with no project open, drops it for the first folder picked; later ones go after" {
     let a = App.new("/h", "s")
     a.home = "/h"
     a.new_bot(7)
@@ -178,12 +178,13 @@ test "a new bot set to the home folder, with no project open, drops it for the f
     assert a.bot_may_add("/p/shop") && a.bot_may_add("ssh://mini/srv") && !a.bot_may_add("/h")
     a.bot_folder(FolderOp.Add, "/p/shop")
     assert a.bot_folders(c) == ["/p/shop"]
+    // Only the first pick takes the placeholder's place; the next goes after it.
     a.bot_folder(FolderOp.Add, "/p/notes")
-    assert a.bot_folders(c) == ["/p/notes", "/p/shop"]
+    assert a.bot_folders(c) == ["/p/shop", "/p/notes"]
     a.chats[c].items.push(Item { kind: .User, text: "go" })
     assert !a.bot_may_add("ssh://mini/srv")
     a.bot_folder(FolderOp.Add, "/p/web")
-    assert a.outbox[a.outbox.len() - 1].contains("/p/notes") && a.chats[c].cwd == "/p/notes"
+    assert a.outbox[a.outbox.len() - 1].contains("/p/web") && a.chats[c].cwd == "/p/shop"
 }
 
 test "Open Folder at a new chat's Where chip places the chat there and keeps the folder in the list" {
@@ -199,6 +200,65 @@ test "Open Folder at a new chat's Where chip places the chat there and keeps the
     let b = App.new("/w", "s")
     update(mut b, Msg.Browse, mut cmds)
     assert b.browsing && !b.browsing_new
+}
+
+test "a window in the home folder gives way to the first project of this Mac picked, for a new chat or a new bot" {
+    // A new chat: the window goes there, with its draft; another machine's folder places the chat only.
+    let a = App.new("/h", "s")
+    a.home = "/h"
+    a.place_new("ssh://mini/srv")
+    assert a.switch is .None && a.chats[a.current].cwd == "ssh://mini/srv"
+    a.place_new("/p/shop")
+    assert a.switch == .Some("/p/shop") && a.gave_way
+    // Gone there, it arrives on the new chat, not on a bot.
+    a.cwd = "/p/shop"
+    a.reset()
+    a.arrive(9)
+    assert !a.gave_way && a.chats[a.current].bot.is_empty() && a.chats[a.current].cwd == "/p/shop"
+    // A window in a project stays where it is.
+    let w = App.new("/w", "s")
+    w.home = "/h"
+    w.place_new("/p/shop")
+    assert w.switch is .None && w.chats[w.current].cwd == "/p/shop"
+    // A new bot: the window goes there and arrives on the same bot, set to work there.
+    let b = App.new("/h", "s")
+    b.home = "/h"
+    b.new_bot(7)
+    let name = b.chats[b.current].bot.clone()
+    let seed = b.chats[b.current].seed
+    b.bot_folder(FolderOp.Add, "/p/shop")
+    assert b.switch == .Some("/p/shop") && b.gave_bot
+    b.cwd = "/p/shop"
+    b.reset()
+    b.arrive(9)
+    let c = b.current
+    assert b.chats[c].bot == name && b.chats[c].seed == seed && b.bot_folders(c) == ["/p/shop"] && !b.gave_bot
+}
+
+test "a new chat placed in another project holds that folder's branch and worktrees, on any machine" {
+    let a = App.new("/w", "s")
+    assert a.placed_for() == "" && a.folder() == "/w"
+    a.place_new("/p/api")
+    assert a.placed_for() == "/p/api"
+    a.placed = a.placed_for()
+    a.repo = "/p/api"
+    a.born = true
+    assert a.take_scan("branch\tdev\nhead\tdev\nhead\tmain\n") && a.branch == "dev"
+    // Its Line list is that folder's: the folder itself keeps the chat there, not in the window's.
+    a.place("")
+    assert a.chats[a.current].cwd == "/p/api" && a.all_places()[0].picked && a.all_places()[0].name == "dev" && a.line_label() == "dev"
+    // A worktree of the window's own repository is not another project.
+    a.chats[a.current].cwd = "/w.worktrees/calm"
+    assert a.placed_for() == ""
+    // On another machine the scan says it all, over that machine's connection.
+    a.chats[a.current].cwd = "ssh://mini/srv"
+    a.placed = a.placed_for()
+    assert a.placed == "ssh://mini/srv"
+    assert a.take_scan("top\nborn\nbranch\tmain\ntree\t/srv.worktrees/x\tx\t0\t0\t0\t0\n")
+    assert a.repo == "ssh://mini/srv" && a.trees.len() == 1 && a.trees[0].path == "ssh://mini/srv.worktrees/x"
+    // Started, it is the window's folder again that the window holds.
+    a.chats[a.current].items.push(Item { kind: .User, text: "go" })
+    assert a.placed_for() == ""
 }
 
 test "a tab of another machine's chat waits for its tie, then opens; it goes once the tie is in without it" {
