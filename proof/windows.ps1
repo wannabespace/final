@@ -101,6 +101,7 @@ switch ($Step) {
 }
 'uiprobe' {
     Push-Location "$W\proof\uiprobe"
+    & blood pkg fetch *> "$OUT\logs\uiprobe-fetch.txt"; Note "uiprobe-fetch.txt" "fetch exit $LASTEXITCODE"
     & blood build uiprobe.main -o "$OUT\uiprobe.exe" *> "$OUT\logs\uiprobe-build.txt"; Note "uiprobe-build.txt" "build exit $LASTEXITCODE"
     Pop-Location
     Get-Content "$OUT\logs\uiprobe-build.txt" | Select-Object -Last 30
@@ -129,6 +130,7 @@ switch ($Step) {
 }
 'final' {
     Push-Location $W
+    & blood pkg fetch *> "$OUT\logs\final-fetch.txt"; Note "final-fetch.txt" "fetch exit $LASTEXITCODE"
     & blood build final.main -o "$W\final.exe" *> "$OUT\logs\final-build.txt"; Note "final-build.txt" "build exit $LASTEXITCODE"
     Get-Content "$OUT\logs\final-build.txt" | Select-Object -Last 40
     if (-not (Test-Path "$W\final.exe")) { Pop-Location; break }

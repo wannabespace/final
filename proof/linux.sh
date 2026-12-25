@@ -19,6 +19,7 @@ hello)
     ;;
 uiprobe)
     cd "$W/proof/uiprobe"
+    blood pkg fetch >"$OUT/logs/uiprobe-fetch.txt" 2>&1; echo "fetch exit $?" >>"$OUT/logs/uiprobe-fetch.txt"
     blood build uiprobe.main -o "$OUT/uiprobe" >"$OUT/logs/uiprobe-build.txt" 2>&1; echo "build exit $?" >>"$OUT/logs/uiprobe-build.txt"
     cat "$OUT/logs/uiprobe-build.txt"
     ldd "$OUT/uiprobe" >"$OUT/logs/uiprobe-ldd.txt" 2>&1
@@ -52,6 +53,7 @@ wayland)
     ;;
 final)
     cd "$W"
+    blood pkg fetch >"$OUT/logs/final-fetch.txt" 2>&1; echo "fetch exit $?" >>"$OUT/logs/final-fetch.txt"
     blood build final.main -o "$W/final" >"$OUT/logs/final-build.txt" 2>&1; echo "build exit $?" >>"$OUT/logs/final-build.txt"
     tail -40 "$OUT/logs/final-build.txt"
     [ -x "$W/final" ] || exit 0
