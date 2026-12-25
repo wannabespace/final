@@ -1,0 +1,298 @@
+namespace final
+
+// The one way the window opens a picture large (`Msg.OpenImage`, and `Msg.OpenFile` for an image):
+// the kit's image viewer (kit/viewer.blood) over the whole window. It shows the thumbnail the
+// window already has at once, scaled to the image's own size, and the full image once it is
+// decoded off the frame loop (`Menu.thumb_start`), with no move as it lands.
+
+/// How many steps it opens and closes in (none with Reduce Motion), and the most it decodes: on
+/// its long side (8192 pixels, half of what a Mac's GPU takes, and 40 million pixels in all, so
+/// one image holds 160 MB at most), and an image smaller than `VIEW_LEAST` pixels is enlarged
+/// by a whole factor with square pixels, so a zoom past its pixels shows them, not a blur.
+pub const VIEW_STEPS: u64 = 4
+pub const VIEW_MOST: i32 = 8192
+pub const VIEW_AREA: i64 = 40000000
+pub const VIEW_LEAST: i32 = 2048
+
+/// The viewer open: the files it steps through and the one shown (`k`), the node it was opened
+/// from (focus goes back there) and its frame, what the kit draws (`view`, made for `made`), the
+/// full image (`full`, uploaded as `full_id`), the viewer's size, the pointer (where it is,
+/// where a press began and whether it moved since, and whether that press was on the paper), when
+/// it last moved (0 until the loop times it), and whether it is closing.
+pub struct Viewer {
+    files: Vec<str>,
+    k: u64 = 0,
+    from: ui.Id = ui.Id.none(),
+    view: Viewing = Viewing {},
+    made: str = "",
+    full: Resource<u64> = waiting(),
+    loading: bool = false,
+    full_id: ui.ImageId = ui.ImageId.none(),
+    vw: f32 = 0.0,
+    vh: f32 = 0.0,
+    px: f32 = 0.0,
+    py: f32 = 0.0,
+    grab: bool = false,
+    gx: f32 = 0.0,
+    gy: f32 = 0.0,
+    moved: bool = false,
+    paper: bool = false,
+    rest_at: i64 = 0,
+    closing: bool = false,
+}
+
+/// What an image in the viewer offers, in its bar's order.
+@derive(Copy, Eq, Show)
+pub enum ViewerDo { Copy, Show, CopyPath, Open, Attach }
+
+/// The message for what the viewer was asked.
+pub fn viewer_msg(act: ViewerAct) -> Msg { Msg.Viewer { act } }
+
+/// The node the viewer is drawn as, its bar's buttons, and its Close button (where the keyboard
+/// goes as it opens, once it is drawn, and while it is open whenever it is not on one of them).
+pub fn viewer_id() -> ui.Id { ui.key("root").child("viewer").child("view") }
+pub fn viewer_close_id() -> ui.Id { viewer_id().child("bars").child("top").child("close") }
+priv fn viewer_has(at: ui.Id, acts: u64) -> bool {
+    let top = viewer_id().child("bars").child("top")
+    if at == top.child("close") || at == top.child("in") || at == top.child("out") || at == top.child("size") { return true }
+    for k in 0..acts { if at == top.child("act${k}") { return true } }
+    false
+}
+
+/// Opens `path` in the viewer, among `all` (the pictures of its message or reply) when it is
+/// one of them, from node `from`.
+pub fn App.open_viewer(mut a: App, path: str, from: ui.Id, all: Vec<str>) {
+    let files: Vec<str> = if all.contains(path) { all.clone() } else { [path.clone()] }
+    let k = files.find_index(|f| f == path) ?? 0
+    a.viewer = .Some(Viewer { files, k, from })
+    a.strike("viewer", "", VIEW_STEPS, 0)
+}
+
+/// What the viewer offers for `file`: copied, shown in Finder (its path copied when it came from
+/// another machine), opened in the app the Mac opens it with, attached to the draft.
+pub fn App.viewer_does(a: App, file: str) -> Vec<ViewerDo> {
+    let far = if a.pictures.find(|p| p.file == file) is .Some(p) { remote_of(p.at) is .Some(_) } else { false }
+    [ViewerDo.Copy, if far { ViewerDo.CopyPath } else { ViewerDo.Show }, ViewerDo.Open, ViewerDo.Attach]
+}
+
+/// A thing the viewer offers as its bar shows it: a glyph and a name.
+pub fn viewer_do_button(d: ViewerDo) -> (str, str) {
+    match d {
+        ViewerDo.Copy => ("doc.on.doc", "Copy Image"),
+        ViewerDo.Show => ("folder", "Show in Finder"),
+        ViewerDo.CopyPath => ("link", "Copy Path"),
+        ViewerDo.Open => ("arrow.up.forward.app", "Open in Default App"),
+        ViewerDo.Attach => ("paperclip", "Attach to Message"),
+    }
+}
+
+/// How far it has opened: up its steps as it opens, down from where it was as it closes.
+pub fn App.viewer_open(a: App) -> f32 {
+    let .Some(w) = a.viewer else { return 0.0 }
+    if w.closing {
+        let .Some((k, from)) = a.beat("unviewer") else { return 0.0 }
+        let was = (from.parse_u64() ?? 1000).to_f32() / 1000.0
+        return was * (1.0 - (k + 1).to_f32() / (VIEW_STEPS + 1).to_f32())
+    }
+    let .Some((k, _)) = a.beat("viewer") else { return 1.0 }
+    if k >= VIEW_STEPS { 1.0 } else { (k + 1).to_f32() / (VIEW_STEPS + 1).to_f32() }
+}
+
+/// What the kit draws now.
+pub fn App.viewing(a: App) -> Viewing {
+    let .Some(w) = a.viewer else { return Viewing {} }
+    let acts: Vec<(str, str)> = [viewer_do_button(d) for d in a.viewer_does(w.files[w.k])]
+    let wait = if w.view.id == ui.ImageId.none() && w.loading { a.held(w.full.phase(a.now)) } else { Phase.Shown }
+    Viewing { acts, open: a.viewer_open(), wait, ..w.view.clone() }
+}
+
+/// Starts closing the viewer, from as far as it has opened.
+pub fn App.close_viewer(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    let .Some(w) = a.viewer.clone() else { return }
+    if w.closing { return }
+    let was = (a.viewer_open() * 1000.0).to_u64()
+    a.viewer = .Some(Viewer { closing: true, grab: false, ..w.clone() })
+    a.strike("unviewer", "${was}", VIEW_STEPS, 0)
+    cmds.focus(if w.from != ui.Id.none() { w.from } else { draft_id(a) })
+}
+
+/// What the viewer was asked, done.
+pub fn App.viewer_act(mut a: App, act: ViewerAct, mut cmds: ui.Cmds<Msg>) {
+    let .Some(w) = a.viewer.clone() else { return }
+    if w.closing { return }
+    let (vw, vh) = (w.vw, w.vh)
+    let s = w.view.clone()
+    let next = w.clone()
+    match act {
+        ViewerAct.Close => { a.close_viewer(mut cmds); return },
+        ViewerAct.In => next.view = zoom_step(s, true, vw, vh),
+        ViewerAct.Out => next.view = zoom_step(s, false, vw, vh),
+        ViewerAct.Fit => next.view = Viewing { zoom: 0.0, x: 0.5, y: 0.5, ..s.clone() },
+        ViewerAct.Actual => next.view = zoomed(s, 1.0, vw / 2.0, vh / 2.0, vw, vh),
+        ViewerAct.Toggle { x, y } => next.view = zoom_toggle(s, x, y, vw, vh),
+        ViewerAct.Next => if w.k + 1 < w.files.len() { next.k = w.k + 1; next.rest_at = 0 },
+        ViewerAct.Prev => if w.k > 0 { next.k = w.k - 1; next.rest_at = 0 },
+        ViewerAct.Act { k } => {
+            let does = a.viewer_does(w.files[w.k])
+            if k >= does.len() { return }
+            let file = w.files[w.k].clone()
+            let chat = if a.pictures.find(|p| p.file == file) is .Some(p) { p.chat.clone() } else { a.chats[a.current].id.clone() }
+            match does[k] {
+                ViewerDo.Copy => a.picture_do = .Some((PictureAct.Copy, file, chat)),
+                ViewerDo.Show => a.picture_do = .Some((PictureAct.Show, file, chat)),
+                ViewerDo.Open => a.open = .Some(file),
+                ViewerDo.CopyPath => if a.pictures.find(|p| p.file == file) is .Some(p) { cmds.send(Msg.Copy { key: "path-${picture_key(p.chat, p.item, p.dest)}", text: path_there(p.at) }) },
+                ViewerDo.Attach => {
+                    a.picture_do = .Some((PictureAct.Attach, file, chat))
+                    a.close_viewer(mut cmds)
+                    return
+                },
+            }
+            return
+        },
+        ViewerAct.Grab { x, y } => {
+            let r = view_rect(s, vw, vh)
+            next.grab = true
+            next.gx = x
+            next.gy = y
+            next.moved = false
+            next.paper = !(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+        },
+        ViewerAct.Point { x, y } => {
+            next.px = x
+            next.py = y
+            next.rest_at = 0
+            next.view = Viewing { shown: true, ..s.clone() }
+            if w.grab {
+                let (dx, dy) = (x - w.gx, y - w.gy)
+                if std.f32.abs(dx) + std.f32.abs(dy) > 0.0 {
+                    if pannable(s, vw, vh) { next.view = Viewing { shown: true, ..panned(s, dx, dy, vw, vh) } }
+                    next.gx = x
+                    next.gy = y
+                    next.moved = true
+                }
+            }
+        },
+        ViewerAct.Let { x: _, y: _ } => {
+            next.grab = false
+            if w.grab && !w.moved && w.paper { a.close_viewer(mut cmds); return }
+        },
+        ViewerAct.Wheel { dx, dy, x, y, zoom } => {
+            next.px = x
+            next.py = y
+            next.view = if zoom { zoomed(s, view_k(s, vw, vh) * std.f32.min(2.0, std.f32.max(0.5, 1.0 - dy * 0.01)), x, y, vw, vh) } else { panned(s, -dx, -dy, vw, vh) }
+        },
+    }
+    a.viewer = .Some(move next)
+}
+
+/// Keeps the viewer in step with the window, once a turn: its size and the frame it opens from,
+/// the picture shown (its thumbnail and size at once, its full image decoded off the frame loop
+/// and uploaded as it lands, the one before let go), a pinch's zoom, the controls going as the
+/// pointer rests, and the viewer gone once it has closed. True when the window should draw again.
+priv fn sync_viewer(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, Menu } {
+    let pinch = Menu.magnify()
+    let .Some(w) = a.viewer.clone() else { return false }
+    if w.closing {
+        if a.beat("unviewer") is .Some(_) { return false }
+        if w.full_id != ui.ImageId.none() { let _ = r.with_window(Win.Main, { mut sh => sh.release_image(w.full_id) }) }
+        a.viewer = .None
+        return true
+    }
+    let next = w.clone()
+    let moved = false
+    // The pointer's last move is timed here, on the loop's clock (0: just now).
+    let now = std.time.wall_ns()
+    if next.rest_at == 0 { next.rest_at = now }
+    // Its size and its first frame's frame, from the frame just drawn.
+    if r.find_slot(Win.Main) is .Some(ix) {
+        if move r.take_slot(ix) is .Some(lw) {
+            if lw.session.scene.rect_of(viewer_id()) is .Some(at) {
+                if at.w != w.vw || at.h != w.vh { moved = true }
+                next.vw = at.w
+                next.vh = at.h
+            }
+            if w.view.from.w <= 0.0 && w.from != ui.Id.none() && lw.session.scene.rect_of(w.from) is .Some(f) { next.view = Viewing { from: f, ..next.view.clone() } }
+            // The keyboard is the viewer's while it is open.
+            if lw.session.scene.rect_of(viewer_close_id()) is .Some(_) && !viewer_has(lw.session.scene.focused(), 9) { a.viewer_focus = true }
+            r.restore_slot(ix, move lw)
+        }
+    }
+    let file = w.files[w.k].clone()
+    if w.made != file {
+        // Another picture: its thumbnail and size at once, fitted; the full one asked for.
+        if w.full_id != ui.ImageId.none() { let _ = r.with_window(Win.Main, { mut sh => sh.release_image(w.full_id) }) }
+        let thumb = if a.pictures.find(|p| p.file == file && p.id != ui.ImageId.none()) is .Some(p) { p.id } else if a.thumb(file) is .Some(th) { th.id } else { ui.ImageId.none() }
+        let code = Menu.thumb_points(file)
+        let caption = if a.pictures.find(|p| p.file == file && !p.alt.is_empty()) is .Some(p) { p.alt.clone() } else { folder_name(file) }
+        let gone = !(std.sys.Fs.exists(file) ?? false)
+        next.view = Viewing { id: thumb, w: (code >> 16).to_f64().to_f32(), h: (code & 65535).to_f64().to_f32(), caption, note: if gone { GONE } else if code <= 0 { "Not an image" } else { "" }, n: w.k, of: w.files.len(), from: if w.made.is_empty() { next.view.from } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) } }
+        next.made = file.clone()
+        next.full = waiting()
+        next.full_id = ui.ImageId.none()
+        next.loading = code > 0
+        if code > 0 {
+            next.full.ask(a.now)
+            let _ = Menu.thumb_start(file, VIEW_MOST, VIEW_AREA, VIEW_LEAST)
+        }
+        moved = true
+    } else if next.loading {
+        // The full image, once decoded.
+        let code: i64 = 0
+        provide { std.mem.Arena } {
+            let empty: [u8] = std.slice.new<u8>(0, 0)
+            code = Menu.thumb_ready(mut empty)
+        }
+        if code < 0 {
+            next.full.fail("This image could not be read.", a.now)
+            next.loading = false
+            next.view = Viewing { note: if next.view.id == ui.ImageId.none() { "Not an image" } else { "" }, ..next.view.clone() }
+            moved = true
+        } else if code > 0 {
+            let (pw, ph) = ((code >> 16).to_u64(), (code & 65535).to_u64())
+            let id = ui.ImageId.none()
+            provide { std.mem.Arena } {
+                let px: [u8] = std.slice.new<u8>(pw * ph * 4, 0)
+                if Menu.thumb_ready(mut px) > 0 { let _ = r.with_window(Win.Main, { mut sh => id = sh.upload_image(px, pw, ph) }) }
+            }
+            let src = Menu.thumb_source()
+            next.full.got(0, a.now)
+            next.loading = false
+            next.full_id = id
+            next.view = Viewing { id: if id != ui.ImageId.none() { id } else { next.view.id }, px_w: (src >> 16).to_u64(), px_h: (src & 65535).to_u64(), ..next.view.clone() }
+            moved = true
+        }
+    }
+    // A pinch zooms about the pointer.
+    if pinch != 0 {
+        let s = next.view.clone()
+        next.view = zoomed(s, view_k(s, next.vw, next.vh) * (1.0 + pinch.to_f64().to_f32() / 1000000.0), next.px, next.py, next.vw, next.vh)
+        moved = true
+    }
+    // The controls go once the pointer has rested (not while it is pressed).
+    if next.view.shown && !next.grab && now - next.rest_at > VIEW_REST {
+        next.view = Viewing { shown: false, ..next.view.clone() }
+        moved = true
+    }
+    a.viewer = .Some(move next)
+    moved
+}
+
+/// Whether the loop should wake for the viewer: to hide its controls once the pointer rests, or to
+/// take it away once it has closed.
+pub fn App.viewer_resting(a: App) -> bool { if a.viewer is .Some(w) { w.view.shown || w.closing } else { false } }
+
+/// The viewer's keys, the window's only ones while it is open: Escape and Space close it, Left
+/// and Right step, ⌘+ ⌘- zoom, ⌘0 fits and ⌘1 shows actual size.
+priv fn viewer_keys(mut v: ui.View<Msg>) {
+    let cmd = ui.Mods { cmd: true }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, viewer_msg(ViewerAct.Close))
+    v.key(ui.KeyIn.Space, ui.Mods {}, viewer_msg(ViewerAct.Close))
+    v.key(ui.KeyIn.Left, ui.Mods {}, viewer_msg(ViewerAct.Prev))
+    v.key(ui.KeyIn.Right, ui.Mods {}, viewer_msg(ViewerAct.Next))
+    v.key(ui.KeyIn.Char { ch: '=' }, cmd, viewer_msg(ViewerAct.In))
+    v.key(ui.KeyIn.Char { ch: '+' }, cmd, viewer_msg(ViewerAct.In))
+    v.key(ui.KeyIn.Char { ch: '-' }, cmd, viewer_msg(ViewerAct.Out))
+    v.key(ui.KeyIn.Char { ch: '0' }, cmd, viewer_msg(ViewerAct.Fit))
+    v.key(ui.KeyIn.Char { ch: '1' }, cmd, viewer_msg(ViewerAct.Actual))
+}

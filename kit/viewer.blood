@@ -1,0 +1,246 @@
+namespace final
+
+// The image viewer: one picture over the whole window, as large as the window allows, to zoom
+// and pan and step through the others it came with. It knows no app: the caller holds a
+// `Viewing`, draws it with `image_viewer` and turns each `ViewerAct` into its own message.
+
+/// How far each zoom step goes, the closest it zooms (times the image's actual size), the margin
+/// a fitted image keeps from the window's edges, and how long the pointer rests before the
+/// controls go.
+pub const VIEW_ZOOM_STEP: f32 = 1.5
+pub const VIEW_ZOOM_MOST: f32 = 32.0
+pub const VIEW_MARGIN: f32 = SPACE_12
+pub const VIEW_REST: i64 = 2000000000
+
+/// What the viewer was asked: close; zoom in, out, to fit, to actual size, or between the two at
+/// a point (a double click); the next or previous picture; the caller's action `k`; and the
+/// pointer: pressed, moved, let go, a wheel or a trackpad's scroll (`zoom` when it zooms: a
+/// mouse's wheel, or ⌘ or ⌃ held), all in the viewer's points.
+@derive(Copy, Eq, Show)
+pub enum ViewerAct {
+    Close,
+    In,
+    Out,
+    Fit,
+    Actual,
+    Toggle { x: f32, y: f32 },
+    Next,
+    Prev,
+    Act { k: u64 },
+    Grab { x: f32, y: f32 },
+    Point { x: f32, y: f32 },
+    Let { x: f32, y: f32 },
+    Wheel { dx: f32, dy: f32, x: f32, y: f32, zoom: bool },
+}
+
+/// What the viewer shows: the image uploaded (`id`: the full one, or a thumbnail until it comes),
+/// its size in points at actual size (`w`, `h`) and its pixels once known; its caption and why
+/// it cannot be shown (`note`); the zoom (`zoom` points a point, 0 fitted) and the image's point
+/// at the viewer's middle (`x`, `y`, shares of its width and height); which of how many it is;
+/// its actions (`acts`: a glyph and a name each, `ViewerAct.Act`'s `k`); whether its controls
+/// show; how far it has opened (`open`, 0 to 1) and the frame it opens from (`from`, none to
+/// open in place); and the full image's phase while it comes with no thumbnail to show (`wait`).
+@derive(Eq)
+pub struct Viewing {
+    id: ui.ImageId = ui.ImageId.none(),
+    w: f32 = 0.0,
+    h: f32 = 0.0,
+    px_w: u64 = 0,
+    px_h: u64 = 0,
+    caption: str = "",
+    note: str = "",
+    zoom: f32 = 0.0,
+    x: f32 = 0.5,
+    y: f32 = 0.5,
+    n: u64 = 0,
+    of: u64 = 1,
+    acts: Vec<(str, str)> = [],
+    shown: bool = true,
+    open: f32 = 1.0,
+    from: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0),
+    wait: Phase = Phase.Shown,
+}
+
+/// The scale that fits the image in a viewer `vw` by `vh`, its bars and margins kept clear, as
+/// large as that allows (a small one grows to it).
+pub fn fit_k(s: Viewing, vw: f32, vh: f32) -> f32 {
+    if s.w <= 0.0 || s.h <= 0.0 { return 1.0 }
+    std.f32.max(0.01, std.f32.min((vw - VIEW_MARGIN * 2.0) / s.w, (vh - (H_BAR + VIEW_MARGIN) * 2.0) / s.h))
+}
+
+/// The scale it is drawn at.
+pub fn view_k(s: Viewing, vw: f32, vh: f32) -> f32 { if s.zoom > 0.0 { s.zoom } else { fit_k(s, vw, vh) } }
+
+/// Where the image is drawn: centred while it fits a side, else at its middle point and never
+/// leaving a gap at that side's edges.
+pub fn view_rect(s: Viewing, vw: f32, vh: f32) -> ui.Rect {
+    let k = view_k(s, vw, vh)
+    let dw = s.w * k
+    let dh = s.h * k
+    ui.Rect.new(view_edge(dw, vw, s.x), view_edge(dh, vh, s.y), dw, dh)
+}
+
+/// A side's start: centred in `room` while `d` fits it, else `at` of it at the middle, kept over
+/// the whole room.
+priv fn view_edge(d: f32, room: f32, at: f32) -> f32 {
+    if d <= room { return (room - d) / 2.0 }
+    std.f32.min(0.0, std.f32.max(room - d, room / 2.0 - at * d))
+}
+
+/// `s` with its middle point kept where it can be (a side that fits is centred).
+pub fn settled(s: Viewing, vw: f32, vh: f32) -> Viewing {
+    let k = view_k(s, vw, vh)
+    Viewing { x: view_mid(s.w * k, vw, s.x), y: view_mid(s.h * k, vh, s.y), ..s.clone() }
+}
+
+priv fn view_mid(d: f32, room: f32, at: f32) -> f32 {
+    if d <= room { return 0.5 }
+    let half = room / 2.0 / d
+    std.f32.min(1.0 - half, std.f32.max(half, at))
+}
+
+/// `s` zoomed to scale `k` (fitted when that is the fit or less, at most `VIEW_ZOOM_MOST`
+/// actual sizes, never under the smaller of fit and actual size) keeping the image's point under
+/// `px`, `py` where it is.
+pub fn zoomed(s: Viewing, k: f32, px: f32, py: f32, vw: f32, vh: f32) -> Viewing {
+    let fit = fit_k(s, vw, vh)
+    let to = std.f32.min(VIEW_ZOOM_MOST, std.f32.max(std.f32.min(fit, 1.0), k))
+    let r = view_rect(s, vw, vh)
+    let fx = if r.w > 0.0 { (px - r.x) / r.w } else { 0.5 }
+    let fy = if r.h > 0.0 { (py - r.y) / r.h } else { 0.5 }
+    let dw = s.w * to
+    let dh = s.h * to
+    let zoom = if std.f32.abs(to - fit) < 0.0001 { 0.0 } else { to }
+    settled(Viewing { zoom, x: (vw / 2.0 - (px - fx * dw)) / dw, y: (vh / 2.0 - (py - fy * dh)) / dh, ..s.clone() }, vw, vh)
+}
+
+/// `s` a step closer (`up`) or further, about the viewer's middle.
+pub fn zoom_step(s: Viewing, up: bool, vw: f32, vh: f32) -> Viewing {
+    let k = view_k(s, vw, vh)
+    zoomed(s, if up { k * VIEW_ZOOM_STEP } else { k / VIEW_ZOOM_STEP }, vw / 2.0, vh / 2.0, vw, vh)
+}
+
+/// A double click's zoom: actual size at the point from fitted, fitted again from anything else.
+pub fn zoom_toggle(s: Viewing, px: f32, py: f32, vw: f32, vh: f32) -> Viewing {
+    if s.zoom == 0.0 { zoomed(s, 1.0, px, py, vw, vh) } else { Viewing { zoom: 0.0, x: 0.5, y: 0.5, ..s.clone() } }
+}
+
+/// `s` moved by a drag or a scroll of `dx`, `dy` points.
+pub fn panned(s: Viewing, dx: f32, dy: f32, vw: f32, vh: f32) -> Viewing {
+    let r = view_rect(s, vw, vh)
+    if r.w <= 0.0 || r.h <= 0.0 { return s.clone() }
+    settled(Viewing { x: s.x - dx / r.w, y: s.y - dy / r.h, ..s.clone() }, vw, vh)
+}
+
+/// Whether the image can be moved: it is larger than the viewer on a side.
+pub fn pannable(s: Viewing, vw: f32, vh: f32) -> bool {
+    let r = view_rect(s, vw, vh)
+    r.w > vw || r.h > vh
+}
+
+/// Where a box drawn at `d` is laid out: `d` itself while it lies in the viewer, else the largest
+/// box of its shape in the part of it the viewer shows, from that part's corner, drawn larger to
+/// `d` (`ui` lays a box out at whole positive offsets and scales it about a point inside it).
+pub fn laid_for(d: ui.Rect, vw: f32, vh: f32) -> ui.Rect {
+    if d.x >= 0.0 && d.y >= 0.0 && d.x + d.w <= vw && d.y + d.h <= vh { return d }
+    let x0 = std.f32.max(0.0, d.x)
+    let y0 = std.f32.max(0.0, d.y)
+    let w = std.f32.min(vw, d.x + d.w) - x0
+    let h = std.f32.min(vh, d.y + d.h) - y0
+    if w <= 0.0 || h <= 0.0 || d.w <= 0.0 || d.h <= 0.0 { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let k = std.f32.min(w / d.w, h / d.h)
+    ui.Rect.new(x0, y0, d.w * k, d.h * k)
+}
+
+/// The scale and anchor that draw the box laid at `b` at `d` (the same shape).
+pub fn drawn_as(b: ui.Rect, d: ui.Rect) -> (f32, f32, f32) {
+    if b.w <= 0.0 || b.h <= 0.0 { return (1.0, 0.5, 0.5) }
+    let z = d.w / b.w
+    if std.f32.abs(z - 1.0) < 0.0001 { return (1.0, 0.5, 0.5) }
+    (z, std.f32.min(1.0, std.f32.max(0.0, (d.x - b.x) / (b.w * (1.0 - z)))), std.f32.min(1.0, std.f32.max(0.0, (d.y - b.y) / (b.h * (1.0 - z)))))
+}
+
+/// Where it is drawn while it opens: from `from` to its place, `open` of the way.
+pub fn opening_rect(s: Viewing, vw: f32, vh: f32) -> ui.Rect {
+    let to = view_rect(s, vw, vh)
+    if s.open >= 1.0 || s.from.w <= 0.0 || s.from.h <= 0.0 { return to }
+    // From the frame's middle, at its width: the image's own shape all the way.
+    let fk = std.f32.max(s.from.w / std.f32.max(to.w, 1.0), s.from.h / std.f32.max(to.h, 1.0))
+    let fw = to.w * fk
+    let fh = to.h * fk
+    let fx = s.from.x + (s.from.w - fw) / 2.0
+    let fy = s.from.y + (s.from.h - fh) / 2.0
+    let p = s.open
+    ui.Rect.new(fx + (to.x - fx) * p, fy + (to.y - fy) * p, fw + (to.w - fw) * p, fh + (to.h - fh) * p)
+}
+
+/// Its caption's line: the caption, its pixels once known, why it cannot be shown.
+pub fn viewer_line(s: Viewing) -> str {
+    let parts: Vec<str> = []
+    if !s.caption.is_empty() { parts.push(s.caption.clone()) }
+    if s.px_w > 0 && s.px_h > 0 { parts.push("${s.px_w} × ${s.px_h}") }
+    if !s.note.is_empty() { parts.push(s.note.clone()) }
+    std.text.join(parts, " · ")
+}
+
+/// The viewer, `vw` by `vh`: the image on the paper (faded in, and grown from `from`, as it
+/// opens), a bar over its top with which of how many it is, the zoom's buttons, its actions and
+/// Close, and its caption's line under it, both going while the pointer rests. Its pointer
+/// handling is the caller's through `on`: a press and drag pans, a double click zooms in and
+/// back, a wheel or a pinch zooms, a scroll pans, a click on the paper closes. A dialog named by
+/// its caption. The top bar keeps `lead` points at its start clear (the window's lights).
+pub fn image_viewer<Msg>(mut v: ui.View<Msg>, key: str, s: Viewing, vw: f32, vh: f32, lead: f32, on: fn(ViewerAct) -> Msg, t: Theme) {
+    // Its own paper under the pointer too, so the pointer's moves reach it (they go to what the
+    // pointer is over) without any look of its own.
+    let paper = v.style(ui.Style { bg: .Some(t.body), hover_bg: .Some(t.body), corners: .Sharp, opacity: s.open, clip_children: true })
+    let bar = v.style(ui.Style { bg: .Some(t.body), corners: .Sharp, opacity: if s.shown { 1.0 } else { 0.0 } })
+    let quiet = ink(mut v, TEXT_SM, SANS, t.muted)
+    let name = if s.caption.is_empty() { "Image" } else { s.caption.clone() }
+    v.stack(key, ui.Box { style: paper, w: .Fixed { pt: vw }, h: .Fixed { pt: vh } }) { mut v =>
+        v.describe_dialog()
+        v.describe(0u8, name)
+        let d = opening_rect(s, vw, vh)
+        let b = laid_for(d, vw, vh)
+        let coming = s.wait == Phase.Waiting || s.wait == Phase.Fallback
+        if coming {
+            v.col("wait", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.floor(b.x), top: std.f32.floor(b.y) } }) { mut v =>
+                suspense(mut v, "image", s.wait, b.w, b.h, t.still, t) { mut _v => }
+            }
+        } else if s.id != ui.ImageId.none() && b.w > 0.0 {
+            let (z, ax, ay) = drawn_as(b, d)
+            v.col("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: b.x, top: b.y } }) { mut v =>
+                v.image_styled("image", ui.Size { w: b.w, h: b.h }, s.id, v.style(ui.Style { scale: z, anchor_x: ax, anchor_y: ay }))
+                v.decorative()
+            }
+        }
+        if s.id == ui.ImageId.none() && !coming && !s.note.is_empty() {
+            v.col("note", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("why", "${name} · ${s.note}", quiet)
+            }
+        }
+        v.col("bars", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween }) { mut v =>
+            v.row("top", ui.Box { style: bar, w: .Fill, h: .Fixed { pt: H_BAR }, gap: SPACE_2, align: .Center, pad: ui.Insets { left: lead + SPACE_4, right: SPACE_4 } }) { mut v =>
+                v.text("count", if s.of > 1 { "${s.n + 1} of ${s.of}" } else { "" }, quiet)
+                v.row("gap", ui.Box { w: .Fill, h: .Fixed { pt: H_BAR } }) { mut _v => }
+                button(mut v, "out", "minus.magnifyingglass", "Zoom Out", .Ghost, .Icon, .Some(on(ViewerAct.Out)), t)
+                button(mut v, "in", "plus.magnifyingglass", "Zoom In", .Ghost, .Icon, .Some(on(ViewerAct.In)), t)
+                if s.zoom == 0.0 { button(mut v, "size", "1.magnifyingglass", "Actual Size", .Ghost, .Icon, .Some(on(ViewerAct.Actual)), t) } else { button(mut v, "size", "arrow.down.right.and.arrow.up.left", "Zoom to Fit", .Ghost, .Icon, .Some(on(ViewerAct.Fit)), t) }
+                for k in 0..s.acts.len() { button(mut v, "act${k}", s.acts[k].0, s.acts[k].1, .Ghost, .Icon, .Some(on(ViewerAct.Act { k })), t) }
+                button(mut v, "close", "xmark", "Close", .Ghost, .Icon, .Some(on(ViewerAct.Close)), t)
+            }
+            v.row("foot", ui.Box { style: bar, w: .Fill, h: .Fixed { pt: H_BAR }, align: .Center, justify: .Center, pad: ui.Insets { left: SPACE_8, right: SPACE_8 } }) { mut v =>
+                v.text("line", ellipsize(mut v, viewer_line(s), ui.Font.sized(TEXT_SM, SANS), vw - SPACE_8 * 2.0), quiet)
+            }
+        }
+    }
+    v.on_input({ move e =>
+        match e.kind {
+            .Down { button, clicks } => if button == ui.Button.Left { if clicks >= 2 { .Send(on(ViewerAct.Toggle { x: e.x, y: e.y })) } else { .Send(on(ViewerAct.Grab { x: e.x, y: e.y })) } } else { .Pass },
+            .Move => .Send(on(ViewerAct.Point { x: e.x, y: e.y })),
+            .Up { .. } => .Send(on(ViewerAct.Let { x: e.x, y: e.y })),
+            .Cancel => .Send(on(ViewerAct.Let { x: e.x, y: e.y })),
+            .Wheel { dx, dy, precise } => .Send(on(ViewerAct.Wheel { dx, dy, x: e.x, y: e.y, zoom: !precise || e.mods.cmd || e.mods.ctrl })),
+            _ => .Pass,
+        }
+    })
+}

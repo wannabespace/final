@@ -2,14 +2,15 @@ namespace final
 
 /// Markdown block kinds the transcript draws.
 @derive(Copy, Eq, Show)
-pub enum Block { Paragraph, Heading, Bullet, Number, Quote, Code, Rule, Table }
+pub enum Block { Paragraph, Heading, Bullet, Number, Quote, Code, Rule, Table, Image }
 
 /// One block of an assistant message, parsed by Blood's `md` (GFM). `runs` is its inline
 /// Markdown and `text` the same as plain text (a code block's code). `level` is a heading's
 /// depth or a list item's nesting; `mark` is an item's bullet or number ("•", "3."), empty for
 /// a later paragraph of the same item. A table's `cells` are its rows, the header first.
 /// `frames` is what holds the block, outside in: `q` a quote, `b` a bullet list, `n` a
-/// numbered list; a paragraph's kind is its innermost.
+/// numbered list; a paragraph's kind is its innermost. A paragraph that holds only images is
+/// an `Image` block: its `pics`, and its `runs` the links they read as where none is shown.
 @derive(Eq, Show)
 pub struct Part {
     kind: Block,
@@ -25,7 +26,13 @@ pub struct Part {
     lang: str = "",
     /// A table's columns' alignment.
     aligns: Vec<md.Align> = [],
+    /// An image block's images.
+    pics: Vec<Pic> = [],
 }
+
+/// An image Markdown names: where it is, as written, and its alt text.
+@derive(Eq, Show)
+pub struct Pic { dest: str, alt: str = "" }
 
 /// The copy key `markdown` gives its `copy` for the selected text.
 pub const COPY_SELECTION: u64 = 18446744073709551615
@@ -105,8 +112,10 @@ pub fn linked_inks<Msg>(mut v: ui.View<Msg>, plain: ui.StyleId, size: f32, face:
 /// before the node, not from this: a probe for the node's own input does not draw what is in it.
 /// `sel` is the selection, `press` gives the message for a press and `tag` goes in it. ⌘C gives
 /// `copy(COPY_SELECTION, text)`; with the keyboard on a code block (`keyed`, the control that has
-/// it) and nothing selected, C and ⌘C give its `copy`.
-pub fn markdown<Msg: std.Clone>(mut v: ui.View<Msg>, parts: Vec<Part>, t: Theme, w: f32, sel: Selection, tag: u64, press: |Press| -> Msg, copy: |u64, str| -> Msg, copied: |u64| -> bool, open: |str| -> Msg, pans: Pans, pan: |str, f32, f32| -> Msg, keyed: ui.Id) {
+/// it) and nothing selected, C and ⌘C give its `copy`. An image block is the caller's to draw
+/// (`picture`, given its index and its room); where it draws nothing (false), its images read as
+/// links.
+pub fn markdown<Msg: std.Clone>(mut v: ui.View<Msg>, parts: Vec<Part>, t: Theme, w: f32, sel: Selection, tag: u64, press: |Press| -> Msg, copy: |u64, str| -> Msg, copied: |u64| -> bool, open: |str| -> Msg, pans: Pans, pan: |str, f32, f32| -> Msg, keyed: ui.Id, picture: |mut ui.View<Msg>, u64, f32| -> bool) {
     let muted = ink(mut v, TEXT_BODY, SANS, t.muted)
     let code = ink(mut v, TEXT_CODE, MONO, t.fg)
     let card = v.style(ui.Style {
@@ -214,6 +223,7 @@ pub fn markdown<Msg: std.Clone>(mut v: ui.View<Msg>, parts: Vec<Part>, t: Theme,
                             }
                         }
                         Block.Rule => v.rect("rule", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: 1.0 } }),
+                        Block.Image => if !picture(mut v, j, room) { got = flow(mut v, "text", runs, if quoted { kq } else { k }, room, sel.cut(g, n), mark, open) },
                         Block.Table => {
                             let (widths, full) = table_widths(mut v, p.cells, Inks { plain: muted, ..k }, k, room - 28.0 - HAIRLINE * 2.0)
                             let (x, most) = pan_of(pans, "t$tag-$j", full, room - 28.0 - HAIRLINE * 2.0)
@@ -310,7 +320,8 @@ pub fn leaf_ids(g: ui.Id, parts: Vec<Part>) -> Vec<ui.Id> {
     for j in 0..parts.len() {
         let b = body_of(g.index(j))
         match parts[j].kind {
-            Block.Paragraph | Block.Heading | Block.Bullet | Block.Number | Block.Quote => out.push(b.child("text")),
+            // An image block's is there only while it reads as its links.
+            Block.Paragraph | Block.Heading | Block.Bullet | Block.Number | Block.Quote | Block.Image => out.push(b.child("text")),
             Block.Code => out.push(b.child("code").child("card").child("pan").child("lines").child("at").child("text")),
             Block.Rule => (),
             Block.Table => {
@@ -325,15 +336,17 @@ pub fn leaf_ids(g: ui.Id, parts: Vec<Part>) -> Vec<ui.Id> {
 }
 
 /// What of a reply on its way reads as it will once whole: the rows of a table still waiting
-/// for its delimiter row (`|---|`) are held back, so no raw pipes show while it streams.
+/// for its delimiter row (`|---|`) are held back, so no raw pipes show while it streams, and so
+/// is a last line that may be an image still coming (it starts with `!`), until its line ends.
 pub fn settled_markdown(src: str) -> str {
     let lines = src.split("\n")
-    let n = lines.len()
+    let whole = lines.len()
+    let n = if lines[whole - 1].trim_start().starts_with("!") { whole - 1 } else { whole }
     let k = n
     while k > 0 && lines[k - 1].trim_start().starts_with("|") { k -= 1 }
-    if k == n { return src.clone() }
+    if k == n { return if n == whole { src.clone() } else { std.text.join(lines.slice(0, n), "\n") } }
     let run = std.text.join(lines.slice(k, n), "\n")
-    if parse_markdown(run).any(|p| p.kind == Block.Table) { return src.clone() }
+    if parse_markdown(run).any(|p| p.kind == Block.Table) { return std.text.join(lines.slice(0, n), "\n") }
     std.text.join(lines.slice(0, k), "\n")
 }
 
@@ -379,12 +392,14 @@ pub fn parse_markdown(src: str) -> Vec<Part> {
                     parts.push(Part { kind: .Heading, text: runs_text(runs), runs, level, frames: frames.clone() })
                 }
                 .Para { text, .. } => {
-                    let runs = runs_of(text.slice(batch.text), mut inl, false)
+                    let r = runs_in(text.slice(batch.text), mut inl, false)
+                    let runs = r.out.clone()
                     let n = numbers.len()
                     let inner = if frames.is_empty() { 0u8 } else { frames.byte(frames.len() - 1) }
-                    let kind = if inner == 'q' { Block.Quote } else if inner == 'n' { Block.Number } else if inner == 'b' { Block.Bullet } else { Block.Paragraph }
+                    let pictured = !r.pics.is_empty() && !r.other
+                    let kind = if pictured { Block.Image } else if inner == 'q' { Block.Quote } else if inner == 'n' { Block.Number } else if inner == 'b' { Block.Bullet } else { Block.Paragraph }
                     let mark = if !fresh || n == 0 { "" } else if ordered[n - 1] { "${numbers[n - 1]}." } else { "•" }
-                    parts.push(Part { kind, text: runs_text(runs), runs, level: if n > 0 { n - 1 } else { 0 }, mark, frames: frames.clone(), task: if fresh { task } else { md.TaskState.None } })
+                    parts.push(Part { kind, text: runs_text(runs), runs, level: if n > 0 { n - 1 } else { 0 }, mark, frames: frames.clone(), task: if fresh { task } else { md.TaskState.None }, pics: if pictured { r.pics.clone() } else { [] } })
                     fresh = false
                 }
                 .Rule => parts.push(Part { kind: .Rule, frames: frames.clone() }),
@@ -449,10 +464,13 @@ pub fn first_word(info: str) -> str {
 
 /// The inline runs of a block's text: strong, em, code, links, strikethrough; an image reads as
 /// a link to it named by its alt text; line breaks stay.
-priv fn runs_of(text: [u8], mut inl: md.Inlines, cell: bool) -> Vec<Span> {
+priv fn runs_of(text: [u8], mut inl: md.Inlines, cell: bool) -> Vec<Span> { runs_in(text, mut inl, cell).out }
+
+/// The runs of a block's text with the images it names.
+priv fn runs_in(text: [u8], mut inl: md.Inlines, cell: bool) -> Runs {
     let r = Runs {}
     if cell { inl.parse_cell(text, |ev| { r.take(ev) }) } else { inl.parse(text, |ev| { r.take(ev) }) }
-    r.out
+    r
 }
 
 /// Inline events gathered into runs.
@@ -466,6 +484,9 @@ priv struct Runs {
     /// Inside an image, and whether its alt text has come.
     image: bool = false,
     alt: bool = false,
+    /// The images named, and whether anything but them and the blanks between them came.
+    pics: Vec<Pic> = [],
+    other: bool = false,
 }
 
 /// Whether the text's last dot-separated part is letters only, as a domain's is.
@@ -480,12 +501,24 @@ priv fn ends_in_letters(t: str) -> bool {
 priv fn Runs.take(mut r: Runs, ev: md.Inline) {
     match ev {
         .Text { text } => {
-            if r.image { r.alt = true }
+            let t = utf8(text)
+            if r.image {
+                r.alt = true
+                let n = r.pics.len()
+                if n > 0 { r.pics[n - 1].alt.push(t) }
+            } else if !t.trim().is_empty() { r.other = true }
+            put(mut r.out, t, look(r.strong, r.em, r.del, r.linked), r.href)
+        }
+        .Html { text } => {
+            r.other = true
             put(mut r.out, utf8(text), look(r.strong, r.em, r.del, r.linked), r.href)
         }
-        .Html { text } => put(mut r.out, utf8(text), look(r.strong, r.em, r.del, r.linked), r.href),
-        .Code { text } => r.out.push(Span { text: utf8(text), look: .Code }),
+        .Code { text } => {
+            r.other = true
+            r.out.push(Span { text: utf8(text), look: .Code })
+        }
         .Autolink { kind, text, .. } => {
+            r.other = true
             let t = utf8(text)
             // The parser takes any name@word.word for an address, so a package at a
             // version (chat-title@0.4.0) would open Mail: an address ends in letters.
@@ -503,6 +536,7 @@ priv fn Runs.take(mut r: Runs, ev: md.Inline) {
             .Del => r.del = if r.del > 0 { r.del - 1 } else { 0 },
         },
         .Link { dest, safe, .. } => {
+            r.other = true
             r.linked = true
             r.href = if safe { utf8(dest) } else { "" }
         }
@@ -511,6 +545,7 @@ priv fn Runs.take(mut r: Runs, ev: md.Inline) {
             r.href = ""
         }
         .Image { dest, safe, .. } => {
+            r.pics.push(Pic { dest: utf8(dest) })
             r.image = true
             r.alt = false
             r.linked = true

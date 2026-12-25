@@ -802,6 +802,119 @@ int64_t final_thumb(const uint8_t *path, uint64_t len, int32_t side, uint8_t *ou
     }
 }
 
+// The size in points of the image file at `path`, as Preview shows it at actual size (its
+// pixels over its resolution: a Retina screenshot's are half its pixels): `w << 16 | h`, or 0.
+int64_t final_thumb_points(const uint8_t *path, uint64_t len) {
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        NSImage *img = p ? [[NSImage alloc] initWithContentsOfFile:p] : nil;
+        if (!img || img.size.width <= 0 || img.size.height <= 0) return 0;
+        int64_t w = MIN(65535, MAX(1, (int64_t)lround(img.size.width))), h = MIN(65535, MAX(1, (int64_t)lround(img.size.height)));
+        return (w << 16) | h;
+    }
+}
+
+// The image viewer's full image, decoded off the main thread (`final_thumb_start`): the newest
+// asked for wins, an older one's pixels are let go as they land.
+static NSLock *g_full_lock = nil;
+static uint8_t *g_full = NULL;
+static int64_t g_full_code = 0, g_full_source = 0, g_full_gen = 0, g_full_done = 0;
+
+// Starts decoding the image file at `path` for the viewer: at most `most` pixels on its long
+// side and `area` pixels in all; one smaller than `least` on its long side is enlarged by a
+// whole factor with no smoothing, so its pixels stay square however far it is zoomed. Gives the
+// decode's number.
+int64_t final_thumb_start(const uint8_t *path, uint64_t len, int32_t most, int64_t area, int32_t least) {
+    if (!g_full_lock) g_full_lock = [NSLock new];
+    NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+    [g_full_lock lock];
+    int64_t gen = ++g_full_gen;
+    [g_full_lock unlock];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            uint8_t *buf = NULL;
+            int64_t code = -1, source = 0;
+            NSImage *img = p ? [[NSImage alloc] initWithContentsOfFile:p] : nil;
+            CGImageRef cg = img ? [img CGImageForProposedRect:NULL context:nil hints:nil] : NULL;
+            double w = cg ? (double)CGImageGetWidth(cg) : 0, h = cg ? (double)CGImageGetHeight(cg) : 0;
+            if (w > 0 && h > 0) {
+                source = ((int64_t)MIN(65535.0, w) << 16) | (int64_t)MIN(65535.0, h);
+                double k = MIN(1.0, MIN(most / MAX(w, h), sqrt((double)area / (w * h))));
+                if (k >= 1.0 && MAX(w, h) < least) k = floor(least / MAX(w, h));
+                int64_t tw = MAX(1, (int64_t)lround(w * k)), th = MAX(1, (int64_t)lround(h * k));
+                buf = calloc((size_t)(tw * th * 4), 1);
+                CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+                CGContextRef ctx = buf ? CGBitmapContextCreate(buf, (size_t)tw, (size_t)th, 8, (size_t)tw * 4, cs, kCGImageAlphaPremultipliedLast) : NULL;
+                CGColorSpaceRelease(cs);
+                if (ctx) {
+                    CGContextSetInterpolationQuality(ctx, k > 1.0 ? kCGInterpolationNone : kCGInterpolationHigh);
+                    CGContextDrawImage(ctx, CGRectMake(0, 0, tw, th), cg);
+                    CGContextRelease(ctx);
+                    code = (tw << 16) | th;
+                } else { free(buf); buf = NULL; }
+            }
+            [g_full_lock lock];
+            if (gen == g_full_gen) {
+                free(g_full);
+                g_full = buf; g_full_code = code; g_full_source = source; g_full_done = gen;
+            } else free(buf);
+            [g_full_lock unlock];
+        }
+    });
+    return gen;
+}
+
+// The newest decode: 0 while it runs, -1 when the file was no image (or is gone); else its
+// `w << 16 | h`, its pixels copied into `out` and let go when `cap` holds them.
+int64_t final_thumb_ready(uint8_t *out, uint64_t cap) {
+    if (!g_full_lock) return 0;
+    [g_full_lock lock];
+    int64_t code = g_full_done == g_full_gen ? g_full_code : 0;
+    if (code > 0 && out && cap >= (uint64_t)((code >> 16) * (code & 65535) * 4)) {
+        memcpy(out, g_full, (size_t)((code >> 16) * (code & 65535) * 4));
+        free(g_full); g_full = NULL; g_full_code = 0; g_full_done = 0;
+    } else if (code < 0 && out) { g_full_code = 0; g_full_done = 0; }
+    [g_full_lock unlock];
+    return code;
+}
+
+// The pixel size of the newest decode's file (`w << 16 | h`), 0 until it is known.
+int64_t final_thumb_source(void) {
+    if (!g_full_lock) return 0;
+    [g_full_lock lock];
+    int64_t s = g_full_source;
+    [g_full_lock unlock];
+    return s;
+}
+
+// The pinches on the window since it was last asked, as their magnifications' sum times a
+// million (`ui` has no pinch of its own); its watch is set up on the first call.
+static double g_magnified = 0;
+static id g_magnify_watch = nil;
+int64_t final_window_magnify(void) {
+    if (!g_magnify_watch) {
+        g_magnify_watch = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMagnify handler:^NSEvent *(NSEvent *e) {
+            g_magnified += e.magnification;
+            return e;
+        }];
+    }
+    int64_t m = (int64_t)llround(g_magnified * 1000000.0);
+    g_magnified = 0;
+    return m;
+}
+
+// Puts the image file at `path` on the clipboard, as Copy Image does in Preview; 1 on success.
+int32_t final_clip_put_image(const uint8_t *path, uint64_t len) {
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        NSImage *img = p ? [[NSImage alloc] initWithContentsOfFile:p] : nil;
+        if (!img) return 0;
+        NSPasteboard *pb = NSPasteboard.generalPasteboard;
+        [pb clearContents];
+        return [pb writeObjects:@[img]] ? 1 : 0;
+    }
+}
+
 // Files dropped on the window, newest last, until the window takes them.
 static NSMutableArray<NSString *> *g_drops = nil;
 

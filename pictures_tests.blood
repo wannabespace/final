@@ -1,0 +1,67 @@
+namespace final
+
+/// Runs `script` with /bin/sh and `args`; what it printed, or "" when it failed.
+priv fn pic_sh(script: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let err = ""
+    let all: Vec<str> = ["-c", script.clone(), "sh"]
+    for x in args { all.push(x.clone()) }
+    run_tool("/bin/sh", all, "/", mut err) ?? ""
+}
+
+test "a picture is a file: a path, from home, from the chat's folder or a file URL; never the web" {
+    for d in ["/tmp/a.png", "a.png", "./shots/a.png", "~/a.png", "file:///tmp/a.png", "out/a:b.png"] { assert names_file(d) }
+    for d in ["https://x.y/a.png", "http://x.y/a.png", "data:image/png;base64,AAAA", "#top", "//cdn.x/a.png", "", "mailto:a@b.c"] { assert !names_file(d) }
+}
+
+test "where a picture is: on this Mac, or at the chat's machine's address" {
+    assert picture_at("/tmp/a.png", "/p", "/h") == "/tmp/a.png"
+    assert picture_at("a.png", "/p", "/h") == "/p/a.png"
+    assert picture_at("./shots/a.png", "/p/", "/h") == "/p/shots/a.png"
+    assert picture_at("~/a.png", "/p", "/h") == "/h/a.png"
+    assert picture_at("file:///tmp/my%20shot.png", "/p", "/h") == "/tmp/my shot.png"
+    assert picture_at("file://localhost/tmp/a.png", "/p", "/h") == "/tmp/a.png"
+    assert picture_at("file://other/tmp/a.png", "/p", "/h") == ""
+    assert picture_at("https://x.y/a.png", "/p", "/h") == ""
+    assert picture_at("a.png", "ssh://box/srv/p", "/h") == "ssh://box/srv/p/a.png"
+    assert picture_at("/tmp/a.png", "boat://sb/w", "/h") == "boat://sb/tmp/a.png"
+    assert picture_at("~/a.png", "ssh://box/srv/p", "/h") == "ssh://box/~/a.png"
+    assert path_there(picture_at("~/a.png", "ssh://box/srv/p", "/h")) == "/~/a.png"
+}
+
+test "only images on their own make pictures, and one still coming waits for its line" {
+    assert named_pictures("Here:\n\n![chart](/tmp/c.png)\n\n![b](https://x.y/b.png)", false) == [Pic { dest: "/tmp/c.png", alt: "chart" }, Pic { dest: "https://x.y/b.png", alt: "b" }]
+    assert named_pictures("see ![a](a.png) here", false).is_empty()
+    assert named_pictures("![a](a.png)\n![b](b.p", true) == [Pic { dest: "a.png", alt: "a" }]
+    assert named_pictures("no pictures", false).is_empty()
+}
+
+test "what the fetch printed reads as the file, its absence, its size or the failure" {
+    assert read_fetch("gone\n") == Fetched.Gone
+    assert read_fetch("big\t47185920\n") == Fetched.Big(47185920)
+    assert read_fetch("file\naGk=") == Fetched.Bytes([104u8, 105u8])
+    assert read_fetch("file\n!!!") == Fetched.Failed("The copy that came was broken.")
+    assert read_fetch("ssh: connect to host box port 22: Connection refused\n") == Fetched.Failed("ssh: connect to host box port 22: Connection refused")
+    assert read_fetch("") == Fetched.Failed("The machine did not answer.")
+    assert too_large(47185920) == "Too large to show (45 MB)"
+}
+
+test "the fetch script prints a file, says it is gone or too large, and reads home" {
+    provide { std.sys.Host } {
+        let d = pic_sh("cd -P -- \"$(mktemp -d)\" && pwd -P", []).trim()
+        assert d.starts_with("/")
+        let _ = pic_sh("printf 'hi' > \"$$1/a.png\"", [d.clone()])
+        assert read_fetch(pic_sh(PICTURE_SCRIPT, ["$d/a.png", "100"])) == Fetched.Bytes([104u8, 105u8])
+        assert read_fetch(pic_sh(PICTURE_SCRIPT, ["$d/a.png", "1"])) == Fetched.Big(2)
+        assert read_fetch(pic_sh(PICTURE_SCRIPT, ["$d/none.png", "100"])) == Fetched.Gone
+        assert read_fetch(pic_sh("HOME=\"$$1\" sh -c \"$$2\" sh /~/a.png 100", [d.clone(), PICTURE_SCRIPT])) == Fetched.Bytes([104u8, 105u8])
+    }
+}
+
+test "copies are kept per reply with their extension, and the oldest go past the cap" {
+    let a = picture_copy("/h", "c1", 3, "shots/a.png")
+    assert a.starts_with("/h/.final/pictures/") && a.ends_with(".png")
+    assert a != picture_copy("/h", "c1", 4, "shots/a.png")
+    assert a == picture_copy("/h", "c1", 3, "shots/a.png")
+    assert pictures_to_drop([("a", 100u64, 3i64), ("b", 100u64, 1i64), ("c", 100u64, 2i64)], 150) == ["b", "c"]
+    assert pictures_to_drop([("a", 100u64, 3i64)], 150).is_empty()
+}

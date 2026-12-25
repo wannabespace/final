@@ -318,6 +318,7 @@ priv fn link_at(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) -> s
         if lw.session.scene.pick(ui.authority.Lane.Control, x, y) is .Some(p) {
             lw.session.scene.dispatch_pick_with(mut a, p, { s, mut v => draw(Win.Main, s, mut v) }, { mut s, move msg, move c =>
                 if msg is Msg.Url { href } { s.probed = href.clone() }
+                if msg is Msg.OpenImage { path } { s.probed = "image\t${path}" }
                 c
             })
         }
@@ -367,11 +368,33 @@ priv fn local_time(at: i64, now: i64) -> str needs { std.sys.Clock } {
     exact_time(when, today.date)
 }
 
+/// A right click over the image drawn from `file`: Open, Attach to Message, Copy Image, and
+/// Show in Finder, or Copy Path for a reply's picture from another machine.
+priv fn image_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, file: str) needs { ui.WindowHost, Menu } {
+    let pic = a.pictures.find(|p| p.file == file)
+    let far = if pic is .Some(p) { remote_of(p.at) is .Some(_) } else { false }
+    let chat = if pic is .Some(p) { p.chat.clone() } else { a.chats[a.current].id.clone() }
+    let last = if far { "Copy Path\tlink" } else { "Show in Finder\tfolder" }
+    let k = Menu.context_show("Open\tphoto\nAttach to Message\tpaperclip\nCopy Image\tdoc.on.doc\n${last}")
+    if k == 0 { let _ = r.send(mut a, Win.Main, Msg.OpenImage { path: file.clone(), from: ui.Id.none(), all: [] }, update) }
+    else if k == 1 { a.picture_do = .Some((PictureAct.Attach, file.clone(), chat)) }
+    else if k == 2 { a.picture_do = .Some((PictureAct.Copy, file.clone(), chat)) }
+    else if k == 3 && far && pic is .Some(p) { let _ = r.send(mut a, Win.Main, Msg.Copy { key: "path-${picture_key(p.chat, p.item, p.dest)}", text: path_there(p.at) }, update) }
+    else if k == 3 { a.picture_do = .Some((PictureAct.Show, file.clone(), chat)) }
+}
+
 /// A secondary click at `x`, `y` (window points): the native menu of what lies under it
 /// (`menu_at`), and what the item picked does.
 priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost, Menu, std.sys.Clock } {
+    let probed = link_at(mut r, mut a, x, y)
+    // Over a picture (a reply's, or a sent thumbnail; the composer's has its own): what its
+    // buttons do, and Open.
+    if probed.starts_with("image\t") && !a.chats[a.current].images.contains(probed[6..probed.len()].clone()) {
+        image_menu(mut r, mut a, probed[6..probed.len()].clone())
+        return
+    }
     // Over a path: what Finder does with it (Open, Reveal in Finder, Open With, Copy Path).
-    if a.path_target(link_at(mut r, mut a, x, y), a.chats[a.current].cwd) is .Some((path, line, col, far)) {
+    if a.path_target(probed, a.chats[a.current].cwd) is .Some((path, line, col, far)) {
         Menu.path_show(path, line.to_i32(), col.to_i32(), if far { 1 } else { 0 })
         return
     }
@@ -466,25 +489,53 @@ priv fn load_thumbs(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { 
     let got = false
     for path in want {
         if a.thumb(path) is .Some(_) { continue }
-        let file = held_image(path)
-        let (id, w, h) = provide { std.mem.Arena } {
-            let empty: [u8] = std.slice.new<u8>(0, 0)
-            let code = Menu.thumb(file, THUMB_SIDE.to_i32(), mut empty)
-            let w = (code >> 16).to_u64()
-            let h = (code & 65535).to_u64()
-            if code <= 0 { (ui.ImageId.none(), 0u64, 0u64) } else {
-                let px: [u8] = std.slice.new<u8>(w * h * 4, 0)
-                let _ = Menu.thumb(file, THUMB_SIDE.to_i32(), mut px)
-                let id = ui.ImageId.none()
-                let _ = r.with_window(Win.Main, { mut sh => id = sh.upload_image(px, w, h) })
-                (id, w, h)
-            }
-        }
+        let (id, w, h) = thumb_of(mut r, held_image(path), THUMB_SIDE.to_i32(), true)
         // A file that is gone or no image still gets an entry, so it is not tried again.
         a.thumbs.push(Thumb { path: path.clone(), id, w: w.to_f64().to_f32() / 2.0, h: h.to_f64().to_f32() / 2.0 })
         got = true
     }
     got
+}
+
+/// The image file at `file` scaled to fit `side` points square, uploaded to the window when
+/// `upload`, and its size in pixels; none and 0 by 0 when it is no image.
+priv fn thumb_of(mut r: ui.app.Runner<Win, Msg>, file: str, side: i32, upload: bool) -> (ui.ImageId, u64, u64) needs { ui.WindowHost, Menu } {
+    provide { std.mem.Arena } {
+        let empty: [u8] = std.slice.new<u8>(0, 0)
+        let code = Menu.thumb(file, side, mut empty)
+        let w = (code >> 16).to_u64()
+        let h = (code & 65535).to_u64()
+        if code <= 0 { (ui.ImageId.none(), 0u64, 0u64) } else if !upload { (ui.ImageId.none(), w, h) } else {
+            let px: [u8] = std.slice.new<u8>(w * h * 4, 0)
+            let _ = Menu.thumb(file, side, mut px)
+            let id = ui.ImageId.none()
+            let _ = r.with_window(Win.Main, { mut sh => id = sh.upload_image(px, w, h) })
+            (id, w, h)
+        }
+    }
+}
+
+/// Does what a reply's picture asked (`App.picture_do`): its file put on the clipboard, shown in
+/// Finder, or attached to the draft of its chat as a PNG, as a pasted image is (`IMAGE_SIDE`), for
+/// the person to send back to the agent.
+priv fn do_picture(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+    let .Some((act, file, chat)) = a.picture_do.clone() else { return }
+    a.picture_do = .None
+    if act == .Copy { let _ = Menu.copy_image(file) }
+    if act == .Show {
+        let err = ""
+        let _ = run_tool("/usr/bin/open", ["-R", file.clone()], "", mut err)
+    }
+    if act != .Attach { return }
+    // Its chat takes the keyboard first, in the group that shows it.
+    if a.chats[a.current].id != chat {
+        if a.tiles.find(chat) is .Some((g, _)) { a.focus_group(g) } else if a.chat_ix(chat) is .Some(c) { a.select(c) }
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let to = a.next_image(home)
+    let made = try { std.sys.Fs.make_dir_all(images_dir(home))?; true } catch { std.sys.IoError { .. } => false }
+    if made && Menu.png(file, to, IMAGE_SIDE.to_i32()) == 1 { a.chats[a.current].images.push(to) }
+    let _ = r.send(mut a, Win.Main, Msg.Focus { id: draft_id(a) }, update)
 }
 
 /// Opens a file in its default app (Preview for an image) without waiting for `open`.
@@ -549,6 +600,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let checks = Vec.new_linear<std.sys.PipeChild>()
     let checks_out = std.bytes.Bytes.new()
     let diff_for = ""
+    // A picture a reply names, fetched from its machine (`PICTURE_SCRIPT`), and which one.
+    let fetch = Vec.new_linear<std.sys.PipeChild>()
+    let fetch_out = std.bytes.Bytes.new()
+    let fetch_for = ""
     // The agents' versions on the machines asked (`look_script`, all at once) and their updates
     // (`update_script`, every machine's at once), each for the places named.
     let vlook = Vec.new_linear<std.sys.PipeChild>()
@@ -925,6 +980,32 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         let middle = Menu.middle_take()
         if middle >= 0 { middle_click(mut r, mut a, (middle >> 32).to_f64().to_f32(), (middle & 4294967295).to_f64().to_f32()) }
         if load_thumbs(mut r, mut a) { r.invalidate(Win.Main) }
+        // The pictures the replies in view name, read before a chat opening shows (it stays blank
+        // for the frames its heights take), and those on other machines fetched one at a time.
+        let shown: Vec<str> = []
+        for d in drawn_groups { shown.push(d.1.clone()) }
+        if load_pictures(mut r, mut a, shown) { r.invalidate(Win.Main) }
+        if fetch.is_empty() && a.next_fetch() is .Some(k) {
+            let p = a.pictures[k].clone()
+            a.pictures[k].fetch = false
+            fetch_for = picture_key(p.chat, p.item, p.dest)
+            let args: Vec<str> = [path_there(p.at), "$PICTURE_MOST"]
+            let started = if remote_of(p.at) is .Some(_) { start_at(mut fetch, mut fetch_out, p.at, PICTURE_SCRIPT, args) } else { start_sh(mut fetch, mut fetch_out, if a.far_pictures.is_empty() { PICTURE_SCRIPT } else { "${a.far_pictures}\n$PICTURE_SCRIPT" }, args) }
+            if !started && take_fetch(mut r, mut a, fetch_for, "The machine could not be reached.") { r.invalidate(Win.Main) }
+        }
+        if sh_done(mut fetch, mut fetch_out) is .Some(out) {
+            if take_fetch(mut r, mut a, fetch_for, out) { r.invalidate(Win.Main) }
+            fetch_for = ""
+        }
+        if sync_viewer(mut r, mut a) { r.invalidate(Win.Main) }
+        if a.viewer_focus {
+            a.viewer_focus = false
+            let _ = r.send(mut a, Win.Main, Msg.ViewerFocus, update)
+        }
+        if a.picture_do is .Some(_) {
+            do_picture(mut r, mut a)
+            r.invalidate(Win.Main)
+        }
         // The worktrees' state, every few seconds (on another machine, through a connection of
         // its own, every ten, and not while it does not answer) and as a turn ends.
         let at = a.chats[a.current].cwd.clone()
@@ -1011,7 +1092,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         // The working pulse and clocks.
         if sync_agents(mut a, mut vlook, mut vlook_out, mut vlook_at, mut vups, mut vups_out, mut vups_at) { r.invalidate(Win.Main) }
         if sync_phones(mut a, mut phone_kid, mut phone_out, mut phone_at) { r.invalidate(Win.Main) }
-        if (a.working() || a.agents_ticking() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.phones.stage == PhoneStage.Pair) && now - ticked > 100000000 {
+        if (a.working() || a.agents_ticking() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.phones.stage == PhoneStage.Pair || a.pictures_waiting() || a.viewer_resting()) && now - ticked > 100000000 {
             ticked = now
             r.invalidate(Win.Main)
         }
@@ -1141,6 +1222,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     Vec.drain_with(move tidy) { move p => p.abort() }
     Vec.drain_with(move clear) { move p => p.abort() }
     Vec.drain_with(move diff) { move p => p.abort() }
+    Vec.drain_with(move fetch) { move p => p.abort() }
     Vec.drain_with(move checks) { move p => p.abort() }
     Vec.drain_with(move vlook) { move p => p.abort() }
     Vec.drain_with(move vups) { move p => p.abort() }
