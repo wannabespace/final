@@ -86,8 +86,6 @@ priv struct Client {
     cwd: str = "",
     /// Set by `follow`: an agent's `final chat` watching one chat (`agent.blood`).
     chat: str = "",
-    /// Set by `kids`: an agent's `final agents` or `final wait` watching the chats one started.
-    kids: str = "",
     /// Set by `news`: a window that takes the lines an older one would make chats of (`brief`).
     news: bool = false,
     /// Set by `lazy`: a window that takes a `list` line for each chat and asks for a chat's log
@@ -129,7 +127,6 @@ pub const ALONE_WAIT: i64 = 600000000000
 /// Whether client `k` is shown chat `c`: an agent following it or the chat that started it,
 /// or a window it shows in (`Server.shown`).
 priv fn Server.sees(s: Server, k: u64, c: u64) -> bool {
-    if !s.clients[k].kids.is_empty() { return s.chats[c].parent == s.clients[k].kids }
     if !s.clients[k].chat.is_empty() { return s.clients[k].chat == s.chats[c].id }
     s.shown(c, s.clients[k].cwd)
 }
@@ -162,20 +159,68 @@ pub fn Server.working_kids(s: Server, p: str) -> u64 { s.chats.count(|ch| ch.par
 /// Starts a turn of chat `p` telling its agent which of the chats it started ended and what each
 /// said (`ended_note`); the window shows their titles.
 priv fn Server.wake(mut s: Server, p: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    if s.chats[p].told.is_empty() || s.chats[p].archived { return }
+    if (s.chats[p].told.is_empty() && s.chats[p].due.is_empty()) || s.chats[p].archived { return }
     let notes: Vec<str> = []
     let titles: Vec<str> = []
     for id in s.chats[p].told {
         let c = s.index(id) ?? continue
-        notes.push(ended_note(s.chats[c]))
+        notes.push(ended_note(s.chats[c], std.sys.Env.var("HOME") ?? ""))
         titles.push(s.chats[c].title())
     }
     s.chats[p].told.clear()
+    // And what its schedules have due (`Server.tick`).
+    let tasks: Vec<str> = []
+    for d in s.chats[p].due {
+        notes.push(scheduled_note(d))
+        tasks.push(d.line())
+    }
+    s.chats[p].due.clear()
     if notes.is_empty() { return }
     s.chats[p].spent = s.spent(p)
     let text = std.text.join(notes, "\n\n")
     s.chats[p].outbox.push(user_line(s.chats[p].message(text), []))
-    s.record(p, record("wake", if titles.len() == 1 { "${titles[0]} ended" } else { "${titles.len()} agents ended: ${std.text.join(titles, ", ")}" }))
+    let said: Vec<str> = []
+    if titles.len() == 1 { said.push("${titles[0]} ended") } else if titles.len() > 1 { said.push("${titles.len()} agents ended: ${std.text.join(titles, ", ")}") }
+    if tasks.len() == 1 { said.push("Scheduled: ${tasks[0]}") } else if tasks.len() > 1 { said.push("${tasks.len()} scheduled: ${std.text.join(tasks, ", ")}") }
+    s.record(p, record("wake", std.text.join(said, "; ")))
+}
+
+/// Starts what bots scheduled for `now` (wall ns): each schedule whose time has come is due once
+/// in its bot's next turn, at once when it is idle, else when its turn ends; then it moves to its
+/// next time, or goes when it ran once. One missed by more than `MISS_GRACE` (no server ran) is
+/// skipped to its next time, which says how many were missed, and the transcript says so.
+pub fn Server.tick(mut s: Server, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.timed = false
+    for c in 0..s.chats.len() {
+        if s.chats[c].schedules.is_empty() || s.chats[c].archived || s.chats[c].bot.is_empty() { continue }
+        s.timed = true
+        if !s.chats[c].schedules.any(|x| x.next > 0 && x.next <= now) { continue }
+        let kept: Vec<Schedule> = []
+        let missed: Vec<str> = []
+        for x in s.chats[c].schedules {
+            if x.next == 0 || x.next > now {
+                kept.push(x.clone())
+                continue
+            }
+            if now - x.next > MISS_GRACE {
+                let n: u64 = 0
+                let t = x.next
+                while t > 0 && t <= now && n < 1000 {
+                    n += 1
+                    t = x.after(t)
+                }
+                missed.push("${x.line()} (${if x.once() { x.when.clone() } else { "${n} ${if n == 1 { "run" } else { "runs" }} of ${x.when}" }}): Final's server was not running")
+                if t > 0 { kept.push(Schedule { next: t, missed: x.missed + n, local: local_text(t), ..x.clone() }) }
+                continue
+            }
+            if !s.chats[c].due.any(|d| d.when == x.when && d.task == x.task) { s.chats[c].due.push(x.clone()) }
+            let next = x.after(now)
+            if next > 0 { kept.push(Schedule { next, last: now, missed: 0, local: local_text(next), ..x.clone() }) }
+        }
+        s.record(c, schedules_record(kept))
+        for m in missed { s.record(c, record("missed", m)) }
+        if !s.chats[c].busy { s.wake(c) }
+    }
 }
 
 /// Every chat, each with the log that rebuilds it, and the windows watching.
@@ -210,6 +255,10 @@ pub struct Server {
     gone: Vec<str> = [],
     /// How many logs the load read whole.
     reads: u64 = 0,
+    /// When `tick` last ran (wall ns), and whether a bot had a schedule then: the server stays
+    /// for its schedules.
+    ticked: i64 = 0,
+    timed: bool = false,
 }
 
 
@@ -270,6 +319,7 @@ pub fn Server.warm(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs } {
     let .Some((chat, log)) = move back else { return }
     // What only the server keeps of it, and when it was last active as the load found it.
     chat.told = s.chats[c].told.clone()
+    chat.due = s.chats[c].due.clone()
     chat.outbox = s.chats[c].outbox.clone()
     chat.requests = s.chats[c].requests
     chat.spent = s.chats[c].spent
@@ -328,6 +378,7 @@ pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.s
     if s.chats[c].save {
         s.chats[c].save = false
         remember(s.chats[c])
+        if !s.chats[c].bot.is_empty() { s.tally(c) }
     }
     s.tell_news(c)
     s.tell_list(c)
@@ -411,6 +462,8 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
     }
     // What windows on other folders hear of each from the start.
     s.briefs = [s.brief(c).0.clone() for c in 0..s.chats.len()]
+    // A bot's schedules are in its log, not its row: read, they stay as it folds.
+    for c in 0..s.chats.len() { if !s.chats[c].bot.is_empty() { s.warm(c) } }
     // Nothing is open yet: each chat keeps what its row needs, its log left in its file.
     for c in 0..s.chats.len() { s.cold(c) }
     s.flush_index()
@@ -522,9 +575,8 @@ priv fn Server.rename(mut s: Server, c: u64) {
 /// `image <name> <base64>` before the message that brings it; `rename <id> <json title>` and
 /// `unarchive <id>` from the chat list; `read <id>` from a window showing a chat whose turn ended
 /// unseen, `fresh <id>` for a bot's fresh start, and `news` after `hello` from one that takes `brief` lines; `bot <id> <cwd> <json name> <json seed> <json notes>` from
-/// a window making a bot; and from an agent's `final spawn` and the commands beside it
-/// (`agent.blood`) `spawn <id> <cwd> <json parent> <json model> <json task>`, `kids <id>` and
-/// `seen <id> <child>`.
+/// a window making a bot; and from an agent's `final spawn` (`agent.blood`) `spawn <id> <cwd>
+/// <json parent> <json model> <json task>`, and from its help `facts <id>`.
 pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
     let f = fields(line, 4)
     // A chat a window sends to, picks for or makes a bot of is one it has open.
@@ -574,19 +626,29 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         }
         s.start_kid(f[1], f[2], parts[0], parts[1], parts[2].trim())
         s.clients[k].outbox.push_str("${f[1]}\tspawned\n")
-    } else if f[0] == "kids" && f.len() == 2 {
-        // `final agents` and `final wait`: the chats `f[1]` started as they are, then `*\tlive`
-        // and what they do from then on.
-        s.clients[k].kids = f[1].clone()
-        for c in 0..s.chats.len() {
-            if s.chats[c].parent != f[1] { continue }
-            s.send_log(k, c)
+    } else if f[0] == "facts" && f.len() == 2 {
+        // What the command tells a chat's agent of the chat itself: its row (whether it is a
+        // bot, where it runs), its schedules and its other folders, then `live`.
+        if s.index(f[1]) is .Some(c) {
+            s.clients[k].outbox.push_str(list_line(s.chats[c]))
+            s.clients[k].outbox.push_str("${f[1]}\t${schedules_record(s.chats[c].schedules)}\n")
+            s.clients[k].outbox.push_str("${f[1]}\t${folders_record(s.chats[c].folders)}\n")
         }
-        s.clients[k].outbox.push_str("*\tlive\n")
-    } else if f[0] == "seen" && f.len() == 3 {
-        // The agent of chat `f[1]` read how chat `f[2]` ended: no turn need tell it.
-        let p = s.index(f[1]) ?? return
-        s.chats[p].told.retain(|x| x != f[2])
+        s.clients[k].outbox.push_str("${f[1]}\tlive\n")
+    } else if f[0] == "schedule" && f.len() >= 3 {
+        // `final schedule`: bot `f[1]` adds a schedule, its when and task. The answer is
+        // `<id>\tscheduled`, or `refused` and why.
+        let parts = decode_all(fields(line, 3)[2])
+        let why = s.schedule(f[1], parts, std.time.wall_ns())
+        s.clients[k].outbox.push_str(if why.is_empty() { "${f[1]}\tscheduled\n" } else { "${f[1]}\t${record("refused", why)}\n" })
+    } else if f[0] == "unschedule" && f.len() == 3 {
+        // A bot's schedule removed, by its number as listed (1 the first): by `final schedule
+        // --remove` or a window.
+        let why = s.unschedule(f[1], f[2].parse_u64() ?? 0)
+        s.clients[k].outbox.push_str(if why.is_empty() { "${f[1]}\tscheduled\n" } else { "${f[1]}\t${record("refused", why)}\n" })
+    } else if f[0] == "folders" && f.len() >= 2 {
+        // A bot's folders from a window, the one its turns run in first. Refused, nothing changes.
+        let _ = s.set_folders(f[1], if f.len() > 2 { decode_all(fields(line, 3)[2]) } else { [] })
     } else if f[0] == "bot" && f.len() == 4 {
         // A bot made or changed in a window: its name and avatar seed, and when it is new the
         // standing instructions for its notes.
@@ -598,6 +660,7 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         if fresh {
             s.record(c, record("place", f[2]))
             write_notes(f[1], if parts.len() > 2 { parts[2].trim() } else { "" })
+            s.tally(c)
         }
     } else if f[0] == "image" && f.len() == 3 {
         keep_image(f[1], f[2])
@@ -799,7 +862,7 @@ priv fn Server.tell_news(mut s: Server, c: u64) {
     s.briefs[c] = key
     for k in 0..s.clients.len() {
         let w = s.clients[k]
-        if w.news && w.chat.is_empty() && w.kids.is_empty() && !s.shown(c, w.cwd) { s.clients[k].outbox.push_str(line) }
+        if w.news && w.chat.is_empty() && !s.shown(c, w.cwd) { s.clients[k].outbox.push_str(line) }
     }
 }
 
@@ -815,13 +878,73 @@ pub fn Server.start_kid(mut s: Server, id: str, cwd: str, parent: str, pick: str
     s.record(c, rec)
 }
 
+/// Adds to bot `id`'s schedules the one `parts` say (its when and task) at `now`: "" once it
+/// is kept, else why not.
+pub fn Server.schedule(mut s: Server, id: str, parts: Vec<str>, now: i64) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let c = s.index(id) ?? return "there is no chat $id"
+    if s.chats[c].bot.is_empty() { return "only a bot has schedules" }
+    if parts.len() < 2 { return "a schedule needs a time and a task" }
+    if s.chats[c].schedules.len() >= SCHEDULES_MAX { return "$SCHEDULES_MAX schedules are set, the most a bot has: remove one first (final schedule --remove <n>)" }
+    let why = ""
+    let made = schedule_of(parts[0], parts[1], now, mut why) ?? return why
+    let list = s.chats[c].schedules.clone()
+    list.push(made)
+    s.record(c, schedules_record(list))
+    s.timed = true
+    ""
+}
+
+/// Sets bot `id`'s folders to `list`, where its turns run first: "" once they are, else why
+/// not. A new first folder moves the bot there, which ends its agent session as Start fresh does
+/// (each agent kind's session was opened in, and told of, the folder it left), so it is refused
+/// while the bot works. Each must be a folder of this machine.
+pub fn Server.set_folders(mut s: Server, id: str, list: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let c = s.index(id) ?? return "there is no chat $id"
+    if s.chats[c].bot.is_empty() { return "only a bot has folders" }
+    let kept: Vec<str> = []
+    for p in list {
+        let path = std.path.normalize(p.trim())
+        if !path.starts_with("/") { return "$p is no folder of this machine" }
+        let dir = try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+        if !dir { return "$path is no folder here" }
+        if !kept.contains(path) { kept.push(path) }
+    }
+    if kept.is_empty() { return "a bot has a folder" }
+    if kept.len() > FOLDERS_MAX { return "$FOLDERS_MAX folders are the most a bot has" }
+    if kept[0] != s.chats[c].cwd {
+        if s.chats[c].busy { return "it works now: it moves once its turn ends" }
+        s.record(c, record("place", kept[0]))
+        if !s.chats[c].session.is_empty() { s.fresh(c) }
+    }
+    s.record(c, folders_record(kept.slice(1, kept.len())))
+    ""
+}
+
+/// Removes bot `id`'s schedule `n` (1 the first): "" once it is gone, else why not.
+pub fn Server.unschedule(mut s: Server, id: str, n: u64) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let c = s.index(id) ?? return "there is no chat $id"
+    let list = s.chats[c].schedules.clone()
+    if n == 0 || n > list.len() { return "there is no schedule $n" }
+    let _ = list.remove(n - 1) ?? return "there is no schedule $n"
+    s.record(c, schedules_record(list))
+    ""
+}
+
 /// Why `final spawn` may not start a chat for chat `parent` on `pick`, or "" when it may.
 pub fn Server.refusal(s: Server, parent: str, pick: str) -> str {
-    if s.working_kids(parent) >= KIDS_MAX { return "$KIDS_MAX agents of yours are working, the most at once. `final wait` until one ends." }
+    if s.working_kids(parent) >= KIDS_MAX { return "$KIDS_MAX agents of yours are working, the most at once. When one ends, your next turn says so." }
     let (series, _) = split_level(pick)
     if series.is_empty() || s.catalog.is_empty() || s.catalog.any(|m| m.series == series) { return "" }
     let names = s.catalog.filter(|m| !m.series.is_empty() && !m.older).map(|m| m.series.clone())
     "No model $series here. The models: ${std.text.join(names, ", ")} (a level may follow an @, as opus@high)."
+}
+
+/// Counts what bot `c` keeps in its folder, as a turn of its ends, and records it when that
+/// changed (`kept`): a fact for its windows, never put in its prompt.
+pub fn Server.tally(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let (n, b) = kept_in(bot_dir(std.sys.Env.var("HOME") ?? "", s.chats[c].id))
+    if n == s.chats[c].kept_files && b == s.chats[c].kept_bytes { return }
+    s.record(c, records("kept", ["$n", "$b"]))
 }
 
 /// Writes a new bot's notes, its standing instructions, in its folder. Best-effort.
@@ -1153,7 +1276,7 @@ priv fn remember(s: Chat) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sy
     let dir = chats_dir(home, s.cwd)
     let saved = try {
         std.sys.Fs.make_dir_all(dir)?
-        std.sys.write_text("$dir/${s.id}.md", s.markdown(std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })))?
+        std.sys.write_text(transcript_path(home, s.cwd, s.id), s.markdown(std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })))?
         true
     } catch { std.sys.IoError { .. } => false }
     if !saved { std.sys.Stdio.eprintln("final: could not save the chat to $dir") }
@@ -1255,6 +1378,12 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
     while running {
         accept_all(listener, mut s)
         serve_clients(mut s)
+        // What bots scheduled, looked at once a second.
+        let at = std.time.wall_ns()
+        if at - s.ticked >= 1000000000 {
+            s.ticked = at
+            s.tick(at)
+        }
         step(mut procs, mut s)
         take_models(mut asking, asked, mut s)
         s.name_chats()
@@ -1264,7 +1393,7 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
         if s.newer && !busy { s.quit = true }
         // A server nobody uses goes; a window or `final chat` starts it again.
         let now = std.time.wall_ns()
-        if !s.clients.is_empty() || busy || !procs.is_empty() || !s.naming.is_empty() { alone = 0 } else if alone == 0 { alone = now } else if now - alone > ALONE_WAIT { s.quit = true }
+        if !s.clients.is_empty() || busy || !procs.is_empty() || !s.naming.is_empty() || s.timed { alone = 0 } else if alone == 0 { alone = now } else if now - alone > ALONE_WAIT { s.quit = true }
         if s.quit {
             running = false
             for c in 0..s.chats.len() { s.persist(c) }

@@ -1567,7 +1567,7 @@ test "everything in the title strip is centred on its middle line, the words by 
         let (scene, fb) = drawn(a, 1180.0)
         let strip = scene.rect_of(header) ?? { assert false; return }
         assert strip.y == 0.0 && strip.h == HEADER_H
-        for (at, key) in [(side, "toggle"), (header, "toggle"), (header, "face"), (header, "bot"), (header.child("bot"), "face"), (header.child("bot"), "name"), (header, "sep"), (header, "title"), (header, "state"), (header, "status")] {
+        for (at, key) in [(side, "toggle"), (header, "toggle"), (header, "face"), (header, "bot"), (header.child("bot"), "face"), (header.child("bot"), "name"), (header.child("bot"), "back"), (header, "title"), (header, "state"), (header, "status")] {
             if scene.rect_of(at.child(key)) is .Some(r) {
                 assert std.f32.abs(r.y + r.h / 2.0 - mid) <= 0.5
                 if !seen.contains(key) { seen.push(key.clone()) }
@@ -1585,7 +1585,7 @@ test "everything in the title strip is centred on its middle line, the words by 
         assert capped
     }
     // Every part of the strip was there in one case or another.
-    for key in ["toggle", "face", "bot", "name", "sep", "title", "state", "status"] { assert seen.contains(key) }
+    for key in ["toggle", "face", "bot", "name", "back", "title", "state", "status"] { assert seen.contains(key) }
 }
 
 test "a double click on a chat's row edits its title there: Enter keeps it, Escape leaves it" {
@@ -2360,6 +2360,91 @@ test "a chat whose log is slow to come shows bars over its column, then its tran
     assert shows_text(drawn_in(a, 1180.0, 860.0), "The transcript did not load.")
 }
 
+/// A started bot in view whose schedules are `n` of these, its clock at noon on Dec 25.
+priv fn timed_app(n: u64) -> App {
+    let a = sample_app()
+    a.current = 1
+    a.chats[1].bot = "Pip"
+    a.chats[1].seed = 42
+    a.now = 1798200000000000000
+    let all: Vec<Schedule> = [
+        Schedule { when: "0 9 * * 1-5", task: "Read the overnight CI failures\nand file what is new", next: 3, local: "2026-12-28 09:00" },
+        Schedule { when: "*/15 * * * *", task: "Check the deploy queue", next: 1, local: "2026-12-25 12:15" },
+        Schedule { when: "at 2026-12-26 08:00", task: "Look at the queue", next: 2, local: "2026-12-26 08:00" },
+    ]
+    for i in 0..n { a.chats[1].schedules.push(all[i].clone()) }
+    a
+}
+
+test "a bot's schedules are one quiet button in its title strip that opens their list" {
+    let header = ui.key("root").child("panes").child("main").child("header")
+    // None, no button; one or more, how many and when the soonest runs, the strip otherwise the same.
+    let (none, _) = drawn(timed_app(0), 1180.0)
+    assert none.rect_of(header.child("timers")) is .None
+    assert timers_label(timed_app(1), timed_app(1).chats[1]) == "1 · next Dec 28"
+    assert timers_label(timed_app(2), timed_app(2).chats[1]) == "2 · next 12:15"
+    assert timers_label(timed_app(3), timed_app(3).chats[1]) == "3 · next 12:15"
+    let name = none.rect_of(header.child("title")) ?? { assert false; return }
+    let state = none.rect_of(header.child("state")) ?? { assert false; return }
+    let at: Vec<f32> = []
+    for n in [1u64, 2, 3] {
+        let (scene, _) = drawn(timed_app(n), 1180.0)
+        // The name and the state do not move as the count changes, and the button follows the state.
+        assert scene.rect_of(header.child("title")) == .Some(name) && scene.rect_of(header.child("state")) == .Some(state)
+        let b = scene.rect_of(header.child("timers")) ?? { assert false; return }
+        assert b.x >= state.x + state.w && b.h == H_SM && std.f32.abs(b.y + b.h / 2.0 - HEADER_H / 2.0) <= 0.5
+        at.push(b.x)
+    }
+    assert at[0] == at[1] && at[1] == at[2]
+    // Open, the list drops from the button, one row a schedule: the task's first line, then how
+    // often in words and when next, and a remove button of its own.
+    let a = timed_app(3)
+    a.timing = true
+    let (open, _) = drawn(a, 1180.0)
+    let panel = open.rect_of(card_id().child("heads").child("timers").child("place").child("panel")) ?? { assert false; return }
+    // Under the button (headless, `measure_text` and the outline text it lays out differ by a few
+    // points over a word or two; in the window they are one).
+    assert std.f32.abs(panel.x - at[0]) <= 8.0 && panel.y >= HEADER_H
+    let rows = card_id().child("heads").child("timers").child("place").child("panel").child("rows")
+    for i in 0..3u64 {
+        let row = open.rect_of(rows.index(i)) ?? { assert false; return }
+        assert row.h == ROW_H && row.x + row.w <= panel.x + panel.w
+        assert open.rect_of(rows.index(i).child("line").child("aside").child("button").child("button")) is .Some(_)
+    }
+    assert open.rect_of(rows.index(3)) is .None
+    assert a.schedule_words(a.chats[1].schedules[0]) == "Weekdays at 09:00 · next Dec 28 at 09:00"
+    assert a.schedule_words(a.chats[1].schedules[1]) == "Every 15 minutes · next 12:15"
+    assert a.schedule_words(a.chats[1].schedules[2]) == "Once · Dec 26 at 08:00"
+}
+
+test "the schedules list closes with Escape or anything else, and stays while one is removed" {
+    let a = timed_app(2)
+    let _ = on(mut a, Msg.ToggleSchedules, ui.Cmds.new<Msg>())
+    assert a.timing && a.list_open()
+    let _ = on(mut a, Msg.Unschedule { ix: 0 }, ui.Cmds.new<Msg>())
+    assert a.timing
+    let _ = on(mut a, Msg.Draft { text: "hi" }, ui.Cmds.new<Msg>())
+    assert !a.timing
+    let _ = on(mut a, Msg.ToggleSchedules, ui.Cmds.new<Msg>())
+    assert a.timing
+    let esc = shortcuts(a)
+    let closes = false
+    for s in esc { if s.key is ui.KeyIn.Escape && s.msg is Msg.CloseModels { closes = true } }
+    assert closes
+    // Up and Down light a row, Enter takes nothing, and Backspace removes the lit one.
+    let _ = on(mut a, Msg.MenuStep { up: false }, ui.Cmds.new<Msg>())
+    assert a.timing && a.menu_ix == 1 && menu_len(a) == 2 && menu_msg(a, 1) is .None
+    let _ = on(mut a, Msg.MenuStep { up: false }, ui.Cmds.new<Msg>())
+    assert a.menu_ix == 0
+    let (lit, _) = drawn(a, 1180.0)
+    let rows = card_id().child("heads").child("timers").child("place").child("panel").child("rows")
+    assert lit.rect_of(rows.index(0).child("line").child("aside").child("button")) is .Some(_)
+    // A bot with none opens nothing.
+    let b = timed_app(0)
+    let _ = on(mut b, Msg.ToggleSchedules, ui.Cmds.new<Msg>())
+    assert !b.timing
+}
+
 test "the chat list's failure reads whole at the narrowest sidebar" {
     let a = sample_app()
     a.hold = "failed"
@@ -2376,6 +2461,125 @@ test "the chat list's failure reads whole at the narrowest sidebar" {
     }
     assert said.trim() == "Chats did not load."
     assert !said.contains("…")
+}
+
+test "a new bot's sheet goes name, where it runs, instructions, task, and where it runs opens its folders" {
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    provide { ui.WindowHost } {
+        let a = bot_app()
+        a.in_sheet = true
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        settle(mut scene, mut sh, a)
+        let r = scene.rect_of(bot_name_id()) ?? { assert false; return }
+        host(mut sh, ui.engine.EV_DOWN, 0, ((r.x + 4.0) * 16.0).to_i32(), ((r.y + 4.0) * 16.0).to_i32(), mut scene, mut a)
+        host(mut sh, ui.engine.EV_UP, 0, ((r.x + 4.0) * 16.0).to_i32(), ((r.y + 4.0) * 16.0).to_i32(), mut scene, mut a)
+        let place = sheet_id().child("where").child("place")
+        let order = [bot_name_id(), place, notes_id(), draft_id()]
+        for i in 0..order.len() {
+            assert scene.focused() == order[i]
+            if i + 1 < order.len() { host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_TAB, 0, mut scene, mut a) }
+        }
+        // Back on it, Space opens the list: its one folder, checked, then Add Folder…
+        host(mut sh, ui.engine.EV_KEY, 2, ui.engine.HOST_KEY_TAB, 0, mut scene, mut a)
+        host(mut sh, ui.engine.EV_KEY, 2, ui.engine.HOST_KEY_TAB, 0, mut scene, mut a)
+        assert scene.focused() == place
+        host(mut sh, ui.engine.EV_TEXT, 0, 0, 32, mut scene, mut a)
+        assert a.foldering && menu_len(a) == 2
+        let rows = a.folder_rows()
+        assert rows[0].0.checked && rows[0].0.name == "proj" && rows[1].1 is .Some(Msg.AddFolders)
+        settle(mut scene, mut sh, a)
+        let panel = heads_id("folders")
+        assert scene.rect_of(panel.child("rows").index(1)) is .Some(_)
+        // Add Folder… opens the project list for the bot, where Folders was, and its pick is the bot's.
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_DOWN, 0, mut scene, mut a)
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ENTER, 0, mut scene, mut a)
+        assert a.choosing && a.for_bot && !a.foldering
+        settle(mut scene, mut sh, a)
+        assert scene.rect_of(projects_id(a)) is .Some(_) && projects_id(a) == heads_id("projects")
+        // The sidebar's own list and its row stay shut.
+        assert scene.rect_of(ui.key("root").child("panes").child("side").child("body").child("projects").child("place").child("panel")) is .None
+    }
+}
+
+test "a started bot's folders are a quiet button in its title strip: the first and how many more" {
+    let a = sample_app()
+    a.current = 1
+    a.chats[1].bot = "Pip"
+    a.chats[1].seed = 42
+    a.chats[1].folders = ["/Users/x/api", "/Users/x/web"]
+    assert folders_label(a, a.chats[1]) == "proj +2"
+    let header = ui.key("root").child("panes").child("main").child("header")
+    let (scene, _) = drawn(a, 1180.0)
+    let b = scene.rect_of(header.child("folders")) ?? { assert false; return }
+    let state = scene.rect_of(header.child("state")) ?? { assert false; return }
+    assert b.x >= state.x + state.w && b.h == H_SM
+    // Open, its three folders, Add Folder… and what a new first one does, over its board.
+    a.foldering = true
+    let (open, _) = drawn(a, 1180.0)
+    let panel = open.rect_of(heads_id("folders")) ?? { assert false; return }
+    assert std.f32.abs(panel.x - b.x) <= 8.0 && panel.y >= HEADER_H
+    for i in 0..5u64 { assert open.rect_of(heads_id("folders").child("rows").index(i)) is .Some(_) }
+    assert menu_len(a) == 5 && menu_msg(a, 1) is .Some(Msg.BotFolder { op: .First, .. })
+    // A plain chat has no such button.
+    a.current = 0
+    let (plain, _) = drawn(a, 1180.0)
+    assert plain.rect_of(header.child("folders")) is .None
+}
+
+/// The sample window on a started bot with two agents at work and one ended unseen.
+priv fn kids_view() -> App {
+    let a = sample_app()
+    a.current = 1
+    a.chats[1].bot = "Pip"
+    a.chats[1].seed = 42
+    a.chats[1].items.push(Item { kind: .User, text: "go" })
+    for (id, busy) in [("k1", true), ("k2", false), ("k3", true)] {
+        let k = Chat.new(id, "/Users/x/proj")
+        k.parent = a.chats[1].id.clone()
+        k.busy = busy
+        k.unread = !busy
+        k.items.push(Item { kind: .User, text: "Task $id" })
+        a.chats.push(k)
+    }
+    a
+}
+
+test "what a bot has at work is a quiet button in its title strip, its list one line an agent, Backspace stopping the lit one" {
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    provide { ui.WindowHost } {
+        let a = kids_view()
+        let header = ui.key("root").child("panes").child("main").child("header")
+        assert kids_label(a, a.chats[1]) == "2 working"
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        settle(mut scene, mut sh, a)
+        let b = scene.rect_of(header.child("kids")) ?? { assert false; return }
+        let folders = scene.rect_of(header.child("folders")) ?? { assert false; return }
+        assert b.x > folders.x && b.h == H_SM
+        // A click opens it under the button with the keyboard on it.
+        click_on(mut sh, header.child("kids"), mut scene, mut a)
+        assert a.kidding && scene.focused() == header.child("kids")
+        settle(mut scene, mut sh, a)
+        let panel = scene.rect_of(heads_id("kids")) ?? { assert false; return }
+        assert panel.y >= HEADER_H && std.f32.abs(panel.x - std.f32.min(b.x, 1180.0 - panel.w)) <= 260.0
+        for i in 0..3u64 { assert scene.rect_of(heads_id("kids").child("rows").index(i)) is .Some(_) }
+        assert scene.rect_of(heads_id("kids").child("rows").index(3)) is .None
+        // Down lights the second at work; Backspace stops it; Enter on the ended one opens it.
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_DOWN, 0, mut scene, mut a)
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_BACKSPACE, 0, mut scene, mut a)
+        assert a.outbox.any(|l| l == "stop\tk3\n") && a.kidding
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_DOWN, 0, mut scene, mut a)
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ENTER, 0, mut scene, mut a)
+        assert a.chats[a.current].id == "k2" && !a.kidding
+        // There, its title strip leads with the way back.
+        settle(mut scene, mut sh, a)
+        assert scene.rect_of(header.child("bot")) is .Some(_)
+    }
+    // Nothing at work, no button.
+    let idle = kids_view()
+    idle.chats[2].busy = false
+    idle.chats[4].busy = false
+    let (scene, _) = drawn(idle, 1180.0)
+    assert scene.rect_of(ui.key("root").child("panes").child("main").child("header").child("kids")) is .None
 }
 
 /// Whether a run of text drawn in `scene` starts with `prefix`.
@@ -2432,4 +2636,14 @@ test "a machine that did not answer keeps its chats at half, and with none says 
     let (cold, _) = drawn(a, 1180.0)
     assert cold.rect_of(lists.child("unreached")) is .Some(_) && alpha_of(cold, lists) > 0.9
     ()
+}
+
+test "a bot's Where chip names its first folder, where its turns run, whatever the window's is" {
+    let a = sample_app()
+    a.current = 1
+    a.chats[1].bot = "Pip"
+    a.chats[1].cwd = "/Users/x/api"
+    assert where_word(a) == "api" && where_name(a) == "Where: api on This Mac"
+    a.chats[1].bot = ""
+    assert where_word(a) == place_name(a.cwd)
 }

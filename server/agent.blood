@@ -1,7 +1,7 @@
 namespace final
 
 /// How `final chat` is called.
-priv const CHAT_USAGE: str = "usage: final chat [--in <folder>] [--id <chat>] [message…]\n\nStarts a chat in Final (in <folder>, else the current directory) or continues chat <id>,\nwaits for the turn to end and prints the reply. The message is the arguments, else stdin.\nThe chat shows in Final's window like any other; its id is printed to stderr.\nA chat's own id is $$FINAL_CHAT in its commands. Where PATH is short, call it as ~/.local/bin/final.\n"
+priv const CHAT_USAGE: str = "usage: final chat [--in <folder>] [--id <chat>] [message…]\n\nStarts a chat in Final (in <folder>, else the current directory) or continues chat <id>,\nwaits for the turn to end and prints the reply. The message is the arguments, else stdin.\nThe chat shows in Final's window like any other; its id is printed to stderr. It runs from\nany shell (a cron job, a hook, another machine over ssh), so it is how something outside a\nchat reaches one. A chat's own id is $$FINAL_CHAT in its commands. Where PATH is short, call\nit as ~/.local/bin/final.\n"
 
 /// What `final chat` or `final spawn` was asked: where ("" the current directory), which chat
 /// (`--id`, "" a new one) or on which model (`--model`, "" the chat's own), and the message.
@@ -52,6 +52,13 @@ pub fn last_reply(ch: Chat, mut err: str) -> Option<str> {
 /// Connects to the server, starting one when none answers. A server that does not answer
 /// `build` (an old one that quits for this build) is tried again, then a fresh one is started.
 pub fn dial() -> Option<i32> needs { std.sys.Host, std.os.Libc } {
+    let .Some((raw, _)) = dial_build() else { return .None }
+    .Some(raw)
+}
+
+/// `dial`, and the build the server that answered runs (`build_id`): one older than this
+/// executable's does not know what this build added to the lines.
+pub fn dial_build() -> Option<(i32, u64)> needs { std.sys.Host, std.os.Libc } {
     for _ in 0..3u64 {
         let .Some(fd) = move connect_any() else { return .None }
         roomy(fd)
@@ -60,7 +67,7 @@ pub fn dial() -> Option<i32> needs { std.sys.Host, std.os.Libc } {
         let alive = send_line(raw, "build\t${build_id()}\n")
         while alive {
             if recv(raw, mut inbox) is .Gone { alive = false }
-            for line in take_lines(mut inbox) { if line.starts_with("build\t") { return .Some(raw) } }
+            for line in take_lines(mut inbox) { if line.starts_with("build\t") { return .Some((raw, line[6..line.len()].parse_u64() ?? 0)) } }
         }
         close_fd(raw)
         // Give the old server time to let go of its socket.
@@ -93,6 +100,8 @@ pub fn chat_main(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
         call.text = (std.text.from_utf8_lossy(b.view_of())).trim()
     }
     if call.text.is_empty() { return misuse(CHAT_USAGE) }
+    // A bot's commands are its two: one that waits on another chat's reply is not among them.
+    if bot_shell() is .Some(me) { return misuse("final: chat is not one of a bot's commands.\n\n${bot_help(me)}") }
     let dir = std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "/", call.dir))
     let id = if call.id.is_empty() { "${std.time.wall_ns()}-1" } else { call.id.clone() }
     let .Some(raw) = dial() else { return failed("the server did not start") }
@@ -123,12 +132,6 @@ pub fn chat_main(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
     0
 }
 
-/// Whether `final <verb>` is one of the commands that start and steer other chats.
-pub fn agent_verb(verb: str) -> bool { verb == "spawn" || verb == "agents" || verb == "read" || verb == "send" || verb == "wait" || verb == "stop" }
-
-/// How those commands are called.
-priv const AGENTS_USAGE: str = "usage: final spawn [--in <folder>] [--model <model>] <task…>\n       final agents\n       final read <id>\n       final send <id> <message…>\n       final wait [<id>…]\n       final stop <id>\n       final chat [--in <folder>] [--id <chat>] [message…]\n\nRun in a chat of Final, they start other chats on tasks and steer them: `spawn` prints the\nnew chat's id at once, `agents` lists the chats this one started, `wait` returns when one of\nthem (or of those named) ends. Each shows in the window under the chat that started it.\n\n\"chat\" starts a chat or, with --id, sends a message to one and prints its reply; it runs from\nany shell (a cron job, a hook, another machine over ssh), so it is how something outside a\nchat reaches one. A chat's own id is $$FINAL_CHAT in its commands. Where PATH is short, call it\nas ~/.local/bin/final.\n"
-
 /// What `final` does with arguments none of its commands takes.
 @derive(Eq)
 priv enum Launch {
@@ -153,18 +156,22 @@ priv fn launch(args: Vec<str>, in_chat: bool, folder: bool) -> Launch {
 }
 
 /// How `final` is called, all of it.
-pub fn usage() -> str { "usage: final [<folder>]\n\nOn a Mac, opens Final's window on <folder>, else the current directory. Its commands:\n\n$CHAT_USAGE\n$AGENTS_USAGE" }
+pub fn usage() -> str { "usage: final [<folder>]\n\nOn a Mac, opens Final's window on <folder>, else the current directory. Its commands:\n\n$CHAT_USAGE\n${bot_usage()}" }
 
-/// `final` given what none of its commands takes: prints how it is called, or what was wrong
-/// and how; 0 for help, 2 for a misuse, `.None` to open the window.
-priv fn launch_main(args: Vec<str>, in_chat: bool, folder: bool) -> Option<u8> needs { std.sys.Stdio } {
-    match launch(args, in_chat, folder) {
+/// `final` given what none of its commands takes: prints how it is called (in a bot's shell,
+/// its own commands), or what was wrong and how; 0 for help, 2 for a misuse, `.None` to open
+/// the window.
+priv fn launch_main(args: Vec<str>, in_chat: bool, folder: bool) -> Option<u8> needs { std.sys.Host, std.os.Libc } {
+    let l = launch(args, in_chat, folder)
+    if l == Launch.Window { return .None }
+    let text = if !in_chat { usage() } else if bot_shell() is .Some(me) { bot_help(me) } else { usage() }
+    match l {
         Launch.Window => .None,
         Launch.Help => {
-            say(usage())
+            say(text)
             .Some(0)
         }
-        Launch.Misuse { why } => .Some(misuse(if why.is_empty() { usage() } else { "$why\n\n${usage()}" })),
+        Launch.Misuse { why } => .Some(misuse(if why.is_empty() { text } else { "$why\n\n$text" })),
     }
 }
 
@@ -179,7 +186,7 @@ pub fn kid_state(ch: Chat) -> str {
     "done"
 }
 
-/// Bytes of a line `final agents` prints for what a chat does or said last.
+/// Bytes of a line the board shows of what a chat does or said last.
 priv const LAST_MAX: u64 = 200
 
 /// What a chat does now (its running command's description, else the end of what it is saying)
@@ -199,35 +206,54 @@ pub fn kid_last(ch: Chat) -> str {
     ""
 }
 
-/// One chat as `final agents` lists it: its id, state and title, then its model, folder and meter,
-/// then its last line.
-pub fn kid_text(ch: Chat) -> str {
-    let out = kid_head(ch)
-    let last = kid_last(ch)
-    if !last.is_empty() { out.push("\n  $last") }
-    out
-}
-
-/// Its id, state and title, then its model, folder and meter.
-priv fn kid_head(ch: Chat) -> str {
-    let meter = ch.meter.line()
-    let out = "${ch.id}  ${kid_state(ch)}  ${ch.title()}\n  ${model_label(ch.pick)} · ${ch.cwd}"
-    if !meter.is_empty() { out.push(" · $meter") }
-    out
-}
-
-/// Bytes of a reply the turn telling of an ended chat carries; `final read` prints all of it.
+/// Bytes of a reply the turn telling of an ended chat carries; its transcript has all of it.
 priv const NOTE_MAX: u64 = 1500
 
 /// What the agent of the chat that started `ch` is told once `ch`'s turn ends: which chat, how
-/// it ended and what it said.
-pub fn ended_note(ch: Chat) -> str {
+/// it ended, its model, folder and meter, where its transcript is (under `home`) and what it said.
+pub fn ended_note(ch: Chat, home: str) -> str {
     let err = ""
     let said = last_reply(ch, mut err) ?? err
-    let head = "[final] Agent ${ch.id} (${ch.title()}) ended: ${kid_state(ch)}."
+    let meter = ch.meter.line()
+    let head = "[final] Agent ${ch.id} (${ch.title()}) ended: ${kid_state(ch)}.\n${model_label(ch.pick)} · ${ch.cwd}${if meter.is_empty() { "" } else { " · $meter" }}\nTranscript: ${transcript_path(home, ch.cwd, ch.id)}"
     if said.trim().is_empty() { return head }
-    if said.len() <= NOTE_MAX { return "$head\n$said" }
-    "$head\n${said[0..said.floor_char_boundary(NOTE_MAX)]}… (`final read ${ch.id}` prints all of it)"
+    if said.len() <= NOTE_MAX { return "$head\n\n$said" }
+    "$head\n\n${said[0..said.floor_char_boundary(NOTE_MAX)]}… (cut here: its transcript has the rest)"
+}
+
+/// Whether `final <verb>` is one of a bot's commands.
+pub fn agent_verb(verb: str) -> bool { verb == "spawn" || verb == "schedule" }
+
+/// How a bot's commands are called and what they do.
+pub fn bot_usage() -> str {
+    "usage: final spawn [--in <folder>] [--model <model>] <task…>\n       final schedule [\"<when>\" <task…> | --remove <n>]\n\nIn a bot of Final, `spawn` starts a chat on a task in <folder> (else the current directory),\non <model> (else the bot's own), and prints its id, then the path of its transcript, which is\nwritten as each of its turns ends. The chat works on its own and shows in the window under the\nbot, where the person sees it and can talk to it; a worktree at <repository>.worktrees/<name>\nshows with its project. At most $KIDS_MAX work at once. When one ends while the bot is idle,\nFinal starts the bot's next turn with how it ended: its state, model, folder, meter, transcript\nand last reply.\n\n`schedule` sets a time for Final to start a turn of the bot with a task: <when> is five cron\nfields in quotes (minute hour day month weekday, numbers, *, a-b, */n and commas: \"0 9 * * 1-5\"\nis 09:00 on weekdays), or once, \"in <n>m\", \"in <n>h\", \"in <n>d\" or \"at YYYY-MM-DD HH:MM\", in this\nmachine's local time. Alone it lists the bot's schedules, numbered, with their next runs;\n--remove <n> removes one. At most $SCHEDULES_MAX; each runs at most once a minute, only while Final's\nserver runs (one missed while it did not is skipped, and its next run says so), and never\nduring a turn of the bot: one waits for it, once.\n"
+}
+
+/// What `final help` prints in the shell of bot `me`: its commands.
+pub fn bot_help(me: Chat) -> str {
+    let out = bot_usage()
+    out.push("\nYour folders, the first where your own turns run (spawn takes any folder with --in):\n")
+    for f in me.places() { out.push("  $f\n") }
+    out
+}
+
+/// The bot whose shell this is, as its server knows it: `.None` outside a chat, in a chat that
+/// is no bot, or when the server is an older build, which does not answer `facts`.
+priv fn bot_shell() -> Option<Chat> needs { std.sys.Host, std.os.Libc } {
+    let me = std.sys.Env.var("FINAL_CHAT") ?? ""
+    if me.is_empty() { return .None }
+    let .Some((raw, build)) = dial_build() else { return .None }
+    if build < build_id() {
+        close_fd(raw)
+        return .None
+    }
+    let chats: Vec<Chat> = []
+    let inbox = std.bytes.Bytes.new()
+    let ok = replay(raw, "facts\t$me\n", mut chats, mut inbox)
+    close_fd(raw)
+    if !ok { return .None }
+    let ch = chats.find(|c| c.id == me) ?? return .None
+    if ch.bot.is_empty() { .None } else { .Some(ch) }
 }
 
 /// Applies one server line, `<id>\t<record>`, to the chat of `chats` it names, adding the chat
@@ -296,105 +322,75 @@ priv fn await_record(raw: i32, lines: str, id: str, heads: Vec<str>, mut inbox: 
     ""
 }
 
-/// `final spawn`, `final agents`, `final read`, `final send`, `final wait` and `final stop`:
-/// a chat's agent starts other chats on tasks and steers them.
+/// `final spawn`: a chat's agent starts another chat on a task.
 pub fn agents_main(verb: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
     std.sys.Process.ignore_sigpipe()
     // The chat whose commands these are ("" outside a chat).
     let me = std.sys.Env.var("FINAL_CHAT") ?? ""
-    let needs_id = verb == "read" || verb == "send" || verb == "stop"
-    if (args.len() == 1 && (args[0] == "-h" || args[0] == "help")) || (needs_id && args.is_empty()) { return misuse(AGENTS_USAGE) }
-    if me.is_empty() && (verb == "spawn" || verb == "agents" || verb == "wait") { return misuse("final: ${verb} runs in a chat of Final, whose commands have FINAL_CHAT set") }
+    if args.len() == 1 && (args[0] == "-h" || args[0] == "help") { return misuse(bot_usage()) }
+    if me.is_empty() { return misuse("final: ${verb} runs in a chat of Final, whose commands have FINAL_CHAT set") }
     // A FINAL_CHAT that names no chat is said to be wrong, not taken for a chat with no agents.
     let home = std.sys.Env.var("HOME") ?? ""
-    if !me.is_empty() && !(try { let _ = std.sys.Fs.lstat("${logs_dir(home)}/$me.log")?; true } catch { std.sys.IoError { .. } => false }) { return failed("FINAL_CHAT is $me, which is no chat of Final") }
+    if !(try { let _ = std.sys.Fs.lstat("${logs_dir(home)}/$me.log")?; true } catch { std.sys.IoError { .. } => false }) { return failed("FINAL_CHAT is $me, which is no chat of Final") }
+    if verb == "schedule" { return schedule_main(me, args) }
+    let call = spawn_call(args)
+    if call.bad || call.text.is_empty() { return misuse(bot_usage()) }
+    let dir = std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "/", call.dir))
+    let there = try { let _ = std.sys.Fs.lstat(dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !there { return failed("there is no folder $dir") }
     let .Some(raw) = dial() else { return failed("the server did not start") }
-    let code = run_verb(raw, me, verb, args)
+    let id = "${std.time.wall_ns()}-1"
+    let inbox = std.bytes.Bytes.new()
+    let rec = await_record(raw, "${records("spawn\t$id\t$dir", [me.clone(), call.model.clone(), call.text.clone()])}\n", id, ["spawned", "refused\t"], mut inbox)
     close_fd(raw)
-    code
+    if rec.is_empty() { return failed("the server went away") }
+    if rec.starts_with("refused\t") {
+        let why = decode_all(fields(rec, 2)[1])
+        return failed(if why.is_empty() { "refused" } else { why[0] })
+    }
+    say("$id\n${transcript_path(home, dir, id)}\n")
+    0
 }
 
-priv fn run_verb(raw: i32, me: str, verb: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
+/// What `final schedule` was given: when (one argument, or "in <n>…" or "at <day> <time>" as
+/// separate words) and the task, the rest.
+pub fn schedule_call(args: Vec<str>) -> (str, str) {
+    let n: u64 = if args.len() > 2 && args[0] == "in" { 2 } else if args.len() > 3 && args[0] == "at" { 3 } else { 1 }
+    if args.len() < n { return ("", "") }
+    (std.text.join(args.slice(0, n), " "), std.text.join(args.slice(n, args.len()), " ").trim())
+}
+
+/// `final schedule`: bot `me` lists its schedules, adds one or removes one, then lists them.
+priv fn schedule_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
+    let .Some((raw, build)) = dial_build() else { return failed("the server did not start") }
+    if build < build_id() {
+        close_fd(raw)
+        return failed("Final's server here is an older build, which has no schedules; it is replaced once no turn runs")
+    }
     let inbox = std.bytes.Bytes.new()
-    if verb == "spawn" {
-        let call = spawn_call(args)
-        if call.bad || call.text.is_empty() { return misuse(AGENTS_USAGE) }
-        let dir = std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "/", call.dir))
-        let there = try { let _ = std.sys.Fs.lstat(dir)?; true } catch { std.sys.IoError { .. } => false }
-        if !there { return failed("there is no folder $dir") }
-        let id = "${std.time.wall_ns()}-1"
-        let rec = await_record(raw, "${records("spawn\t$id\t$dir", [me.clone(), call.model.clone(), call.text.clone()])}\n", id, ["spawned", "refused\t"], mut inbox)
-        if rec.is_empty() { return failed("the server went away") }
+    if !args.is_empty() {
+        let line = if args[0] == "--remove" {
+            if args.len() != 2 { close_fd(raw); return misuse(bot_usage()) }
+            "unschedule\t$me\t${args[1]}\n"
+        } else {
+            let (when, task) = schedule_call(args)
+            if task.is_empty() { close_fd(raw); return misuse(bot_usage()) }
+            "${records("schedule\t$me", [when, task])}\n"
+        }
+        let rec = await_record(raw, line, me, ["scheduled", "refused\t"], mut inbox)
+        if rec.is_empty() { close_fd(raw); return failed("the server went away") }
         if rec.starts_with("refused\t") {
+            close_fd(raw)
             let why = decode_all(fields(rec, 2)[1])
             return failed(if why.is_empty() { "refused" } else { why[0] })
         }
-        say("$id\n")
-        return 0
     }
     let chats: Vec<Chat> = []
-    let id = if args.is_empty() { "" } else { args[0].clone() }
-    let mine = verb == "agents" || verb == "wait"
-    if !replay(raw, if mine { "kids\t$me\n" } else { "follow\t$id\n" }, mut chats, mut inbox) { return failed("the server went away") }
-    if verb == "agents" {
-        if chats.is_empty() { say("No agents of yours yet.\n"); return 0 }
-        let text = "${chats.count(|ch| ch.busy)} of ${chats.len()} working (at most $KIDS_MAX at once).\n"
-        for ch in chats { text.push("\n${kid_text(ch)}\n") }
-        say(text)
-        return 0
-    }
-    if verb == "wait" {
-        // The chats named, else those working now.
-        let targets = if args.is_empty() { chats.filter(|ch| ch.busy).map(|ch| ch.id.clone()) } else { args.clone() }
-        if targets.is_empty() { say("None of your agents is working.\n"); return 0 }
-        // Only one of its own ever ends for it: any other id would be waited on forever.
-        if not_mine(chats, targets) is .Some(id) { return failed("$id is not one of your agents") }
-        loop {
-            if chats.find(|ch| targets.contains(ch.id) && !ch.busy) is .Some(ch) { return report(raw, me, ch) }
-            if recv(raw, mut inbox) is .Gone { return failed("the server went away") }
-            for line in take_lines(mut inbox) { let _ = take_line(mut chats, line) }
-        }
-        return failed("the server went away")
-    }
-    if chats.is_empty() { return failed("there is no chat $id") }
-    let ch = chats[0]
-    // A chat still working is read as it is, and not taken as read.
-    if verb == "read" { return report(raw, if ch.busy { "" } else { me }, ch) }
-    if verb == "send" {
-        let text = std.text.join(args.slice(1, args.len()), " ").trim()
-        if text.is_empty() { return misuse(AGENTS_USAGE) }
-        // Its echo says it got there.
-        let echo = await_record(raw, "${records("send\t$id\t${ch.cwd}", [text])}\n", id, ["user\t", "queued\t"], mut inbox)
-        if echo.is_empty() { return failed("the server went away") }
-        say(if echo.starts_with("user\t") { "Sent.\n" } else { "Sent; it is working and takes it in at its next step.\n" })
-        return 0
-    }
-    if verb == "stop" {
-        if !send_line(raw, "stop\t$id\n") { return failed("the server went away") }
-        say(if ch.busy { "Stopping $id.\n" } else { "$id is not working.\n" })
-        return 0
-    }
-    misuse(AGENTS_USAGE)
-}
-
-/// What `final read` and `final wait` print of `ch`: its head and its last reply in full, whose
-/// first line is not said twice; with no reply, its last line.
-pub fn read_text(ch: Chat) -> str {
-    let err = ""
-    let said = last_reply(ch, mut err) ?? err
-    if said.is_empty() { "${kid_text(ch)}\n" } else { "${kid_head(ch)}\n\n$said\n" }
-}
-
-/// The first of `ids` that is none of `chats`, the caller's own.
-pub fn not_mine(chats: Vec<Chat>, ids: Vec<str>) -> Option<str> {
-    for id in ids { if !chats.any(|ch| ch.id == id) { return .Some(id.clone()) } }
-    .None
-}
-
-/// Prints chat `ch`'s state and last reply and, for a calling chat `me`, tells the server it has
-/// read how `ch` ended, so no turn tells it again.
-priv fn report(raw: i32, me: str, ch: Chat) -> u8 needs { std.sys.Net, std.sys.Stdio } {
-    say(read_text(ch))
-    if !me.is_empty() { let _ = send_line(raw, "seen\t$me\t${ch.id}\n") }
+    let ok = replay(raw, "facts\t$me\n", mut chats, mut inbox)
+    close_fd(raw)
+    if !ok { return failed("the server went away") }
+    let ch = chats.find(|c| c.id == me) ?? return failed("there is no chat $me")
+    if ch.bot.is_empty() { return failed("only a bot has schedules") }
+    say(schedules_text(ch.schedules, std.time.wall_ns()))
     0
 }

@@ -71,7 +71,7 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     c.apply(record: record("fresh", ""))
     #expect(c.session == "" && c.meter.context == 0 && c.meter.tokens == 900)
     #expect(c.items.last?.text == "Fresh start")
-    #expect(c.freshHandoff(pathThere: "/w") == "Go on from before this fresh start. Your earlier turns are saved at ~/.final/chats/-w/b.md, and your notes are in ~/.final/bots/b/notes.md: read what you need from them.")
+    #expect(c.freshHandoff(pathThere: "/w") == "Go on from before this fresh start. Your earlier turns are saved at ~/.final/chats/-w/b.md, and your folder, with your notes and what else you kept, is ~/.final/bots/b: read what you need from them.")
 }
 
 @Test func aCommandsTimeIsTheLogs() {
@@ -195,4 +195,55 @@ private func claude(_ json: String) -> String { "claude\t" + json }
         records("pick\t\(id)\t/w", ["claude-opus-4-5"]) + "\n",
         records("send\t\(id)\t/w", ["make two files"]) + "\n",
     ])
+}
+
+@Test func aBotsSchedulesReadAsTheServerWritesThem() {
+    var c = Chat(id: "1-1", cwd: "/w")
+    c.apply(record: records("bot", ["Ledger", "7"]))
+    // A line as the server wrote it, six parts a schedule.
+    c.apply(record: "schedules\t\"at 2026-12-25 14:52\"\t\"Look at the queue\"\t\"1798203120000000000\"\t\"1798201329472982000\"\t\"0\"\t\"2026-12-25 14:52\"\t\"0 9 * * 1-5\"\t\"Read the overnight CI failures\\nand file what is new\"\t\"1798441200000000000\"\t\"0\"\t\"2\"\t\"2026-12-28 09:00\"")
+    #expect(c.schedules.count == 2)
+    #expect(c.schedules[0].once && c.schedules[0].next == 1798203120000000000 && c.schedules[0].local == "2026-12-25 14:52")
+    #expect(c.schedules[1].line == "Read the overnight CI failures" && c.schedules[1].missed == 2 && !c.schedules[1].once)
+    #expect(c.schedules[0].words(today: "2026-12-25") == "Once · 14:52")
+    #expect(c.schedules[1].words(today: "2026-12-25") == "Weekdays at 09:00 · next Dec 28 at 09:00")
+    #expect(c.schedules[1].words(today: "2025-12-25") == "Weekdays at 09:00 · next Dec 28, 2026 at 09:00")
+    #expect(c.timersLabel(today: "2026-12-25") == "2 · next 14:52")
+    // None is a record too; a missed run is a notice in the transcript.
+    c.apply(record: "schedules\t")
+    #expect(c.schedules.isEmpty && c.timersLabel(today: "2026-12-25") == "")
+    c.apply(record: records("missed", ["Check the deploy queue (2 runs)"]))
+    #expect(c.items.last?.kind == .notice && c.items.last?.text == "Missed: Check the deploy queue (2 runs)")
+    // A chat of an older server has none, and reads the same.
+    var old = Chat(id: "1-2", cwd: "/w")
+    old.apply(record: records("bot", ["Pip", "3"]))
+    #expect(old.schedules.isEmpty)
+}
+
+@Test func aCronIsSaidInWordsWherePlain() {
+    for (when, words) in [("* * * * *", "Every minute"), ("*/15 * * * *", "Every 15 minutes"), ("30 * * * *", "Hourly at :30"), ("0 9 * * *", "Daily at 09:00"), ("5 18 * * 1-5", "Weekdays at 18:05"), ("0 9 * * 1", "Mondays at 09:00"), ("0 9 * * 7", "Sundays at 09:00"), ("0 0 1 * *", "Monthly on day 1 at 00:00")] {
+        #expect(cronWords(when) == words)
+    }
+    for when in ["0 9 * 1 *", "0,30 9 * * *", "0 9-17 * * *", "0 9 1 * 1", "*/0x * * * *", "every day"] { #expect(cronWords(when) == when) }
+}
+
+@Test func aBotsFoldersReadAsTheServerWritesThem() {
+    var c = Chat(id: "1-1", cwd: "/w")
+    c.apply(record: records("bot", ["Ledger", "7"]))
+    #expect(c.places == ["/w"])
+    // As the server writes them: the folders past the first, its place.
+    c.apply(record: "folders\t\"/api\"\t\"/web\"")
+    #expect(c.places == ["/w", "/api", "/web"])
+    c.apply(record: records("place", ["/api"]))
+    c.apply(record: "folders\t\"/w\"\t\"/web\"")
+    #expect(c.cwd == "/api" && c.places == ["/api", "/w", "/web"])
+    // Down to one, the record is empty; a chat of an older server has its one.
+    c.apply(record: "folders\t")
+    #expect(c.places == ["/api"])
+    var old = Chat(id: "1-2", cwd: "/w")
+    old.apply(record: records("bot", ["Pip", "3"]))
+    #expect(old.folders.isEmpty && old.places == ["/w"])
+    // What it keeps in its own folder, as its server counts it.
+    c.apply(record: "kept\t\"3\"\t\"4300\"")
+    #expect(c.keptFiles == 3 && c.keptBytes == 4300 && old.keptFiles == 0)
 }

@@ -1,0 +1,289 @@
+namespace final
+
+// A bot's schedules: times a bot set with `final schedule` for its server to start a turn of
+// its own with a task. Each is a five-field cron expression in the machine's local time, or one
+// moment ("at YYYY-MM-DD HH:MM", which "in <n>m|h|d" becomes). The server keeps them on the bot's
+// record (`schedules`) and runs them only while it runs.
+
+/// One of a bot's schedules: when (a cron expression, or "at …" for one moment), its task, its
+/// next run and when it last ran (wall ns, 0 for never), how many runs were missed while no
+/// server ran, said with its next, and its next run on the machine's clock ("2026-12-28 09:00",
+/// for windows and the phone, whose clock may be another's).
+@derive(Eq, Show)
+pub struct Schedule { when: str, task: str, next: i64 = 0, last: i64 = 0, missed: u64 = 0, local: str = "" }
+
+/// How many schedules a bot may have.
+pub const SCHEDULES_MAX: u64 = 16
+
+/// A run missed by at most this much (a server replaced for a new build, a short sleep) runs at
+/// once; one missed by more is skipped, and its next run says how many were.
+pub const MISS_GRACE: i64 = 300000000000
+
+priv const MINUTE: i64 = 60000000000
+
+/// A cron expression's fields as sets: bit n set where n matches; `dom_any` and `dow_any` say
+/// a field was `*` (when both days are restricted, either matches, as cron has it).
+@derive(Copy, Eq, Show)
+pub struct Cron { minute: u64 = 0, hour: u64 = 0, dom: u64 = 0, month: u64 = 0, dow: u64 = 0, dom_any: bool = true, dow_any: bool = true }
+
+/// One field of a cron expression read into the set of values `lo`..`hi` it names (`*`, `n`,
+/// `a-b`, any with `/step`, joined by commas), or `.None`.
+pub fn cron_field(text: str, lo: u64, hi: u64) -> Option<u64> {
+    let set: u64 = 0
+    for part in text.split(",") {
+        let range = part.clone()
+        let step: u64 = 1
+        if (try part.find("/")).ok() is .Some(at) {
+            range = part[0..at].clone()
+            step = part[at + 1..part.len()].parse_u64() ?? return .None
+            if step == 0 { return .None }
+        }
+        let a = lo
+        let b = hi
+        if range != "*" {
+            if (try range.find("-")).ok() is .Some(at) {
+                a = range[0..at].parse_u64() ?? return .None
+                b = range[at + 1..range.len()].parse_u64() ?? return .None
+            } else {
+                a = range.parse_u64() ?? return .None
+                // A single value with a step runs from it to the end, as cron reads "5/15".
+                b = if step > 1 { hi } else { a }
+            }
+        }
+        if a < lo || b > hi || a > b { return .None }
+        let n = a
+        while n <= b {
+            set = set | (1u64 << n)
+            n += step
+        }
+    }
+    if set == 0 { .None } else { .Some(set) }
+}
+
+/// A five-field cron expression (minute, hour, day of month, month, day of week with 0 or 7
+/// for Sunday), or `.None` when it is not one.
+pub fn parse_cron(text: str) -> Option<Cron> {
+    let f = text.split_whitespace()
+    if f.len() != 5 { return .None }
+    let dow = cron_field(f[4], 0, 7) ?? return .None
+    // Sunday is 0 and 7.
+    let dow = if dow & (1u64 << 7) != 0 { (dow | 1u64) & 127u64 } else { dow }
+    .Some(Cron { minute: cron_field(f[0], 0, 59)?, hour: cron_field(f[1], 0, 23)?, dom: cron_field(f[2], 1, 31)?, month: cron_field(f[3], 1, 12)?, dow, dom_any: f[2] == "*", dow_any: f[4] == "*" })
+}
+
+/// Weekday `w` as cron counts it, Sunday 0.
+priv fn cron_day(w: std.time.Weekday) -> u64 {
+    match w {
+        std.time.Weekday.Sun => 0,
+        std.time.Weekday.Mon => 1,
+        std.time.Weekday.Tue => 2,
+        std.time.Weekday.Wed => 3,
+        std.time.Weekday.Thu => 4,
+        std.time.Weekday.Fri => 5,
+        std.time.Weekday.Sat => 6,
+    }
+}
+
+/// Whether `c` takes the day of `d`.
+priv fn Cron.day(c: Cron, d: std.time.Date) -> bool {
+    let by_dom = c.dom & (1u64 << d.day.to_u64()) != 0
+    let by_dow = c.dow & (1u64 << cron_day(std.time.weekday(d))) != 0
+    if c.dom_any && c.dow_any { true } else if c.dom_any { by_dow } else if c.dow_any { by_dom } else { by_dom || by_dow }
+}
+
+/// The local date and time of wall ns `t` (UTC when the zone cannot say).
+pub fn local_at(t: i64) -> std.time.DateTime needs { std.sys.Clock } {
+    let ts = std.time.Timestamp { ns: t }
+    std.time.at_offset(ts, (try std.sys.Clock.zone_offset(ts)).ok() ?? 0)
+}
+
+/// The first minute after `after` (wall ns) that `c` takes, in local time, or 0 when none comes
+/// within a year and a day. A local time a daylight saving change repeats runs once: a run is
+/// always later on the local clock than `after`; one it skips does not run that day.
+pub fn Cron.next(c: Cron, after: i64) -> i64 needs { std.sys.Clock } {
+    let was = local_at(after)
+    let t = (after / MINUTE + 1) * MINUTE
+    let end = after + 366 * 24 * 60 * MINUTE
+    while t < end {
+        let dt = local_at(t)
+        let h = dt.time.hour.to_i64()
+        let m = dt.time.minute.to_i64()
+        if c.month & (1u64 << dt.date.month.to_u64()) == 0 || !c.day(dt.date) {
+            // On to the next local midnight, short by an hour so a day that daylight saving
+            // made shorter is not passed over.
+            let to = (24 - h) * 60 - m
+            t += (if to > 60 { to - 60 } else { to }) * MINUTE
+            continue
+        }
+        if c.hour & (1u64 << h.to_u64()) == 0 {
+            t += (60 - m) * MINUTE
+            continue
+        }
+        if c.minute & (1u64 << m.to_u64()) == 0 || dt <= was {
+            t += MINUTE
+            continue
+        }
+        return t
+    }
+    0
+}
+
+/// Wall ns of local time `dt`, or 0 when the local clock never shows it (daylight saving skips it).
+pub fn wall_of(dt: std.time.DateTime) -> i64 needs { std.sys.Clock } {
+    let civil = (std.time.days_from_civil(dt.date) * 86400 + dt.time.hour.to_i64() * 3600 + dt.time.minute.to_i64() * 60) * 1000000000
+    let t = civil
+    for _ in 0..2u64 { t = civil - ((try std.sys.Clock.zone_offset(std.time.Timestamp { ns: t })).ok() ?? 0) * 1000000000 }
+    if local_at(t) == dt { t } else { 0 }
+}
+
+/// The local time of wall ns `t` as a schedule says it: "2026-12-28 09:00".
+pub fn local_text(t: i64) -> str needs { std.sys.Clock } { std.time.format_civil(local_at(t), "%F %H:%M") }
+
+/// A schedule read from what `final schedule` was given at `now`: a cron expression, "in <n>m",
+/// "in <n>h" or "in <n>d", or "at YYYY-MM-DD HH:MM", with its first run; or why not, in `why`.
+pub fn schedule_of(when: str, task: str, now: i64, mut why: str) -> Option<Schedule> needs { std.sys.Clock } {
+    let w = std.text.join(when.split_whitespace(), " ")
+    if task.trim().is_empty() {
+        why = "a schedule needs a task"
+        return .None
+    }
+    if w.starts_with("in ") {
+        let n = w[3..w.len()].trim()
+        let unit = if n.ends_with("m") { MINUTE } else if n.ends_with("h") { 60 * MINUTE } else if n.ends_with("d") { 24 * 60 * MINUTE } else { 0 }
+        let count = if unit == 0 || n.len() < 2 { 0 } else { n[0..n.len() - 1].parse_u64() ?? 0 }
+        if count == 0 || count > 366 * 24 * 60 {
+            why = "\"$w\" is no time: say \"in <n>m\", \"in <n>h\" or \"in <n>d\""
+            return .None
+        }
+        let at = (now / MINUTE) * MINUTE + count.to_i64() * unit
+        return .Some(Schedule { when: "at ${local_text(at)}", task: task.trim(), next: at, last: now, local: local_text(at) })
+    }
+    if w.starts_with("at ") {
+        let rest = w[3..w.len()].clone()
+        let p = rest.split(" ")
+        let dt: Option<std.time.DateTime> = try {
+            if p.len() != 2 || p[1].len() != 5 || p[1].byte(2) != ':' { fail std.Malformed { at: 0 } }
+            let hh = p[1][0..2].parse_u64() ?? 99
+            let mm = p[1][3..5].parse_u64() ?? 99
+            if hh > 23 || mm > 59 { fail std.Malformed { at: 0 } }
+            .Some(std.time.DateTime { date: std.time.parse_date(p[0])?, time: std.time.TimeOfDay { hour: std.time.Hour(hh.to_u8()), minute: std.time.Minute(mm.to_u8()), second: 0, nano: 0 } })
+        } catch { std.Malformed { .. } => .None }
+        let .Some(dt) = dt else {
+            why = "\"$w\" is no time: say \"at YYYY-MM-DD HH:MM\""
+            return .None
+        }
+        let at = wall_of(dt)
+        if at == 0 {
+            why = "${w[3..w.len()]} does not come on this machine's clock (daylight saving skips it)"
+            return .None
+        }
+        if at <= now {
+            why = "${w[3..w.len()]} has passed: it is ${local_text(now)} here"
+            return .None
+        }
+        return .Some(Schedule { when: w, task: task.trim(), next: at, last: now, local: local_text(at) })
+    }
+    let .Some(c) = parse_cron(w) else {
+        why = "\"$w\" is no time: give five cron fields (minute hour day month weekday, as \"0 9 * * 1-5\"), \"in <n>m|h|d\" or \"at YYYY-MM-DD HH:MM\""
+        return .None
+    }
+    let next = c.next(now)
+    if next == 0 {
+        why = "\"$w\" never comes in the next year"
+        return .None
+    }
+    .Some(Schedule { when: w, task: task.trim(), next, last: now, local: local_text(next) })
+}
+
+/// A cron expression in words where that is plain ("Every minute", "Every 15 minutes", "Hourly
+/// at :30", "Daily at 09:00", "Weekdays at 09:00", "Mondays at 09:00", "Monthly on day 1 at
+/// 09:00"), else as it is written.
+pub fn cron_words(when: str) -> str {
+    let f = when.split_whitespace()
+    if f.len() != 5 { return when.clone() }
+    let rest_any = f[2] == "*" && f[3] == "*" && f[4] == "*"
+    if f[0] == "*" && f[1] == "*" && rest_any { return "Every minute" }
+    if f[0].starts_with("*/") && f[1] == "*" && rest_any && small(f[0][2..f[0].len()], 59) { return "Every ${f[0][2..f[0].len()]} minutes" }
+    if !small(f[0], 59) { return when.clone() }
+    if f[1] == "*" && rest_any { return "Hourly at :${two(f[0])}" }
+    if !small(f[1], 23) || f[3] != "*" { return when.clone() }
+    let at = "${two(f[1])}:${two(f[0])}"
+    if f[2] == "*" && f[4] == "*" { return "Daily at $at" }
+    if f[2] == "*" && f[4] == "1-5" { return "Weekdays at $at" }
+    let days = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"]
+    if f[2] == "*" && small(f[4], 7) { return "${days[f[4].parse_u64() ?? 0]} at $at" }
+    if f[4] == "*" && small(f[2], 31) && (f[2].parse_u64() ?? 0) >= 1 { return "Monthly on day ${f[2]} at $at" }
+    when.clone()
+}
+
+/// Whether `x` is one number of at most two digits, `hi` or less.
+priv fn small(x: str, hi: u64) -> bool { x.len() >= 1 && x.len() <= 2 && (x.parse_u64() ?? 99) <= hi }
+
+/// A number of a clock's hours or minutes in two digits.
+priv fn two(x: str) -> str { if x.len() == 1 { "0$x" } else { x.clone() } }
+
+/// Whether a schedule runs once: its `when` is a moment, not a cron expression.
+pub fn Schedule.once(s: Schedule) -> bool { s.when.starts_with("at ") }
+
+/// When schedule `s` runs after it ran at `now`: its cron's next minute, or 0 for one that ran
+/// its once.
+pub fn Schedule.after(s: Schedule, now: i64) -> i64 needs { std.sys.Clock } {
+    if s.once() { return 0 }
+    let .Some(c) = parse_cron(s.when) else { return 0 }
+    c.next(now)
+}
+
+/// The `schedules` record of a bot's list: each one's when, task, next, last, missed and local.
+pub fn schedules_record(list: Vec<Schedule>) -> str {
+    let parts: Vec<str> = []
+    for s in list {
+        parts.push(s.when.clone())
+        parts.push(s.task.clone())
+        parts.push("${s.next}")
+        parts.push("${s.last}")
+        parts.push("${s.missed}")
+        parts.push(s.local.clone())
+    }
+    // None is a record too: the line keeps its tab, so it is read as one.
+    if parts.is_empty() { "schedules\t" } else { records("schedules", parts) }
+}
+
+/// A `schedules` record's parts read back.
+pub fn parse_schedules(parts: Vec<str>) -> Vec<Schedule> {
+    let out: Vec<Schedule> = []
+    let i: u64 = 0
+    while i + 6 <= parts.len() {
+        out.push(Schedule { when: parts[i].clone(), task: parts[i + 1].clone(), next: parts[i + 2].parse_i64() ?? 0, last: parts[i + 3].parse_i64() ?? 0, missed: parts[i + 4].parse_u64() ?? 0, local: parts[i + 5].clone() })
+        i += 6
+    }
+    out
+}
+
+/// The first line of a schedule's task, as lists show it.
+pub fn Schedule.line(s: Schedule) -> str {
+    let l = s.task.trim().lines()
+    if l.is_empty() { "" } else { l[0].trim() }
+}
+
+/// What the turn a schedule starts tells the bot's agent: its when and task, and the runs missed
+/// while no server ran.
+pub fn scheduled_note(s: Schedule) -> str {
+    let missed = if s.missed == 0 { "" } else { "\n(${s.missed} earlier ${if s.missed == 1 { "run" } else { "runs" }} of it did not run: Final's server was not running.)" }
+    "[final] Scheduled (${s.when}): ${s.task}$missed"
+}
+
+/// A bot's schedules as `final schedule` prints them, numbered; times in the machine's local
+/// time, its offset from UTC said.
+pub fn schedules_text(list: Vec<Schedule>, now: i64) -> str needs { std.sys.Clock } {
+    let off = (try std.sys.Clock.zone_offset(std.time.Timestamp { ns: now })).ok() ?? 0
+    let a = if off < 0 { -off } else { off }
+    let zone = "UTC${if off < 0 { "-" } else { "+" }}${if a / 3600 < 10 { "0" } else { "" }}${a / 3600}:${if a % 3600 / 60 < 10 { "0" } else { "" }}${a % 3600 / 60}"
+    let out = "Times are this machine's local time (now ${local_text(now)}, $zone). At most $SCHEDULES_MAX schedules; each runs at most once a minute, only while Final's server runs, and never while a turn of yours runs (one waits for it).\n"
+    if list.is_empty() { return "${out}No schedules.\n" }
+    for i in 0..list.len() {
+        let s = list[i]
+        let words = cron_words(s.when)
+        out.push("\n${i + 1}. ${s.when}${if s.once() || words == s.when { "" } else { " (${std.text.lower(words[0..1])}${words[1..words.len()]})" }}${if s.once() { "" } else if s.next > 0 { "  next ${local_text(s.next)}" } else { "  never" }}\n   ${s.task}\n")
+    }
+    out
+}

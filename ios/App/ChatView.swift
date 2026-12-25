@@ -193,7 +193,11 @@ struct ChatView: View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Space.item) {
-                    if c.isBot { Board(project: project, bot: c) { model.path.append(.chat(project.address, $0)) } }
+                    if c.isBot {
+                        Folders(bot: c)
+                        Schedules(bot: c)
+                        Board(project: project, bot: c) { model.path.append(.chat(project.address, $0)) }
+                    }
                     ForEach(pieces(c)) { p in
                         PieceView(piece: p, chat: c, project: project, open: { sheet = .tool($0) })
                             .id(p.id)

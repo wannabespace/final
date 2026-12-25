@@ -78,6 +78,111 @@ struct Board: View {
     }
 }
 
+/// A bot's folders, as the window's title strip has them: the first, where its turns run, and how
+/// many more, that opens their list, and its own folder with what it keeps there. Read-only: the
+/// window changes them.
+struct Folders: View {
+    var bot: Chat
+    @State private var open = false
+
+    var body: some View {
+        let places = bot.places
+        do {
+            VStack(alignment: .leading, spacing: 1) {
+                Button { withAnimation(Motion.room) { open.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Mark(symbol: "folder", ink: Ink.muted)
+                        Text(Folders.name(places[0]) + (places.count > 1 ? " +\(places.count - 1)" : "")).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                        Mark(symbol: open ? "chevron.up" : "chevron.down", ink: Ink.muted)
+                    }
+                    .frame(minHeight: 32)
+                }
+                .buttonStyle(QuietButtonStyle())
+                .accessibilityLabel("Folders: \(places.map(Folders.name).joined(separator: ", "))")
+                if open {
+                    ForEach(Array(places.enumerated()), id: \.offset) { i, p in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Folders.name(p)).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
+                            Text(i == 0 ? "Its turns run here" : p).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.head)
+                        }
+                        .padding(.horizontal, Scale.space5)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .accessibilityElement(children: .combine)
+                    }
+                    // Its own folder, what it keeps across its contexts, as its server counts it.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Its own folder").font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
+                        Text(bot.keptFiles == 0 ? "Nothing yet" : "\(bot.keptFiles) \(bot.keptFiles == 1 ? "file" : "files") · \(Folders.size(bot.keptBytes))").font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                    }
+                    .padding(.horizontal, Scale.space5)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    /// A size as the window says it (`size_words` in bots.blood): "812 bytes", "4 KB", "1.2 MB".
+    static func size(_ b: Int) -> String {
+        if b < 1024 { return "\(b) \(b == 1 ? "byte" : "bytes")" }
+        if b < 1024 * 1024 { return "\((b + 512) / 1024) KB" }
+        let tenths = (b * 10 + 512 * 1024) / (1024 * 1024)
+        return "\(tenths / 10).\(tenths % 10) MB"
+    }
+
+    /// A folder's last name, as the window's place names say it.
+    static func name(_ path: String) -> String {
+        let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
+        return trimmed.split(separator: "/").last.map(String.init) ?? path
+    }
+}
+
+/// A bot's schedules, as the window's title strip has them: one quiet line, a clock with how many
+/// and when the soonest runs, that opens their list (each one's task, how often and when next).
+/// Read-only: the bot sets them, and the window removes them.
+struct Schedules: View {
+    var bot: Chat
+    @State private var open = false
+
+    var body: some View {
+        let today = Schedules.today()
+        let label = bot.timersLabel(today: today)
+        if !label.isEmpty {
+            VStack(alignment: .leading, spacing: 1) {
+                Button { withAnimation(Motion.room) { open.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Mark(symbol: "clock", ink: Ink.muted)
+                        Text(label).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted).lineLimit(1)
+                        Mark(symbol: open ? "chevron.up" : "chevron.down", ink: Ink.muted)
+                    }
+                    .frame(minHeight: 32)
+                }
+                .buttonStyle(QuietButtonStyle())
+                .accessibilityLabel("Schedules: \(label)")
+                if open {
+                    ForEach(Array(bot.schedules.enumerated()), id: \.offset) { _, x in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(x.line).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
+                            Text(x.words(today: today)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                        }
+                        .padding(.horizontal, Scale.space5)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Today's date on this phone's clock, as a machine's clock text starts ("2026-12-25").
+    static func today() -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date())
+    }
+}
+
 /// One chat on a bot's board: status, title, model and place over its last line, what it used,
 /// and Stop while it works.
 struct BoardRow: View {
@@ -156,7 +261,7 @@ struct BotSheet: View {
                     Text("Lives on \(project.machine.name) · \(project.name)").font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
                 }
                 .padding(.top, Scale.space4)
-                Text("Give it a task below. It plans, starts agents with final spawn, and is told when each ends.").font(Face.secondary).foregroundStyle(Ink.muted)
+                Text("Give it a task below. It plans, starts agents, sets its own schedules, and is told when each agent ends.").font(Face.secondary).foregroundStyle(Ink.muted)
             }
             .frame(maxWidth: 420)
         }

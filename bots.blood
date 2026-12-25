@@ -65,6 +65,26 @@ pub fn App.kids(s: App, id: str) -> Vec<u64> {
     [i for i in 0..s.chats.len() if s.chats[i].parent == id]
 }
 
+/// What bot `c` started that matters now, as its "N working" list has it: the chats at work, in
+/// the order they started, then those that ended and the person has not opened since, the newest
+/// first (the bot heard of each as it ended; opening one takes it off).
+pub fn App.kids_now(s: App, c: u64) -> Vec<u64> {
+    let kids = s.kids(s.chats[c].id)
+    let out = [k for k in kids if s.chats[k].busy]
+    let n = kids.len()
+    for j in 0..n {
+        let k = kids[n - 1 - j]
+        if !s.chats[k].busy && s.chats[k].unread { out.push(k) }
+    }
+    out
+}
+
+/// The bot chat `i` was started by, when one did.
+pub fn App.bot_of(s: App, i: u64) -> Option<u64> {
+    if s.chats[i].parent.is_empty() { return .None }
+    s.chats.find_index(|c| c.id == s.chats[i].parent && !c.bot.is_empty())
+}
+
 /// Whether chat `i` is in the plain chat list: not a bot, and not started by one (those show
 /// under their bot).
 pub fn App.plain(s: App, i: u64) -> bool {
@@ -120,6 +140,150 @@ pub fn App.new_bot(mut s: App, seed: u64) {
     s.current = c
     s.transcript = Scrolled { follow: true }
     s.landing = LANDING
+}
+
+/// What a change to a bot's folders does (`Msg.BotFolder`): make one the first, where its turns
+/// run; add one; remove one.
+@derive(Copy, Eq, Show)
+pub enum FolderOp { First, Add, Remove }
+
+/// The project folder `cwd` is in: a worktree's (`<repository>.worktrees/<name>`) repository.
+pub fn project_root(cwd: str) -> str {
+    let at = (try cwd.find(".worktrees/")).ok() ?? return cwd.clone()
+    cwd[0..at].clone()
+}
+
+/// Whether the chats bot `p` started are in more than one project, so its board names each one's.
+pub fn App.kids_spread(s: App, p: str) -> bool {
+    let first = ""
+    for ch in s.chats {
+        if ch.parent != p { continue }
+        let root = project_root(ch.cwd)
+        if first.is_empty() { first = root } else if root != first { return true }
+    }
+    false
+}
+
+/// Bot `c`'s folders as this window names them, where its turns run first.
+pub fn App.bot_folders(s: App, c: u64) -> Vec<str> { [address(s.cwd, p) for p in s.chats[c].places()] }
+
+/// Whether two addresses are on one machine.
+pub fn same_machine(a: str, b: str) -> bool {
+    match (remote_of(a), remote_of(b)) {
+        (.None, .None) => true,
+        (.Some(x), .Some(y)) => x.via == y.via && x.host == y.host,
+        _ => false,
+    }
+}
+
+/// Bot `c`'s folders once `op` is done to `path`, or none when it changes nothing or cannot be:
+/// a folder of another machine, past `FOLDERS_MAX`, the last one removed.
+pub fn App.folders_after(s: App, c: u64, op: FolderOp, path: str) -> Option<Vec<str>> {
+    let list = s.bot_folders(c)
+    let at = list.find_index(|p| p == path)
+    match op {
+        FolderOp.First => {
+            let i = at ?? return .None
+            if i == 0 { return .None }
+            let _ = list.remove(i) ?? return .None
+            list.insert(0, path.clone()) ?? return .None
+        }
+        FolderOp.Add => {
+            if at is .Some(_) || list.len() >= FOLDERS_MAX || !same_machine(list[0], path) { return .None }
+            list.push(path.clone())
+        }
+        FolderOp.Remove => {
+            let i = at ?? return .None
+            if list.len() < 2 { return .None }
+            let _ = list.remove(i) ?? return .None
+        }
+    }
+    .Some(list)
+}
+
+/// A size in bytes as a person reads it: "812 bytes", "4 KB", "1.2 MB".
+pub fn size_words(b: u64) -> str {
+    if b < 1024 { return "$b ${if b == 1 { "byte" } else { "bytes" }}" }
+    if b < 1024 * 1024 { return "${(b + 512) / 1024} KB" }
+    let tenths = (b * 10 + 512 * 1024) / (1024 * 1024)
+    "${tenths / 10}.${tenths % 10} MB"
+}
+
+/// Whether `path` may be added to the bot in view's folders: on its machine, not one it has, and
+/// room for one more.
+pub fn App.bot_may_add(s: App, path: str) -> bool { s.folders_after(s.current, FolderOp.Add, path) is .Some(_) }
+
+/// Does `op` to `path` in the bot in view's folders: a new bot's are its own until it is made; a
+/// started one's go to its server, which moves it when the first changes (a fresh session), and
+/// not while it works.
+pub fn App.bot_folder(mut s: App, op: FolderOp, path: str) {
+    let c = s.current
+    if s.chats[c].bot.is_empty() { return }
+    let list = s.folders_after(c, op, path) ?? return
+    if s.chats[c].unstarted() {
+        s.chats[c].cwd = list[0].clone()
+        s.chats[c].folders = [path_there(p) for p in list[1..list.len()]]
+        return
+    }
+    if list[0] != s.chats[c].cwd && s.chats[c].busy { return }
+    s.outbox.push("${records("folders\t${s.chats[c].id}", [path_there(p) for p in list])}\n")
+}
+
+/// The rows of a bot's folders list: its folders (a click makes one the first, its remove button
+/// takes it away), then Add Folder…, which opens the project list for it; each with what taking
+/// it does.
+pub fn App.folder_rows(s: App) -> Vec<(Row, Option<Msg>, Option<Msg>)> {
+    let c = s.current
+    let list = s.bot_folders(c)
+    // Moving it waits for its turn to end.
+    let still = !s.chats[c].busy || s.chats[c].unstarted()
+    let out: Vec<(Row, Option<Msg>, Option<Msg>)> = []
+    for i in 0..list.len() {
+        let p = list[i]
+        let first = i == 0
+        let take: Option<Msg> = if first || !still { .None } else { .Some(Msg.BotFolder { op: .First, path: p.clone() }) }
+        let drop: Option<Msg> = if list.len() < 2 || (first && !still) { .None } else { .Some(Msg.BotFolder { op: .Remove, path: p.clone() }) }
+        out.push((Row { symbol: "folder", name: place_name(p), detail: if first { "Its turns run here" } else { short_path(p) }, checked: first, live: first || still }, take, drop))
+    }
+    // More are picked from the project list, as the window's own project is.
+    if list.len() < FOLDERS_MAX { out.push((Row { symbol: "plus", name: "Add Folder…" }, .Some(Msg.AddFolders), .None)) }
+    // Its own folder, what it keeps across its contexts: opened in Finder on this Mac.
+    if !s.chats[c].unstarted() {
+        let ch = s.chats[c]
+        let n = ch.kept_files
+        let said = if n == 0 { "Nothing yet" } else { "$n ${if n == 1 { "file" } else { "files" }} · ${size_words(ch.kept_bytes)}" }
+        let open: Option<Msg> = if remote_of(ch.cwd) is .None { .Some(Msg.OpenFile { path: bot_dir("~", ch.id) }) } else { .None }
+        out.push((Row { symbol: "tray.full", name: "Its own folder", detail: said, live: open is .Some(_) }, open, .None))
+    }
+    out
+}
+
+/// How often schedule `x` runs (in words where that is plain, as written otherwise) and when
+/// next, on the clock of the bot's machine, as its row in the bot's schedules says them:
+/// "Weekdays at 09:00 · next Dec 28 at 09:00", "Every minute · next 14:23", "Once · 14:52".
+pub fn App.schedule_words(s: App, x: Schedule) -> str {
+    let next = s.next_short(x)
+    if x.once() { return "Once · $next" }
+    let how = cron_words(x.when)
+    if next.is_empty() { how } else { "$how · next $next" }
+}
+
+/// When schedule `x` runs next, short: the time alone today ("14:23"), else the day and the time
+/// ("Dec 28 at 09:00"); "" when it never does.
+pub fn App.next_short(s: App, x: Schedule) -> str {
+    let next = next_words(x.local, std.time.at_offset(std.time.Timestamp { ns: s.now }, s.zone).date)
+    if next.starts_with("Today at ") { next[9..next.len()].clone() } else { next }
+}
+
+/// A machine's clock's "YYYY-MM-DD HH:MM" said as a chat row's menu says a moment, `today` the
+/// local date; as it is when it is not one.
+pub fn next_words(local: str, today: std.time.Date) -> str {
+    if local.len() != 16 { return local.clone() }
+    let date = (try std.time.parse_date(local[0..10])).ok() ?? return local.clone()
+    let hh = local[11..13].parse_u64() ?? 99
+    let mm = local[14..16].parse_u64() ?? 99
+    if hh > 23 || mm > 59 { return local.clone() }
+    exact_time(std.time.DateTime { date, time: std.time.TimeOfDay { hour: std.time.Hour(hh.to_u8()), minute: std.time.Minute(mm.to_u8()), second: 0, nano: 0 } }, today)
 }
 
 /// A new avatar for new bot `i`, and the new seed's name with it unless one was typed. Once it

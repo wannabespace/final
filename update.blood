@@ -19,6 +19,15 @@ pub enum Msg {
     BotNotes { text: str },
     NoteEdit { op: EditOp },
     StopKid { ix: u64 },
+    /// The bot in view's schedules list opened or closed; one of them removed, by its place there.
+    ToggleSchedules,
+    /// The bot in view's folders list opened or closed; a change to its folders; Open Folder…
+    /// for one to add.
+    ToggleFolders,
+    BotFolder { op: FolderOp, path: str },
+    AddFolders,
+    ToggleKids,
+    Unschedule { ix: u64 },
     OpenFar { ix: u64 },
     BoardAll,
     Toggle { ix: u64 },
@@ -200,7 +209,9 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let listing = msg is Msg.MenuStep { .. } | Msg.MenuTake
     if !listing && !(msg is Msg.TogglePlaces | Msg.FindPlace { .. } | Msg.NewTree | Msg.TreeName { .. } | Msg.TreeShuffle | Msg.TakeTree { .. }) { a.placing = false }
     if !a.placing { a.naming = false }
-    if !listing && !(msg is Msg.ToggleProjects | Msg.ToggleWhere | Msg.Look { .. } | Msg.Provider { .. } | Msg.LookBack | Msg.CloseMachines | Msg.Forget { .. } | Msg.TypePlace { .. } | Msg.EnterPlace | Msg.FocusPlace) { a.choosing = false }
+    if !listing && !(msg is Msg.ToggleProjects | Msg.ToggleWhere | Msg.Look { .. } | Msg.Provider { .. } | Msg.LookBack | Msg.CloseMachines | Msg.Forget { .. } | Msg.TypePlace { .. } | Msg.EnterPlace | Msg.FocusPlace | Msg.AddFolders) { a.choosing = false }
+    // A pick there is the bot's only while it is open for the bot (`Msg.Project` reads it first).
+    if !a.choosing && !(msg is Msg.Project { .. } | Msg.Browse) { a.for_bot = false }
     // The arrangement stays open while it is picked from, so each pick is seen in the list.
     if !listing && !(msg is Msg.Arrange | Msg.GroupBy { .. } | Msg.SortBy { .. } | Msg.ToggleShow { .. }) { a.arranging = false }
     // The worktrees' review stays open through its own steps; closed, the keyboard goes back to
@@ -211,6 +222,11 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         a.tidy.sure = false
     }
     if !(msg is Msg.ToggleContext) { a.weighing = false }
+    // Removing one keeps the list up; anything else closes it.
+    if !(msg is Msg.ToggleSchedules | Msg.Unschedule { .. } | Msg.MenuStep { .. } | Msg.MenuTake) { a.timing = false }
+    // A change to the folders keeps their list up, to see it.
+    if !(msg is Msg.ToggleFolders | Msg.BotFolder { .. } | Msg.MenuStep { .. } | Msg.MenuTake | Msg.Project { .. }) { a.foldering = false }
+    if !(msg is Msg.ToggleKids | Msg.StopKid { .. } | Msg.MenuStep { .. } | Msg.MenuTake) { a.kidding = false }
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.CloseModels { a.peek = .None }
     // Stepping through what was sent starts over from any other chat, or once it is sent.
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.Continue { a.recall = 0 }
@@ -249,6 +265,33 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.outbox.push("stop\t${a.chats[ix].id}\n")
             a.chats[ix].stopping = true
         },
+        Msg.ToggleKids => {
+            a.kidding = !a.kidding && !a.kids_now(c).is_empty()
+            a.menu_ix = 0
+            cmds.focus(if a.kidding { ui.key("root").child("panes").child("main").child("header").child("kids") } else { draft_id() })
+        }
+        Msg.ToggleFolders => {
+            a.foldering = !a.foldering && !a.chats[c].bot.is_empty()
+            a.menu_ix = 0
+            cmds.focus(if a.foldering { ui.key("root").child("panes").child("main").child("header").child("folders") } else { draft_id() })
+        }
+        Msg.BotFolder { op, path } => a.bot_folder(op, path),
+        Msg.AddFolders => {
+            // The project list, from the same button, its picks the bot's.
+            a.choosing = true
+            a.for_bot = true
+            a.where_at_chip = false
+            a.machines = Machines {}
+            a.menu_ix = 0
+            cmds.focus(ui.key("root").child("panes").child("main").child("header").child("folders"))
+        }
+        Msg.ToggleSchedules => {
+            a.timing = !a.timing && !a.chats[c].schedules.is_empty()
+            a.menu_ix = 0
+            // Open, the keyboard is on its button, so Up and Down reach the list, not the draft.
+            cmds.focus(if a.timing { ui.key("root").child("panes").child("main").child("header").child("timers") } else { draft_id() })
+        }
+        Msg.Unschedule { ix } => if !a.chats[c].bot.is_empty() && ix < a.chats[c].schedules.len() { a.outbox.push("unschedule\t${a.chats[c].id}\t${ix + 1}\n") },
         Msg.BoardAll => a.board_all = !a.board_all,
         Msg.OpenFar { ix } => if ix < a.far_bots.len() {
             a.reach = a.far_bots[ix].id.clone()
@@ -387,6 +430,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.PickChange { path } => a.diff_pick = path,
         Msg.Place { path } => a.place(path),
         Msg.ToggleProjects | Msg.ToggleWhere => {
+            a.for_bot = false
             // Where it opens: under the sidebar's row, or over the composer at its chip.
             a.choosing = !a.choosing || at_chip != a.where_at_chip
             a.where_at_chip = at_chip
@@ -434,8 +478,12 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.terminal = .Some(place)
             a.signing_in = login
         }
-        Msg.Project { path } => if path != a.cwd { a.switch = .Some(path) },
-        Msg.Browse => a.browsing = true,
+        Msg.Project { path } => if a.for_bot {
+            a.bot_folder(FolderOp.Add, path)
+            a.for_bot = false
+            a.foldering = true
+        } else if path != a.cwd { a.switch = .Some(path) },
+        Msg.Browse => if a.for_bot { a.browsing_bot = true; a.for_bot = false } else { a.browsing = true },
         Msg.ToggleModels => {
             a.toggle_models()
             cmds.focus(if a.picking { models_id() } else { draft_id() })

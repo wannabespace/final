@@ -31,7 +31,7 @@ test "final spawn reads its folder, model and task" {
     let c = spawn_call(["--in", "../w.worktrees/a", "--model", "haiku", "write", "a.txt"])
     assert c.dir == "../w.worktrees/a" && c.model == "haiku" && c.text == "write a.txt" && !c.bad
     assert spawn_call(["--id", "x", "go"]).bad && spawn_call([]).text == ""
-    assert agent_verb("spawn") && agent_verb("wait") && !agent_verb("chat")
+    assert agent_verb("spawn") && !agent_verb("chat")
 }
 
 test "final opens a window only outside a chat, on a folder there is" {
@@ -46,22 +46,20 @@ test "final opens a window only outside a chat, on a folder there is" {
     assert launch(["app"], true, true) == Launch.Misuse { why: "final: there is no command app" }
     assert launch(["bogus"], false, false) == Launch.Misuse { why: "final: there is no command or folder bogus" }
     assert launch(["--version"], false, true) == Launch.Misuse { why: "final: there is no option --version" }
-    assert usage().contains("final wait [<id>…]") && usage().contains("final chat [--in <folder>]")
+    assert usage().contains("final spawn [--in <folder>]") && usage().contains("final chat [--in <folder>]")
 }
 
-test "the agents' usage names every command they take, and how any shell reaches a chat" {
-    for verb in ["spawn", "agents", "read", "send", "wait", "stop"] {
-        assert agent_verb(verb) && AGENTS_USAGE.contains("final $verb")
+test "a bot's commands are spawn alone; the ones that read, steered, waited and stopped are gone" {
+    for verb in ["agents", "read", "send", "wait", "stop"] {
+        assert !agent_verb(verb) && !bot_usage().contains("final $verb")
+        // In a chat's shell they are no command: the usage, and exit 2.
+        assert launch([verb.clone(), "k1"], true, false) == Launch.Misuse { why: "final: there is no command $verb" }
     }
-    assert AGENTS_USAGE.contains("final chat [--in <folder>] [--id <chat>] [message…]")
-    assert AGENTS_USAGE.contains("it runs from\nany shell") && AGENTS_USAGE.contains("$$FINAL_CHAT") && CHAT_USAGE.contains("~/.local/bin/final")
-}
-
-test "final wait names one of the caller's own, or says which is not" {
-    let mine: Vec<Chat> = [Chat.new("k1", "/w"), Chat.new("k2", "/w")]
-    assert not_mine(mine, ["k2", "k1"]) == .None
-    assert not_mine(mine, ["k1", "other-bot-kid", "typo"]) == .Some("other-bot-kid")
-    assert not_mine([], ["k1"]) == .Some("k1")
+    assert agent_verb("spawn") && bot_usage().starts_with("usage: final spawn [--in <folder>] [--model <model>] <task…>\n")
+    assert bot_usage().contains("At most $KIDS_MAX work at once") && bot_usage().contains("then the path of its transcript")
+    // `final chat` is not a bot's: its help leaves it out; any other shell's has it, and how it reaches a chat.
+    assert !bot_help(Chat.new("b", "/w")).contains("final chat")
+    assert CHAT_USAGE.contains("It runs from\nany shell") && CHAT_USAGE.contains("$$FINAL_CHAT") && CHAT_USAGE.contains("~/.local/bin/final")
 }
 
 test "a started chat's state and last line" {
@@ -73,26 +71,27 @@ test "a started chat's state and last line" {
     ch.apply(Event.Text { text: "Wrote a.txt.\nIt says hi." })
     ch.apply(Event.Done { cost: 0.01, ms: 4000, tokens: 1200, cached: 600, window: 200000, failed: false, detail: "" })
     assert kid_state(ch) == "done" && kid_last(ch) == "Wrote a.txt."
-    assert kid_text(ch) == "k1  done  Write a.txt\n  Default model · /w · 1.2K tokens (50% cached) · $0.01 · 4s\n  Wrote a.txt."
-    // Read, the reply is said once, in full, under the head.
-    assert read_text(ch) == "k1  done  Write a.txt\n  Default model · /w · 1.2K tokens (50% cached) · $0.01 · 4s\n\nWrote a.txt.\nIt says hi.\n"
     ch.apply_record(record("fail", "Claude Code stopped."))
     assert kid_state(ch) == "failed" && kid_last(ch) == "Claude Code stopped."
 }
 
-test "the turn telling of an ended chat carries what it said, cut when long" {
+test "the turn telling of an ended chat carries what read and wait gave: its state, model, folder, meter, transcript and reply, cut when long" {
     let ch = Chat.new("k1", "/w")
     ch.apply_record(record("user", "write a.txt"))
     ch.apply(Event.Text { text: "Done." })
-    ch.apply(Event.Done { cost: 0.0, ms: 1, tokens: 1, cached: 0, window: 0, failed: false, detail: "" })
-    assert ended_note(ch) == "[final] Agent k1 (Write a.txt) ended: done.\nDone."
+    ch.apply(Event.Done { cost: 0.01, ms: 4000, tokens: 1200, cached: 600, window: 200000, failed: false, detail: "" })
+    assert ended_note(ch, "/h") == "[final] Agent k1 (Write a.txt) ended: done.\nDefault model · /w · 1.2K tokens (50% cached) · $0.01 · 4s\nTranscript: /h/.final/chats/-w/k1.md\n\nDone."
+    // Failed, its error is what it said.
+    ch.apply_record(record("fail", "Claude Code stopped."))
+    assert ended_note(ch, "/h").contains("ended: failed.") && ended_note(ch, "/h").ends_with("\n\nClaude Code stopped.")
     let long = Chat.new("k2", "/w")
     long.apply_record(record("user", "go"))
     let text = ""
     for _ in 0..400u64 { text.push("word ") }
     long.apply(Event.Text { text })
     long.apply(Event.Done { cost: 0.0, ms: 1, tokens: 1, cached: 0, window: 0, failed: false, detail: "" })
-    assert ended_note(long).ends_with("… (`final read k2` prints all of it)")
+    let note = ended_note(long, "/h")
+    assert note.ends_with("… (cut here: its transcript has the rest)") && note.len() < 1500 + 300 && note.contains("Transcript: /h/.final/chats/-w/k2.md")
 }
 
 test "the commands rebuild each chat the server names until its replay ends" {

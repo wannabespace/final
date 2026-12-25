@@ -210,8 +210,22 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var bot = ""
     public var seed: UInt64 = 0
     public var parent = ""
+    /// A bot's schedules, as the server keeps them (`schedules` record).
+    public var schedules: [Schedule] = []
+    /// A bot's folders past its first, its `cwd`, where its turns run (`folders` record).
+    public var folders: [String] = []
+    /// What a bot keeps in its folder: how many files and their bytes (`kept` record).
+    public var keptFiles = 0
+    public var keptBytes = 0
 
     public init(id: String, cwd: String) { self.id = id; self.cwd = cwd }
+
+    /// A bot's folders, the first where its turns run (`Chat.places` in server/chat.blood).
+    public var places: [String] {
+        var out = [cwd]
+        for p in folders where !out.contains(p) { out.append(p) }
+        return out
+    }
 
     public var agent: Agent { Agent.of(pick) }
 
@@ -292,6 +306,16 @@ public struct Chat: Equatable, Sendable, Identifiable {
             session = ""
             meter.context = 0
             return
+        case "schedules":
+            schedules = parseSchedules(decodeAll(f[1]))
+            return
+        case "folders":
+            folders = decodeAll(f[1])
+            return
+        case "kept":
+            let p = decodeAll(f[1])
+            if p.count == 2 { keptFiles = Int(p[0]) ?? 0; keptBytes = Int(p[1]) ?? 0 }
+            return
         case "at":
             if let ns = Double(f[1]) {
                 active = Date(timeIntervalSince1970: ns / 1e9)
@@ -313,6 +337,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             bot = first
             if parts.count > 1, let s = UInt64(parts[1]) { seed = s }
         case "parent": parent = first
+        case "missed": push(Item(kind: .notice, text: "Missed: " + first))
         case "wake":
             // A turn the server started for a bot: chats it started ended.
             push(Item(kind: .wake, text: first))
@@ -461,7 +486,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// keeps the chat in, for the model to read what it needs.
     /// What a bot's draft says after a fresh start (`Chat.fresh_handoff` in app.blood).
     public func freshHandoff(pathThere: String) -> String {
-        "Go on from before this fresh start. Your earlier turns are saved at \(chatsDir("~", pathThere))/\(id).md, and your notes are in ~/.final/bots/\(id)/notes.md: read what you need from them."
+        "Go on from before this fresh start. Your earlier turns are saved at \(chatsDir("~", pathThere))/\(id).md, and your folder, with your notes and what else you kept, is ~/.final/bots/\(id): read what you need from them."
     }
 
     public func handoff(pathThere: String) -> String {

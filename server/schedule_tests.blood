@@ -1,0 +1,205 @@
+namespace final
+
+/// Wall ns of a UTC date and time.
+priv fn utc(y: i32, mo: u8, d: u8, h: i64, mi: i64) -> i64 {
+    let date = std.time.Date { year: y, month: std.time.Month(mo), day: std.time.Day(d) }
+    (std.time.days_from_civil(date) * 86400 + h * 3600 + mi * 60) * 1000000000
+}
+
+/// The next run of cron `when` after `after`, 0 for no cron.
+priv fn next_of(when: str, after: i64) -> i64 needs { std.sys.Clock } { (parse_cron(when) ?? Cron {}).next(after) }
+
+/// Central European time in 2026: UTC+1, UTC+2 from 01:00 UTC on 29 March (02:00 local goes to
+/// 03:00) until 01:00 UTC on 25 October (03:00 local goes back to 02:00).
+priv layer Cet: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { if t.ns >= utc(2026, 3, 29, 1, 0) && t.ns < utc(2026, 10, 25, 1, 0) { 7200 } else { 3600 } }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+test "cron fields read into the values they name; anything else is no cron" {
+    let c = parse_cron("0 9 * * 1-5") ?? { assert false; return }
+    assert c.minute == 1 && c.hour == 1u64 << 9 && c.dom_any && !c.dow_any && c.dow == 62
+    let q = parse_cron("*/15  *  * * *") ?? { assert false; return }
+    assert q.minute == (1u64 | (1u64 << 15) | (1u64 << 30) | (1u64 << 45))
+    // Sunday is 0 and 7; a value with a step runs to the field's end; lists join.
+    assert (parse_cron("0 0 * * 7") ?? Cron {}).dow == 1 && (parse_cron("5/20 * * * *") ?? Cron {}).minute == ((1u64 << 5) | (1u64 << 25) | (1u64 << 45))
+    assert (parse_cron("0 8,18 1-3 * *") ?? Cron {}).hour == ((1u64 << 8) | (1u64 << 18)) && (parse_cron("0 8,18 1-3 * *") ?? Cron {}).dom == 14
+    for bad in ["60 * * * *", "* * *", "* * * * * *", "a b c d e", "*/0 * * * *", "5-1 * * * *", "0 24 * * *", "0 0 0 * *", "0 0 * 13 *", "0 0 * * 8", ""] {
+        assert parse_cron(bad) is .None
+    }
+}
+
+test "the next run crosses a day, a month and a year, and either day field may match" {
+    provide { std.sys.Clock.Test } {
+        assert next_of("0 0 * * *", utc(2026, 1, 31, 23, 59) + 30000000000) == utc(2026, 2, 1, 0, 0)
+        assert next_of("30 9 1 * *", utc(2026, 1, 15, 12, 0)) == utc(2026, 2, 1, 9, 30)
+        // February has no 31st: the next is March's.
+        assert next_of("0 12 31 * *", utc(2026, 2, 1, 0, 0)) == utc(2026, 3, 31, 12, 0)
+        assert next_of("0 0 1 1 *", utc(2026, 12, 25, 10, 0)) == utc(2027, 1, 1, 0, 0)
+        // 25 December 2026 is a Friday: Monday at nine is the 28th.
+        assert next_of("0 9 * * 1", utc(2026, 12, 25, 10, 0)) == utc(2026, 12, 28, 9, 0)
+        // Both days restricted: either one, as cron has it.
+        assert next_of("0 0 1 * 1", utc(2026, 12, 25, 10, 0)) == utc(2026, 12, 28, 0, 0)
+        // A time that is now is the next minute's, not this one's.
+        assert next_of("* * * * *", utc(2026, 12, 25, 10, 0)) == utc(2026, 12, 25, 10, 1)
+        // The 29th of February comes within a year from 2027, not from 2026.
+        assert next_of("0 0 29 2 *", utc(2027, 3, 1, 0, 0)) == utc(2028, 2, 29, 0, 0) && next_of("0 0 29 2 *", utc(2026, 3, 1, 0, 0)) == 0
+    }
+}
+
+test "the next run keeps to the local clock across daylight saving: a skipped time waits a day, a repeated one runs once" {
+    provide { Cet } {
+        // Nine in the morning is 08:00 UTC before the change and 07:00 after.
+        assert next_of("0 9 * * *", utc(2026, 3, 28, 8, 0)) == utc(2026, 3, 29, 7, 0)
+        // 02:30 is not on the clock on 29 March: the next is the 30th's (UTC+2).
+        assert next_of("30 2 * * *", utc(2026, 3, 28, 12, 0)) == utc(2026, 3, 30, 0, 30)
+        // Midnight of a 23-hour day is not passed over.
+        assert next_of("0 0 * * *", utc(2026, 3, 28, 22, 30)) == utc(2026, 3, 28, 23, 0)
+        assert next_of("0 0 * * *", utc(2026, 3, 28, 23, 0)) == utc(2026, 3, 29, 22, 0)
+        // 02:30 is on the clock twice on 25 October: the first runs, the second does not.
+        let first = next_of("30 2 * * *", utc(2026, 10, 24, 12, 0))
+        assert first == utc(2026, 10, 25, 0, 30) && next_of("30 2 * * *", first) == utc(2026, 10, 26, 1, 30)
+        // Every quarter hour through the hour that repeats runs once for each time the clock shows.
+        assert next_of("*/15 * * * *", utc(2026, 10, 25, 0, 45)) == utc(2026, 10, 25, 2, 0)
+        let why = ""
+        assert schedule_of("at 2026-03-29 02:30", "go", utc(2026, 3, 1, 0, 0), mut why) is .None && why.contains("daylight saving skips it")
+        let at = schedule_of("at 2026-07-01 09:00", "go", utc(2026, 3, 1, 0, 0), mut why) ?? { assert false; return }
+        assert at.next == utc(2026, 7, 1, 7, 0) && at.once() && local_text(at.next) == "2026-07-01 09:00"
+    }
+}
+
+test "final schedule reads a cron, in and at, and says why it takes nothing else" {
+    provide { std.sys.Clock.Test } {
+        let now = utc(2026, 12, 25, 10, 0) + 30000000000
+        let why = ""
+        let soon = schedule_of("in 10m", "  look at the build ", now, mut why) ?? { assert false; return }
+        assert soon.next == utc(2026, 12, 25, 10, 10) && soon.when == "at 2026-12-25 10:10" && soon.task == "look at the build" && soon.once() && soon.last == now
+        assert (schedule_of("in 2h", "x", now, mut why) ?? Schedule { when: "", task: "" }).next == utc(2026, 12, 25, 12, 0)
+        assert (schedule_of("in 3d", "x", now, mut why) ?? Schedule { when: "", task: "" }).next == utc(2026, 12, 28, 10, 0)
+        let daily = schedule_of("0  9 * * *", "x", now, mut why) ?? { assert false; return }
+        assert daily.when == "0 9 * * *" && daily.next == utc(2026, 12, 26, 9, 0) && daily.local == "2026-12-26 09:00" && !daily.once()
+        assert daily.after(daily.next) == utc(2026, 12, 27, 9, 0) && soon.after(soon.next) == 0
+        for bad in ["in 0m", "in 5x", "in m", "tomorrow", "at 2026-13-01 10:00", "at 2026-12-28 9:00", "at 2026-12-28 25:00"] {
+            why = ""
+            assert schedule_of(bad, "x", now, mut why) is .None && why.contains("is no time")
+        }
+        assert schedule_of("at 2026-12-25 09:00", "x", now, mut why) is .None && why == "2026-12-25 09:00 has passed: it is 2026-12-25 10:00 here"
+        assert schedule_of("0 0 30 2 *", "x", now, mut why) is .None && why.contains("never comes")
+        assert schedule_of("* * * * *", "  ", now, mut why) is .None && why == "a schedule needs a task"
+        assert schedule_call(["0 9 * * 1-5", "check", "it"]) == ("0 9 * * 1-5", "check it")
+        assert schedule_call(["in", "10m", "go", "on"]) == ("in 10m", "go on") && schedule_call(["at", "2026-12-28", "09:00", "go"]) == ("at 2026-12-28 09:00", "go")
+        // The list says the zone, each one's next run and its task.
+        let text = schedules_text([daily], now)
+        assert text.starts_with("Times are this machine's local time (now 2026-12-25 10:00, UTC+00:00).") && text.contains("\n1. 0 9 * * * (daily at 09:00)  next 2026-12-26 09:00\n   x\n")
+        assert schedules_text([], now).ends_with("No schedules.\n")
+    }
+}
+
+test "the schedules record carries the whole list both ways, none included" {
+    let list: Vec<Schedule> = [Schedule { when: "0 9 * * *", task: "check\nthe build", next: 5, last: 4, missed: 2, local: "2026-12-26 09:00" }, Schedule { when: "at 2026-12-28 09:00", task: "once", next: 7 }]
+    let c = Chat.new("b", "/w")
+    c.apply_record(schedules_record(list))
+    assert c.schedules == list && c.schedules[0].line() == "check"
+    c.apply_record(schedules_record([]))
+    assert c.schedules.is_empty()
+    c.apply_record(record("missed", "check (2 runs of 0 9 * * *): Final's server was not running"))
+    assert c.items[0].kind == Kind.Notice && c.items[0].text.starts_with("Missed: check")
+    assert scheduled_note(list[0]) == "[final] Scheduled (0 9 * * *): check\nthe build\n(2 earlier runs of it did not run: Final's server was not running.)"
+}
+
+test "a schedule's time starts a turn of its idle bot; while it works one more waits, never more, and it counts in the meter" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        let t = utc(2026, 12, 25, 10, 0)
+        assert s.schedule("b", ["* * * * *", "look at the build"], t - 30000000000) == "" && s.chats[0].schedules[0].next == t
+        assert s.logs[0].any(|r| r.starts_with("schedules\t"))
+        s.tick(t - 1)
+        assert !s.chats[0].busy && s.timed
+        s.tick(t)
+        let n = s.chats[0].items.len()
+        assert s.chats[0].busy && s.chats[0].items[n - 1].kind == Kind.Wake && s.chats[0].items[n - 1].text == "Scheduled: look at the build"
+        assert s.chats[0].outbox[s.chats[0].outbox.len() - 1].contains("[final] Scheduled (* * * * *): look at the build")
+        assert s.chats[0].schedules[0].next == t + 60000000000 && s.chats[0].schedules[0].last == t
+        // Three more minutes come while it works: one run waits.
+        s.tick(t + 60000000000)
+        s.tick(t + 120000000000)
+        s.tick(t + 180000000000)
+        assert s.chats[0].due.len() == 1
+        let sent = s.chats[0].outbox.len()
+        s.record(0, done_json(100))
+        assert s.chats[0].busy && s.chats[0].due.is_empty() && s.chats[0].outbox.len() == sent + 1
+        s.record(0, done_json(100))
+        assert !s.chats[0].busy && s.chats[0].meter.turns == 2
+        // A plain chat has none; a bot has at most SCHEDULES_MAX.
+        s.chats.push(Chat.new("p", "/w"))
+        s.logs.push([])
+        assert s.schedule("p", ["* * * * *", "x"], t) == "only a bot has schedules"
+        for i in 1..SCHEDULES_MAX { assert s.schedule("b", ["0 $i * * *", "task $i"], t) == "" }
+        assert s.schedule("b", ["0 0 * * *", "one more"], t).starts_with("$SCHEDULES_MAX schedules are set")
+        // Removed by number, as listed.
+        assert s.unschedule("b", 0) == "there is no schedule 0" && s.unschedule("b", SCHEDULES_MAX + 1) != ""
+        assert s.unschedule("b", 1) == "" && s.chats[0].schedules.len() == SCHEDULES_MAX - 1 && s.chats[0].schedules[0].task == "task 1"
+    }
+}
+
+test "a run missed while no server ran is skipped with a note, one just missed runs, and one that ran once goes" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        let t = utc(2026, 12, 25, 10, 0)
+        s.chats[0].schedules = [Schedule { when: "*/10 * * * *", task: "poll", next: t - 3600000000000, last: t - 3700000000000 }, Schedule { when: "at 2026-12-25 09:59", task: "once", next: t - 60000000000 }]
+        s.tick(t)
+        // The one a minute late runs, and goes; the other is skipped to its next time.
+        assert s.chats[0].busy && s.chats[0].items.any(|it| it.kind == Kind.Wake && it.text == "Scheduled: once")
+        assert s.chats[0].schedules.len() == 1 && s.chats[0].schedules[0].next == t + 600000000000 && s.chats[0].schedules[0].missed == 7
+        assert s.chats[0].items.any(|it| it.kind == Kind.Notice && it.text == "Missed: poll (7 runs of */10 * * * *): Final's server was not running")
+        s.record(0, done_json(10))
+        s.tick(t + 600000000000)
+        assert s.chats[0].outbox[s.chats[0].outbox.len() - 1].contains("(7 earlier runs of it did not run: Final's server was not running.)") && s.chats[0].schedules[0].missed == 0
+    }
+}
+
+test "a bot's schedules outlive the server, read from its log at a start" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Fs.make_dir_all("/h/.final/logs")?
+        std.sys.write_text("/h/.final/read-kept", "")?
+        let s = bot_server()
+        s.chats[0].id = "w-1"
+        assert s.schedule("w-1", ["0 9 * * *", "check"], utc(2026, 12, 25, 10, 0)) == ""
+        let back = Server {}
+        back.load()
+        assert back.chats.len() == 1 && back.chats[0].schedules.len() == 1 && back.chats[0].schedules[0].next == utc(2026, 12, 26, 9, 0) && !back.chats[0].whole
+    }
+}
+
+test "a bot loaded from the index alone still has its schedules" {
+    provide { std.sys.Host } {
+        let t = try { std.r#test.TempDir.new()? } catch { e => { assert false; return } }
+        let home = t.path()
+        let ok = provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", home)
+            try {
+                std.sys.Fs.make_dir_all("${home}/.final/logs")?
+                std.sys.write_text("${home}/.final/read-kept", "")?
+                std.sys.write_text("${home}/.final/logs/w-1.log", log_text("/w", [records("bot", ["Pip", "7"]), records("user", ["hi"]), done_json(10), schedules_record([Schedule { when: "0 9 * * *", task: "check", next: 9 }])]))?
+                let a = Server {}
+                a.load()
+                let b = Server {}
+                b.load()
+                assert b.reads == 0 && b.chats[0].bot == "Pip" && b.chats[0].schedules.len() == 1 && b.chats[0].schedules[0].task == "check"
+                true
+            } catch { std.sys.IoError { .. } => false }
+        }
+        let _ = try { t.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert ok
+    }
+}
+
+test "a cron expression is said in words where that is plain, else as it is written" {
+    for (when, words) in [("* * * * *", "Every minute"), ("*/15 * * * *", "Every 15 minutes"), ("30 * * * *", "Hourly at :30"), ("0 9 * * *", "Daily at 09:00"), ("5 18 * * 1-5", "Weekdays at 18:05"), ("0 9 * * 1", "Mondays at 09:00"), ("0 9 * * 0", "Sundays at 09:00"), ("0 9 * * 7", "Sundays at 09:00"), ("0 0 1 * *", "Monthly on day 1 at 00:00")] {
+        assert cron_words(when) == words
+    }
+    for when in ["0 9 * 1 *", "0,30 9 * * *", "0 9-17 * * *", "0 9 1 * 1", "*/0x * * * *", "0 9 * * 1,3", "every day"] { assert cron_words(when) == when }
+}
