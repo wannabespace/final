@@ -190,6 +190,29 @@ final class AppModel {
         UNUserNotificationCenter.current().setBadgeCount(unread)
     }
 
+    /// A chat or a bot not started yet goes to folder `address`, of this machine or another
+    /// (`App.place_new`, `bot_folder`): what was typed for it goes along, and it opens there, on
+    /// that machine's link and with its models.
+    func move(_ from: Project, _ id: String, to address: String) {
+        let c = from.chat(id)
+        if let c, !c.blank { return }
+        let p = project(address)
+        let nid: String
+        if let c, c.isBot {
+            nid = p.newBot(c.seed)
+            p.nameBot(nid, c.bot)
+            p.botNotes[nid] = from.botNotes[id]
+            from.chats.removeAll { $0.id == id }
+        } else {
+            nid = p.newID()
+        }
+        let was = from.address + "#" + id
+        Kept.setDraft(address + "#" + nid, Kept.draft(was))
+        Kept.setDraft(was, Kept.Draft())
+        places[was] = nil
+        open(project: address, chat: nid)
+    }
+
     func open(project address: String, chat: String?) {
         guard let r = Remote(address: address) else { return }
         var routes: [Route] = [.machine(r.machine.address), .project(address)]

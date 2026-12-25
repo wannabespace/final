@@ -75,7 +75,7 @@ struct RootView: View {
                         switch route {
                         case let .machine(a): MachineView(machine: model.machine(a))
                         case let .project(a): ChatsView(project: model.project(a))
-                        case let .chat(a, id): ChatView(project: model.project(a), id: id)
+                        case let .chat(a, id): ChatView(project: model.project(a), id: id).id(a + "#" + id)
                         case .everywhere: EverywhereView()
                         }
                     }

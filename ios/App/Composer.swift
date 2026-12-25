@@ -58,7 +58,7 @@ struct Composer: View {
                     Button { sheet = .models } label: { Chip(symbol: Agent.of(pick).symbol, label: pick.isEmpty ? "Model" : project.label(pick)) }
                         .buttonStyle(ChipStyle())
                         .accessibilityLabel("Model, \(pick.isEmpty ? "none" : project.label(pick))")
-                    if chat?.items.isEmpty ?? true, !(chat?.isBot ?? false) {
+                    if chat?.blank ?? true {
                         Button { sheet = .place } label: { Chip(symbol: placeSymbol, label: placeLabel) }
                             .buttonStyle(ChipStyle())
                             .accessibilityLabel("Place, \(placeLabel)")
@@ -126,11 +126,12 @@ struct Composer: View {
 
     private var place: String { chat?.cwd ?? model.places[key] ?? project.path }
     private var placeLabel: String {
+        if let c = chat, c.isBot { return c.foldersLabel }
         if place == "+" { return "New worktree" }
         if place == project.path { return "Local" }
         return (place as NSString).lastPathComponent
     }
-    private var placeSymbol: String { place == project.path ? "laptopcomputer" : "arrow.triangle.branch" }
+    private var placeSymbol: String { chat?.isBot ?? false ? "folder" : place == project.path ? "laptopcomputer" : "arrow.triangle.branch" }
 
     private var thumbs: some View {
         ScrollView(.horizontal, showsIndicators: false) {

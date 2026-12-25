@@ -56,3 +56,64 @@ public extension Chat {
     /// A bot's folders button (`folders_label`): where its turns run, and how many more.
     var foldersLabel: String { folderName(cwd) + (places.count > 1 ? " +\(places.count - 1)" : "") }
 }
+
+// MARK: A bot's folders and schedules, edited (bots.blood's `folders_after`, `bot_folder`)
+
+/// What a change to a bot's folders does (`FolderOp`).
+public enum FolderOp: Sendable { case first, add, remove }
+
+/// The most folders a bot has (`FOLDERS_MAX`).
+public let foldersMax = 8
+
+extension Chat {
+    /// Its folders once `op` is done to `path`, the first first, or nil when it cannot be: the
+    /// first made first again, a folder it has added or past the most, the last one removed
+    /// (`App.folders_after`). All are on its own machine: the phone adds only that machine's.
+    public func folders(after op: FolderOp, _ path: String) -> [String]? {
+        var list = places
+        let at = list.firstIndex(of: path)
+        switch op {
+        case .first:
+            guard let i = at, i > 0 else { return nil }
+            list.remove(at: i)
+            list.insert(path, at: 0)
+        case .add:
+            guard at == nil, list.count < foldersMax else { return nil }
+            list.append(path)
+        case .remove:
+            guard let i = at, list.count > 1 else { return nil }
+            list.remove(at: i)
+        }
+        return list
+    }
+
+    /// Whether its first folder may change now: not while it works, once it is made (`folder_rows`'s `still`).
+    public var mayMove: Bool { !busy || blank }
+}
+
+extension Project {
+    /// Does `op` to `path` in bot `id`'s folders (`App.bot_folder`): a new bot's are its own
+    /// until it is made; a started one's go whole to its server (`folders <id> <paths…>`), which
+    /// moves it when the first changes (a fresh session) and not while it works.
+    public func botFolder(_ id: String, _ op: FolderOp, _ path: String) {
+        guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].isBot,
+              let list = chats[i].folders(after: op, path) else { return }
+        if chats[i].blank {
+            chats[i].cwd = list[0]
+            chats[i].folders = Array(list.dropFirst())
+            return
+        }
+        if list[0] != chats[i].cwd && chats[i].busy { return }
+        outbox.append(records("folders\t\(id)", list) + "\n")
+        flush()
+    }
+
+    /// Removes bot `id`'s schedule `n` (0 the first), as its list's button does; the server
+    /// answers `scheduled`, or `refused` and why (`Msg.Unschedule`).
+    public func unschedule(_ id: String, _ n: Int) {
+        guard let c = chat(id), c.isBot, n >= 0, n < c.schedules.count else { return }
+        refused[id] = nil
+        outbox.append("unschedule\t\(id)\t\(n + 1)\n")
+        flush()
+    }
+}

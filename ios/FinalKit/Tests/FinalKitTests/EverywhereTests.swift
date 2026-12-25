@@ -13,8 +13,8 @@ private let macList = "x\tlist\t\"/w/r.worktrees/fix\"\t\"Fix it\"\t\"opus\"\t\"
     #expect(c.meter.turns == 2 && c.meter.context == 100 && c.meter.window == 1000 && c.meter.tokens == 500 && c.meter.cached == 50 && c.meter.ms == 3000)
     #expect(c.meter.cost == 0.25 && c.meter.priced)
     #expect(c.active == Date(timeIntervalSince1970: 1.7e9) && c.started == Date(timeIntervalSince1970: 1.699999999e9))
-    #expect(c.home == "/w/r" && c.whereFrom("mini") == "mini · fix")
-    #expect(Chat(id: "y", cwd: "/w/site").whereFrom("box") == "box · site")
+    #expect(c.home == "/w/r" && whereFrom(c, machine: "mini") == "mini · fix")
+    #expect(whereFrom(Chat(id: "y", cwd: "/w/site"), machine: "box") == "box · site")
 }
 
 private func row(_ id: String, _ cwd: String, busy: Bool, unread: Bool) -> String {

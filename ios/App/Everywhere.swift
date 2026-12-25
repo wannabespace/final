@@ -6,6 +6,8 @@ import FinalKit
 struct EverywhereView: View {
     @Environment(AppModel.self) private var model
     @State private var find = ""
+    /// The same arrangement as a folder's list.
+    @AppStorage("arrangement") private var arranged = Arrangement().text
 
     /// A row: the chat and the link of the machine it is on.
     private struct Line: Identifiable {
@@ -18,12 +20,29 @@ struct EverywhereView: View {
         var out: [Line] = []
         for p in model.everywhere.values {
             for c in p.chats where !c.archived && (c.isBot || p.plain(c)) {
-                // By its title or words (the server finds those it holds as rows), or its place.
-                if !p.matches(c, find) && !containsFolded(c.whereFrom(p.machine.name), find.trimmingCharacters(in: .whitespaces)) { continue }
                 out.append(Line(chat: c, project: p, id: p.machine.id + "#" + c.id))
             }
         }
-        return out.sorted { ($0.chat.active ?? .distantPast) > ($1.chat.active ?? .distantPast) }
+        return out
+    }
+
+    /// The machine's name when the list spans more than one, for where a row is from.
+    private func named(_ l: Line, _ all: [Line]) -> String? {
+        manyMachines(all.map(\.chat)) ? l.project.machine.name : nil
+    }
+
+    /// The rows the search finds (by title or words, the server finding those it holds as rows,
+    /// or by place) under the labels of their groups (`shelves`).
+    private var groups: [(String, [Line])] {
+        let all = lines
+        let by = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let key = { (c: Chat) in c.machine + "#" + c.id }
+        let f = find.trimmingCharacters(in: .whitespaces)
+        let found = all.filter { $0.project.matches($0.chat, find) || containsFolded(whereFrom($0.chat, machine: named($0, all)), f) }
+        let shelved = shelves(found.map(\.chat), Arrangement(arranged),
+            model: { c in by[key(c)].map { $0.project.label(c.pick.isEmpty ? c.model : c.pick) } ?? c.model },
+            place: { c in by[key(c)].map { whereFrom(c, machine: named($0, all)) } ?? "" })
+        return shelved.map { ($0.0, $0.1.compactMap { by[key($0)] }) }
     }
 
     /// The links that are not in, by machine name.
@@ -37,16 +56,22 @@ struct EverywhereView: View {
                 LinkNote(state: p.state, machine: p.machine) { p.retry() }
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
-            ForEach(lines) { l in
+            let all = lines
+            let many = manyStarts(all.map(\.chat))
+            ForEach(groups, id: \.0) { g in
+              Section {
+               ForEach(g.1) { l in
                 Button {
                     model.open(project: l.project.machine.remote.at(l.chat.home), chat: l.chat.id)
                 } label: {
-                    ChatRow(chat: l.chat, model: l.project.label(l.chat.pick.isEmpty ? l.chat.model : l.chat.pick), shows: ["time", "place"], place: l.chat.whereFrom(l.project.machine.name))
+                    ChatRow(chat: l.chat, model: l.project.label(l.chat.pick.isEmpty ? l.chat.model : l.chat.pick), arranged: Arrangement(arranged), place: rowPlace(l.chat, Arrangement(arranged), many: many, machine: named(l, all)))
                 }
                 .buttonStyle(RowStyle())
                 .listRowBackground(Ink.surface)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))
+               }
+              } header: { if !g.0.isEmpty { SectionLabel(text: g.0).padding(.top, 10) } }
             }
         }
         .listStyle(.plain)
@@ -56,6 +81,7 @@ struct EverywhereView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $find, prompt: "Search chats and places")
         .onChange(of: find) { _, f in for p in model.everywhere.values { p.search(f) } }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { ArrangeMenu(text: $arranged) } }
         .refreshable { for p in model.everywhere.values { p.retry() } }
         .overlay {
             if lines.isEmpty && troubled.isEmpty && find.isEmpty {

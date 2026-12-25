@@ -442,12 +442,6 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// The folder it started in: a worktree's repository (`start_of`), else its own.
     public var home: String { cwd.range(of: worktrees).map { String(cwd[..<$0.lowerBound]) } ?? cwd }
 
-    /// Where it is from, as a row of several machines says it: the machine, then its worktree's
-    /// branch, else its folder's name (`App.where_from`).
-    public func whereFrom(_ machine: String) -> String {
-        let w = branch.isEmpty ? (home as NSString).lastPathComponent : branch
-        return machine + " · " + w
-    }
 
     /// The worktree branch it runs in, or "" for the folder itself.
     public var branch: String {

@@ -146,36 +146,69 @@ extension String {
 /// A bot's folders (view/bots.blood's `folder_list`): the first, where its turns run, the others
 /// it works on, then its own folder with what it keeps there. Read-only: the Mac changes them.
 struct FoldersSheet: View {
-    var bot: Chat
+    let project: Project
+    let id: String
     @Environment(\.dismiss) private var dismiss
+    @State private var adding = false
+    @State private var first: String?
+    @State private var removing: String?
 
     var body: some View {
+        let bot = project.chat(id) ?? Chat(id: id, cwd: project.path)
+        let list = bot.places
         NavigationStack {
             List {
                 Section {
-                    ForEach(Array(bot.places.enumerated()), id: \.offset) { i, p in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(folderName(p)).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
-                            Text(i == 0 ? "Its turns run here · " + p : p).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.head)
+                    ForEach(Array(list.enumerated()), id: \.element) { i, p in
+                        // A tap makes one the first, where its turns run (`folder_rows`).
+                        Button { first = p } label: {
+                            Row(symbol: "folder", title: folderName(p), detail: i == 0 ? "Its turns run here" : p, picked: i == 0) {
+                                if i == 0 { Mark(symbol: "checkmark", ink: Ink.fg) }
+                            }
                         }
-                        .frame(minHeight: 44, alignment: .leading)
-                        .accessibilityElement(children: .combine)
+                        .disabled(i == 0 || !bot.mayMove)
                         .listRowBackground(Ink.input)
+                        .swipeActions(edge: .trailing) {
+                            if list.count > 1 && (i > 0 || bot.mayMove) {
+                                Button("Remove", systemImage: "minus.circle") { removing = p }.tint(Ink.destructive)
+                            }
+                        }
+                        .accessibilityHint(i == 0 ? "" : "Makes it the first folder")
                     }
-                    // Its own folder, what it keeps across its contexts, as its server counts it.
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Its own folder").font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
-                        Text(bot.keptFiles == 0 ? "Nothing yet" : "\(bot.keptFiles) \(bot.keptFiles == 1 ? "file" : "files") · \(FoldersSheet.size(bot.keptBytes))").font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                    if list.count < foldersMax {
+                        Button { adding = true } label: { Row(symbol: "folder.badge.plus", title: "Add Folder…") }
+                            .listRowBackground(Ink.input)
                     }
-                    .frame(minHeight: 44, alignment: .leading)
-                    .accessibilityElement(children: .combine)
-                    .listRowBackground(Ink.input)
+                    if !bot.blank {
+                        // Its own folder, what it keeps across its contexts, as its server counts it.
+                        Row(symbol: "tray.full", title: "Its own folder", detail: bot.keptFiles == 0 ? "Nothing yet" : "\(bot.keptFiles) \(bot.keptFiles == 1 ? "file" : "files") · \(FoldersSheet.size(bot.keptBytes))")
+                            .listRowBackground(Ink.input)
+                    }
                 } footer: {
-                    Text("Folders are set from Final on a Mac.").font(Face.micro).foregroundStyle(Ink.muted)
+                    Text(bot.mayMove
+                         ? "A new first folder starts it fresh there: its transcript, notes and agents stay. Swipe a folder to remove it."
+                         : "It works now: its first folder can change once its turn ends.")
+                        .font(Face.micro).foregroundStyle(Ink.muted)
                 }
             }
             .scrollContentBackground(.hidden)
             .sheetPage("Folders") { dismiss() }
+            .sheet(isPresented: $adding) {
+                FolderBrowser(machine: project.machine) { path in
+                    adding = false
+                    project.botFolder(id, .add, path)
+                }
+            }
+            .confirmationDialog(first.map { "Make \(folderName($0)) the first folder?" } ?? "", isPresented: Binding(get: { first != nil }, set: { if !$0 { first = nil } }), titleVisibility: .visible) {
+                Button("Make First") { if let p = first { project.botFolder(id, .first, p) }; first = nil }
+            } message: {
+                Text(bot.blank ? "Its turns will run there." : "\(bot.bot)'s turns run there from now on, in a fresh session.")
+            }
+            .confirmationDialog(removing.map { "Remove \(folderName($0)) from \(bot.bot)'s folders?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
+                Button("Remove", role: .destructive) { if let p = removing { project.botFolder(id, .remove, p) }; removing = nil }
+            } message: {
+                Text("The folder itself stays as it is.")
+            }
         }
         .presentationDetents([.medium, .large])
     }
@@ -190,27 +223,47 @@ struct FoldersSheet: View {
 }
 
 /// A bot's schedules (view/bots.blood's `schedule_list`): each one's task, how often in words
-/// where that is plain, and when next. Read-only: the bot sets them, and the Mac removes them.
+/// where that is plain, and when next. The bot adds them (`final schedule`); a swipe removes one,
+/// as the Mac's button does (`unschedule`), and a refusal says the server's words.
 struct Schedules: View {
-    var bot: Chat
+    let project: Project
+    let id: String
     @Environment(\.dismiss) private var dismiss
+    @State private var removing: Int?
 
     var body: some View {
         let today = Schedules.today()
+        let bot = project.chat(id) ?? Chat(id: id, cwd: project.path)
         NavigationStack {
             List {
-                ForEach(Array(bot.schedules.enumerated()), id: \.offset) { _, x in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(x.line).font(Face.line).foregroundStyle(Ink.fg).lineLimit(2)
-                        Text(x.words(today: today)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                if let why = project.refused[id] {
+                    AlertCard(title: "Not removed", detail: why).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                }
+                Section {
+                    ForEach(Array(bot.schedules.enumerated()), id: \.offset) { n, x in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(x.line).font(Face.line).foregroundStyle(Ink.fg).lineLimit(2)
+                            Text(x.words(today: today)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                        }
+                        .frame(minHeight: 44, alignment: .leading)
+                        .accessibilityElement(children: .combine)
+                        .listRowBackground(Ink.input)
+                        .swipeActions(edge: .trailing) {
+                            Button("Remove", systemImage: "trash") { removing = n }.tint(Ink.destructive)
+                        }
+                        .accessibilityAction(named: "Remove") { removing = n }
                     }
-                    .frame(minHeight: 44, alignment: .leading)
-                    .accessibilityElement(children: .combine)
-                    .listRowBackground(Ink.input)
+                } footer: {
+                    Text("\(bot.bot) sets its schedules itself. Swipe one to remove it.").font(Face.micro).foregroundStyle(Ink.muted)
                 }
             }
             .scrollContentBackground(.hidden)
             .sheetPage("Schedules") { dismiss() }
+            .confirmationDialog(removing.flatMap { n in n < bot.schedules.count ? "Remove “\(bot.schedules[n].line)”?" : nil } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
+                Button("Remove Schedule", role: .destructive) { if let n = removing { project.unschedule(id, n) }; removing = nil }
+            } message: {
+                Text("It will not run again.")
+            }
         }
         .presentationDetents([.medium, .large])
     }
@@ -245,6 +298,7 @@ struct BotSheet: View {
     let project: Project
     var bot: Chat
     @State private var notes = ""
+    @State private var folders = false
 
     var body: some View {
         VStack(spacing: Scale.space6) {
@@ -268,16 +322,22 @@ struct BotSheet: View {
                     .background(Ink.input).overlay(Notched().stroke(Ink.hairline, lineWidth: 1))
                     .onChange(of: notes) { _, n in project.botNotes[bot.id] = n }
                 Text("Kept in its own notes file, which the bot reads and rewrites itself.").font(Face.micro).foregroundStyle(Ink.muted)
-                HStack(spacing: 6) {
-                    Image(systemName: "server.rack").font(.system(size: 11)).foregroundStyle(Ink.muted)
-                    Text("\(project.machine.name) · \(bot.foldersLabel)").font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                Button { folders = true } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "server.rack").font(.system(size: 11)).foregroundStyle(Ink.muted)
+                        Text("\(project.machine.name) · \(bot.foldersLabel)").font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                        Mark(symbol: "chevron.right", ink: Ink.muted)
+                    }
+                    .frame(minHeight: 32).contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .padding(.top, Scale.space4)
-                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Folders: \(project.machine.name), \(bot.foldersLabel)")
                 Opening(text: botOpening(bot, machine: project.machine.name, notes: notes), seed: bot.seed).padding(.top, Scale.space6)
             }
             .frame(maxWidth: 420)
         }
         .onAppear { notes = project.botNotes[bot.id] ?? "" }
+        .sheet(isPresented: $folders) { FoldersSheet(project: project, id: bot.id) }
     }
 }

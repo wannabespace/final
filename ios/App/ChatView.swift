@@ -91,6 +91,18 @@ struct ChatView: View {
             }
         }
         .background(Ink.body)
+        #if DEBUG
+        .onChange(of: Debug.Inject.shared.count) {
+            let l = Debug.Inject.shared.line
+            if l.hasPrefix("sheet ") { sheet = ["agents": .agents, "folders": .folders, "schedules": .schedules, "meter": .meter, "changes": .changes, "models": .models, "place": .place][String(l.dropFirst(6))] }
+            if l.hasPrefix("botfolder ") {
+                let w = l.split(separator: " ", maxSplits: 2).map(String.init)
+                if w.count == 3, let op = ["first": FolderOp.first, "add": .add, "remove": .remove][w[1]] { project.botFolder(id, op, w[2]) }
+            }
+            if l.hasPrefix("unschedule "), let n = Int(l.dropFirst(11)) { project.unschedule(id, n) }
+            if l.hasPrefix("where ") { sheet = nil; model.move(project, id, to: project.machine.remote.at(String(l.dropFirst(6)))) }
+        }
+        #endif
         .navigationTitle(c?.blank == false ? c!.title : "New Chat")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -137,8 +149,8 @@ struct ChatView: View {
                 sheet = nil
                 model.path.append(.chat(project.address, kid))
             }
-            case .folders: if let c = chat { FoldersSheet(bot: c) }
-            case .schedules: if let c = chat { Schedules(bot: c) }
+            case .folders: FoldersSheet(project: project, id: id)
+            case .schedules: Schedules(project: project, id: id)
             }
         }
         .onAppear {
@@ -231,7 +243,6 @@ struct ChatView: View {
                 let l = Debug.Inject.shared.line
                 if l == "top", let first = pieces(c).first?.id { reader.scrollTo(first, anchor: .top) }
                 if l == "end" { reader.scrollTo("end", anchor: .bottom) }
-                if l.hasPrefix("sheet ") { sheet = ["agents": .agents, "folders": .folders, "schedules": .schedules, "meter": .meter, "changes": .changes, "models": .models][String(l.dropFirst(6))] }
             }
             #endif
             .onChange(of: c.earlier) { if let a = anchor { reader.scrollTo(a, anchor: .top); anchor = nil } }

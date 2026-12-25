@@ -1,0 +1,55 @@
+import Foundation
+import Testing
+@testable import FinalKit
+
+@Test func theArrangementReadsAndWritesAsTheMacKeepsIt() {
+    #expect(Arrangement().text == "date active show=model,time,place")
+    let a = Arrangement("place created show=time chats=shut")
+    #expect(a.group == .place && a.created && !a.showModel && a.showTime && !a.showPlace)
+    #expect(a.text == "place created show=time")
+    // A word it does not know leaves that choice as it is.
+    #expect(Arrangement("sideways").text == Arrangement().text)
+}
+
+@Test func aRowSaysWhereItIsFromAsTheMacsRowMetaDoes() {
+    var a = Chat(id: "a", cwd: "/w/r"); a.machine = "ssh://mini"; a.apply(record: records("user", ["hi"]))
+    var b = Chat(id: "b", cwd: "/w/r.worktrees/fix"); b.machine = "ssh://mini"; b.apply(record: records("user", ["hi"]))
+    var c = Chat(id: "c", cwd: "/w/site"); c.machine = "ssh://mini"; c.apply(record: records("user", ["hi"]))
+    let shown = Arrangement()
+    // One start (a worktree counts with its repository): only a worktree says its branch.
+    #expect(!manyStarts([a, b]))
+    #expect(rowPlace(a, shown, many: false, machine: nil) == "" && rowPlace(b, shown, many: false, machine: nil) == "fix")
+    // Two starts: every row says its folder; across machines, its machine first.
+    #expect(manyStarts([a, b, c]))
+    #expect(rowPlace(a, shown, many: true, machine: nil) == "r" && rowPlace(c, shown, many: true, machine: "mini") == "mini · site")
+    var off = shown; off.showPlace = false
+    #expect(rowPlace(b, off, many: true, machine: nil) == "")
+    // A chat not started does not count.
+    var d = Chat(id: "d", cwd: "/elsewhere"); d.machine = "ssh://mini"
+    #expect(!manyStarts([a, d]))
+}
+
+@Test func theListGroupsAndSortsAsTheMacsShelves() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    func chat(_ id: String, _ cwd: String, active: Double, started: Double, model: String) -> Chat {
+        var c = Chat(id: id, cwd: cwd); c.active = now.addingTimeInterval(-active); c.started = now.addingTimeInterval(-started); c.model = model; return c
+    }
+    let x = chat("x", "/w/r", active: 60, started: 9 * 86400, model: "opus")
+    let y = chat("y", "/w/site", active: 2 * 86400, started: 2 * 86400, model: "")
+    let z = chat("z", "/w/r", active: 30, started: 100, model: "opus")
+    let label = { (c: Chat) in c.model }
+    let place = { (c: Chat) in whereFrom(c, machine: nil) }
+    var a = Arrangement()
+    #expect(shelves([x, y, z], a, model: label, place: place, now: now).map { "\($0.0):\($0.1.map(\.id).joined())" } == ["Today:zx", "Previous 7 days:y"])
+    a.created = true
+    #expect(shelves([x, y, z], a, model: label, place: place, now: now).map { "\($0.0):\($0.1.map(\.id).joined())" } == ["Today:z", "Previous 7 days:y", "Previous 30 days:x"])
+    a.created = false; a.group = .model
+    #expect(shelves([x, y, z], a, model: label, place: place, now: now).map { "\($0.0):\($0.1.map(\.id).joined())" } == ["opus:zx", "Default model:y"])
+    a.group = .place
+    #expect(shelves([x, y, z], a, model: label, place: place, now: now).map { "\($0.0):\($0.1.map(\.id).joined())" } == ["r:zx", "site:y"])
+    a.group = .none
+    #expect(shelves([x, y, z], a, model: label, place: place, now: now).map { "\($0.0):\($0.1.map(\.id).joined())" } == [":zxy"])
+    // Ties go to the last made.
+    let t1 = chat("t1", "/w", active: 5, started: 5, model: ""), t2 = chat("t2", "/w", active: 5, started: 5, model: "")
+    #expect(sorted([t1, t2], Arrangement(), now: now).map(\.id) == ["t2", "t1"])
+}

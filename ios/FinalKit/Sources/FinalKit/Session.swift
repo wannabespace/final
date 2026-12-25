@@ -220,6 +220,8 @@ public final class Project: Identifiable {
 
     /// What a new bot's person wrote for its notes, until its first message makes it.
     public var botNotes: [String: String] = [:]
+    /// Why the server refused the last edit of a chat's (`refused`, in its own words), till the next.
+    public var refused: [String: String] = [:]
 
     /// A new bot drawn from `seed` and named from it, in this folder; made on the server with
     /// its first message.
@@ -471,6 +473,12 @@ public final class Project: Identifiable {
             if let n = decodeAll(f[1]).first { note = n }
             return
         }
+        // The server's answer to an edit: `<id>\tscheduled`, or `<id>\trefused\t"<why>"`.
+        if f[1] == "scheduled" { refused[f[0]] = nil; return }
+        if f[1].hasPrefix("refused\t") {
+            refused[f[0]] = decodeAll(String(f[1].dropFirst(8))).first ?? ""
+            return
+        }
         if f[0] == "found" {
             let parts = decodeAll(f[1])
             guard let first = parts.first else { return }
@@ -573,6 +581,8 @@ public final class Project: Identifiable {
                 let name = chats[i].bot.trimmingCharacters(in: .whitespacesAndNewlines)
                 outbox.append(records("bot\t\(id)\t\(place)", [name.isEmpty ? spriteName(chats[i].seed) : name, "\(chats[i].seed)", (botNotes[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)]) + "\n")
                 botNotes[id] = nil
+                // Its folders past the first, as the Mac sends them once it is made.
+                if !chats[i].folders.isEmpty { outbox.append(records("folders\t\(id)", chats[i].places) + "\n") }
             }
             if !pick.isEmpty {
                 chats[i].pick = pick

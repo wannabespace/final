@@ -10,29 +10,12 @@ struct ChatsView: View {
     @State private var showArchived = false
     @State private var renaming: Chat?
     @State private var title = ""
-    /// How the list is arranged, as the Mac keeps it: "date active show=model,time,place".
-    @AppStorage("list") private var arrangement = "date active show=model,time,place"
+    /// How the list is arranged, as the Mac keeps it (`Arrangement`), one for every list.
+    @AppStorage("arrangement") private var arranged = Arrangement().text
 
-    private var groupBy: String { arrangement.split(separator: " ").first.map(String.init) ?? "date" }
-    private var sortBy: String { arrangement.split(separator: " ").count > 1 ? String(arrangement.split(separator: " ")[1]) : "active" }
-    private var shows: Set<String> { Set((arrangement.components(separatedBy: "show=").last ?? "").split(separator: ",").map(String.init)) }
-    private func arrange(group: String? = nil, sort: String? = nil, toggle: String? = nil) {
-        var s = shows
-        if let t = toggle { if s.contains(t) { s.remove(t) } else { s.insert(t) } }
-        arrangement = "\(group ?? groupBy) \(sort ?? sortBy) show=" + ["model", "time", "place"].filter { s.contains($0) }.joined(separator: ",")
-    }
-
-    /// The chats not archived, in groups: by day (of last activity, or of starting under Created),
-    /// by model, or one group; newest first inside each, a group where its first chat falls.
+    /// The chats not archived under the labels of their groups (`shelves`).
     private var groups: [(String, [Chat])] {
-        let when = { (c: Chat) in (sortBy == "created" ? c.started : c.active) ?? c.active ?? .distantPast }
-        let list = shown(project.listed).sorted { when($0) > when($1) }
-        var out: [(String, [Chat])] = []
-        for c in list {
-            let key = groupBy == "date" ? dayGroup(when(c)) : groupBy == "model" ? project.label(c.pick.isEmpty ? c.model : c.pick) : "Chats"
-            if let i = out.firstIndex(where: { $0.0 == key }) { out[i].1.append(c) } else { out.append((key, [c])) }
-        }
-        return out
+        shelves(shown(project.listed), Arrangement(arranged), model: { project.label($0.pick.isEmpty ? $0.model : $0.pick) }, place: { whereFrom($0, machine: nil) })
     }
 
     var body: some View {
@@ -52,7 +35,7 @@ struct ChatsView: View {
             ForEach(groups, id: \.0) { g in
                 Section {
                     ForEach(g.1) { c in row(c) }
-                } header: { SectionLabel(text: g.0).padding(.top, 10) }
+                } header: { if !g.0.isEmpty { SectionLabel(text: g.0).padding(.top, 10) } }
             }
             if !project.archived.isEmpty {
                 Section {
@@ -97,24 +80,7 @@ struct ChatsView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("Group by", selection: Binding(get: { groupBy }, set: { arrange(group: $0) })) {
-                        Text("Date").tag("date"); Text("Model").tag("model"); Text("None").tag("none")
-                    }
-                    .pickerStyle(.menu)
-                    Picker("Sort by", selection: Binding(get: { sortBy }, set: { arrange(sort: $0) })) {
-                        Text("Last Activity").tag("active"); Text("Created").tag("created")
-                    }
-                    .pickerStyle(.menu)
-                    Section("Show") {
-                        Toggle("Model", isOn: Binding(get: { shows.contains("model") }, set: { _ in arrange(toggle: "model") }))
-                        Toggle("Time", isOn: Binding(get: { shows.contains("time") }, set: { _ in arrange(toggle: "time") }))
-                        Toggle("Worktree", isOn: Binding(get: { shows.contains("place") }, set: { _ in arrange(toggle: "place") }))
-                    }
-                } label: { Image(systemName: "line.3.horizontal.decrease") }
-                .accessibilityLabel("Group and sort chats")
-            }
+            ToolbarItem(placement: .topBarTrailing) { ArrangeMenu(text: $arranged) }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("New Chat", systemImage: "square.and.pencil") { model.path.append(.chat(project.address, project.newID())) }
@@ -143,7 +109,7 @@ struct ChatsView: View {
     }
 
     @ViewBuilder private func row(_ c: Chat, indent: CGFloat = 0) -> some View {
-        NavigationLink(value: Route.chat(project.address, c.id)) { ChatRow(chat: c, model: project.label(c.pick.isEmpty ? c.model : c.pick), shows: groupBy == "model" ? shows.subtracting(["model"]) : shows) }
+        NavigationLink(value: Route.chat(project.address, c.id)) { ChatRow(chat: c, model: project.label(c.pick.isEmpty ? c.model : c.pick), arranged: Arrangement(arranged), place: rowPlace(c, Arrangement(arranged), many: manyStarts(project.listed), machine: nil)) }
             .listRowBackground(Ink.surface)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: Space.column + indent, bottom: 0, trailing: Space.column))
@@ -231,9 +197,18 @@ struct ChatsView: View {
 struct ChatRow: View {
     var chat: Chat
     var model: String
-    var shows: Set<String>
-    /// Where it is from, for a list of several machines (`Chat.whereFrom`): in place of the branch.
+    var arranged: Arrangement
+    /// Where it is from (`rowPlace`), "" when the row does not say it.
     var place = ""
+
+    /// What its second line shows: no model inside a model's own group (`row_meta`).
+    private var shows: Set<String> {
+        var s: Set<String> = []
+        if arranged.showModel && arranged.group != .model { s.insert("model") }
+        if arranged.showTime { s.insert("time") }
+        if !place.isEmpty { s.insert("place") }
+        return s
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -250,11 +225,9 @@ struct ChatRow: View {
                             Text(model).lineLimit(1)
                         }
                         if shows.contains("time"), let when = time(t.date) { Text(when).monospacedDigit().layoutPriority(1) }
-                        if shows.contains("place"), !place.isEmpty {
+                        if !place.isEmpty {
+                            Image(systemName: chat.branch.isEmpty ? "folder" : "arrow.triangle.branch").font(.system(size: 11))
                             Text(place).lineLimit(1).truncationMode(.middle)
-                        } else if shows.contains("place"), !chat.branch.isEmpty {
-                            Image(systemName: "arrow.triangle.branch").font(.system(size: 11))
-                            Text(chat.branch).lineLimit(1).truncationMode(.middle)
                         }
                     }
                     .font(Face.secondary).foregroundStyle(Ink.muted)
@@ -305,5 +278,34 @@ struct Status: View {
             }
 
         }
+    }
+}
+
+/// The list's Group by, Sort by and Show, as the Mac's arrangement has them, kept as its text.
+struct ArrangeMenu: View {
+    @Binding var text: String
+
+    var body: some View {
+        let a = Arrangement(text)
+        Menu {
+            Picker("Group by", selection: Binding(get: { a.group }, set: { var b = a; b.group = $0; text = b.text })) {
+                Text("Date").tag(Arrangement.Group.date)
+                Text("Model").tag(Arrangement.Group.model)
+                Text("Place").tag(Arrangement.Group.place)
+                Text("None").tag(Arrangement.Group.none)
+            }
+            .pickerStyle(.menu)
+            Picker("Sort by", selection: Binding(get: { a.created }, set: { var b = a; b.created = $0; text = b.text })) {
+                Text("Last Activity").tag(false)
+                Text("Created").tag(true)
+            }
+            .pickerStyle(.menu)
+            Section("Show") {
+                Toggle("Model", isOn: Binding(get: { a.showModel }, set: { var b = a; b.showModel = $0; text = b.text }))
+                Toggle("Time", isOn: Binding(get: { a.showTime }, set: { var b = a; b.showTime = $0; text = b.text }))
+                Toggle("Place", isOn: Binding(get: { a.showPlace }, set: { var b = a; b.showPlace = $0; text = b.text }))
+            }
+        } label: { Image(systemName: "line.3.horizontal.decrease") }
+        .accessibilityLabel("Group and sort chats")
     }
 }

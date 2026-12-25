@@ -56,3 +56,46 @@ import Foundation
     b.folders = ["/a", "/b"]
     #expect(b.foldersLabel == "final +2")
 }
+
+@Test func aBotsFoldersChangeAsTheMacsFoldersAfter() {
+    var b = Chat(id: "b", cwd: "/w/a"); b.bot = "Pip"; b.folders = ["/w/b"]
+    #expect(b.folders(after: .first, "/w/b") == ["/w/b", "/w/a"])
+    #expect(b.folders(after: .first, "/w/a") == nil)
+    #expect(b.folders(after: .add, "/w/c") == ["/w/a", "/w/b", "/w/c"])
+    #expect(b.folders(after: .add, "/w/b") == nil)
+    #expect(b.folders(after: .remove, "/w/a") == ["/w/b"])
+    b.folders = []
+    #expect(b.folders(after: .remove, "/w/a") == nil)
+    b.folders = (1..<8).map { "/w/\($0)" }
+    #expect(b.folders(after: .add, "/w/9") == nil)
+}
+
+@MainActor @Test func aStartedBotsFoldersGoWholeAndItsSchedulesByNumber() {
+    let p = Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w")
+    p.receive("b\t" + records("bot", ["Pip", "7"]))
+    p.receive("b\t" + records("place", ["/w/a"]))
+    p.receive("b\t" + records("user", ["hi"]))
+    p.receive("b\t" + records("folders", ["/w/b"]))
+    p.receive("b\tschedules\t\"at 2026-12-25 14:52\"\t\"Look at the queue\"\t\"1798203120000000000\"\t\"1798201329472982000\"\t\"0\"\t\"2026-12-25 14:52\"")
+    p.botFolder("b", .add, "/w/c")
+    #expect(p.outbox.last == records("folders\tb", ["/w/a", "/w/b", "/w/c"]) + "\n")
+    p.unschedule("b", 0)
+    #expect(p.outbox.last == "unschedule\tb\t1\n")
+    p.receive("b\t" + records("refused", ["there is no schedule 1"]))
+    #expect(p.refused["b"] == "there is no schedule 1")
+    p.receive("b\tscheduled")
+    #expect(p.refused["b"] == nil)
+    // A new first folder waits while it works.
+    p.receive("b\t" + records("queued", ["more"]))
+    let n = p.outbox.count
+    if p.chat("b")?.busy == true {
+        p.botFolder("b", .first, "/w/b")
+        #expect(p.outbox.count == n)
+    }
+    // A new bot's are its own until it is made, then sent after it.
+    let id = p.newBot(3)
+    p.botFolder(id, .add, "/w/d")
+    #expect(p.chat(id)?.places == ["/w", "/w/d"])
+    p.send(id, text: "go")
+    #expect(p.outbox.contains(records("folders\t\(id)", ["/w", "/w/d"]) + "\n"))
+}

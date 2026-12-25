@@ -106,29 +106,65 @@ struct PlacePicker: View {
     @State private var branch = ""
     @State private var git = true
     @State private var loading = true
+    @State private var browsing: Machine?
 
     var key: String { project.address + "#" + id }
     var current: String { model.places[key] ?? project.path }
+    /// A bot not started yet picks only its folder: its turns run there, never in a worktree.
+    var isBot: Bool { project.chat(id)?.isBot ?? false }
+
+    /// The folders of every machine kept here but this one, each machine's in its own section.
+    private var elsewhere: [(machine: Kept.Machine, paths: [String])] {
+        model.kept.map { m in (m, m.projects.filter { m.remote.at($0) != project.address }) }
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                Section {
+                if !isBot { Section {
                     pickRow("Local", detail: branch.isEmpty ? project.path : branch, symbol: "laptopcomputer", value: project.path)
                     if git { pickRow("New worktree", detail: "A branch of its own, named from the first message", symbol: "plus", value: "+") }
-                } footer: { if !git && !loading { Text("Not a git repository: chats work in the folder itself.").font(Face.secondary) } }
-                if !trees.isEmpty {
+                } footer: { if !git && !loading { Text("Not a git repository: chats work in the folder itself.").font(Face.secondary) } } }
+                if !trees.isEmpty && !isBot {
                     Section {
                         ForEach(trees, id: \.path) { t in pickRow((t.path as NSString).lastPathComponent, detail: t.branch, symbol: "arrow.triangle.branch", value: t.path) }
                     } header: { SectionLabel(text: "Worktrees", rule: false) }
                 }
-                if loading { HStack { Spinner(); Text("Looking…").font(Face.secondary).foregroundStyle(Ink.muted) }.listRowBackground(Color.clear) }
+                if loading && !isBot { HStack { Spinner(); Text("Looking…").font(Face.secondary).foregroundStyle(Ink.muted) }.listRowBackground(Color.clear) }
+                // Another folder, on this machine or another: the chat starts there, by that
+                // machine's link (`App.place_new`).
+                ForEach(elsewhere, id: \.machine.address) { e in
+                    let m = model.machine(e.machine.address)
+                    Section {
+                        if isBot && e.machine.address == project.machine.id {
+                            Row(symbol: "folder", title: (project.path as NSString).lastPathComponent, detail: project.path, picked: true) { Mark(symbol: "checkmark", ink: Ink.fg) }
+                                .listRowBackground(Ink.input)
+                        }
+                        ForEach(e.paths, id: \.self) { path in
+                            Button { go(e.machine.remote.at(path)) } label: {
+                                Row(symbol: "folder", title: (path as NSString).lastPathComponent, detail: (path as NSString).deletingLastPathComponent)
+                            }
+                            .listRowBackground(Ink.input)
+                        }
+                        Button { browsing = m } label: { Row(symbol: "folder.badge.plus", title: "Other Folder…") }
+                            .listRowBackground(Ink.input)
+                    } header: { SectionLabel(text: m.name, rule: false) }
+                }
             }
             .scrollContentBackground(.hidden)
-            .sheetPage("Place") { dismiss() }
-            .task { await scan() }
+            .sheetPage(isBot ? "Folder" : "Place") { dismiss() }
+            .task { if !isBot { await scan() } }
+            .sheet(item: $browsing) { m in
+                FolderBrowser(machine: m) { path in browsing = nil; go(m.remote.at(path)) }
+            }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    /// Starts it in folder `address` instead, its draft going along.
+    private func go(_ address: String) {
+        dismiss()
+        model.move(project, id, to: address)
     }
 
     private func pickRow(_ title: String, detail: String, symbol: String, value: String) -> some View {
