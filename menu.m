@@ -1145,7 +1145,7 @@ int32_t final_window_choose_folder(const uint8_t *path, uint64_t len) {
         panel.allowsMultipleSelection = NO;
         panel.canCreateDirectories = YES;
         panel.prompt = @"Open";
-        panel.message = @"Choose a folder for Claude to work in";
+        panel.message = @"Choose the project's folder";
         // A hidden test window (FINAL_HIDE) shows no panel: `$HOME/.final/pick` holds the folder
         // the person would pick in it, taken once; none is a Cancel.
         if (hidden()) {

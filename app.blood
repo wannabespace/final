@@ -363,6 +363,11 @@ pub struct App {
     /// remove when clean, for the window loop.
     switch: Option<str> = .None,
     browsing: bool = false,
+    /// What the Open panel's folder is for: the new chat at its Where chip (`App.place_new`),
+    /// else the window.
+    browsing_new: bool = false,
+    /// Frames left for the composer of what the window arrived on to take the keyboard.
+    draft_wait: u64 = 0,
     /// The composer's plus was pressed: the main loop shows the Open panel for files to attach.
     attaching: bool = false,
     pruning: Option<str> = .None,
@@ -664,7 +669,33 @@ pub fn App.reset(mut s: App) {
 /// A draft kept across restarts of the window and the server: its chat (`App.draft_key`), its
 /// text, pasted blocks and attached images.
 @derive(Eq, Show)
-pub struct Kept { key: str, text: str, pastes: Vec<str> = [], images: Vec<str> = [] }
+pub struct Kept { key: str, text: str, pastes: Vec<str> = [], images: Vec<str> = [], bot: Vec<str> = [] }
+
+/// What names the new bot not made yet that the window in `cwd` keeps in `~/.final/drafts`,
+/// whose `Kept.bot` is its name, seed, folder, standing instructions, model and other folders.
+pub fn new_bot_key(cwd: str) -> str { "newbot:$cwd" }
+
+/// Whether new bot `i` holds anything of the person's: words, standing instructions, a name of
+/// their own or a folder picked.
+pub fn App.bot_drafted(s: App, i: u64) -> bool {
+    let c = s.chats[i]
+    c.drafted() || !c.notes.text.trim().is_empty() || c.bot != sprite_name(c.seed) || c.cwd != s.cwd || !c.folders.is_empty()
+}
+
+/// Puts back into new bot `c` the one kept for the window's folder: as it was left at a quit.
+pub fn App.restore_bot(mut s: App, c: u64) {
+    for d in s.drafts {
+        if d.key != new_bot_key(s.cwd) || d.bot.len() < 5 { continue }
+        s.chats[c].bot = d.bot[0].clone()
+        s.chats[c].seed = d.bot[1].parse_u64() ?? s.chats[c].seed
+        s.chats[c].cwd = d.bot[2].clone()
+        s.chats[c].notes.set(d.bot[3])
+        if !d.bot[4].is_empty() { s.chats[c].pick = d.bot[4].clone() }
+        s.chats[c].folders = d.bot.slice(5, d.bot.len())
+        s.chats[c].draft.set(d.text)
+        return
+    }
+}
 
 /// What names chat `i`'s draft in `~/.final/drafts`: its id, or for a chat not started (whose
 /// id is new each launch) the folder's new chat.
@@ -682,6 +713,19 @@ pub fn App.keep_drafts(mut s: App) {
         let c = s.chats[i]
         if c.drafted() && !c.archived && !(c.blank() && !c.bot.is_empty()) { kept.push(Kept { key, text: c.draft.text.clone(), pastes: c.pastes.clone(), images: c.images.clone() }) }
         s.drafts = kept
+    }
+    // A new bot not made yet is kept too, once it holds anything of the person's; with none open
+    // (the window just started, the server's chats not in yet) the one kept stays.
+    let key = new_bot_key(s.cwd)
+    let open = [i for i in 0..s.chats.len() if s.chats[i].blank() && !s.chats[i].bot.is_empty() && !s.chats[i].archived]
+    if open.is_empty() { return }
+    s.drafts = s.drafts.filter(|d| d.key != key)
+    for i in open {
+        let c = s.chats[i]
+        if !s.bot_drafted(i) { continue }
+        let bot: Vec<str> = [c.bot.clone(), "${c.seed}", c.cwd.clone(), c.notes.text.clone(), c.pick.clone()]
+        for f in c.folders { bot.push(f.clone()) }
+        s.drafts.push(Kept { key: key.clone(), text: c.draft.text.clone(), bot })
     }
 }
 
@@ -708,6 +752,7 @@ pub fn drafts_text(list: Vec<Kept>) -> str {
         let parts: Vec<str> = [d.text.clone(), "${d.pastes.len()}"]
         for p in d.pastes { parts.push(p.clone()) }
         for p in d.images { parts.push(p.clone()) }
+        for p in d.bot { parts.push(p.clone()) }
         out.push("${records(d.key, parts)}\n")
     }
     out
@@ -722,6 +767,7 @@ pub fn parse_drafts(text: str) -> Vec<Kept> {
         if parts.len() < 2 { continue }
         let n = parts[1].parse_u64() ?? 0
         if 2 + n > parts.len() { continue }
+        if f[0].starts_with("newbot:") { out.push(Kept { key: f[0].clone(), text: parts[0].clone(), bot: parts.slice(2, parts.len()) }); continue }
         out.push(Kept { key: f[0].clone(), text: parts[0].clone(), pastes: parts.slice(2, 2 + n), images: parts.slice(2 + n, parts.len()) })
     }
     out
@@ -735,7 +781,7 @@ pub fn App.drafts_file(s: App, file: str) -> str {
     for d in parse_drafts(file) {
         // A new chat of this folder is this window's: one sent is not kept for it any more.
         let new_here = d.key.starts_with("new:") && belongs(d.key[4..d.key.len()], s.cwd)
-        if mine.contains(d.key) || new_here || all.any(|k| k.key == d.key) { continue }
+        if mine.contains(d.key) || new_here || d.key == new_bot_key(s.cwd) || all.any(|k| k.key == d.key) { continue }
         all.push(d.clone())
     }
     drafts_text(all)
@@ -1459,7 +1505,8 @@ pub fn App.send_in(mut s: App, c: u64) {
     s.chats[c].unfail()
     let text = s.chats[c].composed()
     if text.is_empty() && s.chats[c].images.is_empty() { return }
-    // A new bot is made first, with its standing instructions for its notes.
+    // A new bot is made first, with its standing instructions for its notes; it is not kept as new.
+    if s.chats[c].unstarted() && !s.chats[c].bot.is_empty() { s.drafts = s.drafts.filter(|d| d.key != new_bot_key(s.cwd)) }
     if s.chats[c].items.is_empty() && !s.chats[c].bot.is_empty() {
         s.outbox.push("${records("bot\t${s.chats[c].id}\t${path_there(s.chats[c].cwd)}", [s.chats[c].bot.trim(), "${s.chats[c].seed}", s.chats[c].notes.text.trim()])}\n")
         if !s.chats[c].folders.is_empty() { s.outbox.push("${records("folders\t${s.chats[c].id}", [path_there(p) for p in s.chats[c].places()])}\n") }
