@@ -340,6 +340,18 @@ static void set_icon(void) {
     if (icon) NSApp.applicationIconImage = icon;
 }
 
+// With FINAL_DEBUG=1 (a window run to test, on another HOME) the window keeps its frame and its
+// preferences apart from those of the window people use: a bare executable's defaults are one
+// domain whatever HOME says.
+static bool debugging(void) { const char *d = getenv("FINAL_DEBUG"); return d && strcmp(d, "1") == 0; }
+static NSString *frame_name(void) { return debugging() ? @"FinalMainDebug" : @"FinalMain"; }
+static NSUserDefaults *prefs(void) {
+    static NSUserDefaults *debug = nil;
+    if (!debugging()) return NSUserDefaults.standardUserDefaults;
+    if (!debug) debug = [[NSUserDefaults alloc] initWithSuiteName:@"final.debug"];
+    return debug;
+}
+
 int32_t final_window_setup(void) {
     if (g_monitor) return 1;
     NSWindow *win = nil;
@@ -348,7 +360,7 @@ int32_t final_window_setup(void) {
     }
     if (!win) return 0;
     set_icon();
-    [win setFrameAutosaveName:@"FinalMain"];
+    [win setFrameAutosaveName:frame_name()];
     g_win = win;
     place_lights(win);
     for (NSNotificationName n in @[NSWindowDidResizeNotification, NSWindowDidEndLiveResizeNotification, NSWindowDidExitFullScreenNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeBackingPropertiesNotification]) {
@@ -461,11 +473,11 @@ void final_menu_post_key(int32_t shift) {
 static NSString *pref_key(int32_t key) { return [NSString stringWithFormat:@"final.pref.%d", key]; }
 
 float final_pref_get(int32_t key) {
-    return [NSUserDefaults.standardUserDefaults floatForKey:pref_key(key)];
+    return [prefs() floatForKey:pref_key(key)];
 }
 
 void final_pref_set(int32_t key, float value) {
-    [NSUserDefaults.standardUserDefaults setFloat:value forKey:pref_key(key)];
+    [prefs() setFloat:value forKey:pref_key(key)];
 }
 
 // 1 when the clipboard holds an image and no text, so ⌘V attaches the image.
@@ -538,7 +550,7 @@ void final_window_dock(int32_t unread, int32_t bounce) {
 // The size the window was last left at (its autosaved frame: the content fills it), so that it
 // opens at that size and its first frame is laid out for it; 0 when none is saved.
 static NSSize saved_size(void) {
-    NSArray<NSString *> *f = [[NSUserDefaults.standardUserDefaults stringForKey:@"NSWindow Frame FinalMain"] componentsSeparatedByString:@" "];
+    NSArray<NSString *> *f = [[NSUserDefaults.standardUserDefaults stringForKey:[@"NSWindow Frame " stringByAppendingString:frame_name()]] componentsSeparatedByString:@" "];
     return f.count < 4 ? NSZeroSize : NSMakeSize(f[2].doubleValue, f[3].doubleValue);
 }
 float final_window_saved_w(void) { return saved_size().width; }
