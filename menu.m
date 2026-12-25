@@ -5,8 +5,12 @@
 #import <Carbon/Carbon.h>
 #import <UserNotifications/UserNotifications.h>
 #import <objc/runtime.h>
+#include <crt_externs.h>
+#include <spawn.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
 
 // Shortcuts on any keyboard layout: `ui` names a ⌘ or Control chord by the character the
 // current layout gives, so on Ukrainian or Russian ⌘C arrives as ⌘с and matches nothing.
@@ -352,6 +356,8 @@ static NSUserDefaults *prefs(void) {
     return debug;
 }
 
+
+
 int32_t final_window_setup(void) {
     if (g_monitor) return 1;
     NSWindow *win = nil;
@@ -366,6 +372,7 @@ int32_t final_window_setup(void) {
     for (NSNotificationName n in @[NSWindowDidResizeNotification, NSWindowDidEndLiveResizeNotification, NSWindowDidExitFullScreenNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeBackingPropertiesNotification]) {
         [NSNotificationCenter.defaultCenter addObserverForName:n object:win queue:nil usingBlock:^(NSNotification *note) { place_lights(note.object); }];
     }
+
     // Opened from a terminal, the window comes to the front, ready to type in.
     [NSApp activateIgnoringOtherApps:YES];
     [win makeKeyAndOrderFront:nil];
@@ -677,6 +684,83 @@ void final_window_debug_size(float w, float h) {
         [win setContentSize:NSMakeSize(w, h)];
         break;
     }
+}
+
+// Debugging only: drags the window's bottom-right corner until its content is w by h points, in
+// `steps` steps `ms` apart, through AppKit's own live-resize loop, as a hand on the mouse
+// would. The mouse events are posted to this app's own queue, never to the system, so the
+// pointer never moves and no other window sees them. With `shots` 1 the window as the window
+// server shows it after each step is saved as ~/.final/shots/drag-<n>.png, a line of
+// ~/.final/drag noting each: its number, the window's content size then, and whether AppKit was
+// in a live resize.
+static NSTimer *g_drag = nil;
+static int g_drag_shot = 0;
+
+static NSWindow *debug_window(void) {
+    if (g_win) return g_win;
+    for (NSWindow *w in NSApp.windows) if (w.isVisible && w.contentView) return w;
+    return nil;
+}
+
+static void drag_note(NSWindow *win, int step, int shots) {
+    NSString *home = NSProcessInfo.processInfo.environment[@"HOME"];
+    NSSize s = win.contentView.frame.size;
+    NSString *line = [NSString stringWithFormat:@"%d step %d content %.0f %.0f live %d\n", ++g_drag_shot, step, s.width, s.height, win.inLiveResize ? 1 : 0];
+    NSString *log = [home stringByAppendingPathComponent:@".final/drag"];
+    NSFileHandle *f = [NSFileHandle fileHandleForWritingAtPath:log];
+    if (!f) { [[NSFileManager defaultManager] createFileAtPath:log contents:nil attributes:nil]; f = [NSFileHandle fileHandleForWritingAtPath:log]; }
+    [f seekToEndOfFile];
+    [f writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+    [f closeFile];
+    if (!shots) return;
+    NSString *png = [home stringByAppendingPathComponent:[NSString stringWithFormat:@".final/shots/drag-%d.png", g_drag_shot]];
+    // Waited on without turning the run loop, which would take the drag's next events in here.
+    char wid[32];
+    snprintf(wid, sizeof wid, "-l%ld", (long)win.windowNumber);
+    char *argv[] = { "screencapture", wid, "-o", "-x", (char *)png.fileSystemRepresentation, NULL };
+    pid_t pid;
+    if (posix_spawn(&pid, "/usr/sbin/screencapture", NULL, NULL, argv, *_NSGetEnviron()) == 0) waitpid(pid, NULL, 0);
+}
+
+static NSEvent *drag_event(NSEventType type, NSWindow *win, NSPoint at) {
+    return [NSEvent mouseEventWithType:type location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0.0 : 1.0];
+}
+
+void final_window_debug_drag(float w, float h, int32_t steps, int32_t ms, int32_t shots) {
+    NSWindow *win = debug_window();
+    if (!win || g_drag) return;
+    if (steps < 1) steps = 1;
+    NSSize from = win.contentView.frame.size;
+    // The corner's resize area, just inside the window's bottom-right corner (window points, from the bottom left).
+    NSPoint start = NSMakePoint(from.width - 2.0, 2.0);
+    CGFloat dx = w - from.width, dy = h - from.height;
+    [NSApp postEvent:drag_event(NSEventTypeLeftMouseDown, win, start) atStart:NO];
+    __block int k = 0;
+    g_drag = [NSTimer timerWithTimeInterval:(ms > 0 ? ms : 16) / 1000.0 repeats:YES block:^(NSTimer *timer) {
+        drag_note(win, k, shots);
+        if (k == steps) {
+            [timer invalidate];
+            g_drag = nil;
+            [NSApp postEvent:drag_event(NSEventTypeLeftMouseUp, win, NSMakePoint(start.x + dx, start.y - dy)) atStart:NO];
+            return;
+        }
+        k++;
+        NSPoint at = NSMakePoint(start.x + dx * k / steps, start.y - dy * k / steps);
+        [NSApp postEvent:drag_event(NSEventTypeLeftMouseDragged, win, at) atStart:NO];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:g_drag forMode:NSRunLoopCommonModes];
+}
+
+// Debugging only: the window's frame animated to a content size of w by h, as the green button's
+// zoom animates it (AppKit's own live resize, without the mouse).
+void final_window_debug_zoom(float w, float h) {
+    NSWindow *win = debug_window();
+    if (!win) return;
+    NSRect f = win.frame;
+    NSRect c = [win contentRectForFrameRect:f];
+    NSRect to = [win frameRectForContentRect:NSMakeRect(c.origin.x, c.origin.y + c.size.height - h, w, h)];
+    // From the event loop, as the button's click is handled, not from the frame loop.
+    dispatch_async(dispatch_get_main_queue(), ^{ [win setFrame:to display:YES animate:YES]; });
 }
 
 // Shows the Open panel for files to attach and writes the ones chosen to `path`, a line
