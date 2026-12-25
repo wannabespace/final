@@ -1,0 +1,107 @@
+namespace final
+
+// What Final keeps and the warning at the sidebar's foot (storage.blood): the script's lines read,
+// the two conditions and free room, the dismissal's rule, the slot shared with merged worktrees,
+// and clearing, which takes only what Final makes again.
+
+priv const GB: u64 = 1073741824
+priv const MB: u64 = 1048576
+
+/// A disk of `total` GB with `free` GB free on which Final keeps `held`.
+priv fn disk(place: str, total: u64, free: u64, held: Vec<Held>) -> Disk { Disk { place: place.clone(), total: total * GB, free: free * GB, held: held.clone() } }
+
+test "what the script prints is read in bytes, a kind's parts added up, this Mac first" {
+    let d = read_disk("", "disk\t1000\t200\ndb\t8\ndb\t4\nlogs\t1\nall\t20\nnoise\n")
+    assert d.total == 1000 * 1024 && d.free == 200 * 1024
+    assert d.of("db") == 12 * 1024 && d.of("logs") == 1024 && d.of("all") == 20 * 1024 && d.of("bots") == 0
+    let a = App.new("/w", "s")
+    a.take_disk("ssh://mini", "disk\t10\t5\n")
+    a.take_disk("", "disk\t10\t5\n")
+    a.take_disk("ssh://mini", "disk\t20\t5\n")
+    assert a.storage.disks.len() == 2 && a.storage.disks[0].place == "" && a.storage.disks[1].total == 20 * 1024
+    // A machine that said nothing (its walk let go, no Final there) is left out.
+    a.take_disk("ssh://mini", "")
+    assert a.storage.disks.len() == 1
+}
+
+test "a thing warns past its size or past its share of the disk, and a disk warns when nearly full" {
+    // 2 TB with plenty free: a 500 MB database is fine, 5 GB is past DB's size.
+    let big = disk("", 2000, 900, [Held { key: "db", bytes: 500 * MB }, Held { key: "pictures", bytes: 600 * MB }])
+    let b = overs_of([big])
+    assert b.len() == 1 && b[0].key == "pictures"
+    // A 100 GB disk: 5 GB of backups is five percent of it, under their own size.
+    let small = disk("", 100, 40, [Held { key: "backup", bytes: 5 * GB }, Held { key: "logs", bytes: MB }])
+    let o = overs_of([small.clone()])
+    assert o.len() == 1 && o[0].key == "backup" && 5 * GB < held_most("backup")
+    // Free room: under FREE_LEAST, or under FREE_SHARE of the disk; the disk comes first.
+    let full = disk("ssh://mini", 100, 2, [Held { key: "all", bytes: 12 * GB }])
+    let both = overs_of([small, full])
+    assert both[0].key == "free" && both[0].place == "ssh://mini" && both.len() == 3
+    assert disk("", 4000, 100, []).low() && !disk("", 4000, 200, []).low() && !disk("", 0, 0, []).low()
+}
+
+test "dismissed, the banner stays hidden until a warning grows by a quarter or the free room shrinks by one" {
+    let a = App.new("/w", "s")
+    a.storage.disks = [disk("", 100, 2, [Held { key: "backup", bytes: 8 * GB }])]
+    assert a.storage_shown() && a.storage_first()
+    a.storage.hidden = hidden_lines(overs_of(a.storage.disks))
+    assert !a.storage_shown()
+    a.storage.disks[0].held[0].bytes = 9 * GB
+    assert !a.storage_shown()
+    a.storage.disks[0].held[0].bytes = 10 * GB
+    assert a.storage_shown() && !a.storage_first()
+    a.storage.hidden = hidden_lines(overs_of(a.storage.disks))
+    a.storage.disks[0].free = 1 * GB
+    assert a.storage_shown() && a.storage_first()
+}
+
+test "one banner stands in the foot's slot: a full disk before merged worktrees, those before sizes" {
+    let a = App.new("/w", "s")
+    a.fake_tidy("2")
+    a.storage.disks = [disk("", 100, 40, [Held { key: "backup", bytes: 9 * GB }])]
+    assert a.tidy_shown() && a.storage_shown() && !a.storage_ahead()
+    a.storage.disks[0].free = 1 * GB
+    assert a.storage_ahead()
+    a.toggle_tidy()
+    assert !a.storage_ahead()
+}
+
+test "the review says each thing on this Mac and offers what it can; another machine's only says" {
+    let a = App.new("/w", "s")
+    a.storage.disks = [disk("", 100, 40, [Held { key: "db", bytes: GB }, Held { key: "pictures", bytes: MB }, Held { key: "all", bytes: 2 * GB }]), disk("ssh://mini", 50, 20, [Held { key: "logs", bytes: MB }])]
+    let rows = a.storage_rows()
+    assert rows.len() == 4
+    assert rows[0].msg == .Some(Msg.StorageShow { key: "db" }) && rows[1].msg == .Some(Msg.StorageClear { key: "pictures" }) && rows[2].msg == .Some(Msg.StorageShow { key: "all" }) && rows[3].msg is .None
+    assert held_path("/h", "all") == "/h/.final" && held_path("/h", "logs") == "/h/.final/server.log"
+    for k in held_keys() { assert !held_name(k).is_empty() && !held_about(k).is_empty() }
+    assert bytes_words(3 * GB + 400 * MB) == "3.4 GB" && bytes_words(900 * MB) == "900.0 MB"
+    let (long, _) = a.over_words(Over { place: "", key: "all", bytes: 3 * GB + 200 * MB })
+    assert long == "Final keeps 3.2 GB on this Mac"
+    let (free, _) = a.over_words(Over { place: "", key: "free", bytes: 2 * GB })
+    assert free == "This Mac has 2.0 GB free"
+}
+
+test "clearing takes the picture copies or the log, and nothing of the chats" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        for d in ["chats/w", "images", "pictures", "bots/b", "backup"] { std.sys.Fs.make_dir_all("$h/.final/$d")? }
+        let kept = ["final.db", "chats/w/c.md", "images/i.png", "bots/b/notes.md", "backup/final-1.db"]
+        for f in kept { std.sys.write_text("$h/.final/$f", "mine")? }
+        for f in ["pictures/p1.png", "pictures/p2.svg"] { std.sys.write_text("$h/.final/$f", "copy")? }
+        std.sys.write_text("$h/.final/server.log", "a long log\n")?
+        std.sys.write_text("$h/.final/server.log.1", "an older log\n")?
+        // The script, on that folder: the disk's line, then each kind there.
+        let err = ""
+        let out = run_tool("/usr/bin/env", ["HOME=$h", "/bin/sh", "-c", STORAGE_SCRIPT], "", mut err) ?? ""
+        let d = read_disk("", out)
+        assert d.total > 0 && d.of("db") > 0 && d.of("pictures") > 0 && d.of("logs") > 0 && d.of("all") >= d.of("db")
+        clear_held(h, "pictures")
+        clear_held(h, "logs")
+        clear_held(h, "db")
+        assert (std.sys.Fs.list("$h/.final/pictures")?).is_empty()
+        assert std.sys.Fs.read_text("$h/.final/server.log")? == "" && !(std.sys.Fs.exists("$h/.final/server.log.1")?)
+        for f in kept { assert std.sys.Fs.read_text("$h/.final/$f")? == "mine" }
+    }
+}

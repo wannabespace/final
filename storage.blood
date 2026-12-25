@@ -1,0 +1,300 @@
+namespace final
+
+// What Final keeps on each machine and how full its disk is, measured off the frame loop
+// (`STORAGE_SCRIPT`, on this Mac and on each machine tied, over that machine's own connection)
+// at launch, every `STORAGE_EVERY` and soon after a turn ends; the warning at the sidebar's foot
+// when any of it is too large or a disk is nearly full, and its review (view/storage.blood).
+// Nothing is removed but on a click, and only what Final makes again (`held_clears`).
+
+/// What Final keeps under `~/.final` on the machine it runs on, in kilobytes: first
+/// `disk <total> <free>` for the disk it is on, then `<kind> <size>` for each thing there
+/// (a kind's parts on lines of their own), then `all`, the whole folder. Read only.
+pub const STORAGE_SCRIPT: str = "exec </dev/null 2>/dev/null\ncd \"$$HOME/.final\" || exit 0\ndf -kP . | awk 'NR==2 {print \"disk\\t\" $$2 \"\\t\" $$4}'\nfor p in db:final.db db:final.db-wal db:final.db-shm backup:backup chats:chats bots:bots images:images pictures:pictures logs:server.log logs:server.log.1 agents:agy agents:codex agents:grok; do\n  f=$${p#*:}\n  [ -e \"$$f\" ] && printf '%s\\t%s\\n' \"$${p%%:*}\" \"$$(du -sk \"$$f\" | cut -f1)\"\ndone\nprintf 'all\\t%s\\n' \"$$(du -sk . | cut -f1)\"\n"
+
+/// How often the sizes are asked again, how soon after a turn's end, and the longest one ask
+/// may take before it is let go (a disk that slow says nothing new) (nanoseconds).
+pub const STORAGE_EVERY: i64 = 300000000000
+pub const STORAGE_SOON: i64 = 60000000000
+pub const STORAGE_LIMIT: i64 = 30000000000
+
+/// Past this, all that Final keeps on a machine is too large to pass over.
+pub const STORAGE_MOST: u64 = 10737418240
+
+/// The share of its disk (percent) past which anything Final keeps warns, whatever its size.
+pub const STORAGE_SHARE: u64 = 5
+
+/// A disk with less free than this, or less than `FREE_SHARE` percent of it, warns: it is what
+/// stops a machine, Final's turns with it.
+pub const FREE_LEAST: u64 = 5368709120
+pub const FREE_SHARE: u64 = 3
+
+/// The kinds of what Final keeps, in the order the review lists them.
+pub fn held_keys() -> Vec<str> { ["db", "backup", "chats", "bots", "images", "pictures", "logs", "agents"] }
+
+/// A kind's name as the review says it.
+pub fn held_name(key: str) -> str {
+    match key {
+        "all" => "All of Final's folder",
+        "db" => "Chats",
+        "backup" => "Backups",
+        "chats" => "Markdown copies",
+        "bots" => "Bots' folders",
+        "images" => "Pasted images",
+        "pictures" => "Picture copies",
+        "logs" => "Server log",
+        "agents" => "Agents' folders",
+        _ => key.clone(),
+    }
+}
+
+/// What a kind is, whether Final needs it and what frees it, in a few words.
+pub fn held_about(key: str) -> str {
+    match key {
+        "all" => "Everything Final keeps",
+        "db" => "Every chat you have",
+        "backup" => "Copies of the chats",
+        "chats" => "The chats as text",
+        "bots" => "What bots keep",
+        "images" => "Sent in messages",
+        "pictures" => "Made again, nothing lost",
+        "logs" => "Not needed, nothing lost",
+        "agents" => "The agents' sessions",
+        _ => "",
+    }
+}
+
+/// The size past which a kind warns: each well past what a year of heavy use keeps.
+pub fn held_most(key: str) -> u64 {
+    match key {
+        "db" => 4294967296,
+        "backup" => 8589934592,
+        "chats" | "bots" | "images" => 2147483648,
+        "pictures" => 536870912,
+        "logs" => 67108864,
+        "agents" => 4294967296,
+        _ => STORAGE_MOST,
+    }
+}
+
+/// Whether a kind is only what Final makes again (a cache, a log), which the review clears.
+pub fn held_clears(key: str) -> bool { key == "pictures" || key == "logs" }
+
+/// A size as a person reads it, past a megabyte to a tenth: "812 bytes", "4 KB", "1.2 MB", "3.4 GB".
+pub fn bytes_words(b: u64) -> str {
+    if b < 1073741824 { return size_words(b) }
+    let tenths = (b * 10 + 536870912) / 1073741824
+    "${tenths / 10}.${tenths % 10} GB"
+}
+
+/// One kind's size on a machine.
+@derive(Eq, Show)
+pub struct Held { key: str, bytes: u64 }
+
+/// What a machine said (`place`, its address with no path, "" for this Mac): its disk's size
+/// and free room, and what Final keeps there.
+@derive(Eq, Show)
+pub struct Disk { place: str, total: u64 = 0, free: u64 = 0, held: Vec<Held> = [] }
+
+/// Reads what `STORAGE_SCRIPT` printed on machine `place`, a kind's parts added up.
+pub fn read_disk(place: str, out: str) -> Disk {
+    let d = Disk { place: place.clone() }
+    for l in out.lines() {
+        let f = l.trim().split("\t")
+        if f.len() == 3 && f[0] == "disk" {
+            d.total = (f[1].parse_u64() ?? 0) * 1024
+            d.free = (f[2].parse_u64() ?? 0) * 1024
+            continue
+        }
+        if f.len() != 2 { continue }
+        let kb = f[1].parse_u64() ?? continue
+        let added = false
+        for i in 0..d.held.len() { if d.held[i].key == f[0] {
+            d.held[i].bytes += kb * 1024
+            added = true
+        } }
+        if !added { d.held.push(Held { key: f[0].clone(), bytes: kb * 1024 }) }
+    }
+    d
+}
+
+/// What kind `key` holds on the disk, 0 when nothing.
+pub fn Disk.of(d: Disk, key: str) -> u64 { (d.held.find(|h| h.key == key) ?? Held { key: "", bytes: 0 }).bytes }
+
+/// Whether the disk's free room is low (`FREE_LEAST`, `FREE_SHARE`).
+pub fn Disk.low(d: Disk) -> bool { d.total > 0 && (d.free < FREE_LEAST || d.free * 100 < d.total * FREE_SHARE) }
+
+/// Whether `bytes` of kind `key` is too large: past its size, or past `STORAGE_SHARE` of the disk.
+pub fn Disk.too_large(d: Disk, key: str, bytes: u64) -> bool { bytes >= held_most(key) || (d.total > 0 && bytes * 100 >= d.total * STORAGE_SHARE) }
+
+/// What warns: a machine, a kind (`free` for its disk's free room) and its size then.
+@derive(Eq, Show)
+pub struct Over { place: str, key: str, bytes: u64 }
+
+/// What warns on every machine: each disk nearly full first, then on each machine all of
+/// Final's folder, then each kind in the review's order.
+pub fn overs_of(disks: Vec<Disk>) -> Vec<Over> {
+    let out: Vec<Over> = []
+    for d in disks { if d.low() { out.push(Over { place: d.place.clone(), key: "free", bytes: d.free }) } }
+    for d in disks {
+        let all = d.of("all")
+        if all > 0 && d.too_large("all", all) { out.push(Over { place: d.place.clone(), key: "all", bytes: all }) }
+        for k in held_keys() { if d.of(k) > 0 && d.too_large(k, d.of(k)) { out.push(Over { place: d.place.clone(), key: k.clone(), bytes: d.of(k) }) } }
+    }
+    out
+}
+
+/// Whether a warning was dismissed and has not moved much since (`hidden`, the dismissals file):
+/// a size grown by less than a quarter, a disk's free room shrunk by less than one.
+pub fn covered(o: Over, hidden: str) -> bool {
+    for l in hidden.lines() {
+        let f = l.split("\t")
+        if f.len() != 3 || f[0] != o.place || f[1] != o.key { continue }
+        let was = f[2].parse_u64() ?? continue
+        return if o.key == "free" { o.bytes * 4 >= was * 3 } else { o.bytes * 4 < was * 5 }
+    }
+    false
+}
+
+/// The dismissals file for `overs`: a line each, its machine, kind and size.
+pub fn hidden_lines(overs: Vec<Over>) -> str {
+    let out = ""
+    for o in overs { out.push("${o.place}\t${o.key}\t${o.bytes}\n") }
+    out
+}
+
+/// The warnings the banner is for: those not dismissed, or moved since.
+pub fn App.storage_overs(a: App) -> Vec<Over> { overs_of(a.storage.disks).filter(|o| !covered(o, a.storage.hidden)) }
+
+/// Whether the storage banner stands at the sidebar's foot.
+pub fn App.storage_shown(a: App) -> bool { a.storage.open || !a.storage_overs().is_empty() }
+
+/// Whether it stands there before the merged worktrees' banner: a disk nearly full comes first.
+pub fn App.storage_first(a: App) -> bool { a.storage_overs().any(|o| o.key == "free") }
+
+/// What the banner says of warning `o`, long and short: "This Mac has 2.1 GB free", "Final keeps
+/// 12.3 GB on mini", "Backups: 9.1 GB".
+pub fn App.over_words(a: App, o: Over) -> (str, str) {
+    let size = bytes_words(o.bytes)
+    let on = if o.place.is_empty() { "this Mac" } else { a.host_name(o.place) }
+    if o.key == "free" { return ("${if o.place.is_empty() { "This Mac" } else { on }} has $size free", "Only $size free") }
+    if o.key == "all" { return ("Final keeps $size on $on", "Final keeps $size") }
+    ("${held_name(o.key)}${if o.place.is_empty() { "" } else { " on $on" }}: $size", "${held_name(o.key)}: $size")
+}
+
+/// The window's measuring of what Final keeps, the banner and its review: what each machine said,
+/// when to ask again, the machines left to ask this round (the last first) and the one being
+/// asked, since when; the dismissals file's text; whether the review is open; the kind asked to
+/// be cleared (its confirmation), the kind the window loop clears, and the path it shows in Finder; and whether a
+/// fixed set stands in (`storagefake`).
+@derive(Eq, Show)
+pub struct Storage {
+    disks: Vec<Disk> = [],
+    due: bool = true,
+    asked: i64 = 0,
+    queue: Vec<str> = [],
+    on: str = "",
+    started: i64 = 0,
+    hidden: str = "",
+    open: bool = false,
+    sure: str = "",
+    going: str = "",
+    reveal: str = "",
+    fake: bool = false,
+}
+
+/// Takes in what machine `place` said, in place of what it said before.
+pub fn App.take_disk(mut a: App, place: str, out: str) {
+    let d = read_disk(place, out)
+    let rest = a.storage.disks.filter(|x| x.place != place)
+    let said = d.total > 0 || !d.held.is_empty()
+    // This Mac first, then the others as they answer.
+    if place.is_empty() {
+        a.storage.disks = if said { [d] } else { [] }
+        for x in rest { a.storage.disks.push(x.clone()) }
+    } else {
+        a.storage.disks = rest
+        if said { a.storage.disks.push(d) }
+    }
+}
+
+/// The machines to ask this round: this Mac, then each tied machine whose rows came whole.
+pub fn App.storage_round(a: App) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for t in a.ties { if t.whole && !t.machine.is_empty() && !out.contains(t.machine) { out.push(t.machine.clone()) } }
+    out
+}
+
+/// What kind `key` holds on this Mac, in whole megabytes (an event's count).
+pub fn storage_mb(a: App, key: str) -> u64 { (a.storage.disks.find(|d| d.place.is_empty()) ?? Disk { place: "" }).of(key) / 1048576 }
+
+/// A row of the review: the machine, the kind, its size, whether it warns, and what taking it does.
+@derive(Eq)
+pub struct StoreRow { place: str, key: str, bytes: u64, over: bool, msg: Option<Msg> }
+
+/// The review's rows, machine by machine: each kind that holds anything, then the whole folder.
+/// On this Mac a cache or log is cleared (after a confirmation), anything else shown in Finder;
+/// another machine's rows only say.
+pub fn App.storage_rows(a: App) -> Vec<StoreRow> {
+    let out: Vec<StoreRow> = []
+    for d in a.storage.disks {
+        let keys = held_keys()
+        keys.push("all")
+        for k in keys {
+            let b = d.of(k)
+            if b == 0 { continue }
+            let msg: Option<Msg> = if !d.place.is_empty() { .None } else if held_clears(k) { .Some(Msg.StorageClear { key: k.clone() }) } else { .Some(Msg.StorageShow { key: k.clone() }) }
+            out.push(StoreRow { place: d.place.clone(), key: k.clone(), bytes: b, over: d.too_large(k, b), msg })
+        }
+    }
+    out
+}
+
+/// The file or folder kind `key` is under `home`'s `~/.final` (the database's for `db`).
+pub fn held_path(home: str, key: str) -> str {
+    match key {
+        "all" => "$home/.final",
+        "db" => "$home/.final/final.db",
+        "backup" => "$home/.final/backup",
+        "logs" => "$home/.final/server.log",
+        "agents" => "$home/.final/agy",
+        _ => "$home/.final/$key",
+    }
+}
+
+/// Empties a cache or log of this Mac's `~/.final` (`held_clears`): the pictures' copies, or
+/// the server's log (emptied where it is, as a server appending to it goes on at its new end,
+/// and the one before it removed). Nothing else, nothing of the chats.
+pub fn clear_held(home: str, key: str) needs { std.sys.Host } {
+    if key == "pictures" {
+        let dir = pictures_dir(home)
+        let names = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+        for e in names { let _ = try { std.sys.Fs.remove("$dir/${e.name}")?; true } catch { std.sys.IoError { .. } => false } }
+    } else if key == "logs" {
+        let err = ""
+        let _ = run_tool("/bin/sh", ["-c", ": > \"$$1\" && rm -f \"$$1.1\"", "sh", log_path(home)], "", mut err)
+    }
+}
+
+/// With FINAL_DEBUG, a fixed set for the banner (`storagefake <mb>|free <mb>|off`): this Mac with
+/// the chats at that size, the rest after them, on a 500 GB disk with 50 GB free; the free room
+/// set; or the real sizes again.
+pub fn App.fake_storage(mut a: App, what: str) {
+    if what == "off" {
+        a.storage = Storage { hidden: a.storage.hidden.clone() }
+        return
+    }
+    let mb: u64 = 1048576
+    if what.starts_with("free ") {
+        if a.storage.disks.is_empty() { a.fake_storage("100") }
+        a.storage.disks[0].free = (what[5..what.len()].trim().parse_u64() ?? 0) * mb
+        return
+    }
+    let n = (what.parse_u64() ?? 100) * mb
+    let held: Vec<Held> = [Held { key: "db", bytes: n }, Held { key: "backup", bytes: n * 3 }, Held { key: "chats", bytes: n / 5 }, Held { key: "images", bytes: 90 * mb }, Held { key: "pictures", bytes: 300 * mb }, Held { key: "logs", bytes: mb }, Held { key: "agents", bytes: 60 * mb }]
+    let all: u64 = 0
+    for h in held { all += h.bytes }
+    held.push(Held { key: "all", bytes: all })
+    a.storage.disks = [Disk { place: "", total: 500 * 1024 * mb, free: 50 * 1024 * mb, held }]
+    a.storage.fake = true
+    a.storage.queue = []
+}

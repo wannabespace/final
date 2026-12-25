@@ -54,7 +54,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `verb` | `focus`, `close`, `open`, `frame`, `move`, `width`, `height`, `other` |
 | `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev` |
 | `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open` |
-| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `project`, `row`, `tidy`, `tidy_row`, `sidebar`, `tab`, `strip`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `change`, `diff`, `picture`, `other` |
+| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `project`, `row`, `tidy`, `tidy_row`, `storage`, `sidebar`, `tab`, `strip`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `change`, `diff`, `picture`, `other` |
 | `press` | `copy`, `quote`, `cut`, `paste`, `select_all`, `other` |
 | `path_act` | `open`, `reveal`, `open_with`, `copy_path` |
 
@@ -69,6 +69,12 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `app_activate` | Final comes to the front (after its first two seconds). | — |
 | `app_quit` | The window closes. | session_ms: u64 |
 | `events_drop` | Events were dropped because the queue or the spool was full. | count: u64 |
+| `storage_review_toggle` | The storage review (at the sidebar's foot) opens or closes. | open: bool, count: u64 (warnings) |
+| `storage_clear_ask` | Clear… is asked for a cache or log. | — |
+| `storage_clear_back` | Back from its confirmation. | — |
+| `storage_clear` | The clearing is confirmed. | count: u64 (megabytes cleared) |
+| `storage_show` | Show in Finder on a row of the review. | — |
+| `storage_dismiss` | The storage banner is dismissed. | count: u64 (warnings) |
 
 ### Phones
 

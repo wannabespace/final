@@ -115,7 +115,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         if a.sel.find(lw.session.scene) { changed = true }
         // A highlight Up or Down moved scrolls its list to it.
         if a.reveal {
-            let (list, ix) = if a.picking { (list_id(a, "models").child("rows"), a.model_ix) } else if a.agents.open { (list_id(a, "agents").child("rows"), agents_lit_line(a)) } else if a.tidy.open { (tidy_panel_id().child("rows"), a.menu_ix) } else if a.placing { (list_id(a, "places").child("rows"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id(a, "commands").child("rows"), a.mention_ix) } else { (projects_id(a).child("rows"), a.menu_ix) }
+            let (list, ix) = if a.picking { (list_id(a, "models").child("rows"), a.model_ix) } else if a.agents.open { (list_id(a, "agents").child("rows"), agents_lit_line(a)) } else if a.tidy.open { (tidy_panel_id().child("rows"), a.menu_ix) } else if a.storage.open { (storage_panel_id().child("rows"), a.menu_ix) } else if a.placing { (list_id(a, "places").child("rows"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id(a, "commands").child("rows"), a.mention_ix) } else { (projects_id(a).child("rows"), a.menu_ix) }
             a.reveal = keep_lit(mut lw.session.scene, list, ix)
             if a.reveal { changed = true }
         }
@@ -605,6 +605,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let tidy_for = ""
     let clear = Vec.new_linear<std.sys.PipeChild>()
     let clear_out = std.bytes.Bytes.new()
+    // What Final keeps (`STORAGE_SCRIPT`): this Mac's, then each tied machine's, one at a time.
+    let store = Vec.new_linear<std.sys.PipeChild>()
+    let store_out = std.bytes.Bytes.new()
     // The Changes view's diff, the folder it is of, and whether the chat worked when it last looked.
     let diff = Vec.new_linear<std.sys.PipeChild>()
     let diff_out = std.bytes.Bytes.new()
@@ -693,6 +696,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     }
     a.tidy.hidden = hidden_for(text_or_none(tidy_file()), a.cwd)
     let saved_hidden = a.tidy.hidden.clone()
+    a.storage.hidden = text_or_none(storage_file())
+    let saved_kept = a.storage.hidden.clone()
     let was_active = a.active
     let working: u64 = 0
     let saved_tree = a.worktree
@@ -1090,6 +1095,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         let busy_now: u64 = 0
         for c in a.chats { if c.busy { busy_now += 1 } }
         if busy_now < working || (a.active && !was_active) { a.tidy.due = true }
+        // Sizes: at launch, every STORAGE_EVERY, and soon after a turn ends.
+        if (busy_now < working && a.now - a.storage.asked > STORAGE_SOON) || a.now - a.storage.asked > STORAGE_EVERY { a.storage.due = true }
         working = busy_now
         was_active = a.active
         if a.tidy.due && tidy.is_empty() && clear.is_empty() {
@@ -1111,6 +1118,44 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             checked = 0
             let _ = r.send(mut a, Win.Main, Msg.Focus { id: tidy_panel_id().child("actions").child("done") }, update)
             r.invalidate(Win.Main)
+        }
+        if a.storage.due && store.is_empty() && a.storage.queue.is_empty() && !a.storage.fake {
+            a.storage.due = false
+            a.storage.asked = a.now
+            // Asked from the back: this Mac first.
+            let round = a.storage_round()
+            a.storage.queue = []
+            for i in 0..round.len() { a.storage.queue.push(round[round.len() - 1 - i].clone()) }
+        }
+        if store.is_empty() && !a.storage.queue.is_empty() {
+            let place = a.storage.queue.pop() ?? ""
+            a.storage.on = place.clone()
+            a.storage.started = a.now
+            if !start_at(mut store, mut store_out, place, STORAGE_SCRIPT, []) { a.take_disk(place, "") }
+        }
+        if sh_done(mut store, mut store_out) is .Some(out) {
+            a.take_disk(a.storage.on, out)
+            r.invalidate(Win.Main)
+        } else if !store.is_empty() && a.now - a.storage.started > STORAGE_LIMIT {
+            // A walk this slow is let go; that machine keeps what it said last.
+            let _ = try { store.pop()?.abort(); true } catch { std.NotFound { .. } => false }
+            store_out.clear()
+        }
+        if !a.storage.going.is_empty() {
+            if debug { opened("clear ${a.storage.going}") }
+            clear_held(a.home, a.storage.going)
+            a.storage.going = ""
+            a.storage.due = true
+            r.invalidate(Win.Main)
+        }
+        if !a.storage.reveal.is_empty() {
+            if debug { opened("reveal ${a.storage.reveal}") }
+            if !(debug && (std.sys.Env.var("FINAL_OPEN") ?? "") == "none") { Menu.open_path(a.storage.reveal, 0, 0, 1) }
+            a.storage.reveal = ""
+        }
+        if a.storage.hidden != saved_kept {
+            saved_kept = a.storage.hidden.clone()
+            write_quiet(storage_file(), saved_kept)
         }
         if a.tidy.hidden != saved_hidden {
             saved_hidden = a.tidy.hidden.clone()
@@ -1274,6 +1319,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     Vec.drain_with(move prune) { move p => p.abort() }
     Vec.drain_with(move switcher) { move p => p.abort() }
     Vec.drain_with(move tidy) { move p => p.abort() }
+    Vec.drain_with(move store) { move p => p.abort() }
     Vec.drain_with(move clear) { move p => p.abort() }
     Vec.drain_with(move diff) { move p => p.abort() }
     Vec.drain_with(move fetch) { move p => p.abort() }
