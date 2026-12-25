@@ -41,7 +41,7 @@ With a fresh HOME so your own chats are not touched (`open -n -a dist/Final.app 
 
 - the first launch plays; the Dock and the app switcher show the Flag F icon;
 - a folder opens; one short turn on the cheapest model answers and its meter shows;
-- the model list, the place list, the machine list (Another Machine… ⇧⌘O) and the Changes view (⌘D) open;
+- the model list, the place list, the machine list (Add Machine… ⇧⌘O: providers, a provider's machines or its sign-in step) and the Changes view (⌘D) open;
 - quit during a turn, open again: the turn finished and the chat is there;
 - the first message sent asks for permission to show banners; with Final behind another app a
   turn's end shows one (the chat's title and the reply's first line), and a click on it opens that chat;

@@ -90,9 +90,12 @@ pub fn tools_path(home: str, path: str) -> str {
 
 /// Where machines come from. Each provider is described here and nowhere else: its name and
 /// glyph, the command on this Mac it needs, the script that lists its machines (run only when
-/// it is opened in the machine list), how its list reads, which addresses are its, and how it
-/// signs in. A machine is reached by its address's scheme (`connect_args`): `ssh`, or Boat's
-/// own `boat ssh`. Adding a provider is adding a variant and its arm in each of these.
+/// it is opened in the machine list), how its list reads (its machines, and whether it could list
+/// them: `reach`), what the list says when it cannot (`step`) or has none (`empty`), which
+/// addresses are its, how it signs in, how a stopped machine of it starts (`wake`), and whether
+/// reaching one costs money (`costs`). A machine is reached by its address's scheme
+/// (`connect_args`): `ssh`, or Boat's own `boat ssh`. Adding a provider is adding a variant
+/// and its arm in each of these; the machine list only asks them.
 @derive(Copy, Eq, Show)
 pub enum Provider { Ssh, Tailscale, OrbStack, Boat }
 
@@ -113,7 +116,7 @@ pub fn Provider.symbol(p: Provider) -> str {
 }
 
 pub fn Provider.about(p: Provider) -> str {
-    match p { Provider.Ssh => "Hosts in ~/.ssh/config", Provider.Tailscale => "This tailnet's computers", Provider.OrbStack => "Linux machines on this Mac", Provider.Boat => "Running sandboxes" }
+    match p { Provider.Ssh => "Hosts in ~/.ssh/config", Provider.Tailscale => "Your tailnet", Provider.OrbStack => "Local Linux", Provider.Boat => "Cloud sandboxes" }
 }
 
 /// The command on this Mac it needs (on `tools_path`); "" for none. One that is missing is
@@ -129,7 +132,7 @@ pub fn Provider.list(p: Provider) -> str {
         Provider.Ssh => "",
         Provider.Tailscale => "tailscale status --json 2>&1",
         Provider.OrbStack => "orb list -f json 2>&1",
-        Provider.Boat => "boat list --json --no-update 2>&1",
+        Provider.Boat => "boat list --json --no-update --filter rs 2>&1",
     }
 }
 
@@ -138,10 +141,79 @@ pub fn Provider.sites(p: Provider, out: str) -> Vec<Site> {
     match p { Provider.Ssh => [], Provider.Tailscale => tailnet_sites(out), Provider.OrbStack => orb_sites(out), Provider.Boat => boat_sites(out) }
 }
 
-/// Whether what `list` printed says it is signed out, and the Terminal command that signs in.
-pub fn Provider.signed_out(p: Provider, out: str) -> bool { p == Provider.Boat && out.contains("\"unauthorized\"") }
+/// Whether a provider could list its machines, from what its `list` printed: it did; this Mac
+/// is signed out of it; it is off (Tailscale disconnected); its service does not run here; or it
+/// failed for another reason, said in its own words.
+@derive(Copy, Eq, Show)
+pub enum Reach { Ready, SignedOut, Off, Down, Failed }
 
-pub fn Provider.login(p: Provider) -> str { if p == Provider.Boat { "boat login" } else { "" } }
+pub fn Provider.reach(p: Provider, out: str) -> Reach {
+    let s = out.trim()
+    match p {
+        Provider.Ssh => Reach.Ready,
+        Provider.Tailscale => {
+            if !s.starts_with("{") { return if contains_folded(s, "failed to connect") || contains_folded(s, "is tailscale running") || contains_folded(s, "doesn't appear to be running") { Reach.Down } else { Reach.Failed } }
+            let state = try { std.json.Cursor.new(std.bytes.of_str(s)).str_or("BackendState", "")? } catch { std.json.Bad { .. } => return Reach.Failed }
+            if state == "Running" || state == "Starting" { Reach.Ready } else if state == "NeedsLogin" || state == "NeedsMachineAuth" { Reach.SignedOut } else if state == "Stopped" { Reach.Off } else if state == "NoState" { Reach.Down } else { Reach.Failed }
+        }
+        Provider.OrbStack => if s.is_empty() || s.starts_with("[") { Reach.Ready } else { Reach.Failed },
+        Provider.Boat => if s.contains("\"unauthorized\"") { Reach.SignedOut } else if s.starts_with("{") && s.contains("\"sandboxes\"") || s.starts_with("[") { Reach.Ready } else { Reach.Failed },
+    }
+}
+
+/// Why a provider's list failed (`Reach.Failed`), in its own words: a JSON error's `error`, or
+/// the last line it printed.
+pub fn Provider.why(p: Provider, out: str) -> str {
+    let s = out.trim()
+    let words = if s.starts_with("{") { try { std.json.Cursor.new(std.bytes.of_str(s)).str_or("error", last_line(out))? } catch { std.json.Bad { .. } => last_line(out) } } else { last_line(out) }
+    // Its own words name it already ("OrbStack is not running"), or say what failed.
+    if words.is_empty() { "${p.name()} did not answer." } else if words.starts_with(p.name()) { words } else { "${p.name()}: $words" }
+}
+
+/// What the machine list says where a provider cannot list its machines yet (`reach`): a title,
+/// what it means, and the Terminal command that answers it with the button that runs it ("" for
+/// none). Signing in is the person's own act there; Final never sees a password or token.
+@derive(Eq, Show)
+pub struct Step { title: str, text: str, act: str = "", fix: str = "" }
+
+pub fn Provider.step(p: Provider, r: Reach) -> Step {
+    match p {
+        Provider.Boat => if r == Reach.SignedOut { Step { title: "Sign in to Boat", text: "Boat lists your sandboxes once this Mac is signed in. Signing in opens your browser; Boat keeps the session, Final keeps nothing.", act: "Sign In in Terminal", fix: p.login() } } else { Step { title: "", text: "" } },
+        Provider.Tailscale => match r {
+            Reach.SignedOut => Step { title: "Log in to Tailscale", text: "This Mac is logged out of its tailnet. Logging in opens your browser from Terminal.", act: "Log In in Terminal", fix: p.login() },
+            Reach.Off => Step { title: "Tailscale is off", text: "This Mac is not connected to its tailnet. Connect from Tailscale's menu, or with tailscale up.", act: "Connect in Terminal", fix: p.login() },
+            Reach.Down => Step { title: "Tailscale is not running", text: "Start Tailscale on this Mac (its app, or brew services start tailscale), then check again." },
+            _ => Step { title: "", text: "" },
+        },
+        _ => Step { title: "", text: "" },
+    }
+}
+
+/// What the machine list says where a provider that could list its machines has none, and what
+/// makes one.
+pub fn Provider.empty(p: Provider) -> Step {
+    match p {
+        Provider.Ssh => Step { title: "No hosts", text: "~/.ssh/config names no hosts. Type user@host above." },
+        Provider.Tailscale => Step { title: "No computers", text: "No other Mac or Linux computer is in this tailnet. Install Tailscale on one and log in with the same account." },
+        Provider.OrbStack => Step { title: "No machines", text: "OrbStack has no Linux machines yet. Make one in OrbStack, or in Terminal with orb create ubuntu." },
+        Provider.Boat => Step { title: "No sandboxes", text: "Your account has no sandboxes yet. Make one in Terminal with boat new, or on boat.dev." },
+    }
+}
+
+/// The Terminal command that signs this Mac in to it, "" when it has no sign-in of its own.
+pub fn Provider.login(p: Provider) -> str { match p { Provider.Boat => "boat login", Provider.Tailscale => "tailscale up", _ => "" } }
+
+/// The Terminal command that starts machine `s` of it when it is stopped and reaching it would
+/// not start it; "" for none (an OrbStack machine starts as ssh reaches it).
+pub fn Provider.wake(p: Provider, s: Site) -> str {
+    if p != Provider.Boat || s.about != "Stopped" { return "" }
+    let r = remote_of(s.place) ?? return ""
+    "boat resume --no-update ${quoted(r.host)}"
+}
+
+/// Whether reaching one of its machines costs money (a sandbox bills while it runs, and a
+/// connection could start one), so the window never reaches one the person did not open.
+pub fn Provider.costs(p: Provider) -> bool { p == Provider.Boat }
 
 /// Whether its machines are asked what they have as they are listed (`probe`): those on this
 /// Mac answer at once; a login elsewhere may be watched, or cost something.
@@ -199,11 +271,15 @@ pub fn terminal_script(home: str, path: str, r: Remote, login: str) -> str {
     if !login.is_empty() { there.push("$login\n") }
     there.push("exec bash -l")
     let to = if r.via == "boat" { "boat ssh --no-update -t ${quoted(r.host)} --" } else { "ssh -t${if r.host.ends_with(TAILNET) { " -o StrictHostKeyChecking=accept-new" } else { "" }} -o PermitLocalCommand=yes -o ${quoted("LocalCommand=touch ${quoted(joined_file(home))}")} ${quoted(r.dest())}" }
-    login_script(home, path, "$to ${quoted("bash -c ${quoted(there)}")}")
+    "${script_head(home, path)}exec $to ${quoted("bash -c ${quoted(there)}")}\n"
 }
 
-/// The script for Terminal that runs `login`, a sign-in on this Mac (a provider's).
-pub fn login_script(home: str, path: str, login: str) -> str { "#!/bin/sh\nexport PATH=${quoted(tools_path(home, path))}\nclear\nexec $login\n" }
+/// The script for Terminal that runs `login` on this Mac (a provider's sign-in, or what starts
+/// one of its machines), then once it has done so touches `joined_file`, on which the machine
+/// list asks the provider again.
+pub fn login_script(home: str, path: str, login: str) -> str { "${script_head(home, path)}$login && touch ${quoted(joined_file(home))}\n" }
+
+priv fn script_head(home: str, path: str) -> str { "#!/bin/sh\nexport PATH=${quoted(tools_path(home, path))}\nclear\n" }
 
 /// The machine typed as `[user@]host[:port][:/path]`, an address, or an `ssh` command line;
 /// `.None` when it cannot be one.
@@ -375,8 +451,8 @@ pub struct Machines {
     trouble: str = "",
     /// What is typed over the list: a part of a name, a machine or a path.
     typed: str = "",
-    /// Whether the provider opened is signed out.
-    signed_out: bool = false,
+    /// Whether the provider opened could list its machines (`Provider.reach`).
+    reach: Reach = Reach.Ready,
     /// Still asking machines what they have (`probe_script`).
     probing: bool = false,
 }
@@ -403,14 +479,15 @@ pub fn Machines.take_folders(mut m: Machines, out: str) {
     }
 }
 
-/// Takes in what provider `p`'s `list` printed: its machines, or why it gave none.
+/// Takes in what provider `p`'s `list` printed: its machines, or whether it could list them
+/// (`reach`) and, when it failed, why. None at all is no failure: the list says what makes one
+/// (`Provider.empty`).
 pub fn Machines.take_machines(mut m: Machines, p: Provider, out: str) {
     m.busy = false
+    m.reach = p.reach(out)
+    m.trouble = if m.reach == Reach.Failed { p.why(out) } else { "" }
+    if m.reach != Reach.Ready { return }
     for s in p.sites(out) { if !m.sites.any(|k| k.place == s.place) { m.sites.push(s.clone()) } }
-    m.signed_out = p.signed_out(out)
-    if m.signed_out { m.trouble = "${p.name()} is signed out." }
-        else if m.sites.is_empty() && !out.trim().is_empty() && !out.trim().starts_with("{") && !out.trim().starts_with("[") { m.trouble = "${p.name()}: ${last_line(out)}" }
-        else if m.sites.is_empty() { m.trouble = "${p.name()} has no machines to show." }
 }
 
 /// The other devices in `tailscale status --json` that can run a shell, those online first.
@@ -474,17 +551,19 @@ pub fn probe_script(home: str, path: str, sites: Vec<Site>, which: Vec<u64>) -> 
     out
 }
 
-/// Takes in one line `probe_script` printed: the agents on that machine, or that it did not answer.
-pub fn Machines.take_probe(mut m: Machines, line: str) {
+/// The machine one line `probe_script` printed is of (its number), and what it says of it: the
+/// agents there ("No agent"), "No Final yet" after them when Final has not been put there, or
+/// "No answer"; `.None` for a line of anything else.
+pub fn probe_state(line: str) -> Option<(u64, str)> {
     let f = line.split("\t")
-    if f.len() < 2 || f[0] != "final-probe" { return }
-    let i = f[1].parse_u64() ?? return
-    if i >= m.sites.len() { return }
-    if f.len() < 4 { m.sites[i].state = "No answer"; return }
+    if f.len() < 2 || f[0] != "final-probe" { return .None }
+    let i = f[1].parse_u64() ?? return .None
+    if f.len() < 4 { return .Some((i, "No answer")) }
     let names: Vec<str> = []
     let have = f[3].split_whitespace()
     for a in AGENTS { if have.contains(a.command()) { names.push(a.title()) } }
-    m.sites[i].state = if names.is_empty() { "No agent" } else { std.text.join(names, ", ") }
+    let agents = if names.is_empty() { "No agent" } else { std.text.join(names, ", ") }
+    .Some((i, if f[2].trim().is_empty() { "$agents · No Final yet" } else { agents }))
 }
 
 /// The folder above `at`, or "" (the machines) above a machine's top.
@@ -516,11 +595,21 @@ priv fn boat_sites_of(bytes: [u8]) -> Vec<Site> fails { std.json.Bad } {
     }
     while c.next_elem()? is .Some(s) {
         let id = s.str_or("id", "")?
-        if id.is_empty() { continue }
+        if id.is_empty() || id.starts_with("-") { continue }
         let name = s.str_or("name", "")?
-        out.push(Site { place: "boat://$id", name: if name.is_empty() { id.clone() } else { name } })
+        let state = s.str_or("state", "")?
+        out.push(Site { place: "boat://$id", name: if name.is_empty() { id.clone() } else { name }, about: boat_state(state) })
     }
     out
+}
+
+/// A sandbox's state as the list says it: nothing while it runs, "Stopped", else Boat's word.
+priv fn boat_state(state: str) -> str {
+    if state.is_empty() || state == "running" || state == "up" { return "" }
+    if state == "stopped" { return "Stopped" }
+    let head = state[0..1].clone()
+    let rest = state[1..state.len()].clone()
+    "${std.text.ascii_upper_str(head)}$rest"
 }
 
 /// The hosts an ssh config names, patterns left out.

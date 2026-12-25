@@ -14,23 +14,18 @@ priv fn start_look(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.
         for x in connect_args(home, path, r) { std.sys.arg(mut cmd, x) }
         script = folders_script(r)
     } else {
+        a.machines.have = []
         for p in providers() { if p.tool().is_empty() || on_path(home, path, p.tool()) { a.machines.have.push(p.key()) } }
         let p = provider_named(a.machines.provider)
         if a.machines.provider.is_empty() || p == Provider.Ssh {
-            // The machines of the projects opened before come first; the ssh config's hosts are
-            // SSH's, and on the first level show as their name is typed.
-            if a.machines.provider.is_empty() {
-                for q in a.projects {
-                    let r = remote_of(q) ?? continue
-                    if !a.machines.sites.any(|s| s.place == r.at("")) { a.machines.sites.push(Site { place: r.at(""), name: r.name() }) }
-                }
-            }
+            // The ssh config's hosts are SSH's, and among the providers show as their name is typed.
             for h in config_hosts(home) {
                 // OrbStack's own host is its default machine, which OrbStack lists by name.
                 if h == "orb" && a.machines.have.contains("orbstack") { continue }
                 if !a.machines.sites.any(|s| s.place == "ssh://$h") { a.machines.sites.push(Site { place: "ssh://$h", name: h.clone(), hidden: a.machines.provider.is_empty() }) }
             }
             a.machines.busy = false
+            a.look_wait.got(a.machines.sites.len(), a.now)
             start_probe(mut a, mut looking)
             return
         }
@@ -40,6 +35,7 @@ priv fn start_look(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.
     try { looking.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => {
         a.machines.busy = false
         a.machines.trouble = "The connection did not start."
+        a.look_wait.fail(a.machines.trouble, a.now)
         return
     } }
     // One that is gone already says why in its output.
@@ -82,46 +78,93 @@ priv fn open_terminal(mut a: App, place: str) needs { std.sys.Host } {
 }
 
 /// Keeps the machine list going: starts what was asked, takes in the answer once it is whole,
-/// and drops the connection when the list is closed or moved on. True when the list changed.
+/// and drops the connection when the list is closed or moves on. On the project list it asks the
+/// machines added what they have (`ask_hosts`). True when the list changed.
 priv fn sync_look(mut a: App, mut looking: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> bool needs { std.sys.Host } {
-    if !looking.is_empty() && (a.look is .Some(_) || !a.choosing || !a.machines.open) { (looking.remove(0) ?? return false).abort() }
+    // What runs is the open level's: the machine list's, or the project list's asking.
+    let hosts = !a.asking.is_empty()
+    if !looking.is_empty() && (a.look is .Some(_) || !a.choosing || hosts == a.machines.open) {
+        (looking.remove(0) ?? return false).abort()
+        a.asking = []
+        a.machines.probing = false
+    }
     if a.look is .Some(_) {
         heard.clear()
         start_look(mut a, mut looking)
         return true
     }
-    if looking.is_empty() { return false }
+    if looking.is_empty() {
+        if a.choosing && !a.machines.open && a.now - a.hosts_asked > HOSTS_EVERY { ask_hosts(mut a, mut looking) }
+        return false
+    }
     let done = try { poll(mut looking[0], mut heard)? == .Some(0) } catch { std.sys.IoError { .. } => true }
     // What the machines answer is taken in line by line, as each does.
-    if a.machines.probing {
+    if a.machines.probing || !a.asking.is_empty() {
         let moved = false
         for line in take_lines(mut heard) {
-            a.machines.take_probe(line)
+            let (i, state) = probe_state(line) ?? continue
+            if !a.asking.is_empty() {
+                if i < a.asking.len() { a.learn(Site { place: a.asking[i].clone(), name: "", state }) }
+            } else if i < a.machines.sites.len() {
+                a.machines.sites[i].state = state
+                a.learn(a.machines.sites[i].clone())
+            }
             moved = true
         }
         if !done { return moved }
         (looking.remove(0) ?? return true).abort()
         a.machines.probing = false
+        a.asking = []
         return true
     }
     if !done { return false }
     (looking.remove(0) ?? return false).abort()
     let out = std.text.from_utf8_lossy(heard.view_of())
     if a.machines.at.is_empty() {
-        a.machines.take_machines(provider_named(a.machines.provider), out)
+        let p = provider_named(a.machines.provider)
+        a.machines.take_machines(p, out)
+        took_machines(mut a, p)
         start_probe(mut a, mut looking)
-    } else { a.machines.take_folders(out) }
+    } else {
+        a.machines.take_folders(out)
+        // A machine whose folders answered is added; one that did not is not.
+        if a.machines.trouble.is_empty() { a.add_host(a.machines.at) }
+        a.look_wait.got(a.machines.sites.len(), a.now)
+    }
     true
 }
 
-/// Asks the machines listed that answer fast (`Provider.asks`), or were worked on before, what
-/// they have, once the list shows them. Others are left alone.
+/// What a provider's list said, learned for the project list's rows: each machine's words, and
+/// "Needs sign-in" on the machines added of a provider this Mac is signed out of.
+pub fn took_machines(mut a: App, p: Provider) {
+    a.look_wait.got(a.machines.sites.len(), a.now)
+    for s in a.machines.sites.clone() { a.learn(s) }
+    if a.machines.reach != Reach.SignedOut { return }
+    for h in a.hosts.clone() { if remote_of(h) is .Some(r) { if provider_of(r) == p { a.learn(Site { place: h.clone(), name: "", about: "Needs sign-in" }) } } }
+}
+
+/// Asks the machines added what they have, as the project list opens, at most every
+/// `HOSTS_EVERY`: never one whose provider bills for it (`Provider.costs`).
+priv fn ask_hosts(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.sys.Host } {
+    a.hosts_asked = a.now
+    let sites: Vec<Site> = []
+    for h in a.hosts { if remote_of(h) is .Some(r) { if !provider_of(r).costs() { sites.push(Site { place: h.clone(), name: r.name() }) } } }
+    if sites.is_empty() { return }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cmd = std.sys.command("/bin/sh")
+    for x in ["-c", probe_script(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", sites, [i for i in 0..sites.len()])] { std.sys.arg(mut cmd, x) }
+    try { looking.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return }
+    a.asking = [s.place.clone() for s in sites]
+}
+
+/// Asks the machines listed that answer fast (`Provider.asks`), or were added before, what they
+/// have, once the list shows them; never one whose provider bills for it. Others are left alone.
 priv fn start_probe(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.sys.Host } {
     let which: Vec<u64> = []
     for i in 0..a.machines.sites.len() {
         if a.machines.sites[i].hidden { continue }
         let r = remote_of(a.machines.sites[i].place) ?? continue
-        if provider_of(r).asks() || a.projects.any(|p| if remote_of(p) is .Some(q) { q.at("") == r.at("") } else { false }) { which.push(i) }
+        if !provider_of(r).costs() && (provider_of(r).asks() || a.hosts.contains(r.at(""))) { which.push(i) }
     }
     if which.is_empty() || !looking.is_empty() { return }
     let home = std.sys.Env.var("HOME") ?? ""

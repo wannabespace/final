@@ -52,38 +52,90 @@ test "up from a folder ends at the machines" {
     assert above("ssh://box/home/me") == "ssh://box/home" && above("ssh://box/home") == "ssh://box/" && above("ssh://box/") == "" && above("ssh://box") == ""
 }
 
-test "the tailnet's computers, online first" {
-    let out = "{\"Peer\":{\"a\":{\"DNSName\":\"old.tail1.ts.net.\",\"OS\":\"linux\",\"Online\":false},\"b\":{\"DNSName\":\"mini.tail1.ts.net.\",\"OS\":\"macOS\",\"Online\":true},\"c\":{\"DNSName\":\"phone.tail1.ts.net.\",\"OS\":\"iOS\",\"Online\":true}}}"
+// The providers' readers, on what their commands print in each state. Recorded on a Mac with
+// Tailscale 1.106.7, OrbStack 2.2.5 and Boat's CLI: `boat list --json` signed in with none
+// running and with two stopped, and signed out (a HOME with no Boat session); Tailscale's other
+// states and the failures are its documented outputs, cut down to what is read.
+
+/// `boat list --json --no-update --filter rs`, signed in, one running and one stopped (trimmed).
+pub const BOAT_TWO: str = "{\"pageInfo\":{\"hasMore\":false,\"limit\":200,\"nextCursor\":null},\"sandboxes\":[{\"access\":\"owner\",\"id\":\"bx_qwnxxzqh\",\"name\":\"test\",\"state\":\"stopped\",\"type\":\"small\"},{\"access\":\"owner\",\"id\":\"bx_hhrthc9a\",\"name\":\"Box 2026-11-08 09:39\",\"state\":\"running\"}]}"
+/// The same, signed in with none, as it printed.
+pub const BOAT_NONE: str = "{\"pageInfo\":{\"hasMore\":false,\"limit\":200,\"nextCursor\":null},\"sandboxes\":[]}"
+/// The same, signed out, as it printed.
+pub const BOAT_OUT: str = "{\"code\":\"unauthorized\",\"error\":\"not signed in, or your session expired. run `boat onboard`\",\"event\":\"error\",\"status\":401}"
+
+/// `tailscale status --json` running (cut to what is read), logged out, stopped, and its daemon gone.
+pub const TAIL_UP: str = "{\"Version\":\"1.106.7-td2641f8fb\",\"BackendState\":\"Running\",\"Self\":{\"DNSName\":\"me.tail1.ts.net.\",\"OS\":\"macOS\"},\"Peer\":{\"a\":{\"DNSName\":\"old.tail1.ts.net.\",\"OS\":\"linux\",\"Online\":false},\"b\":{\"DNSName\":\"mini.tail1.ts.net.\",\"OS\":\"macOS\",\"Online\":true},\"c\":{\"DNSName\":\"phone.tail1.ts.net.\",\"OS\":\"iOS\",\"Online\":true}}}"
+pub const TAIL_OUT: str = "{\"Version\":\"1.106.7-td2641f8fb\",\"BackendState\":\"NeedsLogin\",\"AuthURL\":\"\",\"Self\":{\"DNSName\":\"\",\"OS\":\"macOS\"},\"Peer\":null}"
+pub const TAIL_OFF: str = "{\"Version\":\"1.106.7-td2641f8fb\",\"BackendState\":\"Stopped\",\"Self\":{\"DNSName\":\"me.tail1.ts.net.\",\"OS\":\"macOS\"}}"
+pub const TAIL_GONE: str = "failed to connect to local Tailscale service; is Tailscale running?\n"
+
+/// `orb list -f json` with two machines (cut to what is read), and with none.
+pub const ORB_TWO: str = "[{\"id\":\"01MAME5EKGHS5NA4ZJFZERDAFG\",\"name\":\"sandbox\",\"state\":\"running\",\"config\":{\"isolated\":true}},{\"name\":\"ubuntu\",\"state\":\"stopped\",\"config\":{\"isolated\":false}}]\n"
+
+test "the tailnet's computers, online first, or why there are none" {
     let m = Machines { provider: "tailscale", busy: true }
-    m.take_machines(Provider.Tailscale, out)
-    assert !m.busy && m.trouble.is_empty() && m.sites == [Site { place: "ssh://mini.tail1.ts.net", name: "mini" }, Site { place: "ssh://old.tail1.ts.net", name: "old", about: "Offline" }]
+    m.take_machines(Provider.Tailscale, TAIL_UP)
+    assert !m.busy && m.reach == Reach.Ready && m.trouble.is_empty() && m.sites == [Site { place: "ssh://mini.tail1.ts.net", name: "mini" }, Site { place: "ssh://old.tail1.ts.net", name: "old", about: "Offline" }]
     assert m.sites[1].detail(true) == "Tailscale · Offline" && place_name("ssh://mini.tail1.ts.net/w/app") == "app · mini"
-    let none = Machines {}
-    none.take_machines(Provider.Tailscale, "{\"BackendState\":\"NeedsLogin\"}")
-    assert none.trouble == "Tailscale has no machines to show."
+    // Logged out, stopped, its daemon gone: a step each, never an empty list or a failure.
+    for (out, reach) in [(TAIL_OUT, Reach.SignedOut), (TAIL_OFF, Reach.Off), (TAIL_GONE, Reach.Down)] {
+        let n = Machines {}
+        n.take_machines(Provider.Tailscale, out)
+        assert n.reach == reach && n.sites.is_empty() && n.trouble.is_empty() && !Provider.Tailscale.step(reach).title.is_empty()
+    }
+    assert Provider.Tailscale.step(Reach.SignedOut).fix == "tailscale up" && Provider.Tailscale.step(Reach.Down).fix.is_empty()
+    // None of its computers runs a shell: what that means, said as a fact.
+    let only = Machines {}
+    only.take_machines(Provider.Tailscale, "{\"BackendState\":\"Running\",\"Peer\":{\"c\":{\"DNSName\":\"phone.tail1.ts.net.\",\"OS\":\"iOS\",\"Online\":true}}}")
+    assert only.reach == Reach.Ready && only.sites.is_empty() && only.trouble.is_empty() && Provider.Tailscale.empty().text.contains("No other Mac or Linux computer")
+    let odd = Machines {}
+    odd.take_machines(Provider.Tailscale, "panic: something odd\n")
+    assert odd.reach == Reach.Failed && odd.trouble == "Tailscale: panic: something odd"
 }
 
-test "Boat's running sandboxes, or why there are none" {
+test "Boat's sandboxes, stopped ones to resume, or the sign-in it needs first" {
     let m = Machines { busy: true }
-    m.take_machines(Provider.Boat, "{\"sandboxes\":[{\"id\":\"bx_1\",\"name\":\"api\"},{\"id\":\"bx_2\",\"name\":null}]}")
-    assert !m.busy && m.trouble.is_empty() && m.sites.len() == 2 && m.sites[0].name == "api" && m.sites[1].name == "bx_2" && m.sites[1].place == "boat://bx_2"
-    assert boat_sites("[{\"id\":\"bx_3\"}]").len() == 1
+    m.take_machines(Provider.Boat, BOAT_TWO)
+    assert !m.busy && m.reach == Reach.Ready && m.trouble.is_empty() && m.sites.len() == 2
+    assert m.sites[0] == Site { place: "boat://bx_qwnxxzqh", name: "test", about: "Stopped" } && m.sites[1] == Site { place: "boat://bx_hhrthc9a", name: "Box 2026-11-08 09:39" }
+    // A stopped one starts in Terminal, the person's act; a running one is reached.
+    assert Provider.Boat.wake(m.sites[0]) == "boat resume --no-update 'bx_qwnxxzqh'" && Provider.Boat.wake(m.sites[1]).is_empty() && Provider.OrbStack.wake(Site { place: "ssh://u@orb", name: "u", about: "Stopped" }).is_empty()
+    assert boat_sites("[{\"id\":\"bx_3\",\"state\":\"pending\"}]") == [Site { place: "boat://bx_3", name: "bx_3", about: "Pending" }] && boat_sites("[{\"id\":\"-x\"}]").is_empty()
+    // Signed in with none: no failure, what makes one.
+    let none = Machines {}
+    none.take_machines(Provider.Boat, BOAT_NONE)
+    assert none.reach == Reach.Ready && none.sites.is_empty() && none.trouble.is_empty() && Provider.Boat.empty().text.contains("boat new")
+    // Signed out: the sign-in step, Boat's own login in Terminal, which tells the list when it is in.
     let out = Machines {}
-    out.take_machines(Provider.Boat, "{\"code\":\"unauthorized\",\"error\":\"not signed in\"}")
-    assert out.trouble == "Boat is signed out." && out.signed_out && login_script("/h", "/bin", Provider.Boat.login()).ends_with("exec boat login\n")
+    out.take_machines(Provider.Boat, BOAT_OUT)
+    assert out.reach == Reach.SignedOut && out.trouble.is_empty() && out.sites.is_empty()
+    let step = Provider.Boat.step(Reach.SignedOut)
+    assert step.title == "Sign in to Boat" && step.fix == "boat login" && step.act == "Sign In in Terminal"
+    assert login_script("/h", "/bin", step.fix).ends_with("\nboat login && touch '/h/.final/joined'\n")
+    // A failure in its own words: a JSON error's, or the last line.
     let gone = Machines {}
     gone.take_machines(Provider.Boat, "boat: command failed\n")
-    assert gone.trouble == "Boat: boat: command failed"
+    assert gone.reach == Reach.Failed && gone.trouble == "Boat: boat: command failed"
+    let down = Machines {}
+    down.take_machines(Provider.Boat, "{\"code\":\"unavailable\",\"error\":\"the API is down\",\"event\":\"error\"}")
+    assert down.reach == Reach.Failed && down.trouble == "Boat: the API is down"
+    assert Provider.Boat.costs() && !Provider.OrbStack.costs() && !Provider.Ssh.costs() && Provider.Boat.list().contains("--filter rs")
 }
 
-test "OrbStack's machines, reached over its ssh host" {
-    let orb = "[{\"name\":\"sandbox\",\"state\":\"running\",\"config\":{\"isolated\":true}},{\"name\":\"ubuntu\",\"state\":\"stopped\",\"config\":{\"isolated\":false}}]"
+test "OrbStack's machines, reached over its ssh host, or none yet" {
     let m = Machines { provider: "orbstack" }
-    m.take_machines(Provider.OrbStack, orb)
-    assert m.sites == [Site { place: "ssh://sandbox@orb", name: "sandbox" }, Site { place: "ssh://ubuntu@orb", name: "ubuntu", about: "Stopped", shares: true }]
+    m.take_machines(Provider.OrbStack, ORB_TWO)
+    assert m.reach == Reach.Ready && m.sites == [Site { place: "ssh://sandbox@orb", name: "sandbox" }, Site { place: "ssh://ubuntu@orb", name: "ubuntu", about: "Stopped", shares: true }]
     assert m.sites[1].detail(true) == "OrbStack · Stopped" && m.sites[1].detail(false) == "Stopped" && orb_sites("") == [] && orb_sites("not json") == []
     let r = remote_of("ssh://root@sandbox@orb/srv") ?? Remote { via: "", host: "", path: "" }
     assert r.name() == "sandbox" && r.kind() == "OrbStack" && place_name("ssh://sandbox@orb/home/me/app") == "app · sandbox"
+    let none = Machines {}
+    none.take_machines(Provider.OrbStack, "[]\n")
+    assert none.reach == Reach.Ready && none.sites.is_empty() && none.trouble.is_empty()
+    let off = Machines {}
+    off.take_machines(Provider.OrbStack, "OrbStack is not running\n")
+    assert off.reach == Reach.Failed && off.trouble == "OrbStack is not running"
 }
 
 priv fn provider_at(s: str) -> Provider { provider_of(remote_of(s) ?? Remote { via: "", host: "", path: "" }) }
@@ -91,12 +143,16 @@ priv fn provider_at(s: str) -> Provider { provider_of(remote_of(s) ?? Remote { v
 test "each provider describes itself, and an address knows its provider" {
     let keys: Vec<str> = []
     for p in providers() {
-        assert !keys.contains(p.key()) && provider_named(p.key()) == p && !p.name().is_empty() && !p.symbol().is_empty()
+        assert !keys.contains(p.key()) && provider_named(p.key()) == p && !p.name().is_empty() && !p.symbol().is_empty() && !p.about().is_empty()
         assert p.list().is_empty() == (p == Provider.Ssh) && p.tool().is_empty() == (p == Provider.Ssh)
+        // Each says what none means, and a step it shows has a title and words.
+        assert !p.empty().title.is_empty() && !p.empty().text.is_empty()
+        for r in [Reach.SignedOut, Reach.Off, Reach.Down] { let s = p.step(r); assert s.title.is_empty() == s.text.is_empty() && (s.fix.is_empty() == s.act.is_empty()) }
+        assert p.step(Reach.Ready).title.is_empty() && p.step(Reach.Failed).title.is_empty()
         keys.push(p.key())
     }
     assert provider_at("ssh://box/w") == Provider.Ssh && provider_at("ssh://mini.tail1.ts.net") == Provider.Tailscale && provider_at("ssh://sandbox@orb") == Provider.OrbStack && provider_at("boat://bx_1") == Provider.Boat
-    assert Provider.OrbStack.asks() && !Provider.Ssh.asks() && Provider.Boat.login() == "boat login" && Provider.Ssh.login().is_empty()
+    assert Provider.OrbStack.asks() && !Provider.Ssh.asks() && Provider.Boat.login() == "boat login" && Provider.Boat.step(Reach.SignedOut).fix == "boat login" && Provider.Ssh.login().is_empty() && Provider.Ssh.reach("") == Reach.Ready
 }
 
 test "the machines the list shows are asked what they have, and say it as they answer" {
@@ -104,12 +160,10 @@ test "the machines the list shows are asked what they have, and say it as they a
     let s = probe_script("/h", "/bin", m.sites, [0])
     assert s.contains("'ssh' '-T'") && s.contains("'sandbox@orb' 'bash' '-ls' | grep '^final-probe' || printf 'final-probe\\t0\\n'; } &\n") && !s.contains("'box'") && s.ends_with("wait\n")
     assert probe(0).contains("printf 'final-probe\\t0\\t%s\\t'")
-    m.take_probe("final-probe\t0\t1798046851\tclaude grok ")
-    m.take_probe("final-probe\t1")
-    m.take_probe("Welcome to Ubuntu")
-    assert m.sites[0].state == "Claude Code, Grok" && m.sites[1].state == "No answer" && m.sites[0].detail(true) == "OrbStack · Claude Code, Grok"
-    m.take_probe("final-probe\t0\t\t")
-    assert m.sites[0].state == "No agent"
+    assert probe_state("final-probe\t0\t1798046851\tclaude grok ") == .Some((0, "Claude Code, Grok")) && probe_state("final-probe\t1") == .Some((1, "No answer"))
+    assert probe_state("Welcome to Ubuntu") is .None && probe_state("final-probe\t0\t\t") == .Some((0, "No agent · No Final yet"))
+    m.sites[0].state = "Claude Code, Grok"
+    assert m.sites[0].detail(true) == "OrbStack · Claude Code, Grok"
 }
 
 test "an ssh config's hosts and includes" {
