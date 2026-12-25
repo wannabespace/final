@@ -9,6 +9,8 @@ public indirect enum Block: Equatable, Sendable {
     case list(ordered: Bool, start: Int, items: [ListItem])
     case table(header: [String], align: [Align], rows: [[String]])
     case rule
+    /// A paragraph of nothing but pictures (`Block.Image`).
+    case image([Pic])
 }
 
 public struct ListItem: Equatable, Sendable {
@@ -90,7 +92,7 @@ private func parseBlocks(_ lines: [String]) -> [Block] {
     var out: [Block] = []
     var para: [String] = []
     func flush() {
-        if !para.isEmpty { out.append(.paragraph(para.joined(separator: "\n"))); para = [] }
+        if !para.isEmpty { let t = para.joined(separator: "\n"); out.append(picturesOnly(t).map { .image($0) } ?? .paragraph(t)); para = [] }
     }
     var i = 0
     while i < lines.count {

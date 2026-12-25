@@ -138,7 +138,7 @@ struct Composer: View {
             HStack(spacing: 8) {
                 ForEach(draft.images, id: \.self) { path in
                     ZStack(alignment: .topTrailing) {
-                        if let i = UIImage(contentsOfFile: path) { Image(uiImage: i).resizable().scaledToFill().frame(width: 56, height: 56).clipShape(Notched()) }
+                        Picture(ref: PictureRef(path: path), all: draft.images.map { PictureRef(path: $0) }, fill: true).frame(width: 56, height: 56).clipShape(Notched())
                         Button { draft.images.removeAll { $0 == path } } label: { Mark(symbol: "xmark", ink: Ink.fg).frame(width: 20, height: 20).background(Ink.input).clipShape(Notched()) }
                             .buttonStyle(.plain).accessibilityLabel("Remove image")
                     }

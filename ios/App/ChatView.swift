@@ -238,6 +238,10 @@ struct ChatView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
+            // A chat that was only a row starts again at its end once its log is in: a short one
+            // would otherwise keep the offset of the placeholder it replaced.
+            .id(c.whole)
+            .onChange(of: c.whole) { Task { @MainActor in try? await Task.sleep(for: .milliseconds(150)); atEnd = true } }
             #if DEBUG
             .onChange(of: Debug.Inject.shared.count) {
                 let l = Debug.Inject.shared.line
@@ -335,7 +339,13 @@ struct PieceView: View {
     var body: some View {
         switch piece {
         case let .user(i): UserBubble(item: i, project: project).land()
-        case let .reply(i): MarkdownView(text: i.text).padding(.vertical, 2)
+        case let .reply(i):
+            MarkdownView(text: i.text).padding(.vertical, 2)
+                .environment(\.pictureBase, (project.machine, chat.cwd))
+                .environment(\.pictures, PictureSet(refs: namedPictures(i.text).compactMap { p in
+                    let at = pictureAt(p.dest, cwd: chat.cwd)
+                    return at.isEmpty ? nil : PictureRef(machine: project.machine, path: at, alt: p.alt)
+                }))
         case let .thought(i): ThoughtLine(item: i)
         case let .run(items): RunView(items: items, open: open, folds: !(chat.busy && items.last?.id == chat.items.last?.id))
         case let .notice(i): Text(i.text).font(Face.secondary).foregroundStyle(Ink.muted).frame(maxWidth: .infinity, alignment: .center)
@@ -358,7 +368,8 @@ struct UserBubble: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if !item.images.isEmpty {
-                HStack { ForEach(item.images, id: \.self) { RemoteImage(machine: project.machine, path: $0).frame(width: 88, height: 88).clipShape(Notched()) } }
+                let refs = item.images.map { PictureRef(machine: project.machine, path: $0) }
+                HStack { ForEach(refs) { Picture(ref: $0, all: refs, fill: true).frame(width: 88, height: 88).clipShape(Notched()) } }
             }
             if !item.text.isEmpty {
                 Text(item.text).font(Face.reply).foregroundStyle(Ink.fg)
@@ -554,23 +565,3 @@ struct JobsCard: View {
 }
 
 /// An image the server keeps on its machine, fetched once over ssh and cached here.
-struct RemoteImage: View {
-    let machine: Machine
-    let path: String
-    @State private var image: UIImage?
-    var body: some View {
-        ZStack {
-            if let image { Image(uiImage: image).resizable().scaledToFill() } else { DitherBox(level: 0.25, ink: Ink.grain) }
-        }
-        .clipped()
-        .task {
-            if FileManager.default.fileExists(atPath: path), let i = UIImage(contentsOfFile: path) { image = i; return }
-            let cache = Kept.images.appendingPathComponent(SHA256.hash(data: Data((machine.id + path).utf8)).prefix(12).map { String(format: "%02x", $0) }.joined() + ".img")
-            if let i = UIImage(contentsOfFile: cache.path) { image = i; return }
-            guard let out = try? await machine.run(Script.image, [path]), let data = Data(base64Encoded: out.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
-            try? data.write(to: cache)
-            image = UIImage(data: data)
-        }
-        .accessibilityLabel("Image")
-    }
-}

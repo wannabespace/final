@@ -57,6 +57,8 @@ struct BlockView: View {
             Text(inline(text, muted: muted)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         case let .code(lang, text):
             CodeBlock(lang: lang, text: text)
+        case let .image(pics):
+            PictureBlock(pics: pics)
         case let .quote(blocks):
             HStack(alignment: .top, spacing: 12) {
                 Rectangle().fill(Ink.hairlineHover).frame(width: 2)
@@ -99,11 +101,28 @@ struct CodeBlock: View {
                 }
                 .padding(.leading, 12).padding(.trailing, 4).frame(height: 30)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    Text(text).font(Face.code).foregroundStyle(Ink.fg).textSelection(.enabled).fixedSize()
+                    Text(lang == "diff" || lang == "patch" ? CodeBlock.tinted(text) : AttributedString(text)).font(Face.code).foregroundStyle(Ink.fg).textSelection(.enabled).fixedSize()
                         .padding(.horizontal, 12).padding(.bottom, 12)
                 }
             }
         }
+    }
+}
+
+extension CodeBlock {
+    /// A diff fence's lines as the Changes view tints them: what it adds in the done green, what
+    /// it removes in red, its hunk heads quiet.
+    static func tinted(_ text: String) -> AttributedString {
+        var out = AttributedString()
+        let lines = text.components(separatedBy: "\n")
+        for (n, l) in lines.enumerated() {
+            var a = AttributedString(l + (n < lines.count - 1 ? "\n" : ""))
+            if l.hasPrefix("+") && !l.hasPrefix("+++") { a.foregroundColor = Ink.done }
+            else if l.hasPrefix("-") && !l.hasPrefix("---") { a.foregroundColor = Ink.destructive }
+            else if l.hasPrefix("@@") { a.foregroundColor = Ink.muted }
+            out += a
+        }
+        return out
     }
 }
 

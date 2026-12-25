@@ -1,0 +1,126 @@
+import Foundation
+
+/// A picture a reply names (`Pic` in lib/markdown.blood): where its Markdown points and its alt text.
+public struct Pic: Equatable, Sendable, Hashable {
+    public var dest: String
+    public var alt: String
+    public init(dest: String, alt: String = "") { self.dest = dest; self.alt = alt }
+}
+
+/// The pictures of a paragraph that holds nothing but images and the blanks between them, as
+/// lib/markdown.blood makes it an Image block (pictured); nil for any other paragraph.
+public func picturesOnly(_ text: String) -> [Pic]? {
+    guard text.contains("![") else { return nil }
+    let one = #"!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)"#
+    guard let whole = try? NSRegularExpression(pattern: #"^\s*(?:"# + one + #"\s*)+$"#),
+          whole.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil,
+          let each = try? NSRegularExpression(pattern: one) else { return nil }
+    let ns = text as NSString
+    return each.matches(in: text, range: NSRange(location: 0, length: ns.length)).map {
+        Pic(dest: ns.substring(with: $0.range(at: 2)), alt: ns.substring(with: $0.range(at: 1)))
+    }
+}
+
+/// The pictures reply text names as image blocks, quotes' and lists' too (named_pictures).
+public func namedPictures(_ text: String) -> [Pic] {
+    guard text.contains("![") else { return [] }
+    func walk(_ bs: [Block]) -> [Pic] {
+        bs.flatMap { b -> [Pic] in
+            switch b {
+            case let .image(p): return p
+            case let .quote(inner): return walk(inner)
+            case let .list(_, _, items): return items.flatMap { walk($0.blocks) }
+            default: return []
+            }
+        }
+    }
+    return walk(parseMarkdown(text))
+}
+
+/// Whether the app looks for the file a Markdown image's dest names, rather than read it as a
+/// link: a path (absolute, from ~, or from the chat's folder) or a file:// URL; never a web
+/// address or anything else with a scheme (names_file).
+public func namesFile(_ dest: String) -> Bool {
+    let d = dest.trimmingCharacters(in: .whitespaces)
+    if d.isEmpty || d.hasPrefix("#") || d.hasPrefix("//") { return false }
+    if d.hasPrefix("file://") { return true }
+    guard let colon = d.firstIndex(of: ":") else { return true }
+    // A colon after the first slash is part of a path, not a scheme's.
+    return colon > (d.firstIndex(of: "/") ?? d.endIndex)
+}
+
+/// The path on the chat's machine of the file dest names for a chat working in cwd (~ there
+/// as /~, for Script.picture to read), or "" for what names no file (picture_at: the phone's
+/// chats are all another machine's).
+public func pictureAt(_ dest: String, cwd: String) -> String {
+    guard namesFile(dest) else { return "" }
+    var d = dest.trimmingCharacters(in: .whitespaces)
+    if d.hasPrefix("file://") {
+        d = unescapeURL(String(d.dropFirst(7)))
+        if d.hasPrefix("localhost/") { d = String(d.dropFirst(9)) }
+        if !d.hasPrefix("/") { return "" }
+    }
+    if d.hasPrefix("/") { return d }
+    if d == "~" || d.hasPrefix("~/") { return "/" + d }
+    let rest = d.hasPrefix("./") ? String(d.dropFirst(2)) : d
+    return (cwd.hasSuffix("/") ? String(cwd.dropLast()) : cwd) + "/" + rest
+}
+
+/// s with its %XX escapes read back (unescape_url).
+public func unescapeURL(_ s: String) -> String {
+    let b = Array(s.utf8)
+    var out: [UInt8] = []
+    var i = 0
+    func hex(_ c: UInt8) -> UInt8? {
+        switch c {
+        case 48...57: c - 48
+        case 97...102: c - 87
+        case 65...70: c - 55
+        default: nil
+        }
+    }
+    while i < b.count {
+        if b[i] == 37, i + 2 < b.count, let hi = hex(b[i + 1]), let lo = hex(b[i + 2]) { out.append(hi * 16 + lo); i += 3; continue }
+        out.append(b[i]); i += 1
+    }
+    return String(decoding: out, as: UTF8.self)
+}
+
+/// The largest picture shown (PICTURE_MOST).
+public let pictureMost = 33_554_432
+
+/// What Script.picture printed (Fetched).
+public enum Fetched: Equatable, Sendable { case gone, big(Int), bytes(Data), failed(String) }
+
+/// Reads what Script.picture printed; anything else (ssh's own words, a broken copy) is a
+/// failure in its first line's words (read_fetch).
+public func readFetch(_ out: String) -> Fetched {
+    let nl = out.firstIndex(of: "\n") ?? out.endIndex
+    let head = out[..<nl].trimmingCharacters(in: .whitespaces)
+    if head == "gone" { return .gone }
+    if head.hasPrefix("big\t") { return .big(Int(head.dropFirst(4).trimmingCharacters(in: .whitespaces)) ?? 0) }
+    if head == "file" {
+        let body = nl < out.endIndex ? out[out.index(after: nl)...].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        guard let d = Data(base64Encoded: body) else { return .failed("The copy that came was broken.") }
+        return .bytes(d)
+    }
+    let first = out.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").first ?? ""
+    return .failed(first.isEmpty ? "The machine did not answer." : first.trimmingCharacters(in: .whitespaces))
+}
+
+extension Script {
+    /// Prints the file at path $1 (/~/ its home's): gone when there is none, big <bytes> when it
+    /// is over $2 bytes, else file and on the next line its bytes in base64 (PICTURE_SCRIPT in
+    /// pictures.blood, the same text).
+    public static let picture = #"""
+    exec </dev/null 2>/dev/null
+    f=$1
+    case "$f" in "/~/"*) f=$HOME/${f#"/~/"} ;; esac
+    [ -f "$f" ] || { echo gone; exit 0; }
+    n=$(wc -c < "$f" | tr -d ' ')
+    [ "$n" -le "$2" ] || { printf 'big\t%s\n' "$n"; exit 0; }
+    echo file
+    base64 < "$f" | tr -d '\n'
+
+    """#
+}
