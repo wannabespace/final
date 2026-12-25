@@ -255,34 +255,83 @@ private func stripEnd(_ s: String, _ ends: [String]) -> String {
     return out
 }
 
-/// What the end of a reply asks, as the transcript shows it: the reply's Markdown without the
-/// lists its choices are (they become buttons in its place), and the question.
-public struct Asking: Equatable, Sendable {
-    /// The reply's text without the choices' lists, or without the several questions.
-    public var body: String
-    /// One question's choices (none: a question with nothing to pick, which the composer answers).
+/// How a question's card stands (`AskState` in kit/ask.blood): live while the chat waits on it
+/// and its choices take a tap; kept, drawn as live and taking nothing, while the chat waits on it
+/// but cannot be answered yet; settled, its record once the chat went on.
+public enum AskState: Sendable { case live, kept, settled }
+
+/// One question of a card (`AskPage`): its words, its choices, and the one picked.
+public struct AskPage: Equatable, Sendable {
+    public var question: String
     public var choices: [String]
-    /// Several questions, one at a time.
-    public var several: [Asked]
+    public var picked: Int? = nil
 }
 
-/// What reply `text` asks, for a reply the chat waits on (`Chat.asking` on the Mac: the last
-/// turn's final reply, the turn neither failed nor stopped); nil when it asks nothing to pick.
+/// The card a reply ends on (`App.asking` in answers.blood): the reply's Markdown left as prose
+/// above it (without the choices' lists and the question's sentence, which the card says), its
+/// pages, and how it stands.
+public struct Asking: Equatable, Sendable {
+    /// The reply's text without what the card holds.
+    public var prose: String
+    /// One page for one question, one each for several.
+    public var pages: [AskPage]
+    /// The several questions, sent at the last pick as one message (`answersText`); none for one.
+    public var several: [Asked]
+    public var state: AskState = .live
+}
+
+/// What reply `text` asks with answers to pick from, as its card: nil when it asks nothing to pick.
 public func askingOf(_ text: String) -> Asking? {
     let (several, taken) = severalAt(text)
-    if !several.isEmpty { return Asking(body: dropBlocks(text, taken, keep: nil), choices: [], several: several) }
-    let cs = choicesOf(text)
+    if !several.isEmpty { return Asking(prose: dropBlocks(text, taken, keep: nil), pages: several.map { AskPage(question: $0.lead, choices: $0.choices) }, several: several) }
+    let q = questionOf(text), cs = choicesOf(text)
     if cs.isEmpty { return nil }
     let blocks = asksBlocks(ending(text))
     // The list is the last block (under its question line, kept when its items go), or the one
     // before a short question line.
+    var prose = text
     let lead = blocks[blocks.count - 1].components(separatedBy: "\n")[0]
-    if choices(blocks[blocks.count - 1]) == cs { return Asking(body: dropBlocks(text, 1, keep: listItem(lead) ? nil : lead), choices: cs, several: []) }
-    if blocks.count >= 2, choices(blocks[blocks.count - 2]) == cs {
-        let q = blocks[blocks.count - 1]
-        return Asking(body: dropBlocks(text, 2, keep: nil) + "\n\n" + q, choices: cs, several: [])
+    if choices(blocks[blocks.count - 1]) == cs { prose = dropBlocks(text, 1, keep: listItem(lead) ? nil : lead) }
+    else if blocks.count >= 2, choices(blocks[blocks.count - 2]) == cs { prose = dropBlocks(text, 2, keep: nil) + "\n\n" + blocks[blocks.count - 1] }
+    return Asking(prose: proseWithout(prose, q), pages: [AskPage(question: q, choices: cs)], several: [])
+}
+
+/// `text` with its last paragraph losing the question `q` it ends on (`App.asking`'s use of
+/// `without_question`), that paragraph gone when nothing else is left of it.
+private func proseWithout(_ text: String, _ q: String) -> String {
+    var lines = text.components(separatedBy: "\n")
+    while let l = lines.last, l.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
+    var from = lines.count
+    while from > 0, !lines[from - 1].trimmingCharacters(in: .whitespaces).isEmpty { from -= 1 }
+    let last = lines[from...].joined(separator: "\n")
+    guard case .paragraph? = parseMarkdown(last).last, parseMarkdown(last).count == 1 else { return text }
+    var head = Array(lines[..<from])
+    if let p = withoutQuestion(last, q) { return (head + [p]).joined(separator: "\n") }
+    while let l = head.last, l.trimmingCharacters(in: .whitespaces).isEmpty { head.removeLast() }
+    return head.joined(separator: "\n")
+}
+
+/// Paragraph `p` (its Markdown) without the question `q` it ends on, as the card's head says it
+/// (`without_question` in answers.blood): nil when nothing is left of it; as it is when it does not
+/// end on those words. A mark the question opened inside the paragraph goes with it.
+public func withoutQuestion(_ p: String, _ q: String) -> String? {
+    let t = p.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else { return t }
+    var at = t.endIndex
+    var found: String.Index?
+    // The shortest end of it that reads as the question, its marks aside.
+    while at > t.startIndex {
+        at = t.index(before: at)
+        let u = stripEnd(unmark(String(t[at...])), closing)
+        if u == q { found = at; break }
+        if u.count > q.count + 2 { break }
     }
-    return Asking(body: text, choices: cs, several: [])
+    guard let cut = found else { return t }
+    var head = String(t[..<cut]).trimmingCharacters(in: .whitespacesAndNewlines)
+    for m in ["**", "__", "`", "*", "_"] where head.hasSuffix(m) && head.components(separatedBy: m).count % 2 == 0 {
+        head = String(head.dropLast(m.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return head.isEmpty ? nil : head
 }
 
 /// `text` without its last `n` blocks (as `asksBlocks` reads them), `keep` put back in their place.
@@ -322,24 +371,34 @@ extension Chat {
         guard !busy, whole, !asksAs.isEmpty, let it = finalReply else { return nil }
         return askingOf(it.text).map { (it.id, $0) }
     }
-}
 
-/// The choice of a question the person's next message answered with, word for word (`chosen_of`).
-public func chosenOf(_ reply: String, said: String) -> Int? {
-    if said.utf8.count > choiceMax * 4 || questionOf(reply).isEmpty { return nil }
-    let s = said.trimmingCharacters(in: .whitespacesAndNewlines)
-    return choicesOf(reply).firstIndex(of: s)
-}
+    /// Whether item `i` is the reply its turn ends on (`final_reply` in view/transcript.blood): no
+    /// command nor other reply after it in its turn.
+    func endsTurn(_ i: Int) -> Bool {
+        var k = i + 1
+        while k < items.count && items[k].kind != .user && items[k].kind != .wake {
+            if items[k].kind == .tool || (items[k].kind == .assistant && !items[k].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { return false }
+            k += 1
+        }
+        return true
+    }
 
-/// A question the person answered, read back from the transcript, never kept: the choices it
-/// offered and which of them was picked.
-public struct Answered: Equatable, Sendable {
-    public var choices: [String]
-    public var pick: Int
-    public init(choices: [String], pick: Int) { self.choices = choices; self.pick = pick }
-}
+    /// The card reply `i` ends on (`App.asking` in answers.blood), for a turn's final reply that
+    /// asks with answers to pick from: live while the chat waits on it (`asking`), kept while it
+    /// waits and cannot be answered yet, settled once the chat went on, with what the person's
+    /// next message picked (`chosen`, `picksOf`), read from the transcript and never kept.
+    public func card(_ i: Int) -> Asking? {
+        guard i >= 0, i < items.count, items[i].kind == .assistant, !(busy && i == items.count - 1), endsTurn(i), var a = askingOf(items[i].text) else { return nil }
+        var k = i + 1
+        while k < items.count && items[k].kind != .user { k += 1 }
+        let waits = k >= items.count && !asksAs.isEmpty
+        a.state = asking?.id == items[i].id ? .live : waits ? .kept : .settled
+        guard a.state == .settled else { return a }
+        if a.several.isEmpty { a.pages[0].picked = chosen(i) }
+        else if k < items.count { for (g, n) in picksOf(a.several, items[k].text).enumerated() { a.pages[g].picked = n } }
+        return a
+    }
 
-extension Chat {
     /// The choice of item `i`'s question that the person's next message answered with, word for
     /// word (`chosen_of` in answers.blood): none when another reply came between.
     public func chosen(_ i: Int) -> Int? {
@@ -352,32 +411,11 @@ extension Chat {
         guard k < items.count else { return nil }
         return chosenOf(items[i].text, said: items[k].text)
     }
-
-    /// What reply `i`'s questions were answered with (`chosen_parts` in answers.blood): its one
-    /// question's pick, or one for each of several, parsed back from the one message that
-    /// answered them all (`picksOf`); none when it was not answered with its choices.
-    public func answered(_ i: Int) -> [Answered] {
-        guard i >= 0, i < items.count, items[i].kind == .assistant else { return [] }
-        let text = items[i].text
-        if let n = chosen(i) { return [Answered(choices: choicesOf(text), pick: n)] }
-        let qs = questionsOf(text)
-        guard qs.count >= 2 else { return [] }
-        var k = i + 1
-        while k < items.count && items[k].kind != .user { k += 1 }
-        guard k < items.count else { return [] }
-        let picks = picksOf(qs, items[k].text)
-        guard picks.count == qs.count else { return [] }
-        return zip(qs, picks).map { Answered(choices: $0.choices, pick: $1) }
-    }
 }
 
-/// The item of a list that was picked, when the list is a question's choices (its items read as
-/// `choicesOf` reads them): the one the transcript draws with a check in place of its marker.
-public func tick(_ items: [ListItem], _ answered: [Answered]) -> Int? {
-    guard !answered.isEmpty else { return nil }
-    let said = items.map { item -> String in
-        guard case let .paragraph(t)? = item.blocks.first else { return "" }
-        return unmark(t).trimmingCharacters(in: .whitespaces)
-    }
-    return answered.first { $0.choices == said && $0.pick < said.count }?.pick
+/// The choice of a question the person's next message answered with, word for word (`chosen_of`).
+public func chosenOf(_ reply: String, said: String) -> Int? {
+    if said.utf8.count > choiceMax * 4 || questionOf(reply).isEmpty { return nil }
+    let s = said.trimmingCharacters(in: .whitespacesAndNewlines)
+    return choicesOf(reply).firstIndex(of: s)
 }

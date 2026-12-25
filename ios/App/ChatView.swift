@@ -5,7 +5,8 @@ import CryptoKit
 /// One piece of the transcript as the screen shows it.
 enum Piece: Identifiable {
     case user(Item)
-    case reply(Item)
+    /// A reply, with the card it ends on when it asks with answers to pick from (`Chat.card`).
+    case reply(Item, Asking?)
     /// Part `n` of a long reply, laid out on its own (`replyParts`).
     case part(Item, Int, String)
     case thought(Item)
@@ -17,7 +18,7 @@ enum Piece: Identifiable {
 
     var id: String {
         switch self {
-        case let .user(i), let .reply(i), let .thought(i), let .notice(i), let .error(i), let .wake(i): "\(i.id)"
+        case let .user(i), let .reply(i, _), let .thought(i), let .notice(i), let .error(i), let .wake(i): "\(i.id)"
         case let .part(i, n, _): "\(i.id).\(n)"
         case let .run(items): "run\(items[0].id)"
         case let .footer(turn, _, _, _): "foot\(turn)"
@@ -38,7 +39,7 @@ func pieces(_ chat: Chat) -> [Piece] {
         if open && (!reply.isEmpty || !worked.isEmpty) { out.append(.footer(turn: turn, reply: reply, worked: worked, commits: worked.isEmpty ? [] : turnCommits(tools))) }
         reply = ""; open = false; worked = ""; tools = []
     }
-    for it in chat.items {
+    for (n, it) in chat.items.enumerated() {
         switch it.kind {
         case .tool:
             run.append(it); tools.append(it)
@@ -53,8 +54,9 @@ func pieces(_ chat: Chat) -> [Piece] {
         case .user: foot(); turn += 1; open = true; out.append(.user(it))
         case .assistant:
             reply = it.text
-            let parts = replyParts(it.text)
-            if parts.count > 1 && chat.asking?.id != it.id { for (n, p) in parts.enumerated() { out.append(.part(it, n, p)) } } else { out.append(.reply(it)) }
+            // A reply that ends on a card is laid out whole, its card after its prose.
+            let card = chat.card(n), parts = replyParts(it.text)
+            if parts.count > 1 && card == nil { for (n, p) in parts.enumerated() { out.append(.part(it, n, p)) } } else { out.append(.reply(it, card)) }
         case .thinking: out.append(.thought(it))
         case .notice where it.text.hasPrefix("Worked for"): worked = it.text
         case .notice: out.append(.notice(it))
@@ -80,6 +82,8 @@ struct ChatView: View {
     @State private var anchor: String?
     /// Bumped when a bot's fresh start puts its hand-over in the draft, so the composer reads it.
     @State private var handed = 0
+    /// Bumped when a question's card asks for the person's own words, so the composer takes the keyboard.
+    @State private var typing = 0
     /// Its worktree was removed (asked of the machine as it opens: `Script.goneAll`).
     @State private var gone = false
     @Namespace private var space
@@ -222,6 +226,7 @@ struct ChatView: View {
         case let .again(text): toDraft(text, quoted: false)
         case let .quote(text): toDraft(text, quoted: true)
         case let .select(text): sheet = .select(text)
+        case .type: typing += 1
         }
     }
 
@@ -340,6 +345,8 @@ struct ChatView: View {
             .onChange(of: c.earlier) { if let a = anchor { reader.scrollTo(a, anchor: .top); anchor = nil } }
             .onChange(of: c.items.count) { if atEnd { withAnimation(Motion.room) { reader.scrollTo("end", anchor: .bottom) } } }
             .onChange(of: c.items.last?.text.count) { if atEnd { reader.scrollTo("end", anchor: .bottom) } }
+            // A turn's end draws its foot and the card its reply ends on, after its last words.
+            .onChange(of: c.busy) { if atEnd { reader.scrollTo("end", anchor: .bottom) } }
             .overlay(alignment: .bottomTrailing) {
                 if !atEnd {
                     Button { withAnimation(Motion.room) { reader.scrollTo("end", anchor: .bottom) } } label: {
@@ -361,7 +368,7 @@ struct ChatView: View {
                         GoneCard(folder: (c.home as NSString).lastPathComponent) { carry(c.handoff(pathThere: c.cwd), in: c.home) }
                             .padding(.horizontal, 12)
                     }
-                    Composer(project: project, id: id, sheet: $sheet, command: command, gone: gone && !c.busy)
+                    Composer(project: project, id: id, sheet: $sheet, command: command, gone: gone && !c.busy, typing: typing)
                         .id(handed)
                         .matchedGeometryEffect(id: "composer", in: space)
                 }
@@ -444,9 +451,12 @@ struct PieceView: View {
     var body: some View {
         switch piece {
         case let .user(i): UserBubble(item: i, project: project, again: { say(.again($0)) }).land()
-        case let .reply(i):
-            if let a = chat.asking, a.id == i.id {
-                AskView(ask: a.ask) { project.send(chat.id, text: $0) }
+        case let .reply(i, card):
+            if let card {
+                VStack(alignment: .leading, spacing: 12) {
+                    if !card.prose.isEmpty { reply(i, card.prose) }
+                    AskCard(ask: card, send: { project.send(chat.id, text: $0) }, other: { say(.type) })
+                }
             } else {
                 reply(i)
             }
@@ -467,7 +477,7 @@ struct PieceView: View {
 
     /// A reply: its Markdown with what it names linked; held, Copy, Quote and Select Text….
     private func reply(_ i: Item, _ part: String? = nil) -> some View {
-        MarkdownView(text: linkReply(part ?? i.text), answered: chat.items.firstIndex { $0.id == i.id }.map { chat.answered($0) } ?? []).padding(.vertical, 2)
+        MarkdownView(text: linkReply(part ?? i.text)).padding(.vertical, 2)
             .contentShape(Rectangle())
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = i.text }
@@ -490,6 +500,8 @@ enum Said {
     case quote(String)
     /// A reply to select part of, to quote.
     case select(String)
+    /// The person's own words: the keyboard to the composer (a card's foot).
+    case type
 }
 
 /// What the person sent: a bubble at the right, its images above it, held to make a context menu.
@@ -739,89 +751,6 @@ struct JobsCard: View {
                     }
                     .padding(.horizontal, 12).frame(minHeight: 44)
                 }
-            }
-        }
-    }
-}
-
-/// A reply that ends asking the person to pick (lib/asks.blood): its words, then its choices as
-/// buttons where its list was, a tap sending that answer. Several questions show one at a time,
-/// sliding sideways as each is picked, and go as one message after the last.
-struct AskView: View {
-    var ask: Asking
-    var send: (String) -> Void
-    @State private var step = 0
-    @State private var picks: [String] = []
-    @State private var forward = true
-    @Environment(\.accessibilityReduceMotion) private var still
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !ask.body.isEmpty { MarkdownView(text: linkReply(ask.body)).padding(.vertical, 2) }
-            if ask.several.isEmpty {
-                options(ask.choices) { send($0) }
-            } else {
-                let q = ask.several[min(step, ask.several.count - 1)]
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(q.lead).font(Face.reply).foregroundStyle(Ink.fg).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Text("\(step + 1) of \(ask.several.count)").font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted)
-                    }
-                    options(q.choices, picked: step < picks.count ? picks[step] : "") { take($0) }
-                    if step > 0 {
-                        Button { forward = false; withAnimation(still ? nil : Motion.room) { step -= 1 } } label: {
-                            Label("Previous Question", systemImage: "chevron.left").font(Face.secondary)
-                        }
-                        .buttonStyle(.plain).foregroundStyle(Ink.muted).frame(minHeight: 32)
-                    }
-                }
-                .id(step)
-                .transition(still ? .opacity : .push(from: forward ? .trailing : .leading))
-                .clipped()
-            }
-        }
-        #if DEBUG
-        // `askpick <choice>`: a tap on that choice.
-        .onChange(of: Debug.Inject.shared.count) {
-            let l = Debug.Inject.shared.line
-            guard l.hasPrefix("askpick ") else { return }
-            let c = String(l.dropFirst(8))
-            if ask.several.isEmpty { send(c) } else { take(c) }
-        }
-        #endif
-    }
-
-    private func take(_ c: String) {
-        if picks.count < ask.several.count { picks = Array(repeating: "", count: ask.several.count) }
-        picks[step] = c
-        if step + 1 < ask.several.count {
-            forward = true
-            withAnimation(still ? nil : Motion.room) { step += 1 }
-        } else {
-            send(answersText(ask.several, picks))
-        }
-    }
-
-    /// The choices as rows that look like what they are: buttons, each sending its words.
-    private func options(_ cs: [String], picked: String = "", tap: @escaping (String) -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(cs, id: \.self) { c in
-                Button { tap(c) } label: {
-                    HStack(spacing: 10) {
-                        Text(c).font(Face.reply).foregroundStyle(Ink.fg).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Image(systemName: c == picked ? "checkmark" : "arrow.up").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.muted)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .background(Notched().fill(Ink.input))
-                    .overlay(Notched().strokeBorder(c == picked ? Ink.fg : Ink.hairlineHover, lineWidth: CELL))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PressDown())
-                .accessibilityLabel(c)
-                .accessibilityHint(ask.several.isEmpty || step + 1 == ask.several.count ? "Sends this as your answer" : "Picks this and shows the next question")
             }
         }
     }

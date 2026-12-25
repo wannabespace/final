@@ -137,24 +137,50 @@ import Testing
     #expect(picksOf(qs, "1. Which database should I use: MySQL\n2. How should users sign in: Sessions").isEmpty)
 }
 
+// answers.blood's `App.asking` (view/view_tests.blood's asking cases): what goes in the card and
+// what stays as prose above it, the question's sentence never in both.
 @Test func whatTheTranscriptShowsOfAQuestion() {
     let a = askingOf("I looked at both.\n\nWhich approach do you prefer?\n\n1. Rewrite the module\n2. Patch it")!
-    #expect(a.body == "I looked at both.\n\nWhich approach do you prefer?" && a.choices == ["Rewrite the module", "Patch it"])
+    #expect(a.prose == "I looked at both." && a.pages == [AskPage(question: "Which approach do you prefer?", choices: ["Rewrite the module", "Patch it"])])
     let b = askingOf("Three ways:\n\n- Cache\n- Batch\n\nWhich one should I take?")!
-    #expect(b.body == "Three ways:\n\nWhich one should I take?" && b.choices == ["Cache", "Batch"])
+    #expect(b.prose == "Three ways:" && b.pages[0].question == "Which one should I take?" && b.pages[0].choices == ["Cache", "Batch"])
     let c = askingOf("Done. Which database should I use: SQLite or Postgres?")!
-    #expect(c.body == "Done. Which database should I use: SQLite or Postgres?" && c.choices == ["SQLite", "Postgres"])
+    #expect(c.prose == "Done." && c.pages == [AskPage(question: "Which database should I use: SQLite or Postgres?", choices: ["SQLite", "Postgres"])])
     let d = askingOf("Two things.\n\nWhich database?\n\n1. SQLite\n2. Postgres\n\nHow should users sign in?\n\n1. Sessions\n2. JWT")!
-    #expect(d.body == "Two things." && d.several.count == 2)
+    #expect(d.prose == "Two things." && d.several.count == 2 && d.pages.map(\.question) == ["Which database?", "How should users sign in?"])
     #expect(askingOf("Should I proceed?") == nil && askingOf("Done.") == nil)
     #expect(chosenOf("Which one?\n\n1. A thing\n2. B thing", said: "B thing") == 1)
+    // The Mac's samples: a list after its question, before it, "A or B?", several.
+    let only = askingOf("Which approach do you prefer?\n\n1. Add the index\n2. Cache the result")!
+    #expect(only.prose == "" && only.pages[0].question == "Which approach do you prefer?" && only.pages[0].choices == ["Add the index", "Cache the result"])
+    let after = askingOf("The query scans the table.\n\n1. Add the index\n2. Cache the result\n\nWhich do you prefer?")!
+    #expect(after.prose == "The query scans the table." && after.pages[0].question == "Which do you prefer?")
+    let either = askingOf("The schema is ready. Which should I target: SQLite or Postgres?")!
+    #expect(either.prose == "The schema is ready." && either.pages[0].choices == ["SQLite", "Postgres"])
+    let steps = askingOf("Two things.\n\nWhich database should I use?\n\n1. SQLite\n2. Postgres\n\nHow should users sign in?\n\n1. Sessions\n2. JWT\n3. A magic link by email, which needs a mail provider set up first, and a domain")!
+    #expect(steps.prose == "Two things." && steps.pages.count == 2 && steps.pages[1].choices.count == 3)
+    // A question line over its list stays out of the prose; a bold one too.
+    #expect(askingOf("How should I name it?\n- **final-ui**\n- **ui-kit**")!.prose == "")
+    #expect(askingOf("The migration is ready. **Shall I run it now or later?**\n\n1. Now\n2. Later")!.prose == "The migration is ready.")
+}
+
+// answers.blood's `without_question`: a paragraph loses the question it ends on.
+@Test func aParagraphLosesTheQuestionItEndsOn() {
+    #expect(withoutQuestion("I looked at both. Which one?", "Which one?") == "I looked at both.")
+    #expect(withoutQuestion("Which one?", "Which one?") == nil)
+    #expect(withoutQuestion("The migration is ready. **Shall I run it against staging?**", "Shall I run it against staging?") == "The migration is ready.")
+    #expect(withoutQuestion("**Done.** **Shall I?**", "Shall I?") == "**Done.**")
+    #expect(withoutQuestion("The config has `strict: false`. Is that intentional?", "Is that intentional?") == "The config has `strict: false`.")
+    #expect(withoutQuestion("Two lines here.\nShould I go on?", "Should I go on?") == "Two lines here.")
+    // Words it does not end on leave it as it is (a question cut at its length, another).
+    #expect(withoutQuestion("Done. Should I go on?", "Should I stop?") == "Done. Should I go on?")
 }
 
 @Test func whetherAChatAsksIsReadAsItsTurnEndsAndFromItsRow() {
     let reply = #"{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?\n\n1. A thing\n2. B thing"}]}}"#
     var c = Chat(id: "a", cwd: "/w")
     for line in [records("user", ["go"]), "claude\t" + reply, "claude\t" + #"{"type":"result","duration_ms":1000}"#] { c.apply(record: line) }
-    #expect(c.asksAs == "Which one?" && c.asking?.ask.choices == ["A thing", "B thing"])
+    #expect(c.asksAs == "Which one?" && c.asking?.ask.pages[0].choices == ["A thing", "B thing"])
     c.apply(record: records("user", ["B thing"]))
     #expect(c.asksAs == "" && c.asking == nil)
     // A row that says the chat asks nothing is the one reading: no choices drawn from the text.
@@ -163,32 +189,40 @@ import Testing
     #expect(d.asksAs == "" && d.asking == nil)
 }
 
-// answers.blood's `chosen_of` and `chosen_parts` (view/view_tests.blood's answered-question cases):
-// an answered question keeps its mark, read from the transcript.
+// answers.blood's `App.asking` and `chosen_of` (view/view_tests.blood's answered-question cases):
+// a card is live while the chat waits on it, then its record, its pick read from the transcript.
 @Test func anAnsweredQuestionIsReadBackFromTheTranscript() {
-    func chat(_ reply: String, _ said: String?) -> Chat {
+    func chat(_ reply: String, _ said: String?, then: String? = nil) -> Chat {
         var c = Chat(id: "c", cwd: "/w")
         let r = #"{"type":"assistant","message":{"content":[{"type":"text","text":"# + "\(jsonString(reply))" + #"}]}}"#
         for line in [records("user", ["go"]), "claude\t" + r, "claude\t" + #"{"type":"result","duration_ms":1000}"#] { c.apply(record: line) }
         if let said { c.apply(record: records("user", [said])) }
+        if let then {
+            let t = #"{"type":"assistant","message":{"content":[{"type":"text","text":"# + "\(jsonString(then))" + #"}]}}"#
+            for line in ["claude\t" + t, "claude\t" + #"{"type":"result","duration_ms":1000}"#] { c.apply(record: line) }
+        }
         return c
     }
     let one = "Which approach do you prefer?\n\n1. Add the index\n2. Cache the **result**"
-    let c = chat(one, "Cache the result")
-    #expect(c.chosen(1) == 1 && c.answered(1) == [Answered(choices: ["Add the index", "Cache the result"], pick: 1)])
-    // The reply's own list is the one ticked, its item read as the choice is.
-    let blocks = parseMarkdown(one)
-    guard case let .list(_, _, items) = blocks.last! else { Issue.record("no list"); return }
-    #expect(tick(items, c.answered(1)) == 1)
-    // Words of the person's own are no pick; nor is anything before the next message.
-    #expect(chat(one, "Neither, do both").answered(1).isEmpty && chat(one, nil).answered(1).isEmpty)
+    let waiting = chat(one, nil)
+    #expect(waiting.card(1)?.state == .live && waiting.card(1)?.pages[0].picked == nil)
+    let c = chat(one, "Cache the result", then: "Cached.")
+    #expect(c.chosen(1) == 1)
+    let settled = c.card(1)!
+    #expect(settled.state == .settled && settled.pages == [AskPage(question: "Which approach do you prefer?", choices: ["Add the index", "Cache the result"], picked: 1)])
+    // The reply after it asks nothing: no card there.
+    #expect(c.card(3) == nil)
+    // Words of the person's own are no pick: the record has none checked.
+    #expect(chat(one, "Neither, do both").card(1)?.pages[0].picked == nil && chat(one, "Neither, do both").card(1)?.state == .settled)
     // Several questions answered as one message, each with its pick.
     let two = "Two things.\n\nWhich database should I use?\n\n1. SQLite\n2. Postgres\n\nHow should users sign in?\n\n1. Sessions\n2. JWT"
     let qs = questionsOf(two)
     let s = chat(two, answersText(qs, ["Postgres", "Sessions"]))
-    #expect(s.answered(1) == [Answered(choices: ["SQLite", "Postgres"], pick: 1), Answered(choices: ["Sessions", "JWT"], pick: 0)])
-    let lists = parseMarkdown(two).compactMap { b -> [ListItem]? in if case let .list(_, _, i) = b { return i }; return nil }
-    #expect(lists.map { tick($0, s.answered(1)) } == [1, 0])
-    // A list that is not one of its questions is never ticked.
-    #expect(tick(lists[0], [Answered(choices: ["Sessions", "JWT"], pick: 0)]) == nil)
+    #expect(s.card(1)?.state == .settled && s.card(1)?.pages.map(\.picked) == [1, 0])
+    #expect(chat(two, nil).card(1)?.state == .live)
+    // A reply that is not its turn's last, and one still streaming, have no card.
+    var w = chat(one, nil)
+    w.apply(record: records("user", ["go on"]))
+    w.apply(record: "claude\t" + #"{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?\n\n1. A\n2. B"}]}}"#)
+    #expect(w.busy && w.card(w.items.count - 1) == nil)
 }

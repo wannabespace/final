@@ -15,6 +15,8 @@ struct Composer: View {
     var command: (SlashRow) -> Void = { _ in }
     /// Its folder is gone: nothing is sent there, the draft stays for Continue.
     var gone = false
+    /// Bumped when a question's card asks for the person's own words: the field takes the keyboard.
+    var typing = 0
     @Environment(AppModel.self) private var model
     @State private var draft = Kept.Draft()
     @State private var loaded = false
@@ -129,6 +131,7 @@ struct Composer: View {
             act()
         }
         .onChange(of: draft) { _, d in Kept.setDraft(key, d) }
+        .onChange(of: typing) { focused = true }
         #if DEBUG
         // As the Mac's inject lines: `draft <text>` (a backslash-n a new line), `slashtake <name>`
         // (a row of the / list, as a tap), `recall up|down` (a keyboard's Up and Down).
