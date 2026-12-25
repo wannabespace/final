@@ -15,6 +15,8 @@ enum Route: Hashable {
 /// that machine's server), and being away (notifications, the badge).
 @MainActor @Observable
 final class AppModel {
+    /// The one model: the scene's, and the background check's when iOS starts the app for one.
+    static let shared = AppModel()
     var kept: [Kept.Machine] = Kept.machines
     var machines: [String: Machine] = [:]
     var projects: [String: Project] = [:]
@@ -163,20 +165,47 @@ final class AppModel {
     private func finished(_ chat: Chat, in p: Project) {
         UNUserNotificationCenter.current().setBadgeCount(unread)
         if active && projects.values.contains(where: { $0.machine.id == p.machine.id && $0.watching == chat.id }) { return }
-        // By the folder it started in, so the link of its folder and the machine's every-chat
-        // link ring once for the same turn.
-        let place = p.machine.remote.at(chat.home)
+        ring(chat, in: p)
+    }
+
+    /// The banner for a turn that ended in chat `chat`: by the folder it started in, and once
+    /// for that turn whichever link heard of it (the folder's, the machine's every-chat one, or a
+    /// background check), so none rings twice. A chat that ends asking says its question.
+    private func ring(_ chat: Chat, in p: Project) {
         // As on the Mac: none for a chat another chat started, or one whose own chats still work.
         if !chat.parent.isEmpty || p.chats.contains(where: { $0.parent == chat.id && $0.busy }) { return }
+        let place = p.machine.remote.at(chat.home)
+        let id = "\(place)#\(chat.id)#\(chat.meter.turns)"
+        guard !Rung.has(id) else { return }
+        Rung.add(id)
         let n = UNMutableNotificationContent()
         n.title = chat.title
-        n.body = chat.ended
-        n.subtitle = (chat.home as NSString).lastPathComponent
+        let asks = chat.asking.map { _ in questionOf(chat.items.last { $0.kind == .assistant }?.text ?? "") } ?? ""
+        n.body = asks.isEmpty ? chat.ended : asks
+        n.subtitle = (asks.isEmpty ? "" : "Needs you · ") + (chat.home as NSString).lastPathComponent
         n.sound = .default
         n.threadIdentifier = place
         n.userInfo = ["project": place, "chat": chat.id]
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "\(place)#\(chat.id)#\(chat.meter.turns)", content: n, trigger: nil))
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: n, trigger: nil)) { e in
+            Task { @MainActor in Background.log(e.map { "ring refused \(id): \($0.localizedDescription)" } ?? "rang \(id)") }
+        }
     }
+
+    /// What a background check does (`BGAppRefreshTask`, as often as iOS grants one): every
+    /// machine kept is linked again, and once its rows are in (or `within` runs out), each chat
+    /// that ended unseen and has not rung yet rings, and the badge counts them.
+    func catchUp(within: Duration = .seconds(25)) async {
+        linkEverywhere()
+        for p in everywhere.values where p.state != .joined { p.retry() }
+        let until = ContinuousClock.now + within
+        while ContinuousClock.now < until, everywhere.values.contains(where: { !$0.found && !isFailed($0.state) }) {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        for p in everywhere.values { for c in p.chats where c.unread && !c.archived && !c.busy { ring(c, in: p) } }
+        try? await UNUserNotificationCenter.current().setBadgeCount(unread)
+    }
+
+    private func isFailed(_ s: LinkState) -> Bool { if case .failed = s { return true }; return false }
 
     /// Back in front: links that gave up for a while try again at once.
     func resume() {
@@ -218,5 +247,17 @@ final class AppModel {
         var routes: [Route] = [.machine(r.machine.address), .project(address)]
         if let chat { routes.append(.chat(address, chat)) }
         path = routes
+    }
+}
+
+/// The banners already rung, by "<place>#<chat>#<turns>", kept across launches (the newest
+/// `most`), so a turn rings once whichever way the app heard of it.
+enum Rung {
+    static let most = 400
+    static func has(_ id: String) -> Bool { (UserDefaults.standard.stringArray(forKey: "rung") ?? []).contains(id) }
+    static func add(_ id: String) {
+        var all = UserDefaults.standard.stringArray(forKey: "rung") ?? []
+        all.append(id)
+        UserDefaults.standard.set(Array(all.suffix(most)), forKey: "rung")
     }
 }

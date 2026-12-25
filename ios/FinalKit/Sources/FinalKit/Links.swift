@@ -1,5 +1,31 @@
 import Foundation
 
+/// A long reply cut at blank lines outside its code fences into parts of at most `most`
+/// paragraphs, so a transcript lays each out on its own; one part when it is short. Joined with a
+/// blank line they are the reply again.
+public func replyParts(_ text: String, most: Int = 12) -> [String] {
+    var parts: [String] = [], cur: [String] = []
+    var fenced = false, blocks = 0, blank = false
+    for line in text.components(separatedBy: "\n") {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        let fence = t.hasPrefix("```") || t.hasPrefix("~~~")
+        if !fenced && t.isEmpty { blank = true; cur.append(line); continue }
+        if blank && !fenced {
+            blocks += 1
+            if blocks >= most {
+                while let l = cur.last, l.trimmingCharacters(in: .whitespaces).isEmpty { cur.removeLast() }
+                parts.append(cur.joined(separator: "\n")); cur = []; blocks = 0
+            }
+        }
+        blank = false
+        if fence { fenced.toggle() }
+        cur.append(line)
+    }
+    while let l = cur.last, l.trimmingCharacters(in: .whitespaces).isEmpty { cur.removeLast() }
+    if !cur.isEmpty || parts.isEmpty { parts.append(cur.joined(separator: "\n")) }
+    return parts
+}
+
 // What a reply names that the transcript links, as the Mac reads it: paths (lib/paths.blood),
 // pull requests (lib/pr_link.blood) and the commits a turn's commands made (lib/commits.blood).
 

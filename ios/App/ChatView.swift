@@ -6,6 +6,8 @@ import CryptoKit
 enum Piece: Identifiable {
     case user(Item)
     case reply(Item)
+    /// Part `n` of a long reply, laid out on its own (`replyParts`).
+    case part(Item, Int, String)
     case thought(Item)
     case run([Item])
     case notice(Item)
@@ -16,6 +18,7 @@ enum Piece: Identifiable {
     var id: String {
         switch self {
         case let .user(i), let .reply(i), let .thought(i), let .notice(i), let .error(i), let .wake(i): "\(i.id)"
+        case let .part(i, n, _): "\(i.id).\(n)"
         case let .run(items): "run\(items[0].id)"
         case let .footer(turn, _, _, _): "foot\(turn)"
         }
@@ -49,7 +52,10 @@ func pieces(_ chat: Chat) -> [Piece] {
         flushRun()
         switch it.kind {
         case .user: foot(); turn += 1; open = true; out.append(.user(it))
-        case .assistant: reply = it.text; out.append(.reply(it))
+        case .assistant:
+            reply = it.text
+            let parts = replyParts(it.text)
+            if parts.count > 1 && chat.asking?.id != it.id { for (n, p) in parts.enumerated() { out.append(.part(it, n, p)) } } else { out.append(.reply(it)) }
         case .thinking: out.append(.thought(it))
         case .notice where it.text.hasPrefix("Worked for"): worked = it.text
         case .notice: out.append(.notice(it))
@@ -75,6 +81,8 @@ struct ChatView: View {
     @State private var anchor: String?
     /// Bumped when a bot's fresh start puts its hand-over in the draft, so the composer reads it.
     @State private var handed = 0
+    /// Its worktree was removed (asked of the machine as it opens: `Script.gone`).
+    @State private var gone = false
     @Namespace private var space
 
     enum Sheet: Identifiable {
@@ -93,6 +101,15 @@ struct ChatView: View {
         Group {
             if let c, !c.blank {
                 transcript(c)
+            } else if c == nil && !project.ready && !project.isNew(id) {
+                // A chat of the server's opened before its rows came (a banner tapped as the app
+                // starts): it says it is coming, not that it is new.
+                VStack(spacing: 18) {
+                    Pending(text: "Opening chat").frame(maxWidth: .infinity).padding(.top, 120)
+                    LinkNote(state: project.state, machine: project.machine) { project.retry() }
+                    Spacer()
+                }
+                .padding(.horizontal, Space.column)
             } else {
                 EmptyChat(project: project, id: id, sheet: $sheet, space: space, command: command)
             }
@@ -171,10 +188,12 @@ struct ChatView: View {
     @State private var tapped: (String, Int)?
 
     /// Continue in a New Chat: a new chat in this one's place, its draft the hand-over.
-    private func carry(_ text: String) {
+    private func carry(_ text: String, in place: String? = nil) {
         sheet = nil
         let new = project.newID()
         Kept.setDraft(project.address + "#" + new, Kept.Draft(text: text))
+        // The folder itself, when the worktree it was in is gone.
+        if let place { model.places[project.address + "#" + new] = place }
         model.path.removeLast()
         model.path.append(.chat(project.address, new))
     }
@@ -212,7 +231,7 @@ struct ChatView: View {
         guard let c = chat else { if r.name == "new" || r.name == "bot" { open(r.name) }; return }
         switch r.name {
         case "new", "bot": open(r.name)
-        case "continue": carry(c.handoff(pathThere: c.cwd))
+        case "continue": carry(c.handoff(pathThere: c.cwd), in: gone ? c.home : nil)
         case "fresh" where !c.busy: startFresh(c.freshHandoff(pathThere: c.cwd))
         case "rename": rename = c.title; renaming = true
         default: break
@@ -229,7 +248,7 @@ struct ChatView: View {
     /// The title strip: a bot leads with its avatar and says its state; a chat a bot started
     /// names its bot under its title, a tap on which goes back to it.
     @ViewBuilder private func header(_ c: Chat?) -> some View {
-        let title = c?.blank == false || c?.isBot == true ? c!.title : "New Chat"
+        let title = c?.blank == false || c?.isBot == true ? c!.title : c == nil && !project.ready && !project.isNew(id) ? "" : "New Chat"
         VStack(spacing: 1) {
             HStack(spacing: 6) {
                 if let c, c.isBot { Avatar(seed: c.seed, side: 16) }
@@ -338,9 +357,19 @@ struct ChatView: View {
                 if c.isBot { BotStrip(project: project, bot: c) { sheet = $0 } }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Composer(project: project, id: id, sheet: $sheet, command: command)
-                    .id(handed)
-                    .matchedGeometryEffect(id: "composer", in: space)
+                VStack(spacing: 6) {
+                    if gone && !c.busy {
+                        GoneCard(folder: (c.home as NSString).lastPathComponent) { carry(c.handoff(pathThere: c.cwd), in: c.home) }
+                            .padding(.horizontal, 12)
+                    }
+                    Composer(project: project, id: id, sheet: $sheet, command: command, gone: gone && !c.busy)
+                        .id(handed)
+                        .matchedGeometryEffect(id: "composer", in: space)
+                }
+            }
+            .task(id: c.cwd) {
+                guard c.inWorktree, project.machine.id != Demo.address else { return }
+                gone = ((try? await project.machine.run(Script.gone, [c.cwd])) ?? "").contains("gone")
             }
         }
     }
@@ -420,6 +449,7 @@ struct PieceView: View {
             } else {
                 reply(i)
             }
+        case let .part(i, _, text): reply(i, text)
         case let .thought(i): ThoughtLine(item: i)
         case let .run(items): RunView(items: items, open: open, folds: !(chat.busy && items.last?.id == chat.items.last?.id))
         case let .notice(i): Text(i.text).font(Face.secondary).foregroundStyle(Ink.muted).frame(maxWidth: .infinity, alignment: .center)
@@ -435,8 +465,8 @@ struct PieceView: View {
     }
 
     /// A reply: its Markdown with what it names linked; held, Copy, Quote and Select Text….
-    private func reply(_ i: Item) -> some View {
-        MarkdownView(text: linkReply(i.text)).padding(.vertical, 2)
+    private func reply(_ i: Item, _ part: String? = nil) -> some View {
+        MarkdownView(text: linkReply(part ?? i.text)).padding(.vertical, 2)
             .contentShape(Rectangle())
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = i.text }
@@ -661,19 +691,36 @@ struct ErrorCard: View {
     var last: Bool
 
     var body: some View {
-        let signIn = needsSignIn(item.text + " " + item.detail)
-        AlertCard(title: signIn ? "\(chat.agent.title) is not signed in on \(project.machine.name)." : item.text, detail: signIn ? "Sign in there once: run \(chat.agent.login) in a terminal on \(project.machine.name), then try again.\n\n" + item.detail : item.detail) {
+        let agent = chat.agent, m = project.machine.name
+        let out = signedOut(item.detail + " " + item.text), missing = agentMissing(item.text)
+        // What to run there, which the phone cannot: its sign-in, or its maker's install line.
+        let run = out ? agent.login : missing ? agent.install : ""
+        let detail = out ? "Run this once in a terminal on \(m) to sign in, then Retry."
+            : missing ? (agent.install.isEmpty ? "Install it on \(m) and sign in there, then Retry." : "Run this in a terminal on \(m) to install it, sign in, then Retry.")
+            : item.detail
+        AlertCard(title: failureTitle(item, agent: agent, machine: m), detail: detail) {
+            if !run.isEmpty {
+                Text(run).font(Face.command).foregroundStyle(Ink.fg).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                CopyButton(text: run, label: out ? "Copy the Sign-In Command" : "Copy the Install Line")
+            }
             if last, let text = chat.sentBack(1) {
                 Button("Retry") { project.send(chat.id, text: text) }.buttonStyle(.final(.outline, small: true))
             }
-            CopyButton(text: item.text + "\n" + item.detail, label: "Copy the error")
+            if run.isEmpty { CopyButton(text: item.text + "\n" + item.detail, label: "Copy the Error") }
         }
     }
 }
 
-func needsSignIn(_ s: String) -> Bool {
-    let l = s.lowercased()
-    return ["not logged in", "please run /login", "login required", "not signed in", "unauthorized", "401", "auth required", "codex login", "sign in"].contains { l.contains($0) }
+/// Over the composer of a chat whose worktree was removed: it sends nothing there, and Continue
+/// goes on in the project's folder (`gone_card` in view/composer.blood).
+struct GoneCard: View {
+    var folder: String
+    var go: () -> Void
+    var body: some View {
+        AlertCard(kind: .info, title: "This chat's worktree was removed.", detail: "Its transcript stays. Continue goes on in \(folder), in a new chat that reads this one first.") {
+            Button("Continue in \(folder)", action: go).buttonStyle(.final(.outline, small: true))
+        }
+    }
 }
 
 /// What a chat's commands left running, each with Stop.
@@ -697,8 +744,6 @@ struct JobsCard: View {
         }
     }
 }
-
-/// An image the server keeps on its machine, fetched once over ssh and cached here.
 
 /// A reply that ends asking the person to pick (lib/asks.blood): its words, then its choices as
 /// buttons where its list was, a tap sending that answer. Several questions show one at a time,

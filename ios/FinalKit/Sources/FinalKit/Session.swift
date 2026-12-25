@@ -264,6 +264,10 @@ public final class Project: Identifiable {
         return "\(seed)-\(made)"
     }
 
+    /// Whether `id` is a chat this device made here and has not sent yet, rather than one of the
+    /// server's that its rows have not brought in.
+    public func isNew(_ id: String) -> Bool { id.hasPrefix("\(seed)-") }
+
     // MARK: The link
 
     public func start() {

@@ -194,6 +194,13 @@ enum Debug {
             for l in lines[seen...] {
                 if l == "back", !model.path.isEmpty { model.path.removeLast() }
                 if l.hasPrefix("chat "), case let .project(a)? = model.path.last { model.path.append(.chat(a, String(l.dropFirst(5)))) }
+                // `catchup`: what a background check does, now. `notetap <project> <chat>`: a tap
+                // on a chat's banner, wherever the app is.
+                if l == "catchup" { Task { await model.catchUp() } }
+                if l.hasPrefix("notetap ") {
+                    let w = l.split(separator: " ").map(String.init)
+                    if w.count == 3 { model.open(project: w[1], chat: w[2]) }
+                }
                 Inject.shared.line = l
                 Inject.shared.count += 1
                 try? await Task.sleep(for: .milliseconds(200))

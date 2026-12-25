@@ -13,6 +13,8 @@ struct Composer: View {
     var centered = false
     /// A / command the chat's screen does (a new chat or bot, Continue, Start Fresh, Rename).
     var command: (SlashRow) -> Void = { _ in }
+    /// Its folder is gone: nothing is sent there, the draft stays for Continue.
+    var gone = false
     @Environment(AppModel.self) private var model
     @State private var draft = Kept.Draft()
     @State private var loaded = false
@@ -42,7 +44,7 @@ struct Composer: View {
         if !last.isEmpty, project.models.isEmpty || project.models.contains(where: { $0.series == splitLevel(last).0 }) { return last }
         return project.models.first?.series ?? ""
     }
-    var canSend: Bool { !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.images.isEmpty }
+    var canSend: Bool { !gone && (!draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.images.isEmpty) }
 
     var body: some View {
         VStack(spacing: 0) {

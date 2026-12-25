@@ -1,4 +1,15 @@
 import Testing
+
+@Test func aLongReplyIsCutAtItsParagraphs() {
+    #expect(replyParts("One.\n\nTwo.") == ["One.\n\nTwo."])
+    let long = (1...30).map { "P\($0)." }.joined(separator: "\n\n")
+    let parts = replyParts(long, most: 12)
+    #expect(parts.count == 3 && parts[0].hasPrefix("P1.") && parts[1].hasPrefix("P13.") && parts[2].hasSuffix("P30."))
+    #expect(parts.joined(separator: "\n\n") == long)
+    // Never inside a fence.
+    let fence = "A.\n\n```\nx\n\ny\n\nz\n```\n\nB."
+    #expect(replyParts(fence, most: 2) == ["A.\n\n```\nx\n\ny\n\nz\n```", "B."])
+}
 import Foundation
 @testable import FinalKit
 
