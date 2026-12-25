@@ -194,7 +194,7 @@ struct ChatsView: View {
     private func shown(_ list: [Chat]) -> [Chat] { find.isEmpty ? list : list.filter { project.matches($0, find) } }
 }
 
-/// One chat in the list, two lines (the Mac's `chat_row`): the title with its status slot at the
+/// One chat in the list, two lines (the Mac's `chat_row_in`): the title with its status slot at the
 /// end, then what the arrangement shows of the model, the time and a worktree's branch.
 struct ChatRow: View {
     var chat: Chat

@@ -213,7 +213,7 @@ public func modelByWords(_ parts: [String], models: [Model], only: Agent?) -> (S
     return nil
 }
 
-/// A quote of `text` to put in the draft after `before` (app.blood's `quote_block`): set apart
+/// A quote of `text` to put in the draft after `before` (compose.blood's `quote_block`): set apart
 /// by a blank line, after the line naming where it is from (`head`) when there is one.
 public func quoteBlock(_ text: String, before: String, head: String = "") -> String {
     var out = before.isEmpty || before.hasSuffix("\n\n") ? "" : before.hasSuffix("\n") ? "\n" : "\n\n"

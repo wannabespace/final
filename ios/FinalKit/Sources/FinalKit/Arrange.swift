@@ -89,7 +89,7 @@ public func sorted(_ chats: [Chat], _ a: Arrangement, now: Date = Date()) -> [Ch
 }
 
 /// The list as it shows: its chats in order under the labels of their groups, a label where its
-/// first chat falls, so a group is never split (`App.shelves`, `App.shelf_of`). `model` names a
+/// first chat falls, so a group is never split (`App.shelves`). `model` names a
 /// chat's model, `place` where it is from.
 public func shelves(_ chats: [Chat], _ a: Arrangement, model: (Chat) -> String, place: (Chat) -> String, now: Date = Date()) -> [(String, [Chat])] {
     let order = sorted(chats, a, now: now)

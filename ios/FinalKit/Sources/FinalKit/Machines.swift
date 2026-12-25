@@ -260,7 +260,7 @@ public func parseFolders(_ out: String) -> (at: String, folders: [String])? {
     return (first.trimmingCharacters(in: .whitespaces), names)
 }
 
-/// What is uncommitted in short, from the three numbers `Script.scan` prints (folder.blood's
+/// What is uncommitted in short, from the three numbers `Script.scan` prints (places.blood's
 /// `changes_note`): the lines added and removed ("+128 −14", a side with none left out), else,
 /// when files changed with no line of them, how many ("1 file"); "" when clean.
 public func changesNote(_ files: String, _ plus: String, _ minus: String) -> String {

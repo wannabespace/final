@@ -124,7 +124,7 @@ public final class Machine: Identifiable {
 }
 
 /// A `send` line handed to the server and not yet echoed back, and how many messages its chat
-/// showed before it (app.blood's `Unsure`).
+/// showed before it (lines.blood's `Unsure`).
 struct Unsure { var chat: String; var line: String; var had: Int }
 
 /// A chat of another folder on the machine, as its server tells of it (`brief` in
@@ -535,7 +535,7 @@ public final class Project: Identifiable {
             let was = chats[i].busy
             chats[i].apply(record: f[1])
             // A log being replayed or opened says when it was active with its `at` line
-            // (`App.lively_in`); what a working agent streams is not activity.
+            // (`App.receive_chat` in lines.blood); what a working agent streams is not activity.
             let quiet = replaying || opening.contains(f[0])
             if lively(f[1]) && !(f[1].hasPrefix("claude\t") && chats[i].busy) && !quiet {
                 if chats[i].started == nil { chats[i].started = now }

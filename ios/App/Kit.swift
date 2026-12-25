@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Final's component kit (kit.blood) on the pixel primitives: each component's surface is written
+// Final's component kit (kit/) on the pixel primitives: each component's surface is written
 // once here, so a view composes components and never assembles a control's style inline.
 
 enum ButtonKind { case primary, outline, ghost, destructive }

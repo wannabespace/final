@@ -78,14 +78,14 @@ priv fn in_run(s: Chat, i: u64) -> bool {
 /// Mixes `x` into the stamp `h` (FNV-1a over its eight bytes).
 pub fn mix(h: u64, x: u64) -> u64 {
     let out = h
-    for k in 0..8u64 { out = (out ^ ((x >> (k * 8)) & 255)).wrapping_mul(1099511628211) }
+    for k in 0..8u64 { out = (out ^ ((x >> (k * 8)) & 255)).wrapping_mul(std.hash.FNV_PRIME) }
     out
 }
 
 /// What items `from..to` show, as a number that changes whenever any of it does: their text,
 /// output and state, their thumbnails, the width they wrap to and what was just copied.
 priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
-    let h: u64 = mix(14695981039346656037, from)
+    let h: u64 = mix(std.hash.FNV_BASIS, from)
     h = mix(h, to)
     h = mix(h, width.to_f64().to_u64())
     h = mix(h, a.copied.len() + (if a.now - a.copied_at < COPIED_FOR { 1 } else { 0 }))
@@ -229,7 +229,7 @@ pub fn turns(s: Chat) -> Vec<(u64, u64)> {
 }
 
 /// Group `p`'s chat's settled turns as `draw` just drew them: each one's first item and stamp.
-pub fn drawn_turns(mut v: ui.View<Msg>, a: App, p: Pane) -> Vec<(u64, u64)> {
+pub fn drawn_turns(a: App, p: Pane) -> Vec<(u64, u64)> {
     let s = a.chats[p.ix]
     let width = p.w
     [(i, stamp(a, s, i, j, width)) for (i, j) in turns(s)]
@@ -239,19 +239,8 @@ pub fn drawn_turns(mut v: ui.View<Msg>, a: App, p: Pane) -> Vec<(u64, u64)> {
 priv fn items(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, from: u64, n: u64, live: bool, t: Theme) {
     let i = from
     while i < n {
-        if !live && (s.items[i].kind == Kind.Tool || s.items[i].kind == Kind.Thinking) {
-            // A settled turn folds its work, up to its last call, into one line; what the model
-            // said on the way reads inside it, and its final reply stays out.
-            let bound = i
-            while bound < n && s.items[bound].kind != Kind.User && s.items[bound].kind != Kind.Notice && s.items[bound].kind != Kind.Error && s.items[bound].kind != Kind.Wake { bound += 1 }
-            let end = i
-            let tools: u64 = 0
-            for k in i..bound {
-                if s.items[k].kind == Kind.Tool {
-                    tools += 1
-                    end = k + 1
-                }
-            }
+        if !live && (s.items[i].kind is Kind.Tool | Kind.Thinking) {
+            let (end, tools) = fold_at(s, i, n)
             if tools >= 2 {
                 group(mut v, a, s, i, end, tools, text_width(p), t)
                 i = end
@@ -272,6 +261,18 @@ priv fn items(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, from: u64, n: u64, 
         item(mut v, a, p, s, i, t)
         i += 1
     }
+}
+
+/// Where the fold of a settled turn's work that starts at item `i` ends, items `..to`, and how
+/// many calls it holds (two or more fold): up to its last call, so what the model said on the
+/// way reads inside it and its final reply stays out.
+pub fn fold_at(s: Chat, i: u64, to: u64) -> (u64, u64) {
+    let bound = i
+    while bound < to && !(s.items[bound].kind is Kind.User | Kind.Notice | Kind.Error | Kind.Wake) { bound += 1 }
+    let tools: u64 = 0
+    let end = i
+    for k in i..bound { if s.items[k].kind == Kind.Tool { tools += 1; end = k + 1 } }
+    (end, tools)
 }
 
 /// The space between the lines of a run of calls and reasoning.
@@ -1032,32 +1033,13 @@ pub const COMMAND_LINES: u64 = 4
 /// transcript's foot on a band of the card's own color, faded in at its top, so it never lies
 /// over a line being read.
 priv fn jump(mut v: ui.View<Msg>, w: f32, t: Theme) {
-    let button = v.style(ui.Style {
-        bg: .Some(t.input),
-        border: .Some(t.hairline_hover),
-        border_w: HAIRLINE,
-        radius: NOTCH_RADIUS,
-    })
-    let fill = v.style(chip_surface(t, true, false))
-    let calm = v.style(ui.Style { opacity: 1.0, hover_opacity: .Some(0.0), inherit_hover: true })
-    let lit = v.style(shown_on_hover(ui.Style {}))
     let solid = v.style(ui.Style { bg: .Some(t.body), corners: .Sharp })
     v.col("jump", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
         v.col("band", ui.Box { w: .Fill }) { mut v =>
             fade_edge(mut v, "fade", w, FADE_H, t.body, false)
             // Centered to the whole point, so its cells stay sharp.
             v.col("solid", ui.Box { style: solid, w: .Fill, h: .Fixed { pt: JUMP_BAND }, align: .Start, justify: .Center, pad: ui.Insets { left: std.f32.floor((w - 30.0) / 2.0) } }) { mut v =>
-                v.row("button", ui.Box { style: button, w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(HAIRLINE) }) { mut v =>
-                    notch_marks(mut v, t.body, t.hairline_hover)
-                    v.row("lit", ui.Box { style: fill, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.on_click(Msg.Jump)
-                        v.describe(0u8, "Jump to latest")
-                        v.stack("icon", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                            bitmap_styled(mut v, "calm", GLYPH_DOWN, t.muted, calm)
-                            bitmap_styled(mut v, "lit", GLYPH_DOWN, t.fg, lit)
-                        }
-                    }
-                }
+                float_button(mut v, "button", "arrow.down", "Jump to latest", 30.0, 8.0, .Some(t.body), Msg.Jump, t)
                 drop_shadow(mut v, "shadow", 30.0, t.shadow)
             }
         }

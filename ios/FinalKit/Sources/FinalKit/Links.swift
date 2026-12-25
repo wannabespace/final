@@ -139,7 +139,7 @@ private func pathLink(_ p: PathAt) -> String {
     return c.string ?? ""
 }
 
-/// A reply's Markdown with what the Mac links linked (`link_parts` and the autolinks of
+/// A reply's Markdown with what the Mac links linked (pathlinks.blood's `link_parts` and the autolinks of
 /// lib/markdown.blood): a path that is surely one, as written, to a `pathScheme` address; a bare
 /// web address to itself, named as its pull request when it is one (`pr_name`). Fenced code
 /// keeps its text; an inline code span that is a path alone is linked whole; links already

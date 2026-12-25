@@ -8,7 +8,7 @@ public func signedOut(_ text: String) -> Bool {
     return ["failed to authenticate", "not logged in", "please run /login", "invalid authentication", "401 unauthorized"].contains { l.contains($0) }
 }
 
-/// Whether a failed turn says its agent's command is not on the machine (server/server.blood's
+/// Whether a failed turn says its agent's command is not on the machine (server/agents.blood's
 /// "<agent> is not installed on this machine." record).
 public func agentMissing(_ text: String) -> Bool { text.hasSuffix(" is not installed on this machine.") }
 

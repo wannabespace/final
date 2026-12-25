@@ -68,7 +68,7 @@ Final's kit, in the manner of shadcn/ui: **one definition per control, with its 
 
 ### Button
 
-`button(v, key, symbol, label, kind, size, msg, t)`; `button_in(.., State { open, busy }, msg, t)`; `morph_button` (a mark turning into another: Send and Stop); `button_width` for a row that budgets its room; `button_surface(_in)` and `button_ink` are its look.
+`button(v, key, symbol, label, kind, size, msg, t)`; `button_in(.., State { open, busy }, msg, t)`; `morph_button` (a mark turning into another: Send and Stop); `float_button(v, key, symbol, label, side, glyph, paper, msg, t)` (a square that floats over what it sits on, a `hairline_hover` outline on `input` that a chip's fill lights: a thumbnail's x, 18, and the transcript's jump to latest, 30, notched into its paper); `button_width` for a row that budgets its room; `button_surface(_in)` and `button_ink` are its look.
 - **Anatomy**: a box on the one corner; a bitmap mark (`mark_glyph`'s, or an SF Symbol) in an even glyph box, `BUTTON_GAP` (6), the label in 12 medium, cut at `BUTTON_LABEL_MAX`; no label on an icon size (it is the screen reader's name).
 - **Kinds**: `Primary` the one blue box, notched into the composer's paper (Send, and nothing else in a view); `Outline` a real action among others (Retry, Sign In on …, Try Again, Interrupt); `Ghost` quiet, in toolbars and rows (close, archive, Shuffle, Show all); `Destructive` an outline in destructive ink for throwing something away.
 - **Sizes**: `Default` 28 (pad 10, glyph 14), `Sm` 24 (pad 8, glyph 12), `Icon` 28 square (glyph 16), `IconSm` 22 square (glyph 14).
@@ -76,7 +76,7 @@ Final's kit, in the manner of shadcn/ui: **one definition per control, with its 
 
 ### Chip
 
-`chip(v, key, symbol, label, list, msg, roll_at, t)`, `chip_named` (the same with the name a screen reader hears, for a chip whose word is short or gone), `chip_width`, `chip_surface(t, live, open)`. A chip whose label is empty keeps its glyph and chevron: that is how a narrow bar keeps a chip once its word gave way.
+`chip(v, key, symbol, label, list, msg, roll_at, t)`, `chip_named` (the same with the name a screen reader hears, for a chip whose word is short or gone), `chip_width`, `chip_surface(t, live, open)`, `icon_chip` (its glyph alone, `H_CONTROL` square: the composer's attach). A chip whose label is empty keeps its glyph and chevron: that is how a narrow bar keeps a chip once its word gave way.
 - **Anatomy**: `H_CONTROL`, pad 8 and 9, a 14 glyph, `BUTTON_GAP`, the word in 12 `muted` (`fg` under the pointer and while open), ceiled; with `list` the pop-up chevron (10) after it. Notched into `input`, no box at rest.
 - **Use** for the composer's toolbar (attach, Where, Line, Model), the meter (`quiet_surface`, `quiet_ink`: the same surface, micro tabular words), a diff's path, the header's way back to a bot, and any control floating over the transcript's foot (the jump button's fill).
 - **Do not**: a chip that opens nothing yet shows the chevron; a chip outside a toolbar where a Ghost button fits.
@@ -109,7 +109,7 @@ Final's kit, in the manner of shadcn/ui: **one definition per control, with its 
 
 ### Notice
 
-`list_notice(v, key, symbol, title, text, w, t)` (`kit/notice.blood`) says, in a list's panel, what stands in place of its rows when that is not an error: a step to take first or that there is nothing yet. The rows' glyph column, a one-line title (`TEXT_MD` medium, cut with an ellipsis), then its words in `TEXT_SM` muted wrapped to the room (never cut), each line `NOTICE_LINE` tall, whole points. Its action is the row under it (a `list_row`), never a button in it, so Up / Down and Enter reach it. A failure is an alert, not a notice.
+`list_notice(v, key, Notice { symbol, title, text }, w, t)` (`kit/notice.blood`) says, in a list's panel, what stands in place of its rows when that is not an error: a step to take first or that there is nothing yet. The rows' glyph column, a one-line title (`TEXT_MD` medium, cut with an ellipsis), then its words in `TEXT_SM` muted wrapped to the room (never cut), each line `NOTICE_LINE` tall, whole points. Its action is the row under it (a `list_row`), never a button in it, so Up / Down and Enter reach it. A failure is an alert, not a notice.
 
 ### Suspense
 

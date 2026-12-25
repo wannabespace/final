@@ -38,7 +38,7 @@ struct BotRow: View {
     }
 }
 
-/// A bot's title strip under the bar (view/bots.blood's `header`): its folders (the first and
+/// A bot's title strip under the bar (view/window.blood's `header`): its folders (the first and
 /// "+N"), its schedules (how many, when the soonest runs) and what it has at work ("2 working",
 /// its spinner turning, else "3 agents"), each a quiet chip that opens its list; nothing of one
 /// that has nothing to say.

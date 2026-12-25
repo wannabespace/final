@@ -341,7 +341,7 @@ public struct Answered: Equatable, Sendable {
 
 extension Chat {
     /// The choice of item `i`'s question that the person's next message answered with, word for
-    /// word (`chosen_of` in app.blood): none when another reply came between.
+    /// word (`chosen_of` in answers.blood): none when another reply came between.
     public func chosen(_ i: Int) -> Int? {
         guard i >= 0, i < items.count else { return nil }
         var k = i + 1
@@ -353,7 +353,7 @@ extension Chat {
         return chosenOf(items[i].text, said: items[k].text)
     }
 
-    /// What reply `i`'s questions were answered with (`chosen_parts` in app.blood): its one
+    /// What reply `i`'s questions were answered with (`chosen_parts` in answers.blood): its one
     /// question's pick, or one for each of several, parsed back from the one message that
     /// answered them all (`picksOf`); none when it was not answered with its choices.
     public func answered(_ i: Int) -> [Answered] {

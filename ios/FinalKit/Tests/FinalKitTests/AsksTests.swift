@@ -163,7 +163,7 @@ import Testing
     #expect(d.asksAs == "" && d.asking == nil)
 }
 
-// app.blood's `chosen_of` and `chosen_parts` (view/view_tests.blood's answered-question cases):
+// answers.blood's `chosen_of` and `chosen_parts` (view/view_tests.blood's answered-question cases):
 // an answered question keeps its mark, read from the transcript.
 @Test func anAnsweredQuestionIsReadBackFromTheTranscript() {
     func chat(_ reply: String, _ said: String?) -> Chat {
