@@ -421,7 +421,7 @@ priv fn item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Theme)
                 let w = text_width(pane)
                 markdown(mut v, parts, t, w, a.sel, i, press, { j, text => copy_msg("c$i-$j", j, text) }, { j => just_copied(a, "c$i-$j") }, url_msg, a.pans, pan_msg, ui.Id { bits: a.focus_bits }, { mut v, j, room => pictures(mut v, a, s, i, parts[j].pics, room, t) })
                 // The turn's footer sits under its answer only: the replies on the way keep no room for it.
-                if !streaming && final_reply(s, i) { footer(mut v, a, "a$i", it.text, turn_note(s, i), t) }
+                if !streaming && final_reply(s, i) { footer(mut v, a, s, i, "a$i", it.text, turn_note(s, i), t) }
             }
             // Takes presses over the reply to select its text, and tracks the pointer over it, so
             // its actions show.
@@ -434,7 +434,7 @@ priv fn item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Theme)
             // How the turn ended ("Worked for 2m 14s"): its final reply's footer says it, else a
             // footer of its own.
             if replied(s, i) { return }
-            v.row_ix(i, ui.Box { w: .Fill }) { mut v => footer(mut v, a, "", "", it.text, t) }
+            v.row_ix(i, ui.Box { w: .Fill }) { mut v => footer(mut v, a, s, i, "", "", it.text, t) }
         }
         Kind.Wake => {
             // Why a turn nobody sent began: what ended, as Claude Code told the model.
@@ -606,17 +606,71 @@ priv fn pan_msg(key: str, dx: f32, most: f32) -> Msg { Msg.Pan { key: key.clone(
 priv fn just_copied(a: App, key: str) -> bool { a.copied == key && a.now - a.copied_at < COPIED_FOR }
 
 /// The quiet line that ends a turn: Copy for its final reply `text` (none without one), then how
-/// the turn ended (`note`: "Worked for 2m 14s", "Stopped after 3s").
-priv fn footer(mut v: ui.View<Msg>, a: App, key: str, text: str, note: str, t: Theme) {
+/// the turn ended (`note`: "Worked for 2m 14s", "Stopped after 3s"), then the commits its commands
+/// said they made (`turn_commits` from item `at`): one as its hash and subject, more as their
+/// count, which lists them under it (its notice's `open`).
+priv fn footer(mut v: ui.View<Msg>, a: App, s: Chat, at: u64, key: str, text: str, note: str, t: Theme) {
     let quiet = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let hash = ink(mut v, TEXT_SM, MONO, t.muted)
     let copy = !text.is_empty()
-    v.row("footer", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 4.0, align: .Center }) { mut v =>
-        if copy {
-            let done = just_copied(a, key)
-            button(mut v, "copy", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy reply" }, .Ghost, .IconSm, .Some(Msg.Copy { key: key.clone(), text: text.clone() }), t)
+    let notice = turn_notice(s, at)
+    let commits = if notice is .Some(_) { turn_commits(s, at) } else { [] }
+    let open = if notice is .Some(n) { s.items[n].open } else { false }
+    v.col("foot", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        v.row("footer", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 4.0, align: .Center }) { mut v =>
+            if copy {
+                let done = just_copied(a, key)
+                button(mut v, "copy", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy reply" }, .Ghost, .IconSm, .Some(Msg.Copy { key: key.clone(), text: text.clone() }), t)
+            }
+            if !note.is_empty() { v.text("note", note, quiet) }
+            if !commits.is_empty() {
+                if !note.is_empty() { v.text("dot", "·", quiet) }
+                if commits.len() == 1 { commit_line(mut v, "commit", commits[0], hash, quiet) }
+                else if notice is .Some(n) { button(mut v, "commits", if open { "chevron.up" } else { "chevron.down" }, "${commits.len()} commits", .Ghost, .Sm, .Some(Msg.Toggle { ix: n }), t) }
+            }
         }
-        if !note.is_empty() { v.text("note", note, quiet) }
+        if open && commits.len() > 1 {
+            v.col("commits", ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets { left: if copy { 26.0 } else { 0.0 }, bottom: 4.0 } }) { mut v =>
+                for k in 0..commits.len() { v.row_ix(k, ui.Box { w: .Fill }) { mut v => commit_line(mut v, "c", commits[k], hash, quiet) } }
+            }
+        }
     }
+}
+
+/// A commit as one quiet line: its hash in mono, then its subject, cut to fit.
+priv fn commit_line(mut v: ui.View<Msg>, key: str, c: Commit, hash: ui.StyleId, quiet: ui.StyleId) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 6.0, align: .Center }) { mut v =>
+        v.text("hash", c.hash, hash)
+        v.text("subject", ellipsize(mut v, c.subject, ui.Font.sized(TEXT_SM, SANS_TABULAR), COMMIT_SUBJECT_W), quiet)
+    }
+}
+
+/// The widest a commit's subject is shown in a turn's foot.
+const COMMIT_SUBJECT_W: f32 = 360.0
+
+/// The commits the commands of the turn of item `i` said they made, in their order: what
+/// `git commit`, `cherry-pick` and `revert` print (`commits_said`), in a git command's output.
+pub fn turn_commits(s: Chat, i: u64) -> Vec<Commit> {
+    let from = i
+    while from > 0 && s.items[from].kind != Kind.User && s.items[from].kind != Kind.Wake { from -= 1 }
+    let out: Vec<Commit> = []
+    for k in from..std.num.min(i + 1, s.items.len()) {
+        let it = s.items[k]
+        if it.kind != Kind.Tool || !it.detail.contains("git") { continue }
+        for c in commits_said(it.output) { if !out.any(|o| o.hash == c.hash) { out.push(c.clone()) } }
+    }
+    out
+}
+
+/// The notice that ends the turn of item `i` (itself, when it is one), once the turn has ended.
+pub fn turn_notice(s: Chat, i: u64) -> Option<u64> {
+    let k = i
+    while k < s.items.len() {
+        if s.items[k].kind == Kind.Notice { return .Some(k) }
+        if k > i && (s.items[k].kind == Kind.User || s.items[k].kind == Kind.Wake) { return .None }
+        k += 1
+    }
+    .None
 }
 
 /// How the turn of reply `i` ended, from its notice ("Worked for 2m 14s"), or "".

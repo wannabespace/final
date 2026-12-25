@@ -606,11 +606,11 @@ void final_menu_open_path(const uint8_t *path, uint64_t len, int32_t line, int32
 
 // A path's menu, at the last right click or else at the pointer: Open, Reveal in Finder, Open
 // With and its apps, and Copy Path; for `far` (a path on another machine) Copy Path alone. What
-// is picked is done here.
-void final_menu_path_show(const uint8_t *path, uint64_t len, int32_t line, int32_t col, int32_t far) {
+// is picked is done here, and said: 1 Open, 2 Reveal, 3 Copy Path, 4 Open With, 0 nothing.
+int32_t final_menu_path_show(const uint8_t *path, uint64_t len, int32_t line, int32_t col, int32_t far) {
     @autoreleasepool {
         NSString *p = utf8_string(path, len);
-        if (!p.length) return;
+        if (!p.length) return 0;
         NSEvent *e = g_click;
         g_click = nil;
         if (!g_context_target) g_context_target = [[FinalContextTarget alloc] init];
@@ -669,7 +669,9 @@ void final_menu_path_show(const uint8_t *path, uint64_t len, int32_t line, int32
         } else if (k >= 100 && (NSUInteger)(k - 100) < apps.count) {
             [NSWorkspace.sharedWorkspace openURLs:@[[NSURL fileURLWithPath:p]] withApplicationAtURL:apps[(NSUInteger)(k - 100)]
                 configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
-        }
+            return 4;
+        } else return 0;
+        return (int32_t)k;
     }
 }
 
@@ -772,6 +774,36 @@ int32_t final_window_active(void) {
 // 1 while Reduce Motion is on in System Settings › Accessibility › Display.
 int32_t final_window_still(void) {
     return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0;
+}
+
+// What usage events say of the app and this Mac (usage.blood's Common), written to `out` (its
+// length given back, 0 for none): 0 the app's version and 1 its build (Final.app's Info.plist;
+// none run bare), 2 macOS's major and 3 minor version, 4 the CPU's architecture, 5 the first
+// language the person prefers (its code alone: "en", "uk").
+int64_t final_window_about(int32_t which, uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        NSString *s = nil;
+        NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
+        if (which == 0) s = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
+        else if (which == 1) s = NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"];
+        else if (which == 2) s = [NSString stringWithFormat:@"%ld", (long)os.majorVersion];
+        else if (which == 3) s = [NSString stringWithFormat:@"%ld", (long)os.minorVersion];
+#if defined(__arm64__)
+        else if (which == 4) s = @"arm64";
+#else
+        else if (which == 4) s = @"x86_64";
+#endif
+        else if (which == 5) {
+            NSString *l = NSLocale.preferredLanguages.firstObject;
+            s = l ? [[l componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-_"]] firstObject].lowercaseString : nil;
+        }
+        if (![s isKindOfClass:NSString.class]) return 0;
+        const char *u = s.UTF8String;
+        uint64_t n = u ? strlen(u) : 0;
+        if (n > cap) n = cap;
+        if (n > 0) memcpy(out, u, n);
+        return (int64_t)n;
+    }
 }
 
 // A thumbnail of the image file at `path`: scaled to fit `side` points square (twice that in
