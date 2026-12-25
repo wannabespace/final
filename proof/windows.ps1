@@ -19,10 +19,17 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool repaint);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, IntPtr c, uint d);
+    [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, out int c, uint d);
     public struct RECT { public int L, T, R, B; }
 }
 "@
 [void][Win]::SetProcessDPIAware()
+# The runner draws an outline while a window is dragged (SPI_GETDRAGFULLWINDOWS 0): turn on
+# "Show window contents while dragging", as a desktop has it, so a drag resizes the window live.
+$full = 0; [void][Win]::SystemParametersInfo(0x0026, 0, [ref]$full, 0)
+if ($full -eq 0) { [void][Win]::SystemParametersInfo(0x0025, 1, [IntPtr]::Zero, 0x2) }
+$full2 = 0; [void][Win]::SystemParametersInfo(0x0026, 0, [ref]$full2, 0)
 
 function Shot([string]$name) {
     try {
@@ -37,8 +44,8 @@ function Shot([string]$name) {
 
 function Note([string]$file, [string]$text) { $text | Add-Content "$OUT\logs\$file"; Write-Host $text }
 
-function Start-Gui([string]$exe, [string[]]$argv, [string]$log) {
-    $p = Start-Process -FilePath $exe -ArgumentList $argv -PassThru -RedirectStandardOutput "$OUT\logs\$log-out.txt" -RedirectStandardError "$OUT\logs\$log-err.txt"
+function Start-Gui([string]$exe, [string[]]$argv, [string]$log, [string]$cwd = $W) {
+    $p = Start-Process -FilePath $exe -WorkingDirectory $cwd -PassThru -RedirectStandardOutput "$OUT\logs\$log-out.txt" -RedirectStandardError "$OUT\logs\$log-err.txt"
     $null = $p.Handle
     $p
 }
@@ -88,7 +95,7 @@ function Close-Gui($p, [string]$log) {
 }
 
 $scr = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-Note "screen.txt" "screen $($scr.Width)x$($scr.Height); session $([System.Diagnostics.Process]::GetCurrentProcess().SessionId); interactive $([Environment]::UserInteractive)"
+Note "screen.txt" "drag full windows $full -> $full2; screen $($scr.Width)x$($scr.Height); session $([System.Diagnostics.Process]::GetCurrentProcess().SessionId); interactive $([Environment]::UserInteractive)"
 
 switch ($Step) {
 'hello' {
@@ -139,7 +146,11 @@ switch ($Step) {
     $env:HOME = $FH -replace '\\', '/'
     $env:FINAL_DEBUG = '1'; $env:FINAL_FRAMES = '1'; $env:FINAL_THEME = 'dark'
     function Inject([string[]]$lines) { [System.IO.File]::WriteAllText("$FH\.final\inject", (($lines -join "`n") + "`n")) }
-    $p = Start-Gui "$W\final.exe" @("C:/fhome/proj") "final"
+    # Final's folder() and is_folder() read $PWD and take only paths starting with "/" (a Final
+    # defect off POSIX, run 51788369095: "there is no command or folder C:/fhome/proj"), and its
+    # fonts are found from the working directory since resources_dir() cuts at "/" only.
+    $env:PWD = 'C:/fhome/proj'
+    $p = Start-Gui "$W\final.exe" @() "final"
     $h = Window-Of $p 40
     Note "final-steps.txt" "window handle $h exited $($p.HasExited)"
     Start-Sleep -Seconds 10
