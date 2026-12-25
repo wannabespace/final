@@ -3,7 +3,7 @@ namespace final
 // SQLite files for Blood code, on Blood's own SQLite (`bsqlite`, which reads and writes SQLite 3's
 // file format: the real `sqlite3` opens the same file). It knows nothing of the app that uses it.
 // What it adds to bsqlite is only this: a file opened in WAL mode with a busy wait, typed values
-// and rows, failures as SQLite's result codes, and a cache's schema kept at a version.
+// and rows, failures as SQLite's result codes, and files opened trusted or only to read.
 //
 //     let db = Sql.open("/path/app.db")?
 //     db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
@@ -60,9 +60,29 @@ pub linear struct Sql {
 /// How long a statement waits for another connection's lock before it fails with code 5.
 pub const SQL_BUSY_MS: i64 = 2000
 
-/// Opens (or creates, its folder too) the database at `path`, in WAL mode.
+/// Opens (or creates, its folder too) the database at `path`, in WAL mode, once its whole file
+/// is walked and found sound.
 pub fn Sql.open(path: str) -> Sql needs { std.sys.Fs } fails { SqlError } {
     let db = try { bsqlite.Database.open_rw(path)? } catch { e => fail sql_error(e) }
+    wal(move db)?
+}
+
+/// Opens the database at `path` as `open` does, but trusting the file as this program left it:
+/// no walk of the whole file, which costs as it grows. For a file only this program writes,
+/// opened with `open` once first.
+pub fn Sql.open_trusted(path: str) -> Sql needs { std.sys.Fs } fails { SqlError } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { e => fail sql_error(e) }
+    wal(move db)?
+}
+
+/// Opens the database at `path` to read only: it never writes the file, nor takes the write lock.
+pub fn Sql.read(path: str) -> Sql needs { std.sys.Fs } fails { SqlError } {
+    let db = try { bsqlite.Database.open(path)? } catch { e => fail sql_error(e) }
+    db.set_busy_timeout(std.time.millis(SQL_BUSY_MS))
+    Sql { db: move db }
+}
+
+priv fn wal(move db: bsqlite.Database) -> Sql needs { std.sys.Fs } fails { SqlError } {
     db.set_busy_timeout(std.time.millis(SQL_BUSY_MS))
     let s = Sql { db: move db }
     let mode = try { s.rows("PRAGMA journal_mode=WAL", [])? } catch { e => { s.close(); fail e } }
@@ -124,20 +144,6 @@ pub fn Sql.transaction<T>(mut s: Sql, body: |mut Sql| -> T from { body } fails E
 /// The schema version the file records (`PRAGMA user_version`): 0 for a new file.
 pub fn Sql.version(mut s: Sql) -> i64 needs { std.sys.Fs } fails { SqlError } {
     (s.first("PRAGMA user_version", [])? ?? SqlRow { cells: [] }).int(0)
-}
-
-/// Keeps a file that is only a cache at schema `version`: one at any other version (an older
-/// build's, a newer one's or a new file) has its tables dropped and `ddl` run, in one
-/// transaction. True when it did, so the caller fills it again.
-pub fn Sql.schema(mut s: Sql, version: i64, ddl: [str]) -> bool needs { std.sys.Fs } fails { SqlError } {
-    if s.version()? == version { return false }
-    let tables = s.rows("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", [])?
-    s.transaction({ mut t =>
-        for r in tables { t.exec("DROP TABLE IF EXISTS \"${r.text(0).replace("\"", "\"\"")}\"")? }
-        for st in ddl { t.exec(st)? }
-        t.exec("PRAGMA user_version = ${version}")?
-    })?
-    true
 }
 
 /// What `PRAGMA integrity_check` finds wrong with the file: none when it is sound.

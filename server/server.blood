@@ -249,12 +249,13 @@ pub struct Server {
     catalog: Vec<Model> = [],
     /// Chats waiting for Vision to read their first message's images.
     naming: Vec<Naming> = [],
-    /// Chats whose entry in the index (`store.blood`) is behind their log, and the logs it has
-    /// that are gone; written by `flush_index`.
-    stale: Vec<str> = [],
-    gone: Vec<str> = [],
-    /// How many logs the load read whole.
+    /// How many times a chat's records were read from the store since the server started.
     reads: u64 = 0,
+    /// What the person is told of the store as it started (`store_start`), "" for nothing: sent
+    /// to the windows that ask (`store`) until one says it was seen.
+    note: str = "",
+    /// When the database was last copied (`store_backup`).
+    backed: i64 = 0,
     /// When `tick` last ran (wall ns), and whether a bot had a schedule then: the server stays
     /// for its schedules.
     ticked: i64 = 0,
@@ -313,8 +314,8 @@ priv fn Server.tell_list(mut s: Server, c: u64) {
 /// Brings folded chat `c`'s transcript and log back from its file before anything changes it.
 pub fn Server.warm(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs } {
     if s.chats[c].whole { return }
-    let text = text_of(log_path(s.chats[c].id))
-    let back = Chat.read_log(s.chats[c].id, text)
+    let recs = s.stored(c, 0, ALL_RECORDS)
+    let back = Chat.read_log(s.chats[c].id, log_text(s.chats[c].cwd, recs))
     s.chats[c].whole = true
     let .Some((chat, log)) = move back else { return }
     // What only the server keeps of it, and when it was last active as the load found it.
@@ -338,12 +339,49 @@ priv fn Server.cold(mut s: Server, c: u64) {
     s.saved[c] = 0
 }
 
-/// Chat `id`'s log file.
-pub fn log_path(id: str) -> str needs { std.sys.Env } { "${logs_dir(std.sys.Env.var("HOME") ?? "")}/$id.log" }
+/// Folded chat `c`'s records from the `from`th up to the `to`th, from the store; none when it
+/// cannot be read.
+priv fn Server.stored(mut s: Server, c: u64, from: u64, to: u64) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    s.reads += 1
+    let id = s.chats[c].id.clone()
+    try {
+        let db = Sql.read(store_path(std.sys.Env.var("HOME") ?? ""))?
+        defer { db.close() }
+        store_records(mut db, id, from, to)?
+    } catch { SqlError { .. } => [] }
+}
 
-/// The file at `path`, or "" when it cannot be read.
-priv fn text_of(path: str) -> str needs { std.sys.Fs } {
-    (try std.sys.Fs.read_text(path)).ok() ?? ""
+/// Every record of each of folded chats `cs`, read on one connection.
+priv fn Server.stored_all(mut s: Server, cs: [u64]) -> Vec<Vec<str>> needs { std.sys.Env, std.sys.Fs } {
+    if cs.is_empty() { return [] }
+    s.reads += cs.len()
+    let ids = [s.chats[c].id.clone() for c in cs]
+    try {
+        let db = Sql.read(store_path(std.sys.Env.var("HOME") ?? ""))?
+        defer { db.close() }
+        let out: Vec<Vec<str>> = []
+        for id in ids { out.push(store_all(mut db, id)?) }
+        out
+    } catch { SqlError { .. } => [[] for _ in cs] }
+}
+
+/// Where each turn of chat `c` starts among its records (`turn_starts`), and how many records it
+/// has: of a folded chat, read off the store's index of them.
+priv fn Server.turns_of(mut s: Server, c: u64) -> (Vec<u64>, u64) needs { std.sys.Env, std.sys.Fs } {
+    if s.chats[c].whole { return (turn_starts(s.logs[c]), s.logs[c].len()) }
+    let id = s.chats[c].id.clone()
+    try {
+        let db = Sql.read(store_path(std.sys.Env.var("HOME") ?? ""))?
+        defer { db.close() }
+        (store_turns(mut db, id)?, store_count(mut db, id)?.0)
+    } catch { SqlError { .. } => ([], 0) }
+}
+
+/// Chat `c`'s records from the `from`th up to the `to`th: those held, or a folded chat's.
+priv fn Server.records_in(mut s: Server, c: u64, from: u64, to: u64) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    if !s.chats[c].whole { return s.stored(c, from, to) }
+    let end = std.num.min(to, s.logs[c].len())
+    if from >= end { [] } else { s.logs[c].slice(from, end) }
 }
 
 /// Puts chat `c`'s log, as it is, in client `k`'s outbox: the records held, or a folded chat's file.
@@ -353,8 +391,7 @@ priv fn Server.send_log(mut s: Server, k: u64, c: u64) needs { std.sys.Env, std.
         for rec in s.logs[c] { s.clients[k].outbox.push_str("$id\t$rec\n") }
         return
     }
-    let lines = text_of(log_path(id)).lines()
-    for i in 1..lines.len() { if !lines[i].is_empty() { s.clients[k].outbox.push_str("$id\t${lines[i]}\n") } }
+    for rec in s.stored(c, 0, ALL_RECORDS) { s.clients[k].outbox.push_str("$id\t$rec\n") }
 }
 
 /// Applies a record to chat `c`, keeps it in the log and passes it to the chat's windows.
@@ -400,28 +437,21 @@ pub fn title_line(s: Chat) -> str {
     "${s.id}\t${record("title", s.name)}\n"
 }
 
-/// Writes chat `c`'s log to disk. Best-effort: a failure only costs the chat after a restart.
-/// Appends what chat `c`'s log has that its file does not, the file begun with its folder. A
-/// crash mid-write leaves at most a broken last line, which the next load passes over.
+/// Keeps what chat `c`'s log has that the store does not, with its row as it reads now, in one
+/// transaction. Best-effort: a failure costs the chat what was not kept, after a restart.
 pub fn Server.persist(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     while s.saved.len() < s.logs.len() { s.saved.push(0) }
     if s.saved[c] >= s.logs[c].len() { return }
-    let dir = logs_dir(std.sys.Env.var("HOME") ?? "")
-    let path = "$dir/${s.chats[c].id}.log"
-    let out = ""
-    let wrote = try {
-        std.sys.Fs.make_dir_all(dir)?
-        if s.saved[c] == 0 && !std.sys.Fs.exists(path)? { out.push(log_text(s.chats[c].cwd, [])) }
-        for i in s.saved[c]..s.logs[c].len() { out.push("${s.logs[c][i]}\n") }
-        let fd = std.sys.Fs.open(path, .Append)?
-        let ok = try { std.sys.Fs.write_all(fd, std.bytes.of_str(out).view_of())?; true } catch { std.sys.IoError { .. } => false }
-        std.sys.Fs.close(move fd)?
-        ok
-    } catch { std.sys.IoError { .. } => false }
-    if wrote {
-        s.saved[c] = s.logs[c].len()
-        if !s.stale.contains(s.chats[c].id) { s.stale.push(s.chats[c].id.clone()) }
-    } else { std.sys.Stdio.eprintln("final: could not save the chat log to $dir") }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let from = s.saved[c]
+    let fresh = s.logs[c].slice(from, s.logs[c].len())
+    let kept = try {
+        let db = store_at(home)?
+        defer { db.close() }
+        store_write(mut db, s.chats[c], from, fresh)?
+        ""
+    } catch { SqlError { message, .. } => message }
+    if kept.is_empty() { s.saved[c] = s.logs[c].len() } else { std.sys.Stdio.eprintln("final: could not keep chat ${s.chats[c].id} in ${store_path(home)} (${kept})") }
 }
 
 /// Where a saved chat goes among the others: by the window that made it, then by its number
@@ -438,124 +468,113 @@ pub fn log_order(name: str) -> str {
     out
 }
 
-/// Loads every saved chat, oldest first, so windows see them as before the restart. Logs from
-/// before `read` records would load every ended turn unseen: the first load with them marks
-/// those read (`READ_KEPT`).
-pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+/// Loads every chat the store keeps, oldest first, each as its row (folded): its records stay
+/// in the store till they are needed. The store is checked and moved into first
+/// (`store_start`). Logs from before `read` records would load every ended turn unseen: the
+/// first load with them marks those read (`READ_KEPT`).
+pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let home = std.sys.Env.var("HOME") ?? ""
-    let kept = "$home/.final/$READ_KEPT"
-    let fresh = !(try { std.sys.Fs.exists(kept)? } catch { std.sys.IoError { .. } => true })
-    s.load_logs(logs_dir(home))
-    if fresh {
-        for c in 0..s.chats.len() {
-            if !s.chats[c].unread { continue }
+    let started = store_start(home)
+    s.backed = std.time.wall_ns()
+    let (rows, standing, kept, note) = try {
+        let db = store_at(home)?
+        defer { db.close() }
+        (store_rows(mut db)?, store_standing(mut db)?, state_of(mut db, READ_KEPT)? == "yes", state_of(mut db, "note")?)
+    } catch { SqlError { .. } => {
+        std.sys.Stdio.eprintln("final: the store did not open")
+        let none: Vec<(str, str)> = []
+        let no_standing: Vec<(str, str)> = []
+        (none, no_standing, true, if started.is_empty() { "Final's database (${store_path(home)}) did not open, so no chats were loaded. It was left as it is." } else { "" })
+    } }
+    s.note = if started.is_empty() { note.clone() } else if note.is_empty() { started.clone() } else { "${note}\n\n${started}" }
+    if !started.is_empty() { s.keep_state("note", s.note) }
+    for (id, row) in rows {
+        let chat = Chat.new(id, "")
+        chat.apply_record(row)
+        chat.whole = false
+        s.chats.push(move chat)
+        s.logs.push([])
+        s.saved.push(0)
+    }
+    // What a chat keeps whole past its row (a bot's schedules, say), its records left unread.
+    for (id, rec) in standing { if s.index(id) is .Some(c) { s.chats[c].apply_record(rec) } }
+    for c in 0..s.chats.len() {
+        // A turn the store leaves running ended with the server that ran it.
+        if s.chats[c].busy {
+            s.warm(c)
+            let rec = halted()
+            s.chats[c].apply_record(rec)
+            s.logs[c].push(rec)
+            s.persist(c)
+        }
+        if !kept && s.chats[c].unread {
+            s.warm(c)
             let rec = record("read", "")
             s.chats[c].apply_record(rec)
             s.logs[c].push(rec)
             s.persist(c)
         }
-        let _ = try {
-            std.sys.Fs.make_dir_all("$home/.final")?
-            std.sys.Fs.write_atomic(kept, std.bytes.of_str("").view_of())?
-            true
-        } catch { std.sys.IoError { .. } => false }
     }
+    if !kept { s.keep_state(READ_KEPT, "yes") }
     // What windows on other folders hear of each from the start.
     s.briefs = [s.brief(c).0.clone() for c in 0..s.chats.len()]
-    // A bot's schedules are in its log, not its row: read, they stay as it folds.
-    for c in 0..s.chats.len() { if !s.chats[c].bot.is_empty() { s.warm(c) } }
-    // Nothing is open yet: each chat keeps what its row needs, its log left in its file.
+    // Nothing is open yet: each chat keeps what its row needs, its records left in the store.
     for c in 0..s.chats.len() { s.cold(c) }
-    s.flush_index()
 }
 
-/// Writes what the index is behind on (`stale`, `gone`), in one transaction. When it cannot, the
-/// index is only further behind its logs, and the next start reads those again.
-pub fn Server.flush_index(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    if s.stale.is_empty() && s.gone.is_empty() { return }
-    let home = std.sys.Env.var("HOME") ?? ""
-    let writes: Vec<Indexed> = []
-    for id in s.stale {
-        let c = s.index(id) ?? continue
-        let f = try { std.sys.Fs.stat(log_path(id))? } catch { std.sys.IoError { .. } => continue }
-        writes.push(Indexed { id: id.clone(), size: f.len.to_i64(), mtime: f.modified.ns, row: list_record(s.chats[c]) })
-    }
-    // Done with them once written, or once the index is dropped: a log it has no entry for is read.
-    let done = try {
-        let db = index_open(home, false)?
-        let r = try { index_write(mut db, writes.view_of(), s.gone.view_of())?; true } catch { e => { db.close(); fail e } }
-        db.close()
-        r
-    } catch { e => {
-        std.sys.Stdio.eprintln("final: could not write the index (${e.message})")
-        // Another connection's lock: written at a later turn. Anything else: made again from the logs.
-        if e.code != 5 { index_drop(home) }
-        e.code != 5
-    } }
-    if done {
-        s.stale = []
-        s.gone = []
-    }
+/// Keeps `value` under `key` in the store's `state`. Best-effort.
+priv fn Server.keep_state(s: Server, key: str, value: str) needs { std.sys.Env, std.sys.Fs } {
+    let _ = try {
+        let db = store_at(std.sys.Env.var("HOME") ?? "")?
+        defer { db.close() }
+        set_state(mut db, key, value)?
+        true
+    } catch { SqlError { .. } => false }
 }
 
-/// The file in `~/.final` whose being there says the logs carry `read` records (`Server.load`).
+/// The key in the store's `state` whose being "yes" says its chats carry `read` records
+/// (`Server.load`); a store of logs said so with a file of that name in `~/.final`.
 pub const READ_KEPT: str = "read-kept"
 
-priv fn Server.load_logs(mut s: Server, dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
-    let names: Vec<str> = []
-    for e in entries { if e.name.ends_with(".log") { names.push(e.name.clone()) } }
-    names.sort_by_key({ n => log_order(n) })
-    // What the index says of each log; one it cannot give is read whole, as every log is without it.
+/// A copy of the database being checked by another process (`check_main`).
+priv struct Checking { child: std.sys.PipeChild, part: str, out: std.bytes.Bytes }
+
+/// Copies the database and has the copy checked whole, as the server starts and once a day
+/// while it runs, when no turn does; takes in the checks that ended. A copy that fails is
+/// followed by a check of the database itself, and one of that which fails restores it
+/// (`restore`): the server then goes, so the windows join the one that loads it.
+priv fn Server.back_up(mut s: Server, mut checks: Vec<Checking>) needs { std.sys.Host } {
     let home = std.sys.Env.var("HOME") ?? ""
-    let known = try {
-        let db = index_open(home, true)?
-        let r = try { index_entries(mut db)? } catch { e => { db.close(); index_drop(home); fail e } }
-        db.close()
-        r
-    } catch { e => { std.sys.Stdio.eprintln("final: the index is not there (${e.message}): reading every log"); [] } }
-    for k in known { if !names.contains("${k.id}.log") { s.gone.push(k.id.clone()) } }
-    for name in names {
-        let id = name[0..name.len() - 4].clone()
-        let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat("$dir/$name")?) } catch { std.sys.IoError { .. } => .None }
-        let entry = known.find(|k| k.id == id)
-        // A log as the index last saw it, and not left in a turn, is its row: it is not read.
-        if st is .Some(f) && entry is .Some(e) && e.size == f.len.to_i64() && e.mtime == f.modified.ns {
-            let chat = Chat.new(id, "")
-            chat.apply_record(e.row)
-            if chat.busy {
-                s.stale.push(id.clone())
-            } else {
-                chat.whole = false
-                s.chats.push(move chat)
-                s.logs.push([])
-                s.saved.push(0)
-                continue
-            }
-        }
-        let text = try { std.sys.Fs.read_text("$dir/$name")? } catch {
-            std.sys.IoError { .. } => continue,
-            std.Malformed { .. } => continue,
-        }
-        s.reads += 1
-        if move Chat.read_log(id, text) is .Some((chat, log)) {
-            // A log with neither `at` records nor dated lines: last active when it was last written.
-            if chat.active == 0 { chat.active = try { std.sys.Fs.lstat("$dir/$name")?.modified.ns } catch { std.sys.IoError { .. } => 0 } }
-            let n = log.len()
-            if !s.stale.contains(id) { s.stale.push(id.clone()) }
-            s.chats.push(move chat)
-            s.logs.push(move log)
-            s.saved.push(n)
-            let c = s.chats.len() - 1
-            // A turn the log leaves running ended with the server that ran it.
-            if s.chats[c].busy {
-                let rec = halted()
-                s.chats[c].apply_record(rec)
-                s.logs[c].push(rec)
-                s.persist(c)
-            }
-            s.rename(c)
-        }
+    let now = std.time.wall_ns()
+    if checks.is_empty() && now - s.backed >= BACKUP_EVERY && !s.chats.any(|ch| ch.busy) {
+        s.backed = now
+        let part = backup_begin(home)
+        let started = !part.is_empty() && try {
+            let me = std.sys.Process.self_path()?
+            let cmd = std.sys.command(me)
+            std.sys.arg(mut cmd, "--check")
+            std.sys.arg(mut cmd, part)
+            checks.push(Checking { child: std.sys.spawn_stdin(cmd)?, part: part.clone(), out: std.bytes.Bytes.new() })
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !started && !part.is_empty() { backup_end(home, part, false) }
+    }
+    let i: u64 = 0
+    while i < checks.len() {
+        let done = try { poll(mut checks[i].child, mut checks[i].out)? == .Some(0) } catch { std.sys.IoError { .. } => true }
+        if !done { i += 1; continue }
+        let q = checks.remove(i) ?? return
+        let Checking { child, part, out } = move q
+        child.abort()
+        let said = (out.to_str() ?? "").trim()
+        backup_end(home, part, said == "ok")
+        if said == "ok" { continue }
+        std.sys.Stdio.eprintln("final: a copy of the store failed its check (${said})")
+        let why = store_sound(home)
+        if why.is_empty() { continue }
+        s.note = restore(home, why)
+        s.keep_state("note", s.note)
+        s.quit = true
     }
 }
 
@@ -701,6 +720,12 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         s.fresh(s.index(f[1]) ?? return)
     } else if f[0] == "news" {
         s.news(k)
+    } else if f[0] == "store" {
+        // What the start did to the store, for a window that asks; `seen` once one showed it.
+        if f.len() == 2 && f[1] == "seen" {
+            s.note = ""
+            s.keep_state("note", "")
+        } else if !s.note.is_empty() { s.clients[k].outbox.push_str("${records("store", [s.note.clone()])}\n") }
     } else if f[0] == "lazy" {
         s.clients[k].lazy = true
     } else if f[0] == "pages" {
@@ -733,6 +758,11 @@ pub fn Server.read(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.s
 pub fn Server.hello(mut s: Server, k: u64, cwd: str) needs { std.sys.Env, std.sys.Fs } {
     s.clients[k].cwd = cwd.clone()
     if !s.models.is_empty() { s.clients[k].outbox.push_str("${s.models}\n") }
+    // The folded chats whose logs it is sent, read in together.
+    let folded: Vec<u64> = []
+    for c in 0..s.chats.len() { if s.shown(c, cwd) && !(s.clients[k].lazy && !s.follows(k, c)) && !s.chats[c].whole { folded.push(c) } }
+    let logs = s.stored_all(folded)
+    let j: u64 = 0
     for c in 0..s.chats.len() {
         if !s.shown(c, cwd) { continue }
         // A window that asked for it gets each chat's row, and a chat's log as it opens it.
@@ -741,7 +771,11 @@ pub fn Server.hello(mut s: Server, k: u64, cwd: str) needs { std.sys.Env, std.sy
             continue
         }
         if s.chats[c].cwd != cwd { s.clients[k].outbox.push_str("${s.chats[c].id}\t${record("place", s.chats[c].cwd)}\n") }
-        s.send_log(k, c)
+        let id = s.chats[c].id.clone()
+        if s.chats[c].whole { s.send_log(k, c) } else {
+            for rec in logs[j] { s.clients[k].outbox.push_str("$id\t$rec\n") }
+            j += 1
+        }
         if s.chats[c].active > 0 { s.clients[k].outbox.push_str("${s.chats[c].id}\tat\t${s.chats[c].active}\n") }
         s.clients[k].outbox.push_str(title_line(s.chats[c]))
     }
@@ -756,10 +790,9 @@ pub fn Server.open(mut s: Server, k: u64, id: str) needs { std.sys.Env, std.sys.
     if s.chats[c].cwd != s.clients[k].cwd { s.clients[k].outbox.push_str("$id\t${record("place", s.chats[c].cwd)}\n") }
     if s.clients[k].pages {
         // Its last turns, then the chat as a whole (its meter, its states), which keeps them.
-        let recs = s.records_of(c)
-        let starts = turn_starts(recs)
+        let (starts, n) = s.turns_of(c)
         let from = if starts.len() > TAIL_TURNS { starts[starts.len() - TAIL_TURNS] } else { 0 }
-        for i in from..recs.len() { s.clients[k].outbox.push_str("$id\t${recs[i]}\n") }
+        for rec in s.records_in(c, from, n) { s.clients[k].outbox.push_str("$id\t$rec\n") }
         if from > 0 {
             s.clients[k].outbox.push_str("$id\t${record("earlier", "${starts.len() - TAIL_TURNS}")}\n")
             s.clients[k].outbox.push_str("$id\t${list_record(s.chats[c])}\n")
@@ -778,23 +811,15 @@ pub fn Server.page(mut s: Server, k: u64, parts: Vec<str>) needs { std.sys.Env, 
     let id = parts[0].clone()
     let c = s.index(id) ?? return
     let held = parts[1].parse_u64() ?? return
-    let recs = s.records_of(c)
-    let starts = turn_starts(recs)
+    let (starts, n) = s.turns_of(c)
     let to = std.num.min(held, starts.len())
     let first = if parts.len() > 2 && parts[2] == "all" { 0 } else if to > PAGE_TURNS { to - PAGE_TURNS } else { 0 }
     // Turn 0 takes whatever came before the first message too.
     let from = if first == 0 { 0 } else { starts[first] }
-    let end = if to < starts.len() { starts[to] } else { recs.len() }
+    let end = if to < starts.len() { starts[to] } else { n }
     s.clients[k].outbox.push_str("$id\t${record("page", "")}\n")
-    for i in from..end { s.clients[k].outbox.push_str("$id\tbefore\t${recs[i]}\n") }
+    for rec in s.records_in(c, from, end) { s.clients[k].outbox.push_str("$id\tbefore\t$rec\n") }
     s.clients[k].outbox.push_str("$id\t${record("paged", "$first")}\n")
-}
-
-/// Chat `c`'s records as its log keeps them (the `cwd` line not among them).
-priv fn Server.records_of(s: Server, c: u64) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    if s.chats[c].whole { return s.logs[c].clone() }
-    let lines = text_of(log_path(s.chats[c].id)).lines()
-    [lines[i].clone() for i in 1..lines.len() if !lines[i].is_empty()]
 }
 
 /// Where each turn starts among a chat's records: at each message the person sent.
@@ -806,20 +831,20 @@ pub const TAIL_TURNS: u64 = 30
 pub const PAGE_TURNS: u64 = 30
 
 /// The `found` record's parts for what the chat list's search typed in a window on `cwd`: the
-/// text, then each of its chats whose title, messages or replies hold it. A folded chat's file is
-/// read only when its bytes hold the text at all.
-pub fn Server.find_text(s: Server, cwd: str, text: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+/// text, then each of its chats whose title, messages or replies hold it. A folded chat's records
+/// are read in only when their bytes hold the text at all.
+pub fn Server.find_text(mut s: Server, cwd: str, text: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<str> = [text.clone()]
     let part = text.trim()
     if part.is_empty() { return out }
     for c in 0..s.chats.len() {
         if !s.shown(c, cwd) { continue }
-        let ch = s.chats[c]
-        let hit = if contains_folded(ch.title(), part) { true } else if ch.whole { ch.says(part) } else {
-            let raw = text_of(log_path(ch.id))
-            if !contains_folded(raw, part) { false } else if Chat.read_log(ch.id, raw) is .Some((back, _)) { back.says(part) } else { false }
+        let (id, cwd_of) = (s.chats[c].id.clone(), s.chats[c].cwd.clone())
+        let hit = if contains_folded(s.chats[c].title(), part) { true } else if s.chats[c].whole { s.chats[c].says(part) } else {
+            let raw = log_text(cwd_of, s.stored(c, 0, ALL_RECORDS))
+            if !contains_folded(raw, part) { false } else if Chat.read_log(id, raw) is .Some((back, _)) { back.says(part) } else { false }
         }
-        if hit { out.push(ch.id.clone()) }
+        if hit { out.push(id) }
     }
     out
 }
@@ -1276,7 +1301,7 @@ priv fn remember(s: Chat) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sy
     let dir = chats_dir(home, s.cwd)
     let saved = try {
         std.sys.Fs.make_dir_all(dir)?
-        std.sys.write_text(transcript_path(home, s.cwd, s.id), s.markdown(std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })))?
+        std.sys.Fs.write_durable(transcript_path(home, s.cwd, s.id), std.bytes.of_str(s.markdown(std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() }))).view_of(), .Stable)?
         true
     } catch { std.sys.IoError { .. } => false }
     if !saved { std.sys.Stdio.eprintln("final: could not save the chat to $dir") }
@@ -1367,6 +1392,9 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
     let listener = std.os.into_raw(move l)
     let s = Server { build: build_id() }
     s.load()
+    // The database is copied and checked whole once the windows waiting are answered.
+    s.backed = 0
+    let checks = Vec.new_linear<Checking>()
     // A window waiting already is answered before the agents are asked for their models.
     accept_all(listener, mut s)
     serve_clients(mut s)
@@ -1388,7 +1416,7 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
         take_models(mut asking, asked, mut s)
         s.name_chats()
         serve_clients(mut s)
-        s.flush_index()
+        s.back_up(mut checks)
         let busy = s.chats.any(|ch| ch.busy)
         if s.newer && !busy { s.quit = true }
         // A server nobody uses goes; a window or `final chat` starts it again.
@@ -1397,7 +1425,6 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
         if s.quit {
             running = false
             for c in 0..s.chats.len() { s.persist(c) }
-            s.flush_index()
         }
         std.time.sleep(std.time.millis(10))
     }
@@ -1409,6 +1436,11 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
     Vec.drain_with(move asking) { move q =>
         let Asking { child, .. } = move q
         child.abort()
+    }
+    Vec.drain_with(move checks) { move q =>
+        let Checking { child, part, .. } = move q
+        child.abort()
+        backup_end(home, part, false)
     }
 }
 

@@ -195,8 +195,10 @@ public enum Script {
     /// The folders in `$1` (the home folder when empty): where it is, then one a line.
     public static let folders = #"if [ -n "$1" ]; then cd "$1" || exit 1; else cd || exit 1; fi; printf '%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$'; exit 0"#
 
-    /// The folders the server has chats in, most recently written first: each log's first line.
-    public static let projects = #"cd "$HOME/.final/logs" 2>/dev/null || exit 0; ls -t | while IFS= read -r f; do case "$f" in *.log) head -n 1 "$f"; printf '\n' ;; esac; done"#
+    /// The folders the server has chats in, the latest active first, as each log's first line:
+    /// what `final projects` prints of the server's database (`projects_main` in
+    /// `server/agent.blood`), or, on a machine whose chats are still logs, their first lines.
+    public static let projects = #"f="$HOME/.local/bin/final"; if [ -x "$f" ] && "$f" projects 2>/dev/null; then exit 0; fi; cd "$HOME/.final/logs" 2>/dev/null || exit 0; ls -t | while IFS= read -r f; do case "$f" in *.log) head -n 1 "$f"; printf '\n' ;; esac; done"#
 
     /// The diff of `$1` against HEAD, then each untracked file against /dev/null (folder.blood's `DIFF_SCRIPT`).
     public static let diff = #"""

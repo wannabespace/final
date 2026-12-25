@@ -103,21 +103,28 @@ test "a turn's end is unseen until a window reads it, and the log keeps it" {
 }
 
 test "logs from before read records load seen, once" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
-        std.sys.Env.Test.set("HOME", "/h")
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        provide { std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", h)
         let log = log_text("/w", [records("user", ["hi"]), done_json(10)])
-        std.sys.Fs.make_dir_all("/h/.final/logs")?
-        std.sys.write_text("/h/.final/logs/w-1.log", log)?
+        std.sys.Fs.make_dir_all("${h}/.final/logs")?
+        std.sys.write_text("${h}/.final/logs/w-1.log", log)?
         let s = Server {}
         s.load()
         assert s.chats.len() == 1 && !s.chats[0].unread
-        assert std.sys.Fs.exists("/h/.final/read-kept")?
-        assert std.sys.Fs.read_text("/h/.final/logs/w-1.log")?.contains("\nread\t")
+        // Marked in the store, which says so from then on; the log moved aside as it was.
+        let recs = kept_records(h, "w-1")
+        let kept = try { let db = store_at(h)?; defer { db.close() }; state_of(mut db, READ_KEPT)? } catch { SqlError { .. } => { assert false; return } }
+        assert recs.any(|r| r.starts_with("read\t")) && kept == "yes" && !std.sys.Fs.exists("${h}/.final/logs/w-1.log")?
         // With the mark there, a turn that ended unseen loads unseen.
-        std.sys.write_text("/h/.final/logs/w-2.log", log)?
+        std.sys.write_text("${h}/.final/logs/w-2.log", log)?
         let t = Server {}
         t.load()
         assert t.chats.len() == 2 && !t.chats[0].unread && t.chats[1].unread
+        }
     }
 }
 
@@ -225,29 +232,42 @@ test "the title line names a chat for a window without the title model, and the 
 }
 
 
-/// A store of `n` chats in /w, each a message and its reply, under HOME /h.
-priv fn store(n: u64) needs { std.sys.Fs, std.sys.Env.TestControl } fails { std.sys.IoError } {
-    std.sys.Env.Test.set("HOME", "/h")
-    std.sys.Fs.make_dir_all("/h/.final/logs")?
-    std.sys.write_text("/h/.final/read-kept", "")?
+/// The records the store at `h` keeps of chat `id` (none when it cannot be read).
+priv fn kept_records(h: str, id: str) -> Vec<str> needs { std.sys.Fs } {
+    try {
+        let db = store_at(h)?
+        defer { db.close() }
+        store_all(mut db, id)?
+    } catch { SqlError { .. } => [] }
+}
+
+/// A store of `n` chats in /w, each a message and its reply, as logs under HOME `h`.
+priv fn store(h: str, n: u64) needs { std.sys.Fs, std.sys.Env.TestControl } fails { std.sys.IoError } {
+    std.sys.Env.Test.set("HOME", h)
+    std.sys.Fs.make_dir_all("${h}/.final/logs")?
+    std.sys.write_text("${h}/.final/read-kept", "")?
     for i in 0..n {
         let reply = "claude\t{\"type\":\"assistant\",\"timestamp\":\"2026-12-20T10:00:0${i % 10}Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Reply ${i}\"},{\"type\":\"tool_use\",\"id\":\"t${i}\",\"input\":{\"command\":\"ls\"}}]}}"
-        std.sys.write_text("/h/.final/logs/w-${i}.log", log_text("/w", [records("user", ["Question number ${i}"]), reply, done_json(10)]))?
+        std.sys.write_text("${h}/.final/logs/w-${i}.log", log_text("/w", [records("user", ["Question number ${i}"]), reply, done_json(10)]))?
     }
 }
 
 test "a loaded store keeps each chat's row, not its transcript; a window that asks gets rows, then a log as it opens it" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
-        store(40)?
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        provide { std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        store(h, 12)?
         let s = Server {}
         s.load()
-        assert s.chats.len() == 40 && s.chats.all(|c| !c.whole && c.items.is_empty()) && s.logs.all(|l| l.is_empty())
+        assert s.chats.len() == 12 && s.chats.all(|c| !c.whole && c.items.is_empty()) && s.logs.all(|l| l.is_empty())
         // Dated by the agent's lines, as the log has no `at` records.
         assert s.chats[3].active == std.time.parse_rfc3339("2026-12-20T10:00:03Z")?.ns && s.chats[3].title() == "Question number 3"
         s.clients.push(Client { fd: -1, cwd: "/w", lazy: true })
         s.hello(0, "/w")
         let sent = (s.clients[0].outbox.to_str() ?? "").lines()
-        assert sent.len() == 40 && sent.all(|l| fields(l, 3)[1] == "list")
+        assert sent.len() == 12 && sent.all(|l| fields(l, 3)[1] == "list")
         s.clients[0].outbox.clear()
         s.open(0, "w-3")
         let log = (s.clients[0].outbox.to_str() ?? "").lines()
@@ -256,35 +276,48 @@ test "a loaded store keeps each chat's row, not its transcript; a window that as
         // An older window is sent every log, as before.
         s.clients.push(Client { fd: -1, cwd: "/w" })
         s.hello(1, "/w")
-        assert (s.clients[1].outbox.to_str() ?? "").lines().count(|l| l.contains("\tuser\t")) == 40
+        assert (s.clients[1].outbox.to_str() ?? "").lines().count(|l| l.contains("\tuser\t")) == 12
+        }
     }
 }
 
-test "a record to a folded chat reads its log back first and appends to its file" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
-        store(3)?
-        let before = std.sys.Fs.read_text("/h/.final/logs/w-1.log")?
-        let s = Server {}
-        s.load()
-        s.clients.push(Client { fd: -1, cwd: "/w", lazy: true })
-        s.hello(0, "/w")
-        s.clients[0].outbox.clear()
-        s.record(1, record("name", "Better"))
-        assert s.chats[1].whole && s.chats[1].items.len() == 4 && s.chats[1].name == "Better"
-        let after = std.sys.Fs.read_text("/h/.final/logs/w-1.log")?
-        assert after.starts_with(before) && after.len() > before.len() && after[before.len()..after.len()].lines().len() == 1
-        // The window that has it not open hears its row again; the others stay folded.
-        let told = (s.clients[0].outbox.to_str() ?? "").lines()
-        assert told.len() == 1 && told[0].starts_with("w-1\tlist\t") && told[0].contains("Better") && !s.chats[0].whole
-        // Saved again with nothing new, nothing is written.
-        s.persist(1)
-        assert std.sys.Fs.read_text("/h/.final/logs/w-1.log")? == after
+test "a record to a folded chat reads its records back first and adds only itself to the store" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        provide { std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+            store(h, 3)?
+            let s = Server {}
+            s.load()
+            let before = kept_records(h, "w-1")
+            s.clients.push(Client { fd: -1, cwd: "/w", lazy: true })
+            s.hello(0, "/w")
+            s.clients[0].outbox.clear()
+            assert s.reads == 0
+            s.record(1, record("name", "Better"))
+            assert s.chats[1].whole && s.chats[1].items.len() == 4 && s.chats[1].name == "Better" && s.reads == 1
+            let after = kept_records(h, "w-1")
+            let rows = try { let db = store_at(h)?; defer { db.close() }; store_rows(mut db)? } catch { SqlError { .. } => [] }
+            assert before.len() == 3 && after.len() == 4 && is_prefix(before, after) && after[3] == record("name", "Better")
+            assert rows.len() == 3 && rows[1].1.contains("Better")
+            // The window that has it not open hears its row again; the others stay folded.
+            let told = (s.clients[0].outbox.to_str() ?? "").lines()
+            assert told.len() == 1 && told[0].starts_with("w-1\tlist\t") && told[0].contains("Better") && !s.chats[0].whole
+            // Saved again with nothing new, nothing is written.
+            s.persist(1)
+            assert kept_records(h, "w-1") == after
+        }
     }
 }
 
 test "the server finds a folded chat by what it says, and a list record reads back as its row" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
-        store(5)?
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        provide { std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        store(h, 5)?
         let s = Server {}
         s.load()
         assert s.find_text("/w", "reply 4") == ["reply 4", "w-4"] && s.find_text("/w", "nowhere") == ["nowhere"]
@@ -294,6 +327,7 @@ test "the server finds a folded chat by what it says, and a list record reads ba
         row.apply_record(f[1])
         assert !row.whole && row.active == s.chats[2].active && row.title() == s.chats[2].title() && row.meter == s.chats[2].meter
         assert row.count() == 4 && row.ended() == "Reply 2" && row.has_asked() && !row.unstarted() && row.end_mark() == ""
+        }
     }
 }
 

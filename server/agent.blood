@@ -331,7 +331,7 @@ pub fn agents_main(verb: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os
     if me.is_empty() { return misuse("final: ${verb} runs in a chat of Final, whose commands have FINAL_CHAT set") }
     // A FINAL_CHAT that names no chat is said to be wrong, not taken for a chat with no agents.
     let home = std.sys.Env.var("HOME") ?? ""
-    if !(try { let _ = std.sys.Fs.lstat("${logs_dir(home)}/$me.log")?; true } catch { std.sys.IoError { .. } => false }) { return failed("FINAL_CHAT is $me, which is no chat of Final") }
+    if !me.is_empty() && !known_chat(home, me) { return failed("FINAL_CHAT is $me, which is no chat of Final") }
     if verb == "schedule" { return schedule_main(me, args) }
     let call = spawn_call(args)
     if call.bad || call.text.is_empty() { return misuse(bot_usage()) }
@@ -393,4 +393,74 @@ priv fn schedule_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.o
     if ch.bot.is_empty() { return failed("only a bot has schedules") }
     say(schedules_text(ch.schedules, std.time.wall_ns()))
     0
+}
+
+/// Whether the store at `home` keeps chat `id` (or, not moved in yet, has its log), read
+/// without the server.
+pub fn known_chat(home: str, id: str) -> bool needs { std.sys.Fs } {
+    if std.sys.Fs.exists("${logs_dir(home)}/$id.log") ?? false { return true }
+    try {
+        let db = Sql.read(store_path(home))?
+        defer { db.close() }
+        !store_cwd(mut db, id)?.is_empty()
+    } catch { SqlError { .. } => false }
+}
+
+/// How `final export` is called.
+pub const EXPORT_USAGE: str = "final export [<folder>]
+    Writes every chat Final keeps to <folder> (a new ~/.final/export-<time> when none is
+    named) as the logs Final kept before its database, one <id>.log a chat, never over a file
+    that is there. An older Final reads them from ~/.final/logs: quit Final, run
+    final export ~/.final/logs, then open the older one."
+
+/// `final export [<folder>]`: every chat of the store written back as a log (`log_text`), read
+/// while the server may run.
+pub fn export_main(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if args.len() > 1 || (args.len() == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help")) { return misuse(EXPORT_USAGE) }
+    let to = if args.is_empty() { "${home}/.final/export-${file_stamp(std.time.wall_ns())}" } else { if args[0].ends_with("/") && args[0].len() > 1 { args[0][0..args[0].len() - 1].clone() } else { args[0].clone() } }
+    let (wrote, skipped) = try {
+        let db = Sql.read(store_path(home))?
+        defer { db.close() }
+        export_to(mut db, to)?
+    } catch { SqlError { message, .. } => return failed("could not read ${store_path(home)}: ${message}") }
+    say("wrote ${wrote} logs to ${to}${if skipped.is_empty() { "" } else { "; left alone, as a file of that name was there: ${std.text.join(skipped, ", ")}" }}")
+    if skipped.is_empty() { 0 } else { 1 }
+}
+
+/// Writes every chat of `db` to `dir` as a log: how many, and those whose file was there.
+pub fn export_to(mut db: Sql, dir: str) -> (u64, Vec<str>) needs { std.sys.Fs } fails { SqlError } {
+    let chats = db.each("SELECT id, cwd FROM chats ORDER BY ord", [], { r => (r.text(0), r.text(1)) })?
+    let wrote: u64 = 0
+    let skipped: Vec<str> = []
+    let made = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !made { fail SqlError { code: 14, message: "${dir} could not be made" } }
+    for (id, cwd) in chats {
+        let path = "${dir}/${id}.log"
+        if std.sys.Fs.exists(path) ?? true { skipped.push(id.clone()); continue }
+        let text = log_text(cwd, store_all(mut db, id)?)
+        let ok = try { std.sys.Fs.write_durable(path, std.bytes.of_str(text).view_of(), .Stable)?; true } catch { std.sys.IoError { .. } => false }
+        if ok { wrote += 1 } else { skipped.push(id.clone()) }
+    }
+    (wrote, skipped)
+}
+
+/// `final projects`: each chat's folder as a log's first line, the latest active first, then a
+/// blank line, as the phone's list of a machine's projects reads them.
+pub fn projects_main() -> u8 needs { std.sys.Host } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let out = try {
+        let db = Sql.read(store_path(home))?
+        defer { db.close() }
+        project_lines(mut db)?
+    } catch { SqlError { .. } => return 1 }
+    if !out.is_empty() { say(out.trim_end()) }
+    0
+}
+
+/// What `final projects` prints of `db`.
+pub fn project_lines(mut db: Sql) -> str needs { std.sys.Fs } fails { SqlError } {
+    let out = ""
+    for cwd in db.each("SELECT cwd FROM chats ORDER BY active DESC", [], { r => r.text(0) })? { out.push("cwd\t${cwd}\n\n") }
+    out
 }
