@@ -54,7 +54,9 @@ struct BlockView: View {
                 .accessibilityAddTraits(.isHeader)
                 .padding(.top, level <= 2 ? 6 : 2)
         case let .paragraph(text):
-            Text(inline(text, muted: muted)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            // Held, a reply offers Copy, Quote and Select Text… (a range to quote), so its words
+            // are not selectable in place.
+            Text(inline(text, muted: muted)).fixedSize(horizontal: false, vertical: true)
         case let .code(lang, text):
             CodeBlock(lang: lang, text: text)
         case let .image(pics):

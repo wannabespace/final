@@ -75,8 +75,12 @@ struct ChatView: View {
     @Namespace private var space
 
     enum Sheet: Identifiable {
-        case tool(Item), meter, changes, models, place, agents, folders, schedules
-        var id: String { if case let .tool(i) = self { "tool\(i.id)" } else { "\(self)" } }
+        case tool(Item), meter, changes, models, place, agents, folders, schedules, select(String)
+        var id: String {
+            if case let .tool(i) = self { return "tool\(i.id)" }
+            if case .select = self { return "select" }
+            return "\(self)"
+        }
     }
 
     var chat: Chat? { project.chat(id) }
@@ -87,7 +91,7 @@ struct ChatView: View {
             if let c, !c.blank {
                 transcript(c)
             } else {
-                EmptyChat(project: project, id: id, sheet: $sheet, space: space)
+                EmptyChat(project: project, id: id, sheet: $sheet, space: space, command: command)
             }
         }
         .background(Ink.body)
@@ -100,6 +104,9 @@ struct ChatView: View {
                 if w.count == 3, let op = ["first": FolderOp.first, "add": .add, "remove": .remove][w[1]] { project.botFolder(id, op, w[2]) }
             }
             if l.hasPrefix("unschedule "), let n = Int(l.dropFirst(11)) { project.unschedule(id, n) }
+            if l.hasPrefix("quote ") { say(.quote(String(l.dropFirst(6)))) }
+            if l.hasPrefix("again ") { say(.again(String(l.dropFirst(6)))) }
+            if l.hasPrefix("selecttext ") { say(.select(String(l.dropFirst(11)).replacingOccurrences(of: "\\n", with: "\n"))) }
             if l.hasPrefix("where ") { sheet = nil; model.move(project, id, to: project.machine.remote.at(String(l.dropFirst(6)))) }
         }
         #endif
@@ -130,18 +137,7 @@ struct ChatView: View {
         .sheet(item: $sheet) { s in
             switch s {
             case let .tool(i): ToolSheet(item: i)
-            case .meter: MeterSheet(project: project, id: id, fresh: { text in
-                sheet = nil
-                project.fresh(id)
-                Kept.setDraft(project.address + "#" + id, Kept.Draft(text: text))
-                handed += 1
-            }) { text in
-                sheet = nil
-                let new = project.newID()
-                Kept.setDraft(project.address + "#" + new, Kept.Draft(text: text))
-                model.path.removeLast()
-                model.path.append(.chat(project.address, new))
-            }
+            case .meter: MeterSheet(project: project, id: id, fresh: { startFresh($0) }) { carry($0) }
             case .changes: ChangesView(project: project, cwd: chat?.cwd ?? project.path)
             case .models: ModelPicker(project: project, id: id)
             case .place: PlacePicker(project: project, id: id)
@@ -151,6 +147,7 @@ struct ChatView: View {
             }
             case .folders: FoldersSheet(project: project, id: id)
             case .schedules: Schedules(project: project, id: id)
+            case let .select(text): SelectSheet(text: text) { sheet = nil; toDraft($0, quoted: true) }
             }
         }
         .onAppear {
@@ -167,6 +164,62 @@ struct ChatView: View {
 
     @State private var renaming = false
     @State private var rename = ""
+
+    /// Continue in a New Chat: a new chat in this one's place, its draft the hand-over.
+    private func carry(_ text: String) {
+        sheet = nil
+        let new = project.newID()
+        Kept.setDraft(project.address + "#" + new, Kept.Draft(text: text))
+        model.path.removeLast()
+        model.path.append(.chat(project.address, new))
+    }
+
+    /// A bot's Start Fresh: a new agent session, its draft the hand-over.
+    private func startFresh(_ text: String) {
+        sheet = nil
+        project.fresh(id)
+        Kept.setDraft(project.address + "#" + id, Kept.Draft(text: text))
+        handed += 1
+    }
+
+    /// Puts text in the composer's draft: in place of it (an earlier message again) or quoted
+    /// after what is there, as the Mac's `quote`.
+    private func toDraft(_ text: String, quoted: Bool) {
+        let key = project.address + "#" + id
+        var d = Kept.draft(key)
+        d.text = quoted ? d.text + quoteBlock(text, before: d.text) : text
+        Kept.setDraft(key, d)
+        handed += 1
+    }
+
+    /// What a piece's menu asks of the composer: an earlier message again, a quote, or the
+    /// sheet where part of a reply is selected to quote.
+    private func say(_ s: Said) {
+        switch s {
+        case let .again(text): toDraft(text, quoted: false)
+        case let .quote(text): toDraft(text, quoted: true)
+        case let .select(text): sheet = .select(text)
+        }
+    }
+
+    /// A / command the composer leaves to the screen.
+    private func command(_ r: SlashRow) {
+        guard let c = chat else { if r.name == "new" || r.name == "bot" { open(r.name) }; return }
+        switch r.name {
+        case "new", "bot": open(r.name)
+        case "continue": carry(c.handoff(pathThere: c.cwd))
+        case "fresh" where !c.busy: startFresh(c.freshHandoff(pathThere: c.cwd))
+        case "rename": rename = c.title; renaming = true
+        default: break
+        }
+    }
+
+    /// A new chat or a new bot in this one's place, as the list's buttons make them.
+    private func open(_ what: String) {
+        let new = what == "bot" ? project.newBot(freshSeed()) : project.newID()
+        model.path.removeLast()
+        model.path.append(.chat(project.address, new))
+    }
 
     /// The title strip: a bot leads with its avatar and says its state; a chat a bot started
     /// names its bot under its title, a tap on which goes back to it.
@@ -223,7 +276,7 @@ struct ChatView: View {
                                 .onAppear { anchor = pieces(c).first?.id; project.more(id) }
                         }
                         ForEach(pieces(c)) { p in
-                            PieceView(piece: p, chat: c, project: project, open: { sheet = .tool($0) })
+                            PieceView(piece: p, chat: c, project: project, open: { sheet = .tool($0) }, say: say)
                                 .id(p.id)
                         }
                     }
@@ -268,7 +321,7 @@ struct ChatView: View {
                 if c.isBot { BotStrip(project: project, bot: c) { sheet = $0 } }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Composer(project: project, id: id, sheet: $sheet)
+                Composer(project: project, id: id, sheet: $sheet, command: command)
                     .id(handed)
                     .matchedGeometryEffect(id: "composer", in: space)
             }
@@ -296,6 +349,7 @@ struct EmptyChat: View {
     let id: String
     @Binding var sheet: ChatView.Sheet?
     var space: Namespace.ID
+    var command: (SlashRow) -> Void
     @State private var rise = 0.0
     @Environment(\.accessibilityReduceMotion) private var still
 
@@ -310,7 +364,7 @@ struct EmptyChat: View {
                     Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
                     Text(project.name).font(Face.line).foregroundStyle(Ink.muted).padding(.top, -10)
                 }
-                Composer(project: project, id: id, sheet: $sheet, centered: true)
+                Composer(project: project, id: id, sheet: $sheet, centered: true, command: command)
                     .matchedGeometryEffect(id: "composer", in: space)
                     .padding(.horizontal, -Space.column + 8)
                     .padding(.top, 8)
@@ -320,6 +374,9 @@ struct EmptyChat: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        // The / and @ lists open over the composer: what is under it stays where it is, so the
+        // composer stays over the keyboard and the sunrise goes up out of the way.
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .task {
             guard !still else { rise = 1; return }
             for k in 1...Motion.dawnSteps {
@@ -335,12 +392,19 @@ struct PieceView: View {
     var chat: Chat
     var project: Project
     var open: (Item) -> Void
+    var say: (Said) -> Void = { _ in }
 
     var body: some View {
         switch piece {
-        case let .user(i): UserBubble(item: i, project: project).land()
+        case let .user(i): UserBubble(item: i, project: project, again: { say(.again($0)) }).land()
         case let .reply(i):
             MarkdownView(text: i.text).padding(.vertical, 2)
+                .contentShape(Rectangle())
+                .contextMenu {
+                    Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = i.text }
+                    Button("Quote", systemImage: "text.quote") { say(.quote(i.text)) }
+                    Button("Select Text…", systemImage: "selection.pin.in.out") { say(.select(i.text)) }
+                }
                 .environment(\.pictureBase, (project.machine, chat.cwd))
                 .environment(\.pictures, PictureSet(refs: namedPictures(i.text).compactMap { p in
                     let at = pictureAt(p.dest, cwd: chat.cwd)
@@ -361,10 +425,21 @@ struct PieceView: View {
     }
 }
 
+/// What a piece's menu asks of the composer.
+enum Said {
+    /// An earlier message, to edit and send again (the Mac's recall).
+    case again(String)
+    /// A reply, or part of one, quoted after the draft.
+    case quote(String)
+    /// A reply to select part of, to quote.
+    case select(String)
+}
+
 /// What the person sent: a bubble at the right, its images above it, held to make a context menu.
 struct UserBubble: View {
     var item: Item
     var project: Project
+    var again: (String) -> Void = { _ in }
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if !item.images.isEmpty {
@@ -376,7 +451,10 @@ struct UserBubble: View {
                     .textSelection(.enabled)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Notched().fill(Ink.bubble))
-                    .contextMenu { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text } }
+                    .contextMenu {
+                        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text }
+                        Button("Edit as New Message", systemImage: "arrow.uturn.up") { again(item.text) }
+                    }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)

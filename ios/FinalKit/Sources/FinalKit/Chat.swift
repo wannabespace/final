@@ -59,6 +59,9 @@ public struct Meter: Equatable, Sendable {
         turns += m.turns; tokens += m.tokens; cached += m.cached; cost += m.cost; priced = priced || m.priced; ms += m.ms
     }
 
+    /// This meter's totals with another's added: a bot's own turns and its agents', the total.
+    public func plus(_ m: Meter) -> Meter { var out = self; out.add(m); return out }
+
     /// The totals alone, as a bot's board and meter say what its agents used.
     public var totals: String {
         guard tokens > 0 else { return "" }
@@ -85,6 +88,13 @@ public func count(_ n: Int) -> String {
 }
 
 /// $0.41, <$0.01 for a sliver.
+/// `part` of `whole` in whole percent, "<1%" for a sliver (view/composer.blood's `share`).
+public func share(_ part: Int, _ whole: Int) -> String {
+    guard whole > 0 else { return "" }
+    let p = part * 100 / whole
+    return p == 0 && part > 0 ? "<1%" : "\(p)%"
+}
+
 public func money(_ cost: Double) -> String {
     let cents = Int(cost * 100 + 0.5)
     if cents == 0 && cost > 0 { return "<$0.01" }

@@ -134,7 +134,8 @@ public final class Project: Identifiable {
     /// The folder on the machine.
     public let path: String
     public var chats: [Chat] = []
-    public var models: [Model] = []
+    /// What the machine's server listed, else what the Mac starts with (`startingModels`).
+    public var models: [Model] = startingModels
     public var state: LinkState = .idle
     /// Whether the server has replayed its chats since the link was made.
     public var ready = false

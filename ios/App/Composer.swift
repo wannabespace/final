@@ -11,6 +11,8 @@ struct Composer: View {
     let id: String
     @Binding var sheet: ChatView.Sheet?
     var centered = false
+    /// A / command the chat's screen does (a new chat or bot, Continue, Start Fresh, Rename).
+    var command: (SlashRow) -> Void = { _ in }
     @Environment(AppModel.self) private var model
     @State private var draft = Kept.Draft()
     @State private var loaded = false
@@ -18,6 +20,12 @@ struct Composer: View {
     @State private var camera = false
     @State private var files: [String]?
     @State private var making = false
+    /// The person's own / commands, read from the machine as the list first opens, and what in
+    /// that file was left out.
+    @State private var yours: ([Yours], [String])?
+    @State private var picking = false
+    /// How far back Up has gone through what was sent (`recall` on the Mac), 0 for the draft.
+    @State private var recall = 0
     /// How many files are uncommitted where the chat works, from the Changes diff after each turn.
     @State private var changed = 0
     @FocusState private var focused: Bool
@@ -35,9 +43,11 @@ struct Composer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let q = chat?.queue, !q.isEmpty { Queue(items: q).padding(.horizontal, 12).padding(.bottom, 6) }
-            if let m = mention, let f = files {
-                Mentions(files: f, typed: m) { take($0) }.padding(.horizontal, 12).padding(.bottom, 6).appear()
+            if let q = chat?.queue, !q.isEmpty { Queue(items: q, stopping: chat?.stopping ?? false) { project.interrupt(id) }.padding(.horizontal, 12).padding(.bottom, 6) }
+            if !centered { lists } else {
+                // A centred composer's lists open over what is above it, as the Mac's popovers
+                // do, so the composer stays where it is over the keyboard.
+                Color.clear.frame(height: 0).overlay(alignment: .bottom) { lists.frame(height: 240, alignment: .bottom) }.zIndex(1)
             }
             VStack(alignment: .leading, spacing: 6) {
                 if !draft.images.isEmpty { thumbs }
@@ -47,6 +57,9 @@ struct Composer: View {
                     .focused($focused)
                     .padding(.horizontal, 8).padding(.top, 8)
                     .accessibilityLabel("Message")
+                    // A keyboard's Up and Down go through what was sent, as on the Mac.
+                    .onKeyPress(.upArrow) { step(true) ? .handled : .ignored }
+                    .onKeyPress(.downArrow) { step(false) ? .handled : .ignored }
                 HStack(spacing: 2) {
                     Menu {
                         PhotosPicker(selection: $photos, maxSelectionCount: 6, matching: .images) { Label("Photo Library", systemImage: "photo.on.rectangle") }
@@ -55,9 +68,9 @@ struct Composer: View {
                         Button("Mention a File", systemImage: "at") { draft.text += (draft.text.isEmpty || draft.text.hasSuffix(" ") ? "@" : " @"); focused = true }
                     } label: { Mark(symbol: "plus", scale: 2).frame(width: 36, height: 36).contentShape(Rectangle()) }
                     .accessibilityLabel("Attach")
-                    Button { sheet = .models } label: { Chip(symbol: Agent.of(pick).symbol, label: pick.isEmpty ? "Model" : project.label(pick)) }
+                    Button { sheet = .models } label: { Chip(symbol: Agent.of(pick).symbol, label: project.label(pick)) }
                         .buttonStyle(ChipStyle())
-                        .accessibilityLabel("Model, \(pick.isEmpty ? "none" : project.label(pick))")
+                        .accessibilityLabel("Model, \(project.label(pick))")
                     if chat?.blank ?? true {
                         Button { sheet = .place } label: { Chip(symbol: placeSymbol, label: placeLabel) }
                             .buttonStyle(ChipStyle())
@@ -78,8 +91,8 @@ struct Composer: View {
                     if let c = chat, c.meter.context > 0 {
                         Button { sheet = .meter } label: {
                             HStack(spacing: 6) {
-                                if c.meter.window > 0 { Gauge(share: c.meter.share, width: 24, height: 6) }
-                                Roll(value: c.meter.context) { Text(c.meter.window > 0 ? "\(Int(c.meter.share * 100))%" : count(c.meter.context)).font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted) }
+                                if c.meter.window > 0 { Gauge(share: c.meter.share, ink: fullInk(c.meter), width: 24, height: 6) }
+                                Roll(value: c.meter.context) { Text(c.meter.window > 0 ? "\(Int(c.meter.share * 100))%" : count(c.meter.context)).font(Face.micro.monospacedDigit()).foregroundStyle(fullInk(c.meter)) }
                             }
                         }
                         .buttonStyle(QuietButtonStyle())
@@ -92,8 +105,7 @@ struct Composer: View {
             .glassEffect(.regular, in: Notched(step: 2))
             .padding(.horizontal, 8)
             .padding(.bottom, centered ? 0 : 6)
-        }
-        .onAppear {
+        }        .onAppear {
             guard !loaded else { return }
             draft = Kept.draft(key)
             loaded = true
@@ -106,6 +118,16 @@ struct Composer: View {
             act()
         }
         .onChange(of: draft) { _, d in Kept.setDraft(key, d) }
+        #if DEBUG
+        // As the Mac's inject lines: `draft <text>` (a backslash-n a new line), `slashtake <name>`
+        // (a row of the / list, as a tap), `recall up|down` (a keyboard's Up and Down).
+        .onChange(of: Debug.Inject.shared.count) {
+            let l = Debug.Inject.shared.line
+            if l.hasPrefix("draft ") { draft.text = String(l.dropFirst(6)).replacingOccurrences(of: "\\n", with: "\n") }
+            if l.hasPrefix("slashtake "), let t = slash, let r = slashRows(for: t).first(where: { $0.name == String(l.dropFirst(10)) }) { takeSlash(r, t) }
+            if l.hasPrefix("recall ") { _ = step(l.hasSuffix("up")) }
+        }
+        #endif
         .task(id: "\(project.state)\(busy)") {
             // As the Mac's changes mark: counted as the chat opens and as each turn ends.
             guard project.state == .joined, !busy, chat != nil, place != "+" else { return }
@@ -114,7 +136,78 @@ struct Composer: View {
         .onChange(of: photos) { _, items in Task { await load(items) } }
         .onChange(of: mention != nil) { _, on in if on && files == nil { Task { await loadFiles() } } }
         .sheet(isPresented: $camera) { CameraPicker { save($0) }.ignoresSafeArea() }
+        .photosPicker(isPresented: $picking, selection: $photos, maxSelectionCount: 6, matching: .images)
+        .onChange(of: slash != nil) { _, on in
+            guard on, yours == nil else { return }
+            Task { yours = readYours((try? await project.machine.run(Script.commands)) ?? "") }
+        }
     }
+
+    // MARK: The / list
+
+    /// The @ list or the / list, over the composer.
+    @ViewBuilder private var lists: some View {
+        if let m = mention, let f = files {
+            Mentions(files: f, typed: m) { take($0) }.padding(.horizontal, 12).padding(.bottom, 6).appear()
+        } else if let t = slash, !slashRows(for: t).isEmpty {
+            SlashList(rows: slashRows(for: t), note: t.name.isEmpty ? yoursNote : "") { takeSlash($0, t) }.padding(.horizontal, 12).padding(.bottom, 6).appear()
+        }
+    }
+
+    private var slash: SlashAt? { slashAt(draft.text) }
+
+    private func slashRows(for t: SlashAt) -> [SlashRow] {
+        FinalKit.slashRows(t, on: slashOn(chat), yours: yours?.0 ?? []) { modelByWords($0, models: project.choices(for: chat), only: nil) }
+    }
+
+    /// The quiet line under the whole list: where the person's own go, or what was left out.
+    private var yoursNote: String {
+        guard let (mine, notes) = yours else { return "" }
+        if !notes.isEmpty { return notes.joined(separator: "\n") }
+        return mine.isEmpty ? "Add your own to ~/.final/commands on \(project.machine.name): a name, then its text." : ""
+    }
+
+    /// Takes a row as the Mac's `take_slash` does: the command leaves the draft and the rest
+    /// stays; the person's own puts its text where it was typed; words after /model pick that
+    /// model and after /rename give the title; the rest is done as its button does.
+    private func takeSlash(_ r: SlashRow, _ t: SlashAt) {
+        let rest = withoutSlash(draft.text, t)
+        if !r.text.isEmpty { draft.text = rest + r.text; return }
+        draft.text = rest
+        let arg = t.arg.trimmingCharacters(in: .whitespaces)
+        switch r.name {
+        case "model" where !r.pick.isEmpty: choose(r.pick)
+        case "model": sheet = .models
+        case "rename" where !arg.isEmpty: project.rename(id, arg)
+        case "stop": project.interrupt(id)
+        case "context": sheet = .meter
+        case "worktree": sheet = .place
+        case "attach": picking = true
+        default: command(r)
+        }
+    }
+
+    /// Picks a model as the model list does.
+    private func choose(_ p: String) {
+        if chat?.items.isEmpty == false { project.pick(id, p) } else { model.picks[key] = p }
+        Kept.use(p)
+    }
+
+    /// Up: the message sent before the one shown (from an empty draft, the last); Down: the one
+    /// after, back to an empty draft. Only while the draft is empty or is what was recalled.
+    private func step(_ up: Bool) -> Bool {
+        guard let c = chat, draft.text.isEmpty || (recall > 0 && draft.text == c.sentBack(recall)) else { return false }
+        let to = up ? recall + 1 : recall - 1
+        if to < 0 { return false }
+        if to == 0 { recall = 0; draft.text = ""; return true }
+        guard let text = c.sentBack(to) else { return false }
+        recall = to
+        draft.text = text
+        return true
+    }
+
+    /// The meter's reading near the window's end in full ink, at its very end in destructive.
+    private func fullInk(_ m: Meter) -> Color { m.fill == 2 ? Ink.destructive : m.fill == 1 ? Ink.fg : Ink.muted }
 
     private var placeholder: String {
         let who = Agent.of(pick).who
@@ -245,26 +338,67 @@ struct PressDown: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { configuration.label.offset(y: configuration.isPressed ? 1 : 0) }
 }
 
-/// Messages waiting for the agent's next step, each as a small card.
+/// Messages sent while the agent works, until it takes them in at its next step, as the Mac's
+/// queue card: "Next", then "Then", and Interrupt, which stops the turn so it reads them at once.
 struct Queue: View {
     var items: [Item]
+    var stopping: Bool
+    var interrupt: () -> Void
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(items) { it in
-                HStack(spacing: 8) {
-                    Image(systemName: "clock").font(.system(size: 12)).foregroundStyle(Ink.muted)
-                    Text(it.text).font(Face.secondary).foregroundStyle(Ink.fg).lineLimit(2)
-                    Spacer()
-                    Text("Queued").font(Face.micro).foregroundStyle(Ink.muted)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { k, it in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(k == 0 ? "Next" : "Then").font(Face.micro.weight(.medium)).foregroundStyle(Ink.muted).frame(minWidth: 32, alignment: .leading)
+                    Text(it.text.isEmpty ? "Image" : it.text).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(2)
+                    Spacer(minLength: 4)
+                    if k == 0 {
+                        Button(stopping ? "Interrupting…" : "Interrupt", action: interrupt)
+                            .buttonStyle(.final(.outline, small: true)).disabled(stopping)
+                            .accessibilityHint("Stops the turn so the agent reads these now")
+                    }
                 }
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(Notched().fill(Ink.input))
-                .overlay(Notched().strokeBorder(Ink.hairline, lineWidth: CELL))
+                .padding(.horizontal, 10).frame(minHeight: 36)
                 .land()
             }
         }
+        .padding(.vertical, 4)
+        .background(Notched().fill(Ink.input))
+        .overlay(Notched().strokeBorder(Ink.hairline, lineWidth: CELL))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Queued messages")
+    }
+}
+
+/// The / list over the composer: a row a command, its glyph, its name and what it does; under
+/// section labels while only the slash is typed, then a quiet line on the person's own.
+struct SlashList: View {
+    var rows: [SlashRow]
+    var note: String
+    var take: (SlashRow) -> Void
+    var body: some View {
+        // As tall as its rows, scrolling past what fits over the keyboard.
+        ViewThatFits(in: .vertical) {
+            list
+            ScrollView { list }.frame(height: 300)
+        }
+        .frame(maxHeight: 300)
+        .glassEffect(.regular, in: Notched(step: 2))
+    }
+
+    private var list: some View {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { k, r in
+                    if !r.section.isEmpty, k == 0 || rows[k - 1].section != r.section {
+                        SectionLabel(text: r.section, rule: false).padding(.horizontal, 12).padding(.top, k == 0 ? 8 : 4)
+                    }
+                    Button { take(r) } label: { Row(symbol: r.symbol, title: "/" + r.name, detail: r.words) }
+                        .buttonStyle(RowStyle())
+                        .accessibilityLabel("/\(r.name), \(r.words)")
+                }
+                if !note.isEmpty {
+                    Text(note).font(Face.micro).foregroundStyle(Ink.muted).padding(.horizontal, 12).padding(.vertical, 8)
+                }
+            }
     }
 }
 

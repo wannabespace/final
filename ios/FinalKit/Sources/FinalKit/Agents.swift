@@ -89,6 +89,16 @@ public struct Model: Equatable, Sendable, Identifiable {
     }
 }
 
+/// The list before any agent has told the server its own (models.blood's `models`): Claude
+/// Code's default and its three series, as the Mac's window starts with, so a new chat on a
+/// server that has not said (an agent slow to answer, or none answering) still picks one.
+public let startingModels: [Model] = [
+    Model(series: "", name: "Default", about: "What Claude Code is set to use"),
+    Model(series: "opus", name: "Opus", about: "Most capable, for hard problems"),
+    Model(series: "sonnet", name: "Sonnet", about: "Fast and capable, for everyday work"),
+    Model(series: "haiku", name: "Haiku", about: "Fastest, for quick tasks"),
+]
+
 /// The models in the server's `models` record: five fields a model.
 public func parseModels(_ record: String) -> [Model] {
     let parts = decodeAll(record)

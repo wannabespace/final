@@ -24,19 +24,20 @@ struct ModelPicker: View {
         let recent = f.isEmpty ? Kept.recentModels.filter { r in choices.contains { $0.series == splitLevel(r).0 } } : []
         NavigationStack {
             List {
-                if choices.isEmpty {
-                    Text(project.state == .joined ? "No agent is installed on \(project.machine.name): install Claude Code, Codex, Antigravity or Grok there and sign in." : "The models come once \(project.machine.name) answers.")
+                if choices.isEmpty, let c = project.chat(id) {
+                    // A started chat keeps its agent, and its machine's server has not listed that agent's models.
+                    Text("\(c.agent.title) has not listed its models on \(project.machine.name). The chat goes on with \(c.model.isEmpty ? "its model" : modelLabel(c.model)).")
                         .font(Face.secondary).foregroundStyle(Ink.muted)
                 }
                 if !recent.isEmpty {
-                    Section { ForEach(recent, id: \.self) { r in pickRow(label: modelLabel(r), agent: Agent.of(r), picked: r == current) { take(r) } } }
+                    Section { ForEach(recent, id: \.self) { r in recentRow(r) } }
                     header: { SectionLabel(text: "Recent", rule: false) }
                 }
                 ForEach(Agent.allCases, id: \.self) { a in
                     let ms = shown.filter { $0.agent == a && (older || !$0.older || !f.isEmpty) }
                     if !ms.isEmpty {
                         Section {
-                            ForEach(ms) { m in ModelRow(m: m, current: current) { take($0) } }
+                            ForEach(ms) { m in ModelRow(m: m, current: current, ran: ran(m)) { take($0) } }
                         } header: { SectionLabel(text: a.title, symbol: a.symbol, rule: false) }
                     }
                 }
@@ -51,11 +52,21 @@ struct ModelPicker: View {
         .presentationDetents([.medium, .large])
     }
 
-    private func pickRow(label: String, agent: Agent, picked: Bool, tap: @escaping () -> Void) -> some View {
-        Button(action: tap) {
-            Row(symbol: agent.symbol, title: label, picked: picked) { if picked { Mark(symbol: "checkmark", ink: Ink.fg) } }
+    /// A recent pick as the Mac's list has it: the model's name now, its agent and level beside.
+    private func recentRow(_ r: String) -> some View {
+        let (series, level) = splitLevel(r)
+        let a = Agent.of(r)
+        let name = project.models.first { $0.series == series }?.name ?? modelLabel(series)
+        return Button { take(r) } label: {
+            Row(symbol: a.symbol, title: name, detail: level.isEmpty ? a.title : a.title + " · " + levelLabel(level), picked: r == current) { if r == current { Mark(symbol: "checkmark", ink: Ink.fg) } }
         }
         .listRowBackground(Ink.input)
+    }
+
+    /// A chat on its agent's default says what that turned out to be, as its chip does.
+    private func ran(_ m: Model) -> String {
+        guard m.series.isEmpty, splitLevel(current).0.isEmpty, let c = project.chat(id), !c.model.isEmpty else { return "" }
+        return modelLabel(c.model)
     }
 
     private func take(_ pick: String) {
@@ -69,6 +80,8 @@ struct ModelPicker: View {
 struct ModelRow: View {
     var m: Model
     var current: String
+    /// What the agent's default turned out to be, for a chat on it.
+    var ran = ""
     var take: (String) -> Void
     var body: some View {
         let (series, level) = splitLevel(current)
@@ -78,6 +91,8 @@ struct ModelRow: View {
                 Button { take(m.series) } label: { row(picked, "") }
             } else {
                 Menu {
+                    // The agent's own default first, as the Mac's level steps start from it.
+                    Button { take(m.series) } label: { if picked && level.isEmpty { Label("Default", systemImage: "checkmark") } else { Text("Default") } }
                     ForEach(m.levels, id: \.self) { l in
                         Button { take(m.series + "@" + l) } label: { if picked && level == l { Label(levelLabel(l), systemImage: "checkmark") } else { Text(levelLabel(l)) } }
                     }
@@ -88,7 +103,7 @@ struct ModelRow: View {
     }
 
     private func row(_ picked: Bool, _ level: String) -> some View {
-        Row(symbol: nil, title: m.name, detail: m.about, picked: picked) {
+        Row(symbol: nil, title: m.name, detail: ran.isEmpty ? m.about : ran, picked: picked) {
             if !level.isEmpty { Text(level).font(Face.secondary).foregroundStyle(Ink.muted) }
             if !m.levels.isEmpty { Mark(symbol: "chevron.up.chevron.down") } else if picked { Mark(symbol: "checkmark", ink: Ink.fg) }
         }
@@ -283,14 +298,17 @@ struct MeterSheet: View {
             ScrollView {
                 if let c = project.chat(id) {
                     VStack(alignment: .leading, spacing: 16) {
+                        // Against its window when the agent says one, as the Mac's head row: else its size alone.
                         HStack(alignment: .firstTextBaseline) {
-                            Text("\(Int(c.meter.share * 100))%").font(Face.sans(34, .medium).monospacedDigit()).foregroundStyle(Ink.fg)
-                            Text(c.meter.window > 0 ? "of \(count(c.meter.window)) tokens" : "context").font(Face.line).foregroundStyle(Ink.muted)
+                            Text(c.meter.window > 0 ? share(c.meter.context, c.meter.window) : count(c.meter.context)).font(Face.sans(34, .medium).monospacedDigit()).foregroundStyle(c.meter.fill == 2 ? Ink.destructive : Ink.fg)
+                            Text(c.meter.window > 0 ? "\(count(c.meter.context)) of \(count(c.meter.window)) tokens" : "tokens in context").font(Face.line.monospacedDigit()).foregroundStyle(Ink.muted)
                         }
-                        Gauge(share: c.meter.share, ink: Ink.fg, width: nil, height: 10)
-                        Text(c.meter.line).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
+                        if c.meter.window > 0 { Gauge(share: c.meter.share, ink: c.meter.fill == 2 ? Ink.destructive : Ink.fg, width: nil, height: 10) }
+                        // The chat's whole reading: tokens with the cached share, cost where the agent gives one, the time it worked.
+                        if !c.meter.totals.isEmpty { used(c.isBot ? "Its own turns" : "Used", c.meter.totals) }
                         if c.isBot, !project.spent(id).totals.isEmpty {
-                            Text("agents " + project.spent(id).totals).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
+                            used("Agents", project.spent(id).totals)
+                            used("Total", c.meter.plus(project.spent(id)).totals)
                         }
                         SectionLabel(text: "What fills it")
                         ForEach(c.contextShares) { s in shareRow(s, c) }
@@ -313,6 +331,7 @@ struct MeterSheet: View {
                             Text("A new chat starts empty, with a draft pointing the model at this chat's transcript on \(project.machine.name).")
                                 .font(Face.secondary).foregroundStyle(Ink.muted)
                         }
+                        Text("The total is \(c.agent.title)'s; its parts are estimated.").font(Face.micro).foregroundStyle(Ink.muted)
                     }
                     .padding(Space.column)
                 }
@@ -320,6 +339,15 @@ struct MeterSheet: View {
             .sheetPage("Context") { dismiss() }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func used(_ what: String, _ totals: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(what).font(Face.secondary).foregroundStyle(Ink.muted)
+            Spacer()
+            Text(totals).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.fg).multilineTextAlignment(.trailing)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func shareRow(_ s: Share, _ c: Chat) -> some View {
@@ -330,8 +358,67 @@ struct MeterSheet: View {
             }
             Spacer()
             Gauge(share: c.meter.context > 0 ? Double(s.tokens) / Double(c.meter.context) : 0, width: 48, height: 6)
-            Text(count(s.tokens)).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted).frame(minWidth: 44, alignment: .trailing)
+            Text("\(count(s.tokens)) · \(share(s.tokens, c.meter.context))").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted).frame(minWidth: 72, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A reply as plain text to select part of: the selection's menu and the bar's button quote it
+/// into the composer, as the Mac's ⇧⌘C quotes what is selected.
+struct SelectSheet: View {
+    var text: String
+    var quote: (String) -> Void
+    @State private var picked = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Selectable(text: text, picked: $picked, quote: quote)
+                .padding(.horizontal, Space.column - 5)
+                .sheetPage("Select Text") { dismiss() }
+                .toolbar {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button(picked.isEmpty ? "Quote All" : "Quote Selection", systemImage: "text.quote") { quote(picked.isEmpty ? text : picked) }
+                    }
+                }
+        }
+        .presentationDetents([.large])
+    }
+}
+
+/// UIKit's text view, read-only and selectable, whose selection menu has Quote.
+struct Selectable: UIViewRepresentable {
+    var text: String
+    @Binding var picked: String
+    var quote: (String) -> Void
+
+    func makeUIView(context: Context) -> UITextView {
+        let v = UITextView()
+        v.isEditable = false
+        v.isSelectable = true
+        v.backgroundColor = .clear
+        v.adjustsFontForContentSizeCategory = true
+        v.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: UIFont(name: "Geist-Regular", size: 16) ?? .systemFont(ofSize: 16))
+        v.textColor = UIColor(Ink.fg)
+        v.text = text
+        v.delegate = context.coordinator
+        return v
+    }
+    func updateUIView(_ v: UITextView, context: Context) { context.coordinator.parent = self }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: Selectable
+        init(_ p: Selectable) { parent = p }
+        func textViewDidChangeSelection(_ v: UITextView) {
+            let r = v.selectedRange
+            parent.picked = r.length > 0 ? (v.text as NSString).substring(with: r) : ""
+        }
+        func textView(_ v: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            let picked = (v.text as NSString).substring(with: range)
+            let q = UIAction(title: "Quote", image: UIImage(systemName: "text.quote")) { [weak self] _ in self?.parent.quote(picked) }
+            return UIMenu(children: [q] + suggestedActions)
+        }
     }
 }
