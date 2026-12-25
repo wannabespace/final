@@ -349,6 +349,8 @@ static void set_icon(void) {
 // preferences apart from those of the window people use: a bare executable's defaults are one
 // domain whatever HOME says.
 static bool debugging(void) { const char *d = getenv("FINAL_DEBUG"); return d && strcmp(d, "1") == 0; }
+// A test window that stays out of sight (FINAL_DEBUG=1 with FINAL_HIDE=1).
+static bool hidden(void) { const char *h = getenv("FINAL_HIDE"); return debugging() && h && strcmp(h, "1") == 0; }
 static NSString *frame_name(void) { return debugging() ? @"FinalMainDebug" : @"FinalMain"; }
 static NSUserDefaults *prefs(void) {
     static NSUserDefaults *debug = nil;
@@ -374,9 +376,18 @@ int32_t final_window_setup(void) {
         [NSNotificationCenter.defaultCenter addObserverForName:n object:win queue:nil usingBlock:^(NSNotification *note) { place_lights(note.object); }];
     }
 
-    // Opened from a terminal, the window comes to the front, ready to type in.
-    [NSApp activateIgnoringOtherApps:YES];
-    [win makeKeyAndOrderFront:nil];
+    // Opened from a terminal, the window comes to the front, ready to type in. A test window
+    // (FINAL_DEBUG=1 with FINAL_HIDE=1) stays where no one sees it instead: under the desktop,
+    // never in front, with no Dock icon, so it takes neither the screen nor the keys from the
+    // person at this Mac; the inject lines still drive it and screencapture -l still shoots it.
+    if (hidden()) {
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [win setLevel:CGWindowLevelForKey(kCGDesktopWindowLevelKey) - 1];
+        [win orderBack:nil];
+    } else {
+        [NSApp activateIgnoringOtherApps:YES];
+        [win makeKeyAndOrderFront:nil];
+    }
     g_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
         NSWindow *w = e.window;
         if (e.modifierFlags & NSEventModifierFlagControl) return e;
@@ -1135,6 +1146,15 @@ int32_t final_window_choose_folder(const uint8_t *path, uint64_t len) {
         panel.canCreateDirectories = YES;
         panel.prompt = @"Open";
         panel.message = @"Choose a folder for Claude to work in";
+        // A hidden test window (FINAL_HIDE) shows no panel: `$HOME/.final/pick` holds the folder
+        // the person would pick in it, taken once; none is a Cancel.
+        if (hidden()) {
+            NSString *pick = [@(getenv("HOME") ?: "") stringByAppendingPathComponent:@".final/pick"];
+            NSString *chosen = [[NSString stringWithContentsOfFile:pick encoding:NSUTF8StringEncoding error:nil] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            [NSFileManager.defaultManager removeItemAtPath:pick error:nil];
+            if (chosen.length == 0) return 0;
+            return [chosen writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
+        }
         if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
         return [panel.URL.path writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
     }
