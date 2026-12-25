@@ -1180,3 +1180,91 @@ test "the frame log's guard wants a chat opened again where it was left" {
     let lost = "t 0 nodes 9 chat a shown 1 y 800 most 800\nt 16 nodes 9 chat a shown 1 y 300 most 800  <- wheel 500\nt 33 nodes 9 chat b shown 1 y 90 most 90  <- select 2\nt 50 nodes 9 chat a shown 1 y 800 most 800  <- select 1"
     assert scroll_faults(lost).len() == 1
 }
+
+/// A store of one chat `w-0` of `n` turns, for a server to load.
+priv fn long_store(n: u64) needs { std.sys.Fs, std.sys.Env.TestControl } fails { std.sys.IoError } {
+    std.sys.Env.Test.set("HOME", "/h")
+    std.sys.Fs.make_dir_all("/h/.final/logs")?
+    std.sys.write_text("/h/.final/read-kept", "")?
+    let recs: Vec<str> = []
+    for t in 0..n {
+        recs.push(records("user", ["Question ${t}"]))
+        recs.push("claude\t{\"type\":\"assistant\",\"timestamp\":\"2026-12-20T10:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Reply ${t}\"}]}}")
+        recs.push(done_json(10))
+    }
+    std.sys.write_text("/h/.final/logs/w-0.log", log_text("/w", recs))?
+}
+
+/// What the server sent client `k`, given to the window, and the outbox emptied.
+priv fn carry(mut s: Server, k: u64, mut a: App) {
+    for line in (s.clients[k].outbox.to_str() ?? "").lines() { a.receive(line) }
+    s.clients[k].outbox.clear()
+}
+
+test "a long chat opens on its last turns with its whole meter, and its earlier ones come as it scrolls up" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        long_store(100)?
+        let s = Server {}
+        s.load()
+        s.clients.push(Client { fd: -1, cwd: "/w", lazy: true, pages: true })
+        s.hello(0, "/w")
+        let a = App.new("/w", "s")
+        carry(mut s, 0, mut a)
+        let i = a.chats.find_index(|c| c.id == "w-0") ?? { assert false; return }
+        let turns_all = a.chats[i].meter.turns
+        a.select(i)
+        a.ask()
+        assert a.outbox.count(|l| l == "open\tw-0\n") == 1
+        a.outbox.clear()
+        s.open(0, "w-0")
+        let sent = (s.clients[0].outbox.to_str() ?? "").lines()
+        // The last turns only: a few dozen lines, not the whole log's three hundred.
+        assert sent.len() < 3 * TAIL_TURNS + 10 && sent.count(|l| l.contains("\tuser\t")) == TAIL_TURNS
+        carry(mut s, 0, mut a)
+        let c = a.chats[i]
+        assert c.whole && c.earlier == 100 - TAIL_TURNS && c.meter.turns == turns_all && turns_all == 100
+        assert c.items.count(|it| it.kind == Kind.User) == TAIL_TURNS
+        // On its end it asks for nothing; scrolled up near its top it asks for the turns before.
+        a.transcript = Scrolled { y: 9000.0, view: 400.0, w: 600.0, most: 9000.0, follow: true }
+        a.ask()
+        assert !a.outbox.any(|l| l.starts_with("page\t"))
+        a.transcript = Scrolled { y: 300.0, view: 400.0, w: 600.0, most: 9000.0, follow: false }
+        a.ask()
+        a.ask()
+        assert a.outbox.count(|l| l.starts_with("page\t")) == 1
+        s.handle(0, a.outbox[0].trim_end())
+        a.outbox.clear()
+        carry(mut s, 0, mut a)
+        let users = a.chats[i].items.count(|it| it.kind == Kind.User)
+        assert users == TAIL_TURNS + PAGE_TURNS && a.chats[i].earlier == 100 - TAIL_TURNS - PAGE_TURNS
+        assert a.chats[i].items[0].text == "Question ${100 - TAIL_TURNS - PAGE_TURNS}"
+        // Held where it was: the frame that lays them out moves the offset by what they add.
+        assert a.prepended > 0.0 && a.paging.is_empty()
+        // Its top asks for all the rest.
+        a.prepended = 0.0
+        a.page(Page.Top)
+        a.ask()
+        let ask_all = a.outbox.find(|l| l.starts_with("page\t")) ?? { assert false; return }
+        assert decode_all(fields(ask_all.trim_end(), 2)[1]).contains("all")
+        s.handle(0, ask_all.trim_end())
+        carry(mut s, 0, mut a)
+        assert a.chats[i].earlier == 0 && a.chats[i].items.count(|it| it.kind == Kind.User) == 100 && a.chats[i].items[0].text == "Question 0"
+        assert a.transcript.to == .Some(0.0)
+        // A window that does not page is sent the whole log, as before.
+        s.clients.push(Client { fd: -1, cwd: "/w", lazy: true })
+        s.open(1, "w-0")
+        assert (s.clients[1].outbox.to_str() ?? "").lines().count(|l| l.contains("\tuser\t")) == 100
+    }
+}
+
+test "a row names its model's version before the model list comes, as it will after" {
+    let a = App.new("/w", "s")
+    a.chats[0].pick = "opus"
+    a.chats[0].model = "claude-opus-5-5"
+    assert a.chats[0].series() == "opus"
+    assert model_label(a.chats[0].model) == "Opus 5.5"
+    assert a.model_short(0) == "Opus 5.5"
+    // A chat whose last run was on another series is not given its version.
+    a.chats[0].model = "claude-sonnet-5-1"
+    assert a.model_short(0) == "Opus"
+}

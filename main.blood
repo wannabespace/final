@@ -48,12 +48,25 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
     let walked: Option<ui.Id> = .None
     if move r.take_slot(ix) is .Some(lw) {
         let id = transcript_id(a.chats[a.current].id)
+        // A frame laid out on its end showed the chat as it rests: it has landed.
+        if a.transcript.pinned && a.transcript.follow && chat == a.chats[a.current].id && a.chats[a.current].whole { a.landing = 0 }
         if sync_scroll(mut lw.session.scene, id, mut a.transcript, now) { changed = true }
-        if chat == a.chats[a.current].id && keep_turns(mut lw.session.scene, mut a, id, turns) { changed = true }
+        if chat == a.chats[a.current].id && !a.shifted && keep_turns(mut lw.session.scene, mut a, id, turns) { changed = true }
+        a.shifted = false
         // A chat just opened on its end, or one followed whose log just came or grew: the frame
         // that lays it out shows it on its end (`pin_end`). That frame is drawn anew, so laid out.
         // So does one followed that the last frame left short of its end (a resize rewrapping it,
         // Changes opening beside it): the next frame lays it out on its end, whatever it grew to.
+        // Earlier turns put above a transcript scrolled up: the frame that lays them out moves its
+        // offset by what they add, so what it shows stays where it was.
+        if a.prepended > 0.0 {
+            let _ = lw.session.scene.eph.scroll_by(id, a.prepended, std.f32.MAX, lw.session.scene.now_ns)
+            a.transcript.y += a.prepended
+            a.transcript.most += a.prepended
+            a.transcript.pinned = true
+            a.prepended = 0.0
+            changed = true
+        }
         if a.transcript.short { a.land_end = true }
         if a.land_end {
             a.land_end = false
@@ -174,6 +187,9 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
             a.text_cursor = text
             let _ = lw.sh.set_cursor(if over { ui.PointerCursor.ResizeEW } else if text { ui.PointerCursor.Text } else { ui.PointerCursor.Default })
         }
+        // Anything that has the next frame drawn anew lays it out, and a followed transcript is laid
+        // out on its end in it, whatever the turns above it came out as since.
+        if changed && a.transcript.follow && !a.transcript.pinned { pin_end(mut lw.session.scene, transcript_id(a.chats[a.current].id), mut a.transcript) }
         r.restore_slot(ix, move lw)
     }
     if refocus {
@@ -354,6 +370,15 @@ priv fn copy_text(host: u64, text: str) needs { ui.WindowHost } {
     if host != 0 { let _ = ui.WindowHost.clipboard_write(host, text) }
 }
 
+/// Whether the window is dark: as macOS shows it, or with FINAL_DEBUG as FINAL_THEME holds it.
+priv fn looks_dark(debug: bool) -> bool needs { std.sys.Env, Menu } {
+    let forced = if debug { std.sys.Env.var("FINAL_THEME") ?? "" } else { "" }
+    forced == "dark" || (forced != "light" && Menu.dark() == 1)
+}
+
+/// How long the window waits for the server's chats before its first frame, in nanoseconds.
+pub const FIRST_WAIT: u64 = 150000000
+
 priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
     std.sys.Process.ignore_sigpipe()
     let l = Link {}
@@ -451,6 +476,15 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     // The current chat's turns as the main window last drew them, for `keep_turns`.
     let drawn_chat = ""
     let drawn_turns_now: Vec<(u64, u64)> = []
+    // The first frame in the theme macOS shows.
+    a.dark = looks_dark(debug)
+    // The server's chats before the first frame, so that it shows the list as it is: a server
+    // running answers in a few milliseconds; one that has to start first is not waited on long.
+    let until = std.perf.now_ns() + FIRST_WAIT
+    while !l.answered && std.perf.now_ns() < until {
+        let _ = exchange(mut l, mut far, mut a)
+        if !l.answered { std.time.sleep(std.time.millis(2)) }
+    }
     while r.next(mut a, shell, { id, s, mut v =>
         let t = std.perf.now_ns()
         draw(id, s, mut v)
@@ -722,8 +756,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             looked = now
             // The theme follows macOS's appearance.
             // Debugging only: FINAL_THEME=dark or light holds one whatever macOS shows.
-            let forced = if debug { std.sys.Env.var("FINAL_THEME") ?? "" } else { "" }
-            let dark = forced == "dark" || (forced != "light" && Menu.dark() == 1)
+            let dark = looks_dark(debug)
             if dark != a.dark {
                 a.dark = dark
                 r.invalidate(Win.Main)
@@ -792,6 +825,10 @@ pub fn main() -> u8 {
     }
     provide { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
         let a = App.new(folder(), "${std.time.wall_ns()}")
+        if Menu.saved_w() >= 720.0 && Menu.saved_h() >= 480.0 {
+            a.opens_w = Menu.saved_w()
+            a.opens_h = Menu.saved_h()
+        }
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         r.set_idle_wait_ms(16)

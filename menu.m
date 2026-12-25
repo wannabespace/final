@@ -535,6 +535,15 @@ void final_window_dock(int32_t unread, int32_t bounce) {
 }
 
 /// 1 while macOS shows the dark appearance, 0 for the light one.
+// The size the window was last left at (its autosaved frame: the content fills it), so that it
+// opens at that size and its first frame is laid out for it; 0 when none is saved.
+static NSSize saved_size(void) {
+    NSArray<NSString *> *f = [[NSUserDefaults.standardUserDefaults stringForKey:@"NSWindow Frame FinalMain"] componentsSeparatedByString:@" "];
+    return f.count < 4 ? NSZeroSize : NSMakeSize(f[2].doubleValue, f[3].doubleValue);
+}
+float final_window_saved_w(void) { return saved_size().width; }
+float final_window_saved_h(void) { return saved_size().height; }
+
 int32_t final_window_dark(void) {
     NSAppearanceName n = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
     return [n isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
