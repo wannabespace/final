@@ -1,0 +1,149 @@
+# PROOF ONLY (branch xplat-proof, never to merge as it is): does Blood 0.0.22 with ui give a working
+# window on Linux x64 and Windows x64, and how far does Final get there. Runs only for this branch.
+# Blood is installed as upstream's own CI does it (anomalyco/blood: ci.yml, windows.yml); no secrets.
+name: xplat-proof
+on:
+  push:
+    branches: [xplat-proof]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: xplat-proof-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  BLOOD_VERSION: "0.0.22"
+  WGPU_NATIVE: "v29.0.1.1"
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Desktop packages, Clang 19, lavapipe, Xvfb
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev \
+            mesa-vulkan-drivers libvulkan1 vulkan-tools xvfb xdotool imagemagick weston fonts-dejavu-core
+          clang-19 --version | head -1
+      - name: wgpu-native
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/wgpu.zip" "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_NATIVE/wgpu-linux-x86_64-release.zip"
+          sudo mkdir -p /opt/wgpu && sudo unzip -q -o "$RUNNER_TEMP/wgpu.zip" -d /opt/wgpu
+          find /opt/wgpu -maxdepth 3 | head -20
+          mkdir -p out
+          printf '#!/bin/sh\nexec clang-19 -DUI_LINUX_HAS_WGPU=1 -I/opt/wgpu/include -L/opt/wgpu/lib -Wl,-rpath,/opt/wgpu/lib "$@"\n' > out/wgpu-cc
+          chmod +x out/wgpu-cc
+      - uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-linux-${{ env.BLOOD_VERSION }}
+      - name: Blood (the repository's install.sh, as gate.yml)
+        run: |
+          [ -x "$HOME/.blood/bin/blood" ] || sh install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .blood
+            proof/hello/.blood
+            proof/uiprobe/.blood
+          key: store-linux-${{ hashFiles('package.lock', 'proof/uiprobe/package.lock') }}-${{ github.sha }}
+          restore-keys: store-linux-${{ hashFiles('package.lock', 'proof/uiprobe/package.lock') }}-
+      - name: Display (Xvfb) and Vulkan
+        run: |
+          Xvfb :99 -screen 0 1440x960x24 >/dev/null 2>&1 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          sleep 2
+          mkdir -p out/logs
+          vulkaninfo --summary > out/logs/vulkaninfo.txt 2>&1 || true
+          grep -i -E 'deviceName|driverName|apiVersion' out/logs/vulkaninfo.txt | head
+      - name: "Step 1: hello (files, a child with pipes, a clock, a Unix socket)"
+        run: bash proof/linux.sh hello
+      - name: "Step 2: ui window (X11 under Xvfb)"
+        run: bash proof/linux.sh uiprobe
+      - name: "Step 2: ui window (Wayland, headless Weston)"
+        run: timeout 60 bash proof/linux.sh wayland || true
+      - name: "Step 3: Final"
+        run: bash proof/linux.sh final
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: LF endings before checkout (Blood reads sources byte for byte)
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+      - uses: actions/checkout@v4
+      - name: MSVC and the Windows SDK (vswhere + Enter-VsDevShell amd64, as upstream's windows.yml)
+        run: |
+          $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          $before = [System.Collections.Generic.HashSet[string]]::new([string[]]($env:PATH -split ';'), [System.StringComparer]::OrdinalIgnoreCase)
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          foreach ($p in ($env:PATH -split ';')) { if ($p -and -not $before.Contains($p)) { $p | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append } }
+          foreach ($v in @("INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir")) {
+            $val = [System.Environment]::GetEnvironmentVariable($v)
+            if ($val) { "$v=$val" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append }
+          }
+          "$env:ProgramFiles\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "VS $vsPath, SDK $env:WindowsSDKVersion"
+          & "$env:ProgramFiles\LLVM\bin\clang.exe" --version
+          & "$env:ProgramFiles\LLVM\bin\lld-link.exe" --version
+      - uses: actions/cache@v4
+        with:
+          path: C:\blood
+          key: blood-windows-${{ env.BLOOD_VERSION }}
+      - name: Blood (the release zip with install.ps1, as upstream's windows.yml)
+        run: |
+          if (-not (Test-Path C:\blood\bin\blood.exe)) {
+            $dl = Join-Path $env:RUNNER_TEMP "blood-dl"; New-Item -ItemType Directory -Force -Path $dl | Out-Null
+            $base = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION"
+            curl.exe -fsSL --retry 3 -o "$dl\blood.zip" "$base/blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+            curl.exe -fsSL --retry 3 -o "$dl\SHA256SUMS.txt" "$base/SHA256SUMS.txt"
+            curl.exe -fsSL --retry 3 -o "$dl\install.ps1" "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1"
+            Rename-Item "$dl\blood.zip" "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+            pwsh -NoProfile -File "$dl\install.ps1" -ArchivePath "$dl\blood-$env:BLOOD_VERSION-windows-x86_64.zip" -ChecksumsPath "$dl\SHA256SUMS.txt" -InstallRoot C:\blood -NoPathUpdate -SkipDoctor
+            if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed ($LASTEXITCODE)" }
+          }
+          "C:\blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & C:\blood\bin\blood.exe --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .blood
+            proof/hello/.blood
+            proof/uiprobe/.blood
+          key: store-windows-${{ hashFiles('package.lock', 'proof/uiprobe/package.lock') }}-${{ github.sha }}
+          restore-keys: store-windows-${{ hashFiles('package.lock', 'proof/uiprobe/package.lock') }}-
+      - name: "Step 1: hello (files, a child with pipes, a clock, a Unix socket)"
+        run: pwsh -NoProfile -File proof/windows.ps1 hello
+      - name: "Step 2: ui window (Direct3D 12)"
+        run: pwsh -NoProfile -File proof/windows.ps1 uiprobe
+      - name: "Step 3: Final (the window alone)"
+        run: pwsh -NoProfile -File proof/windows.ps1 final
+      - name: WSL, if the runner has it
+        run: pwsh -NoProfile -File proof/windows.ps1 wsl
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
