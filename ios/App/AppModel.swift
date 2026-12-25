@@ -24,6 +24,8 @@ final class AppModel {
     var active = true
     /// The first launch's set piece is playing (once per install).
     var hello = !UserDefaults.standard.bool(forKey: "seen.hello")
+    /// A Mac's pairing code, opened from the Camera.
+    var pairing: PairLink?
 
     func machine(_ address: String) -> Machine {
         let r = Remote(address: address) ?? Remote(host: address)

@@ -16,7 +16,9 @@ struct FinalApp: App {
                     delegate.model = model
                     Debug.launch(model)
                 }
-                .onOpenURL { url in Debug.open(url, model) }
+                .onOpenURL { url in
+                    if let l = PairLink(url: url) { model.pairing = l } else { Debug.open(url, model) }
+                }
                 .onChange(of: phase) { _, now in
                     if now == .active { model.resume() } else { model.active = false }
                     if now == .background { Background.hold() }
@@ -78,5 +80,8 @@ struct RootView: View {
             if model.hello { Hello { model.hello = false } }
         }
         .background(Ink.surface)
+        .sheet(isPresented: Binding(get: { model.pairing != nil }, set: { if !$0 { model.pairing = nil } })) {
+            if let l = model.pairing { PairSheet(link: l) }
+        }
     }
 }

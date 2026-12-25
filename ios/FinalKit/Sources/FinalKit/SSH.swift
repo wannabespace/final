@@ -151,8 +151,10 @@ public final class SSHConnection: Sendable {
 
     public var isActive: Bool { channel.isActive }
 
-    /// Connects to `host`:`port` as `user`, checking the machine's key against `keys`.
-    public static func connect(host: String, port: Int, user: String, key: Curve25519.Signing.PrivateKey, keys: HostKeys) async throws -> SSHConnection {
+    /// Connects to `host`:`port` as `user`, checking the machine's key against `keys`; with
+    /// `probe` it first opens a channel to know the login worked (a pairing's door runs one
+    /// command whatever is asked, so it is not probed).
+    public static func connect(host: String, port: Int, user: String, key: Curve25519.Signing.PrivateKey, keys: HostKeys, probe: Bool = true) async throws -> SSHConnection {
         let (lost, lostSink) = AsyncStream<Void>.makeStream()
         let errors = ConnectionErrors()
         let id = port == 22 ? host : "[\(host)]:\(port)"
@@ -174,6 +176,7 @@ public final class SSHConnection: Sendable {
             lostSink.finish()
         }
         let conn = SSHConnection(channel: channel, lost: lost)
+        if !probe { return conn }
         // The connection is only known to work once a channel opens: that waits for the key
         // exchange and the login, and says why either failed.
         do {

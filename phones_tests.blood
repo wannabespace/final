@@ -132,10 +132,137 @@ test "a run's answers: what each machine did, the phone's machines after it" {
     assert a.phones.list.is_empty()
 }
 
-test "how a phone reaches a machine" {
-    assert phone_reach("ssh://sandbox@orb/") == ("OrbStack: only from this Mac", false)
-    assert phone_reach("ssh://pi@mini.tail1234.ts.net/").0 == "With Tailscale on the phone"
-    assert phone_reach("ssh://me@192.168.1.5:22/").0 == "On this network only"
-    assert phone_reach("ssh://example.com/") == ("", true)
-    assert phone_reach("/Users/me") == ("", false)
+test "how a phone reaches a machine, from its address and its ssh config" {
+    let none = SshFacts {}
+    assert phone_reach("ssh://sandbox@orb/", none) == ("OrbStack: only from this Mac", false)
+    assert phone_reach("ssh://pi@mini.tail1234.ts.net/", none).0 == "With Tailscale on the phone"
+    assert phone_reach("ssh://me@192.168.1.5:22/", none).0 == "On this network only"
+    assert phone_reach("ssh://example.com/", none) == ("", true)
+    assert phone_reach("/Users/me", none) == ("", false)
+    let g = parse_ssh_g("user pi\nhostname 100.101.102.103\nport 2222\nproxyjump none\n")
+    assert g == SshFacts { host: "100.101.102.103", port: "2222", user: "pi" }
+    assert phone_reach("ssh://mini/", g).0 == "With Tailscale on the phone"
+    assert phone_reach("ssh://api/", parse_ssh_g("hostname 10.0.0.5\nproxyjump bastion\n")) == ("Behind a jump host: not from a phone yet", false)
+}
+
+/// A HOME made for a door, with a host key of its own (`FINAL_HOST_KEY` points the scripts at it).
+priv fn door_home() -> str needs { std.sys.Process } {
+    let h = ph_home()
+    let _ = ph_run("ssh-keygen -q -t ed25519 -N '' -C door -f \"$$1/hostkey\"", [h.clone()])
+    h
+}
+
+/// Runs a door's `script` for pairing `p` with HOME at `home`.
+priv fn door_in(home: str, p: Pairing, grant: str, script: str) -> str needs { std.sys.Process } {
+    ph_run("HOME=\"$$1\"; FINAL_HOST_KEY=\"$$1/hostkey.pub\"; export HOME FINAL_HOST_KEY\n${pair_script(p, grant, script)}", [home.clone()])
+}
+
+/// The phone's side of a knock, as sshd would run the line's forced command: in the background,
+/// what it prints kept in `knock.out`.
+priv fn knock(home: str, what: str, line: str) -> str needs { std.sys.Process } {
+    ph_run("cd \"$$1\" && c=$$(sed -n 's/.*,command=\"\\([^\"]*\\)\" ssh-ed25519.*/\\1/p' .ssh/authorized_keys | head -n 1) && { printf '%s\\n' \"$$3\" | HOME=\"$$1\" SSH_ORIGINAL_COMMAND=\"$$2\" /bin/sh -c \"$$c\" > knock.out 2>&1; echo \"rc $$?\" >> knock.out; } &", [home.clone(), what.clone(), line.clone()])
+}
+
+priv fn test_pairing() -> Pairing {
+    let seed: Vec<u8> = [7u8 for _ in 0..32]
+    Pairing { id: "0123456789abcdef", seed, blob: KEY2, door: "ssh://mini" }
+}
+
+test "the six digits, a key's blob, the link, the answer" {
+    assert pair_digits(KEY, "0123456789abcdef") == "804 572"
+    let raw = std.enc.base64_decode_vec(KEY, std.enc.Base64.Standard) ?? return assert false
+    assert ed25519_blob(raw.slice(19, 51)) == KEY
+    // The same seed makes the same key here and on the phone (CryptoKit, FinalKit's PairTests).
+    let seven: [u8; 32] = [7u8; 32]
+    assert ed25519_blob(std.crypto.ed25519_public(seven)) == "AAAAC3NzaC1lZDI1NTE5AAAAIOpKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIs"
+    let p = Pairing { mac: "Valerii's MacBook", user: "me", host_key: "ssh-ed25519 $KEY2", ..test_pairing() }
+    let link = pair_link(p, SshFacts { host: "mini.tail1.ts.net", port: "22" })
+    assert link.starts_with("final://pair?v=1&id=0123456789abcdef&mac=Valerii%27s%20MacBook&u=me&h=mini.tail1.ts.net&p=22&k=")
+    assert link.ends_with("&s=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc")
+    let q = qr_encode(std.bytes.of_str(link), QrLevel.M) ?? return assert false
+    assert q.version <= 10
+    let g = grant_text("Mac", [("ssh://mini", SshFacts { host: "mini.tail1.ts.net", port: "22" }, "me", "ssh-ed25519 $KEY2"), ("ssh://deploy@203.0.113.7:2222", SshFacts { host: "203.0.113.7", port: "2222" }, "deploy", "ssh-ed25519 $KEY")])
+    assert g == "final-machines 1\tMac\nmini\tme\tmini.tail1.ts.net\t22\ttailscale\tWith Tailscale on the phone\tssh-ed25519 $KEY2\ndeploy@203.0.113.7:2222\tdeploy\t203.0.113.7\t2222\tssh\t\tssh-ed25519 $KEY\n"
+}
+
+test "a pairing on the door: its line, a knock, the answer, and the line gone" {
+    provide { std.sys.Host } {
+        let h = door_home()
+        let _ = ph_run("mkdir -m 700 \"$$1/.ssh\" && printf 'ssh-ed25519 %s mine\\n' \"$$2\" > \"$$1/.ssh/authorized_keys\"", [h.clone(), KEY2])
+        let p = test_pairing()
+        let said = door_in(h, p, "", PAIR_SCRIPT)
+        let keys = ph_cat("$h/.ssh/authorized_keys")
+        let lines = keys.lines()
+        assert lines.len() == 2 && lines[0] == "ssh-ed25519 $KEY2 mine"
+        assert lines[1].starts_with("restrict,expiry-time=\"")
+        assert lines[1].ends_with("\",command=\"${pair_command(p.id)}\" ssh-ed25519 $KEY2 final-pair-0123456789abcdef")
+        assert said.contains("final-pair\t0\tline\t${lines[1]}")
+        assert said.contains("final-pair\t0\thost\tssh-ed25519 ")
+        let q = Pairing { line: lines[1].clone(), ..p.clone() }
+        // Not a knock: nothing is left.
+        let _ = knock(h, "true", "x")
+        let _ = ph_run("sleep 1", [])
+        assert ph_cat("$h/knock.out").contains("rc 2")
+        assert door_in(h, q, "", POLL_SCRIPT) == ""
+        // The phone knocks and waits; the Mac sees it, answers, and the line goes.
+        let _ = knock(h, "final-knock", "test phone\tssh-ed25519 $KEY phone")
+        let _ = ph_run("sleep 1", [])
+        assert door_in(h, q, "", POLL_SCRIPT) == "final-offer\t0\ttest phone\tssh-ed25519 $KEY phone\n"
+        // A second knock is refused.
+        let h2 = ph_run("cp -R \"$$1\" \"$$1-b\" && printf '%s' \"$$1-b\"", [h.clone()])
+        let _ = knock(h2, "final-knock", "other")
+        let _ = ph_run("sleep 1", [])
+        assert ph_cat("$h2/knock.out").contains("final-used")
+        let grant = "final-machines 1\tMac\n"
+        assert door_in(h, q, grant, GRANT_SCRIPT).contains("final-granted\t0")
+        let _ = ph_run("sleep 2", [])
+        assert ph_cat("$h/knock.out") == "${grant}rc 0\n"
+        assert ph_cat("$h/.ssh/authorized_keys") == "ssh-ed25519 $KEY2 mine\n"
+        assert ph_run("ls -A \"$$1/.final/pairing\"", [h.clone()]).trim() == ""
+    }
+}
+
+test "a pairing line whose time has passed goes as the next is written; others stay" {
+    provide { std.sys.Host } {
+        let h = door_home()
+        let old = "restrict,expiry-time=\"20000101000000\",command=\"exit\" ssh-ed25519 $KEY final-pair-00000000000000aa"
+        let later = "restrict,expiry-time=\"29990101000000\",command=\"exit\" ssh-ed25519 $KEY final-pair-00000000000000bb"
+        let _ = ph_run("mkdir -m 700 \"$$1/.ssh\" && printf '%s\\n' \"$$2\" 'ssh-ed25519 x final-pair-00000000000000cc' \"$$3\" > \"$$1/.ssh/authorized_keys\"", [h.clone(), old, later.clone()])
+        let _ = door_in(h, test_pairing(), "", PAIR_SCRIPT)
+        let lines = ph_cat("$h/.ssh/authorized_keys").lines()
+        assert lines.len() == 3
+        assert lines[0] == "ssh-ed25519 x final-pair-00000000000000cc"
+        assert lines[1] == later
+        assert lines[2].ends_with("final-pair-0123456789abcdef")
+    }
+}
+
+test "Not Mine turns the knock away, and a cancel leaves nothing" {
+    provide { std.sys.Host } {
+        let h = door_home()
+        let p = test_pairing()
+        let _ = door_in(h, p, "", PAIR_SCRIPT)
+        let q = Pairing { line: ph_cat("$h/.ssh/authorized_keys").trim(), ..p.clone() }
+        let _ = knock(h, "final-knock", "x\tssh-ed25519 $KEY")
+        let _ = ph_run("sleep 1", [])
+        let _ = door_in(h, q, "", DENY_SCRIPT)
+        let _ = ph_run("sleep 2", [])
+        assert ph_cat("$h/knock.out").contains("final-denied")
+        assert ph_cat("$h/.ssh/authorized_keys") == ""
+        let _ = door_in(h, p, "", PAIR_SCRIPT)
+        let r = Pairing { line: ph_cat("$h/.ssh/authorized_keys").trim(), ..p.clone() }
+        let _ = door_in(h, r, "", CANCEL_SCRIPT)
+        assert ph_cat("$h/.ssh/authorized_keys") == ""
+        assert ph_run("ls -A \"$$1/.final/pairing\"", [h.clone()]).trim() == ""
+    }
+}
+
+test "letting a phone in says who the machine is and its host key" {
+    provide { std.sys.Host } {
+        let h = door_home()
+        let said = ph_run("HOME=\"$$1\"; FINAL_HOST_KEY=\"$$1/hostkey.pub\"; export HOME FINAL_HOST_KEY\n${phone_script(0, phone_line(KEY), LET_IN_SCRIPT)}", [h.clone()])
+        assert said.contains("final-whom\t0\t")
+        assert said.contains("\tssh-ed25519 ")
+        assert said.contains("final-key\t0\tadded")
+    }
 }
