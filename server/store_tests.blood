@@ -1,0 +1,79 @@
+namespace final
+
+// The index on real files: SQLite locks and maps them, which MemFs cannot.
+
+/// A store of `n` chats under `home`, each a message and its reply, the third one of `turns` turns.
+priv fn real_store(home: str, n: u64, turns: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${home}/.final/logs")?
+    std.sys.write_text("${home}/.final/read-kept", "")?
+    for i in 0..n {
+        let recs: Vec<str> = []
+        for t in 0..(if i == 2 { turns } else { 1 }) {
+            recs.push(records("user", ["Question ${i}.${t}"]))
+            recs.push("claude\t{\"type\":\"assistant\",\"timestamp\":\"2026-12-20T10:00:0${i % 10}Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Reply ${i}.${t}\"}]}}")
+            recs.push(done_json(10))
+        }
+        std.sys.write_text("${home}/.final/logs/w-${i}.log", log_text("/w", recs))?
+    }
+}
+
+priv fn rows_of(s: Server) -> Vec<str> { [list_line(c) for c in s.chats] }
+
+test "a second start takes every row from the index and reads no log; a changed log is read again" {
+    provide { std.sys.Host } {
+        let t = try { std.r#test.TempDir.new()? } catch { e => { assert false; return } }
+        let home = t.path()
+        let ok = provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", home)
+            try {
+            real_store(home, 30, 1)?
+            let a = Server {}
+            a.load()
+            assert a.reads == 30 && a.chats.len() == 30
+            let b = Server {}
+            b.load()
+            assert b.reads == 0 && rows_of(b) == rows_of(a) && b.chats.all(|c| !c.whole && c.items.is_empty())
+            // What the server itself appends, it indexes: the next start reads nothing.
+            b.record(4, record("name", "Renamed"))
+            b.flush_index()
+            let c = Server {}
+            c.load()
+            assert c.reads == 0 && c.chats[4].title() == "Renamed"
+            // A log written behind its back (an older server's, a crash's) is read again, alone.
+            let p = "${home}/.final/logs/w-7.log"
+            std.sys.write_text(p, "${std.sys.Fs.read_text(p)?}${records("user", ["more"])}\n")?
+            let d = Server {}
+            d.load()
+            assert d.reads == 1 && d.chats[7].count() == 4
+            // A log gone is gone from the index; the index gone or at another version is made again.
+            std.sys.Fs.remove("${home}/.final/logs/w-9.log")?
+            let e = Server {}
+            e.load()
+            assert e.reads == 0 && e.chats.len() == 29
+            for end in ["", "-wal", "-shm"] { let _ = try { std.sys.Fs.remove("${index_path(home)}${end}")?; true } catch { std.sys.IoError { .. } => false } }
+            let f = Server {}
+            f.load()
+            assert f.reads == 29
+            let bumped = try {
+                let db = Sql.open(index_path(home))?
+                let r = try { db.exec("PRAGMA user_version = 99")?; true } catch { e => { db.close(); fail e } }
+                db.close()
+                r
+            } catch { SqlError { .. } => false }
+            let g = Server {}
+            g.load()
+            assert bumped && g.reads == 29 && rows_of(g) == rows_of(f)
+            // A file that is not a database at all is replaced.
+            std.sys.write_text(index_path(home), "not a database")?
+            let h = Server {}
+            h.load()
+            assert h.reads == 29
+            let k = Server {}
+            k.load()
+            k.reads == 0
+        } catch { std.sys.IoError { .. } => false, std.Malformed { .. } => false }
+        }
+        let _ = try { t.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert ok
+    }
+}

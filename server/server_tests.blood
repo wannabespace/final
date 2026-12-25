@@ -98,10 +98,10 @@ test "a turn's end is unseen until a window reads it, and the log keeps it" {
         s.read(0)
         assert s.logs[0].count(|r| r.starts_with("read\t")) == 1
         // The log rebuilds it as it was, seen; one cut before its read is unseen.
-        let (back, _) = Chat.from_log("b", log_text("/w", s.logs[0])) ?? { assert false; return }
+        let (back, _) = Chat.read_log("b", log_text("/w", s.logs[0])) ?? { assert false; return }
         assert !back.unread
         let before = s.logs[0].filter(|r| !r.starts_with("read\t"))
-        let (old, _) = Chat.from_log("b", log_text("/w", before)) ?? { assert false; return }
+        let (old, _) = Chat.read_log("b", log_text("/w", before)) ?? { assert false; return }
         assert old.unread
     }
 }
@@ -226,4 +226,77 @@ test "the title line names a chat for a window without the title model, and the 
     let before = c.items.len()
     c.apply_record(record("title", "Something else"))
     assert c.items.len() == before && c.name != "Something else"
+}
+
+
+/// A store of `n` chats in /w, each a message and its reply, under HOME /h.
+priv fn store(n: u64) needs { std.sys.Fs, std.sys.Env.TestControl } fails { std.sys.IoError } {
+    std.sys.Env.Test.set("HOME", "/h")
+    std.sys.Fs.make_dir_all("/h/.final/logs")?
+    std.sys.write_text("/h/.final/read-kept", "")?
+    for i in 0..n {
+        let reply = "claude\t{\"type\":\"assistant\",\"timestamp\":\"2026-12-20T10:00:0${i % 10}Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Reply ${i}\"},{\"type\":\"tool_use\",\"id\":\"t${i}\",\"input\":{\"command\":\"ls\"}}]}}"
+        std.sys.write_text("/h/.final/logs/w-${i}.log", log_text("/w", [records("user", ["Question number ${i}"]), reply, done_json(10)]))?
+    }
+}
+
+test "a loaded store keeps each chat's row, not its transcript; a window that asks gets rows, then a log as it opens it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        store(40)?
+        let s = Server {}
+        s.load()
+        assert s.chats.len() == 40 && s.chats.all(|c| !c.whole && c.items.is_empty()) && s.logs.all(|l| l.is_empty())
+        // Dated by the agent's lines, as the log has no `at` records.
+        assert s.chats[3].active == std.time.parse_rfc3339("2026-12-20T10:00:03Z")?.ns && s.chats[3].title() == "Question number 3"
+        s.clients.push(Client { fd: -1, cwd: "/w", lazy: true })
+        s.hello(0, "/w")
+        let sent = (s.clients[0].outbox.to_str() ?? "").lines()
+        assert sent.len() == 40 && sent.all(|l| fields(l, 3)[1] == "list")
+        s.clients[0].outbox.clear()
+        s.open(0, "w-3")
+        let log = (s.clients[0].outbox.to_str() ?? "").lines()
+        assert log[0] == "w-3\t${record("open", "")}" && log[log.len() - 1] == "w-3\t${record("shown", "")}"
+        assert log.any(|l| l.starts_with("w-3\tuser\t")) && log.all(|l| l.starts_with("w-3\t"))
+        // An older window is sent every log, as before.
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        s.hello(1, "/w")
+        assert (s.clients[1].outbox.to_str() ?? "").lines().count(|l| l.contains("\tuser\t")) == 40
+    }
+}
+
+test "a record to a folded chat reads its log back first and appends to its file" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        store(3)?
+        let before = std.sys.Fs.read_text("/h/.final/logs/w-1.log")?
+        let s = Server {}
+        s.load()
+        s.clients.push(Client { fd: -1, cwd: "/w", lazy: true })
+        s.hello(0, "/w")
+        s.clients[0].outbox.clear()
+        s.record(1, record("name", "Better"))
+        assert s.chats[1].whole && s.chats[1].items.len() == 4 && s.chats[1].name == "Better"
+        let after = std.sys.Fs.read_text("/h/.final/logs/w-1.log")?
+        assert after.starts_with(before) && after.len() > before.len() && after[before.len()..after.len()].lines().len() == 1
+        // The window that has it not open hears its row again; the others stay folded.
+        let told = (s.clients[0].outbox.to_str() ?? "").lines()
+        assert told.len() == 1 && told[0].starts_with("w-1\tlist\t") && told[0].contains("Better") && !s.chats[0].whole
+        // Saved again with nothing new, nothing is written.
+        s.persist(1)
+        assert std.sys.Fs.read_text("/h/.final/logs/w-1.log")? == after
+    }
+}
+
+test "the server finds a folded chat by what it says, and a list record reads back as its row" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        store(5)?
+        let s = Server {}
+        s.load()
+        assert s.find_text("/w", "reply 4") == ["reply 4", "w-4"] && s.find_text("/w", "nowhere") == ["nowhere"]
+        let line = list_line(s.chats[2])
+        let f = fields(line.trim_end(), 2)
+        let row = Chat.new("w-2", "")
+        row.apply_record(f[1])
+        assert !row.whole && row.active == s.chats[2].active && row.title() == s.chats[2].title() && row.meter == s.chats[2].meter
+        assert row.count() == 4 && row.ended() == "Reply 2" && row.has_asked() && !row.unstarted() && row.end_mark() == ""
+    }
 }

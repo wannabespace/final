@@ -1,0 +1,73 @@
+namespace final
+
+/// Runs `body` on the database at `path`, closed after.
+priv fn with_db(path: str, body: |mut Sql| -> Result<bool, SqlError>) -> Result<bool, SqlError> needs { std.sys.Fs } {
+    let db = try { Sql.open(path)? } catch { e => return .Err(e) }
+    let r = body(mut db)
+    db.close()
+    r
+}
+
+/// What `r` holds, or its failure.
+priv fn got(move r: Result<bool, SqlError>) -> bool fails { SqlError } {
+    match move r { .Ok(b) => b, .Err(e) => fail e.clone() }
+}
+
+test "values go in bound and come back typed, quotes and extremes included" {
+    provide { std.sys.MemFs } {
+        assert got(with_db("/d/x.db", { mut db => try {
+            db.exec("CREATE TABLE t (id TEXT PRIMARY KEY, n INTEGER, x REAL, b BLOB)")?
+            let odd = "it's \"quoted\"; DROP TABLE t; -- ünïcödé"
+            assert db.run("INSERT INTO t VALUES (?, ?, ?, ?)", [SqlVal.Text(odd.clone()), SqlVal.Int(9223372036854775807), SqlVal.Real(0.5), SqlVal.Blob([0, 1, 0, 255])])? == 1
+            assert db.run("INSERT INTO t VALUES (?, ?, ?, ?)", [SqlVal.Text(""), SqlVal.Int(-9223372036854775807 - 1), SqlVal.Null, SqlVal.Blob([])])? == 1
+            let rows = db.rows("SELECT id, n, x, b FROM t ORDER BY n DESC", [])?
+            assert rows.len() == 2 && rows[0].text(0) == odd && rows[0].int(1) == 9223372036854775807 && rows[0].cell(2) == SqlVal.Real(0.5)
+            assert rows[0].cell(3) == SqlVal.Blob([0, 1, 0, 255]) && rows[1].text(0) == "" && rows[1].int(1) == -9223372036854775807 - 1 && rows[1].cell(2) == SqlVal.Null
+            assert db.first("SELECT n FROM t WHERE id = ?", [SqlVal.Text("none")])? is .None
+            .Ok(db.rows("PRAGMA journal_mode", [])?[0].text(0) == "wal")
+        } catch { e => .Err(e) } })) ?? false
+    }
+}
+
+@derive(std.Eq, std.Show)
+priv struct Note { id: i64, body: str }
+
+test "rows decode into a struct, and a transaction that fails leaves nothing" {
+    provide { std.sys.MemFs } {
+        assert got(with_db("/d/x.db", { mut db => try {
+            db.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
+            db.transaction({ mut t => for i in 1..101 { let _ = t.run("INSERT INTO notes VALUES (?, ?)", [SqlVal.Int(i.to_i64()), SqlVal.Text("note ${i}")])? } })?
+            let notes = db.each("SELECT id, body FROM notes WHERE id <= ? ORDER BY id", [SqlVal.Int(2)], { r => Note { id: r.int(0), body: r.text(1) } })?
+            assert notes == [Note { id: 1, body: "note 1" }, Note { id: 2, body: "note 2" }]
+            let code = try {
+                db.transaction({ mut t =>
+                    let _ = t.run("INSERT INTO notes VALUES (200, 'kept?')", [])?
+                    let _ = t.run("INSERT INTO notes VALUES (1, 'twice')", [])?
+                })?
+                0
+            } catch { e => e.code }
+            .Ok(code == 19 && (db.first("SELECT count(*) FROM notes", [])? ?? SqlRow { cells: [] }).int(0) == 100)
+        } catch { e => .Err(e) } })) ?? false
+    }
+}
+
+test "a cache at another schema version is dropped and made again, and checks sound" {
+    provide { std.sys.MemFs } {
+        assert got(with_db("/d/x.db", { mut db => try {
+            assert db.schema(1, ["CREATE TABLE a (x INTEGER)"])?
+            let _ = db.run("INSERT INTO a VALUES (1)", [])?
+            assert !db.schema(1, ["CREATE TABLE a (x INTEGER)"])? && db.rows("SELECT x FROM a", [])?.len() == 1
+            assert db.schema(2, ["CREATE TABLE b (y TEXT)", "CREATE INDEX b_y ON b (y)"])? && db.version()? == 2
+            let names = [r.text(0) for r in db.rows("SELECT name FROM sqlite_schema WHERE type = 'table'", [])?]
+            .Ok(names == ["b"] && db.integrity()?.is_empty())
+        } catch { e => .Err(e) } })) ?? false
+    }
+}
+
+test "a statement that does not parse fails as an SQL error" {
+    provide { std.sys.MemFs } {
+        assert got(with_db("/d/x.db", { mut db =>
+            .Ok(try { let _ = db.run("SELEC 1", [])?; false } catch { e => e.code == 1 })
+        })) ?? false
+    }
+}

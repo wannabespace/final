@@ -1,0 +1,73 @@
+namespace final
+
+// The server's index of its logs, `~/.final/index.db`: what the chat list needs of each chat (its
+// `list` record). The logs stay what is true: the
+// index is only what reading them gave, kept so that a start does not read them again. A log
+// that is not what the index last saw (its size or its time differ) is read again whole and its
+// entry made anew; a file at another schema version, or one that does not open, is made again
+// from the logs. Only the server writes it. This file is the only one with SQL in it.
+
+/// The index's schema; any other version in the file is dropped and the index made again.
+pub const INDEX_VERSION: i64 = 1
+
+priv const CHATS_TABLE: str = "CREATE TABLE chats (id TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, row TEXT NOT NULL)"
+
+/// What the index says of one log: its size and modification time as last indexed, and the
+/// chat's `list` record then.
+@derive(std.Eq, std.Show)
+pub struct Indexed {
+    pub id: str,
+    pub size: i64,
+    pub mtime: i64,
+    pub row: str,
+}
+
+pub fn index_path(home: str) -> str { "${home}/.final/index.db" }
+
+/// The index at `home`, opened at its schema (and, with `check`, found sound): a file that does
+/// not open as one, or fails for anything but another connection's lock, is removed and made
+/// again, once.
+pub fn index_open(home: str, check: bool) -> Sql needs { std.sys.Fs } fails { SqlError } {
+    let path = index_path(home)
+    try { index_at(path, check)? } catch { e => {
+        if e.code == 5 { fail e }
+        index_drop(home)
+        index_at(path, false)?
+    } }
+}
+
+priv fn index_at(path: str, check: bool) -> Sql needs { std.sys.Fs } fails { SqlError } {
+    let db = Sql.open(path)?
+    let sound = try {
+        let made = db.schema(INDEX_VERSION, [CHATS_TABLE])?
+        made || !check || db.integrity()?.is_empty()
+    } catch { e => { db.close(); fail e } }
+    if !sound {
+        db.close()
+        fail SqlError { code: 11, message: "the index fails its integrity check" }
+    }
+    db
+}
+
+/// Removes the index's files, so the next open makes it again from the logs.
+pub fn index_drop(home: str) needs { std.sys.Fs } {
+    let path = index_path(home)
+    for end in ["", "-wal", "-shm"] { let _ = try { std.sys.Fs.remove("${path}${end}")?; true } catch { std.sys.IoError { .. } => false } }
+}
+
+/// Every entry in the index.
+pub fn index_entries(mut db: Sql) -> Vec<Indexed> needs { std.sys.Fs } fails { SqlError } {
+    db.each("SELECT id, size, mtime, row FROM chats", [], { r => Indexed { id: r.text(0), size: r.int(1), mtime: r.int(2), row: r.text(3) } })?
+}
+
+/// Writes `writes` and forgets the chats in `gone` (their logs removed), in one transaction.
+pub fn index_write(mut db: Sql, writes: [Indexed], gone: [str]) needs { std.sys.Fs } fails { SqlError } {
+    db.transaction({ mut t =>
+        for id in gone {
+            let _ = t.run("DELETE FROM chats WHERE id = ?", [SqlVal.Text(id.clone())])?
+        }
+        for e in writes {
+            let _ = t.run("INSERT OR REPLACE INTO chats (id, size, mtime, row) VALUES (?, ?, ?, ?)", [SqlVal.Text(e.id.clone()), SqlVal.Int(e.size), SqlVal.Int(e.mtime), SqlVal.Text(e.row.clone())])?
+        }
+    })?
+}

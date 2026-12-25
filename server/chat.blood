@@ -173,7 +173,140 @@ pub struct Chat {
     unread: bool = false,
     /// Window side: the runs of tool calls shown open, by their first item.
     groups: Vec<u64> = [],
+    /// Whether `items` holds the whole transcript. A chat open nowhere keeps only what the chat
+    /// list needs of it (`Chat.fold`): the server's until a record comes or a window opens it, a
+    /// window's from its `list` line until it opens it and the server sends its log.
+    whole: bool = true,
+    /// What `fold` keeps of the transcript: whether the person sent a message, how many items
+    /// there were, how the last one ends (`Chat.end_mark`) and how the last turn ended (`Chat.ended`).
+    asked: bool = false,
+    size: u64 = 0,
+    ends: str = "",
+    ended_as: str = "",
 }
+
+/// Whether the person sent the chat a message.
+pub fn Chat.has_asked(s: Chat) -> bool { if s.whole { s.items.any(|it| it.kind == Kind.User) } else { s.asked } }
+
+/// How many items the whole transcript has.
+pub fn Chat.count(s: Chat) -> u64 { if s.whole { s.items.len() } else { s.size } }
+
+/// Whether nothing has happened in the chat yet.
+pub fn Chat.unstarted(s: Chat) -> bool { s.count() == 0 }
+
+/// How the transcript's last item ends it: "error", "stopped" (a turn stopped), or "".
+pub fn Chat.end_mark(s: Chat) -> str {
+    if !s.whole { return s.ends.clone() }
+    let n = s.items.len()
+    if n == 0 { return "" }
+    if s.items[n - 1].kind == Kind.Error { return "error" }
+    if s.items[n - 1].kind == Kind.Notice && s.items[n - 1].text.starts_with("Stopped") { return "stopped" }
+    ""
+}
+
+/// How the last turn ended, as a banner says it: the reply's first line, cut at `BANNER_MAX`;
+/// "Failed: " and the failure's title; "Stopped"; else "Finished".
+pub fn Chat.ended(ch: Chat) -> str {
+    if !ch.whole { return ch.ended_as.clone() }
+    let i = ch.items.len()
+    while i > 0 {
+        i -= 1
+        let it = ch.items[i]
+        if it.kind == Kind.Error { return "Failed: ${it.text}" }
+        if it.kind == Kind.Notice && it.text.starts_with("Stopped") { return "Stopped" }
+        if it.kind == Kind.User || it.kind == Kind.Wake { break }
+        if it.kind != Kind.Assistant { continue }
+        for l in it.text.lines() {
+            let t = l.trim()
+            if t.is_empty() { continue }
+            if t.len() <= BANNER_MAX { return t.clone() }
+            return "${t[0..t.floor_char_boundary(BANNER_MAX)].trim()}…"
+        }
+    }
+    "Finished"
+}
+
+/// Characters of a reply a banner keeps.
+pub const BANNER_MAX: u64 = 120
+
+/// Keeps only what the chat list needs of the transcript and lets the rest go (`Chat.whole`).
+pub fn Chat.fold(mut s: Chat) {
+    if !s.whole { return }
+    s.asked = s.has_asked()
+    s.size = s.items.len()
+    s.ends = s.end_mark()
+    s.ended_as = s.ended()
+    if s.name.is_empty() && s.asked { s.name = s.title() }
+    s.items.clear()
+    s.whole = false
+}
+
+/// The `list` line a window takes in place of a chat's log until it opens it: what its row,
+/// its meter and its bot's board show.
+pub fn list_line(s: Chat) -> str { "${s.id}\t${list_record(s)}\n" }
+
+/// The `list` record of chat `s`: its row as the chat list shows it (`Chat.take_list`).
+pub fn list_record(s: Chat) -> str {
+    let m = s.meter
+    let parts: Vec<str> = [s.cwd.clone(), s.title(), s.pick.clone(), s.model.clone(), s.bot.clone(), "${s.seed}", s.parent.clone(), yes(s.archived), "${s.active}", "${s.started}", yes(s.busy), yes(s.unread), yes(s.has_asked()), "${s.count()}", s.end_mark(), s.ended()]
+    for n in [m.turns, m.context, m.window, m.tokens, m.cached, m.ms, m.base, m.base_at] { parts.push("${n}") }
+    parts.push("${m.cost}")
+    parts.push(yes(m.priced))
+    records("list", parts)
+}
+
+priv fn yes(b: bool) -> str { if b { "yes" } else { "" } }
+
+/// How many fields a `list` record has.
+pub const LIST_FIELDS: u64 = 26
+
+/// Takes a `list` record's fields (`list_line`): the chat as its row shows it, its transcript not here.
+pub fn Chat.take_list(mut s: Chat, p: Vec<str>) {
+    if p.len() < LIST_FIELDS { return }
+    s.cwd = p[0].clone()
+    s.name = p[1].clone()
+    s.pick = p[2].clone()
+    s.model = p[3].clone()
+    s.bot = p[4].clone()
+    s.seed = p[5].parse_u64() ?? 0
+    s.parent = p[6].clone()
+    s.archived = p[7] == "yes"
+    s.active = p[8].parse_i64() ?? 0
+    s.started = p[9].parse_i64() ?? 0
+    s.busy = p[10] == "yes"
+    s.unread = p[11] == "yes"
+    s.asked = p[12] == "yes"
+    s.size = p[13].parse_u64() ?? 0
+    s.ends = p[14].clone()
+    s.ended_as = p[15].clone()
+    s.meter = Meter { turns: p[16].parse_u64() ?? 0, context: p[17].parse_u64() ?? 0, window: p[18].parse_u64() ?? 0, tokens: p[19].parse_u64() ?? 0, cached: p[20].parse_u64() ?? 0, ms: p[21].parse_u64() ?? 0, base: p[22].parse_u64() ?? 0, base_at: p[23].parse_u64() ?? 0, cost: std.num.parse_f64(p[24]) ?? 0.0, priced: p[25] == "yes" }
+    s.items.clear()
+    s.queue.clear()
+    s.whole = false
+}
+
+/// A window's chat begun again for the log the server sends when it opens (`open` .. `shown`):
+/// what only the window holds stays.
+pub fn Chat.restart(s: Chat) -> Chat {
+    let c = Chat.new(s.id, s.cwd)
+    c.draft = s.draft.clone()
+    c.notes = s.notes.clone()
+    c.images = s.images.clone()
+    c.pastes = s.pastes.clone()
+    c.jobs = s.jobs.clone()
+    c.groups = s.groups.clone()
+    c.since = s.since
+    c
+}
+
+/// Whether `part` is in what the chat's messages or replies say, ASCII case folded (the chat
+/// search, past titles).
+pub fn Chat.says(c: Chat, part: str) -> bool {
+    c.items.any(|it| (it.kind == Kind.User || it.kind == Kind.Assistant) && contains_folded(it.text, part))
+}
+
+/// Whether `text` holds `part`, ignoring ASCII case (other bytes compare as they are).
+pub fn contains_folded(text: str, part: str) -> bool { (try std.text.find_fold_from(text, part, 0)).is_ok() }
 
 /// Opens or closes the run of tool calls starting at item `ix`.
 pub fn Chat.toggle_group(mut s: Chat, ix: u64) {
@@ -271,21 +404,28 @@ pub fn decode_all(line: str) -> Vec<str> {
 
 /// Server side: the chat rebuilt from its saved log (`log_text`), or `.None` when it is not one.
 /// A turn the log leaves running ended with the server that ran it.
-pub fn Chat.from_log(id: str, log_text: str) -> Option<(Chat, Vec<str>)> {
+/// The record that ends a turn the log leaves running: it ended with the server that ran it.
+pub fn halted() -> str { record("fail", "The server restarted during this turn. Send a message to go on.") }
+
+/// The chat its saved log rebuilds, as the log has it, and the log's records. A log from before
+/// `at` records is dated by when its agent wrote its lines (`Item.at`).
+pub fn Chat.read_log(id: str, log_text: str) -> Option<(Chat, Vec<str>)> {
     let lines = log_text.lines()
     if lines.is_empty() || !lines[0].starts_with("cwd\t") { return .None }
     let s = Chat.new(id, lines[0][4..lines[0].len()].clone())
     let log: Vec<str> = []
     for i in 1..lines.len() {
         if lines[i].is_empty() { continue }
-        if lines[i].starts_with("claude\t") && parse(lines[i][7..lines[i].len()]).is_empty() { continue }
         s.apply_record(lines[i])
         log.push(lines[i].clone())
     }
-    if s.busy {
-        let rec = record("fail", "The server restarted during this turn. Send a message to go on.")
-        s.apply_record(rec)
-        log.push(rec)
+    if s.active == 0 {
+        for it in s.items {
+            if it.at <= 0 { continue }
+            let ns = it.at * 1000000
+            if ns > s.active { s.active = ns }
+            if s.started == 0 || ns < s.started { s.started = ns }
+        }
     }
     s.save = false
     .Some((s, log))
@@ -355,6 +495,10 @@ priv fn Chat.apply_one(mut s: Chat, line: str) {
     }
     let parts = decode_all(f[1])
     if parts.is_empty() { return }
+    if f[0] == "list" {
+        s.take_list(parts)
+        return
+    }
     if f[0] == "pick" {
         s.pick = parts[0].clone()
         return
@@ -412,11 +556,10 @@ pub fn lively(rec: str) -> bool {
 /// window has read it), `failed` (unseen, ending in an error) or `idle`. A chat with no message,
 /// put away, or started by another chat (which hears of it) is always idle.
 pub fn Chat.news(s: Chat) -> str {
-    if s.archived || !s.parent.is_empty() || !s.items.any(|it| it.kind == Kind.User) { return "idle" }
+    if s.archived || !s.parent.is_empty() || !s.has_asked() { return "idle" }
     if s.busy { return "working" }
     if !s.unread { return "idle" }
-    let n = s.items.len()
-    if n > 0 && s.items[n - 1].kind == Kind.Error { "failed" } else { "unseen" }
+    if s.end_mark() == "error" { "failed" } else { "unseen" }
 }
 
 /// `line` cut at its first `n - 1` tabs; the last field keeps any further tabs.

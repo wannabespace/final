@@ -27,9 +27,15 @@ pub struct App {
     /// How tall each chat's settled turns were drawn, so that those far from the viewport are
     /// spacers (`transcript` in view/transcript.blood). Kept across switching chats.
     sizes: Vec<Sizes> = [],
+    /// Where each chat left scrolled up was, so that it opens there again: a chat left on its end
+    /// (or never opened) opens on its end.
+    left_at: Vec<(str, f32)> = [],
     /// Frames the transcript of a chat just opened stays blank for at most, while the turns at
     /// its end are drawn for the first time and it settles on its end; none once it has.
     landing: u64 = 0,
+    /// Whether the next frame lays the current transcript out on its end, in the same pass that
+    /// first draws it (`sync_views`), rather than a frame later.
+    land_end: bool = false,
     /// How far each wide code block or table is scrolled sideways.
     pans: Pans = Pans {},
     threads: Scrolled = Scrolled {},
@@ -204,6 +210,15 @@ pub struct App {
     /// connection's replay is still coming: a message the replay does not show goes again.
     unsure: Vec<Unsure> = [],
     replaying: bool = false,
+    /// The chat whose log the server is sending as it opens (`open` .. `shown`), and the last one
+    /// asked for, so it is asked once (a server that sends `list` lines).
+    opening: str = "",
+    asked_open: str = "",
+    /// What the server found for the chat list's search (`find`): the text asked last, the text
+    /// the answer is for, and the chats it found, whose transcripts the window may not hold.
+    asked_find: str = "",
+    hits_for: str = "",
+    hits: Vec<str> = [],
     /// Whether the server has said the state it sent on this connection is whole (the `brief`
     /// mark that answers `news`); an older server never does.
     found: bool = false,
@@ -394,10 +409,10 @@ pub enum Status { Idle, Working, Unread, Stopped, Failed, Draft }
 
 pub fn Chat.status(s: Chat) -> Status {
     if s.busy { return .Working }
-    let n = s.items.len()
+    let end = s.end_mark()
     // One stopped before its end has news too, but not that it finished.
-    if s.unread { return if n > 0 && s.items[n - 1].kind == Kind.Notice && s.items[n - 1].text.starts_with("Stopped") { .Stopped } else { .Unread } }
-    if n > 0 && s.items[n - 1].kind == Kind.Error { return .Failed }
+    if s.unread { return if end == "stopped" { .Stopped } else { .Unread } }
+    if end == "error" { return .Failed }
     if s.drafted() { return .Draft }
     .Idle
 }
@@ -411,7 +426,7 @@ pub fn Chat.drafted(s: Chat) -> bool { !s.draft.text.trim().is_empty() || !s.ima
 /// The chat's name in the list: its title, or for a chat not started yet, its draft's.
 pub fn Chat.label(s: Chat) -> str {
     // A bot is its name, its task being written or not.
-    if !s.bot.is_empty() || !s.items.is_empty() || !s.name.is_empty() || !s.drafted() { return s.title() }
+    if !s.bot.is_empty() || !s.unstarted() || !s.name.is_empty() || !s.drafted() { return s.title() }
     // The draft is named as its message will be once sent.
     let text = s.composed()
     if text.is_empty() { return "Image" }
@@ -523,7 +538,7 @@ pub fn App.fresh(mut s: App) -> Chat {
     c
 }
 
-pub fn Chat.blank(s: Chat) -> bool { s.items.is_empty() && !s.busy }
+pub fn Chat.blank(s: Chat) -> bool { s.unstarted() && !s.busy }
 
 /// The places in the machine list that what is typed over it leaves.
 pub fn Machines.shown(m: Machines) -> Vec<u64> {
@@ -552,9 +567,6 @@ pub fn failure_title(s: Chat, it: Item) -> str {
 pub fn signed_out(text: str) -> bool {
     contains_folded(text, "failed to authenticate") || contains_folded(text, "not logged in") || contains_folded(text, "please run /login") || contains_folded(text, "invalid authentication") || contains_folded(text, "401 unauthorized")
 }
-
-/// Whether `text` holds `part`, ignoring ASCII case (other bytes compare as they are).
-pub fn contains_folded(text: str, part: str) -> bool { (try std.text.find_fold_from(text, part, 0)).is_ok() }
 
 /// Whether a connection's failure says it will fail again until something is done about it: a
 /// refused key or login, a changed host key, a missing program.
@@ -603,6 +615,7 @@ pub fn App.new_chat(mut s: App) {
         let c = s.fresh()
         s.chats.push(c)
     }
+    s.leave()
     s.current = s.chats.len() - 1
     s.transcript = Scrolled { follow: true }
     s.landing = LANDING
@@ -611,10 +624,24 @@ pub fn App.new_chat(mut s: App) {
 pub fn App.select(mut s: App, ix: u64) {
     if ix >= s.chats.len() { return }
     if ix != s.current {
-        s.transcript = Scrolled { follow: true }
+        s.leave()
+        s.transcript = s.place_of(s.chats[ix].id)
         s.landing = LANDING
+        s.land_end = s.transcript.follow
     }
     s.current = ix
+}
+
+/// Notes where the current chat is left: scrolled up, its offset; on its end, nothing.
+pub fn App.leave(mut s: App) {
+    let id = s.chats[s.current].id.clone()
+    s.left_at.retain(|p| p.0 != id)
+    if !s.transcript.follow && s.transcript.w != 0.0 { s.left_at.push((id, s.transcript.y)) }
+}
+
+/// The scroll chat `id` opens with: where it was left scrolled up, or its end.
+pub fn App.place_of(s: App, id: str) -> Scrolled {
+    if s.left_at.find(|p| p.0 == id) is .Some(p) { Scrolled { follow: false, to: .Some(p.1) } } else { Scrolled { follow: true } }
 }
 
 /// Starts over on a new connection to the server, which replays its chats: the open chat, every
@@ -629,6 +656,9 @@ pub fn App.rejoin(mut s: App) {
     s.reset()
     s.outbox = unsent
     s.replaying = true
+    s.asked_open = ""
+    s.asked_find = ""
+    s.opening = ""
     s.found = false
     s.primed = false
     s.elsewhere.clear()
@@ -660,6 +690,7 @@ pub fn Chat.said(s: Chat) -> u64 {
 
 /// The outbox's lines, for the connection to send: the messages among them wait for their echo.
 pub fn App.hand_over(mut s: App) -> Vec<str> {
+    s.ask()
     let out = std.mem.take(mut s.outbox)
     for line in out {
         if !line.starts_with("send\t") { continue }
@@ -669,6 +700,21 @@ pub fn App.hand_over(mut s: App) -> Vec<str> {
         s.unsure.push(Unsure { chat: id, line: line.clone(), had })
     }
     out
+}
+
+/// What the window needs from a server that sends `list` lines: the log of the chat it shows,
+/// once, and what the chat list's search finds in the transcripts it does not hold.
+pub fn App.ask(mut s: App) {
+    let c = s.current
+    if !s.chats[c].whole && s.asked_open != s.chats[c].id {
+        s.asked_open = s.chats[c].id.clone()
+        s.outbox.push("open\t${s.chats[c].id}\n")
+    }
+    let find = s.search.trim()
+    if find != s.asked_find {
+        s.asked_find = find.clone()
+        if !find.is_empty() && s.chats.any(|ch| !ch.whole) { s.outbox.push("${record("find", find)}\n") }
+    }
 }
 
 /// The server has replayed its chats on a new connection: a message it shows no sign of getting
@@ -870,7 +916,11 @@ pub fn App.take_mention(mut s: App, path: str) {
 }
 
 /// Asks the server to send the current draft.
-pub fn App.send(mut s: App) { s.send_in(s.current) }
+pub fn App.send(mut s: App) {
+    // Not before the chat's transcript is in: its echo is matched against what it shows.
+    if !s.chats[s.current].whole { return }
+    s.send_in(s.current)
+}
 
 /// Asks the server to send chat `c`'s draft.
 pub fn App.send_in(mut s: App, c: u64) {
@@ -999,8 +1049,8 @@ pub fn Editor.break_line(mut e: Editor) -> bool {
 /// Asks the server to put chat `ix` away, and opens another when it was open.
 pub fn App.archive(mut s: App, ix: u64) {
     // A new bot is put away too; only the window had it.
-    if ix >= s.chats.len() || (s.chats[ix].items.is_empty() && s.chats[ix].bot.is_empty()) { return }
-    if !s.chats[ix].items.is_empty() { s.outbox.push("archive\t${s.chats[ix].id}\n") }
+    if ix >= s.chats.len() || (s.chats[ix].unstarted() && s.chats[ix].bot.is_empty()) { return }
+    if !s.chats[ix].unstarted() { s.outbox.push("archive\t${s.chats[ix].id}\n") }
     s.chats[ix].archived = true
     // Its row folds shut over `ROOM` (view/motion.blood) rather than go at once.
     s.strike("gone:${s.chats[ix].id}", "", 5, ROOM_NS)
@@ -1022,7 +1072,7 @@ pub fn App.unarchive(mut s: App, ix: u64) {
 
 /// Starts editing chat `ix`'s title in its row, from the title it shows.
 pub fn App.rename(mut s: App, ix: u64) {
-    if ix >= s.chats.len() || s.chats[ix].items.is_empty() { return }
+    if ix >= s.chats.len() || s.chats[ix].unstarted() { return }
     s.renaming = .Some(ix)
     s.rename_text = s.chats[ix].label()
     s.rename_wait = 30
@@ -1080,6 +1130,13 @@ pub fn App.receive(mut s: App, line: str) {
         if parts.len() >= 5 { s.take_brief(parts) }
         return
     }
+    if f[0] == "found" {
+        let parts = decode_all(f[1])
+        if parts.is_empty() { return }
+        s.hits_for = parts[0].clone()
+        s.hits = parts.slice(1, parts.len())
+        return
+    }
     if f[0] == "models" {
         let parts = decode_all(f[1])
         let list: Vec<Model> = []
@@ -1096,7 +1153,31 @@ pub fn App.receive(mut s: App, line: str) {
     if !s.replaying && (f[1].starts_with("user\t") || f[1].starts_with("queued\t")) { s.confirm(f[0]) }
     for i in 0..s.chats.len() {
         if s.chats[i].id == f[0] {
+            // The log of a chat it opens: the chat starts afresh from it, and is whole at its end.
+            if f[1].starts_with("open\t") {
+                let (size, asked) = (s.chats[i].size, s.chats[i].asked)
+                s.chats[i] = s.chats[i].restart()
+                // Whole only at `shown`: till then its transcript is not drawn half in, nor
+                // the chat taken for an empty one.
+                s.chats[i].whole = false
+                s.chats[i].size = size
+                s.chats[i].asked = asked
+                s.opening = f[0].clone()
+                return
+            }
+            if f[1].starts_with("shown\t") {
+                s.chats[i].whole = true
+                s.opening = ""
+                // Its transcript is in: it lands again, so its first frame shows it as it rests.
+                if i == s.current {
+                    s.landing = LANDING
+                    s.land_end = s.transcript.follow
+                }
+                return
+            }
             s.chats[i].apply_record(f[1])
+            // Followed, what it adds shows on its end in the frame that first lays it out.
+            if i == s.current && s.transcript.follow { s.land_end = true }
             if s.lively_in(i, f[1]) { s.chats[i].active = s.now }
             s.chats[i].cwd = address(s.cwd, s.chats[i].cwd)
             s.chats[i].stamp(s.now)
@@ -1107,7 +1188,7 @@ pub fn App.receive(mut s: App, line: str) {
     if at > 0 && s.chats[at - 1].blank() { at -= 1 }
     let c = Chat.new(f[0], s.cwd)
     c.apply_record(f[1])
-    if lively(f[1]) { c.active = s.now }
+    if lively(f[1]) && !s.replaying { c.active = s.now }
     if lively(f[1]) && !s.replaying && c.started == 0 { c.started = s.now }
     c.cwd = address(s.cwd, c.cwd)
     let back = !s.back.is_empty() && c.id == s.back
@@ -1127,6 +1208,8 @@ pub fn App.receive(mut s: App, line: str) {
 /// places in the list until one ends. A chat started here starts with its first.
 pub fn App.lively_in(mut s: App, i: u64, rec: str) -> bool {
     if !lively(rec) || (rec.starts_with("claude\t") && s.chats[i].busy) { return false }
+    // A log being replayed says when it was active with its `at` line; until then it is not now.
+    if s.replaying || s.opening == s.chats[i].id { return false }
     if !s.replaying && s.chats[i].started == 0 { s.chats[i].started = s.now }
     true
 }
@@ -1233,12 +1316,6 @@ pub fn unmarked(line: str) -> str {
     rest.replace("**", "").replace("__", "").replace("`", "").trim().clone()
 }
 
-/// Whether `part` is in what the chat's messages or replies say, ASCII case folded (the chat
-/// search, past titles).
-pub fn Chat.says(c: Chat, part: str) -> bool {
-    c.items.any(|it| (it.kind == Kind.User || it.kind == Kind.Assistant) && contains_folded(it.text, part))
-}
-
 /// A banner the window shows: its title, its text, the chat it opens and the turn it is for.
 @derive(Eq, Show)
 pub struct Banner { title: str, text: str, chat: str, key: str }
@@ -1249,32 +1326,8 @@ pub struct Banner { title: str, text: str, chat: str, key: str }
 pub fn App.banner(s: App, i: u64) -> Option<(str, str)> {
     let ch = s.chats[i]
     if !ch.parent.is_empty() || ch.archived || s.chats.any(|k| k.parent == ch.id && k.busy) { return .None }
-    .Some((ch.title(), ended(ch)))
+    .Some((ch.title(), ch.ended()))
 }
-
-/// How chat `ch`'s last turn ended, as its banner says it: the reply's first line, cut at
-/// `BANNER_MAX`; "Failed: " and the failure's title; "Stopped"; else "Finished".
-pub fn ended(ch: Chat) -> str {
-    let i = ch.items.len()
-    while i > 0 {
-        i -= 1
-        let it = ch.items[i]
-        if it.kind == Kind.Error { return "Failed: ${it.text}" }
-        if it.kind == Kind.Notice && it.text.starts_with("Stopped") { return "Stopped" }
-        if it.kind == Kind.User || it.kind == Kind.Wake { break }
-        if it.kind != Kind.Assistant { continue }
-        for l in it.text.lines() {
-            let t = l.trim()
-            if t.is_empty() { continue }
-            if t.len() <= BANNER_MAX { return t.clone() }
-            return "${t[0..t.floor_char_boundary(BANNER_MAX)].trim()}…"
-        }
-    }
-    "Finished"
-}
-
-/// Characters of a reply a banner keeps.
-pub const BANNER_MAX: u64 = 120
 
 /// What rings now: each turn's end that is unseen and was not decided before, once the replay is
 /// whole and while the window is behind another app (`active` false). What was unseen when the
@@ -1284,7 +1337,7 @@ pub fn App.ring(mut s: App) -> Vec<Banner> {
     if !s.found || s.replaying { return out }
     for i in 0..s.chats.len() {
         if !s.chats[i].unread || s.chats[i].busy { continue }
-        let key = "${s.chats[i].id}#${s.chats[i].items.len()}"
+        let key = "${s.chats[i].id}#${s.chats[i].count()}"
         if s.rung.any(|k| k == key) { continue }
         s.rung.push(key.clone())
         if !s.primed || s.active { continue }

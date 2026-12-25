@@ -5,8 +5,10 @@ namespace final
 /// `gap` those since the frame before, `draw` those `draw` took, `after` those from its end to
 /// the turn's (layout, paint, present and any wait for input), `turn` the whole turn's, `cpu`
 /// the millions of cycles the process ran since the frame before (no waiting in it), the phases that ran
-/// (B build, L layout, P paint), the node count, and the inject lines taken since the frame
-/// before. With FINAL_FRAMES=shots the frames in the second after an inject line are kept
+/// (B build, L layout, P paint), the node count, the chat in view with whether its transcript is
+/// shown (`shown 1`), how far it is scrolled (`y`) and how far it can go (`most`, -1 with no
+/// transcript laid out), and the inject lines taken since the frame before (`scroll_faults` reads
+/// it back). With FINAL_FRAMES=shots the frames in the second after an inject line are kept
 /// too, as `~/.final/shots/<n>.png`, to compare by eye (saving them slows those frames).
 struct FrameLog {
     on: bool = false
@@ -25,7 +27,7 @@ struct FrameLog {
 
 /// Notes the frame the turn that just ended presented, if it did, with `drawn` nanoseconds of
 /// `draw` in it, the last of which ended at `drew`.
-pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64, drew: u64, now: u64, cycles: u64) needs { ui.WindowHost, std.sys.Host } {
+pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64, drew: u64, now: u64, cycles: u64, chat: str, visible: bool) needs { ui.WindowHost, std.sys.Host } {
     let turn = if f.left == 0 { 0 } else { now - f.left }
     let spent = if f.cycles == 0 || cycles < f.cycles { 0 } else { cycles - f.cycles }
     f.cycles = cycles
@@ -39,16 +41,92 @@ pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64
             f.shown = shown
             let ran = ""
             for p in lw.session.scene.slab.ran { ran = "$ran${match p { .Build => "B", .Layout => "L", .Paint => "P", .Present => "" }}" }
-            f.lines.push("t ${(shown - f.start) / 1000000} gap ${ms(gap)} draw ${ms(drawn)} after ${if drawn > 0 { ms(now - drew) } else { "-" }} turn ${ms(turn)} cpu ${f.work / 1000000}.${f.work / 100000 % 10}Mc ${if ran.is_empty() { "-" } else { ran }} nodes ${lw.session.scene.slab.v.decl.len()}${if f.cause.is_empty() { "" } else { "  <- ${f.cause}" }}")
+            let (y, most) = scroll_now(mut lw.session.scene, transcript_id(chat))
+            f.lines.push("t ${(shown - f.start) / 1000000} gap ${ms(gap)} draw ${ms(drawn)} after ${if drawn > 0 { ms(now - drew) } else { "-" }} turn ${ms(turn)} cpu ${f.work / 1000000}.${f.work / 100000 % 10}Mc ${if ran.is_empty() { "-" } else { ran }} nodes ${lw.session.scene.slab.v.decl.len()} chat ${chat} shown ${if visible { "1" } else { "0" }} y ${y} most ${most}${if f.cause.is_empty() { "" } else { "  <- ${f.cause}" }}")
             f.cause = ""
             f.work = 0
             if now < f.shoot_until {
                 f.shot += 1
                 let _ = lw.sh.screenshot("${std.sys.Env.var("HOME") ?? ""}/.final/shots/${f.shot}.png")
+                let last = f.lines.len() - 1
+                f.lines[last] = "${f.lines[last]}  shot ${f.shot}"
             }
         }
         r.restore_slot(ix, move lw)
     }
+}
+
+/// Scroll view `id`'s offset and how far it can go, as laid out last; (-1, -1) when it is not.
+priv fn scroll_now<Msg>(mut scene: ui.Scene<Msg>, id: ui.Id) -> (f32, f32) {
+    let .Some(r) = scene.rect_of(id) else { return (-1.0, -1.0) }
+    let .Some(range) = scene.scroll_range(r.x + 1.0, r.y + r.h / 2.0) else { return (-1.0, -1.0) }
+    if range.key != id.bits { return (-1.0, -1.0) }
+    (scene.eph.scroll_of(id), range.most)
+}
+
+priv fn num_of(s: str) -> f32 { try { std.num.parse_f64(s)?.to_f32() } catch { std.Malformed { .. } => -1.0 } }
+
+/// One frame of the frame log as `scroll_faults` reads it.
+priv struct Framed { t: str, chat: str, shown: bool, y: f32, most: f32, input: bool }
+
+priv fn frame_of(line: str) -> Option<Framed> {
+    let halves = line.split("  <- ")
+    let w = halves[0].split(" ")
+    let f = Framed { t: "", chat: "", shown: false, y: -1.0, most: -1.0, input: halves.len() > 1 }
+    let got = false
+    for i in 0..w.len() {
+        if i + 1 >= w.len() { break }
+        let v = w[i + 1]
+        if w[i] == "t" { f.t = v.clone() }
+        else if w[i] == "chat" { f.chat = v.clone(); got = true }
+        else if w[i] == "shown" { f.shown = v == "1" }
+        else if w[i] == "y" { f.y = num_of(v) }
+        else if w[i] == "most" { f.most = num_of(v) }
+    }
+    if got { .Some(f) } else { .None }
+}
+
+/// What a frame log shows wrong with the transcript's scroll: a chat opened that first shows
+/// anywhere but its end (or, opened again, where it was left), a transcript shown and then
+/// hidden, or one that moves with nothing done (its offset changes with its distance from the
+/// end, so neither content growing under a view held still, nor growing on the end it
+/// follows, nor turns landing above it, counts). A frame is "done" to when inject lines came
+/// before it; a wheel lets the view move until the next.
+pub fn scroll_faults(log: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let prev: Option<Framed> = .None
+    // The chat in view since it opened, and whether it has shown yet.
+    let chat = ""
+    let landed = false
+    let wheel = false
+    // Where each chat was left scrolled up (or on its end, below zero).
+    let left: Vec<(str, f32)> = []
+    for line in log.lines() {
+        let .Some(f) = frame_of(line) else { continue }
+        if f.input { wheel = line.contains("<- wheel") || line.contains("; wheel") }
+        if f.chat != chat {
+            if prev is .Some(p) && p.shown && p.chat == chat && p.most >= 0.0 {
+                left.retain(|x| x.0 != chat)
+                left.push((chat.clone(), if p.most - p.y <= SCROLL_SLACK { -1.0 } else { p.y }))
+            }
+            chat = f.chat.clone()
+            landed = false
+        }
+        if f.shown && !landed && f.most >= 0.0 {
+            landed = true
+            let want = if left.find(|x| x.0 == f.chat) is .Some(x) { x.1 } else { -1.0 }
+            let ok = if want < 0.0 { f.most - f.y <= SCROLL_SLACK } else { std.f32.abs(f.y - want) <= 1.0 }
+            if !ok { out.push("t ${f.t}: ${f.chat} first shows at ${f.y} of ${f.most}, not ${if want < 0.0 { "its end" } else { "${want}, where it was left" }}") }
+        }
+        if prev is .Some(p) && p.chat == f.chat && !f.input && !wheel {
+            if p.shown && !f.shown { out.push("t ${f.t}: ${f.chat} hidden again with nothing done") }
+            if p.shown && f.shown && p.most >= 0.0 && f.most >= 0.0 && std.f32.abs(f.y - p.y) > 0.5 && std.f32.abs((f.most - f.y) - (p.most - p.y)) > 0.5 {
+                out.push("t ${f.t}: ${f.chat} moved from ${p.y} of ${p.most} to ${f.y} of ${f.most} with nothing done")
+            }
+        }
+        prev = .Some(f)
+    }
+    out
 }
 
 /// Nanoseconds as milliseconds with one decimal.
@@ -66,7 +144,12 @@ pub fn FrameLog.took(mut f: FrameLog, text: str) {
 pub fn FrameLog.keep(mut f: FrameLog) needs { std.sys.Host, std.os.Libc } {
     if f.lines.len() == f.kept { return }
     f.kept = f.lines.len()
-    write_quiet("${std.sys.Env.var("HOME") ?? ""}/.final/frames", "${std.text.join(f.lines, "\n")}\n")
+    let home = std.sys.Env.var("HOME") ?? ""
+    let text = "${std.text.join(f.lines, "\n")}\n"
+    write_quiet("$home/.final/frames", text)
+    // What it shows wrong with the transcript's scroll, beside it.
+    let faults = scroll_faults(text)
+    write_quiet("$home/.final/frame-faults", if faults.is_empty() { "" } else { "${std.text.join(faults, "\n")}\n" })
 }
 
 /// Debugging only (FINAL_DEBUG=1): messages written one a line to `~/.final/inject`, as typing

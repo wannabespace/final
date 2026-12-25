@@ -90,6 +90,10 @@ priv struct Client {
     kids: str = "",
     /// Set by `news`: a window that takes the lines an older one would make chats of (`brief`).
     news: bool = false,
+    /// Set by `lazy`: a window that takes a `list` line for each chat and asks for a chat's log
+    /// when it opens it (`open`); the chats it has opened, whose records it is sent as they come.
+    lazy: bool = false,
+    opened: Vec<str> = [],
     inbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     outbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     gone: bool = false,
@@ -173,8 +177,14 @@ priv fn Server.wake(mut s: Server, p: u64) needs { std.sys.Env, std.sys.Fs, std.
 
 /// Every chat, each with the log that rebuilds it, and the windows watching.
 pub struct Server {
+    /// A chat no window has open and no record has come to since the server started is folded
+    /// (`Chat.whole`): its log is not held (`logs` has none) and is read when it is needed.
     chats: Vec<Chat> = [],
     logs: Vec<Vec<str>> = [],
+    /// How many of each chat's `logs` are written to its file; those after it are appended.
+    saved: Vec<u64> = [],
+    /// The `list` line the windows that take them last heard of each chat ("" for none).
+    lists: Vec<str> = [],
     /// What windows on other folders last heard of each chat (`Server.brief`): "" for nothing.
     briefs: Vec<str> = [],
     clients: Vec<Client> = [],
@@ -191,7 +201,15 @@ pub struct Server {
     catalog: Vec<Model> = [],
     /// Chats waiting for Vision to read their first message's images.
     naming: Vec<Naming> = [],
+    /// Chats whose entry in the index (`store.blood`) is behind their log, and the logs it has
+    /// that are gone; written by `flush_index`.
+    stale: Vec<str> = [],
+    gone: Vec<str> = [],
+    /// How many logs the load read whole.
+    reads: u64 = 0,
 }
+
+
 
 /// Words of images' text the title model reads (`MAX_IMAGE_TOKENS` in chat_title).
 priv const IMAGE_WORDS: u64 = 64
@@ -214,19 +232,82 @@ pub fn build_id() -> u64 needs { std.sys.Host } {
 
 /// Passes a streamed line to chat `c`'s windows without keeping it: the line that closes its
 /// block repeats it whole.
-priv fn Server.stream(mut s: Server, c: u64, rec: str) {
+priv fn Server.stream(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.sys.Fs } {
+    s.warm(c)
     s.chats[c].apply_record(rec)
     s.tell(c, "${s.chats[c].id}\t$rec\n")
 }
 
 /// Passes `text` to every client shown chat `c`.
 priv fn Server.tell(mut s: Server, c: u64, text: str) {
-    for i in 0..s.clients.len() { if s.sees(i, c) { s.clients[i].outbox.push_str(text) } }
+    for i in 0..s.clients.len() { if s.sees(i, c) && s.follows(i, c) { s.clients[i].outbox.push_str(text) } }
+}
+
+/// Whether client `k`, shown chat `c`, is sent its records: unless it is a window that takes
+/// `list` lines and has not opened it.
+priv fn Server.follows(s: Server, k: u64, c: u64) -> bool { !s.clients[k].lazy || s.clients[k].opened.contains(s.chats[c].id) }
+
+/// Tells the windows that take `list` lines and do not have chat `c` open how its row reads
+/// now, when that changed.
+priv fn Server.tell_list(mut s: Server, c: u64) {
+    if !s.clients.any(|w| w.lazy) { return }
+    while s.lists.len() < s.chats.len() { s.lists.push("") }
+    let line = list_line(s.chats[c])
+    if line == s.lists[c] { return }
+    s.lists[c] = line.clone()
+    for k in 0..s.clients.len() { if s.sees(k, c) && !s.follows(k, c) { s.clients[k].outbox.push_str(line) } }
+}
+
+/// Brings folded chat `c`'s transcript and log back from its file before anything changes it.
+pub fn Server.warm(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs } {
+    if s.chats[c].whole { return }
+    let text = text_of(log_path(s.chats[c].id))
+    let back = Chat.read_log(s.chats[c].id, text)
+    s.chats[c].whole = true
+    let .Some((chat, log)) = move back else { return }
+    // What only the server keeps of it, and when it was last active as the load found it.
+    chat.told = s.chats[c].told.clone()
+    chat.outbox = s.chats[c].outbox.clone()
+    chat.requests = s.chats[c].requests
+    chat.spent = s.chats[c].spent
+    chat.active = s.chats[c].active
+    chat.started = s.chats[c].started
+    s.saved[c] = log.len()
+    s.chats[c] = chat
+    s.logs[c] = log
+}
+
+/// Folds chat `c` (`Chat.fold`), its log no longer held: none of it is left to write.
+priv fn Server.cold(mut s: Server, c: u64) {
+    if s.saved[c] < s.logs[c].len() { return }
+    s.chats[c].fold()
+    s.logs[c] = []
+    s.saved[c] = 0
+}
+
+/// Chat `id`'s log file.
+pub fn log_path(id: str) -> str needs { std.sys.Env } { "${logs_dir(std.sys.Env.var("HOME") ?? "")}/$id.log" }
+
+/// The file at `path`, or "" when it cannot be read.
+priv fn text_of(path: str) -> str needs { std.sys.Fs } {
+    (try std.sys.Fs.read_text(path)).ok() ?? ""
+}
+
+/// Puts chat `c`'s log, as it is, in client `k`'s outbox: the records held, or a folded chat's file.
+priv fn Server.send_log(mut s: Server, k: u64, c: u64) needs { std.sys.Env, std.sys.Fs } {
+    let id = s.chats[c].id.clone()
+    if s.chats[c].whole {
+        for rec in s.logs[c] { s.clients[k].outbox.push_str("$id\t$rec\n") }
+        return
+    }
+    let lines = text_of(log_path(id)).lines()
+    for i in 1..lines.len() { if !lines[i].is_empty() { s.clients[k].outbox.push_str("$id\t${lines[i]}\n") } }
 }
 
 /// Applies a record to chat `c`, keeps it in the log and passes it to the chat's windows.
 pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if rec.is_empty() { return }
+    s.warm(c)
     let named = s.chats[c].name.clone()
     let was = s.chats[c].busy
     s.chats[c].apply_record(rec)
@@ -246,6 +327,7 @@ pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.s
         remember(s.chats[c])
     }
     s.tell_news(c)
+    s.tell_list(c)
     // A turn that ended: the chat that started this one hears of it, at once when it is idle, else
     // when its own turn ends; and this one of the chats it started that ended meanwhile.
     if was && !s.chats[c].busy {
@@ -265,15 +347,27 @@ pub fn title_line(s: Chat) -> str {
 }
 
 /// Writes chat `c`'s log to disk. Best-effort: a failure only costs the chat after a restart.
-priv fn Server.persist(s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+/// Appends what chat `c`'s log has that its file does not, the file begun with its folder. A
+/// crash mid-write leaves at most a broken last line, which the next load passes over.
+pub fn Server.persist(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    while s.saved.len() < s.logs.len() { s.saved.push(0) }
+    if s.saved[c] >= s.logs[c].len() { return }
     let dir = logs_dir(std.sys.Env.var("HOME") ?? "")
-    let saved = try {
+    let path = "$dir/${s.chats[c].id}.log"
+    let out = ""
+    let wrote = try {
         std.sys.Fs.make_dir_all(dir)?
-        // Whole or not at all: a crash mid-write keeps the log as it was.
-        std.sys.Fs.write_atomic("$dir/${s.chats[c].id}.log", std.bytes.of_str(log_text(s.chats[c].cwd, s.logs[c])).view_of())?
-        true
+        if s.saved[c] == 0 && !std.sys.Fs.exists(path)? { out.push(log_text(s.chats[c].cwd, [])) }
+        for i in s.saved[c]..s.logs[c].len() { out.push("${s.logs[c][i]}\n") }
+        let fd = std.sys.Fs.open(path, .Append)?
+        let ok = try { std.sys.Fs.write_all(fd, std.bytes.of_str(out).view_of())?; true } catch { std.sys.IoError { .. } => false }
+        std.sys.Fs.close(move fd)?
+        ok
     } catch { std.sys.IoError { .. } => false }
-    if !saved { std.sys.Stdio.eprintln("final: could not save the chat log to $dir") }
+    if wrote {
+        s.saved[c] = s.logs[c].len()
+        if !s.stale.contains(s.chats[c].id) { s.stale.push(s.chats[c].id.clone()) }
+    } else { std.sys.Stdio.eprintln("final: could not save the chat log to $dir") }
 }
 
 /// Where a saved chat goes among the others: by the window that made it, then by its number
@@ -298,43 +392,113 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
     let kept = "$home/.final/$READ_KEPT"
     let fresh = !(try { std.sys.Fs.exists(kept)? } catch { std.sys.IoError { .. } => true })
     s.load_logs(logs_dir(home))
+    if fresh {
+        for c in 0..s.chats.len() {
+            if !s.chats[c].unread { continue }
+            let rec = record("read", "")
+            s.chats[c].apply_record(rec)
+            s.logs[c].push(rec)
+            s.persist(c)
+        }
+        let _ = try {
+            std.sys.Fs.make_dir_all("$home/.final")?
+            std.sys.Fs.write_atomic(kept, std.bytes.of_str("").view_of())?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
     // What windows on other folders hear of each from the start.
     s.briefs = [s.brief(c).0.clone() for c in 0..s.chats.len()]
-    if !fresh { return }
-    for c in 0..s.chats.len() {
-        if !s.chats[c].unread { continue }
-        let rec = record("read", "")
-        s.chats[c].apply_record(rec)
-        s.logs[c].push(rec)
-        s.persist(c)
-        s.briefs[c] = ""
+    // Nothing is open yet: each chat keeps what its row needs, its log left in its file.
+    for c in 0..s.chats.len() { s.cold(c) }
+    s.flush_index()
+}
+
+/// Writes what the index is behind on (`stale`, `gone`), in one transaction. When it cannot, the
+/// index is only further behind its logs, and the next start reads those again.
+pub fn Server.flush_index(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if s.stale.is_empty() && s.gone.is_empty() { return }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let writes: Vec<Indexed> = []
+    for id in s.stale {
+        let c = s.index(id) ?? continue
+        let f = try { std.sys.Fs.stat(log_path(id))? } catch { std.sys.IoError { .. } => continue }
+        writes.push(Indexed { id: id.clone(), size: f.len.to_i64(), mtime: f.modified.ns, row: list_record(s.chats[c]) })
     }
-    let _ = try {
-        std.sys.Fs.make_dir_all("$home/.final")?
-        std.sys.Fs.write_atomic(kept, std.bytes.of_str("").view_of())?
-        true
-    } catch { std.sys.IoError { .. } => false }
+    // Done with them once written, or once the index is dropped: a log it has no entry for is read.
+    let done = try {
+        let db = index_open(home, false)?
+        let r = try { index_write(mut db, writes.view_of(), s.gone.view_of())?; true } catch { e => { db.close(); fail e } }
+        db.close()
+        r
+    } catch { e => {
+        std.sys.Stdio.eprintln("final: could not write the index (${e.message})")
+        // Another connection's lock: written at a later turn. Anything else: made again from the logs.
+        if e.code != 5 { index_drop(home) }
+        e.code != 5
+    } }
+    if done {
+        s.stale = []
+        s.gone = []
+    }
 }
 
 /// The file in `~/.final` whose being there says the logs carry `read` records (`Server.load`).
 pub const READ_KEPT: str = "read-kept"
 
-priv fn Server.load_logs(mut s: Server, dir: str) needs { std.sys.Fs } {
+priv fn Server.load_logs(mut s: Server, dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
     let names: Vec<str> = []
     for e in entries { if e.name.ends_with(".log") { names.push(e.name.clone()) } }
     names.sort_by_key({ n => log_order(n) })
+    // What the index says of each log; one it cannot give is read whole, as every log is without it.
+    let home = std.sys.Env.var("HOME") ?? ""
+    let known = try {
+        let db = index_open(home, true)?
+        let r = try { index_entries(mut db)? } catch { e => { db.close(); index_drop(home); fail e } }
+        db.close()
+        r
+    } catch { e => { std.sys.Stdio.eprintln("final: the index is not there (${e.message}): reading every log"); [] } }
+    for k in known { if !names.contains("${k.id}.log") { s.gone.push(k.id.clone()) } }
     for name in names {
+        let id = name[0..name.len() - 4].clone()
+        let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat("$dir/$name")?) } catch { std.sys.IoError { .. } => .None }
+        let entry = known.find(|k| k.id == id)
+        // A log as the index last saw it, and not left in a turn, is its row: it is not read.
+        if st is .Some(f) && entry is .Some(e) && e.size == f.len.to_i64() && e.mtime == f.modified.ns {
+            let chat = Chat.new(id, "")
+            chat.apply_record(e.row)
+            if chat.busy {
+                s.stale.push(id.clone())
+            } else {
+                chat.whole = false
+                s.chats.push(move chat)
+                s.logs.push([])
+                s.saved.push(0)
+                continue
+            }
+        }
         let text = try { std.sys.Fs.read_text("$dir/$name")? } catch {
             std.sys.IoError { .. } => continue,
             std.Malformed { .. } => continue,
         }
-        if move Chat.from_log(name[0..name.len() - 4].clone(), text) is .Some((chat, log)) {
-            // A log from before `at` records: last active when it was last written.
+        s.reads += 1
+        if move Chat.read_log(id, text) is .Some((chat, log)) {
+            // A log with neither `at` records nor dated lines: last active when it was last written.
             if chat.active == 0 { chat.active = try { std.sys.Fs.lstat("$dir/$name")?.modified.ns } catch { std.sys.IoError { .. } => 0 } }
+            let n = log.len()
+            if !s.stale.contains(id) { s.stale.push(id.clone()) }
             s.chats.push(move chat)
             s.logs.push(move log)
-            s.rename(s.chats.len() - 1)
+            s.saved.push(n)
+            let c = s.chats.len() - 1
+            // A turn the log leaves running ended with the server that ran it.
+            if s.chats[c].busy {
+                let rec = halted()
+                s.chats[c].apply_record(rec)
+                s.logs[c].push(rec)
+                s.persist(c)
+            }
+            s.rename(c)
         }
     }
 }
@@ -358,27 +522,22 @@ priv fn Server.rename(mut s: Server, c: u64) {
 /// a window making a bot; and from an agent's `final spawn` and the commands beside it
 /// (`agent.blood`) `spawn <id> <cwd> <json parent> <json model> <json task>`, `kids <id>` and
 /// `seen <id> <child>`.
-priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
+pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
     let f = fields(line, 4)
+    // A chat a window sends to, picks for or makes a bot of is one it has open.
+    if (f[0] == "send" || f[0] == "pick" || f[0] == "bot") && f.len() == 4 && s.clients[k].lazy && !s.clients[k].opened.contains(f[1]) { s.clients[k].opened.push(f[1].clone()) }
     if f[0] == "build" && f.len() == 2 {
         // A window built after this server gets one of its own build once no turn runs here;
         // until then it works with this one.
         if (f[1].parse_u64() ?? 0) > s.build { s.newer = true }
         s.clients[k].outbox.push_str("build\t${s.build}\n")
     } else if f[0] == "hello" && f.len() == 2 {
-        s.clients[k].cwd = f[1].clone()
-        if !s.models.is_empty() { s.clients[k].outbox.push_str("${s.models}\n") }
-        for c in 0..s.chats.len() {
-            if !s.shown(c, f[1]) { continue }
-            if s.chats[c].cwd != f[1] { s.clients[k].outbox.push_str("${s.chats[c].id}\t${record("place", s.chats[c].cwd)}\n") }
-            for rec in s.logs[c] { s.clients[k].outbox.push_str("${s.chats[c].id}\t$rec\n") }
-            if s.chats[c].active > 0 { s.clients[k].outbox.push_str("${s.chats[c].id}\tat\t${s.chats[c].active}\n") }
-            s.clients[k].outbox.push_str(title_line(s.chats[c]))
-        }
+        s.hello(k, f[1])
     } else if f[0] == "send" && f.len() == 4 {
         let parts = decode_all(f[3])
         if parts.is_empty() { return }
         let c = s.find(f[1], f[2])
+        s.warm(c)
         let paths: Vec<str> = []
         let pngs: Vec<str> = []
         for i in 1..parts.len() {
@@ -418,7 +577,7 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
         s.clients[k].kids = f[1].clone()
         for c in 0..s.chats.len() {
             if s.chats[c].parent != f[1] { continue }
-            for rec in s.logs[c] { s.clients[k].outbox.push_str("${s.chats[c].id}\t$rec\n") }
+            s.send_log(k, c)
         }
         s.clients[k].outbox.push_str("*\tlive\n")
     } else if f[0] == "seen" && f.len() == 3 {
@@ -445,7 +604,7 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
         let c = s.find(f[1], f[2])
         if parts[0] == s.chats[c].pick { return }
         // A started chat keeps its process: the next message sets the model first.
-        if !s.chats[c].items.is_empty() { s.chats[c].switched = true }
+        if !s.chats[c].unstarted() { s.chats[c].switched = true }
         s.record(c, record("pick", parts[0]))
     } else if f[0] == "archive" && f.len() == 2 {
         let c = s.find(f[1], "")
@@ -467,7 +626,7 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
         // The chat as it is, then `live`: the follower's own message comes next.
         for c in 0..s.chats.len() {
             if s.chats[c].id != f[1] { continue }
-            for rec in s.logs[c] { s.clients[k].outbox.push_str("${f[1]}\t$rec\n") }
+            s.send_log(k, c)
         }
         s.clients[k].outbox.push_str("${f[1]}\tlive\n")
     } else if f[0] == "read" && f.len() == 2 {
@@ -476,6 +635,14 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
         s.fresh(s.index(f[1]) ?? return)
     } else if f[0] == "news" {
         s.news(k)
+    } else if f[0] == "lazy" {
+        s.clients[k].lazy = true
+    } else if f[0] == "open" && f.len() == 2 {
+        s.open(k, f[1])
+    } else if f[0] == "find" && f.len() == 2 {
+        let parts = decode_all(f[1])
+        if parts.is_empty() { return }
+        s.clients[k].outbox.push_str("${records("found", s.find_text(s.clients[k].cwd, parts[0]))}\n")
     } else if f[0] == "quit" {
         s.quit = true
     } else if f[0] == "stop" && f.len() == 2 {
@@ -489,6 +656,57 @@ priv fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std
 /// window and after a restart. A chat already seen is left as it is, so its log is not written.
 pub fn Server.read(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if s.chats[c].unread { s.record(c, record("read", "")) }
+}
+
+/// Window `k` came to folder `cwd` (`hello`): the models, then each chat it shows, as its log,
+/// or its row for a window that takes `list` lines.
+pub fn Server.hello(mut s: Server, k: u64, cwd: str) needs { std.sys.Env, std.sys.Fs } {
+    s.clients[k].cwd = cwd.clone()
+    if !s.models.is_empty() { s.clients[k].outbox.push_str("${s.models}\n") }
+    for c in 0..s.chats.len() {
+        if !s.shown(c, cwd) { continue }
+        // A window that asked for it gets each chat's row, and a chat's log as it opens it.
+        if s.clients[k].lazy && !s.follows(k, c) {
+            s.clients[k].outbox.push_str(list_line(s.chats[c]))
+            continue
+        }
+        if s.chats[c].cwd != cwd { s.clients[k].outbox.push_str("${s.chats[c].id}\t${record("place", s.chats[c].cwd)}\n") }
+        s.send_log(k, c)
+        if s.chats[c].active > 0 { s.clients[k].outbox.push_str("${s.chats[c].id}\tat\t${s.chats[c].active}\n") }
+        s.clients[k].outbox.push_str(title_line(s.chats[c]))
+    }
+}
+
+/// Window `k` opened chat `id`: from now on it is sent the chat's records, and first its log as
+/// it is, between `open` (it starts the chat afresh) and `shown` (the transcript is whole).
+pub fn Server.open(mut s: Server, k: u64, id: str) needs { std.sys.Env, std.sys.Fs } {
+    if !s.clients[k].opened.contains(id) { s.clients[k].opened.push(id.clone()) }
+    let c = s.index(id) ?? return
+    s.clients[k].outbox.push_str("$id\t${record("open", "")}\n")
+    if s.chats[c].cwd != s.clients[k].cwd { s.clients[k].outbox.push_str("$id\t${record("place", s.chats[c].cwd)}\n") }
+    s.send_log(k, c)
+    if s.chats[c].active > 0 { s.clients[k].outbox.push_str("$id\tat\t${s.chats[c].active}\n") }
+    s.clients[k].outbox.push_str(title_line(s.chats[c]))
+    s.clients[k].outbox.push_str("$id\t${record("shown", "")}\n")
+}
+
+/// The `found` record's parts for what the chat list's search typed in a window on `cwd`: the
+/// text, then each of its chats whose title, messages or replies hold it. A folded chat's file is
+/// read only when its bytes hold the text at all.
+pub fn Server.find_text(s: Server, cwd: str, text: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = [text.clone()]
+    let part = text.trim()
+    if part.is_empty() { return out }
+    for c in 0..s.chats.len() {
+        if !s.shown(c, cwd) { continue }
+        let ch = s.chats[c]
+        let hit = if contains_folded(ch.title(), part) { true } else if ch.whole { ch.says(part) } else {
+            let raw = text_of(log_path(ch.id))
+            if !contains_folded(raw, part) { false } else if Chat.read_log(ch.id, raw) is .Some((back, _)) { back.says(part) } else { false }
+        }
+        if hit { out.push(ch.id.clone()) }
+    }
+    out
 }
 
 /// A fresh start for chat `c` (`fresh`, a bot's): a new agent session at its next message,
@@ -633,6 +851,7 @@ priv fn Server.find(mut s: Server, id: str, cwd: str) -> u64 {
     if s.index(id) is .Some(c) { return c }
     s.chats.push(Chat.new(id, cwd))
     s.logs.push([])
+    s.saved.push(0)
     let c = s.chats.len() - 1
     // A chat in a worktree: its windows learn where it works.
     for i in 0..s.clients.len() {
@@ -814,12 +1033,14 @@ priv struct Asking { agent: Agent, child: std.sys.PipeChild, pending: std.bytes.
 pub const AGENTS: [Agent; 4] = [Agent.Claude, Agent.Codex, Agent.Antigravity, Agent.Grok]
 
 /// Asks each installed agent for its model list as the server starts (Codex's catalog is
-/// written again first).
+/// written again first when Codex changed since it was).
 priv fn ask_models(home: str) -> Vec<Asking> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let out = Vec.new_linear<Asking>()
     for a in AGENTS {
         if !installed(home, a) { continue }
-        if a == Agent.Codex && !(try { codex_catalog(home)?; true } catch { std.sys.IoError { .. } => false }) { continue }
+        // Codex's catalog is written again only when Codex changed since (it takes a while, and is large).
+        let stale = a == Agent.Codex && (try { std.sys.Fs.stat(codex_catalog_path(home))?.modified.ns } catch { std.sys.IoError { .. } => 0 }) < tool_time(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", a.command())
+        if stale && !(try { codex_catalog(home)?; true } catch { std.sys.IoError { .. } => false }) { continue }
         let child = try { spawn("", home, "", a.prefix())? } catch { std.sys.IoError { .. } => continue }
         let lines: Vec<str> = if a == Agent.Claude { [INIT_LINE] } else { rpc_catalog_requests(a, home) }
         let sent = try {
@@ -969,6 +1190,9 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
     let listener = std.os.into_raw(move l)
     let s = Server { build: build_id() }
     s.load()
+    // A window waiting already is answered before the agents are asked for their models.
+    accept_all(listener, mut s)
+    serve_clients(mut s)
     let procs = Vec.new_linear<Proc>()
     let asking = ask_models(home)
     let asked = std.time.wall_ns()
@@ -981,6 +1205,7 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
         take_models(mut asking, asked, mut s)
         s.name_chats()
         serve_clients(mut s)
+        s.flush_index()
         let busy = s.chats.any(|ch| ch.busy)
         if s.newer && !busy { s.quit = true }
         // A server nobody uses goes; a window or `final chat` starts it again.
@@ -989,6 +1214,7 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
         if s.quit {
             running = false
             for c in 0..s.chats.len() { s.persist(c) }
+            s.flush_index()
         }
         std.time.sleep(std.time.millis(10))
     }

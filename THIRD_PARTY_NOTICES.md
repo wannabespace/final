@@ -13,7 +13,7 @@ Final itself has.
 
 Linked into the executable from https://github.com/anomalyco/blood (MIT License): `ui`,
 `ui.app`, `ui.authority`, `ui.doc`, `ui.handoff`, `ui.render_plan`, `ui.tokens`, `md`,
-`ansi`, `abi`, and Blood's standard library and runtime.
+`ansi`, `abi`, `bsqlite`, and Blood's standard library and runtime.
 
 ## chat-title
 

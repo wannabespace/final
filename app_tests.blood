@@ -1083,3 +1083,100 @@ test "picking a file in the Changes view leaves the keyboard on the list" {
     cmds.drain({ move e => if e is ui.Effect.Focus { .. } { moved = true } })
     assert a.diff_pick == "x.txt" && !moved
 }
+
+
+test "a chat the server lists is asked for once it is open, and is whole after its log" {
+    let a = App.new("/w", "s")
+    a.receive(list_line(Chat { id: "x", cwd: "/w", name: "Old one", active: 5, size: 3, asked: true, whole: false }).trim_end())
+    let i = a.chats.find_index(|c| c.id == "x") ?? { assert false; return }
+    assert !a.chats[i].whole && !a.chats[i].unstarted() && a.chats[i].active == 5 && a.chats[i].label() == "Old one"
+    a.select(i)
+    a.ask()
+    a.ask()
+    assert a.outbox.count(|l| l == "open\tx\n") == 1
+    a.receive("x\t${record("open", "")}")
+    a.receive("x\t${records("user", ["Old one"])}")
+    // Replayed, it is not active now: its `at` line says when it was.
+    assert a.chats[i].active == 0
+    a.receive("x\tat\t7")
+    a.receive("x\t${record("shown", "")}")
+    assert a.chats[i].whole && a.chats[i].items.len() == 1 && a.chats[i].active == 7
+}
+
+test "the chat list's search counts the server's finds for chats the window does not hold" {
+    let a = App.new("/w", "s")
+    a.receive(list_line(Chat { id: "x", cwd: "/w", name: "Old one", size: 3, asked: true, whole: false }).trim_end())
+    let i = a.chats.find_index(|c| c.id == "x") ?? { assert false; return }
+    a.search = "deep word"
+    a.ask()
+    assert a.outbox.any(|l| l == "${record("find", "deep word")}\n") && !a.matches(i)
+    a.receive(records("found", ["deep word", "x"]))
+    assert a.matches(i)
+}
+
+test "a listed chat stays hidden while its log comes, and lands again once it is in" {
+    let a = App.new("/w", "s")
+    a.receive(list_line(Chat { id: "x", cwd: "/w", name: "Old one", active: 5, size: 3, asked: true, whole: false }).trim_end())
+    let i = a.chats.find_index(|c| c.id == "x") ?? { assert false; return }
+    a.select(i)
+    // Laid out already and done landing, as it would be once its few frames have gone by.
+    a.transcript.w = 400.0
+    a.landing = 0
+    assert !transcript_shown(a, a.chats[i])
+    a.receive("x\t${record("open", "")}")
+    a.receive("x\t${records("user", ["Old one"])}")
+    assert !transcript_shown(a, a.chats[i])
+    a.receive("x\t${record("shown", "")}")
+    assert a.landing == LANDING && !transcript_shown(a, a.chats[i])
+    a.landing = 0
+    assert transcript_shown(a, a.chats[i])
+}
+
+test "a chat left scrolled up opens where it was left, and one left on its end on its end" {
+    let a = App.new("/w", "s")
+    a.receive("x\t${records("user", ["One"])}")
+    a.receive("y\t${records("user", ["Two"])}")
+    let x = a.chats.find_index(|c| c.id == "x") ?? { assert false; return }
+    let y = a.chats.find_index(|c| c.id == "y") ?? { assert false; return }
+    a.select(x)
+    a.transcript = Scrolled { y: 120.0, view: 300.0, w: 400.0, most: 900.0, follow: false }
+    a.select(y)
+    assert a.transcript.follow && a.transcript.to is .None && a.landing == LANDING
+    a.transcript = Scrolled { y: 900.0, view: 300.0, w: 400.0, most: 900.0, follow: true }
+    a.select(x)
+    assert !a.transcript.follow && a.transcript.to == .Some(120.0)
+    a.select(y)
+    assert a.transcript.follow
+    // Scrolled back to its end, it is left there.
+    a.select(x)
+    a.transcript = Scrolled { y: 900.0, view: 300.0, w: 400.0, most: 900.0, follow: true }
+    a.select(y)
+    a.select(x)
+    assert a.transcript.follow && a.transcript.to is .None
+}
+
+test "the frame log's guard passes a chat that first shows on its end and stays" {
+    let log = "t 0 gap 0 nodes 9 chat a shown 0 y -1 most -1  <- select 1\nt 16 gap 16 nodes 9 chat a shown 0 y 0 most 800\nt 33 gap 16 nodes 9 chat a shown 1 y 800 most 800\nt 50 gap 16 nodes 9 chat a shown 1 y 820 most 820\nt 66 gap 16 nodes 9 chat a shown 1 y 1220 most 1220"
+    assert scroll_faults(log).is_empty()
+}
+
+test "the frame log's guard catches a chat that shows its top and then jumps to its end" {
+    let log = "t 0 nodes 9 chat a shown 0 y -1 most -1  <- select 1\nt 16 nodes 9 chat a shown 1 y 0 most 800\nt 33 nodes 9 chat a shown 1 y 800 most 800"
+    let f = scroll_faults(log)
+    assert f.len() == 2 && f[0].contains("first shows at 0") && f[1].contains("moved")
+}
+
+test "the frame log's guard lets turns land above a view held still, and catches one hidden again" {
+    // Scrolled up by a wheel, then earlier turns land above: the offset grows with the end.
+    let held = "t 0 nodes 9 chat a shown 1 y 800 most 800\nt 16 nodes 9 chat a shown 1 y 300 most 800  <- wheel 500\nt 33 nodes 9 chat a shown 1 y 300 most 800  <- move 1 1\nt 50 nodes 9 chat a shown 1 y 1300 most 1800\nt 66 nodes 9 chat a shown 1 y 1300 most 1900"
+    assert scroll_faults(held).is_empty()
+    let flash = "t 0 nodes 9 chat a shown 1 y 800 most 800\nt 16 nodes 9 chat a shown 0 y 800 most 800"
+    assert scroll_faults(flash).len() == 1
+}
+
+test "the frame log's guard wants a chat opened again where it was left" {
+    let back = "t 0 nodes 9 chat a shown 1 y 800 most 800\nt 16 nodes 9 chat a shown 1 y 300 most 800  <- wheel 500\nt 33 nodes 9 chat b shown 0 y -1 most -1  <- select 2\nt 50 nodes 9 chat b shown 1 y 90 most 90\nt 66 nodes 9 chat a shown 0 y 0 most 800  <- select 1\nt 83 nodes 9 chat a shown 1 y 300 most 800"
+    assert scroll_faults(back).is_empty()
+    let lost = "t 0 nodes 9 chat a shown 1 y 800 most 800\nt 16 nodes 9 chat a shown 1 y 300 most 800  <- wheel 500\nt 33 nodes 9 chat b shown 1 y 90 most 90  <- select 2\nt 50 nodes 9 chat a shown 1 y 800 most 800  <- select 1"
+    assert scroll_faults(lost).len() == 1
+}
