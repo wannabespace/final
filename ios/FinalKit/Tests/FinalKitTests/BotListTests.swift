@@ -37,6 +37,36 @@ import Foundation
     #expect(Project(machine: p.machine, path: "/w").kidsLabel("b") == "")
 }
 
+// The twin of bots.blood's `App.needs_you` (and the rows of view/sidebar.blood that say it).
+@MainActor @Test func needsYouIsTheMacsOneRuleForBotsAndChats() {
+    let p = board()
+    let done = "claude\t" + #"{"type":"result","duration_ms":1000}"#
+    let ask = "claude\t" + #"{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?\n\n1. A thing\n2. B thing"}]}}"#
+    let tell = "claude\t" + #"{"type":"assistant","message":{"content":[{"type":"text","text":"Done: the tests pass."}]}}"#
+    // A plain chat that ended asking, unseen: it needs the person; once seen, it does not.
+    for r in [records("user", ["go"]), ask, done] { p.receive("q\t" + r) }
+    #expect(p.needsYou(p.chat("q")!))
+    p.receive("q\t" + record("read", ""))
+    #expect(!p.needsYou(p.chat("q")!))
+    // One that only finished is news, not a question.
+    for r in [records("user", ["go"]), tell, done] { p.receive("t\t" + r) }
+    #expect(p.chat("t")!.unread && !p.needsYou(p.chat("t")!))
+    // A chat not opened says it from its row (the list record's question).
+    var row = Chat(id: "r", cwd: "/w")
+    row.unread = true
+    row.asksAs = "Shall I retry?"
+    p.chats.append(row)
+    #expect(p.needsYou(p.chat("r")!))
+    // A bot whose agents still work waits on them; when they are done and it ended unseen, it needs you.
+    p.receive("b\t" + done)
+    #expect(p.chat("b")!.unread && !p.needsYou(p.chat("b")!) && p.botState(p.chat("b")!).0 == .waiting)
+    for k in ["k2", "k5"] { p.interrupt(k); p.receive(k + "\t" + record("stopped", "")) }
+    #expect(p.needsYou(p.chat("b")!) && p.botState(p.chat("b")!).0 == .needsYou)
+    // While it works, nothing needs you.
+    p.receive("q\t" + records("user", ["again"]))
+    #expect(!p.needsYou(p.chat("q")!))
+}
+
 @MainActor @Test func aNewBotOutlivesANewLink() {
     let p = Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w")
     p.receive("old\t" + records("user", ["hi"]))

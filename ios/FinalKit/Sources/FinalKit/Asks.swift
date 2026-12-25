@@ -335,3 +335,54 @@ public func chosenOf(_ reply: String, said: String) -> Int? {
     let s = said.trimmingCharacters(in: .whitespacesAndNewlines)
     return choicesOf(reply).firstIndex(of: s)
 }
+
+/// A question the person answered, read back from the transcript, never kept: the choices it
+/// offered and which of them was picked.
+public struct Answered: Equatable, Sendable {
+    public var choices: [String]
+    public var pick: Int
+    public init(choices: [String], pick: Int) { self.choices = choices; self.pick = pick }
+}
+
+extension Chat {
+    /// The choice of item `i`'s question that the person's next message answered with, word for
+    /// word (`chosen_of` in app.blood): none when another reply came between.
+    public func chosen(_ i: Int) -> Int? {
+        guard i >= 0, i < items.count else { return nil }
+        var k = i + 1
+        while k < items.count && items[k].kind != .user {
+            if items[k].kind == .assistant && !items[k].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+            k += 1
+        }
+        guard k < items.count else { return nil }
+        return chosenOf(items[i].text, said: items[k].text)
+    }
+
+    /// What reply `i`'s questions were answered with (`chosen_parts` in app.blood): its one
+    /// question's pick, or one for each of several, parsed back from the one message that
+    /// answered them all (`picksOf`); none when it was not answered with its choices.
+    public func answered(_ i: Int) -> [Answered] {
+        guard i >= 0, i < items.count, items[i].kind == .assistant else { return [] }
+        let text = items[i].text
+        if let n = chosen(i) { return [Answered(choices: choicesOf(text), pick: n)] }
+        let qs = questionsOf(text)
+        guard qs.count >= 2 else { return [] }
+        var k = i + 1
+        while k < items.count && items[k].kind != .user { k += 1 }
+        guard k < items.count else { return [] }
+        let picks = picksOf(qs, items[k].text)
+        guard picks.count == qs.count else { return [] }
+        return zip(qs, picks).map { Answered(choices: $0.choices, pick: $1) }
+    }
+}
+
+/// The item of a list that was picked, when the list is a question's choices (its items read as
+/// `choicesOf` reads them): the one the transcript draws with a check in place of its marker.
+public func tick(_ items: [ListItem], _ answered: [Answered]) -> Int? {
+    guard !answered.isEmpty else { return nil }
+    let said = items.map { item -> String in
+        guard case let .paragraph(t)? = item.blocks.first else { return "" }
+        return unmark(t).trimmingCharacters(in: .whitespaces)
+    }
+    return answered.first { $0.choices == said && $0.pick < said.count }?.pick
+}

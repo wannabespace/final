@@ -64,7 +64,7 @@ struct EverywhereView: View {
                 Button {
                     model.open(project: l.project.machine.remote.at(l.chat.home), chat: l.chat.id)
                 } label: {
-                    ChatRow(chat: l.chat, model: l.project.label(l.chat.pick.isEmpty ? l.chat.model : l.chat.pick), arranged: Arrangement(arranged), place: rowPlace(l.chat, Arrangement(arranged), many: many, machine: named(l, all)))
+                    ChatRow(chat: l.chat, model: l.project.label(l.chat.pick.isEmpty ? l.chat.model : l.chat.pick), arranged: Arrangement(arranged), place: rowPlace(l.chat, Arrangement(arranged), many: many, machine: named(l, all), gone: l.project.machine.gone.contains(l.chat.cwd)), needsYou: l.project.needsYou(l.chat))
                 }
                 .buttonStyle(RowStyle())
                 .listRowBackground(Ink.surface)
@@ -81,6 +81,10 @@ struct EverywhereView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $find, prompt: "Search chats and places")
         .onChange(of: find) { _, f in for p in model.everywhere.values { p.search(f) } }
+        // Which of the rows' worktrees are gone: one call a machine (`Script.goneAll`).
+        .task(id: lines.filter(\.chat.inWorktree).map(\.id)) {
+            for p in model.everywhere.values { await p.machine.lookGone(p.chats.filter(\.inWorktree).map(\.cwd)) }
+        }
         .toolbar { ToolbarItem(placement: .topBarTrailing) { ArrangeMenu(text: $arranged) } }
         .refreshable { for p in model.everywhere.values { p.retry() } }
         .overlay {

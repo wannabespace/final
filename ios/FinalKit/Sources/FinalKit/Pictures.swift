@@ -124,3 +124,53 @@ extension Script {
 
     """#
 }
+
+/// What the copies fetched from machines keep together at most (PICTURES_KEPT).
+public let picturesKept = 268_435_456
+
+/// The kept copies that go so the rest keep at most `most` bytes together, the oldest first:
+/// each one's name, size and time (`pictures_to_drop` in pictures.blood).
+public func picturesToDrop(_ files: [(name: String, size: Int, time: Date)], most: Int) -> [String] {
+    var total = files.reduce(0) { $0 + $1.size }
+    var out: [String] = []
+    for f in files.sorted(by: { $0.time < $1.time }) {
+        if total <= most { break }
+        total -= f.size
+        out.append(f.name)
+    }
+    return out
+}
+
+/// Keeps the copies fetched from machines in `dir` (`.img` files: what waits there to be sent
+/// is never touched) under `most` bytes together, the oldest going (`prune_pictures`).
+public func prunePictures(_ dir: URL, most: Int = picturesKept) {
+    let fm = FileManager.default
+    let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+    let files = names.filter { $0.hasSuffix(".img") }.compactMap { n -> (name: String, size: Int, time: Date)? in
+        guard let a = try? fm.attributesOfItem(atPath: dir.appendingPathComponent(n).path) else { return nil }
+        return (n, (a[.size] as? Int) ?? 0, (a[.modificationDate] as? Date) ?? .distantPast)
+    }
+    for n in picturesToDrop(files, most: most) { try? fm.removeItem(at: dir.appendingPathComponent(n)) }
+}
+
+/// What is held in memory, at most `most` of them, the one used longest ago going first.
+public struct Recent<V> {
+    public let most: Int
+    private var order: [String] = []
+    private var held: [String: V] = [:]
+    public init(most: Int) { self.most = most }
+    public var count: Int { held.count }
+
+    public mutating func get(_ key: String) -> V? {
+        guard let v = held[key] else { return nil }
+        order.removeAll { $0 == key }
+        order.append(key)
+        return v
+    }
+
+    public mutating func put(_ key: String, _ v: V) {
+        if held[key] == nil { order.append(key) }
+        held[key] = v
+        while order.count > most { held[order.removeFirst()] = nil }
+    }
+}

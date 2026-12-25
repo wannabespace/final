@@ -8,11 +8,14 @@ import FinalKit
 struct MarkdownView: View {
     var text: String
     var muted = false
+    /// The questions of this reply the person answered (`Chat.answered`): the list that offered
+    /// each choice keeps its pick ticked, so scrolling back shows what was answered.
+    var answered: [Answered] = []
 
     var body: some View {
         let blocks = parseMarkdown(text)
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, b in BlockView(block: b, muted: muted) }
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, b in BlockView(block: b, muted: muted, answered: answered) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -45,6 +48,7 @@ func inline(_ md: String, size: CGFloat = 16, muted: Bool = false) -> Attributed
 struct BlockView: View {
     var block: Block
     var muted = false
+    var answered: [Answered] = []
 
     var body: some View {
         switch block {
@@ -64,20 +68,26 @@ struct BlockView: View {
         case let .quote(blocks):
             HStack(alignment: .top, spacing: 12) {
                 Rectangle().fill(Ink.hairlineHover).frame(width: 2)
-                VStack(alignment: .leading, spacing: 10) { ForEach(Array(blocks.enumerated()), id: \.offset) { BlockView(block: $1, muted: true) } }
+                VStack(alignment: .leading, spacing: 10) { ForEach(Array(blocks.enumerated()), id: \.offset) { BlockView(block: $1, muted: true, answered: answered) } }
             }
             .fixedSize(horizontal: false, vertical: true)
         case let .list(ordered, start, items):
+            // A question's choices the person answered: the pick's marker is a check (the Mac's
+            // ticked choice), the others stay as they were.
+            let picked = tick(items, answered)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { i, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Group {
-                            if let done = item.task { Image(systemName: done ? "checkmark.square.fill" : "square").font(.system(size: 14)).foregroundStyle(Ink.muted) }
+                            if i == picked { Mark(symbol: "checkmark", ink: Ink.fg, scale: 2) }
+                            else if let done = item.task { Image(systemName: done ? "checkmark.square.fill" : "square").font(.system(size: 14)).foregroundStyle(Ink.muted) }
                             else { Text(ordered ? "\(start + i)." : "•").font(Face.reply.monospacedDigit()).foregroundStyle(Ink.muted) }
                         }
                         .frame(minWidth: 18, alignment: .trailing)
-                        VStack(alignment: .leading, spacing: 6) { ForEach(Array(item.blocks.enumerated()), id: \.offset) { BlockView(block: $1, muted: muted) } }
+                        VStack(alignment: .leading, spacing: 6) { ForEach(Array(item.blocks.enumerated()), id: \.offset) { BlockView(block: $1, muted: muted, answered: answered) } }
                     }
+                    .accessibilityElement(children: i == picked ? .combine : .contain)
+                    .accessibilityValue(i == picked ? "Your answer" : "")
                 }
             }
         case let .table(header, align, rows):

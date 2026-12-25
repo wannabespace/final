@@ -98,6 +98,28 @@ final class AppModel {
         return (w, e, f)
     }
 
+    /// What Final keeps on each machine, as its last `Script.storage` said (storage.blood), and
+    /// when each was asked: as its screen or the machine list opens, at most every
+    /// `storageEvery`. Only said, never cleared from here.
+    var disks: [String: Disk] = [:]
+    @ObservationIgnored private var measured: [String: Date] = [:]
+
+    func measure(_ m: Machine) async {
+        guard m.id != Demo.address else { return }
+        if let at = measured[m.id], Date().timeIntervalSince(at) < storageEvery { return }
+        measured[m.id] = Date()
+        // Its own task: a screen that goes before the walk ends does not cut it short.
+        let out = await Task { try? await m.run(Script.storage) }.value
+        let d = readDisk(out ?? "")
+        if d.whole { disks[m.id] = d } else if out == nil || d.said { measured[m.id] = nil } else { disks[m.id] = nil }
+    }
+
+    /// Measures every machine kept (the first eight, as they are linked) at once.
+    func measureAll() async {
+        let ms = kept.prefix(8).map { machine($0.address) }
+        await withTaskGroup(of: Void.self) { g in for m in ms { g.addTask { await self.measure(m) } } }
+    }
+
     func forget(_ address: String) {
         Kept.forget(address)
         kept = Kept.machines
@@ -124,11 +146,12 @@ final class AppModel {
 
     // MARK: Being away
 
-    /// What ended unseen in every project open here and in the folders their servers tell of.
+    /// What ended unseen in every project open here and in the folders their servers tell of
+    /// (`App.unseen`): a bot's agents are not counted, their bot hears of each as it ends.
     var unread: Int {
         var ids = Set<String>()
         for p in Array(projects.values) + Array(everywhere.values) {
-            for c in p.chats where c.unread && !c.archived { ids.insert(p.machine.id + "#" + c.id) }
+            for c in p.chats where c.unread && !c.archived && (c.isBot || p.plain(c)) { ids.insert(p.machine.id + "#" + c.id) }
             for b in p.elsewhere where b.state != "working" { ids.insert(p.machine.id + "#" + b.id) }
         }
         return ids.count

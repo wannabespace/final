@@ -6,6 +6,7 @@ struct MachineView: View {
     let machine: Machine
     @Environment(AppModel.self) private var model
     @State private var browsing = false
+    @State private var storage = false
 
     var body: some View {
         ScrollView {
@@ -31,6 +32,29 @@ struct MachineView: View {
                 }
                 Button { browsing = true } label: { Row(symbol: "folder.badge.plus", title: "Open Folder on \(machine.name)…") }
                     .buttonStyle(RowStyle())
+                if let d = model.disks[machine.id] {
+                    // What Final keeps there and the disk's free room, which opens what each part is.
+                    let over = d.overs.first
+                    SectionLabel(text: "Storage").padding(.horizontal, Space.column).padding(.top, 24).padding(.bottom, 6)
+                    Button { storage = true } label: {
+                        HStack(spacing: 10) {
+                            Mark(symbol: "externaldrive", ink: over == nil ? Ink.muted : Ink.destructive, side: 20)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(diskWords(d)).font(Face.row).foregroundStyle(Ink.fg)
+                                // What warns, by the Mac's rule: a disk nearly full, or something too large.
+                                if let o = over { Text(overShort(o) + (o.key == "free" ? "" : ", too large")).font(Face.secondary).foregroundStyle(Ink.destructive) }
+                            }
+                            Spacer(minLength: 8)
+                            Mark(symbol: "chevron.right")
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: over == nil ? Space.row : 56)
+                        .contentShape(Rectangle())
+                        .accessibilityElement(children: .combine)
+                    }
+                    .buttonStyle(RowStyle())
+                    .accessibilityHint("Lists what Final keeps on \(machine.name)")
+                }
             }
             .padding(.horizontal, Space.inset)
             .padding(.top, 8)
@@ -40,6 +64,12 @@ struct MachineView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await machine.loadProjects() }
         .task { await machine.loadProjects() }
+        .task { await model.measure(machine) }
+        .sheet(isPresented: $storage) { if let d = model.disks[machine.id] { StorageSheet(name: machine.name, disk: d) } }
+        #if DEBUG
+        // `storage`: a tap on the Storage row.
+        .onChange(of: Debug.Inject.shared.count) { if Debug.Inject.shared.line == "storage", model.disks[machine.id] != nil { storage = true } }
+        #endif
         .sheet(isPresented: $browsing) {
             FolderBrowser(machine: machine) { path in
                 browsing = false
@@ -60,6 +90,54 @@ struct MachineView: View {
         let dir = (p.path as NSString).deletingLastPathComponent
         let chats = p.chats == 0 ? "" : p.chats == 1 ? "1 chat" : "\(p.chats) chats"
         return [chats, dir].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+/// What Final keeps on a machine (view/storage.blood's review, read-only): the disk's free room,
+/// then each part with what it is and its size, the parts too large marked. The phone clears
+/// nothing, and says where that is done.
+struct StorageSheet: View {
+    var name: String
+    var disk: Disk
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if disk.total > 0 {
+                        line(name: "Free on the disk", about: "Of \(bytesWords(disk.total)) in all", size: disk.free, warn: disk.low)
+                    }
+                    ForEach(disk.rows, id: \.key) { h in
+                        line(name: heldName(h.key), about: heldAbout(h.key), size: h.bytes, warn: disk.tooLarge(h.key, h.bytes))
+                    }
+                } footer: {
+                    Text("Archiving a chat frees no space. Nothing is cleared from this iPhone: Final on a Mac clears that Mac's picture copies and server log.")
+                        .font(Face.micro).foregroundStyle(Ink.muted)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .sheetPage("Final on \(name)") { dismiss() }
+        }
+        .presentationDetents([.large])
+    }
+
+    /// One part: its name and what it is, its size at the end, "Too large" (or "Nearly full") when it warns.
+    private func line(name: String, about: String, size: Int, warn: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(Face.row).foregroundStyle(Ink.fg)
+                Text(about).font(Face.secondary).foregroundStyle(Ink.muted)
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(bytesWords(size)).font(Face.line.monospacedDigit()).foregroundStyle(warn ? Ink.destructive : Ink.fg)
+                if warn { Text(name == "Free on the disk" ? "Nearly full" : "Too large").font(Face.micro).foregroundStyle(Ink.destructive) }
+            }
+        }
+        .padding(.vertical, 4)
+        .listRowBackground(Ink.input)
+        .accessibilityElement(children: .combine)
     }
 }
 

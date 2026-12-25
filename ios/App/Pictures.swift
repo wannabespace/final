@@ -27,20 +27,28 @@ enum PictureState {
     }
 }
 
-/// Fetches pictures once and keeps them: in memory while the app runs, on disk across launches.
+/// Fetches pictures once and keeps them: in memory while the app runs (the `heldMost` used
+/// last), on disk across launches (under `picturesKept` together, the oldest going, as the
+/// Mac keeps its copies).
 @MainActor final class Pictures {
     static let shared = Pictures()
-    private var held: [String: UIImage] = [:]
+    static let heldMost = 48
+    private var held = Recent<UIImage>(most: heldMost)
 
     func load(_ r: PictureRef) async -> PictureState {
-        if let i = held[r.id] { return .image(i) }
+        if let i = held.get(r.id) { return .image(i) }
         if r.machine == nil || FileManager.default.fileExists(atPath: r.path) {
             guard let i = UIImage(contentsOfFile: r.path) else { return .gone }
-            held[r.id] = i
+            held.put(r.id, i)
             return .image(i)
         }
         let cache = Kept.images.appendingPathComponent(SHA256.hash(data: Data(r.id.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined() + ".img")
-        if let i = UIImage(contentsOfFile: cache.path) { held[r.id] = i; return .image(i) }
+        if let i = UIImage(contentsOfFile: cache.path) {
+            // Used again: it is the newest, so it goes last.
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: cache.path)
+            held.put(r.id, i)
+            return .image(i)
+        }
         guard let m = r.machine else { return .gone }
         let out: String
         do { out = try await m.run(Script.picture, [r.path, "\(pictureMost)"]) } catch { return .failed(trouble(String(describing: error), m.name)) }
@@ -51,7 +59,9 @@ enum PictureState {
         case let .bytes(d):
             guard let i = UIImage(data: d) else { return .failed("It is not a picture this iPhone can show.") }
             try? d.write(to: cache)
-            held[r.id] = i
+            let dir = Kept.images
+            Task.detached(priority: .background) { prunePictures(dir) }
+            held.put(r.id, i)
             return .image(i)
         }
     }

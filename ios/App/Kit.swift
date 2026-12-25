@@ -64,12 +64,16 @@ struct Card<Content: View>: View {
 
 enum AlertKind { case destructive, info }
 
-/// Every failure surface (rule 11): help, not an alarm. Its mark beside the plain cause, the raw
-/// text under it folding past 8 lines, and real buttons for what may help.
+/// Every failure surface (rule 11): help, not an alarm. Its mark beside the plain cause, what to
+/// do in prose under it, the raw text (an error's own output, a command) in the mono face folding
+/// past 8 lines, and real buttons for what may help.
 struct AlertCard<Actions: View>: View {
     var kind: AlertKind = .destructive
     var title: String
+    /// Prose: what it means and what to do, in the text face.
     var detail: String = ""
+    /// What a program said or what to run, as it is: the only part in the mono face.
+    var raw: String = ""
     @ViewBuilder var actions: Actions
     @State private var all = false
 
@@ -83,8 +87,12 @@ struct AlertCard<Actions: View>: View {
                     Text(title).font(Face.line.weight(.medium)).foregroundStyle(Ink.fg).textSelection(.enabled)
                 }
                 if !detail.isEmpty {
-                    let lines = detail.components(separatedBy: "\n")
-                    Text(all || lines.count <= 8 ? detail : lines.prefix(6).joined(separator: "\n"))
+                    Text(detail).font(Face.line).foregroundStyle(Ink.muted).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !raw.isEmpty {
+                    let lines = raw.components(separatedBy: "\n")
+                    Text(all || lines.count <= 8 ? raw : lines.prefix(6).joined(separator: "\n"))
                         .font(Face.command).foregroundStyle(Ink.muted).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                     if lines.count > 8 && !all {
@@ -101,7 +109,7 @@ struct AlertCard<Actions: View>: View {
 }
 
 extension AlertCard where Actions == EmptyView {
-    init(kind: AlertKind = .destructive, title: String, detail: String = "") { self.init(kind: kind, title: title, detail: detail) { EmptyView() } }
+    init(kind: AlertKind = .destructive, title: String, detail: String = "", raw: String = "") { self.init(kind: kind, title: title, detail: detail, raw: raw) { EmptyView() } }
 }
 
 /// What is on its way (the kit's suspense fallback): nothing for a moment, then the spinner and
@@ -172,13 +180,15 @@ struct Row<Trailing: View>: View {
     var title: String
     var detail: String = ""
     var picked = false
+    /// The detail is a warning (a machine nearly full): it reads in the destructive ink.
+    var warn = false
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
         HStack(spacing: 10) {
             if let symbol { Mark(symbol: symbol, ink: Ink.muted, side: 20) }
             Text(title).font(Face.row).foregroundStyle(Ink.fg).lineLimit(1).layoutPriority(1)
-            if !detail.isEmpty { Text(detail).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle) }
+            if !detail.isEmpty { Text(detail).font(Face.secondary).foregroundStyle(warn ? Ink.destructive : Ink.muted).lineLimit(1).truncationMode(.middle) }
             Spacer(minLength: 8)
             trailing
         }

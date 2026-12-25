@@ -66,6 +66,8 @@ struct ChatsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $find, prompt: "Search chats")
         .onChange(of: find) { _, f in project.search(f) }
+        // Which of the rows' worktrees are gone, asked once for all of them (`Script.goneAll`).
+        .task(id: Set(project.chats.filter(\.inWorktree).map(\.cwd))) { await project.machine.lookGone(project.chats.filter(\.inWorktree).map(\.cwd)) }
         #if DEBUG
         .onChange(of: Debug.Inject.shared.count) {
             let l = Debug.Inject.shared.line
@@ -109,7 +111,7 @@ struct ChatsView: View {
     }
 
     @ViewBuilder private func row(_ c: Chat, indent: CGFloat = 0) -> some View {
-        NavigationLink(value: Route.chat(project.address, c.id)) { ChatRow(chat: c, model: project.label(c.pick.isEmpty ? c.model : c.pick), arranged: Arrangement(arranged), place: rowPlace(c, Arrangement(arranged), many: manyStarts(project.listed), machine: nil)) }
+        NavigationLink(value: Route.chat(project.address, c.id)) { ChatRow(chat: c, model: project.label(c.pick.isEmpty ? c.model : c.pick), arranged: Arrangement(arranged), place: rowPlace(c, Arrangement(arranged), many: manyStarts(project.listed), machine: nil, gone: project.machine.gone.contains(c.cwd)), needsYou: project.needsYou(c)) }
             .listRowBackground(Ink.surface)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: Space.column + indent, bottom: 0, trailing: Space.column))
@@ -200,6 +202,9 @@ struct ChatRow: View {
     var arranged: Arrangement
     /// Where it is from (`rowPlace`), "" when the row does not say it.
     var place = ""
+    /// Its last turn ended asking the person, unseen (`Project.needsYou`): the time says so, as
+    /// the Mac's row does, with how long ago after it.
+    var needsYou = false
 
     /// What its second line shows: no model inside a model's own group (`row_meta`).
     private var shows: Set<String> {
@@ -224,9 +229,11 @@ struct ChatRow: View {
                             Mark(symbol: chat.agent.symbol, ink: Ink.muted)
                             Text(model).lineLimit(1)
                         }
-                        if shows.contains("time"), let when = time(t.date) { Text(when).monospacedDigit().layoutPriority(1) }
+                        if shows.contains("time") && needsYou {
+                            (Text("Needs you").foregroundStyle(Ink.fg) + Text(chat.active.map { " · " + ago($0, now: t.date) } ?? "")).monospacedDigit().lineLimit(1).layoutPriority(1)
+                        } else if shows.contains("time"), let when = time(t.date) { Text(when).monospacedDigit().layoutPriority(1) }
                         if !place.isEmpty {
-                            Image(systemName: chat.branch.isEmpty ? "folder" : "arrow.triangle.branch").font(.system(size: 11))
+                            Image(systemName: place == "Removed" ? "folder.badge.minus" : chat.branch.isEmpty ? "folder" : "arrow.triangle.branch").font(.system(size: 11))
                             Text(place).lineLimit(1).truncationMode(.middle)
                         }
                     }

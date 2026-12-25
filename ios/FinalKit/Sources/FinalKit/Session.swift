@@ -50,6 +50,27 @@ public final class Machine: Identifiable {
         }
     }
 
+    /// The worktree folders of chats there that are gone (`App.folder_gone`), each asked once a
+    /// session, all those asked at once in one call (`Script.goneAll`).
+    public var gone: Set<String> = []
+    @ObservationIgnored private var looked: Set<String> = []
+
+    /// Asks which of `folders` are gone, those not asked before this session.
+    public func lookGone(_ folders: [String]) async {
+        let new = Set(folders).subtracting(looked).sorted()
+        guard !new.isEmpty else { return }
+        looked.formUnion(new)
+        // Its own task: a list that goes before the answer comes does not cut it short.
+        guard let out = await Task(operation: { try? await self.run(Script.goneAll, new) }).value else { looked.subtract(new); return }
+        gone.formUnion(goneOf(out, new))
+    }
+
+    /// What the open chat's own check found of its folder.
+    public func markGone(_ folder: String, _ isGone: Bool) {
+        looked.insert(folder)
+        if isGone { gone.insert(folder) } else { gone.remove(folder) }
+    }
+
     /// Trusts the key the machine showed, from now on.
     public func trust() {
         guard case let .newHost(_, _, key) = state else { return }
@@ -216,7 +237,15 @@ public final class Project: Identifiable {
         if b.busy { return (.working, working) }
         if b.failed { return (.failed, working) }
         if working > 0 { return (.waiting, working) }
-        return (b.unread ? .needsYou : .idle, working)
+        return (needsYou(b) ? .needsYou : .idle, working)
+    }
+
+    /// Whether chat `c` waits on the person, for bots and chats alike (`App.needs_you` in
+    /// bots.blood): it ended unseen, nothing it started still works, and it is a bot (which
+    /// reports back) or its last turn ended asking the person something (`asksAs`).
+    public func needsYou(_ c: Chat) -> Bool {
+        if c.busy || !c.unread || kids(c.id).contains(where: \.busy) { return false }
+        return c.isBot || !c.asksAs.isEmpty
     }
 
     /// What a new bot's person wrote for its notes, until its first message makes it.

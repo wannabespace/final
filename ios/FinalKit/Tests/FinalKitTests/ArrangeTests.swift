@@ -53,3 +53,26 @@ import Testing
     let t1 = chat("t1", "/w", active: 5, started: 5, model: ""), t2 = chat("t2", "/w", active: 5, started: 5, model: "")
     #expect(sorted([t1, t2], Arrangement(), now: now).map(\.id) == ["t2", "t1"])
 }
+
+// view/sidebar.blood's `row_meta`: a chat whose worktree is gone says Removed where its place goes.
+@Test func aRowWhoseWorktreeIsGoneSaysRemoved() throws {
+    var c = Chat(id: "a", cwd: "/r.worktrees/fix")
+    c.machine = "ssh://mini"
+    #expect(rowPlace(c, Arrangement(), many: false, machine: nil, gone: true) == "Removed")
+    var off = Arrangement(); off.showPlace = false
+    #expect(rowPlace(c, off, many: false, machine: nil, gone: true) == "")
+    // One call says which of the rows' worktrees are gone.
+    let h = FileManager.default.temporaryDirectory.appendingPathComponent("final-gone-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: h) }
+    try FileManager.default.createDirectory(at: h.appendingPathComponent("here"), withIntermediateDirectories: true)
+    let asked = [h.appendingPathComponent("here").path, h.appendingPathComponent("gone one").path]
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", Script.goneAll, "sh"] + asked
+    let o = Pipe()
+    p.standardOutput = o
+    try p.run()
+    p.waitUntilExit()
+    let out = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    #expect(goneOf(out, asked) == [asked[1]] && goneOf("gone\t/elsewhere\n", asked).isEmpty)
+}

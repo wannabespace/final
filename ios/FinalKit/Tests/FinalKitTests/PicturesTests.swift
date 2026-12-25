@@ -42,3 +42,26 @@ import Testing
     s = out
     #expect(s == Script.picture)
 }
+
+// pictures_tests.blood's `pictures_to_drop` case, and the same rule over a folder and in memory.
+@Test func theFetchedCopiesKeepUnderTheirMostTheOldestGoing() throws {
+    let t = { (s: Double) in Date(timeIntervalSince1970: s) }
+    #expect(picturesToDrop([("a", 100, t(3)), ("b", 100, t(1)), ("c", 100, t(2))], most: 150) == ["b", "c"])
+    #expect(picturesToDrop([("a", 100, t(3))], most: 150).isEmpty)
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("final-pics-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    for (i, n) in ["old.img", "mid.img", "new.img", "draft.jpg"].enumerated() {
+        let u = dir.appendingPathComponent(n)
+        try Data(repeating: 0, count: 100).write(to: u)
+        try FileManager.default.setAttributes([.modificationDate: t(Double(i + 1) * 1000)], ofItemAtPath: u.path)
+    }
+    prunePictures(dir, most: 150)
+    // An image waiting in a draft is never one of them.
+    #expect(Set(try FileManager.default.contentsOfDirectory(atPath: dir.path)) == ["new.img", "draft.jpg"])
+    var r = Recent<Int>(most: 2)
+    r.put("a", 1); r.put("b", 2)
+    #expect(r.get("a") == 1)
+    r.put("c", 3)
+    #expect(r.get("b") == nil && r.get("a") == 1 && r.get("c") == 3 && r.count == 2)
+}

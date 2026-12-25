@@ -17,9 +17,9 @@ struct MachinesView: View {
                 } else {
                     NavigationLink(value: Route.everywhere) {
                         let news = model.everywhereNews
-                        Row(symbol: "tray.full", title: "All Chats", detail: model.kept.count == 1 ? "" : "(min(model.kept.count, 8)) machines") {
-                            if news.working > 0 { Text("(news.working)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted); Spinner() }
-                            else if news.ended > 0 { Text("(news.ended)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted); if news.failed { FailedMark() } else { DoneDot() } }
+                        Row(symbol: "tray.full", title: "All Chats", detail: model.kept.count == 1 ? "" : "\(min(model.kept.count, 8)) machines") {
+                            if news.working > 0 { Text("\(news.working)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted); Spinner() }
+                            else if news.ended > 0 { Text("\(news.ended)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted); if news.failed { FailedMark() } else { DoneDot() } }
                             Mark(symbol: "chevron.right")
                         }
                     }
@@ -28,7 +28,7 @@ struct MachinesView: View {
                     SectionLabel(text: "Used before").padding(.horizontal, Space.column).padding(.top, 8).padding(.bottom, 6)
                     ForEach(shown) { m in
                         NavigationLink(value: Route.machine(m.address)) {
-                            MachineRow(kept: m, machine: model.machines[m.address])
+                            MachineRow(kept: m, machine: model.machines[m.address], disk: model.disks[m.address])
                         }
                         .buttonStyle(RowStyle())
                         .contextMenu {
@@ -60,6 +60,7 @@ struct MachinesView: View {
                     .accessibilityLabel("This iPhone's key")
             }
         }
+        .task { await model.measureAll() }
         .sheet(item: $adding) { p in AddMachine(provider: p) }
         .sheet(isPresented: $showKey) { DeviceKeySheet() }
     }
@@ -84,13 +85,19 @@ struct RowStyle: ButtonStyle {
 struct MachineRow: View {
     var kept: Kept.Machine
     var machine: Machine?
+    /// What Final keeps there, once asked: a disk nearly full or something too large is the
+    /// row's line, by the Mac's rule (`Disk.overs`).
+    var disk: Disk? = nil
 
     var body: some View {
         let r = kept.remote
-        Row(symbol: "server.rack", title: r.name, detail: detail) {
+        let over = disk?.overs.first
+        Row(symbol: "server.rack", title: r.name, detail: over.map(overShort) ?? detail, warn: over != nil) {
             switch machine?.state {
             case .failed?: FailedMark()
-            default: Mark(symbol: "chevron.right")
+            default:
+                if over != nil { Mark(symbol: "externaldrive", ink: Ink.destructive, side: 16) }
+                Mark(symbol: "chevron.right")
             }
         }
         .accessibilityElement(children: .combine)
@@ -208,7 +215,10 @@ struct DeviceKeySheet: View {
                 Text("Final made this key on this iPhone and keeps it in the Keychain; it never leaves the device. A machine lets this iPhone in once its public half is a line of ~/.ssh/authorized_keys there.")
                     .font(Face.line).foregroundStyle(Ink.muted)
                 KeyLine()
-                Text("On the machine: echo '<the key>' >> ~/.ssh/authorized_keys").font(Face.command).foregroundStyle(Ink.muted).textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("On the machine:").font(Face.line).foregroundStyle(Ink.muted)
+                    Text("echo '<the key>' >> ~/.ssh/authorized_keys").font(Face.command).foregroundStyle(Ink.fg).textSelection(.enabled)
+                }
                 Spacer()
             }
             .padding(Space.column)
@@ -263,7 +273,7 @@ struct LinkNote: View {
             }
         case let .newHost(name, print, _):
             let _ = Debug.trustOnce(machine, retry)
-            AlertCard(kind: .info, title: "\(name) is new to this iPhone: trust it once.", detail: "Its key is \(print). Check it on the machine with: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") {
+            AlertCard(kind: .info, title: "\(name) is new to this iPhone: trust it once.", detail: "Its key is \(print). Check it on the machine with:", raw: "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") {
                 Button("Trust \(name)") {
                     machine.trust()
                     retry()

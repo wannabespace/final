@@ -162,3 +162,33 @@ import Testing
     for line in [records("user", ["go"]), "claude\t" + reply, "claude\t" + #"{"type":"result","duration_ms":1000}"#, records("stopped", [""])] { d.apply(record: line) }
     #expect(d.asksAs == "" && d.asking == nil)
 }
+
+// app.blood's `chosen_of` and `chosen_parts` (view/view_tests.blood's answered-question cases):
+// an answered question keeps its mark, read from the transcript.
+@Test func anAnsweredQuestionIsReadBackFromTheTranscript() {
+    func chat(_ reply: String, _ said: String?) -> Chat {
+        var c = Chat(id: "c", cwd: "/w")
+        let r = #"{"type":"assistant","message":{"content":[{"type":"text","text":"# + "\(jsonString(reply))" + #"}]}}"#
+        for line in [records("user", ["go"]), "claude\t" + r, "claude\t" + #"{"type":"result","duration_ms":1000}"#] { c.apply(record: line) }
+        if let said { c.apply(record: records("user", [said])) }
+        return c
+    }
+    let one = "Which approach do you prefer?\n\n1. Add the index\n2. Cache the **result**"
+    let c = chat(one, "Cache the result")
+    #expect(c.chosen(1) == 1 && c.answered(1) == [Answered(choices: ["Add the index", "Cache the result"], pick: 1)])
+    // The reply's own list is the one ticked, its item read as the choice is.
+    let blocks = parseMarkdown(one)
+    guard case let .list(_, _, items) = blocks.last! else { Issue.record("no list"); return }
+    #expect(tick(items, c.answered(1)) == 1)
+    // Words of the person's own are no pick; nor is anything before the next message.
+    #expect(chat(one, "Neither, do both").answered(1).isEmpty && chat(one, nil).answered(1).isEmpty)
+    // Several questions answered as one message, each with its pick.
+    let two = "Two things.\n\nWhich database should I use?\n\n1. SQLite\n2. Postgres\n\nHow should users sign in?\n\n1. Sessions\n2. JWT"
+    let qs = questionsOf(two)
+    let s = chat(two, answersText(qs, ["Postgres", "Sessions"]))
+    #expect(s.answered(1) == [Answered(choices: ["SQLite", "Postgres"], pick: 1), Answered(choices: ["Sessions", "JWT"], pick: 0)])
+    let lists = parseMarkdown(two).compactMap { b -> [ListItem]? in if case let .list(_, _, i) = b { return i }; return nil }
+    #expect(lists.map { tick($0, s.answered(1)) } == [1, 0])
+    // A list that is not one of its questions is never ticked.
+    #expect(tick(lists[0], [Answered(choices: ["Sessions", "JWT"], pick: 0)]) == nil)
+}

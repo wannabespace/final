@@ -34,6 +34,9 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         Background.register()
+        // The copies fetched from machines are kept under their most as the app opens, too.
+        let dir = Kept.images
+        Task.detached(priority: .background) { prunePictures(dir) }
         return true
     }
 

@@ -72,8 +72,11 @@ public func whereFrom(_ c: Chat, machine: String?) -> String {
 /// What a row's second line says of where its chat is from (`row_meta`): nothing unless the
 /// arrangement shows it; a worktree's branch, or every chat's folder once the list holds chats of
 /// more than one start (`many`).
-public func rowPlace(_ c: Chat, _ a: Arrangement, many: Bool, machine: String?) -> String {
-    guard a.showPlace, !c.branch.isEmpty || many else { return "" }
+/// A chat whose worktree is gone says Removed (`gone`, `App.folder_gone`).
+public func rowPlace(_ c: Chat, _ a: Arrangement, many: Bool, machine: String?, gone: Bool = false) -> String {
+    guard a.showPlace else { return "" }
+    if gone { return "Removed" }
+    guard !c.branch.isEmpty || many else { return "" }
     return whereFrom(c, machine: machine)
 }
 

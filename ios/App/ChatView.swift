@@ -370,6 +370,7 @@ struct ChatView: View {
             .task(id: c.cwd) {
                 guard c.inWorktree, project.machine.id != Demo.address else { return }
                 gone = ((try? await project.machine.run(Script.gone, [c.cwd])) ?? "").contains("gone")
+                project.machine.markGone(c.cwd, gone)
             }
         }
     }
@@ -466,7 +467,7 @@ struct PieceView: View {
 
     /// A reply: its Markdown with what it names linked; held, Copy, Quote and Select Text….
     private func reply(_ i: Item, _ part: String? = nil) -> some View {
-        MarkdownView(text: linkReply(part ?? i.text)).padding(.vertical, 2)
+        MarkdownView(text: linkReply(part ?? i.text), answered: chat.items.firstIndex { $0.id == i.id }.map { chat.answered($0) } ?? []).padding(.vertical, 2)
             .contentShape(Rectangle())
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = i.text }
@@ -695,10 +696,11 @@ struct ErrorCard: View {
         let out = signedOut(item.detail + " " + item.text), missing = agentMissing(item.text)
         // What to run there, which the phone cannot: its sign-in, or its maker's install line.
         let run = out ? agent.login : missing ? agent.install : ""
+        // What to do is prose; only the agent's own words and the command to run are mono.
         let detail = out ? "Run this once in a terminal on \(m) to sign in, then Retry."
             : missing ? (agent.install.isEmpty ? "Install it on \(m) and sign in there, then Retry." : "Run this in a terminal on \(m) to install it, sign in, then Retry.")
-            : item.detail
-        AlertCard(title: failureTitle(item, agent: agent, machine: m), detail: detail) {
+            : ""
+        AlertCard(title: failureTitle(item, agent: agent, machine: m), detail: detail, raw: out || missing ? "" : item.detail) {
             if !run.isEmpty {
                 Text(run).font(Face.command).foregroundStyle(Ink.fg).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 CopyButton(text: run, label: out ? "Copy the Sign-In Command" : "Copy the Install Line")
