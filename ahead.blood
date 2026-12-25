@@ -1,0 +1,214 @@
+namespace final
+
+// Chats in before they are opened. A window that takes `list` lines has, at launch, the rows
+// and the chats in view (the focused group's, `App.ask`, and every tab's, `App.ask_parked`);
+// then it asks, one at a time and only once the chat in view is in, for the tails (`pages`) of
+// the chats it is likely to show next, the likeliest first (`ahead_of`): the row under the
+// pointer and the row the keyboard is on, the chats a key opens from here (beside it in the
+// list, its bot and agents, the next unseen), the rows the chat list shows once its scroll
+// rests, then every row in the list's order while what it holds is under its caps. A click thus
+// shows its chat in the next frame. Past `HELD_MOST` chats or `HELD_BYTES`, the chat shown or
+// come in least lately that no tab shows is folded again and its server told (`close`). A
+// chat opened whose log is still not in opens once it is: the chat in view stays till then, at
+// most `AWAIT_MOST`, rather than an empty pane.
+
+/// The most chats, and bytes of their items, the window holds whole besides those its tabs show.
+pub const HELD_MOST: u64 = 64
+pub const HELD_BYTES: u64 = 64000000
+/// How long a log asked for ahead may take before the next is asked, how often the chats to ask
+/// for are looked for while nothing moves, and how long the chat list's scroll rests before its
+/// rows are asked for (wall ns).
+pub const AHEAD_WAIT: i64 = 2000000000
+pub const AHEAD_EVERY: i64 = 250000000
+pub const ROWS_REST: i64 = 150000000
+/// The longest the chat in view stays while the one opened has no log yet (wall ns): past it,
+/// the one opened shows that its log is coming.
+pub const AWAIT_MOST: i64 = 200000000
+
+/// The chats to have in before they are opened, the likeliest first, and how many of them come
+/// before the list's every row (which is asked for only under the caps).
+pub fn App.ahead_of(s: App) -> (Vec<u64>, u64) {
+    let out: Vec<u64> = []
+    for id in [s.pointed.clone(), s.keyed.clone()] { if s.chat_ix(id) is .Some(p) { out.push(p) } }
+    let c = s.current
+    let order = s.order()
+    // What a key opens from here: beside it as Up and Down step (a bot's agent: its siblings),
+    // its bot, its agents, the next unseen.
+    let shown = if s.bot_of(c) is .Some(_) { s.kids(s.chats[c].parent) } else { order.clone() }
+    let at: Option<u64> = .None
+    for k in 0..shown.len() { if shown[k] == c { at = .Some(k) } }
+    if at is .Some(k) {
+        if k > 0 { out.push(shown[k - 1]) }
+        if k + 1 < shown.len() { out.push(shown[k + 1]) }
+    } else if !shown.is_empty() { out.push(shown[0]) }
+    if s.bot_of(c) is .Some(b) { out.push(b) }
+    for k in s.kids_now(c) { out.push(k) }
+    if s.next_unseen() is .Some(id) { if s.chat_ix(id) is .Some(u) { out.push(u) } }
+    // The rows the list shows, top to bottom, once its scroll rests.
+    if s.now - s.rows_at >= ROWS_REST { for id in s.rows_shown { if s.chat_ix(id) is .Some(r) { out.push(r) } } }
+    let first = out.len()
+    for k in order { out.push(k) }
+    (out, first)
+}
+
+/// Asks for the next chat to have in ahead (`ahead_of`), once the chat in view is in and no
+/// other asked ahead is on its way; and opens the chat waited for once it has waited too long.
+pub fn App.ask_ahead(mut s: App) {
+    if s.coming.clone() is .Some((id, tab, at)) {
+        if s.now - at >= AWAIT_MOST { s.come(id, tab, at) }
+    }
+    if !s.ahead.is_empty() && s.now - s.ahead_at < AHEAD_WAIT { return }
+    s.ahead = ""
+    let moved = s.pointed != s.ahead_for || s.keyed != s.ahead_key
+    if !s.chats[s.current].whole || (s.now < s.ahead_next && !moved) { return }
+    s.ahead_next = s.now + AHEAD_EVERY
+    s.ahead_for = s.pointed.clone()
+    s.ahead_key = s.keyed.clone()
+    let (ahead, first) = s.ahead_of()
+    let under = s.whole_held.len() < HELD_MOST && s.held_bytes() < HELD_BYTES
+    for k in 0..ahead.len() {
+        if k >= first && !under { return }
+        let id = s.chats[ahead[k]].id.clone()
+        if !s.wanted(ahead[k]) { continue }
+        s.ask_log(id)
+        s.ahead = id
+        s.ahead_at = s.now
+        return
+    }
+}
+
+/// Whether chat `i`'s log is still to be asked for ahead: not in, not asked, on a link that
+/// holds, and another machine's only under the pointer or the keyboard (its link may be slow).
+priv fn App.wanted(s: App, i: u64) -> bool {
+    let ch = s.chats[i]
+    if ch.whole || ch.unstarted() || s.asked_also.contains(ch.id) || s.opening.contains(ch.id) || s.asked_open == ch.id || !s.live_row(i) { return false }
+    same_machine(ch.cwd, s.cwd) || ch.id == s.pointed || ch.id == s.keyed
+}
+
+/// Asks chat `id`'s server for its log.
+priv fn App.ask_log(mut s: App, id: str) {
+    s.asked_also.push(id.clone())
+    s.closed.retain(|x| x != id)
+    s.outbox.push("open\t$id\n")
+}
+
+/// Opening chat `ix` (in a tab of its own with `tab`) waits for its log when this window's
+/// server has not sent it yet: the chat in view stays meanwhile. True when it waits.
+pub fn App.await_log(mut s: App, ix: u64, tab: bool) -> bool {
+    if !s.waits(ix) { return false }
+    let id = s.chats[ix].id.clone()
+    if s.coming.clone() is .Some((c, _, _)) { if c == id { return true } }
+    s.coming = .Some((id.clone(), tab, s.now))
+    if !s.asked_also.contains(id) && !s.opening.contains(id) { s.ask_log(id) }
+    true
+}
+
+/// Whether opening chat `ix` waits for its log: one of this window's machine not in yet.
+priv fn App.waits(s: App, ix: u64) -> bool {
+    let ch = s.chats[ix]
+    !ch.whole && !ch.unstarted() && ix != s.current && same_machine(ch.cwd, s.cwd) && !s.replaying_at(machine_of(ch.cwd))
+}
+
+/// The chat waited for (`await_log`), asked for at `at`, opens: in, or showing that it is coming.
+priv fn App.come(mut s: App, id: str, tab: bool, at: i64) {
+    s.coming = .None
+    let .Some(ix) = s.chat_ix(id) else { return }
+    if !s.chats[ix].whole {
+        // Asked already: its boundary counts from then, so it says at once that it is coming.
+        s.asked_open = id.clone()
+        s.log_for = id.clone()
+        s.log_wait.ask(at)
+    }
+    s.show_in(ix, tab)
+}
+
+/// Chat `i`'s log came in (`shown`): it is held, and opens if it was waited for.
+pub fn App.came_in(mut s: App, i: u64) {
+    let id = s.chats[i].id.clone()
+    // The next is looked for at once.
+    if s.ahead == id {
+        s.ahead = ""
+        s.ahead_next = 0
+    }
+    s.hold(id)
+    if s.coming.clone() is .Some((c, tab, at)) { if c == id { s.come(id, tab, at) } }
+}
+
+/// The bytes of the items of the chats held whole.
+pub fn App.held_bytes(s: App) -> u64 {
+    let n: u64 = 0
+    for id in s.whole_held { if s.chat_ix(id) is .Some(c) { n += s.chats[c].bytes() } }
+    n
+}
+
+/// The bytes of chat `s`'s items, as the window holds them.
+pub fn Chat.bytes(s: Chat) -> u64 {
+    let n: u64 = 0
+    for it in s.items { n += it.text.len() + it.output.len() + it.detail.len() + it.input.len() }
+    n
+}
+
+/// Chat `id` was shown or came in whole: held, the latest last. Past `HELD_MOST` or
+/// `HELD_BYTES`, the one shown or come in least lately that no tab shows is folded again and
+/// its server told (`close`), until what is held is under both.
+pub fn App.hold(mut s: App, id: str) {
+    s.whole_held.retain(|x| x != id)
+    s.whole_held.push(id.clone())
+    while s.whole_held.len() > HELD_MOST || s.held_bytes() > HELD_BYTES {
+        if !s.fold_least() { return }
+    }
+}
+
+/// Folds the chat held that was shown or came in least lately and that no tab shows. False when
+/// there is none to fold.
+priv fn App.fold_least(mut s: App) -> bool {
+    for k in 0..s.whole_held.len() {
+        let h = s.whole_held[k].clone()
+        let .Some(c) = s.chat_ix(h) else { continue }
+        if c == s.current || s.tiles.find(h) is .Some(_) || s.opening.contains(h) || !s.chats[c].whole || s.paging == h { continue }
+        s.chats[c].fold()
+        s.closed.push(h.clone())
+        s.asked_also.retain(|x| x != h)
+        s.whole_held.retain(|x| x != h)
+        s.outbox.push("close\t$h\n")
+        return true
+    }
+    false
+}
+
+/// The chat whose sidebar row is the control with bits `bits` ("" none).
+pub fn row_chat(a: App, bits: u64) -> str {
+    if bits == 0 { return "" }
+    for c in 0..a.chats.len() { if chat_row_id(a, c).bits == bits { return a.chats[c].id.clone() } }
+    ""
+}
+
+/// The chats whose sidebar rows show within the chat list's box `list`, top to bottom.
+pub fn rows_in<Msg>(scene: ui.Scene<Msg>, a: App, list: ui.Rect) -> Vec<str> {
+    let at: Vec<(f32, str)> = []
+    for c in 0..a.chats.len() {
+        let .Some(r) = scene.rect_of(chat_row_id(a, c)) else { continue }
+        if r.y + r.h <= list.y || r.y >= list.y + list.h { continue }
+        let k = at.len()
+        at.push((r.y, a.chats[c].id.clone()))
+        while k > 0 && at[k - 1].0 > at[k].0 {
+            let x = at[k].clone()
+            at[k] = at[k - 1].clone()
+            at[k - 1] = x
+            k -= 1
+        }
+    }
+    [x.1.clone() for x in at]
+}
+
+/// The chat the person opened last: the one waiting for its log (`coming`), else the one in view.
+/// The sidebar's selection and the title strip name it at once, while the chat in view stays.
+pub fn App.picked(s: App) -> u64 {
+    if s.coming is .Some((id, _, _)) { if s.chat_ix(id) is .Some(i) { return i } }
+    s.current
+}
+
+/// Whether chat `i` is the one the person opened last (`picked`), without looking for it.
+pub fn App.picks(s: App, i: u64) -> bool {
+    if s.coming is .Some((id, _, _)) { s.chats[i].id == id } else { i == s.current }
+}

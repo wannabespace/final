@@ -1,0 +1,203 @@
+namespace final
+
+/// A window on folder /w whose server sent rows `ids` (`list` lines), none of their logs.
+priv fn rows_app(ids: [str]) -> App {
+    let a = App.new("/w", "s")
+    for k in 0..ids.len() { a.receive(list_line(Chat { id: ids[k].clone(), cwd: "/w", name: "Chat ${k}", active: (10 - k).to_i64(), size: 3, asked: true, whole: false }).trim_end()) }
+    a.replaying = false
+    a.now = 1000000000
+    a
+}
+
+/// What the server sends as chat `id`'s log: `open`, a message and its reply, `shown`.
+priv fn log_of(mut a: App, id: str) {
+    a.receive("${id}\t${record("open", "")}")
+    a.receive("${id}\t${records("user", ["Question"])}")
+    a.receive("${id}\t${record("shown", "")}")
+}
+
+test "the window asks ahead for one chat's log at a time, the row under the pointer first" {
+    let a = rows_app(["x", "y", "z"])
+    a.ask()
+    let opens = a.outbox.filter(|l| l.starts_with("open\t"))
+    assert opens.len() == 1
+    // While one is on its way no other is asked; the pointer's row goes first once it is in.
+    a.pointed = "z"
+    a.ask()
+    assert a.outbox.count(|l| l.starts_with("open\t")) == 1
+    log_of(mut a, line_chat(opens[0]))
+    a.outbox.clear()
+    a.ask()
+    assert a.outbox == ["open\tz\n"]
+}
+
+
+/// A window showing chat "seen" (a few turns, whole), with chat "far" listed (its log not in).
+priv fn ahead_app(turns: u64) -> App {
+    let a = App.new("/Users/x/proj", "s")
+    let c = Chat.new("seen", "/Users/x/proj")
+    for k in 0..3u64 {
+        c.items.push(Item { kind: .User, text: "Question ${k}" })
+        c.items.push(Item { kind: .Assistant, text: "A reply long enough to wrap on a narrow column, turn ${k}, and a few words more so that it takes two lines or three of the column it is laid out in.", done: true })
+    }
+    a.chats = [c]
+    a.current = 0
+    a.tiles.show("seen", true)
+    a.receive(list_line(Chat { id: "far", cwd: "/Users/x/proj", name: "Far", active: 5, size: turns * 2, asked: true, whole: false }).trim_end())
+    a.replaying = false
+    a.now = 1000000000
+    // Drawn before, as a chat open for a while is.
+    a.transcript.w = -1.0
+    let _ = turns
+    a
+}
+
+/// The server's answer to `open far`: its log, `turns` turns, then `shown`.
+priv fn far_log(mut a: App, turns: u64) {
+    a.receive("far\t${record("open", "")}")
+    for k in 0..turns {
+        a.receive("far\t${records("user", ["Far question ${k}"])}")
+        a.receive("far\tclaude\t{\"type\":\"assistant\",\"timestamp\":\"2026-12-20T10:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Far reply ${k}, a few words more to fill a line or two of the column.\"}]}}")
+    }
+    a.receive("far\t${record("shown", "")}")
+}
+
+/// One turn of the window loop: what the frame before laid out read back (`sync_group`), then
+/// the next frame drawn. Whether the chat in view's transcript shows, whether it rests on its
+/// end, and its offset and extent.
+priv fn next_frame(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut a: App) -> (bool, bool, f32, f32) {
+    let turns = drawn_focused(mut w.slab.v, a)
+    let _ = sync_group(mut w, mut a, 0, a.tiles.focus, a.chats[a.current].id.clone(), turns)
+    w.invalidate()
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    let id = transcript_id(a.tiles.focus, a.chats[a.current].id)
+    let shown = transcript_shown(a, a.chats[a.current])
+    let .Some(r) = w.rect_of(id) else { return (shown, false, -1.0, -1.0) }
+    let .Some(range) = w.scroll_range(r.x + 1.0, r.y + r.h / 2.0) else { return (shown, false, -1.0, -1.0) }
+    let y = w.eph.scroll_of(id)
+    (shown, range.most - y <= SCROLL_SLACK, y, range.most)
+}
+
+/// Asserts the chat in view shows on its end in the frame drawn next and that nothing moves in
+/// the five after it.
+priv fn lands_at_once(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut a: App) {
+    let (shown, at_end, y, most) = next_frame(mut w, mut sh, mut a)
+    assert shown
+    assert most >= 0.0
+    assert at_end
+    // The frames after it, each laid out anew: nothing moves, as the frame log's guard reads it
+    // (`scroll_faults`: an offset that changes along with its distance from the end).
+    let (py, pm) = (y, most)
+    for _ in 0..5u64 {
+        let (s2, _, y2, m2) = next_frame(mut w, mut sh, mut a)
+        assert s2 && !(std.f32.abs(y2 - py) > 0.5 && std.f32.abs((m2 - y2) - (pm - py)) > 0.5)
+        py = y2
+        pm = m2
+    }
+}
+
+test "a chat whose log is not in keeps the chat in view on screen till it is, then shows on its end in the next frame" {
+    let a = ahead_app(40)
+    let w = ui.Scene.new<Msg>(1180.0, 760.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = next_frame(mut w, mut sh, mut a)
+    let far = a.chat_ix("far") ?? { assert false; return }
+    a.select(far)
+    // Asked for, the sidebar and the title strip naming it at once; every frame till its log
+    // comes still shows the chat in view, never an empty pane.
+    assert a.outbox.count(|l| l == "open\tfar\n") == 1 && a.picks(far) && a.picked() == far && a.chats[a.current].id == "seen"
+    for _ in 0..3u64 {
+        let (shown, _, _, _) = next_frame(mut w, mut sh, mut a)
+        assert shown && a.chats[a.current].id == "seen"
+    }
+    far_log(mut a, 40)
+    assert a.chats[a.current].id == "far"
+    lands_at_once(mut w, mut sh, mut a)
+    // Opened again later, it is in already: the next frame shows it, as the chat back does.
+    a.select(0)
+    assert a.chats[a.current].id == "seen"
+    lands_at_once(mut w, mut sh, mut a)
+    a.select(far)
+    assert a.chats[a.current].id == "far"
+    lands_at_once(mut w, mut sh, mut a)
+}
+
+test "a chat asked for ahead opens in the next frame; a tab and a group focused show theirs in the next frame" {
+    let a = ahead_app(40)
+    let w = ui.Scene.new<Msg>(1180.0, 760.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = next_frame(mut w, mut sh, mut a)
+    let far = a.chat_ix("far") ?? { assert false; return }
+    a.pointed = "far"
+    a.ask()
+    assert a.outbox.count(|l| l == "open\tfar\n") == 1
+    far_log(mut a, 40)
+    assert a.chats[a.current].id == "seen" && a.chats[far].whole
+    a.select(far)
+    assert a.chats[a.current].id == "far"
+    lands_at_once(mut w, mut sh, mut a)
+    // In a tab of its own beside "seen", and back: each tab shows its chat in the next frame.
+    a.open_in(0, true)
+    lands_at_once(mut w, mut sh, mut a)
+    a.pick_tab(a.tiles.focus, 0)
+    lands_at_once(mut w, mut sh, mut a)
+    // Split, then the focus moved between the groups.
+    a.split(Zone.Right)
+    let groups = a.tiles.order()
+    assert groups.len() == 2
+    // The new group shows "far" (it moves there, as a chat is open in one place at most).
+    a.select(far)
+    let _ = next_frame(mut w, mut sh, mut a)
+    a.focus_group(groups[0])
+    lands_at_once(mut w, mut sh, mut a)
+    a.focus_group(groups[1])
+    lands_at_once(mut w, mut sh, mut a)
+}
+
+test "a chat waited for too long opens showing that its log is coming" {
+    let a = ahead_app(4)
+    let far = a.chat_ix("far") ?? { assert false; return }
+    a.select(far)
+    a.now += AWAIT_MOST
+    a.ask()
+    assert a.current == far && a.log_phase("far") == .Fallback && a.outbox.count(|l| l == "open\tfar\n") == 1
+    // Its log, once in, shows at once, never held behind the fallback.
+    far_log(mut a, 4)
+    assert a.log_phase("far") == .Shown
+}
+
+test "a log coming in for the chat in view plays no beat" {
+    let a = ahead_app(4)
+    a.current = a.chat_ix("far") ?? { assert false; return }
+    let _ = a.notice(a.now)
+    far_log(mut a, 4)
+    let _ = a.notice(a.now + STEP)
+    assert a.beat("landed") is .None && a.beat("meter") is .None && a.beat("gauge") is .None
+}
+
+test "past its caps the window folds the chat shown least lately, never a tab's, and tells its server" {
+    let a = App.new("/w", "s")
+    for k in 0..HELD_MOST + 2 {
+        let id = "c${k}"
+        a.receive(list_line(Chat { id: id.clone(), cwd: "/w", name: "Chat", size: 2, asked: true, whole: false }).trim_end())
+        a.receive("${id}\t${record("open", "")}")
+        a.receive("${id}\t${records("user", ["Question"])}")
+        a.receive("${id}\t${record("shown", "")}")
+        if k == 0 { a.tiles.show(id, false) }
+    }
+    assert a.whole_held.len() <= HELD_MOST
+    // The first is a tab's: kept. The next ones, shown least lately, went.
+    let c0 = a.chat_ix("c0") ?? { assert false; return }
+    let c1 = a.chat_ix("c1") ?? { assert false; return }
+    assert a.chats[c0].whole && !a.chats[c1].whole && a.outbox.contains("close\tc1\n") && !a.chats[c1].unstarted()
+    // An older server that goes on sending it is asked for its log again.
+    a.outbox.clear()
+    a.receive("c1\t${records("user", ["More"])}")
+    assert a.outbox.contains("open\tc1\n") && !a.chats[c1].whole
+}
+
+test "the frame log's guard catches a chat drawn with its transcript hidden, once a time it opens" {
+    let log = "t 10 gap 16.6 draw 1.0 after 1.0 turn 2.0 cpu 1.0Mc BLP nodes 100 group 1 chat a shown 1 y 0.0 most 0.0\nt 30 gap 16.6 draw 1.0 after 1.0 turn 2.0 cpu 1.0Mc BLP nodes 100 group 1 chat b shown 0 y 0.0 most 0.0  <- select 1\nt 47 gap 16.6 draw 1.0 after 1.0 turn 2.0 cpu 1.0Mc BLP nodes 100 group 1 chat b shown 0 y 0.0 most 0.0\nt 64 gap 16.6 draw 1.0 after 1.0 turn 2.0 cpu 1.0Mc BLP nodes 300 group 1 chat b shown 1 y 900.0 most 900.0\n"
+    let faults = scroll_faults(log)
+    assert faults == ["t 30: b drawn with its transcript hidden"]
+}
