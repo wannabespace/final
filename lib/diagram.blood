@@ -1,0 +1,194 @@
+namespace final
+
+/// A Mermaid diagram's style in the theme's inks: nodes on the bubble's paper over a hairline,
+/// edges and their labels muted, clusters on the canvas's paper, text in the ink, `room` the
+/// width it is laid out to fit (a left-to-right one too wide turns to run down).
+pub fn diagram_style(t: Theme, room: f32) -> mermaid.Style {
+    mermaid.Style {
+        text: rgba(t.fg),
+        muted: rgba(t.muted),
+        surface: rgba(t.input),
+        surface_border: rgba(t.hairline),
+        node_fill: rgba(t.bubble),
+        node_border: rgba(t.hairline_hover),
+        line: rgba(t.muted),
+        cluster_fill: rgba(t.body),
+        cluster_border: rgba(t.hairline),
+        label_bg: rgba(t.input),
+        font_pt: TEXT_SM,
+        edge_font_pt: TEXT_XS,
+        title_font_pt: TEXT_MD,
+        max_width: room,
+    }
+}
+
+priv fn rgba(c: ui.Color) -> color.Rgba { color.Rgba { r: c.r, g: c.g, b: c.b, a: c.a } }
+
+priv fn ink_of(c: color.Rgba) -> ui.Color { ui.Color { r: c.r, g: c.g, b: c.b, a: c.a } }
+
+/// The diagram a fence's `src` lays out to, `room` wide, or none when Mermaid's parser does not
+/// take it (a kind of diagram it does not draw, a syntax it does not know) or the layout fails:
+/// such a fence stays code. The layout measures text at 0.6 em a character, Geist Mono's own
+/// advance, so its labels are drawn in mono.
+pub fn diagram_of(src: str, t: Theme, room: f32) -> Option<mermaid.Scene> {
+    if src.trim().is_empty() || !mermaid.may_draw(src) { return .None }
+    let scene = try { mermaid.layout(mermaid.parse(src)?, diagram_style(t, room))? } catch {
+        mermaid.Error.Empty => return .None,
+        mermaid.Error.UnsupportedDiagram { .. } => return .None,
+        mermaid.Error.Syntax { .. } => return .None,
+        mermaid.Error.LimitExceeded { .. } => return .None,
+    }
+    if scene.width <= 0.0 || scene.height <= 0.0 || scene.labels.is_empty() { return .None }
+    .Some(scene)
+}
+
+/// Whether a fence is a diagram to draw: a `mermaid` one that Mermaid's parser takes. Such a
+/// block has no text to select; its source shows on a toggle and copies whole.
+pub fn is_diagram(p: Part) -> bool {
+    if p.kind != Block.Code || p.lang != "mermaid" || p.text.trim().is_empty() || !mermaid.may_draw(p.text) { return false }
+    try { let _ = mermaid.parse(p.text)?; true } catch {
+        mermaid.Error.Empty => false,
+        mermaid.Error.UnsupportedDiagram { .. } => false,
+        mermaid.Error.Syntax { .. } => false,
+        mermaid.Error.LimitExceeded { .. } => false,
+    }
+}
+
+/// The link a diagram's click gives, for the window to open it large: `DIAGRAM_LINK`, the bits of
+/// the node it was opened from, a newline and its source (`diagram_link`, read by `diagram_from`).
+pub const DIAGRAM_LINK: str = "final-diagram:"
+
+pub fn diagram_link(src: str, from: u64) -> str { "${DIAGRAM_LINK}$from\n$src" }
+
+/// A diagram link's node and source, or none when `href` is not one.
+pub fn diagram_from(href: str) -> Option<(u64, str)> {
+    if !href.starts_with(DIAGRAM_LINK) { return .None }
+    let rest = href[DIAGRAM_LINK.len()..href.len()]
+    let nl = rest.find("\n") ?? return .None
+    .Some((rest[0..nl].parse_u64() ?? 0, rest[nl + 1..rest.len()].clone()))
+}
+
+/// `svg` drawn `k` times as large: its root's width and height multiplied, its view box kept,
+/// so a decoder that draws it at its own size draws it sharp at `k` times.
+pub fn svg_scaled(svg: str, k: f32) -> str {
+    let end = svg.find(">") ?? return svg.clone()
+    let head = svg[0..end].clone()
+    for name in ["width", "height"] {
+        let at = head.find(" $name=\"") ?? continue
+        let from = at + name.len() + 3
+        let len = head[from..head.len()].find("\"") ?? continue
+        let n = try { std.num.parse_f64(head[from..from + len])? } catch { std.Malformed { .. } => continue }
+        head = "${head[0..from]}${std.f64.round(n * k.to_f64() * 100.0) / 100.0}${head[from + len..head.len()]}"
+    }
+    "$head${svg[end..svg.len()]}"
+}
+
+/// How many times a diagram `w` × `h` is drawn to open large: at least twice, and enough that its
+/// long side reaches 2048 pixels (so the viewer zooms into lines, not pixels), 8 at most.
+pub fn large_scale(w: f32, h: f32) -> f32 {
+    let long = std.f32.max(1.0, std.f32.max(w, h))
+    std.f32.min(8.0, std.f32.max(2.0, std.f32.ceil(2048.0 / long)))
+}
+
+/// A `mermaid` fence in a code block's card, `room` wide: its diagram scaled to the column (a
+/// click on it gives `open` of its `DIAGRAM_LINK`), or its source while `pans` has `key` switched
+/// on, with buttons to switch (`pan`), open it large and copy it (`done` once it was), at `shown`'s
+/// opacity at rest and whole under the pointer.
+/// A diagram that does not lay out shows its source.
+pub fn diagram_block<Msg>(mut v: ui.View<Msg>, p: Part, key: str, room: f32, t: Theme, pans: Pans, pan: |str, f32, f32| -> Msg, open: |str| -> Msg, move copy: Msg, done: bool, shown: f32) {
+    let card = v.style(ui.Style { bg: .Some(t.input), border: .Some(t.hairline), border_w: HAIRLINE, radius: NOTCH_RADIUS, pad: ui.Insets { left: 14.0, top: 11.0, right: 14.0, bottom: 11.0 } })
+    let source = pans.at(key) > 0.5
+    let inner = room - 28.0 - HAIRLINE * 2.0
+    v.stack("code", ui.Box { w: .Fill }) { mut v =>
+        v.col("card", ui.Box { style: card, w: .Fill, gap: 6.0 }) { mut v =>
+            v.text("lang", p.lang, ink(mut v, TEXT_XS, SANS, t.muted))
+            let drawn: Option<mermaid.Scene> = if source { .None } else { diagram_of(p.text, t, inner) }
+            if drawn is .Some(scene) {
+                v.row("view", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+                    v.stack("fig", ui.Box { w: .Hug }) { mut v =>
+                        v.on_click(open(diagram_link(p.text, v.scope_id().bits)))
+                        v.describe(0u8, "Diagram, opens large")
+                        draw_diagram(mut v, "d", scene, std.f32.min(1.0, inner / scene.width))
+                    }
+                }
+            } else {
+                v.text_box("source", p.text, .Fill, .Hug, ink(mut v, TEXT_CODE, MONO, t.fg))
+            }
+        }
+        let shy = v.style(ui.Style { opacity: shown, hover_opacity: .Some(1.0), inherit_hover: true })
+        v.row("tools", ui.Box { style: shy, w: .Fill, justify: .End, gap: 4.0, pad: ui.Insets { top: 6.0, right: 6.0 } }) { mut v =>
+            lit_button(mut v, "flip", if source { "point.3.connected.trianglepath.dotted" } else { "chevron.left.forwardslash.chevron.right" }, if source { "Show diagram" } else { "Show source" }, pan(key, if source { -1.0 } else { 1.0 }, 1.0), t)
+            if !source { lit_button(mut v, "large", "arrow.up.left.and.arrow.down.right", "Open large", open(diagram_link(p.text, v.scope_id().bits)), t) }
+            lit_button(mut v, "button", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy code" }, move copy, t)
+        }
+    }
+}
+
+/// Draws `scene` at `s` times its size: its fills as boxes (a rounded one with the kit's corner)
+/// and triangles, its strokes a cell wide (two for a thick one), and its labels in mono.
+pub fn draw_diagram<Msg>(mut v: ui.View<Msg>, key: str, scene: mermaid.Scene, s: f32) {
+    v.stack(key, ui.Box { w: .Fixed { pt: std.f32.ceil(scene.width * s) }, h: .Fixed { pt: std.f32.ceil(scene.height * s) } }) { mut v =>
+        let k: u64 = 0
+        for layer in 0..4u64 {
+            for f in scene.fills {
+                match f {
+                    mermaid.Fill.Rect { x, y, w, h, radius, corners, color, layer: l } => {
+                        if l.to_u64() != layer { continue }
+                        let shape = match corners { mermaid.CornerKind.Sharp => ui.CornerShape.Sharp, mermaid.CornerKind.Capsule => ui.CornerShape.Capsule, mermaid.CornerKind.Circle => ui.CornerShape.Circle, _ => ui.CornerShape.Rounded }
+                        let st = v.style(ui.Style { bg: .Some(ink_of(color)), radius: if radius > 0.0 { NOTCH_RADIUS } else { 0.0 }, corners: shape })
+                        v.col_ix(k, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x * s, top: y * s } }) { mut v => v.rect("r", ui.Box { style: st, w: .Fixed { pt: w * s }, h: .Fixed { pt: h * s } }) }
+                        k += 1
+                    }
+                    mermaid.Fill.Tris { from, len, color, layer: l } => {
+                        if l.to_u64() != layer { continue }
+                        let ink = ink_of(color)
+                        let tris: Vec<ui.engine.TriInst> = []
+                        for i in from.to_u64()..(from + len).to_u64() {
+                            let q = scene.tris[i]
+                            tris.push(ui.engine.tri_solid(q.a.x * s, q.a.y * s, q.b.x * s, q.b.y * s, q.c.x * s, q.c.y * s, ink, 1.0, ui.engine.NO_CLIP, q.sharp_bits))
+                        }
+                        v.tris(tris)
+                    }
+                }
+            }
+        }
+        // A canvas draws at most 256 strokes: as many as it takes.
+        let n = scene.strokes.len()
+        let w = scene.width * s
+        let h = scene.height * s
+        let c: u64 = 0
+        while c * 256 < n {
+            let from = c * 256
+            v.canvas_static("strokes$c", ui.Size { w, h }, |mut ctx| {
+                for i in from..std.num.min(from + 256, n) { stroke_at(mut ctx, scene.strokes[i], s) }
+            })
+            c += 1
+        }
+        for i in 0..scene.labels.len() {
+            let l = scene.labels[i]
+            let align = match l.align { mermaid.TextAlign.Left => ui.TextAlign.Left, mermaid.TextAlign.Right => ui.TextAlign.Right, _ => ui.TextAlign.Center }
+            let st = v.style(ui.Style { font: ui.Font { size_pt: l.font.size_pt * s, face: MONO, align }, color: .Some(ink_of(l.color)) })
+            v.col_ix(k + i, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: l.x * s, top: l.y * s } }) { mut v =>
+                v.row("at", ui.Box { w: .Fixed { pt: l.w * s }, h: .Fixed { pt: l.h * s }, align: .Center }) { mut v => v.text_box("t", l.text, .Fill, .Hug, st) }
+            }
+        }
+    }
+}
+
+/// One of a diagram's strokes, at `s` times its size.
+priv fn stroke_at(mut ctx: ui.canvas.Ctx, st: mermaid.Stroke, s: f32) {
+    let style = ui.canvas.StrokeStyle {
+        width: if st.width >= 2.5 { 2.0 } else { 1.0 },
+        ink: ink_of(st.color),
+        dash_period: st.dash_period * s,
+        dash_duty: if st.dash_period > 0.0 { st.dash_duty } else { 1.0 },
+        caps: (if st.round_cap { ui.CAP_ROUND } else { 0u32 }) | (if st.dash_period > 0.0 { ui.CAP_DASH } else { 0u32 }),
+    }
+    let p0 = ui.canvas.Pt.new(st.p0.x * s, st.p0.y * s)
+    let p1 = ui.canvas.Pt.new(st.p1.x * s, st.p1.y * s)
+    match st.kind {
+        mermaid.StrokeKind.Line => ctx.line(p0, p1, style),
+        mermaid.StrokeKind.QuadBezier => ctx.quad_bezier(p0, ui.canvas.Pt.new(st.ctrl.x * s, st.ctrl.y * s), p1, style),
+        mermaid.StrokeKind.Arc => ctx.arc(p0, st.p1.x * s, st.ctrl.x, st.ctrl.y, style),
+    }
+}
