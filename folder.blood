@@ -71,6 +71,20 @@ priv fn start_sh(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, sc
     true
 }
 
+/// Starts `script` with `args` on the machine folder `place` is on: here as `start_sh` does, on
+/// another machine through its ssh (`script_args`); whether it started.
+priv fn start_at(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, place: str, script: str, args: Vec<str>) -> bool needs { std.sys.Host } {
+    let r = remote_of(place) ?? return start_sh(mut kid, mut heard, script, args)
+    if !kid.is_empty() { return false }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cmd = std.sys.command("/usr/bin/env")
+    for x in script_args(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", r, script, args) { std.sys.arg(mut cmd, x) }
+    std.sys.in_dir(mut cmd, home)
+    heard.clear()
+    try { kid.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
 /// What the script `kid` runs printed, once it has ended; `.None` while it runs, or when none does.
 priv fn sh_done(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> Option<str> needs { std.sys.Host } {
     if kid.is_empty() { return .None }
@@ -91,10 +105,11 @@ priv fn sh_done(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> 
 }
 
 /// Learns what the folder (`$1`) holds, for `App.take_scan`: its branch and uncommitted changes,
-/// and in a repository's top (`$2` is 1) its local branches and the worktrees beside it with
-/// theirs and whether each is merged (its branch moved since it was made, and all of it is in
-/// HEAD). New files count their lines, at most a few megabytes of them read.
-pub const SCAN_SCRIPT: str = "exec </dev/null 2>/dev/null\ncd \"$$1\" || exit 0\nnote() { printf '%s\\t%s\\t%s' \"$$(git -C \"$$1\" status --porcelain --untracked-files=all | wc -l | tr -d ' ')\" \"$$(cd \"$$1\" && git ls-files -o --exclude-standard -z | xargs -0 cat | head -c 4000000 | wc -l | tr -d ' ')\" \"$$(git -C \"$$1\" diff --shortstat HEAD)\"; }\nb=$$(git symbolic-ref --short -q HEAD || git rev-parse --short HEAD)\nprintf 'branch\\t%s\\n' \"$$b\"\n[ -n \"$$b\" ] && printf 'here\\t%s\\n' \"$$(note .)\"\n[ \"$$2\" = 1 ] || exit 0\ngit for-each-ref --sort=-committerdate --format='head%09%(refname:short)' refs/heads\ngit worktree list --porcelain | while IFS= read -r l; do\ncase \"$$l\" in\n'worktree '*) p=$${l#worktree } ;;\n'branch refs/heads/'*) b=$${l#branch refs/heads/}; m=0; log=$$(git reflog show --format=%H \"refs/heads/$$b\"); [ \"$$(git rev-list --count \"HEAD..refs/heads/$$b\")\" = 0 ] && [ \"$$(printf '%s\\n' \"$$log\" | wc -l)\" -gt 1 ] && [ \"$$(printf '%s\\n' \"$$log\" | head -1)\" != \"$$(printf '%s\\n' \"$$log\" | tail -1)\" ] && m=1; printf 'tree\\t%s\\t%s\\t%s\\t%s\\n' \"$$p\" \"$$b\" \"$$m\" \"$$(note \"$$p\")\" ;;\nesac\ndone\n"
+/// whether it is a repository's top and has a commit (`top`, `born`: on another machine nothing
+/// else asks git), its local branches and the worktrees beside it with theirs and whether each
+/// is merged (its branch moved since it was made, and all of it is in HEAD). New files count
+/// their lines, at most a few megabytes of them read. The phone runs the same (`Script.scan`).
+pub const SCAN_SCRIPT: str = "exec </dev/null 2>/dev/null\ncd \"$$1\" || exit 0\nnote() { printf '%s\\t%s\\t%s' \"$$(git -C \"$$1\" status --porcelain --untracked-files=all | wc -l | tr -d ' ')\" \"$$(cd \"$$1\" && git ls-files -o --exclude-standard -z | xargs -0 cat | head -c 4000000 | wc -l | tr -d ' ')\" \"$$(git -C \"$$1\" diff --shortstat HEAD)\"; }\nb=$$(git symbolic-ref --short -q HEAD || git rev-parse --short HEAD)\nprintf 'branch\\t%s\\n' \"$$b\"\n[ -n \"$$b\" ] && printf 'here\\t%s\\n' \"$$(note .)\"\n[ \"$$(git rev-parse --show-toplevel 2>/dev/null)\" = \"$$(pwd -P)\" ] && printf 'top\\n'\ngit rev-parse --verify -q HEAD >/dev/null && printf 'born\\n'\ngit for-each-ref --sort=-committerdate --format='head%09%(refname:short)' refs/heads\ngit worktree list --porcelain | while IFS= read -r l; do\ncase \"$$l\" in\n'worktree '*) p=$${l#worktree } ;;\n'branch refs/heads/'*) b=$${l#branch refs/heads/}; m=0; log=$$(git reflog show --format=%H \"refs/heads/$$b\"); [ \"$$(git rev-list --count \"HEAD..refs/heads/$$b\")\" = 0 ] && [ \"$$(printf '%s\\n' \"$$log\" | wc -l)\" -gt 1 ] && [ \"$$(printf '%s\\n' \"$$log\" | head -1)\" != \"$$(printf '%s\\n' \"$$log\" | tail -1)\" ] && m=1; printf 'tree\\t%s\\t%s\\t%s\\t%s\\n' \"$$p\" \"$$b\" \"$$m\" \"$$(note \"$$p\")\" ;;\nesac\ndone\n"
 
 /// Prints the uncommitted changes of the folder (`$1`) against HEAD (or against nothing before
 /// the first commit) as a unified diff, then `DIFF_UNTRACKED`, then each untracked file's diff as
@@ -121,13 +136,15 @@ pub const CHIPS_HOLD: i64 = 1000000000
 /// Learns what the folder is: a repository's top (where worktrees mirror it whole), whether it
 /// has a commit, and its branch; the rest comes with the next scan (`SCAN_SCRIPT`).
 priv fn learn_folder(mut a: App) needs { std.sys.Process } {
-    a.repo = if repo_top(a.cwd) { a.cwd.clone() } else { "" }
+    // On another machine the scan says all of it, off the frame loop.
+    let far = remote_of(a.cwd) is .Some(_)
+    a.repo = if !far && repo_top(a.cwd) { a.cwd.clone() } else { "" }
     let err = ""
-    a.born = !a.repo.is_empty() && run_tool("/usr/bin/git", ["-C", a.cwd.clone(), "rev-parse", "--verify", "--quiet", "HEAD"], "", mut err) is .Some(_)
+    a.born = !far && !a.repo.is_empty() && run_tool("/usr/bin/git", ["-C", a.cwd.clone(), "rev-parse", "--verify", "--quiet", "HEAD"], "", mut err) is .Some(_)
     // Outside a repository there is no branch, and the scans leave it so.
     a.branch = if remote_of(a.cwd) is .Some(_) { "" } else { branch_of(a.cwd) }
     a.changes = ""
-    a.scanned = remote_of(a.cwd) is .Some(_)
+    a.scanned = false
     a.ready = false
     a.branches = []
     a.trees = []
@@ -210,7 +227,8 @@ priv fn make_worktree(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut heard: st
         return ""
     }
     // From the branch picked under its name, else from HEAD.
-    if !start_sh(mut kid, mut heard, TREE_SCRIPT, [a.cwd.clone(), "${a.cwd}${WORKTREES}${name}", name.clone(), a.chats[c].base.clone()]) {
+    let there = path_there(a.cwd)
+    if !start_at(mut kid, mut heard, a.cwd, TREE_SCRIPT, [there.clone(), "${there}${WORKTREES}${name}", name.clone(), a.chats[c].base.clone()]) {
         a.making_tree = false
         a.chats[c].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat.", detail: "git did not run." })
         return ""
@@ -225,7 +243,8 @@ priv fn take_worktree(mut a: App, id: str, out: str) {
     let c = a.chats.find_index(|ch| ch.id == id) ?? return
     for l in out.lines() {
         if !l.starts_with("final-made\t") { continue }
-        a.chats[c].cwd = l["final-made\t".len()..l.len()].clone()
+        let made = l["final-made\t".len()..l.len()].clone()
+        a.chats[c].cwd = if remote_of(a.cwd) is .Some(r) { r.at(made) } else { made }
         a.chats[c].tree = ""
         a.chats[c].base = ""
         a.send_in(c)
