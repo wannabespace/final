@@ -1,0 +1,141 @@
+namespace final
+
+// The phones' scripts run here against a HOME made for each test, never the real one.
+
+priv const KEY: str = "AAAAC3NzaC1lZDI1NTE5AAAAIL3DZ8FXgmO+2ws7waKMmK+g0xiXWQiyCNz/njEo9A/F"
+priv const KEY2: str = "AAAAC3NzaC1lZDI1NTE5AAAAIPnLuGUzSlbvQBvltcRCFbkUyUoxLOMhUX5MzVKCfDqe"
+
+priv fn ph_run(script: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let err = ""
+    let all: Vec<str> = ["-c", script.clone(), "sh"]
+    for x in args { all.push(x.clone()) }
+    run_tool("/bin/sh", all, "/", mut err) ?? ""
+}
+
+/// A new HOME, made under the temp folder.
+priv fn ph_home() -> str needs { std.sys.Process } { ph_run("cd -P -- \"$$(mktemp -d)\" && pwd -P", []).trim() }
+
+/// Runs `script` for a phone's `line` with HOME at `home`.
+priv fn ph_in(home: str, line: str, script: str) -> str needs { std.sys.Process } { ph_run("HOME=\"$$1\"; export HOME\n${phone_script(0, line, script)}", [home.clone()]) }
+
+priv fn ph_cat(path: str) -> str needs { std.sys.Process } { ph_run("cat -- \"$$1\"", [path.clone()]) }
+priv fn ph_mode(path: str) -> str needs { std.sys.Process } { ph_run("stat -f %Lp -- \"$$1\" 2>/dev/null || stat -c %a -- \"$$1\"", [path.clone()]).trim() }
+
+test "a phone's key is one ed25519 line, its id and line from its key" {
+    assert phone_key("ssh-ed25519 $KEY test phone\n") == .Some((KEY, "test phone"))
+    assert phone_key("  ssh-ed25519 $KEY2  ") == .Some((KEY2, ""))
+    assert phone_key("ssh-rsa $KEY x") is .None
+    assert phone_key("ssh-ed25519 $KEY\nssh-ed25519 $KEY2") is .None
+    assert phone_key("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI") is .None
+    assert phone_key("ssh-ed25519 ${KEY[0..60]}\"; rm *") is .None
+    assert phone_id(KEY) == "njEo9A_F"
+    assert phone_line(KEY) == "restrict ssh-ed25519 $KEY final-phone-${phone_id(KEY)}"
+}
+
+test "letting a phone in makes the folder and file only when missing, once" {
+    provide { std.sys.Host } {
+        let h = ph_home()
+        let line = phone_line(KEY)
+        assert ph_in(h, line, LET_IN_SCRIPT).contains("final-key\t0\tadded")
+        assert ph_mode("$h/.ssh") == "700"
+        assert ph_mode("$h/.ssh/authorized_keys") == "600"
+        assert ph_cat("$h/.ssh/authorized_keys") == "$line\n"
+        assert ph_in(h, line, LET_IN_SCRIPT).contains("final-key\t0\thad")
+        assert ph_cat("$h/.ssh/authorized_keys") == "$line\n"
+    }
+}
+
+test "letting a phone in appends its line and leaves the rest as it was" {
+    provide { std.sys.Host } {
+        let h = ph_home()
+        let _ = ph_run("mkdir -m 755 \"$$1/.ssh\" && printf 'from=\"x\" ssh-ed25519 %s me' \"$$2\" > \"$$1/.ssh/authorized_keys\" && chmod 644 \"$$1/.ssh/authorized_keys\"", [h.clone(), KEY2])
+        let line = phone_line(KEY)
+        assert ph_in(h, line, LET_IN_SCRIPT).contains("added")
+        assert ph_cat("$h/.ssh/authorized_keys") == "from=\"x\" ssh-ed25519 $KEY2 me\n$line\n"
+        assert ph_mode("$h/.ssh") == "755"
+        assert ph_mode("$h/.ssh/authorized_keys") == "644"
+    }
+}
+
+test "a key already there by another line is not added again" {
+    provide { std.sys.Host } {
+        let h = ph_home()
+        let _ = ph_run("mkdir \"$$1/.ssh\" && printf 'ssh-ed25519 %s mine\\n' \"$$2\" > \"$$1/.ssh/authorized_keys\"", [h.clone(), KEY])
+        assert ph_in(h, phone_line(KEY), LET_IN_SCRIPT).contains("had")
+        assert ph_cat("$h/.ssh/authorized_keys") == "ssh-ed25519 $KEY mine\n"
+        // Removing takes only the line Final wrote, so the person's own stays.
+        assert ph_in(h, phone_line(KEY), REMOVE_SCRIPT).contains("none")
+        assert ph_cat("$h/.ssh/authorized_keys") == "ssh-ed25519 $KEY mine\n"
+    }
+}
+
+test "removing a phone takes only its whole line and keeps the rest, in order, with its mode" {
+    provide { std.sys.Host } {
+        let h = ph_home()
+        let line = phone_line(KEY)
+        let before = "# mine\nssh-ed25519 $KEY2 a\n$line\nssh-ed25519 $KEY b\n$line extra\n"
+        let _ = ph_run("mkdir \"$$1/.ssh\" && printf '%s' \"$$2\" > \"$$1/.ssh/authorized_keys\" && chmod 640 \"$$1/.ssh/authorized_keys\"", [h.clone(), before])
+        assert ph_in(h, line, REMOVE_SCRIPT).contains("final-key\t0\tremoved")
+        assert ph_cat("$h/.ssh/authorized_keys") == "# mine\nssh-ed25519 $KEY2 a\nssh-ed25519 $KEY b\n$line extra\n"
+        assert ph_mode("$h/.ssh/authorized_keys") == "640"
+        assert ph_run("ls -A \"$$1/.ssh\"", [h.clone()]).trim() == "authorized_keys"
+        assert ph_in(h, line, REMOVE_SCRIPT).contains("final-key\t0\tnone")
+    }
+}
+
+test "removing where there is no file says so and makes none" {
+    provide { std.sys.Host } {
+        let h = ph_home()
+        assert ph_in(h, phone_line(KEY), REMOVE_SCRIPT).contains("none")
+        assert ph_run("ls -A \"$$1\"", [h.clone()]).trim() == ""
+    }
+}
+
+test "the phones file keeps each phone" {
+    let list: Vec<Phone> = [Phone { id: "a", name: "Valerii's iPhone", line: phone_line(KEY), when: 5, machines: ["ssh://mini/", "ssh://box/"] }, Phone { id: "b", name: "x", line: "l" }]
+    assert parse_phones(phones_text(list)) == list
+}
+
+test "a run's answers: what each machine did, the phone's machines after it" {
+    let a = App.new("/w", "s")
+    a.hosts = ["ssh://mini/", "ssh://nas/", "ssh://sandbox@orb/"]
+    a.phones.typed = "ssh-ed25519 $KEY test phone"
+    a.phone_pick("ssh://sandbox@orb/")
+    assert a.phones.picked.is_empty()
+    a.phone_pick("ssh://mini/")
+    a.phone_pick("ssh://nas/")
+    a.phone_let_in()
+    assert a.phones.stage == PhoneStage.Busy
+    assert a.phones.asks == ["ssh://mini/", "ssh://nas/"]
+    let at = std.mem.take(mut a.phones.asks)
+    assert a.take_phone("final-key\t0\tadded", at)
+    assert a.take_phone("final-noise\t1\tPermission denied (publickey).", at)
+    a.phones_done()
+    assert a.phones.stage == PhoneStage.Said
+    assert a.phones.list.len() == 1
+    assert a.phones.list[0].name == "test phone"
+    assert a.phones.list[0].machines == ["ssh://mini/"]
+    assert a.phones.said[1].words == "Permission denied (publickey)."
+    assert phone_said_note(a.phones.said[0], false) == "Let in"
+    assert phone_said_note(a.phones.said[1], false) == "Not let in"
+    a.phone_remove(a.phones.list[0].id)
+    assert a.phones.stage == PhoneStage.Sure
+    a.phone_sure()
+    let gone = std.mem.take(mut a.phones.asks)
+    assert gone == ["ssh://mini/"]
+    a.phones_done()
+    assert a.phones.said[0].words == "mini did not answer in time, so what is there is not known: doing it again is safe."
+    assert a.phones.list.len() == 1
+    let _ = a.take_phone("final-key\t0\tremoved", gone)
+    a.phones.said[0].words = ""
+    a.phones_done()
+    assert a.phones.list.is_empty()
+}
+
+test "how a phone reaches a machine" {
+    assert phone_reach("ssh://sandbox@orb/") == ("OrbStack: only from this Mac", false)
+    assert phone_reach("ssh://pi@mini.tail1234.ts.net/").0 == "With Tailscale on the phone"
+    assert phone_reach("ssh://me@192.168.1.5:22/").0 == "On this network only"
+    assert phone_reach("ssh://example.com/") == ("", true)
+    assert phone_reach("/Users/me") == ("", false)
+}

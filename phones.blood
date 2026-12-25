@@ -1,0 +1,254 @@
+namespace final
+
+// Phones (Phones…): a phone's own key let in on the machines the person picks, as one line of
+// each one's ~/.ssh/authorized_keys, and taken out again. The scripts run on every machine at
+// once over the window's own ssh (`fan_script`); nothing here keeps or types a password, and
+// ~/.ssh/config is never written.
+
+/// The tag that ends every line Final writes for a phone, with the phone's id after it: a line
+/// is Final's only when it is the whole line it wrote.
+pub const PHONE_TAG: str = "final-phone-"
+
+/// A phone let in: its id, its name, the line written, when (wall ns), and the machines it is
+/// let in on (their addresses).
+@derive(Eq, Show)
+pub struct Phone { id: str, name: str, line: str, when: i64 = 0, machines: Vec<str> = [] }
+
+/// Where the Phones sheet is: at rest (the phones), adding a key by hand, asking to remove one,
+/// writing, or saying what each machine did.
+@derive(Eq, Show)
+pub enum PhoneStage { Rest, Add, Sure, Busy, Said }
+
+/// What one machine said: whether it did it, how (`added`, `had`, `removed`, `none`), and
+/// otherwise the words of the tool that failed.
+@derive(Eq, Show)
+pub struct PhoneSaid { place: str, ok: bool = false, how: str = "", words: str = "" }
+
+pub struct Phones {
+    open: bool = false,
+    list: Vec<Phone> = [],
+    stage: PhoneStage = PhoneStage.Rest,
+    /// The line pasted, and the machines checked for it.
+    typed: str = "",
+    picked: Vec<str> = [],
+    /// The phone being let in or removed, and whether it is a removal.
+    at: Phone = Phone { id: "", name: "", line: "" },
+    removing: bool = false,
+    said: Vec<PhoneSaid> = [],
+    /// The machines to run on, waiting for the loop (`sync_phones`), and when the run began.
+    asks: Vec<str> = [],
+    began: i64 = 0,
+}
+
+/// How long a run waits for its machines (ns); one that has not answered by then is said not to.
+pub const PHONE_LIMIT: i64 = 30000000000
+
+/// Whether byte `c` is one of base64's.
+priv fn base64_byte(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 43 || c == 47 }
+
+/// The key a pasted line holds, when it is one ed25519 public key line and nothing else: its
+/// base64 and its comment.
+pub fn phone_key(text: str) -> Option<(str, str)> {
+    let lines = text.lines().filter(|l| !l.trim().is_empty())
+    if lines.len() != 1 { return .None }
+    let f = lines[0].trim().split(" ").filter(|w| !w.is_empty())
+    if f.len() < 2 || f[0] != "ssh-ed25519" { return .None }
+    let blob = f[1].clone()
+    if blob.len() != 68 || !blob.starts_with("AAAAC3NzaC1lZDI1NTE5AAAAI") { return .None }
+    for k in 0..blob.len() { if !base64_byte(blob.byte(k)) { return .None } }
+    .Some((blob, std.text.join(f.slice(2, f.len()), " ")))
+}
+
+/// A phone's id: the last eight characters of its key, safe in a comment.
+pub fn phone_id(blob: str) -> str { if blob.len() < 8 { return "" }; blob[blob.len() - 8..blob.len()].clone().replace("+", "-").replace("/", "_") }
+
+/// The line written for a phone: its key, which may log in and nothing more (`restrict`: no
+/// forwarding, no agent, no terminal it did not ask for), tagged with its id.
+pub fn phone_line(blob: str) -> str { "restrict ssh-ed25519 $blob $PHONE_TAG${phone_id(blob)}" }
+
+/// The script that lets a phone in on a machine: in the login user's ~/.ssh/authorized_keys it
+/// appends the one line `$L` unless a line there already holds the key `$K`; the folder is made
+/// (700) and the file (600) only when missing, a file without a last newline gets one first, and
+/// nothing there is rewritten or moved. It says `final-key` and how, else the tool's words.
+pub const LET_IN_SCRIPT: str = "cd || exit 1\numask 077\nf=.ssh/authorized_keys\nif [ ! -d .ssh ]; then mkdir .ssh || exit 1; chmod 700 .ssh || exit 1; fi\nif [ ! -e \"$$f\" ]; then : > \"$$f\" || exit 1; chmod 600 \"$$f\" || exit 1; fi\nif grep -qF -- \" $$K\" \"$$f\"; then printf 'final-key\\t%s\\thad\\n' \"$$i\"; exit 0; fi\nif [ -s \"$$f\" ] && [ -n \"$$(tail -c 1 \"$$f\")\" ]; then printf '\\n' >> \"$$f\" || exit 1; fi\nprintf '%s\\n' \"$$L\" >> \"$$f\" || exit 1\ngrep -qxF -- \"$$L\" \"$$f\" || { echo 'The line is not there after writing it.'; exit 1; }\nprintf 'final-key\\t%s\\tadded\\n' \"$$i\"\n"
+
+/// The script that takes a phone out: only the lines of ~/.ssh/authorized_keys that are the whole
+/// line `$L` Final wrote go; the rest, in its order, is written back into the same file (by way of a
+/// file beside it, so its owner and mode stay), which is read again.
+pub const REMOVE_SCRIPT: str = "cd || exit 1\numask 077\nf=.ssh/authorized_keys\nif [ ! -f \"$$f\" ] || ! grep -qxF -- \"$$L\" \"$$f\"; then printf 'final-key\\t%s\\tnone\\n' \"$$i\"; exit 0; fi\nt=$$(mktemp .ssh/.final-keys.XXXXXX) || exit 1\ngrep -vxF -- \"$$L\" \"$$f\" > \"$$t\"; [ $$? -le 1 ] || { rm -f \"$$t\"; exit 1; }\ncat \"$$t\" > \"$$f\" || { echo \"The rest of the file is kept in ~/$$t.\"; exit 1; }\nrm -f \"$$t\"\nif grep -qxF -- \"$$L\" \"$$f\"; then echo 'The line is still there.'; exit 1; fi\nprintf 'final-key\\t%s\\tremoved\\n' \"$$i\"\n"
+
+/// The script for machine `i` of a run: who it is, the line and the key, then `script`.
+pub fn phone_script(i: u64, line: str, script: str) -> str {
+    let words = line.split(" ").filter(|w| !w.is_empty())
+    let k = if words.len() > 2 { words[2].clone() } else { "" }
+    "{\ni=$i\nL=${quoted(line)}\nK=${quoted(k)}\n${script}}\n"
+}
+
+/// The phones file: a phone a line.
+pub fn phones_text(list: Vec<Phone>) -> str {
+    let out = ""
+    for p in list { out.push("${records(p.id, [p.name.clone(), p.line.clone(), "${p.when}", std.text.join(p.machines, " ")])}\n") }
+    out
+}
+
+pub fn parse_phones(text: str) -> Vec<Phone> {
+    let out: Vec<Phone> = []
+    for l in text.lines() {
+        let f = fields(l, 2)
+        if f.len() < 2 { continue }
+        let parts = decode_all(f[1])
+        if parts.len() < 4 { continue }
+        out.push(Phone { id: f[0].clone(), name: parts[0].clone(), line: parts[1].clone(), when: parts[2].parse_i64() ?? 0, machines: parts[3].split(" ").filter(|m| !m.is_empty()) })
+    }
+    out
+}
+
+/// Where Final keeps the phones it let in.
+pub fn phones_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/phones" }
+
+/// How a phone would reach machine `place`, in a few words, and whether it can at all: one
+/// reached through this Mac's own tools cannot be.
+pub fn phone_reach(place: str) -> (str, bool) {
+    let r = remote_of(place) ?? return ("", false)
+    let p = provider_of(r)
+    if p == Provider.Boat || p == Provider.OrbStack { return ("${p.name()}: only from this Mac", false) }
+    let at = r.host.split("@")
+    let name = at[at.len() - 1].split(":")[0].clone()
+    if name.ends_with(TAILNET) || name.starts_with("100.") { return ("With Tailscale on the phone", true) }
+    if name.ends_with(".local") || name.starts_with("192.168.") || name.starts_with("10.") || name.starts_with("172.") { return ("On this network only", true) }
+    ("", true)
+}
+
+/// The machines the sheet offers: those added.
+pub fn App.phone_places(a: App) -> Vec<str> { a.hosts.filter(|h| remote_of(h) is .Some(_)) }
+
+/// Opens or closes the sheet, at rest unless a run is going.
+pub fn App.toggle_phones(mut a: App) {
+    a.phones.open = !a.phones.open
+    a.menu_ix = 0
+    if a.phones.open && a.phones.stage != PhoneStage.Busy { a.phones.stage = PhoneStage.Rest }
+}
+
+/// Adding a key by hand, with nothing typed or checked yet.
+pub fn App.phone_add(mut a: App) {
+    a.phones.stage = PhoneStage.Add
+    a.phones.typed = ""
+    a.phones.picked = []
+    a.menu_ix = 0
+}
+
+pub fn App.phone_pick(mut a: App, place: str) {
+    if !phone_reach(place).1 { return }
+    if a.phones.picked.contains(place) { a.phones.picked.retain(|p| p != place) } else { a.phones.picked.push(place.clone()) }
+}
+
+/// The phone the pasted line would let in: one already known again, by its key.
+pub fn App.typed_phone(a: App) -> Option<Phone> {
+    let (blob, comment) = phone_key(a.phones.typed) ?? return .None
+    let id = phone_id(blob)
+    if a.phones.list.find(|p| p.id == id) is .Some(p) { return .Some(p.clone()) }
+    .Some(Phone { id, name: if comment.is_empty() { "iPhone" } else { comment }, line: phone_line(blob) })
+}
+
+/// Lets the typed phone in on the machines checked.
+pub fn App.phone_let_in(mut a: App) {
+    let p = a.typed_phone() ?? return
+    if a.phones.picked.is_empty() { return }
+    a.phones.at = if p.when == 0 { Phone { when: a.now, ..p } } else { p }
+    a.phones.removing = false
+    a.phones.asks = a.phones.picked.clone()
+    a.phones.said = [PhoneSaid { place: m.clone() } for m in a.phones.asks]
+    a.phones.stage = PhoneStage.Busy
+}
+
+/// Asks to remove phone `id` from every machine it is let in on.
+pub fn App.phone_remove(mut a: App, id: str) {
+    let p = a.phones.list.find(|p| p.id == id) ?? return
+    a.phones.at = p.clone()
+    a.phones.stage = PhoneStage.Sure
+}
+
+/// Removes it, as the confirmation said.
+pub fn App.phone_sure(mut a: App) {
+    a.phones.removing = true
+    a.phones.asks = a.phones.at.machines.clone()
+    a.phones.said = [PhoneSaid { place: m.clone() } for m in a.phones.asks]
+    a.phones.stage = PhoneStage.Busy
+}
+
+/// Takes a line of the run over `places`: a machine's `final-key`, or the words of what failed.
+pub fn App.take_phone(mut a: App, line: str, places: Vec<str>) -> bool {
+    let f = line.split("\t")
+    if f.len() < 3 { return false }
+    let i = f[1].parse_u64() ?? return false
+    if i >= places.len() || i >= a.phones.said.len() { return false }
+    if f[0] == "final-key" {
+        a.phones.said[i].ok = true
+        a.phones.said[i].how = f[2].trim()
+        return true
+    }
+    if f[0] == "final-noise" {
+        let w = f[2].trim()
+        a.phones.said[i].words = if a.phones.said[i].words.is_empty() { w } else { "${a.phones.said[i].words}\n$w" }
+        return true
+    }
+    false
+}
+
+/// The run ended: a machine that said nothing did not answer; the phone's machines become what
+/// was done, first in the list.
+pub fn App.phones_done(mut a: App) {
+    for k in 0..a.phones.said.len() {
+        if !a.phones.said[k].ok && a.phones.said[k].words.is_empty() { a.phones.said[k].words = "${machine_name(a.phones.said[k].place)} did not answer in time, so what is there is not known: doing it again is safe." }
+    }
+    let p = a.phones.at.clone()
+    let done = a.phones.said.filter(|s| s.ok).map(|s| s.place.clone())
+    let machines = if a.phones.removing { p.machines.filter(|m| !done.contains(m)) } else {
+        let all = p.machines.clone()
+        for m in done { if !all.contains(m) { all.push(m.clone()) } }
+        all
+    }
+    let next: Vec<Phone> = []
+    if !machines.is_empty() { next.push(Phone { machines, ..p.clone() }) }
+    for q in a.phones.list { if q.id != p.id { next.push(q.clone()) } }
+    a.phones.list = next
+    a.phones.stage = PhoneStage.Said
+}
+
+/// What one machine did, in short.
+pub fn phone_said_note(s: PhoneSaid, removing: bool) -> str {
+    if !s.ok { return if removing { "Not removed: still let in there" } else { "Not let in" } }
+    if s.how == "had" { return "Already let in" }
+    if s.how == "none" { return "Its line was not there" }
+    if removing { "Removed" } else { "Let in" }
+}
+
+/// What to do by hand where a removal did not go: the line to delete there.
+pub fn phone_by_hand(p: Phone) -> str { "Delete the line ending in $PHONE_TAG${p.id} from ~/.ssh/authorized_keys there." }
+
+/// Runs what the sheet asked on each machine, every one at once, and reads what they said.
+pub fn sync_phones(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut out: std.bytes.Bytes, mut at: Vec<str>) -> bool needs { std.sys.Host } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let moved = false
+    if kid.is_empty() && !a.phones.asks.is_empty() {
+        let places = std.mem.take(mut a.phones.asks)
+        let script = if a.phones.removing { REMOVE_SCRIPT } else { LET_IN_SCRIPT }
+        let each = [phone_script(i, a.phones.at.line, script) for i in 0..places.len()]
+        a.phones.began = a.now
+        if start_sh(mut kid, mut out, fan_script(home, path, places, each, [], fake_text(home)), []) { at = places } else { a.phones_done() }
+        moved = true
+    }
+    if !kid.is_empty() {
+        let done = (try { poll(mut kid[0], mut out)? == .Some(0) } catch { std.sys.IoError { .. } => true }) || a.now - a.phones.began > PHONE_LIMIT
+        for line in take_lines(mut out) { if a.take_phone(line, at) { moved = true } }
+        if done {
+            (kid.remove(0) ?? return true).abort()
+            a.phones_done()
+            write_quiet(phones_file(), phones_text(a.phones.list))
+            at = []
+            moved = true
+        }
+    }
+    moved
+}
