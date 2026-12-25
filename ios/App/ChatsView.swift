@@ -215,6 +215,8 @@ struct ChatRow: View {
     var chat: Chat
     var model: String
     var shows: Set<String>
+    /// Where it is from, for a list of several machines (`Chat.whereFrom`): in place of the branch.
+    var place = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -231,7 +233,9 @@ struct ChatRow: View {
                             Text(model).lineLimit(1)
                         }
                         if shows.contains("time"), let when = time(t.date) { Text(when).monospacedDigit().layoutPriority(1) }
-                        if shows.contains("place"), !chat.branch.isEmpty {
+                        if shows.contains("place"), !place.isEmpty {
+                            Text(place).lineLimit(1).truncationMode(.middle)
+                        } else if shows.contains("place"), !chat.branch.isEmpty {
                             Image(systemName: "arrow.triangle.branch").font(.system(size: 11))
                             Text(chat.branch).lineLimit(1).truncationMode(.middle)
                         }

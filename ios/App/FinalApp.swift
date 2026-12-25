@@ -73,6 +73,7 @@ struct RootView: View {
                         case let .machine(a): MachineView(machine: model.machine(a))
                         case let .project(a): ChatsView(project: model.project(a))
                         case let .chat(a, id): ChatView(project: model.project(a), id: id)
+                        case .everywhere: EverywhereView()
                         }
                     }
             }
@@ -80,6 +81,7 @@ struct RootView: View {
             if model.hello { Hello { model.hello = false } }
         }
         .background(Ink.surface)
+        .task { model.linkEverywhere() }
         .sheet(isPresented: Binding(get: { model.pairing != nil }, set: { if !$0 { model.pairing = nil } })) {
             if let l = model.pairing { PairSheet(link: l) }
         }

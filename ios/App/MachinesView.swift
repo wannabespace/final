@@ -15,6 +15,16 @@ struct MachinesView: View {
                     Welcome { adding = .ssh }
                         .padding(.vertical, 32)
                 } else {
+                    NavigationLink(value: Route.everywhere) {
+                        let news = model.everywhereNews
+                        Row(symbol: "tray.full", title: "All Chats", detail: model.kept.count == 1 ? "" : "(min(model.kept.count, 8)) machines") {
+                            if news.working > 0 { Text("(news.working)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted); Spinner() }
+                            else if news.ended > 0 { Text("(news.ended)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted); if news.failed { FailedMark() } else { DoneDot() } }
+                            Mark(symbol: "chevron.right")
+                        }
+                    }
+                    .buttonStyle(RowStyle())
+                    .padding(.top, 8)
                     SectionLabel(text: "Used before").padding(.horizontal, Space.column).padding(.top, 8).padding(.bottom, 6)
                     ForEach(shown) { m in
                         NavigationLink(value: Route.machine(m.address)) {

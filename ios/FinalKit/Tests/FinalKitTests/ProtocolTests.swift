@@ -64,6 +64,19 @@ import Foundation
     #expect(chatsDir("~", "/home/u/my proj") == "~/.final/chats/-home-u-my-proj")
 }
 
+@Test func termTextIsWhatATerminalShows() {
+    #expect(termText("plain\ntext") == "plain\ntext")
+    #expect(termText("A \u{1B}[31mred\u{1B}[0m word") == "A red word")
+    #expect(termText("10%\r50%\r100%\ndone") == "100%\ndone")
+    #expect(termText("Downloading\n\u{1B}[1A\u{1B}[2K\rDownloaded\nnext") == "Downloaded\nnext")
+    #expect(termText("abc\u{8}\u{8}X") == "aXc")
+    #expect(termText("abcdef\r\u{1B}[Kxy") == "xy")
+    #expect(termText("one\ntwo\nthree\u{1B}[2F\u{1B}[Jgone") == "gone")
+    #expect(termText("\u{1B}]0;a title\u{7}hi\u{1B}[?25l there\u{1B}[?25h\u{1B}(B") == "hi there")
+    #expect(termText("see \u{1B}]8;;https://x.y\u{1B}\\the docs\u{1B}]8;;\u{1B}\\ now") == "see the docs now")
+    #expect(termText("line\r\nnext\r\n") == "line\nnext\n")
+}
+
 @Test func toolOutputDropsNotes() {
     let (exit, text) = toolOutput("Exit code 2\nboom\nShell cwd was reset to /x\n")
     #expect(exit == 2)

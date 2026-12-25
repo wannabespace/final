@@ -29,6 +29,13 @@ enum Demo {
                 guard let p else { return }
                 Task { await reply(p, id, text) }
             }
+            // Its every-chat list: the same chats, no link.
+            let all = Project(machine: machine, path: "*", lazy: true)
+            all.chats = p.chats
+            all.models = p.models
+            all.state = .joined
+            all.ready = true
+            model.everywhere[address] = all
         }
         if !model.kept.contains(where: { $0.address == address }) {
             model.kept.append(Kept.Machine(address: address, provider: .ssh, projects: [path]))
@@ -145,7 +152,8 @@ enum Demo {
 }
 
 /// Launch arguments and the final:// link, to open screens with seeded state (as the Mac app's
-/// inject file): -demo YES, -open <address>, -chat <id>, -sheet models|place|changes|meter, -hello NO.
+/// inject file): -demo YES, -open <address>, -chat <id>, -sheet models|place|changes|meter, -hello NO,
+/// -list all (All Chats).
 @MainActor
 enum Debug {
     static func launch(_ model: AppModel) {
@@ -162,6 +170,7 @@ enum Debug {
             if let p = d.string(forKey: "pick") { model.picks[a + "#" + c] = p }
         }
         if let s = d.string(forKey: "sheet") { pendingSheet = s }
+        if d.string(forKey: "list") == "all" { model.path = [.everywhere] }
     }
 
     static var pendingSheet: String?

@@ -448,8 +448,24 @@ int64_t final_menu_middle_take(void) {
     return (x << 32) | y;
 }
 
-// Shows a context menu at the last right click: `items` are its titles one a line (UTF-8, `len`
-// bytes), each optionally followed by a tab and an SF Symbol's name, "-" a separator. Gives the line picked, or -1 when the menu closed without a pick.
+// Debugging only (`menushow`): a right click at `x`, `y` (points from the content's top left) as
+// the window would take one, its menu closing by itself after `secs`, so it can be captured.
+static double g_menu_debug_close = 0;
+void final_menu_debug_click(double x, double y, double secs) {
+    NSWindow *w = nil;
+    for (NSWindow *o in NSApp.windows) if ((o.styleMask & NSWindowStyleMaskTitled) && o.isVisible && o.contentView) { w = o; break; }
+    if (!w) return;
+    NSPoint at = NSMakePoint(x, w.contentView.bounds.size.height - y);
+    g_click = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+        windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1.0];
+    g_menu_debug_close = secs;
+}
+
+// Shows a context menu at the last right click: `items` are its lines (UTF-8, `len` bytes), "-" a
+// separator, else a title and after it, apart by tabs, an SF Symbol's name, "off" for an item that
+// cannot be done now, its key equivalent (as the menu bar's), its modifiers (⌘ 1, ⇧ 2, ⌥ 4, ⌃ 8)
+// and "1" for a check (`menu_lines` in context.blood). Gives the line picked, or -1 when the menu
+// closed without a pick.
 int32_t final_menu_context_show(const uint8_t *items, uint64_t len) {
     NSEvent *e = g_click;
     g_click = nil;
@@ -464,11 +480,21 @@ int32_t final_menu_context_show(const uint8_t *items, uint64_t len) {
         for (NSString *title in [all componentsSeparatedByString:@"\n"]) {
             if ([title isEqualToString:@"-"]) [menu addItem:[NSMenuItem separatorItem]];
             else {
-                // "Title\tsymbol": the item leads with that SF Symbol; "Title\tsymbol\toff" only says something.
                 NSArray<NSString *> *parts = [title componentsSeparatedByString:@"\t"];
-                NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:parts[0] action:@selector(pick:) keyEquivalent:@""];
+                NSString *key = parts.count > 3 ? key_equivalent(parts[3]) : @"";
+                NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:parts[0] action:@selector(pick:) keyEquivalent:key];
                 if (parts.count > 1 && parts[1].length) item.image = [NSImage imageWithSystemSymbolName:parts[1] accessibilityDescription:nil];
                 if (parts.count > 2 && [parts[2] isEqualToString:@"off"]) item.enabled = NO;
+                if (parts.count > 4 && key.length) {
+                    int bits = [parts[4] intValue];
+                    NSEventModifierFlags mods = 0;
+                    if (bits & 1) mods |= NSEventModifierFlagCommand;
+                    if (bits & 2) mods |= NSEventModifierFlagShift;
+                    if (bits & 4) mods |= NSEventModifierFlagOption;
+                    if (bits & 8) mods |= NSEventModifierFlagControl;
+                    item.keyEquivalentModifierMask = mods;
+                }
+                if (parts.count > 5 && [parts[5] isEqualToString:@"1"]) item.state = NSControlStateValueOn;
                 item.target = g_context_target;
                 item.tag = tag;
                 [menu addItem:item];
@@ -476,22 +502,33 @@ int32_t final_menu_context_show(const uint8_t *items, uint64_t len) {
             tag += 1;
         }
         g_picked = -1;
+        if (g_menu_debug_close > 0) {
+            [menu performSelector:@selector(cancelTracking) withObject:nil afterDelay:g_menu_debug_close inModes:@[NSEventTrackingRunLoopMode, NSDefaultRunLoopMode]];
+            g_menu_debug_close = 0;
+        }
         [NSMenu popUpContextMenu:menu withEvent:e forView:e.window.contentView];
         return (int32_t)g_picked;
     }
 }
 
-// Presses ⌘C, or ⇧⌘C with `shift`, in the key window, as the keyboard would: a context menu's
-// Copy and Quote do what their keys do over the selection.
-void final_menu_post_key(int32_t shift) {
+// Presses ⌘ and a letter (`key`, UTF-8, `len` bytes: c, x, v or a; a capital adds ⇧) in the key
+// window, as the keyboard would: a context menu's Copy, Quote, Cut, Paste and Select All do what
+// their keys do.
+void final_menu_post_key(const uint8_t *key, uint64_t len) {
     NSWindow *w = NSApp.keyWindow ?: NSApp.mainWindow;
-    if (!w) return;
+    if (!w || len != 1) return;
+    char k = (char)key[0];
+    BOOL shift = k >= 'A' && k <= 'Z';
+    char low = shift ? (char)(k - 'A' + 'a') : k;
+    unsigned short code = low == 'c' ? 8 : low == 'x' ? 7 : low == 'v' ? 9 : low == 'a' ? 0 : 0xFFFF;
+    if (code == 0xFFFF) return;
     NSEventModifierFlags mods = NSEventModifierFlagCommand | (shift ? NSEventModifierFlagShift : 0);
-    NSString *ch = shift ? @"C" : @"c";
+    NSString *ch = [NSString stringWithFormat:@"%c", k];
+    NSString *bare = [NSString stringWithFormat:@"%c", low];
     NSEventType types[2] = {NSEventTypeKeyDown, NSEventTypeKeyUp};
     for (int i = 0; i < 2; i++) {
         NSEvent *e = [NSEvent keyEventWithType:types[i] location:NSZeroPoint modifierFlags:mods timestamp:NSProcessInfo.processInfo.systemUptime
-            windowNumber:w.windowNumber context:nil characters:ch charactersIgnoringModifiers:@"c" isARepeat:NO keyCode:8];
+            windowNumber:w.windowNumber context:nil characters:ch charactersIgnoringModifiers:bare isARepeat:NO keyCode:code];
         if (e) [NSApp postEvent:e atStart:NO];
     }
 }

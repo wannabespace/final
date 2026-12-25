@@ -149,12 +149,16 @@ public final class Project: Identifiable {
     @ObservationIgnored var kick: CheckedContinuation<Void, Never>?
     @ObservationIgnored let seed: String
     @ObservationIgnored var made = 0
+    /// Whether it takes each chat's row as a `list` record and not its log (`lazy`): the link
+    /// of every folder of a machine (`*`), which the phone's All Chats lists.
+    public let lazy: Bool
 
     public nonisolated var id: String { "\(machine.id)\(path)" }
 
-    public init(machine: Machine, path: String) {
+    public init(machine: Machine, path: String, lazy: Bool = false) {
         self.machine = machine
         self.path = path
+        self.lazy = lazy
         seed = String(Int(Date().timeIntervalSince1970 * 1000))
     }
 
@@ -294,7 +298,7 @@ public final class Project: Identifiable {
                             fails = 0
                             state = .joined
                             rejoin()
-                            ch.write("hello\t\(path)\nnews\nbuild\t0\n")
+                            ch.write((lazy ? "lazy\n" : "") + "hello\t\(path)\nnews\nbuild\t0\n")
                             flush()
                         } else if l.hasPrefix(Script.need) {
                             said = "Final is not on \(machine.name) (\(l.dropFirst(Script.need.count))): open a folder there once from Final on a Mac, which puts it there."

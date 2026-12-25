@@ -50,6 +50,7 @@ struct PairSheet: View {
         Task {
             let out = await pair(link: link, name: UIDevice.current.name, publicLine: KeyStore.publicLine(), door: SSHDoor(link: link), store: DeviceStore())
             model.kept = Kept.machines
+            model.linkEverywhere()
             step = .done(out)
         }
     }

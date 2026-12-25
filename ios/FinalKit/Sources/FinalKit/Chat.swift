@@ -149,6 +149,91 @@ public func toolOutput(_ raw: String) -> (Int, String) {
     return (exit, text)
 }
 
+/// `raw` as a terminal would leave it, as plain text: a carriage return, a backspace, the cursor
+/// moving up, down or along a row and a row or what follows erased applied (so a progress bar
+/// ends as its last state), and every control sequence (colours, titles, links) dropped. The
+/// twin of `term_text` in lib/term.blood, without its tints, which the phone does not draw.
+public func termText(_ raw: String) -> String {
+    let s = Array(raw.unicodeScalars)
+    guard s.contains(where: { $0 == "\u{1B}" || $0 == "\r" || $0 == "\u{8}" || ($0.value >= 0x80 && $0.value <= 0x9F) }) else { return raw }
+    var rows: [[Unicode.Scalar?]] = [[]]
+    var row = 0, col = 0
+    func room() { while rows.count <= row { rows.append([]) } }
+    var i = 0
+    while i < s.count {
+        let c = s[i]
+        let csi = c == "\u{9B}" || (c == "\u{1B}" && i + 1 < s.count && s[i + 1] == "[")
+        let osc = c == "\u{9D}" || (c == "\u{1B}" && i + 1 < s.count && s[i + 1] == "]")
+        if csi {
+            var j = i + (c == "\u{9B}" ? 1 : 2)
+            let from = j
+            while j < s.count, !(0x40...0x7E).contains(s[j].value) { j += 1 }
+            guard j < s.count else { break }
+            let params = String(String.UnicodeScalarView(s[from..<j]))
+            let fin = s[j]
+            i = j + 1
+            if params.contains(where: { !"0123456789;:".contains($0) }) { continue }
+            let first = Int(params.split(separator: ";", omittingEmptySubsequences: false).first.map { String($0.split(separator: ":").first ?? "") } ?? "") ?? 0
+            let n = max(first, 1)
+            room()
+            switch fin {
+            case "A": row = max(row - n, 0)
+            case "B": row += n; room()
+            case "C": col += n
+            case "D": col = max(col - n, 0)
+            case "E": row += n; col = 0; room()
+            case "F": row = max(row - n, 0); col = 0
+            case "G": col = n - 1
+            case "K":
+                if first == 0 { if col < rows[row].count { rows[row].removeSubrange(col...) } }
+                else if first == 1 { for k in 0..<min(col + 1, rows[row].count) { rows[row][k] = nil } }
+                else if first == 2 { rows[row] = [] }
+            case "J":
+                if first == 0 {
+                    if col < rows[row].count { rows[row].removeSubrange(col...) }
+                    rows.removeSubrange((row + 1)...)
+                }
+            default: break
+            }
+            continue
+        }
+        if osc {
+            var j = i + (c == "\u{9D}" ? 1 : 2)
+            while j < s.count, s[j] != "\u{7}", s[j] != "\u{9C}", !(s[j] == "\u{1B}" && j + 1 < s.count && s[j + 1] == "\\") { j += 1 }
+            i = j < s.count && s[j] == "\u{1B}" ? j + 2 : j + 1
+            continue
+        }
+        if c == "\u{1B}" {
+            // An escape with intermediate bytes, then its final one.
+            var j = i + 1
+            while j < s.count, (0x20...0x2F).contains(s[j].value) { j += 1 }
+            i = j + 1
+            continue
+        }
+        switch c {
+        case "\n": row += 1; col = 0; room()
+        case "\r": col = 0
+        case "\u{8}": col = max(col - 1, 0)
+        default:
+            if c.value >= 0x20 && c.value != 0x7F && !(0x80...0x9F).contains(c.value) || c == "\t" {
+                room()
+                while rows[row].count < col { rows[row].append(nil) }
+                if col < rows[row].count { rows[row][col] = c } else { rows[row].append(c) }
+                col += 1
+            }
+        }
+        i += 1
+    }
+    var out = String.UnicodeScalarView()
+    for (k, r) in rows.enumerated() {
+        if k > 0 { out.append("\n") }
+        var end = r.count
+        while end > 0, r[end - 1] == nil || r[end - 1] == " " { end -= 1 }
+        for cell in r[..<end] { out.append(cell ?? " ") }
+    }
+    return String(out)
+}
+
 /// A command as its line shows it: its first line with its `cd …&&` / `export …;` set-up cut.
 public func commandLabel(_ command: String) -> String {
     let lines = command.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
@@ -217,6 +302,12 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// What a bot keeps in its folder: how many files and their bytes (`kept` record).
     public var keptFiles = 0
     public var keptBytes = 0
+    /// Only its row, as a server sends it to a link that says `lazy` (a `list` record): its
+    /// transcript is not here, so how it ended is the row's own.
+    public var row = false
+    /// How its last turn ended (`error`, `stopped` or ""), and in words, as its row says.
+    public var ends = ""
+    public var endedAs = ""
 
     public init(id: String, cwd: String) { self.id = id; self.cwd = cwd }
 
@@ -245,11 +336,12 @@ public struct Chat: Equatable, Sendable, Identifiable {
     }
 
     /// Whether the last thing in it is an error: a failed chat.
-    public var failed: Bool { !busy && items.last?.kind == .error }
+    public var failed: Bool { !busy && (row ? ends == "error" : items.last?.kind == .error) }
 
     /// How its last turn ended, as a banner says it (`ended` in app.blood): the reply's first
     /// line, cut at 120 characters; "Failed: " and the failure's title; "Stopped"; else "Finished".
     public var ended: String {
+        if row { return endedAs.isEmpty ? "Finished" : endedAs }
         for it in items.reversed() {
             if it.kind == .error { return "Failed: \(it.text)" }
             if it.kind == .notice && it.text.hasPrefix("Stopped") { return "Stopped" }
@@ -266,6 +358,35 @@ public struct Chat: Equatable, Sendable, Identifiable {
 
     /// How many messages it shows: those sent and those queued.
     public var said: Int { queue.count + items.filter { $0.kind == .user }.count }
+
+    /// Takes a `list` record's fields (server/chat.blood's `Chat.take_list`): the chat as its row
+    /// shows it.
+    public mutating func takeList(_ p: [String]) {
+        guard p.count >= 26 else { return }
+        func n(_ i: Int) -> Int { Int(p[i]) ?? 0 }
+        func at(_ i: Int) -> Date? { (Double(p[i]) ?? 0) > 0 ? Date(timeIntervalSince1970: Double(p[i])! / 1e9) : nil }
+        cwd = p[0]; name = p[1]; pick = p[2]; model = p[3]; bot = p[4]
+        seed = UInt64(p[5]) ?? 0
+        parent = p[6]; archived = p[7] == "yes"
+        active = at(8); started = at(9)
+        busy = p[10] == "yes"; unread = p[11] == "yes"
+        ends = p[14]; endedAs = p[15]
+        meter = Meter()
+        meter.turns = n(16); meter.context = n(17); meter.window = n(18); meter.tokens = n(19); meter.cached = n(20); meter.ms = n(21); meter.base = n(22); meter.baseAt = n(23)
+        meter.cost = Double(p[24]) ?? 0; meter.priced = p[25] == "yes"
+        items = []; queue = []
+        row = true
+    }
+
+    /// The folder it started in: a worktree's repository (`start_of`), else its own.
+    public var home: String { cwd.range(of: worktrees).map { String(cwd[..<$0.lowerBound]) } ?? cwd }
+
+    /// Where it is from, as a row of several machines says it: the machine, then its worktree's
+    /// branch, else its folder's name (`App.where_from`).
+    public func whereFrom(_ machine: String) -> String {
+        let w = branch.isEmpty ? (home as NSString).lastPathComponent : branch
+        return machine + " · " + w
+    }
 
     /// The worktree branch it runs in, or "" for the folder itself.
     public var branch: String {
@@ -284,7 +405,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public mutating func apply(record line: String) {
         let was = busy
         applyOne(line)
-        if was && !busy { unread = true }
+        if was && !busy && !line.hasPrefix("list\t") { unread = true }
     }
 
     private mutating func applyOne(_ line: String) {
@@ -311,6 +432,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
             return
         case "folders":
             folders = decodeAll(f[1])
+            return
+        case "list":
+            takeList(decodeAll(f[1]))
             return
         case "kept":
             let p = decodeAll(f[1])
@@ -421,7 +545,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case let .toolResult(id, output, failed, at):
             let (exit, text) = toolOutput(output)
             if let i = findTool(id) {
-                items[i].output = text
+                items[i].output = termText(text)
                 items[i].done = true
                 items[i].exit = exit
                 items[i].failed = failed && exit == 0 && !stopping

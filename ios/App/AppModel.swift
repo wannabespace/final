@@ -7,6 +7,8 @@ enum Route: Hashable {
     case machine(String)
     case project(String)
     case chat(String, String)
+    /// Every chat of every machine kept, each saying where it is from.
+    case everywhere
 }
 
 /// The app's state: the machines used before, the projects open on them (each with its link to
@@ -16,6 +18,9 @@ final class AppModel {
     var kept: [Kept.Machine] = Kept.machines
     var machines: [String: Machine] = [:]
     var projects: [String: Project] = [:]
+    /// Each machine kept's every chat, as rows: one `lazy` link of `*` a machine, at most
+    /// `TIES_MAX` as on the Mac.
+    var everywhere: [String: Project] = [:]
     var path: [Route] = []
     /// What a chat not yet started will be made with: its model and its place, by "<project>#<chat>".
     var picks: [String: String] = [:]
@@ -63,13 +68,40 @@ final class AppModel {
             Kept.machines = kept
         }
         if !r.path.isEmpty { remember(project: r.address) }
+        linkEverywhere()
         return key
+    }
+
+    /// Links each machine kept that has no link of its every chat yet (the demo's has its own).
+    func linkEverywhere() {
+        for m in kept.prefix(8) where everywhere[m.address] == nil && m.address != Demo.address {
+            let p = Project(machine: machine(m.address), path: "*", lazy: true)
+            p.finished = { [weak self, weak p] chat in
+                guard let self, let p else { return }
+                self.finished(chat, in: p)
+            }
+            everywhere[m.address] = p
+            p.start()
+        }
+    }
+
+    /// What works and what ended unseen across every machine linked.
+    var everywhereNews: (working: Int, ended: Int, failed: Bool) {
+        var w = 0, e = 0, f = false
+        for p in everywhere.values {
+            for c in p.chats where !c.archived && c.parent.isEmpty {
+                if c.busy { w += 1 } else if c.unread { e += 1; f = f || c.failed }
+            }
+        }
+        return (w, e, f)
     }
 
     func forget(_ address: String) {
         Kept.forget(address)
         kept = Kept.machines
         for (k, p) in projects where p.machine.id == address { p.stop(); projects[k] = nil }
+        everywhere[address]?.stop()
+        everywhere[address] = nil
         machines[address]?.drop()
         machines[address] = nil
     }
@@ -93,9 +125,9 @@ final class AppModel {
     /// What ended unseen in every project open here and in the folders their servers tell of.
     var unread: Int {
         var ids = Set<String>()
-        for p in projects.values {
-            for c in p.chats where c.unread && !c.archived { ids.insert(c.id) }
-            for b in p.elsewhere where b.state != "working" { ids.insert(b.id) }
+        for p in Array(projects.values) + Array(everywhere.values) {
+            for c in p.chats where c.unread && !c.archived { ids.insert(p.machine.id + "#" + c.id) }
+            for b in p.elsewhere where b.state != "working" { ids.insert(p.machine.id + "#" + b.id) }
         }
         return ids.count
     }
@@ -115,6 +147,9 @@ final class AppModel {
                 if b.state == "working" { working.insert(b.id) } else { ended.insert(b.id); failed = failed || b.state == "failed" }
             }
         }
+        for c in everywhere[m.id]?.chats ?? [] where !c.archived && c.parent.isEmpty && c.home == path {
+            if c.busy { working.insert(c.id) } else if c.unread { ended.insert(c.id); failed = failed || c.failed }
+        }
         if !working.isEmpty { return (working.count, 0) }
         return (ended.count, ended.isEmpty ? 3 : failed ? 2 : 1)
     }
@@ -127,22 +162,26 @@ final class AppModel {
     /// A turn ended: unless the person is looking at that chat, a notification says how.
     private func finished(_ chat: Chat, in p: Project) {
         UNUserNotificationCenter.current().setBadgeCount(unread)
-        if active && p.watching == chat.id { return }
+        if active && projects.values.contains(where: { $0.machine.id == p.machine.id && $0.watching == chat.id }) { return }
+        // By the folder it started in, so the link of its folder and the machine's every-chat
+        // link ring once for the same turn.
+        let place = p.machine.remote.at(chat.home)
         // As on the Mac: none for a chat another chat started, or one whose own chats still work.
         if !chat.parent.isEmpty || p.chats.contains(where: { $0.parent == chat.id && $0.busy }) { return }
         let n = UNMutableNotificationContent()
         n.title = chat.title
         n.body = chat.ended
-        n.subtitle = p.name
+        n.subtitle = (chat.home as NSString).lastPathComponent
         n.sound = .default
-        n.threadIdentifier = p.address
-        n.userInfo = ["project": p.address, "chat": chat.id]
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "\(p.address)#\(chat.id)#\(chat.meter.turns)", content: n, trigger: nil))
+        n.threadIdentifier = place
+        n.userInfo = ["project": place, "chat": chat.id]
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "\(place)#\(chat.id)#\(chat.meter.turns)", content: n, trigger: nil))
     }
 
     /// Back in front: links that gave up for a while try again at once.
     func resume() {
         active = true
+        for p in everywhere.values { if case .failed(_, false) = p.state { p.retry() } }
         for p in projects.values {
             if case .failed(_, false) = p.state { p.retry() }
             // The chat on screen is looked at again.

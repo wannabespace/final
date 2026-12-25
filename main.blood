@@ -367,58 +367,49 @@ priv fn local_time(at: i64, now: i64) -> str needs { std.sys.Clock } {
     exact_time(when, today.date)
 }
 
-/// A right click: over a chat in the list, a native menu to rename or archive it (an archived
-/// one's to bring it back).
+/// A secondary click at `x`, `y` (window points): the native menu of what lies under it
+/// (`menu_at`), and what the item picked does.
 priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost, Menu, std.sys.Clock } {
-    let titles: Vec<str> = []
     // Over a path: what Finder does with it (Open, Reveal in Finder, Open With, Copy Path).
     if a.path_target(link_at(mut r, mut a, x, y), a.chats[a.current].cwd) is .Some((path, line, col, far)) {
         Menu.path_show(path, line.to_i32(), col.to_i32(), if far { 1 } else { 0 })
         return
     }
-    // Over a tab: what closes it and those beside it, and what moves it into a new group.
-    if tab_at(mut r, a, x, y) is .Some((g, i)) {
-        let n = if a.tiles.at(g) is .Some(k) { a.tiles.groups[k].tabs.len() } else { 0 }
-        let split = n > 1
-        titles.push("Close\txmark")
-        titles.push("Close Others\t\t${if n > 1 { "on" } else { "off" }}")
-        titles.push("Close to the Right\t\t${if i + 1 < n { "on" } else { "off" }}")
-        titles.push("-")
-        titles.push("Split Right\trectangle.split.2x1\t${if split && a.tiles.can_split(g, Zone.Right) && a.fits_drop(g, Zone.Right) { "on" } else { "off" }}")
-        titles.push("Split Down\trectangle.split.1x2\t${if split && a.tiles.can_split(g, Zone.Bottom) && a.fits_drop(g, Zone.Bottom) { "on" } else { "off" }}")
-        let k = Menu.context_show(std.text.join(titles, "\n"))
-        let msg = if k == 0 { Msg.CloseTab { group: g, tab: i } } else if k == 1 { Msg.CloseOthers { group: g, tab: i, right: false } } else if k == 2 { Msg.CloseOthers { group: g, tab: i, right: true } } else if k == 4 { Msg.SplitTab { group: g, tab: i, side: Zone.Right } } else if k == 5 { Msg.SplitTab { group: g, tab: i, side: Zone.Bottom } } else { return }
-        let _ = r.send(mut a, Win.Main, msg, update)
-        return
+    let items = menu_at(mut r, a, x, y)
+    let (lines, of) = menu_lines(a, items)
+    let k = Menu.context_show(lines)
+    if k < 0 || k.to_u64() >= of.len() || of[k.to_u64()] < 0 { return }
+    take_act(mut r, mut a, items[of[k.to_u64()].to_u64()])
+}
+
+/// The items of the menu for what lies under `x`, `y` (`thing_at`, `acts`); a chat's or a bot's
+/// row says, under them, when it was, to the minute, as lines that do nothing.
+pub fn menu_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> Vec<Act> needs { ui.WindowHost, std.sys.Clock } {
+    let .Some(slot) = r.find_slot(Win.Main) else { return [] }
+    let thing = Thing.Nothing
+    if move r.take_slot(slot) is .Some(lw) {
+        thing = thing_at(lw.session.scene, a, x, y)
+        r.restore_slot(slot, move lw)
     }
-    let chat = chat_at(mut r, a, x, y)
-    if chat is .Some(i) {
-        // A chat that is not open in a tab opens in a new one beside the focused group's.
-        if !a.chats[i].archived && a.tiles.find(a.chats[i].id) is .None { titles.push("Open in New Tab\tplus.square.on.square") }
-        if a.chats[i].archived { titles.push("Unarchive\tarrow.uturn.backward") }
-        else if !a.chats[i].unstarted() {
-            titles.push("Rename\tpencil")
-            titles.push("Archive\tarchivebox")
-        }
-        // When it was, to the minute, under what can be done with it, as lines that do nothing.
+    let items = acts(a, thing)
+    let row: Option<u64> = match thing {
+        Thing.Chat { ix } => .Some(ix),
+        Thing.Bot { ix } => .Some(ix),
+        _ => .None,
+    }
+    if row is .Some(i) && a.chats[i].active > 0 && !a.chats[i].unstarted() {
         let c = a.chats[i]
-        if c.active > 0 && !c.unstarted() {
-            titles.push("-")
-            titles.push("Last active ${local_time(c.active, a.now)}\tclock\toff")
-            titles.push("Started ${local_time(c.begun(a.now), a.now)}\tcalendar\toff")
-        }
-    } else if !a.sel.empty() && a.sel.focused {
-        // Over a selection: what ⌘C and ⇧⌘C do, which the window does as if they were pressed.
-        titles.push("Copy\tdoc.on.doc")
-        titles.push("Quote\ttext.quote")
+        items.push(Act { title: "Last active ${local_time(c.active, a.now)}", on: false, gap: true, via: "-" })
+        items.push(Act { title: "Started ${local_time(c.begun(a.now), a.now)}", on: false, via: "-" })
     }
-    let k = Menu.context_show(std.text.join(titles, "\n"))
-    if chat is .None && k >= 0 && k.to_u64() < titles.len() { Menu.post_key(if titles[k.to_u64()].starts_with("Quote") { 1 } else { 0 }) }
-    let .Some(i) = chat else { return }
-    if k < 0 || k.to_u64() >= titles.len() { return }
-    let picked = titles[k.to_u64()]
-    let msg = if picked.starts_with("Archive") { Msg.Archive { ix: i } } else if picked.starts_with("Rename") { Msg.Rename { ix: i } } else if picked.starts_with("Unarchive") { Msg.Unarchive { ix: i } } else if picked.starts_with("Open in New Tab") { Msg.OpenTab { ix: i } } else { return }
-    let _ = r.send(mut a, Win.Main, msg, update)
+    items
+}
+
+/// Does what menu item `x` does: its messages in order, then the key it presses.
+pub fn take_act(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: Act) needs { ui.WindowHost, Menu } {
+    if !x.on { return }
+    for m in x.msgs { let _ = r.send(mut a, Win.Main, m.clone(), update) }
+    if !x.press.is_empty() { Menu.post_key(x.press) }
 }
 
 /// Keeps the draft's field showing what it holds: a field taller than its room scrolls to the
