@@ -77,35 +77,16 @@ priv fn start_sh(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, sc
     start_kid(mut kid, mut heard, words, "")
 }
 
-/// Starts `script` with `args` on the machine folder `place` is on: here as `start_sh` does, on
-/// another machine through its ssh (`script_args`); whether it started.
-priv fn start_at(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, place: str, script: str, args: Vec<str>) -> bool needs { std.sys.Host } {
-    let r = remote_of(place) ?? return start_sh(mut kid, mut heard, script, args)
+/// Starts `script` with `args` as job `name`, for `tag` at `at`, on the machine folder `place` is
+/// on: here with `/bin/sh`, on another machine through its ssh (`script_args`); whether it started.
+priv fn start_at(mut jobs: flow.Jobs, name: str, place: str, script: str, args: Vec<str>, tag: str, at: i64) -> bool needs { std.sys.Host } {
+    let r = remote_of(place) ?? return jobs.sh(name, script, args, tag, at)
     let home = std.sys.Env.var("HOME") ?? ""
     let all = script_args(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", r, script, args)
     let fake = faked(home, r, [all[all.len() - 1].clone()])
     let words: Vec<str> = ["/usr/bin/env"]
     for x in if fake.is_empty() { all } else { fake } { words.push(x.clone()) }
-    start_kid(mut kid, mut heard, words, home)
-}
-
-/// What the script `kid` runs printed, once it has ended; `.None` while it runs, or when none does.
-priv fn sh_done(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> Option<str> needs { std.sys.Host } {
-    if kid.is_empty() { return .None }
-    let done = false
-    for _ in 0..64u64 {
-        let got = try { poll(mut kid[0], mut heard)? } catch { std.sys.IoError { .. } => .Some(0u64) }
-        if got is .None { break }
-        if got == .Some(0) {
-            done = true
-            break
-        }
-    }
-    if !done { return .None }
-    (kid.remove(0) ?? return .None).abort()
-    let out = std.text.from_utf8_lossy(heard.view_of())
-    heard.clear()
-    .Some(out)
+    jobs.start(name, words, home, tag, at)
 }
 
 /// Switches the folder (`$1`) to branch `$2`, as git does with nothing forced: git's words when
@@ -159,18 +140,15 @@ priv fn learn_folder(mut a: App) needs { std.sys.Process } {
 
 /// Lists the chat's folder for the @ list off the frame loop: `git ls-files` in a repository,
 /// else the files under it, once a mention starts and what was listed is of another folder or
-/// a few seconds old. True when the list arrived.
-priv fn list_files(mut a: App, mut lister: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, mut dir: str, now: i64) -> bool needs { std.sys.Host } {
+/// a few seconds old (job "list", for the folder). True when the list arrived.
+priv fn list_files(mut a: App, mut jobs: flow.Jobs, now: i64) -> bool needs { std.sys.Host } {
     let cwd = a.chats[a.current].cwd.clone()
     if a.listing {
         a.listing = false
         let stale = cwd != a.files_for || now - a.files_at > 10000000000
-        if lister.is_empty() && stale && remote_of(cwd) is .None {
-            dir = cwd.clone()
-            let _ = start_kid(mut lister, mut heard, ["/bin/sh", "-c", LIST_SCRIPT], cwd)
-        }
+        if !jobs.busy("list") && stale && remote_of(cwd) is .None { let _ = jobs.start("list", ["/bin/sh", "-c", LIST_SCRIPT], cwd, cwd, now) }
     }
-    let out = sh_done(mut lister, mut heard) ?? return false
+    let (out, dir) = jobs.done("list") ?? return false
     a.files = file_list(out)
     a.files_for = dir.clone()
     a.files_at = now
@@ -209,9 +187,9 @@ priv fn switch_to(mut l: Link, mut a: App, path: str) needs { std.sys.Host, std.
 }
 
 /// Starts making the current chat's worktree beside the repository, its folder and its branch
-/// named as the chat's plan says (`TREE_SCRIPT`); the chat it is for, or "" when it could not
-/// start. A failure shows in the chat and keeps the draft.
-priv fn make_worktree(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> str needs { std.sys.Host } {
+/// named as the chat's plan says (`TREE_SCRIPT`, job "tree", for the chat). A failure to start
+/// shows in the chat and keeps the draft.
+priv fn make_worktree(mut a: App, mut jobs: flow.Jobs) needs { std.sys.Host } {
     let c = a.current
     // A name that became a branch's or a worktree's since it was given is refused as the field would.
     let name = a.chats[c].tree.clone()
@@ -220,12 +198,11 @@ priv fn make_worktree(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut heard: st
     let there = path_there(at)
     let (text, detail) = if !a.born { ("This repository has no commits yet, so a worktree of it would be empty.", "Make a first commit, or set the place to Local.") } else if !trouble.is_empty() { ("Could not make a worktree for this chat.", "${trouble} Pick another name in the Line list.") } else {
         // From the branch picked under its name, else from HEAD.
-        if start_at(mut kid, mut heard, at, TREE_SCRIPT, [there.clone(), "${there}${WORKTREES}${name}", name.clone(), a.chats[c].base.clone()]) { return a.chats[c].id.clone() }
+        if start_at(mut jobs, "tree", at, TREE_SCRIPT, [there.clone(), "${there}${WORKTREES}${name}", name.clone(), a.chats[c].base.clone()], a.chats[c].id, a.now) { return }
         ("Could not make a worktree for this chat.", "git did not run.")
     }
     a.making_tree = false
     a.chats[c].items.push(Item { kind: .Error, text, detail })
-    ""
 }
 
 /// Moves chat `id` into the worktree `TREE_SCRIPT` made and sends its draft there, or shows why
