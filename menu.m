@@ -911,3 +911,58 @@ void final_window_grow(float w, float h) {
     if (NSEqualRects(NSIntegralRect(want), NSIntegralRect(fr))) return;
     [win setFrame:want display:YES animate:NO];
 }
+
+// For `final window` (driven.blood): the window's frame, its top left from the top left of its
+// display's usable area (under the menu bar, beside the Dock) and its size, in points, and its
+// display (1 the main one); `part` 0 to 4 for x, y, width, height and display.
+float final_window_frame(int32_t part) {
+    NSWindow *win = debug_window();
+    if (!win) return part == 4 ? 1 : 0;
+    NSScreen *s = win.screen ?: NSScreen.mainScreen;
+    NSRect v = s.visibleFrame, f = win.frame;
+    switch (part) {
+        case 0: return f.origin.x - v.origin.x;
+        case 1: return NSMaxY(v) - NSMaxY(f);
+        case 2: return f.size.width;
+        case 3: return f.size.height;
+        default: { NSUInteger i = [NSScreen.screens indexOfObject:s]; return i == NSNotFound ? 1 : (float)(i + 1); }
+    }
+}
+
+// Puts the window on display `display` (1 the main one, 0 the one it is on): with `how` 0 at x, y
+// (points from the top left of its usable area) and w by h; 1 its left half, 2 its right half, 3
+// all of it; never smaller than min_w by min_h, nor off the display. Out of full screen first. 0 when there is no such
+// display or no window.
+int32_t final_window_put(float x, float y, float w, float h, int32_t display, int32_t how, float min_w, float min_h) {
+    NSWindow *win = debug_window();
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    if (!win || display < 0 || display > (int32_t)screens.count) return 0;
+    NSScreen *s = display == 0 ? (win.screen ?: NSScreen.mainScreen) : screens[display - 1];
+    if (win.styleMask & NSWindowStyleMaskFullScreen) [win toggleFullScreen:nil];
+    if (win.isMiniaturized) [win deminiaturize:nil];
+    NSRect v = s.visibleFrame;
+    if (how == 1 || how == 2) { w = floor(v.size.width / 2); h = v.size.height; y = 0; x = how == 1 ? 0 : v.size.width - w; }
+    if (how == 3) { x = 0; y = 0; w = v.size.width; h = v.size.height; }
+    // At least its least size, at most the display's, and all of it on the display.
+    w = MIN(MAX(w, min_w), MAX(v.size.width, min_w));
+    h = MIN(MAX(h, min_h), MAX(v.size.height, min_h));
+    x = MAX(0, MIN(x, v.size.width - w));
+    y = MAX(0, MIN(y, v.size.height - h));
+    [win setFrame:NSMakeRect(v.origin.x + x, NSMaxY(v) - y - h, w, h) display:YES animate:NO];
+    return 1;
+}
+
+// Brings the window to the front, ready to type in, as a click on it would.
+void final_window_front(void) {
+    NSWindow *win = debug_window();
+    if (!win) return;
+    if (win.isMiniaturized) [win deminiaturize:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    [win makeKeyAndOrderFront:nil];
+}
+
+// Closes the window as its close button does.
+void final_window_close(void) {
+    NSWindow *win = debug_window();
+    if (win) dispatch_async(dispatch_get_main_queue(), ^{ [win performClose:nil]; });
+}

@@ -1,11 +1,11 @@
 namespace final
 
 /// How `final chat` is called.
-priv const CHAT_USAGE: str = "usage: final chat [--in <folder>] [--id <chat>] [message…]\n\nStarts a chat in Final (in <folder>, else the current directory) or continues chat <id>,\nwaits for the turn to end and prints the reply. The message is the arguments, else stdin.\nThe chat shows in Final's window like any other; its id is printed to stderr. It runs from\nany shell (a cron job, a hook, another machine over ssh), so it is how something outside a\nchat reaches one. A chat's own id is $$FINAL_CHAT in its commands. Where PATH is short, call\nit as ~/.local/bin/final.\n"
+priv const CHAT_USAGE: str = "usage: final chat [--in <folder>] [--id <chat>] [--show [--window <window>]] [message…]\n\nStarts a chat in Final (in <folder>, else the current directory) or continues chat <id>,\nwaits for the turn to end and prints the reply. The message is the arguments, else stdin.\nThe chat shows in Final's window like any other; its id is printed to stderr. --show also\nopens it in a tab of the window named, else of the one showing this shell's chat, else\nof the one in front (as final tab open). It runs from\nany shell (a cron job, a hook, another machine over ssh), so it is how something outside a\nchat reaches one. A chat's own id is $$FINAL_CHAT in its commands. Where PATH is short, call\nit as ~/.local/bin/final.\n"
 
 /// What `final chat` or `final spawn` was asked: where ("" the current directory), which chat
 /// (`--id`, "" a new one) or on which model (`--model`, "" the chat's own), and the message.
-pub struct Call { dir: str = "", id: str = "", model: str = "", text: str = "", bad: bool = false }
+pub struct Call { dir: str = "", id: str = "", model: str = "", text: str = "", bad: bool = false, show: bool = false, window: str = "" }
 
 pub fn chat_call(args: Vec<str>) -> Call { call_of(args, "--id") }
 
@@ -18,6 +18,18 @@ priv fn call_of(args: Vec<str>, flag: str) -> Call {
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
+        // `final chat` shows the chat in a tab (`--show`, in the window `--window` names).
+        if flag == "--id" && a == "--show" {
+            c.show = true
+            i += 1
+            continue
+        }
+        if flag == "--id" && a == "--window" && i + 1 < args.len() {
+            c.show = true
+            c.window = args[i + 1].clone()
+            i += 2
+            continue
+        }
         if (a == "--in" || a == flag) && i + 1 < args.len() {
             if a == "--in" { c.dir = args[i + 1].clone() } else if a == "--id" { c.id = args[i + 1].clone() } else { c.model = args[i + 1].clone() }
             i += 2
@@ -104,17 +116,37 @@ pub fn chat_main(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
     if bot_shell() is .Some(me) { return misuse("final: chat is not one of a bot's commands.\n\n${bot_help(me)}") }
     let dir = std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "/", call.dir))
     let id = if call.id.is_empty() { "${std.time.wall_ns()}-1" } else { call.id.clone() }
-    let .Some(raw) = dial() else { return failed("the server did not start") }
+    let .Some((raw, build)) = dial_build() else { return failed("the server did not start") }
+    // A server of an older build knows no windows, so none is asked to show the chat.
+    let show = call.show && build >= build_id()
+    if call.show && !show { std.sys.Stdio.eprintln("final: Final's server here is an older build, which does not know windows, so the chat shows in none") }
     std.sys.Stdio.eprintln("final: chat $id (continue it with: final chat --id $id \"…\")")
+    let me = std.sys.Env.var("FINAL_CHAT") ?? ""
+    let shows: Vec<str> = []
     let ch = Chat.new(id, dir)
     let inbox = std.bytes.Bytes.new()
     // The server replays the chat as it is up to `live`; this message's record comes next.
     let live = false
     let asked = false
-    let alive = send_line(raw, "follow\t$id\n${records("send\t$id\t$dir", [call.text.clone()])}\n")
+    let alive = send_line(raw, "follow\t$id\n${records("send\t$id\t$dir", [call.text.clone()])}\n${if show { "windows\n" } else { "" }}")
     while alive {
         if recv(raw, mut inbox) is .Gone { alive = false }
         for line in take_lines(mut inbox) {
+            // The windows the server knows, once its new turn is theirs: one is asked to show it.
+            if show && line.starts_with("window\t") { shows.push(line.clone()) }
+            if show && line == "windows" {
+                let wins = read_shows(shows)
+                mark_windows(mut wins, me)
+                let why = ""
+                if pick_window(wins, call.window, me, mut why) is .Some(k) {
+                    let d = Drive { noun: "tab", verb: "open", window: "${wins[k].id}", chat: id.clone() }
+                    if !send_line(raw, "drive\t${wins[k].id}\t${std.json.encode(d)}\n") { alive = false }
+                } else { std.sys.Stdio.eprintln("final: $why") }
+            }
+            if line.starts_with("drove\t") {
+                let parts = decode_all(fields(line, 2)[1])
+                if !parts.is_empty() && !parts[0].is_empty() { std.sys.Stdio.eprintln("final: ${parts[0]}") }
+            }
             let f = fields(line, 2)
             if f.len() < 2 || f[0] != id { continue }
             if f[1] == "live" { live = true; continue }
@@ -156,7 +188,7 @@ priv fn launch(args: Vec<str>, in_chat: bool, folder: bool) -> Launch {
 }
 
 /// How `final` is called, all of it.
-pub fn usage() -> str { "usage: final [<folder>]\n\nOn a Mac, opens Final's window on <folder>, else the current directory. Its commands:\n\n$CHAT_USAGE\n${bot_usage()}" }
+pub fn usage() -> str { "usage: final [<folder>]\n\nOn a Mac, opens Final's window on <folder>, else the current directory. Its commands:\n\n$CHAT_USAGE\n$DRIVE_USAGE\n${bot_usage()}" }
 
 /// `final` given what none of its commands takes: prints how it is called (in a bot's shell,
 /// its own commands), or what was wrong and how; 0 for help, 2 for a misuse, `.None` to open
@@ -178,11 +210,10 @@ priv fn launch_main(args: Vec<str>, in_chat: bool, folder: bool) -> Option<u8> n
 /// A started chat's state as the commands print it: working, done, failed, stopped, or new.
 pub fn kid_state(ch: Chat) -> str {
     if ch.busy { return "working" }
-    let n = ch.items.len()
-    if n == 0 { return "new" }
-    let last = ch.items[n - 1]
-    if last.kind == Kind.Error { return "failed" }
-    if last.kind == Kind.Notice && last.text.starts_with("Stopped") { return "stopped" }
+    if ch.count() == 0 { return "new" }
+    let end = ch.end_mark()
+    if end == "error" { return "failed" }
+    if end == "stopped" { return "stopped" }
     "done"
 }
 
@@ -404,6 +435,16 @@ pub fn known_chat(home: str, id: str) -> bool needs { std.sys.Fs } {
         defer { db.close() }
         !store_cwd(mut db, id)?.is_empty()
     } catch { SqlError { .. } => false }
+}
+
+/// The folder chat `id` works in, as the store at `home` keeps it; `.None` when the store does
+/// not open.
+pub fn chat_cwd(home: str, id: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let db = Sql.read(store_path(home))?
+        defer { db.close() }
+        .Some(store_cwd(mut db, id)?)
+    } catch { SqlError { .. } => .None }
 }
 
 /// How `final export` is called.
