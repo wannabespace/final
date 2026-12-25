@@ -94,6 +94,9 @@ priv struct Client {
     /// when it opens it (`open`); the chats it has opened, whose records it is sent as they come.
     lazy: bool = false,
     opened: Vec<str> = [],
+    /// Set by `pages`: a window that opens a long chat on its last turns (`earlier`, how many
+    /// are before them) and asks for those before as it scrolls up to them (`page`).
+    pages: bool = false,
     inbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     outbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     gone: bool = false,
@@ -637,8 +640,12 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         s.news(k)
     } else if f[0] == "lazy" {
         s.clients[k].lazy = true
+    } else if f[0] == "pages" {
+        s.clients[k].pages = true
     } else if f[0] == "open" && f.len() == 2 {
         s.open(k, f[1])
+    } else if f[0] == "page" && f.len() > 1 {
+        s.page(k, decode_all(fields(line, 2)[1]))
     } else if f[0] == "find" && f.len() == 2 {
         let parts = decode_all(f[1])
         if parts.is_empty() { return }
@@ -684,11 +691,56 @@ pub fn Server.open(mut s: Server, k: u64, id: str) needs { std.sys.Env, std.sys.
     let c = s.index(id) ?? return
     s.clients[k].outbox.push_str("$id\t${record("open", "")}\n")
     if s.chats[c].cwd != s.clients[k].cwd { s.clients[k].outbox.push_str("$id\t${record("place", s.chats[c].cwd)}\n") }
-    s.send_log(k, c)
+    if s.clients[k].pages {
+        // Its last turns, then the chat as a whole (its meter, its states), which keeps them.
+        let recs = s.records_of(c)
+        let starts = turn_starts(recs)
+        let from = if starts.len() > TAIL_TURNS { starts[starts.len() - TAIL_TURNS] } else { 0 }
+        for i in from..recs.len() { s.clients[k].outbox.push_str("$id\t${recs[i]}\n") }
+        if from > 0 {
+            s.clients[k].outbox.push_str("$id\t${record("earlier", "${starts.len() - TAIL_TURNS}")}\n")
+            s.clients[k].outbox.push_str("$id\t${list_record(s.chats[c])}\n")
+        }
+    } else { s.send_log(k, c) }
     if s.chats[c].active > 0 { s.clients[k].outbox.push_str("$id\tat\t${s.chats[c].active}\n") }
     s.clients[k].outbox.push_str(title_line(s.chats[c]))
     s.clients[k].outbox.push_str("$id\t${record("shown", "")}\n")
 }
+
+/// The turns a window asks for (`page`, its parts the chat, the turn it holds from, and `all`
+/// for every turn before it): a page of those before, or all, as `before` lines between `page`
+/// and `paged` (how many turns are still before them).
+pub fn Server.page(mut s: Server, k: u64, parts: Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+    if parts.len() < 2 { return }
+    let id = parts[0].clone()
+    let c = s.index(id) ?? return
+    let held = parts[1].parse_u64() ?? return
+    let recs = s.records_of(c)
+    let starts = turn_starts(recs)
+    let to = std.num.min(held, starts.len())
+    let first = if parts.len() > 2 && parts[2] == "all" { 0 } else if to > PAGE_TURNS { to - PAGE_TURNS } else { 0 }
+    // Turn 0 takes whatever came before the first message too.
+    let from = if first == 0 { 0 } else { starts[first] }
+    let end = if to < starts.len() { starts[to] } else { recs.len() }
+    s.clients[k].outbox.push_str("$id\t${record("page", "")}\n")
+    for i in from..end { s.clients[k].outbox.push_str("$id\tbefore\t${recs[i]}\n") }
+    s.clients[k].outbox.push_str("$id\t${record("paged", "$first")}\n")
+}
+
+/// Chat `c`'s records as its log keeps them (the `cwd` line not among them).
+priv fn Server.records_of(s: Server, c: u64) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    if s.chats[c].whole { return s.logs[c].clone() }
+    let lines = text_of(log_path(s.chats[c].id)).lines()
+    [lines[i].clone() for i in 1..lines.len() if !lines[i].is_empty()]
+}
+
+/// Where each turn starts among a chat's records: at each message the person sent.
+pub fn turn_starts(recs: [str]) -> Vec<u64> { [i for i in 0..recs.len() if recs[i].starts_with("user\t")] }
+
+/// How many turns a window that pages is sent of a chat as it opens, and of those before as it
+/// scrolls up to them.
+pub const TAIL_TURNS: u64 = 30
+pub const PAGE_TURNS: u64 = 30
 
 /// The `found` record's parts for what the chat list's search typed in a window on `cwd`: the
 /// text, then each of its chats whose title, messages or replies hold it. A folded chat's file is

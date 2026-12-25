@@ -36,6 +36,16 @@ pub struct App {
     /// Whether the next frame lays the current transcript out on its end, in the same pass that
     /// first draws it (`sync_views`), rather than a frame later.
     land_end: bool = false,
+    /// The chat whose earlier turns were asked for (`page`), "" while none are, and them as they
+    /// come (`before` lines); whether all of them were, to show its top; and how much taller they
+    /// made the transcript above its viewport, for the next frame to hold what it shows.
+    paging: str = "",
+    page_in: Chat = Chat { id: "", cwd: "" },
+    to_top: bool = false,
+    prepended: f32 = 0.0,
+    /// Turns were put before those of the current chat since the last frame was drawn: what
+    /// that frame drew is under other indices now (`keep_turns` passes it over).
+    shifted: bool = false,
     /// How far each wide code block or table is scrolled sideways.
     pans: Pans = Pans {},
     threads: Scrolled = Scrolled {},
@@ -632,6 +642,49 @@ pub fn App.select(mut s: App, ix: u64) {
     s.current = ix
 }
 
+/// A record's first part as a number (0 when it is none).
+priv fn first_number(text: str) -> u64 {
+    let p = decode_all(text)
+    if p.is_empty() { 0 } else { p[0].parse_u64() ?? 0 }
+}
+
+/// How near its top, in points, a transcript scrolled up asks for the turns before it.
+pub const PAGE_AHEAD: f32 = 2000.0
+
+/// Puts the earlier turns gathered (`page_in`) before those chat `i` holds; `first` of its
+/// turns are still before them. Scrolled up, the transcript is held where it was: its offset
+/// grows by what they add above it as `transcript` reckons them (each turn not drawn yet at the
+/// stand-in height), applied with the frame that lays them out (`sync_views`).
+pub fn App.prepend(mut s: App, i: u64, first: u64) {
+    let pre = std.mem.take(mut s.page_in.items)
+    s.chats[i].earlier = first
+    s.paging = ""
+    let k = pre.len()
+    if k == 0 { return }
+    let id = s.chats[i].id.clone()
+    let before = turns(s.chats[i]).len()
+    let items = pre
+    for it in s.chats[i].items { items.push(it.clone()) }
+    s.chats[i].items = items
+    // Messages it already held are counted again with those before them, for the echo awaited.
+    let users: u64 = 0
+    for j in 0..k { if s.chats[i].items[j].kind == Kind.User { users += 1 } }
+    for u in 0..s.unsure.len() { if s.unsure[u].chat == id { s.unsure[u].had += users } }
+    let z = s.sizes_of(id)
+    let guess = z.stand_in(TURN_GUESS)
+    z.shift(k)
+    s.keep_sizes(z)
+    if i != s.current { return }
+    s.shifted = true
+    s.sel.clear()
+    if s.to_top {
+        s.to_top = false
+        s.transcript = Scrolled { follow: false, to: .Some(0.0) }
+        return
+    }
+    if !s.transcript.follow { s.prepended += (turns(s.chats[i]).len() - before).to_f32() * (guess + TURN_GAP) }
+}
+
 /// Notes where the current chat is left: scrolled up, its offset; on its end, nothing.
 pub fn App.leave(mut s: App) {
     let id = s.chats[s.current].id.clone()
@@ -710,10 +763,16 @@ pub fn App.ask(mut s: App) {
         s.asked_open = s.chats[c].id.clone()
         s.outbox.push("open\t${s.chats[c].id}\n")
     }
+    // Turns before those it holds, as it nears them (or all, for its top).
+    let ch = s.chats[c]
+    if ch.whole && ch.earlier > 0 && s.paging.is_empty() && (s.to_top || (!s.transcript.follow && s.transcript.w != 0.0 && s.transcript.y < PAGE_AHEAD)) {
+        s.paging = ch.id.clone()
+        s.outbox.push("${records("page", if s.to_top { [ch.id.clone(), "${ch.earlier}", "all"] } else { [ch.id.clone(), "${ch.earlier}"] })}\n")
+    }
     let find = s.search.trim()
     if find != s.asked_find {
         s.asked_find = find.clone()
-        if !find.is_empty() && s.chats.any(|ch| !ch.whole) { s.outbox.push("${record("find", find)}\n") }
+        if !find.is_empty() && s.chats.any(|ch| !ch.whole || ch.earlier > 0) { s.outbox.push("${record("find", find)}\n") }
     }
 }
 
@@ -1163,6 +1222,33 @@ pub fn App.receive(mut s: App, line: str) {
                 s.chats[i].size = size
                 s.chats[i].asked = asked
                 s.opening = f[0].clone()
+                return
+            }
+            // A window that pages: how many turns are before those sent, then the chat as a
+            // whole, which keeps them.
+            if f[1].starts_with("earlier\t") {
+                s.chats[i].earlier = first_number(f[1][8..f[1].len()])
+                return
+            }
+            if f[1].starts_with("list\t") && s.opening == f[0] {
+                let items = std.mem.take(mut s.chats[i].items)
+                let queue = std.mem.take(mut s.chats[i].queue)
+                s.chats[i].apply_record(f[1])
+                s.chats[i].items = items
+                s.chats[i].queue = queue
+                return
+            }
+            // Earlier turns asked for: gathered apart, then put before those it holds.
+            if f[1].starts_with("page\t") {
+                s.page_in = Chat.new(f[0], s.chats[i].cwd)
+                return
+            }
+            if f[1].starts_with("before\t") {
+                s.page_in.apply_record(f[1][7..f[1].len()])
+                return
+            }
+            if f[1].starts_with("paged\t") {
+                s.prepend(i, first_number(f[1][6..f[1].len()]))
                 return
             }
             if f[1].starts_with("shown\t") {
