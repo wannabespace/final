@@ -425,6 +425,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var size = 0
     public var ends = ""
     public var endedAs = ""
+    /// The question its last turn ended asking the person, or "" (`Chat.question`, read by the
+    /// server as the turn ends; a `list` record's part past `listFields`, none from an older one).
+    public var asksAs = ""
 
     public init(id: String, cwd: String) { self.id = id; self.cwd = cwd }
 
@@ -471,6 +474,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         m.cost = Double(p[24]) ?? 0
         m.priced = p[25] == "yes"
         meter = m
+        asksAs = p.count > listFields ? p[listFields] : ""
         items = []
         queue = []
         whole = false
@@ -581,6 +585,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "stop": stopping = true; return
         case "stopped":
             push(Item(kind: .notice, text: "Stopped"))
+            asksAs = ""
             halt()
             return
         case "took": take(Int(f[1]) ?? 1); return
@@ -628,10 +633,10 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "wake":
             // A turn the server started for a bot: chats it started ended.
             push(Item(kind: .wake, text: first))
-            busy = true; waiting = true; echo = true; woke = ""
+            busy = true; waiting = true; echo = true; woke = ""; asksAs = ""
         case "user":
             push(Item(kind: .user, text: first, images: Array(parts.dropFirst())))
-            busy = true; waiting = true; echo = true; woke = ""
+            busy = true; waiting = true; echo = true; woke = ""; asksAs = ""
         case "queued":
             queue.append(Item(kind: .user, text: first, images: Array(parts.dropFirst())))
             busy = true
@@ -642,6 +647,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
 
     public mutating func fail(_ title: String, _ detail: String) {
         push(Item(kind: .error, text: title, detail: detail))
+        asksAs = ""
         halt()
     }
 
@@ -736,6 +742,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             } else if worked {
                 push(Item(kind: .notice, text: "Worked for \(duration(ms))"))
             }
+            asksAs = endsAsking()
             busy = !queue.isEmpty
             waiting = false; stopping = false; worked = false; echo = false
         case .lost: session = ""

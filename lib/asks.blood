@@ -1,0 +1,332 @@
+namespace final
+
+// Whether a reply ends by asking the person something, read from its Markdown text alone. It is
+// read conservatively: only how the reply ends counts, and only a question plainly put to the
+// person. A question in the middle, one in a heading, a quote or a code block, a reply that ends
+// with code, a polite closer ("Let me know if…", "Anything else?") are not.
+
+/// The question `text` ends asking (its last sentence, plain, cut at `QUESTION_MAX`), or "".
+pub fn question_of(text: str) -> str {
+    let blocks = asks_blocks(ending(text))
+    if blocks.is_empty() { return "" }
+    let last = blocks[blocks.len() - 1]
+    // A short list of choices under the question, in its block or the one before.
+    if list_items(last).len() >= 2 {
+        let lines = last.lines()
+        let lead = if !list_item(lines[0]) { lines[0].clone() } else if blocks.len() >= 2 { blocks[blocks.len() - 2].clone() } else { "" }
+        if choices(last).is_empty() { return "" }
+        return asked(lead)
+    }
+    asked(last)
+}
+
+/// The choices the reply offers with its question: a numbered or bulleted list of two to
+/// `CHOICES_MAX` short ones right before or after it, or "…: A or B?" with two short alternatives;
+/// each as the person would answer it (its words without Markdown).
+pub fn choices_of(text: str) -> Vec<str> {
+    if question_of(text).is_empty() { return [] }
+    let blocks = asks_blocks(ending(text))
+    let last = blocks[blocks.len() - 1]
+    let after = choices(last)
+    if !after.is_empty() { return after }
+    if blocks.len() >= 2 {
+        let before = choices(blocks[blocks.len() - 2])
+        if !before.is_empty() && last.lines().len() <= 2 { return before }
+    }
+    either(question_of(text))
+}
+
+/// One of several questions a reply ends asking (`questions_of`): its words as the reply puts them
+/// (its whole lead, plain), the question itself (its last sentence) and its choices.
+@derive(Eq, Show)
+pub struct Asked {
+    lead: str,
+    question: str,
+    choices: Vec<str>,
+}
+
+/// The questions `text` ends asking when it asks several, each with its own choices: blocks at its
+/// very end, each a question with a list of two to `CHOICES_MAX` short ones under it ("Which
+/// database?" then its list), or a numbered list whose items are questions with their choices
+/// indented under each; in order. None for one question, or for anything else at the end (a
+/// closer, a question with no choices between them): what is not plain is no stepper.
+pub fn questions_of(text: str) -> Vec<Asked> {
+    let blocks = asks_blocks(ending(text))
+    let back: Vec<Asked> = []
+    let k = blocks.len()
+    while k > 0 {
+        let b = blocks[k - 1]
+        let nested = nested_questions(b)
+        if !nested.is_empty() {
+            for i in 0..nested.len() { back.push(nested[nested.len() - 1 - i].clone()) }
+            k -= 1
+            continue
+        }
+        let cs = choices(b)
+        if cs.is_empty() { break }
+        let first = b.lines()[0].clone()
+        let lead = if !list_item(first) { first } else if k >= 2 { blocks[k - 2].clone() } else { break }
+        let q = asked(lead)
+        if q.is_empty() { break }
+        back.push(Asked { lead: unmark(lead.replace("\n", " ")), question: q, choices: cs })
+        k -= if list_item(b.lines()[0]) { 2 } else { 1 }
+    }
+    if back.len() < 2 { return [] }
+    let out: Vec<Asked> = []
+    for i in 0..back.len() { out.push(back[back.len() - 1 - i].clone()) }
+    out
+}
+
+/// A numbered list whose items are questions, each with its choices indented under it, as
+/// `questions_of` reads one; none when any line of block `b` is something else.
+priv fn nested_questions(b: str) -> Vec<Asked> {
+    let out: Vec<Asked> = []
+    let lead = ""
+    let cs: Vec<str> = []
+    for l in b.lines() {
+        let indented = l.starts_with(" ") || l.starts_with("\t")
+        if !list_item(l) { return [] }
+        if !indented {
+            if !lead.is_empty() { if !keep(mut out, lead, cs) { return [] } }
+            if item_text(l.trim()) == l.trim() || !digits_first(l) { return [] }
+            lead = item_text(l.trim())
+            cs = []
+        } else {
+            if lead.is_empty() { return [] }
+            cs.push(unmark(item_text(l.trim())).trim().clone())
+        }
+    }
+    if lead.is_empty() || !keep(mut out, lead, cs) { return [] }
+    out
+}
+
+/// Adds the question `lead` asks with choices `cs` to `out`; false when it is not one.
+priv fn keep(mut out: Vec<Asked>, lead: str, cs: Vec<str>) -> bool {
+    let q = asked(lead)
+    if q.is_empty() || cs.len() < 2 || cs.len() > CHOICES_MAX { return false }
+    for c in cs { if c.is_empty() || c.len() > CHOICE_MAX { return false } }
+    out.push(Asked { lead: unmark(lead), question: q, choices: cs.clone() })
+    true
+}
+
+/// Whether line `l` starts with a number, as a numbered item does.
+priv fn digits_first(l: str) -> bool { l.len() > 0 && l.byte(0) >= '0' && l.byte(0) <= '9' }
+
+/// The person's one message answering several questions: a line each, in order, the question
+/// (without its question mark) and the choice picked.
+pub fn answers_text(qs: Vec<Asked>, picks: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for i in 0..qs.len() {
+        let q = strip_end(qs[i].question, ["?", "？", "؟", " "])
+        out.push("${i + 1}. $q: ${if i < picks.len() { picks[i].clone() } else { "" }}")
+    }
+    std.text.join(out, "\n")
+}
+
+/// The picks a message of the person's (`answers_text`) made of questions `qs`, as the choice
+/// each line names; none unless every line is one of them.
+pub fn picks_of(qs: Vec<Asked>, said: str) -> Vec<u64> {
+    let lines = said.trim().lines()
+    if lines.len() != qs.len() { return [] }
+    let out: Vec<u64> = []
+    for i in 0..qs.len() {
+        let l = lines[i].trim()
+        let n = qs[i].choices.find_index(|c| l.ends_with(": $c")) ?? return []
+        out.push(n)
+    }
+    out
+}
+
+/// The end of `text` that is read: its last `ENDING_MAX` bytes, from a line's start.
+priv fn ending(text: str) -> str {
+    if text.len() <= ENDING_MAX { return text.clone() }
+    let from = cut_at(text, text.len() - ENDING_MAX)
+    let nl = text[from..text.len()].find("\n") ?? 0
+    text[from + nl..text.len()].clone()
+}
+
+/// How much of a reply's end is read.
+const ENDING_MAX: u64 = 4000
+
+/// The longest question kept, and the most choices offered.
+pub const QUESTION_MAX: u64 = 160
+pub const CHOICES_MAX: u64 = 6
+
+/// The longest a choice may be to be one.
+const CHOICE_MAX: u64 = 90
+
+/// The reply's blocks, blank lines apart, trimmed; none when it ends in a code block.
+priv fn asks_blocks(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let fenced = false
+    let last_fenced = false
+    for raw in text.lines() {
+        let line = raw.trim_end()
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            fenced = !fenced
+            last_fenced = true
+            if !cur.trim().is_empty() { out.push(cur.trim().clone()) }
+            cur = ""
+            continue
+        }
+        if fenced { continue }
+        if line.trim().is_empty() {
+            if !cur.trim().is_empty() { out.push(cur.trim().clone()) }
+            cur = ""
+            continue
+        }
+        last_fenced = false
+        cur = if cur.is_empty() { line.clone() } else { "$cur\n$line" }
+    }
+    if !cur.trim().is_empty() { out.push(cur.trim().clone()) }
+    if fenced || last_fenced { return [] }
+    out
+}
+
+/// The question block `b` ends with: its last sentence when it ends in a question mark, in a
+/// paragraph (not a heading, a quote, a table or a list), and is not a polite closer.
+priv fn asked(b: str) -> str {
+    let t = b.trim()
+    if t.is_empty() || t.starts_with("#") || t.starts_with(">") || t.starts_with("|") || list_item(t.lines()[t.lines().len() - 1]) { return "" }
+    let line = t.lines()[t.lines().len() - 1].clone()
+    // A question mark inside code is the code's.
+    if strip_end(line, [")", "\"", "'", "”", "»", "*", "_", " "]).ends_with("`") { return "" }
+    let plain = unmark(line)
+    let end = strip_end(plain, [")", "\"", "'", "”", "»", "*", "_", " "])
+    if !(end.ends_with("?") || end.ends_with("？") || end.ends_with("؟")) { return "" }
+    // An address's query is not a question.
+    let words = end.split(" ")
+    if words[words.len() - 1].contains("://") { return "" }
+    let q = last_sentence(end)
+    if closer(q) { return "" }
+    if q.len() > QUESTION_MAX { "${q[0..cut_at(q, QUESTION_MAX - 1)]}…" } else { q }
+}
+
+/// The last sentence of `t`, which ends in a question mark.
+priv fn last_sentence(t: str) -> str {
+    let body = t[0..t.len() - (if t.ends_with("?") { 1u64 } else if t.ends_with("؟") { 2u64 } else { 3u64 })]
+    let at: u64 = 0
+    for sep in [". ", "! ", "? ", "。", "！", "？"] {
+        let k = body.rfind(sep) ?? continue
+        if k + sep.len() > at && k + sep.len() < body.len() { at = k + sep.len() }
+    }
+    t[at..t.len()].trim().clone()
+}
+
+/// Whether question `q` only offers more, as a reply's closer does.
+priv fn closer(q: str) -> bool {
+    let l = q.lower()
+    for p in ["let me know", "feel free", "anything else", "any other questions", "any questions", "what else can i", "how else can i", "something else i can", "need anything else", "hope this helps", "make sense?", "does that help", "does this help", "sound good?", "sounds good?", "happy to help"] {
+        if l.contains(p) { return true }
+    }
+    false
+}
+
+/// The choices block `b` lists: two to `CHOICES_MAX` items, each short, after a line that is
+/// not one (the question) or alone.
+priv fn choices(b: str) -> Vec<str> {
+    let items = list_items(b)
+    if items.len() < 2 || items.len() > CHOICES_MAX { return [] }
+    let out: Vec<str> = []
+    for it in items {
+        if it.is_empty() || it.len() > CHOICE_MAX { return [] }
+        out.push(it.clone())
+    }
+    out
+}
+
+/// The items of the list block `b` is, plain, or none when a line of it after its lead is not one.
+priv fn list_items(b: str) -> Vec<str> {
+    let lines = b.lines()
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        let l = lines[i].trim()
+        if list_item(l) { out.push(unmark(item_text(l)).trim().clone()) }
+        else if i > 0 { return [] }
+    }
+    out
+}
+
+/// Whether line `l` is a list item: "- ", "* ", "+ ", "1. ", "1) ", "a) ", "A. ".
+priv fn list_item(l: str) -> bool { item_text(l.trim()) != l.trim() }
+
+/// Line `l`'s text after its list marker, or `l` when it has none.
+priv fn item_text(l: str) -> str {
+    for m in ["- [ ] ", "- ", "* ", "+ ", "• "] { if l.starts_with(m) { return l[m.len()..l.len()].clone() } }
+    let k: u64 = 0
+    let b = std.bytes.of_str(l)
+    while k < b.len() && k < 3 && b[k] >= '0' && b[k] <= '9' { k += 1 }
+    if k == 0 && b.len() > 2 && ((b[0] >= 'a' && b[0] <= 'h') || (b[0] >= 'A' && b[0] <= 'H')) { k = 1 }
+    if k > 0 && k + 1 < b.len() && (b[k] == '.' || b[k] == ')') && b[k + 1] == ' ' { return l[k + 2..l.len()].clone() }
+    l.clone()
+}
+
+/// "…: A or B?", "…, A or B?", "… — A or B?", each a few words, or "A, or B?", each a short
+/// clause: the two alternatives; else none.
+priv fn either(q: str) -> Vec<str> {
+    let body = strip_end(q, ["?", "？", " "])
+    let k = body.find(", or ") ?? body.len()
+    if k < body.len() {
+        let a = body[0..k].clone()
+        let b = body[k + 5..body.len()].clone()
+        if a.split(" ").len() <= 6 && b.split(" ").len() <= 6 && !b.contains(" or ") { return [upper_first(a), upper_first(b)] }
+        return []
+    }
+    let at: u64 = 0
+    let lead = false
+    for sep in [": ", ", ", " — ", " - "] {
+        let k = body.rfind(sep) ?? continue
+        if k + sep.len() > at {
+            at = k + sep.len()
+            lead = true
+        }
+    }
+    if !lead { return [] }
+    let rest = body[at..body.len()].clone()
+    let parts = rest.split(" or ")
+    if parts.len() != 2 { return [] }
+    let a = if parts[0].trim().starts_with("(") { parts[0].trim()[1..parts[0].trim().len()].clone() } else { parts[0].trim().clone() }
+    let b = strip_end(parts[1].trim(), [")"])
+    if a.is_empty() || b.is_empty() || a.split(" ").len() > 4 || b.split(" ").len() > 4 { return [] }
+    [upper_first(a), upper_first(b)]
+}
+
+/// `s` with its first letter in capitals, as a reply's words would start.
+priv fn upper_first(s: str) -> str {
+    if s.is_empty() { return "" }
+    let b = std.bytes.of_str(s)
+    if b[0] >= 'a' && b[0] <= 'z' { return "${s[0..1].upper()}${s[1..s.len()]}" }
+    s.clone()
+}
+
+/// `s` without Markdown's inline marks: strong, emphasis, code, links' brackets.
+priv fn unmark(s: str) -> str {
+    let out = s.replace("**", "").replace("__", "").replace("`", "")
+    // A link reads as its words.
+    loop {
+        let k = out.find("](") ?? break
+        let open = out[0..k].rfind("[") ?? break
+        let close = out[k..out.len()].find(")") ?? break
+        out = "${out[0..open]}${out[open + 1..k]}${out[k + close + 1..out.len()]}"
+    }
+    out.trim().clone()
+}
+
+/// Where to cut `s` at most `n` bytes in, at a character's start.
+priv fn cut_at(s: str, n: u64) -> u64 {
+    let k = std.num.min(n, s.len())
+    let b = std.bytes.of_str(s)
+    while k > 0 && k < b.len() && (b[k] & 0xC0) == 0x80 { k -= 1 }
+    k
+}
+
+/// `s` without any of `ends` at its end, however many.
+priv fn strip_end(s: str, ends: Vec<str>) -> str {
+    let out = s.clone()
+    loop {
+        let e = ends.find(|e| out.ends_with(e)) ?? break
+        out = out[0..out.len() - e.len()].clone()
+    }
+    out
+}

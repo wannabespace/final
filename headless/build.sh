@@ -24,7 +24,7 @@ cp "$root"/headless/*.blood "$root"/headless/vision.c "$tree"
 for f in "$root"/server/*.blood; do
     case $f in *_tests.blood) ;; *) cp "$f" "$tree" ;; esac
 done
-cp "$root/lib/editor.blood" "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/term.blood" "$tree/lib"
+cp "$root/lib/editor.blood" "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$tree/lib"
 if ! command -v ld.lld >/dev/null; then
     lld=$(find "$HOME/.rustup/toolchains" -path '*gcc-ld/ld.lld' 2>/dev/null | head -1)
     [ -n "$lld" ] || { echo "headless/build.sh: no ld.lld (brew install lld)" >&2; exit 1; }

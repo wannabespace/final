@@ -54,7 +54,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `verb` | `focus`, `close`, `open`, `frame`, `move`, `width`, `height`, `other` |
 | `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev` |
 | `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open` |
-| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `project`, `row`, `tidy`, `tidy_row`, `storage`, `sidebar`, `tab`, `strip`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `other` |
+| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `project`, `row`, `tidy`, `tidy_row`, `storage`, `sidebar`, `tab`, `strip`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `other` |
 | `press` | `copy`, `quote`, `cut`, `paste`, `select_all`, `other` |
 | `path_act` | `open`, `reveal`, `open_with`, `copy_path` |
 
@@ -98,7 +98,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 |---|---|---|
 | `message_send` | A message is sent (Enter, ⌘Enter). | first: bool, queued: bool, interrupt: bool, images: u64, pastes: u64, the chat props |
 | `turn_start` | A turn is seen to start live (a message, a bot woken by what it started). | wake: bool, the chat props |
-| `turn_end` | A turn is seen to end live: how it ended and what it took. | outcome: enum, failure: enum, tokens: u64, input_tokens: u64, output_tokens: u64, cached_tokens: u64, cost_usd: f64, context_tokens: u64, context_window: u64, duration_ms: u64, tools: u64, the chat props |
+| `turn_end` | A turn is seen to end live: how it ended and what it took. | outcome: enum, failure: enum, tokens: u64, input_tokens: u64, output_tokens: u64, cached_tokens: u64, cost_usd: f64, context_tokens: u64, context_window: u64, duration_ms: u64, tools: u64, asks: bool (it ended asking the person something), the chat props |
 | `turn_stop` | Stop is asked of a working chat. | the chat props |
 | `turn_retry` | Retry after a failed turn. | the chat props |
 | `chat_continue` | Continue in a New Chat. | the chat props |
@@ -136,6 +136,15 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `file_open` | A file named in the transcript is opened. | — |
 | `link_open` | A link is opened. | — |
 | `job_kill` | A command left running is stopped. | — |
+| `diagram_source` | A diagram in a reply shows its source, or its drawing again. | open: bool (the source shown) |
+| `diagram_open` | A diagram in a reply opens large in the image viewer (its click, its button, its menu). | — |
+| `path_open` | A path in the transcript is clicked: opened as Finder would, or shown in Finder with ⌘. | far: bool |
+| `answers_show` | The question the chat waits on offers choices: its reply's list items, or two buttons, are live. | count: u64 |
+| `answer_pick` | One of them is sent as the person's answer (a click, Enter on it, ⌃ and its number, its menu), or kept for one of several questions; never its words. | index: u64 (from 0), count: u64, question: u64 (which of several, from 0) |
+| `answer_back` | Back to the question before, of a reply that asks several. | question: u64 |
+| `answers_done` | The last of several questions is answered: their picks go as one message. | count: u64 |
+| `answers_leave` | Escape returns a reply that asks several questions to its text, before they were all answered. | count: u64, question: u64 |
+| `answer_type` | The person sends an answer of their own while the choices were live. | count: u64, the chat props |
 | `archived_toggle` | Archived chats are shown or hidden. | open: bool |
 | `chats_toggle` | The Chats section opens or closes. | open: bool |
 | `arrange_toggle` | The chat list's arrangement opens or closes. | open: bool |

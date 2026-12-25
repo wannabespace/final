@@ -14,7 +14,7 @@ pub fn usage_of(a: App, msg: Msg) -> Vec<usage.Event> {
     match msg {
         // Typing, and moving a highlight: never an event (`usage_exempt`).
         Msg.Draft { .. } | Msg.Edit { .. } | Msg.BotName { .. } | Msg.BotNotes { .. } | Msg.NoteEdit { .. } | Msg.RenameText { .. }
-            | Msg.TreeName { .. } | Msg.FindPlace { .. } | Msg.FindModel { .. } | Msg.TypePlace { .. } | Msg.PhoneTyped { .. } | Msg.Press { .. } | Msg.Pan { .. }
+            | Msg.TreeName { .. } | Msg.FindPlace { .. } | Msg.FindModel { .. } | Msg.TypePlace { .. } | Msg.PhoneTyped { .. } | Msg.Press { .. }
             | Msg.PanStrip { .. } | Msg.MenuStep { .. } | Msg.ModelStep { .. } | Msg.ModelLevel { .. } | Msg.MentionStep { .. }
             | Msg.Focus { .. } | Msg.FocusRename | Msg.FocusPlace | Msg.SeamRest | Msg.SeamLit | Msg.Switched { .. } | Msg.ViewerFocus => [],
         // What these send records itself (`usage_exempt`).
@@ -129,7 +129,19 @@ pub fn usage_of(a: App, msg: Msg) -> Vec<usage.Event> {
         Msg.Retry => used(usage.Name.TurnRetry, a.chat_props(c)),
         Msg.Reload => [usage.event(usage.Name.Reload)],
         Msg.StoreSeen => [usage.event(usage.Name.StoreNoteSeen)],
-        Msg.Url { .. } => [usage.event(usage.Name.LinkOpen)],
+        Msg.Url { href } => if diagram_from(href) is .Some(_) { [usage.event(usage.Name.DiagramOpen)] }
+            else if href.starts_with("http://") || href.starts_with("https://") || href.starts_with("mailto:") { [usage.event(usage.Name.LinkOpen)] }
+            else if a.path_target(href, s.cwd) is .Some((_, _, _, far)) { used(usage.Name.PathOpen, usage.Props { far: .Some(far) }) } else { [] },
+        Msg.Pan { key, .. } => if diagram_key(key) { used(usage.Name.DiagramSource, usage.Props { open: .Some(a.pans.at(key) <= 0.5) }) } else { [] },
+        Msg.Answer { text } => {
+            let n = a.answers(c)
+            let several = !a.asked.is_empty()
+            let out = used(usage.Name.AnswerPick, usage.Props { index: .Some(n.find_index(|x| x == text) ?? n.len()), count: .Some(n.len()), question: if several { .Some(a.step) } else { .None } })
+            if several && a.step + 1 == a.asked.len() && !n.is_empty() { for e in used(usage.Name.AnswersDone, usage.Props { count: .Some(a.asked.len()) }) { out.push(e.clone()) } }
+            out
+        }
+        Msg.AnswerBack => used(usage.Name.AnswerBack, usage.Props { question: .Some(a.step) }),
+        Msg.LeaveSteps => used(usage.Name.AnswersLeave, usage.Props { count: .Some(a.asked.len()), question: .Some(a.step) }),
         Msg.Quote { .. } => [usage.event(usage.Name.Quote)],
         Msg.Continue => used(usage.Name.ChatContinue, a.chat_props(c)),
         Msg.Fresh => used(usage.Name.BotFresh, a.chat_props(c)),
@@ -152,12 +164,14 @@ pub fn usage_of(a: App, msg: Msg) -> Vec<usage.Event> {
 }
 
 /// Messages that record nothing themselves, and why: typing and the text of fields (never sent),
-/// a highlight moving through a list, a scroll or a drag as it goes (its end records), the
+/// a highlight moving through a list, a scroll or a drag as it goes (its end records; a block's
+/// sideways scroll, but not a diagram's switch to its source, which is a `Msg.Pan` too), the
 /// keyboard's focus given back, the window's own wakes; and those whose effect records (a list's
 /// Enter sends the row's message, a model taken records `model_pick` as the pick changes).
 pub fn usage_exempt(m: Msg) -> bool {
+    if m is Msg.Pan { key, .. } { return !diagram_key(key) }
     m is Msg.Draft { .. } | Msg.Edit { .. } | Msg.BotName { .. } | Msg.BotNotes { .. } | Msg.NoteEdit { .. } | Msg.RenameText { .. }
-        | Msg.TreeName { .. } | Msg.FindPlace { .. } | Msg.FindModel { .. } | Msg.TypePlace { .. } | Msg.PhoneTyped { .. } | Msg.Press { .. } | Msg.Pan { .. }
+        | Msg.TreeName { .. } | Msg.FindPlace { .. } | Msg.FindModel { .. } | Msg.TypePlace { .. } | Msg.PhoneTyped { .. } | Msg.Press { .. }
         | Msg.PanStrip { .. } | Msg.MenuStep { .. } | Msg.ModelStep { .. } | Msg.ModelLevel { .. } | Msg.MentionStep { .. }
         | Msg.Focus { .. } | Msg.FocusRename | Msg.FocusPlace | Msg.SeamRest | Msg.SeamLit | Msg.Switched { .. } | Msg.ViewerFocus
         | Msg.Viewer { act: ViewerAct.Grab { .. } } | Msg.Viewer { act: ViewerAct.Point { .. } } | Msg.Viewer { act: ViewerAct.Wheel { .. } }
@@ -170,7 +184,10 @@ priv fn App.sent_events(a: App, c: u64, interrupt: bool) -> Vec<usage.Event> {
     let s = a.chats[c]
     let p = a.chat_props(c)
     let first = s.unstarted() && !s.busy
-    let out = [usage.Event { name: usage.Name.MessageSend, props: usage.Props { first: .Some(first), queued: .Some(s.busy), interrupt: .Some(interrupt), images: .Some(s.images.len()), pastes: .Some(s.pastes.len()), ..p.clone() } }]
+    let out: Vec<usage.Event> = [usage.Event { name: usage.Name.MessageSend, props: usage.Props { first: .Some(first), queued: .Some(s.busy), interrupt: .Some(interrupt), images: .Some(s.images.len()), pastes: .Some(s.pastes.len()), ..p.clone() } }]
+    // A question's choices were there and the person wrote their own answer.
+    let offered = a.answers(c).len()
+    if offered > 0 { out.push(usage.Event { name: usage.Name.AnswerType, props: usage.Props { count: .Some(offered), ..p.clone() } }) }
     if first && !s.bot.is_empty() { out.push(usage.Event { name: usage.Name.BotCreate, props: usage.Props { folders: .Some(s.folders.len() + 1), ..p } }) }
     out
 }
@@ -314,6 +331,7 @@ priv fn App.turn_ended(mut s: App, i: u64, was: Before, rec: str, done: bool) {
         context_window: if c.meter.window > 0 { .Some(c.meter.window) } else { .None },
         duration_ms: .Some(ms),
         tools: if c.whole { .Some(tools) } else { .None },
+        asks: .Some(!failed && !stopped && !c.question().is_empty()),
         ..p
     }
     s.record(usage.Event { name: usage.Name.TurnEnd, props: e })
@@ -387,6 +405,7 @@ pub fn surface_of(t: Thing) -> usage.Surface {
         Thing.Reply { .. } => usage.Surface.Reply,
         Thing.Code { .. } => usage.Surface.Code,
         Thing.Table { .. } => usage.Surface.Table,
+        Thing.Choice { .. } => usage.Surface.Choice,
         Thing.Tool { .. } => usage.Surface.Tool,
         Thing.Run { .. } => usage.Surface.Run,
         Thing.Selection => usage.Surface.Selection,

@@ -20,6 +20,11 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.active == Date(timeIntervalSince1970: 1_700_000_000) && c.started == Date(timeIntervalSince1970: 1_690_000_000))
     #expect(c.meter.turns == 2 && c.meter.context == 5000 && c.meter.window == 200000 && c.meter.tokens == 1200 && c.meter.cached == 800)
     #expect(c.meter.priced && c.meter.cost == 0.41 && c.meter.ms == 9000)
+    // An older server's record has no question; a newer one says the one the turn ended asking.
+    #expect(c.asksAs == "")
+    var q = Chat(id: "w-4", cwd: "")
+    q.apply(record: fields(row + "\t\"Want me to open a pull request?\"", 2)[1])
+    #expect(q.asksAs == "Want me to open a pull request?")
     // Too few parts: an older or broken record changes nothing.
     var d = Chat(id: "x", cwd: "/w")
     d.apply(record: records("list", ["/w", "t"]))

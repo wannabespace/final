@@ -305,11 +305,22 @@ private func dropBlocks(_ text: String, _ n: Int, keep: String?) -> String {
 }
 
 extension Chat {
-    /// The reply the chat waits on the person for, with what it asks (server/chat.blood's
-    /// `Chat.asking`): the last turn's final reply, when the turn neither failed nor was stopped
-    /// and it asks something to pick; nil while the chat works.
+    /// The question the last turn's final reply ends asking (server/chat.blood's `Chat.asking`),
+    /// read from its items as its turn ends: none for a turn that failed or was stopped. The
+    /// server's own reading comes in each `list` record (`asksAs`), so a chat not opened has it too.
+    func endsAsking() -> String {
+        for it in items.reversed() {
+            if it.kind == .error || (it.kind == .notice && it.text.hasPrefix("Stopped")) || it.kind == .user || it.kind == .wake { return "" }
+            if it.kind == .assistant && !it.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return questionOf(it.text) }
+        }
+        return ""
+    }
+
+    /// The reply the chat waits on the person for, with what it asks to pick: the last turn's
+    /// final reply, when the chat asks (`asksAs`, the one reading of whether it does) and the
+    /// question comes with something to pick; nil while the chat works.
     public var asking: (id: Int, ask: Asking)? {
-        guard !busy, whole else { return nil }
+        guard !busy, whole, !asksAs.isEmpty else { return nil }
         for it in items.reversed() {
             if it.kind == .error || (it.kind == .notice && it.text.hasPrefix("Stopped")) || it.kind == .user || it.kind == .wake { return nil }
             if it.kind == .assistant && !it.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return askingOf(it.text).map { (it.id, $0) } }

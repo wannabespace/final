@@ -180,7 +180,7 @@ final class AppModel {
         Rung.add(id)
         let n = UNMutableNotificationContent()
         n.title = chat.title
-        let asks = chat.asking.map { _ in questionOf(chat.items.last { $0.kind == .assistant }?.text ?? "") } ?? ""
+        let asks = chat.asksAs
         n.body = asks.isEmpty ? chat.ended : asks
         n.subtitle = (asks.isEmpty ? "" : "Needs you · ") + (chat.home as NSString).lastPathComponent
         n.sound = .default

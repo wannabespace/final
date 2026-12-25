@@ -3,7 +3,7 @@ import Foundation
 @testable import FinalKit
 
 /// The Mac's own `list_line` for a chat (ties_tests.blood has the same line).
-private let macList = "x\tlist\t\"/w/r.worktrees/fix\"\t\"Fix it\"\t\"opus\"\t\"claude-opus\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1699999999000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"3\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"100\"\t\"1000\"\t\"500\"\t\"50\"\t\"3000\"\t\"0\"\t\"0\"\t\"0.25\"\t\"yes\""
+private let macList = "x\tlist\t\"/w/r.worktrees/fix\"\t\"Fix it\"\t\"opus\"\t\"claude-opus\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1699999999000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"3\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"100\"\t\"1000\"\t\"500\"\t\"50\"\t\"3000\"\t\"0\"\t\"0\"\t\"0.25\"\t\"yes\"\t\"Shall I retry?\""
 
 @Test func aListLineReadsAsTheMacsRow() {
     var c = Chat(id: "x", cwd: "")

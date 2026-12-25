@@ -134,6 +134,7 @@ import Testing
     #expect(said == "1. Which database should I use: Postgres\n2. How should users sign in: Sessions")
     #expect(picksOf(qs, said) == [1, 0])
     #expect(picksOf(qs, "Postgres").isEmpty)
+    #expect(picksOf(qs, "1. Which database should I use: MySQL\n2. How should users sign in: Sessions").isEmpty)
 }
 
 @Test func whatTheTranscriptShowsOfAQuestion() {
@@ -147,4 +148,17 @@ import Testing
     #expect(d.body == "Two things." && d.several.count == 2)
     #expect(askingOf("Should I proceed?") == nil && askingOf("Done.") == nil)
     #expect(chosenOf("Which one?\n\n1. A thing\n2. B thing", said: "B thing") == 1)
+}
+
+@Test func whetherAChatAsksIsReadAsItsTurnEndsAndFromItsRow() {
+    let reply = #"{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?\n\n1. A thing\n2. B thing"}]}}"#
+    var c = Chat(id: "a", cwd: "/w")
+    for line in [records("user", ["go"]), "claude\t" + reply, "claude\t" + #"{"type":"result","duration_ms":1000}"#] { c.apply(record: line) }
+    #expect(c.asksAs == "Which one?" && c.asking?.ask.choices == ["A thing", "B thing"])
+    c.apply(record: records("user", ["B thing"]))
+    #expect(c.asksAs == "" && c.asking == nil)
+    // A row that says the chat asks nothing is the one reading: no choices drawn from the text.
+    var d = Chat(id: "b", cwd: "/w")
+    for line in [records("user", ["go"]), "claude\t" + reply, "claude\t" + #"{"type":"result","duration_ms":1000}"#, records("stopped", [""])] { d.apply(record: line) }
+    #expect(d.asksAs == "" && d.asking == nil)
 }
