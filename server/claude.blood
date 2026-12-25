@@ -421,3 +421,80 @@ priv fn content_text(b: std.json.Cursor) -> str fails { std.json.Bad } {
     }
     std.text.join(parts, "\n")
 }
+
+/// Claude Code's line `json` as the log keeps it: without what Final never reads, the structured
+/// copy of a tool's result (`toolUseResult`: its `tool_result` block holds the result too) and the
+/// signatures of its thinking blocks, which only Claude Code's own session store needs. All else
+/// stays byte for byte; a line that is not a whole object stays whole.
+pub fn slim_line(json: str) -> str {
+    if !json.contains("\"toolUseResult\"") && !json.contains("\"tool_use_result\"") && !json.contains("\"signature\"") { return json.clone() }
+    let s = std.bytes.of_str(json)
+    let ms = json_members(s, 0)
+    if ms.is_empty() { return json.clone() }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{")
+    let n: u64 = 0
+    for m in ms {
+        if m.key == "toolUseResult" || m.key == "tool_use_result" { continue }
+        if n > 0 { b.push_str(",") }
+        n += 1
+        b.push_bytes(s[m.from..m.value])
+        if m.key == "message" { b.push_str(slim_message(s, m.value, m.to)) } else { b.push_bytes(s[m.value..m.to]) }
+    }
+    b.push_str("}")
+    b.to_str() ?? json.clone()
+}
+
+/// A log record as the log keeps it: an agent's line slimmed (`slim_line`), any other as it is.
+pub fn slim_record(rec: str) -> str {
+    if !rec.starts_with("claude\t") { return rec.clone() }
+    let line = rec[7..rec.len()].clone()
+    "claude\t${slim_line(line)}"
+}
+
+/// The message object in `s` from `from` to `to`, its thinking blocks without their signatures.
+priv fn slim_message(s: [u8], from: u64, to: u64) -> str {
+    let whole = std.text.from_utf8_lossy(s[from..to])
+    let ms = json_members(s, from)
+    if ms.is_empty() || !ms.any(|m| m.key == "content") { return whole }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{")
+    for k in 0..ms.len() {
+        if k > 0 { b.push_str(",") }
+        b.push_bytes(s[ms[k].from..ms[k].value])
+        if ms[k].key != "content" {
+            b.push_bytes(s[ms[k].value..ms[k].to])
+            continue
+        }
+        let es = json_elements(s, ms[k].value)
+        if es.is_empty() {
+            b.push_bytes(s[ms[k].value..ms[k].to])
+            continue
+        }
+        b.push_str("[")
+        for j in 0..es.len() {
+            if j > 0 { b.push_str(",") }
+            b.push_str(unsigned(s, es[j].0, es[j].1))
+        }
+        b.push_str("]")
+    }
+    b.push_str("}")
+    b.to_str() ?? whole
+}
+
+/// The content block in `s` from `from` to `to`: a thinking block without its signature,
+/// any other as it is.
+priv fn unsigned(s: [u8], from: u64, to: u64) -> str {
+    let whole = std.text.from_utf8_lossy(s[from..to])
+    let ms = json_members(s, from)
+    if !ms.any(|m| m.key == "type" && std.text.from_utf8_lossy(s[m.value..m.to]) == "\"thinking\"") { return whole }
+    let kept = ms.filter(|m| m.key != "signature")
+    let b = std.bytes.Bytes.new()
+    b.push_str("{")
+    for k in 0..kept.len() {
+        if k > 0 { b.push_str(",") }
+        b.push_bytes(s[kept[k].from..kept[k].to])
+    }
+    b.push_str("}")
+    b.to_str() ?? whole
+}
