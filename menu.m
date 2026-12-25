@@ -496,6 +496,146 @@ void final_menu_post_key(int32_t shift) {
     }
 }
 
+// Paths a reply names, opened as macOS would: a file in its default app, a folder in Finder.
+
+static NSString *utf8_string(const uint8_t *s, uint64_t len) {
+    return [[NSString alloc] initWithBytes:s length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+}
+
+// The URL that opens `path` at a line in the app `app` (its bundle at that URL), for the
+// editors whose own URL scheme takes one, and only when that scheme is theirs on this Mac; nil
+// for any other app.
+static NSURL *line_url(NSURL *app, NSString *path, int32_t line, int32_t col) {
+    NSString *bundle = [NSBundle bundleWithURL:app].bundleIdentifier ?: @"";
+    int32_t c = col > 0 ? col : 1;
+    NSDictionary<NSString *, NSString *> *file_schemes = @{
+        @"com.microsoft.VSCode": @"vscode", @"com.microsoft.VSCodeInsiders": @"vscode-insiders", @"com.vscodium": @"vscodium",
+        @"com.todesktop.230313mzl4w4u92": @"cursor", @"com.exafunction.windsurf": @"windsurf", @"dev.zed.Zed": @"zed",
+    };
+    NSURLComponents *u = [[NSURLComponents alloc] init];
+    NSString *scheme = file_schemes[bundle];
+    if (scheme) {
+        // vscode://file/<path>:<line>:<column>, and the same for its kin and Zed.
+        u.scheme = scheme;
+        u.host = @"file";
+        u.path = [NSString stringWithFormat:@"%@:%d:%d", path, line, c];
+    } else {
+        NSString *q = nil;
+        if ([bundle hasPrefix:@"com.sublimetext."]) q = @"subl";
+        else if ([bundle isEqualToString:@"com.macromates.TextMate"]) q = @"txmt";
+        else if ([bundle isEqualToString:@"com.barebones.bbedit"]) q = @"x-bbedit";
+        if (!q) return nil;
+        u.scheme = q;
+        u.host = @"open";
+        u.queryItems = @[
+            [NSURLQueryItem queryItemWithName:@"url" value:[NSURL fileURLWithPath:path].absoluteString],
+            [NSURLQueryItem queryItemWithName:@"line" value:[NSString stringWithFormat:@"%d", line]],
+            [NSURLQueryItem queryItemWithName:@"column" value:[NSString stringWithFormat:@"%d", c]],
+        ];
+    }
+    NSURL *url = u.URL;
+    if (!url) return nil;
+    NSURL *handler = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:url];
+    if (!handler || ![handler isEqual:app]) return nil;
+    return url;
+}
+
+static void open_file(NSString *path, int32_t line, int32_t col) {
+    NSWorkspace *ws = NSWorkspace.sharedWorkspace;
+    NSURL *file = [NSURL fileURLWithPath:path];
+    NSURL *app = [ws URLForApplicationToOpenURL:file];
+    NSURL *at = (line > 0 && app) ? line_url(app, path, line, col) : nil;
+    [ws openURL:at ?: file];
+}
+
+static void reveal_file(NSString *path) {
+    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];
+}
+
+// 1 while Command is held.
+int32_t final_menu_cmd_held(void) {
+    return (NSEvent.modifierFlags & NSEventModifierFlagCommand) ? 1 : 0;
+}
+
+// Opens the file or folder at `path` (UTF-8, `len` bytes) as Finder would, at `line` and
+// `col` in the editors that take one; with `reveal`, shows it selected in Finder instead.
+void final_menu_open_path(const uint8_t *path, uint64_t len, int32_t line, int32_t col, int32_t reveal) {
+    @autoreleasepool {
+        NSString *p = utf8_string(path, len);
+        if (!p.length) return;
+        if (reveal) reveal_file(p); else open_file(p, line, col);
+    }
+}
+
+// A path's menu, at the last right click or else at the pointer: Open, Reveal in Finder, Open
+// With and its apps, and Copy Path; for `far` (a path on another machine) Copy Path alone. What
+// is picked is done here.
+void final_menu_path_show(const uint8_t *path, uint64_t len, int32_t line, int32_t col, int32_t far) {
+    @autoreleasepool {
+        NSString *p = utf8_string(path, len);
+        if (!p.length) return;
+        NSEvent *e = g_click;
+        g_click = nil;
+        if (!g_context_target) g_context_target = [[FinalContextTarget alloc] init];
+        NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+        menu.autoenablesItems = NO;
+        NSArray<NSURL *> *apps = @[];
+        BOOL folder = NO;
+        if (!far) {
+            [NSFileManager.defaultManager fileExistsAtPath:p isDirectory:&folder];
+            NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"Open" action:@selector(pick:) keyEquivalent:@""];
+            open.tag = 1;
+            NSMenuItem *reveal = [[NSMenuItem alloc] initWithTitle:@"Reveal in Finder" action:@selector(pick:) keyEquivalent:@""];
+            reveal.tag = 2;
+            reveal.image = [NSImage imageWithSystemSymbolName:@"folder" accessibilityDescription:nil];
+            for (NSMenuItem *i in @[open, reveal]) { i.target = g_context_target; [menu addItem:i]; }
+            if (!folder) {
+                NSURL *file = [NSURL fileURLWithPath:p];
+                NSURL *main = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:file];
+                if (@available(macOS 12.0, *)) apps = [NSWorkspace.sharedWorkspace URLsForApplicationsToOpenURL:file];
+                if (apps.count) {
+                    NSMenu *with = [[NSMenu alloc] initWithTitle:@"Open With"];
+                    with.autoenablesItems = NO;
+                    for (NSUInteger k = 0; k < apps.count && k < 40; k++) {
+                        NSString *name = [NSFileManager.defaultManager displayNameAtPath:apps[k].path];
+                        if ([apps[k] isEqual:main]) name = [name stringByAppendingString:@" (default)"];
+                        NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:name action:@selector(pick:) keyEquivalent:@""];
+                        NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:apps[k].path];
+                        icon.size = NSMakeSize(16, 16);
+                        i.image = icon;
+                        i.target = g_context_target;
+                        i.tag = 100 + (NSInteger)k;
+                        [with addItem:i];
+                    }
+                    NSMenuItem *holder = [[NSMenuItem alloc] initWithTitle:@"Open With" action:nil keyEquivalent:@""];
+                    holder.submenu = with;
+                    [menu addItem:holder];
+                }
+            }
+            [menu addItem:[NSMenuItem separatorItem]];
+        }
+        NSMenuItem *copy = [[NSMenuItem alloc] initWithTitle:@"Copy Path" action:@selector(pick:) keyEquivalent:@""];
+        copy.tag = 3;
+        copy.image = [NSImage imageWithSystemSymbolName:@"doc.on.doc" accessibilityDescription:nil];
+        copy.target = g_context_target;
+        [menu addItem:copy];
+        g_picked = -1;
+        NSWindow *w = e.window ?: (NSApp.keyWindow ?: NSApp.mainWindow);
+        if (e && e.window.contentView) [NSMenu popUpContextMenu:menu withEvent:e forView:e.window.contentView];
+        else if (w.contentView) [menu popUpMenuPositioningItem:nil atLocation:[w.contentView convertPoint:w.mouseLocationOutsideOfEventStream fromView:nil] inView:w.contentView];
+        NSInteger k = g_picked;
+        if (k == 1) open_file(p, line, col);
+        else if (k == 2) reveal_file(p);
+        else if (k == 3) {
+            [NSPasteboard.generalPasteboard clearContents];
+            [NSPasteboard.generalPasteboard setString:p forType:NSPasteboardTypeString];
+        } else if (k >= 100 && (NSUInteger)(k - 100) < apps.count) {
+            [NSWorkspace.sharedWorkspace openURLs:@[[NSURL fileURLWithPath:p]] withApplicationAtURL:apps[(NSUInteger)(k - 100)]
+                configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+        }
+    }
+}
+
 static NSString *pref_key(int32_t key) { return [NSString stringWithFormat:@"final.pref.%d", key]; }
 
 float final_pref_get(int32_t key) {

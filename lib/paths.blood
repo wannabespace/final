@@ -1,0 +1,234 @@
+namespace final
+
+/// A place in text that may name a file or folder: bytes `from..to` of the text, the path as
+/// written (a `file://` URL's path with its escapes read; no line suffix), and the line and
+/// column written after it (`:12`, `:12:5`), 0 when none.
+@derive(Eq, Show)
+pub struct PathAt {
+    from: u64,
+    to: u64,
+    path: str,
+    line: u64 = 0,
+    col: u64 = 0,
+}
+
+/// What ends a word that may be a path: blanks, quotes, brackets and what prose puts around one.
+priv fn path_break(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '"' || c == '\'' || c == '`' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '<' || c == '>' || c == ',' || c == ';' || c == '|' || c == '='
+}
+
+/// What closes a sentence or a clause after a path, never part of it.
+priv fn path_tail(c: u8) -> bool { c == '.' || c == ',' || c == ':' || c == ';' || c == '!' || c == '?' || c == '*' }
+
+/// The places in `text` that may name a file or folder (`may_be_path`), in order. Whether one
+/// does is for the caller to find out: this reads only the text.
+pub fn path_spots(text: str) -> Vec<PathAt> {
+    let out: Vec<PathAt> = []
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && path_break(text.byte(i)) { i += 1 }
+        let start = i
+        while i < n && !path_break(text.byte(i)) { i += 1 }
+        if i > start {
+            if word_path(text, start, i) is .Some(p) { out.push(p) }
+        }
+    }
+    out
+}
+
+/// The path word `text[from..to]` names, if it may name one: its closing punctuation and line
+/// suffix taken off.
+priv fn word_path(text: str, at: u64, to: u64) -> Option<PathAt> {
+    let end = to
+    while end > at && path_tail(text.byte(end - 1)) { end -= 1 }
+    // Stars around it are Markdown's emphasis; before it alone, a glob's.
+    let from = at
+    while from < end && text.byte(from) == '*' { from += 1 }
+    if from > at && !text[end..to].contains("*") { return .None }
+    if end <= from { return .None }
+    let word = text[from..end].clone()
+    let (path, line, col) = split_line(word)
+    let (named, url) = if path.starts_with("file://") { (file_url_path(path), true) } else { (path.clone(), false) }
+    if !url && !may_be_path(named) { return .None }
+    if url && !named.starts_with("/") { return .None }
+    .Some(PathAt { from, to: end, path: named, line, col })
+}
+
+/// `word` without a `:line` or `:line:column` at its end, and those numbers (0 when none).
+pub fn split_line(word: str) -> (str, u64, u64) {
+    let (head, last) = digits_after_colon(word)
+    if last == 0 { return (word.clone(), 0, 0) }
+    let (head2, first) = digits_after_colon(head)
+    if first > 0 { return (head2, first, last) }
+    (head, last, 0)
+}
+
+/// `s` split before a `:<digits>` at its end, and those digits' value; (`s`, 0) without one.
+priv fn digits_after_colon(s: str) -> (str, u64) {
+    let n = s.len()
+    let k = n
+    while k > 0 && s.byte(k - 1) >= '0' && s.byte(k - 1) <= '9' { k -= 1 }
+    if k == n || k < 2 || s.byte(k - 1) != ':' || n - k > 7 { return (s.clone(), 0) }
+    let value = s[k..n].parse_u64() ?? 0
+    if value == 0 { return (s.clone(), 0) }
+    (s[0..k - 1].clone(), value)
+}
+
+/// Whether `p`, read from prose, may name a file or folder: one starting at `/`, `~/`, `./` or
+/// `../`, one with a folder in it (`src/app.py`), a name with an extension (`README.md`) or a
+/// dotfile's (`.env`).
+/// Never a URL, an address, a glob or a version number.
+pub fn may_be_path(p: str) -> bool {
+    if p.is_empty() || p.contains("://") || p.contains("//") { return false }
+    for i in 0..p.len() {
+        let c = p.byte(i)
+        if c == '*' || c == '$' || c == '\\' || c == '@' || c == '%' || c == '#' || c == '^' || c == '&' { return false }
+    }
+    if p == "/" || p == "~" || p == "~/" || p == "." || p == ".." || p == "./" || p == "../" { return false }
+    if p.starts_with("/") || p.starts_with("~/") || p.starts_with("./") || p.starts_with("../") { return true }
+    if p.starts_with("~") || p.starts_with("-") || p.starts_with(":") { return false }
+    if p.contains("/") { return true }
+    dotfile(p) || has_extension(p)
+}
+
+/// Whether `p` reads as a dotfile's name (`.env`, `.gitignore`): a dot, a letter, then
+/// letters, digits, dots, dashes and underscores.
+priv fn dotfile(p: str) -> bool {
+    if p.len() < 3 || p.byte(0) != '.' || !std.text.is_ascii_alpha(p.byte(1)) { return false }
+    for i in 1..p.len() {
+        let c = p.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+/// Whether the last part of `p` has a name and an extension that starts with a letter
+/// (`app.py`, `.env.local`; not `1.2.3` or `3.5s`).
+pub fn has_extension(p: str) -> bool {
+    let parts = p.split("/")
+    let name = parts[parts.len() - 1]
+    let dot = name.len()
+    while dot > 0 && name.byte(dot - 1) != '.' { dot -= 1 }
+    if dot < 2 || dot >= name.len() || name.len() - dot > 10 { return false }
+    let first = name.byte(dot)
+    if !std.text.is_ascii_alpha(first) { return false }
+    for i in dot..name.len() { if !std.text.is_ascii_alnum(name.byte(i)) { return false } }
+    true
+}
+
+/// Whether `p` names a place on another machine without being checked there: it starts at
+/// `/` or `~/` and has an extension or a line after it.
+pub fn sure_path(p: PathAt) -> bool {
+    (p.path.starts_with("/") || p.path.starts_with("~/")) && p.path.len() > 2 && (p.line > 0 || has_extension(p.path))
+}
+
+/// A `file://` URL's path, its percent escapes read; "" for another host's.
+pub fn file_url_path(url: str) -> str {
+    let rest = url[7..url.len()].clone()
+    let path = if rest.starts_with("localhost/") { rest[9..rest.len()].clone() } else { rest }
+    if !path.starts_with("/") { return "" }
+    unescape(path)
+}
+
+/// `s` with its `%XX` escapes read.
+priv fn unescape(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() && hex(b[i + 1]) < 16 && hex(b[i + 2]) < 16 {
+            out.push(hex(b[i + 1]) * 16 + hex(b[i + 2]))
+            i += 3
+            continue
+        }
+        out.push(b[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn hex(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+    16
+}
+
+/// `path` as an absolute one: `~/` from `home`, a relative one from `cwd`, with `.` and `..`
+/// taken away and no slash at its end.
+pub fn resolve_path(path: str, cwd: str, home: str) -> str {
+    let full = if path.starts_with("/") { path.clone() } else if path.starts_with("~/") { "${home}${path[1..path.len()]}" } else { "${cwd}/${path}" }
+    let kept: Vec<str> = []
+    for part in full.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if !kept.is_empty() { kept.truncate(kept.len() - 1) }
+            continue
+        }
+        kept.push(part.clone())
+    }
+    "/${std.text.join(kept, "/")}"
+}
+
+/// The link a path opens: a `file://` URL of absolute path `abs`, its `#` and `%` escaped,
+/// with the line and column after a `#` when there are any.
+pub fn path_href(abs: str, line: u64, col: u64) -> str {
+    let at = if line == 0 { "" } else if col == 0 { "#$line" } else { "#$line:$col" }
+    "file://${abs.replace("%", "%25").replace("#", "%23").replace(" ", "%20")}$at"
+}
+
+/// What a link opens when it is a path: a `file://` URL (as `path_href` makes or a reply
+/// writes), an absolute path, one from the home folder or a relative one, each with an optional
+/// line (`:12`, `:12:5`, `#12`, `#L12`). Its path stays as written: the caller resolves it.
+pub fn href_spot(href: str) -> Option<PathAt> {
+    let (body, line, col) = if href.starts_with("file://") {
+        let cut = href.find("#") ?? href.len()
+        let (l, c) = line_mark(href[cut..href.len()].clone())
+        (file_url_path(href[0..cut].clone()), l, c)
+    } else if href.starts_with("/") || href.starts_with("~/") || href.starts_with("./") || href.starts_with("../") {
+        let cut = href.find("#") ?? href.len()
+        let (head, l, c) = split_line(href[0..cut].clone())
+        let (l2, c2) = if l == 0 { line_mark(href[cut..href.len()].clone()) } else { (l, c) }
+        (head, l2, c2)
+    } else {
+        // A relative one, as a reply's link to a file of its folder (`[app.py](src/app.py#L4)`).
+        let cut = href.find("#") ?? href.len()
+        let (head, l, c) = split_line(href[0..cut].clone())
+        if !may_be_path(head) || head.contains(":") { return .None }
+        let (l2, c2) = if l == 0 { line_mark(href[cut..href.len()].clone()) } else { (l, c) }
+        (head, l2, c2)
+    }
+    if body.is_empty() || body.contains("://") { return .None }
+    .Some(PathAt { from: 0, to: href.len(), path: body, line, col })
+}
+
+/// A link's `#12`, `#12:5` or `#L12` as a line and column.
+priv fn line_mark(frag: str) -> (u64, u64) {
+    if frag.len() < 2 { return (0, 0) }
+    let rest = if frag.starts_with("#L") { frag[2..frag.len()].clone() } else { frag[1..frag.len()].clone() }
+    let (_, line, col) = split_line("x:$rest")
+    (line, col)
+}
+
+/// `runs` with each path in a plain or code run that `href` gives a link for turned into one:
+/// plain text a link, code a code run that opens it. What `href` gives "" for stays as it was.
+pub fn link_paths(runs: Vec<Span>, href: |PathAt| -> str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for r in runs {
+        if !r.href.is_empty() || (r.look != Look.Plain && r.look != Look.Code) {
+            out.push(r.clone())
+            continue
+        }
+        let at: u64 = 0
+        for p in path_spots(r.text) {
+            let to = href(p)
+            if to.is_empty() { continue }
+            if p.from > at { out.push(Span { text: r.text[at..p.from].clone(), look: r.look }) }
+            out.push(Span { text: r.text[p.from..p.to].clone(), look: if r.look == Look.Code { Look.Code } else { Look.Link }, href: to })
+            at = p.to
+        }
+        if at == 0 { out.push(r.clone()) } else if at < r.text.len() { out.push(Span { text: r.text[at..r.text.len()].clone(), look: r.look }) }
+    }
+    out
+}

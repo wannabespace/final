@@ -1,0 +1,88 @@
+namespace final
+
+/// The paths `path_spots` finds in `text`, as written.
+priv fn spotted(text: str) -> Vec<str> { [p.path.clone() for p in path_spots(text)] }
+
+test "paths in prose and code are found with their lines" {
+    let ps = path_spots("Fixed it in src/app.py:12:5, see ~/notes.md and /etc/hosts.")
+    assert ps.len() == 3
+    assert ps[0].path == "src/app.py" && ps[0].line == 12 && ps[0].col == 5
+    assert ps[1].path == "~/notes.md" && ps[1].line == 0
+    assert ps[2].path == "/etc/hosts"
+    assert "Fixed it in src/app.py:12:5, see"[ps[0].from..ps[0].to] == "src/app.py:12:5"
+    assert spotted("README.md") == ["README.md"]
+    assert spotted("(see lib/diff.blood)") == ["lib/diff.blood"]
+    assert spotted("`./build.sh` and `../other/x`") == ["./build.sh", "../other/x"]
+    assert spotted("error at main.rs:40: expected") == ["main.rs"]
+    assert path_spots("main.rs:40")[0].line == 40
+    assert spotted("Look at .env.local") == [".env.local"]
+    assert spotted("the folder `.git` and .gitignore") == [".git", ".gitignore"]
+    assert spotted(".5 and ... and .") .is_empty()
+    assert spotted("--out=/tmp/out.txt") == ["/tmp/out.txt"]
+    assert spotted("Read **lib/paths.blood**.") == ["lib/paths.blood"]
+    assert spotted("файл docs/звіт.md готовий") == ["docs/звіт.md"]
+}
+
+test "file URLs are paths, their escapes read" {
+    let ps = path_spots("open file:///Users/me/My%20Notes.md now")
+    assert ps.len() == 1 && ps[0].path == "/Users/me/My Notes.md"
+    assert spotted("file://localhost/tmp/a.txt") == ["/tmp/a.txt"]
+    assert spotted("file://server/share/a.txt").is_empty()
+}
+
+test "what only looks like a path is not one" {
+    let prose = [
+        "and/or", "1.2.3", "v0.4.0", "3.5s", "e.g", "i.e.", "https://github.com/a/b.py", "http://localhost:8080/x",
+        "user@example.com", "git@github.com:me/repo.git", "chat-title@0.4.1", "localhost:8080", "127.0.0.1:8080",
+        "*.py", "src/**/*.ts", "$$HOME/x", "C:\\Users\\x.txt", "50%", "#123", "a//b", "//comment", "/", "~", "~/",
+        ".", "..", "-rf", "--flag", "10.5", "2.0x", "1.5GB", "...", "—", "->", "=>", "::", "std::vec", "a.b.c.1",
+    ]
+    for word in prose {
+        let got = spotted(word)
+        // A word with a slash or an extension may be a file: only its existence, which this cannot see, decides.
+        if word == "and/or" || word == "e.g" || word == "i.e." { assert got.len() == 1 } else { assert got.is_empty() }
+    }
+    assert !may_be_path("https://x.y/z") && !may_be_path("1.0") && may_be_path("Cargo.toml") && may_be_path("src/x")
+    assert spotted("Done. All 12 tests pass.").is_empty()
+    assert spotted("It costs 3.50 and takes 2.5s at 1.2x.").is_empty()
+    assert spotted("We use React 18.2 and Node 20.11.1 here.").is_empty()
+}
+
+test "a path from another machine is linked only when it is surely one" {
+    let sure = [p.clone() for p in path_spots("/srv/app/main.py ~/x.txt /usr/bin /etc/hosts:3 src/a.py and/or") if sure_path(p)]
+    assert [p.path.clone() for p in sure] == ["/srv/app/main.py", "~/x.txt", "/etc/hosts"]
+}
+
+test "paths resolve from the chat's folder and the home folder" {
+    assert resolve_path("src/app.py", "/w/proj", "/Users/me") == "/w/proj/src/app.py"
+    assert resolve_path("./a/../b.txt", "/w/proj", "/Users/me") == "/w/proj/b.txt"
+    assert resolve_path("~/notes.md", "/w/proj", "/Users/me") == "/Users/me/notes.md"
+    assert resolve_path("/etc/hosts", "/w/proj", "/Users/me") == "/etc/hosts"
+    assert resolve_path("../../../..", "/w", "/h") == "/"
+    assert resolve_path("dir/", "/w", "/h") == "/w/dir"
+}
+
+test "a path's link carries its line and reads back" {
+    let h = path_href("/w/a #1/100%.py", 12, 5)
+    assert h == "file:///w/a%20%231/100%25.py#12:5"
+    let back = href_spot(h) ?? PathAt { from: 0, to: 0, path: "" }
+    assert back.path == "/w/a #1/100%.py" && back.line == 12 && back.col == 5
+    assert (href_spot("/abs/app.rs:42") ?? PathAt { from: 0, to: 0, path: "" }).line == 42
+    assert (href_spot("~/x.md#L7") ?? PathAt { from: 0, to: 0, path: "" }).line == 7
+    assert href_spot("https://example.com/a.py") is .None
+    assert href_spot("mailto:a@b.c") is .None
+    assert (href_spot("src/app.py#L4") ?? PathAt { from: 0, to: 0, path: "" }).path == "src/app.py"
+    assert href_spot("#section") is .None && href_spot("javascript:alert(1)") is .None && href_spot("tel:123") is .None
+}
+
+test "runs gain links where a path exists, and keep the rest" {
+    let runs: Vec<Span> = [Span { text: "see src/a.py and b.txt." }, Span { text: "lib/x.rs", look: .Code }, Span { text: "c.md", look: .Strong }]
+    let got = link_paths(runs, { p => if p.path == "src/a.py" || p.path == "lib/x.rs" { "file:///w/${p.path}" } else { "" } })
+    assert got.len() == 5
+    assert got[0] == Span { text: "see " }
+    assert got[1] == Span { text: "src/a.py", look: .Link, href: "file:///w/src/a.py" }
+    assert got[2] == Span { text: " and b.txt." }
+    assert got[3] == Span { text: "lib/x.rs", look: .Code, href: "file:///w/lib/x.rs" }
+    assert got[4] == Span { text: "c.md", look: .Strong }
+    assert runs_text(got) == "see src/a.py and b.txt.lib/x.rsc.md"
+}

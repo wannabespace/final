@@ -308,6 +308,26 @@ priv fn middle_click(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32)
     let _ = r.send(mut a, Win.Main, msg, update)
 }
 
+/// The link under `x`, `y` (window points), as a click there would open it; "" for none. The
+/// window's last frame is asked what a press there gives, as `ui` asks it for a click, and the
+/// message is read rather than sent.
+priv fn link_at(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) -> str needs { ui.WindowHost } {
+    let .Some(ix) = r.find_slot(Win.Main) else { return "" }
+    a.probed = ""
+    if move r.take_slot(ix) is .Some(lw) {
+        if lw.session.scene.pick(ui.authority.Lane.Control, x, y) is .Some(p) {
+            lw.session.scene.dispatch_pick_with(mut a, p, { s, mut v => draw(Win.Main, s, mut v) }, { mut s, move msg, move c =>
+                if msg is Msg.Url { href } { s.probed = href.clone() }
+                c
+            })
+        }
+        r.restore_slot(ix, move lw)
+    }
+    let out = a.probed.clone()
+    a.probed = ""
+    out
+}
+
 /// The tab under `x`, `y` (window points): its group and its place in it.
 priv fn tab_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> Option<(u64, u64)> needs { ui.WindowHost } {
     if !a.tabbed() { return .None }
@@ -351,6 +371,11 @@ priv fn local_time(at: i64, now: i64) -> str needs { std.sys.Clock } {
 /// one's to bring it back).
 priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost, Menu, std.sys.Clock } {
     let titles: Vec<str> = []
+    // Over a path: what Finder does with it (Open, Reveal in Finder, Open With, Copy Path).
+    if a.path_target(link_at(mut r, mut a, x, y), a.chats[a.current].cwd) is .Some((path, line, col, far)) {
+        Menu.path_show(path, line.to_i32(), col.to_i32(), if far { 1 } else { 0 })
+        return
+    }
     // Over a tab: what closes it and those beside it, and what moves it into a new group.
     if tab_at(mut r, a, x, y) is .Some((g, i)) {
         let n = if a.tiles.at(g) is .Some(k) { a.tiles.groups[k].tabs.len() } else { 0 }
@@ -530,6 +555,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     // The Changes view's diff, the folder it is of, and whether the chat worked when it last looked.
     let diff = Vec.new_linear<std.sys.PipeChild>()
     let diff_out = std.bytes.Bytes.new()
+    let checks = Vec.new_linear<std.sys.PipeChild>()
+    let checks_out = std.bytes.Bytes.new()
     let diff_for = ""
     // The agents' versions on the machines asked (`look_script`, all at once) and their updates
     // (`update_script`, every machine's at once), each for the places named.
@@ -582,6 +609,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let checked_busy = false
     // Worktrees are offered for a repository's top folder, where they mirror it whole.
     learn_folder(mut a)
+    a.home = std.sys.Env.var("HOME") ?? ""
     // New worktrees' names are drawn from the clock's seed onward.
     a.tree_seed = spread(std.time.wall_ns().to_u64())
     a.start_place(Menu.pref(PREF_WORKTREE))
@@ -851,6 +879,18 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             let _ = run_tool("/usr/bin/open", [href.clone()], "", mut err)
         }
         a.url = .None
+        // A path opens as Finder would; with ⌘ held it shows in Finder. Another machine's path
+        // has its menu, which copies it.
+        if a.open_path is .Some(href) {
+            if a.path_target(href, a.chats[a.current].cwd) is .Some((path, line, col, far)) {
+                let reveal = a.held || Menu.cmd_held() == 1
+                if debug { opened("${if far { "menu" } else if reveal { "reveal" } else { "open" }} $path $line $col") }
+                if !(debug && (std.sys.Env.var("FINAL_OPEN") ?? "") == "none") {
+                    if far { Menu.path_show(path, 0, 0, 1) } else { Menu.open_path(path, line.to_i32(), col.to_i32(), if reveal { 1 } else { 0 }) }
+                }
+            }
+        }
+        a.open_path = .None
         if a.kill is .Some(pid) {
             let err = ""
             let _ = run_tool("/bin/kill", ["$pid"], "", mut err)
@@ -973,6 +1013,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             let _ = start_sh(mut diff, mut diff_out, DIFF_SCRIPT, [place])
         }
         if sh_done(mut diff, mut diff_out) is .Some(out) { if diff_for == a.chats[a.current].cwd && a.take_diff(diff_for, out) { r.invalidate(Win.Main) } }
+        // Which of the paths the chats shown name exist, so they can be clicked.
+        a.note_paths([d.1.clone() for d in drawn_groups])
+        if checks.is_empty() && !a.paths_due.is_empty() { let _ = start_sh(mut checks, mut checks_out, PATHS_SCRIPT, a.ask_paths()) }
+        if sh_done(mut checks, mut checks_out) is .Some(out) { if a.take_paths(out) { r.invalidate(Win.Main) } }
         // The working pulse and clocks.
         if sync_agents(mut a, mut vlook, mut vlook_out, mut vlook_at, mut vups, mut vups_out, mut vups_at) { r.invalidate(Win.Main) }
         if sync_phones(mut a, mut phone_kid, mut phone_out, mut phone_at) { r.invalidate(Win.Main) }
@@ -1106,6 +1150,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     Vec.drain_with(move tidy) { move p => p.abort() }
     Vec.drain_with(move clear) { move p => p.abort() }
     Vec.drain_with(move diff) { move p => p.abort() }
+    Vec.drain_with(move checks) { move p => p.abort() }
     Vec.drain_with(move vlook) { move p => p.abort() }
     Vec.drain_with(move vups) { move p => p.abort() }
     Vec.drain_with(move phone_kid) { move p => p.abort() }
