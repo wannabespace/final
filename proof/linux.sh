@@ -1,12 +1,13 @@
 #!/bin/bash
 # PROOF ONLY: the Linux proof's steps after the setup (see .github/workflows/xplat-proof.yml).
 # Every step records its output and exit code under $OUT and goes on, so one run shows them all.
-#   proof/linux.sh hello|uiprobe|wayland|final
+#   proof/linux.sh hello|uiprobe|patch229|wayland|final
+# After patch229 (BLOOD_PKG_OFFICIAL_REPO set to a patched clone), uiprobe and final lock again.
 set -u
 W=$GITHUB_WORKSPACE
 OUT=$W/out
 mkdir -p "$OUT/shots" "$OUT/logs"
-export BLOOD_CC=/usr/bin/clang-19
+export BLOOD_CC=/usr/bin/clang-23
 shot() { import -window root "$OUT/shots/$1.png" 2>>"$OUT/logs/import.txt" || echo "shot $1 failed" >>"$OUT/logs/import.txt"; }
 step() { echo "== $*"; }
 
@@ -17,11 +18,26 @@ hello)
     XPLAT_TMP=$RUNNER_TEMP "$OUT/hello" >"$OUT/logs/hello-run.txt" 2>&1; echo "exit $?" >>"$OUT/logs/hello-run.txt"
     cat "$OUT/logs/hello-build.txt" "$OUT/logs/hello-run.txt"
     ;;
+patch229)
+    # ui 0.0.22 cannot build its Linux host as a fetched package (anomalyco/blood#229): take
+    # Blood's own packages from a clone of v0.0.22 with the change proposed there.
+    src=$RUNNER_TEMP/blood-src
+    git clone -q --depth 1 --branch "v$BLOOD_VERSION" https://github.com/anomalyco/blood.git "$src" || exit 1
+    python3 -I "$W/proof/patch_ui_229.py" "$src" || exit 1
+    git -C "$src" -c user.name=proof -c user.email=proof@localhost commit -q -am "ui: name Linux libraries by pragma (#229)"
+    git -C "$src" tag -f "v$BLOOD_VERSION" >/dev/null
+    git -C "$src" log --oneline -1
+    echo "BLOOD_PKG_OFFICIAL_REPO=$src" >>"$GITHUB_ENV"
+    echo "PROOF_PATCHED=229" >>"$GITHUB_ENV"
+    ;;
 uiprobe)
     cd "$W/proof/uiprobe"
-    blood pkg fetch >"$OUT/logs/uiprobe-fetch.txt" 2>&1; echo "fetch exit $?" >>"$OUT/logs/uiprobe-fetch.txt"
-    blood build uiprobe.main -o "$OUT/uiprobe" >"$OUT/logs/uiprobe-build.txt" 2>&1; echo "build exit $?" >>"$OUT/logs/uiprobe-build.txt"
-    cat "$OUT/logs/uiprobe-build.txt"
+    sfx=${PROOF_PATCHED:+-patched}
+    if [ -n "${PROOF_PATCHED:-}" ]; then rm -rf .blood package.lock; blood pkg lock >"$OUT/logs/uiprobe-lock$sfx.txt" 2>&1; fi
+    blood pkg fetch >"$OUT/logs/uiprobe-fetch$sfx.txt" 2>&1; echo "fetch exit $?" >>"$OUT/logs/uiprobe-fetch$sfx.txt"
+    blood build uiprobe.main -o "$OUT/uiprobe" >"$OUT/logs/uiprobe-build$sfx.txt" 2>&1; echo "build exit $?" >>"$OUT/logs/uiprobe-build$sfx.txt"
+    tail -c 3000 "$OUT/logs/uiprobe-build$sfx.txt"
+    [ -x "$OUT/uiprobe" ] || exit 0
     ldd "$OUT/uiprobe" >"$OUT/logs/uiprobe-ldd.txt" 2>&1
     "$OUT/uiprobe" >"$OUT/logs/uiprobe-run.txt" 2>&1 &
     pid=$!
@@ -39,6 +55,7 @@ uiprobe)
     cat "$OUT/logs/uiprobe-run.txt" "$OUT/logs/uiprobe-run-steps.txt"
     ;;
 wayland)
+    [ -x "$OUT/uiprobe" ] || exit 0
     # The same probe under a headless Weston (Wayland, ui's first choice), screenshot by weston's own tool.
     export XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
     weston --backend=headless --renderer=pixman --width=1280 --height=900 --socket=wl-proof --debug >"$OUT/logs/weston.txt" 2>&1 &
@@ -53,6 +70,7 @@ wayland)
     ;;
 final)
     cd "$W"
+    if [ -n "${PROOF_PATCHED:-}" ]; then mv package.lock "$OUT/logs/package.lock.committed"; rm -rf .blood; blood pkg lock >"$OUT/logs/final-lock.txt" 2>&1; fi
     blood pkg fetch >"$OUT/logs/final-fetch.txt" 2>&1; echo "fetch exit $?" >>"$OUT/logs/final-fetch.txt"
     blood build final.main -o "$W/final" >"$OUT/logs/final-build.txt" 2>&1; echo "build exit $?" >>"$OUT/logs/final-build.txt"
     tail -40 "$OUT/logs/final-build.txt"
