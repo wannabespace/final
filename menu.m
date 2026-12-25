@@ -119,6 +119,7 @@ static NSString *key_equivalent(NSString *name) {
     else if ([name isEqualToString:@"right"]) c = NSRightArrowFunctionKey;
     else if ([name isEqualToString:@"up"]) c = NSUpArrowFunctionKey;
     else if ([name isEqualToString:@"down"]) c = NSDownArrowFunctionKey;
+    else if ([name isEqualToString:@"f6"]) c = NSF6FunctionKey;
     else return name;
     return [NSString stringWithCharacters:&c length:1];
 }
@@ -395,6 +396,7 @@ int32_t final_window_setup(void) {
 // Context menus: a right click (or a Control-click) in the window is held back from `ui`, which
 // has none, and kept until the window asks what lies under it and shows a menu there.
 static NSEvent *g_click = nil;
+static NSEvent *g_middle = nil;
 static NSInteger g_picked = -1;
 static id g_clicks = nil;
 
@@ -412,9 +414,14 @@ static id g_context_target = nil;
 // there was none since the last call.
 int64_t final_menu_context_take(void) {
     if (!g_clicks) {
-        g_clicks = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseDown | NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
+        g_clicks = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseDown | NSEventMaskLeftMouseDown | NSEventMaskOtherMouseDown handler:^NSEvent *(NSEvent *e) {
             NSWindow *w = e.window;
             if (!w || !(w.styleMask & NSWindowStyleMaskTitled) || !w.contentView) return e;
+            // A middle click is kept for the window to read (a tab it closes, a row it opens in one).
+            if (e.type == NSEventTypeOtherMouseDown) {
+                if (e.buttonNumber == 2) g_middle = e;
+                return e;
+            }
             if (e.type == NSEventTypeLeftMouseDown && !(e.modifierFlags & NSEventModifierFlagControl)) return e;
             g_click = e;
             return nil;
@@ -426,6 +433,18 @@ int64_t final_menu_context_take(void) {
     int64_t x = MAX(0, (int64_t)lround(p.x));
     int64_t y = MAX(0, (int64_t)lround(content.bounds.size.height - p.y));
     if (!g_click.window.isVisible) { g_click = nil; return -1; }
+    return (x << 32) | y;
+}
+
+// Where the last middle click fell, as `final_menu_context_take` gives a right click's; -1 when
+// there was none since the last call.
+int64_t final_menu_middle_take(void) {
+    NSEvent *e = g_middle;
+    g_middle = nil;
+    if (!e || !e.window.contentView || !e.window.isVisible) return -1;
+    NSPoint p = e.locationInWindow;
+    int64_t x = MAX(0, (int64_t)lround(p.x));
+    int64_t y = MAX(0, (int64_t)lround(e.window.contentView.bounds.size.height - p.y));
     return (x << 32) | y;
 }
 
@@ -872,4 +891,23 @@ int32_t final_notify_take(const uint8_t *path, uint64_t len) {
         g_banner_chat = nil;
         return [id writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
     }
+}
+
+// Grows the window, its top left kept, until its content is at least w by h points, as much of
+// it as the screen holds: a split's groups each keep their least, so the window grows rather
+// than squeeze them (`least_window` in groups.blood). Never shrinks it.
+void final_window_grow(float w, float h) {
+    NSWindow *win = debug_window();
+    if (!win || (win.styleMask & NSWindowStyleMaskFullScreen)) return;
+    NSRect fr = win.frame;
+    NSSize now = [win contentRectForFrameRect:fr].size;
+    if (now.width >= w && now.height >= h) return;
+    NSRect want = [win frameRectForContentRect:NSMakeRect(0, 0, MAX(now.width, w), MAX(now.height, h))];
+    NSRect vis = win.screen ? win.screen.visibleFrame : NSScreen.mainScreen.visibleFrame;
+    want.size.width = MIN(want.size.width, vis.size.width);
+    want.size.height = MIN(want.size.height, vis.size.height);
+    want.origin.x = MAX(vis.origin.x, MIN(fr.origin.x, NSMaxX(vis) - want.size.width));
+    want.origin.y = MAX(vis.origin.y, NSMaxY(fr) - want.size.height);
+    if (NSEqualRects(NSIntegralRect(want), NSIntegralRect(fr))) return;
+    [win setFrame:want display:YES animate:NO];
 }

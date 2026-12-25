@@ -39,47 +39,65 @@ pub fn keep_turns<Msg>(mut scene: ui.Scene<Msg>, mut a: App, id: ui.Id, turns: V
     true
 }
 
+/// Reads group `g`'s transcript back from the frame just drawn into the live view (the focused
+/// group's, or another's swapped in): `chat` the chat that frame drew in it, `turns` its turns.
+/// True when the window should draw again.
+priv fn sync_group<Msg>(mut scene: ui.Scene<Msg>, mut a: App, now: i64, g: u64, chat: str, turns: Vec<(u64, u64)>) -> bool {
+    let changed = false
+    let id = transcript_id(g, a.chats[a.current].id)
+    // A frame laid out on its end showed the chat as it rests: it has landed.
+    if a.transcript.pinned && a.transcript.follow && chat == a.chats[a.current].id && a.chats[a.current].whole { a.landing = 0 }
+    if sync_scroll(mut scene, id, mut a.transcript, now) { changed = true }
+    if chat == a.chats[a.current].id && !a.shifted && keep_turns(mut scene, mut a, id, turns) { changed = true }
+    a.shifted = false
+    // A chat just opened on its end, or one followed whose log just came or grew: the frame
+    // that lays it out shows it on its end (`pin_end`). That frame is drawn anew, so laid out.
+    // So does one followed that the last frame left short of its end (a resize rewrapping it,
+    // Changes opening beside it): the next frame lays it out on its end, whatever it grew to.
+    // Earlier turns put above a transcript scrolled up: the frame that lays them out moves its
+    // offset by what they add, so what it shows stays where it was.
+    if a.prepended > 0.0 {
+        let _ = scene.eph.scroll_by(id, a.prepended, std.f32.MAX, scene.now_ns)
+        a.transcript.y += a.prepended
+        a.transcript.most += a.prepended
+        a.transcript.pinned = true
+        a.prepended = 0.0
+        changed = true
+    }
+    if a.transcript.short { a.land_end = true }
+    if a.land_end {
+        a.land_end = false
+        if a.transcript.follow {
+            pin_end(mut scene, id, mut a.transcript)
+            changed = true
+        }
+    }
+    // A transcript drawn once and not found under its point (a list over it) shows anyway.
+    if a.transcript.w == 0.0 && scene.rect_of(id) is .Some(_) {
+        a.transcript.w = -1.0
+        changed = true
+    }
+    changed
+}
+
 /// Reads the window's scroll views back into `a`, keeps the transcript on its newest message,
 /// and shows the resize cursor over the sidebar's edge. True when the window should draw again.
-priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: str, turns: Vec<(u64, u64)>) -> bool needs { ui.WindowHost, Menu } {
+priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: Vec<(u64, str, Vec<(u64, u64)>)>) -> bool needs { ui.WindowHost, Menu } {
     let .Some(ix) = r.find_slot(Win.Main) else { return false }
     let changed = false
     let refocus = false
+    let rest = false
     let place = false
     let walked: Option<ui.Id> = .None
     if move r.take_slot(ix) is .Some(lw) {
-        let id = transcript_id(a.chats[a.current].id)
-        // A frame laid out on its end showed the chat as it rests: it has landed.
-        if a.transcript.pinned && a.transcript.follow && chat == a.chats[a.current].id && a.chats[a.current].whole { a.landing = 0 }
-        if sync_scroll(mut lw.session.scene, id, mut a.transcript, now) { changed = true }
-        if chat == a.chats[a.current].id && !a.shifted && keep_turns(mut lw.session.scene, mut a, id, turns) { changed = true }
-        a.shifted = false
-        // A chat just opened on its end, or one followed whose log just came or grew: the frame
-        // that lays it out shows it on its end (`pin_end`). That frame is drawn anew, so laid out.
-        // So does one followed that the last frame left short of its end (a resize rewrapping it,
-        // Changes opening beside it): the next frame lays it out on its end, whatever it grew to.
-        // Earlier turns put above a transcript scrolled up: the frame that lays them out moves its
-        // offset by what they add, so what it shows stays where it was.
-        if a.prepended > 0.0 {
-            let _ = lw.session.scene.eph.scroll_by(id, a.prepended, std.f32.MAX, lw.session.scene.now_ns)
-            a.transcript.y += a.prepended
-            a.transcript.most += a.prepended
-            a.transcript.pinned = true
-            a.prepended = 0.0
-            changed = true
-        }
-        if a.transcript.short { a.land_end = true }
-        if a.land_end {
-            a.land_end = false
-            if a.transcript.follow {
-                pin_end(mut lw.session.scene, id, mut a.transcript)
-                changed = true
-            }
-        }
-        // A transcript drawn once and not found under its point (a list over it) shows anyway.
-        if a.transcript.w == 0.0 && lw.session.scene.rect_of(id) is .Some(_) {
-            a.transcript.w = -1.0
-            changed = true
+        let id = transcript_id(a.tiles.focus, a.chats[a.current].id)
+        // Each group's transcript as the focused one's: the others' views are swapped in to be read
+        // back, and out again.
+        for d in drawn {
+            let mine = d.0 == a.tiles.focus
+            if !mine { a.swap_view(d.0) }
+            if sync_group(mut lw.session.scene, mut a, now, d.0, d.1, d.2) { changed = true }
+            if !mine { a.swap_view(d.0) }
         }
         if a.sidebar_open && sync_scroll(mut lw.session.scene, threads_id(), mut a.threads, now) { changed = true }
         // A resize lays the window out again without drawing it, as do the frames of a live resize
@@ -89,24 +107,27 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
             if (root.w != a.window_w || root.h != a.window_h) && a.window_w > 0.0 { changed = true }
             a.window_w = root.w
             a.window_h = root.h
+            // A split the window is too small for grows it (`least_window`).
+            let (lw, lh) = a.least_window()
+            if root.w + 0.5 < lw || root.h + 0.5 < lh { Menu.grow_window(lw, lh) }
         }
         if a.review_shown() && !a.diffs.is_empty() && sync_scroll(mut lw.session.scene, diff_id(a.diffs[a.diff_ix()].path), mut a.diff_scroll, now) { changed = true }
         if a.sel.find(lw.session.scene) { changed = true }
         // A highlight Up or Down moved scrolls its list to it.
         if a.reveal {
-            let (list, ix) = if a.picking { (list_id("models").child("rows"), a.model_ix) } else if a.tidy.open { (tidy_panel_id().child("rows"), a.menu_ix) } else if a.placing { (list_id("places").child("rows"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id("commands").child("rows"), a.mention_ix) } else { (projects_id(a).child("rows"), a.menu_ix) }
+            let (list, ix) = if a.picking { (list_id(a, "models").child("rows"), a.model_ix) } else if a.tidy.open { (tidy_panel_id().child("rows"), a.menu_ix) } else if a.placing { (list_id(a, "places").child("rows"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id(a, "commands").child("rows"), a.mention_ix) } else { (projects_id(a).child("rows"), a.menu_ix) }
             a.reveal = keep_lit(mut lw.session.scene, list, ix)
             if a.reveal { changed = true }
         }
         let focused = lw.session.scene.focused()
         a.focus_at = focused
-        let typing = focused == draft_id()
+        let typing = focused == draft_id(a)
         if typing != a.composing {
             a.composing = typing
             changed = true
         }
-        let noting = focused == notes_id()
-        let in_sheet = noting || focused == bot_name_id()
+        let noting = focused == notes_id(a)
+        let in_sheet = noting || focused == bot_name_id(a)
         if noting != a.noting || in_sheet != a.in_sheet {
             a.noting = noting
             a.in_sheet = in_sheet
@@ -134,7 +155,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
                 place = true
             }
         }
-        let finding = focused == search_id() || focused == place_id(a) || focused == places_id() || focused == models_id() || focused == tree_id()
+        let finding = focused == search_id() || focused == place_id(a) || focused == places_id(a) || focused == models_id(a) || focused == tree_id(a)
         if finding != a.in_search {
             a.in_search = finding
             changed = true
@@ -145,7 +166,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
             a.ring = ring
             changed = true
         }
-        a.held_in = if focused.is_none() { Region.Window } else if lw.session.scene.rect_of(focused) is .Some(f) { region_at(lw.session.scene, f) } else { a.held_in }
+        a.held_in = if focused.is_none() { Region.Window } else if lw.session.scene.rect_of(focused) is .Some(f) { region_at(lw.session.scene, a, f) } else { a.held_in }
         let bits = if a.held_in == Region.Transcript { focused.bits } else { 0 }
         if bits != a.focus_bits {
             a.focus_bits = bits
@@ -155,10 +176,10 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
         if a.walk is .Some(w) {
             a.walk = .None
             let homes: Vec<(Region, ui.Id)> = [(Region.Sidebar, side_row_id(a)), (Region.Changes, changes_id().child("files").index(a.diff_ix()))]
-            if walk_to(lw.session.scene, w, focused, a.held_in, draft_id(), homes) is .Some(to) {
+            if walk_to(lw.session.scene, a, w, focused, a.held_in, draft_id(a), homes) is .Some(to) {
                 walked = .Some(to)
                 if lw.session.scene.rect_of(to) is .Some(lands) {
-                    let at = region_at(lw.session.scene, lands)
+                    let at = region_at(lw.session.scene, a, lands)
                     if at == Region.Transcript && lw.session.scene.rect_of(id) is .Some(view) { a.transcript = revealed(a.transcript, view, lands) }
                     if at == Region.Sidebar && lw.session.scene.rect_of(threads_id()) is .Some(view) { a.threads = revealed(a.threads, view, lands) }
                 }
@@ -191,17 +212,55 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, chat: s
         } else { a.ime_at = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
         if keep_caret(mut lw.session.scene, mut a, typing) { changed = true }
         let over = a.grab_w is .Some(_) || (a.sidebar_open && lw.session.scene.hovered() == handle_id())
-        let text = !over && lw.session.scene.hovered() == draft_id()
-        if over != a.resize_cursor || text != a.text_cursor {
+        // A divider or a crossing between groups, under the pointer or held: which way it drags; it
+        // shows once the pointer has rested on it `SEAM_HOVER_MS`, at once while held.
+        let aim = seam_under(lw.session.scene, a)
+        let rested = std.perf.now_ns().to_i64()
+        if aim != a.seam_hover {
+            a.seam_hover = aim
+            a.seam_since = rested
+            rest = aim.on && !a.seam_held.on
+        }
+        let lit = if a.seam_held.on || (aim.on && rested - a.seam_since >= SEAM_HOVER_MS * 1000000) { aim } else { Aim {} }
+        if lit != a.seam_lit {
+            a.seam_lit = lit
+            changed = true
+        }
+        let seam = seam_cursor_of(a, aim)
+        let text = !over && seam == 0u8 && lw.session.scene.hovered() == draft_id(a)
+        if over != a.resize_cursor || text != a.text_cursor || seam != a.seam_cursor {
             a.resize_cursor = over
             a.text_cursor = text
-            let _ = lw.sh.set_cursor(if over { ui.PointerCursor.ResizeEW } else if text { ui.PointerCursor.Text } else { ui.PointerCursor.Default })
+            a.seam_cursor = seam
+            let _ = lw.sh.set_cursor(if over || seam == 1u8 { ui.PointerCursor.ResizeEW } else if seam == 2u8 { ui.PointerCursor.ResizeNS } else if text { ui.PointerCursor.Text } else { ui.PointerCursor.Default })
         }
+        // A tab dragged: where it would land, from this frame.
+        if a.dragging.clone() is .Some(d) {
+            if d.live {
+                let over_now = drop_target(lw.session.scene, a, d.group, d.x, d.y)
+                if over_now != d.over {
+                    a.dragging = .Some(Drag { over: over_now, ..d })
+                    changed = true
+                }
+            }
+        }
+        // Sizes a divider gave the groups: the frame that lays them out has every followed
+        // transcript on its end, so none shows short of it as it rewraps.
+        if a.take_sizes() { changed = true }
         // Anything that has the next frame drawn anew lays it out, and a followed transcript is laid
         // out on its end in it, whatever the turns above it came out as since.
-        if changed && a.transcript.follow && !a.transcript.pinned { pin_end(mut lw.session.scene, transcript_id(a.chats[a.current].id), mut a.transcript) }
+        if changed {
+            for d in drawn {
+                let mine = d.0 == a.tiles.focus
+                if !mine { a.swap_view(d.0) }
+                if a.transcript.follow && !a.transcript.pinned { pin_end(mut lw.session.scene, transcript_id(d.0, a.chats[a.current].id), mut a.transcript) }
+                if !mine { a.swap_view(d.0) }
+            }
+        }
         r.restore_slot(ix, move lw)
     }
+    // The loop wakes when the pointer has rested on a divider long enough for it to show.
+    if rest { let _ = r.send(mut a, Win.Main, Msg.SeamRest, update) }
     if refocus {
         let _ = r.send(mut a, Win.Main, Msg.FocusRename, update)
         changed = true
@@ -242,6 +301,29 @@ priv fn keep_lit(mut scene: ui.Scene<Msg>, id: ui.Id, ix: u64) -> bool {
 }
 
 /// The chat whose row in the list (an archived one's too) lies under a point of the window.
+/// A middle click at `x`, `y` (window points): on a tab it closes it, on a chat row it opens that
+/// chat in a new tab (or shows it where it is open).
+priv fn middle_click(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost } {
+    let msg = if tab_at(mut r, a, x, y) is .Some((g, i)) { Msg.CloseTab { group: g, tab: i } } else if chat_at(mut r, a, x, y) is .Some(i) { Msg.OpenTab { ix: i } } else { return }
+    let _ = r.send(mut a, Win.Main, msg, update)
+}
+
+/// The tab under `x`, `y` (window points): its group and its place in it.
+priv fn tab_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> Option<(u64, u64)> needs { ui.WindowHost } {
+    if !a.tabbed() { return .None }
+    let .Some(ix) = r.find_slot(Win.Main) else { return .None }
+    let hit: Option<(u64, u64)> = .None
+    if move r.take_slot(ix) is .Some(lw) {
+        for g in a.tiles.groups {
+            for i in 0..g.tabs.len() {
+                if lw.session.scene.rect_of(strip_id(g.id).index(i)) is .Some(t) && t.contains(x, y) { hit = .Some((g.id, i)) }
+            }
+        }
+        r.restore_slot(ix, move lw)
+    }
+    hit
+}
+
 priv fn chat_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> Option<u64> needs { ui.WindowHost } {
     if !a.sidebar_open { return .None }
     let .Some(ix) = r.find_slot(Win.Main) else { return .None }
@@ -269,8 +351,25 @@ priv fn local_time(at: i64, now: i64) -> str needs { std.sys.Clock } {
 /// one's to bring it back).
 priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost, Menu, std.sys.Clock } {
     let titles: Vec<str> = []
+    // Over a tab: what closes it and those beside it, and what moves it into a new group.
+    if tab_at(mut r, a, x, y) is .Some((g, i)) {
+        let n = if a.tiles.at(g) is .Some(k) { a.tiles.groups[k].tabs.len() } else { 0 }
+        let split = n > 1
+        titles.push("Close\txmark")
+        titles.push("Close Others\t\t${if n > 1 { "on" } else { "off" }}")
+        titles.push("Close to the Right\t\t${if i + 1 < n { "on" } else { "off" }}")
+        titles.push("-")
+        titles.push("Split Right\trectangle.split.2x1\t${if split && a.tiles.can_split(g, Zone.Right) && a.fits_drop(g, Zone.Right) { "on" } else { "off" }}")
+        titles.push("Split Down\trectangle.split.1x2\t${if split && a.tiles.can_split(g, Zone.Bottom) && a.fits_drop(g, Zone.Bottom) { "on" } else { "off" }}")
+        let k = Menu.context_show(std.text.join(titles, "\n"))
+        let msg = if k == 0 { Msg.CloseTab { group: g, tab: i } } else if k == 1 { Msg.CloseOthers { group: g, tab: i, right: false } } else if k == 2 { Msg.CloseOthers { group: g, tab: i, right: true } } else if k == 4 { Msg.SplitTab { group: g, tab: i, side: Zone.Right } } else if k == 5 { Msg.SplitTab { group: g, tab: i, side: Zone.Bottom } } else { return }
+        let _ = r.send(mut a, Win.Main, msg, update)
+        return
+    }
     let chat = chat_at(mut r, a, x, y)
     if chat is .Some(i) {
+        // A chat that is not open in a tab opens in a new one beside the focused group's.
+        if !a.chats[i].archived && a.tiles.find(a.chats[i].id) is .None { titles.push("Open in New Tab\tplus.square.on.square") }
         if a.chats[i].archived { titles.push("Unarchive\tarrow.uturn.backward") }
         else if !a.chats[i].unstarted() {
             titles.push("Rename\tpencil")
@@ -293,7 +392,7 @@ priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32)
     let .Some(i) = chat else { return }
     if k < 0 || k.to_u64() >= titles.len() { return }
     let picked = titles[k.to_u64()]
-    let msg = if picked.starts_with("Archive") { Msg.Archive { ix: i } } else if picked.starts_with("Rename") { Msg.Rename { ix: i } } else if picked.starts_with("Unarchive") { Msg.Unarchive { ix: i } } else { return }
+    let msg = if picked.starts_with("Archive") { Msg.Archive { ix: i } } else if picked.starts_with("Rename") { Msg.Rename { ix: i } } else if picked.starts_with("Unarchive") { Msg.Unarchive { ix: i } } else if picked.starts_with("Open in New Tab") { Msg.OpenTab { ix: i } } else { return }
     let _ = r.send(mut a, Win.Main, msg, update)
 }
 
@@ -301,10 +400,10 @@ priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32)
 /// caret as it moves (scrolled by hand, it stays), and one that got shorter comes back from past
 /// its end. True when it scrolled.
 priv fn keep_caret(mut scene: ui.Scene<Msg>, mut a: App, typing: bool) -> bool {
-    let .Some(view) = scene.rect_of(lines_id()) else { return false }
-    let y = scene.eph.scroll_of(lines_id())
+    let .Some(view) = scene.rect_of(lines_id(a)) else { return false }
+    let y = scene.eph.scroll_of(lines_id(a))
     let range = scene.scroll_range(view.x + 1.0, view.y + view.h / 2.0)
-    let most = if range is .Some(r) && r.key == lines_id().bits { r.most } else { 0.0 }
+    let most = if range is .Some(r) && r.key == lines_id(a).bits { r.most } else { 0.0 }
     let d = a.chats[a.current].draft
     if d.text.len() != a.caret_len || d.sel.caret != a.caret_at {
         // Laid out as it was before: the next frame scrolls.
@@ -323,7 +422,7 @@ priv fn keep_caret(mut scene: ui.Scene<Msg>, mut a: App, typing: bool) -> bool {
         }
     }
     if dy == 0.0 { return false }
-    let _ = scene.eph.scroll_by(lines_id(), dy, most, scene.now_ns)
+    let _ = scene.eph.scroll_by(lines_id(a), dy, most, scene.now_ns)
     true
 }
 
@@ -332,7 +431,7 @@ priv fn caret_rect(scene: ui.Scene<Msg>, a: App) -> Option<ui.Rect> {
     // The caret is on one of the editor's lines; it has as many as the text has, at most.
     let most = a.chats[a.current].draft.text.len() + 1
     for i in 0..most {
-        let line = draft_id().index(i)
+        let line = draft_id(a).index(i)
         if scene.rect_of(line) is .None { return .None }
         if scene.rect_of(line.child("caret").child("bar")) is .Some(r) { return .Some(r) }
     }
@@ -511,9 +610,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let drew: u64 = 0
     let built: f32 = 0.0
     let hw = if fl.on { std.perf.HwCounters.open() } else { std.perf.HwCounters.none() }
-    // The current chat's turns as the main window last drew them, for `keep_turns`.
-    let drawn_chat = ""
-    let drawn_turns_now: Vec<(u64, u64)> = []
+    // Each group's chat and its turns as the main window last drew them, for `keep_turns`.
+    let drawn_groups: Vec<(u64, str, Vec<(u64, u64)>)> = []
     a.list_wait.ask(a.now)
     // The first frame in the theme macOS shows.
     a.dark = looks_dark(debug)
@@ -524,6 +622,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         let _ = exchange(mut l, mut far, mut a)
         if !l.answered { std.time.sleep(std.time.millis(2)) }
     }
+    // The folder's tabs and groups as they were left, in the first frame.
+    if l.answered { a.take_layout(parse_layouts(text_or_none(layouts_path()))) }
+    let saved_layout = a.layout_text()
     while r.next(mut a, shell, { id, s, mut v =>
         let t = std.perf.now_ns()
         draw(id, s, mut v)
@@ -531,12 +632,13 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         drawn += drew - t
         if id == Win.Main {
             built = v.vp().w
-            drawn_chat = s.chats[s.current].id.clone()
-            drawn_turns_now = drawn_turns(mut v, s)
+            drawn_groups.clear()
+            let vp = v.vp()
+            for p in s.panes(vp.w, vp.h) { if p.chat { drawn_groups.push((p.group, s.chats[p.ix].id.clone(), drawn_turns(mut v, s, p))) } }
         }
     }, update) {
         if fl.on {
-            fl.note(mut r, drawn, drew, built, std.perf.now_ns(), hw.read().cycles ?? 0, a.chats[a.current].id, transcript_shown(a, a.chats[a.current]))
+            fl.note(mut r, drawn, drew, built, std.perf.now_ns(), hw.read().cycles ?? 0, a.frame_groups())
             drawn = 0
         }
         if !menu { menu = Menu.install() == 1 }
@@ -582,6 +684,13 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             let _ = r.send(mut a, Win.Main, Msg.Home, update)
         }
         if exchange(mut l, mut far, mut a) { r.invalidate(Win.Main) }
+        // The tabs follow the chats (one gone, the open one moved); another folder opens as it was left.
+        a.tidy_tabs()
+        if l.answered && a.laid_for != a.cwd {
+            a.take_layout(parse_layouts(text_or_none(layouts_path())))
+            saved_layout = a.layout_text()
+            r.invalidate(Win.Main)
+        }
         // The open chat's end is seen before the frame shows it unseen.
         if a.look() { r.invalidate(Win.Main) }
         if a.pasting || a.pasting_text {
@@ -702,9 +811,12 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 r.invalidate(Win.Main)
             }
         }
-        if sync_views(mut r, mut a, now, drawn_chat, drawn_turns_now) { r.invalidate(Win.Main) }
+        if sync_views(mut r, mut a, now, drawn_groups) { r.invalidate(Win.Main) }
         let click = Menu.context_take()
         if click >= 0 { context_menu(mut r, mut a, (click >> 32).to_f64().to_f32(), (click & 4294967295).to_f64().to_f32()) }
+        // A middle click closes the tab under it, and opens the chat row under it in a new tab.
+        let middle = Menu.middle_take()
+        if middle >= 0 { middle_click(mut r, mut a, (middle >> 32).to_f64().to_f32(), (middle & 4294967295).to_f64().to_f32()) }
         if load_thumbs(mut r, mut a) { r.invalidate(Win.Main) }
         // The worktrees' state, every few seconds (on another machine, through a connection of
         // its own, every ten, and not while it does not answer) and as a turn ends.
@@ -793,8 +905,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         // The micro-interactions a change calls for, and a frame whenever one's step moves.
         if a.notice(now) { r.invalidate(Win.Main) }
         // The strip drags the window but for the sidebar's toggle, and has the lights on its middle.
+        // Over the groups' tabs it is theirs: only the sidebar's part drags.
         let side = sidebar_width(a.sidebar_w, a.window_w)
-        if a.sidebar_open { Menu.chrome(HEADER_H, side - 42.0, side - 6.0, 100000.0) } else { Menu.chrome(HEADER_H, LIGHTS_W - 4.0, LIGHTS_W + 32.0, 100000.0) }
+        let edge = if a.tabbed() { if a.sidebar_open { side } else { LIGHTS_W + 32.0 } } else { 100000.0 }
+        if a.sidebar_open { Menu.chrome(HEADER_H, side - 42.0, side - 6.0, edge) } else { Menu.chrome(HEADER_H, LIGHTS_W - 4.0, LIGHTS_W + 32.0, edge) }
         if a.last_pick != saved_pick {
             saved_pick = a.last_pick.clone()
             write_quiet(model_file(), "$saved_pick\n")
@@ -857,6 +971,12 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             if own != saved_drafts {
                 saved_drafts = own
                 write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path())))
+            }
+            // And the layout, once it is this folder's.
+            let laid = a.layout_text()
+            if a.laid_for == a.cwd && laid != saved_layout {
+                saved_layout = laid.clone()
+                write_quiet(layouts_path(), layouts_text(kept_layouts(parse_layouts(text_or_none(layouts_path())), a.cwd, laid)))
             }
         }
         if sh_done(mut jobs, mut jobs_out) is .Some(out) { if scan_jobs(mut a, out) { r.invalidate(Win.Main) } }

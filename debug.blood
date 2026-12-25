@@ -27,7 +27,7 @@ struct FrameLog {
 
 /// Notes the frame the turn that just ended presented, if it did, with `drawn` nanoseconds of
 /// `draw` in it, the last of which ended at `drew` for a window `built` points wide.
-pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64, drew: u64, built: f32, now: u64, cycles: u64, chat: str, visible: bool) needs { ui.WindowHost, std.sys.Host } {
+pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64, drew: u64, built: f32, now: u64, cycles: u64, groups: Vec<(u64, str, bool)>) needs { ui.WindowHost, std.sys.Host } {
     let turn = if f.left == 0 { 0 } else { now - f.left }
     let spent = if f.cycles == 0 || cycles < f.cycles { 0 } else { cycles - f.cycles }
     f.cycles = cycles
@@ -45,11 +45,16 @@ pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64
             f.shown = shown
             let ran = ""
             for p in lw.session.scene.slab.ran { ran = "$ran${match p { .Build => "B", .Layout => "L", .Paint => "P", .Present => "" }}" }
-            let (y, most) = scroll_now(mut lw.session.scene, transcript_id(chat))
+            // Each group's chat, whether it shows, and its scroll: the focused group's first.
+            let each = ""
+            for g in groups {
+                let (y, most) = scroll_now(mut lw.session.scene, transcript_id(g.0, g.1))
+                each = "${each}${if each.is_empty() { "" } else { " | " }}group ${g.0} chat ${g.1} shown ${if g.2 { "1" } else { "0" }} y ${y} most ${most}"
+            }
             // The width the frame was laid out at (the window's, as it was presented), not the
             // viewport now, which an event routed since may have moved on.
             let laid = if lw.session.scene.rect_of(ui.key("root")) is .Some(root) { root.w } else { -1.0 }
-            f.lines.push("t ${(shown - f.start) / 1000000} gap ${ms(gap)} draw ${ms(drawn)} after ${if drawn > 0 { ms(now - drew) } else { "-" }} turn ${ms(turn)} cpu ${f.work / 1000000}.${f.work / 100000 % 10}Mc ${if ran.is_empty() { "-" } else { ran }} nodes ${lw.session.scene.slab.v.decl.len()} chat ${chat} shown ${if visible { "1" } else { "0" }} y ${y} most ${most} win ${laid} built ${built}${if f.cause.is_empty() { "" } else { "  <- ${f.cause}" }}")
+            f.lines.push("t ${(shown - f.start) / 1000000} gap ${ms(gap)} draw ${ms(drawn)} after ${if drawn > 0 { ms(now - drew) } else { "-" }} turn ${ms(turn)} cpu ${f.work / 1000000}.${f.work / 100000 % 10}Mc ${if ran.is_empty() { "-" } else { ran }} nodes ${lw.session.scene.slab.v.decl.len()} ${each} win ${laid} built ${built}${if f.cause.is_empty() { "" } else { "  <- ${f.cause}" }}")
             f.cause = ""
             f.work = 0
             if now < f.shoot_until {
@@ -92,25 +97,37 @@ pub fn size_faults(log: str) -> Vec<str> {
 
 priv fn num_of(s: str) -> f32 { try { std.num.parse_f64(s)?.to_f32() } catch { std.Malformed { .. } => -1.0 } }
 
-/// One frame of the frame log as `scroll_faults` reads it.
-priv struct Framed { t: str, chat: str, shown: bool, y: f32, most: f32, input: bool }
+/// One group's part of a frame of the frame log as `scroll_faults` reads it (a log written before
+/// groups is all group 1's).
+priv struct Framed { t: str, group: u64 = 1, chat: str, shown: bool, y: f32, most: f32, input: bool }
 
-priv fn frame_of(line: str) -> Option<Framed> {
+/// A frame's line read: each group's part (" | " between them, the focused group's first).
+priv fn frame_parts(line: str) -> Vec<Framed> {
     let halves = line.split("  <- ")
-    let w = halves[0].split(" ")
-    let f = Framed { t: "", chat: "", shown: false, y: -1.0, most: -1.0, input: halves.len() > 1 }
-    let got = false
-    for i in 0..w.len() {
-        if i + 1 >= w.len() { break }
-        let v = w[i + 1]
-        if w[i] == "t" { f.t = v.clone() }
-        else if w[i] == "chat" { f.chat = v.clone(); got = true }
-        else if w[i] == "shown" { f.shown = v == "1" }
-        else if w[i] == "y" { f.y = num_of(v) }
-        else if w[i] == "most" { f.most = num_of(v) }
+    let out: Vec<Framed> = []
+    let t = ""
+    for part in halves[0].split(" | ") {
+        let w = part.split(" ")
+        let f = Framed { t: t.clone(), chat: "", shown: false, y: -1.0, most: -1.0, input: halves.len() > 1 }
+        let got = false
+        for i in 0..w.len() {
+            if i + 1 >= w.len() { break }
+            let v = w[i + 1]
+            if w[i] == "t" { f.t = v.clone(); t = v.clone() }
+            else if w[i] == "group" { f.group = v.parse_u64() ?? 1 }
+            else if w[i] == "chat" { f.chat = v.clone(); got = true }
+            else if w[i] == "shown" { f.shown = v == "1" }
+            else if w[i] == "y" { f.y = num_of(v) }
+            else if w[i] == "most" { f.most = num_of(v) }
+        }
+        if got { out.push(f) }
     }
-    if got { .Some(f) } else { .None }
+    out
 }
+
+/// What `scroll_faults` follows of one group: the chat in view since it opened there, whether it
+/// has shown yet, and the group's part of the frame before.
+priv struct Track { group: u64, chat: str = "", landed: bool = false, prev: Option<Framed> = .None }
 
 /// What a frame log shows wrong with the transcript's scroll: a chat opened that first shows
 /// anywhere but its end (or, opened again, where it was left), a transcript shown and then
@@ -120,37 +137,45 @@ priv fn frame_of(line: str) -> Option<Framed> {
 /// before it; a wheel lets the view move until the next.
 pub fn scroll_faults(log: str) -> Vec<str> {
     let out: Vec<str> = []
-    let prev: Option<Framed> = .None
-    // The chat in view since it opened, and whether it has shown yet.
-    let chat = ""
-    let landed = false
+    // Each group's chat and frame before; what a group's part of a line says is about it alone.
+    let tracks: Vec<Track> = []
     let wheel = false
-    // Where each chat was left scrolled up (or on its end, below zero).
+    // Where each chat was left scrolled up (or on its end, below zero), in whichever group.
     let left: Vec<(str, f32)> = []
     for line in log.lines() {
-        let .Some(f) = frame_of(line) else { continue }
-        if f.input { wheel = line.contains("<- wheel") || line.contains("; wheel") }
-        if f.chat != chat {
-            if prev is .Some(p) && p.shown && p.chat == chat && p.most >= 0.0 {
-                left.retain(|x| x.0 != chat)
-                left.push((chat.clone(), if p.most - p.y <= SCROLL_SLACK { -1.0 } else { p.y }))
+        let parts = frame_parts(line)
+        if parts.is_empty() { continue }
+        if parts[0].input { wheel = line.contains("<- wheel") || line.contains("; wheel") }
+        for f in parts {
+            let k = if tracks.find_index(|x| x.group == f.group) is .Some(k) { k } else {
+                tracks.push(Track { group: f.group })
+                tracks.len() - 1
             }
-            chat = f.chat.clone()
-            landed = false
-        }
-        if f.shown && !landed && f.most >= 0.0 {
-            landed = true
-            let want = if left.find(|x| x.0 == f.chat) is .Some(x) { x.1 } else { -1.0 }
-            let ok = if want < 0.0 { f.most - f.y <= SCROLL_SLACK } else { std.f32.abs(f.y - want) <= 1.0 }
-            if !ok { out.push("t ${f.t}: ${f.chat} first shows at ${f.y} of ${f.most}, not ${if want < 0.0 { "its end" } else { "${want}, where it was left" }}") }
-        }
-        if prev is .Some(p) && p.chat == f.chat && !f.input && !wheel {
-            if p.shown && !f.shown { out.push("t ${f.t}: ${f.chat} hidden again with nothing done") }
-            if p.shown && f.shown && p.most >= 0.0 && f.most >= 0.0 && std.f32.abs(f.y - p.y) > 0.5 && std.f32.abs((f.most - f.y) - (p.most - p.y)) > 0.5 {
-                out.push("t ${f.t}: ${f.chat} moved from ${p.y} of ${p.most} to ${f.y} of ${f.most} with nothing done")
+            let tr = tracks[k].clone()
+            let chat = tr.chat.clone()
+            let landed = tr.landed
+            let in = if tracks.len() > 1 || f.group != 1 { " in group ${f.group}" } else { "" }
+            if f.chat != chat {
+                if tr.prev is .Some(p) && p.shown && p.chat == chat && p.most >= 0.0 {
+                    left.retain(|x| x.0 != chat)
+                    left.push((chat.clone(), if p.most - p.y <= SCROLL_SLACK { -1.0 } else { p.y }))
+                }
+                landed = false
             }
+            if f.shown && !landed && f.most >= 0.0 {
+                landed = true
+                let want = if left.find(|x| x.0 == f.chat) is .Some(x) { x.1 } else { -1.0 }
+                let ok = if want < 0.0 { f.most - f.y <= SCROLL_SLACK } else { std.f32.abs(f.y - want) <= 1.0 }
+                if !ok { out.push("t ${f.t}: ${f.chat}${in} first shows at ${f.y} of ${f.most}, not ${if want < 0.0 { "its end" } else { "${want}, where it was left" }}") }
+            }
+            if tr.prev is .Some(p) && p.chat == f.chat && !f.input && !wheel {
+                if p.shown && !f.shown { out.push("t ${f.t}: ${f.chat}${in} hidden again with nothing done") }
+                if p.shown && f.shown && p.most >= 0.0 && f.most >= 0.0 && std.f32.abs(f.y - p.y) > 0.5 && std.f32.abs((f.most - f.y) - (p.most - p.y)) > 0.5 {
+                    out.push("t ${f.t}: ${f.chat}${in} moved from ${p.y} of ${p.most} to ${f.y} of ${f.most} with nothing done")
+                }
+            }
+            tracks[k] = Track { group: f.group, chat: f.chat.clone(), landed, prev: .Some(f.clone()) }
         }
-        prev = .Some(f)
     }
     out
 }
@@ -417,6 +442,29 @@ priv fn inject(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> str needs { ui.Win
             else if line.starts_with("select ") { Msg.Select { ix: line[7..line.len()].parse_u64() ?? continue } }
             else if line.starts_with("toggle ") { Msg.Toggle { ix: line[7..line.len()].parse_u64() ?? continue } }
             else if line.starts_with("group ") { Msg.ToggleGroup { ix: line[6..line.len()].parse_u64() ?? continue } }
+            else if line.starts_with("dividerdrag ") {
+                // `dividerdrag <n> <d>`: divider n (1 the first, in the order the layout gives them)
+                // dragged d points along its axis; `dividerdrag <n> <dx> <dy>` or `dividerdrag x<n>
+                // <dx> <dy>` (crossing n) dragged dx across and dy down. Pressed, moved, let go.
+                let w = line.split(" ")
+                if w.len() < 3 { continue }
+                let cross = w[1].starts_with("x")
+                let n = (if cross { w[1][1..w[1].len()].clone() } else { w[1].clone() }).parse_u64() ?? continue
+                if n == 0 { continue }
+                let aim = Aim { on: true, cross, at: n - 1 }
+                let a1 = num_of(w[2])
+                let two = w.len() > 3
+                let (dx, dy): (f32, f32) = if two { (a1, num_of(w[3])) } else if seam_cursor_of(a, aim) == 2u8 { (0.0, a1) } else { (a1, 0.0) }
+                for (kind, x, y) in [(ui.DragKind.Start, 0.0f32, 0.0f32), (ui.DragKind.Move, dx, dy), (ui.DragKind.End, dx, dy)] { let _ = r.send(mut a, Win.Main, Msg.SeamDrag { aim, kind, dx: x, dy: y }, update) }
+                continue
+            }
+            else if line.starts_with("middle ") {
+                let w = line.split(" ")
+                if w.len() < 3 { continue }
+                middle_click(mut r, mut a, num_of(w[1]), num_of(w[2]))
+                continue
+            }
+            else if tab_verb(a, line) is .Some(m) { m }
             else { pointer(mut r, line); continue }
         let _ = r.send(mut a, Win.Main, msg, update)
     }
@@ -534,3 +582,39 @@ priv fn quote_diff(a: App, range: str) -> Msg {
     let (head, body) = diff_quote(a.diffs[a.diff_ix()], parts[0].parse_u64() ?? 0, parts[1].parse_u64() ?? 0)
     Msg.Quote { text: body, head }
 }
+
+/// An inject line about tabs and groups as the message it stands for (AGENTS.md lists them): tabs
+/// counted from 1 in the focused group's strip, groups from 1 as they read (as ⌥⌘1 counts them).
+pub fn tab_verb(a: App, line: str) -> Option<Msg> {
+    let w = line.split(" ")
+    let g = a.tiles.focused()
+    let shown = if g.tabs.is_empty() { 0 } else { std.num.min(g.active, g.tabs.len() - 1) }
+    let order = a.tiles.order()
+    let last = if w.len() > 0 { w[w.len() - 1].clone() } else { "" }
+    match w[0] {
+        "newtab" => .Some(Msg.NewTab),
+        "tabopen" => if w.len() > 1 { .Some(Msg.OpenTab { ix: word_n(w, 1) }) } else { .None },
+        "tabpick" => .Some(Msg.PickTab { group: g.id, tab: tab_n(w, 1, shown) }),
+        "tabclose" => .Some(Msg.CloseTab { group: g.id, tab: tab_n(w, 1, shown) }),
+        "closeothers" => .Some(Msg.CloseOthers { group: g.id, tab: tab_n(w, 1, shown), right: false }),
+        "closeright" => .Some(Msg.CloseOthers { group: g.id, tab: tab_n(w, 1, shown), right: true }),
+        "tabnext" => .Some(Msg.StepTab { back: false }),
+        "tabprev" => .Some(Msg.StepTab { back: true }),
+        "split" => if zone_of(last) is .Some(z) && w.len() == 2 { .Some(Msg.Split { side: if z == Zone.Top || z == Zone.Bottom { Zone.Bottom } else { Zone.Right } }) } else { .None },
+        "splittab" => if w.len() == 3 && zone_of(last) is .Some(z) { .Some(Msg.SplitTab { group: g.id, tab: tab_n(w, 1, shown), side: if z == Zone.Top || z == Zone.Bottom { Zone.Bottom } else { Zone.Right } }) } else { .None },
+        "focusgroup" => if group_n(w, 1, order) > 0 { .Some(Msg.FocusGroup { group: group_n(w, 1, order) }) } else { .None },
+        "tabmove" => if w.len() >= 3 && group_n(w, 2, order) > 0 { .Some(Msg.MoveTab { from: g.id, tab: tab_n(w, 1, shown), to: group_n(w, 2, order), at: if w.len() > 3 && word_n(w, 3) > 0 { word_n(w, 3) - 1 } else { 18446744073709551615 } }) } else { .None },
+        "tabdrop" => if w.len() == 4 && group_n(w, 2, order) > 0 && zone_of(last) is .Some(z) { .Some(Msg.DropTab { from: g.id, tab: tab_n(w, 1, shown), onto: group_n(w, 2, order), zone: z }) } else { .None },
+        "tabtogroup" => if last == "next" || last == "prev" { .Some(Msg.MoveToGroup { back: last == "prev" }) } else { .None },
+        "evengroups" => .Some(Msg.EvenGroups),
+        _ => .None,
+    }
+}
+
+/// Word `k` of `w` as a number, 0 when it is none.
+priv fn word_n(w: Vec<str>, k: u64) -> u64 { if k < w.len() { w[k].parse_u64() ?? 0 } else { 0 } }
+/// Word `k` as a tab counted from 1, or the one `shown` when there is none.
+priv fn tab_n(w: Vec<str>, k: u64, shown: u64) -> u64 { if word_n(w, k) > 0 { word_n(w, k) - 1 } else { shown } }
+/// Word `k` as a group counted from 1 in `order`, 0 when it is none.
+priv fn group_n(w: Vec<str>, k: u64, order: Vec<u64>) -> u64 { let n = word_n(w, k); if n > 0 && n <= order.len() { order[n - 1] } else { 0 } }
+priv fn zone_of(s: str) -> Option<Zone> { if s == "left" { .Some(Zone.Left) } else if s == "right" { .Some(Zone.Right) } else if s == "top" || s == "up" { .Some(Zone.Top) } else if s == "bottom" || s == "down" { .Some(Zone.Bottom) } else if s == "centre" || s == "center" { .Some(Zone.Centre) } else { .None } }

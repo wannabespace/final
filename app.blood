@@ -24,6 +24,25 @@ pub struct App {
     grab_w: Option<f32> = .None,
     /// The current transcript's and the chat list's scroll, read back after every frame.
     transcript: Scrolled = Scrolled { follow: true },
+    /// The groups of tabs the main pane is tiled into (groups.blood), each tab a chat's id: the
+    /// focused group's view is the live one above, the others' wait in `parked`. How many chats
+    /// there were when the tabs were last checked against them; the logs asked for the chats the
+    /// other groups show; how far each group's strip is scrolled; a tab or a chat row being
+    /// dragged; the folder whose kept layout the window has taken.
+    tiles: Tiles = Tiles {},
+    parked: Vec<Parked> = [],
+    tabs_seen: u64 = 0,
+    asked_also: Vec<str> = [],
+    strips: Pans = Pans {},
+    dragging: Option<Drag> = .None,
+    grab_seams: Vec<Grab> = [],
+    tiles_due: Vec<(u64, Vec<f32>)> = [],
+    seam_held: Aim = Aim {},
+    seam_hover: Aim = Aim {},
+    seam_since: i64 = 0,
+    seam_lit: Aim = Aim {},
+    seam_cursor: u8 = 0u8,
+    laid_for: str = "",
     /// How tall each chat's settled turns were drawn, so that those far from the viewport are
     /// spacers (`transcript` in view/transcript.blood). Kept across switching chats.
     sizes: Vec<Sizes> = [],
@@ -386,11 +405,16 @@ pub fn App.watch(mut s: App, now: i64) -> bool {
 /// seen at once, and the server told (`read`), so every window and the phone agree. True when
 /// it was.
 pub fn App.look(mut s: App) -> bool {
-    let c = s.current
-    if !s.active || !s.chats[c].unread { return false }
-    s.chats[c].unread = false
-    s.outbox.push("read\t${s.chats[c].id}\n")
-    true
+    if !s.active { return false }
+    // Every group's chat in sight, not a tab behind another.
+    let seen = false
+    for c in s.visible() {
+        if !s.chats[c].unread { continue }
+        s.chats[c].unread = false
+        s.outbox.push("read\t${s.chats[c].id}\n")
+        seen = true
+    }
+    seen
 }
 
 /// How many chats ended unseen, here and in the machine's other folders: the Dock badge's count.
@@ -727,28 +751,19 @@ pub fn App.keep_sizes(mut s: App, move z: Sizes) {
 /// Opens a fresh chat, reusing the newest one while it is still empty.
 pub fn App.new_chat(mut s: App) {
     // A new bot left before its first message stays, as New, until it is archived.
-    let last = s.chats.len() - 1
-    if !s.chats[last].blank() || !s.chats[last].bot.is_empty() {
-        let c = s.fresh()
-        s.chats.push(c)
-    }
+    let ix = s.blank_ix()
+    // Open in a tab already: it shows there.
+    if s.tiles.find(s.chats[ix].id) is .Some(_) { return s.select(ix) }
     s.leave()
-    s.current = s.chats.len() - 1
+    s.current = ix
     s.plan_tree(s.current)
     s.transcript = Scrolled { follow: true }
     s.landing = LANDING
+    s.tiles.show(s.chats[ix].id, true)
 }
 
-pub fn App.select(mut s: App, ix: u64) {
-    if ix >= s.chats.len() { return }
-    if ix != s.current {
-        s.leave()
-        s.transcript = s.place_of(s.chats[ix].id)
-        s.landing = LANDING
-        s.land_end = s.transcript.follow
-    }
-    s.current = ix
-}
+/// Opens chat `ix` in place of the tab the focused group shows, or where it is open already.
+pub fn App.select(mut s: App, ix: u64) { s.open_in(ix, false) }
 
 /// A record's first part as a number (0 when it is none).
 priv fn first_number(text: str) -> u64 {
@@ -782,7 +797,7 @@ pub fn App.prepend(mut s: App, i: u64, first: u64) {
     let guess = z.stand_in(TURN_GUESS)
     z.shift(k)
     s.keep_sizes(z)
-    if i != s.current { return }
+    if i != s.current { return s.prepend_parked(id, (turns(s.chats[i]).len() - before).to_f32() * (guess + TURN_GAP)) }
     s.shifted = true
     s.sel.clear()
     if s.to_top {
@@ -809,6 +824,7 @@ pub fn App.place_of(s: App, id: str) -> Scrolled {
 /// draft (kept as in `reset`) and what was not sent yet are kept.
 pub fn App.rejoin(mut s: App) {
     let unsent = s.outbox.clone()
+    let was_new = s.chats[s.chats.len() - 1].id.clone()
     let open = s.chats[s.current].id.clone()
     let blank = s.chats[s.current].blank()
     let place = s.chats[s.current].cwd.clone()
@@ -819,6 +835,7 @@ pub fn App.rejoin(mut s: App) {
     s.replaying = true
     s.list_wait.ask(s.now)
     s.asked_open = ""
+    s.asked_also.clear()
     s.asked_find = ""
     s.opening = ""
     s.found = false
@@ -838,6 +855,8 @@ pub fn App.rejoin(mut s: App) {
     let at = news.find_index(|c| c.id == open)
     for k in 0..news.len() { try { s.chats.insert(k, news[k].clone())? } catch { std.NotFound {} => return } }
     s.current = at ?? news.len()
+    // The new chat's tab is the fresh one's.
+    s.tiles.rename(was_new, s.chats[news.len()].id)
 }
 
 /// A `send` line handed to the server and not yet echoed back, and how many messages its chat
@@ -874,6 +893,7 @@ pub fn App.ask(mut s: App) {
         s.log_for = s.chats[c].id.clone()
         s.log_wait.ask(s.now)
     }
+    s.ask_parked()
     // Turns before those it holds, as it nears them (or all, for its top).
     let ch = s.chats[c]
     if ch.whole && ch.earlier > 0 && s.paging.is_empty() && (s.to_top || (!s.transcript.follow && s.transcript.w != 0.0 && s.transcript.y < PAGE_AHEAD)) {
@@ -1237,7 +1257,8 @@ pub fn App.archive(mut s: App, ix: u64) {
     let cwd = s.chats[ix].cwd.clone()
     let shared = s.chats.any(|ch| ch.cwd == cwd && !ch.archived)
     if cwd != s.cwd && belongs(cwd, s.cwd) && !shared { s.pruning = .Some(cwd) }
-    if ix == s.current { s.new_chat() }
+    // Its tab closes.
+    if s.tiles.find(s.chats[ix].id) is .Some((g, i)) { s.close_tab(g, i) } else if ix == s.current { s.new_chat() }
 }
 
 /// Brings archived chat `ix` back to the chat list and opens it.
@@ -1383,12 +1404,12 @@ pub fn App.receive(mut s: App, line: str) {
                 if i == s.current {
                     s.landing = LANDING
                     s.land_end = s.transcript.follow
-                }
+                } else { s.landed_parked(i, true) }
                 return
             }
             s.chats[i].apply_record(f[1])
             // Followed, what it adds shows on its end in the frame that first lays it out.
-            if i == s.current && s.transcript.follow { s.land_end = true }
+            if i == s.current && s.transcript.follow { s.land_end = true } else if i != s.current { s.landed_parked(i, false) }
             if s.lively_in(i, f[1]) { s.chats[i].active = s.now }
             s.chats[i].cwd = address(s.cwd, s.chats[i].cwd)
             s.chats[i].stamp(s.now)

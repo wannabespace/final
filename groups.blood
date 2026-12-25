@@ -1,0 +1,849 @@
+namespace final
+
+// Tabs and groups: the main pane tiled into groups of tabs (`lib/tiles.blood`), each tab a chat's
+// id. The focused group's view of its chat is the window's live one (`App.current`,
+// `App.transcript`, `App.landing` and the rest), so everything that acts on the open chat acts
+// on that group's; every other group's view waits in `App.parked` until it has the focus. A chat
+// is open in one place at most: opening one that is open elsewhere goes there.
+
+/// A group's view of the chat it shows while another group has the focus: the chat (its id, and
+/// where it was in `chats` when last looked for), and its transcript's scroll and landing as the
+/// live fields of `App` keep them.
+@derive(Eq, Show)
+pub struct Parked {
+    group: u64,
+    chat: str = "",
+    ix: u64 = 0,
+    transcript: Scrolled = Scrolled { follow: true },
+    landing: u64 = 0,
+    land_end: bool = false,
+    prepended: f32 = 0.0,
+    shifted: bool = false,
+    // Its composer's @ and / lists: the row lit, the mention Escape closed, whether one shows.
+    mention_ix: u64 = 0,
+    unmention: u64 = 18446744073709551615,
+    listing: bool = false,
+}
+
+/// A group as the window draws it: its id and its number (1 first, as the groups read), the chat
+/// it shows (`ix` in `chats`; `chat` false while that chat is not there yet), whether it has
+/// the focus, its transcript's scroll and landing, its box in the window (its strip's top left,
+/// its card's width and height, its strip's height), and whether its strip shows tabs, and which
+/// edges of the main pane it is on.
+@derive(Eq, Show)
+pub struct Pane {
+    group: u64 = 1,
+    n: u64 = 1,
+    ix: u64 = 0,
+    chat: bool = true,
+    focused: bool = true,
+    scroll: Scrolled = Scrolled { follow: true },
+    landing: u64 = 0,
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+    w: f32 = 0.0,
+    h: f32 = 0.0,
+    head: f32 = H_BAR,
+    // Under a strip of tabs, the row a bot's chat (or a chat a bot started) keeps of its title
+    // strip: its face, its state, its folders, schedules and agents, or the bot it goes back to.
+    bar: f32 = 0.0,
+    tabs: bool = false,
+    top: bool = true,
+    left: bool = true,
+    right: bool = true,
+    bottom: bool = true,
+}
+
+/// A tab or a chat row being dragged: the tab (its group and place; group 0 for a chat row, its
+/// place in `chats` then `chat`), its title for the ghost, where it was pressed and where the
+/// pointer is now (window points), whether it has gone `DRAG_AFTER` from there (till then nothing
+/// moves), and where it would land.
+@derive(Eq, Show)
+pub struct Drag {
+    group: u64 = 0,
+    tab: u64 = 0,
+    chat: u64 = 0,
+    title: str = "",
+    x0: f32 = 0.0,
+    y0: f32 = 0.0,
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+    live: bool = false,
+    over: Option<Target> = .None,
+}
+
+/// Where a dragged tab would land: group `group`, at `zone` of its card, or (`at`) at that place
+/// in its strip, its bar's left at `bar` (window points).
+@derive(Copy, Eq, Show)
+pub struct Target { group: u64, zone: Zone = Zone.Centre, at: Option<u64> = .None, bar: f32 = 0.0 }
+
+/// How far the pointer goes with a tab pressed before the tab moves.
+pub const DRAG_AFTER: f32 = 4.0
+
+/// The strip over a group under the window's top row: shorter than the title strip.
+pub const STRIP_H: f32 = H_BAR - SPACE_4
+
+/// The least a group's card is across and down: a transcript still reads and the composer still
+/// holds its toolbar.
+pub const GROUP_MIN_W: f32 = 360.0
+pub const GROUP_MIN_H: f32 = 280.0
+
+/// Whether chat `ix` keeps a row of its title strip under its group's tabs: a bot, or a chat a
+/// bot started.
+pub fn App.bot_bar(a: App, ix: u64) -> bool {
+    if ix >= a.chats.len() { return false }
+    let s = a.chats[ix]
+    !s.bot.is_empty() || (!s.parent.is_empty() && a.chats.any(|c| c.id == s.parent && !c.bot.is_empty()))
+}
+
+/// Whether the main pane shows tabs: once it has two groups or a group two tabs. One chat alone
+/// keeps the title strip as it always was.
+pub fn App.tabbed(a: App) -> bool { a.tiles.groups.len() > 1 || a.tiles.groups.any(|g| g.tabs.len() > 1) }
+
+/// Chat `id`'s place in `chats`.
+pub fn App.chat_ix(a: App, id: str) -> Option<u64> { a.chats.find_index(|c| c.id == id) }
+
+/// Chat `id`'s place, tried first at `hint`.
+pub fn App.chat_near(a: App, id: str, hint: u64) -> Option<u64> {
+    if hint < a.chats.len() && a.chats[hint].id == id { return .Some(hint) }
+    a.chat_ix(id)
+}
+
+/// Group `g`'s parked view (a fresh one when it has none).
+pub fn App.parked_in(a: App, g: u64) -> Parked { a.parked.find(|p| p.group == g) ?? Parked { group: g } }
+
+priv fn App.keep_parked(mut s: App, move p: Parked) {
+    if s.parked.find_index(|q| q.group == p.group) is .Some(k) { s.parked[k] = p } else { s.parked.push(p) }
+}
+
+/// The chats in sight: the one each group shows, the focused group's first.
+pub fn App.visible(a: App) -> Vec<u64> {
+    let out: Vec<u64> = [a.current]
+    for g in a.tiles.groups {
+        if g.id == a.tiles.focus || g.tabs.is_empty() { continue }
+        let p = a.parked_in(g.id)
+        if a.chat_near(a.tiles.shown_in(g.id), p.ix) is .Some(ix) { if !out.contains(ix) { out.push(ix) } }
+    }
+    out
+}
+
+/// The groups as the window lays them out in a window `vw` by `vh`, in the order they read.
+pub fn App.panes(a: App, vw: f32, vh: f32) -> Vec<Pane> {
+    let (side, w, h) = a.main_box(vw, vh)
+    let (tiles, _) = a.tiles.layout_least(side, 0.0, w, h, INSET, GROUP_MIN_W, GROUP_MIN_H + H_BAR)
+    let tabbed = a.tabbed()
+    let order = a.tiles.order()
+    let out: Vec<Pane> = []
+    for t in tiles {
+        let focused = t.group == a.tiles.focus
+        let head = if t.y > 0.5 { STRIP_H } else { H_BAR }
+        let n = (order.find_index(|g| g == t.group) ?? 0) + 1
+        let base = Pane { group: t.group, n, x: t.x, y: t.y, w: t.w, h: t.h - head, head, tabs: tabbed, top: t.y < 0.5, left: t.x <= side + 0.5, right: t.x + t.w >= side + w - 0.5, bottom: t.y + t.h >= h - 0.5 }
+        if focused {
+            let bar = if tabbed && a.bot_bar(a.current) { STRIP_H } else { 0.0 }
+            out.push(Pane { ix: a.current, focused: true, scroll: a.transcript, landing: a.landing, bar, h: base.h - bar, ..base })
+            continue
+        }
+        let key = a.tiles.shown_in(t.group)
+        let p = a.parked_in(t.group)
+        let ix = a.chat_near(key, p.ix)
+        // Not parked yet (it is, once the window loop tidies): it opens where its chat was left.
+        let (scroll, landing) = if p.chat == key { (p.transcript, p.landing) } else { (a.place_of(key), LANDING) }
+        let bar = if tabbed && ix is .Some(i) && a.bot_bar(i) { STRIP_H } else { 0.0 }
+        out.push(Pane { ix: ix ?? 0, chat: ix is .Some(_), focused: false, scroll, landing, bar, h: base.h - bar, ..base })
+    }
+    out
+}
+
+/// Where the groups lie in a window `vw` by `vh`: their left, and how wide and tall they are
+/// together (the main pane less the Changes view beside it).
+pub fn App.main_box(a: App, vw: f32, vh: f32) -> (f32, f32, f32) {
+    let side = if a.sidebar_open { sidebar_width(a.sidebar_w, vw) } else { INSET }
+    let pane = vw - side - INSET
+    let review = if a.review_shown() { review_width(pane) } else { 0.0 }
+    (side, if review > 0.0 { pane - review - INSET } else { pane }, vh - INSET)
+}
+
+/// The pane of the focused group in a window `vw` by `vh`.
+pub fn App.focused_pane(a: App, vw: f32, vh: f32) -> Pane {
+    for p in a.panes(vw, vh) { if p.focused { return p } }
+    Pane { ix: a.current, scroll: a.transcript, landing: a.landing }
+}
+
+/// The least the window can be with this layout, each group at least `GROUP_MIN_W` by
+/// `GROUP_MIN_H` beside the sidebar: so a split that is made keeps every group readable, and the
+/// window grows its minimum rather than squeeze one.
+pub fn App.least_window(a: App) -> (f32, f32) {
+    let across = a.tiles.least(0, Axis.Across, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET)
+    let down = a.tiles.least(0, Axis.Down, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET)
+    // One group keeps the window's own minimum.
+    if a.tiles.groups.len() < 2 { return (WINDOW_MIN_W, WINDOW_MIN_H) }
+    (std.f32.max(WINDOW_MIN_W, across + SIDEBAR_MIN + INSET), std.f32.max(WINDOW_MIN_H, down + INSET))
+}
+
+/// The window's least size with one group.
+pub const WINDOW_MIN_W: f32 = 720.0
+pub const WINDOW_MIN_H: f32 = 480.0
+
+/// Keeps the focused group's view in `parked`, for when it is not focused.
+pub fn App.park(mut s: App) {
+    let g = s.tiles.focus
+    s.keep_parked(Parked { group: g, chat: s.chats[s.current].id.clone(), ix: s.current, transcript: s.transcript, landing: s.landing, land_end: s.land_end, prepended: s.prepended, shifted: s.shifted, mention_ix: s.mention_ix, unmention: s.unmention, listing: s.listing })
+}
+
+/// The focused group's parked view made the live one: its chat is the current one, scrolled as
+/// it was left (where it was left in that chat, or its end, when the group shows another now).
+pub fn App.unpark(mut s: App) {
+    let g = s.tiles.focus
+    let key = s.tiles.shown_in(g)
+    let p = s.parked_in(g)
+    let .Some(ix) = s.chat_near(key, p.ix) else { return }
+    s.current = ix
+    s.mention_ix = p.mention_ix
+    s.unmention = p.unmention
+    s.listing = p.listing
+    if p.chat == key {
+        s.transcript = p.transcript
+        s.landing = p.landing
+        s.land_end = p.land_end
+        s.prepended = p.prepended
+        s.shifted = p.shifted
+    } else {
+        s.transcript = s.place_of(key)
+        s.landing = LANDING
+        s.land_end = s.transcript.follow
+        s.prepended = 0.0
+        s.shifted = false
+    }
+}
+
+/// Exchanges the live view with group `g`'s parked one, to read a frame back into it as the
+/// focused one's is (`sync_views`); a second call puts both back.
+pub fn App.swap_view(mut s: App, g: u64) {
+    let .Some(k) = s.parked.find_index(|p| p.group == g) else { return }
+    let p = s.parked[k].clone()
+    let .Some(ix) = s.chat_near(p.chat, p.ix) else { return }
+    s.parked[k] = Parked { group: g, chat: s.chats[s.current].id.clone(), ix: s.current, transcript: s.transcript, landing: s.landing, land_end: s.land_end, prepended: s.prepended, shifted: s.shifted }
+    s.current = ix
+    s.transcript = p.transcript
+    s.landing = p.landing
+    s.land_end = p.land_end
+    s.prepended = p.prepended
+    s.shifted = p.shifted
+}
+
+/// Gives group `g` the focus: its view becomes the live one, and the selection, which belongs to
+/// the group it was made in, goes.
+pub fn App.focus_group(mut s: App, g: u64) {
+    if g == s.tiles.focus || s.tiles.at(g) is .None { return }
+    s.park()
+    s.sel.clear()
+    s.tiles.focus = g
+    s.unpark()
+}
+
+/// Opens chat `ix`: where it is open already, in its group and tab; else in the focused group, in
+/// place of the tab it shows, or with `tab` in a new tab after it.
+pub fn App.open_in(mut s: App, ix: u64, tab: bool) {
+    if ix >= s.chats.len() { return }
+    let id = s.chats[ix].id.clone()
+    if s.tiles.find(id) is .Some((g, i)) {
+        s.focus_group(g)
+        s.tiles.pick(g, i)
+    } else { s.tiles.show(id, !tab) }
+    s.view_chat(ix)
+}
+
+/// The focused group's view turned to chat `ix`, which its tab shows: where it was left, or its end.
+pub fn App.view_chat(mut s: App, ix: u64) {
+    if ix >= s.chats.len() { return }
+    if ix != s.current {
+        s.leave()
+        s.transcript = s.place_of(s.chats[ix].id)
+        s.landing = LANDING
+        s.land_end = s.transcript.follow
+    }
+    s.current = ix
+}
+
+/// The focused group's view turned to the tab it shows.
+pub fn App.view_shown(mut s: App) { if s.chat_ix(s.tiles.shown()) is .Some(ix) { s.view_chat(ix) } }
+
+/// The folder's new chat, made when there is none (the newest chat, while it is still empty).
+pub fn App.blank_ix(mut s: App) -> u64 {
+    let last = s.chats.len() - 1
+    if !s.chats[last].blank() || !s.chats[last].bot.is_empty() {
+        let c = s.fresh()
+        s.chats.push(c)
+    }
+    s.chats.len() - 1
+}
+
+/// A new chat in a new tab of the focused group (or where the new chat is open already).
+pub fn App.new_tab(mut s: App) {
+    let ix = s.blank_ix()
+    s.open_in(ix, true)
+}
+
+/// Shows tab `i` of group `g`, giving the group the focus.
+pub fn App.pick_tab(mut s: App, g: u64, i: u64) {
+    s.focus_group(g)
+    s.tiles.pick(g, i)
+    s.view_shown()
+}
+
+/// The next tab of the focused group (`back`: the one before), in the order of its strip.
+pub fn App.step_tab(mut s: App, back: bool) {
+    s.tiles.step(back)
+    s.view_shown()
+}
+
+/// Closes tab `i` of group `g`. The tab after it shows (the one before at the strip's end); a
+/// group left with none goes, giving its room to its neighbour; the last one shows New chat. The
+/// chat is not touched: it stays in the list, and opens where it was left.
+pub fn App.close_tab(mut s: App, g: u64, i: u64) {
+    let .Some(k) = s.tiles.at(g) else { return }
+    if i >= s.tiles.groups[k].tabs.len() { return }
+    let key = s.tiles.groups[k].tabs[i].clone()
+    if s.tiles.groups.len() == 1 && s.tiles.groups[k].tabs.len() == 1 {
+        // Nothing to close but New chat itself.
+        let blank = s.chats[s.chats.len() - 1]
+        if blank.id == key && blank.blank() && blank.bot.is_empty() { return }
+        s.new_chat()
+        return
+    }
+    let focused = g == s.tiles.focus
+    if focused && key == s.chats[s.current].id { s.leave() }
+    if !focused { s.leave_parked(g) }
+    let gone = s.tiles.close(g, i)
+    if gone { s.parked.retain(|p| p.group != g) }
+    if gone && focused { s.unpark() } else if focused { s.view_shown() }
+}
+
+/// Closes the tabs of group `g` but tab `i` (`right`: those after it).
+pub fn App.close_others(mut s: App, g: u64, i: u64, right: bool) {
+    let .Some(k) = s.tiles.at(g) else { return }
+    if i >= s.tiles.groups[k].tabs.len() { return }
+    s.focus_group(g)
+    s.tiles.pick(g, i)
+    s.view_shown()
+    if right { s.tiles.close_right(g, i) } else { s.tiles.close_others(g, i) }
+}
+
+/// The tab of group `g` closed or left: where its chat was left scrolled up is kept for it.
+priv fn App.leave_parked(mut s: App, g: u64) {
+    let p = s.parked_in(g)
+    if p.chat.is_empty() { return }
+    s.left_at.retain(|q| q.0 != p.chat)
+    if !p.transcript.follow && p.transcript.w != 0.0 { s.left_at.push((p.chat.clone(), p.transcript.y)) }
+}
+
+/// A new group at `side` of the focused one, holding New chat and the focus (from the group it
+/// was in, which it leaves); none past the most across or down, or while the focused group holds
+/// only New chat, which would leave it empty.
+pub fn App.split(mut s: App, side: Zone) {
+    if !s.can_split(side) { return }
+    let ix = s.blank_ix()
+    let id = s.chats[ix].id.clone()
+    // New chat leaves the tab it was in.
+    if s.tiles.find(id) is .Some((g, i)) {
+        if g != s.tiles.focus { s.leave_parked(g) }
+        let _ = s.tiles.close(g, i)
+        if s.tiles.at(g) is .None { s.parked.retain(|p| p.group != g) }
+        if g == s.tiles.focus { s.view_shown() }
+    }
+    s.park()
+    let .Some(made) = s.tiles.split(s.tiles.focus, side, id) else { return }
+    s.tiles.focus = made
+    s.view_chat(ix)
+}
+
+/// Whether a group can be made at `side` of the focused one.
+pub fn App.can_split(a: App, side: Zone) -> bool {
+    let g = a.tiles.focused()
+    let blank = a.chats[a.chats.len() - 1]
+    let only_new = g.tabs.len() == 1 && blank.id == g.tabs[0] && blank.blank() && blank.bot.is_empty()
+    !only_new && a.tiles.can_split(a.tiles.focus, side) && a.fits_split(side)
+}
+
+/// Whether a group at `side` of the focused one leaves every group its least in the window as
+/// it is now (or the window could grow to it: it is not known yet).
+priv fn App.fits_split(a: App, side: Zone) -> bool { a.fits_drop(a.tiles.focus, side) }
+
+/// Whether a new group at `side` of group `g` fits, as `fits_split` says of the focused one.
+pub fn App.fits_drop(a: App, g: u64, side: Zone) -> bool {
+    if a.window_w <= 0.0 { return true }
+    let t = a.tiles.clone()
+    if t.split(g, side, "") is .None { return false }
+    let side_w = if a.sidebar_open { sidebar_width(a.sidebar_w, a.window_w) } else { INSET }
+    let across = t.least(0, Axis.Across, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET)
+    let down = t.least(0, Axis.Down, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET)
+    // The screen's room is not known here: up to what a large display holds.
+    across + side_w + INSET <= std.f32.max(a.window_w, SCREEN_W) && down + INSET <= std.f32.max(a.window_h, SCREEN_H)
+}
+
+/// What a split may grow the window to, past the size it is.
+pub const SCREEN_W: f32 = 1800.0
+pub const SCREEN_H: f32 = 1100.0
+
+/// Tab `i` of group `g` moved into a new group at `side` of its own (a tab's Split Right and
+/// Split Down): its group's only tab stays.
+pub fn App.split_tab(mut s: App, g: u64, i: u64, side: Zone) {
+    let .Some(k) = s.tiles.at(g) else { return }
+    if s.tiles.groups[k].tabs.len() < 2 || i >= s.tiles.groups[k].tabs.len() { return }
+    s.focus_group(g)
+    s.tiles.pick(g, i)
+    s.view_shown()
+    s.park()
+    if !s.tiles.drop(g, i, g, side) { return }
+    s.unpark_moved()
+}
+
+/// After a tab moved into the focused group: its view follows it (the tab's chat is the one that
+/// was live, or a parked one's).
+priv fn App.unpark_moved(mut s: App) {
+    let key = s.tiles.shown()
+    // The chat was the one live before the move: it keeps its scroll.
+    if s.chats[s.current].id == key { return }
+    for p in s.parked {
+        if p.chat == key {
+            let q = Parked { group: s.tiles.focus, ..p.clone() }
+            s.keep_parked(q)
+            s.unpark()
+            return
+        }
+    }
+    s.view_shown()
+}
+
+/// Tab `i` of group `from` moved to group `to`, at `at` in its strip, with the focus.
+pub fn App.move_tab(mut s: App, from: u64, i: u64, to: u64, at: u64) {
+    let .Some(k) = s.tiles.at(from) else { return }
+    if s.tiles.at(to) is .None || i >= s.tiles.groups[k].tabs.len() { return }
+    s.park()
+    s.tiles.move_tab(from, i, to, at)
+    s.parked.retain(|p| s.tiles.at(p.group) is .Some(_))
+    s.unpark_moved()
+}
+
+/// Tab `i` of group `from` dropped on group `onto` at `zone`: joined to it, or in a new group there.
+pub fn App.drop_tab(mut s: App, from: u64, i: u64, onto: u64, zone: Zone) {
+    s.park()
+    if !s.tiles.drop(from, i, onto, zone) { return }
+    s.parked.retain(|p| s.tiles.at(p.group) is .Some(_))
+    s.unpark_moved()
+}
+
+/// The focused tab moved to the next group (`back`: the one before, as the groups read), into a
+/// new one at the end when there is none there.
+pub fn App.move_to_group(mut s: App, back: bool) {
+    let order = s.tiles.order()
+    let at = order.find_index(|g| g == s.tiles.focus) ?? 0
+    let g = s.tiles.focused()
+    if g.tabs.is_empty() { return }
+    let i = std.num.min(g.active, g.tabs.len() - 1)
+    if back {
+        if at == 0 { return }
+        s.move_tab(s.tiles.focus, i, order[at - 1], 1000)
+        return
+    }
+    if at + 1 < order.len() { return s.move_tab(s.tiles.focus, i, order[at + 1], 1000) }
+    if g.tabs.len() > 1 && s.fits_split(Zone.Right) { s.drop_tab(s.tiles.focus, i, s.tiles.focus, Zone.Right) }
+}
+
+/// Chat `ix` (a row of the chat list) dropped on group `onto`: at `zone` (in its middle, a new
+/// tab there; at an edge, a new group), or at `at` in its strip.
+pub fn App.drop_chat(mut s: App, ix: u64, onto: u64, zone: Zone, at: Option<u64>) {
+    if ix >= s.chats.len() || s.tiles.at(onto) is .None { return }
+    let id = s.chats[ix].id.clone()
+    // Open already: its tab is what moves.
+    if s.tiles.find(id) is .Some((g, i)) {
+        if at is .Some(k) { return s.move_tab(g, i, onto, k) }
+        return s.drop_tab(g, i, onto, zone)
+    }
+    s.focus_group(onto)
+    if zone == Zone.Centre || at is .Some(_) {
+        s.tiles.show(id, false)
+        if at is .Some(k) {
+            let (g, i) = s.tiles.find(id) ?? (onto, 0)
+            s.tiles.move_tab(g, i, onto, k)
+        }
+        return s.view_chat(ix)
+    }
+    if !s.fits_split(zone) { return }
+    s.park()
+    let .Some(made) = s.tiles.split(onto, zone, id) else { return }
+    s.tiles.focus = made
+    s.view_chat(ix)
+}
+
+/// Keeps the tabs and the views right after anything moved under them: the focused group's tab
+/// shows the current chat, a group with no tab goes (the last one shows the new chat), a parked
+/// view follows what its group shows, and once the server's chats are in, a tab whose chat is gone
+/// goes. Cheap: chats are looked for only where a hint misses.
+pub fn App.tidy_tabs(mut s: App) {
+    if s.chats.is_empty() { return }
+    // A tab whose chat went, once the server has sent all of its chats.
+    if !s.replaying && s.chats.len() != s.tabs_seen {
+        s.tabs_seen = s.chats.len()
+        let gone: Vec<str> = []
+        for g in s.tiles.groups { for k in g.tabs { if s.chat_ix(k) is .None { gone.push(k.clone()) } } }
+        if !gone.is_empty() {
+            let was = s.tiles.focus
+            s.tiles.prune(gone)
+            s.parked.retain(|p| s.tiles.at(p.group) is .Some(_))
+            if s.tiles.focus != was { s.unpark() }
+        }
+    }
+    // The current chat is the focused group's tab (it moved under the tabs: a chat archived, a
+    // connection come again, a bot's chat opened from a banner).
+    let id = s.chats[s.current].id.clone()
+    if !s.replaying && s.tiles.shown() != id {
+        if s.tiles.find(id) is .Some((g, i)) {
+            if g != s.tiles.focus { s.parked.retain(|p| p.group != s.tiles.focus) }
+            s.tiles.focus = g
+            s.tiles.pick(g, i)
+        } else { s.tiles.show(id, true) }
+    }
+    // Every group but the last has a tab.
+    for g in [g.id for g in s.tiles.groups if g.tabs.is_empty()] { if s.tiles.groups.len() > 1 { s.tiles.remove(g) } }
+    if s.tiles.focused().tabs.is_empty() { s.tiles.show(id, true) }
+    // Each parked view is of what its group shows.
+    for g in [g.id for g in s.tiles.groups if g.id != s.tiles.focus] {
+        let key = s.tiles.shown_in(g)
+        let p = s.parked_in(g)
+        if p.chat == key {
+            if s.chat_near(key, p.ix) is .Some(ix) { if ix != p.ix { s.keep_parked(Parked { ix, ..p }) } }
+            continue
+        }
+        s.leave_parked(g)
+        let scroll = s.place_of(key)
+        s.keep_parked(Parked { group: g, chat: key.clone(), ix: s.chat_ix(key) ?? 0, transcript: scroll, landing: LANDING, land_end: scroll.follow })
+    }
+    s.parked.retain(|p| p.group != s.tiles.focus && s.tiles.at(p.group) is .Some(_))
+}
+
+/// Chat `i` grew or came in whole (`again`) while a group that is not focused shows it: that
+/// group's view lands on its end as the focused one's would.
+pub fn App.landed_parked(mut s: App, i: u64, again: bool) {
+    for k in 0..s.parked.len() {
+        if s.parked[k].chat != s.chats[i].id { continue }
+        if again {
+            s.parked[k].landing = LANDING
+            s.parked[k].land_end = s.parked[k].transcript.follow
+        } else if s.parked[k].transcript.follow { s.parked[k].land_end = true }
+    }
+}
+
+/// Earlier turns came in for chat `id` while a group that is not focused shows it: its view holds
+/// what it shows, `more` points lower (scrolled up), as the focused one's does.
+pub fn App.prepend_parked(mut s: App, id: str, more: f32) {
+    for k in 0..s.parked.len() {
+        if s.parked[k].chat != id { continue }
+        s.parked[k].shifted = true
+        if !s.parked[k].transcript.follow { s.parked[k].prepended += more }
+    }
+}
+
+/// What the groups that are not focused need from the server: the log of the chat each shows,
+/// once, and earlier turns as one scrolled up nears them.
+pub fn App.ask_parked(mut s: App) {
+    for p in s.parked {
+        let .Some(c) = s.chat_near(p.chat, p.ix) else { continue }
+        let ch = s.chats[c]
+        if !ch.whole && !s.asked_also.contains(ch.id) && s.asked_open != ch.id {
+            s.asked_also.push(ch.id.clone())
+            s.outbox.push("open\t${ch.id}\n")
+        }
+        if ch.whole && ch.earlier > 0 && s.paging.is_empty() && !p.transcript.follow && p.transcript.w != 0.0 && p.transcript.y < PAGE_AHEAD {
+            s.paging = ch.id.clone()
+            s.outbox.push("${records("page", [ch.id.clone(), "${ch.earlier}"])}\n")
+        }
+    }
+}
+
+/// A tab's title and state, as the strip shows it: the chat's label, and its mark as the chat
+/// list's row has it.
+pub fn App.tab_of(a: App, key: str, hint: u64) -> Tab {
+    let .Some(ix) = a.chat_near(key, hint) else { return Tab { title: "New chat" } }
+    let c = a.chats[ix]
+    let mark = match c.status() {
+        Status.Working => RowMark.Working,
+        Status.Unread => RowMark.Done,
+        Status.Failed => RowMark.Failed,
+        _ => RowMark.None,
+    }
+    Tab { title: c.label(), mark }
+}
+
+/// The layout to keep, its new chat written `new` (its id is the window's alone).
+pub fn App.layout_text(a: App) -> str {
+    let t = a.tiles.clone()
+    let blank = a.chats[a.chats.len() - 1]
+    if blank.blank() && blank.bot.is_empty() { t.rename(blank.id, "new") }
+    t.text()
+}
+
+/// Takes a kept layout: its `new` is the folder's new chat; tabs whose chats are gone go once the
+/// server's chats are in (`tidy_tabs`); the focused group's tab opens.
+pub fn App.restore_layout(mut s: App, text: str) {
+    let t = parse_tiles(text)
+    let ix = s.blank_ix()
+    t.rename("new", s.chats[ix].id)
+    s.tiles = t
+    s.parked.clear()
+    s.tabs_seen = 0
+    let gone: Vec<str> = []
+    for g in s.tiles.groups { for k in g.tabs { if s.chat_ix(k) is .None { gone.push(k.clone()) } } }
+    if !s.replaying { s.tiles.prune(gone) }
+    if s.tiles.focused().tabs.is_empty() { s.tiles.show(s.chats[ix].id, true) }
+    let shown = s.tiles.shown()
+    if s.chat_ix(shown) is .Some(c) {
+        s.current = c
+        s.transcript = s.place_of(shown)
+        s.landing = LANDING
+        s.land_end = s.transcript.follow
+    }
+    s.tidy_tabs()
+}
+
+/// Takes this folder's layout from `list` (the layouts file), or one group showing the open chat.
+pub fn App.take_layout(mut s: App, list: Vec<(str, str)>) {
+    s.laid_for = s.cwd.clone()
+    s.parked.clear()
+    if list.find(|x| x.0 == s.cwd) is .Some(x) { return s.restore_layout(x.1) }
+    s.tiles = Tiles {}
+    s.tiles.show(s.chats[s.current].id, true)
+}
+
+/// The layouts file: a line a folder, its address and its layout, as records.
+pub fn layouts_text(list: Vec<(str, str)>) -> str {
+    let out = ""
+    for (k, t) in list { out.push("${records(k, [t.clone()])}\n") }
+    out
+}
+
+pub fn parse_layouts(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for l in text.lines() {
+        let f = fields(l, 2)
+        if f.len() < 2 { continue }
+        let parts = decode_all(f[1])
+        if parts.is_empty() { continue }
+        out.push((f[0].clone(), parts[0].clone()))
+    }
+    out
+}
+
+/// `list` with folder `cwd`'s layout put in as `text` (first, so the newest are first), keeping
+/// at most `LAYOUTS_KEPT`.
+pub fn kept_layouts(list: Vec<(str, str)>, cwd: str, text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [(cwd.clone(), text.clone())]
+    for (k, t) in list { if k != cwd && out.len() < LAYOUTS_KEPT { out.push((k.clone(), t.clone())) } }
+    out
+}
+
+pub const LAYOUTS_KEPT: u64 = 64
+
+/// A divider or a crossing of dividers in the main pane's layout: `cross` a crossing (`at` its
+/// index in `crossings`), else a seam (`at` its index in the layout's seams); `on` false is none.
+@derive(Copy, Eq)
+pub struct Aim { on: bool = false, cross: bool = false, at: u64 = 0 }
+
+/// A seam held by a drag: its split and part, the split's shares when it was taken, and its axis.
+pub struct Grab { node: u64, k: u64, from: Vec<f32>, axis: Axis }
+
+/// How long the pointer rests on a divider before it shows (VS Code's sash hover delay).
+pub const SEAM_HOVER_MS: i64 = 300
+
+/// A divider's and a crossing's hit boxes, wider than what they draw.
+pub const SEAM_HIT: f32 = 8.0
+pub const CROSS_HIT: f32 = 14.0
+
+/// A focused divider's step with an arrow key, and with Shift.
+pub const SEAM_STEP: f32 = 16.0
+pub const SEAM_LEAP: f32 = 80.0
+
+/// The main pane's seams and where they cross, as the window lays them out now.
+pub fn App.seam_layout(a: App) -> (Vec<Seam>, Vec<Cross>) {
+    let (side, w, h) = a.main_box(a.window_w, a.window_h)
+    let (_, seams) = a.tiles.layout_least(side, 0.0, w, h, INSET, GROUP_MIN_W, GROUP_MIN_H + H_BAR)
+    let xs = crossings(seams, INSET)
+    (seams, xs)
+}
+
+/// The seams `aim` moves: the one, or every seam of the crossing.
+pub fn aimed(aim: Aim, seams: Vec<Seam>, xs: Vec<Cross>) -> Vec<u64> {
+    if !aim.on { return [] }
+    if aim.cross { return if aim.at < xs.len() { xs[aim.at].seams.clone() } else { [] } }
+    if aim.at < seams.len() { [aim.at] } else { [] }
+}
+
+/// A divider or a crossing dragged `dx`, `dy` points since it was pressed: each seam it moves
+/// follows the pointer along its axis, its two sides trading room, each group keeping its least.
+/// Cancelled (Escape), every split goes back to the shares it had when pressed.
+pub fn App.seam_drag(mut s: App, aim: Aim, kind: ui.DragKind, dx: f32, dy: f32) {
+    if kind == ui.DragKind.Start {
+        let (seams, xs) = s.seam_layout()
+        s.grab_seams = [Grab { node: seams[m].node, k: seams[m].k, from: s.shares_due(seams[m].node), axis: seams[m].axis } for m in aimed(aim, seams, xs)]
+        s.seam_held = if s.grab_seams.is_empty() { Aim {} } else { aim }
+        return
+    }
+    if s.grab_seams.is_empty() { return }
+    if kind == ui.DragKind.Cancel { return s.cancel_seams() }
+    let (seams, _) = s.seam_layout()
+    let t = s.tiles.clone()
+    for g in s.grab_seams.clone() {
+        let size = if seams.find(|m| m.node == g.node && m.k == g.k) is .Some(m) { m.size } else { 0.0 }
+        t.drag(g.node, g.k, g.from, if g.axis == Axis.Across { dx } else { dy }, size, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET)
+    }
+    s.sizes_due(t, [g.node for g in s.grab_seams])
+    if kind == ui.DragKind.End {
+        s.grab_seams = []
+        s.seam_held = Aim {}
+    }
+}
+
+/// The held dividers back where they were pressed.
+pub fn App.cancel_seams(mut s: App) {
+    if s.grab_seams.is_empty() { return }
+    let t = s.tiles.clone()
+    for g in s.grab_seams.clone() { if g.node < t.nodes.len() && t.nodes[g.node].shares.len() == g.from.len() { t.nodes[g.node].shares = g.from.clone() } }
+    s.sizes_due(t, [g.node for g in s.grab_seams])
+    s.grab_seams = []
+    s.seam_held = Aim {}
+}
+
+/// The groups' sizes a divider moved them to, taken in by the window loop before the frame that
+/// lays them out, which it lays out with each followed transcript on its end (`pin_end`): so no
+/// frame shows one rewrapped short of it. True when there were any.
+pub fn App.take_sizes(mut s: App) -> bool {
+    if s.tiles_due.is_empty() { return false }
+    for (n, shares) in s.tiles_due.clone() { if n < s.tiles.nodes.len() && s.tiles.nodes[n].shares.len() == shares.len() { s.tiles.nodes[n].shares = shares.clone() } }
+    s.tiles_due = []
+    true
+}
+
+/// The shares of splits `nodes` in `t` (the layout with a divider moved), for `take_sizes`; a
+/// split asked again keeps the newest.
+priv fn App.sizes_due(mut s: App, t: Tiles, nodes: Vec<u64>) {
+    for n in nodes {
+        if n >= t.nodes.len() { continue }
+        s.tiles_due.retain(|d| d.0 != n)
+        s.tiles_due.push((n, t.nodes[n].shares.clone()))
+    }
+}
+
+/// Split `n`'s shares as they will be once `take_sizes` has run.
+priv fn App.shares_due(s: App, n: u64) -> Vec<f32> {
+    for d in s.tiles_due { if d.0 == n { return d.1.clone() } }
+    s.tiles.nodes[n].shares.clone()
+}
+
+/// A focused divider or crossing moved by an arrow key.
+pub fn App.seam_key(mut s: App, aim: Aim, dx: f32, dy: f32) {
+    if dx == 0.0 && dy == 0.0 { return }
+    s.seam_drag(aim, ui.DragKind.Start, 0.0, 0.0)
+    s.seam_drag(aim, ui.DragKind.End, dx, dy)
+}
+
+/// A double click on a divider: its split's parts the same size; on a crossing, each split's.
+pub fn App.even_seams(mut s: App, aim: Aim) {
+    let (seams, xs) = s.seam_layout()
+    let t = s.tiles.clone()
+    let nodes = [seams[m].node for m in aimed(aim, seams, xs)]
+    for n in nodes { t.even(n) }
+    s.sizes_due(t, nodes)
+}
+
+/// Whether seam `k` is held or lit: 2 held, 1 lit (rested on, focused, or of a crossing that is),
+/// 0 neither.
+pub fn App.seam_look(a: App, k: u64, xs: Vec<Cross>, focused: bool) -> u8 {
+    let (seams, _) = a.seam_layout()
+    if k < seams.len() && a.grab_seams.find(|g| g.node == seams[k].node && g.k == seams[k].k) is .Some(_) { return 2u8 }
+    if focused || aimed(a.seam_lit, seams, xs).contains(k) { 1u8 } else { 0u8 }
+}
+
+/// Group `g`'s number: its place in reading order, from 1.
+pub fn App.group_number(a: App, g: u64) -> u64 { (a.tiles.order().find_index(|x| x == g) ?? 0) + 1 }
+
+/// The least group number under node `n`.
+priv fn App.first_number(a: App, n: u64) -> u64 {
+    let out: u64 = 0
+    for g in a.tiles.under(n) { let k = a.group_number(g); if out == 0 || k < out { out = k } }
+    out
+}
+
+/// Where seam `m` stands in its split, in percent of the split from its start.
+priv fn App.seam_percent(a: App, m: Seam) -> u64 {
+    let sum: f32 = 0.0
+    let shares = a.tiles.nodes[m.node].shares
+    for i in 0..std.num.min(m.k + 1, shares.len()) { sum += shares[i] }
+    std.f32.floor(sum * 100.0 + 0.5).to_u64()
+}
+
+/// What a screen reader says of divider `k`: "Divider between group 1 and 2, 60 percent".
+pub fn App.seam_name(a: App, k: u64) -> str {
+    let (seams, _) = a.seam_layout()
+    if k >= seams.len() { return "" }
+    let m = seams[k]
+    let parts = a.tiles.nodes[m.node].parts
+    "Divider between group ${a.first_number(parts[m.k])} and ${a.first_number(parts[m.k + 1])}, ${a.seam_percent(m)} percent"
+}
+
+/// And of crossing `c`: "Crossing of dividers between groups 1, 2, 3 and 4, 50 percent across, 50
+/// percent down".
+pub fn App.cross_name(a: App, c: u64) -> str {
+    let (seams, xs) = a.seam_layout()
+    if c >= xs.len() { return "" }
+    let nums: Vec<u64> = []
+    let across = ""
+    let down = ""
+    for m in xs[c].seams {
+        let s = seams[m]
+        let parts = a.tiles.nodes[s.node].parts
+        for n in [a.first_number(parts[s.k]), a.first_number(parts[s.k + 1])] { if !nums.contains(n) { nums.push(n) } }
+        if s.axis == Axis.Across && across.is_empty() { across = "${a.seam_percent(s)} percent across" }
+        if s.axis == Axis.Down && down.is_empty() { down = "${a.seam_percent(s)} percent down" }
+    }
+    // Smallest first, as a list reads.
+    for i in 0..nums.len() { for j in i + 1..nums.len() { if nums[j] < nums[i] { let x = nums[i]; nums[i] = nums[j]; nums[j] = x } } }
+    let said = ""
+    for i in 0..nums.len() { said = if i == 0 { "${nums[i]}" } else if i + 1 == nums.len() { "${said} and ${nums[i]}" } else { "${said}, ${nums[i]}" } }
+    "Crossing of dividers between groups ${said}, ${across}, ${down}"
+}
+
+/// Tab `i` of group `g` dragged: pressed (`Start`), it waits; once the pointer has gone
+/// `DRAG_AFTER` it moves, its ghost under the pointer, and where it would land shows (`over`, which
+/// the window loop works out from the frame drawn); let go, it lands there. Let go before it
+/// moved, it was a click: the tab is shown.
+pub fn App.tab_drag(mut s: App, g: u64, i: u64, kind: ui.DragKind, x: f32, y: f32) {
+    if kind == ui.DragKind.Start {
+        let key = if s.tiles.at(g) is .Some(k) { if i < s.tiles.groups[k].tabs.len() { s.tiles.groups[k].tabs[i] } else { return } } else { return }
+        s.dragging = .Some(Drag { group: g, tab: i, title: s.tab_of(key, s.current).title, x0: x, y0: y, x, y })
+        return
+    }
+    let .Some(d) = s.dragging.clone() else { return }
+    if d.group != g || d.tab != i { return }
+    if kind == ui.DragKind.Move {
+        let live = d.live || std.f32.abs(x - d.x0) + std.f32.abs(y - d.y0) >= DRAG_AFTER
+        s.dragging = .Some(Drag { x, y, live, ..d })
+        return
+    }
+    s.dragging = .None
+    if kind == ui.DragKind.Cancel { return }
+    if !d.live { return s.pick_tab(g, i) }
+    let .Some(tg) = d.over else { return }
+    if tg.at is .Some(at) { s.move_tab(g, i, tg.group, at) } else { s.drop_tab(g, i, tg.group, tg.zone) }
+}
+
+/// What the frame log says of each group with a chat in it, the focused one first: its id, its
+/// chat and whether that chat shows (`transcript_shown`).
+pub fn App.frame_groups(a: App) -> Vec<(u64, str, bool)> {
+    let out: Vec<(u64, str, bool)> = [(a.tiles.focus, a.chats[a.current].id.clone(), transcript_shown(a, a.chats[a.current]))]
+    for p in a.panes(a.window_w, a.window_h) {
+        if p.focused || !p.chat { continue }
+        out.push((p.group, a.chats[p.ix].id.clone(), pane_shown(a, p, a.chats[p.ix])))
+    }
+    out
+}
