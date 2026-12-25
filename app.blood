@@ -27,9 +27,15 @@ pub struct App {
     /// How tall each chat's settled turns were drawn, so that those far from the viewport are
     /// spacers (`transcript` in view/transcript.blood). Kept across switching chats.
     sizes: Vec<Sizes> = [],
+    /// Where each chat left scrolled up was, so that it opens there again: a chat left on its end
+    /// (or never opened) opens on its end.
+    left_at: Vec<(str, f32)> = [],
     /// Frames the transcript of a chat just opened stays blank for at most, while the turns at
     /// its end are drawn for the first time and it settles on its end; none once it has.
     landing: u64 = 0,
+    /// Whether the next frame lays the current transcript out on its end, in the same pass that
+    /// first draws it (`sync_views`), rather than a frame later.
+    land_end: bool = false,
     /// How far each wide code block or table is scrolled sideways.
     pans: Pans = Pans {},
     threads: Scrolled = Scrolled {},
@@ -609,6 +615,7 @@ pub fn App.new_chat(mut s: App) {
         let c = s.fresh()
         s.chats.push(c)
     }
+    s.leave()
     s.current = s.chats.len() - 1
     s.transcript = Scrolled { follow: true }
     s.landing = LANDING
@@ -617,10 +624,24 @@ pub fn App.new_chat(mut s: App) {
 pub fn App.select(mut s: App, ix: u64) {
     if ix >= s.chats.len() { return }
     if ix != s.current {
-        s.transcript = Scrolled { follow: true }
+        s.leave()
+        s.transcript = s.place_of(s.chats[ix].id)
         s.landing = LANDING
+        s.land_end = s.transcript.follow
     }
     s.current = ix
+}
+
+/// Notes where the current chat is left: scrolled up, its offset; on its end, nothing.
+pub fn App.leave(mut s: App) {
+    let id = s.chats[s.current].id.clone()
+    s.left_at.retain(|p| p.0 != id)
+    if !s.transcript.follow && s.transcript.w != 0.0 { s.left_at.push((id, s.transcript.y)) }
+}
+
+/// The scroll chat `id` opens with: where it was left scrolled up, or its end.
+pub fn App.place_of(s: App, id: str) -> Scrolled {
+    if s.left_at.find(|p| p.0 == id) is .Some(p) { Scrolled { follow: false, to: .Some(p.1) } } else { Scrolled { follow: true } }
 }
 
 /// Starts over on a new connection to the server, which replays its chats: the open chat, every
@@ -1134,16 +1155,29 @@ pub fn App.receive(mut s: App, line: str) {
         if s.chats[i].id == f[0] {
             // The log of a chat it opens: the chat starts afresh from it, and is whole at its end.
             if f[1].starts_with("open\t") {
+                let (size, asked) = (s.chats[i].size, s.chats[i].asked)
                 s.chats[i] = s.chats[i].restart()
+                // Whole only at `shown`: till then its transcript is not drawn half in, nor
+                // the chat taken for an empty one.
+                s.chats[i].whole = false
+                s.chats[i].size = size
+                s.chats[i].asked = asked
                 s.opening = f[0].clone()
                 return
             }
             if f[1].starts_with("shown\t") {
                 s.chats[i].whole = true
                 s.opening = ""
+                // Its transcript is in: it lands again, so its first frame shows it as it rests.
+                if i == s.current {
+                    s.landing = LANDING
+                    s.land_end = s.transcript.follow
+                }
                 return
             }
             s.chats[i].apply_record(f[1])
+            // Followed, what it adds shows on its end in the frame that first lays it out.
+            if i == s.current && s.transcript.follow { s.land_end = true }
             if s.lively_in(i, f[1]) { s.chats[i].active = s.now }
             s.chats[i].cwd = address(s.cwd, s.chats[i].cwd)
             s.chats[i].stamp(s.now)
