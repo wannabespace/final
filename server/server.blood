@@ -238,6 +238,8 @@ pub struct Server {
     logs: Vec<Vec<str>> = [],
     /// How many of each chat's `logs` are written to its file; those after it are appended.
     saved: Vec<u64> = [],
+    /// The chats the store failed to keep, said once in the log until it keeps them again.
+    unkept: Vec<str> = [],
     /// The `list` line the windows that take them last heard of each chat ("" for none).
     lists: Vec<str> = [],
     /// What windows on other folders last heard of each chat (`Server.brief`): "" for nothing.
@@ -458,7 +460,16 @@ pub fn Server.persist(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, st
         store_write(mut db, s.chats[c], from, fresh)?
         ""
     } catch { SqlError { message, .. } => message }
-    if kept.is_empty() { s.saved[c] = s.logs[c].len() } else { std.sys.Stdio.eprintln("final: could not keep chat ${s.chats[c].id} in ${store_path(home)} (${kept})") }
+    let id = s.chats[c].id.clone()
+    if kept.is_empty() {
+        s.saved[c] = s.logs[c].len()
+        s.unkept.retain(|u| u != id)
+        return
+    }
+    // Said once while it fails, not at every record.
+    if s.unkept.contains(id) { return }
+    s.unkept.push(id.clone())
+    std.sys.Stdio.eprintln("final: could not keep chat $id in ${store_path(home)} (${kept})")
 }
 
 /// Where a saved chat goes among the others: by the window that made it, then by its number
@@ -1190,6 +1201,9 @@ priv fn step(mut procs: Vec<Proc>, mut s: Server) needs { std.sys.Process, std.s
             s.record(c, record("fail", "${agent.title()} is not installed on this machine."))
             continue
         }
+        // No command of the chat runs while its agent does not: its procs file keeps what still runs.
+        let groups = procs_path(home, s.chats[c].id)
+        if agent == Agent.Claude && (std.sys.Fs.exists(groups) ?? false) { prune_procs([groups]) }
         try {
             let peer = peer(home, s.chats[c].cwd, s.chats[c].id, s.chats[c].session, s.chats[c].pick, s.chats[c].bot)
             procs.push(Proc { chat: c, child: spawn(s.chats[c].id, s.chats[c].cwd, s.chats[c].session, s.chats[c].pick, s.chats[c].bot)?, pending: std.bytes.Bytes.new(), peer })
@@ -1322,9 +1336,12 @@ priv fn Server.take_catalog(mut s: Server, a: Agent, list: Vec<Model>) {
 /// How long the server waits for the agents' model lists, in nanoseconds.
 pub const MODELS_WAIT: i64 = 30000000000
 
-priv fn abort(move p: Proc) needs { std.sys.Process } {
-    let Proc { child, .. } = move p
+priv fn abort(move p: Proc) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let Proc { child, peer, .. } = move p
     child.abort()
+    // Its agent definition is written again before its next start (`profile_path`).
+    let path = profile_path(peer.agent, std.sys.Env.var("HOME") ?? "", peer.profile)
+    if !path.is_empty() { let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false } }
 }
 
 /// Saves the chat to memory as Markdown. Memory is best-effort, so a failure is ignored.
@@ -1423,6 +1440,9 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
         return
     }
     let listener = std.os.into_raw(move l)
+    // Nothing of an agent runs yet: what only grew while one did is cut back.
+    prune_procs(all_procs(home))
+    drop_profiles(home)
     let s = Server { build: build_id() }
     s.load()
     // The database is copied and checked whole once the windows waiting are answered.
@@ -1500,5 +1520,22 @@ pub fn start_server() needs { std.sys.Host } {
     let cmd = std.sys.command(exe)
     std.sys.arg(mut cmd, "--serve")
     std.sys.in_dir(mut cmd, home)
-    spawn_detached(cmd, std.sys.Stream.File { path: "$home/.final/server.log", append: true })
+    rotate_log(home)
+    spawn_detached(cmd, std.sys.Stream.File { path: log_path(home), append: true })
+}
+
+/// The most `server.log` holds before a server starting moves it to `server.log.1` (the one
+/// before goes): its lines are what went wrong, so a megabyte is years of them, and a server
+/// that failed in a loop costs a megabyte or two, never the disk.
+pub const LOG_MAX: u64 = 1048576
+
+/// What a server writes (its stdout and stderr, opened to append by the process that starts it).
+pub fn log_path(home: str) -> str { "$home/.final/server.log" }
+
+/// Moves `server.log` aside past `LOG_MAX`, before a server opens it. A server still writing
+/// to it goes on writing to the moved file, which a rename never cuts.
+pub fn rotate_log(home: str) needs { std.sys.Fs } {
+    let path = log_path(home)
+    let big = try { std.sys.Fs.stat(path)?.len > LOG_MAX } catch { std.sys.IoError { .. } => false }
+    if big { let _ = try { std.sys.Fs.rename(path, "${path}.1")?; true } catch { std.sys.IoError { .. } => false } }
 }
