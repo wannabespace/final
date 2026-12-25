@@ -38,88 +38,146 @@ struct BotRow: View {
     }
 }
 
-/// The board over a bot's transcript (view/bots.blood's `board`): the chats it started, working ones
-/// first, then the newest four done, and "N earlier" for the rest; each opens, a working one stops.
-struct Board: View {
+/// A bot's title strip under the bar (view/bots.blood's `header`): its folders (the first and
+/// "+N"), its schedules (how many, when the soonest runs) and what it has at work ("2 working",
+/// its spinner turning, else "3 agents"), each a quiet chip that opens its list; nothing of one
+/// that has nothing to say.
+struct BotStrip: View {
     let project: Project
-    let bot: Chat
-    var open: (String) -> Void
-    @State private var all = false
+    var bot: Chat
+    var open: (ChatView.Sheet) -> Void
 
     var body: some View {
-        let kids = project.kids(bot.id)
-        let working = kids.filter(\.busy)
-        let done = Array(kids.filter { !$0.busy }.reversed())
-        let shown = working + (all ? done : Array(done.prefix(4)))
-        let earlier = kids.count - shown.count
-        let sum = project.spent(bot.id).totals
-        if !kids.isEmpty {
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 8) {
-                    SectionLabel(text: "\(kids.count) \(kids.count == 1 ? "agent" : "agents")" + (working.isEmpty ? "" : " · \(working.count) working"), rule: false)
-                    Spacer(minLength: 8)
-                    if !sum.isEmpty { Text(sum).font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted).lineLimit(1) }
-                }
-                .padding(.bottom, Scale.space2)
-                ForEach(shown) { k in BoardRow(project: project, kid: k) { open(k.id) } }
-                if earlier > 0 || (all && done.count > 4) {
-                    Button { withAnimation(Motion.room) { all.toggle() } } label: {
+        let timers = bot.timersLabel(today: Schedules.today())
+        let kids = project.kidsLabel(bot.id)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Scale.space2) {
+                strip(symbol: "folder", label: bot.foldersLabel, said: "Folders") { open(.folders) }
+                if !timers.isEmpty { strip(symbol: "clock", label: timers, said: "Schedules") { open(.schedules) } }
+                if !kids.isEmpty {
+                    Button { open(.agents) } label: {
                         HStack(spacing: 6) {
-                            Mark(symbol: all ? "chevron.up" : "chevron.down")
-                            Text(all ? "Fewer" : "\(earlier) earlier").font(Face.secondary).foregroundStyle(Ink.muted)
+                            if kids.hasSuffix(" working") { Spinner() } else { Mark(symbol: "person.2", ink: Ink.muted, side: 14) }
+                            Text(kids).font(Face.secondary.weight(.medium)).foregroundStyle(Ink.muted).lineLimit(1)
                         }
-                        .frame(minHeight: 32)
+                        .padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
                     }
-                    .buttonStyle(QuietButtonStyle())
+                    .buttonStyle(ChipStyle())
+                    .accessibilityLabel("Agents: \(kids)")
                 }
-                DitherRule().padding(.top, Scale.space4)
             }
+            .padding(.horizontal, Space.column - 8)
         }
+        .padding(.vertical, Scale.space2)
+        .background(Ink.body)
+    }
+
+    private func strip(symbol: String, label: String, said: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Mark(symbol: symbol, ink: Ink.muted, side: 14)
+                Text(label).font(Face.secondary.weight(.medium).monospacedDigit()).foregroundStyle(Ink.muted).lineLimit(1)
+            }
+            .padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
+        }
+        .buttonStyle(ChipStyle())
+        .accessibilityLabel("\(said): \(label)")
     }
 }
 
-/// A bot's folders, as the window's title strip has them: the first, where its turns run, and how
-/// many more, that opens their list, and its own folder with what it keeps there. Read-only: the
-/// window changes them.
-struct Folders: View {
-    var bot: Chat
-    @State private var open = false
+/// What a bot started (view/bots.blood's `kids_list`, ⌘E on the Mac): the chats at work, then
+/// those that ended unseen, then the rest (`kidsNow`); one row each, its mark, title, where it
+/// works, what it used and its last line. A tap opens one (a message there steers it; its title
+/// strip leads back), and a working one has Stop.
+struct AgentsSheet: View {
+    let project: Project
+    let bot: String
+    var open: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let places = bot.places
-        do {
-            VStack(alignment: .leading, spacing: 1) {
-                Button { withAnimation(Motion.room) { open.toggle() } } label: {
-                    HStack(spacing: 6) {
-                        Mark(symbol: "folder", ink: Ink.muted)
-                        Text(Folders.name(places[0]) + (places.count > 1 ? " +\(places.count - 1)" : "")).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
-                        Mark(symbol: open ? "chevron.up" : "chevron.down", ink: Ink.muted)
-                    }
-                    .frame(minHeight: 32)
-                }
-                .buttonStyle(QuietButtonStyle())
-                .accessibilityLabel("Folders: \(places.map(Folders.name).joined(separator: ", "))")
-                if open {
-                    ForEach(Array(places.enumerated()), id: \.offset) { i, p in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(Folders.name(p)).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
-                            Text(i == 0 ? "Its turns run here" : p).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.head)
+        NavigationStack {
+            let kids = project.kidsNow(bot)
+            List {
+                ForEach(kids) { k in
+                    HStack(spacing: Scale.space4) {
+                        Button { open(k.id) } label: {
+                            HStack(spacing: Scale.space4) {
+                                Status(chat: k).frame(width: 14)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(k.title).font(Face.line.weight(.medium)).foregroundStyle(Ink.fg).lineLimit(1)
+                                    let d = project.kidDetail(k)
+                                    if !d.isEmpty { Text(d).font(Face.secondary).foregroundStyle(k.failed ? Ink.destructive : Ink.muted).lineLimit(2) }
+                                }
+                                Spacer(minLength: 4)
+                            }
+                            .frame(minHeight: 52)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, Scale.space5)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(k.title), \(k.kidState)")
+                        .accessibilityHint("Opens it; a message there steers it")
+                        if k.busy { IconButton(symbol: "stop.fill", label: "Stop \(k.title)") { project.interrupt(k.id) } }
+                    }
+                    .listRowBackground(Ink.input)
+                    .swipeActions(edge: .trailing) {
+                        if k.busy { Button("Stop", systemImage: "stop.fill", role: .destructive) { project.interrupt(k.id) } }
+                    }
+                }
+                let sum = project.spent(bot).totals
+                if !sum.isEmpty {
+                    Text("All together: " + sum).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
+                        .listRowBackground(Color.clear)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .overlay { if kids.isEmpty { Text("It has started nothing yet").font(Face.line).foregroundStyle(Ink.muted) } }
+            .sheetPage(project.kidsLabel(bot).isEmpty ? "Agents" : project.kidsLabel(bot).capitalizedFirst) { dismiss() }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+extension String {
+    /// "2 working" as a title: "2 working"; "agents" as "Agents".
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
+}
+
+/// A bot's folders (view/bots.blood's `folder_list`): the first, where its turns run, the others
+/// it works on, then its own folder with what it keeps there. Read-only: the Mac changes them.
+struct FoldersSheet: View {
+    var bot: Chat
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(Array(bot.places.enumerated()), id: \.offset) { i, p in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(folderName(p)).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
+                            Text(i == 0 ? "Its turns run here · " + p : p).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.head)
+                        }
                         .frame(minHeight: 44, alignment: .leading)
                         .accessibilityElement(children: .combine)
+                        .listRowBackground(Ink.input)
                     }
                     // Its own folder, what it keeps across its contexts, as its server counts it.
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Its own folder").font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
-                        Text(bot.keptFiles == 0 ? "Nothing yet" : "\(bot.keptFiles) \(bot.keptFiles == 1 ? "file" : "files") · \(Folders.size(bot.keptBytes))").font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                        Text(bot.keptFiles == 0 ? "Nothing yet" : "\(bot.keptFiles) \(bot.keptFiles == 1 ? "file" : "files") · \(FoldersSheet.size(bot.keptBytes))").font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
                     }
-                    .padding(.horizontal, Scale.space5)
                     .frame(minHeight: 44, alignment: .leading)
                     .accessibilityElement(children: .combine)
+                    .listRowBackground(Ink.input)
+                } footer: {
+                    Text("Folders are set from Final on a Mac.").font(Face.micro).foregroundStyle(Ink.muted)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .sheetPage("Folders") { dismiss() }
         }
+        .presentationDetents([.medium, .large])
     }
 
     /// A size as the window says it (`size_words` in bots.blood): "812 bytes", "4 KB", "1.2 MB".
@@ -129,49 +187,32 @@ struct Folders: View {
         let tenths = (b * 10 + 512 * 1024) / (1024 * 1024)
         return "\(tenths / 10).\(tenths % 10) MB"
     }
-
-    /// A folder's last name, as the window's place names say it.
-    static func name(_ path: String) -> String {
-        let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
-        return trimmed.split(separator: "/").last.map(String.init) ?? path
-    }
 }
 
-/// A bot's schedules, as the window's title strip has them: one quiet line, a clock with how many
-/// and when the soonest runs, that opens their list (each one's task, how often and when next).
-/// Read-only: the bot sets them, and the window removes them.
+/// A bot's schedules (view/bots.blood's `schedule_list`): each one's task, how often in words
+/// where that is plain, and when next. Read-only: the bot sets them, and the Mac removes them.
 struct Schedules: View {
     var bot: Chat
-    @State private var open = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let today = Schedules.today()
-        let label = bot.timersLabel(today: today)
-        if !label.isEmpty {
-            VStack(alignment: .leading, spacing: 1) {
-                Button { withAnimation(Motion.room) { open.toggle() } } label: {
-                    HStack(spacing: 6) {
-                        Mark(symbol: "clock", ink: Ink.muted)
-                        Text(label).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted).lineLimit(1)
-                        Mark(symbol: open ? "chevron.up" : "chevron.down", ink: Ink.muted)
+        NavigationStack {
+            List {
+                ForEach(Array(bot.schedules.enumerated()), id: \.offset) { _, x in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(x.line).font(Face.line).foregroundStyle(Ink.fg).lineLimit(2)
+                        Text(x.words(today: today)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
                     }
-                    .frame(minHeight: 32)
-                }
-                .buttonStyle(QuietButtonStyle())
-                .accessibilityLabel("Schedules: \(label)")
-                if open {
-                    ForEach(Array(bot.schedules.enumerated()), id: \.offset) { _, x in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(x.line).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
-                            Text(x.words(today: today)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
-                        }
-                        .padding(.horizontal, Scale.space5)
-                        .frame(minHeight: 44, alignment: .leading)
-                        .accessibilityElement(children: .combine)
-                    }
+                    .frame(minHeight: 44, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .listRowBackground(Ink.input)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .sheetPage("Schedules") { dismiss() }
         }
+        .presentationDetents([.medium, .large])
     }
 
     /// Today's date on this phone's clock, as a machine's clock text starts ("2026-12-25").
@@ -183,47 +224,18 @@ struct Schedules: View {
     }
 }
 
-/// One chat on a bot's board: status, title, model and place over its last line, what it used,
-/// and Stop while it works.
-struct BoardRow: View {
-    let project: Project
-    var kid: Chat
-    var open: () -> Void
-
+/// A new bot's opening over its composer (view/bots.blood's `opening_row`): a reply of its own,
+/// its face beside its words, so the composer under it reads as the answer.
+struct Opening: View {
+    var text: String
+    var seed: UInt64
     var body: some View {
-        let used = kid.meter.tokens > 0 ? count(kid.meter.tokens) + (kid.meter.priced ? " · " + money(kid.meter.cost) : "") : ""
-        let about = project.label(kid.pick.isEmpty ? kid.model : kid.pick) + " · " + (kid.branch.isEmpty ? (kid.cwd as NSString).lastPathComponent : kid.branch)
-        let last = kid.kidLast
-        HStack(spacing: Scale.space4) {
-            Button(action: open) {
-                HStack(spacing: Scale.space4) {
-                    Status(chat: kid).frame(width: 14)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 8) {
-                            Text(kid.title).font(Face.line.weight(.medium)).foregroundStyle(Ink.fg).lineLimit(1)
-                            Text(about).font(Face.micro).foregroundStyle(Ink.muted).lineLimit(1)
-                        }
-                        if !last.isEmpty {
-                            Text(last).font(Face.secondary).foregroundStyle(kid.failed ? Ink.destructive : Ink.muted).lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    if !used.isEmpty { Text(used).font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted) }
-                }
-                .padding(.horizontal, Scale.space5)
-                .frame(minHeight: 48)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(RowStyle())
-            .accessibilityLabel("\(kid.title), \(kid.kidState)")
-            if kid.busy {
-                IconButton(symbol: "stop.fill", label: "Stop \(kid.title)") { project.interrupt(kid.id) }
-            }
+        HStack(alignment: .top, spacing: Scale.space4) {
+            Avatar(seed: seed, side: 24).padding(.top, 2)
+            Text(text).font(Face.reply).foregroundStyle(Ink.fg).fixedSize(horizontal: false, vertical: true)
         }
-        .contextMenu {
-            Button("Open", systemImage: "arrow.up.right") { open() }
-            if kid.busy { Button("Stop", systemImage: "stop.fill", role: .destructive) { project.interrupt(kid.id) } }
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -258,10 +270,11 @@ struct BotSheet: View {
                 Text("Kept in its own notes file, which the bot reads and rewrites itself.").font(Face.micro).foregroundStyle(Ink.muted)
                 HStack(spacing: 6) {
                     Image(systemName: "server.rack").font(.system(size: 11)).foregroundStyle(Ink.muted)
-                    Text("Lives on \(project.machine.name) · \(project.name)").font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                    Text("\(project.machine.name) · \(bot.foldersLabel)").font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
                 }
                 .padding(.top, Scale.space4)
-                Text("Give it a task below. It plans, starts agents, sets its own schedules, and is told when each agent ends.").font(Face.secondary).foregroundStyle(Ink.muted)
+                .accessibilityElement(children: .combine)
+                Opening(text: botOpening(bot, machine: project.machine.name, notes: notes), seed: bot.seed).padding(.top, Scale.space6)
             }
             .frame(maxWidth: 420)
         }

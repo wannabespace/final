@@ -68,12 +68,14 @@ struct ChatView: View {
     @State private var sheet: Sheet?
     @State private var jobs: [Job] = []
     @State private var atEnd = true
+    /// The piece on top as earlier turns were asked for, kept in place once they come.
+    @State private var anchor: String?
     /// Bumped when a bot's fresh start puts its hand-over in the draft, so the composer reads it.
     @State private var handed = 0
     @Namespace private var space
 
     enum Sheet: Identifiable {
-        case tool(Item), meter, changes, models, place
+        case tool(Item), meter, changes, models, place, agents, folders, schedules
         var id: String { if case let .tool(i) = self { "tool\(i.id)" } else { "\(self)" } }
     }
 
@@ -131,10 +133,16 @@ struct ChatView: View {
             case .changes: ChangesView(project: project, cwd: chat?.cwd ?? project.path)
             case .models: ModelPicker(project: project, id: id)
             case .place: PlacePicker(project: project, id: id)
+            case .agents: AgentsSheet(project: project, bot: id) { kid in
+                sheet = nil
+                model.path.append(.chat(project.address, kid))
+            }
+            case .folders: if let c = chat { FoldersSheet(bot: c) }
+            case .schedules: if let c = chat { Schedules(bot: c) }
             }
         }
         .onAppear {
-            project.watching = id; project.seen(id)
+            project.show(id)
             if let s = Debug.pendingSheet {
                 Debug.pendingSheet = nil
                 Task { try? await Task.sleep(for: .milliseconds(600)); sheet = s == "models" ? .models : s == "place" ? .place : s == "changes" ? .changes : s == "meter" ? .meter : nil }
@@ -193,14 +201,19 @@ struct ChatView: View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Space.item) {
-                    if c.isBot {
-                        Folders(bot: c)
-                        Schedules(bot: c)
-                        Board(project: project, bot: c) { model.path.append(.chat(project.address, $0)) }
-                    }
-                    ForEach(pieces(c)) { p in
-                        PieceView(piece: p, chat: c, project: project, open: { sheet = .tool($0) })
-                            .id(p.id)
+                    if !c.whole {
+                        // Its row alone so far: its log is on its way (`open` .. `shown`).
+                        Pending(text: "Opening \(c.title)").frame(maxWidth: .infinity).padding(.top, 80)
+                    } else {
+                        if c.earlier > 0 {
+                            // Its earlier turns come in as the top nears (`page`), held where it is.
+                            Pending(text: "Earlier turns", wait: false).frame(maxWidth: .infinity).frame(minHeight: 44)
+                                .onAppear { anchor = pieces(c).first?.id; project.more(id) }
+                        }
+                        ForEach(pieces(c)) { p in
+                            PieceView(piece: p, chat: c, project: project, open: { sheet = .tool($0) })
+                                .id(p.id)
+                        }
                     }
                     if c.busy { Working(chat: c).id("working") }
                     if !jobs.isEmpty { JobsCard(jobs: jobs) { stop($0) } }
@@ -213,6 +226,15 @@ struct ChatView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
+            #if DEBUG
+            .onChange(of: Debug.Inject.shared.count) {
+                let l = Debug.Inject.shared.line
+                if l == "top", let first = pieces(c).first?.id { reader.scrollTo(first, anchor: .top) }
+                if l == "end" { reader.scrollTo("end", anchor: .bottom) }
+                if l.hasPrefix("sheet ") { sheet = ["agents": .agents, "folders": .folders, "schedules": .schedules, "meter": .meter, "changes": .changes, "models": .models][String(l.dropFirst(6))] }
+            }
+            #endif
+            .onChange(of: c.earlier) { if let a = anchor { reader.scrollTo(a, anchor: .top); anchor = nil } }
             .onChange(of: c.items.count) { if atEnd { withAnimation(Motion.room) { reader.scrollTo("end", anchor: .bottom) } } }
             .onChange(of: c.items.last?.text.count) { if atEnd { reader.scrollTo("end", anchor: .bottom) } }
             .overlay(alignment: .bottomTrailing) {
@@ -226,6 +248,9 @@ struct ChatView: View {
                     .accessibilityLabel("Jump to the end")
                     .appear()
                 }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if c.isBot { BotStrip(project: project, bot: c) { sheet = $0 } }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Composer(project: project, id: id, sheet: $sheet)

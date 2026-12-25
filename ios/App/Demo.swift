@@ -30,7 +30,7 @@ enum Demo {
                 Task { await reply(p, id, text) }
             }
             // Its every-chat list: the same chats, no link.
-            let all = Project(machine: machine, path: "*", lazy: true)
+            let all = Project(machine: machine, path: "*")
             all.chats = p.chats
             all.models = p.models
             all.state = .joined
@@ -166,7 +166,7 @@ enum Debug {
         }
         if let c = d.string(forKey: "chat"), case let .project(a)? = model.path.last {
             // "newbot" opens a new bot being made, as the + in the Bots section does.
-            model.path.append(.chat(a, c == "newbot" ? (model.projects[a]?.newBot(freshSeed()) ?? c) : c))
+            model.path.append(.chat(a, c == "newbot" ? model.project(a).newBot(freshSeed()) : c))
             if let p = d.string(forKey: "pick") { model.picks[a + "#" + c] = p }
         }
         if let s = d.string(forKey: "sheet") { pendingSheet = s }
@@ -174,6 +174,37 @@ enum Debug {
     }
 
     static var pendingSheet: String?
+
+    #if DEBUG
+    /// The last line of the debug inject file (`Documents/inject` in the app's container, as the
+    /// Mac's `~/.final/inject`), and how many have come: views that answer one watch `count`.
+    /// `top` and `end` scroll the transcript, `sheet <name>` opens one of a chat's sheets; `back` pops a screen; `chat <id>` opens one in the
+    /// project on screen; `search <text>` types into the chat list's search.
+    @MainActor @Observable final class Inject {
+        static let shared = Inject()
+        var line = ""
+        var count = 0
+    }
+
+    @MainActor static func poll(_ model: AppModel) async {
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("inject")
+        // What was there before this launch is not for it.
+        var seen = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n").count
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(300))
+            let lines = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+            guard lines.count > seen else { if lines.count < seen { seen = lines.count }; continue }
+            for l in lines[seen...] {
+                if l == "back", !model.path.isEmpty { model.path.removeLast() }
+                if l.hasPrefix("chat "), case let .project(a)? = model.path.last { model.path.append(.chat(a, String(l.dropFirst(5)))) }
+                Inject.shared.line = l
+                Inject.shared.count += 1
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            seen = lines.count
+        }
+    }
+    #endif
     /// -send <text>: sends it once in the chat opened with -chat, when the link is up.
     static var pendingSend = UserDefaults.standard.string(forKey: "send")
 

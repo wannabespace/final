@@ -302,14 +302,94 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// What a bot keeps in its folder: how many files and their bytes (`kept` record).
     public var keptFiles = 0
     public var keptBytes = 0
-    /// Only its row, as a server sends it to a link that says `lazy` (a `list` record): its
-    /// transcript is not here, so how it ended is the row's own.
-    public var row = false
-    /// How its last turn ended (`error`, `stopped` or ""), and in words, as its row says.
+    /// The machine it is on, as an address with no path (`ssh://mini`), "" until its link says:
+    /// with `cwd`, where it is from (`address`), as the Mac's rows carry it.
+    public var machine = ""
+    /// Whether `items` holds the whole transcript (server/chat.blood's `Chat.whole`): a chat
+    /// listed by its `list` record keeps only what its row needs until it is opened and its
+    /// server sends its log, between `open` and `shown`.
+    public var whole = true
+    /// How many turns of its log come before those it holds (`earlier`, then `paged`).
+    public var earlier = 0
+    /// What its `list` record says of the transcript it does not hold: whether the person sent a
+    /// message, how many items there are, how the last one ends and how the last turn ended.
+    public var asked = false
+    public var size = 0
     public var ends = ""
     public var endedAs = ""
 
     public init(id: String, cwd: String) { self.id = id; self.cwd = cwd }
+
+    /// Where it is from: its folder as an address on its machine, or the folder alone before the
+    /// machine is known.
+    public var address: String { Remote(address: machine).map { $0.at(cwd) } ?? cwd }
+
+    /// Whether the person sent it a message (`Chat.has_asked`).
+    public var hasAsked: Bool { whole ? items.contains { $0.kind == .user } : asked }
+
+    /// How many items the whole transcript has (`Chat.count`).
+    public var count: Int { whole ? items.count : size }
+
+    /// How the transcript's last item ends it: "error", "stopped", or "" (`Chat.end_mark`).
+    public var endMark: String {
+        guard whole else { return ends }
+        guard let last = items.last else { return "" }
+        if last.kind == .error { return "error" }
+        if last.kind == .notice && last.text.hasPrefix("Stopped") { return "stopped" }
+        return ""
+    }
+
+    /// Whether its user or assistant text holds `part`, ASCII case folded (`Chat.says`).
+    public func says(_ part: String) -> Bool {
+        items.contains { ($0.kind == .user || $0.kind == .assistant) && containsFolded($0.text, part) }
+    }
+
+    /// Takes a `list` record's parts (`Chat.take_list`): the chat as its row shows it, its
+    /// transcript not here.
+    public mutating func takeList(_ p: [String]) {
+        guard p.count >= listFields else { return }
+        func at(_ s: String) -> Date? { let ns = Double(s) ?? 0; return ns > 0 ? Date(timeIntervalSince1970: ns / 1e9) : nil }
+        func n(_ s: String) -> Int { Int(s) ?? 0 }
+        cwd = p[0]; name = p[1]; pick = p[2]; model = p[3]; bot = p[4]
+        seed = UInt64(p[5]) ?? 0
+        parent = p[6]
+        archived = p[7] == "yes"
+        active = at(p[8]); started = at(p[9])
+        busy = p[10] == "yes"; unread = p[11] == "yes"; asked = p[12] == "yes"
+        size = n(p[13]); ends = p[14]; endedAs = p[15]
+        var m = Meter()
+        m.turns = n(p[16]); m.context = n(p[17]); m.window = n(p[18]); m.tokens = n(p[19]); m.cached = n(p[20])
+        m.ms = n(p[21]); m.base = n(p[22]); m.baseAt = n(p[23])
+        m.cost = Double(p[24]) ?? 0
+        m.priced = p[25] == "yes"
+        meter = m
+        items = []
+        queue = []
+        whole = false
+    }
+
+    /// The chat begun again for the log its server sends as it opens (`Chat.restart`): what only
+    /// this device holds stays, and it is whole only at `shown`, keeping what its row said.
+    public func restart() -> Chat {
+        var c = Chat(id: id, cwd: cwd)
+        c.machine = machine
+        c.since = since
+        c.whole = false
+        c.size = size
+        c.asked = asked
+        return c
+    }
+
+    /// Puts the earlier turns a page brought (`App.prepend`) before those it holds; `first` of
+    /// its turns are still before them. Those it held keep their ids, so the screen keeps them.
+    public mutating func prepend(_ before: [Item], first: Int) {
+        earlier = first
+        guard !before.isEmpty else { return }
+        let base = (items.first?.id ?? 0) - before.count
+        var out = before
+        for j in out.indices { out[j].id = base + j }
+        items = out + items
+    }
 
     /// A bot's folders, the first where its turns run (`Chat.places` in server/chat.blood).
     public var places: [String] {
@@ -320,8 +400,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
 
     public var agent: Agent { Agent.of(pick) }
 
-    /// Whether it has nothing yet: a new chat.
-    public var blank: Bool { items.isEmpty && queue.isEmpty && !busy }
+    /// Whether it has nothing yet: a new chat (`Chat.blank`).
+    public var blank: Bool { count == 0 && queue.isEmpty && !busy }
 
     /// The name, else its first message's first clause, cut to fit the chat list.
     public var title: String {
@@ -336,12 +416,12 @@ public struct Chat: Equatable, Sendable, Identifiable {
     }
 
     /// Whether the last thing in it is an error: a failed chat.
-    public var failed: Bool { !busy && (row ? ends == "error" : items.last?.kind == .error) }
+    public var failed: Bool { !busy && endMark == "error" }
 
     /// How its last turn ended, as a banner says it (`ended` in app.blood): the reply's first
     /// line, cut at 120 characters; "Failed: " and the failure's title; "Stopped"; else "Finished".
     public var ended: String {
-        if row { return endedAs.isEmpty ? "Finished" : endedAs }
+        guard whole else { return endedAs }
         for it in items.reversed() {
             if it.kind == .error { return "Failed: \(it.text)" }
             if it.kind == .notice && it.text.hasPrefix("Stopped") { return "Stopped" }
@@ -358,25 +438,6 @@ public struct Chat: Equatable, Sendable, Identifiable {
 
     /// How many messages it shows: those sent and those queued.
     public var said: Int { queue.count + items.filter { $0.kind == .user }.count }
-
-    /// Takes a `list` record's fields (server/chat.blood's `Chat.take_list`): the chat as its row
-    /// shows it.
-    public mutating func takeList(_ p: [String]) {
-        guard p.count >= 26 else { return }
-        func n(_ i: Int) -> Int { Int(p[i]) ?? 0 }
-        func at(_ i: Int) -> Date? { (Double(p[i]) ?? 0) > 0 ? Date(timeIntervalSince1970: Double(p[i])! / 1e9) : nil }
-        cwd = p[0]; name = p[1]; pick = p[2]; model = p[3]; bot = p[4]
-        seed = UInt64(p[5]) ?? 0
-        parent = p[6]; archived = p[7] == "yes"
-        active = at(8); started = at(9)
-        busy = p[10] == "yes"; unread = p[11] == "yes"
-        ends = p[14]; endedAs = p[15]
-        meter = Meter()
-        meter.turns = n(16); meter.context = n(17); meter.window = n(18); meter.tokens = n(19); meter.cached = n(20); meter.ms = n(21); meter.base = n(22); meter.baseAt = n(23)
-        meter.cost = Double(p[24]) ?? 0; meter.priced = p[25] == "yes"
-        items = []; queue = []
-        row = true
-    }
 
     /// The folder it started in: a worktree's repository (`start_of`), else its own.
     public var home: String { cwd.range(of: worktrees).map { String(cwd[..<$0.lowerBound]) } ?? cwd }
@@ -396,7 +457,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
 
     private mutating func push(_ item: Item) {
         var it = item
-        it.id = items.count
+        it.id = (items.last?.id ?? -1) + 1
         items.append(it)
     }
 
@@ -656,10 +717,12 @@ public extension Chat {
     /// A started chat's state: working, done, failed, stopped, or new.
     var kidState: String {
         if busy { return "working" }
-        guard let last = items.last else { return "new" }
-        if last.kind == .error { return "failed" }
-        if last.kind == .notice && last.text.hasPrefix("Stopped") { return "stopped" }
-        return "done"
+        if count == 0 { return "new" }
+        switch endMark {
+        case "error": return "failed"
+        case "stopped": return "stopped"
+        default: return "done"
+        }
     }
 
     /// What it does now (its running command, else the end of what it says) or, once its turn

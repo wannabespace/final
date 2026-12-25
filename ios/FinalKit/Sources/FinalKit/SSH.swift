@@ -126,8 +126,28 @@ private final class ConnectionErrors: ChannelInboundHandler, @unchecked Sendable
     }
 }
 
+/// A command running on the machine: its output as it comes, and its input. An ssh channel, or
+/// in a debug build the bridge's (`Bridge`).
+public protocol Exec: AnyObject, Sendable {
+    var output: AsyncStream<Output> { get }
+    func write(_ text: String)
+    func close()
+}
+
+/// All a command printed once it ends, up to 8 MB.
+public func collect(_ ch: any Exec) async -> String {
+    var bytes: [UInt8] = []
+    for await o in ch.output {
+        switch o {
+        case let .bytes(b): if bytes.count < 8_000_000 { bytes.append(contentsOf: b) }
+        case .end: ch.close()
+        }
+    }
+    return String(decoding: bytes, as: UTF8.self)
+}
+
 /// One channel on a connection: a command running on the machine, its output as it comes.
-public final class SSHChannel: Sendable {
+public final class SSHChannel: Exec {
     let channel: Channel
     public let output: AsyncStream<Output>
 

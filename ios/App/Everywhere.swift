@@ -15,11 +15,11 @@ struct EverywhereView: View {
     }
 
     private var lines: [Line] {
-        let f = find.trimmingCharacters(in: .whitespaces).lowercased()
         var out: [Line] = []
         for p in model.everywhere.values {
             for c in p.chats where !c.archived && (c.isBot || p.plain(c)) {
-                if !f.isEmpty && !c.title.lowercased().contains(f) && !c.whereFrom(p.machine.name).lowercased().contains(f) { continue }
+                // By its title or words (the server finds those it holds as rows), or its place.
+                if !p.matches(c, find) && !containsFolded(c.whereFrom(p.machine.name), find.trimmingCharacters(in: .whitespaces)) { continue }
                 out.append(Line(chat: c, project: p, id: p.machine.id + "#" + c.id))
             }
         }
@@ -55,6 +55,7 @@ struct EverywhereView: View {
         .navigationTitle("All Chats")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $find, prompt: "Search chats and places")
+        .onChange(of: find) { _, f in for p in model.everywhere.values { p.search(f) } }
         .refreshable { for p in model.everywhere.values { p.retry() } }
         .overlay {
             if lines.isEmpty && troubled.isEmpty && find.isEmpty {

@@ -8,7 +8,7 @@ private let macList = "x\tlist\t\"/w/r.worktrees/fix\"\t\"Fix it\"\t\"opus\"\t\"
 @Test func aListLineReadsAsTheMacsRow() {
     var c = Chat(id: "x", cwd: "")
     c.apply(record: fields(macList, 2)[1])
-    #expect(c.row && c.cwd == "/w/r.worktrees/fix" && c.title == "Fix it" && c.pick == "opus" && c.model == "claude-opus")
+    #expect(!c.whole && c.cwd == "/w/r.worktrees/fix" && c.title == "Fix it" && c.pick == "opus" && c.model == "claude-opus")
     #expect(c.unread && !c.busy && c.failed && c.ended == "Failed: boom")
     #expect(c.meter.turns == 2 && c.meter.context == 100 && c.meter.window == 1000 && c.meter.tokens == 500 && c.meter.cached == 50 && c.meter.ms == 3000)
     #expect(c.meter.cost == 0.25 && c.meter.priced)
@@ -26,13 +26,13 @@ private func row(_ id: String, _ cwd: String, busy: Bool, unread: Bool) -> Strin
 
 @MainActor @Test func aMachinesEveryChatComesAsRowsAndRingsAsATurnEnds() {
     let m = Machine(remote: Remote(address: "ssh://mini")!, provider: .ssh)
-    let p = Project(machine: m, path: "*", lazy: true)
+    let p = Project(machine: m, path: "*")
     var ended: [String] = []
     p.finished = { ended.append($0.id) }
     p.receive(row("a", "/w/r", busy: true, unread: false))
     p.receive(row("b", "/w/s.worktrees/x", busy: false, unread: false))
     #expect(p.chats.map(\.cwd) == ["/w/r", "/w/s.worktrees/x"])
-    #expect(p.chats[0].busy && p.chats[0].row && p.chats[0].items.isEmpty)
+    #expect(p.chats[0].busy && !p.chats[0].whole && p.chats[0].items.isEmpty)
     // Its turn ends: the row says it is unseen, and it rings once.
     p.receive(row("a", "/w/r", busy: false, unread: true))
     #expect(ended == ["a"] && p.chats[0].unread && !p.chats[0].busy)

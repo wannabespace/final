@@ -75,7 +75,7 @@ final class AppModel {
     /// Links each machine kept that has no link of its every chat yet (the demo's has its own).
     func linkEverywhere() {
         for m in kept.prefix(8) where everywhere[m.address] == nil && m.address != Demo.address {
-            let p = Project(machine: machine(m.address), path: "*", lazy: true)
+            let p = Project(machine: machine(m.address), path: "*")
             p.finished = { [weak self, weak p] chat in
                 guard let self, let p else { return }
                 self.finished(chat, in: p)

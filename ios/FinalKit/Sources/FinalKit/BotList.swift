@@ -1,0 +1,58 @@
+import Foundation
+
+// What the window's bots.blood and view/bots.blood say of a bot and the chats it started, for
+// the phone's bot screens.
+
+/// A folder's last name (folder.blood's `folder_name`).
+public func folderName(_ path: String) -> String { path.split(separator: "/").last.map(String.init) ?? path }
+
+/// What a new bot says first, before any task (view/bots.blood's `opening`): who it is, where it
+/// works, what it does with a task and that it keeps notes, with the instructions typed for them.
+/// The app writes it; no turn starts and nothing is sent.
+public func botOpening(_ bot: Chat, machine: String, notes: String) -> String {
+    let typed = bot.bot.trimmingCharacters(in: .whitespaces)
+    let name = typed.isEmpty ? spriteName(bot.seed) : typed
+    let kept = notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : ", starting with your instructions"
+    return "I'm \(name), and I work in \(folderName(bot.cwd)) on \(machine). Give me a task and I'll start agents on it and come back with what they did; I can also run it on a schedule. I keep notes in my own folder\(kept)."
+}
+
+public extension Project {
+    /// What bot `id` started, as its agents list has it (`App.kids_now`): the chats at work in the
+    /// order they started, then those that ended unseen, then the rest, each run newest first.
+    func kidsNow(_ id: String) -> [Chat] {
+        let all = kids(id)
+        var out = all.filter(\.busy)
+        for unseen in [true, false] { out += all.reversed().filter { !$0.busy && $0.unread == unseen } }
+        return out
+    }
+
+    /// The chats a bot's row has under it in the list (`App.bot_rows`): what works, what failed
+    /// unseen, or what is on screen. One that ended well is the bot's news, held by its agents list.
+    func under(_ bot: String) -> [Chat] {
+        kids(bot).filter { $0.busy || ($0.unread && $0.endMark == "error") || $0.id == watching }
+    }
+
+    /// The agents button's words (`kids_label`): how many work, else how many it has; "" before its first.
+    func kidsLabel(_ bot: String) -> String {
+        let all = kids(bot)
+        let n = all.filter(\.busy).count
+        if n > 0 { return "\(n) working" }
+        return all.isEmpty ? "" : all.count == 1 ? "1 agent" : "\(all.count) agents"
+    }
+
+    /// Whether what bot `id` started is in more than one project (`App.kids_spread`).
+    func kidsSpread(_ id: String) -> Bool { Set(kids(id).map(\.home)).count > 1 }
+
+    /// One line of the agents list past a chat's title (`kids_list`): where it works, what it
+    /// used and its last line.
+    func kidDetail(_ k: Chat) -> String {
+        let place = k.branch.isEmpty ? folderName(k.cwd) : kidsSpread(k.parent) ? "\(folderName(k.home)) · \(k.branch)" : k.branch
+        let used = k.meter.tokens > 0 ? count(k.meter.tokens) : ""
+        return [place, used, k.kidLast].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+public extension Chat {
+    /// A bot's folders button (`folders_label`): where its turns run, and how many more.
+    var foldersLabel: String { folderName(cwd) + (places.count > 1 ? " +\(places.count - 1)" : "") }
+}

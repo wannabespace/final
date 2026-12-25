@@ -41,6 +41,13 @@ struct ChatsView: View {
                 LinkNote(state: project.state, machine: project.machine) { project.retry() }
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
+            if !project.note.isEmpty {
+                // What the server's start did to its store, till it is closed (`store`).
+                AlertCard(kind: .info, title: "\(project.machine.name)'s chats", detail: project.note) {
+                    Button("Close") { project.closeNote() }.buttonStyle(.final(.outline, small: true))
+                }
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
             if find.isEmpty || !shown(project.bots).isEmpty { bots }
             ForEach(groups, id: \.0) { g in
                 Section {
@@ -75,6 +82,13 @@ struct ChatsView: View {
         .navigationTitle(project.name)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $find, prompt: "Search chats")
+        .onChange(of: find) { _, f in project.search(f) }
+        #if DEBUG
+        .onChange(of: Debug.Inject.shared.count) {
+            let l = Debug.Inject.shared.line
+            if l.hasPrefix("search ") { find = String(l.dropFirst(7)) }
+        }
+        #endif
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
@@ -165,11 +179,17 @@ struct ChatsView: View {
         Section {
             if project.bots.isEmpty {
                 Button(action: newBot) {
+                    // The Mac's invitation: the face that stands for a bot not made yet (`BOT_HINT_SEED`).
                     HStack(spacing: Scale.space5) {
-                        Mark(symbol: "plus", scale: 2, side: 24)
-                        Text("Make a bot: give it tasks, it starts agents").font(Face.line).foregroundStyle(Ink.muted)
+                        Avatar(seed: 7, side: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("New bot").font(Face.row).foregroundStyle(Ink.fg)
+                            Text("Takes tasks, starts agents").font(Face.secondary).foregroundStyle(Ink.muted)
+                        }
                     }
-                    .frame(minHeight: 44)
+                    .frame(minHeight: 56)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("New bot: it takes tasks and starts agents")
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(Ink.surface).listRowSeparator(.hidden)
@@ -186,7 +206,7 @@ struct ChatsView: View {
                         Button("New Avatar", systemImage: "shuffle") { project.shuffle(b.id, freshSeed()) }
                         Button("Archive", systemImage: "archivebox") { project.archive(b.id) }
                     }
-                ForEach(project.kids(b.id).filter { $0.busy || $0.unread || $0.failed }) { k in
+                ForEach(project.under(b.id)) { k in
                     row(k, indent: 34)
                 }
             }
@@ -202,11 +222,8 @@ struct ChatsView: View {
     }
 
     /// Chats whose title or words hold what is typed.
-    private func shown(_ list: [Chat]) -> [Chat] {
-        let f = find.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !f.isEmpty else { return list }
-        return list.filter { c in c.title.lowercased().contains(f) || c.items.contains { $0.text.lowercased().contains(f) } }
-    }
+    /// What the server finds answers for the chats this device holds only as rows.
+    private func shown(_ list: [Chat]) -> [Chat] { find.isEmpty ? list : list.filter { project.matches($0, find) } }
 }
 
 /// One chat in the list, two lines (the Mac's `chat_row`): the title with its status slot at the

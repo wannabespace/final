@@ -104,6 +104,27 @@ extension AlertCard where Actions == EmptyView {
     init(kind: AlertKind = .destructive, title: String, detail: String = "") { self.init(kind: kind, title: title, detail: detail) { EmptyView() } }
 }
 
+/// What is on its way (the kit's suspense fallback): nothing for a moment, then the spinner and
+/// words that only say something is coming; at once with `wait` false.
+struct Pending: View {
+    var text: String
+    var wait = true
+    @State private var shown = false
+    var body: some View {
+        HStack(spacing: 8) {
+            if shown {
+                Spinner()
+                Text(text).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+            }
+        }
+        .task {
+            if wait { try? await Task.sleep(for: .milliseconds(400)) }
+            shown = true
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// The failed mark: a shape of its own, never only a color.
 struct FailedMark: View {
     var body: some View { BitmapView(bits: Glyph.failed, ink: Ink.destructive).accessibilityLabel("Failed") }

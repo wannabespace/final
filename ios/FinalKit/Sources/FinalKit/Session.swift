@@ -63,8 +63,7 @@ public final class Machine: Identifiable {
 
     public func run(_ script: String, _ args: [String] = []) async throws -> String {
         if let canned { return canned(script) }
-        let c = try await connection()
-        let raw = try await c.run(Script.command(script, args))
+        let raw = await collect(try await open(Script.command(script, args)))
         return Script.output(raw) ?? raw
     }
 
@@ -86,6 +85,15 @@ public final class Machine: Identifiable {
         let out = try await run(Script.folders, [path])
         guard let f = parseFolders(out) else { throw SSHFailure.other(lastLine(out)) }
         return f
+    }
+
+    /// Runs `command` there, its output as it comes: on the ssh connection, or in a debug build
+    /// given `-bridge`, the bridge's.
+    public func open(_ command: String) async throws -> any Exec {
+        #if DEBUG
+        if let port = Bridge.port { return try await Bridge.open(port, command) }
+        #endif
+        return try await connection().open(command)
     }
 
     public func drop() {
@@ -136,6 +144,19 @@ public final class Project: Identifiable {
     public var found = false
     /// What works or ended unseen in the machine's other folders, as its server tells it.
     public var elsewhere: [Brief] = []
+    /// What the server's start did to its store (`store`), shown till the person closes it.
+    public var note = ""
+    /// What the server found for the search `hitsFor` in transcripts this device does not hold
+    /// (`found`): the chats' ids.
+    public var hitsFor = ""
+    public var hits: [String] = []
+    /// The chat whose log was asked for (`open`), those whose log is coming in, the chat whose
+    /// earlier turns were asked for (`page`) and them as they come, and the search last asked.
+    @ObservationIgnored var askedOpen = ""
+    @ObservationIgnored var opening: Set<String> = []
+    @ObservationIgnored var paging = ""
+    @ObservationIgnored var pageIn: Chat?
+    @ObservationIgnored var askedFind = ""
     /// Called when a turn ends live (not in a replay), for the notification.
     @ObservationIgnored public var finished: ((Chat) -> Void)?
     @ObservationIgnored var outbox: [String] = []
@@ -143,22 +164,18 @@ public final class Project: Identifiable {
     /// Messages sent on the link before this one, not yet echoed: the replay says which arrived.
     @ObservationIgnored var carried: [Unsure] = []
     @ObservationIgnored var replaying = false
-    @ObservationIgnored var channel: SSHChannel?
+    @ObservationIgnored var channel: (any Exec)?
     @ObservationIgnored var loop: Task<Void, Never>?
     @ObservationIgnored var fails = 0
     @ObservationIgnored var kick: CheckedContinuation<Void, Never>?
     @ObservationIgnored let seed: String
     @ObservationIgnored var made = 0
-    /// Whether it takes each chat's row as a `list` record and not its log (`lazy`): the link
-    /// of every folder of a machine (`*`), which the phone's All Chats lists.
-    public let lazy: Bool
 
     public nonisolated var id: String { "\(machine.id)\(path)" }
 
-    public init(machine: Machine, path: String, lazy: Bool = false) {
+    public init(machine: Machine, path: String) {
         self.machine = machine
         self.path = path
-        self.lazy = lazy
         seed = String(Int(Date().timeIntervalSince1970 * 1000))
     }
 
@@ -208,6 +225,7 @@ public final class Project: Identifiable {
     /// its first message.
     public func newBot(_ seed: UInt64) -> String {
         var c = Chat(id: newID(), cwd: path)
+        c.machine = machine.id
         c.bot = spriteName(seed)
         c.seed = seed
         chats.append(c)
@@ -282,8 +300,7 @@ public final class Project: Identifiable {
             var said = ""
             do {
                 if case .failed = state {} else { state = .connecting("Connecting to \(machine.name)…") }
-                let conn = try await machine.connection()
-                let ch = try await conn.open("bash -ls")
+                let ch = try await machine.open("bash -ls")
                 channel = ch
                 ch.write(Script.attach)
                 var buf: [UInt8] = []
@@ -298,7 +315,10 @@ public final class Project: Identifiable {
                             fails = 0
                             state = .joined
                             rejoin()
-                            ch.write((lazy ? "lazy\n" : "") + "hello\t\(path)\nnews\nbuild\t0\n")
+                            // Each chat's row (`lazy`), a chat's log as it opens and its last
+                            // turns first (`pages`), what other folders have (`news`) and what
+                            // the start did to the store (`store`); `build` is answered after.
+                            ch.write("lazy\npages\nhello\t\(path)\nnews\nstore\nbuild\t0\n")
                             flush()
                         } else if l.hasPrefix(Script.need) {
                             said = "Final is not on \(machine.name) (\(l.dropFirst(Script.need.count))): open a folder there once from Final on a Mac, which puts it there."
@@ -358,10 +378,16 @@ public final class Project: Identifiable {
     func rejoin() {
         carried = unsure
         unsure = []
-        chats = []
+        // New bots are this device's alone: the server's replay does not bring them back (`App.rejoin`).
+        chats = chats.filter { $0.blank && $0.isBot }
         replaying = true
         found = false
         elsewhere = []
+        askedOpen = ""
+        opening = []
+        paging = ""
+        pageIn = nil
+        askedFind = ""
     }
 
     /// The server has replayed its chats: a message it shows no sign of getting goes again.
@@ -373,6 +399,62 @@ public final class Project: Identifiable {
         for u in carried where (chat(u.chat)?.said ?? 0) <= u.had { again.append(u.line) }
         carried = []
         outbox = again + outbox
+        ask()
+        flush()
+    }
+
+    /// What this device needs of a server that sends `list` records (`App.ask`): the log of the
+    /// chat on screen, once.
+    func ask() {
+        guard let w = watching, let c = chat(w), !c.whole, askedOpen != w else { return }
+        askedOpen = w
+        outbox.append("open\t\(w)\n")
+    }
+
+    /// Chat `id` is on screen: it is looked at, and its log asked for when it is only a row.
+    public func show(_ id: String) {
+        watching = id
+        seen(id)
+        ask()
+        flush()
+    }
+
+    /// Asks for the turns of chat `id` before those it holds, as its transcript nears its top
+    /// (`App.ask`'s `page`), or every one of them with `all`.
+    public func more(_ id: String, all: Bool = false) {
+        guard paging.isEmpty, let c = chat(id), c.whole, c.earlier > 0 else { return }
+        paging = id
+        outbox.append(records("page", all ? [id, "\(c.earlier)", "all"] : [id, "\(c.earlier)"]) + "\n")
+        flush()
+    }
+
+    /// Whether earlier turns of chat `id` are on their way.
+    public func paging(_ id: String) -> Bool { paging == id }
+
+    /// Whether chat `c` is what the search `find` asks for (`App.matches`): by its title, else by
+    /// what it says, which the server finds for a chat this device does not hold whole.
+    public func matches(_ c: Chat, _ find: String) -> Bool {
+        let f = find.trimmingCharacters(in: .whitespaces)
+        if f.isEmpty || containsFolded(c.title, f) { return true }
+        return c.whole && c.earlier == 0 ? c.says(f) : hitsFor == f && hits.contains(c.id)
+    }
+
+    /// The search typed: the server is asked what its transcripts hold (`find`) when some chat
+    /// here is not held whole.
+    public func search(_ find: String) {
+        let f = find.trimmingCharacters(in: .whitespaces)
+        guard f != askedFind else { return }
+        askedFind = f
+        if !f.isEmpty && chats.contains(where: { !$0.whole || $0.earlier > 0 }) {
+            outbox.append(record("find", f) + "\n")
+            flush()
+        }
+    }
+
+    /// The store's note was read: no window shows it again (`store\tseen`).
+    public func closeNote() {
+        note = ""
+        outbox.append("store\tseen\n")
         flush()
     }
 
@@ -383,6 +465,17 @@ public final class Project: Identifiable {
         if f[0] == "models" {
             let list = parseModels(f[1])
             if !list.isEmpty { models = list }
+            return
+        }
+        if f[0] == "store" {
+            if let n = decodeAll(f[1]).first { note = n }
+            return
+        }
+        if f[0] == "found" {
+            let parts = decodeAll(f[1])
+            guard let first = parts.first else { return }
+            hitsFor = first
+            hits = Array(parts.dropFirst())
             return
         }
         // Not a chat: the mark that the state is whole, after `news`.
@@ -398,18 +491,64 @@ public final class Project: Identifiable {
         if !replaying, f[1].hasPrefix("user\t") || f[1].hasPrefix("queued\t"), let k = unsure.firstIndex(where: { $0.chat == f[0] }) { unsure.remove(at: k) }
         let now = Date()
         if let i = chats.firstIndex(where: { $0.id == f[0] }) {
+            if paged(i, f[1]) { return }
             let was = chats[i].busy
             chats[i].apply(record: f[1])
-            if lively(f[1]) && !replaying { chats[i].active = now }
-            if chats[i].started == nil && f[1].hasPrefix("user\t") { chats[i].started = now }
+            // A log being replayed or opened says when it was active with its `at` line
+            // (`App.lively_in`); what a working agent streams is not activity.
+            let quiet = replaying || opening.contains(f[0])
+            if lively(f[1]) && !(f[1].hasPrefix("claude\t") && chats[i].busy) && !quiet {
+                if chats[i].started == nil { chats[i].started = now }
+                chats[i].active = now
+            }
             chats[i].stamp(now)
-            if was && !chats[i].busy && !replaying { finished?(chats[i]) }
+            if was && !chats[i].busy && !quiet { finished?(chats[i]) }
             return
         }
         var c = Chat(id: f[0], cwd: path)
+        c.machine = machine.id
         c.apply(record: f[1])
         if lively(f[1]) && !replaying { c.active = now }
         chats.append(c)
+    }
+
+    /// The records of a chat's log as it opens (`open` .. `shown`) and of its earlier turns
+    /// (`page`, `before` .. `paged`), as `App.receive_chat` takes them; false for any other.
+    func paged(_ i: Int, _ rec: String) -> Bool {
+        let id = chats[i].id
+        let f = fields(rec, 2)
+        let rest = f.count == 2 ? f[1] : ""
+        switch f[0] {
+        case "open":
+            chats[i] = chats[i].restart()
+            opening.insert(id)
+        case "earlier":
+            chats[i].earlier = firstNumber(rest)
+        case "list" where opening.contains(id):
+            // The chat as a whole after its last turns: its meter and states, keeping them.
+            let (items, queue) = (chats[i].items, chats[i].queue)
+            chats[i].apply(record: rec)
+            chats[i].items = items
+            chats[i].queue = queue
+        case "page":
+            pageIn = Chat(id: id, cwd: chats[i].cwd)
+        case "before":
+            pageIn?.apply(record: rest)
+        case "paged":
+            let before = pageIn?.items ?? []
+            pageIn = nil
+            paging = ""
+            // Messages it already held are counted again with those before them, for the echo.
+            let users = before.filter { $0.kind == .user }.count
+            for u in unsure.indices where unsure[u].chat == id { unsure[u].had += users }
+            chats[i].prepend(before, first: firstNumber(rest))
+        case "shown":
+            chats[i].whole = true
+            opening.remove(id)
+        default:
+            return false
+        }
+        return true
     }
 
     // MARK: What the person does
@@ -423,7 +562,11 @@ public final class Project: Identifiable {
         guard !text.isEmpty || !images.isEmpty else { return }
         defer { offline?(id, text) }
         let place = cwd ?? chat(id)?.cwd ?? path
-        if chat(id) == nil { chats.append(Chat(id: id, cwd: place)) }
+        if chat(id) == nil {
+            var c = Chat(id: id, cwd: place)
+            c.machine = machine.id
+            chats.append(c)
+        }
         if let i = chats.firstIndex(where: { $0.id == id }), chats[i].blank {
             // A new bot is made first, with its standing instructions for its notes.
             if chats[i].isBot {

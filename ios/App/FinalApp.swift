@@ -16,6 +16,9 @@ struct FinalApp: App {
                     delegate.model = model
                     Debug.launch(model)
                 }
+                #if DEBUG
+                .task { await Debug.poll(model) }
+                #endif
                 .onOpenURL { url in
                     if let l = PairLink(url: url) { model.pairing = l } else { Debug.open(url, model) }
                 }
