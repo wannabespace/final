@@ -70,24 +70,21 @@ priv fn dial_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, tie: boo
         l.outbox.push_str(install_script(list[at], bytes.len()))
         l.outbox.push_bytes(bytes.view_of())
     }
-    if !l.need.is_empty() { failed = false }
-    if note.is_empty() || !l.need.is_empty() { note = if l.need.is_empty() { "Connecting to ${r.name()}…" } else { "Putting Final on ${r.name()}…" } }
+    if !l.need.is_empty() {
+        failed = false
+        note = "Putting Final on ${r.name()}…"
+    } else if note.is_empty() { note = "Connecting to ${r.name()}…" }
+    // For a tie, its provider is asked first whether the machine runs (`Provider.awake`).
     let home = std.sys.Env.var("HOME") ?? ""
+    let fake = faked(home, r, ["bash", "-ls"])
+    let near = fake.is_empty()
+    let args = if near { connect_args(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", r) } else { fake }
+    let awake = provider_of(r).awake(r)
+    if near && tie && !awake.is_empty() { args[3] = awake_first(awake) }
     let cmd = std.sys.command("/usr/bin/env")
-    for x in dial_args(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", r, tie) { std.sys.arg(mut cmd, x) }
+    for x in args { std.sys.arg(mut cmd, x) }
     std.sys.in_dir(mut cmd, home)
     try { far.push(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch { std.sys.IoError { .. } => note = "The connection to ${r.name()} did not start." }
-}
-
-/// The command that reaches machine `r`, for `/usr/bin/env`: `connect_args`, for a tie first
-/// asking its provider whether it runs (`Provider.awake`) and saying `ASLEEP` when it does not.
-priv fn dial_args(home: str, path: str, r: Remote, tie: bool) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let fake = faked(home, r, ["bash", "-ls"])
-    if !fake.is_empty() { return fake }
-    let a = connect_args(home, path, r)
-    let awake = provider_of(r).awake(r)
-    if tie && !awake.is_empty() { a[3] = awake_first(awake) }
-    a
 }
 
 /// The shell line that reaches a machine once `awake`, its provider's test, says it runs, and
@@ -271,7 +268,6 @@ pub fn retry_wait(fails: u64) -> i64 {
     std.num.min(wait, 60000000000)
 }
 
-/// A time that never comes.
 pub const NEVER: i64 = 9223372036854775807
 
 /// The longest the window goes without looking at a machine's link while awake.
@@ -283,13 +279,6 @@ pub const SERVER_WAIT: i64 = 10000000000
 /// How long a server may take to answer `build` (it loads every log first, then replays the
 /// folder's chats) before the window takes it for one that predates the handshake.
 pub const ANSWER_WAIT: i64 = 30000000000
-
-/// Why the server the window started does not answer: the last thing its log said since.
-priv fn server_trouble(l: Link) -> str needs { std.sys.Env, std.sys.Fs } {
-    let log = text_or_none("${std.sys.Env.var("HOME") ?? ""}/.final/server.log")
-    let said = if l.log_at < log.len() { last_line(log[log.floor_char_boundary(l.log_at)..log.len()]) } else { "" }
-    if said.is_empty() { "The Final server did not start." } else { "The Final server did not start: $said" }
-}
 
 /// Connects to the server, starting it first when none answers, a step a frame so the window
 /// never waits. The server replays every chat of the folder; the window keeps the open chat and
@@ -339,14 +328,17 @@ priv fn dial_local(mut l: Link, hello: str, mut note: str, mut failed: bool) -> 
         failed = false
         return true
     }
+    let log = "${std.sys.Env.var("HOME") ?? ""}/.final/server.log"
     if l.started == 0 {
-        let log = "${std.sys.Env.var("HOME") ?? ""}/.final/server.log"
         l.log_at = try { std.sys.Fs.stat(log)?.len } catch { std.sys.IoError { .. } => 0 }
         l.started = now
         start_server()
     } else if !failed && now - l.started > SERVER_WAIT {
+        // Why it does not answer: the last thing its log said since.
+        let text = text_or_none(log)
+        let said = if l.log_at < text.len() { last_line(text[text.floor_char_boundary(l.log_at)..text.len()]) } else { "" }
         failed = true
-        note = server_trouble(l)
+        note = if said.is_empty() { "The Final server did not start." } else { "The Final server did not start: $said" }
     } else if !failed && now - l.started > 1000000000 { note = "Starting the Final server…" }
     false
 }
@@ -403,10 +395,17 @@ pub const TIE_HELLO: str = "lazy\nhello\t*\nnews\nbuild\t0\n"
 priv fn sync_ties(mut a: App, mut links: Vec<Link>, mut kids: Vec<std.sys.IoChild>, mut kid_of: Vec<str>) -> bool needs { std.sys.Host, std.os.Libc } {
     let want = a.tie_wanted()
     let moved = false
+    // Each tie no longer wanted ends: its connection, and its link.
     for t in a.ties.clone() {
-        if want.contains(t.machine) { continue }
-        end_tie(t.machine, mut links, mut kids, mut kid_of)
+        let m = t.machine
+        if want.contains(m) { continue }
         moved = true
+        for l in links { if l.at == m && l.fd >= 0 { close_fd(l.fd) } }
+        links.retain(|l| l.at != m)
+        let at = kid_of.find_index(|x| x == m) ?? continue
+        let _ = kid_of.remove(at) ?? continue
+        let kid = kids.remove(at) ?? continue
+        kid.abort()
     }
     a.ties.retain(|t| want.contains(t.machine))
     for m in want {
@@ -418,16 +417,6 @@ priv fn sync_ties(mut a: App, mut links: Vec<Link>, mut kids: Vec<std.sys.IoChil
     if moved { a.drop_untied() }
     for i in 0..a.ties.len() { if pump_tie(mut a, i, mut links, mut kids, mut kid_of) { moved = true } }
     moved
-}
-
-/// Ends the tie to machine `m`: its connection, and its link.
-priv fn end_tie(m: str, mut links: Vec<Link>, mut kids: Vec<std.sys.IoChild>, mut kid_of: Vec<str>) needs { std.sys.Host, std.os.Libc } {
-    for l in links { if l.at == m && l.fd >= 0 { close_fd(l.fd) } }
-    links.retain(|l| l.at != m)
-    if kid_of.find_index(|x| x == m) is .Some(at) {
-        let _ = kid_of.remove(at) ?? return
-        (kids.remove(at) ?? return).abort()
-    }
 }
 
 /// One step of tie `i`: its link made when there is none, what came applied (`App.tie_line`).

@@ -329,12 +329,28 @@ priv fn keep_lit(mut scene: ui.Scene<Msg>, id: ui.Id, ix: u64) -> bool {
     scene.eph.scroll_of(id) != y
 }
 
-/// The chat whose row in the list (an archived one's too) lies under a point of the window.
-/// A middle click at `x`, `y` (window points): on a tab it closes it, on a chat row it opens that
-/// chat in a new tab (or shows it where it is open).
+/// A middle click at `x`, `y` (window points): on a tab it closes it, on a chat's row in the list
+/// (an archived one's too) it opens that chat in a new tab (or shows it where it is open).
 priv fn middle_click(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost } {
-    let msg = if tab_at(mut r, a, x, y) is .Some((g, i)) { Msg.CloseTab { group: g, tab: i } } else if chat_at(mut r, a, x, y) is .Some(i) { Msg.OpenTab { ix: i } } else { return }
-    let _ = r.send(mut a, Win.Main, msg, update)
+    let .Some(ix) = r.find_slot(Win.Main) else { return }
+    let msg: Option<Msg> = .None
+    if move r.take_slot(ix) is .Some(lw) {
+        if a.tabbed() {
+            for g in a.tiles.groups {
+                for i in 0..g.tabs.len() {
+                    if lw.session.scene.rect_of(strip_id(g.id).index(i)) is .Some(t) && t.contains(x, y) { msg = .Some(Msg.CloseTab { group: g.id, tab: i }) }
+                }
+            }
+        }
+        if msg is .None && a.sidebar_open && lw.session.scene.rect_of(threads_id()) is .Some(list) && list.contains(x, y) {
+            for i in 0..a.chats.len() {
+                if !a.listed(i) && !(a.archive_open() && a.stored(i)) { continue }
+                if lw.session.scene.rect_of(threads_id().index(i)) is .Some(row) && row.contains(x, y) { msg = .Some(Msg.OpenTab { ix: i }) }
+            }
+        }
+        r.restore_slot(ix, move lw)
+    }
+    if msg is .Some(m) { let _ = r.send(mut a, Win.Main, m, update) }
 }
 
 /// The link under `x`, `y` (window points), as a click there would open it; "" for none. The
@@ -356,38 +372,6 @@ priv fn link_at(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) -> s
     let out = a.probed.clone()
     a.probed = ""
     out
-}
-
-/// The tab under `x`, `y` (window points): its group and its place in it.
-priv fn tab_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> Option<(u64, u64)> needs { ui.WindowHost } {
-    if !a.tabbed() { return .None }
-    let .Some(ix) = r.find_slot(Win.Main) else { return .None }
-    let hit: Option<(u64, u64)> = .None
-    if move r.take_slot(ix) is .Some(lw) {
-        for g in a.tiles.groups {
-            for i in 0..g.tabs.len() {
-                if lw.session.scene.rect_of(strip_id(g.id).index(i)) is .Some(t) && t.contains(x, y) { hit = .Some((g.id, i)) }
-            }
-        }
-        r.restore_slot(ix, move lw)
-    }
-    hit
-}
-
-priv fn chat_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> Option<u64> needs { ui.WindowHost } {
-    if !a.sidebar_open { return .None }
-    let .Some(ix) = r.find_slot(Win.Main) else { return .None }
-    let hit: Option<u64> = .None
-    if move r.take_slot(ix) is .Some(lw) {
-        if lw.session.scene.rect_of(threads_id()) is .Some(list) && list.contains(x, y) {
-            for i in 0..a.chats.len() {
-                if !a.listed(i) && !(a.archive_open() && a.stored(i)) { continue }
-                if lw.session.scene.rect_of(threads_id().index(i)) is .Some(row) && row.contains(x, y) { hit = .Some(i) }
-            }
-        }
-        r.restore_slot(ix, move lw)
-    }
-    hit
 }
 
 /// Wall time `at` as `exact_time` says it on this Mac's clock, `now` naming today.
@@ -448,11 +432,7 @@ pub fn menu_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> (Thing
         r.restore_slot(slot, move lw)
     }
     let items = acts(a, thing)
-    let row: Option<u64> = match thing {
-        Thing.Chat { ix } => .Some(ix),
-        Thing.Bot { ix } => .Some(ix),
-        _ => .None,
-    }
+    let row: Option<u64> = match thing { Thing.Chat { ix } | Thing.Bot { ix } => .Some(ix), _ => .None }
     if row is .Some(i) && a.chats[i].active > 0 && !a.chats[i].unstarted() {
         let c = a.chats[i]
         items.push(Act { title: "Last active ${local_time(c.active, a.now)}", on: false, gap: true, via: "-" })
@@ -529,7 +509,7 @@ priv fn load_thumbs(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { 
     let got = false
     for path in want {
         if a.thumb(path) is .Some(_) { continue }
-        let (id, w, h) = thumb_of(mut r, held_image(path), THUMB_SIDE.to_i32(), true)
+        let (id, w, h) = thumb_of(mut r, held_image(path), THUMB_SIDE.to_i32())
         // A file that is gone or no image still gets an entry, so it is not tried again.
         a.thumbs.push(Thumb { path: path.clone(), id, w: w.to_f64().to_f32() / 2.0, h: h.to_f64().to_f32() / 2.0 })
         got = true
@@ -537,15 +517,15 @@ priv fn load_thumbs(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { 
     got
 }
 
-/// The image file at `file` scaled to fit `side` points square, uploaded to the window when
-/// `upload`, and its size in pixels; none and 0 by 0 when it is no image.
-priv fn thumb_of(mut r: ui.app.Runner<Win, Msg>, file: str, side: i32, upload: bool) -> (ui.ImageId, u64, u64) needs { ui.WindowHost, Menu } {
+/// The image file at `file` scaled to fit `side` points square, uploaded to the window, and its
+/// size in pixels; none and 0 by 0 when it is no image.
+priv fn thumb_of(mut r: ui.app.Runner<Win, Msg>, file: str, side: i32) -> (ui.ImageId, u64, u64) needs { ui.WindowHost, Menu } {
     provide { std.mem.Arena } {
         let empty: [u8] = std.slice.new<u8>(0, 0)
         let code = Menu.thumb(file, side, mut empty)
         let w = (code >> 16).to_u64()
         let h = (code & 65535).to_u64()
-        if code <= 0 { (ui.ImageId.none(), 0u64, 0u64) } else if !upload { (ui.ImageId.none(), w, h) } else {
+        if code <= 0 { (ui.ImageId.none(), 0u64, 0u64) } else {
             let px: [u8] = std.slice.new<u8>(w * h * 4, 0)
             let _ = Menu.thumb(file, side, mut px)
             let id = ui.ImageId.none()
@@ -553,41 +533,6 @@ priv fn thumb_of(mut r: ui.app.Runner<Win, Msg>, file: str, side: i32, upload: b
             (id, w, h)
         }
     }
-}
-
-/// Does what a reply's picture asked (`App.picture_do`): its file put on the clipboard, shown in
-/// Finder, or attached to the draft of its chat as a PNG, as a pasted image is (`IMAGE_SIDE`), for
-/// the person to send back to the agent.
-priv fn do_picture(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
-    let .Some((act, file, chat)) = a.picture_do.clone() else { return }
-    a.picture_do = .None
-    if act == .Copy { let _ = Menu.copy_image(file) }
-    if act == .Show {
-        let err = ""
-        let _ = run_tool("/usr/bin/open", ["-R", file.clone()], "", mut err)
-    }
-    if act != .Attach { return }
-    // Its chat takes the keyboard first, in the group that shows it.
-    if a.chats[a.current].id != chat {
-        if a.tiles.find(chat) is .Some((g, _)) { a.focus_group(g) } else if a.chat_ix(chat) is .Some(c) { a.select(c) }
-    }
-    let home = std.sys.Env.var("HOME") ?? ""
-    let to = a.next_image(home)
-    let made = try { std.sys.Fs.make_dir_all(images_dir(home))?; true } catch { std.sys.IoError { .. } => false }
-    if made && Menu.png(file, to, IMAGE_SIDE.to_i32()) == 1 { a.chats[a.current].images.push(to) }
-    let _ = r.send(mut a, Win.Main, Msg.Focus { id: draft_id(a) }, update)
-}
-
-/// Opens a file in its default app (Preview for an image) without waiting for `open`.
-priv fn open_detached(path: str) needs { std.sys.Host } {
-    let cmd = std.sys.command("/usr/bin/open")
-    std.sys.arg(mut cmd, path)
-    spawn_detached(cmd, .Null)
-}
-
-/// Puts `text` on the clipboard.
-priv fn copy_text(host: u64, text: str) needs { ui.WindowHost } {
-    if host != 0 { let _ = ui.WindowHost.clipboard_write(host, text) }
 }
 
 /// Whether the window is dark: as macOS shows it, or with FINAL_DEBUG as FINAL_THEME holds it.
@@ -705,15 +650,16 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     a.phones.list = parse_phones(text_or_none(phones_file()))
     a.far_bots = parse_far(text_or_none(far_file()))
     note_project(mut a)
+    let debug = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
     let has_trash = try { std.sys.Fs.exists(TRASH)? } catch { std.sys.IoError { .. } => false }
     // Debugging only: FINAL_TRASH names another command for the Trash ("" none), so a window
     // with another HOME never fills the Mac's own.
-    let forced: Option<str> = if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { std.sys.Env.var("FINAL_TRASH") } else { .None }
+    let forced: Option<str> = if debug { std.sys.Env.var("FINAL_TRASH") } else { .None }
     a.tidy.trash = if forced is .Some(t) { t } else if has_trash { TRASH } else { "" }
     // Debugging only: FINAL_AGENT_BIN is put first on this Mac's PATH for the agents' versions
     // and updates (fake agents), and FINAL_AGENT_LIMIT and FINAL_AGENT_PAUSE shorten an update's
     // time limit and its wait for a chat, in seconds.
-    if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" {
+    if debug {
         a.agents.bin = std.sys.Env.var("FINAL_AGENT_BIN") ?? ""
         a.agents.limit = (std.sys.Env.var("FINAL_AGENT_LIMIT") ?? "").parse_u64() ?? UPDATE_LIMIT
         a.agents.pause = (std.sys.Env.var("FINAL_AGENT_PAUSE") ?? "").parse_u64() ?? WAIT_PAUSE
@@ -738,7 +684,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     a.zone = local_zone(std.time.wall_ns())
     let zoned = std.time.wall_ns()
     let today = day_of(zoned, a.zone)
-    // Drafts come back as their chats do.
     a.drafts = parse_drafts(text_or_none(drafts_path()))
     a.restore_draft(a.current)
     let saved_drafts = drafts_text(a.drafts)
@@ -746,7 +691,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let listed = std.bytes.Bytes.new()
     let listed_for = ""
     a.now = std.time.wall_ns()
-    let debug = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
     // The first launch plays its set piece once per install, from its first frame; with Reduce
     // Motion it is skipped and counts as seen.
     // Debugging only: FINAL_MOTION=still holds Reduce Motion whatever macOS says.
@@ -767,7 +711,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     // Each group's chat and its turns as the main window last drew them, for `keep_turns`.
     let drawn_groups: Vec<(u64, str, Vec<(u64, u64)>)> = []
     a.list_wait.ask(a.now)
-    // The first frame in the theme macOS shows.
     a.dark = looks_dark(debug)
     // The server's chats before the first frame, so that it shows the list as it is: a server
     // running answers in a few milliseconds; one that has to start first is not waited on long.
@@ -976,8 +919,12 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         // its bots as last seen.
         if a.note_bots(a.live_machines(!a.replaying && l.answered)) { write_quiet(far_file(), far_text(a.far_bots)) }
         a.projects_changed = false
-        // A path from the home folder (a bot's own folder) is this Mac's.
-        if a.open is .Some(path) { open_detached(held_image(if path.starts_with("~/") { "${std.sys.Env.var("HOME") ?? ""}${path[1..path.len()]}" } else { path })) }
+        // A path from the home folder (a bot's own folder) is this Mac's; `open` is not waited for.
+        if a.open is .Some(path) {
+            let cmd = std.sys.command("/usr/bin/open")
+            std.sys.arg(mut cmd, held_image(if path.starts_with("~/") { "${a.home}${path[1..path.len()]}" } else { path }))
+            spawn_detached(cmd, .Null)
+        }
         a.open = .None
         if a.url is .Some(href) {
             let err = ""
@@ -1018,7 +965,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             scanned = 0
         }
         a.kill = .None
-        if a.copy is .Some(text) { copy_text(r.window_handle(Win.Main), text) }
+        if a.copy is .Some(text) { let host = r.window_handle(Win.Main); if host != 0 { let _ = ui.WindowHost.clipboard_write(host, text) } }
         a.copy = .None
         let now = std.time.wall_ns()
         a.now = now
@@ -1061,7 +1008,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if a.coming is .Some(_) { r.invalidate(Win.Main) }
         let click = Menu.context_take()
         if click >= 0 { context_menu(mut r, mut a, (click >> 32).to_f64().to_f32(), (click & 4294967295).to_f64().to_f32()) }
-        // A middle click closes the tab under it, and opens the chat row under it in a new tab.
         let middle = Menu.middle_take()
         if middle >= 0 { middle_click(mut r, mut a, (middle >> 32).to_f64().to_f32(), (middle & 4294967295).to_f64().to_f32()) }
         if load_thumbs(mut r, mut a) { r.invalidate(Win.Main) }
@@ -1138,8 +1084,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 r.invalidate(Win.Main)
             }
         }
-        let busy_now: u64 = 0
-        for c in a.chats { if c.busy { busy_now += 1 } }
+        let busy_now = a.chats.count(|c| c.busy)
         if busy_now < working || (a.active && !was_active) { a.tidy.due = true }
         // Sizes: at launch, every STORAGE_EVERY, and soon after a turn ends.
         if (busy_now < working && a.now - a.storage.asked > STORAGE_SOON) || a.now - a.storage.asked > STORAGE_EVERY { a.storage.due = true }
@@ -1169,9 +1114,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             a.storage.due = false
             a.storage.asked = a.now
             // Asked from the back: this Mac first.
-            let round = a.storage_round()
-            a.storage.queue = []
-            for i in 0..round.len() { a.storage.queue.push(round[round.len() - 1 - i].clone()) }
+            a.storage.queue = a.storage_round()
+            a.storage.queue.reverse()
         }
         if store.is_empty() && !a.storage.queue.is_empty() {
             let place = a.storage.queue.pop() ?? ""
@@ -1207,7 +1151,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             saved_hidden = a.tidy.hidden.clone()
             write_quiet(tidy_file(), hidden_text(text_or_none(tidy_file()), a.cwd, saved_hidden))
         }
-        // Which of the paths the chats shown name exist, so they can be clicked.
         // The paths the chats drawn name, and those of the chats held whole, asked as their logs
         // come in so that a chat opened links them from its first frame (ahead.blood).
         let named = [d.1.clone() for d in drawn_groups]
@@ -1215,10 +1158,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         a.note_paths(named)
         if checks.is_empty() && !a.paths_due.is_empty() { let _ = start_sh(mut checks, mut checks_out, PATHS_SCRIPT, a.ask_paths()) }
         if sh_done(mut checks, mut checks_out) is .Some(out) { if a.take_paths(out) { r.invalidate(Win.Main) } }
-        // The working pulse and clocks.
         if sync_agents(mut a, mut vlook, mut vlook_out, mut vlook_at, mut vups, mut vups_out, mut vups_at) { r.invalidate(Win.Main) }
         if sync_phones(mut a, mut phone_kid, mut phone_out, mut phone_at) { r.invalidate(Win.Main) }
-        if (a.working() || a.agents_ticking() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.phones.stage == PhoneStage.Pair || a.pictures_waiting() || a.viewer_resting()) && now - ticked > 100000000 {
+        if (a.working() || a.agents_ticking() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.phones.stage == PhoneStage.Pair || a.pictures.any(|p| p.wait.pending()) || a.viewer_resting()) && now - ticked > 100000000 {
             ticked = now
             r.invalidate(Win.Main)
         }
@@ -1297,7 +1239,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             for path in std.mem.take(mut a.unattached) {
                 if path.starts_with("${images_dir(a.home)}/") && !a.image_held(path, text_or_none(drafts_path())) { std.os.unlink_quiet(path) }
             }
-            // And the layout, once it is this folder's.
             let laid = a.layout_text()
             if a.laid_for == a.cwd && laid != saved_layout {
                 saved_layout = laid.clone()
@@ -1316,7 +1257,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
         if now - looked > 200000000 {
             looked = now
-            // The theme follows macOS's appearance.
             // Debugging only: FINAL_THEME=dark or light holds one whatever macOS shows.
             let dark = looks_dark(debug)
             if dark != a.dark {
@@ -1410,13 +1350,6 @@ priv fn resources_dir() -> str needs { std.sys.Host } {
     if dir.ends_with("/Contents/MacOS") { "${dir[0..dir.len() - 5]}Resources/" } else { "$dir/" }
 }
 
-/// Where the bundled fonts are: in the app's files, else under the current directory.
-priv fn fonts_dir() -> str needs { std.sys.Host } {
-    let dir = "${resources_dir()}assets/fonts"
-    let found = try { let _ = std.sys.Fs.lstat("$dir/Geist-Regular.ttf")?; true } catch { std.sys.IoError { .. } => false }
-    if found { dir } else { "assets/fonts" }
-}
-
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc } {
         let args = std.os.args()
@@ -1451,7 +1384,9 @@ pub fn main() -> u8 {
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         r.set_idle_wait_ms(16)
-        let fonts = fonts_dir()
+        // The bundled fonts are in the app's files, else under the current directory.
+        let bundled = "${resources_dir()}assets/fonts"
+        let fonts = if (try { let _ = std.sys.Fs.lstat("$bundled/Geist-Regular.ttf")?; true } catch { std.sys.IoError { .. } => false }) { bundled } else { "assets/fonts" }
         r.font(SANS, "$fonts/Geist-Regular.ttf")
         r.font(SANS_MEDIUM, "$fonts/Geist-Medium.ttf")
         r.font(MONO, "$fonts/GeistMono-Regular.ttf")

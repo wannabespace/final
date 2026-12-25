@@ -83,9 +83,6 @@ pub struct Phones {
 /// How long a run waits for its machines (ns); one that has not answered by then is said not to.
 pub const PHONE_LIMIT: i64 = 30000000000
 
-/// Whether byte `c` is one of base64's.
-priv fn base64_byte(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 43 || c == 47 }
-
 /// The key a pasted line holds, when it is one ed25519 public key line and nothing else: its
 /// base64 and its comment.
 pub fn phone_key(text: str) -> Option<(str, str)> {
@@ -94,8 +91,8 @@ pub fn phone_key(text: str) -> Option<(str, str)> {
     let f = lines[0].trim().split(" ").filter(|w| !w.is_empty())
     if f.len() < 2 || f[0] != "ssh-ed25519" { return .None }
     let blob = f[1].clone()
-    if blob.len() != 68 || !blob.starts_with("AAAAC3NzaC1lZDI1NTE5AAAAI") { return .None }
-    for k in 0..blob.len() { if !base64_byte(blob.byte(k)) { return .None } }
+    // 51 bytes are 68 characters of base64 with no padding, and nothing else decodes to them.
+    if !blob.starts_with("AAAAC3NzaC1lZDI1NTE5AAAAI") || (std.enc.base64_decode_vec(blob, std.enc.Base64.Standard) ?? return .None).len() != 51 { return .None }
     .Some((blob, std.text.join(f.slice(2, f.len()), " ")))
 }
 
@@ -176,11 +173,14 @@ pub fn phone_reach(place: str, g: SshFacts) -> (str, bool) {
     let p = provider_of(r)
     if p == Provider.Boat || p == Provider.OrbStack { return ("${p.name()}: only from this Mac", false) }
     if g.jump { return ("Behind a jump host: not from a phone yet", false) }
-    let name = if g.host.is_empty() { r.bare() } else { g.host.clone() }
+    let name = phone_host(place, g)
     if name.ends_with(TAILNET) || name.starts_with("100.") { return ("With Tailscale on the phone", true) }
     if name.ends_with(".local") || name.starts_with("192.168.") || name.starts_with("10.") || name.starts_with("172.") { return ("On this network only", true) }
     ("", true)
 }
+
+/// Where a phone dials machine `place`: the host its ssh config names, else its address's.
+priv fn phone_host(place: str, g: SshFacts) -> str { if !g.host.is_empty() { g.host.clone() } else if remote_of(place) is .Some(r) { r.bare() } else { "" } }
 
 pub fn App.reach_of(a: App, place: str) -> SshFacts { if a.phones.facts.find(|f| f.0 == place) is .Some(f) { f.1.clone() } else { SshFacts {} } }
 
@@ -268,9 +268,7 @@ pub const PAIR_LIMIT: i64 = 600000000000
 
 /// Shows the code: the pairing line goes on the door, the first machine checked.
 pub fn App.phone_code(mut a: App) {
-    if a.phones.running { return }
-    if a.phones.picked.is_empty() { return }
-    if a.phones.pair.blob.is_empty() { return }
+    if a.phones.running || a.phones.picked.is_empty() || a.phones.pair.blob.is_empty() { return }
     a.phones.pair.door = a.phones.picked[0].clone()
     a.phones.removing = false
     a.phone_run(PhoneJob.Pair, [a.phones.picked[0].clone()])
@@ -360,7 +358,7 @@ pub fn grant_text(mac: str, given: Vec<(str, SshFacts, str, str)>) -> str {
     let out = "final-machines 1\t$mac\n"
     for g in given {
         let (place, r, user, key) = g
-        let host = if r.host.is_empty() { (remote_of(place) ?? Remote { via: "ssh", host: "", path: "" }).bare() } else { r.host.clone() }
+        let host = phone_host(place, r)
         let kind = if host.ends_with(TAILNET) || host.starts_with("100.") { "tailscale" } else { "ssh" }
         out.push("${machine_name(place)}\t$user\t$host\t${r.port}\t$kind\t${phone_reach(place, r).0}\t$key\n")
     }
@@ -375,7 +373,7 @@ pub fn pair_link(p: Pairing, r: SshFacts) -> str {
     out.push("&u=")
     std.enc.push_percent(mut out, p.user, std.enc.PercentSet.Component)
     out.push("&h=")
-    std.enc.push_percent(mut out, if r.host.is_empty() { (remote_of(p.door) ?? Remote { via: "ssh", host: "", path: "" }).bare() } else { r.host.clone() }, std.enc.PercentSet.Component)
+    std.enc.push_percent(mut out, phone_host(p.door, r), std.enc.PercentSet.Component)
     out.push("&p=${r.port}&k=")
     let hk = p.host_key.split(" ")
     std.enc.push_percent(mut out, if hk.len() > 1 { hk[1].clone() } else { "" }, std.enc.PercentSet.Component)
@@ -435,17 +433,10 @@ pub fn App.take_phone(mut a: App, line: str, places: Vec<str>) -> bool {
 
 /// A run ended: what it did, by what it was.
 pub fn App.phones_done(mut a: App) {
-    match a.phones.job {
-        PhoneJob.Facts => { return }
-        PhoneJob.Poll => {
-            if !a.phones.pair.offer.is_empty() && a.phones.stage == PhoneStage.Code {
-                if phone_key(a.phones.pair.offer) is .Some(_) { a.phones.stage = PhoneStage.Offer } else { a.phones.pair.offer = "" }
-            }
-            return
-        }
-        PhoneJob.Cancel => { return }
-        _ => {}
+    if a.phones.job == PhoneJob.Poll && !a.phones.pair.offer.is_empty() && a.phones.stage == PhoneStage.Code {
+        if phone_key(a.phones.pair.offer) is .Some(_) { a.phones.stage = PhoneStage.Offer } else { a.phones.pair.offer = "" }
     }
+    if a.phones.job == PhoneJob.Facts || a.phones.job == PhoneJob.Poll || a.phones.job == PhoneJob.Cancel { return }
     for k in 0..a.phones.said.len() {
         if !a.phones.said[k].ok && a.phones.said[k].words.is_empty() { a.phones.said[k].words = "${machine_name(a.phones.said[k].place)} did not answer in time, so what is there is not known: doing it again is safe." }
     }
@@ -544,9 +535,7 @@ pub fn sync_phones(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut out: std.byt
     if a.phones.stage == PhoneStage.Pair && a.phones.pair.blob.is_empty() {
         // The pairing key, made as the sheet asks which machines; its seed stays in memory.
         let seed = try { std.crypto.ed25519_keygen()? } catch { std.os.Errno { .. } => { a.phones.stage = PhoneStage.Said; a.phones.said = [PhoneSaid { place: "", words: "This Mac gave no random bytes for a key." }]; return true } }
-        let sv: Vec<u8> = []
-        for b in seed { sv.push(b) }
-        a.phones.pair.seed = sv
+        a.phones.pair.seed = [b for b in seed]
         let public = std.crypto.ed25519_public(seed)
         a.phones.pair.blob = ed25519_blob(public)
         // Of the public key: nothing drawn from the seed is written anywhere or shown in clear.

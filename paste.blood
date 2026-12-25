@@ -3,35 +3,30 @@ namespace final
 /// Pixels a side a pasted image keeps at most: Claude scales anything larger down to it anyway.
 pub const IMAGE_SIDE: u64 = 1568
 
-/// Attaches the clipboard's image to the current draft as a PNG, when it holds one; files
-/// copied in Finder go in as they would dropped.
-priv fn paste_image(mut a: App) needs { std.sys.Host, std.os.Libc, Menu } {
-    a.pasting = false
-    let home = std.sys.Env.var("HOME") ?? ""
-    let path = a.next_image(home)
-    try { std.sys.Fs.make_dir_all(images_dir(home))? } catch { std.sys.IoError { .. } => return }
-    if Menu.clip_png(path, IMAGE_SIDE.to_i32()) == 1 { a.chats[a.current].images.push(path) }
+/// The lines `menu.m` wrote to `path` when it says it `wrote`, the file then gone; none when it
+/// wrote none or the file does not read.
+priv fn handed(path: str, wrote: bool) -> Vec<str> needs { std.sys.Host, std.os.Libc } {
+    if !wrote { return [] }
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] }
+    std.os.unlink_quiet(path)
+    text.lines()
 }
 
-/// Attaches files dropped on the window to the current draft: images as images, any other
-/// file as its path in the draft, which Claude can read.
+/// Attaches files dropped on the window to the current draft, as `attach_files` does.
 priv fn take_drops(mut a: App) -> bool needs { std.sys.Host, std.os.Libc, Menu } {
-    let home = std.sys.Env.var("HOME") ?? ""
-    let list = "$home/.final/drops.txt"
-    if Menu.take_drops(list) <= 0 { return false }
-    let text = try { std.sys.Fs.read_text(list)? } catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
-    std.os.unlink_quiet(list)
-    attach_files(mut a, text.lines())
+    let list = "${std.sys.Env.var("HOME") ?? ""}/.final/drops.txt"
+    let paths = handed(list, Menu.take_drops(list) > 0)
+    if paths.is_empty() { return false }
+    attach_files(mut a, paths)
     true
 }
 
 /// Attaches the files picked in the Open panel the composer's plus shows, as a drop would.
 priv fn pick_files(mut a: App) -> bool needs { std.sys.Host, std.os.Libc, Menu } {
     let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
-    if Menu.choose_files(picked) != 1 { return false }
-    let text = try { std.sys.Fs.read_text(picked)? } catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
-    std.os.unlink_quiet(picked)
-    attach_files(mut a, text.lines())
+    let paths = handed(picked, Menu.choose_files(picked) == 1)
+    if paths.is_empty() { return false }
+    attach_files(mut a, paths)
     true
 }
 
@@ -50,19 +45,15 @@ priv fn attach_files(mut a: App, paths: Vec<str>) needs { std.sys.Host, std.os.L
                 continue
             }
         }
-        let c = a.current
-        let before = a.chats[c].draft.text[0..a.chats[c].draft.span().0].clone()
-        a.chats[c].draft.insert(if before.is_empty() || before.ends_with(" ") || before.ends_with("\n") { path.clone() } else { " $path" })
+        insert_word(mut a, path)
     }
 }
 
-/// Files copied in Finder, as the clipboard holds them; none when it holds none.
-priv fn clip_files() -> Vec<str> needs { std.sys.Host, std.os.Libc, Menu } {
-    let path = "${std.sys.Env.var("HOME") ?? ""}/.final/clip-files.txt"
-    if Menu.clip_files(path) <= 0 { return [] }
-    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] }
-    std.os.unlink_quiet(path)
-    text.lines()
+/// Puts `word` in the draft at the caret, a space before it unless it starts a line or follows one.
+priv fn insert_word(mut a: App, word: str) {
+    let d = a.chats[a.current].draft
+    let before = d.text[0..d.span().0].clone()
+    a.chats[a.current].draft.insert(if before.is_empty() || before.ends_with(" ") || before.ends_with("\n") { word.clone() } else { " $word" })
 }
 
 /// Whether a file name reads as an image Claude can look at.
@@ -80,10 +71,10 @@ pub fn is_image(path: str) -> bool {
 priv fn paste(mut a: App) needs { std.sys.Host, std.os.Libc, Menu } {
     a.pasting = false
     a.pasting_text = false
-    // Files copied in Finder come with their names as text: the files are what is meant.
-    let files = clip_files()
-    if !files.is_empty() { attach_files(mut a, files); return }
     let home = std.sys.Env.var("HOME") ?? ""
+    // Files copied in Finder come with their names as text: the files are what is meant.
+    let files = handed("$home/.final/clip-files.txt", Menu.clip_files("$home/.final/clip-files.txt") > 0)
+    if !files.is_empty() { attach_files(mut a, files); return }
     let path = "$home/.final/paste.txt"
     let saved = Menu.clip_save(path) == 1
     let text = if saved { text_or_none(path) } else { "" }
@@ -94,7 +85,13 @@ priv fn paste(mut a: App) needs { std.sys.Host, std.os.Libc, Menu } {
         if !text.trim().is_empty() { a.chats[a.current].notes.insert(text.trim_end()) }
         return
     }
-    if text.trim().is_empty() { paste_image(mut a); return }
+    // The clipboard's image, as a PNG, when it holds one.
+    if text.trim().is_empty() {
+        let to = a.next_image(home)
+        try { std.sys.Fs.make_dir_all(images_dir(home))? } catch { std.sys.IoError { .. } => return }
+        if Menu.clip_png(to, IMAGE_SIDE.to_i32()) == 1 { a.chats[a.current].images.push(to) }
+        return
+    }
     paste_text(mut a, text)
 }
 
@@ -105,9 +102,7 @@ priv fn paste_text(mut a: App, text: str) {
     let lines = text.trim().lines().len()
     if lines == 1 { a.chats[c].draft.insert(text.trim()) } else if lines <= PASTE_LINES { a.chats[c].draft.insert(text.trim_end()) } else {
         a.chats[c].pastes.push(text.clone())
-        let before = a.chats[c].draft.text[0..a.chats[c].draft.span().0].clone()
-        let token = paste_token(a.chats[c].pastes.len())
-        a.chats[c].draft.insert(if before.is_empty() || before.ends_with(" ") || before.ends_with("\n") { token } else { " $token" })
+        insert_word(mut a, paste_token(a.chats[c].pastes.len()))
     }
 }
 

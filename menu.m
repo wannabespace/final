@@ -1,6 +1,6 @@
 // The native pieces `ui` does not have: shortcuts on non-Latin keyboard layouts, the app menu's "Restart Server" item (polled with
 // `final_menu_take`), right-click context menus, the window's chrome (title-strip drag, frame autosave, Dock badge,
-// dropped files), the clipboard's images and text, thumbnails, two preferences, and banners.
+// dropped files), the clipboard's images and text, thumbnails, preferences, and banners.
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <UserNotifications/UserNotifications.h>
@@ -11,6 +11,32 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
+
+static NSString *utf8_string(const uint8_t *s, uint64_t len) {
+    return [[NSString alloc] initWithBytes:s length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+}
+
+// Writes `s` as UTF-8 to the file at `path` (UTF-8, `len` bytes); whether it did.
+static BOOL write_to(NSString *s, const uint8_t *path, uint64_t len) {
+    NSString *p = utf8_string(path, len);
+    return p && [s writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+// The image file at `path` (UTF-8, `len` bytes), nil when it is none.
+static NSImage *image_at(const uint8_t *path, uint64_t len) {
+    NSString *p = utf8_string(path, len);
+    return p ? [[NSImage alloc] initWithContentsOfFile:p] : nil;
+}
+
+// A key equivalent's modifiers as `menu_spec` and `menu_lines` write them: ⌘ 1, ⇧ 2, ⌥ 4, ⌃ 8.
+static NSEventModifierFlags mods_of(int bits) {
+    NSEventModifierFlags mods = 0;
+    if (bits & 1) mods |= NSEventModifierFlagCommand;
+    if (bits & 2) mods |= NSEventModifierFlagShift;
+    if (bits & 4) mods |= NSEventModifierFlagOption;
+    if (bits & 8) mods |= NSEventModifierFlagControl;
+    return mods;
+}
 
 // Shortcuts on any keyboard layout: `ui` names a ⌘ or Control chord by the character the
 // current layout gives, so on Ukrainian or Russian ⌘C arrives as ⌘с and matches nothing.
@@ -59,7 +85,6 @@ static id g_target = nil;
 @implementation FinalMenuTarget
 - (void)restartServer:(id)sender { (void)sender; g_restart = 1; }
 @end
-
 
 // Adds the item above the app menu's Quit once the menu exists; 1 once it is there.
 int32_t final_menu_install(void) {
@@ -147,7 +172,7 @@ static NSMenu *key_menu(NSString *title) {
 
 void final_menu_keys(const uint8_t *spec, uint64_t len) {
     @autoreleasepool {
-        NSString *s = [[NSString alloc] initWithBytes:spec length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        NSString *s = utf8_string(spec, len);
         if (!s || !NSApp.mainMenu || [s isEqualToString:g_key_spec]) return;
         g_key_spec = s;
         if (!g_key_target) g_key_target = [[FinalKeyTarget alloc] init];
@@ -173,13 +198,7 @@ void final_menu_keys(const uint8_t *spec, uint64_t len) {
                 [menu addItem:sep];
             }
             NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:f[1] action:@selector(keyCommand:) keyEquivalent:key_equivalent(f[2])];
-            int bits = [f[3] intValue];
-            NSEventModifierFlags mods = 0;
-            if (bits & 1) mods |= NSEventModifierFlagCommand;
-            if (bits & 2) mods |= NSEventModifierFlagShift;
-            if (bits & 4) mods |= NSEventModifierFlagOption;
-            if (bits & 8) mods |= NSEventModifierFlagControl;
-            item.keyEquivalentModifierMask = mods;
+            item.keyEquivalentModifierMask = mods_of([f[3] intValue]);
             item.target = g_key_target;
             item.tag = (NSInteger)i + 1;
             item.representedObject = @([f[4] isEqualToString:@"1"]);
@@ -262,7 +281,7 @@ int32_t final_window_cmd_held(void) {
 void final_window_type_home(int32_t on, const uint8_t *keep, uint64_t len) {
     key_monitor();
     g_home = on != 0;
-    g_keep = [[NSString alloc] initWithBytes:keep length:(NSUInteger)len encoding:NSUTF8StringEncoding] ?: @"";
+    g_keep = utf8_string(keep, len) ?: @"";
     if (!g_home) [g_typed removeAllObjects];
 }
 
@@ -280,6 +299,13 @@ static float g_strip = 44.0f, g_a0 = 0, g_a1 = 0, g_w = 0;
 static id g_monitor = nil;
 
 static NSWindow *g_win = nil;
+
+// The window: the one set up (`final_window_setup`), else the first one shown.
+static NSWindow *main_window(void) {
+    if (g_win) return g_win;
+    for (NSWindow *w in NSApp.windows) if (w.isVisible && w.contentView) return w;
+    return nil;
+}
 
 // The traffic lights on the strip's middle line: AppKit puts them on its own title bar's, a few
 // points higher, so their bar is made the strip's height and each is centred in it. AppKit lays
@@ -359,8 +385,6 @@ static NSUserDefaults *prefs(void) {
     return debug;
 }
 
-
-
 int32_t final_window_setup(void) {
     if (g_monitor) return 1;
     NSWindow *win = nil;
@@ -421,6 +445,21 @@ static id g_clicks = nil;
 
 static id g_context_target = nil;
 
+// A context menu's item, said as `tag` once picked.
+static NSMenuItem *pick_item(NSString *title, NSInteger tag, NSString *key) {
+    if (!g_context_target) g_context_target = [[FinalContextTarget alloc] init];
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:@selector(pick:) keyEquivalent:key];
+    item.target = g_context_target;
+    item.tag = tag;
+    return item;
+}
+
+// Where `e` fell, `x << 32 | y` in points from its window's content's top left.
+static int64_t click_point(NSEvent *e) {
+    NSPoint p = e.locationInWindow;
+    return (MAX(0, (int64_t)lround(p.x)) << 32) | MAX(0, (int64_t)lround(e.window.contentView.bounds.size.height - p.y));
+}
+
 // Where the last right click fell, `x << 32 | y` in points from the content's top left; -1 when
 // there was none since the last call.
 int64_t final_menu_context_take(void) {
@@ -439,12 +478,8 @@ int64_t final_menu_context_take(void) {
         }];
     }
     if (!g_click) return -1;
-    NSView *content = g_click.window.contentView;
-    NSPoint p = g_click.locationInWindow;
-    int64_t x = MAX(0, (int64_t)lround(p.x));
-    int64_t y = MAX(0, (int64_t)lround(content.bounds.size.height - p.y));
     if (!g_click.window.isVisible) { g_click = nil; return -1; }
-    return (x << 32) | y;
+    return click_point(g_click);
 }
 
 // Where the last middle click fell, as `final_menu_context_take` gives a right click's; -1 when
@@ -453,18 +488,14 @@ int64_t final_menu_middle_take(void) {
     NSEvent *e = g_middle;
     g_middle = nil;
     if (!e || !e.window.contentView || !e.window.isVisible) return -1;
-    NSPoint p = e.locationInWindow;
-    int64_t x = MAX(0, (int64_t)lround(p.x));
-    int64_t y = MAX(0, (int64_t)lround(e.window.contentView.bounds.size.height - p.y));
-    return (x << 32) | y;
+    return click_point(e);
 }
 
 // Debugging only (`menushow`): a right click at `x`, `y` (points from the content's top left) as
 // the window would take one, its menu closing by itself after `secs`, so it can be captured.
 static double g_menu_debug_close = 0;
 void final_menu_debug_click(double x, double y, double secs) {
-    NSWindow *w = nil;
-    for (NSWindow *o in NSApp.windows) if ((o.styleMask & NSWindowStyleMaskTitled) && o.isVisible && o.contentView) { w = o; break; }
+    NSWindow *w = main_window();
     if (!w) return;
     NSPoint at = NSMakePoint(x, w.contentView.bounds.size.height - y);
     g_click = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
@@ -482,9 +513,8 @@ int32_t final_menu_context_show(const uint8_t *items, uint64_t len) {
     g_click = nil;
     if (!e || !e.window.contentView) return -1;
     @autoreleasepool {
-        NSString *all = [[NSString alloc] initWithBytes:items length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        NSString *all = utf8_string(items, len);
         if (!all.length) return -1;
-        if (!g_context_target) g_context_target = [[FinalContextTarget alloc] init];
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
         menu.autoenablesItems = NO;
         NSInteger tag = 0;
@@ -493,21 +523,11 @@ int32_t final_menu_context_show(const uint8_t *items, uint64_t len) {
             else {
                 NSArray<NSString *> *parts = [title componentsSeparatedByString:@"\t"];
                 NSString *key = parts.count > 3 ? key_equivalent(parts[3]) : @"";
-                NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:parts[0] action:@selector(pick:) keyEquivalent:key];
+                NSMenuItem *item = pick_item(parts[0], tag, key);
                 if (parts.count > 1 && parts[1].length) item.image = [NSImage imageWithSystemSymbolName:parts[1] accessibilityDescription:nil];
                 if (parts.count > 2 && [parts[2] isEqualToString:@"off"]) item.enabled = NO;
-                if (parts.count > 4 && key.length) {
-                    int bits = [parts[4] intValue];
-                    NSEventModifierFlags mods = 0;
-                    if (bits & 1) mods |= NSEventModifierFlagCommand;
-                    if (bits & 2) mods |= NSEventModifierFlagShift;
-                    if (bits & 4) mods |= NSEventModifierFlagOption;
-                    if (bits & 8) mods |= NSEventModifierFlagControl;
-                    item.keyEquivalentModifierMask = mods;
-                }
+                if (parts.count > 4 && key.length) item.keyEquivalentModifierMask = mods_of([parts[4] intValue]);
                 if (parts.count > 5 && [parts[5] isEqualToString:@"1"]) item.state = NSControlStateValueOn;
-                item.target = g_context_target;
-                item.tag = tag;
                 [menu addItem:item];
             }
             tag += 1;
@@ -545,10 +565,6 @@ void final_menu_post_key(const uint8_t *key, uint64_t len) {
 }
 
 // Paths a reply names, opened as macOS would: a file in its default app, a folder in Finder.
-
-static NSString *utf8_string(const uint8_t *s, uint64_t len) {
-    return [[NSString alloc] initWithBytes:s length:(NSUInteger)len encoding:NSUTF8StringEncoding];
-}
 
 // The URL that opens `path` at a line in the app `app` (its bundle at that URL), for the
 // editors whose own URL scheme takes one, and only when that scheme is theirs on this Mac; nil
@@ -624,19 +640,16 @@ int32_t final_menu_path_show(const uint8_t *path, uint64_t len, int32_t line, in
         if (!p.length) return 0;
         NSEvent *e = g_click;
         g_click = nil;
-        if (!g_context_target) g_context_target = [[FinalContextTarget alloc] init];
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
         menu.autoenablesItems = NO;
         NSArray<NSURL *> *apps = @[];
         BOOL folder = NO;
         if (!far) {
             [NSFileManager.defaultManager fileExistsAtPath:p isDirectory:&folder];
-            NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"Open" action:@selector(pick:) keyEquivalent:@""];
-            open.tag = 1;
-            NSMenuItem *reveal = [[NSMenuItem alloc] initWithTitle:@"Reveal in Finder" action:@selector(pick:) keyEquivalent:@""];
-            reveal.tag = 2;
+            [menu addItem:pick_item(@"Open", 1, @"")];
+            NSMenuItem *reveal = pick_item(@"Reveal in Finder", 2, @"");
             reveal.image = [NSImage imageWithSystemSymbolName:@"folder" accessibilityDescription:nil];
-            for (NSMenuItem *i in @[open, reveal]) { i.target = g_context_target; [menu addItem:i]; }
+            [menu addItem:reveal];
             if (!folder) {
                 NSURL *file = [NSURL fileURLWithPath:p];
                 NSURL *main = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:file];
@@ -647,12 +660,10 @@ int32_t final_menu_path_show(const uint8_t *path, uint64_t len, int32_t line, in
                     for (NSUInteger k = 0; k < apps.count && k < 40; k++) {
                         NSString *name = [NSFileManager.defaultManager displayNameAtPath:apps[k].path];
                         if ([apps[k] isEqual:main]) name = [name stringByAppendingString:@" (default)"];
-                        NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:name action:@selector(pick:) keyEquivalent:@""];
+                        NSMenuItem *i = pick_item(name, 100 + (NSInteger)k, @"");
                         NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:apps[k].path];
                         icon.size = NSMakeSize(16, 16);
                         i.image = icon;
-                        i.target = g_context_target;
-                        i.tag = 100 + (NSInteger)k;
                         [with addItem:i];
                     }
                     NSMenuItem *holder = [[NSMenuItem alloc] initWithTitle:@"Open With" action:nil keyEquivalent:@""];
@@ -662,10 +673,8 @@ int32_t final_menu_path_show(const uint8_t *path, uint64_t len, int32_t line, in
             }
             [menu addItem:[NSMenuItem separatorItem]];
         }
-        NSMenuItem *copy = [[NSMenuItem alloc] initWithTitle:@"Copy Path" action:@selector(pick:) keyEquivalent:@""];
-        copy.tag = 3;
+        NSMenuItem *copy = pick_item(@"Copy Path", 3, @"");
         copy.image = [NSImage imageWithSystemSymbolName:@"doc.on.doc" accessibilityDescription:nil];
-        copy.target = g_context_target;
         [menu addItem:copy];
         g_picked = -1;
         NSWindow *w = e.window ?: (NSApp.keyWindow ?: NSApp.mainWindow);
@@ -696,6 +705,24 @@ void final_pref_set(int32_t key, float value) {
     [prefs() setFloat:value forKey:pref_key(key)];
 }
 
+// Draws `img`, `w` by `h` pixels, as a PNG at `path`, scaled down so neither side passes `side`;
+// 1 on success.
+static int32_t write_png(NSImage *img, double w, double h, int32_t side, NSString *path) {
+    if (!img || !path || w <= 0 || h <= 0) return 0;
+    double k = (w > side || h > side) ? (double)side / MAX(w, h) : 1.0;
+    NSInteger tw = MAX(1, (NSInteger)lround(w * k)), th = MAX(1, (NSInteger)lround(h * k));
+    NSBitmapImageRep *out = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:tw pixelsHigh:th
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    if (!out) return 0;
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:out];
+    NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+    [img drawInRect:NSMakeRect(0, 0, tw, th) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+    NSData *png = [out representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    return [png writeToFile:path atomically:YES] ? 1 : 0;
+}
+
 // 1 when the clipboard holds an image and no text, so ⌘V attaches the image.
 int32_t final_clip_image(void) {
     NSPasteboard *pb = NSPasteboard.generalPasteboard;
@@ -707,38 +734,22 @@ int32_t final_clip_image(void) {
 // side passes `side` pixels; 1 on success.
 int32_t final_clip_png(const uint8_t *path, uint64_t len, int32_t side) {
     @autoreleasepool {
-        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         NSImage *img = [[NSImage alloc] initWithPasteboard:NSPasteboard.generalPasteboard];
-        if (!p || !img) return 0;
         NSBitmapImageRep *rep = nil;
         for (NSImageRep *r in img.representations) {
             if ([r isKindOfClass:[NSBitmapImageRep class]]) { rep = (NSBitmapImageRep *)r; break; }
         }
         NSInteger w = rep ? rep.pixelsWide : (NSInteger)img.size.width;
         NSInteger h = rep ? rep.pixelsHigh : (NSInteger)img.size.height;
-        if (w <= 0 || h <= 0) return 0;
-        double k = (w > side || h > side) ? (double)side / (double)MAX(w, h) : 1.0;
-        NSInteger tw = MAX(1, (NSInteger)lround(w * k)), th = MAX(1, (NSInteger)lround(h * k));
-        NSBitmapImageRep *out = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:tw pixelsHigh:th
-            bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
-        if (!out) return 0;
-        [NSGraphicsContext saveGraphicsState];
-        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:out];
-        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
-        [img drawInRect:NSMakeRect(0, 0, tw, th) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1.0];
-        [NSGraphicsContext restoreGraphicsState];
-        NSData *png = [out representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-        return [png writeToFile:p atomically:YES] ? 1 : 0;
+        return write_png(img, w, h, side, utf8_string(path, len));
     }
 }
 
 // The clipboard's text written as UTF-8 to `path`, 1 on success.
 int32_t final_clip_save(const uint8_t *path, uint64_t len) {
     @autoreleasepool {
-        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
-        if (!p || !s) return 0;
-        return [s writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
+        return s && write_to(s, path, len) ? 1 : 0;
     }
 }
 
@@ -746,12 +757,10 @@ int32_t final_clip_save(const uint8_t *path, uint64_t len) {
 // `path`; gives how many, 0 when it holds none.
 int32_t final_clip_files(const uint8_t *path, uint64_t len) {
     @autoreleasepool {
-        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         NSArray<NSURL *> *urls = [NSPasteboard.generalPasteboard readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
         NSMutableArray<NSString *> *paths = [NSMutableArray array];
         for (NSURL *u in urls) if (u.path) [paths addObject:u.path];
-        if (!p || !paths.count) return 0;
-        return [[paths componentsJoinedByString:@"\n"] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? (int32_t)paths.count : 0;
+        return paths.count && write_to([paths componentsJoinedByString:@"\n"], path, len) ? (int32_t)paths.count : 0;
     }
 }
 
@@ -762,7 +771,6 @@ void final_window_dock(int32_t unread, int32_t bounce) {
     if (bounce && !NSApp.isActive) [NSApp requestUserAttention:NSInformationalRequest];
 }
 
-/// 1 while macOS shows the dark appearance, 0 for the light one.
 // The size the window was last left at (its autosaved frame: the content fills it), so that it
 // opens at that size and its first frame is laid out for it; 0 when none is saved.
 static NSSize saved_size(void) {
@@ -772,6 +780,7 @@ static NSSize saved_size(void) {
 float final_window_saved_w(void) { return saved_size().width; }
 float final_window_saved_h(void) { return saved_size().height; }
 
+// 1 while macOS shows the dark appearance, 0 for the light one.
 int32_t final_window_dark(void) {
     NSAppearanceName n = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
     return [n isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
@@ -817,31 +826,33 @@ int64_t final_window_about(int32_t which, uint8_t *out, uint64_t cap) {
     }
 }
 
+// Draws `cg` into `buf` as `tw` by `th` RGBA rows with `q`'s interpolation; whether it could.
+static bool draw_rgba(CGImageRef cg, int64_t tw, int64_t th, uint8_t *buf, CGInterpolationQuality q) {
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(buf, (size_t)tw, (size_t)th, 8, (size_t)tw * 4, cs, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return false;
+    CGContextSetInterpolationQuality(ctx, q);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, tw, th), cg);
+    CGContextRelease(ctx);
+    return true;
+}
+
 // A thumbnail of the image file at `path`: scaled to fit `side` points square (twice that in
 // pixels), as RGBA rows in `out`. Gives `w << 16 | h` in pixels, or 0 when the file is no
 // image; with `cap` too small it writes nothing and only gives the size.
 int64_t final_thumb(const uint8_t *path, uint64_t len, int32_t side, uint8_t *out, uint64_t cap) {
     @autoreleasepool {
-        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
-        NSImage *img = p ? [[NSImage alloc] initWithContentsOfFile:p] : nil;
-        if (!img) return 0;
+        NSImage *img = image_at(path, len);
         CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
         if (!cg) return 0;
         double w = (double)CGImageGetWidth(cg), h = (double)CGImageGetHeight(cg);
         if (w <= 0 || h <= 0) return 0;
-        double most = side * 2.0;
-        double k = MIN(1.0, most / MAX(w, h));
+        double k = MIN(1.0, side * 2.0 / MAX(w, h));
         int64_t tw = MAX(1, (int64_t)lround(w * k)), th = MAX(1, (int64_t)lround(h * k));
         int64_t code = (tw << 16) | th;
         if (!out || cap < (uint64_t)(tw * th * 4)) return code;
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        CGContextRef ctx = CGBitmapContextCreate(out, (size_t)tw, (size_t)th, 8, (size_t)tw * 4, cs, kCGImageAlphaPremultipliedLast);
-        CGColorSpaceRelease(cs);
-        if (!ctx) return 0;
-        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-        CGContextDrawImage(ctx, CGRectMake(0, 0, tw, th), cg);
-        CGContextRelease(ctx);
-        return code;
+        return draw_rgba(cg, tw, th, out, kCGInterpolationHigh) ? code : 0;
     }
 }
 
@@ -849,8 +860,7 @@ int64_t final_thumb(const uint8_t *path, uint64_t len, int32_t side, uint8_t *ou
 // pixels over its resolution: a Retina screenshot's are half its pixels): `w << 16 | h`, or 0.
 int64_t final_thumb_points(const uint8_t *path, uint64_t len) {
     @autoreleasepool {
-        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
-        NSImage *img = p ? [[NSImage alloc] initWithContentsOfFile:p] : nil;
+        NSImage *img = image_at(path, len);
         if (!img || img.size.width <= 0 || img.size.height <= 0) return 0;
         int64_t w = MIN(65535, MAX(1, (int64_t)lround(img.size.width))), h = MIN(65535, MAX(1, (int64_t)lround(img.size.height)));
         return (w << 16) | h;
@@ -869,7 +879,7 @@ static int64_t g_full_code = 0, g_full_source = 0, g_full_gen = 0, g_full_done =
 // decode's number.
 int64_t final_thumb_start(const uint8_t *path, uint64_t len, int32_t most, int64_t area, int32_t least) {
     if (!g_full_lock) g_full_lock = [NSLock new];
-    NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+    NSString *p = utf8_string(path, len);
     [g_full_lock lock];
     int64_t gen = ++g_full_gen;
     [g_full_lock unlock];
@@ -886,15 +896,8 @@ int64_t final_thumb_start(const uint8_t *path, uint64_t len, int32_t most, int64
                 if (k >= 1.0 && MAX(w, h) < least) k = floor(least / MAX(w, h));
                 int64_t tw = MAX(1, (int64_t)lround(w * k)), th = MAX(1, (int64_t)lround(h * k));
                 buf = calloc((size_t)(tw * th * 4), 1);
-                CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-                CGContextRef ctx = buf ? CGBitmapContextCreate(buf, (size_t)tw, (size_t)th, 8, (size_t)tw * 4, cs, kCGImageAlphaPremultipliedLast) : NULL;
-                CGColorSpaceRelease(cs);
-                if (ctx) {
-                    CGContextSetInterpolationQuality(ctx, k > 1.0 ? kCGInterpolationNone : kCGInterpolationHigh);
-                    CGContextDrawImage(ctx, CGRectMake(0, 0, tw, th), cg);
-                    CGContextRelease(ctx);
-                    code = (tw << 16) | th;
-                } else { free(buf); buf = NULL; }
+                if (buf && draw_rgba(cg, tw, th, buf, k > 1.0 ? kCGInterpolationNone : kCGInterpolationHigh)) code = (tw << 16) | th;
+                else { free(buf); buf = NULL; }
             }
             [g_full_lock lock];
             if (gen == g_full_gen) {
@@ -949,8 +952,7 @@ int64_t final_window_magnify(void) {
 // Puts the image file at `path` on the clipboard, as Copy Image does in Preview; 1 on success.
 int32_t final_clip_put_image(const uint8_t *path, uint64_t len) {
     @autoreleasepool {
-        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
-        NSImage *img = p ? [[NSImage alloc] initWithContentsOfFile:p] : nil;
+        NSImage *img = image_at(path, len);
         if (!img) return 0;
         NSPasteboard *pb = NSPasteboard.generalPasteboard;
         [pb clearContents];
@@ -979,10 +981,7 @@ static BOOL final_drag_perform(id self, SEL _cmd, id<NSDraggingInfo> info) {
 // Lets the window take dropped files: the window passes drags its views decline to its
 // delegate, which learns the two dragging methods here. 1 once set up.
 int32_t final_window_drops(void) {
-    NSWindow *win = nil;
-    for (NSWindow *w in NSApp.windows) {
-        if ((w.styleMask & NSWindowStyleMaskTitled) && w.isVisible) { win = w; break; }
-    }
+    NSWindow *win = g_win;
     if (!win || !win.delegate) return 0;
     Class c = [(NSObject *)win.delegate class];
     class_addMethod(c, @selector(draggingEntered:), (IMP)final_drag_entered, "Q@:@");
@@ -996,46 +995,26 @@ int32_t final_window_drops(void) {
 int32_t final_window_take_drops(const uint8_t *path, uint64_t len) {
     if (!g_drops.count) return 0;
     @autoreleasepool {
-        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         NSString *all = [g_drops componentsJoinedByString:@"\n"];
         int32_t n = (int32_t)g_drops.count;
         [g_drops removeAllObjects];
-        return (p && [all writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil]) ? n : 0;
+        return write_to(all, path, len) ? n : 0;
     }
 }
 
 // Converts the image file at `src` to a PNG at `dst`, sides at most `side` pixels; 1 on success.
 int32_t final_window_png(const uint8_t *src, uint64_t slen, const uint8_t *dst, uint64_t dlen, int32_t side) {
     @autoreleasepool {
-        NSString *s = [[NSString alloc] initWithBytes:src length:(NSUInteger)slen encoding:NSUTF8StringEncoding];
-        NSString *d = [[NSString alloc] initWithBytes:dst length:(NSUInteger)dlen encoding:NSUTF8StringEncoding];
-        NSImage *img = s ? [[NSImage alloc] initWithContentsOfFile:s] : nil;
-        if (!img || !d) return 0;
+        NSImage *img = image_at(src, slen);
         CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
         if (!cg) return 0;
-        double w = (double)CGImageGetWidth(cg), h = (double)CGImageGetHeight(cg);
-        double k = (w > side || h > side) ? (double)side / MAX(w, h) : 1.0;
-        NSInteger tw = MAX(1, (NSInteger)lround(w * k)), th = MAX(1, (NSInteger)lround(h * k));
-        NSBitmapImageRep *out = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:tw pixelsHigh:th
-            bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
-        if (!out) return 0;
-        [NSGraphicsContext saveGraphicsState];
-        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:out];
-        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
-        [img drawInRect:NSMakeRect(0, 0, tw, th) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1.0];
-        [NSGraphicsContext restoreGraphicsState];
-        NSData *png = [out representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-        return [png writeToFile:d atomically:YES] ? 1 : 0;
+        return write_png(img, (double)CGImageGetWidth(cg), (double)CGImageGetHeight(cg), side, utf8_string(dst, dlen));
     }
 }
 
 // Debugging only: sets the window's content to `w` by `h` points, as a drag of its corner would.
 void final_window_debug_size(float w, float h) {
-    for (NSWindow *win in NSApp.windows) {
-        if (!win.isVisible || win.contentView == nil) continue;
-        [win setContentSize:NSMakeSize(w, h)];
-        break;
-    }
+    [main_window() setContentSize:NSMakeSize(w, h)];
 }
 
 // Debugging only: drags the window's bottom-right corner until its content is w by h points, in
@@ -1047,12 +1026,6 @@ void final_window_debug_size(float w, float h) {
 // in a live resize.
 static NSTimer *g_drag = nil;
 static int g_drag_shot = 0;
-
-static NSWindow *debug_window(void) {
-    if (g_win) return g_win;
-    for (NSWindow *w in NSApp.windows) if (w.isVisible && w.contentView) return w;
-    return nil;
-}
 
 static void drag_note(NSWindow *win, int step, int shots) {
     NSString *home = NSProcessInfo.processInfo.environment[@"HOME"];
@@ -1079,7 +1052,7 @@ static NSEvent *drag_event(NSEventType type, NSWindow *win, NSPoint at) {
 }
 
 void final_window_debug_drag(float w, float h, int32_t steps, int32_t ms, int32_t shots) {
-    NSWindow *win = debug_window();
+    NSWindow *win = main_window();
     if (!win || g_drag) return;
     if (steps < 1) steps = 1;
     NSSize from = win.contentView.frame.size;
@@ -1106,7 +1079,7 @@ void final_window_debug_drag(float w, float h, int32_t steps, int32_t ms, int32_
 // Debugging only: the window's frame animated to a content size of w by h, as the green button's
 // zoom animates it (AppKit's own live resize, without the mouse).
 void final_window_debug_zoom(float w, float h) {
-    NSWindow *win = debug_window();
+    NSWindow *win = main_window();
     if (!win) return;
     NSRect f = win.frame;
     NSRect c = [win contentRectForFrameRect:f];
@@ -1119,8 +1092,6 @@ void final_window_debug_zoom(float w, float h) {
 // each; 1 when any were.
 int32_t final_window_choose_files(const uint8_t *path, uint64_t len) {
     @autoreleasepool {
-        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
-        if (!p) return 0;
         NSOpenPanel *panel = [NSOpenPanel openPanel];
         panel.canChooseFiles = YES;
         panel.canChooseDirectories = YES;
@@ -1130,15 +1101,13 @@ int32_t final_window_choose_files(const uint8_t *path, uint64_t len) {
         if ([panel runModal] != NSModalResponseOK || panel.URLs.count == 0) return 0;
         NSMutableArray *lines = [NSMutableArray array];
         for (NSURL *u in panel.URLs) [lines addObject:u.path];
-        return [[lines componentsJoinedByString:@"\n"] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
+        return write_to([lines componentsJoinedByString:@"\n"], path, len) ? 1 : 0;
     }
 }
 
 // Shows the Open Folder panel and writes the folder chosen to `path`; 1 when one was.
 int32_t final_window_choose_folder(const uint8_t *path, uint64_t len) {
     @autoreleasepool {
-        NSString *p = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];
-        if (!p) return 0;
         NSOpenPanel *panel = [NSOpenPanel openPanel];
         panel.canChooseFiles = NO;
         panel.canChooseDirectories = YES;
@@ -1153,10 +1122,10 @@ int32_t final_window_choose_folder(const uint8_t *path, uint64_t len) {
             NSString *chosen = [[NSString stringWithContentsOfFile:pick encoding:NSUTF8StringEncoding error:nil] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
             [NSFileManager.defaultManager removeItemAtPath:pick error:nil];
             if (chosen.length == 0) return 0;
-            return [chosen writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
+            return write_to(chosen, path, len) ? 1 : 0;
         }
         if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
-        return [panel.URL.path writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
+        return write_to(panel.URL.path, path, len) ? 1 : 0;
     }
 }
 
@@ -1194,10 +1163,6 @@ static UNUserNotificationCenter *final_banner_center(void) {
     return c;
 }
 
-static NSString *final_banner_str(const uint8_t *s, uint64_t len) {
-    return [[NSString alloc] initWithBytes:s length:(NSUInteger)len encoding:NSUTF8StringEncoding] ?: @"";
-}
-
 // Asks macOS once for banners with their sound; 1 when it was asked.
 int32_t final_notify_ask(void) {
     UNUserNotificationCenter *c = final_banner_center();
@@ -1213,13 +1178,13 @@ int32_t final_notify_post(const uint8_t *title, uint64_t tlen, const uint8_t *bo
     if (!c) return 0;
     @autoreleasepool {
         UNMutableNotificationContent *n = [UNMutableNotificationContent new];
-        n.title = final_banner_str(title, tlen);
-        n.body = final_banner_str(body, blen);
+        n.title = utf8_string(title, tlen) ?: @"";
+        n.body = utf8_string(body, blen) ?: @"";
         n.sound = UNNotificationSound.defaultSound;
-        NSString *id = final_banner_str(chat, clen);
+        NSString *id = utf8_string(chat, clen) ?: @"";
         n.threadIdentifier = id;
         n.userInfo = @{ @"chat": id };
-        [c addNotificationRequest:[UNNotificationRequest requestWithIdentifier:final_banner_str(key, klen) content:n trigger:nil] withCompletionHandler:nil];
+        [c addNotificationRequest:[UNNotificationRequest requestWithIdentifier:utf8_string(key, klen) ?: @"" content:n trigger:nil] withCompletionHandler:nil];
         return 1;
     }
 }
@@ -1228,10 +1193,9 @@ int32_t final_notify_post(const uint8_t *title, uint64_t tlen, const uint8_t *bo
 int32_t final_notify_take(const uint8_t *path, uint64_t len) {
     if (!final_banner_center() || !g_banner_chat) return 0;
     @autoreleasepool {
-        NSString *p = final_banner_str(path, len);
         NSString *id = g_banner_chat;
         g_banner_chat = nil;
-        return [id writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil] ? 1 : 0;
+        return write_to(id, path, len) ? 1 : 0;
     }
 }
 
@@ -1239,7 +1203,7 @@ int32_t final_notify_take(const uint8_t *path, uint64_t len) {
 // it as the screen holds: a split's groups each keep their least, so the window grows rather
 // than squeeze them (`least_window` in groups.blood). Never shrinks it.
 void final_window_grow(float w, float h) {
-    NSWindow *win = debug_window();
+    NSWindow *win = main_window();
     if (!win || (win.styleMask & NSWindowStyleMaskFullScreen)) return;
     NSRect fr = win.frame;
     NSSize now = [win contentRectForFrameRect:fr].size;
@@ -1258,7 +1222,7 @@ void final_window_grow(float w, float h) {
 // display's usable area (under the menu bar, beside the Dock) and its size, in points, and its
 // display (1 the main one); `part` 0 to 4 for x, y, width, height and display.
 float final_window_frame(int32_t part) {
-    NSWindow *win = debug_window();
+    NSWindow *win = main_window();
     if (!win) return part == 4 ? 1 : 0;
     NSScreen *s = win.screen ?: NSScreen.mainScreen;
     NSRect v = s.visibleFrame, f = win.frame;
@@ -1276,7 +1240,7 @@ float final_window_frame(int32_t part) {
 // all of it; never smaller than min_w by min_h, nor off the display. Out of full screen first. 0 when there is no such
 // display or no window.
 int32_t final_window_put(float x, float y, float w, float h, int32_t display, int32_t how, float min_w, float min_h) {
-    NSWindow *win = debug_window();
+    NSWindow *win = main_window();
     NSArray<NSScreen *> *screens = NSScreen.screens;
     if (!win || display < 0 || display > (int32_t)screens.count) return 0;
     NSScreen *s = display == 0 ? (win.screen ?: NSScreen.mainScreen) : screens[display - 1];
@@ -1296,7 +1260,7 @@ int32_t final_window_put(float x, float y, float w, float h, int32_t display, in
 
 // Brings the window to the front, ready to type in, as a click on it would.
 void final_window_front(void) {
-    NSWindow *win = debug_window();
+    NSWindow *win = main_window();
     if (!win) return;
     if (win.isMiniaturized) [win deminiaturize:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -1305,6 +1269,6 @@ void final_window_front(void) {
 
 // Closes the window as its close button does.
 void final_window_close(void) {
-    NSWindow *win = debug_window();
+    NSWindow *win = main_window();
     if (win) dispatch_async(dispatch_get_main_queue(), ^{ [win performClose:nil]; });
 }

@@ -3,16 +3,16 @@ namespace final
 /// Starts listing what `a.look` asks for: the folders at a place on a machine, the machines of
 /// the provider opened (its `list`, off the frame loop), or on the first level the machines used
 /// before and the providers this Mac has. Only what is opened runs.
-priv fn start_look(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.sys.Host } {
+priv fn start_look(mut a: App, mut looking: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) needs { std.sys.Host } {
     let place = a.look.clone() ?? return
     a.look = .None
     let home = std.sys.Env.var("HOME") ?? ""
     let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
-    let cmd = std.sys.command("/usr/bin/env")
+    let words: Vec<str> = ["/usr/bin/env"]
     let script = ""
     if remote_of(place) is .Some(r) {
         let fake = faked(home, r, ["bash", "-ls"])
-        for x in if fake.is_empty() { connect_args(home, path, r) } else { fake } { std.sys.arg(mut cmd, x) }
+        for x in if fake.is_empty() { connect_args(home, path, r) } else { fake } { words.push(x.clone()) }
         script = folders_script(r)
     } else {
         a.machines.have = []
@@ -27,18 +27,17 @@ priv fn start_look(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.
             }
             a.machines.busy = false
             a.look_wait.got(a.machines.sites.len(), a.now)
-            start_probe(mut a, mut looking)
+            start_probe(mut a, mut looking, mut heard)
             return
         }
-        for x in ["PATH=${tools_path(home, path)}", "/bin/sh", "-c", p.list()] { std.sys.arg(mut cmd, x) }
+        for x in ["PATH=${tools_path(home, path)}", "/bin/sh", "-c", p.list()] { words.push(x.clone()) }
     }
-    std.sys.in_dir(mut cmd, home)
-    try { looking.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => {
+    if !start_kid(mut looking, mut heard, words, home) {
         a.machines.busy = false
         a.machines.trouble = "The connection did not start."
         a.look_wait.fail(a.machines.trouble, a.now)
         return
-    } }
+    }
     // One that is gone already says why in its output.
     let _ = try { looking[0].write_all(std.bytes.of_str(script))?; true } catch { std.sys.IoError { .. } => false }
 }
@@ -91,11 +90,11 @@ priv fn sync_look(mut a: App, mut looking: Vec<std.sys.PipeChild>, mut heard: st
     }
     if a.look is .Some(_) {
         heard.clear()
-        start_look(mut a, mut looking)
+        start_look(mut a, mut looking, mut heard)
         return true
     }
     if looking.is_empty() {
-        if a.choosing && !a.machines.open && a.now - a.hosts_asked > HOSTS_EVERY { ask_hosts(mut a, mut looking) }
+        if a.choosing && !a.machines.open && a.now - a.hosts_asked > HOSTS_EVERY { ask_hosts(mut a, mut looking, mut heard) }
         return false
     }
     let done = try { poll(mut looking[0], mut heard)? == .Some(0) } catch { std.sys.IoError { .. } => true }
@@ -125,7 +124,7 @@ priv fn sync_look(mut a: App, mut looking: Vec<std.sys.PipeChild>, mut heard: st
         let p = provider_named(a.machines.provider)
         a.machines.take_machines(p, out)
         took_machines(mut a, p)
-        start_probe(mut a, mut looking)
+        start_probe(mut a, mut looking, mut heard)
     } else {
         a.machines.take_folders(out)
         // A machine whose folders answered is added; one that did not is not.
@@ -146,31 +145,110 @@ pub fn took_machines(mut a: App, p: Provider) {
 
 /// Asks the machines added what they have, as the project list opens, at most every
 /// `HOSTS_EVERY`: never one whose provider bills for it (`Provider.costs`).
-priv fn ask_hosts(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.sys.Host } {
+priv fn ask_hosts(mut a: App, mut looking: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) needs { std.sys.Host } {
     a.hosts_asked = a.now
     let sites: Vec<Site> = []
     for h in a.hosts { if remote_of(h) is .Some(r) { if !provider_of(r).costs() { sites.push(Site { place: h.clone(), name: r.name() }) } } }
-    if sites.is_empty() { return }
     let home = std.sys.Env.var("HOME") ?? ""
-    let cmd = std.sys.command("/bin/sh")
-    for x in ["-c", probe_script(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", sites, [i for i in 0..sites.len()])] { std.sys.arg(mut cmd, x) }
-    try { looking.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return }
+    if sites.is_empty() || !start_sh(mut looking, mut heard, probe_script(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", sites, [i for i in 0..sites.len()]), []) { return }
     a.asking = [s.place.clone() for s in sites]
 }
 
 /// Asks the machines listed that answer fast (`Provider.asks`), or were added before, what they
 /// have, once the list shows them; never one whose provider bills for it. Others are left alone.
-priv fn start_probe(mut a: App, mut looking: Vec<std.sys.PipeChild>) needs { std.sys.Host } {
+priv fn start_probe(mut a: App, mut looking: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) needs { std.sys.Host } {
     let which: Vec<u64> = []
     for i in 0..a.machines.sites.len() {
         if a.machines.sites[i].hidden { continue }
         let r = remote_of(a.machines.sites[i].place) ?? continue
         if !provider_of(r).costs() && (provider_of(r).asks() || a.hosts.contains(r.at(""))) { which.push(i) }
     }
-    if which.is_empty() || !looking.is_empty() { return }
     let home = std.sys.Env.var("HOME") ?? ""
-    let cmd = std.sys.command("/bin/sh")
-    for x in ["-c", probe_script(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", a.machines.sites, which)] { std.sys.arg(mut cmd, x) }
-    try { looking.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return }
+    if which.is_empty() || !start_sh(mut looking, mut heard, probe_script(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", a.machines.sites, which), []) { return }
     a.machines.probing = true
+}
+
+/// Adds machine `at` (an address; its path is dropped) first to the machines added.
+pub fn App.add_host(mut a: App, at: str) {
+    let r = remote_of(at) ?? return
+    let h = r.at("")
+    if !a.hosts.is_empty() && a.hosts[0] == h { return }
+    // A machine added stays connected, unless reaching it costs (`ties.blood`).
+    if !a.hosts.contains(h) && !provider_of(r).costs() && !a.linked.contains(h) { a.linked = add_host(a.linked, h) }
+    if !a.hosts.contains(h) { a.record(usage.Event { name: usage.Name.MachineAdd, props: usage.Props { place: .Some(provider_kind(provider_of(r))), machines: .Some(a.hosts.len() + 1) } }) }
+    a.hosts = add_host(a.hosts, h)
+    a.projects_changed = true
+}
+
+/// `h` first in the machines added, once.
+pub fn add_host(list: Vec<str>, h: str) -> Vec<str> {
+    let out: Vec<str> = [h.clone()]
+    for p in list { if p != h && !p.is_empty() { out.push(p.clone()) } }
+    out
+}
+
+/// The machines added, as the recent folders name them before `~/.final/machines` was kept:
+/// `list` with the machine of every folder on another machine in `projects` after it.
+pub fn hosts_of(list: Vec<str>, projects: Vec<str>) -> Vec<str> {
+    let out = list.clone()
+    for p in projects { if remote_of(p) is .Some(r) { if !out.contains(r.at("")) { out.push(r.at("")) } } }
+    out
+}
+
+/// What the window learned of machine `s.place`: its provider's words (`about`) and its answer
+/// (`state`), each kept until a new one comes.
+pub fn App.learn(mut a: App, s: Site) {
+    let r = remote_of(s.place) ?? return
+    let at = r.at("")
+    if a.known.find_index(|k| k.place == at) is .Some(i) {
+        if !s.name.is_empty() { a.known[i].name = s.name.clone() }
+        if !s.about.is_empty() || s.state.is_empty() { a.known[i].about = s.about.clone() }
+        if !s.state.is_empty() { a.known[i].state = s.state.clone() }
+        return
+    }
+    a.known.push(Site { place: at, name: s.name.clone(), about: s.about.clone(), state: s.state.clone() })
+}
+
+/// A machine added as its row in the project list says it, after its provider's glyph: what is
+/// known of it, else its provider's name.
+pub fn App.host_detail(a: App, h: str) -> str {
+    let r = remote_of(h) ?? return ""
+    // A machine that stays connected says how its tie goes.
+    let tied = if a.linked.contains(h) { a.tie_words(h) } else { "" }
+    if !tied.is_empty() { return tied }
+    let parts: Vec<str> = []
+    if a.known.find(|k| k.place == h) is .Some(k) {
+        if !k.about.is_empty() { parts.push(k.about.clone()) }
+        if !k.state.is_empty() { parts.push(k.state.clone()) }
+    }
+    if parts.is_empty() { provider_of(r).name() } else { std.text.join(parts, " · ") }
+}
+
+/// A machine added by the name its provider gave it (a sandbox's), once learned, else its own.
+pub fn App.host_name(a: App, h: str) -> str {
+    let r = remote_of(h) ?? return h.clone()
+    if a.known.find(|k| k.place == h) is .Some(k) { if !k.name.is_empty() { return k.name.clone() } }
+    r.name()
+}
+
+/// How long the machines added go unasked: the project list asks them as it opens, no oftener.
+pub const HOSTS_EVERY: i64 = 300000000000
+
+/// The phase of the machine list's boundary: what its level waits for.
+pub fn App.look_phase(a: App) -> Phase { a.held(if a.machines.busy { a.look_wait.phase(a.now) } else { .Shown }) }
+
+/// The places in the machine list that what is typed over it leaves.
+pub fn Machines.shown(m: Machines) -> Vec<u64> {
+    let part = m.typed.trim()
+    [i for i in 0..m.sites.len() if if part.is_empty() { !m.sites[i].hidden } else { contains_folded(m.sites[i].name, part) }]
+}
+
+/// Where the machine list's highlight starts: past Back (on the first provider, the first
+/// machine, a machine's Open), on the first row while something is typed.
+pub fn Machines.start(m: Machines) -> u64 { if m.typed.trim().is_empty() { 1 } else { 0 } }
+
+/// The place typed out whole over the machine list: a machine, or a path on the one it is at.
+pub fn Machines.typed_place(m: Machines) -> Option<str> {
+    let r = remote_of(m.at) ?? return typed_machine(m.typed)
+    if m.typed.trim().starts_with("/") { .Some(r.at(m.typed.trim())) } else { .None }
 }

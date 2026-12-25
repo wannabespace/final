@@ -8,8 +8,7 @@ priv fn run_tool(exe: str, args: Vec<str>, dir: str, mut err: str) -> Option<str
     if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
     let out = try { std.sys.run_bytes(cmd, 0)? } catch { std.sys.IoError { .. } => { err = "$exe did not run"; return .None } }
     let text = std.text.from_utf8_lossy(out.stdout)
-    let ok = out.status == std.sys.Exit.Code { code: 0 }
-    if !ok {
+    if out.status != (std.sys.Exit.Code { code: 0 }) {
         err = "${text}${std.text.from_utf8_lossy(out.stderr)}".trim()
         return .None
     }
@@ -59,32 +58,35 @@ priv fn scan_jobs(mut a: App, out: str) -> bool needs { std.sys.Fs, std.sys.Env 
     changed
 }
 
-/// Starts `script` with `/bin/sh` and `args` off the frame loop, unless `kid` runs one already;
-/// whether it started.
-priv fn start_sh(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, script: str, args: Vec<str>) -> bool needs { std.sys.Host } {
+/// Starts `words` (a command and its arguments) in `dir` ("" this one) off the frame loop, with
+/// nothing heard yet, unless `kid` runs one already; whether it started.
+priv fn start_kid(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, words: Vec<str>, dir: str) -> bool needs { std.sys.Host } {
     if !kid.is_empty() { return false }
-    let cmd = std.sys.command("/bin/sh")
-    for x in ["-c", script.clone(), "sh"] { std.sys.arg(mut cmd, x) }
-    for x in args { std.sys.arg(mut cmd, x) }
+    let cmd = std.sys.command(words[0])
+    for x in words.slice(1, words.len()) { std.sys.arg(mut cmd, x) }
+    if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
     heard.clear()
     try { kid.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return false }
     true
+}
+
+/// Starts `script` with `/bin/sh` and `args` as `start_kid` does.
+priv fn start_sh(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, script: str, args: Vec<str>) -> bool needs { std.sys.Host } {
+    let words: Vec<str> = ["/bin/sh", "-c", script.clone(), "sh"]
+    for x in args { words.push(x.clone()) }
+    start_kid(mut kid, mut heard, words, "")
 }
 
 /// Starts `script` with `args` on the machine folder `place` is on: here as `start_sh` does, on
 /// another machine through its ssh (`script_args`); whether it started.
 priv fn start_at(mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes, place: str, script: str, args: Vec<str>) -> bool needs { std.sys.Host } {
     let r = remote_of(place) ?? return start_sh(mut kid, mut heard, script, args)
-    if !kid.is_empty() { return false }
     let home = std.sys.Env.var("HOME") ?? ""
-    let cmd = std.sys.command("/usr/bin/env")
     let all = script_args(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", r, script, args)
     let fake = faked(home, r, [all[all.len() - 1].clone()])
-    for x in if fake.is_empty() { all } else { fake } { std.sys.arg(mut cmd, x) }
-    std.sys.in_dir(mut cmd, home)
-    heard.clear()
-    try { kid.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return false }
-    true
+    let words: Vec<str> = ["/usr/bin/env"]
+    for x in if fake.is_empty() { all } else { fake } { words.push(x.clone()) }
+    start_kid(mut kid, mut heard, words, home)
 }
 
 /// What the script `kid` runs printed, once it has ended; `.None` while it runs, or when none does.
@@ -129,12 +131,6 @@ pub const TREE_SCRIPT: str = "exec </dev/null 2>&1\ngit -C \"$$1\" worktree add 
 /// branch `$3` with it once that is merged (`branch -d` deletes no other).
 pub const PRUNE_SCRIPT: str = "exec </dev/null 2>/dev/null\n[ -z \"$$(git -C \"$$2\" status --porcelain --untracked-files=all)\" ] || exit 0\ngit -C \"$$1\" worktree remove \"$$2\" || exit 0\n[ -z \"$$3\" ] || git -C \"$$1\" branch -d \"$$3\"\n"
 
-/// Whether `dir` is the top folder of a git repository.
-priv fn repo_top(dir: str) -> bool needs { std.sys.Process } {
-    let err = ""
-    if run_tool("/usr/bin/git", ["-C", dir.clone(), "rev-parse", "--show-prefix"], "", mut err) is .Some(prefix) { prefix.trim().is_empty() } else { false }
-}
-
 /// How long the composer's chips wait unseen at most (`App.ready`).
 pub const CHIPS_HOLD: i64 = 1000000000
 
@@ -143,24 +139,22 @@ pub const CHIPS_HOLD: i64 = 1000000000
 priv fn learn_folder(mut a: App) needs { std.sys.Process } {
     // On another machine the scan says all of it, off the frame loop.
     let at = a.folder()
-    let far = remote_of(at) is .Some(_)
-    a.repo = if !far && repo_top(at) { at.clone() } else { "" }
-    let err = ""
-    a.born = !far && !a.repo.is_empty() && run_tool("/usr/bin/git", ["-C", at.clone(), "rev-parse", "--verify", "--quiet", "HEAD"], "", mut err) is .Some(_)
-    // Outside a repository there is no branch, and the scans leave it so.
-    a.branch = if far { "" } else { branch_of(at) }
+    a.repo = ""
+    a.born = false
+    a.branch = ""
+    if remote_of(at) is .None {
+        let err = ""
+        if run_tool("/usr/bin/git", ["-C", at.clone(), "rev-parse", "--show-prefix"], "", mut err) is .Some(prefix) && prefix.trim().is_empty() { a.repo = at.clone() }
+        a.born = !a.repo.is_empty() && run_tool("/usr/bin/git", ["-C", at.clone(), "rev-parse", "--verify", "--quiet", "HEAD"], "", mut err) is .Some(_)
+        // Outside a repository there is no branch (a short commit when detached), and the scans leave it so.
+        a.branch = (run_tool("/usr/bin/git", ["-C", at.clone(), "symbolic-ref", "--short", "-q", "HEAD"], "", mut err) ?? "").trim()
+        if a.branch.is_empty() { a.branch = (run_tool("/usr/bin/git", ["-C", at.clone(), "rev-parse", "--short", "HEAD"], "", mut err) ?? "").trim() }
+    }
     a.changes = ""
     a.scanned = false
     a.ready = false
     a.branches = []
     a.trees = []
-}
-
-/// The branch `dir` is on (a short commit when detached), or "" outside a repository.
-priv fn branch_of(dir: str) -> str needs { std.sys.Process } {
-    let err = ""
-    if run_tool("/usr/bin/git", ["-C", dir.clone(), "symbolic-ref", "--short", "-q", "HEAD"], "", mut err) is .Some(b) { if !b.trim().is_empty() { return b.trim() } }
-    (run_tool("/usr/bin/git", ["-C", dir.clone(), "rev-parse", "--short", "HEAD"], "", mut err) ?? "").trim()
 }
 
 /// Lists the chat's folder for the @ list off the frame loop: `git ls-files` in a repository,
@@ -172,12 +166,8 @@ priv fn list_files(mut a: App, mut lister: Vec<std.sys.PipeChild>, mut heard: st
         a.listing = false
         let stale = cwd != a.files_for || now - a.files_at > 10000000000
         if lister.is_empty() && stale && remote_of(cwd) is .None {
-            let cmd = std.sys.command("/bin/sh")
-            for x in ["-c", LIST_SCRIPT] { std.sys.arg(mut cmd, x) }
-            std.sys.in_dir(mut cmd, cwd)
-            heard.clear()
             dir = cwd.clone()
-            try { lister.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return false }
+            let _ = start_kid(mut lister, mut heard, ["/bin/sh", "-c", LIST_SCRIPT], cwd)
         }
     }
     let out = sh_done(mut lister, mut heard) ?? return false
@@ -223,28 +213,19 @@ priv fn switch_to(mut l: Link, mut a: App, path: str) needs { std.sys.Host, std.
 /// start. A failure shows in the chat and keeps the draft.
 priv fn make_worktree(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut heard: std.bytes.Bytes) -> str needs { std.sys.Host } {
     let c = a.current
-    if !a.born {
-        a.making_tree = false
-        a.chats[c].items.push(Item { kind: .Error, text: "This repository has no commits yet, so a worktree of it would be empty.", detail: "Make a first commit, or set the place to Local." })
-        return ""
-    }
     // A name that became a branch's or a worktree's since it was given is refused as the field would.
     let name = a.chats[c].tree.clone()
     let trouble = a.tree_trouble(name)
-    if !trouble.is_empty() {
-        a.making_tree = false
-        a.chats[c].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat.", detail: "${trouble} Pick another name in the Line list." })
-        return ""
-    }
-    // From the branch picked under its name, else from HEAD.
     let at = a.folder()
     let there = path_there(at)
-    if !start_at(mut kid, mut heard, at, TREE_SCRIPT, [there.clone(), "${there}${WORKTREES}${name}", name.clone(), a.chats[c].base.clone()]) {
-        a.making_tree = false
-        a.chats[c].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat.", detail: "git did not run." })
-        return ""
+    let (text, detail) = if !a.born { ("This repository has no commits yet, so a worktree of it would be empty.", "Make a first commit, or set the place to Local.") } else if !trouble.is_empty() { ("Could not make a worktree for this chat.", "${trouble} Pick another name in the Line list.") } else {
+        // From the branch picked under its name, else from HEAD.
+        if start_at(mut kid, mut heard, at, TREE_SCRIPT, [there.clone(), "${there}${WORKTREES}${name}", name.clone(), a.chats[c].base.clone()]) { return a.chats[c].id.clone() }
+        ("Could not make a worktree for this chat.", "git did not run.")
     }
-    a.chats[c].id.clone()
+    a.making_tree = false
+    a.chats[c].items.push(Item { kind: .Error, text, detail })
+    ""
 }
 
 /// Moves chat `id` into the worktree `TREE_SCRIPT` made and sends its draft there, or shows why
@@ -252,18 +233,17 @@ priv fn make_worktree(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut heard: st
 priv fn take_worktree(mut a: App, id: str, out: str) {
     a.making_tree = false
     let c = a.chats.find_index(|ch| ch.id == id) ?? return
-    for l in out.lines() {
-        if !l.starts_with("final-made\t") { continue }
-        let made = l["final-made\t".len()..l.len()].clone()
-        a.chats[c].cwd = if remote_of(a.folder()) is .Some(r) { r.at(made) } else { made }
-        a.chats[c].tree = ""
-        a.chats[c].base = ""
-        a.record(usage.Event { name: usage.Name.WorktreeCreate, props: usage.Props { outcome: .Some(usage.Outcome.Ok), place: .Some(place_kind(a.cwd)) } })
-        a.send_in(c)
+    let line = out.lines().find(|l| l.starts_with("final-made\t"))
+    a.record(usage.Event { name: usage.Name.WorktreeCreate, props: usage.Props { outcome: .Some(if line is .Some(_) { usage.Outcome.Ok } else { usage.Outcome.Failed }), place: .Some(place_kind(a.cwd)) } })
+    let l = line ?? {
+        a.chats[c].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat.", detail: out.trim() })
         return
     }
-    a.record(usage.Event { name: usage.Name.WorktreeCreate, props: usage.Props { outcome: .Some(usage.Outcome.Failed), place: .Some(place_kind(a.cwd)) } })
-    a.chats[c].items.push(Item { kind: .Error, text: "Could not make a worktree for this chat.", detail: out.trim() })
+    let made = l["final-made\t".len()..l.len()].clone()
+    a.chats[c].cwd = if remote_of(a.folder()) is .Some(r) { r.at(made) } else { made }
+    a.chats[c].tree = ""
+    a.chats[c].base = ""
+    a.send_in(c)
 }
 
 /// The last part of a path, for the title.
@@ -277,8 +257,6 @@ pub fn folder_name(path: str) -> str {
     path.clone()
 }
 
-/// The folder Claude works in: the first argument, else the current directory, else (opened
-/// from the Dock or Finder, in `/`) the folder opened last, else home.
 /// Whether `final <arg>` names a folder to open: another machine's address, or a folder here.
 priv fn is_folder(arg: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     if remote_of(arg) is .Some(_) { return true }
@@ -286,6 +264,8 @@ priv fn is_folder(arg: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     try { let _ = std.sys.Fs.list(path)?; true } catch { std.sys.IoError { .. } => false }
 }
 
+/// The folder Claude works in: the first argument, else the current directory, else (opened
+/// from the Dock or Finder, in `/`) the folder opened last, else home.
 priv fn folder() -> str needs { std.sys.Env, std.sys.Fs } {
     let pwd = std.sys.Env.var("PWD") ?? "/"
     let args = std.os.args()

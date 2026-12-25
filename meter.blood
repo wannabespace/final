@@ -1,0 +1,100 @@
+namespace final
+
+/// How full the context is against its window: 0 under 80%, 1 from 80%, 2 from 95%.
+pub fn Meter.fill(m: Meter) -> u8 {
+    if m.window == 0 { return 0 }
+    let p = m.context * 100 / m.window
+    if p >= 95 { 2 } else if p >= 80 { 1 } else { 0 }
+}
+
+/// One part of what fills the context: what it is, a word on its kind, and its tokens.
+@derive(Eq, Show)
+pub struct Share { label: str, note: str = "", tokens: u64 }
+
+/// The parts of the context an item falls in.
+pub const PARTS: [str; 5] = ["Your messages", "Replies", "Reasoning", "Commands", "Command output"]
+
+/// A rough token count: four bytes a token, about 1.6K an image.
+pub fn estimate(text: str, images: u64) -> u64 { (text.len() + 3) / 4 + images * 1600 }
+
+/// An item's rough tokens in each part of `PARTS`.
+priv fn Item.weights(it: Item) -> [u64; 5] {
+    let w: [u64; 5] = [0, 0, 0, 0, 0]
+    if it.kind == Kind.User { w[0] = estimate(it.text, it.images.len()) }
+    if it.kind == Kind.Assistant { w[1] = estimate(it.text, 0) }
+    if it.kind == Kind.Thinking { w[2] = estimate(it.text, 0) }
+    if it.kind == Kind.Tool {
+        w[3] = estimate(if it.detail.is_empty() { it.input } else { it.detail }, 0) + estimate(it.text, 0)
+        w[4] = estimate(it.output, 0)
+    }
+    w
+}
+
+/// The chat's estimates scaled so the parts add up to the context Claude Code reports: what
+/// was there before the first message (system prompt and tool) is the first reading less the
+/// transcript before it; the rest is shared out by the transcript's size. Gives the fixed part,
+/// each item's tokens, and the scale's numerator and denominator.
+priv fn Chat.scale(s: Chat) -> (u64, u64, u64) {
+    let m = s.meter
+    let first: u64 = 0
+    let total: u64 = 0
+    for k in 0..s.items.len() {
+        let w = s.items[k].weights()
+        let n = w[0] + w[1] + w[2] + w[3] + w[4]
+        total += n
+        if k < m.base_at { first += n }
+    }
+    let fixed = std.num.min(m.context, if m.base > first { m.base - first } else { 0 })
+    (fixed, m.context - fixed, total)
+}
+
+/// What fills the context, part by part, adding up to it; none before it is known.
+pub fn Chat.context_parts(s: Chat) -> Vec<Share> {
+    if s.meter.context == 0 { return [] }
+    let (fixed, rest, total) = s.scale()
+    let sums: [u64; 5] = [0, 0, 0, 0, 0]
+    for it in s.items {
+        let w = it.weights()
+        for p in 0..5u64 { sums[p] += w[p] }
+    }
+    let out: Vec<Share> = [Share { label: "System prompt and tool", tokens: fixed }]
+    let given: u64 = 0
+    for p in 0..5u64 {
+        if sums[p] == 0 || total == 0 { continue }
+        let n = sums[p] * rest / total
+        given += n
+        out.push(Share { label: PARTS[p].clone(), tokens: n })
+    }
+    // What rounding left over goes to the last part, so the parts add up.
+    if out.len() > 1 { out[out.len() - 1].tokens += rest - given }
+    out
+}
+
+/// The `n` items that take the most of the context, largest first.
+pub fn Chat.heaviest(s: Chat, n: u64) -> Vec<Share> {
+    if s.meter.context == 0 { return [] }
+    let (_, rest, total) = s.scale()
+    if total == 0 { return [] }
+    let all: Vec<Share> = []
+    for it in s.items {
+        let w = it.weights()
+        let sum = w[0] + w[1] + w[2] + w[3] + w[4]
+        if sum == 0 { continue }
+        let label = if it.kind == Kind.Tool && !it.text.is_empty() { it.text.clone() } else if it.kind == Kind.Tool { command_label(it.detail) } else { unmarked(it.text.trim().lines()[0]) }
+        let note = if it.kind == Kind.User { "Message" } else if it.kind == Kind.Assistant { "Reply" } else if it.kind == Kind.Thinking { "Reasoning" } else { "Command" }
+        all.push(Share { label: if label.is_empty() { "Image" } else { label }, note, tokens: sum * rest / total })
+    }
+    all.sort_by({ (x: Share, y: Share) -> std.Ordering => y.tokens.cmp(x.tokens) })
+    all.truncate(n)
+    all
+}
+
+/// A line of Markdown as it reads: no heading, quote or list marks before it, no emphasis or code
+/// marks in it.
+pub fn unmarked(line: str) -> str {
+    let b: [u8] = line
+    let k: u64 = 0
+    while k < b.len() && (b[k] == '#' || b[k] == '>' || b[k] == ' ' || ((b[k] == '-' || b[k] == '*' || b[k] == '+') && k + 1 < b.len() && b[k + 1] == ' ')) { k += 1 }
+    let rest: str = line[k..line.len()].clone()
+    rest.replace("**", "").replace("__", "").replace("`", "").trim().clone()
+}

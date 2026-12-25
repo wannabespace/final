@@ -172,12 +172,14 @@ pub fn App.focused_pane(a: App, vw: f32, vh: f32) -> Pane {
 /// `GROUP_MIN_H` beside the sidebar: so a split that is made keeps every group readable, and the
 /// window grows its minimum rather than squeeze one.
 pub fn App.least_window(a: App) -> (f32, f32) {
-    let across = a.tiles.least(0, Axis.Across, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET)
-    let down = a.tiles.least(0, Axis.Down, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET)
     // One group keeps the window's own minimum.
     if a.tiles.groups.len() < 2 { return (WINDOW_MIN_W, WINDOW_MIN_H) }
+    let (across, down) = least_of(a.tiles)
     (std.f32.max(WINDOW_MIN_W, across + SIDEBAR_MIN + INSET), std.f32.max(WINDOW_MIN_H, down + INSET))
 }
+
+/// The least layout `t` takes across and down, each group at least `GROUP_MIN_W` by `GROUP_MIN_H`.
+priv fn least_of(t: Tiles) -> (f32, f32) { (t.least(0, Axis.Across, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET), t.least(0, Axis.Down, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET)) }
 
 /// The window's least size with one group.
 pub const WINDOW_MIN_W: f32 = 720.0
@@ -207,9 +209,7 @@ pub fn App.unpark(mut s: App) {
         s.prepended = p.prepended
         s.shifted = p.shifted
     } else {
-        s.transcript = s.place_of(key)
-        s.landing = LANDING
-        s.land_end = s.transcript.follow
+        s.land_on(key)
         s.prepended = 0.0
         s.shifted = false
     }
@@ -221,7 +221,7 @@ pub fn App.swap_view(mut s: App, g: u64) {
     let .Some(k) = s.parked.find_index(|p| p.group == g) else { return }
     let p = s.parked[k].clone()
     let .Some(ix) = s.chat_near(p.chat, p.ix) else { return }
-    s.parked[k] = Parked { group: g, chat: s.chats[s.current].id.clone(), ix: s.current, transcript: s.transcript, landing: s.landing, land_end: s.land_end, prepended: s.prepended, shifted: s.shifted }
+    s.parked[k] = Parked { chat: s.chats[s.current].id.clone(), ix: s.current, transcript: s.transcript, landing: s.landing, land_end: s.land_end, prepended: s.prepended, shifted: s.shifted, ..p.clone() }
     s.current = ix
     s.transcript = p.transcript
     s.landing = p.landing
@@ -259,14 +259,19 @@ pub fn App.show_in(mut s: App, ix: u64, tab: bool) {
     s.view_chat(ix)
 }
 
+/// The live view landed on chat `key`: where it was left, or its end.
+priv fn App.land_on(mut s: App, key: str) {
+    s.transcript = s.place_of(key)
+    s.landing = LANDING
+    s.land_end = s.transcript.follow
+}
+
 /// The focused group's view turned to chat `ix`, which its tab shows: where it was left, or its end.
 pub fn App.view_chat(mut s: App, ix: u64) {
     if ix >= s.chats.len() { return }
     if ix != s.current {
         s.leave()
-        s.transcript = s.place_of(s.chats[ix].id)
-        s.landing = LANDING
-        s.land_end = s.transcript.follow
+        s.land_on(s.chats[ix].id)
     }
     s.current = ix
     if s.chats[ix].whole {
@@ -286,6 +291,18 @@ pub fn App.blank_ix(mut s: App) -> u64 {
         s.chats.push(c)
     }
     s.chats.len() - 1
+}
+
+/// Whether `id` is the window's new chat, still empty.
+pub fn App.is_new(a: App, id: str) -> bool {
+    let blank = a.chats[a.chats.len() - 1]
+    blank.id == id && blank.blank() && blank.bot.is_empty()
+}
+
+/// Whether group `g`'s tab can close (⌘W): not the one new chat of the window, which closes into itself.
+pub fn App.can_close(a: App, g: u64) -> bool {
+    let tabs = if a.tiles.at(g) is .Some(k) { a.tiles.groups[k].tabs.clone() } else { [] }
+    a.tiles.groups.len() > 1 || tabs.len() != 1 || !a.is_new(tabs[0])
 }
 
 /// A new chat in a new tab of the focused group (or where the new chat is open already).
@@ -316,9 +333,7 @@ pub fn App.close_tab(mut s: App, g: u64, i: u64) {
     let key = s.tiles.groups[k].tabs[i].clone()
     if s.tiles.groups.len() == 1 && s.tiles.groups[k].tabs.len() == 1 {
         // Nothing to close but New chat itself.
-        let blank = s.chats[s.chats.len() - 1]
-        if blank.id == key && blank.blank() && blank.bot.is_empty() { return }
-        s.new_chat()
+        if !s.is_new(key) { s.new_chat() }
         return
     }
     let focused = g == s.tiles.focus
@@ -333,9 +348,7 @@ pub fn App.close_tab(mut s: App, g: u64, i: u64) {
 pub fn App.close_others(mut s: App, g: u64, i: u64, right: bool) {
     let .Some(k) = s.tiles.at(g) else { return }
     if i >= s.tiles.groups[k].tabs.len() { return }
-    s.focus_group(g)
-    s.tiles.pick(g, i)
-    s.view_shown()
+    s.pick_tab(g, i)
     if right { s.tiles.close_right(g, i) } else { s.tiles.close_others(g, i) }
 }
 
@@ -397,23 +410,17 @@ pub fn App.close_group(mut s: App, g: u64) -> bool {
 /// Whether a group can be made at `side` of the focused one.
 pub fn App.can_split(a: App, side: Zone) -> bool {
     let g = a.tiles.focused()
-    let blank = a.chats[a.chats.len() - 1]
-    let only_new = g.tabs.len() == 1 && blank.id == g.tabs[0] && blank.blank() && blank.bot.is_empty()
-    !only_new && a.tiles.can_split(a.tiles.focus, side) && a.fits_split(side)
+    !(g.tabs.len() == 1 && a.is_new(g.tabs[0])) && a.tiles.can_split(a.tiles.focus, side) && a.fits_drop(a.tiles.focus, side)
 }
 
-/// Whether a group at `side` of the focused one leaves every group its least in the window as
-/// it is now (or the window could grow to it: it is not known yet).
-priv fn App.fits_split(a: App, side: Zone) -> bool { a.fits_drop(a.tiles.focus, side) }
-
-/// Whether a new group at `side` of group `g` fits, as `fits_split` says of the focused one.
+/// Whether a new group at `side` of group `g` leaves every group its least in the window as it
+/// is now (or the window could grow to it: it is not known yet).
 pub fn App.fits_drop(a: App, g: u64, side: Zone) -> bool {
     if a.window_w <= 0.0 { return true }
     let t = a.tiles.clone()
     if t.split(g, side, "") is .None { return false }
     let side_w = if a.sidebar_open { sidebar_width(a.sidebar_w, a.window_w) } else { INSET }
-    let across = t.least(0, Axis.Across, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET)
-    let down = t.least(0, Axis.Down, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET)
+    let (across, down) = least_of(t)
     // The screen's room is not known here: up to what a large display holds.
     across + side_w + INSET <= std.f32.max(a.window_w, SCREEN_W) && down + INSET <= std.f32.max(a.window_h, SCREEN_H)
 }
@@ -427,9 +434,7 @@ pub const SCREEN_H: f32 = 1100.0
 pub fn App.split_tab(mut s: App, g: u64, i: u64, side: Zone) {
     let .Some(k) = s.tiles.at(g) else { return }
     if s.tiles.groups[k].tabs.len() < 2 || i >= s.tiles.groups[k].tabs.len() { return }
-    s.focus_group(g)
-    s.tiles.pick(g, i)
-    s.view_shown()
+    s.pick_tab(g, i)
     s.park()
     if !s.tiles.drop(g, i, g, side) { return }
     s.unpark_moved()
@@ -484,7 +489,7 @@ pub fn App.move_to_group(mut s: App, back: bool) {
         return
     }
     if at + 1 < order.len() { return s.move_tab(s.tiles.focus, i, order[at + 1], 1000) }
-    if g.tabs.len() > 1 && s.fits_split(Zone.Right) { s.drop_tab(s.tiles.focus, i, s.tiles.focus, Zone.Right) }
+    if g.tabs.len() > 1 && s.fits_drop(s.tiles.focus, Zone.Right) { s.drop_tab(s.tiles.focus, i, s.tiles.focus, Zone.Right) }
 }
 
 /// Chat `ix` (a row of the chat list) dropped on group `onto`: at `zone` (in its middle, a new
@@ -506,7 +511,7 @@ pub fn App.drop_chat(mut s: App, ix: u64, onto: u64, zone: Zone, at: Option<u64>
         }
         return s.view_chat(ix)
     }
-    if !s.fits_split(zone) { return }
+    if !s.fits_drop(s.tiles.focus, zone) { return }
     s.park()
     let .Some(made) = s.tiles.split(onto, zone, id) else { return }
     s.tiles.focus = made
@@ -648,9 +653,7 @@ pub fn App.restore_layout(mut s: App, text: str) {
     if s.chat_ix(shown) is .None && !s.all_in() { s.awaited = shown.clone() }
     if s.chat_ix(shown) is .Some(c) {
         s.current = c
-        s.transcript = s.place_of(shown)
-        s.landing = LANDING
-        s.land_end = s.transcript.follow
+        s.land_on(shown)
     }
     s.tidy_tabs()
 }
@@ -812,13 +815,11 @@ pub fn App.seam_look(a: App, k: u64, xs: Vec<Cross>, focused: bool) -> u8 {
     if focused || aimed(a.seam_lit, seams, xs).contains(k) { 1u8 } else { 0u8 }
 }
 
-/// Group `g`'s number: its place in reading order, from 1.
-pub fn App.group_number(a: App, g: u64) -> u64 { (a.tiles.order().find_index(|x| x == g) ?? 0) + 1 }
-
-/// The least group number under node `n`.
+/// The least group number (its place in reading order, from 1) under node `n`.
 priv fn App.first_number(a: App, n: u64) -> u64 {
+    let order = a.tiles.order()
     let out: u64 = 0
-    for g in a.tiles.under(n) { let k = a.group_number(g); if out == 0 || k < out { out = k } }
+    for g in a.tiles.under(n) { let k = (order.find_index(|x| x == g) ?? 0) + 1; if out == 0 || k < out { out = k } }
     out
 }
 
@@ -855,7 +856,7 @@ pub fn App.cross_name(a: App, c: u64) -> str {
         if s.axis == Axis.Down && down.is_empty() { down = "${a.seam_percent(s)} percent down" }
     }
     // Smallest first, as a list reads.
-    for i in 0..nums.len() { for j in i + 1..nums.len() { if nums[j] < nums[i] { let x = nums[i]; nums[i] = nums[j]; nums[j] = x } } }
+    nums.sort()
     let said = ""
     for i in 0..nums.len() { said = if i == 0 { "${nums[i]}" } else if i + 1 == nums.len() { "${said} and ${nums[i]}" } else { "${said}, ${nums[i]}" } }
     "Crossing of dividers between groups ${said}, ${across}, ${down}"

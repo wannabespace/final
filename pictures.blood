@@ -70,7 +70,9 @@ pub fn picture_at(dest: str, cwd: str, home: str) -> str {
     if !names_file(dest) { return "" }
     let d = dest.trim()
     if d.starts_with("file://") {
-        d = unescape_url(d[7..d.len()].clone())
+        let path = ""
+        std.enc.push_percent_decode_lossy(mut path, d[7..d.len()])
+        d = path
         if d.starts_with("localhost/") { d = d[9..d.len()].clone() }
         if !d.starts_with("/") { return "" }
     }
@@ -83,30 +85,6 @@ pub fn picture_at(dest: str, cwd: str, home: str) -> str {
         "${if base.ends_with("/") { base[0..base.len() - 1].clone() } else { base }}/$rest"
     }
     if far is .Some(r) { r.at(path) } else { path }
-}
-
-/// `s` with its `%XX` escapes read back.
-pub fn unescape_url(s: str) -> str {
-    let b = std.bytes.of_str(s)
-    let out: Vec<u8> = []
-    let i: u64 = 0
-    while i < b.len() {
-        if b[i] == '%' && i + 2 < b.len() && hex_digit(b[i + 1]) is .Some(hi) && hex_digit(b[i + 2]) is .Some(lo) {
-            out.push(hi * 16 + lo)
-            i += 3
-            continue
-        }
-        out.push(b[i])
-        i += 1
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
-priv fn hex_digit(c: u8) -> Option<u8> {
-    if c >= '0' && c <= '9' { return .Some(c - '0') }
-    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
-    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
-    .None
 }
 
 /// The images reply `text` names as image blocks; `live` while it is still coming, when only
@@ -127,8 +105,7 @@ pub fn pictures_dir(home: str) -> str { "$home/.final/pictures" }
 /// three, so a file the agent wrote again under the same name for a later reply is fetched again,
 /// with the extension it had.
 pub fn picture_copy(home: str, chat: str, item: u64, dest: str) -> str {
-    let h: u64 = 14695981039346656037
-    for b in std.bytes.of_str("$chat\t$item\t$dest") { h = (h ^ b.to_u64()).wrapping_mul(1099511628211) }
+    let h = std.hash.fnv1a(std.bytes.of_str("$chat\t$item\t$dest"))
     let name = folder_name(dest)
     let dot = name.rfind(".") ?? name.len()
     let ext = name[dot..name.len()].clone()
@@ -170,12 +147,11 @@ pub const GONE: str = "No longer there"
 pub fn pictures_to_drop(files: Vec<(str, u64, i64)>, most: u64) -> Vec<str> {
     let total: u64 = 0
     for f in files { total += f.1 }
-    let left = files.clone()
+    let oldest = files.clone()
+    oldest.sort_by_key(|f| f.2)
     let out: Vec<str> = []
-    while total > most && !left.is_empty() {
-        let k: u64 = 0
-        for i in 1..left.len() { if left[i].2 < left[k].2 { k = i } }
-        let f = left.remove(k) ?? break
+    for f in oldest {
+        if total <= most { break }
         total -= f.1
         out.push(f.0.clone())
     }
@@ -211,9 +187,6 @@ pub fn App.pictures_stamp(a: App) -> u64 {
     h
 }
 
-/// Whether a picture is on its way from its machine, so the window draws as its phase moves.
-pub fn App.pictures_waiting(a: App) -> bool { a.pictures.any(|p| p.wait.pending()) }
-
 /// The next picture to fetch from its machine, the chat in view's first.
 pub fn App.next_fetch(a: App) -> Option<u64> {
     let mine = a.chats[a.current].id
@@ -246,7 +219,7 @@ priv fn load_pictures(mut r: ui.app.Runner<Win, Msg>, mut a: App, shown: Vec<str
                 // One on another machine fetched before is its copy; with `farpics` every one is fetched.
                 let far = remote_of(at) is .Some(_)
                 let kept = picture_copy(home, id, i, x.dest)
-                let have = far && (try { std.sys.Fs.exists(kept)? } catch { std.sys.IoError { .. } => false })
+                let have = far && (std.sys.Fs.exists(kept) ?? false)
                 if (far && !have) || !a.far_pictures.is_empty() {
                     p.held = true
                     p.fetch = true
@@ -280,7 +253,7 @@ priv fn show_picture(mut r: ui.app.Runner<Win, Msg>, mut p: Picture) needs { ui.
     // Its size as Preview shows it at actual size, then uploaded at the most a reply draws it.
     let code = Menu.thumb_points(p.file)
     let (fw, fh) = fit((code >> 16).to_f64().to_f32(), (code & 65535).to_f64().to_f32(), COLUMN_W - TRANSCRIPT_SIDE * 2.0, PICTURE_H)
-    let (id, _, _) = if code <= 0 { (ui.ImageId.none(), 0u64, 0u64) } else { thumb_of(mut r, p.file, std.f32.ceil(std.f32.max(fw, fh)).to_i32(), true) }
+    let (id, _, _) = if code <= 0 { (ui.ImageId.none(), 0u64, 0u64) } else { thumb_of(mut r, p.file, std.f32.ceil(std.f32.max(fw, fh)).to_i32()) }
     if id == ui.ImageId.none() {
         p.note = "Not an image"
         return
@@ -296,15 +269,11 @@ priv fn take_fetch(mut r: ui.app.Runner<Win, Msg>, mut a: App, key: str, out: st
     let k = a.pictures.find_index(|p| picture_key(p.chat, p.item, p.dest) == key) ?? return false
     let home = std.sys.Env.var("HOME") ?? ""
     let p = a.pictures[k].clone()
-    match read_fetch(out) {
+    let fetched = read_fetch(out)
+    match fetched {
         .Gone => p.note = GONE,
         .Big(n) => p.note = too_large(n),
-        .Failed(why) => {
-            p.wait.fail(why, a.now)
-            a.pictures[k] = p
-            a.pictures_gen += 1
-            return true
-        }
+        .Failed(why) => p.wait.fail(why, a.now),
         .Bytes(data) => {
             let to = picture_copy(home, p.chat, p.item, p.dest)
             let kept = try {
@@ -321,10 +290,33 @@ priv fn take_fetch(mut r: ui.app.Runner<Win, Msg>, mut a: App, key: str, out: st
             }
         }
     }
-    p.wait.got(1, a.now)
+    if !(fetched is .Failed(_)) { p.wait.got(1, a.now) }
     a.pictures[k] = p
     a.pictures_gen += 1
     true
+}
+
+/// Does what a reply's picture asked (`App.picture_do`): its file put on the clipboard, shown in
+/// Finder, or attached to the draft of its chat as a PNG, as a pasted image is (`IMAGE_SIDE`), for
+/// the person to send back to the agent.
+priv fn do_picture(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+    let .Some((act, file, chat)) = a.picture_do.clone() else { return }
+    a.picture_do = .None
+    if act == .Copy { let _ = Menu.copy_image(file) }
+    if act == .Show {
+        let err = ""
+        let _ = run_tool("/usr/bin/open", ["-R", file.clone()], "", mut err)
+    }
+    if act != .Attach { return }
+    // Its chat takes the keyboard first, in the group that shows it.
+    if a.chats[a.current].id != chat {
+        if a.tiles.find(chat) is .Some((g, _)) { a.focus_group(g) } else if a.chat_ix(chat) is .Some(c) { a.select(c) }
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let to = a.next_image(home)
+    let made = try { std.sys.Fs.make_dir_all(images_dir(home))?; true } catch { std.sys.IoError { .. } => false }
+    if made && Menu.png(file, to, IMAGE_SIDE.to_i32()) == 1 { a.chats[a.current].images.push(to) }
+    let _ = r.send(mut a, Win.Main, Msg.Focus { id: draft_id(a) }, update)
 }
 
 /// Keeps the copies fetched from other machines under `PICTURES_KEPT` together, the oldest going.

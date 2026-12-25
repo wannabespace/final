@@ -1,0 +1,142 @@
+namespace final
+
+/// The open chat is looked at while the window is in front: an end of a turn unseen there is
+/// seen at once, and the server told (`read`), so every window and the phone agree. True when
+/// it was.
+pub fn App.look(mut s: App) -> bool {
+    if !s.active { return false }
+    // Every group's chat in sight, not a tab behind another.
+    let seen = false
+    for c in s.visible() {
+        if !s.chats[c].unread { continue }
+        s.chats[c].unread = false
+        s.outbox.push("read\t${s.chats[c].id}\n")
+        seen = true
+    }
+    seen
+}
+
+/// How many chats ended unseen, here and in the machine's other folders: the Dock badge's count.
+/// A bot's agents are not counted: their bot hears of each as it ends.
+pub fn App.unseen(s: App) -> u64 {
+    [i for i in 0..s.chats.len() if s.chats[i].unread && !s.chats[i].archived && s.bot_of(i) is .None].len() + s.elsewhere.count(|b| b.status != Status.Working)
+}
+
+/// A chat of another folder on the project's machine, as its server tells of it (`brief`): its
+/// id, its folder's address, its title, how it is (working, unseen, failed) and when it was last active.
+@derive(Eq, Show)
+pub struct Brief { id: str, cwd: str, title: str, status: Status, active: i64 = 0 }
+
+/// Takes a `brief` line's parts from the server of the machine `base` is on: the chat in place of
+/// what was heard of it before, gone once idle.
+pub fn App.take_brief_at(mut s: App, base: str, parts: Vec<str>) {
+    s.elsewhere.retain(|b| b.id != parts[0])
+    let status = if parts[3] == "working" { Status.Working } else if parts[3] == "unseen" { Status.Unread } else if parts[3] == "failed" { Status.Failed } else { return }
+    s.elsewhere.push(Brief { id: parts[0].clone(), cwd: address(base, parts[1]), title: parts[2].clone(), status, active: parts[4].parse_i64() ?? 0 })
+}
+
+/// What a folder of the project list has going on elsewhere: how many of its chats work and the
+/// spinner, else how many ended unseen and the done dot (the failed mark when one failed); none.
+pub fn App.news_in(s: App, place: str) -> (u64, Status) {
+    let here = s.elsewhere.filter(|b| belongs(b.cwd, place))
+    // And the rows of another machine's ties there: those of its chats that work or ended unseen.
+    for c in s.chats {
+        if same_machine(c.cwd, s.cwd) || !belongs(c.cwd, place) || c.archived || !c.parent.is_empty() { continue }
+        let status = if c.busy { Status.Working } else if c.unread { if c.end_mark() == "error" { Status.Failed } else { Status.Unread } } else { continue }
+        here.push(Brief { id: c.id.clone(), cwd: c.cwd.clone(), title: "", status })
+    }
+    let working = here.count(|b| b.status == Status.Working)
+    if working > 0 { return (working, Status.Working) }
+    if here.is_empty() { return (0, Status.Idle) }
+    (here.len(), if here.any(|b| b.status == Status.Failed) { Status.Failed } else { Status.Unread })
+}
+
+/// Whether a chat of another folder or machine ended unseen, for the project row's dot.
+pub fn App.news_elsewhere(s: App) -> bool { s.elsewhere.any(|b| b.status != Status.Working) || s.chats.any(|c| c.unread && !c.archived && !same_machine(c.cwd, s.cwd)) }
+
+/// The unseen chat that ended longest ago: this folder's first, else another's; its id. A bot's
+/// agents are passed over, as `unseen` passes them.
+pub fn App.next_unseen(s: App) -> Option<str> {
+    let best: Option<u64> = .None
+    for i in 0..s.chats.len() {
+        if !s.chats[i].unread || s.chats[i].archived || s.bot_of(i) is .Some(_) || !same_machine(s.chats[i].cwd, s.cwd) { continue }
+        // What waits on the person comes before what only finished.
+        if best is .Some(b) {
+            let (nb, ni) = (s.needs_you(b), s.needs_you(i))
+            if nb && !ni { continue }
+            if nb == ni && s.chats[b].active <= s.chats[i].active { continue }
+        }
+        best = .Some(i)
+    }
+    if best is .Some(b) { return .Some(s.chats[b].id.clone()) }
+    // Then another folder's, or another machine's: the one that ended longest ago.
+    let far = [(s.chats[i].id.clone(), s.chats[i].active) for i in 0..s.chats.len() if s.chats[i].unread && !s.chats[i].archived && s.bot_of(i) is .None && !same_machine(s.chats[i].cwd, s.cwd)]
+    for b in s.elsewhere { if b.status != Status.Working { far.push((b.id.clone(), b.active)) } }
+    far.sort_by_key({ x => x.1 })
+    if far.is_empty() { .None } else { .Some(far[0].0.clone()) }
+}
+
+/// Opens the unseen chat that ended longest ago (`next_unseen`).
+pub fn App.open_unseen(mut s: App) { s.open_id(s.next_unseen() ?? return) }
+
+/// Opens chat `id`: here at once, or in the folder a brief names, which the window moves to
+/// and opens it in once that folder's server names it.
+pub fn App.open_id(mut s: App, id: str) {
+    if s.chats.find_index(|c| c.id == id) is .Some(i) {
+        s.select(i)
+        return
+    }
+    let b = s.elsewhere.find(|b| b.id == id) ?? return
+    s.reach = id.clone()
+    s.switch = .Some(b.cwd.clone())
+}
+
+/// A banner the window shows: its title, its text, the chat it opens and the turn it is for.
+@derive(Eq, Show)
+pub struct Banner { title: str, text: str, chat: str, key: str }
+
+/// The banner for chat `i`'s turn's end: its title (a bot's name) and how it ended (`ended`).
+/// None for a chat another chat started (its bot hears of it), one put away, or one whose own
+/// chats still work (it is waiting, not asking).
+pub fn App.banner(s: App, i: u64) -> Option<(str, str)> {
+    let ch = s.chats[i]
+    if !ch.parent.is_empty() || ch.archived || s.chats.any(|k| k.parent == ch.id && k.busy) { return .None }
+    // One that ends asking says its question, rather than that it is done.
+    let q = ch.question()
+    .Some((ch.title(), if q.is_empty() { ch.ended() } else { q }))
+}
+
+/// What rings now: each turn's end that is unseen and was not decided before, once the replay is
+/// whole and while the window is behind another app (`active` false). What was unseen when the
+/// replay ended, or ends while the window is in front, rings nothing then or later.
+pub fn App.ring(mut s: App) -> Vec<Banner> {
+    let out: Vec<Banner> = []
+    let here = s.found && !s.replaying
+    for i in 0..s.chats.len() {
+        if !s.chats[i].unread || s.chats[i].busy { continue }
+        // Another machine's chat as its tie's rows come whole (`Tie.primed`), saying where.
+        let mine = same_machine(s.chats[i].cwd, s.cwd)
+        let t: Option<Tie> = if mine { Option.None } else { s.tie(machine_of(s.chats[i].cwd)) }
+        if mine && !here { continue }
+        if !mine { if t is .Some(x) { if !x.whole { continue } } else { continue } }
+        let primed = if t is .Some(x) { x.primed } else { s.primed }
+        let key = "${s.chats[i].id}#${s.chats[i].count()}"
+        if s.rung.any(|k| k == key) { continue }
+        s.rung.push(key.clone())
+        if !primed || s.active { continue }
+        let on = if mine { "" } else { " on ${machine_name(s.chats[i].cwd)}" }
+        if s.banner(i) is .Some((title, text)) { out.push(Banner { title, text: "$text$on", chat: s.chats[i].id.clone(), key }) }
+    }
+    for k in 0..s.ties.len() { if s.ties[k].whole { s.ties[k].primed = true } }
+    if !here { return out }
+    for b in s.elsewhere.clone() {
+        if b.status == Status.Working { continue }
+        let key = "${b.id}#${b.active}"
+        if s.rung.any(|k| k == key) { continue }
+        s.rung.push(key.clone())
+        if !s.primed || s.active { continue }
+        out.push(Banner { title: b.title.clone(), text: "${if b.status == Status.Failed { "Failed" } else { "Finished" }} in ${place_name(b.cwd)}", chat: b.id.clone(), key })
+    }
+    s.primed = true
+    out
+}
