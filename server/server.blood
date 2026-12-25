@@ -201,7 +201,15 @@ pub struct Server {
     catalog: Vec<Model> = [],
     /// Chats waiting for Vision to read their first message's images.
     naming: Vec<Naming> = [],
+    /// Chats whose entry in the index (`store.blood`) is behind their log, and the logs it has
+    /// that are gone; written by `flush_index`.
+    stale: Vec<str> = [],
+    gone: Vec<str> = [],
+    /// How many logs the load read whole.
+    reads: u64 = 0,
 }
+
+
 
 /// Words of images' text the title model reads (`MAX_IMAGE_TOKENS` in chat_title).
 priv const IMAGE_WORDS: u64 = 64
@@ -356,7 +364,10 @@ pub fn Server.persist(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, st
         std.sys.Fs.close(move fd)?
         ok
     } catch { std.sys.IoError { .. } => false }
-    if wrote { s.saved[c] = s.logs[c].len() } else { std.sys.Stdio.eprintln("final: could not save the chat log to $dir") }
+    if wrote {
+        s.saved[c] = s.logs[c].len()
+        if !s.stale.contains(s.chats[c].id) { s.stale.push(s.chats[c].id.clone()) }
+    } else { std.sys.Stdio.eprintln("final: could not save the chat log to $dir") }
 }
 
 /// Where a saved chat goes among the others: by the window that made it, then by its number
@@ -399,6 +410,36 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
     s.briefs = [s.brief(c).0.clone() for c in 0..s.chats.len()]
     // Nothing is open yet: each chat keeps what its row needs, its log left in its file.
     for c in 0..s.chats.len() { s.cold(c) }
+    s.flush_index()
+}
+
+/// Writes what the index is behind on (`stale`, `gone`), in one transaction. When it cannot, the
+/// index is only further behind its logs, and the next start reads those again.
+pub fn Server.flush_index(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if s.stale.is_empty() && s.gone.is_empty() { return }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let writes: Vec<Indexed> = []
+    for id in s.stale {
+        let c = s.index(id) ?? continue
+        let f = try { std.sys.Fs.stat(log_path(id))? } catch { std.sys.IoError { .. } => continue }
+        writes.push(Indexed { id: id.clone(), size: f.len.to_i64(), mtime: f.modified.ns, row: list_record(s.chats[c]) })
+    }
+    // Done with them once written, or once the index is dropped: a log it has no entry for is read.
+    let done = try {
+        let db = index_open(home, false)?
+        let r = try { index_write(mut db, writes.view_of(), s.gone.view_of())?; true } catch { e => { db.close(); fail e } }
+        db.close()
+        r
+    } catch { e => {
+        std.sys.Stdio.eprintln("final: could not write the index (${e.message})")
+        // Another connection's lock: written at a later turn. Anything else: made again from the logs.
+        if e.code != 5 { index_drop(home) }
+        e.code != 5
+    } }
+    if done {
+        s.stale = []
+        s.gone = []
+    }
 }
 
 /// The file in `~/.final` whose being there says the logs carry `read` records (`Server.load`).
@@ -409,15 +450,43 @@ priv fn Server.load_logs(mut s: Server, dir: str) needs { std.sys.Env, std.sys.F
     let names: Vec<str> = []
     for e in entries { if e.name.ends_with(".log") { names.push(e.name.clone()) } }
     names.sort_by_key({ n => log_order(n) })
+    // What the index says of each log; one it cannot give is read whole, as every log is without it.
+    let home = std.sys.Env.var("HOME") ?? ""
+    let known = try {
+        let db = index_open(home, true)?
+        let r = try { index_entries(mut db)? } catch { e => { db.close(); index_drop(home); fail e } }
+        db.close()
+        r
+    } catch { e => { std.sys.Stdio.eprintln("final: the index is not there (${e.message}): reading every log"); [] } }
+    for k in known { if !names.contains("${k.id}.log") { s.gone.push(k.id.clone()) } }
     for name in names {
+        let id = name[0..name.len() - 4].clone()
+        let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat("$dir/$name")?) } catch { std.sys.IoError { .. } => .None }
+        let entry = known.find(|k| k.id == id)
+        // A log as the index last saw it, and not left in a turn, is its row: it is not read.
+        if st is .Some(f) && entry is .Some(e) && e.size == f.len.to_i64() && e.mtime == f.modified.ns {
+            let chat = Chat.new(id, "")
+            chat.apply_record(e.row)
+            if chat.busy {
+                s.stale.push(id.clone())
+            } else {
+                chat.whole = false
+                s.chats.push(move chat)
+                s.logs.push([])
+                s.saved.push(0)
+                continue
+            }
+        }
         let text = try { std.sys.Fs.read_text("$dir/$name")? } catch {
             std.sys.IoError { .. } => continue,
             std.Malformed { .. } => continue,
         }
-        if move Chat.read_log(name[0..name.len() - 4].clone(), text) is .Some((chat, log)) {
+        s.reads += 1
+        if move Chat.read_log(id, text) is .Some((chat, log)) {
             // A log with neither `at` records nor dated lines: last active when it was last written.
             if chat.active == 0 { chat.active = try { std.sys.Fs.lstat("$dir/$name")?.modified.ns } catch { std.sys.IoError { .. } => 0 } }
             let n = log.len()
+            if !s.stale.contains(id) { s.stale.push(id.clone()) }
             s.chats.push(move chat)
             s.logs.push(move log)
             s.saved.push(n)
@@ -1136,6 +1205,7 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
         take_models(mut asking, asked, mut s)
         s.name_chats()
         serve_clients(mut s)
+        s.flush_index()
         let busy = s.chats.any(|ch| ch.busy)
         if s.newer && !busy { s.quit = true }
         // A server nobody uses goes; a window or `final chat` starts it again.
@@ -1144,6 +1214,7 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision } {
         if s.quit {
             running = false
             for c in 0..s.chats.len() { s.persist(c) }
+            s.flush_index()
         }
         std.time.sleep(std.time.millis(10))
     }
