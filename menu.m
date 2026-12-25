@@ -1088,10 +1088,21 @@ void final_window_debug_zoom(float w, float h) {
     dispatch_async(dispatch_get_main_queue(), ^{ [win setFrame:to display:YES animate:YES]; });
 }
 
+// A hidden test window (FINAL_HIDE) shows no Open panel: `$HOME/.final/pick` holds what the
+// person would pick in it (a folder, or files a line each), taken once; none is a Cancel.
+static int32_t hidden_pick(const uint8_t *path, uint64_t len) {
+    NSString *pick = [@(getenv("HOME") ?: "") stringByAppendingPathComponent:@".final/pick"];
+    NSString *chosen = [[NSString stringWithContentsOfFile:pick encoding:NSUTF8StringEncoding error:nil] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    [NSFileManager.defaultManager removeItemAtPath:pick error:nil];
+    if (chosen.length == 0) return 0;
+    return write_to(chosen, path, len) ? 1 : 0;
+}
+
 // Shows the Open panel for files to attach and writes the ones chosen to `path`, a line
 // each; 1 when any were.
 int32_t final_window_choose_files(const uint8_t *path, uint64_t len) {
     @autoreleasepool {
+        if (hidden()) return hidden_pick(path, len);
         NSOpenPanel *panel = [NSOpenPanel openPanel];
         panel.canChooseFiles = YES;
         panel.canChooseDirectories = YES;
@@ -1115,15 +1126,7 @@ int32_t final_window_choose_folder(const uint8_t *path, uint64_t len) {
         panel.canCreateDirectories = YES;
         panel.prompt = @"Open";
         panel.message = @"Choose the project's folder";
-        // A hidden test window (FINAL_HIDE) shows no panel: `$HOME/.final/pick` holds the folder
-        // the person would pick in it, taken once; none is a Cancel.
-        if (hidden()) {
-            NSString *pick = [@(getenv("HOME") ?: "") stringByAppendingPathComponent:@".final/pick"];
-            NSString *chosen = [[NSString stringWithContentsOfFile:pick encoding:NSUTF8StringEncoding error:nil] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            [NSFileManager.defaultManager removeItemAtPath:pick error:nil];
-            if (chosen.length == 0) return 0;
-            return write_to(chosen, path, len) ? 1 : 0;
-        }
+        if (hidden()) return hidden_pick(path, len);
         if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
         return write_to(panel.URL.path, path, len) ? 1 : 0;
     }
