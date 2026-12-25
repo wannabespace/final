@@ -18,9 +18,6 @@ struct Composer: View {
     @State private var camera = false
     @State private var files: [String]?
     @State private var making = false
-    @State private var ears = Listener()
-    /// The draft as it was when listening began: what is heard goes after it.
-    @State private var before = ""
     /// How many files are uncommitted where the chat works, from the Changes diff after each turn.
     @State private var changed = 0
     @FocusState private var focused: Bool
@@ -44,16 +41,6 @@ struct Composer: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 if !draft.images.isEmpty { thumbs }
-                if ears.live {
-                    HStack(spacing: 10) {
-                        Waveform(bars: ears.bars)
-                        Text("Listening · \(Agent.of(pick).ears)").font(Face.micro).foregroundStyle(Ink.muted)
-                    }
-                    .padding(.horizontal, 8).padding(.top, 10)
-                    .appear()
-                }
-                if case let .denied(why) = ears.state { AlertCard(kind: .info, title: why).padding(.horizontal, 4).padding(.top, 4) }
-                if case let .failed(why) = ears.state { AlertCard(title: why).padding(.horizontal, 4).padding(.top, 4) }
                 TextField(placeholder, text: $draft.text, axis: .vertical)
                     .font(Face.reply).foregroundStyle(Ink.fg)
                     .lineLimit(1...8)
@@ -98,14 +85,7 @@ struct Composer: View {
                         .buttonStyle(QuietButtonStyle())
                         .accessibilityLabel(c.meter.window > 0 ? "Context \(Int(c.meter.share * 100)) percent full" : "Context \(count(c.meter.context)) tokens")
                     }
-                    Button {
-                        if ears.live { ears.stop() } else { before = draft.text; Task { await ears.start() } }
-                    } label: {
-                        Mark(symbol: "mic", ink: ears.live ? Ink.fg : Ink.muted, scale: 2).frame(width: 36, height: 36).contentShape(Rectangle())
-                    }
-                    .buttonStyle(ChipStyle())
-                    .accessibilityLabel(ears.live ? "Stop listening" : "Dictate")
-                    SendStop(stop: busy && !canSend, enabled: canSend || busy, stopping: chat?.stopping ?? false, waits: busy) { if ears.live { ears.stop() }; act() }
+                    SendStop(stop: busy && !canSend, enabled: canSend || busy, stopping: chat?.stopping ?? false, waits: busy) { act() }
                 }
                 .padding(.horizontal, 4).padding(.bottom, 4)
             }
@@ -131,10 +111,6 @@ struct Composer: View {
             guard project.state == .joined, !busy, chat != nil, place != "+" else { return }
             changed = ((try? await project.machine.run(Script.diff, [place])).map { takeDiff($0).count }) ?? 0
         }
-        .onChange(of: ears.words) { _, w in
-            guard !w.isEmpty else { return }
-            draft.text = before.isEmpty ? w : before + (before.hasSuffix(" ") || before.hasSuffix("\n") ? "" : " ") + w
-        }
         .onChange(of: photos) { _, items in Task { await load(items) } }
         .onChange(of: mention != nil) { _, on in if on && files == nil { Task { await loadFiles() } } }
         .sheet(isPresented: $camera) { CameraPicker { save($0) }.ignoresSafeArea() }
@@ -143,7 +119,6 @@ struct Composer: View {
     private var placeholder: String {
         let who = Agent.of(pick).who
         if making { return "Making a worktree…" }
-        if ears.live { return "Listening…" }
         if busy { return "\(who) reads this at its next step" }
         if let c = chat, c.isBot, c.blank { return "Give \(c.bot.isEmpty ? "it" : c.bot) a task" }
         return chat?.items.isEmpty ?? true ? "Ask \(who) anything · @ adds a file" : "Reply to \(who)"

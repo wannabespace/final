@@ -111,7 +111,6 @@ enum Glyph {
         case "arrow.down": down
         case "stop.fill": stop
         case "plus": plus
-        case "mic": mic
         case "asterisk": claude
         case "curlybraces": codex
         case "atom": antigravity

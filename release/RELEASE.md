@@ -25,7 +25,7 @@ notarytool profile is stored (`xcrun notarytool store-credentials final-notary -
 
     release/build.sh "Developer ID Application: <Name> (<TEAM ID>)" final-notary
 
-It signs with the hardened runtime and `release/Final.entitlements` (the microphone only),
+It signs with the hardened runtime, with no entitlements (Final needs no exception to it),
 notarizes the app and staples it, makes the zip and the DMG, signs, notarizes and staples the DMG,
 and prints the files with their sizes and SHA-256 sums (also in `dist/SHA256SUMS.txt`). Check:
 

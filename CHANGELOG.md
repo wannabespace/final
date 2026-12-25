@@ -25,7 +25,9 @@ The first release of Final, a native Mac chat client for CLI coding agents.
 - The sidebar: chats grouped by day or model and sorted by last activity or creation, rename,
   archive with a way back, search through what the chats say.
 - The composer: queued messages, pasted images and long text as chips, files of the folder with @,
-  quoting the transcript, the model list with reasoning levels.
+  quoting the transcript, the model list with reasoning levels. No microphone: dictation, which
+  understood only English, was taken out of the Mac and the phone, so Final asks for neither the
+  microphone nor speech recognition.
 - The Changes view: what the agent changed in the folder, as a diff to review.
 - Other machines: folders on SSH hosts, Tailscale devices, OrbStack machines and Boat sandboxes,
   each with its own Final server, which Final puts there.
