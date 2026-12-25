@@ -115,8 +115,8 @@ struct CodeBlock: View {
 }
 
 extension CodeBlock {
-    /// A diff fence's lines as the Changes view tints them: what it adds in the done green, what
-    /// it removes in red, its hunk heads quiet.
+    /// A diff fence's lines tinted as the Mac's: what it adds in the done green, what it removes
+    /// in red, its hunk heads quiet.
     static func tinted(_ text: String) -> AttributedString {
         var out = AttributedString()
         let lines = text.components(separatedBy: "\n")

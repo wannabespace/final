@@ -2,34 +2,14 @@ import Testing
 import Foundation
 @testable import FinalKit
 
-@Test func diffFiles() {
-    let text = """
-    diff --git a/x.txt b/x.txt
-    index 1..2 100644
-    --- a/x.txt
-    +++ b/x.txt
-    @@ -1,2 +1,2 @@
-     same
-    -old
-    +new
-    diff --git a/bin.png b/bin.png
-    Binary files a/bin.png and b/bin.png differ
-    """ + Script.untracked + """
-    diff --git a/n.txt b/n.txt
-    new file mode 100644
-    --- /dev/null
-    +++ b/n.txt
-    @@ -0,0 +1 @@
-    +hi
-    """
-    let files = takeDiff(text)
-    #expect(files.map(\.path) == ["x.txt", "bin.png", "n.txt"])
-    #expect(files[0].added == 1 && files[0].removed == 1)
-    #expect(files[0].lines.map(\.mark) == [.hunk, .same, .removed, .added])
-    #expect(files[0].lines[3].new == 2)
-    #expect(files[1].binary)
-    #expect(files[2].change == .untracked)
-    #expect(diffCounts(files) == "3 files +2 −1")
+@Test func uncommittedLines() {
+    #expect(scanChanges("branch\tmain\nhere\t3\t128\t14\ntop\n") == ("main", "+128 −14"))
+    #expect(scanChanges("branch\tmain\nhere\t0\t0\t0\n") == ("main", "") && scanChanges("") == ("", ""))
+    #expect(changesNote("2", "7", "0") == "+7" && changesNote("2", "0", "3") == "−3")
+    // A binary file, a mode or an empty file: something moved, and no line says so.
+    #expect(changesNote("1", "0", "0") == "1 file" && changesNote("4", "0", "0") == "4 files")
+    #expect(changesSaid("+128 −14") == "128 lines added, 14 removed, uncommitted")
+    #expect(changesSaid("+1") == "1 line added, uncommitted" && changesSaid("−3") == "3 lines removed, uncommitted" && changesSaid("1 file") == "1 file uncommitted")
 }
 
 @Test func markdownBlocks() {

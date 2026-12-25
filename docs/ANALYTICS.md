@@ -46,15 +46,15 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `row_part` | `model`, `time`, `worktree` |
 | `side` | `left`, `right`, `top`, `bottom`, `centre` |
 | `step` | `up`, `down`, `next`, `back`, `top`, `end` |
-| `pane` | `transcript`, `chats`, `diff` |
+| `pane` | `transcript`, `chats` |
 | `by` | `click`, `key`, `drag`, `list` |
 | `change` | `first`, `add`, `remove` |
-| `command` | `new`, `model`, `update`, `stop`, `context`, `continue`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `changes`, `own`, `other` |
+| `command` | `new`, `model`, `update`, `stop`, `context`, `continue`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
 | `noun` | `window`, `tab`, `group`, `other` |
 | `verb` | `focus`, `close`, `open`, `frame`, `move`, `width`, `height`, `other` |
 | `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev` |
 | `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open` |
-| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `project`, `row`, `tidy`, `tidy_row`, `storage`, `sidebar`, `tab`, `strip`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `change`, `diff`, `picture`, `other` |
+| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `project`, `row`, `tidy`, `tidy_row`, `storage`, `sidebar`, `tab`, `strip`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `other` |
 | `press` | `copy`, `quote`, `cut`, `paste`, `select_all`, `other` |
 | `path_act` | `open`, `reveal`, `open_with`, `copy_path` |
 
@@ -119,7 +119,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `transcript_jump` | Newest Message (⌘↓, the jump button). | — |
 | `item_toggle` | A transcript item or group opens or closes. | open: bool |
 | `text_copy` | Text is copied (⌘C, a copy button). | — |
-| `quote` | A selection is quoted into the draft (⇧⌘C). | pane: enum |
+| `quote` | A selection is quoted into the draft (⇧⌘C). | — |
 | `draft_recall` | An earlier message is recalled into the draft (↑ ↓). | step: enum |
 | `mention_take` | An @ mention is taken. | — |
 | `mention_close` | The @ list is closed. | — |
@@ -227,8 +227,6 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `worktrees_remove` | The removal is confirmed. | count: u64 |
 | `worktrees_removed` | The removal ended. | count: u64 (removed), outcome: enum |
 | `worktrees_dismiss` | The merged worktrees' banner is dismissed. | count: u64 |
-| `changes_toggle` | The Changes view opens or closes. | open: bool |
-| `changes_file_pick` | A file is picked in Changes. | — |
 | `projects_toggle` | The project list opens or closes. | open: bool, at_chip: bool |
 | `project_open` | A folder is opened. | place: enum, bot: bool |
 | `folder_browse` | Open Folder… (the system panel). | bot: bool |

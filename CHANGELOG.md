@@ -28,7 +28,7 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   quoting the transcript, the model list with reasoning levels. No microphone: dictation, which
   understood only English, was taken out of the Mac and the phone, so Final asks for neither the
   microphone nor speech recognition.
-- The Changes view: what the agent changed in the folder, as a diff to review.
+- What is uncommitted where a chat works, as its lines added and removed beside the branch.
 - Other machines: folders on SSH hosts, Tailscale devices, OrbStack machines and Boat sandboxes,
   each with its own Final server, which Final puts there.
 - Failures said inline with what to do: sign in, retry, open Terminal.

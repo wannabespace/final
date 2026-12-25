@@ -14,7 +14,7 @@ public enum LinkState: Equatable, Sendable {
 }
 
 /// One machine: its ssh connection, shared by every project open on it and by the scripts the
-/// phone runs there (folders, projects, the diff).
+/// phone runs there (folders, projects, the folder's scan).
 @MainActor @Observable
 public final class Machine: Identifiable {
     public let remote: Remote

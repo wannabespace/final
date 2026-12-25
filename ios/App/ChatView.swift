@@ -78,7 +78,7 @@ struct ChatView: View {
     @Namespace private var space
 
     enum Sheet: Identifiable {
-        case tool(Item), meter, changes, models, place, agents, folders, schedules, select(String)
+        case tool(Item), meter, models, place, agents, folders, schedules, select(String)
         var id: String {
             if case let .tool(i) = self { return "tool\(i.id)" }
             if case .select = self { return "select" }
@@ -101,7 +101,7 @@ struct ChatView: View {
         #if DEBUG
         .onChange(of: Debug.Inject.shared.count) {
             let l = Debug.Inject.shared.line
-            if l.hasPrefix("sheet ") { sheet = ["agents": .agents, "folders": .folders, "schedules": .schedules, "meter": .meter, "changes": .changes, "models": .models, "place": .place][String(l.dropFirst(6))] }
+            if l.hasPrefix("sheet ") { sheet = ["agents": .agents, "folders": .folders, "schedules": .schedules, "meter": .meter, "models": .models, "place": .place][String(l.dropFirst(6))] }
             if l.hasPrefix("botfolder ") {
                 let w = l.split(separator: " ", maxSplits: 2).map(String.init)
                 if w.count == 3, let op = ["first": FolderOp.first, "add": .add, "remove": .remove][w[1]] { project.botFolder(id, op, w[2]) }
@@ -121,7 +121,6 @@ struct ChatView: View {
             ToolbarItem(placement: .principal) { header(c) }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("Changes", systemImage: "plusminus") { sheet = .changes }
                     if let c, c.isBot, !c.blank {
                         Button("New Avatar", systemImage: "shuffle") { project.shuffle(id, freshSeed()) }
                     }
@@ -143,7 +142,6 @@ struct ChatView: View {
             switch s {
             case let .tool(i): ToolSheet(item: i)
             case .meter: MeterSheet(project: project, id: id, fresh: { startFresh($0) }) { carry($0) }
-            case .changes: ChangesView(project: project, cwd: chat?.cwd ?? project.path)
             case .models: ModelPicker(project: project, id: id)
             case .place: PlacePicker(project: project, id: id)
             case .agents: AgentsSheet(project: project, bot: id) { kid in
@@ -159,7 +157,7 @@ struct ChatView: View {
             project.show(id)
             if let s = Debug.pendingSheet {
                 Debug.pendingSheet = nil
-                Task { try? await Task.sleep(for: .milliseconds(600)); sheet = s == "models" ? .models : s == "place" ? .place : s == "changes" ? .changes : s == "meter" ? .meter : nil }
+                Task { try? await Task.sleep(for: .milliseconds(600)); sheet = s == "models" ? .models : s == "place" ? .place : s == "meter" ? .meter : nil }
             }
         }
         .onDisappear { if project.watching == id { project.watching = nil } }

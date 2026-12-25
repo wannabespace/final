@@ -19,8 +19,7 @@ public struct SlashCommand: Equatable, Sendable {
 
 /// The commands the phone can do, in the Mac's order (view/slash.blood's `commands`), each one an
 /// action the phone has elsewhere. Left out: Update Agents (no agents' versions panel here),
-/// Search, Switch Project, Open Folder and Add Machine (the screens behind the back button), and
-/// Show Changes.
+/// Search, Switch Project, Open Folder and Add Machine (the screens behind the back button).
 public let slashCommands: [SlashCommand] = [
     SlashCommand(name: "new", title: "New Chat", symbol: "square.and.pencil"),
     SlashCommand(name: "model", title: "Choose Model…", symbol: "cpu", takes: "A model's name and level, or Enter for the list"),
@@ -139,7 +138,7 @@ public func readYours(_ text: String) -> ([Yours], [String]) {
 }
 
 /// Every built-in name the Mac's list has, which the person's own may not take there either.
-let macCommandNames: Set<String> = ["new", "model", "update", "stop", "context", "continue", "fresh", "rename", "attach", "search", "bot", "project", "folder", "machine", "branch", "worktree", "changes"]
+let macCommandNames: Set<String> = ["new", "model", "update", "stop", "context", "continue", "fresh", "rename", "attach", "search", "bot", "project", "folder", "machine", "branch", "worktree"]
 
 /// Where the person's own commands are: the machine's `~/.final/commands`, which the Mac window
 /// reads there too (the server never does).

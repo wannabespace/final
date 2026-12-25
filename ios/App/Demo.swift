@@ -120,10 +120,7 @@ enum Demo {
     }
 
     private static func canned(_ script: String) -> String {
-        if script == Script.diff {
-            return "diff --git a/src/session.ts b/src/session.ts\nindex 1..2 100644\n--- a/src/session.ts\n+++ b/src/session.ts\n@@ -40,5 +40,5 @@ export function expiry(now: Date) {\n   const end = new Date(now)\n-  end.setHours(24, 0, 0, 0)\n+  end.setUTCHours(24, 0, 0, 0)\n   return end\n }\n" + Script.untracked
-        }
-        if script == Script.scan { return "branch\tmain\nhere\t1\t0\t1 file changed\ntop\nborn\nhead\tmain\ntree\t\(path)\tmain\t0\t\ntree\t\(path).worktrees/dark-mode\tdark-mode\t0\t\n" }
+        if script == Script.scan { return "branch\tmain\nhere\t1\t1\t1\ntop\nborn\nhead\tmain\ntree\t\(path)\tmain\t0\t\ntree\t\(path).worktrees/dark-mode\tdark-mode\t0\t\n" }
         if script == Script.files { return "src/session.ts\nsrc/settings/Page.tsx\nsrc/settings/Theme.ts\ntest/login.test.ts\npackage.json\nREADME.md\n" }
         if script == Script.jobs { return "" }
         if script == Script.folders { return "\(path)\nsrc/\ntest/\n" }
@@ -140,7 +137,7 @@ enum Demo {
         say(claude(#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"x1","name":"Bash","input":{"command":"git status --short","description":"See what changed"}}]}}"#))
         try? await Task.sleep(for: .milliseconds(900))
         say(claude(#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"x1","content":" M src/session.ts","is_error":false}]}}"#))
-        let words = "This is the demo: on your own machine the agent would work on this now. One file has changed, src/session.ts; open Changes from the menu to see its diff.".split(separator: " ")
+        let words = "This is the demo: on your own machine the agent would work on this now. One file has changed, src/session.ts: its lines show beside the composer's chips.".split(separator: " ")
         say(claude(#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}"#))
         for w in words {
             try? await Task.sleep(for: .milliseconds(60))
@@ -152,7 +149,7 @@ enum Demo {
 }
 
 /// Launch arguments and the final:// link, to open screens with seeded state (as the Mac app's
-/// inject file): -demo YES, -open <address>, -chat <id>, -sheet models|place|changes|meter, -hello NO,
+/// inject file): -demo YES, -open <address>, -chat <id>, -sheet models|place|meter, -hello NO,
 /// -list all (All Chats).
 @MainActor
 enum Debug {

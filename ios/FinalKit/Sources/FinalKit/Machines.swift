@@ -200,28 +200,15 @@ public enum Script {
     /// `server/agent.blood`), or, on a machine whose chats are still logs, their first lines.
     public static let projects = #"f="$HOME/.local/bin/final"; if [ -x "$f" ] && "$f" projects 2>/dev/null; then exit 0; fi; cd "$HOME/.final/logs" 2>/dev/null || exit 0; ls -t | while IFS= read -r f; do case "$f" in *.log) head -n 1 "$f"; printf '\n' ;; esac; done"#
 
-    /// The diff of `$1` against HEAD, then each untracked file against /dev/null (folder.blood's `DIFF_SCRIPT`).
-    public static let diff = #"""
-    exec </dev/null 2>/dev/null
-    cd "$1" || exit 0
-    g() { git -c core.quotePath=false "$@"; }
-    d() { g diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$@"; }
-    base=$(git rev-parse --verify -q HEAD || echo 4b825dc642cb6eb9a060e54bf8d69288fbee4904)
-    d --relative -M "$base" | head -c 4000000
-    printf '\nfinal-untracked\n'
-    g ls-files -o --exclude-standard | head -500 | while IFS= read -r f; do d --no-index -- /dev/null "$f"; done | head -c 4000000
-    """#
-
-    public static let untracked = "\nfinal-untracked\n"
-
     /// The files of `$1` for the @ list (folder.blood's `LIST_SCRIPT`).
     public static let files = #"cd "$1" || exit 0; if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard; else find . -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null; fi | head -20000"#
 
-    /// The folder's branch, its changes in short, its local branches and its worktrees (`SCAN_SCRIPT`).
+    /// The folder's branch, what is uncommitted (files, lines added, lines removed: `changesNote`),
+    /// its local branches and its worktrees (`SCAN_SCRIPT`).
     public static let scan = #"""
     exec </dev/null 2>/dev/null
     cd "$1" || exit 0
-    note() { printf '%s\t%s\t%s' "$(git -C "$1" status --porcelain --untracked-files=all | wc -l | tr -d ' ')" "$(cd "$1" && git ls-files -o --exclude-standard -z | xargs -0 cat | head -c 4000000 | wc -l | tr -d ' ')" "$(git -C "$1" diff --shortstat HEAD)"; }
+    note() { (cd "$1" && cd "$(git rev-parse --show-toplevel)" || exit 0; s=$(git -c core.quotePath=false status --porcelain --untracked-files=all); { git diff --numstat --no-ext-diff --no-textconv "$(git rev-parse --verify -q HEAD || echo 4b825dc642cb6eb9a060e54bf8d69288fbee4904)"; printf '%s\n' "$s" | sed -n 's/^?? //p' | head -n 200 | tr '\n' '\0' | xargs -0 grep -Ihc -m 10000 ''; } | awk -v n="$(printf '%s' "$s" | grep -c .)" '{a+=$1; d+=$2} END {printf "%d\t%d\t%d", n, a, d}'); }
     b=$(git symbolic-ref --short -q HEAD || git rev-parse --short HEAD)
     printf 'branch\t%s\n' "$b"
     [ -n "$b" ] && printf 'here\t%s\n' "$(note .)"
@@ -288,4 +275,38 @@ public func treeNameTrouble(_ name: String, branches: [String], trees: [String])
         return "A branch name cannot start with - or /, end with / or . or .lock, or have .. or // or @{ in it."
     }
     return ""
+}
+
+/// What is uncommitted in short, from the three numbers `Script.scan` prints (folder.blood's
+/// `changes_note`): the lines added and removed ("+128 −14", a side with none left out), else,
+/// when files changed with no line of them, how many ("1 file"); "" when clean.
+public func changesNote(_ files: String, _ plus: String, _ minus: String) -> String {
+    let n = Int(files.trimmingCharacters(in: .whitespaces)) ?? 0, p = Int(plus.trimmingCharacters(in: .whitespaces)) ?? 0, m = Int(minus.trimmingCharacters(in: .whitespaces)) ?? 0
+    if n == 0 { return "" }
+    if p + m == 0 { return n == 1 ? "1 file" : "\(n) files" }
+    return m == 0 ? "+\(p)" : p == 0 ? "−\(m)" : "+\(p) −\(m)"
+}
+
+/// The branch and what is uncommitted (`changesNote`) in the folder `Script.scan` was run in,
+/// from its `branch` and `here` lines; "" for each it does not say.
+public func scanChanges(_ out: String) -> (branch: String, changes: String) {
+    var branch = "", changes = ""
+    for l in out.split(separator: "\n") {
+        let f = l.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+        if f.first == "branch", f.count > 1 { branch = f[1] }
+        if f.first == "here", f.count > 3 { changes = changesNote(f[1], f[2], f[3]) }
+    }
+    return (branch, changes)
+}
+
+/// What a screen reader hears for `changesNote`'s `note` (`changes_said`): "128 lines added, 14
+/// removed, uncommitted", "1 file uncommitted".
+public func changesSaid(_ note: String) -> String {
+    func lines(_ n: String) -> String { n == "1" ? "1 line" : "\(n) lines" }
+    var said: [String] = []
+    for w in note.split(separator: " ").map(String.init) {
+        if w.hasPrefix("+") { said.append("\(lines(String(w.dropFirst()))) added") }
+        if w.hasPrefix("−") { let n = String(w.dropFirst()); said.append(said.isEmpty ? "\(lines(n)) removed" : "\(n) removed") }
+    }
+    return said.isEmpty ? "\(note) uncommitted" : said.joined(separator: ", ") + ", uncommitted"
 }
