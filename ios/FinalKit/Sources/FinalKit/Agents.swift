@@ -32,11 +32,6 @@ public enum Agent: String, CaseIterable, Sendable {
         }
     }
 
-    /// Who turns this chat's speech into text (voice.blood's `Agent.ears`). Each provider has a
-    /// speech model, but none is offered under the sign-in its CLI keeps, and Final holds no key:
-    /// so every agent's chats are heard by Apple's recognizer on the device.
-    public var ears: String { "On this iPhone" }
-
     /// The SF Symbol name the Mac's `pixel_mark` draws as this agent's bitmap.
     public var symbol: String {
         switch self { case .claude: "asterisk"; case .codex: "curlybraces"; case .antigravity: "atom"; case .grok: "bolt" }

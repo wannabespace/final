@@ -274,9 +274,48 @@ int32_t final_window_typed(void) {
 static float g_strip = 44.0f, g_a0 = 0, g_a1 = 0, g_w = 0;
 static id g_monitor = nil;
 
+static NSWindow *g_win = nil;
+
+// The traffic lights on the strip's middle line: AppKit puts them on its own title bar's, a few
+// points higher, so their bar is made the strip's height and each is centred in it. AppKit lays
+// that bar out again as the window resizes, leaves full screen or changes key, so this runs then
+// too. In full screen the bar is AppKit's, and the lights stay where it puts them.
+static void place_lights(NSWindow *w) {
+    NSButton *close = [w standardWindowButton:NSWindowCloseButton];
+    NSView *bar = close.superview.superview;
+    if (!close || !bar || (w.styleMask & NSWindowStyleMaskFullScreen)) return;
+    CGFloat h = round(g_strip);
+    NSRect f = bar.frame;
+    if (f.size.height != h || f.origin.y != w.frame.size.height - h) {
+        f.size.height = h;
+        f.origin.y = w.frame.size.height - h;
+        bar.frame = f;
+    }
+    for (NSWindowButton k = NSWindowCloseButton; k <= NSWindowZoomButton; k++) {
+        NSButton *b = [w standardWindowButton:k];
+        if (!b) continue;
+        NSView *row = b.superview;
+        if (row.frame.size.height != h) row.frame = NSMakeRect(row.frame.origin.x, 0, row.frame.size.width, h);
+        CGFloat y = round((h - b.frame.size.height) / 2);
+        if (b.frame.origin.y != y) [b setFrameOrigin:NSMakePoint(b.frame.origin.x, y)];
+    }
+}
+
 // The strip's height, an x range in it that stays clickable, and how wide it is from the left.
 void final_window_chrome(float h, float a0, float a1, float w) {
+    bool moved = h != g_strip;
     g_strip = h; g_a0 = a0; g_a1 = a1; g_w = w;
+    if (moved && g_win) place_lights(g_win);
+}
+
+// Where the lights are, in the window's coordinates: a press there is theirs, not the strip's.
+static NSRect lights_rect(NSWindow *win) {
+    NSRect all = NSZeroRect;
+    for (NSWindowButton k = NSWindowCloseButton; k <= NSWindowZoomButton; k++) {
+        NSButton *b = [win standardWindowButton:k];
+        if (b && !b.hidden) all = NSUnionRect(all, [b convertRect:b.bounds toView:nil]);
+    }
+    return NSInsetRect(all, -4, -4);
 }
 
 static bool in_strip(NSWindow *win, NSEvent *e) {
@@ -285,7 +324,7 @@ static bool in_strip(NSWindow *win, NSEvent *e) {
     NSPoint p = e.locationInWindow;
     CGFloat top = content.bounds.size.height - p.y;
     if (top < 0 || top > g_strip) return false;
-    if ((win.styleMask & NSWindowStyleMaskFullScreen) == 0 && p.x < 76 && top < 36) return false;
+    if ((win.styleMask & NSWindowStyleMaskFullScreen) == 0 && NSPointInRect(p, lights_rect(win))) return false;
     if (p.x >= g_a0 && p.x <= g_a1) return false;
     if (p.x >= g_w) return false;
     return true;
@@ -310,6 +349,11 @@ int32_t final_window_setup(void) {
     if (!win) return 0;
     set_icon();
     [win setFrameAutosaveName:@"FinalMain"];
+    g_win = win;
+    place_lights(win);
+    for (NSNotificationName n in @[NSWindowDidResizeNotification, NSWindowDidEndLiveResizeNotification, NSWindowDidExitFullScreenNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeBackingPropertiesNotification]) {
+        [NSNotificationCenter.defaultCenter addObserverForName:n object:win queue:nil usingBlock:^(NSNotification *note) { place_lights(note.object); }];
+    }
     // Opened from a terminal, the window comes to the front, ready to type in.
     [NSApp activateIgnoringOtherApps:YES];
     [win makeKeyAndOrderFront:nil];

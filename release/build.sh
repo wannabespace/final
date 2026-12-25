@@ -81,8 +81,6 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<key>LSArchitecturePriority</key><array><string>arm64</string></array>
 	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 	<key>NSHighResolutionCapable</key><true/>
-	<key>NSMicrophoneUsageDescription</key><string>Final uses the microphone only while you dictate a message.</string>
-	<key>NSSpeechRecognitionUsageDescription</key><string>Final turns what you dictate into the text of your message.</string>
 </dict>
 </plist>
 EOF
@@ -90,9 +88,9 @@ plutil -lint -s "$app/Contents/Info.plist"
 
 echo "== signing (${identity:-ad hoc})"
 if [ -n "$identity" ]; then
-    codesign --force --options runtime --timestamp --entitlements release/Final.entitlements --sign "$identity" "$app"
+    codesign --force --options runtime --timestamp --sign "$identity" "$app"
 else
-    codesign --force --options runtime --entitlements release/Final.entitlements --sign - "$app"
+    codesign --force --options runtime --sign - "$app"
 fi
 codesign --verify --deep --strict "$app"
 
