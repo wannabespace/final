@@ -43,6 +43,13 @@ A folder on another machine opens like a local one: an SSH host, a Tailscale dev
 machine or a Boat sandbox. That machine runs its own Final server, which keeps its chats and goes on
 while no window is there; Final puts itself there (Linux on arm64 or x86_64, or another Mac) when needed.
 
+## In a terminal
+
+`final tui` opens the chats of the machine you are on in the terminal, the same ones the window and
+the phone show, live in all of them: type in one and watch the others. `final tui --new` starts a
+chat, `--chat <id>` opens one; on another machine, `ssh -t <machine> final tui`. Enter sends,
+Ctrl+C stops a turn, Ctrl+D leaves.
+
 ## Keyboard
 
 Enter sends, Shift-Enter breaks the line, Escape stops the turn. ⌘N new chat, ⌘B sidebar,

@@ -1,0 +1,192 @@
+namespace final
+
+// The terminal client's state beside its session, and what each key does to it, with no
+// terminal: what `tui.blood` runs and the tests drive.
+
+/// The client: its session, the draft, how far the transcript is scrolled up, what was sent here
+/// to recall, a note at the foot and until when, until when a second Ctrl+C leaves, how the link
+/// stands, when the turn was first seen working, the chat a turn's end was looked at for, and
+/// whether to leave. `folder`, `want` and `fresh` say which chat it opens: `--chat`'s, a new one.
+pub struct TermClient {
+    s: Session = Session {},
+    draft: edit.Editor = edit.Editor {},
+    up: u64 = 0,
+    lines: u64 = 0,
+    sent: Vec<str> = [],
+    recall: u64 = 0,
+    note: str = "",
+    note_until: i64 = 0,
+    armed_until: i64 = 0,
+    link: str = "Connecting…",
+    since: i64 = 0,
+    seen: str = "",
+    quit: bool = false,
+    folder: str = "",
+    want: str = "",
+    fresh: bool = false,
+    /// Why it cannot go on ("" while it can): a chat named that is not there.
+    fatal: str = "",
+    /// The rows a page scrolls.
+    page: u64 = 10,
+}
+
+/// How long a note stays at the foot, and how long a second Ctrl+C leaves.
+pub const NOTE_NS: i64 = 2000000000
+
+/// Says `text` at the foot for a moment.
+pub fn TermClient.say(mut c: TermClient, text: str, now: i64) {
+    c.note = text.clone()
+    c.note_until = now + NOTE_NS
+}
+
+/// The pane `screen` draws at `now`.
+pub fn TermClient.pane(c: TermClient, now: i64) -> TermPane {
+    let ch = c.s.shown()
+    let bot = if ch.parent.is_empty() { "" } else if c.s.index(ch.parent) is .Some(p) { c.s.chats[p].bot.clone() } else { "" }
+    TermPane { draft: c.draft.text.clone(), caret: c.draft.sel.caret, up: c.up, link: c.link.clone(), note: if now < c.note_until { c.note.clone() } else { "" }, unsent: c.s.unsent(c.s.open), since: c.since, now, held: c.s.held, bot }
+}
+
+/// Once the rows are whole, the chat it opens (`--chat`'s, a new one, or the folder's last);
+/// then, as each frame comes, when the shown turn began and whether its end was looked at
+/// (`focused`: the terminal has the focus), which the server hears as `read`.
+pub fn TermClient.tick(mut c: TermClient, now: i64, focused: bool) {
+    if c.s.whole && c.s.open.is_empty() && c.fatal.is_empty() {
+        let id = if c.fresh { "" } else if !c.want.is_empty() { c.want.clone() } else { tui_chat_in(c.s.chats, c.folder) }
+        if !c.want.is_empty() && c.s.index(c.want) is .None {
+            c.fatal = "there is no chat ${c.want}"
+            c.quit = true
+            return
+        }
+        if id.is_empty() { c.s.start("${now}-1", c.folder, new_pick(c.s.chats, c.s.models, c.s.listing)) } else { c.s.show(id) }
+    }
+    let ch = c.s.shown()
+    if ch.busy { if c.since == 0 { c.since = now } } else { c.since = 0 }
+    let key = "${ch.id}:${ch.meter.turns}:${ch.count()}"
+    if c.s.held && ch.unread && focused && c.seen != key {
+        c.seen = key
+        c.s.outbox.push("read\t${ch.id}\n")
+    }
+}
+
+/// The draft's text before the caret ends at a word's start: where Alt+Left lands.
+priv fn word_start(t: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && t.byte(i - 1) == ' ' { i -= 1 }
+    while i > 0 && t.byte(i - 1) != ' ' && t.byte(i - 1) != '\n' { i -= 1 }
+    t.floor_char_boundary(i)
+}
+
+priv fn word_end(t: str, at: u64) -> u64 {
+    let i = at
+    while i < t.len() && t.byte(i) == ' ' { i += 1 }
+    while i < t.len() && t.byte(i) != ' ' && t.byte(i) != '\n' { i += 1 }
+    i
+}
+
+priv fn next_char(t: str, at: u64) -> u64 {
+    if at >= t.len() { return t.len() }
+    let i = at + 1
+    while i < t.len() && !t.is_char_boundary(i) { i += 1 }
+    i
+}
+
+priv fn prev_char(t: str, at: u64) -> u64 { if at == 0 { 0 } else { t.floor_char_boundary(at - 1) } }
+
+priv fn line_start(t: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && t.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+priv fn line_end(t: str, at: u64) -> u64 {
+    let i = at
+    while i < t.len() && t.byte(i) != '\n' { i += 1 }
+    i
+}
+
+priv fn TermClient.caret_to(mut c: TermClient, at: u64) { c.draft.sel = ui.doc.Selection { anchor: at, caret: at } }
+
+/// Applies what a key does at `now`.
+pub fn TermClient.act(mut c: TermClient, a: TermAct, now: i64) {
+    let t = c.draft.text.clone()
+    let at = c.draft.sel.caret
+    let busy = c.s.shown().busy
+    match a {
+        TermAct.Nothing => {}
+        TermAct.Type { text } => {
+            c.draft.insert(text)
+            c.recall = 0
+        }
+        TermAct.Newline => c.draft.insert("\n"),
+        TermAct.Send => {
+            // A backslash before Enter makes a newline, as a shell's does.
+            if at > 0 && t.byte(at - 1) == '\\' {
+                c.draft.replace(at - 1, at, "\n")
+                return
+            }
+            let text = t.trim()
+            if text.is_empty() { return }
+            if !c.s.held { return c.say("The chat is still opening", now) }
+            c.s.send(t.trim_end())
+            c.sent.push(t.trim_end())
+            c.draft.set("")
+            c.recall = 0
+            c.up = 0
+        }
+        TermAct.Back => if at > 0 { c.draft.replace(prev_char(t, at), at, "") },
+        TermAct.Delete => if at < t.len() { c.draft.replace(at, next_char(t, at), "") },
+        TermAct.Left => c.caret_to(prev_char(t, at)),
+        TermAct.Right => c.caret_to(next_char(t, at)),
+        TermAct.WordLeft => c.caret_to(word_start(t, at)),
+        TermAct.WordRight => c.caret_to(word_end(t, at)),
+        TermAct.LineStart => c.caret_to(line_start(t, at)),
+        TermAct.LineEnd => c.caret_to(line_end(t, at)),
+        TermAct.KillWord => if at > 0 { c.draft.replace(word_start(t, at), at, "") },
+        TermAct.KillStart => c.draft.replace(line_start(t, at), at, ""),
+        TermAct.KillEnd => c.draft.replace(at, line_end(t, at), ""),
+        // In a draft of several lines Up and Down move between them; else they scroll, as the
+        // wheel does (the terminal sends it as arrows on the alternate screen).
+        TermAct.Up => if t.contains("\n") && line_start(t, at) > 0 {
+            let up_start = line_start(t, line_start(t, at) - 1)
+            c.caret_to(std.num.min(up_start + (at - line_start(t, at)), line_start(t, at) - 1))
+        } else { c.up += 2 },
+        TermAct.Down => if t.contains("\n") && line_end(t, at) < t.len() {
+            let next = line_end(t, at) + 1
+            c.caret_to(std.num.min(next + (at - line_start(t, at)), line_end(t, next)))
+        } else { c.up = if c.up > 2 { c.up - 2 } else { 0 } },
+        TermAct.PageUp => c.up += c.page,
+        TermAct.PageDown => c.up = if c.up > c.page { c.up - c.page } else { 0 },
+        TermAct.Top => c.up = c.lines,
+        TermAct.Bottom => c.up = 0,
+        TermAct.Interrupt => {
+            if busy {
+                if !c.s.shown().stopping { c.s.outbox.push("stop\t${c.s.open}\n") }
+                c.say("Stopping the turn", now)
+            } else if !t.is_empty() {
+                c.draft.set("")
+            } else if now < c.armed_until {
+                c.quit = true
+            } else {
+                c.armed_until = now + NOTE_NS
+                c.say("Ctrl+C again to leave", now)
+            }
+        }
+        TermAct.Leave => if t.is_empty() { c.quit = true } else if at < t.len() { c.draft.replace(at, next_char(t, at), "") },
+        TermAct.Escape => c.note_until = 0,
+        TermAct.Older => if c.recall < c.sent.len() {
+            c.recall += 1
+            c.draft.set(c.sent[c.sent.len() - c.recall])
+        },
+        TermAct.Newer => if c.recall > 0 {
+            c.recall -= 1
+            c.draft.set(if c.recall == 0 { "" } else { c.sent[c.sent.len() - c.recall] })
+        },
+        TermAct.Redraw => {}
+    }
+}
+
+/// Keeps the rows shown where they were as the transcript grows above a reader scrolled up.
+pub fn TermClient.follow(mut c: TermClient, lines: u64) {
+    if c.up > 0 && lines > c.lines { c.up += lines - c.lines }
+    c.lines = lines
+}

@@ -17,6 +17,8 @@ The first release of Final, a native Mac chat client for CLI coding agents.
 - A fresh start for a bot: a new agent session with an empty context, keeping its transcript,
   totals, board and notes, and a draft to send that points it at what came before.
 - A quote from the Changes diff names its file and lines, and takes the lines whole with their marks.
+- Final in a terminal: `final tui` opens this machine's chats in the terminal, live beside the
+  window and the phone (type in one, watch the others), on the Mac and on Linux, over ssh too.
 - `final help` says that `final chat --id` reaches any chat from any shell: a cron job or a hook
   can wake a bot.
 - An `ssh -i …` line typed in the machine list offers its `~/.ssh/config` block to copy; Final

@@ -1,0 +1,267 @@
+namespace final
+
+// `final tui`: Final in a terminal, one more window onto this machine's server, which it dials
+// as `final --attach` does and speaks the server's own lines to (`session.blood`). A window, not
+// a tool: it refuses in a chat's shell, and nothing it does reaches a model but what the person
+// sends.
+
+/// How `final tui` is called.
+pub const TUI_USAGE: str = "usage: final tui [<folder>] [--chat <chat> | --new]\n\nFinal in this terminal: the chats of this machine's server, the same ones the window and\nthe phone show, live in all of them. It opens the chat of <folder> (else the current\ndirectory) last active, or chat <chat> (an id as final window list prints), or a new chat\n(--new). Enter sends, Alt+Enter or Ctrl+J or a backslash before Enter makes a newline,\nCtrl+C stops a turn (twice when idle leaves), Ctrl+D leaves, Up and Down, Page Up and\nDown, Home and End scroll, Ctrl+P and Ctrl+N recall what was sent. On another machine:\nssh -t <machine> final tui. With stdin a pipe it sends that as a message to the chat and\nprints the reply, as final chat does. If a terminal is left in a strange state (after a\nkill -9), reset puts it right.\n"
+
+/// Why `final tui` does nothing in a chat's shell.
+pub const TUI_REFUSED: str = "final: tui is the person's window; it does not run in a chat of Final"
+
+/// What `final tui` was asked: the folder ("" the current directory), the chat, a new one.
+@derive(Eq, Show)
+priv struct TuiCall { dir: str = "", chat: str = "", fresh: bool = false, bad: bool = false, help: bool = false }
+
+pub fn tui_call(args: Vec<str>) -> TuiCall {
+    let c = TuiCall {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "-h" || a == "--help" || a == "help" { c.help = true }
+        else if a == "--chat" && i + 1 < args.len() {
+            c.chat = args[i + 1].clone()
+            i += 1
+        }
+        else if a == "--new" { c.fresh = true }
+        else if a.starts_with("-") || !c.dir.is_empty() { c.bad = true }
+        else { c.dir = a.clone() }
+        i += 1
+    }
+    if c.fresh && !c.chat.is_empty() { c.bad = true }
+    c
+}
+
+/// What `final tui` does where it is called: in a chat's shell nothing, with no terminal on stdin
+/// what `final chat` does, and with no terminal to draw on nothing either.
+@derive(Copy, Eq, Show)
+pub enum TuiPlace { Refused, Piped, NoTerminal, Draws }
+
+priv fn tui_place(in_chat: bool, stdin_tty: bool, stdout_tty: bool, term: str) -> TuiPlace {
+    if in_chat { return .Refused }
+    if !stdin_tty { return .Piped }
+    if !stdout_tty || term.is_empty() || term == "dumb" { return .NoTerminal }
+    .Draws
+}
+
+/// `final tui`.
+pub fn tui_main(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+    std.sys.Process.ignore_sigpipe()
+    let call = tui_call(args)
+    let place = tui_place(!(std.sys.Env.var("FINAL_CHAT") ?? "").is_empty(), std.sys.Stdio.is_tty(0), std.sys.Stdio.is_tty(1), std.sys.Env.var("TERM") ?? "")
+    // Refused first, its help too: nothing of it is an agent's.
+    if place == TuiPlace.Refused { return misuse(TUI_REFUSED) }
+    if call.help {
+        say(TUI_USAGE)
+        return 0
+    }
+    if call.bad { return misuse(TUI_USAGE) }
+    let dir = std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "/", call.dir))
+    let there = try { std.sys.Fs.stat(dir)?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+    if !there { return failed("there is no folder $dir") }
+    if place == TuiPlace.Piped { return tui_piped(dir, call) }
+    if place == TuiPlace.NoTerminal { return misuse("final: tui draws in a terminal; for a pipe or a script, final chat sends a message and final read prints a chat") }
+    tui_run(dir, call)
+}
+
+/// With stdin a pipe: its text is a message to the chat a terminal would open, sent as
+/// `final chat` sends one, the reply printed plain.
+priv fn tui_piped(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc } {
+    let id = call.chat.clone()
+    if id.is_empty() && !call.fresh {
+        let .Some(fd) = move connect_any() else { return failed("the server did not start") }
+        let raw = std.os.into_raw(move fd)
+        let s = Session {}
+        let inbox = std.bytes.Bytes.new()
+        let alive = send_line(raw, TUI_HELLO)
+        while alive && !s.whole {
+            if recv(raw, mut inbox) is .Gone { alive = false }
+            for line in take_lines(mut inbox) { s.receive(line, std.time.wall_ns()) }
+        }
+        close_fd(raw)
+        if !s.whole { return failed("the server went away") }
+        id = tui_chat_in(s.chats, dir)
+    }
+    let args: Vec<str> = ["--in", dir.clone()]
+    if !id.is_empty() {
+        args.push("--id")
+        args.push(id.clone())
+    }
+    chat_main(args)
+}
+
+/// One try at this machine's server, starting it once when none answers: the socket, not
+/// blocking, or -1.
+priv fn tui_dial(mut started: bool) -> i32 needs { std.sys.Host, std.os.Libc } {
+    let path = socket_path(std.sys.Env.var("HOME") ?? "")
+    let got: Option<std.os.Fd> = try { .Some(std.os.unix_connect(path)?) } catch { std.os.Errno { .. } => .None }
+    let .Some(fd) = move got else {
+        if !started {
+            start_server()
+            started = true
+        }
+        return -1
+    }
+    roomy(fd)
+    let ready = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
+    let raw = std.os.into_raw(move fd)
+    if !ready {
+        close_fd(raw)
+        return -1
+    }
+    raw
+}
+
+/// The terminal's style for a look: its own colours, so its theme decides.
+priv fn tui_style(i: TermInk) -> terminal.Style {
+    let plain = terminal.Style { fg: terminal.Color.Default, bg: terminal.Color.Default, attr: terminal.ATTR_NONE }
+    match i {
+        TermInk.Plain => plain,
+        TermInk.Bold => terminal.Style { attr: terminal.ATTR_BOLD, ..plain },
+        TermInk.Dim => terminal.Style { attr: terminal.ATTR_DIM, ..plain },
+        TermInk.Accent => terminal.Style { fg: terminal.Color.Ansi { idx: terminal.ANSI_CYAN }, ..plain },
+        TermInk.Good => terminal.Style { fg: terminal.Color.Ansi { idx: terminal.ANSI_GREEN }, ..plain },
+        TermInk.Bad => terminal.Style { fg: terminal.Color.Ansi { idx: terminal.ANSI_RED }, attr: terminal.ATTR_BOLD, ..plain },
+        TermInk.Warn => terminal.Style { fg: terminal.Color.Ansi { idx: terminal.ANSI_YELLOW }, ..plain },
+        TermInk.Picked => terminal.Style { attr: terminal.ATTR_REVERSE, ..plain },
+    }
+}
+
+/// Paints frame `f` on the screen's grid.
+priv fn tui_paint(mut u: terminal.Screen, f: TermFrame) {
+    terminal.clear(mut u.grid)
+    for r in 0..f.rows.len() {
+        if r >= u.rows.to_u64() { break }
+        let col: u64 = 0
+        for s in f.rows[r] { col = terminal.put_str(mut u.grid, col, r, s.text, tui_style(s.ink)) }
+    }
+    if f.caret is .Some((x, y)) { terminal.set_cursor(mut u.grid, x, y, true) } else { terminal.hide_cursor(mut u.grid) }
+}
+
+/// The terminal's look: sixteen colours, so no colour is guessed.
+priv fn tui_look() -> terminal.Look { terminal.Look { theme: ui.tokens.Theme.Dark, depth: terminal.ColorDepth.C16 } }
+
+/// Draws the client on the terminal until the person leaves; the terminal as it was after.
+priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+    let h = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: false })
+    if !h.is_tty() {
+        let code = h.status()
+        let _ = terminal.Host.close(move h)
+        return failed("could not take the terminal (error $code)")
+    }
+    let wake = terminal.WakeChannel.open()
+    let ws = h.size()
+    let u = terminal.Screen.new(tui_look(), ws.ws_col, ws.ws_row)
+    let c = TermClient { folder: dir.clone(), want: call.chat.clone(), fresh: call.fresh }
+    let fd: i32 = -1
+    let started = false
+    let joined = false
+    let next_dial: i64 = 0
+    let backoff: i64 = 200000000
+    let inbox = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let buf: [u8; 4096] = [0u8; 4096]
+    let last = TermFrame {}
+    let rev: u64 = 0
+    let gone = false
+    while !c.quit && !gone {
+        let now = std.time.wall_ns()
+        // The link: dialled again after it drops, 0.2 s doubling to 2 s.
+        if fd < 0 && now >= next_dial {
+            fd = tui_dial(mut started)
+            if fd < 0 {
+                next_dial = now + backoff
+                backoff = std.num.min(backoff * 2, 2000000000)
+            } else {
+                if joined { c.s.rejoin() }
+                joined = true
+                backoff = 200000000
+                inbox.clear()
+                out.clear()
+                out.push_str(TUI_HELLO)
+            }
+        }
+        if fd >= 0 {
+            for line in c.s.hand_over() { out.push_str(line) }
+            let lost = !flush(fd, mut out)
+            for _ in 0..64u64 {
+                match recv(fd, mut inbox) {
+                    .Moved => (),
+                    .Blocked => break,
+                    .Gone => { lost = true; break }
+                }
+            }
+            for line in take_lines(mut inbox) { c.s.receive(line, now) }
+            if lost {
+                close_fd(fd)
+                fd = -1
+                next_dial = now
+            }
+        }
+        c.link = if fd < 0 { if c.s.chats.is_empty() { "Connecting…" } else { "Reconnecting…" } } else if !c.s.whole { if c.s.chats.is_empty() { "Connecting…" } else { "Reconnecting…" } } else { "" }
+        c.tick(now, u.focused)
+        if c.quit { break }
+        let rows = u.rows.to_u64()
+        c.page = if rows > 8 { rows - 8 } else { 1 }
+        let ch = c.s.shown()
+        let f = screen(ch, c.pane(now), u.cols.to_u64(), rows)
+        c.follow(term_transcript(ch, c.pane(now), if u.cols > 2 { u.cols.to_u64() - 2 } else { 1 }).len())
+        if f != last || u.dirty {
+            tui_paint(mut u, f)
+            last = f
+            rev += 1
+        }
+        let n = u.present(rev)
+        if !h.show(mut u, n) { break }
+        // Woken by a key, a new size, the server, or a moment for the spinner and the notes.
+        let moving = ch.busy || now < c.note_until || now < c.armed_until
+        let wait: i64 = if moving { TERM_SPIN_NS } else if fd < 0 { std.num.max(next_dial - now, 10000000) } else { 1000000000 }
+        let ready = wake.wait_host(mut h, fd, wait)
+        if ready < 0 { break }
+        if (ready & terminal.WAIT_RESIZE) != 0 {
+            let s = h.size()
+            u.fit(s.ws_col, s.ws_row)
+        }
+        if (ready & terminal.WAIT_INPUT) != 0 {
+            let got = h.read(h.now() + 1000000, mut buf)
+            if got < 0 { gone = true }
+            if got > 0 {
+                u.keys_from_host(h)
+                let acts: Vec<TermAct> = []
+                // A lone line feed is Ctrl+J, which the decoder reads as Enter.
+                if got == 1 && buf[0] == 10u8 { acts.push(TermAct.Newline) } else { loop {
+                    let ev = u.read_event(buf[0..got.to_u64()])
+                    match ev {
+                        terminal.Event.None => break,
+                        terminal.Event.Key { code, mods, kind, .. } => if kind != terminal.KEY_RELEASE { acts.push(key_act(code, mods)) },
+                        terminal.Event.Paste { span } => {
+                            let bytes = u.rx.view_of()
+                            let from = span.off.to_u64()
+                            let to = std.num.min(from + span.len.to_u64(), bytes.len())
+                            let text = std.text.from_utf8_lossy(bytes[from..to]).replace("\r\n", "\n").replace("\r", "\n")
+                            acts.push(TermAct.Type { text })
+                        }
+                        _ => {}
+                    }
+                } }
+                for a in pasted(acts) {
+                    if a == TermAct.Redraw { u.dirty = true }
+                    c.act(a, std.time.wall_ns())
+                }
+            }
+        }
+    }
+    terminal.WakeChannel.close(move wake)
+    let _ = terminal.Host.close(move h)
+    if fd >= 0 {
+        for line in c.s.hand_over() { out.push_str(line) }
+        let _ = flush(fd, mut out)
+        close_fd(fd)
+    }
+    if !c.fatal.is_empty() { return failed(c.fatal) }
+    let ch = c.s.shown()
+    if ch.has_asked() || !ch.unstarted() { say("chat ${ch.id} · final tui --chat ${ch.id}\n") }
+    0
+}

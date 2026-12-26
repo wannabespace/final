@@ -1,0 +1,144 @@
+namespace final
+
+priv fn tui_client() -> TermClient {
+    let c = TermClient { folder: "/w/api" }
+    c.s.receive(list_line(tui_fixture(true)).trim_end(), 1)
+    c.s.receive("build\t7", 1)
+    c.s.show("c1")
+    let _ = c.s.hand_over()
+    c.s.receive("c1\topen\t\"\"", 2)
+    for r in tui_records(true) { c.s.receive("c1\t$r", 2) }
+    c.s.receive("c1\tshown\t\"\"", 2)
+    c
+}
+
+priv fn tui_typed(mut c: TermClient, text: str) { c.act(TermAct.Type { text: text.clone() }, 0) }
+
+test "Ctrl+C stops a turn, clears a draft, and leaves only when pressed again within two seconds" {
+    let c = tui_client()
+    tui_typed(mut c, "half a thought")
+    c.act(TermAct.Interrupt, 1)
+    assert c.draft.text == "" && !c.quit
+    c.act(TermAct.Interrupt, 2)
+    assert !c.quit && c.pane(3).note == "Ctrl+C again to leave"
+    c.act(TermAct.Interrupt, 2 + NOTE_NS + 1)
+    assert !c.quit
+    c.act(TermAct.Interrupt, 2 + NOTE_NS + 2)
+    assert c.quit
+    let w = tui_client()
+    w.s.receive("c1\t${record("user", "go on")}", 3)
+    assert w.s.shown().busy
+    w.act(TermAct.Interrupt, 4)
+    assert w.s.hand_over() == ["stop\tc1\n"] && !w.quit
+}
+
+test "Ctrl+D leaves on an empty draft and deletes forward in one" {
+    let c = tui_client()
+    tui_typed(mut c, "ab")
+    c.act(TermAct.Left, 0)
+    c.act(TermAct.Leave, 0)
+    assert c.draft.text == "a" && !c.quit
+    c.draft.set("")
+    c.act(TermAct.Leave, 0)
+    assert c.quit
+}
+
+test "Enter sends and clears; a backslash before it, Alt+Enter and Ctrl+J make a newline" {
+    let c = tui_client()
+    tui_typed(mut c, "one\\")
+    c.act(TermAct.Send, 0)
+    assert c.draft.text == "one\n"
+    tui_typed(mut c, "two")
+    c.act(TermAct.Newline, 0)
+    tui_typed(mut c, "three")
+    c.act(TermAct.Send, 0)
+    assert c.draft.text == ""
+    let lines = c.s.hand_over()
+    assert lines.len() == 1 && decode_all(fields(lines[0].trim_end(), 4)[3])[0] == "one\ntwo\nthree"
+    // Nothing but spaces sends nothing.
+    tui_typed(mut c, "   ")
+    c.act(TermAct.Send, 0)
+    assert c.s.hand_over().is_empty()
+}
+
+test "a message waits while the chat is still opening, and Ctrl+P and Ctrl+N recall what was sent" {
+    let c = TermClient {}
+    c.s.receive(list_line(tui_fixture(true)).trim_end(), 1)
+    c.s.receive("build\t7", 1)
+    c.s.show("c1")
+    tui_typed(mut c, "early")
+    c.act(TermAct.Send, 5)
+    assert c.draft.text == "early" && c.pane(6).note == "The chat is still opening"
+    let r = tui_client()
+    tui_typed(mut r, "first")
+    r.act(TermAct.Send, 0)
+    tui_typed(mut r, "second")
+    r.act(TermAct.Send, 0)
+    r.act(TermAct.Older, 0)
+    assert r.draft.text == "second"
+    r.act(TermAct.Older, 0)
+    assert r.draft.text == "first"
+    r.act(TermAct.Newer, 0)
+    r.act(TermAct.Newer, 0)
+    assert r.draft.text == ""
+}
+
+test "the line keys move and cut as a shell's do" {
+    let c = tui_client()
+    tui_typed(mut c, "make the redirect")
+    c.act(TermAct.KillWord, 0)
+    assert c.draft.text == "make the "
+    c.act(TermAct.LineStart, 0)
+    c.act(TermAct.KillEnd, 0)
+    assert c.draft.text == ""
+    tui_typed(mut c, "a b")
+    c.act(TermAct.WordLeft, 0)
+    assert c.draft.sel.caret == 2
+    c.act(TermAct.KillStart, 0)
+    assert c.draft.text == "b"
+    tui_typed(mut c, "修")
+    c.act(TermAct.Back, 0)
+    assert c.draft.text == "b"
+}
+
+test "Up and Down scroll a one-line draft's transcript, and a reader scrolled up stays as it grows" {
+    let c = tui_client()
+    c.act(TermAct.Up, 0)
+    assert c.up == 2
+    c.act(TermAct.PageUp, 0)
+    assert c.up == 2 + c.page
+    c.act(TermAct.Bottom, 0)
+    assert c.up == 0
+    c.follow(30)
+    c.act(TermAct.Up, 0)
+    c.follow(34)
+    assert c.up == 6
+    c.act(TermAct.Down, 0)
+    assert c.up == 4
+}
+
+test "the chat it opens: --chat's, a new one, the folder's; and a turn's end looked at is read once" {
+    let missing = TermClient { folder: "/w/api", want: "nope" }
+    missing.s.receive("build\t7", 1)
+    missing.tick(10, true)
+    assert missing.quit && missing.fatal == "there is no chat nope"
+    let fresh = TermClient { folder: "/w/api", fresh: true }
+    fresh.s.receive(list_line(tui_fixture(true)).trim_end(), 1)
+    fresh.s.receive("build\t7", 1)
+    fresh.tick(10, true)
+    assert fresh.s.open == "10-1" && fresh.s.held
+    let last = TermClient { folder: "/w/api" }
+    last.s.receive(list_line(tui_fixture(true)).trim_end(), 1)
+    last.s.receive("build\t7", 1)
+    last.tick(10, true)
+    assert last.s.open == "c1"
+    assert last.s.hand_over() == ["open\tc1\n"]
+    let c = tui_client()
+    c.s.chats[0].unread = true
+    c.tick(10, false)
+    assert c.s.hand_over().is_empty()
+    c.tick(11, true)
+    assert c.s.hand_over() == ["read\tc1\n"]
+    c.tick(12, true)
+    assert c.s.hand_over().is_empty()
+}

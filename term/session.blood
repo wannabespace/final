@@ -1,0 +1,223 @@
+namespace final
+
+// The terminal client's hold on its server (`final tui`): the server's own lines, read as the
+// Mac window and the phone read them (FinalKit's `Project` is the twin), with nothing added.
+
+/// What the terminal knows of its machine's chats: every chat as its row, the one shown whole
+/// once its log is in, the models, and the lines still to send.
+pub struct Session {
+    chats: Vec<Chat> = [],
+    models: Vec<Model> = [],
+    listing: Vec<AgentState> = [],
+    /// Lines for the server, in order.
+    outbox: Vec<str> = [],
+    /// Messages handed over whose echo has not come (`App.settle`'s rule).
+    unsure: Vec<Unsure> = [],
+    /// The server answered `build` after its rows: they are whole.
+    whole: bool = false,
+    build: u64 = 0,
+    /// The chat shown ("" none yet), and whether its log is in (`open` .. `shown`).
+    open: str = "",
+    held: bool = false,
+    /// The shown chat as it was before its log came again (a new connection): drawn till it is in.
+    stale: Option<Chat> = .None,
+}
+
+/// What a terminal says first on each connection: rows for every chat of the machine (as a
+/// tie), a long chat opened on its last turns, and a build no server replaces itself for.
+pub const TUI_HELLO: str = "lazy\npages\nhello\t*\nbuild\t0\n"
+
+/// The chat named `id`.
+pub fn Session.index(s: Session, id: str) -> Option<u64> { s.chats.find_index(|c| c.id == id) }
+
+/// The chat shown, as it should be drawn: its own once its log is in, else as it was last whole,
+/// else its row.
+pub fn Session.shown(s: Session) -> Chat {
+    if !s.held { if s.stale is .Some(c) { return c.clone() } }
+    let i = s.index(s.open) ?? return Chat.new(s.open, "")
+    s.chats[i].clone()
+}
+
+/// Shows chat `id`: its log is asked for (and the one shown before let go). A chat the server
+/// does not have yet (a new one) is held at once.
+pub fn Session.show(mut s: Session, id: str) {
+    if !s.open.is_empty() && s.open != id { s.outbox.push("close\t${s.open}\n") }
+    s.open = id.clone()
+    s.stale = .None
+    s.held = false
+    if s.index(id) is .Some(_) { s.outbox.push("open\t$id\n") } else { s.held = true }
+}
+
+/// A new chat in `cwd` on model `pick`, kept here until its first message makes it the server's.
+pub fn Session.start(mut s: Session, id: str, cwd: str, pick: str) {
+    s.show(id)
+    let c = Chat.new(id, cwd)
+    c.pick = pick.clone()
+    s.chats.push(move c)
+}
+
+/// Sends `text` to the shown chat: a new one is given its model first. It shows at once as
+/// unsure, until its echo.
+pub fn Session.send(mut s: Session, text: str) {
+    let i = s.index(s.open) ?? return
+    let ch = s.chats[i]
+    if ch.unstarted() && !ch.pick.is_empty() { s.outbox.push("${records("pick\t${ch.id}\t${ch.cwd}", [ch.pick.clone()])}\n") }
+    s.outbox.push("${records("send\t${ch.id}\t${ch.cwd}", [text.clone()])}\n")
+}
+
+/// The outbox's lines to write: the messages among them wait for their echo.
+pub fn Session.hand_over(mut s: Session) -> Vec<str> {
+    let out = std.mem.take(mut s.outbox)
+    for line in out {
+        if !line.starts_with("send\t") { continue }
+        let id = fields(line, 3)[1].clone()
+        let had = s.unsure.count(|u| u.chat == id)
+        if s.index(id) is .Some(i) { had += s.chats[i].said() }
+        s.unsure.push(Unsure { chat: id, line: line.clone(), had })
+    }
+    out
+}
+
+/// The texts sent to chat `id` whose echo has not come, oldest first.
+pub fn Session.unsent(s: Session, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for u in s.unsure {
+        if u.chat != id { continue }
+        let parts = decode_all(fields(u.line.trim_end(), 4)[3])
+        if !parts.is_empty() { out.push(parts[0].clone()) }
+    }
+    out
+}
+
+/// A new connection: the server will send every row again and the shown chat's log once it is
+/// asked again, which goes first; what was not sent stays.
+pub fn Session.rejoin(mut s: Session) {
+    s.whole = false
+    if s.held && s.index(s.open) is .Some(i) {
+        if !s.chats[i].unstarted() || s.chats[i].has_asked() { s.stale = .Some(s.chats[i].clone()) }
+    }
+    let first: Vec<str> = []
+    if s.index(s.open) is .Some(i) {
+        if !s.chats[i].unstarted() || s.chats[i].has_asked() {
+            s.held = false
+            first.push("open\t${s.open}\n")
+        }
+    }
+    for line in s.outbox { if !line.starts_with("open\t") && !line.starts_with("close\t") { first.push(line.clone()) } }
+    s.outbox = first
+}
+
+/// The server's rows are whole (its answer to `build`): a message it shows no sign of getting
+/// goes again, ahead of what was not sent yet.
+pub fn Session.settle(mut s: Session) {
+    s.whole = true
+    let again: Vec<str> = []
+    for u in s.unsure {
+        let said = if s.index(u.chat) is .Some(i) { s.chats[i].said() } else { 0 }
+        if said <= u.had { again.push(u.line.clone()) }
+    }
+    s.unsure.clear()
+    for line in s.outbox { again.push(line.clone()) }
+    s.outbox = again
+}
+
+/// Applies one line from the server at wall time `now`.
+pub fn Session.receive(mut s: Session, line: str, now: i64) {
+    if line.starts_with("build\t") {
+        s.build = line[6..line.len()].parse_u64() ?? 0
+        s.settle()
+        return
+    }
+    let f = fields(line, 2)
+    if f.len() < 2 { return }
+    if f[0] == "models" {
+        let parts = decode_all(f[1])
+        let list = read_models(parts)
+        if !list.is_empty() { s.models = list }
+        s.listing = read_listing(parts)
+        return
+    }
+    if f[0] == "brief" || f[0] == "store" || f[0] == "found" || f[0] == "drive" || f[0] == "window" || f[0] == "windows" || f[0] == "drove" { return }
+    let (id, rec) = (f[0].clone(), f[1].clone())
+    // A message's echo: the oldest handed over for its chat got there.
+    if s.whole && (rec.starts_with("user\t") || rec.starts_with("queued\t")) {
+        if s.unsure.find_index(|u| u.chat == id) is .Some(k) { let _ = s.unsure.try_remove(k) }
+    }
+    let i = s.index(id) ?? {
+        let c = Chat.new(id, "")
+        c.apply_record(rec)
+        s.chats.push(move c)
+        return
+    }
+    let opening = id == s.open && !s.held
+    if rec.starts_with("open\t") {
+        s.chats[i] = s.chats[i].restart()
+        s.chats[i].whole = false
+    } else if rec.starts_with("earlier\t") {
+        let p = decode_all(rec[8..rec.len()])
+        s.chats[i].earlier = if p.is_empty() { 0 } else { p[0].parse_u64() ?? 0 }
+    } else if rec.starts_with("list\t") && (opening || s.chats[i].whole) {
+        // The row of a chat whose log is held or coming keeps its transcript.
+        let items = std.mem.take(mut s.chats[i].items)
+        let queue = std.mem.take(mut s.chats[i].queue)
+        let earlier = s.chats[i].earlier
+        let was = s.chats[i].whole
+        s.chats[i].apply_record(rec)
+        s.chats[i].items = items
+        s.chats[i].queue = queue
+        s.chats[i].earlier = earlier
+        s.chats[i].whole = was
+    } else if rec.starts_with("shown\t") {
+        s.chats[i].whole = true
+        if id == s.open {
+            s.held = true
+            s.stale = .None
+        }
+    } else if rec.starts_with("page\t") || rec.starts_with("before\t") || rec.starts_with("paged\t") || rec.starts_with("title\t") {
+        // Earlier turns are asked for only by a list that pages (later); a title the window names itself.
+    } else {
+        s.chats[i].apply_record(rec)
+        s.chats[i].stamp(now)
+    }
+}
+
+/// The chat a terminal opens on in `folder` with none named: the one of the folder (or its
+/// worktrees) last active, not put away and not started by another chat; "" for a new one.
+pub fn tui_chat_in(chats: Vec<Chat>, folder: str) -> str {
+    let best = ""
+    let at: i64 = 0
+    for c in chats {
+        if !belongs(c.cwd, folder) || c.archived || !c.parent.is_empty() || !c.has_asked() { continue }
+        if best.is_empty() || c.active > at {
+            best = c.id.clone()
+            at = c.active
+        }
+    }
+    best
+}
+
+/// The model a new chat starts on: the one this machine's chat last active ran on while its agent
+/// can run here, else the first model of the first agent listed, else the agent's default ("").
+pub fn new_pick(chats: Vec<Chat>, models: Vec<Model>, listing: Vec<AgentState>) -> str {
+    let latest: Option<u64> = .None
+    for i in 0..chats.len() {
+        if chats[i].unstarted() && !chats[i].has_asked() { continue }
+        let newer = if latest is .Some(k) { chats[i].active > chats[k].active } else { true }
+        if newer { latest = .Some(i) }
+    }
+    if latest is .Some(k) {
+        let p = chats[k].pick.clone()
+        if listed_as(listing, agent_of(p)) == AgentState.Listed { return p }
+    }
+    for a in AGENTS {
+        if listed_as(listing, a) != AgentState.Listed { continue }
+        if models.find(|m| agent_of(m.series) == a && !m.older) is .Some(m) { return m.series.clone() }
+    }
+    ""
+}
+
+/// How agent `a`'s list stands in `listing` (in `AGENTS`' order); listed when it is not said.
+priv fn listed_as(listing: Vec<AgentState>, a: Agent) -> AgentState {
+    for k in 0..AGENTS.len() { if AGENTS[k] == a { return listing.get_cloned(k) ?? AgentState.Listed } }
+    AgentState.Listed
+}

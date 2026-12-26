@@ -1,0 +1,325 @@
+namespace final
+
+// What the terminal client shows, as one pure function of its size, the chat and the client's
+// own state (`screen`): rows of styled text, which `tui.blood` paints and the tests read.
+
+/// How a run of text looks: the terminal's own sixteen colours and marks, so its theme decides.
+@derive(Copy, Eq, Show)
+pub enum TermInk { Plain, Bold, Dim, Accent, Good, Bad, Warn, Picked }
+
+/// A run of text in one look.
+@derive(Eq, Show)
+pub struct TermSpan { text: str, ink: TermInk = TermInk.Plain }
+
+/// One frame: its rows, top to bottom, each its spans, where the caret is (column, row), and how
+/// far up the transcript is scrolled, as far as it goes.
+@derive(Eq, Show)
+pub struct TermFrame { rows: Vec<Vec<TermSpan>> = [], caret: Option<(u64, u64)> = .None, up: u64 = 0 }
+
+/// What the client holds beside the chat: the draft and its caret, the rows scrolled up from the
+/// transcript's end (0 follows it), how the link stands ("" live, else what the title says), a
+/// line for a moment at the foot, the messages sent and not echoed, when the turn was first seen
+/// working (wall ns, 0 none), now, whether the chat's log is in, and the bot whose agent it is.
+@derive(Eq, Show)
+pub struct TermPane {
+    draft: str = "",
+    caret: u64 = 0,
+    up: u64 = 0,
+    link: str = "",
+    note: str = "",
+    unsent: Vec<str> = [],
+    since: i64 = 0,
+    now: i64 = 0,
+    held: bool = true,
+    bot: str = "",
+}
+
+/// The fewest columns and rows the client draws in.
+pub const TUI_MIN_COLS: u64 = 20
+pub const TUI_MIN_ROWS: u64 = 6
+
+/// The most rows the draft takes; it scrolls inside them.
+pub const DRAFT_ROWS: u64 = 8
+
+/// The cells `s` takes.
+pub fn term_cells(s: str) -> u64 { ui.tokens.str_width_with(s, ui.tokens.WidthMethod.Unicode) }
+
+/// One line of the server's text made safe to draw: tabs as spaces, control bytes out.
+pub fn clean_line(s: str) -> str { terminal.sanitize(s.replace("\t", "    ").replace("\r", "")) }
+
+/// `text` wrapped to `w` cells, a line a row (a blank line kept), each made safe to draw.
+pub fn wrap(text: str, w: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for para in text.split("\n") {
+        let line = clean_line(para)
+        if line.is_empty() || w == 0 {
+            out.push(line)
+            continue
+        }
+        let at: u64 = 0
+        while at <= line.len() {
+            let l = ui.tokens.next_wrapped_line(line, w, mut at)
+            out.push(line[l.start..l.end].clone())
+        }
+    }
+    out
+}
+
+priv fn span(text: str, ink: TermInk) -> TermSpan { TermSpan { text: text.clone(), ink } }
+
+/// `text` wrapped to `w` with `lead` before its first row and as many spaces before the rest.
+priv fn led(mut out: Vec<Vec<TermSpan>>, lead: str, text: str, w: u64, ink: TermInk, lead_ink: TermInk) {
+    let indent = term_cells(lead)
+    let rest = " ".repeat(indent)
+    let rows = wrap(text, if w > indent { w - indent } else { 1 })
+    for k in 0..rows.len() { out.push([span(if k == 0 { lead } else { rest }, lead_ink), span(rows[k], ink)]) }
+}
+
+/// The last part of a path.
+pub fn base_name(path: str) -> str {
+    let parts = path.split("/").filter(|p| !p.is_empty())
+    if parts.is_empty() { "/" } else { parts[parts.len() - 1].clone() }
+}
+
+/// A tool call's row: its command (or what it does, before the command is written) and how it
+/// went: running, failed, its exit code and its output's lines.
+priv fn tool_row(it: Item, w: u64) -> Vec<TermSpan> {
+    let lines = it.detail.trim().lines()
+    let cmd = if lines.is_empty() { if it.text.is_empty() { "…" } else { it.text.clone() } } else { "${lines[0]}${if lines.len() > 1 { " …" } else { "" }}" }
+    let meta: Vec<TermSpan> = []
+    if !it.done { meta.push(span("running", TermInk.Dim)) } else {
+        if it.failed { meta.push(span("failed", TermInk.Bad)) } else if it.exit != 0 { meta.push(span("exit ${it.exit}", TermInk.Bad)) }
+        let n = it.output.trim_end().lines().len()
+        let said = if it.output.trim().is_empty() { "no output" } else if n == 1 { "1 line" } else { "$n lines" }
+        if !meta.is_empty() { meta.push(span(" · ", TermInk.Dim)) }
+        meta.push(span(said, TermInk.Dim))
+    }
+    let right = meta.fold(0u64, |a, m| a + term_cells(m.text))
+    let room = if w > right + 4 { w - right - 4 } else { 1 }
+    let row: Vec<TermSpan> = [span("$ ", TermInk.Accent), span(ui.tokens.fit(clean_line(cmd), room, ui.tokens.Cut.Right), TermInk.Plain)]
+    let used = 2 + term_cells(row[1].text)
+    row.push(span(" ".repeat(if w > used + right { w - used - right } else { 1 }), TermInk.Plain))
+    for m in move meta { row.push(move m) }
+    row
+}
+
+/// The transcript of `ch` as rows `w` cells wide: messages, replies, tool calls, thoughts,
+/// notices, errors and wakes, then what is queued and not echoed, then the meter once it is idle.
+pub fn term_transcript(ch: Chat, p: TermPane, w: u64) -> Vec<Vec<TermSpan>> {
+    let out: Vec<Vec<TermSpan>> = []
+    let prev = Kind.Notice
+    for k in 0..ch.items.len() {
+        let it = ch.items[k]
+        let turn = it.kind == Kind.User || it.kind == Kind.Wake
+        if k > 0 && (turn || (it.kind == Kind.Assistant && prev != Kind.Assistant) || (it.kind != Kind.Assistant && prev == Kind.Assistant)) { out.push([]) }
+        prev = it.kind
+        match it.kind {
+            Kind.User => {
+                led(mut out, "> ", as_read(it.text).trim(), w, TermInk.Bold, TermInk.Accent)
+                for img in it.images { out.push([span("  [image] ${base_name(img)}", TermInk.Dim)]) }
+            }
+            Kind.Assistant => for row in wrap(it.text.trim(), w) { out.push([span(row, TermInk.Plain)]) },
+            Kind.Thinking => {
+                let first = it.text.trim().lines().find(|l| !l.trim().is_empty()) ?? ""
+                let said = if first.is_empty() { "Thinking…" } else { first.trim() }
+                out.push([span(ui.tokens.fit("∴ ${clean_line(said)}", w, ui.tokens.Cut.Right), TermInk.Dim)])
+            }
+            Kind.Tool => out.push(tool_row(it, w)),
+            Kind.Notice => for row in wrap(it.text, w) { out.push([span(row, TermInk.Dim)]) },
+            Kind.Error => {
+                for row in wrap(it.text, w) { out.push([span(row, TermInk.Bad)]) }
+                if !it.detail.trim().is_empty() { for row in wrap(it.detail.trim(), w) { out.push([span(row, TermInk.Dim)]) } }
+            }
+            Kind.Wake => led(mut out, "↻ ", it.text.trim(), w, TermInk.Dim, TermInk.Dim),
+        }
+    }
+    for q in ch.queue {
+        out.push([])
+        led(mut out, "> ", "${as_read(q.text).trim()} (queued)", w, TermInk.Dim, TermInk.Dim)
+    }
+    for t in p.unsent {
+        out.push([])
+        led(mut out, "> ", t.trim(), w, TermInk.Dim, TermInk.Dim)
+    }
+    let meter = ch.meter.line()
+    if !ch.busy && !meter.is_empty() && !ch.items.is_empty() {
+        out.push([])
+        out.push([span(ui.tokens.fit(meter, w, ui.tokens.Cut.Right), TermInk.Dim)])
+    }
+    out
+}
+
+/// What the chat is doing or how it stands, as the title row ends with it.
+pub fn term_state(ch: Chat, p: TermPane) -> TermSpan {
+    if !p.link.is_empty() { return span(p.link, TermInk.Warn) }
+    if ch.stopping { return span("stopping", TermInk.Warn) }
+    if ch.busy { return span("working", TermInk.Warn) }
+    if !ch.question().is_empty() { return span("needs you", TermInk.Accent) }
+    let st = kid_state(ch)
+    span(st, if st == "failed" { TermInk.Bad } else { TermInk.Dim })
+}
+
+/// The title row: the chat's bot when it is one of its agents, its title, where it works, its
+/// model and its state. Too narrow, the model goes first, then where, then the title is cut in
+/// its middle; the state never.
+pub fn title_row(ch: Chat, p: TermPane, cols: u64) -> Vec<TermSpan> {
+    let state = term_state(ch, p)
+    let where = clean_line(if !ch.branch().is_empty() { ch.branch() } else if ch.cwd.is_empty() { "" } else { base_name(ch.cwd) })
+    let model = model_label(if ch.pick.is_empty() { ch.model.clone() } else { ch.pick.clone() })
+    let lead = if p.bot.is_empty() { "" } else { "‹ ${clean_line(p.bot)} · " }
+    let title = clean_line(ch.title())
+    let room = if cols > term_cells(state.text) + 3 { cols - term_cells(state.text) - 3 } else { 0 }
+    // No chat yet (its row still coming): no place, so no model either.
+    let tries: Vec<str> = if where.is_empty() { [""] } else { ["$where · $model", where.clone(), ""] }
+    let side = ""
+    for t in tries {
+        side = t.clone()
+        if term_cells(lead) + term_cells(title) + term_cells(side) + 3 <= room || t.is_empty() { break }
+    }
+    let gap: u64 = if side.is_empty() { 0 } else { 3 }
+    let left_room = if room > term_cells(lead) + term_cells(side) + gap { room - term_cells(lead) - term_cells(side) - gap } else { 0 }
+    let shown = ui.tokens.fit(title, left_room, ui.tokens.Cut.Middle)
+    let used = 1 + term_cells(lead) + term_cells(shown) + gap + term_cells(side)
+    let fill = if cols > used + term_cells(state.text) + 1 { cols - used - term_cells(state.text) - 1 } else { 1 }
+    let row: Vec<TermSpan> = [span(" ", TermInk.Plain)]
+    if !lead.is_empty() { row.push(span(lead, TermInk.Dim)) }
+    row.push(span(shown, TermInk.Bold))
+    if !side.is_empty() {
+        row.push(span("   ", TermInk.Plain))
+        row.push(span(side, TermInk.Dim))
+    }
+    row.push(span(" ".repeat(fill), TermInk.Plain))
+    row.push(move state)
+    row
+}
+
+/// The working line's spinner, a frame each `TERM_SPIN_NS`.
+priv const TERM_SPIN: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+pub const TERM_SPIN_NS: i64 = 80000000
+
+/// What the running turn does now, in a few words.
+pub fn activity(ch: Chat) -> str {
+    if ch.stopping { return "Stopping" }
+    let n = ch.items.len()
+    if n > 0 {
+        let it = ch.items[n - 1]
+        if it.kind == Kind.Tool && !it.done { return if it.text.is_empty() { "Running a command" } else { it.text.clone() } }
+        if it.kind == Kind.Assistant && !it.done { return "Writing" }
+        if it.kind == Kind.Thinking && !it.done { return "Thinking" }
+    }
+    if ch.waiting { "Waiting for the agent" } else { "Working" }
+}
+
+/// The working line, while a turn runs: the spinner, what it does and for how long.
+priv fn working_row(ch: Chat, p: TermPane, cols: u64) -> Vec<TermSpan> {
+    let frame = if p.now > 0 { ((p.now / TERM_SPIN_NS) % 10).to_u64() } else { 0 }
+    let took = if p.since > 0 && p.now > p.since { " · ${duration(((p.now - p.since) / 1000000).to_u64())}" } else { "" }
+    let what = ui.tokens.fit(clean_line(activity(ch)), if cols > 16 { cols - 16 } else { 1 }, ui.tokens.Cut.Right)
+    [span(" ", TermInk.Plain), span(TERM_SPIN[frame], TermInk.Warn), span(" $what$took", TermInk.Dim)]
+}
+
+/// The draft's rows at `w` cells, each with where it starts, and the row and column of `caret`.
+pub fn draft_rows(draft: str, caret: u64, w: u64) -> (Vec<(u64, str)>, u64, u64) {
+    let rows: Vec<(u64, str)> = []
+    let at: u64 = 0
+    while at <= draft.len() {
+        let l = ui.tokens.next_wrapped_line(draft, std.num.max(w, 1), mut at)
+        rows.push((l.start, draft[l.start..l.end].clone()))
+    }
+    let row: u64 = 0
+    for k in 0..rows.len() { if rows[k].0 <= caret { row = k } }
+    let from = rows[row].0
+    let col = term_cells(draft[from..std.num.min(std.num.max(caret, from), from + rows[row].1.len())])
+    (rows, row, col)
+}
+
+/// The foot row: what the keys do now, and a note for a moment.
+priv fn foot_row(ch: Chat, p: TermPane, cols: u64) -> Vec<TermSpan> {
+    let keys: Vec<str> = if ch.busy { ["Enter queues", "Ctrl+C stops", "Ctrl+D leaves"] } else { ["Enter sends", "Alt+Enter newline", "Ctrl+D leaves"] }
+    let note = ui.tokens.fit(clean_line(p.note), if cols > 2 { cols - 2 } else { 0 }, ui.tokens.Cut.Right)
+    let room = if cols > term_cells(note) + 3 { cols - term_cells(note) - 3 } else { 0 }
+    // As many whole hints as fit, the first first; the first alone is cut.
+    let left = ""
+    for k in keys {
+        let more = if left.is_empty() { k.clone() } else { "$left · $k" }
+        if term_cells(more) > room { break }
+        left = more
+    }
+    if left.is_empty() { left = ui.tokens.fit(keys[0], room, ui.tokens.Cut.Right) }
+    let fill = if cols > 1 + term_cells(left) + term_cells(note) + 1 { cols - 2 - term_cells(left) - term_cells(note) } else { 1 }
+    [span(" ", TermInk.Plain), span(left, TermInk.Dim), span(" ".repeat(fill), TermInk.Plain), span(note, TermInk.Warn)]
+}
+
+/// The whole screen of chat `ch` at `cols` by `rows`, top to bottom: the title row, the
+/// transcript (followed on its end unless scrolled up), the working line while a turn runs, a
+/// rule, the draft and the foot row.
+pub fn screen(ch: Chat, p: TermPane, cols: u64, rows: u64) -> TermFrame {
+    if cols < TUI_MIN_COLS || rows < TUI_MIN_ROWS {
+        let f = TermFrame { rows: [[span(ui.tokens.fit("Terminal too small", cols, ui.tokens.Cut.Right), TermInk.Warn)]] }
+        if f.rows.len() < rows {
+            f.rows.reserve(rows - f.rows.len())
+            while f.rows.len() < rows { f.rows.push([]) }
+        }
+        return f
+    }
+    let w = cols - 2
+    let (drafted, crow, ccol) = draft_rows(p.draft, p.caret, cols - 3)
+    let working: u64 = if ch.busy { 1 } else { 0 }
+    let fixed = 3 + working
+    let shown_draft = std.num.min(std.num.min(drafted.len(), DRAFT_ROWS), rows - fixed - 1)
+    let body = rows - fixed - shown_draft
+    let lines: Vec<Vec<TermSpan>> = if !p.held && ch.items.is_empty() { [[span("Opening the chat…", TermInk.Dim)]] } else { term_transcript(ch, p, w) }
+    let most = if lines.len() > body { lines.len() - body } else { 0 }
+    let up = std.num.min(p.up, most)
+    let start = most - up
+    let f = TermFrame { up }
+    f.rows.push(title_row(ch, p, cols))
+    for k in 0..body {
+        let row: Vec<TermSpan> = [span(" ", TermInk.Plain)]
+        if start + k < lines.len() { for s in lines[start + k] { row.push(s.clone()) } }
+        f.rows.push(row)
+    }
+    if up > 0 {
+        let more = "↓ $up more · End "
+        f.rows[body] = [span(" ".repeat(if cols > term_cells(more) { cols - term_cells(more) } else { 0 }), TermInk.Plain), span(more, TermInk.Accent)]
+    }
+    if ch.busy { f.rows.push(working_row(ch, p, cols)) }
+    f.rows.push([span("─".repeat(cols), TermInk.Dim)])
+    let first = if crow >= shown_draft { crow + 1 - shown_draft } else { 0 }
+    let top = f.rows.len()
+    for k in first..first + shown_draft {
+        let lead = if k == 0 { span(" > ", TermInk.Accent) } else { span("   ", TermInk.Plain) }
+        if p.draft.is_empty() { f.rows.push([lead, span(if ch.busy { "Write a message; it waits for this turn" } else { "Write a message" }, TermInk.Dim)]) }
+        else { f.rows.push([lead, span(clean_line(drafted[k].1), TermInk.Plain)]) }
+    }
+    f.caret = .Some((3 + ccol, top + crow - first))
+    f.rows.push(foot_row(ch, p, cols))
+    f
+}
+
+/// A frame's text, a row a line (trailing spaces cut), as the tests read it.
+priv fn frame_text(f: TermFrame) -> str {
+    let out: Vec<str> = []
+    for row in f.rows {
+        let line = ""
+        for s in row { line.push(s.text) }
+        out.push(line.trim_end())
+    }
+    std.text.join(out, "\n")
+}
+
+/// A frame's looks, a character a cell under its text (" " plain, then b, d, a, g, r, y, v),
+/// trailing plain cells cut, as the tests read them.
+priv fn frame_marks(f: TermFrame) -> str {
+    let out: Vec<str> = []
+    for row in f.rows {
+        let line = ""
+        for s in row { line.push(ink_mark(s.ink).repeat(term_cells(s.text))) }
+        out.push(line.trim_end())
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn ink_mark(i: TermInk) -> str {
+    match i { TermInk.Plain => " ", TermInk.Bold => "b", TermInk.Dim => "d", TermInk.Accent => "a", TermInk.Good => "g", TermInk.Bad => "r", TermInk.Warn => "y", TermInk.Picked => "v" }
+}

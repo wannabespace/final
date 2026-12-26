@@ -24,6 +24,9 @@ cp "$root"/headless/*.blood "$root"/headless/vision.c "$tree"
 for f in "$root"/server/*.blood; do
     case $f in *_tests.blood) ;; *) cp "$f" "$tree" ;; esac
 done
+for f in "$root"/term/*.blood; do
+    case $f in *_tests.blood) ;; *) cp "$f" "$tree" ;; esac
+done
 cp "$root"/pkg/edit/*.blood "$tree/pkg/edit"
 toolchain=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$root/workspace.blood")
 printf 'Workspace { members: [".", "pkg/edit"], toolchain: "%s" }\n' "$toolchain" > "$tree/workspace.blood"
