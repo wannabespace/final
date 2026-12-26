@@ -53,7 +53,8 @@ enum PictureState {
         do { out = try await m.run(Script.picture, [r.path, "\(pictureMost)"]) } catch { return .failed(trouble(String(describing: error), m.name)) }
         switch readFetch(out) {
         case .gone: return .gone
-        case .dir: return .failed("It is a folder, not a picture.")
+        case let .dir(n): return .failed(shownDetail(.folder, bytes: 0, items: n))
+        case .head: return .failed("It is not a picture this iPhone can show.")
         case let .big(n): return .big(n)
         case let .failed(w): return .failed(w)
         case let .bytes(d):
@@ -130,11 +131,15 @@ struct PictureBlock: View {
     @Environment(\.pictureBase) private var base
 
     var body: some View {
-        let refs = pics.compactMap { p -> PictureRef? in
+        let named = pics.compactMap { p -> PictureRef? in
             let at = pictureAt(p.dest, cwd: base?.cwd ?? "")
             return at.isEmpty ? nil : PictureRef(machine: base?.machine, path: at, alt: p.alt)
         }
-        let all = set.isEmpty ? refs : set
+        // A picture as itself (or one whose name says nothing, read as one as before); any other
+        // file by its kind (Shown.swift).
+        let refs = named.filter { kindByExt($0.path).map { $0 == .image } ?? true }
+        let files = named.filter { !(kindByExt($0.path).map { $0 == .image } ?? true) }
+        let all = set.isEmpty ? refs : set.filter { kindByExt($0.path).map { $0 == .image } ?? true }
         if refs.count == 1 {
             Picture(ref: refs[0], all: all).frame(maxWidth: .infinity, maxHeight: 400, alignment: .leading).clipShape(Notched())
         } else if !refs.isEmpty {
@@ -144,8 +149,9 @@ struct PictureBlock: View {
                 }
             }
         }
+        ForEach(files) { r in ShownFile(ref: r, kind: kindByExt(r.path) ?? .other) }
         ForEach(pics.filter { pictureAt($0.dest, cwd: base?.cwd ?? "").isEmpty }, id: \.self) { p in
-            Text(inline("[\(p.alt.isEmpty ? "image" : p.alt)](\(p.dest))"))
+            if let l = localAddress(p.dest) { LocalChip(address: l) } else { Text(inline("[\(p.alt.isEmpty ? "image" : p.alt)](\(p.dest))")) }
         }
     }
 }

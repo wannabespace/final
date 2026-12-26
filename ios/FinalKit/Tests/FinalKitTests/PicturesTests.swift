@@ -24,6 +24,7 @@ import Testing
     #expect(readFetch("dir\t14\n") == .dir(14))
     #expect(readFetch("file\naGk=") == .bytes(Data("hi".utf8)))
     #expect(readFetch("file\n!!") == .failed("The copy that came was broken."))
+    #expect(readFetch("head\t900000\naGk=") == .head(900_000, Data("hi".utf8)))
     #expect(readFetch("ssh: connect to host x port 22: Connection refused\nmore") == .failed("ssh: connect to host x port 22: Connection refused"))
     #expect(readFetch("") == .failed("The machine did not answer."))
 }

@@ -90,7 +90,7 @@ public func unescapeURL(_ s: String) -> String {
 public let pictureMost = 33_554_432
 
 /// What Script.picture printed (Fetched).
-public enum Fetched: Equatable, Sendable { case gone, dir(Int), big(Int), bytes(Data), failed(String) }
+public enum Fetched: Equatable, Sendable { case gone, dir(Int), big(Int), bytes(Data), head(Int, Data), failed(String) }
 
 /// Reads what Script.picture printed; anything else (ssh's own words, a broken copy) is a
 /// failure in its first line's words (read_fetch).
@@ -100,10 +100,10 @@ public func readFetch(_ out: String) -> Fetched {
     if head == "gone" { return .gone }
     if head.hasPrefix("dir\t") { return .dir(Int(head.dropFirst(4).trimmingCharacters(in: .whitespaces)) ?? 0) }
     if head.hasPrefix("big\t") { return .big(Int(head.dropFirst(4).trimmingCharacters(in: .whitespaces)) ?? 0) }
-    if head == "file" {
+    if head == "file" || head.hasPrefix("head\t") {
         let body = nl < out.endIndex ? out[out.index(after: nl)...].trimmingCharacters(in: .whitespacesAndNewlines) : ""
         guard let d = Data(base64Encoded: body) else { return .failed("The copy that came was broken.") }
-        return .bytes(d)
+        return head == "file" ? .bytes(d) : .head(Int(head.dropFirst(5).trimmingCharacters(in: .whitespaces)) ?? 0, d)
     }
     let first = out.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").first ?? ""
     return .failed(first.isEmpty ? "The machine did not answer." : first.trimmingCharacters(in: .whitespaces))
@@ -111,8 +111,9 @@ public func readFetch(_ out: String) -> Fetched {
 
 extension Script {
     /// Prints the file at path $1 (/~/ its home's): dir <items> for a folder, gone when there is
-    /// none, big <bytes> when it is over $2 bytes, else file and on the next line its bytes in
-    /// base64 (PICTURE_SCRIPT in shown.blood, the same text).
+    /// none, head <bytes> and its first $3 bytes when $3 is given and it is longer (a table's or a
+    /// text's head), big <bytes> when it is over $2 bytes, else file; the bytes on the next line
+    /// in base64 (PICTURE_SCRIPT in shown.blood, the same text).
     public static let picture = #"""
     exec </dev/null 2>/dev/null
     f=$1
@@ -120,6 +121,7 @@ extension Script {
     [ -d "$f" ] && { printf 'dir\t%s\n' "$(ls "$f" | wc -l | tr -d ' ')"; exit 0; }
     [ -f "$f" ] || { echo gone; exit 0; }
     n=$(wc -c < "$f" | tr -d ' ')
+    [ -n "$3" ] && [ "$n" -gt "$3" ] && { printf 'head\t%s\n' "$n"; head -c "$3" "$f" | base64 | tr -d '\n'; exit 0; }
     [ "$n" -le "$2" ] || { printf 'big\t%s\n' "$n"; exit 0; }
     echo file
     base64 < "$f" | tr -d '\n'
