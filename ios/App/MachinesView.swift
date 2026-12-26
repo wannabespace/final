@@ -108,18 +108,15 @@ struct MachineRow: View {
 /// The very first screen: the sunrise and what Final is for.
 struct Welcome: View {
     var add: () -> Void
-    @Environment(AppModel.self) private var model
     var body: some View {
         VStack(spacing: 14) {
             Sunrise().frame(width: 240, height: 84)
             Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
-            Text("Final on your iPhone is a window onto Final running on your machines. Scan the code Final on your Mac shows in File ▸ Phones… to pair, or add a machine here.")
+            Text("Your agents work on your own machines, so connect one that runs Final. Scan the code Final on your Mac shows in File ▸ Phones… to pair, or add a machine here.")
                 .font(Face.line).foregroundStyle(Ink.muted).multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
             Button("Add a Machine", action: add).buttonStyle(.final(.primary))
                 .padding(.top, 6)
-            Button("Try the Demo") { Demo.open(model) }.buttonStyle(.final(.ghost, small: true))
-                .accessibilityHint("Opens a machine with sample chats, no server needed")
         }
         .frame(maxWidth: .infinity)
     }

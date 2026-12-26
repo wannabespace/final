@@ -119,11 +119,10 @@ private fun Welcome(add: () -> Unit) {
         Sunrise(Modifier.size(240.dp, 84.dp))
         Text("Let's build", color = Ink.fg, style = Face.pixelTitle)
         Text(
-            "Final on your phone is a window onto Final running on your machines: add one to watch and steer its agents.",
+            "Your agents work on your own machines, so connect one that runs Final.",
             Modifier.padding(horizontal = 24.dp), Ink.muted, textAlign = TextAlign.Center, style = Face.line,
         )
         FinalButton("Add a Machine", ButtonKind.Primary, onClick = add)
-        FinalButton("Try the Demo", ButtonKind.Ghost, small = true, hint = "Open a machine with sample chats, no server needed", onClick = Demo::open)
     }
 }
 

@@ -1,8 +1,8 @@
 import SwiftUI
 import FinalKit
 
-/// A machine with no link, seeded with chats, for trying Final without a server (App Review,
-/// screenshots, a first look). Sending in it plays a short canned turn.
+/// A machine with no link, seeded with chats, for App Review and screenshots: only final://demo
+/// and -demo YES open it. Sending in it plays a short canned turn.
 @MainActor
 enum Demo {
     static let address = "ssh://demo@final.demo"

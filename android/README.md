@@ -14,7 +14,7 @@ gradle :app:installDebug           # onto a device or an emulator
 gradle :app:bundleRelease          # unsigned; the store's key signs it
 ```
 
-Without a server: Try the Demo on the first screen, or `adb shell am start -a android.intent.action.VIEW -d final://demo`. `final://open?address=<address>&chat=<id>` opens a place.
+Without a server, sample chats: `adb shell am start -a android.intent.action.VIEW -d final://demo`. `final://open?address=<address>&chat=<id>` opens a place.
 
 ## What is where
 
