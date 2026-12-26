@@ -3,12 +3,21 @@ import UserNotifications
 import FinalKit
 
 /// Where the navigation stack is: a machine, a project on it, a chat in that project.
-enum Route: Hashable {
+enum Route: Hashable, Codable {
     case machine(String)
     case project(String)
     case chat(String, String)
     /// Every chat of every machine kept, each saying where it is from.
     case everywhere
+
+    /// The machine it is on.
+    var machine: String? {
+        switch self {
+        case let .machine(a): a
+        case let .project(a), let .chat(a, _): Remote(address: a)?.machine.address
+        case .everywhere: nil
+        }
+    }
 }
 
 /// The app's state: the machines used before, the projects open on them (each with its link to
@@ -23,7 +32,19 @@ final class AppModel {
     /// Each machine kept's every chat, as rows: one `lazy` link of `*` a machine, at most
     /// `TIES_MAX` as on the Mac.
     var everywhere: [String: Project] = [:]
-    var path: [Route] = []
+    /// Where the person was when the app last ran (`path` in the defaults), up to the first screen
+    /// whose machine is no longer kept (a chat that is gone goes back itself once its rows are in);
+    /// with none kept yet, the one machine kept and its one project.
+    var path: [Route] = {
+        let kept = Kept.machines
+        guard let d = UserDefaults.standard.data(forKey: "path"), let saved = try? JSONDecoder().decode([Route].self, from: d) else {
+            guard kept.count == 1, let m = kept.first, m.address != Demo.address else { return [] }
+            return [.machine(m.address)] + (m.projects.count == 1 ? [.project(m.remote.at(m.projects[0]))] : [])
+        }
+        return Array(saved.prefix { r in r.machine.map { a in a != Demo.address && kept.contains { $0.address == a } } ?? true })
+    }() {
+        didSet { if let d = try? JSONEncoder().encode(path) { UserDefaults.standard.set(d, forKey: "path") } }
+    }
     /// What a chat not yet started will be made with: its model and its place, by "<project>#<chat>".
     var picks: [String: String] = [:]
     var places: [String: String] = [:]

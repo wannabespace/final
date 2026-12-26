@@ -167,18 +167,16 @@ struct ChatView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) { header(c) }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    if let c, c.isBot, !c.blank {
-                        Button("New Avatar", systemImage: "shuffle") { project.shuffle(id, freshSeed()) }
-                    }
-                    if let c, !c.blank {
+            if let c, !c.blank {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        if c.isBot { Button("New Avatar", systemImage: "shuffle") { project.shuffle(id, freshSeed()) } }
                         Button("Context", systemImage: "gauge.with.dots.needle.33percent") { sheet = .meter }
                         Button("Rename", systemImage: "pencil") { rename = c.title; renaming = true }
                         Button(c.archived ? "Unarchive" : "Archive", systemImage: "archivebox") { c.archived ? project.unarchive(id) : project.archive(id) }
-                    }
-                } label: { Image(systemName: "ellipsis") }
-                .accessibilityLabel("More")
+                    } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("More")
+                }
             }
         }
         .alert("Rename Chat", isPresented: $renaming) {
@@ -210,6 +208,11 @@ struct ChatView: View {
         }
         .onDisappear { if project.watching == id { project.watching = nil } }
         .onChange(of: chat?.unread) { _, now in if now == true && model.active { project.seen(id) } }
+        // A chat its server does not have (gone since the app last ran, or a new one never sent)
+        // goes back to the list it is in.
+        .onChange(of: project.ready, initial: true) { _, ready in
+            if ready, chat == nil, !project.isNew(id), model.path.last == .chat(project.address, id) { model.path.removeLast() }
+        }
         .task(id: chat?.busy) { await loadJobs() }
     }
 
@@ -511,7 +514,7 @@ struct EmptyChat: View {
             VStack(spacing: 18) {
                 Spacer(minLength: 40)
                 if let b = project.chat(id), b.isBot {
-                    BotSheet(project: project, bot: b)
+                    BotSheet(project: project, bot: b) { sheet = .place }
                 } else {
                     Sunrise(rise: rise).frame(width: 260, height: 92)
                     Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)

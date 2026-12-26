@@ -63,7 +63,14 @@ struct MachineView: View {
         .navigationTitle(machine.name)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await machine.loadProjects() }
-        .task { await machine.loadProjects() }
+        .task {
+            // A machine that does not answer is asked again, as its note says.
+            await machine.loadProjects()
+            while case .failed(_, false) = machine.state, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                await machine.loadProjects()
+            }
+        }
         .task { await model.measure(machine) }
         .sheet(isPresented: $storage) { if let d = model.disks[machine.id] { StorageSheet(name: machine.name, disk: d) } }
         #if DEBUG

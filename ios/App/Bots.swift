@@ -137,7 +137,6 @@ struct FoldersSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var adding = false
     @State private var first: String?
-    @State private var removing: String?
 
     var body: some View {
         let bot = project.chat(id) ?? Chat(id: id, cwd: project.path)
@@ -155,7 +154,7 @@ struct FoldersSheet: View {
                     .listRowBackground(Ink.input)
                     .swipeActions(edge: .trailing) {
                         if list.count > 1 && (i > 0 || bot.mayMove) {
-                            Button("Remove", systemImage: "minus.circle") { removing = p }.tint(Ink.destructive)
+                            Button("Remove", systemImage: "minus.circle") { project.botFolder(id, .remove, p) }.tint(Ink.destructive)
                         }
                     }
                     .accessibilityHint(i == 0 ? "" : "Makes it the first folder")
@@ -190,12 +189,7 @@ struct FoldersSheet: View {
         .confirmationDialog(first.map { "Make \(folderName($0)) the first folder?" } ?? "", isPresented: Binding(get: { first != nil }, set: { if !$0 { first = nil } }), titleVisibility: .visible) {
             Button("Make First") { if let p = first { project.botFolder(id, .first, p) }; first = nil }
         } message: {
-            Text(bot.blank ? "Its turns will run there." : "\(bot.bot)'s turns run there from now on, in a fresh session.")
-        }
-        .confirmationDialog(removing.map { "Remove \(folderName($0)) from \(bot.bot)'s folders?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-            Button("Remove", role: .destructive) { if let p = removing { project.botFolder(id, .remove, p) }; removing = nil }
-        } message: {
-            Text("The folder itself stays as it is.")
+            Text("\(bot.bot)'s turns run there from now on, in a fresh session.")
         }
     }
 }
@@ -271,12 +265,13 @@ struct Opening: View {
 }
 
 /// A new bot before its first message (view/bots.blood's `bot_sheet`): its avatar and Shuffle, its
-/// name, its standing instructions for its notes, where it lives, and what it does.
+/// name, its standing instructions for its notes, where it lives (its one folder, picked in the
+/// Place sheet its composer's chip opens too), and what it does.
 struct BotSheet: View {
     let project: Project
     var bot: Chat
+    var place: () -> Void
     @State private var notes = ""
-    @State private var folders = false
 
     var body: some View {
         VStack(spacing: Scale.space6) {
@@ -300,7 +295,7 @@ struct BotSheet: View {
                     .background(Ink.input).overlay(Notched().stroke(Ink.hairline, lineWidth: 1))
                     .onChange(of: notes) { _, n in project.botNotes[bot.id] = n }
                 Text("Kept in its own notes file, which the bot reads and rewrites itself.").font(Face.micro).foregroundStyle(Ink.muted)
-                Button { folders = true } label: {
+                Button(action: place) {
                     HStack(spacing: 6) {
                         Image(systemName: "server.rack").font(.system(size: 11)).foregroundStyle(Ink.muted)
                         Text("\(project.machine.name) · \(bot.foldersLabel)").font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
@@ -310,12 +305,11 @@ struct BotSheet: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.top, Scale.space4)
-                .accessibilityLabel("Folders: \(project.machine.name), \(bot.foldersLabel)")
+                .accessibilityLabel("Folder: \(project.machine.name), \(bot.foldersLabel)")
                 Opening(text: botOpening(bot, machine: project.machine.name, notes: notes), seed: bot.seed).padding(.top, Scale.space6)
             }
             .frame(maxWidth: 420)
         }
         .onAppear { notes = project.botNotes[bot.id] ?? "" }
-        .sheet(isPresented: $folders) { FoldersSheet(project: project, id: bot.id) }
     }
 }

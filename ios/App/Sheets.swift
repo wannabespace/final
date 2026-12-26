@@ -202,6 +202,13 @@ struct PlacePicker: View {
     }
 
     var body: some View {
+        // A bot with no other folder kept to pick from goes straight to its machine's folders.
+        if isBot && elsewhere.count <= 1 && elsewhere.allSatisfy(\.paths.isEmpty) {
+            FolderBrowser(machine: project.machine) { go(project.machine.remote.at($0)) }
+        } else { list }
+    }
+
+    private var list: some View {
         List {
             if !isBot { Section {
                 pickRow("Local", detail: branch.isEmpty ? project.path : branch, symbol: "laptopcomputer", value: project.path)
@@ -244,7 +251,7 @@ struct PlacePicker: View {
     /// Starts it in folder `address` instead, its draft going along.
     private func go(_ address: String) {
         dismiss()
-        model.move(project, id, to: address)
+        if address != project.address { model.move(project, id, to: address) }
     }
 
     private func pickRow(_ title: String, detail: String, symbol: String, value: String) -> some View {

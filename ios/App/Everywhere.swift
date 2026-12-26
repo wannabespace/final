@@ -6,6 +6,7 @@ import FinalKit
 struct EverywhereView: View {
     @Environment(AppModel.self) private var model
     @State private var find = ""
+    @State private var showArchived = false
     /// The same arrangement as a folder's list.
     @AppStorage("arrangement") private var arranged = Arrangement().text
 
@@ -16,15 +17,20 @@ struct EverywhereView: View {
         var id: String
     }
 
-    private var lines: [Line] {
+    private var lines: [Line] { rows(archived: false) }
+
+    private func rows(archived: Bool) -> [Line] {
         var out: [Line] = []
         for p in model.everywhere.values {
-            for c in p.chats where !c.archived && (c.isBot || p.plain(c)) {
+            for c in p.chats where c.archived == archived && (c.isBot || p.plain(c)) {
                 out.append(Line(chat: c, project: p, id: p.machine.id + "#" + c.id))
             }
         }
         return out
     }
+
+    /// The chat last active: a new one starts in its folder, on its machine.
+    private var last: Line? { lines.max { ($0.chat.active ?? .distantPast) < ($1.chat.active ?? .distantPast) } }
 
     /// The machine's name when the list spans more than one, for where a row is from.
     private func named(_ l: Line, _ all: [Line]) -> String? {
@@ -60,18 +66,16 @@ struct EverywhereView: View {
             let many = manyStarts(all.map(\.chat))
             ForEach(groups, id: \.0) { g in
                 Section {
-                    ForEach(g.1) { l in
-                        Button {
-                            model.open(project: l.project.machine.remote.at(l.chat.home), chat: l.chat.id)
-                        } label: {
-                            ChatRow(chat: l.chat, model: l.project.label(l.chat), arranged: Arrangement(arranged), place: rowPlace(l.chat, Arrangement(arranged), many: many, machine: named(l, all), gone: l.project.machine.gone.contains(l.chat.cwd)), needsYou: l.project.needsYou(l.chat))
-                        }
-                        .buttonStyle(RowStyle())
-                        .listRowBackground(Ink.surface)
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))
-                    }
+                    ForEach(g.1) { l in row(l, all: all, many: many) }
                 } header: { if !g.0.isEmpty { SectionLabel(text: g.0).padding(.top, 10) } }
+            }
+            let away = rows(archived: true).filter { find.isEmpty || $0.project.matches($0.chat, find) }
+                .sorted { ($0.chat.active ?? .distantPast) > ($1.chat.active ?? .distantPast) }
+            if !away.isEmpty {
+                Section {
+                    ArchivedHeader(count: away.count, open: $showArchived, finding: !find.isEmpty)
+                    if showArchived || !find.isEmpty { ForEach(away) { l in row(l, all: all, many: many) } }
+                }
             }
         }
         .listStyle(.plain)
@@ -81,16 +85,51 @@ struct EverywhereView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $find, prompt: "Search chats and places")
         .onChange(of: find) { _, f in for p in model.everywhere.values { p.search(f) } }
+        #if DEBUG
+        // `search <text>` as in a folder's list; `newchat`: a tap on the compose button.
+        .onChange(of: Debug.Inject.shared.count) {
+            let l = Debug.Inject.shared.line
+            if l.hasPrefix("search ") { find = String(l.dropFirst(7)) }
+            if l == "newchat", let last { compose(last) }
+        }
+        #endif
         // Which of the rows' worktrees are gone: one call a machine (`Script.goneAll`).
         .task(id: lines.filter(\.chat.inWorktree).map(\.id)) {
             for p in model.everywhere.values { await p.machine.lookGone(p.chats.filter(\.inWorktree).map(\.cwd)) }
         }
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { ArrangeMenu(text: $arranged) } }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { ArrangeMenu(text: $arranged) }
+            if let l = last {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { compose(l) } label: { Image(systemName: "square.and.pencil") }
+                    .accessibilityLabel("New chat in \((l.chat.home as NSString).lastPathComponent)")
+                }
+            }
+        }
         .refreshable { for p in model.everywhere.values { p.retry() } }
         .overlay {
-            if lines.isEmpty && troubled.isEmpty && find.isEmpty {
+            if lines.isEmpty && troubled.isEmpty && find.isEmpty && rows(archived: true).isEmpty {
                 Text("No chats on your machines yet").font(Face.line).foregroundStyle(Ink.muted)
             }
         }
+    }
+
+    /// A new chat in the folder of chat `l`, on its machine.
+    private func compose(_ l: Line) {
+        let at = l.project.machine.remote.at(l.chat.home)
+        model.open(project: at, chat: model.project(at).newID())
+    }
+
+    /// A row: it opens in the folder it started in, on its machine's link.
+    private func row(_ l: Line, all: [Line], many: Bool) -> some View {
+        Button {
+            model.open(project: l.project.machine.remote.at(l.chat.home), chat: l.chat.id)
+        } label: {
+            ChatRow(chat: l.chat, model: l.project.label(l.chat), arranged: Arrangement(arranged), place: rowPlace(l.chat, Arrangement(arranged), many: many, machine: named(l, all), gone: l.project.machine.gone.contains(l.chat.cwd)), needsYou: l.project.needsYou(l.chat))
+        }
+        .buttonStyle(RowStyle())
+        .listRowBackground(Ink.surface)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))
     }
 }

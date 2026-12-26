@@ -192,7 +192,13 @@ enum Debug {
             guard lines.count > seen else { if lines.count < seen { seen = lines.count }; continue }
             for l in lines[seen...] {
                 if l == "back", !model.path.isEmpty { model.path.removeLast() }
-                if l.hasPrefix("chat "), case let .project(a)? = model.path.last { model.path.append(.chat(a, String(l.dropFirst(5)))) }
+                // `url <link>`: a link opened in the app, as the Camera's `final://pair?…`.
+                if l.hasPrefix("url "), let u = URL(string: String(l.dropFirst(4))) { if let p = PairLink(url: u) { model.pairing = p } else { open(u, model) } }
+                if l.hasPrefix("chat "), case let .project(a)? = model.path.last {
+                    // "new" and "newbot" open a new chat or a new bot being made, as the list's buttons do.
+                    let c = String(l.dropFirst(5)), p = model.project(a)
+                    model.path.append(.chat(a, c == "new" ? p.newID() : c == "newbot" ? p.newBot(freshSeed()) : c))
+                }
                 // `catchup`: what a background check does, now. `notetap <project> <chat>`: a tap
                 // on a chat's banner, wherever the app is.
                 if l == "catchup" { Task { await model.catchUp() } }

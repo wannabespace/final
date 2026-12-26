@@ -39,20 +39,7 @@ struct ChatsView: View {
             }
             if !project.archived.isEmpty {
                 Section {
-                    Button {
-                        withAnimation(Motion.room) { showArchived.toggle() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text("ARCHIVED").font(Face.micro).foregroundStyle(Ink.muted)
-                            Roll(value: project.archived.count) { Text("\(project.archived.count)").font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted) }
-                            DitherRule()
-                            Mark(symbol: showArchived || !find.isEmpty ? "chevron.down" : "chevron.right")
-                        }
-                        .frame(minHeight: 32)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
-                    .accessibilityLabel("Archived, \(project.archived.count) chats")
+                    ArchivedHeader(count: project.archived.count, open: $showArchived, finding: !find.isEmpty)
                     if showArchived || !find.isEmpty {
                         ForEach(shown(project.archived)) { c in row(c) }
                     }
@@ -72,6 +59,7 @@ struct ChatsView: View {
         .onChange(of: Debug.Inject.shared.count) {
             let l = Debug.Inject.shared.line
             if l.hasPrefix("search ") { find = String(l.dropFirst(7)) }
+            if l.hasPrefix("archive ") { project.archive(String(l.dropFirst(8))) }
         }
         #endif
         .toolbar {
@@ -115,7 +103,6 @@ struct ChatsView: View {
             .listRowBackground(Ink.surface)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: Space.column + indent, bottom: 0, trailing: Space.column))
-            .simultaneousGesture(TapGesture().onEnded { if c.archived { project.unarchive(c.id) } })
             .swipeActions(edge: .trailing) {
                 if c.archived {
                     Button("Unarchive", systemImage: "arrow.uturn.backward") { project.unarchive(c.id) }
@@ -145,23 +132,6 @@ struct ChatsView: View {
     /// Bots come first: each with what it started that works, has news or failed under it.
     @ViewBuilder private var bots: some View {
         Section {
-            if project.bots.isEmpty {
-                Button(action: newBot) {
-                    // The Mac's invitation: the face that stands for a bot not made yet (`BOT_HINT_SEED`).
-                    HStack(spacing: Scale.space5) {
-                        Avatar(seed: 7, side: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("New bot").font(Face.row).foregroundStyle(Ink.fg)
-                            Text("Takes tasks, starts agents").font(Face.secondary).foregroundStyle(Ink.muted)
-                        }
-                    }
-                    .frame(minHeight: 56)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("New bot: it takes tasks and starts agents")
-                }
-                .buttonStyle(.plain)
-                .listRowBackground(Ink.surface).listRowSeparator(.hidden)
-            }
             ForEach(shown(project.bots)) { b in
                 NavigationLink(value: Route.chat(project.address, b.id)) { BotRow(bot: b, project: project) }
                     .listRowBackground(Ink.surface).listRowSeparator(.hidden)
@@ -192,6 +162,31 @@ struct ChatsView: View {
     /// Chats whose title or words hold what is typed.
     /// What the server finds answers for the chats this device holds only as rows.
     private func shown(_ list: [Chat]) -> [Chat] { find.isEmpty ? list : list.filter { project.matches($0, find) } }
+}
+
+/// The Archived section's head: its count and a rule, a tap on which folds it (open while a
+/// search finds in it).
+struct ArchivedHeader: View {
+    var count: Int
+    @Binding var open: Bool
+    var finding = false
+
+    var body: some View {
+        Button {
+            withAnimation(Motion.room) { open.toggle() }
+        } label: {
+            HStack(spacing: 8) {
+                Text("ARCHIVED").font(Face.micro).foregroundStyle(Ink.muted)
+                Roll(value: count) { Text("\(count)").font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted) }
+                DitherRule()
+                Mark(symbol: open || finding ? "chevron.down" : "chevron.right")
+            }
+            .frame(minHeight: 32)
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+        .accessibilityLabel("Archived, \(count) chats")
+    }
 }
 
 /// One chat in the list, two lines (the Mac's `chat_row_in`): the title with its status slot at the

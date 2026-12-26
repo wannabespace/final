@@ -44,9 +44,11 @@ struct MachinesView: View {
                     .buttonStyle(RowStyle())
                     .accessibilityHint("Adds a machine reached through \(p.title)")
                 }
-                Text("OrbStack and Boat machines live on a Mac: add that Mac over SSH or Tailscale, and open their folders from Final there once.")
-                    .font(Face.secondary).foregroundStyle(Ink.muted)
-                    .padding(.horizontal, Space.column).padding(.top, 12)
+                if model.kept.isEmpty {
+                    Text("OrbStack and Boat machines live on a Mac: add that Mac over SSH or Tailscale, and open their folders from Final there once.")
+                        .font(Face.secondary).foregroundStyle(Ink.muted)
+                        .padding(.horizontal, Space.column).padding(.top, 12)
+                }
             }
             .padding(.horizontal, Space.inset)
         }
@@ -111,7 +113,7 @@ struct Welcome: View {
         VStack(spacing: 14) {
             Sunrise().frame(width: 240, height: 84)
             Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
-            Text("Final on your iPhone is a window onto Final running on your machines: add one to watch and steer its agents.")
+            Text("Final on your iPhone is a window onto Final running on your machines. Scan the code Final on your Mac shows in File ▸ Phones… to pair, or add a machine here.")
                 .font(Face.line).foregroundStyle(Ink.muted).multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
             Button("Add a Machine", action: add).buttonStyle(.final(.primary))
@@ -233,7 +235,8 @@ struct LinkNote: View {
             .accessibilityElement(children: .combine)
         case let .failed(why, lasting):
             AlertCard(title: why) {
-                Button("Try Again", action: retry).buttonStyle(.final(.outline, small: true))
+                // One that is not lasting says it is trying again, and does.
+                if lasting { Button("Try Again", action: retry).buttonStyle(.final(.outline, small: true)) }
                 if lasting && why.contains("refused") { ShareLink(item: KeyStore.publicLine()) { Text("Share This iPhone's Key") }.buttonStyle(.final(.outline, small: true)) }
             }
         case let .newHost(name, print, _):

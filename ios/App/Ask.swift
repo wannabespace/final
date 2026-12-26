@@ -3,8 +3,8 @@ import FinalKit
 
 /// The asking card (kit/ask.blood's `ask_card`): the question a reply ends on with the answers it
 /// offers, as one block at the reply's end that is plainly a control. Its head is the question;
-/// under it a row each choice, led by its number's badge, a tap on which sends its words; last,
-/// the other way, the person's own words in the composer. Several questions share one card, a
+/// under it a row each choice, led by its number's badge, a tap on which sends its words. Several
+/// questions share one card, its last row saying the composer answers them all at once, a
 /// page at a time, their pages stacked so it is as tall as the tallest and nothing round it moves
 /// as they slide. Kept, it is drawn as live and takes nothing; settled, it is the record: every
 /// question with its pick checked and the rest dimmed, no foot.
@@ -44,7 +44,7 @@ struct AskCard: View {
                         }
                     }
                     .clipped()
-                    foot
+                    if n > 1 { foot }
                 }
             }
             .padding(4)
@@ -132,9 +132,10 @@ struct AskCard: View {
         }
     }
 
-    /// The card's last row: the other way to answer, the person's own words in the composer.
+    /// Several questions' last row: the composer answers them all at once, which it says. (One
+    /// question needs no row: the composer under it answers it.)
     private var foot: some View {
-        let label = n > 1 ? "Type one answer to all" : "Type your own answer"
+        let label = "Type one answer to all"
         return VStack(spacing: 0) {
             Rectangle().fill(Ink.hairline).frame(height: CELL).padding(.horizontal, pad).padding(.top, 4)
             Button(action: other) {
