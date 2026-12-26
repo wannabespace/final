@@ -23,8 +23,15 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   rest, filtered as you type, through what the chats say too), / commands (a new chat in any folder,
   the model, rename, archive), earlier turns as you scroll up, drafts kept per chat and across runs,
   and on Linux plain `final` opens it.
+- In the terminal, replies as Markdown with diffs coloured, questions answered with their number and
+  Enter, Ctrl+O for commands' output, the commits a turn made, /fork, /attach, /show and /transcript,
+  and no colour with NO_COLOR.
 - `final help` says that `final chat --id` reaches any chat from any shell: a cron job or a hook
   can wake a bot.
+- An agent controls what it starts: `final spawn` alone lists its subagents with what each does
+  now, `final send` gives one a message and `final stop` stops one with what it started, each
+  shown in both transcripts; a subagent that ends asking is told as a question, and the person's
+  Stop reaches what a chat started too.
 - An `ssh -i …` line typed in the machine list offers its `~/.ssh/config` block to copy; Final
   still never writes that file.
 - A Help menu, whose search finds every command of the menus.

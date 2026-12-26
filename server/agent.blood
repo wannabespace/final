@@ -232,14 +232,15 @@ priv fn launch_main(args: Vec<str>, in_chat: bool, folder: bool) -> Option<u8> n
     }
 }
 
-/// A started chat's state as the commands print it: working, done, failed, stopped, or new.
+/// A started chat's state as the commands print it: working, done, asking (it ended on a
+/// question, `Chat.question`), failed, stopped, or new.
 pub fn kid_state(ch: Chat) -> str {
     if ch.busy { return "working" }
     if ch.count() == 0 { return "new" }
     let end = ch.end_mark()
     if end == "error" { return "failed" }
     if end == "stopped" { return "stopped" }
-    "done"
+    if ch.question().is_empty() { "done" } else { "asking" }
 }
 
 /// Bytes of a line the board shows of what a chat does or said last.
@@ -262,27 +263,35 @@ pub fn kid_last(ch: Chat) -> str {
     ""
 }
 
-/// Bytes of a reply the turn telling of an ended chat carries; its transcript has all of it.
+/// Bytes of a reply the turn telling of an ended chat carries; its transcript has all of it. A
+/// longer one keeps its first `NOTE_HEAD` and its last `NOTE_TAIL`, where conclusions are.
 priv const NOTE_MAX: u64 = 1500
+priv const NOTE_HEAD: u64 = 1000
+priv const NOTE_TAIL: u64 = 500
 
 /// What the agent of the chat that started `ch` is told once `ch`'s turn ends: which chat, how
-/// it ended, its model, folder and meter, where its transcript is (under `home`) and what it said.
+/// it ended, its model, folder and meter, where its transcript is (under `home`), the question
+/// it ended asking and what it said.
 pub fn ended_note(ch: Chat, home: str) -> str {
     let err = ""
     let said = last_reply(ch, mut err) ?? err
     let meter = ch.meter.line()
-    let head = "[final] Subagent ${ch.id} (${ch.title()}) ended: ${kid_state(ch)}.\n${model_label(ch.pick)} · ${ch.cwd}${if meter.is_empty() { "" } else { " · $meter" }}\nTranscript: ${transcript_path(home, ch.cwd, ch.id)}"
+    let state = kid_state(ch)
+    let head = "[final] Subagent ${ch.id} (${ch.title()}) ended: ${state}.\n${model_label(ch.pick)} · ${ch.cwd}${if meter.is_empty() { "" } else { " · $meter" }}\nTranscript: ${transcript_path(home, ch.cwd, ch.id)}"
+    if state == "asking" { head.push("\nQuestion: ${ch.question()}") }
     if said.trim().is_empty() { return head }
     if said.len() <= NOTE_MAX { return "$head\n\n$said" }
-    "$head\n\n${said[0..said.floor_char_boundary(NOTE_MAX)]}… (cut here: its transcript has the rest)"
+    let tail = said.len() - NOTE_TAIL
+    while !said.is_char_boundary(tail) { tail += 1 }
+    "$head\n\n${said[0..said.floor_char_boundary(NOTE_HEAD)]}\n… (cut here: its transcript has the middle) …\n${said[tail..said.len()]}"
 }
 
 /// Whether `final <verb>` is one of a bot's commands.
-pub fn agent_verb(verb: str) -> bool { verb == "spawn" || verb == "schedule" }
+pub fn agent_verb(verb: str) -> bool { verb == "spawn" || verb == "schedule" || verb == "send" || verb == "stop" }
 
 /// How a bot's commands are called and what they do.
 pub fn bot_usage() -> str {
-    "usage: final spawn [--in <folder>] [--model <model>] <task…>\n       final schedule [\"<when>\" <task…> | --remove <n>]\n\nIn an agent of Final, `spawn` starts a subagent, a chat of its own, on a task in <folder>\n(else the current directory), on <model> (else the agent's own), and prints its id,\nthen the path of its transcript, which is written as each of its turns ends. The subagent\nworks on its own and shows in the window under the agent, where the person sees it and can\ntalk to it; a worktree at <repository>.worktrees/<name> shows with its project.\nAt most $KIDS_MAX work at once. When one ends while the agent is idle, Final starts the\nagent's next turn with how it ended: its state, model, folder, meter, transcript and last\nreply.\n\n`schedule` sets a time for Final to start a turn of the agent with a task: <when> is five cron\nfields in quotes (minute hour day month weekday, numbers, *, a-b, */n and commas: \"0 9 * * 1-5\"\nis 09:00 on weekdays), or once, \"in <n>m\", \"in <n>h\", \"in <n>d\" or \"at YYYY-MM-DD HH:MM\", in this\nmachine's local time. Alone it lists the agent's schedules, numbered, with their next runs;\n--remove <n> removes one. At most $SCHEDULES_MAX; each runs at most once a minute, only while Final's\nserver runs (one missed while it did not is skipped, and its next run says so), and never\nduring a turn of the agent: one waits for it, once.\n"
+    "usage: final spawn [--in <folder>] [--model <model>] <task…>\n       final spawn\n       final send <id> <message…>\n       final stop <id> | --all\n       final schedule [\"<when>\" <task…> | --remove <n>]\n\nIn an agent of Final, `spawn` starts a subagent, a chat of its own, on a task in <folder>\n(else the current directory), on <model> (else the agent's own; a level may follow an @,\nas opus@high, and a model not here is refused with the list), and prints its id,\nthen the path of its transcript, which is written as each of its turns ends (one still\non its first turn has none yet). The subagent works on its own and shows in the window\nunder the agent, where the person sees it and can talk to it. Subagents given one folder\nshare its files; `git worktree add <repository>.worktrees/<name>` gives one a checkout of\nits own, which shows with its project. At most $KIDS_MAX work at once, and a subagent's own\nsubagents start none.\nAlone, `spawn` lists the agent's subagents: those working, with what each does now, then\nthose that ended, with the question one asked and its transcript.\n\nTo wait for subagents, end your turn: each one that ends starts a turn of the agent with how\nit ended (its state, model, folder, meter, transcript and last reply, and the question it\nended asking), and those that end while the agent works are told together when its turn\nends. To look in on long work, schedule a turn (\"in 20m\").\n\n`send` gives a subagent of the agent a message (the words, else stdin) and returns at once:\none that ended starts its next turn, with its whole context, and one that works reads it when\nits turn ends; the reply comes as any end does. `stop` stops a working subagent, or --all of\nthem, with what each started, and Final does not wake the agent for what it stopped. Both\nreach only the agent's own subagents.\n\n`schedule` sets a time for Final to start a turn of the agent with a task: <when> is five cron\nfields in quotes (minute hour day month weekday, numbers, *, a-b, */n and commas: \"0 9 * * 1-5\"\nis 09:00 on weekdays), or once, \"in <n>m\", \"in <n>h\", \"in <n>d\" or \"at YYYY-MM-DD HH:MM\", in this\nmachine's local time. Alone it lists the agent's schedules, numbered, with their next runs;\n--remove <n> removes one. At most $SCHEDULES_MAX; each runs at most once a minute, only while Final's\nserver runs (one missed while it did not is skipped, and its next run says so), and never\nduring a turn of the agent: one waits for it, once.\n"
 }
 
 /// What `final help` prints in the shell of bot `me`: its commands.
@@ -387,7 +396,10 @@ pub fn agents_main(verb: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os
     if me.is_empty() { return misuse("final: ${verb} runs in a chat of Final, whose commands have FINAL_CHAT set") }
     // A FINAL_CHAT that names no chat is said to be wrong, not taken for a chat with no agents.
     let home = std.sys.Env.var("HOME") ?? ""
-    if !known_chat(home, me) { return failed("FINAL_CHAT is $me, which is no chat of Final") }
+    if !known_soon(home, me) { return failed("FINAL_CHAT is $me, which is no chat of Final") }
+    if verb == "spawn" && args.is_empty() { return kids_main(me) }
+    if verb == "send" { return send_main(me, args) }
+    if verb == "stop" { return stop_main(me, args) }
     if verb == "schedule" { return schedule_main(me, args) }
     let call = spawn_call(args)
     if call.bad || call.text.is_empty() { return misuse(bot_usage()) }

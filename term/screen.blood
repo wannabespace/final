@@ -5,16 +5,16 @@ namespace final
 
 /// How a run of text looks: the terminal's own sixteen colours and marks, so its theme decides.
 @derive(Copy, Eq, Show)
-pub enum TermInk { Plain, Bold, Dim, Accent, Good, Bad, Warn, Picked }
+pub enum TermInk { Plain, Bold, Dim, Accent, Good, Bad, Warn, Picked, Italic, Under, Strike, Color { idx: u8 } }
 
 /// A run of text in one look.
 @derive(Eq, Show)
 pub struct TermSpan { text: str, ink: TermInk = TermInk.Plain }
 
-/// One frame: its rows, top to bottom, each its spans, where the caret is (column, row), and how
-/// far up the transcript is scrolled, as far as it goes.
+/// One frame: its rows, top to bottom, each its spans, where the caret is (column, row), how
+/// far up the transcript is scrolled, as far as it goes, and how many rows the transcript has.
 @derive(Eq, Show)
-pub struct TermFrame { rows: Vec<Vec<TermSpan>> = [], caret: Option<(u64, u64)> = .None, up: u64 = 0 }
+pub struct TermFrame { rows: Vec<Vec<TermSpan>> = [], caret: Option<(u64, u64)> = .None, up: u64 = 0, lines: u64 = 0 }
 
 /// What the client holds beside the chat: the draft and its caret, the rows scrolled up from the
 /// transcript's end (0 follows it), how the link stands ("" live, else what the title says), a
@@ -40,6 +40,17 @@ pub struct TermPane {
     filter: str = "",
     confirm: str = "",
     others: str = "",
+    /// Commands' output and thoughts shown whole (Ctrl+O).
+    details: bool = false,
+    /// The question the chat waits on, as a card over the composer: its words, its choices, the
+    /// one marked by its number, "Question 2 of 3" when it asks several, and whether Left goes back.
+    ask_head: str = "",
+    ask_rows: Vec<str> = [],
+    ask_mark: Option<u64> = .None,
+    ask_step: str = "",
+    ask_back: bool = false,
+    /// The pictures attached to the draft, by name.
+    images: Vec<str> = [],
 }
 
 /// The fewest columns and rows the client draws in.
@@ -115,6 +126,11 @@ priv fn tool_row(it: Item, w: u64) -> Vec<TermSpan> {
 /// notices, errors and wakes, then what is queued and not echoed, then the meter once it is idle.
 pub fn term_transcript(ch: Chat, p: TermPane, w: u64) -> Vec<Vec<TermSpan>> {
     let out: Vec<Vec<TermSpan>> = []
+    // A fork's first line says what it came from, once its start is held.
+    if !ch.origin.is_empty() && ch.earlier == 0 {
+        led(mut out, "", "Forked from ${clean_line(ch.origin_title)}", w, TermInk.Dim, TermInk.Dim)
+        if !ch.items.is_empty() { out.push([]) }
+    }
     let prev = Kind.Notice
     for k in 0..ch.items.len() {
         let it = ch.items[k]
@@ -123,16 +139,32 @@ pub fn term_transcript(ch: Chat, p: TermPane, w: u64) -> Vec<Vec<TermSpan>> {
         prev = it.kind
         match it.kind {
             Kind.User => {
-                led(mut out, "> ", as_read(it.text).trim(), w, TermInk.Bold, TermInk.Accent)
+                // A message from the chat's agent (`final send`) reads under its name, as in the window.
+                if said_from(it.text) is .Some((name, words)) {
+                    out.push([span(if name.is_empty() { "From the chat that started this one" } else { "From $name" }, TermInk.Dim)])
+                    led(mut out, "> ", as_read(words).trim(), w, TermInk.Bold, TermInk.Accent)
+                } else { led(mut out, "> ", as_read(it.text).trim(), w, TermInk.Bold, TermInk.Accent) }
                 for img in it.images { out.push([span("  [image] ${base_name(img)}", TermInk.Dim)]) }
             }
-            Kind.Assistant => for row in wrap(it.text.trim(), w) { out.push([span(row, TermInk.Plain)]) },
-            Kind.Thinking => {
+            Kind.Assistant => out.append_move(term_prose(it.text.trim(), w)),
+            Kind.Thinking => if p.details && !it.text.trim().is_empty() { led(mut out, "∴ ", it.text.trim(), w, TermInk.Dim, TermInk.Dim) } else {
                 let first = it.text.trim().lines().find(|l| !l.trim().is_empty()) ?? ""
                 let said = if first.is_empty() { "Thinking…" } else { first.trim() }
                 out.push([span(ui.tokens.fit("∴ ${clean_line(said)}", w, ui.tokens.Cut.Right), TermInk.Dim)])
+            },
+            Kind.Tool => {
+                out.push(tool_row(it, w))
+                // Its output whole, in its own colours, under it (Ctrl+O).
+                if p.details && !it.output.trim().is_empty() {
+                    let room = if w > 2 { w - 2 } else { 1 }
+                    let rows = term_tinted(it.output.trim_end().clone(), it.tints)
+                    for r in rows {
+                        let row: Vec<TermSpan> = [span("  ", TermInk.Plain)]
+                        row.append_move(term_clip(r, room))
+                        out.push(row)
+                    }
+                }
             }
-            Kind.Tool => out.push(tool_row(it, w)),
             Kind.Notice => for row in wrap(it.text, w) { out.push([span(row, TermInk.Dim)]) },
             Kind.Error => {
                 for row in wrap(it.text, w) { out.push([span(row, TermInk.Bad)]) }
@@ -158,6 +190,28 @@ pub fn term_transcript(ch: Chat, p: TermPane, w: u64) -> Vec<Vec<TermSpan>> {
     if !ch.busy && !meter.is_empty() && !ch.items.is_empty() {
         out.push([])
         out.push([span(ui.tokens.fit(meter, w, ui.tokens.Cut.Right), TermInk.Dim)])
+        // The commits the last turn's commands said they made.
+        let said = last_commits(ch)
+        for k in 0..std.num.min(said.len(), COMMITS_SHOWN) {
+            let lead = "${said[k].hash[0..std.num.min(7, said[k].hash.len())]} "
+            out.push([span(lead, TermInk.Accent), span(ui.tokens.fit(clean_line(said[k].subject), if w > term_cells(lead) { w - term_cells(lead) } else { 1 }, ui.tokens.Cut.Right), TermInk.Dim)])
+        }
+        if said.len() > COMMITS_SHOWN { out.push([span("and ${said.len() - COMMITS_SHOWN} more commits", TermInk.Dim)]) }
+    }
+    out
+}
+
+/// The most commits a turn's foot names; past them, how many more.
+priv const COMMITS_SHOWN: u64 = 5
+
+/// The commits the commands of the chat's last turn said they made (`commits_said`), each once.
+pub fn last_commits(ch: Chat) -> Vec<Commit> {
+    let k = ch.items.len()
+    while k > 0 && ch.items[k - 1].kind != Kind.User { k -= 1 }
+    let out: Vec<Commit> = []
+    for i in k..ch.items.len() {
+        if ch.items[i].kind != Kind.Tool { continue }
+        for c in commits_said(ch.items[i].output) { if !out.any(|o| o.hash == c.hash) { out.push(c.clone()) } }
     }
     out
 }
@@ -177,7 +231,7 @@ pub fn term_state(ch: Chat, p: TermPane) -> TermSpan {
 /// its middle; the state never.
 pub fn title_row(ch: Chat, p: TermPane, cols: u64) -> Vec<TermSpan> {
     let state = term_state(ch, p)
-    let where = clean_line(if !ch.branch().is_empty() { ch.branch() } else if ch.cwd.is_empty() { "" } else { base_name(ch.cwd) })
+    let where = clean_line(if ch.cwd.is_empty() { "" } else { term_where(ch) })
     let model = model_label(if ch.pick.is_empty() { ch.model.clone() } else { ch.pick.clone() })
     let lead = if p.bot.is_empty() { "" } else { "‹ ${clean_line(p.bot)} · " }
     let title = clean_line(ch.title())
@@ -320,6 +374,30 @@ priv fn term_list_rows(p: TermPane, cols: u64, room: u64) -> (Vec<Vec<TermSpan>>
     (out, caret)
 }
 
+/// The card of the question the chat waits on, `cols` wide, at most `room` rows: its words
+/// (and "Question 2 of 3"), a row a choice with its number, the one marked by its number in
+/// reverse, then what the keys do; none while a list is open.
+pub fn term_card(p: TermPane, cols: u64, room: u64) -> Vec<Vec<TermSpan>> {
+    if p.ask_rows.is_empty() || !p.rows.is_empty() || !p.head.is_empty() || room < 3 { return [] }
+    let w = if cols > 4 { cols - 4 } else { 1 }
+    let step = clean_line(p.ask_step)
+    let head_room = if w > term_cells(step) + 2 { w - term_cells(step) - 2 } else { 1 }
+    let head = ui.tokens.fit(clean_line(p.ask_head), head_room, ui.tokens.Cut.Right)
+    let fill = if w > term_cells(head) + term_cells(step) { w - term_cells(head) - term_cells(step) } else { 1 }
+    let out: Vec<Vec<TermSpan>> = [[span(" ┌ ", TermInk.Dim), span(head, TermInk.Bold), span(" ".repeat(fill), TermInk.Plain), span(step, TermInk.Dim)]]
+    let n = p.ask_rows.len()
+    let shown = std.num.min(n, room - 2)
+    for k in 0..shown {
+        let marked = p.ask_mark == .Some(k)
+        let choice = ui.tokens.fit(clean_line(p.ask_rows[k]), if w > 4 { w - 4 } else { 1 }, ui.tokens.Cut.Right)
+        out.push([span(" │ ", TermInk.Dim), span(" ${k + 1} ", if marked { TermInk.Picked } else { TermInk.Accent }), span(" $choice ", if marked { TermInk.Picked } else { TermInk.Plain })])
+    }
+    let keys = if n == 2 { "1 or 2" } else { "1–$n" }
+    let hint = if p.ask_mark is .Some(k) { "Enter answers ${k + 1} · Esc unmarks" } else { "$keys, then Enter, answers${if p.ask_back { " · Left goes back" } else { "" }} · or write your own" }
+    out.push([span(" └ ", TermInk.Dim), span(ui.tokens.fit(hint, w, ui.tokens.Cut.Right), TermInk.Dim)])
+    out
+}
+
 /// The whole screen of chat `ch` at `cols` by `rows`, top to bottom: the title row, the
 /// transcript (followed on its end unless scrolled up), the working line while a turn runs, a
 /// rule, the draft and the foot row.
@@ -335,14 +413,17 @@ pub fn screen(ch: Chat, p: TermPane, cols: u64, rows: u64) -> TermFrame {
     let w = cols - 2
     let (drafted, crow, ccol) = draft_rows(p.draft, p.caret, cols - 3)
     let working: u64 = if ch.busy { 1 } else { 0 }
-    let fixed = 3 + working
+    let pics: u64 = if p.images.is_empty() || rows < 8 { 0 } else { 1 }
+    // The card takes what it needs, leaving the transcript and the draft a row each at least.
+    let card = term_card(p, cols, rows - 5 - working - pics)
+    let fixed = 3 + working + pics + card.len()
     let shown_draft = std.num.min(std.num.min(drafted.len(), DRAFT_ROWS), rows - fixed - 1)
     let body = rows - fixed - shown_draft
     let lines: Vec<Vec<TermSpan>> = if !p.held && ch.items.is_empty() { [[span("Opening the chat…", TermInk.Dim)]] } else { term_transcript(ch, p, w) }
     let most = if lines.len() > body { lines.len() - body } else { 0 }
     let up = std.num.min(p.up, most)
     let start = most - up
-    let f = TermFrame { up }
+    let f = TermFrame { up, lines: lines.len() }
     f.rows.push(title_row(ch, p, cols))
     for k in 0..body {
         let row: Vec<TermSpan> = [span(" ", TermInk.Plain)]
@@ -361,8 +442,13 @@ pub fn screen(ch: Chat, p: TermPane, cols: u64, rows: u64) -> TermFrame {
         for k in 0..over.len() { f.rows[top + k] = over[k].clone() }
         if caret is .Some((x, y)) { list_caret = .Some((x, top + y)) }
     }
+    for r in card { f.rows.push(r.clone()) }
     if ch.busy { f.rows.push(working_row(ch, p, cols)) }
     f.rows.push([span("─".repeat(cols), TermInk.Dim)])
+    if pics > 0 {
+        let names = std.text.join([base_name(n) for n in p.images], " · ")
+        f.rows.push([span("   ", TermInk.Plain), span(ui.tokens.fit(clean_line("[image] $names"), cols - 4, ui.tokens.Cut.Right), TermInk.Dim)])
+    }
     let first = if crow >= shown_draft { crow + 1 - shown_draft } else { 0 }
     let top = f.rows.len()
     for k in first..first + shown_draft {
@@ -399,5 +485,5 @@ priv fn frame_marks(f: TermFrame) -> str {
 }
 
 priv fn ink_mark(i: TermInk) -> str {
-    match i { TermInk.Plain => " ", TermInk.Bold => "b", TermInk.Dim => "d", TermInk.Accent => "a", TermInk.Good => "g", TermInk.Bad => "r", TermInk.Warn => "y", TermInk.Picked => "v" }
+    match i { TermInk.Plain => " ", TermInk.Bold => "b", TermInk.Dim => "d", TermInk.Accent => "a", TermInk.Good => "g", TermInk.Bad => "r", TermInk.Warn => "y", TermInk.Picked => "v", TermInk.Italic => "i", TermInk.Under => "u", TermInk.Strike => "s", TermInk.Color { idx } => "0123456789abcdef"[idx.to_u64()..idx.to_u64() + 1].clone() }
 }

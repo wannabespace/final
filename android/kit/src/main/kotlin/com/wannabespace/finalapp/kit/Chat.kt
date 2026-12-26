@@ -402,6 +402,9 @@ data class Chat(
             }
             "parent" -> parent = first
             "missed" -> push(Item(Kind.Notice, "Missed: $first"))
+            // What an agent did to a chat it started, or was done to this one by it (server/kids.blood's
+            // `noted`): what, the chat it is about, the words.
+            "noted" -> if (parts.size >= 3) push(Item(Kind.Notice, parts[2], detail = parts[0], callID = parts[1]))
             "wake", "user" -> {
                 // A wake is a turn the server started for a bot: chats it started ended.
                 push(if (f[0] == "wake") Item(Kind.Wake, first) else Item(Kind.User, first, images = parts.drop(1)))

@@ -183,17 +183,19 @@ priv fn focus_after(a: App, move msg: Msg) -> Option<ui.Id> {
     out
 }
 
-test "what closes or goes gives the keyboard back to the composer" {
+test "what opens a chat or comes home gives the keyboard to the composer; what closes leaves it to the model" {
     let a = keyed_app()
-    a.picking = true
-    assert focus_after(a, Msg.CloseModels) == .Some(draft_id(a))
-    let b = keyed_app()
-    b.arranging = true
-    assert focus_after(b, Msg.Arrange) == .Some(draft_id(a))
     assert focus_after(keyed_app(), Msg.Archive { ix: 1 }) == .Some(draft_id(a))
     assert focus_after(keyed_app(), Msg.Select { ix: 0 }) == .Some(draft_id(a))
     assert focus_after(keyed_app(), Msg.Home) == .Some(draft_id(a))
     assert focus_after(keyed_app(), Msg.Unfind) == .Some(draft_id(a))
+    // A list closing asks nothing itself: `prim.Focus` gives the keyboard back to what opened it,
+    // or to the draft (keys_tests' session without the pointer, prim's focus tests).
+    a.picking = true
+    assert focus_after(a, Msg.CloseModels) is .None
+    let b = keyed_app()
+    b.arranging = true
+    assert focus_after(b, Msg.Arrange) is .None
 }
 
 /// What Escape does in `a`.
@@ -229,6 +231,22 @@ priv fn turn(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
 priv fn press_key(mut sh: ui.Window, mods: u32, code: i32, mut scene: ui.Scene<Msg>, mut a: App) needs { ui.WindowHost } {
     let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: 0 }, mut scene, mut a, |a, mut v| draw(Win.Main, a, mut v), turn)
     let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    focus_rests(mut sh, mut scene, mut a)
+}
+
+/// What the window loop does once a frame is drawn: the focus model's turn (`prim.Focus`), told
+/// to `update`, and the keyboard taken where it asks, until it rests.
+priv fn focus_rests(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut a: App) needs { ui.WindowHost } {
+    for _ in 0..4u64 {
+        let t = a.focus.sync(scene, true, focus_kind(scene, a, scene.focused()), a.scopes())
+        if t.moved is .None && t.ask.is_none() { return }
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut a, Msg.Focused { turn: t }, mut cmds)
+        let to = ui.Id.none()
+        while cmds.pop() is .Some(e) { if e is ui.Effect.Focus { key } { to = key } }
+        if !to.is_none() { scene.input_with(mut a, .Focus { id: to }, |a, mut v| draw(Win.Main, a, mut v), turn) }
+        let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    }
 }
 
 test "a session without the pointer: a chat by number, its model list, the sidebar, archive and back" {
@@ -378,30 +396,29 @@ test "⌘P opens the project list at the Where chip in a new chat, sidebar open 
     assert a.foldering && a.where_at_chip && !a.for_bot
 }
 
-test "a chip's list opened with the keyboard on the chip gives it back as Escape closes it" {
+test "a chip's list is a layer: Escape closes it there, and its field is where the keyboard goes" {
     let a = keyed_app()
     a.new_chat()
     a.repo = "/Users/x/proj"
     a.branch = "main"
-    let line = chip_ids(a)[1]
-    a.focus_at = line
     let cmds = ui.Cmds.new<Msg>()
     update(mut a, Msg.TogglePlaces, mut cmds)
-    assert a.placing && a.list_chip == line
-    let back = ui.Cmds.new<Msg>()
-    update(mut a, Msg.CloseModels, mut back)
-    let last = ui.Id.none()
-    back.drain({ move e => if e is ui.Effect.Focus { key } { last = key } })
-    assert !a.placing && last == line && a.list_chip.is_none()
-    // Opened from the draft (⇧⌘D), it gives the keyboard back to the draft.
-    a.focus_at = draft_id(a)
-    update(mut a, Msg.TogglePlaces, mut cmds)
-    let home = ui.Cmds.new<Msg>()
-    update(mut a, Msg.CloseModels, mut home)
-    let to = ui.Id.none()
-    home.drain({ move e => if e is ui.Effect.Focus { key } { to = key } })
-    assert to == draft_id(a)
+    let given = ui.Id.none()
+    cmds.drain({ move e => if e is ui.Effect.Focus { key } { given = key } })
+    let open = a.layers()
+    assert a.placing && open.len() == 1 && open[0].scope.home == places_id(a) && given == places_id(a) && a.focus.ask == places_id(a)
+    assert escape_msg(a) == Msg.CloseModels
+    // Its second level's Escape steps back to the first, not out of the list.
+    update(mut a, Msg.NewTree, mut cmds)
+    assert a.naming && a.layers()[0].scope.home == tree_id(a) && escape_msg(a) == Msg.NewTree
+    // Closed, nothing is over the window; who has the keyboard then is `prim.Focus`'s (it goes
+    // back to what opened the list when the keyboard did, else to the draft).
+    update(mut a, Msg.CloseModels, mut cmds)
+    assert a.layers().is_empty() && a.scopes().len() == 1 && a.scopes()[0].home == draft_id(a)
 }
+
+/// What Escape does now.
+priv fn escape_msg(a: App) -> Msg { (shortcuts(a).find(|s| s.key == ui.KeyIn.Escape) ?? { assert false; return Msg.Home }).msg }
 
 test "the focus ring is cut to what shows of its control, and none goes for one scrolled out" {
     let panel = ui.Rect.new(0.0, 100.0, 300.0, 200.0)

@@ -50,7 +50,8 @@ the phone show, live in all of them: type in one and watch the others. `final tu
 chat, `--chat <id>` opens one, `--list` the chat list; on another machine, `ssh -t <machine> final tui`
 (on Linux, plain `final` in a terminal). Enter sends, Ctrl+C stops a turn, Ctrl+D leaves, Ctrl+K lists the
 chats with those that need you first, and / lists the commands: a new chat in any folder, the model,
-rename, archive.
+rename, archive, fork, attach a picture, show in the window. Replies read as Markdown with their
+diffs; a question with choices is answered with its number and Enter; Ctrl+O shows commands' output.
 
 ## Keyboard
 

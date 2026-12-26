@@ -8,6 +8,8 @@ enum Motion {
     static let fade = Animation.spring(duration: 0.2, bounce: 0)
     /// A slot that makes room grows and shrinks.
     static let room = Animation.spring(duration: Double(roomMs) / 1000, bounce: 0)
+    /// A row of the working turn opens and closes vertically, eased out (`GROW_NS`, view/grow.blood).
+    static let grow = Animation.timingCurve(0.215, 0.61, 0.355, 1, duration: Double(growMs) / 1000)
     /// One step of a beat (the step counts are generated in Tokens.swift from kit/motion.blood).
     static let step: Duration = .milliseconds(stepMs)
 }
@@ -64,6 +66,18 @@ struct FadeIn: ViewModifier {
     func body(content: Content) -> some View {
         content.opacity(!on || shown ? 1 : 0).onAppear { if on { withAnimation(Motion.fade) { shown = true } } }
     }
+}
+
+/// A row grown to `k` of its height from its top edge, as faint.
+struct GrowY: ViewModifier {
+    let k: CGFloat
+    func body(content: Content) -> some View { content.scaleEffect(x: 1, y: k, anchor: .top).opacity(Double(k)) }
+}
+
+extension AnyTransition {
+    /// A row of the working turn opens from its top edge as it comes and closes the same way as it
+    /// goes, the rows under it moving with it (the Mac's slots, view/grow.blood).
+    static var grow: AnyTransition { .modifier(active: GrowY(k: 0.01), identity: GrowY(k: 1)) }
 }
 
 extension View {

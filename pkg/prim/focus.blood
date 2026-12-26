@@ -102,10 +102,25 @@ pub fn round_step(i: u64, n: u64, back: bool) -> u64 { if back { (std.num.min(i,
 @derive(Copy, Eq, Show)
 pub enum Came { Pointer, Keys, Asked }
 
-/// What has the keyboard: a control, ringed when the keyboard brought it there, or text one
-/// types in (a field, an editor), whose caret is its focus and which is never ringed.
+/// What has the keyboard: a control, ringed when the keyboard brought it there and given back
+/// to where typing was when a press brought it (Safari's and the Mac's rule); text one types in
+/// (a field, an editor), whose caret is its focus and which is never ringed; or a surface that
+/// takes presses and keeps the keyboard for its own keys but is never ringed (selected text, a
+/// divider).
 @derive(Copy, Eq, Show)
-pub enum Kind { Control, Text }
+pub enum Kind { Control, Text, Quiet }
+
+/// A level focus lives in: the whole window (`root` none), or a list, panel or dialog over it.
+/// `home` is where the keyboard goes when nothing in the level holds it (the composer's draft,
+/// a list's find field; none keeps the home of the level under it); a `modal` one keeps focus
+/// inside its root.
+@derive(Copy, Eq, Show)
+pub struct Scope { root: ui.Id = ui.Id.none(), home: ui.Id = ui.Id.none(), modal: bool = false }
+
+/// A scope as it stays open: what had the keyboard as it opened, and whether the keyboard opened
+/// it (then closing it gives the keyboard back to `opener`, as a web dialog does).
+@derive(Copy, Eq, Show)
+pub struct Opened { scope: Scope, opener: ui.Id, keys: bool }
 
 /// Focus left `from` for `to` (either may be none), as `came` says: whatever moved it (a click,
 /// Tab, a list opening, a focus asked for) and when `from` left the window with it (`gone`:
@@ -120,36 +135,97 @@ pub struct Moved { from: ui.Id, to: ui.Id, gone: bool, came: Came }
 pub struct Turn { moved: Option<Moved> = .None, ask: ui.Id = ui.Id.none(), ring: ui.Id = ui.Id.none() }
 
 /// The window's one owner of keyboard focus: where it is and how it came there, whether the
-/// window has the keys (`key`, the window in front), and a focus asked for until it lands.
-@derive(Copy, Eq)
-pub struct Focus { at: ui.Id = ui.Id.none(), came: Came = Came.Pointer, key: bool = true, ask: ui.Id = ui.Id.none(), tries: u64 = 0 }
+/// window has the keys (`key`, the window in front), a focus asked for until it lands (`hand`
+/// when it only gives the keyboard back after a press, so it arrives as the press's, unringed),
+/// and the scopes open, outermost first.
+@derive(Eq)
+pub struct Focus { at: ui.Id = ui.Id.none(), came: Came = Came.Pointer, key: bool = true, ask: ui.Id = ui.Id.none(), tries: u64 = 0, hand: bool = false, open: Vec<Opened> = [] }
 
 /// How many frames a focus asked for is asked for again, for a control drawn only from the
 /// next frame on (a field in a list that just opened), before it is let go.
 pub const FOCUS_TRIES: u64 = 30
 
 /// Asks for the keyboard on `id`: `sync` asks again each frame until it has it, at most
-/// `FOCUS_TRIES` frames. The latest ask wins.
+/// `FOCUS_TRIES` frames. The latest ask wins, and an ask wins over every rule of `sync`.
 pub fn Focus.to(mut f: Focus, id: ui.Id) {
     f.ask = id
     f.tries = FOCUS_TRIES
+    f.hand = false
+}
+
+/// Whether `id` lies within `root`'s box as last drawn (focus-within); the window (none) holds all.
+pub fn within<Msg>(scene: ui.Scene<Msg>, id: ui.Id, root: ui.Id) -> bool {
+    if root.is_none() { return true }
+    let (.Some(r), .Some(b)) = (scene.rect_of(id), scene.rect_of(root)) else { return false }
+    r.x >= b.x && r.y >= b.y && r.x + r.w <= b.x + b.w && r.y + r.h <= b.y + b.h
 }
 
 /// Reads one frame's focus from `scene` once its events are in: `key` whether the window has
-/// the keys, `kind` what the control focused now is. By difference, so blur is never missed: a
-/// focus that is not where it was moved, whatever moved it. The ring goes round a control the
-/// keyboard brought focus to, while the window has the keys; never round text, never after a press.
-pub fn Focus.sync<Msg>(mut f: Focus, scene: ui.Scene<Msg>, key: bool, kind: Kind) -> Turn {
+/// the keys, `kind` what the control focused now is, `scopes` the levels open now, outermost
+/// first (the window's own first). By difference, so blur is never missed: a focus that is not
+/// where it was moved, whatever moved it. The ring goes round a control the keyboard brought
+/// focus to, while the window has the keys; never round text, never after a press. Then, unless
+/// a focus asked for is on its way (it wins), the keyboard is asked for where the web puts it:
+/// a scope just opened takes it on its home; one closed gives it back to its opener when the
+/// keyboard opened it, else to the home under it; a press that left it on a control, or nowhere,
+/// gives it back to the home of the scope on top; a modal scope takes back what left it.
+pub fn Focus.sync<Msg>(mut f: Focus, scene: ui.Scene<Msg>, key: bool, kind: Kind, scopes: Vec<Scope>) -> Turn {
     let now = scene.focused()
+    let before = f.at
     let out = Turn {}
     if now != f.at {
-        let came = if scene.eph.pointer_focus { Came.Pointer } else if !now.is_none() && now == f.ask { Came.Asked } else { Came.Keys }
+        let came = if !now.is_none() && now == f.ask { if f.hand { Came.Pointer } else { Came.Asked } } else if scene.eph.pointer_focus { Came.Pointer } else { Came.Keys }
         out.moved = .Some(Moved { from: f.at, to: now, gone: !f.at.is_none() && scene.rect_of(f.at) is .None, came })
         f.at = now
         f.came = came
     } else if scene.eph.pointer_focus {
         // A press on what the keyboard brought focus to takes its ring away, as on the web.
         f.came = Came.Pointer
+    }
+    // The scopes open: each keeps what opened it; the innermost one closed is the one to leave.
+    let opened = false
+    let closed: Option<Opened> = .None
+    for o in f.open {
+        let still = false
+        for s in scopes { if s.root == o.scope.root { still = true } }
+        if !still { closed = .Some(o) }
+    }
+    let next: Vec<Opened> = []
+    for s in scopes {
+        let was: Option<Opened> = .None
+        for o in f.open { if o.scope.root == s.root { was = .Some(o) } }
+        if was is .Some(o) { next.push(Opened { scope: s, opener: o.opener, keys: o.keys }) }
+        // The window's own scope is there from the first frame: it opens nothing.
+        else if s.root.is_none() { next.push(Opened { scope: s, opener: ui.Id.none(), keys: false }) }
+        else {
+            next.push(Opened { scope: s, opener: if before.is_none() { now } else { before }, keys: !scene.eph.pointer_focus })
+            opened = true
+        }
+    }
+    f.open = next
+    let top = if f.open.is_empty() { Scope {} } else { f.open[f.open.len() - 1].scope }
+    // A level with no home of its own keeps the one under it.
+    let home = ui.Id.none()
+    for o in f.open { if !o.scope.home.is_none() { home = o.scope.home } }
+    if f.ask.is_none() {
+        let pressed = out.moved is .Some(m) && m.came == Came.Pointer
+        if opened && !f.open.is_empty() && f.open[f.open.len() - 1].scope.root == top.root && drawn(scene, top.home) && now != top.home && (now.is_none() || top.root.is_none() || !within(scene, now, top.root)) {
+            f.ask = top.home
+            f.hand = !f.open[f.open.len() - 1].keys
+        } else if !opened && closed is .Some(c) && (now.is_none() || scene.rect_of(now) is .None) {
+            let back = c.keys && drawn(scene, c.opener)
+            f.ask = if back { c.opener } else { home }
+            f.hand = !back
+        } else if top.modal && !now.is_none() && !within(scene, now, top.root) {
+            f.ask = top.home
+            f.hand = false
+        } else if (pressed && kind == Kind.Control) || (now.is_none() && out.moved is .Some(_)) {
+            if drawn(scene, home) && now != home {
+                f.ask = home
+                f.hand = true
+            }
+        }
+        if !f.ask.is_none() { f.tries = FOCUS_TRIES }
     }
     if !f.ask.is_none() {
         if now == f.ask { f.ask = ui.Id.none() }
@@ -166,3 +242,6 @@ pub fn Focus.sync<Msg>(mut f: Focus, scene: ui.Scene<Msg>, key: bool, kind: Kind
     if key && !f.at.is_none() && f.came != Came.Pointer && kind == Kind.Control { out.ring = f.at }
     out
 }
+
+/// Whether `id` is a control drawn in the last frame.
+priv fn drawn<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> bool { !id.is_none() && scene.rect_of(id) is .Some(_) }

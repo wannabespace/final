@@ -113,6 +113,7 @@ extension Motion {
     static let dockSteps = 6
     static let revealSteps = 4
     static let slideSteps = 4
+    static let growMs = 140
 }
 
 /// The developer's PostHog project (posthog.blood): nothing is recorded or sent while either is empty.

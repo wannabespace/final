@@ -84,7 +84,7 @@ for g in matches(#"pub const ((?:SPACE|H|TEXT)_\w+|INSET): f32 = ([0-9.]+)"#, th
     out += "    const val \(camel(g[0].lowercased())) = \(g[1])f\n"
 }
 out += "}\n\n/** The motion block (kit/motion.blood). */\ninternal object Beat {\n"
-for g in matches(#"pub const (STEP|HOLD|ROOM_NS|[A-Z]+_STEPS): (?:i64|u64) = ([0-9]+)"#, read("kit/motion.blood")) {
+for g in matches(#"pub const (STEP|HOLD|ROOM_NS|GROW_NS|[A-Z]+_STEPS): (?:i64|u64) = ([0-9]+)"#, read("kit/motion.blood")) {
     let name = g[0], value = Int(g[1])!
     if name.hasSuffix("_STEPS") { out += "    const val \(camel(name.lowercased())) = \(value)\n" }
     else { out += "    const val \(camel(name.replacingOccurrences(of: "_NS", with: "").lowercased()))Ms = \(value / 1_000_000)L\n" }

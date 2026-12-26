@@ -1,0 +1,282 @@
+namespace final
+
+// What an agent does with the chats it started besides starting them (`final spawn` alone,
+// `final send`, `final stop`), and how deep they go. Each reaches only a chat whose `parent` is
+// the caller (`Server.mine`), and what it does shows in both transcripts (`noted` records).
+
+/// How many ended subagents `final spawn` alone lists, the newest first.
+pub const LISTED_MAX: u64 = 12
+
+/// How many levels of chats an agent's tree has under it: a chat this many `parent`s deep starts none.
+pub const DEPTH_MAX: u64 = 2
+
+/// How many chats started chat `id`, its `parent`, that one's, and so on (at most `DEPTH_MAX` counted).
+pub fn Server.depth(s: Server, id: str) -> u64 {
+    let n: u64 = 0
+    let at = id.clone()
+    while n < DEPTH_MAX {
+        let c = s.index(at) ?? return n
+        if s.chats[c].parent.is_empty() { return n }
+        at = s.chats[c].parent.clone()
+        n += 1
+    }
+    n
+}
+
+/// Why chat `parent` may not act on chat `kid`, or "" when `kid` is one it started.
+pub fn Server.mine(s: Server, parent: str, kid: str) -> str {
+    let c = s.index(kid) ?? return "there is no chat $kid"
+    if s.chats[c].parent != parent || parent.is_empty() { return "$kid is not a subagent of yours (final spawn alone lists them)" }
+    ""
+}
+
+/// How long `ns` is, roughly: "41s", "12m", "3h", "2d".
+priv fn roughly(ns: i64) -> str {
+    let t = std.num.max(ns, 0) / 1000000000
+    if t < 60 { return "${t}s" }
+    if t < 3600 { return "${t / 60}m" }
+    if t < 86400 { return "${t / 3600}h" }
+    "${t / 86400}d"
+}
+
+/// What `final spawn` alone prints for chat `parent` at `now` (wall ns): its subagents, those
+/// working first in the order they started, then those that ended, the newest first and at most
+/// `LISTED_MAX`, none archived. Each says its state, model, folder and meter, its title, what it
+/// does now, the question it ended asking and, once a turn of it ended, its transcript (under `home`).
+pub fn Server.kids_text(s: Server, parent: str, now: i64, home: str) -> str {
+    let working = [c for c in 0..s.chats.len() if s.chats[c].parent == parent && !s.chats[c].archived && s.chats[c].busy]
+    let ended = [c for c in 0..s.chats.len() if s.chats[c].parent == parent && !s.chats[c].archived && !s.chats[c].busy]
+    if working.is_empty() && ended.is_empty() { return "No subagents.\n" }
+    ended.sort_by_key({ c => 0 - s.chats[c].active })
+    let out = "${working.len()} of $KIDS_MAX working. Final tells you of each that ends in a turn it starts once you are idle.\n\n"
+    for c in working { out.push(s.kid_row(c, now, home)) }
+    for j in 0..std.num.min(ended.len(), LISTED_MAX) { out.push(s.kid_row(ended[j], now, home)) }
+    if ended.len() > LISTED_MAX { out.push("and ${ended.len() - LISTED_MAX} that ended earlier.\n") }
+    out
+}
+
+/// One subagent's lines in `kids_text`.
+priv fn Server.kid_row(s: Server, c: u64, now: i64, home: str) -> str {
+    let ch = s.chats[c]
+    let state = kid_state(ch)
+    let when = if ch.busy { if ch.began > 0 { " ${roughly(now - ch.began)}" } else { "" } } else if ch.active > 0 { ", ${roughly(now - ch.active)} ago" } else { "" }
+    let parts: Vec<str> = []
+    for p in [model_label(ch.pick), ch.cwd.clone(), ch.meter.line()] { if !p.is_empty() { parts.push(p.clone()) } }
+    let under = s.working_kids(ch.id)
+    if under > 0 { parts.push("+$under of its own working") }
+    let out = "${ch.id}  $state$when  ${std.text.join(parts, " · ")}\n  ${ch.title()}\n"
+    let doing = if ch.busy && ch.whole { kid_last(ch) } else { "" }
+    if !doing.is_empty() { out.push("  now: $doing\n") }
+    if state == "asking" { out.push("  question: ${ch.question()}\n") }
+    if ch.meter.turns > 0 { out.push("  ${transcript_path(home, ch.cwd, ch.id)}\n") }
+    out
+}
+
+/// Whether item `it` is a notice of what an agent did to a chat it started, or what was done to
+/// this chat by its agent (`noted` record): it marks a moment in a turn and ends none, and its
+/// `id` is the chat it is about.
+pub fn noted(it: Item) -> bool { it.kind == Kind.Notice && !it.detail.is_empty() }
+
+/// Chat `parent`'s `final stop`: stops its working subagent `kid` ("*": all of them), each with
+/// what it started, and says what it stopped; else "" and why not in `why`. Each stops as the
+/// person's Stop does, after a notice saying who asked, and its end tells no one (`hush`); the
+/// agent's transcript says what it sent.
+pub fn Server.halt(mut s: Server, parent: str, kid: str, mut why: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let .Some(p) = s.index(parent) else {
+        why = "there is no chat $parent"
+        return ""
+    }
+    let picked: Vec<u64> = []
+    if kid == "*" {
+        picked = [c for c in 0..s.chats.len() if s.chats[c].parent == parent && s.chats[c].busy]
+        if picked.is_empty() { return "No subagent of yours is working.\n" }
+    } else {
+        why = s.mine(parent, kid)
+        if !why.is_empty() { return "" }
+        let c = s.index(kid) ?? 0
+        if !s.chats[c].busy {
+            why = "$kid is not working: it ended ${kid_state(s.chats[c])}"
+            return ""
+        }
+        picked.push(c)
+    }
+    let by = if s.chats[p].bot.is_empty() { "the chat that started it" } else { s.chats[p].bot.clone() }
+    let now = std.time.wall_ns()
+    let out = ""
+    for c in picked {
+        let line = "Stopped ${s.chats[c].id} (${s.chats[c].title()})"
+        if s.chats[c].began > 0 { line.push(" after ${roughly(now - s.chats[c].began)}") }
+        let meter = s.chats[c].meter.line()
+        if !meter.is_empty() { line.push("; its turns before this one: $meter") }
+        out.push("$line. Final does not wake you for it.\n")
+        s.stop_for(c, by, "")
+    }
+    let one = picked.len() == 1
+    s.record(p, records("noted", ["stop", if one { s.chats[picked[0]].id.clone() } else { "" }, if one { "Stop sent: ${s.chats[picked[0]].title()}" } else { "Stop sent: ${picked.len()} subagents" }, "${picked.len()}"]))
+    out
+}
+
+/// Stops chat `c`'s turn for `by` (its agent's name, or "the person"), as part of stopping chat
+/// `with` ("" when it is the one asked for): its transcript says so first (`noted`, about the
+/// chat that started it), and its end tells no one.
+priv fn Server.stop_for(mut s: Server, c: u64, by: str, with: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.chats[c].hush = by.clone()
+    s.record(c, records("noted", ["by", s.chats[c].parent.clone(), if with.is_empty() { "Stop asked by $by" } else { "Stop asked by $by, with $with" }]))
+    let rec = s.chats[c].interrupt()
+    s.record(c, rec)
+}
+
+/// A stop of chat `c` reaches the chats it started that work, and theirs, whoever stopped it (the
+/// person's Stop, an archive, an agent's `final stop`): none of them wakes a chat that was stopped.
+priv fn Server.stop_under(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let by = if s.chats[c].hush.is_empty() { "the person" } else { s.chats[c].hush.clone() }
+    let id = s.chats[c].id.clone()
+    let title = if s.chats[c].bot.is_empty() { s.chats[c].title() } else { s.chats[c].bot.clone() }
+    for k in 0..s.chats.len() { if s.chats[k].parent == id && s.chats[k].busy && !s.chats[k].stopping { s.stop_for(k, by, title) } }
+}
+
+/// The head of a message chat `name` (an agent's name, "" a chat that is none) sends a chat it
+/// started, in the text itself: what the subagent's model reads, and what every window, the phone
+/// and the Markdown show, says who wrote it.
+pub fn from_parent(name: str, text: str) -> str {
+    "[final] From ${if name.is_empty() { "the chat that started you" } else { "$name, the agent that started you" }}:\n\n$text"
+}
+
+/// A message `from_parent` made: the agent's name ("" a chat that is none) and the words.
+pub fn said_from(text: str) -> Option<(str, str)> {
+    if !text.starts_with("[final] From ") { return .None }
+    let end = try { text.find(":\n\n")? } catch { std.NotFound { .. } => return .None }
+    let who = text[13..end].clone()
+    let rest = text[end + 3..text.len()].clone()
+    if who == "the chat that started you" { return .Some(("", rest)) }
+    if !who.ends_with(", the agent that started you") || who.len() == 28 { return .None }
+    .Some((who[0..who.len() - 28].clone(), rest))
+}
+
+/// Chat `parent`'s `final send`: gives its subagent `kid` message `text` as the person's would
+/// go, headed with who wrote it (`from_parent`): queued while it works, else it starts its next
+/// turn. Says which; else "" and why not in `why`. The agent's transcript says it sent it.
+pub fn Server.steer(mut s: Server, parent: str, kid: str, text: str, mut why: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    why = s.mine(parent, kid)
+    if !why.is_empty() { return "" }
+    let c = s.index(kid) ?? 0
+    let p = s.index(parent) ?? 0
+    if s.chats[c].archived {
+        why = "$kid was archived by the person"
+        return ""
+    }
+    let busy = s.chats[c].busy
+    if !busy && s.working_kids(parent) >= KIDS_MAX {
+        why = "$KIDS_MAX subagents of yours are working, the most at once: send to $kid once one ends"
+        return ""
+    }
+    s.warm(c)
+    // Messages a turn that failed or was cut off left queued go first, as the person's do.
+    if !busy {
+        let again = [user_line(s.chats[c].message(q.text), read_pngs(q.images)) for q in s.chats[c].queue]
+        s.chats[c].outbox.append_move(again)
+    }
+    s.chats[c].spent = s.spent(c)
+    // Its end is the agent's to hear, a stop it asked for before notwithstanding.
+    s.chats[c].hush = ""
+    let rec = s.chats[c].ask(from_parent(s.chats[p].bot, text), [], [])
+    s.record(c, rec)
+    let title = s.chats[c].title()
+    s.record(p, records("noted", [if busy { "queued" } else { "sent" }, kid.clone(), "Message sent: $title"]))
+    if busy { "Queued for $kid ($title): it reads this when its turn ends. To redirect it at once, stop it first.\n" } else { "Sent to $kid ($title): it works now. Final tells you when its turn ends.\n" }
+}
+
+/// What record `rec` of chat `c`, busy before it as `was` says, means for the chats around it:
+/// a turn that starts is timed (`began`), a stop reaches what it started (`stop_under`), and a
+/// turn stopped for its agent ends telling no one (`hush`): `true` then, as `Server.record` has
+/// nothing more to do.
+pub fn Server.kin(mut s: Server, c: u64, was: bool, rec: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if !was && s.chats[c].busy { s.chats[c].began = std.time.wall_ns() }
+    if rec == "stop\t" { s.stop_under(c) }
+    if !was || s.chats[c].busy || s.chats[c].hush.is_empty() { return false }
+    s.chats[c].hush = ""
+    true
+}
+
+/// A line of an agent's `final` command to window `k`'s server for the chats it started:
+/// `kids <parent>`, answered `<parent>\tkids\t<json text>`; `halt <parent> <kid|*>`, answered
+/// `<parent>\thalted\t<json text>` or `refused` and why; `steer <parent> <kid> <json text>`, answered
+/// `<parent>\tsteered\t<json text>` or `refused` and why.
+pub fn Server.kin_line(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let f = fields(line, 4)
+    if f[0] == "kids" && f.len() == 2 {
+        let text = s.kids_text(f[1], std.time.wall_ns(), std.sys.Env.var("HOME") ?? "")
+        s.clients[k].outbox.push_str("${f[1]}\t${records("kids", [text])}\n")
+    } else if f[0] == "halt" && f.len() == 3 {
+        let why = ""
+        let text = s.halt(f[1], f[2], mut why)
+        s.clients[k].outbox.push_str(if why.is_empty() { "${f[1]}\t${records("halted", [text])}\n" } else { "${f[1]}\t${record("refused", why)}\n" })
+    } else if f[0] == "steer" && f.len() == 4 {
+        let parts = decode_all(f[3])
+        if parts.is_empty() || parts[0].trim().is_empty() { return }
+        let why = ""
+        let text = s.steer(f[1], f[2], parts[0].trim(), mut why)
+        s.clients[k].outbox.push_str(if why.is_empty() { "${f[1]}\t${records("steered", [text])}\n" } else { "${f[1]}\t${record("refused", why)}\n" })
+    }
+}
+
+/// Whether the store at `home` keeps chat `id` (`known_chat`), asked again for a moment before
+/// it is taken to say no: a store the server is folding its log back into can fail to open then.
+pub fn known_soon(home: str, id: str) -> bool needs { std.sys.Host } {
+    for _ in 0..20u64 {
+        if known_chat(home, id) { return true }
+        std.time.sleep(std.time.millis(50))
+    }
+    false
+}
+
+/// `final spawn` alone: the chats chat `me` started, as its server lists them.
+pub fn kids_main(me: str) -> u8 needs { std.sys.Host, std.os.Libc } {
+    let .Some((raw, build)) = dial_build() else { return failed("the server did not start") }
+    defer { close_fd(raw) }
+    if build < build_id() { return failed("Final's server here is an older build, which does not list subagents; it is replaced once no turn runs") }
+    let inbox = std.bytes.Bytes.new()
+    let rec = await_record(raw, "kids\t$me\n", me, ["kids\t"], mut inbox)
+    if rec.is_empty() { return failed("the server went away") }
+    let text = decode_all(fields(rec, 2)[1])
+    say(if text.is_empty() { "" } else { text[0] })
+    0
+}
+
+/// `final stop <id> | --all`: chat `me` stops a subagent of its own, or all that work.
+pub fn stop_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
+    if args.len() != 1 || (args[0].starts_with("-") && args[0] != "--all") { return misuse(bot_usage()) }
+    let .Some((raw, build)) = dial_build() else { return failed("the server did not start") }
+    defer { close_fd(raw) }
+    if build < build_id() { return failed("Final's server here is an older build, which does not stop subagents; it is replaced once no turn runs") }
+    let inbox = std.bytes.Bytes.new()
+    let rec = await_record(raw, "halt\t$me\t${if args[0] == "--all" { "*" } else { args[0] }}\n", me, ["halted\t", "refused\t"], mut inbox)
+    if rec.is_empty() { return failed("the server went away") }
+    if rec.starts_with("refused\t") { return refused(rec) }
+    let text = decode_all(fields(rec, 2)[1])
+    say(if text.is_empty() { "" } else { text[0] })
+    0
+}
+
+/// `final send <id> <message…>`: chat `me` gives a subagent of its own a message (the words, else
+/// stdin) and returns at once: its reply comes as the subagent's end does, in a turn of its own.
+pub fn send_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
+    if args.is_empty() || args[0].starts_with("-") { return misuse(bot_usage()) }
+    let text = std.text.join(args.slice(1, args.len()), " ").trim()
+    if text.is_empty() {
+        let b = std.bytes.Bytes.new()
+        try { while std.sys.Stdio.read_in(mut b)? > 0 {} } catch { std.sys.IoError { .. } => return failed("could not read the message from stdin") }
+        text = (std.text.from_utf8_lossy(b.view_of())).trim()
+    }
+    if text.is_empty() { return misuse(bot_usage()) }
+    let .Some((raw, build)) = dial_build() else { return failed("the server did not start") }
+    defer { close_fd(raw) }
+    if build < build_id() { return failed("Final's server here is an older build, which does not send to subagents; it is replaced once no turn runs") }
+    let inbox = std.bytes.Bytes.new()
+    let rec = await_record(raw, "${records("steer\t$me\t${args[0]}", [text])}\n", me, ["steered\t", "refused\t"], mut inbox)
+    if rec.is_empty() { return failed("the server went away") }
+    if rec.starts_with("refused\t") { return refused(rec) }
+    let said = decode_all(fields(rec, 2)[1])
+    say(if said.is_empty() { "" } else { said[0] })
+    0
+}

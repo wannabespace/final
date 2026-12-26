@@ -67,6 +67,9 @@ func pieces(_ chat: Chat, show: Showing? = nil) -> [Piece] {
             // Nothing whole yet: the working line under it says it is being written.
             if let s, s.shown == 0 { continue }
             // A reply that ends on a card is laid out whole, its card after its prose.
+            // A long paragraph being written comes a sentence at a time (`replyText`).
+            var it = it
+            if s != nil { it.text = replyText(chat, n) }
             let card = s.map { $0.shown < $0.all } == true ? nil : chat.card(n), parts = replyParts(it.text)
             if parts.count > 1 && card == nil {
                 var at = 0
@@ -90,6 +93,12 @@ func pieces(_ chat: Chat, show: Showing? = nil) -> [Piece] {
     flushRun()
     if !chat.busy { foot() }
     return out
+}
+
+/// What changes the rows of chat `c`'s transcript: a row come or gone, a call or thought ended, its
+/// work ended, a block of its reply whole. Text coming within a row is none of it.
+func growKey(_ c: Chat) -> String {
+    "\(c.items.count) \(c.items.filter(\.done).count) \(c.busy) \(c.items.last.map { sentencesEnd($0.text) } ?? 0)"
 }
 
 /// A chat: its transcript, the composer floating over its foot, the meter in the bar.
@@ -374,13 +383,16 @@ struct ChatView: View {
                                 .id(p.id)
                         }
                     }
-                    if c.busy { Working(chat: c).id("working") }
+                    if c.busy { Working(chat: c).id("working").transition(.grow) }
                     if !jobs.isEmpty { JobsCard(jobs: jobs) { stop($0) } }
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(.horizontal, Space.column)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
+                // Rows of the working turn open and close, the rows under them moving with them; only
+                // on screen at its end, with motion allowed.
+                .animation(model.active && atEnd && !still ? Motion.grow : nil, value: growKey(c))
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
@@ -626,7 +638,12 @@ struct UserBubble: View {
                 HStack { ForEach(refs) { Picture(ref: $0, all: refs, fill: true).frame(width: 88, height: 88).clipShape(Notched()) } }
             }
             if !item.text.isEmpty {
-                Text(item.text).font(Face.reply).foregroundStyle(Ink.fg)
+                // A message from the chat's agent (`final send`) reads under its name, as on the Mac.
+                let from = saidFrom(item.text)
+                VStack(alignment: .leading, spacing: 4) {
+                    if let from { Text(from.name.isEmpty ? "From the chat that started this one" : "From \(from.name)").font(Face.secondary).foregroundStyle(Ink.muted) }
+                    Text(from?.text ?? item.text).font(Face.reply).foregroundStyle(Ink.fg)
+                }
                     .textSelection(.enabled)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Notched().fill(Ink.bubble))
@@ -657,8 +674,29 @@ struct ThoughtLine: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint(open ? "Hides the reasoning" : "Shows the reasoning")
-            if open { MarkdownView(text: item.text, muted: true).padding(.leading, 12).appear() }
+            if open {
+                if item.done { MarkdownView(text: item.text, muted: true).padding(.leading, 12).appear() }
+                else { Streaming(text: item.text).padding(.leading, 12).appear() }
+            }
         }
+    }
+}
+
+/// A thought being written, a sentence at a time: its whole sentences, and the rest once it has
+/// held still for `sentenceQuiet` (`released`), each sentence fading in as it comes.
+struct Streaming: View {
+    var text: String
+    @State private var grew = Date()
+    @State private var shown = 0
+    @Environment(\.accessibilityReduceMotion) private var still
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.1)) { t in
+            let cut = max(shown, released(text, quiet: t.date.timeIntervalSince(grew) >= sentenceQuiet))
+            MarkdownView(text: cutText(text, cut), muted: true)
+                .animation(still ? nil : Motion.fade, value: cut)
+                .onChange(of: cut) { shown = cut }
+        }
+        .onChange(of: text) { grew = Date() }
     }
 }
 
@@ -687,7 +725,7 @@ struct RunView: View {
             }
             if !folds || tools.count <= 1 || shown {
                 ForEach(items) { it in
-                    if it.kind == .tool { ToolLine(item: it) { open(it) } } else { ThoughtLine(item: it) }
+                    Group { if it.kind == .tool { ToolLine(item: it) { open(it) } } else { ThoughtLine(item: it) } }.transition(.grow)
                 }
                 .padding(.leading, folds && tools.count > 1 ? 10 : 0)
             }

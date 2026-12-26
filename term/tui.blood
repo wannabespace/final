@@ -6,7 +6,7 @@ namespace final
 // sends.
 
 /// How `final tui` is called.
-pub const TUI_USAGE: str = "usage: final tui [<folder>] [--chat <chat> | --new | --list]\n\nFinal in this terminal: the chats of this machine's server, the same ones the window and\nthe phone show, live in all of them. It opens the chat of <folder> (else the current\ndirectory) last active, or chat <chat> (an id as final window list prints), or a new chat\n(--new), or the chat list (--list). Enter sends, Alt+Enter or Ctrl+J or a backslash before\nEnter makes a newline, Ctrl+C stops a turn (twice when idle leaves), Ctrl+D leaves, Ctrl+K\nlists the chats (those that need you first), / lists the commands (/new [<folder>], /model,\n/rename, /archive, /help), Up and Down, Page Up and Down, Home and End scroll, Ctrl+P and\nCtrl+N recall what was sent. On another machine: ssh -t <machine> final tui (on Linux, bare\nfinal in a terminal is final tui). With stdin a pipe it sends that as a message to the chat\nand prints the reply, as final chat does. If a terminal is left in a strange state (after a\nkill -9), reset puts it right.\n"
+pub const TUI_USAGE: str = "usage: final tui [<folder>] [--chat <chat> | --new | --list]\n\nFinal in this terminal: the chats of this machine's server, the same ones the window and\nthe phone show, live in all of them. It opens the chat of <folder> (else the current\ndirectory) last active, or chat <chat> (an id as final window list prints), or a new chat\n(--new), or the chat list (--list). Enter sends, Alt+Enter or Ctrl+J or a backslash before\nEnter makes a newline, Ctrl+C stops a turn (twice when idle leaves), Ctrl+D leaves, Ctrl+K\nlists the chats (those that need you first), / lists the commands (/new [<folder>], /model,\n/rename, /archive, /fork, /attach <path>, /show, /transcript, /help), Ctrl+O shows commands' output\nand thinking whole, Up and Down, Page Up and Down, Home and End scroll, Ctrl+P and Ctrl+N\nrecall what was sent. A question the agent asks with choices is a card: its number, then\nEnter, answers. Replies show their Markdown and diffs; NO_COLOR set leaves colour out. On another machine: ssh -t <machine> final tui (on Linux, bare\nfinal in a terminal is final tui). With stdin a pipe it sends that as a message to the chat\nand prints the reply, as final chat does. If a terminal is left in a strange state (after a\nkill -9), reset puts it right.\n"
 
 /// Why `final tui` does nothing in a chat's shell.
 pub const TUI_REFUSED: str = "final: tui is the person's window; it does not run in a chat of Final"
@@ -158,9 +158,21 @@ priv fn tui_dial(mut started: bool) -> i32 needs { std.sys.Host, std.os.Libc } {
     raw
 }
 
-/// The terminal's style for a look: its own colours, so its theme decides.
-priv fn tui_style(i: TermInk) -> terminal.Style {
+/// The terminal's style for a look: its own colours, so its theme decides; with `bare` (`NO_COLOR`
+/// set) no colour at all, only bold, dim, italic, underline, crossed out and reverse.
+priv fn tui_style(i: TermInk, bare: bool) -> terminal.Style {
     let plain = terminal.Style { fg: terminal.Color.Default, bg: terminal.Color.Default, attr: terminal.ATTR_NONE }
+    if bare {
+        return match i {
+            TermInk.Bold | TermInk.Bad => terminal.Style { attr: terminal.ATTR_BOLD, ..plain },
+            TermInk.Dim => terminal.Style { attr: terminal.ATTR_DIM, ..plain },
+            TermInk.Italic => terminal.Style { attr: terminal.ATTR_ITALIC, ..plain },
+            TermInk.Under => terminal.Style { attr: terminal.ATTR_UNDERLINE, ..plain },
+            TermInk.Strike => terminal.Style { attr: terminal.ATTR_STRIKE, ..plain },
+            TermInk.Picked => terminal.Style { attr: terminal.ATTR_REVERSE, ..plain },
+            _ => plain,
+        }
+    }
     match i {
         TermInk.Plain => plain,
         TermInk.Bold => terminal.Style { attr: terminal.ATTR_BOLD, ..plain },
@@ -170,16 +182,20 @@ priv fn tui_style(i: TermInk) -> terminal.Style {
         TermInk.Bad => terminal.Style { fg: terminal.Color.Ansi { idx: terminal.ANSI_RED }, attr: terminal.ATTR_BOLD, ..plain },
         TermInk.Warn => terminal.Style { fg: terminal.Color.Ansi { idx: terminal.ANSI_YELLOW }, ..plain },
         TermInk.Picked => terminal.Style { attr: terminal.ATTR_REVERSE, ..plain },
+        TermInk.Italic => terminal.Style { attr: terminal.ATTR_ITALIC, ..plain },
+        TermInk.Under => terminal.Style { attr: terminal.ATTR_UNDERLINE, ..plain },
+        TermInk.Strike => terminal.Style { attr: terminal.ATTR_STRIKE, ..plain },
+        TermInk.Color { idx } => terminal.Style { fg: terminal.Color.Ansi { idx }, ..plain },
     }
 }
 
 /// Paints frame `f` on the screen's grid.
-priv fn tui_paint(mut u: terminal.Screen, f: TermFrame) {
+priv fn tui_paint(mut u: terminal.Screen, f: TermFrame, bare: bool) {
     terminal.clear(mut u.grid)
     for r in 0..f.rows.len() {
         if r >= u.rows.to_u64() { break }
         let col: u64 = 0
-        for s in f.rows[r] { col = terminal.put_str(mut u.grid, col, r, s.text, tui_style(s.ink)) }
+        for s in f.rows[r] { col = terminal.put_str(mut u.grid, col, r, s.text, tui_style(s.ink, bare)) }
     }
     if f.caret is .Some((x, y)) { terminal.set_cursor(mut u.grid, x, y, true) } else { terminal.hide_cursor(mut u.grid) }
 }
@@ -199,6 +215,8 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
     let ws = h.size()
     let u = terminal.Screen.new(tui_look(), ws.ws_col, ws.ws_row)
     let home = std.sys.Env.var("HOME") ?? ""
+    // No colour where the person asked for none (no-color.org).
+    let bare = !(std.sys.Env.var("NO_COLOR") ?? "").is_empty()
     let c = TermClient { folder: dir.clone(), want: call.chat.clone(), fresh: call.fresh, listing: call.list }
     // None kept (no file, or one not text) is no draft.
     let kept: Vec<(str, str)> = try { tui_read_drafts(std.sys.Fs.read_text(tui_drafts_path(home))?) } catch { std.sys.IoError { .. } => [], std.Malformed { .. } => [] }
@@ -256,9 +274,9 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
         c.view = if rows > 5 { rows - 5 } else { 1 }
         let ch = c.s.shown()
         let f = screen(ch, c.pane(now), u.cols.to_u64(), rows)
-        c.follow(term_transcript(ch, c.pane(now), if u.cols > 2 { u.cols.to_u64() - 2 } else { 1 }).len())
+        c.follow(f.lines)
         if f != last || u.dirty {
-            tui_paint(mut u, f)
+            tui_paint(mut u, f, bare)
             last = f
             rev += 1
         }
@@ -312,6 +330,7 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
                         let there = try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
                         if there { c.new_chat(path, "", std.time.wall_ns()) } else { c.say("There is no folder $path", std.time.wall_ns()) }
                     }
+                    if !c.check_attach.is_empty() { tui_attach(mut c, home, std.time.wall_ns()) }
                 }
             }
         }
@@ -329,5 +348,29 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
     if !c.fatal.is_empty() { return failed(c.fatal) }
     let ch = c.s.shown()
     if ch.has_asked() || !ch.unstarted() { say("chat ${ch.id} · final tui --chat ${ch.id}\n") }
+    if c.print_path { say("${transcript_path(home, ch.cwd, ch.id)}\n") }
     0
+}
+
+/// The file /attach names: a PNG picture is copied among the images (`<now>-<n>-<name>`) and sent
+/// with the next message, as the window's are; any other file's path goes in the draft, since the
+/// agent is on this machine; a path that is no file is said so.
+priv fn tui_attach(mut c: TermClient, home: str, now: i64) needs { std.sys.Host } {
+    let path = tui_folder_of(c.check_attach, c.here(), home)
+    c.check_attach = ""
+    let file = try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.File } catch { std.sys.IoError { .. } => false }
+    if !file { return c.say("There is no file $path", now) }
+    if !path.lower().ends_with(".png") {
+        c.draft.set("${c.draft.text}${if c.draft.text.is_empty() || c.draft.text.ends_with(" ") { "" } else { " " }}$path ")
+        return c.say("Its path is in the draft", now)
+    }
+    let dest = "${images_dir(home)}/$now-${c.images.len()}-${base_name(path)}"
+    let copied = try {
+        std.sys.Fs.make_dir_all(images_dir(home))?
+        let _ = std.sys.Fs.copy_file(path, dest)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !copied { return c.say("Could not copy ${base_name(path)} among the pictures", now) }
+    c.images.push(dest)
+    c.say("Attached ${base_name(path)}: it goes with the next message", now)
 }

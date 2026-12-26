@@ -481,6 +481,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
             originTitle = parts.count > 1 ? parts[1] : ""
             originKind = parts.count > 2 ? parts[2] : "transcript"
         case "missed": push(Item(kind: .notice, text: "Missed: " + first))
+        // What an agent did to a chat it started, or was done to this one by it (server/kids.blood's
+        // `noted`): what, the chat it is about, the words.
+        case "noted" where parts.count >= 3: push(Item(kind: .notice, text: parts[2], detail: parts[0], callID: parts[1]))
         case "started": if let st = Started.from(first) { starts.append(st) }
         case "wake", "user":
             // A wake is a turn the server started for a bot: chats it started ended.

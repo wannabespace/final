@@ -92,7 +92,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | event | when | properties |
 |---|---|---|
 | `message_send` | A message is sent (Enter, ⌘Enter). | first: bool, queued: bool, interrupt: bool, images: u64, pastes: u64, the chat props |
-| `turn_start` | A turn is seen to start live (a message, a bot woken by what it started). | wake: bool, the chat props |
+| `turn_start` | A turn is seen to start live (a message, a bot woken by what it started). | wake: bool, asked: bool (with a wake: one that started it ended on a question), the chat props |
 | `session_start` | An agent session is seen to start live for a chat (its `started` record): what it began with, as counts. | resumed: bool, tools: u64, servers: u64, skills: u64, files: u64, plugins: u64, commands: u64, final_tokens: u64 (Final's runtime description at four bytes a token), the chat props |
 | `turn_end` | A turn is seen to end live: how it ended and what it took. | outcome: enum, failure: enum, tokens: u64, input_tokens: u64, output_tokens: u64, cached_tokens: u64, cost_usd: f64, context_tokens: u64, context_window: u64, duration_ms: u64, tools: u64, asks: bool (it ended asking the person something), the chat props |
 | `turn_stop` | Stop is asked of a working chat. | the chat props |
@@ -165,6 +165,8 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `bot_agents_toggle` | A bot's Subagents list opens or closes. | open: bool, count: u64 |
 | `bot_agent_start` | A chat a bot started is seen live. | count: u64 (working at once), the chat props |
 | `bot_agent_stop` | The person stops a chat a bot started. | — |
+| `bot_agent_message` | A bot gives a chat it started a message (`final send`), seen live in its transcript. | queued: bool (it was working, so it reads it once its turn ends), the chat props |
+| `bot_agent_halt` | A bot stops chats it started (`final stop`), seen live in its transcript. | count: u64 (stopped by that call), the chat props |
 | `bot_folders_toggle` | A bot's folders open or close (a new bot's: the project list that picks its one folder). | open: bool, folders: u64 |
 | `bot_folder_change` | A bot's folder is set, added or removed. | change: enum |
 | `bot_folder_pick` | Folders are picked for a bot. | — |

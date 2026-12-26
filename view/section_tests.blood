@@ -1,0 +1,100 @@
+namespace final
+
+/// A turn: a message, then `steps` calls in a row, the last still running while `busy`.
+priv fn steps_chat(steps: u64, busy: bool) -> Chat {
+    let c = Chat.new("w", "/Users/x/proj")
+    c.items.push(Item { kind: .User, text: "Go" })
+    for k in 0..steps {
+        let last = k + 1 == steps
+        c.items.push(Item { kind: .Tool, text: "Read part $k", detail: "cat part$k", output: "a\nb", done: !(busy && last), ms: 100, at: (k * 200).to_i64() + 1 })
+    }
+    c.busy = busy
+    c
+}
+
+test "a run is live while its turn works on it, folds by itself once it ends, and stays open once opened" {
+    // Live: following its end, whatever its size.
+    assert section_of(1, true, false) == Section.Live
+    assert section_of(27, true, false) == Section.Live
+    // Ended and left alone: folded, one step its own row.
+    assert section_of(27, false, false) == Section.Folded
+    assert section_of(1, false, false) == Section.Single
+    // Opened by the person, live or ended: every row, kept open.
+    assert section_of(27, true, true) == Section.Opened
+    assert section_of(27, false, true) == Section.Opened
+}
+
+test "the live section follows its end until scrolled up, and again once back on it" {
+    // Rows came under it: `most` grew, `y` stayed: still following.
+    assert !section_held(false, 100.0, 100.0, 180.0)
+    // Scrolled up by hand: held, and held while rows come.
+    assert section_held(false, 60.0, 100.0, 180.0)
+    assert section_held(true, 60.0, 60.0, 220.0)
+    // Scrolled down but not to the end: still held; on its end: following.
+    assert section_held(true, 150.0, 60.0, 220.0)
+    assert !section_held(true, 219.0, 150.0, 220.0)
+    // Nothing to scroll: following.
+    assert !section_held(true, 0.0, 0.0, 0.0)
+}
+
+test "prose between steps ends a run, and the turn's last run is live while it works" {
+    let c = steps_chat(3, true)
+    assert run_end(c, 1, c.items.len()) == 4
+    assert run_live(c, 4) && steps_last(c)
+    c.items.push(Item { kind: .Assistant, text: "" })
+    assert run_live(c, 4) && steps_last(c)
+    c.items[4].text = "The tests pass."
+    assert !run_live(c, 4) && !steps_last(c)
+    c.items.push(Item { kind: .Tool, text: "More", detail: "ls", done: true })
+    assert run_end(c, 1, c.items.len()) == 4 && run_end(c, 5, c.items.len()) == 6
+    assert run_steps(c, 1, 4) == 3
+    let ended = steps_chat(3, false)
+    assert !run_live(ended, 4)
+}
+
+test "a live section's head names what it is on; folded, what it did" {
+    let c = steps_chat(3, true)
+    assert step_name(c.items[3]) == "Read part 2"
+    assert step_name(Item { kind: .Thinking, text: "x" }) == "Thinking"
+    assert step_name(Item { kind: .Tool, detail: "ls -la" }) == command_label("ls -la")
+    assert step_name(Item { kind: .Tool }) == "Writing a command"
+}
+
+test "a live section stays bounded as steps come, the transcript above still, and folds over frames when the run ends" {
+    let a = working_app()
+    a.chats[0] = steps_chat(30, true)
+    let w = ui.Scene.new<Msg>(1180.0, 760.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let now: i64 = 1000000000
+    for k in 0..6u64 { loop_at(mut w, mut sh, mut a, now + k.to_i64() * 16000000) }
+    let column = transcript_id(a.tiles.focus, "w").child("center").child("column")
+    let before = (w.rect_of(column) ?? { assert false; return }).h
+    // Ten more steps: the section scrolls inside itself and the column keeps its height.
+    let t = now + 96000000
+    for k in 30..40u64 {
+        let n = a.chats[0].items.len()
+        a.chats[0].items[n - 1].done = true
+        a.chats[0].items.push(Item { kind: .Tool, text: "Read part $k", detail: "cat part$k", done: false })
+        for f in 0..3u64 { loop_at(mut w, mut sh, mut a, t + ((k - 30) * 3 + f).to_i64() * 16000000) }
+    }
+    let during = (w.rect_of(column) ?? { assert false; return }).h
+    assert std.f32.abs(during - before) < 0.5
+    // The run ends: the section folds to its line over several frames.
+    let n = a.chats[0].items.len()
+    a.chats[0].items[n - 1].done = true
+    a.chats[0].busy = false
+    let hs: Vec<f32> = []
+    let t2 = t + 30 * 16000000
+    for f in 0..14u64 {
+        loop_at(mut w, mut sh, mut a, t2 + f.to_i64() * 16000000)
+        hs.push((w.rect_of(column) ?? { assert false; return }).h)
+    }
+    let moves: u64 = 0
+    let prev = during
+    for h in hs {
+        if std.f32.abs(h - prev) > 0.5 { moves += 1 }
+        prev = h
+    }
+    assert hs[hs.len() - 1] < during - 100.0
+    assert moves >= 3
+}

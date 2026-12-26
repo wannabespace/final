@@ -1,0 +1,214 @@
+namespace final
+
+// A run of steps (calls and thoughts in a row, with nothing the model said between them) is one
+// section that changes state, never two things: while its turn works on it, a quiet head
+// ("Working · 12 steps · 1m 04s · Read the config") over its rows in a view of bounded height that
+// follows its own end; once the run ends (the turn ends, or the model writes), folded to its one
+// line ("Ran 12 commands · 1 error · 1m 04s"). A click opens it to every row with no bound, as the
+// person left it (`Chat.group_open`: a run opened while it worked stays open). What the model says
+// between steps stays in the transcript's flow and splits the runs, so the order of what happened
+// reads true.
+
+/// How tall the live section's rows grow before they scroll: about nine rows.
+pub const SECTION_MOST: f32 = 216.0
+
+/// Where the run of steps starting at item `i` ends, items `..to`: calls and thoughts in a row,
+/// with empty replies between them, but not the empty ones it ends on.
+pub fn run_end(s: Chat, i: u64, to: u64) -> u64 {
+    let j = i
+    while j < to && in_run(s, j) { j += 1 }
+    while j > i + 1 && s.items[j - 1].kind == Kind.Assistant { j -= 1 }
+    j
+}
+
+/// How many steps items `from..to` of `s` hold: its calls and thoughts.
+pub fn run_steps(s: Chat, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for k in from..to { if s.items[k].kind is Kind.Tool | Kind.Thinking { n += 1 } }
+    n
+}
+
+/// Whether the run of `s` ending at `end` is the one its turn works on: the turn works and only
+/// empty replies come after it.
+pub fn run_live(s: Chat, end: u64) -> bool {
+    if !s.busy { return false }
+    for k in end..s.items.len() { if !in_run(s, k) { return false } }
+    true
+}
+
+/// Whether the turn going on is on a run of steps, whose section's head says it works: its last
+/// item, past empty replies, is a call or a thought.
+pub fn steps_last(s: Chat) -> bool {
+    let k = s.items.len()
+    while k > 0 && s.items[k - 1].kind == Kind.Assistant && s.items[k - 1].text.trim().is_empty() { k -= 1 }
+    k > 0 && (s.items[k - 1].kind is Kind.Tool | Kind.Thinking) && !s.stopping
+}
+
+/// What a run shows: its one step's own row (an ended run of one), its live section, its every
+/// row (opened by the person, while it works or after), or its folded line.
+@derive(Copy, Eq, Show)
+pub enum Section { Single, Live, Opened, Folded }
+
+/// The state of a run of `steps` steps, `live` while its turn works on it, `open` once the
+/// person opened it.
+pub fn section_of(steps: u64, live: bool, open: bool) -> Section {
+    if open { Section.Opened } else if live { Section.Live } else if steps >= 2 { Section.Folded } else { Section.Single }
+}
+
+/// Whether the live section stays where the person scrolled it (`held`, as it was), read from
+/// its rows view: scrolled up by hand (`y` above where it was left, `was`) it is held; back on
+/// its end it follows again. Rows that come under it move `most`, never `y`.
+pub fn section_held(held: bool, y: f32, was: f32, most: f32) -> bool {
+    if most <= prim.SCROLL_SLACK { return false }
+    if y < was - 0.5 { return true }
+    if y >= most - prim.SCROLL_SLACK { return false }
+    held
+}
+
+/// The live section of the chat in view as its rows view was last left: the run, where its view
+/// was put, and whether the person holds it scrolled up.
+pub struct Followed { chat: str = "", run: u64 = NO_RUN, y: f32 = 0.0, held: bool = false }
+
+/// Draws the run of steps `i..j` of `s` (items `..n` of its turn; `live_ok` for the turn going on).
+priv fn run_block(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, i: u64, j: u64, live_ok: bool, t: Theme) {
+    let steps = run_steps(s, i, j)
+    let st = section_of(steps, live_ok && run_live(s, j), s.group_open(i))
+    if st == Section.Single {
+        v.col_ix(i, ui.Box { w: .Fill, gap: RUN_GAP }) { mut v => for k in i..j { item(mut v, a, p, s, k, t) } }
+        return
+    }
+    section(mut v, a, p, s, i, j, st, live_ok && run_live(s, j), t)
+}
+
+/// A run's section: its head, then its rows while it is live (bounded, on its end) or open (all).
+priv fn section(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, from: u64, to: u64, st: Section, working: bool, t: Theme) {
+    let width = text_width(p)
+    let tools: u64 = 0
+    let steps: u64 = 0
+    let errors: u64 = 0
+    let first_at: i64 = 0
+    let last_end: i64 = 0
+    let ms: u64 = 0
+    let last = from
+    for k in from..to {
+        let it = s.items[k]
+        if !(it.kind is Kind.Tool | Kind.Thinking) { continue }
+        steps += 1
+        last = k
+        if it.kind != Kind.Tool { continue }
+        tools += 1
+        if it.failed || it.exit > 0 { errors += 1 }
+        ms += it.ms
+        if it.at > 0 {
+            if first_at == 0 { first_at = it.at }
+            last_end = it.at + it.ms.to_i64()
+        }
+    }
+    let took = if first_at > 0 && last_end > first_at { (last_end - first_at).to_u64() } else { ms }
+    let open = st == Section.Opened
+    let line = v.style(ui.Style {})
+    let verb = ink(mut v, TEXT_MD, SANS, t.muted)
+    let label = v.style(lit_ink(ui.Font.sized(TEXT_MD, SANS), t.muted, t.fg))
+    let small = ui.Font.sized(TEXT_SM, SANS_TABULAR)
+    let faint = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let said = if working { "Working" } else if tools > 0 { "Ran" } else { "Thought" }
+    let what = if working { if steps == 1 { "1 step" } else { "$steps steps" } } else if tools > 0 { if tools == 1 { "1 command" } else { "$tools commands" } } else { "$steps times" }
+    let notes: Vec<str> = []
+    if errors > 0 { notes.push(if errors == 1 { "1 error" } else { "$errors errors" }) }
+    if working { notes.push(elapsed(s.since, a.now)) } else if took >= 1000 { notes.push(duration(took)) }
+    let note = std.text.join(notes, " · ")
+    // While it works, the step it is on, so the head alone tells the story.
+    let now_on = if working { step_name(s.items[last]) } else { "" }
+    v.col_ix(from, ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.row("line", ui.Box { style: line, w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            v.on_click(Msg.ToggleGroup { ix: from })
+            v.describe(0u8, "$said $what${if note.is_empty() { "" } else { ", $note" }}")
+            if working { spinner(mut v, "spin", 2.0, t.working, t.still) } else { mark_glyph(mut v, "icon", "square.stack", 14.0, 12.0, 1u8, t.muted, t.muted) }
+            v.text("verb", said, verb)
+            v.text("label", what, label)
+            if !note.is_empty() { v.text("note", "· $note", faint) }
+            if !now_on.is_empty() {
+                let used = 14.0 + 6.0 + v.measure_text("$said $what", ui.Font.sized(TEXT_MD, SANS)) + 12.0 + v.measure_text("· $note", small) + 6.0 + 18.0 + 6.0 + 12.0
+                v.text("now", prim.ellipsize(mut v, "· $now_on", small, width - used), faint)
+            }
+            mark_glyph(mut v, "chevron", if open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2u8, t.muted, t.fg)
+        }
+        if open || st == Section.Live {
+            let rail = v.style(ui.Style { bg: .Some(t.hairline), corners: .Sharp })
+            v.row("calls", ui.Box { style: if open { appear(mut v) } else { ui.StyleId.none() }, w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
+                v.rect("rail", ui.Box { style: rail, w: .Fixed { pt: 1.0 }, h: .Fill })
+                if open {
+                    v.col("list", ui.Box { w: .Fill, gap: RUN_GAP }) { mut v => for k in from..to { step_row(mut v, a, s, k, width - 17.0, t) } }
+                } else {
+                    // Bounded, on its own end as rows come; the fade at its top says there is more.
+                    let rows = v.scope_id().child("rows")
+                    v.stack("rows", ui.Box { w: .Fill }) { mut v =>
+                        v.scroll("list", ui.Box { w: .Fill, h: .Hug, max_h: SECTION_MOST }) { mut v =>
+                            v.col("steps", ui.Box { w: .Fill, gap: RUN_GAP }) { mut v => for k in from..to { step_row(mut v, a, s, k, width - 17.0, t) } }
+                        }
+                        fades(mut v, a.scrolls.of(rows.child("list")), width - 17.0, t.body, false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A step's row inside its section, `width` wide.
+priv fn step_row(mut v: ui.View<Msg>, a: App, s: Chat, k: u64, width: f32, t: Theme) {
+    let it = s.items[k]
+    if it.kind == Kind.Tool { tool(mut v, a, s.cwd, it, k, s.busy && k == s.items.len() - 1, width, t) }
+    if it.kind == Kind.Thinking { thinking(mut v, it, k, s.busy && !it.done, a.streamed_at(s, k), width, a.sel, t) }
+}
+
+/// What a step is, in a few words: a call's own words for itself, else its command; a thought.
+pub fn step_name(it: Item) -> str {
+    if it.kind == Kind.Thinking { return "Thinking" }
+    if !it.text.trim().is_empty() { return it.text.trim() }
+    if !it.detail.trim().is_empty() { return command_label(it.detail) }
+    "Writing a command"
+}
+
+/// The live section's rows view of group `id`'s transcript (the chat in view), when one shows.
+priv fn live_rows<Msg>(a: App, scene: ui.Scene<Msg>, column: ui.Id) -> Option<(u64, ui.Id)> {
+    let s = a.chats[a.current]
+    if !s.busy { return .None }
+    let n = s.items.len()
+    // The live run is the last: back over the empty replies after it to its first step.
+    let k = n
+    while k > 0 && s.items[k - 1].kind == Kind.Assistant && s.items[k - 1].text.trim().is_empty() { k -= 1 }
+    if k == 0 || !(s.items[k - 1].kind is Kind.Tool | Kind.Thinking) { return .None }
+    let i = k - 1
+    while i > 0 && in_run(s, i - 1) { i -= 1 }
+    while i < k && s.items[i].kind == Kind.Assistant { i += 1 }
+    for list in [column.child("live").child("g$i").index(i), column.index(i)] {
+        let id = list.child("calls").child("rows").child("list")
+        if scene.rect_of(id) is .Some(_) { return .Some((i, id)) }
+    }
+    .None
+}
+
+/// Keeps the live section of group `id`'s transcript on its end as its rows come, easing there
+/// in a few frames when the chat is followed in front (`Grown.lively`), at once otherwise, until
+/// the person scrolls it up (`section_held`); back on its end, it follows again. True while it eases.
+pub fn App.follow_section<Msg>(mut a: App, mut scene: ui.Scene<Msg>, id: ui.Id, now: i64) -> bool {
+    let column = id.child("center").child("column")
+    let .Some((run, rows)) = live_rows(a, scene, column) else {
+        a.followed = Followed {}
+        return false
+    }
+    let s = a.chats[a.current]
+    if a.followed.chat != s.id || a.followed.run != run { a.followed = Followed { chat: s.id.clone(), run } }
+    let .Some(view) = scene.rect_of(rows) else { return false }
+    let .Some(body) = scene.rect_of(rows.child("steps")) else { return false }
+    let most = std.f32.max(0.0, body.h - view.h)
+    let y = scene.eph.scroll_of(rows)
+    a.followed.held = section_held(a.followed.held, y, a.followed.y, most)
+    a.followed.y = y
+    if a.followed.held || y >= most - 0.5 { return false }
+    let left = most - y
+    let dy = if a.grown.lively && !a.still && left > 2.0 { std.f32.max(1.0, left * 0.35) } else { left }
+    let _ = scene.eph.scroll_by(rows, dy, most, scene.now_ns)
+    a.followed.y = y + dy
+    dy < left
+}

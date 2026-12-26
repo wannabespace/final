@@ -1,0 +1,165 @@
+namespace final
+
+/// A chat at work: a message, a thought, a call that ran, and a thought being written.
+priv fn working_app() -> App {
+    let a = App.new("/Users/x/proj", "s")
+    let c = Chat.new("w", "/Users/x/proj")
+    c.items.push(Item { kind: .User, text: "Count the files here" })
+    c.items.push(Item { kind: .Thinking, text: "I read the request. Then I list the folder.", done: true })
+    c.items.push(Item { kind: .Tool, text: "List files", detail: "ls -la", input: "{\"command\": \"ls -la\"}", output: "a\nb", done: true, ms: 10 })
+    c.items.push(Item { kind: .Thinking, text: "Two files stand out. The tests run with cargo" })
+    c.busy = true
+    a.chats = [c]
+    a.current = 0
+    a.tiles.show("w", true)
+    a.replaying = false
+    a.active = true
+    a.now = 1000000000
+    a.transcript.w = -1.0
+    a
+}
+
+/// One turn of the window loop at `now`: the frame before read back, the beats noticed, a frame drawn.
+priv fn loop_at(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut a: App, now: i64) {
+    a.now = now
+    let turns = drawn_focused(mut w.slab.v, a)
+    let _ = sync_group(mut w, mut a, now, a.tiles.focus, a.chats[a.current].id.clone(), turns)
+    let _ = a.notice(now)
+    w.invalidate()
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+}
+
+test "a turn at work is laid out in slots exactly where its items were" {
+    let a = working_app()
+    let w = ui.Scene.new<Msg>(1180.0, 760.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let now: i64 = 1000000000
+    for k in 0..2u64 { loop_at(mut w, mut sh, mut a, now + k.to_i64() * 16000000) }
+    let column = transcript_id(a.tiles.focus, "w").child("center").child("column")
+    assert !a.grows(a.panes(1180.0, 760.0)[0], a.chats[0])
+    let bare = w.rect_of(column) ?? { assert false; return }
+    let steps = column.index(1).child("calls").child("rows").child("list").child("steps")
+    let thought = w.rect_of(steps.index(3)) ?? { assert false; return }
+    let head = w.rect_of(column.index(1).child("line")) ?? { assert false; return }
+    loop_at(mut w, mut sh, mut a, now + 32000000)
+    loop_at(mut w, mut sh, mut a, now + 48000000)
+    assert a.grows(a.panes(1180.0, 760.0)[0], a.chats[0])
+    let live = column.child("live")
+    let slotted = w.rect_of(column) ?? { assert false; return }
+    let in_slot = live.child("g1").index(1)
+    let t2 = w.rect_of(in_slot.child("calls").child("rows").child("list").child("steps").index(3)) ?? { assert false; return }
+    let h2 = w.rect_of(in_slot.child("line")) ?? { assert false; return }
+    assert std.f32.abs(slotted.h - bare.h) < 0.5
+    assert std.f32.abs(t2.y - thought.y) < 0.5
+    assert std.f32.abs(h2.y - head.y) < 0.5
+}
+
+test "a row that comes opens over frames, the transcript kept on its end, then rests" {
+    let a = working_app()
+    let w = ui.Scene.new<Msg>(1180.0, 300.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let now: i64 = 1000000000
+    for k in 0..4u64 { loop_at(mut w, mut sh, mut a, now + k.to_i64() * 16000000) }
+    let column = transcript_id(a.tiles.focus, "w").child("center").child("column")
+    let before = (w.rect_of(column) ?? { assert false; return }).h
+    // The thought ends and a call is written: the section grows by it.
+    a.chats[0].items[3].done = true
+    a.chats[0].items.push(Item { kind: .Tool, text: "Count lines", input: "{\"command\": \"wc -l *\"" })
+    let hs: Vec<f32> = []
+    let t = now + 64000000
+    for k in 0..14u64 {
+        loop_at(mut w, mut sh, mut a, t + k.to_i64() * 16000000)
+        hs.push((w.rect_of(column) ?? { assert false; return }).h)
+    }
+    let call = w.rect_of(column.child("live").child("g1")) ?? { assert false; return }
+    let inside = w.rect_of(column.child("live").child("g1").index(1)) ?? { assert false; return }
+    // At rest: as tall as the section with the gap over it.
+    assert std.f32.abs(call.h - (inside.h + TURN_GAP)) < 0.5
+    // Never a jump of the whole row in one frame: the height moves over several.
+    let moves: u64 = 0
+    let prev = before
+    for h in hs {
+        if std.f32.abs(h - prev) > 0.5 { moves += 1 }
+        prev = h
+    }
+    assert moves >= 3
+    // On its end all the while, and nothing more to draw once it rests.
+    assert a.transcript.follow
+    let turns = drawn_focused(mut w.slab.v, a)
+    assert !a.keep_grown(w, transcript_id(a.tiles.focus, "w"), t + 400000000)
+    let _ = turns
+}
+
+test "the thought being written shows a sentence at a time, the rest once the stream pauses" {
+    let a = working_app()
+    let s = a.chats[0].clone()
+    let now: i64 = 1000000000
+    // Came into view while it was being written: what it has shows at once.
+    let _ = a.note_stream(s, false, true, now)
+    assert a.streamed_at(s, 3).0 == s.items[3].text.len()
+    // A new thought followed from its start.
+    let c = a.chats[0].clone()
+    c.items.push(Item { kind: .Thinking, text: "I'm reading it, e.g. the file app.toml and" })
+    let _ = a.note_stream(c, true, true, now)
+    assert a.streamed_at(c, 4).0 == 0
+    c.items[4].text.push(" 1.5 of it. Then I")
+    assert a.note_stream(c, true, true, now + 30000000)
+    assert a.streamed_at(c, 4) == (54, 0)
+    c.items[4].text.push(" list")
+    assert !a.note_stream(c, true, true, now + 60000000)
+    // Quiet past `QUIET`: the rest, to its last whole word, the new part fading in from where it was.
+    let quiet = a.note_stream(c, true, true, now + 60000000 + QUIET)
+    assert quiet
+    // A word cut off at the end waits for the space after it.
+    assert a.streamed_at(c, 4) == (c.items[4].text.len() - 4, 54)
+}
+
+test "a sentence that came fades in from where it starts in the paragraph shown" {
+    assert fresh_in("One. Two.", "One. Two.", NO_FRESH) == NO_FRESH
+    assert fresh_in("One. Two. Three", "One. Two. Three", 5) == 5
+    assert fresh_in("Head.\n\nNew one. More", "New one. More", 7) == 0
+    assert fresh_in("A **bold** one. Next", "A bold one. Next", 16) == 12
+}
+
+test "the slots follow the plain layout's runs and folds" {
+    let a = working_app()
+    let s = a.chats[0]
+    let plan = grow_plan(s, 0, s.items.len(), works_line(s))
+    // The run of steps is one section, whose head says it works: no working line under it.
+    assert [p.key.clone() for p in plan] == ["s0", "g1"]
+    assert plan[1].end == 4 && plan[1].group
+    let done = s.clone()
+    done.busy = false
+    done.items.insert(3, Item { kind: .Tool, text: "Count", detail: "wc -l", done: true })?
+    let folded = grow_plan(done, 0, done.items.len(), works_line(done))
+    assert [p.key.clone() for p in folded] == ["s0", "g1"]
+    assert folded[1].end == 5
+    // Prose between steps splits them into sections of their own.
+    done.items.insert(3, Item { kind: .Assistant, text: "Now the tests.", done: true })?
+    let split = grow_plan(done, 0, done.items.len(), works_line(done))
+    assert [p.key.clone() for p in split] == ["s0", "g1", "s3", "g4"]
+}
+
+test "a slot eases out to its height and stays there" {
+    let g = Grow { to: 40.0, from: 0.0, at: 1000 }
+    assert g.now(1000) == 0.0
+    let a = g.now(1000 + GROW_NS / 4)
+    let b = g.now(1000 + GROW_NS / 2)
+    assert a > 10.0 && b > a && b < 40.0
+    assert g.now(1000 + GROW_NS) == 40.0
+    assert !g.moving(1000 + GROW_NS)
+    assert Grow { to: 5.0 }.now(0) == 5.0
+}
+
+test "a long paragraph being written shows its whole sentences as a block of their own" {
+    let c = Chat.new("r", "/Users/x/proj")
+    c.items.push(Item { kind: .User, text: "Go" })
+    let long = "This sentence is long enough on its own to run past the early mark, with words that go on and on. And a second one that keeps going for a while too, as a paragraph does. Third"
+    c.items.push(Item { kind: .Assistant, text: "Head.\n\n${long}" })
+    c.busy = true
+    let text = reply_text(c, 1)
+    assert text.ends_with("as a paragraph does. ")
+    assert whole_blocks(c, 1, parse_markdown(text).len()) == 2
+    c.items[1].text = "Head.\n\nA short one. Still"
+    assert whole_blocks(c, 1, parse_markdown(reply_text(c, 1)).len()) == 1
+}

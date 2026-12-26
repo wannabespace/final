@@ -188,6 +188,7 @@ internal object Beat {
     const val dockSteps = 6
     const val revealSteps = 4
     const val slideSteps = 4
+    const val growMs = 140L
 }
 
 /** The developer's PostHog project (posthog.blood): nothing is recorded or sent while either is empty. */

@@ -16,7 +16,7 @@ private func replyChat(_ text: String, busy: Bool) -> Chat {
 
 /// How many of the reply's blocks show now, and the first that fades in.
 private func shows(_ r: Reveal, _ c: Chat, at now: Double = hold) -> (Int, Int) {
-    let v = r.revealed(c, 1, revealCount(parseMarkdown(c.items[1].text)), now: now)
+    let v = r.revealed(c, 1, revealCount(parseMarkdown(replyText(c, 1))), now: now)
     return (v.shown, v.fresh)
 }
 
@@ -118,4 +118,15 @@ private let twelve = "# Done\n\nOne paragraph.\n\n- a\n- b\n- c\n\n```\nx = 1\n`
     #expect(three.count == 2)
     if case let .list(_, _, items) = three[1] { #expect(items.count == 2) } else { Issue.record("no list") }
     #expect(revealPrefix(blocks, 5) == blocks && revealPrefix(blocks, 0).isEmpty)
+}
+
+// view/grow_tests.blood's case: a long paragraph being written shows its whole sentences as a block.
+@Test func aLongParagraphBeingWrittenShowsItsWholeSentencesAsABlock() {
+    let long = "This sentence is long enough on its own to run past the early mark, with words that go on and on. And a second one that keeps going for a while too, as a paragraph does. Third"
+    var c = replyChat("Head.\n\n" + long, busy: true)
+    let text = replyText(c, 1)
+    #expect(text.hasSuffix("as a paragraph does. "))
+    #expect(wholeBlocks(c, 1, revealCount(parseMarkdown(text))) == 2)
+    c = replyChat("Head.\n\nA short one. Still", busy: true)
+    #expect(wholeBlocks(c, 1, revealCount(parseMarkdown(replyText(c, 1)))) == 1)
 }

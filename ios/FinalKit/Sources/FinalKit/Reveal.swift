@@ -35,7 +35,13 @@ public func liveReply(_ c: Chat) -> Int? {
 /// How many of reply `i`'s `n` blocks are whole: all once it is, else all but the last, which may
 /// still be being written (`whole_blocks`).
 public func wholeBlocks(_ c: Chat, _ i: Int, _ n: Int) -> Int {
-    n == 0 || c.items[i].done || !(c.busy && i + 1 == c.items.count) ? n : n - 1
+    n == 0 || c.items[i].done || !(c.busy && i + 1 == c.items.count) || earlyCut(c.items[i].text) < c.items[i].text.utf8.count ? n : n - 1
+}
+
+/// The text reply `i` of chat `c` is drawn from: while it is written, a long last paragraph only to
+/// its last whole sentence (`reply_text`'s `early_cut`).
+public func replyText(_ c: Chat, _ i: Int) -> String {
+    c.busy && i + 1 == c.items.count ? cutText(c.items[i].text, earlyCut(c.items[i].text)) : c.items[i].text
 }
 
 /// How many steps a cascade from `from` blocks shown to `ready` takes: a block a step, `most` at
@@ -76,7 +82,7 @@ public struct Reveal: Equatable, Sendable {
         var ready = 0, counted = ""
         if let i = r {
             counted = "\(c.items[i].text.count) \(c.items[i].done) \(c.busy && i + 1 == c.items.count)"
-            ready = same && reply == r && self.counted == counted ? self.ready : wholeBlocks(c, i, revealCount(parseMarkdown(c.items[i].text)))
+            ready = same && reply == r && self.counted == counted ? self.ready : wholeBlocks(c, i, revealCount(parseMarkdown(replyText(c, i))))
         }
         let kept = same && c.earlier == earlier
         let followed = kept && reply == r

@@ -54,6 +54,19 @@ pub struct TermClient {
     /// A folder /new names, for `tui_run` to look at ("" none), and when the models were asked.
     check_folder: str = "",
     asked_models: i64 = 0,
+    /// Commands' output and thoughts shown whole (Ctrl+O).
+    details: bool = false,
+    /// The question answered with its card: which reply asks it (`TermAsk.key`), the one of
+    /// several asked now, the choices picked before it, and the row its number marked.
+    ask_key: str = "",
+    ask_step: u64 = 0,
+    ask_picks: Vec<str> = [],
+    ask_mark: Option<u64> = .None,
+    /// The pictures attached to the draft (copies in `~/.final/images`), a file /attach names for
+    /// `tui_run` to look at ("" none), and whether to print the transcript's path on leaving.
+    images: Vec<str> = [],
+    check_attach: str = "",
+    print_path: bool = false,
 }
 
 /// How long typing in the chat list rests before the server is asked what transcripts hold it,
@@ -79,7 +92,82 @@ pub fn TermClient.pane(c: TermClient, now: i64) -> TermPane {
     let bot = if ch.parent.is_empty() { "" } else if c.s.index(ch.parent) is .Some(p) { c.s.chats[p].bot.clone() } else { "" }
     let rows = c.rows(now)
     let head = match c.list { TermList.Chats => "Chats", TermList.Models => "Models", TermList.Help => "Keys and commands", TermList.Off => "" }
-    TermPane { draft: c.draft.text.clone(), caret: c.draft.sel.caret, up: c.up, link: c.link.clone(), note: if now < c.note_until { c.note.clone() } else { "" }, unsent: c.s.unsent(c.s.open), since: c.since, now, held: c.s.held, bot, sel: c.fit_sel(rows), rows, head, filter: c.filter.clone(), confirm: c.confirm.clone(), others: c.others() }
+    let p = TermPane { draft: c.draft.text.clone(), caret: c.draft.sel.caret, up: c.up, link: c.link.clone(), note: if now < c.note_until { c.note.clone() } else { "" }, unsent: c.s.unsent(c.s.open), since: c.since, now, held: c.s.held, bot, sel: c.fit_sel(rows), rows, head, filter: c.filter.clone(), confirm: c.confirm.clone(), others: c.others(), details: c.details, images: c.images.clone() }
+    if term_asking(ch) is .Some(a) {
+        let fresh = a.key != c.ask_key
+        let step = if fresh { 0 } else { std.num.min(c.ask_step, a.qs.len() - 1) }
+        p.ask_head = a.qs[step].lead.clone()
+        p.ask_rows = a.qs[step].choices.clone()
+        p.ask_mark = if fresh { .None } else { c.ask_mark }
+        p.ask_step = if a.qs.len() >= 2 { "Question ${step + 1} of ${a.qs.len()}" } else { "" }
+        p.ask_back = !fresh && step > 0
+    }
+    p
+}
+
+/// What a key does to the card of the question the chat waits on, with the draft empty: a digit
+/// marks its choice, Enter sends it (or, of several questions, goes to the next, the last sending
+/// them all), Up and Down move the mark, Escape and Backspace drop it, Left goes back a question;
+/// any other key makes the digit marked ordinary text. Whether the card took the key.
+priv fn TermClient.ask_act(mut c: TermClient, a: TermAct, now: i64) -> bool {
+    if !c.draft.text.is_empty() { return false }
+    let .Some(q) = term_asking(c.s.shown()) else { return false }
+    if q.key != c.ask_key {
+        c.ask_key = q.key.clone()
+        c.ask_step = 0
+        c.ask_picks = []
+        c.ask_mark = .None
+    }
+    let step = std.num.min(c.ask_step, q.qs.len() - 1)
+    let n = q.qs[step].choices.len()
+    let typed = if a is TermAct.Type { text } { text.clone() } else { "" }
+    let digit: u64 = if typed.len() == 1 && typed.byte(0) >= '1' && typed.byte(0) <= '9' { (typed.byte(0) - '0').to_u64() } else { 0 }
+    let .Some(k) = c.ask_mark else {
+        if digit >= 1 && digit <= n {
+            c.ask_mark = .Some(digit - 1)
+            return true
+        }
+        if a == TermAct.Left && step > 0 {
+            c.ask_step = step - 1
+            c.ask_picks = c.ask_picks.slice(0, step - 1)
+            return true
+        }
+        return false
+    }
+    match a {
+        TermAct.Send => {
+            c.ask_mark = .None
+            c.answer(q, step, q.qs[step].choices[k].clone(), now)
+            true
+        }
+        TermAct.Up => { c.ask_mark = .Some(if k > 0 { k - 1 } else { 0 }); true }
+        TermAct.Down => { c.ask_mark = .Some(std.num.min(k + 1, n - 1)); true }
+        TermAct.Escape | TermAct.Back => { c.ask_mark = .None; true }
+        _ => {
+            c.ask_mark = .None
+            c.draft.insert("${k + 1}")
+            false
+        }
+    }
+}
+
+/// Choice `choice` of question `step` of `q` picked: one question's words are sent as the person's
+/// message; of several, the next is asked, and the last sends them all, a line each (`answers_text`).
+priv fn TermClient.answer(mut c: TermClient, q: TermAsk, step: u64, choice: str, now: i64) {
+    if !c.s.held { return c.say("The chat is still opening", now) }
+    if q.qs.len() >= 2 {
+        c.ask_picks = c.ask_picks.slice(0, step)
+        c.ask_picks.push(choice.clone())
+        if step + 1 < q.qs.len() {
+            c.ask_step = step + 1
+            return
+        }
+    }
+    let text = if q.qs.len() >= 2 { answers_text(q.qs, c.ask_picks) } else { choice.clone() }
+    c.ask_step = 0
+    c.ask_picks = []
+    c.s.send(text, [])
+    c.up = 0
 }
 
 /// What the other chats wait on, as the foot says it: how many need the person, how many work.
@@ -200,6 +288,42 @@ pub fn TermClient.new_chat(mut c: TermClient, folder: str, pick: str, now: i64) 
     c.take_draft()
 }
 
+/// Forks the shown chat from its end, as the window's Fork does: a new chat in the same folder on
+/// the same model, named for where it came from, whose draft says where the transcript is and up
+/// to which reply to read it; nothing goes until the person sends it.
+pub fn TermClient.fork(mut c: TermClient, now: i64) {
+    let old = c.s.shown()
+    if old.busy { return c.say("A turn is running: fork once it ends", now) }
+    let k = old.items.len()
+    while k > 0 && !(old.items[k - 1].kind == Kind.Assistant && !old.items[k - 1].text.trim().is_empty()) { k -= 1 }
+    if k == 0 { return c.say("Nothing to fork yet: no reply", now) }
+    let file = "${chats_dir("~", path_there(old.cwd))}/${old.id}.md"
+    let draft = "Continue from our previous chat, \"${old.title()}\", as it stood after the reply that begins \"${term_first_words(old.items[k - 1].text, 60)}\". Its transcript is saved at $file: read it up to there, leave out what came after, then go on from that point."
+    c.new_chat(old.cwd, if old.pick.is_empty() { old.model.clone() } else { old.pick.clone() }, now)
+    let i = c.s.index(c.s.open) ?? return
+    c.s.chats[i].origin = old.id.clone()
+    c.s.chats[i].origin_title = old.title()
+    c.s.chats[i].origin_kind = "transcript"
+    c.draft.set(draft)
+    c.say("Forked: send the draft to go on", now)
+}
+
+/// The first words of reply `text` as it reads, at most `most` characters, cut on a word.
+pub fn term_first_words(text: str, most: u64) -> str {
+    let (plain, _) = term_text(md.to_ansi(text, 100000))
+    let words: Vec<str> = []
+    for w in plain.replace("\n", " ").replace("\t", " ").split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+    let flat = std.text.join(words, " ")
+    if flat.len() <= most { return flat }
+    let cut = ""
+    for w in words {
+        if cut.len() + 1 + w.len() > most { break }
+        if !cut.is_empty() { cut.push(" ") }
+        cut.push(w)
+    }
+    if cut.is_empty() { flat[0..flat.floor_char_boundary(most)].clone() } else { cut }
+}
+
 /// The shown chat on model `series`: a chat not begun takes it at once and a started one from its
 /// next message; another CLI's model starts a new chat in the same folder with the draft (nothing of
 /// the chat is sent along), or, for an idle agent, asks first, then starts it fresh on that CLI.
@@ -266,6 +390,22 @@ pub fn TermClient.run(mut c: TermClient, name: str, words: str, now: i64) {
     else if name == "stop" { if ch.busy { c.act(TermAct.Interrupt, now) } else { c.say("Nothing is running", now) } }
     else if name == "help" { c.open_list(TermList.Help, now) }
     else if name == "quit" { c.quit = true }
+    else if name == "fork" { if !begun { c.say("A new chat has nothing to fork", now) } else { c.fork(now) } }
+    else if name == "attach" { if words.is_empty() { c.draft.set("/attach ") } else { c.check_attach = words.clone() } }
+    else if name == "show" {
+        if !begun { c.say("A new chat shows in the window once its first message is sent", now) }
+        else {
+            c.s.show_window(ch.id)
+            c.say("Asking the window in front", now)
+        }
+    }
+    else if name == "transcript" {
+        if !begun { c.say("A new chat has no transcript yet", now) }
+        else {
+            c.print_path = true
+            c.say("Its transcript's path prints as you leave", now)
+        }
+    }
 }
 
 /// Takes row `r` of the list shown.
@@ -396,6 +536,12 @@ pub fn TermClient.tick(mut c: TermClient, now: i64, focused: bool) {
     // The turns before those held, as a reader nears them (or all, for the top).
     if c.to_top { c.s.page_up(true) } else if c.up + c.view + PAGE_AHEAD_ROWS >= c.lines && (c.up > 0 || c.lines < c.view) { c.s.page_up(false) }
     if c.to_top && c.s.paging.is_empty() && c.s.index(c.s.open) is .Some(i) && c.s.chats[i].earlier == 0 && !c.s.prepended { c.to_top = false }
+    // What the window in front said of /show.
+    if !c.s.said.is_empty() {
+        let said = c.s.said.clone()
+        c.s.said = ""
+        c.say(said, now)
+    }
     let ch = c.s.shown()
     if ch.busy { if c.since == 0 { c.since = now } } else { c.since = 0 }
     let key = "${ch.id}:${ch.meter.turns}:${ch.count()}"
@@ -456,6 +602,7 @@ pub fn TermClient.act(mut c: TermClient, a: TermAct, now: i64) {
     }
     let rows = c.rows(now)
     if (c.list != TermList.Off || !rows.is_empty()) && c.list_act(a, rows, now) { return }
+    if c.ask_act(a, now) { return }
     let t = c.draft.text.clone()
     let at = c.draft.sel.caret
     let busy = c.s.shown().busy
@@ -473,10 +620,11 @@ pub fn TermClient.act(mut c: TermClient, a: TermAct, now: i64) {
                 return
             }
             let text = t.trim()
-            if text.is_empty() { return }
+            if text.is_empty() && c.images.is_empty() { return }
             if command_of(text) is .Some((name, words)) { return c.run(name, words, now) }
             if !c.s.held { return c.say("The chat is still opening", now) }
-            c.s.send(t.trim_end())
+            c.s.send(t.trim_end(), c.images)
+            c.images = []
             c.draft.set("")
             c.recall = 0
             c.up = 0
@@ -537,6 +685,10 @@ pub fn TermClient.act(mut c: TermClient, a: TermAct, now: i64) {
         },
         TermAct.Redraw => {}
         TermAct.Chats => c.open_list(TermList.Chats, now),
+        TermAct.Details => {
+            c.details = !c.details
+            c.say(if c.details { "Output and thinking shown whole: Ctrl+O hides them" } else { "Output and thinking hidden" }, now)
+        }
         TermAct.Complete => {}
     }
 }

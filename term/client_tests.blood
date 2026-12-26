@@ -202,7 +202,7 @@ test "the / list: a command named, its words typed, Enter runs it; Escape shuts 
     c.act(TermAct.Send, 0)
     assert tui_sent(mut c) == ["${records("rename\tc1", ["Keep the query"])}\n"] && c.draft.text == ""
     tui_typed(mut c, "/")
-    assert c.pane(0).rows.len() == 8
+    assert c.pane(0).rows.len() == 12
     c.act(TermAct.Escape, 0)
     assert c.pane(0).rows.is_empty() && c.draft.text == "/"
     c.act(TermAct.Back, 0)
@@ -275,4 +275,124 @@ test "drafts left unsent are kept between runs, the newest 64" {
     let many: Vec<(str, str)> = [("c${k}", "d${k}") for k in 0..70u64]
     let back = tui_read_drafts(tui_drafts_text(many))
     assert back.len() == 64 && back[0].0 == "c6"
+}
+
+/// A client on a chat whose last reply, now ended, asks `text`.
+priv fn tui_asking(text: str) -> TermClient {
+    let c = tui_client()
+    c.s.receive("c1\t${record("user", "which next")}", 3)
+    c.s.receive("c1\t${tui_claude(tui_said(text))}", 3)
+    c.s.receive("c1\t${tui_claude(tui_result(false))}", 3)
+    let _ = c.s.hand_over()
+    c
+}
+
+test "a question's card: its number marks a choice and Enter sends its words; another key makes it text" {
+    let c = tui_asking("Two ways:\n\n1. Fix the test\n2. Update the docs\n\nWhich one first?")
+    let p = c.pane(4)
+    assert p.ask_head == "Which one first?" && p.ask_rows == ["Fix the test", "Update the docs"] && p.ask_step == ""
+    tui_typed(mut c, "2")
+    assert c.draft.text == "" && c.pane(4).ask_mark == .Some(1)
+    c.act(TermAct.Up, 4)
+    assert c.pane(4).ask_mark == .Some(0)
+    c.act(TermAct.Send, 5)
+    let sent = c.s.hand_over()
+    assert sent.len() == 1 && sent[0].starts_with("send\tc1\t/w/api\t") && sent[0].contains("Fix the test")
+    // A digit and then more is the person's own words.
+    let d = tui_asking("Which one first: the test or the docs?")
+    assert d.pane(4).ask_rows.len() == 2
+    tui_typed(mut d, "2")
+    tui_typed(mut d, "x")
+    assert d.draft.text == "2x" && d.pane(4).ask_mark == .None
+    // A digit past the choices is text; Escape drops a mark.
+    let e = tui_asking("Which one first: the test or the docs?")
+    tui_typed(mut e, "1")
+    e.act(TermAct.Escape, 4)
+    assert e.pane(4).ask_mark == .None && e.draft.text == ""
+    tui_typed(mut e, "7")
+    assert e.draft.text == "7"
+}
+
+test "several questions are asked one at a time, Left goes back, and the last pick sends them all" {
+    let c = tui_asking("Two things:\n\nWhich database?\n\n- Postgres\n- SQLite\n\nWhich test runner?\n\n- Jest\n- Vitest")
+    let p = c.pane(4)
+    assert p.ask_step == "Question 1 of 2" && p.ask_rows == ["Postgres", "SQLite"]
+    tui_typed(mut c, "2")
+    c.act(TermAct.Send, 4)
+    assert c.s.hand_over().is_empty()
+    assert c.pane(4).ask_step == "Question 2 of 2" && c.pane(4).ask_back
+    c.act(TermAct.Left, 4)
+    assert c.pane(4).ask_step == "Question 1 of 2"
+    tui_typed(mut c, "1")
+    c.act(TermAct.Send, 4)
+    tui_typed(mut c, "2")
+    c.act(TermAct.Send, 4)
+    let sent = c.s.hand_over()
+    assert sent.len() == 1 && sent[0].contains("Postgres") && sent[0].contains("Vitest") && !sent[0].contains("SQLite")
+}
+
+test "Ctrl+O shows output whole; /transcript and /show; /attach waits for the terminal to look" {
+    let c = tui_client()
+    c.act(TermAct.Details, 1)
+    assert c.pane(1).details
+    let rows = term_transcript(c.s.shown(), c.pane(1), 60)
+    let text: Vec<str> = []
+    for r in rows {
+        let line = ""
+        for s in r { line.push(s.text) }
+        text.push(line.trim_end())
+    }
+    assert text.contains("  src/auth.ts:41: redirect(path)") && text.contains("  src/login.ts:9: redirect(next)")
+    tui_typed(mut c, "/transcript")
+    c.act(TermAct.Send, 2)
+    assert c.print_path
+    tui_typed(mut c, "/attach ~/shot.png")
+    c.act(TermAct.Send, 2)
+    assert c.check_attach == "~/shot.png"
+    tui_typed(mut c, "/show")
+    c.act(TermAct.Send, 2)
+    assert c.s.hand_over() == ["windows\n"]
+    c.s.receive("window\t{\"id\":42,\"active\":true,\"seen\":9,\"groups\":[{\"id\":1,\"focused\":true}]}", 3)
+    c.s.receive("windows", 3)
+    let asked = c.s.hand_over()
+    assert asked.len() == 1 && asked[0].starts_with("drive\t42\t") && asked[0].contains("\"chat\":\"c1\"")
+    c.s.receive("drove\t${std.json.encode("")}\t${std.json.encode("")}", 4)
+    c.tick(5, true)
+    assert c.pane(5).note == "Shown in the window in front"
+}
+
+test "a question's card over the composer at 50 by 20 and at 40 by 12, its marked choice in reverse" {
+    let c = tui_asking("Two ways:\n\n1. Fix the test\n2. Update the docs\n\nWhich one first?")
+    c.link = ""
+    tui_typed(mut c, "2")
+    let f = screen(c.s.shown(), c.pane(4), 50, 20)
+    let rows = tui_rows(f)
+    assert rows[13] == " ┌ Which one first?"
+    assert rows[14] == " │  1  Fix the test"
+    assert rows[15] == " │  2  Update the docs"
+    assert rows[16] == " └ Enter answers 2 · Esc unmarks"
+    assert rows[17] == "─".repeat(50)
+    let marks = frame_marks(f).split("\n")
+    assert marks[14].trim_end() == "dddaaa"
+    assert marks[15].trim_end() == "ddd${"v".repeat(20)}"
+    let small = tui_rows(screen(c.s.shown(), c.pane(4), 40, 12))
+    assert small.any(|r| r.starts_with(" ┌ Which one first?")) && small.any(|r| r.starts_with(" └ Enter answers 2"))
+    assert small.len() == 12
+}
+
+test "/fork: a new chat in the same folder on the same model, named for its origin, its hand-over in the draft" {
+    let c = tui_client()
+    tui_typed(mut c, "/fork")
+    c.act(TermAct.Send, 5)
+    let f = c.s.shown()
+    assert f.id != "c1" && f.cwd == "/w/api" && (f.pick == "sonnet" || f.pick == "claude-sonnet-4-5") && f.origin == "c1"
+    assert f.title().starts_with("Fork of Make the redirect")
+    assert c.draft.text.starts_with("Continue from our previous chat, \"Make the redirect keep the query\", as it stood after the reply that begins \"Both now keep the query string.\"")
+    assert c.draft.text.contains("~/.final/chats/-w-api/c1.md")
+    let rows = term_transcript(f, c.pane(5), 60)
+    assert rows[0][0].text == "" && rows[0][1].text == "Forked from Make the redirect keep the query"
+    let _ = c.s.hand_over()
+    c.act(TermAct.Send, 6)
+    let sent = c.s.hand_over()
+    assert sent.len() == 3 && sent[0].starts_with("pick\t") && sent[1].starts_with("origin\t${f.id}\t/w/api\t") && sent[1].contains("c1") && sent[2].starts_with("send\t")
 }

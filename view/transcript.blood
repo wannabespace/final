@@ -40,12 +40,6 @@ priv fn working(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
     }
 }
 
-/// Whether the turn's last item is a call being written or run, whose own line says so.
-pub fn tool_running(s: Chat) -> bool {
-    let n = s.items.len()
-    n > 0 && s.items[n - 1].kind == Kind.Tool && !s.items[n - 1].done && !s.stopping
-}
-
 /// What the running turn is doing, for the working line.
 pub fn phase(s: Chat) -> str {
     if s.stopping { return "Stopping…" }
@@ -213,7 +207,9 @@ priv fn transcript(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
     // hang on, and what only the newest turn shows (a message landing, a reply's blocks coming
     // in, any beat at all).
     let from = if ts.is_empty() { 0 } else { ts[ts.len() - 1].1 }
-    if from < n {
+    if a.grows(p, s) {
+        grown_items(mut v, a, p, s, from, n, t)
+    } else if from < n {
         if s.busy {
             items(mut v, a, p, s, from, n, true, t)
         } else {
@@ -324,22 +320,10 @@ priv fn items(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, from: u64, n: u64, 
     if from == 0 && !s.origin.is_empty() { origin_row(mut v, a, s, text_width(p), t) }
     let i = from
     while i < n {
-        if !live && (s.items[i].kind is Kind.Tool | Kind.Thinking) {
-            let (end, tools) = fold_at(s, i, n)
-            if tools >= 2 {
-                group(mut v, a, s, i, end, tools, text_width(p), t)
-                i = end
-                continue
-            }
-        }
         if s.items[i].kind == Kind.Tool || s.items[i].kind == Kind.Thinking {
-            // Calls and reasoning in a row read as one block, their lines close together.
-            let j = i
-            while j < n && in_run(s, j) { j += 1 }
-            while j > i + 1 && s.items[j - 1].kind == Kind.Assistant { j -= 1 }
-            v.col_ix(i, ui.Box { w: .Fill, gap: RUN_GAP }) { mut v =>
-                for k in i..j { item(mut v, a, p, s, k, t) }
-            }
+            // A run of calls and reasoning is one section: live while the turn works on it, then folded (view/section.blood).
+            let j = run_end(s, i, n)
+            run_block(mut v, a, p, s, i, j, live, t)
             i = j
             continue
         }
@@ -348,84 +332,25 @@ priv fn items(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, from: u64, n: u64, 
     }
 }
 
-/// Where the fold of a settled turn's work that starts at item `i` ends, items `..to`, and how
-/// many calls it holds (two or more fold): up to its last call, so what the model said on the
-/// way reads inside it and its final reply stays out.
+/// Where the run of steps that starts at item `i` ends, items `..to`, and how many steps it
+/// holds (two or more fold once it ends): what the model says between steps is not one of them.
 pub fn fold_at(s: Chat, i: u64, to: u64) -> (u64, u64) {
-    let bound = i
-    while bound < to && !(s.items[bound].kind is Kind.User | Kind.Notice | Kind.Error | Kind.Wake) { bound += 1 }
-    let tools: u64 = 0
-    let end = i
-    for k in i..bound { if s.items[k].kind == Kind.Tool { tools += 1; end = k + 1 } }
-    (end, tools)
+    let end = run_end(s, i, to)
+    (end, run_steps(s, i, end))
 }
 
 /// The space between the lines of a run of calls and reasoning.
 pub const RUN_GAP: f32 = 6.0
 
-/// A run of tool calls as one line ("Ran 5 commands"); a click lists each call under it. While
-/// the run works, its running call shows under the line.
-priv fn group(mut v: ui.View<Msg>, a: App, s: Chat, from: u64, to: u64, tools: u64, width: f32, t: Theme) {
-    let sel = a.sel
-    let running = false
-    let failed: u64 = 0
-    let exits: u64 = 0
-    let last = from
-    for k in from..to {
-        let it = s.items[k]
-        if it.kind != Kind.Tool { continue }
-        if !it.done { running = true }
-        if it.failed { failed += 1 }
-        if it.exit > 0 { exits += 1 }
-        last = k
-    }
-    let open = s.group_open(from)
-    let line = v.style(ui.Style {})
-    let verb = v.style(ui.Style { font: ui.Font.sized(TEXT_MD, SANS), color: .Some(t.muted) })
-    let label = v.style(lit_ink(ui.Font.sized(TEXT_MD, SANS), t.muted, t.fg))
-    let bad = ink(mut v, TEXT_MD, SANS, t.destructive)
-    v.col_ix(from, ui.Box { gap: 8.0 }) { mut v =>
-        v.row("line", ui.Box { style: line, w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            v.on_click(Msg.ToggleGroup { ix: from })
-            v.describe(0u8, "${if running { "Running" } else { "Ran" }} $tools commands")
-            mark_glyph(mut v, "icon", "square.stack", 14.0, 12.0, 1u8, t.muted, t.muted)
-            v.text("verb", if running { "Running" } else { "Ran" }, verb)
-            v.text("label", "$tools commands", label)
-            if failed > 0 { v.text("failed", "· $failed failed", bad) } else if exits > 0 { v.text("failed", if exits == 1 { "· 1 error" } else { "· $exits errors" }, verb) }
-            mark_glyph(mut v, "chevron", if open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2u8, t.muted, t.fg)
-        }
-        if open {
-            let rail = v.style(ui.Style { bg: .Some(t.hairline), corners: .Sharp })
-            v.row("calls", ui.Box { style: appear(mut v), w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
-                v.rect("rail", ui.Box { style: rail, w: .Fixed { pt: 1.0 }, h: .Fill })
-                v.col("list", ui.Box { w: .Fill, gap: RUN_GAP }) { mut v =>
-                    for k in from..to {
-                        if s.items[k].kind == Kind.Tool { tool(mut v, a, s.cwd, s.items[k], k, false, width - 17.0, t) }
-                        if s.items[k].kind == Kind.Thinking { thinking(mut v, s.items[k], k, false, width - 17.0, a.sel, t) }
-                        if s.items[k].kind == Kind.Assistant && !s.items[k].text.trim().is_empty() {
-                            let g = v.scope_id().index(k)
-                            let parts = a.link_parts(s.cwd, parse_markdown(s.items[k].text))
-                            v.col_ix(k, ui.Box { w: .Fill, pad: ui.Insets { top: 2.0, bottom: 2.0 } }) { mut v =>
-                                markdown(mut v, parts, Theme { fg: t.muted, ..t }, width - 17.0, sel, k, press, { j, text => copy_msg("c$k-$j", j, text) }, { j => just_copied(a, "c$k-$j") }, url_msg, a.pans, pan_msg, keyed_id(a), { mut v, j, room => pictures(mut v, a, s, k, parts[j].pics, room, t) }, parts.len())
-                            }
-                            prim.select_input(mut v, sel, g, g, k, leaf_ids(g, parts), press)
-                            all_keys(mut v, a, g, g, k, leaf_ids(g, parts))
-                        }
-                    }
-                }
-            }
-        } else if running {
-            tool(mut v, a, s.cwd, s.items[last], last, false, width, t)
-        }
-    }
-}
-
 priv fn item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Theme) {
     let it = s.items[i]
     match it.kind {
         Kind.User => {
+            // A message from the chat's agent (`final send`) reads under its name, without the head
+            // its text carries for the model and older windows (`said_from`).
+            let from = said_from(it.text)
             // A file carried to another machine reads as its own name (`as_read`).
-            let words = as_read(it.text)
+            let words = if from is .Some((_, rest)) { as_read(rest) } else { as_read(it.text) }
             let lines = words.lines()
             let long = lines.len() > LONG_MESSAGE
             let fold = if long { ButtonSize.Sm.metrics().pad } else { 0.0 }
@@ -462,6 +387,7 @@ priv fn item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Theme)
                     }
                 }
                 v.col("bubble", ui.Box { style: bubble, w: .Hug, max_w: widest, gap: 6.0 }) { mut v =>
+                    if from is .Some((name, _)) { from_head(mut v, a, s, name, t) }
                     v.col("words", ui.Box { w: .Hug, gap: 6.0, pad: ui.Insets { left: fold } }) { mut v =>
                         if !it.images.is_empty() {
                             let chip = ink(mut v, TEXT_SM, SANS, t.muted)
@@ -554,8 +480,9 @@ priv fn item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Theme)
             all_keys(mut v, a, g, g, i, leaf_ids(g, parts))
         }
         Kind.Tool => tool(mut v, a, s.cwd, it, i, s.busy && i == s.items.len() - 1, text_width(pane), t),
-        Kind.Thinking => thinking(mut v, it, i, s.busy && !it.done, text_width(pane), a.sel, t),
+        Kind.Thinking => thinking(mut v, it, i, s.busy && !it.done, a.streamed_at(s, i), text_width(pane), a.sel, t),
         Kind.Notice => {
+            if noted(it) { return noted_row(mut v, a, it, i, text_width(pane), t) }
             // How the turn ended ("Worked for 2m 14s"): its final reply's footer says it, else a
             // footer of its own.
             if replied(s, i) { return }
@@ -814,7 +741,7 @@ pub fn turn_commits(s: Chat, i: u64) -> Vec<Commit> {
 pub fn turn_notice(s: Chat, i: u64) -> Option<u64> {
     let k = i
     while k < s.items.len() {
-        if s.items[k].kind == Kind.Notice { return .Some(k) }
+        if s.items[k].kind == Kind.Notice && !noted(s.items[k]) { return .Some(k) }
         if k > i && (s.items[k].kind == Kind.User || s.items[k].kind == Kind.Wake) { return .None }
         k += 1
     }
@@ -825,7 +752,7 @@ pub fn turn_notice(s: Chat, i: u64) -> Option<u64> {
 pub fn turn_note(s: Chat, i: u64) -> str {
     let k = i + 1
     while k < s.items.len() && s.items[k].kind != Kind.User && s.items[k].kind != Kind.Wake {
-        if s.items[k].kind == Kind.Notice { return s.items[k].text.clone() }
+        if s.items[k].kind == Kind.Notice && !noted(s.items[k]) { return s.items[k].text.clone() }
         k += 1
     }
     ""
@@ -838,7 +765,7 @@ pub fn replied(s: Chat, i: u64) -> bool {
         k -= 1
         let it = s.items[k]
         if it.kind == Kind.Assistant && !it.text.trim().is_empty() { return true }
-        if it.kind != Kind.Thinking && it.kind != Kind.Assistant { return false }
+        if it.kind != Kind.Thinking && it.kind != Kind.Assistant && !noted(it) { return false }
     }
     false
 }
@@ -850,9 +777,12 @@ priv fn text_width(p: Pane) -> f32 {
 
 /// A reasoning block. While it streams, its newest paragraph shows faint beside a rail; once
 /// closed it is one quiet line ("Thought" and its first line) that a click opens. A block with
-/// no text shows nothing.
-priv fn thinking(mut v: ui.View<Msg>, it: Item, i: u64, live: bool, width: f32, sel: prim.Selection, t: Theme) {
-    let text = plain(it.text).trim()
+/// no text shows nothing. One being written shows to `cut`, a sentence at a time, the newest
+/// (from `fresh`) fading in (`App.streamed_at`).
+priv fn thinking(mut v: ui.View<Msg>, it: Item, i: u64, live: bool, stream: (u64, u64), width: f32, sel: prim.Selection, t: Theme) {
+    let (cut, fresh) = stream
+    let raw = if cut < it.text.len() { it.text[0..it.text.floor_char_boundary(cut)].clone() } else { it.text.clone() }
+    let text = plain(raw).trim()
     if text.is_empty() { return }
     let verb = ink(mut v, TEXT_MD, SANS, t.muted)
     let label = v.style(lit_ink(ui.Font.sized(TEXT_MD, SANS), t.muted, t.fg))
@@ -877,7 +807,8 @@ priv fn thinking(mut v: ui.View<Msg>, it: Item, i: u64, live: bool, width: f32, 
             let picked = ""
             v.row("text", ui.Box { style: if live { ui.StyleId.none() } else { appear(mut v) }, w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
                 v.rect("rail", ui.Box { style: rail, w: .Fixed { pt: 1.0 }, h: .Fill })
-                picked = flow(mut v, "body", [Span { text: shown }], Inks.plain_as(body, TEXT_MD, SANS), width - 17.0, sel.cut(g, 0), t.selection, url_msg)
+                let from = if live { fresh_in(raw, shown, fresh) } else { NO_FRESH }
+                picked = flow_fading(mut v, "body", [Span { text: shown }], Inks.plain_as(body, TEXT_MD, SANS), width - 17.0, sel.cut(g, 0), t.selection, url_msg, from)
             }
             prim.select_input(mut v, sel, g, g, i, [g.child("body")], press)
             selection_keys(mut v, sel, g, picked)
@@ -1008,16 +939,18 @@ priv fn tool(mut v: ui.View<Msg>, a: App, cwd: str, it: Item, i: u64, fresh: boo
     let code = ink(mut v, TEXT_SM, MONO, t.fg)
     let out = ink(mut v, TEXT_SM, MONO, t.muted)
     let faint = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
-    let bad = ink(mut v, TEXT_SM, SANS_TABULAR, t.destructive)
     let writing = it.detail.is_empty()
-    let command = if writing { partial_field(it.input, "command") } else { it.detail.clone() }
-    let about = if !it.text.trim().is_empty() { it.text.trim() } else if writing { partial_field(it.input, "description").trim() } else { "" }
+    // A call being written shows its command a whole line at a time and its words once whole.
+    let command = if writing { whole_lines(partial_field(it.input, "command"), field_closed(it.input, "command")) } else { it.detail.clone() }
+    let about = if !it.text.trim().is_empty() { it.text.trim() } else if writing && field_closed(it.input, "description") { partial_field(it.input, "description").trim() } else { "" }
     // The model's words for the call in the sans face; without them the command itself, in mono.
     let said = !about.is_empty()
     let face = if said { ui.Font.sized(TEXT_MD, SANS) } else { ui.Font.sized(TEXT_SM, MONO) }
     let label = v.style(lit_ink(face, t.muted, t.fg))
     let word = if writing && !it.done { "Writing" } else if !it.done { "Running" } else if it.failed { "Failed" } else { "Ran" }
-    let lines = it.output.trim().lines()
+    // A running command's output a whole line at a time.
+    let output = if it.done { it.output.clone() } else { whole_lines(it.output, false) }
+    let lines = output.trim().lines()
     let note = tool_note(it, now)
     let exit = if it.exit > 0 { "exit ${it.exit}" } else { "" }
     let small = ui.Font.sized(TEXT_SM, SANS_TABULAR)
@@ -1036,13 +969,13 @@ priv fn tool(mut v: ui.View<Msg>, a: App, cwd: str, it: Item, i: u64, fresh: boo
             v.text("label", label_text, label)
             mark_glyph(mut v, "chevron", if it.open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2u8, t.muted, t.fg)
             v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-            if !exit.is_empty() { v.text("exit", exit, bad) }
+            if !exit.is_empty() { v.text("exit", exit, faint) }
             if !note.is_empty() { v.text("count", note, faint) }
         }
         if shown_card {
             let shown = if lines.is_empty() { "" } else {
                 let from = if !it.open && lines.len() > OUTPUT_TAIL { lines.len() - OUTPUT_TAIL } else { 0 }
-                if from > 0 { std.text.join(lines.slice(from, lines.len()), "\n") } else { it.output.trim() }
+                if from > 0 { std.text.join(lines.slice(from, lines.len()), "\n") } else { output.trim() }
             }
             // The command and its output select as a reply does; a very long output stays one
             // plain block, for laying out every word of it each frame would cost too much.
@@ -1057,8 +990,8 @@ priv fn tool(mut v: ui.View<Msg>, a: App, cwd: str, it: Item, i: u64, fresh: boo
                     else if !shown.is_empty() {
                         // The paths in it that exist are links, in the output's face.
                         // In the colours the command wrote it in, from where `shown` starts in it.
-                        let lead = it.output.len() - it.output.trim_start().len()
-                        let (runs, tints) = term_runs(mut v, shown, lead + it.output.trim().len() - shown.len(), it.tints, t.muted, t)
+                        let lead = output.len() - output.trim_start().len()
+                        let (runs, tints) = term_runs(mut v, shown, lead + output.trim().len() - shown.len(), it.tints, t.muted, t)
                         let got = flow_tinted(mut v, "output", link_paths(runs, { p => a.path_link(cwd, p) }), linked_inks(mut v, out, TEXT_SM, MONO, t), tints, room, a.sel.cut(g, 1), t.selection, url_msg)
                         if !got.is_empty() {
                             if !picked.is_empty() { picked.push("\n") }

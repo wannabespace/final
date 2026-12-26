@@ -30,7 +30,7 @@ done
 cp "$root"/pkg/edit/*.blood "$tree/pkg/edit"
 toolchain=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$root/workspace.blood")
 printf 'Workspace { members: [".", "pkg/edit"], toolchain: "%s" }\n' "$toolchain" > "$tree/workspace.blood"
-cp "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$tree/lib"
+cp "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$root/lib/diff.blood" "$root/lib/commits.blood" "$tree/lib"
 if ! command -v ld.lld >/dev/null; then
     lld=$(find "$HOME/.rustup/toolchains" -path '*gcc-ld/ld.lld' 2>/dev/null | head -1)
     [ -n "$lld" ] || { echo "headless/build.sh: no ld.lld (brew install lld)" >&2; exit 1; }

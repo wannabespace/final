@@ -1,0 +1,176 @@
+namespace final
+
+// A reply as the terminal shows it: its Markdown through `md`'s own terminal renderer, a diff
+// fence as a diff (`fence_rows`, the window's), and a command's output with its colours, all as
+// rows of `TermSpan`s.
+
+/// The look of a run of a terminal's text (`Tint`): reverse, bold, one of the sixteen colours,
+/// dim, italic, underlined or crossed out, the first that holds; a colour past the sixteen reads plain.
+priv fn tint_ink(t: Tint) -> TermInk {
+    if (t.marks & INVERSE) != 0 { return TermInk.Picked }
+    if (t.marks & BOLD) != 0 { return TermInk.Bold }
+    if t.fg >= 1 && t.fg <= 16 { return TermInk.Color { idx: (t.fg - 1).to_u8() } }
+    if (t.marks & DIM) != 0 { return TermInk.Dim }
+    if (t.marks & ITALIC) != 0 { return TermInk.Italic }
+    if (t.marks & UNDERLINE) != 0 { return TermInk.Under }
+    if (t.marks & STRUCK) != 0 { return TermInk.Strike }
+    TermInk.Plain
+}
+
+/// `plain` (as `term_text` gave it) a row a line, each its runs in their looks from `tints`
+/// (in their order, apart), made safe to draw.
+pub fn term_tinted(plain: str, tints: Vec<Tint>) -> Vec<Vec<TermSpan>> {
+    let out: Vec<Vec<TermSpan>> = []
+    let base: u64 = 0
+    let ti: u64 = 0
+    for line in plain.split("\n") {
+        let end = base + line.len()
+        let row: Vec<TermSpan> = []
+        let at = base
+        while ti < tints.len() && tints[ti].to <= at { ti += 1 }
+        let k = ti
+        while k < tints.len() && tints[k].from < end {
+            let from = std.num.max(tints[k].from, at)
+            let to = std.num.min(tints[k].to, end)
+            if to > from {
+                if from > at { row.push(TermSpan { text: tinted_piece(plain, at, from) }) }
+                row.push(TermSpan { text: tinted_piece(plain, from, to), ink: tint_ink(tints[k]) })
+                at = to
+            }
+            k += 1
+        }
+        if at < end { row.push(TermSpan { text: tinted_piece(plain, at, end) }) }
+        out.push(row)
+        base = end + 1
+    }
+    out
+}
+
+/// Bytes `from` to `to` of `text`, made safe to draw.
+priv fn tinted_piece(text: str, from: u64, to: u64) -> str {
+    let piece = text[from..to].clone()
+    clean_line(piece)
+}
+
+/// Row `row` cut to `w` cells, its last run that does not fit ending in an ellipsis.
+pub fn term_clip(row: Vec<TermSpan>, w: u64) -> Vec<TermSpan> {
+    let out: Vec<TermSpan> = []
+    let used: u64 = 0
+    for s in row {
+        let n = term_cells(s.text)
+        if used + n <= w {
+            used += n
+            out.push(s.clone())
+            continue
+        }
+        if w > used { out.push(TermSpan { text: ui.tokens.fit(s.text, w - used, ui.tokens.Cut.Right), ink: s.ink }) }
+        break
+    }
+    out
+}
+
+/// A piece of a reply: Markdown, or a fence that is surely a diff, as its rows.
+priv struct ProseBit { text: str = "", rows: Vec<SheetRow> = [] }
+
+/// A fence's opening line: its character, how many, and the first word of its info string.
+priv fn fence_open(l: str) -> Option<(u8, u64, str)> {
+    let t = l.trim_start()
+    if l.len() - t.len() > 3 || t.len() < 3 { return .None }
+    let c = t.byte(0)
+    if c != '`' && c != '~' { return .None }
+    let n: u64 = 0
+    while n < t.len() && t.byte(n) == c { n += 1 }
+    if n < 3 { return .None }
+    let info = t[n..t.len()].trim()
+    if c == '`' && info.contains("`") { return .None }
+    let words = info.split(" ").filter(|w| !w.is_empty())
+    .Some((c, n, if words.is_empty() { "" } else { words[0].lower() }))
+}
+
+/// Whether `l` closes a fence of `n` or more `c`.
+priv fn fence_close(l: str, c: u8, n: u64) -> bool {
+    let t = l.trim()
+    if l.len() - l.trim_start().len() > 3 || t.len() < n { return false }
+    for i in 0..t.len() { if t.byte(i) != c { return false } }
+    true
+}
+
+/// `src` as its pieces: the fences that are surely diffs apart, the rest Markdown as written
+/// (any other fence whole in it). A fence not closed yet runs to the end, as one streaming does.
+priv fn prose_bits(src: str) -> Vec<ProseBit> {
+    let out: Vec<ProseBit> = []
+    let lines = src.split("\n")
+    let acc = ""
+    let i: u64 = 0
+    while i < lines.len() {
+        if fence_open(lines[i]) is .Some((c, n, lang)) {
+            let j = i + 1
+            while j < lines.len() && !fence_close(lines[j], c, n) { j += 1 }
+            let body = std.text.join(lines.slice(i + 1, j), "\n")
+            let rows = fence_rows(lang, body)
+            let last = std.num.min(j, lines.len() - 1)
+            if rows.is_empty() {
+                for k in i..last + 1 { acc.push("${lines[k]}\n") }
+            } else {
+                if !acc.trim().is_empty() { out.push(ProseBit { text: acc.clone() }) }
+                acc = ""
+                out.push(ProseBit { rows })
+            }
+            i = last + 1
+            continue
+        }
+        acc.push("${lines[i]}\n")
+        i += 1
+    }
+    if !acc.trim().is_empty() { out.push(ProseBit { text: acc }) }
+    out
+}
+
+/// A diff's rows `w` cells wide: a file's name in bold, then each line with its number quiet in a
+/// gutter, added lines green, removed ones red, a hunk's header cyan and git's notes dim.
+priv fn diff_rows(mut out: Vec<Vec<TermSpan>>, rows: Vec<SheetRow>, w: u64) {
+    let top: u64 = 0
+    for r in rows { top = std.num.max(top, r.num) }
+    let digits = if top == 0 { 0 } else { "$top".len() }
+    for r in rows {
+        if r.head {
+            out.push([TermSpan { text: ui.tokens.fit(clean_line(r.text), w, ui.tokens.Cut.Middle), ink: TermInk.Bold }])
+            continue
+        }
+        let num = if r.aside() || r.num == 0 { "" } else { "${r.num}" }
+        let gutter = if digits == 0 { "" } else { "${" ".repeat(digits - num.len())}$num " }
+        let ink = match r.mark {
+            Mark.Added => TermInk.Color { idx: 2 },
+            Mark.Removed => TermInk.Color { idx: 1 },
+            Mark.Hunk => TermInk.Color { idx: 6 },
+            Mark.Note => TermInk.Dim,
+            Mark.Same => TermInk.Plain,
+        }
+        let room = if w > term_cells(gutter) { w - term_cells(gutter) } else { 1 }
+        out.push([TermSpan { text: gutter, ink: TermInk.Dim }, TermSpan { text: ui.tokens.fit(clean_line(r.text), room, ui.tokens.Cut.Right), ink }])
+    }
+}
+
+/// Reply `src` as rows `w` cells wide: its Markdown as `md` lays it out for a terminal (headings,
+/// emphasis, code, lists, quotes, tables, rules, links with their address), and each fence that is
+/// surely a diff as one, a blank row between pieces.
+pub fn term_prose(src: str, w: u64) -> Vec<Vec<TermSpan>> {
+    let out: Vec<Vec<TermSpan>> = []
+    for b in prose_bits(src) {
+        if !out.is_empty() { out.push([]) }
+        if !b.rows.is_empty() {
+            diff_rows(mut out, b.rows, w)
+            continue
+        }
+        let (plain, tints) = term_text(md.to_ansi(b.text, std.num.max(w, 1)))
+        let end = plain.trim_end().len()
+        let start = plain.len() - plain.trim_start().len()
+        if end <= start { continue }
+        // Rows of leading blanks dropped with their tints' places kept.
+        let lead = plain[0..start].clone()
+        let first = lead.split("\n").len() - 1
+        let rows = term_tinted(plain[0..end].clone(), tints)
+        for k in first..rows.len() { out.push(term_clip(rows[k], w)) }
+    }
+    out
+}

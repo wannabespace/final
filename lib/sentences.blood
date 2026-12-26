@@ -1,0 +1,174 @@
+namespace final
+
+// Streamed text comes in a sentence at a time, never a character at a time: what a stream holds
+// is cut where its whole sentences end, and its unfinished tail waits until it is whole, the
+// stream ends or pauses, or it runs long.
+
+/// How long a stream holds still before its unfinished tail shows anyway, at a word: 400 ms.
+pub const QUIET: i64 = 400000000
+
+/// How long an unfinished sentence grows before it shows, at a word, a step of this many bytes
+/// at a time (about two lines of the transcript).
+pub const TAIL_MOST: u64 = 160
+
+/// How long the whole sentences of a paragraph still being written run before they show, ahead
+/// of the paragraph (`early_cut`): shorter, it comes whole.
+pub const PARA_EARLY: u64 = 160
+
+/// Where the whole sentences of `text` end, as a byte offset: after a line's newline (a line of
+/// code, a list's item, a paragraph's break), or after an end mark (`.`, `!`, `?`, an ellipsis,
+/// with the quotes and brackets that close after it) once a space follows and then the next
+/// sentence's first character, which is not a small letter (so "e.g. the" or "1. read" goes on);
+/// `。`, `！` and `？` end one before any character. A dot inside a word ("app.toml", "1.5")
+/// ends nothing, nor does one after a word with a dot inside it ("e.g.", "U.S."). The offset is
+/// where the next sentence starts, after the spaces between.
+pub fn sentences_end(text: str) -> u64 {
+    let n = text.len()
+    let end: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b == '\n' {
+            end = i + 1
+            i += 1
+            continue
+        }
+        let d = std.text.decode_char(text, i)
+        let c = d.c
+        if c == 0x3002u32 || c == 0xFF01u32 || c == 0xFF1Fu32 {
+            // A full stop of Chinese or Japanese needs no space after it.
+            let j = closers(text, i + d.len)
+            if j < n { end = after_spaces(text, j) }
+            i = i + d.len
+            continue
+        }
+        if !(b == '.' || b == '!' || b == '?' || c == 0x2026u32) {
+            i = i + d.len
+            continue
+        }
+        // The marks in a row ("?!", "...") and what closes after them.
+        let j = i
+        while j < n && (text.byte(j) == '.' || text.byte(j) == '!' || text.byte(j) == '?' || std.text.decode_char(text, j).c == 0x2026u32) { j += std.text.decode_char(text, j).len }
+        j = closers(text, j)
+        if j < n && (text.byte(j) == ' ' || text.byte(j) == '\t') {
+            let k = after_spaces(text, j)
+            if k < n && text.byte(k) != '\n' && !small_letter(text, k) && !(b == '.' && dotted_word(text, i)) { end = k }
+        }
+        i = j
+    }
+    end
+}
+
+/// `at` past the quotes, brackets and emphasis marks that close a sentence after its mark.
+priv fn closers(text: str, at: u64) -> u64 {
+    let j = at
+    while j < text.len() {
+        let d = std.text.decode_char(text, j)
+        let c = d.c
+        // " ' ) ] * _ ` and the closing quotes ” ’ »
+        if !(c == 0x22u32 || c == 0x27u32 || c == 0x29u32 || c == 0x5Du32 || c == 0x2Au32 || c == 0x5Fu32 || c == 0x60u32 || c == 0x201Du32 || c == 0x2019u32 || c == 0xBBu32) { break }
+        j += d.len
+    }
+    j
+}
+
+/// `at` past the spaces and tabs from it.
+priv fn after_spaces(text: str, at: u64) -> u64 {
+    let k = at
+    while k < text.len() && (text.byte(k) == ' ' || text.byte(k) == '\t') { k += 1 }
+    k
+}
+
+/// Whether the character at `at` is a small letter: Latin, Greek or Cyrillic.
+priv fn small_letter(text: str, at: u64) -> bool {
+    let c = std.text.decode_char(text, at).c
+    (c >= 0x61u32 && c <= 0x7Au32) || (c >= 0xDFu32 && c <= 0xFFu32 && c != 0xF7u32) || (c >= 0x3B1u32 && c <= 0x3C9u32) || (c >= 0x430u32 && c <= 0x45Fu32)
+}
+
+/// Whether the word that the dot at `at` ends is letters and dots, a letter or two between them
+/// ("e.g", "i.e", "U.S", "a.m"): an abbreviation, not a sentence's end ("README.md." is one).
+priv fn dotted_word(text: str, at: u64) -> bool {
+    let k = at
+    let dots: u64 = 0
+    let run: u64 = 0
+    while k > 0 && text.byte(k - 1) != ' ' && text.byte(k - 1) != '\n' && text.byte(k - 1) != '(' {
+        k -= 1
+        if text.byte(k) == '.' {
+            if run == 0 || run > 2 { return false }
+            dots += 1
+            run = 0
+        } else { run += 1 }
+    }
+    dots > 0 && run > 0 && run <= 2
+}
+
+/// How much of `text`, a stream still being written, shows: its whole sentences
+/// (`sentences_end`); once it is `quiet` (nothing came for `QUIET`), all of it to its last whole
+/// word; and a sentence that runs past `TAIL_MOST` with no end in sight, a step of that many bytes
+/// at a time, at a word. It only grows as `text` does.
+pub fn released(text: str, quiet: bool) -> u64 {
+    let se = sentences_end(text)
+    let n = text.len()
+    if quiet { return std.num.max(se, last_word_end(text, n)) }
+    if n - se <= TAIL_MOST { return se }
+    std.num.max(se, last_word_end(text, se + (n - se) / TAIL_MOST * TAIL_MOST))
+}
+
+/// Where the last whole word of `text` before `at` ends: `at` itself when the text ends there or a
+/// space follows, else after the last space before it (0 when there is none).
+pub fn last_word_end(text: str, at: u64) -> u64 {
+    if at >= text.len() && (at == 0 || text.byte(text.len() - 1) == ' ' || text.byte(text.len() - 1) == '\n') { return text.len() }
+    if at < text.len() && (text.byte(at) == ' ' || text.byte(at) == '\n') { return at }
+    let k = std.num.min(at, text.len())
+    while k > 0 {
+        k -= 1
+        if text.byte(k) == ' ' || text.byte(k) == '\n' { return k + 1 }
+    }
+    0
+}
+
+/// How much of a reply still being written its blocks are drawn from: all of it, but when its
+/// last paragraph (after its last blank line) is prose whose whole sentences run past
+/// `PARA_EARLY`, only to where they end (a line ended is whole too, its newline left out), so a
+/// long paragraph comes a sentence at a time and the block it makes counts as whole. A heading,
+/// a list, a quote, a table, a fence or a picture waits to be whole, as before.
+pub fn early_cut(text: str) -> u64 {
+    let n = text.len()
+    let start = n
+    while start > 0 && !(start >= 2 && text.byte(start - 1) == '\n' && text.byte(start - 2) == '\n') { start -= 1 }
+    let para = text[start..n]
+    // A paragraph of prose closed by a blank line is whole, before the next block starts: with
+    // nothing after it yet, or the first line of a block that is no prose (an item, a heading, a
+    // fence), which may make no block of its own yet ("- ").
+    if para.trim_start().is_empty() || (!para.contains("\n") && !prose_para(para)) {
+        let body = text[0..start].trim_end()
+        let at = body.len()
+        while at > 0 && !(at >= 2 && body.byte(at - 1) == '\n' && body.byte(at - 2) == '\n') { at -= 1 }
+        // Not inside a fence still open.
+        let fences: u64 = 0
+        for line in body.lines() { if line.trim_start().starts_with("```") { fences += 1 } }
+        return if start >= 2 && fences % 2 == 0 && prose_para(body[at..body.len()]) { body.len() } else { n }
+    }
+    if !prose_para(para) { return n }
+    let se = sentences_end(para)
+    if se < PARA_EARLY { return n }
+    if se < para.len() { return start + se }
+    // Ended on a newline: the paragraph to it is whole, and still the block being written.
+    if para.byte(para.len() - 1) == '\n' { start + para.len() - 1 } else { n }
+}
+
+/// Whether `para` is a paragraph of prose: no fence, no indented code, and every line prose.
+priv fn prose_para(para: str) -> bool {
+    if para.trim_start().is_empty() || para.contains("```") || para.contains("~~~") || para.starts_with("    ") || para.starts_with("\t") { return false }
+    for line in para.lines() { if !prose_line(line) { return false } }
+    true
+}
+
+/// Whether `line` of a paragraph reads as prose, not the start of an item, a row, a quote, a
+/// heading or a picture.
+priv fn prose_line(line: str) -> bool {
+    let lead = line.trim_start()
+    if lead.is_empty() { return true }
+    let first = lead.byte(0)
+    !(first == '#' || first == '-' || first == '*' || first == '+' || first == '>' || first == '|' || first == '!' || (first >= '0' && first <= '9'))
+}

@@ -1,0 +1,339 @@
+namespace final
+
+// The turn going on, in the chat in view, opens and closes its rows rather than popping them:
+// each of its items (a thought, a call, a reply, the working line) is drawn in a slot of its own,
+// clipped to a height that eases to what the item needs as it arrives, changes or goes
+// (`GROW_NS`), so the rows under it are pushed smoothly and a followed transcript stays on its
+// end through it. From a turn at work on, while the window follows the chat on its end in front (`Grown.lively`);
+// otherwise the slots take their items' heights at once, and Reduce Motion draws the turn as
+// before. Its streaming thought comes a sentence at a time (`Streamed`, lib/sentences.blood).
+
+/// What the turn going on was last measured as, for the chat in view: its slots by key.
+pub struct Grown {
+    chat: str = "",
+    /// The slots were measured once (from a frame without them, `items`'s layout), so a frame
+    /// can draw them at their heights.
+    ready: bool = false,
+    /// Whether `App.notice` found the chat followed on its end in a window in front.
+    lively: bool = false,
+    /// The transcript column's width they were measured at.
+    w: f32 = 0.0,
+    rows: Map<str, Grow> = Map.new(),
+    /// When the slots last had something to do (a turn at work, a row easing): resting past
+    /// `CALM_NS`, the newest turn is drawn as any other, from its memo.
+    calm: i64 = 0,
+}
+
+/// How long the slots stay after their last motion, past the 100 ms of the spinner's steps.
+pub const CALM_NS: i64 = 2 * GROW_NS
+
+/// A slot's height: easing from `from` to `to` since `at` (0: at `to`), whether its item
+/// drew anything when measured, and whether it is going (the working line, kept while it closes).
+@derive(Copy, Eq, Show)
+pub struct Grow {
+    to: f32 = 0.0,
+    from: f32 = 0.0,
+    at: i64 = 0,
+    there: bool = true,
+    leaving: bool = false,
+}
+
+/// How tall the slot is at `now`: ease-out (cubic), no overshoot.
+pub fn Grow.now(g: Grow, now: i64) -> f32 {
+    if g.at == 0 || now - g.at >= GROW_NS { return g.to }
+    if now <= g.at { return g.from }
+    let k = (now - g.at).to_f64().to_f32() / GROW_NS.to_f64().to_f32()
+    let e = 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k)
+    g.from + (g.to - g.from) * e
+}
+
+/// Whether the slot is still easing at `now`.
+pub fn Grow.moving(g: Grow, now: i64) -> bool { g.at > 0 && now - g.at < GROW_NS }
+
+/// No run: a slot drawn on its own in the turn.
+pub const NO_RUN: u64 = 18446744073709551615
+
+/// A slot of the turn going on: its key, the item it draws (a folded run of calls: `ix..end`),
+/// the run of calls it is a line of (`NO_RUN` for none), and whether it is the working line.
+@derive(Eq, Show)
+pub struct TurnSlot {
+    key: str,
+    ix: u64 = 0,
+    end: u64 = 0,
+    run: u64 = NO_RUN,
+    group: bool = false,
+    work: bool = false,
+}
+
+/// The slots of items `from..n` of `s`, as `items` lays them out (a run's lines each a slot of
+/// its own, a folded run one), then the working line when it shows (`work`).
+pub fn grow_plan(s: Chat, from: u64, n: u64, work: bool) -> Vec<TurnSlot> {
+    let out: Vec<TurnSlot> = []
+    let i = from
+    while i < n {
+        if s.items[i].kind == Kind.Tool || s.items[i].kind == Kind.Thinking {
+            // A run of steps is one section, live or folded, in one slot.
+            let j = run_end(s, i, n)
+            out.push(TurnSlot { key: "g$i", ix: i, end: j, group: true })
+            i = j
+            continue
+        }
+        out.push(TurnSlot { key: "s$i", ix: i, end: i + 1 })
+        i += 1
+    }
+    if work { out.push(TurnSlot { key: "working", work: true }) }
+    out
+}
+
+/// Whether the turn's working line shows under it: while it works and no call says so itself,
+/// once the server has echoed the message sent (else it would show where that message lands).
+pub fn works_line(s: Chat) -> bool {
+    let echoed = !s.waiting || (s.items.len() > 0 && s.items[s.items.len() - 1].kind == .User)
+    s.busy && !steps_last(s) && echoed
+}
+
+/// Whether the turn going on in group `p`'s chat `s` is drawn in slots.
+pub fn App.grows(a: App, p: Pane, s: Chat) -> bool {
+    p.focused && !a.still && a.grown.ready && a.grown.chat == s.id && (s.busy || a.now - a.grown.calm < CALM_NS)
+}
+
+/// Whether slot `sl` is drawn at its item's own height whatever it was: a message just sent,
+/// and the working line rising with it, which come up from the composer on their own motion.
+priv fn App.unslotted(a: App, s: Chat, sl: TurnSlot) -> bool {
+    if sl.work {
+        let n = s.items.len()
+        return n > 0 && s.items[n - 1].kind == Kind.User && a.beat("landed") is .Some((_, at)) && at == "${n - 1}"
+    }
+    !sl.group && s.items[sl.ix].kind == Kind.User
+}
+
+/// The space over slot `sl` of the turn: a run's lines `RUN_GAP` apart, everything else
+/// `TURN_GAP`, none over the first that draws anything; `any` and `run_any` say whether a slot
+/// before it, and one before it in its own run, does.
+priv fn slot_pad(sl: TurnSlot, any: bool, run_any: bool) -> f32 { if sl.run != NO_RUN && run_any { RUN_GAP } else if any { TURN_GAP } else { 0.0 } }
+
+/// The slots the turn going on draws now: its plan, and the working line while it closes.
+priv fn App.turn_slots(a: App, s: Chat, from: u64, n: u64) -> Vec<TurnSlot> {
+    let plan = grow_plan(s, from, n, works_line(s))
+    // Drawn on in the frame it goes, whose layout only then says it went, so that it closes from there.
+    if !works_line(s) && a.grown.rows.get_view("working") is .Some(g) && g.there { plan.push(TurnSlot { key: "working", work: true }) }
+    plan
+}
+
+/// Draws items `from..n` of `s` (and its working line) in slots: the column `items` draws, each
+/// item clipped to the height `Grown` eases it to.
+priv fn grown_items(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, from: u64, n: u64, t: Theme) {
+    let plan = a.turn_slots(s, from, n)
+    if plan.is_empty() { return }
+    let g = a.grown
+    // Eased only at the width they were measured at: another lays them out at their own.
+    let fixed = g.lively && std.f32.abs(column_width(p) - g.w) < 0.5
+    let clip = v.style(ui.Style { clip_children: true })
+    let opening = v.style(ui.Style { clip_children: true, fade_enter: true })
+    let any = false
+    let run_any = false
+    let run = NO_RUN
+    v.col("live", ui.Box { w: .Fill }) { mut v =>
+        for sl in plan {
+            if sl.run != run {
+                run = sl.run
+                run_any = false
+            }
+            let row = g.rows.lookup(sl.key)
+            let there = if row is .Some(r) { r.there } else { true }
+            let pad = if there { slot_pad(sl, any, run_any) } else { 0.0 }
+            let bare = a.unslotted(s, sl)
+            let h: ui.Sizing = if row is .Some(r) && !r.there { .Fixed { pt: 0.0 } } else if bare || !fixed { .Hug } else if row is .Some(r) { .Fixed { pt: r.now(a.now) } } else { .Fixed { pt: a.room_had(sl) } }
+            let style = if bare { ui.StyleId.none() } else if row is .None && fixed { opening } else { clip }
+            v.col(sl.key, ui.Box { style, w: .Fill, h, pad: ui.Insets { top: pad } }) { mut v =>
+                if sl.work { working(mut v, a, p, s, t) }
+                else if sl.group { run_block(mut v, a, p, s, sl.ix, sl.end, true, t) } else { item(mut v, a, p, s, sl.ix, t) }
+            }
+            if there {
+                any = true
+                if sl.run != NO_RUN { run_any = true }
+            }
+        }
+    }
+}
+
+/// The room a new slot takes in its first frame: a run folding as its turn ends takes what its
+/// calls had, anything else none.
+priv fn App.room_had(a: App, sl: TurnSlot) -> f32 {
+    if !sl.group { return 0.0 }
+    let had: f32 = 0.0
+    for k in sl.ix..sl.end { if a.grown.rows.lookup("s$k") is .Some(g) { had += g.now(a.now) } }
+    had
+}
+
+/// The boxes the slots of the chat in view hold their items in, as `spans_of` gives them: each
+/// slot's, with the items it holds.
+pub fn grow_spans(a: App, column: ui.Id) -> Vec<(ui.Id, u64, u64)> {
+    let s = a.chats[a.current]
+    if a.grown.chat != s.id || !a.grown.ready { return [] }
+    let ts = turns(s)
+    let from = if ts.is_empty() { 0 } else { ts[ts.len() - 1].1 }
+    [(column.child("live").child(sl.key), sl.ix, sl.end) for sl in a.turn_slots(s, from, s.items.len()) if !sl.work]
+}
+
+/// Reads the turn going on back from the frame just drawn of group `id`'s transcript (the chat
+/// in view): each slot's item's height, from the slots or, in a frame without them, from where
+/// `items` laid it. A slot whose height changed while the chat is followed in front eases to it
+/// from where it was, a new one from nothing (a folded run from the lines it folds), the working
+/// line to nothing as it goes; otherwise each is at its height at once. True when the window
+/// should draw again: while any eases, each frame, kept on the transcript's end.
+pub fn App.keep_grown<Msg>(mut a: App, scene: ui.Scene<Msg>, id: ui.Id, now: i64) -> bool {
+    let s = a.chats[a.current].clone()
+    let column = id.child("center").child("column")
+    if a.still || s.id != a.grown.chat {
+        let was = a.grown.ready
+        a.grown = Grown { chat: s.id.clone(), lively: a.grown.lively }
+        if a.still { return was }
+    }
+    // Its slots begin with a turn at work in front: a chat only looked at keeps the layout it opened in.
+    if !a.grown.ready && !(s.busy && a.grown.lively) { return false }
+    let .Some(col) = scene.rect_of(column) else { return false }
+    let ts = turns(s)
+    let from = if ts.is_empty() { 0 } else { ts[ts.len() - 1].1 }
+    let n = s.items.len()
+    let live = column.child("live")
+    let slotted = scene.rect_of(live) is .Some(_)
+    // A new width lays every item out at its own height at once.
+    let moved_w = std.f32.abs(col.w - a.grown.w) >= 0.5
+    let eases = a.grown.lively && slotted && a.grown.ready && !moved_w
+    let plan = a.turn_slots(s, from, n)
+    let any = false
+    let run_any = false
+    let run = NO_RUN
+    let changed = !a.grown.ready
+    let keys: Vec<str> = []
+    for sl in plan {
+        if sl.run != run {
+            run = sl.run
+            run_any = false
+        }
+        // A slot the frame did not draw yet (its item came since) is measured once it is.
+        if slotted && scene.rect_of(live.child(sl.key)) is .None {
+            keys.push(sl.key.clone())
+            changed = true
+            continue
+        }
+        let content = if slotted {
+            if sl.work { live.child(sl.key).child("working") } else { live.child(sl.key).index(sl.ix) }
+        } else if sl.work { column.child("working") } else if sl.run != NO_RUN { column.index(sl.run).index(sl.ix) } else { column.index(sl.ix) }
+        let r = scene.rect_of(content)
+        let there = r is .Some(_)
+        let c = if r is .Some(b) { b.h } else { 0.0 }
+        let to = if there { slot_pad(sl, any, run_any) + c } else { 0.0 }
+        if there {
+            any = true
+            if sl.run != NO_RUN { run_any = true }
+        }
+        let was = a.grown.rows.lookup(sl.key)
+        // The working line closing keeps closing, and goes once it has.
+        if sl.work && !works_line(s) {
+            if was is .Some(g) && g.leaving && g.moving(now) { keys.push(sl.key.clone()) } else { changed = true }
+            continue
+        }
+        keys.push(sl.key.clone())
+        let next = if !eases || a.unslotted(s, sl) {
+            Grow { to, from: to, there }
+        } else if was is .Some(g) {
+            if g.leaving { Grow { to, from: g.now(now), at: now, there } }
+            else if std.f32.abs(g.to - to) < 0.5 && g.there == there { g }
+            else { Grow { to, from: g.now(now), at: now, there } }
+        } else if sl.group {
+            // A run folding as its turn ends: its line takes the room its calls had, and gives it back.
+            Grow { to, from: a.room_had(sl), at: now, there }
+        } else { Grow { to, from: 0.0, at: now, there } }
+        if was != .Some(next) { changed = true }
+        a.grown.rows.insert(sl.key.clone(), next)
+    }
+    // The working line closes as it goes; anything else gone goes with what replaced it.
+    let gone: Vec<str> = []
+    for k in a.grown.rows.keys_view() { if !keys.contains(k) { gone.push(k.clone()) } }
+    for k in gone {
+        let g = a.grown.rows.lookup(k) ?? Grow {}
+        if k == "working" && eases && g.there && g.now(now) > 0.5 && !g.leaving {
+            a.grown.rows.insert(k.clone(), Grow { to: 0.0, from: g.now(now), at: now, leaving: true })
+            changed = true
+            continue
+        }
+        // Drawn in this frame still, it is the room what replaced it takes in its first.
+        if slotted && scene.rect_of(live.child(k)) is .Some(_) && k != "working" { continue }
+        let _ = a.grown.rows.remove(k)
+        changed = true
+    }
+    a.grown.w = col.w
+    a.grown.ready = true
+    let easing = a.grown.rows.keys_view().any(|k| (a.grown.rows.lookup(k) ?? Grow {}).moving(now))
+    if easing && a.transcript.follow { a.land_end = true }
+    if easing || s.busy { a.grown.calm = now }
+    changed || easing
+}
+
+/// No cut: a thought shown whole.
+pub const NO_CUT: u64 = 18446744073709551615
+
+/// The thought being written in the chat in view, as it shows: its item, how long its text was and
+/// when it last grew, how much of it shows (`released`) and where the sentence that came last
+/// starts (`NO_FRESH`: none fades in).
+pub struct Streamed {
+    chat: str = "",
+    item: u64 = NO_CUT,
+    len: u64 = 0,
+    at: i64 = 0,
+    cut: u64 = NO_CUT,
+    fresh: u64 = NO_FRESH,
+}
+
+/// Follows the thought chat `s` is writing (`App.notice`, `kept` when the chat and what it
+/// holds stayed in view since it last looked): a sentence shows once it is whole, the rest once
+/// the stream pauses (`QUIET`) or runs long, and only for the chat in view; one already being
+/// written as it came into view shows what it has at once. A sentence comes fading in while
+/// `lively`. True when more of it shows.
+pub fn App.note_stream(mut a: App, s: Chat, kept: bool, lively: bool, now: i64) -> bool {
+    let n = s.items.len()
+    let k = if s.busy && n > 0 && s.items[n - 1].kind == Kind.Thinking && !s.items[n - 1].done { n - 1 } else { NO_CUT }
+    if k == NO_CUT {
+        if a.streamed.item == NO_CUT && a.streamed.chat == s.id { return false }
+        let was = a.streamed.item != NO_CUT
+        a.streamed = Streamed { chat: s.id.clone() }
+        return was
+    }
+    let text = s.items[k].text
+    if !kept || a.streamed.chat != s.id || (a.streamed.item != k && !lively) {
+        let was = a.streamed.cut
+        a.streamed = Streamed { chat: s.id.clone(), item: k, len: text.len(), at: now, cut: text.len() }
+        return was != text.len()
+    }
+    if a.streamed.item != k { a.streamed = Streamed { chat: s.id.clone(), item: k, at: now, cut: 0 } }
+    if text.len() != a.streamed.len {
+        a.streamed.len = text.len()
+        a.streamed.at = now
+    }
+    let r = released(text, now - a.streamed.at >= QUIET)
+    if r <= a.streamed.cut { return false }
+    a.streamed.fresh = if lively { a.streamed.cut } else { NO_FRESH }
+    a.streamed.cut = r
+    true
+}
+
+/// How much of chat `s`'s item `i` shows as a thought being written, and where its newest
+/// sentence starts: (`NO_CUT`, `NO_FRESH`) when it is not the one `App.note_stream` follows.
+pub fn App.streamed_at(a: App, s: Chat, i: u64) -> (u64, u64) {
+    if a.streamed.chat != s.id || a.streamed.item != i { return (NO_CUT, NO_FRESH) }
+    (a.streamed.cut, a.streamed.fresh)
+}
+
+/// Where in `shown`, the newest paragraph of a thought cut at `cut` of `raw`, the sentence that
+/// came at `fresh` starts: `NO_FRESH` when none came, 0 when it began the paragraph.
+pub fn fresh_in(raw: str, shown: str, fresh: u64) -> u64 {
+    if fresh == NO_FRESH || fresh >= raw.len() { return NO_FRESH }
+    let before = last_paragraph(plain(raw[0..fresh].clone()))
+    if before.is_empty() || !shown.starts_with(before) { return 0 }
+    // The spaces after the sentence before stay with it.
+    let k = before.len()
+    while k < shown.len() && shown.byte(k) == ' ' { k += 1 }
+    if k >= shown.len() { NO_FRESH } else { k }
+}

@@ -452,7 +452,14 @@ private fun UserBubble(item: Item, project: Project, says: Says) {
         if (item.text.isNotEmpty()) Held(listOf(
             Choice("Copy", "doc.on.doc") { context.copy(item.text) },
             Choice("Edit as New Message", "arrow.uturn.forward") { says.again(item.text) },
-        ), Modifier.background(Ink.bubble, Notched())) { Text(item.text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), Ink.fg, style = Face.reply) }
+        ), Modifier.background(Ink.bubble, Notched())) {
+            // A message from the chat's agent (`final send`) reads under its name, as on the Mac.
+            val from = saidFrom(item.text)
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), Arrangement.spacedBy(4.dp)) {
+                if (from != null) Text(if (from.first.isEmpty()) "From the chat that started this one" else "From ${from.first}", color = Ink.muted, style = Face.secondary)
+                Text(from?.second ?: item.text, color = Ink.fg, style = Face.reply)
+            }
+        }
     }
 }
 

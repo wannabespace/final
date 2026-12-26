@@ -1,0 +1,281 @@
+namespace final
+
+/// The Claude Code line of a reply saying `text` (JSON-escaped already).
+priv fn said_json(text: str) -> str {
+    "claude\t{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$text\"}]}}"
+}
+
+test "a subagent that ends on a question is told as asking, with its question, and reads Asked" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        s.start_kid("k1", "/w", "b", "", "Drop the old column")
+        s.record(1, said_json("Two tables still read it. Drop the column or keep it?"))
+        s.record(1, done_json(3000))
+        assert kid_state(s.chats[1]) == "asking"
+        let n = s.chats[0].items.len()
+        assert s.chats[0].items[n - 1].kind == Kind.Wake && s.chats[0].items[n - 1].text == "Asked: Drop the old column"
+        let sent = s.chats[0].outbox[s.chats[0].outbox.len() - 1]
+        assert sent.contains("ended: asking.") && sent.contains("\\nQuestion: Drop the column or keep it?")
+        // One that ends with no question is done, as before.
+        let ch = Chat.new("k2", "/w")
+        ch.apply_record(record("user", "go"))
+        ch.apply_record(said_json("Done."))
+        ch.apply_record(done_json(10))
+        assert kid_state(ch) == "done" && !ended_note(ch, "/h").contains("Question:")
+    }
+}
+
+test "a long reply keeps its start and its end in the note, its last sentence whole" {
+    let ch = Chat.new("k1", "/w")
+    ch.apply_record(record("user", "go"))
+    let long = ""
+    for i in 0..100u64 { long.push("Line $i of the work, with some words to make it long. ") }
+    long.push("In the end: it works.")
+    ch.items.push(Item { kind: .Assistant, text: long.clone() })
+    let note = ended_note(ch, "/h")
+    assert long.len() > 4000 && note.contains("Line 0 of the work") && note.ends_with("In the end: it works.")
+    assert note.contains("\n… (cut here: its transcript has the middle) …\n") && !note.contains("Line 50 of")
+}
+
+test "spawn alone lists the subagents: working first with what they do, then the ended, newest first" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        assert s.kids_text("b", 0, "/h") == "No subagents.\n"
+        s.start_kid("k1", "/w", "b", "", "Migrate the users table")
+        s.chats[1].items.push(Item { kind: .Tool, text: "Run the migration tests", detail: "make test" })
+        s.chats[1].began = 1000000000
+        s.start_kid("k2", "/w", "b", "", "Fix lint in server")
+        s.record(2, said_json("Should I also fix the warnings in vendor?"))
+        s.record(2, done_json(3000))
+        s.chats[2].active = 60000000000
+        // One started before this server ran says no time.
+        s.start_kid("k3", "/w", "b", "", "Write the docs")
+        s.chats[3].began = 0
+        let text = s.kids_text("b", 1000000000 + 12 * 60000000000, "/h")
+        let lines = text.lines()
+        assert lines[0] == "2 of $KIDS_MAX working. Final tells you of each that ends in a turn it starts once you are idle."
+        assert lines[2].starts_with("k1  working 12m  Haiku") && lines[3] == "  Migrate the users table" && lines[4] == "  now: Run the migration tests"
+        assert lines[5].starts_with("k3  working  Haiku")
+        assert text.contains("k2  asking, 11m ago  Haiku") && text.contains("  question: Should I also fix the warnings in vendor?\n  /h/.final/chats/-w/k2.md\n")
+        // Another agent's are not listed; an archived one is left out.
+        assert s.kids_text("other", 0, "/h") == "No subagents.\n"
+        s.record(2, record("archive", "yes"))
+        assert !s.kids_text("b", 0, "/h").contains("k2")
+    }
+}
+
+test "spawn alone lists the twelve that ended last and counts the rest" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        for i in 0..13u64 {
+            s.start_kid("k$i", "/w", "b", "", "task $i")
+            s.record(i + 1, done_json(10))
+            s.chats[i + 1].active = (i.to_i64() + 1) * 1000000000
+        }
+        let text = s.kids_text("b", 20000000000, "/h")
+        assert text.starts_with("0 of $KIDS_MAX working.") && text.contains("k12  done, 7s ago") && !text.contains("k0  ") && text.ends_with("and 1 that ended earlier.\n")
+        assert text.find("k12  ")? < text.find("k11  ")?
+    }
+}
+
+/// Bot `b` at work, with subagents k0.. on `tasks`, all working.
+priv fn busy_bot(tasks: Vec<str>) -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let s = bot_server()
+    s.record(0, s.chats[0].ask("split it", [], []))
+    for i in 0..tasks.len() { s.start_kid("k$i", "/w", "b", "", tasks[i]) }
+    s
+}
+
+test "final stop stops a working subagent, says so in both transcripts, and its end wakes no one" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = busy_bot(["Migrate the users table"])
+        s.record(0, done_json(10))
+        assert !s.chats[0].busy
+        let why = ""
+        let said = s.halt("b", "k0", mut why)
+        assert why == "" && said.starts_with("Stopped k0 (Migrate the users table)") && said.ends_with(". Final does not wake you for it.\n")
+        assert s.logs[1].any(|r| r == "stop\t") && s.chats[1].stopping
+        let n = s.chats[1].items.len()
+        assert s.chats[1].items[n - 1].text == "Stop asked by Pip" && noted(s.chats[1].items[n - 1]) && s.chats[1].items[n - 1].id == "b"
+        let m = s.chats[0].items.len()
+        assert s.chats[0].items[m - 1].text == "Stop sent: Migrate the users table" && s.chats[0].items[m - 1].id == "k0" && s.chats[0].items[m - 1].detail == "stop"
+        // Its end: stopped, and the agent, idle, is not woken for it.
+        s.record(1, done_json(10))
+        assert !s.chats[1].busy && kid_state(s.chats[1]) == "stopped" && s.chats[1].hush == ""
+        assert !s.chats[0].busy && s.chats[0].told.is_empty() && s.chats[0].items.len() == m
+        // A notice is never a turn's end.
+        assert !s.chats[1].items.any(|it| noted(it) && it.text.starts_with("Stopped")) && s.chats[1].end_mark() == "stopped"
+        // One that ended is refused with how it ended.
+        let again = s.halt("b", "k0", mut why)
+        assert again == "" && why == "k0 is not working: it ended stopped"
+    }
+}
+
+test "final stop --all stops every working subagent and says how many in the agent's transcript" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = busy_bot(["One", "Two", "Three", "Four"])
+        s.record(4, done_json(10))
+        let why = ""
+        let said = s.halt("b", "*", mut why)
+        assert why == "" && said.lines().len() == 3 && !said.contains("k3 ")
+        assert s.chats[0].items[s.chats[0].items.len() - 1].text == "Stop sent: 3 subagents"
+        assert s.logs[0][s.logs[0].len() - 1] == records("noted", ["stop", "", "Stop sent: 3 subagents", "3"])
+        for c in 1..4u64 { s.record(c, done_json(10)) }
+        // Only the one that ended on its own is told, when the agent's turn ends.
+        assert s.chats[0].told == ["k3"]
+        assert s.halt("b", "*", mut why) == "No subagent of yours is working.\n" && why == ""
+    }
+}
+
+test "a stop reaches what the subagent started, the deepest told who asked, and none of them wakes anyone" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = busy_bot(["Split the migration"])
+        s.start_kid("g0", "/w", "k0", "", "Migrate orders")
+        s.record(0, done_json(10))
+        let why = ""
+        let _ = s.halt("b", "k0", mut why)
+        let g = s.index("g0") ?? 0
+        assert s.chats[g].stopping && s.chats[g].items[s.chats[g].items.len() - 1].text == "Stop asked by Pip, with Split the migration"
+        // The grandchild ends first: its stopped parent is not woken by it, nor the agent by either.
+        s.record(g, done_json(10))
+        assert s.chats[1].told.is_empty()
+        s.record(1, done_json(10))
+        assert !s.chats[1].busy && !s.chats[0].busy && s.chats[0].told.is_empty()
+    }
+}
+
+test "the person's Stop on an agent stops what it started too, saying why" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = busy_bot(["Write the docs"])
+        s.clients.push(Client { fd: -1 })
+        s.handle(0, "stop\tb")
+        assert s.chats[0].stopping && s.chats[1].stopping
+        assert s.chats[1].items[s.chats[1].items.len() - 1].text == "Stop asked by the person, with Pip"
+        s.record(1, done_json(10))
+        s.record(0, done_json(10))
+        // The agent the person stopped is not woken back by what it started.
+        assert !s.chats[0].busy && s.chats[0].told.is_empty()
+        // The person's Stop on a subagent itself is told to its agent, as before.
+        let t = busy_bot(["Fix lint"])
+        t.record(0, done_json(10))
+        t.clients.push(Client { fd: -1 })
+        t.handle(0, "stop\tk0")
+        t.record(1, done_json(10))
+        assert t.chats[0].busy && t.chats[0].items[t.chats[0].items.len() - 1].text == "Ended: Fix lint"
+    }
+}
+
+test "an agent acts only on the chats it started" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = busy_bot(["Fix lint"])
+        s.chats.push(Chat.new("a", "/w"))
+        s.logs.push([])
+        s.chats[2].bot = "Ada"
+        let why = ""
+        assert s.halt("a", "k0", mut why) == "" && why == "k0 is not a subagent of yours (final spawn alone lists them)"
+        assert s.halt("b", "nope", mut why) == "" && why == "there is no chat nope"
+        assert s.halt("b", "b", mut why) == "" && why == "b is not a subagent of yours (final spawn alone lists them)"
+        assert s.halt("a", "*", mut why) == "No subagent of yours is working.\n" && s.chats[1].busy && !s.chats[1].stopping
+        // Over the line, as the command sends it.
+        s.clients.push(Client { fd: -1 })
+        s.handle(0, "halt\ta\tk0")
+        assert (s.clients[0].outbox.to_str() ?? "") == "a\t${record("refused", "k0 is not a subagent of yours (final spawn alone lists them)")}\n"
+        s.clients[0].outbox.clear()
+        s.handle(0, "halt\tb\tk0")
+        assert (s.clients[0].outbox.to_str() ?? "").lines().any(|l| l.starts_with("b\thalted\t\"Stopped k0 (Fix lint)"))
+        s.clients[0].outbox.clear()
+        s.handle(0, "kids\tb")
+        assert (s.clients[0].outbox.to_str() ?? "").lines().any(|l| l.starts_with("b\tkids\t\"1 of $KIDS_MAX working."))
+    }
+}
+
+test "a message from the agent says so in its own text, and only that head reads as one" {
+    let text = from_parent("Pip", "Keep the column.\n\nThen go on.")
+    assert text == "[final] From Pip, the agent that started you:\n\nKeep the column.\n\nThen go on."
+    assert said_from(text) == .Some(("Pip", "Keep the column.\n\nThen go on."))
+    assert said_from(from_parent("", "Go on.")) == .Some(("", "Go on."))
+    // The person's own words are theirs, even when they look alike.
+    assert said_from("From Pip, the agent that started you:\n\nhi") is .None && said_from("[final] From Pip:\n\nhi") is .None
+    assert said_from("[final] From , the agent that started you:\n\nhi") is .None && said_from("[final] Subagent k1 ended") is .None
+}
+
+test "final send to an ended subagent starts its next turn, answering its question, and its end wakes the agent" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        s.start_kid("k0", "/w", "b", "", "Drop the old column")
+        s.record(1, said_json("Two tables still read it. Drop the column or keep it?"))
+        s.record(1, done_json(10))
+        s.record(0, done_json(10))
+        assert !s.chats[0].busy && kid_state(s.chats[1]) == "asking"
+        s.record(0, s.chats[0].ask("answer it", [], []))
+        let why = ""
+        let said = s.steer("b", "k0", "Keep it.", mut why)
+        assert why == "" && said == "Sent to k0 (Drop the old column): it works now. Final tells you when its turn ends.\n"
+        let n = s.chats[1].items.len()
+        assert s.chats[1].busy && s.chats[1].items[n - 1].kind == Kind.User && s.chats[1].items[n - 1].text == from_parent("Pip", "Keep it.") && s.chats[1].question() == ""
+        assert s.chats[1].outbox[s.chats[1].outbox.len() - 1].contains("[final] From Pip, the agent that started you:")
+        let m = s.chats[0].items.len()
+        assert s.chats[0].items[m - 1].text == "Message sent: Drop the old column" && s.chats[0].items[m - 1].detail == "sent" && s.chats[0].items[m - 1].id == "k0"
+        // Its reply comes as any end does: told when the agent's turn ends.
+        s.record(1, said_json("Kept it."))
+        s.record(1, done_json(10))
+        assert s.chats[0].told == ["k0"]
+        s.record(0, done_json(10))
+        assert s.chats[0].busy && s.chats[0].items[s.chats[0].items.len() - 1].text == "Ended: Drop the old column"
+        assert s.chats[0].outbox[s.chats[0].outbox.len() - 1].contains("Kept it.")
+    }
+}
+
+test "final send to a working subagent is queued, and the agent is woken once, when all of it is done" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = busy_bot(["Write the docs"])
+        s.record(0, done_json(10))
+        let why = ""
+        let said = s.steer("b", "k0", "Use the new names.", mut why)
+        assert said.starts_with("Queued for k0 (Write the docs): it reads this when its turn ends.") && s.chats[1].queue.len() == 1
+        assert s.chats[0].items[s.chats[0].items.len() - 1].detail == "queued"
+        // The turn it was on ends; the queued message runs next, and only then is the agent told.
+        s.record(1, done_json(10))
+        assert s.chats[1].busy && !s.chats[0].busy
+        s.record(1, record("took", "1"))
+        assert s.chats[1].items.any(|it| it.text == from_parent("Pip", "Use the new names."))
+        s.record(1, done_json(10))
+        assert !s.chats[1].busy && s.chats[0].busy && s.chats[0].items.count(|it| it.kind == Kind.Wake) == 1
+    }
+}
+
+test "final send is refused for another's chat, an archived one, and an idle one past the most at work" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = busy_bot(["One", "Two", "Three", "Four", "Five"])
+        s.record(5, done_json(10))
+        let why = ""
+        assert s.steer("b", "k4", "again", mut why) == "" && why == "$KIDS_MAX subagents of yours are working, the most at once: send to k4 once one ends"
+        s.record(1, done_json(10))
+        assert s.steer("b", "k4", "again", mut why) != "" && why == "" && s.chats[5].busy
+        assert s.steer("other", "k1", "hi", mut why) == "" && why.contains("is not a subagent of yours")
+        s.record(2, done_json(10))
+        s.record(2, record("archive", "yes"))
+        assert s.steer("b", "k1", "hi", mut why) == "" && why == "k1 was archived by the person"
+    }
+}
+
+test "subagents go two levels deep: a subagent's own subagents start none" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = busy_bot(["Split the migration"])
+        assert s.refusal("k0", "") == "" && s.depth("b") == 0 && s.depth("k0") == 1
+        s.start_kid("g0", "/w", "k0", "", "Migrate orders")
+        assert s.depth("g0") == 2 && s.refusal("g0", "") == "Subagents go 2 levels deep at most: this one starts none."
+    }
+}
+
+test "the wait is ending the turn, in the help and the prompt" {
+    assert bot_usage().contains("To wait for subagents, end your turn")
+    assert bot_usage().contains("one still\non its first turn has none yet")
+    assert prompt("/w", "/h", CLAUDE_TOOL, "Pip", "b1").contains("When a subagent ends, Final starts a turn of yours that says how it ended, once you are idle.")
+    // Its verbs for what it started; a subagent's and a plain chat's prompt name none.
+    for verb in ["send", "stop"] {
+        assert agent_verb(verb) && bot_usage().contains("final $verb")
+        assert prompt("/w", "/h", CLAUDE_TOOL, "Pip", "b1").contains("`final $verb`") && !prompt("/w", "/h", CLAUDE_TOOL).contains("`final $verb`")
+    }
+    assert bot_usage().contains("       final spawn\n") && bot_usage().contains("       final send <id> <message…>\n") && bot_usage().contains("       final stop <id> | --all\n")
+}

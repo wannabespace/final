@@ -287,7 +287,7 @@ priv fn words_cut<Msg>(mut v: ui.View<Msg>, l: Line, k: Inks, first: bool, last:
 /// and opening on a click (`open` gives the message), struck-out text with a line through it. The part `cut` covers is painted in `mark` behind the
 /// text; returns that part's text, lines joined as they were written.
 pub fn flow_lines<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: Inks, cut: prim.Cut, mark: ui.Color, open: |str| -> Msg) -> str {
-    flow_lines_in(mut v, key, lines, k, [], cut, mark, open)
+    flow_lines_in(mut v, key, lines, k, [], cut, mark, open, NO_FRESH)
 }
 
 /// The style a piece is drawn in: its tint's, else `base`.
@@ -295,13 +295,23 @@ priv fn tint_or(p: Piece, tints: Vec<ui.StyleId>, base: ui.StyleId) -> ui.StyleI
     if p.tint > 0u8 && p.tint.to_u64() <= tints.len() { tints[p.tint.to_u64() - 1] } else { base }
 }
 
-/// `flow_lines`, with the runs whose `tint` is set drawn in that one of `tints`.
-priv fn flow_lines_in<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: Inks, tints: Vec<ui.StyleId>, cut: prim.Cut, mark: ui.Color, open: |str| -> Msg) -> str {
+/// No text of a flow fades in (`flow_fading`).
+pub const NO_FRESH: u64 = 18446744073709551615
+
+/// `flow_lines`, with the runs whose `tint` is set drawn in that one of `tints`, and the text from
+/// byte `fresh` of the runs on in boxes of its own that fade in as they first show.
+priv fn flow_lines_in<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: Inks, tints: Vec<ui.StyleId>, cut: prim.Cut, mark: ui.Color, open: |str| -> Msg, fresh: u64) -> str {
     let picked = ""
     let clip = v.style(ui.Style { clip_children: true })
-    v.col(key, ui.Box { w: .Hug }) { mut v =>
+    let fading = fresh != NO_FRESH
+    let fade = if fading { v.style(ui.Style { fade_enter: true }) } else { ui.StyleId.none() }
+    let fade_clip = if fading { v.style(ui.Style { fade_enter: true, clip_children: true }) } else { clip }
+    // Where each line starts in the runs' text: a hard break is the newline before it.
+    let base: u64 = 0
+    v.col(key, ui.Box { style: if fading && fresh == 0 { fade } else { ui.StyleId.none() }, w: .Hug }) { mut v =>
         for li in 0..lines.len() {
             let line = lines[li]
+            if li > 0 && line.hard { base += 1 }
             // What of this line is selected, as byte offsets and x.
             let lit = cut.on && li >= cut.from_line && li <= cut.to_line
             let (b0, x0) = if lit && li == cut.from_line { line_stop(mut v, line, k, cut.from_x) } else { (0u64, 0.0f32) }
@@ -313,12 +323,14 @@ priv fn flow_lines_in<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: I
                 if b1 > b0 { picked.push(line.text()[b0..b1]) }
             }
             let shade = lit && x1 > x0
-            v.row_ix(li, ui.Box { w: .Hug, align: .Center, style: if shade { clip } else { ui.StyleId.none() } }) { mut v =>
+            // A line new since the last time fades in whole; one it goes on, from `fresh` on.
+            v.row_ix(li, ui.Box { w: .Hug, align: .Center, style: if shade { fade_clip } else { fade } }) { mut v =>
                 if shade {
                     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x0, y: 0.0, w: x1 - x0, h: 1000.0 }, fill: mark, pin_y: .Center })
                 }
                 if line.pieces.is_empty() { v.text("blank", " ", k.plain) } // line box: Markdown, set line by line
                 let n = line.pieces.len()
+                let at = base
                 for pi in 0..n {
                     let p = line.pieces[pi]
                     // Spaces closing a line take no room.
@@ -353,16 +365,29 @@ priv fn flow_lines_in<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: I
                         _ => {
                             let style = tint_or(p, tints, if p.look == Look.Strong { k.strong } else if p.look == Look.Em { k.em } else { k.plain })
                             // A tint's backdrop is its box's: text paints no fill of its own.
-                            v.row_ix(pi, ui.Box { style: tint_or(p, tints, ui.StyleId.none()), w: .Hug, align: .Center }) { mut v =>
-                                if has_emoji(text) { emoji_text(mut v, text, k.font(p.look), k.size, style) } else { v.text("t", text, style) } // line box: Markdown, set line by line
+                            let backdrop = tint_or(p, tints, ui.StyleId.none())
+                            // What of it is new since `fresh` is a box of its own, keyed by where it starts.
+                            let old = if !fading || fresh >= at + text.len() { text.len() } else if fresh <= at { 0 } else { fresh - at }
+                            if old > 0 {
+                                v.row_ix(pi, ui.Box { style: backdrop, w: .Hug, align: .Center }) { mut v => piece_text(mut v, text[0..old], k, p.look, style) }
+                            }
+                            if old < text.len() {
+                                v.row("f$fresh-$pi", ui.Box { style: fade, w: .Hug, align: .Center }) { mut v => piece_text(mut v, text[old..text.len()], k, p.look, style) }
                             }
                         }
                     }
+                    at += p.text.len()
                 }
             }
+            base += line.text().len()
         }
     }
     picked
+}
+
+/// A plain piece's words in `style`, each emoji in it in color.
+priv fn piece_text<Msg>(mut v: ui.View<Msg>, text: str, k: Inks, look: Look, style: ui.StyleId) {
+    if has_emoji(text) { emoji_text(mut v, text, k.font(look), k.size, style) } else { v.text("t", text, style) } // line box: Markdown, set line by line
 }
 
 /// Draws `text` in `style` with each emoji in it in color: `ui` paints a text's glyphs in its one
@@ -442,5 +467,13 @@ pub fn flow<Msg>(mut v: ui.View<Msg>, key: str, runs: Vec<Span>, k: Inks, w: f32
 /// `flow`, with each run whose `tint` is set drawn in that one of `tints` (a terminal's colours).
 pub fn flow_tinted<Msg>(mut v: ui.View<Msg>, key: str, runs: Vec<Span>, k: Inks, tints: Vec<ui.StyleId>, w: f32, cut: prim.Cut, mark: ui.Color, open: |str| -> Msg) -> str {
     let lines = lay(mut v, runs, k, w)
-    flow_lines_in(mut v, key, lines, k, tints, cut, mark, open)
+    flow_lines_in(mut v, key, lines, k, tints, cut, mark, open, NO_FRESH)
+}
+
+/// `flow` for text still coming in: what is there from byte `fresh` of the runs on (a sentence
+/// just whole) fades in on `ui`'s fade as it first shows, its lines and the pieces it goes on a
+/// line with, while what came before stays as it was; at 0 all of it does. `NO_FRESH` is `flow`.
+pub fn flow_fading<Msg>(mut v: ui.View<Msg>, key: str, runs: Vec<Span>, k: Inks, w: f32, cut: prim.Cut, mark: ui.Color, open: |str| -> Msg, fresh: u64) -> str {
+    let lines = lay(mut v, runs, k, w)
+    flow_lines_in(mut v, key, lines, k, [], cut, mark, open, fresh)
 }
