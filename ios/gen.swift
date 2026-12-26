@@ -1,6 +1,8 @@
 // Makes the iPhone app's constants from the Mac app's sources, so one change reaches both:
 // App/Tokens.swift from theme.blood (every colour of the dark and light themes, and the scale),
-// pixel.blood (the bitmap glyphs) and view/motion.blood (the motion block), and Version.xcconfig
+// pixel.blood (the bitmap glyphs) and motion.blood (the motion block), and Version.xcconfig
+// (the two comments it writes into Tokens.swift still say view/motion.blood, so that file comes
+// out the same: they change when the kit moves)
 // from package.blood's version.
 // Run from the repository's root: swift ios/gen.swift
 import Foundation
@@ -70,7 +72,7 @@ for g in matches(#"pub const ((?:SPACE|H|TEXT)_\w+|INSET): f32 = ([0-9.]+)"#, th
     out += "    static let \(camel(g[0].lowercased())): CGFloat = \(g[1])\n"
 }
 out += "}\n\nextension Motion {\n"
-let view = read("view/motion.blood")
+let view = read("motion.blood")
 for g in matches(#"pub const (STEP|HOLD|ROOM_NS|[A-Z]+_STEPS): (?:i64|u64) = ([0-9]+)"#, view) {
     let name = g[0], value = Int(g[1])!
     if name.hasSuffix("_STEPS") { out += "    static let \(camel(name.lowercased())) = \(value)\n" }

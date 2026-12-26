@@ -1,7 +1,7 @@
 import SwiftUI
 import FinalKit
 
-// Final's drawing primitives (pixel.blood over lib/dither.blood), ported once: one grid of
+// Final's drawing primitives (pixel.blood over pkg/prim/dither.blood), ported once: one grid of
 // whole-point cells, notched corners, dithered fades, fields and gauges, and marks drawn
 // from small bitmaps. Every surface takes the style from these, never from a hand-drawn rect.
 

@@ -35,7 +35,7 @@ echo "== Final $version ($build)"
 blood build --release --lto full --symbols -o "$dist/final"
 
 # The Linux servers the app puts on other machines.
-inputs="$(ls server/*.blood | grep -v _tests) lib/editor.blood headless/main.blood headless/package.blood headless/vision.c headless/build.sh"
+inputs="$(ls server/*.blood | grep -v _tests) pkg/edit/editor.blood pkg/edit/package.blood lib/sqlite.blood lib/json_cut.blood lib/term.blood lib/asks.blood headless/main.blood headless/package.blood headless/vision.c headless/build.sh"
 stale=
 for arch in arm64 x86_64; do
     f=servers/final-linux-$arch
