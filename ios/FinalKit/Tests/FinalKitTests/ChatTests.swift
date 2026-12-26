@@ -262,3 +262,11 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     c.apply(record: "kept\t\"3\"\t\"4300\"")
     #expect(c.keptFiles == 3 && c.keptBytes == 4300 && old.keptFiles == 0)
 }
+
+@Test func aCarriedFileReadsAsItsName() {
+    #expect(asRead("read this\n\n~/.final/images/1798-2-spec.pdf") == "read this\n\nspec.pdf")
+    #expect(asRead("~/.final/images/9-1-a-b.txt and ~/.final/images/odd") == "a-b.txt and ~/.final/images/odd")
+    var c = Chat(id: "1-1", cwd: "/w")
+    c.apply(record: records("user", ["~/.final/images/1798-2-spec.pdf"]))
+    #expect(c.title == "spec.pdf")
+}

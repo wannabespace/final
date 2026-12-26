@@ -127,6 +127,26 @@ public func ago(_ then: Date, now: Date = Date()) -> String {
 public let titleMax = 120
 
 /// `line` cut to fit the chat list.
+/// Where a file attached for a chat on another machine is there (`CARRIED` in server/chat.blood).
+public let carried = "~/.final/images/"
+
+/// `text` as the person reads it: each carried file (`<seed>-<n>-<name>`) by its own name (`as_read`).
+public func asRead(_ text: String) -> String {
+    guard text.contains(carried) else { return text }
+    var out = ""
+    var rest = Substring(text)
+    while let r = rest.range(of: carried) {
+        out += rest[..<r.lowerBound]
+        rest = rest[r.upperBound...]
+        let end = rest.firstIndex(where: { $0 == " " || $0 == "\n" || $0 == "\t" }) ?? rest.endIndex
+        let word = String(rest[..<end])
+        let parts = word.components(separatedBy: "-")
+        if parts.count >= 3, UInt64(parts[1]) != nil { out += parts[2...].joined(separator: "-") } else { out += carried + word }
+        rest = rest[end...]
+    }
+    return out + rest
+}
+
 public func fitTitle(_ line: String) -> String {
     if line.utf8.count <= titleMax { return line }
     var cut = ""
@@ -339,7 +359,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         if !bot.isEmpty { return fitTitle(bot) }
         if !name.isEmpty { return fitTitle(name) }
         if let first = items.first(where: { $0.kind == .user }) {
-            let text = first.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = asRead(first.text).trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { return "Image" }
             return fitTitle(firstClause(text.components(separatedBy: "\n")[0].trimmingCharacters(in: .whitespaces)))
         }
