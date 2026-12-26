@@ -22,13 +22,18 @@ struct FrameLog {
     cycles: u64 = 0
     work: u64 = 0
     shoot_until: u64 = 0
+    /// The kinds of the server's lines taken since the frame before (`App.heard`).
+    heard: str = ""
+    /// How long after an inject line frames are kept as shots (`FINAL_SHOTS_MS`, a second by default).
+    span: u64 = 1000000000
     shot: u64 = 0
 }
 
 /// Notes the frame the turn that just ended presented, if it did, with `drawn` nanoseconds of
 /// `draw` in it, the last of which ended at `drew` for a window `built` points wide, while the
 /// window held `held` chats' logs.
-pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64, drew: u64, built: f32, now: u64, cycles: u64, groups: Vec<(u64, str, bool)>, held: u64) needs { ui.WindowHost, std.sys.Host } {
+pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64, drew: u64, built: f32, now: u64, cycles: u64, groups: Vec<(u64, str, bool)>, held: u64, heard: str) needs { ui.WindowHost, std.sys.Host } {
+    f.heard = if f.heard.is_empty() { heard } else if heard.is_empty() { f.heard.clone() } else { "${f.heard},$heard" }
     let turn = if f.left == 0 { 0 } else { now - f.left }
     let spent = if f.cycles == 0 || cycles < f.cycles { 0 } else { cycles - f.cycles }
     f.cycles = cycles
@@ -40,7 +45,7 @@ pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64
             if f.start == 0 {
                 f.start = shown
                 // The window's first second is kept too, to see what launch shows frame by frame.
-                if f.shots { f.shoot_until = now + 1000000000 }
+                if f.shots { f.shoot_until = now + f.span }
             }
             let gap = if f.shown == 0 { 0 } else { shown - f.shown }
             f.shown = shown
@@ -50,13 +55,16 @@ pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64
             let each = ""
             for g in groups {
                 let (y, most) = scroll_now(mut lw.session.scene, transcript_id(g.0, g.1))
-                each = "${each}${if each.is_empty() { "" } else { " | " }}group ${g.0} chat ${g.1} shown ${if g.2 { "1" } else { "0" }} y ${y} most ${most}"
+                let col = if lw.session.scene.rect_of(transcript_id(g.0, g.1).child("center").child("column")) is .Some(c) { "${c.w}x${c.h}" } else { "-" }
+                let looks = if each.is_empty() { " looks ${looks_of(lw.session.scene, g.0, g.1)}" } else { "" }
+                each = "${each}${if each.is_empty() { "" } else { " | " }}group ${g.0} chat ${g.1} shown ${if g.2 { "1" } else { "0" }} y ${y} most ${most} col ${col}${looks}"
             }
             // The width the frame was laid out at (the window's, as it was presented), not the
             // viewport now, which an event routed since may have moved on.
             let laid = if lw.session.scene.rect_of(ui.key("root")) is .Some(root) { root.w } else { -1.0 }
-            f.lines.push("t ${(shown - f.start) / 1000000} gap ${ms(gap)} draw ${ms(drawn)} after ${if drawn > 0 { ms(now - drew) } else { "-" }} turn ${ms(turn)} cpu ${f.work / 1000000}.${f.work / 100000 % 10}Mc ${if ran.is_empty() { "-" } else { ran }} nodes ${lw.session.scene.slab.v.decl.len()} ${each} win ${laid} built ${built} held ${held}${if f.cause.is_empty() { "" } else { "  <- ${f.cause}" }}")
+            f.lines.push("t ${(shown - f.start) / 1000000} gap ${ms(gap)} draw ${ms(drawn)} after ${if drawn > 0 { ms(now - drew) } else { "-" }} turn ${ms(turn)} cpu ${f.work / 1000000}.${f.work / 100000 % 10}Mc ${if ran.is_empty() { "-" } else { ran }} nodes ${lw.session.scene.slab.v.decl.len()} ${each} win ${laid} built ${built} held ${held}${if f.heard.is_empty() { "" } else { " in ${f.heard}" }}${if f.cause.is_empty() { "" } else { "  <- ${f.cause}" }}")
             f.cause = ""
+            f.heard = ""
             f.work = 0
             if now < f.shoot_until {
                 f.shot += 1
@@ -67,6 +75,87 @@ pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64
         }
         r.restore_slot(ix, move lw)
     }
+}
+
+/// What the frame paints in each region of the window, as a number for each that changes when
+/// anything painted there moves, grows, shrinks, changes its colour or its words: the sidebar,
+/// the focused group `g`'s title strip, its transcript (chat `chat`'s) and its composer, as
+/// `side,title,transcript,composer`. It is the frame encoded as the GPU gets it, each fill, run
+/// of text, icon and image by the part of it its clip lets show, so what is laid out and never
+/// seen (a container, a clear thumb, a run scrolled away) does not count.
+pub fn looks_of<Msg>(scene: ui.Scene<Msg>, g: u64, chat: str) -> str {
+    let none = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let rg = Regions {
+        side: scene.rect_of(sidebar_id()) ?? none
+        card: scene.rect_of(card_in(g)) ?? none
+        group: scene.rect_of(group_id(g)) ?? none
+        talk: scene.rect_of(transcript_id(g, chat)) ?? none
+        bottom: scene.rect_of(card_in(g).child("bottom")) ?? none
+    }
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, ui.tokens.Theme.Dark, mut fb)
+    let hs: Vec<u64> = [std.hash.FNV_BASIS, std.hash.FNV_BASIS, std.hash.FNV_BASIS, std.hash.FNV_BASIS]
+    let bytes = scene.slab.v.decl.bytes
+    for q in fb.quads { if inked(q.fill) != 0 || inked(q.second_ink) != 0 { painted(mut hs, rg, q.rect, q.clip, mix(inked(q.fill), inked(q.second_ink))) } }
+    for r in fb.runs {
+        if r.rgba[3] == 0 { continue }
+        let rgba = r.rgba[0].to_u64() | (r.rgba[1].to_u64() << 8) | (r.rgba[2].to_u64() << 16) | (r.rgba[3].to_u64() << 24)
+        painted(mut hs, rg, r.rect, r.clip, mix(mix(text_hash(bytes, r.byte_off, r.byte_len), rgba), r.size_milli.to_u64() | (r.face.to_u64() << 16)))
+    }
+    for i in fb.icons { painted(mut hs, rg, i.rect, i.clip, text_hash(bytes, i.byte_off, i.byte_len)) }
+    // A canvas's cells and lines (a fade's dither, a bitmap mark, a spinner), by the box round
+    // their points and within their clip.
+    for t in fb.tris {
+        let (a, b, c) = (std.simd.f32x2.to_array(t.a), std.simd.f32x2.to_array(t.b), std.simd.f32x2.to_array(t.c))
+        let (x0, y0) = (std.f32.min(a[0], std.f32.min(b[0], c[0])), std.f32.min(a[1], std.f32.min(b[1], c[1])))
+        let (x1, y1) = (std.f32.max(a[0], std.f32.max(b[0], c[0])), std.f32.max(a[1], std.f32.max(b[1], c[1])))
+        let ink = mix(inked(t.ink_a), mix(inked(t.ink_b), inked(t.ink_c)))
+        if ink != 0 { painted(mut hs, rg, std.simd.f32x4.from_array([x0, y0, x1 - x0, y1 - y0]), piece_clip(fb, std.simd.u32x4.to_array(t.meta)[0]), ink) }
+    }
+    for s in fb.strokes {
+        let (p, q) = (std.simd.f32x4.to_array(s.ctrl), std.simd.f32x4.to_array(s.end_w))
+        let (x0, y0) = (std.f32.min(p[0], std.f32.min(p[2], q[0])) - q[2], std.f32.min(p[1], std.f32.min(p[3], q[1])) - q[2])
+        let (x1, y1) = (std.f32.max(p[0], std.f32.max(p[2], q[0])) + q[2], std.f32.max(p[1], std.f32.max(p[3], q[1])) + q[2])
+        let ink = mix(inked(s.ink), inked(s.arc))
+        if inked(s.ink) != 0 { painted(mut hs, rg, std.simd.f32x4.from_array([x0, y0, x1 - x0, y1 - y0]), piece_clip(fb, std.simd.u32x4.to_array(s.meta)[0]), ink) }
+    }
+    for m in fb.images { painted(mut hs, rg, m.rect, m.clip, mix(m.image.to_u64(), inked(m.tint))) }
+    "${hs[0] % 1000000},${hs[1] % 1000000},${hs[2] % 1000000},${hs[3] % 1000000}"
+}
+
+/// The regions `looks_of` tells apart, as the frame laid them out.
+priv struct Regions { side: ui.Rect, card: ui.Rect, group: ui.Rect, talk: ui.Rect, bottom: ui.Rect }
+
+/// Adds what is painted at `rect`, as much of it as `clip` shows, in `ink`, to its region's hash.
+priv fn painted(mut hs: Vec<u64>, rg: Regions, rect: simd<f32, 4>, clip: simd<f32, 4>, ink: u64) {
+    let r = std.simd.f32x4.to_array(rect)
+    let c = std.simd.f32x4.to_array(clip)
+    let open = c[0] == 0.0 && c[1] == 0.0 && c[2] == 0.0 && c[3] == 0.0
+    let (x0, y0) = if open { (r[0], r[1]) } else { (std.f32.max(r[0], c[0]), std.f32.max(r[1], c[1])) }
+    let (x1, y1) = if open { (r[0] + r[2], r[1] + r[3]) } else { (std.f32.min(r[0] + r[2], c[0] + c[2]), std.f32.min(r[1] + r[3], c[1] + c[3])) }
+    if x1 <= x0 || y1 <= y0 { return }
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    let k = if rg.bottom.contains(cx, cy) { 3 } else if rg.talk.contains(cx, cy) { 2 } else if rg.group.contains(cx, cy) && cy < rg.card.y { 1 } else if rg.side.contains(cx, cy) { 0 } else { return }
+    for x in [x0, y0, x1 - x0, y1 - y0] { hs[k] = mix(hs[k], (x * 2.0 + 0.5).to_f64().to_i64().to_u64()) }
+    hs[k] = mix(hs[k], ink)
+}
+
+/// The clip a canvas's piece indexes, none (all zero) when it has none.
+priv fn piece_clip(fb: ui.engine.FrameBuffers, ix: u32) -> simd<f32, 4> {
+    if ix.to_u64() < fb.clips.len() { fb.clips[ix.to_u64()].rect } else { std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0]) }
+}
+
+priv fn inked(v: simd<f16, 4>) -> u64 {
+    let a = std.simd.f16x4.to_array(v)
+    a[0].to_bits().to_u64() | (a[1].to_bits().to_u64() << 16) | (a[2].to_bits().to_u64() << 32) | (a[3].to_bits().to_u64() << 48)
+}
+
+priv fn text_hash(bytes: [u8], off: u32, len: u32) -> u64 {
+    let h = std.hash.FNV_BASIS
+    let to = std.num.min(bytes.len(), off.to_u64() + len.to_u64())
+    for b in off.to_u64()..to { h = mix(h, bytes[b].to_u64()) }
+    h
 }
 
 /// Scroll view `id`'s offset and how far it can go, as laid out last; (-1, -1) when it is not.
@@ -97,25 +186,31 @@ priv fn after_key(w: Vec<str>, key: str) -> Option<str> { if w.find_index(|x| x 
 
 /// One group's part of a frame of the frame log as `scroll_faults` reads it (a log written before
 /// groups is all group 1's).
-priv struct Framed { t: str, group: u64 = 1, chat: str, shown: bool, y: f32, most: f32, input: bool }
+/// `repaint`: the frame only painted again what the one before laid out (no B or L), so it shows
+/// that frame's chat, whatever chat it names.
+priv struct Framed { t: str, gap: f32 = 0.0, group: u64 = 1, chat: str, shown: bool, y: f32, most: f32, input: bool, repaint: bool = false }
 
 /// A frame's line read: each group's part (" | " between them, the focused group's first).
 priv fn frame_parts(line: str) -> Vec<Framed> {
     let halves = line.split("  <- ")
     let out: Vec<Framed> = []
     let t = ""
+    let gap: f32 = 0.0
+    let repaint = false
     for part in halves[0].split(" | ") {
         let w = part.split(" ")
         if after_key(w, "t") is .Some(v) { t = v }
+        if after_key(w, "gap") is .Some(v) { gap = num_of(v) }
+        if w.find_index(|x| x == "cpu") is .Some(c) { if c + 2 < w.len() { repaint = !w[c + 2].contains("B") && !w[c + 2].contains("L") } }
         let .Some(chat) = after_key(w, "chat") else { continue }
-        out.push(Framed { t: t.clone(), group: (after_key(w, "group") ?? "").parse_u64() ?? 1, chat, shown: after_key(w, "shown") == .Some("1"), y: num_of(after_key(w, "y") ?? ""), most: num_of(after_key(w, "most") ?? ""), input: halves.len() > 1 })
+        out.push(Framed { t: t.clone(), gap, group: (after_key(w, "group") ?? "").parse_u64() ?? 1, chat, shown: after_key(w, "shown") == .Some("1"), y: num_of(after_key(w, "y") ?? ""), most: num_of(after_key(w, "most") ?? ""), input: halves.len() > 1, repaint })
     }
     out
 }
 
 /// What `scroll_faults` follows of one group: the chat in view since it opened there, whether it
 /// has shown yet, and the group's part of the frame before.
-priv struct Track { group: u64, chat: str = "", landed: bool = false, seen: bool = false, prev: Option<Framed> = .None }
+priv struct Track { group: u64, chat: str = "", landed: bool = false, seen: bool = false, prev: Option<Framed> = .None, hidden: str = "" }
 
 /// What a frame log shows wrong with the transcript's scroll: a chat opened drawn with its
 /// transcript hidden (an empty pane, or a fallback) where another was shown, a chat opened that first shows anywhere but its end (or, opened again, where it was left), a transcript shown and then
@@ -135,6 +230,7 @@ pub fn scroll_faults(log: str) -> Vec<str> {
         if parts.is_empty() { continue }
         if parts[0].input { wheel = line.contains("<- wheel") || line.contains("; wheel") }
         for f in parts {
+            if f.repaint { continue }
             let k = if tracks.find_index(|x| x.group == f.group) is .Some(k) { k } else {
                 tracks.push(Track { group: f.group })
                 tracks.len() - 1
@@ -150,7 +246,10 @@ pub fn scroll_faults(log: str) -> Vec<str> {
                 }
                 landed = false
             }
-            if !f.shown && tr.seen && f.chat != chat { out.push("t ${f.t}: ${f.chat}${in} drawn with its transcript hidden") }
+            // A frame drawn hidden that the next one, too soon for any display to have shown it,
+            // replaced (the scene laid out once more in the same turn) was never seen.
+            let hidden = if !f.shown && tr.seen && f.chat != chat { "t ${f.t}: ${f.chat}${in} drawn with its transcript hidden" } else { "" }
+            if !tr.hidden.is_empty() && !(f.shown && f.gap < UNSEEN_GAP) { out.push(tr.hidden.clone()) }
             if f.shown && !landed && f.most >= 0.0 {
                 landed = true
                 let want = if left.find(|x| x.0 == f.chat) is .Some(x) { x.1 } else { -1.0 }
@@ -163,10 +262,94 @@ pub fn scroll_faults(log: str) -> Vec<str> {
                     out.push("t ${f.t}: ${f.chat}${in} moved from ${p.y} of ${p.most} to ${f.y} of ${f.most} with nothing done")
                 }
             }
-            tracks[k] = Track { group: f.group, chat: f.chat.clone(), landed, seen: tr.seen || f.shown, prev: .Some(f.clone()) }
+            tracks[k] = Track { group: f.group, chat: f.chat.clone(), landed, seen: tr.seen || f.shown, prev: .Some(f.clone()), hidden }
         }
     }
+    for tr in tracks { if !tr.hidden.is_empty() { out.push(tr.hidden.clone()) } }
     out
+}
+
+/// Milliseconds within which a frame presented after another means the one before was never on
+/// screen: less than a refresh at 120 Hz.
+pub const UNSEEN_GAP: f32 = 4.0
+
+/// How long after a chat first shows `still_faults` watches it, in milliseconds.
+pub const STILL_WATCH: u64 = 3000
+/// How long after the pointer moves or presses the chat list's hover and press may still change.
+pub const POINTER_SETTLE: i64 = 500
+
+/// What a frame log shows changing after a chat's first whole frame with nothing done: for each
+/// region of the window (the sidebar, the title strip, the transcript, the composer, as
+/// `looks` hashes them), a frame in the `STILL_WATCH` after the chat in view first showed that
+/// differs from the frame before it, when no inject line but `hold off` came between them and
+/// the server sent nothing of that chat (for the sidebar: nothing at all). Its first frame is
+/// the one it should have kept.
+pub fn still_faults(log: str) -> Vec<str> {
+    let names = ["sidebar", "title strip", "transcript", "composer"]
+    let out: Vec<str> = []
+    let chat = ""
+    let since: i64 = -1
+    let prev: Vec<str> = []
+    let pointed: i64 = -1
+    for line in log.lines() {
+        let halves = line.split("  <- ")
+        let w = halves[0].split(" | ")[0].split(" ")
+        let (.Some(t), .Some(c), .Some(looks)) = (after_key(w, "t"), after_key(w, "chat"), after_key(w, "looks")) else { continue }
+        let now = (t.parse_u64() ?? 0).to_i64()
+        let said = if halves.len() > 1 { halves[1].split("  shot")[0].split("; ") } else { [] }
+        // A frame that only painted again shows what the one before laid out.
+        let phases = if w.find_index(|x| x == "cpu") is .Some(k) { if k + 2 < w.len() { w[k + 2].clone() } else { "" } } else { "" }
+        if !phases.is_empty() && !phases.contains("B") && !phases.contains("L") {
+            if said.any(|x| x.starts_with("move ") || x.starts_with("click ") || x.starts_with("down ") || x.starts_with("up ") || x.starts_with("wheel ")) { pointed = now }
+            continue
+        }
+        let acted = said.any(|x| x != "hold off")
+        // The pointer's hover and press over the chat list settle in the frames after it moves.
+        if said.any(|x| x.starts_with("move ") || x.starts_with("click ") || x.starts_with("down ") || x.starts_with("up ") || x.starts_with("wheel ")) { pointed = now }
+        let heard = after_key(w, "in") ?? ""
+        let parts = looks.split(",")
+        if c != chat {
+            chat = c.clone()
+            since = -1
+        }
+        let shown = after_key(w, "shown") == .Some("1")
+        if !shown || acted {
+            // The person's own act starts the watch again, from its frame.
+            if acted { since = if shown { now } else { -1 } }
+            prev = parts
+            continue
+        }
+        if since < 0 {
+            since = now
+            prev = parts
+            continue
+        }
+        if (now - since).to_u64() <= STILL_WATCH && parts.len() == 4 && prev.len() == 4 {
+            for k in 0..4u64 {
+                if parts[k] == prev[k] { continue }
+                if (k == 0 && (!heard.is_empty() || (pointed >= 0 && now - pointed <= POINTER_SETTLE))) || (k > 0 && heard.contains("*")) { continue }
+                out.push("t $t: ${names[k]} changed with nothing done, ${now - since} ms after ${c} first showed")
+            }
+        }
+        prev = parts
+    }
+    out
+}
+
+/// The kinds of the server's lines the window took since this was last asked, a run of one
+/// kind as "kind×n" (`App.heard`).
+pub fn heard_of(mut a: App) -> str {
+    if a.heard.is_empty() { return "" }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < a.heard.len() {
+        let j = i + 1
+        while j < a.heard.len() && a.heard[j] == a.heard[i] { j += 1 }
+        out.push(if j - i > 1 { "${a.heard[i]}×${j - i}" } else { a.heard[i].clone() })
+        i = j
+    }
+    a.heard.clear()
+    std.text.join(out, ",")
 }
 
 /// Nanoseconds as milliseconds with one decimal.
@@ -177,7 +360,7 @@ pub fn FrameLog.took(mut f: FrameLog, text: str) {
     if text.is_empty() { return }
     let joined = std.text.join(text.trim().lines(), "; ")
     f.cause = if f.cause.is_empty() { joined } else { "${f.cause}; $joined" }
-    if f.shots { f.shoot_until = std.perf.now_ns() + 1000000000 }
+    if f.shots { f.shoot_until = std.perf.now_ns() + f.span }
 }
 
 /// Writes the log out when it has grown.
@@ -190,6 +373,7 @@ pub fn FrameLog.keep(mut f: FrameLog) needs { std.sys.Host, std.os.Libc } {
     // What it shows wrong with the transcript's scroll and with the size it was drawn for, beside it.
     let faults = scroll_faults(text)
     for s in size_faults(text) { faults.push(s.clone()) }
+    for s in still_faults(text) { faults.push(s.clone()) }
     write_quiet("$home/.final/frame-faults", if faults.is_empty() { "" } else { "${std.text.join(faults, "\n")}\n" })
 }
 
