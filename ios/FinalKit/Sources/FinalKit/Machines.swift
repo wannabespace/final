@@ -192,8 +192,9 @@ public enum Script {
         return String(raw[r.upperBound...])
     }
 
-    /// The folders in `$1` (the home folder when empty): where it is, then one a line.
-    public static let folders = #"if [ -n "$1" ]; then cd "$1" || exit 1; else cd || exit 1; fi; printf '%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$'; exit 0"#
+    /// The folders in `$1` (the home folder when empty): where it is, then one a line, a
+    /// repository's with a tab and `git` after it (`folders_script`).
+    public static let folders = #"if [ -n "$1" ]; then cd "$1" || exit 1; else cd || exit 1; fi; printf '%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$' | while IFS= read -r d; do if [ -e "$d.git" ]; then printf '%s\tgit\n' "$d"; else printf '%s\n' "$d"; fi; done; exit 0"#
 
     /// The folders the server has chats in, the latest active first, as each log's first line:
     /// what `final projects` prints of the server's database (`projects_main` in
@@ -249,15 +250,21 @@ public func parseProjects(_ out: String) -> [(path: String, chats: Int)] {
     return order.map { ($0, counts[$0] ?? 0) }
 }
 
-/// The folders `Script.folders` printed: where it is, then the folders in it.
-public func parseFolders(_ out: String) -> (at: String, folders: [String])? {
+/// The folders `Script.folders` printed: where it is, the folders in it, and those of them that
+/// are repositories (`take_folders`).
+public func parseFolders(_ out: String) -> (at: String, folders: [String], repos: [String])? {
     let lines = out.components(separatedBy: "\n")
     guard let first = lines.first, first.hasPrefix("/") else { return nil }
-    let names = lines.dropFirst().compactMap { l -> String? in
-        let t = l.trimmingCharacters(in: .whitespaces)
-        return t.count >= 2 && t.hasSuffix("/") ? String(t.dropLast()) : nil
+    var names: [String] = [], repos: [String] = []
+    for l in lines.dropFirst() {
+        var t = l.trimmingCharacters(in: .whitespaces)
+        let repo = t.hasSuffix("/\tgit")
+        if repo { t = String(t.dropLast(4)) }
+        guard t.count >= 2, t.hasSuffix("/") else { continue }
+        names.append(String(t.dropLast()))
+        if repo { repos.append(String(t.dropLast())) }
     }
-    return (first.trimmingCharacters(in: .whitespaces), names)
+    return (first.trimmingCharacters(in: .whitespaces), names, repos)
 }
 
 /// What is uncommitted in short, from the three numbers `Script.scan` prints (places.blood's

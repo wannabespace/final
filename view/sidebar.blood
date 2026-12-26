@@ -583,7 +583,9 @@ priv fn project_list(mut v: ui.View<Msg>, a: App, t: Theme) {
                 // While ⌘ is held the row's badge says its keys in their place.
                 // Opened for a bot, those keys would do the window's, not the bot's: none is shown.
                 let keys = if a.hinting || a.for_bot { "" } else if p.go == Go.Browse { keys_of(a, "Open Folder…") } else if p.go == Go.Look && p.to.is_empty() { keys_of(a, "Add Machine…") } else { "" }
-                aside_row(mut v, i, Row { lit: i == a.menu_ix, keys, ..p.row.clone() }, p.msg(), if p.forget { .Some(Msg.Forget { place: p.to.clone() }) } else { .None }, "Forget ${p.row.name}", inner, t)
+                // A machine added: under the pointer, Stay connected (not the window's own, whose link is the window's) and Forget.
+                let stay: Option<Msg> = if p.forget && machine_of(p.to) != machine_of(a.cwd) { .Some(Msg.Stay { place: p.to.clone() }) } else { .None }
+                toggle_row(mut v, i, Row { lit: i == a.menu_ix, keys, ..p.row.clone() }, p.msg(), stay, "arrow.left.arrow.right", "Stay connected to ${p.row.name}, ${if a.linked.contains(p.to) { "on" } else { "off" }}", a.linked.contains(p.to), if p.forget { .Some(Msg.Forget { place: p.to.clone() }) } else { .None }, "Forget ${p.row.name}", inner, t)
             }
         }
     }
@@ -640,7 +642,7 @@ priv fn project_picks(a: App) -> Vec<Pick> {
 
 /// The machine list, a level at a time in the project list's panel: the providers this Mac has
 /// (Add Machine…), a provider's machines, a machine's folders, each opening the next, until a
-/// folder is opened as the project. Each level starts with Back and a label naming it; a provider
+/// folder is opened as the project. Each level starts with Back, naming where it goes; a provider
 /// that cannot list its machines yet says why and what does it (`Provider.step`), one with none
 /// says what makes one (`Provider.empty`), and a list still coming waits in a suspense boundary.
 /// The field narrows the level, takes a machine typed out whole, and among the providers the ssh
@@ -648,10 +650,10 @@ priv fn project_picks(a: App) -> Vec<Pick> {
 priv fn machine_list(mut v: ui.View<Msg>, a: App, w: f32, t: Theme) {
     let m = a.machines
     find_field(mut v, Find.Machines, machines_hint(m), m.typed, t)
-    let picks = machine_rows(a)
+    let picks = machine_picks(m, a.cwd)
     let typed = !m.typed.trim().is_empty()
     let phase = a.look_phase()
-    // The level's label and what it says of itself go after Back, before what answers it.
+    // What the level says of itself goes after Back, before what answers it.
     let first: u64 = if typed { 0 } else { 1 }
     // A level narrowed or new starts at its top (`col_at`), its first rows never hidden above.
     let room = popover_room(mut v, a, At.Project) - MENU_PAD * 2.0 - FIND_H
@@ -661,7 +663,9 @@ priv fn machine_list(mut v: ui.View<Msg>, a: App, w: f32, t: Theme) {
         let rows = if phase == .Shown { picks.len() } else { std.num.min(first, picks.len()) }
         for i in 0..rows {
             if i == first { level_head(mut v, a, first, w, t) }
-            aside_row(mut v, i, Row { lit: i == a.menu_ix, ..picks[i].row.clone() }, picks[i].msg(), .None, "", w, t)
+            // A repository opens on its row; its chevron, a button of its own, goes inside.
+            let p = picks[i]
+            aside_row(mut v, i, Row { lit: i == a.menu_ix, aside_symbol: "chevron.right", ..p.row.clone() }, p.msg(), if p.into.is_empty() { .None } else { .Some(Msg.Look { place: p.into.clone() }) }, "Folders in ${p.row.name}", w, t)
         }
         if rows <= first { level_head(mut v, a, first, w, t) }
     }
@@ -675,16 +679,11 @@ priv fn machine_list(mut v: ui.View<Msg>, a: App, w: f32, t: Theme) {
 /// What names the machine list's level and what narrows it, so a new one starts at its top.
 pub fn level_key(m: Machines) -> u64 { m.typed.len() * 4096 + m.at.len() * 64 + m.provider.len() }
 
-/// The machine list level's label (not while typing, which finds across it), then while its
-/// list comes the suspense boundary's room, or what it says in place of rows: the provider's
-/// step, that it has none, or why it failed.
+/// While the machine list level's list comes, the suspense boundary's room, or what it says in
+/// place of rows: the provider's step, that it has none, or why it failed.
 priv fn level_head(mut v: ui.View<Msg>, a: App, i: u64, w: f32, t: Theme) {
     let m = a.machines
     let p = provider_named(m.provider)
-    if m.typed.trim().is_empty() {
-        let (symbol, label) = machines_label(m)
-        group_label(mut v, i, symbol, label, w, t)
-    }
     let phase = a.look_phase()
     if phase != .Shown {
         v.col("waiting", ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, top: SPACE_3, right: MENU_ROW_PAD, bottom: SPACE_3 } }) { mut v =>
@@ -716,10 +715,9 @@ pub enum Said { Nothing, Step, Empty, Trouble }
 pub fn machines_state(m: Machines) -> Said {
     if m.busy || !m.typed.trim().is_empty() { return Said.Nothing }
     if !m.trouble.is_empty() { return Said.Trouble }
-    if m.at.is_empty() && !m.provider.is_empty() {
-        if !provider_named(m.provider).step(m.reach).title.is_empty() { return Said.Step }
-        if m.reach == Reach.Ready && m.sites.is_empty() { return Said.Empty }
-    }
+    if m.at.is_empty() && !m.provider.is_empty() && !provider_named(m.provider).step(m.reach).title.is_empty() { return Said.Step }
+    // None: a provider's machines, or on the first level the ssh config's hosts with no provider beside them.
+    if m.at.is_empty() && m.reach == Reach.Ready && m.sites.is_empty() && (!m.provider.is_empty() || !m.have.any(|k| k != "ssh")) { return Said.Empty }
     Said.Nothing
 }
 
@@ -744,12 +742,12 @@ priv fn list_alert(mut v: ui.View<Msg>, a: App, key: str, kind: AlertKind, text:
 pub const FIND_H: f32 = 40.0
 
 /// A row of the project or machine list and what taking it does; `head` labels the group it
-/// starts.
+/// starts, `into` is where its chevron's button goes (a repository's folders).
 @derive(Eq, Show)
-priv struct Pick { row: Row, go: Go = Go.Nothing, to: str = "", head: str = "", forget: bool = false }
+priv struct Pick { row: Row, go: Go = Go.Nothing, to: str = "", head: str = "", forget: bool = false, into: str = "" }
 
 @derive(Copy, Eq, Show)
-priv enum Go { Nothing, Look, Provider, Back, Folders, Project, Browse, Terminal, Login, Stay }
+priv enum Go { Nothing, Look, Provider, Back, Folders, Project, Browse, Terminal, Login }
 
 priv fn Pick.msg(p: Pick) -> Option<Msg> {
     match p.go {
@@ -762,28 +760,12 @@ priv fn Pick.msg(p: Pick) -> Option<Msg> {
         Go.Browse => .Some(Msg.Browse),
         Go.Terminal => .Some(Msg.Terminal { place: p.to.clone(), login: "" }),
         Go.Login => .Some(Msg.Terminal { place: "", login: p.to.clone() }),
-        Go.Stay => .Some(Msg.Stay { place: p.to.clone() }),
     }
 }
 
-/// The machine list's rows (`machine_picks`) with, on a level of a machine's folders after its Open,
-/// Stay connected, checked while it is: its detail says how its tie goes (`App.tie_words`).
-/// Not for the window's own machine, whose link is the window's.
-priv fn machine_rows(a: App) -> Vec<Pick> {
-    let out = machine_picks(a.machines, a.cwd)
-    let m = a.machines
-    if remote_of(m.at) is .None || !m.typed.trim().is_empty() || !m.trouble.is_empty() { return out }
-    let h = machine_of(m.at)
-    if h == machine_of(a.cwd) { return out }
-    let words = a.tie_words(h)
-    let at = std.num.min(2u64, out.len())
-    let stay = Pick { row: Row { symbol: "arrow.left.arrow.right", name: "Stay connected", detail: if words.is_empty() { "Off" } else { words }, checked: a.linked.contains(h) }, go: Go.Stay, to: h.clone() }
-    try { out.insert(at, stay.clone())? } catch { std.NotFound { .. } => out.push(stay) }
-    out
-}
-
 /// The machine list's rows on its level, in the order Up / Down and Enter go through them: Back,
-/// then what the level holds, labelled; what answers what it says of itself (a sign-in, Check
+/// then what the level holds (on the first, the ssh config's hosts, then the other providers this
+/// Mac has; a machine's folders, a repository opening on its row); what answers what it says of itself (a sign-in, Check
 /// Again, Connect in Terminal); a place typed out whole. Under a machine that sees this Mac's
 /// folders, the window's own folder inside it, one click away: the same files, worked on inside
 /// that machine's walls.
@@ -793,17 +775,18 @@ priv fn machine_picks(m: Machines, cwd: str) -> Vec<Pick> {
     let shown = m.shown()
     let p = provider_named(m.provider)
     if typed.is_empty() { out.push(back_pick(m)) }
-    // The level's label goes on its first row after Back (or on the first while typing).
     if remote_of(m.at) is .Some(_) {
         if typed.is_empty() && !m.busy && m.trouble.is_empty() { out.push(Pick { row: Row { symbol: "folder", name: "Open ${folder_name(m.at)}", detail: short_path(m.at) }, go: Go.Project, to: m.at.clone() }) }
-        for i in shown { out.push(Pick { row: Row { symbol: "folder", name: m.sites[i].name.clone(), tail: "chevron.right" }, go: Go.Look, to: m.sites[i].place.clone() }) }
+        for i in shown {
+            let s = m.sites[i]
+            out.push(if s.repo { Pick { row: Row { symbol: "arrow.triangle.branch", name: s.name.clone(), tail: "chevron.right" }, go: Go.Project, to: s.place.clone(), into: s.place.clone() } } else { Pick { row: Row { symbol: "folder", name: s.name.clone(), tail: "chevron.right" }, go: Go.Look, to: s.place.clone() } })
+        }
     } else if m.provider.is_empty() {
+        for i in shown { out.push(Pick { row: Row { symbol: Provider.Ssh.symbol(), name: m.sites[i].name.clone(), detail: "SSH", tail: "chevron.right" }, go: Go.Look, to: m.sites[i].place.clone() }) }
         for q in providers() {
-            if !m.have.contains(q.key()) || (!typed.is_empty() && !contains_folded(q.name(), typed)) { continue }
+            if q == Provider.Ssh || !m.have.contains(q.key()) || (!typed.is_empty() && !contains_folded(q.name(), typed)) { continue }
             out.push(Pick { row: Row { symbol: q.symbol(), name: q.name(), detail: q.about(), tail: "chevron.right" }, go: Go.Provider, to: q.key() })
         }
-        // The ssh config's hosts, as their name is typed.
-        for i in shown { out.push(Pick { row: Row { symbol: Provider.Ssh.symbol(), name: m.sites[i].name.clone(), detail: "SSH", tail: "chevron.right" }, go: Go.Look, to: m.sites[i].place.clone() }) }
     } else {
         let here = remote_of(cwd) is .None
         if m.reach == Reach.Ready {
@@ -840,15 +823,6 @@ priv fn machine_picks(m: Machines, cwd: str) -> Vec<Pick> {
     out
 }
 
-/// The label naming the machine list's level, after its glyph: the providers' step, a
-/// provider, a machine.
-pub fn machines_label(m: Machines) -> (str, str) {
-    if remote_of(m.at) is .Some(r) { return (provider_of(r).symbol(), r.name()) }
-    if m.provider.is_empty() { return ("", "Add a machine") }
-    let p = provider_named(m.provider)
-    (p.symbol(), p.name())
-}
-
 /// The row that goes back a level: up a folder, to the provider's machines, to the providers,
 /// or from the providers (or a machine added) to the project list.
 priv fn back_pick(m: Machines) -> Pick {
@@ -873,8 +847,13 @@ pub fn come_back_ix(a: App, from: str) -> u64 {
     picks.find_index(|p| p.go == Go.Look && !from.is_empty() && p.to == from) ?? (if picks.is_empty() { 0 } else { picks.len() - 1 })
 }
 
-/// Where provider `key` is among the providers this Mac has.
-pub fn provider_ix(a: App, key: str) -> u64 { a.machines.have.find_index(|k| k == key) ?? 0 }
+/// What Right does on the machine list's lit row: goes inside a repository, or into what its
+/// chevron leads to (a folder, a machine, a provider); nothing on another row.
+pub fn into_msg(a: App) -> Option<Msg> {
+    let picks = machine_picks(a.machines, a.cwd)
+    let p = picks.get(a.menu_ix) ?? return .None
+    if !p.into.is_empty() { .Some(Msg.Look { place: p.into.clone() }) } else if p.row.tail == "chevron.right" { p.msg() } else { .None }
+}
 
 /// How many rows the place, project or machine list holds, whichever is open, for Up and Down.
 pub fn menu_len(a: App) -> u64 {
@@ -886,7 +865,7 @@ pub fn menu_len(a: App) -> u64 {
     if a.storage.open { return if a.storage.sure.is_empty() { a.storage_rows().len() } else { 0 } }
     if a.arranging { return ARRANGE_ROWS.len() }
     if a.placing { return if a.naming { a.base_rows().len() } else { a.place_rows().len() } }
-    if a.machines.open { return machine_rows(a).len() }
+    if a.machines.open { return machine_picks(a.machines, a.cwd).len() }
     project_picks(a).len()
 }
 
@@ -910,11 +889,11 @@ pub fn menu_msg(a: App, i: u64) -> Option<Msg> {
             return if i < bases.len() { .Some(Msg.TakeTree { base: bases[i].clone() }) } else { .None }
         }
         let rows = a.place_rows()
-        // The new worktree is named first, a level down.
-        if i < rows.len() && rows[i].live { return .Some(if rows[i].path == "+" { Msg.NewTree } else if !rows[i].branch.is_empty() { Msg.Branch { name: rows[i].branch.clone() } } else { Msg.Place { path: rows[i].path.clone() } }) }
+        // The new worktree is named first, a level down, unless its name was typed over the list.
+        if i < rows.len() && rows[i].live { return .Some(if rows[i].path == "+" { Msg.NewTree } else if rows[i].path.starts_with("+") { Msg.TakeTree { base: "" } } else if !rows[i].branch.is_empty() { Msg.Branch { name: rows[i].branch.clone() } } else { Msg.Place { path: rows[i].path.clone() } }) }
         return .None
     }
-    let picks = if a.machines.open { machine_rows(a) } else { project_picks(a) }
+    let picks = if a.machines.open { machine_picks(a.machines, a.cwd) } else { project_picks(a) }
     if i < picks.len() { picks[i].msg() } else { .None }
 }
 

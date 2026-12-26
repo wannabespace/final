@@ -79,6 +79,10 @@ import Foundation
     #expect(Script.projects.hasPrefix(#"f="$HOME/.local/bin/final"; if [ -x "$f" ] && "$f" projects"#) && Script.projects.contains(".final/logs"))
     let f = parseFolders("/home/u\nsrc/\nnotes.txt\napp/\n")
     #expect(f?.at == "/home/u" && f?.folders == ["src", "app"])
+    // The Mac's sample (`take_folders`): a repository is marked, and still a folder.
+    let r = parseFolders("/home/me\napp/\nmy site/\napi/\tgit\n")
+    #expect(r?.folders == ["app", "my site", "api"] && r?.repos == ["api"])
+    #expect(Script.folders.contains(#"if [ -e "$d.git" ]; then printf '%s\tgit\n'"#))
     #expect(Script.output("motd\nfinal-out\nhello") == "hello")
 }
 

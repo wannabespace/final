@@ -101,8 +101,9 @@ public final class Machine: Identifiable {
         }
     }
 
-    /// The folders in `path` there (the home folder for ""): where that is, and its folders.
-    public func folders(_ path: String) async throws -> (at: String, folders: [String]) {
+    /// The folders in `path` there (the home folder for ""): where that is, its folders, and
+    /// which of them are repositories.
+    public func folders(_ path: String) async throws -> (at: String, folders: [String], repos: [String]) {
         let out = try await run(Script.folders, [path])
         guard let f = parseFolders(out) else { throw SSHFailure.other(lastLine(out)) }
         return f
