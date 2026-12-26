@@ -39,14 +39,14 @@ priv fn draw(_id: Win, a: App, mut v: ui.View<Msg>) {
         let front = hello(a, HELLO_CURTAIN)
         if front < 1.0 { curtain(mut v, "hello", v.vp().w, v.vp().h, front, t.surface, t.faint) }
         if a.sheet is .Some(from) { avatar_sheet(mut v, from, t) }
-        // A picture open large, over the whole window.
-        if a.viewer is .Some(_) {
+        // A picture open large, over the whole window, from the frame it has something to show in.
+        if a.viewer is .Some(w) && !w.closing && !w.made.is_empty() {
             // On `ui`'s overlay layer, but not while a file shows in a native view: that layer is drawn
             // over every native view, so it would hide the file.
             v.stack("viewer", ui.Box { style: v.style(ui.Style { overlay: !native_open }), w: .Fill, h: .Fill }) { mut v =>
                 viewer_keys(mut v)
                 image_viewer(mut v, "view", a.viewing(), v.vp().w, v.vp().h, LIGHTS_W, |act| Msg.Viewer { act }, t)
-                if a.viewer is .Some(w) { if w.table is .Some(tv) { if !w.closing { viewer_table(mut v, a, tv, v.vp().w, v.vp().h, t) } } }
+                if w.table is .Some(tv) { viewer_table(mut v, a, tv, v.vp().w, v.vp().h, t) }
             }
         }
         if a.gallery { gallery(mut v, t) }
@@ -234,7 +234,7 @@ priv fn card_body(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
             let pad = ui.Insets { left: TRANSCRIPT_SIDE, top: TRANSCRIPT_TOP, right: TRANSCRIPT_SIDE, bottom: TRANSCRIPT_SIDE }
             // A scroll view does not center its content across: a full-width column does.
             v.col("center", ui.Box { style: unplaced, w: .Fill, align: .Center }) { mut v =>
-                v.col("column", ui.Box { w: .Fill, max_w: column_width(p), gap: TURN_GAP, pad }) { mut v =>
+                v.col("column", ui.Box { w: .Fill, max_w: column_width(p), min_h: if p.focused { a.floor.at(s, column_width(p)) } else { 0.0 }, gap: TURN_GAP, pad }) { mut v =>
                     transcript(mut v, a, p, s, t)
                     // Not before the server's echo of the message sent: the line would show
                     // where that message lands, and jump under it a frame or two later.
@@ -274,11 +274,11 @@ priv fn card_body(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
         if p.focused { prim.scroller(mut v, "scroller", p.scroll, t.thumb, NOTCH_RADIUS, { e => .Some(Msg.ScrollDrag { pane: 0, kind: e.kind, dy: e.y - e.start_y }) }) }
         if p.focused {
             if a.picking { model_list(mut v, a, p, s, t) }
-            if a.agents.open { agents_panel(mut v, a, p, s, t) }
-            if a.phones.open { phones_panel(mut v, a, p, s, t) }
+            if a.agents.open && !a.at_gear { agents_panel(mut v, a, p, s, t) }
+            if a.phones.open && !a.at_gear { phones_panel(mut v, a, p, s, t) }
             if a.weighing && s.meter.context > 0 { context_panel(mut v, a, p, s, t) }
             if a.placing && s.unstarted() && !s.busy && !a.repo.is_empty() { place_list(mut v, a, p, s, t) }
-            if a.choosing && a.where_at_chip { project_list(mut v, a, t) }
+            if a.choosing && a.where_at_chip && !a.at_gear { project_list(mut v, a, t) }
             if a.foldering && a.where_at_chip && !s.bot.is_empty() { folder_list(mut v, a, p, s, t) }
             if !rows.is_empty() && !a.placing && !a.picking { mention_list(mut v, a, p, rows, t) }
             if !slashes.is_empty() && !a.placing && !a.picking { slash_list(mut v, a, p, slashes, t) }
@@ -366,9 +366,8 @@ pub const EMPTY_MARGIN: f32 = SPACE_12
 priv fn header(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, t: Theme) {
     // Its words are centred by their capitals (`TextTrim.Cap`), as the marks beside them are by
     // their boxes, so all of them share the strip's middle line.
-    // Raised as every label is (`word_lift`), the title as its rename field.
-    let title = v.style(ui.Style { font: ui.Font.sized(TEXT_MD, SANS_MEDIUM), color: .Some(t.fg), text_trim: .Cap, pad: ui.Insets { bottom: word_lift(TEXT_MD) * 2.0 } })
-    let quiet = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), text_trim: .Cap, pad: ui.Insets { bottom: word_lift(TEXT_SM) * 2.0 } })
+    let title = v.style(ui.Style { font: ui.Font.sized(TEXT_MD, SANS_MEDIUM), color: .Some(t.fg), text_trim: .Cap })
+    let quiet = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), text_trim: .Cap })
     let st = if s.status() == Status.Draft { Status.Idle } else { s.status() }
     let marked = st != Status.Idle || a.beat("settle:${s.id}") is .Some(_)
     // Closed, the button sits right after the lights (the main pane is `INSET` in already).
@@ -554,7 +553,17 @@ pub fn chat_row_id(a: App, c: u64) -> ui.Id {
 }
 
 pub fn search_id() -> ui.Id { ui.key("root").child("panes").child("side").child("body").child("content").child("find").child("box").child("field") }
-priv fn models_id(a: App) -> ui.Id { list_id(a, "models").child("find").child("box").child("field") }
+priv fn models_id(a: App) -> ui.Id { list_id(a, "models").child("foot").child("find").child("box").child("field") }
+/// Row `i` of the model list's `rows`: its line, its tile (on its line, named by its first), or
+/// the button that goes to every model.
+pub fn model_row_id(a: App, rows: Vec<ModelRow>, i: u64) -> ui.Id {
+    let panel = list_id(a, "models")
+    let list = panel.child("rows").child("list")
+    if i < rows.len() && rows[i].kind == RowKind.All { return panel.child("foot").child("all") }
+    if !a.tiles_on() { return list.index(i) }
+    let line = tile_lines(rows).find(|l| l.contains(i)) ?? return list.index(i)
+    list.child("line-${line[0]}").index(i)
+}
 priv fn places_id(a: App) -> ui.Id { list_id(a, "places").child("find").child("box").child("field") }
 /// The field that names a new worktree, in the Line list's second level.
 pub fn tree_id(a: App) -> ui.Id { list_id(a, "places").child("name").child("box").child("field") }
@@ -566,7 +575,10 @@ pub fn projects_id(a: App) -> ui.Id { list_id(a, "projects") }
 pub fn heads_id(a: App, key: str) -> ui.Id { card_id(a).child("heads").child(key).child("place").child("panel") }
 pub fn head_id(a: App) -> ui.Id { root_id().child("panes").child("main").child("g${a.tiles.focus}").child(if a.tabbed() { "bar" } else { "header" }) }
 /// The panel of a list over the composer (`models`, `places`, `mentions`, `weights`).
-pub fn list_id(a: App, key: str) -> ui.Id { card_id(a).child("body").child(key).child("place").child("panel") }
+pub fn list_id(a: App, key: str) -> ui.Id {
+    if a.at_gear && key is "agents" | "phones" | "projects" { return sidebar_id().child("body").child(key).child("place").child("panel") }
+    card_id(a).child("body").child(key).child("place").child("panel")
+}
 pub fn draft_id(a: App) -> ui.Id { lines_id(a).child("draft") }
 /// A new bot's name field, in its sheet.
 pub fn bot_name_id(a: App) -> ui.Id { sheet_id(a).child("named").child("name").child("field") }

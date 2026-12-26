@@ -101,7 +101,7 @@ enum Glyph {
     static let of: [String: String] = [
         "chevron.right": right, "chevron.left": left, "chevron.down": open, "chevron.up": close,
         "chevron.up.chevron.down": updown, "checkmark": check, "xmark": x, "arrow.up": up, "arrow.down": down,
-        "stop.fill": stop, "plus": plus, "asterisk": claude, "curlybraces": codex, "atom": antigravity, "bolt": grok,
+        "stop.fill": stop, "plus": plus,
     ]
 
     static func size(_ bits: String) -> (Int, Int) {

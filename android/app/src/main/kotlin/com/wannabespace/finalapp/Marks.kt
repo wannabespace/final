@@ -6,7 +6,11 @@ internal val marks: Map<String, String> = mapOf(
     // The Mac's own (kit/pixel.blood).
     "chevron.right" to Glyph.right, "chevron.left" to Glyph.left, "chevron.down" to Glyph.open, "chevron.up" to Glyph.close,
     "chevron.up.chevron.down" to Glyph.updown, "checkmark" to Glyph.check, "xmark" to Glyph.x, "arrow.up" to Glyph.up, "arrow.down" to Glyph.down,
-    "stop.fill" to Glyph.stop, "plus" to Glyph.plus, "asterisk" to Glyph.claude, "curlybraces" to Glyph.codex, "atom" to Glyph.antigravity, "bolt" to Glyph.grok,
+    "stop.fill" to Glyph.stop, "plus" to Glyph.plus, 
+    "asterisk" to "....##....|.#..##..#.|.###..###.|...####...|...####...|.###..###.|.#..##..#.|....##....",
+    "curlybraces" to "..##..##..|.#......#.|.#......#.|#........#|#........#|.#......#.|.#......#.|..##..##..",
+    "atom" to "..######..|.#......#.|#...##...#|#..####..#|#..####..#|#...##...#|.#......#.|..######..",
+    "bolt" to "....##|...##.|..##..|.#####|#####.|..##..|.##...|##....",
     "terminal" to "############|#..........#|#.##.......#|#..##......#|#...##.....#|#..##......#|#.##..####.#|#..........#|#..........#|############",
     "network" to "....####....|....#..#....|....#..#....|....####....|.....##.....|.##########.|.#........#.|####....####|#..#....#..#|#..#....#..#|####....####",
     "square.and.pencil" to ".........##.|.######.####|.#.....####.|.#....####..|.#...####.#.|.#..####..#.|.#..##....#.|.#........#.|.#........#.|.##########.",

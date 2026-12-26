@@ -1,14 +1,11 @@
 namespace final
 
-// A fork: a new chat in the same place and on the same model that goes on from a point of
-// another (its `origin`), the person's to send. From any point it reads the origin's transcript
-// up to there, which its draft names; nothing reaches the model that the person does not send.
+// A fork: a copy of a chat up to one of its points, in the same place and on the same model, opened
+// at once with its transcript; its server makes it (server/fork.blood). Nothing reaches the model
+// that the person does not send.
 
 /// From the chat's end: the point `Msg.Fork` takes for a fork of the whole chat (its last reply).
 pub const FORK_END: u64 = 18446744073709551615
-
-/// How many characters of a reply or a message a fork's hand-over quotes to name its point.
-pub const FORK_QUOTE: u64 = 60
 
 /// The chat's last reply that is whole: the point a fork from its end goes on from.
 pub fn Chat.last_reply(s: Chat) -> Option<u64> {
@@ -28,100 +25,84 @@ pub fn Chat.forks_at(s: Chat, at: u64) -> bool {
     !(s.busy && newest_turn(s, at))
 }
 
-/// The first words of `text` as it reads, at most `most` characters, cut on a word.
-pub fn first_words(text: str, most: u64) -> str {
-    let words: Vec<str> = []
-    for w in plain_text(parse_markdown(text)).replace("\n", " ").replace("\t", " ").split(" ") { if !w.is_empty() { words.push(w.clone()) } }
-    let flat = std.text.join(words, " ")
-    if flat.len() <= most { return flat }
-    let cut = ""
-    for w in words {
-        if cut.len() + 1 + w.len() > most { break }
-        if !cut.is_empty() { cut.push(" ") }
-        cut.push(w)
-    }
-    if cut.is_empty() { flat[0..flat.floor_char_boundary(most)].clone() } else { cut }
-}
-
-/// The draft of a fork of `s` from after its reply `at`: where its transcript is and up to where
-/// to read it.
-pub fn Chat.fork_handoff(s: Chat, at: u64) -> str {
-    let file = "${chats_dir("~", path_there(s.cwd))}/${s.id}.md"
-    let begins = if at < s.items.len() { first_words(s.items[at].text, FORK_QUOTE) } else { "" }
-    "Continue from our previous chat, \"${s.title()}\", as it stood after the reply that begins \"${begins}\". Its transcript is saved at ${file}: read it up to there, leave out what came after, then go on from that point."
-}
-
-/// The draft of a fork of `s` from just before the person's message `at`: the same hand-over,
-/// then the message itself to change and send.
-pub fn Chat.edit_handoff(s: Chat, at: u64) -> str {
-    let file = "${chats_dir("~", path_there(s.cwd))}/${s.id}.md"
-    let text = if at < s.items.len() { as_read(s.items[at].text) } else { "" }
-    "Continue from our previous chat, \"${s.title()}\", as it stood just before my message that begins \"${first_words(text, FORK_QUOTE)}\". Its transcript is saved at ${file}: read it up to there, leave out what came after, then go on from that point.\n\n${text}"
-}
-
-/// Whether a fork of the chat from its end can start on a copy of its agent session: idle, on an
-/// agent that forks one (`Agent.forks`: Claude Code, Codex, Antigravity). Its session is the server's to know (a long chat
-/// opened on its last turns may not hold the record that names it): a server that has none makes
-/// the fork read the transcript instead, and its `origin` record says so.
-pub fn Chat.session_forks(s: Chat) -> bool {
-    let a = agent_of(s.pick)
-    !s.busy && a.forks()
-}
-
-/// Whether a fork of the chat in view from its reply `at` is a session fork: from its last reply,
-/// where its session can be forked and its folder is still there.
+/// Whether the fork from reply `at` of the chat in view goes on from a copy of its agent session, as
+/// far as the window knows (its server decides, `Server.fork`): from its end on an agent that forks
+/// one, from an earlier reply on Claude Code, where its folder is still there.
 pub fn App.forks_session(a: App, at: u64) -> bool {
     let s = a.chats[a.current]
     let last = s.last_reply() ?? return false
-    (at == FORK_END || at == last) && s.session_forks() && !a.folder_gone(a.current)
+    let agent = agent_of(s.pick)
+    agent.forks() && !a.folder_gone(a.current) && (agent == Agent.Claude || ((at == FORK_END || at == last) && !s.busy))
 }
 
-/// Forks the chat in view from its reply `at` (`FORK_END`: its last): from its end, a new chat on
-/// a copy of its agent session, with nothing to read and an empty draft, where that can be;
-/// else a new chat that reads its transcript up to there.
+/// How many messages (the person's, or a turn the server began) the chat holds from item `from` on.
+priv fn Chat.messages_from(s: Chat, from: u64) -> u64 {
+    let n: u64 = 0
+    for k in from..s.items.len() { if s.items[k].kind == Kind.User || s.items[k].kind == Kind.Wake { n += 1 } }
+    n
+}
+
+/// Forks the chat in view from its reply `at` (`FORK_END`: its last): a copy of it up to the end of
+/// that reply's turn opens at once.
 pub fn App.fork(mut s: App, at: u64) {
     let old = s.chats[s.current].clone()
     let point = if at == FORK_END { old.last_reply() ?? return } else { at }
     if !old.forks_at(point) { return }
-    if s.forks_session(point) { s.fork_with("", "session") } else { s.fork_with(old.fork_handoff(point), "transcript") }
+    s.fork_with(old.messages_from(point + 1), "", [])
 }
 
-/// Edit in New Chat: forks the chat in view from just before the person's message `at`, its words
-/// in the draft after the hand-over.
+/// Edit in New Chat: a copy of the chat in view up to just before the person's message `at`, that
+/// message in its draft to change and send. Before the first one there is nothing to copy: a new chat.
 pub fn App.edit_fork(mut s: App, at: u64) {
     let old = s.chats[s.current].clone()
     if at >= old.items.len() || old.items[at].kind != Kind.User || old.items[at].text.trim().is_empty() { return }
-    s.fork_with(old.edit_handoff(at), "transcript")
+    let it = old.items[at]
+    if old.earlier == 0 && !old.items.slice(0, at).any(|x| x.kind == Kind.Assistant) {
+        s.new_chat()
+        let c = s.current
+        s.chats[c].cwd = if s.folder_gone(c) { s.cwd.clone() } else { old.cwd.clone() }
+        s.chats[c].pick = old.pick.clone()
+        s.chats[c].tree = ""
+        s.chats[c].base = ""
+        s.chats[c].draft.set(it.text)
+        s.chats[c].images = it.images.clone()
+        return
+    }
+    s.fork_with(old.messages_from(at), it.text, it.images)
 }
 
-/// Opens the fork of the chat in view with `draft`, as Continue opens its chat: in the same place
-/// (a worktree's chat in that worktree; one whose folder is gone in the project's) and on the same
-/// model, a plain chat whatever the origin is (no bot, no parent), with the origin it came from.
-priv fn App.fork_with(mut s: App, draft: str, kind: str) {
+/// Asks the server for a copy of the chat in view without its last `after` messages, and opens it as
+/// its log comes in: in the same place (a worktree's chat in that worktree; one whose folder is gone
+/// in the project's) and on the same model, a plain chat whatever the origin is (no bot, no parent),
+/// with `draft` and `images` to send.
+priv fn App.fork_with(mut s: App, after: u64, draft: str, images: Vec<str>) {
     let old = s.chats[s.current].clone()
-    let gone = s.folder_gone(s.current)
-    s.new_chat()
-    let c = s.current
-    s.chats[c].cwd = if gone { s.cwd.clone() } else { old.cwd.clone() }
-    s.chats[c].pick = old.pick.clone()
-    s.chats[c].tree = ""
-    s.chats[c].base = ""
-    s.chats[c].origin = old.id.clone()
-    s.chats[c].origin_title = old.title()
-    s.chats[c].origin_kind = kind.clone()
-    s.chats[c].draft.set(draft)
+    let c = s.fresh()
+    c.cwd = if s.folder_gone(s.current) { s.cwd.clone() } else { old.cwd.clone() }
+    c.pick = old.pick.clone()
+    c.tree = ""
+    c.base = ""
+    c.origin = old.id.clone()
+    c.origin_title = old.title()
+    c.whole = false
+    c.size = 1
+    c.asked = true
+    c.active = s.now
+    c.draft.set(draft)
+    c.images = images.clone()
+    s.outbox.push("${records("fork\t${c.id}\t${path_there(c.cwd)}", [old.id.clone(), "$after"])}\n")
+    // Ahead of the window's new chat, which stays the last.
+    let last = s.chats.len() - 1
+    let ix = if s.chats[last].blank() { last } else { last + 1 }
+    try { s.chats.insert(ix, move c)? } catch { std.NotFound {} => return }
+    if s.current >= ix { s.current += 1 }
+    s.select(ix)
 }
 
 /// What a fork's first line says of it: where it came from and how it goes on from it.
 pub fn Chat.origin_words(s: Chat) -> str { "Forked from ${s.origin_title} · ${s.origin_how()}" }
 
 pub fn Chat.origin_how(s: Chat) -> str { if s.origin_kind == "session" { "keeps its context" } else { "reads its transcript" } }
-
-/// The line that tells chat `c`'s server where it came from, sent before its first message.
-pub fn App.origin_line(s: App, c: u64) -> str {
-    let ch = s.chats[c]
-    "${records("origin\t${ch.id}\t${path_there(ch.cwd)}", [ch.origin.clone(), ch.origin_title.clone(), ch.origin_kind.clone()])}\n"
-}
 
 /// The chat chat `s` was forked from, when this window has it.
 pub fn App.origin_of(a: App, s: Chat) -> Option<u64> {

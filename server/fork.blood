@@ -1,0 +1,117 @@
+namespace final
+
+// A fork (`fork <new chat> <folder> [<origin>, <after>]`): a copy of a chat up to one of its points,
+// made at once as a chat of its own, with nothing sent. Its records are the origin's up to there;
+// its agent goes on from a copy of the origin's session where that can be cut at the point (from the
+// chat's end, any agent that forks a session; from an earlier one, Claude Code), else its first
+// message is told where what was said is (`Chat.copy_note`).
+
+/// What a chat is, rather than what was said in it: none of it goes with a copy.
+priv fn own_kind(kind: str) -> bool { kind is "bot" | "parent" | "archive" | "name" | "place" | "schedules" | "folders" | "kept" | "held" | "unheld" | "origin" | "forks" | "read" }
+
+/// The records of `log` a fork keeps, all but those its last `after` messages (the person's, or a
+/// turn the server began) start, and whether that is the whole of it.
+pub fn fork_records(id: str, cwd: str, log: Vec<str>, after: u64) -> (Vec<str>, bool) {
+    if after == 0 { return ([r.clone() for r in log if !own_kind(record_kind(r))], true) }
+    let s = Chat.new(id, cwd)
+    // Where each message was the next to come.
+    let starts: Vec<u64> = []
+    let n: u64 = 0
+    for k in 0..log.len() {
+        s.apply_record(log[k])
+        let now = s.items.count(|it| it.kind == Kind.User || it.kind == Kind.Wake)
+        while n < now {
+            starts.push(k)
+            n += 1
+        }
+    }
+    let end = if after >= starts.len() { 0 } else { starts[starts.len() - after] }
+    ([r.clone() for r in log.slice(0, end) if !own_kind(record_kind(r))], false)
+}
+
+/// Makes chat `id` in `cwd` a copy of chat `origin` without its last `after` messages and what
+/// came of them. Nothing for a chat there is already, an origin there is not, or nothing to copy.
+pub fn Server.fork(mut s: Server, id: str, cwd: str, origin: str, after: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.index(id) is .Some(_) { return }
+    let o = s.index(origin) ?? return
+    s.warm(o)
+    let from = s.chats[o].clone()
+    let (kept, whole) = fork_records(id, cwd, s.records_in(o, 0, ALL_RECORDS), after)
+    let .Some((copy, log)) = Chat.read_log(id, log_text(cwd, kept)) else { return }
+    if copy.items.is_empty() { return }
+    // The session as it stood there, and the last message of it kept.
+    // (a fork of a fork not begun yet starts where that one would).
+    let forks = ""
+    if from.cwd == cwd && agent_of(from.pick).forks() {
+        if whole { forks = if from.session.is_empty() { from.forks.clone() } else { from.session.clone() } } else {
+            let at = session_message(copy.session, cwd, last_message(kept))
+            if !at.is_empty() { forks = "${copy.session}@$at" }
+        }
+    }
+    let c = s.find(id, cwd)
+    copy.active = std.time.wall_ns()
+    copy.whole = true
+    log.push("at\t${copy.active}")
+    s.chats[c] = copy
+    s.logs[c] = log
+    // A point inside a turn: the copy's ends there.
+    if s.chats[c].busy { s.record(c, record("stopped", "")) }
+    s.record(c, record("place", cwd))
+    if s.chats[c].pick != from.pick { s.record(c, record("pick", from.pick)) }
+    s.record(c, records("origin", [origin.clone(), from.title(), if forks.is_empty() { "transcript" } else { "session" }]))
+    if !forks.is_empty() { s.record(c, record("forks", forks)) }
+    s.record(c, record("read", ""))
+    remember(s.chats[c])
+}
+
+/// The id of the last message of Claude Code's that `recs` hold, "" for none.
+priv fn last_message(recs: Vec<str>) -> str {
+    let k = recs.len()
+    while k > 0 {
+        k -= 1
+        if !recs[k].starts_with("claude\t") || !recs[k].contains("\"type\":\"assistant\"") { continue }
+        let line = recs[k][7..recs[k].len()].clone()
+        let message = member(line, "message")
+        if member(line, "type") == "\"assistant\"" && !message.is_empty() { return member(message, "id").replace("\"", "") }
+    }
+    ""
+}
+
+/// Member `key` of the JSON object `json` as it is written, "" for none.
+priv fn member(json: str, key: str) -> str {
+    let s = std.bytes.of_str(json)
+    for m in json_members(s, 0) { if m.key == key { return std.text.from_utf8_lossy(s[m.value..m.to]) } }
+    ""
+}
+
+/// Claude Code's own id of the last line its session `session` in `cwd` keeps of message `id`, which
+/// `--resume-session-at` takes: read from the session's file, "" when it is not there.
+priv fn session_message(session: str, cwd: str, id: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if session.is_empty() || id.is_empty() { return "" }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let root = std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? "$home/.claude"
+    let text = std.sys.Fs.read_text("$root/projects/${session_folder(cwd)}/$session.jsonl") ?? return ""
+    let lines = text.lines()
+    let k = lines.len()
+    while k > 0 {
+        k -= 1
+        if lines[k].contains("\"$id\"") && member(lines[k], "type") == "\"assistant\"" { return member(lines[k], "uuid").replace("\"", "") }
+    }
+    ""
+}
+
+/// The folder Claude Code keeps the sessions of `cwd` in: its path with a dash for every character
+/// but a letter or a digit.
+pub fn session_folder(cwd: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < cwd.len() {
+        let ch = cwd.byte(i)
+        let plain = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+        out.push(if plain { cwd[i..i + 1] } else { "-" })
+        // One dash for each character, however many bytes it takes.
+        i += 1
+        while i < cwd.len() && cwd.byte(i) >= 0x80 && cwd.byte(i) < 0xC0 { i += 1 }
+    }
+    out
+}

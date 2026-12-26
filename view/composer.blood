@@ -297,12 +297,12 @@ priv fn meter(mut v: ui.View<Msg>, a: App, s: Chat, b: Bar, t: Theme) {
                 }
             }
         }
-        // How full the window is, the reading in density: it inks as the words do, and fills to
+        // How full the window is: it inks as the words do, and fills to
         // a new reading a cell a step.
         if b.gauge {
             let on = meter_cells(s)
             let shown = if a.beat("gauge") is .Some((k, from)) { fill_at(from.parse_u64() ?? on, on, k) } else { on }
-            gauge_cells(mut v, "gauge", SHARE_W, FIELD_CELL * 3.0, shown, if full == 2 { t.destructive } else if full == 1 { t.fg } else { t.muted })
+            gauge_cells(mut v, "gauge", SHARE_W, FIELD_CELL * 3.0, shown, if full == 2 { t.destructive } else if full == 1 { t.fg } else { t.muted }, t.grain)
         }
     }
 }
@@ -434,7 +434,10 @@ pub const WHERE_CHIP_W: f32 = 200.0
 pub const LINE_CHIP_W: f32 = 200.0
 pub const MODEL_CHIP_W: f32 = 200.0
 
-/// The model chip's list, open above the chip: a field that narrows it, the recent picks, then
+/// The model chip's list, open above the chip. It opens on tiles: the chat's model with its
+/// reasoning level as a scale to press or drag, then each agent's newest models, four on a line;
+/// a press on one takes it there and then. At its foot, always, a field that narrows every model,
+/// with a button to them all. Those are rows: the recent picks, then
 /// each agent's section: its newest models under its label, or one muted line saying why it lists
 /// none with the row that answers it; a check by the chat's own and the highlight Up / Down move
 /// (and the pointer, as a menu's); under the rows, the highlighted model's reasoning level, which
@@ -446,19 +449,38 @@ pub const MODEL_CHIP_W: f32 = 200.0
 priv fn model_list(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
     let rows = a.model_rows()
     let lit: Option<ModelRow> = if a.model_ix < rows.len() && rows[a.model_ix].kind == RowKind.Pick { .Some(rows[a.model_ix].clone()) } else { .None }
-    let levels = if lit is .Some(r) { !r.levels.is_empty() } else { false }
+    // The rooms under the rows are the list's, kept whatever is lit: a list that changed its height
+    // under the pointer would put another row there, which would change it again.
+    let levels = rows.any(|r| r.kind == RowKind.Pick && !r.levels.is_empty())
     let about: Option<ModelAbout> = if lit is .Some(r) { a.model_about(r) } else { .None }
     let inner = MODELS_W - (MENU_PAD + HAIRLINE) * 2.0
     let room = popover_room(mut v, a, At.Model)
     // The side is the card's and the list's, not the model's: it holds as the highlight moves.
     let x = popover_x(mut v, a, p, s, At.Model, MODELS_W)
     let side = if room + (MENU_PAD + HAIRLINE) * 2.0 < ABOUT_H { Side.None } else { side_beside(x, MODELS_W, ABOUT_W, p.w - HAIRLINE * 2.0) }
-    let rows_h = room - ROW_H - MENU_PAD - (if levels { ROW_H + HAIRLINE } else { 0.0 }) - (if rows.any(|r| r.kind == RowKind.Agents) { ROW_H + HAIRLINE } else { 0.0 }) - MENU_PAD * 2.0
+    let tiled = a.tiles_on()
+    let rows_h = room - ROW_H - MENU_PAD - (if tiled { MODEL_CARD_H + MENU_PAD } else if levels { ROW_H + HAIRLINE } else { 0.0 }) - (if rows.any(|r| r.kind == RowKind.Agents) { ROW_H + HAIRLINE } else { 0.0 }) - MENU_PAD * 2.0
     // Folded to a line under the rows, unless that would leave them fewer than three.
-    let folded = if side == Side.None && rows_h >= ROW_H * 4.0 + HAIRLINE { if about is .Some(m) { m.line() } else { "" } } else { "" }
+    let folded = if side == Side.None && rows_h >= ROW_H * 4.0 + HAIRLINE && rows.any(|r| r.kind == RowKind.Pick) { if about is .Some(m) { "${m.line()} " } else { " " } } else { "" }
+    let lines: Vec<Vec<u64>> = if tiled { tile_lines(rows) } else { [] }
     popover(mut v, a, p, s, "models", At.Model, MODELS_W, t) { mut v =>
-        find_field(mut v, Find.Models, "Find a model", a.model_find, t)
+        if tiled { model_card(mut v, a, s, inner, t) }
         faded_scroll(mut v, "rows", ui.Box { w: .Fill, max_h: rows_h - (if !folded.is_empty() { ROW_H + HAIRLINE } else { 0.0 }) }, a.scrolls, inner, t) { mut v =>
+            if tiled {
+                let tw = tile_width(inner)
+                for i in 0..rows.len() { if rows[i].kind == RowKind.Head { group_label_said(mut v, i, rows[i].symbol, rows[i].name, rows[i].about, inner, t) } else if lines.find(|l| l[0] == i) is .Some(line) {
+                    if rows[i].kind == RowKind.All { continue }
+                    v.row("line-$i", ui.Box { w: .Fill, gap: TILE_GAP, pad: ui.Insets { bottom: TILE_GAP } }) { mut v =>
+                        for k in line {
+                            let r = rows[k].clone()
+                            let (name, version) = tile_words(r.name)
+                            let said = if k == a.model_ix { if about is .Some(m) { m.said() } else { "" } } else { "" }
+                            tile(mut v, k, name, if version.is_empty() && r.pick.is_empty() && r.checked { r.about.clone() } else { version }, said, r.checked, k == a.model_ix, r.live, Msg.TakeModel { ix: k, level: .None }, tw, t)
+                        }
+                    }
+                } }
+                return
+            }
             // Recent picks and what a search finds mix agents: their rows name the agent (and level).
             let mixed = true
             for i in 0..rows.len() {
@@ -489,16 +511,67 @@ priv fn model_list(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
             separator(mut v, "about-rule", "", inner, t)
             model_note(mut v, 0, folded, inner, t)
         }
-        if lit is .Some(r) && levels { level_strip(mut v, a, r, t) }
+        if levels && !tiled { level_strip(mut v, a, lit, t) }
         // The agents' panel, under the rows where it is always in sight, with how many are behind.
-        let foot = rows.find_index(|r| r.kind == RowKind.Agents) ?? return
-        separator(mut v, "agents-rule", "", inner, t)
-        list_row(mut v, foot, Row { symbol: rows[foot].symbol.clone(), name: rows[foot].name.clone(), end: rows[foot].about.clone(), lit: foot == a.model_ix }, .Some(Msg.TakeModel { ix: foot, level: .None }), inner, t)
+        if rows.find_index(|r| r.kind == RowKind.Agents) is .Some(foot) {
+            separator(mut v, "agents-rule", "", inner, t)
+            list_row(mut v, foot, Row { symbol: rows[foot].symbol.clone(), name: rows[foot].name.clone(), end: rows[foot].about.clone(), lit: foot == a.model_ix }, .Some(Msg.TakeModel { ix: foot, level: .None }), inner, t)
+        }
+        // Last whatever is over it, so it never moves as what it finds grows and shrinks.
+        v.row("foot", ui.Box { w: .Fill, gap: MENU_PAD, align: .Center, pad: ui.Insets { top: MENU_PAD } }) { mut v =>
+            find_field(mut v, Find.Models, "Search all ${a.catalog().len()} models", a.model_find, t, tiled)
+            if tiled || a.model_all {
+                let lit = tiled && a.model_ix < rows.len() && rows[a.model_ix].kind == RowKind.All
+                button_in(mut v, "all", if tiled { "chevron.right" } else { "chevron.left" }, if tiled { "All models" } else { "Newest models" }, .Ghost, .Icon, State { open: lit }, .Some(Msg.ModelsAll), t)
+            }
+        }
     }
     if side == Side.None { return }
     let m = about ?? return
     beside(mut v, "about", if side == Side.Right { x + MODELS_W + POPOVER_GAP } else { x - POPOVER_GAP - ABOUT_W }, ABOUT_W, t) { mut v => about_panel(mut v, m, t) }
 }
+
+/// The tiles' head: the chat's model, its agent and what is left of its limits, and its reasoning
+/// level on a scale (a model with none is a line shorter, over tiles that stay where they are).
+priv fn model_card(mut v: ui.View<Msg>, a: App, s: Chat, w: f32, t: Theme) {
+    let agent = agent_of(s.series())
+    let m = machine_of(s.cwd)
+    let (all, at) = a.chat_levels()
+    let card = v.style(ui.Style { bg: .Some(t.accent), radius: NOTCH_RADIUS })
+    let face = v.style(ui.Style { bg: .Some(t.fg), radius: NOTCH_RADIUS })
+    let col = w - CARD_PAD * 2.0
+    let short = a.model_short(a.current)
+    let name = if short.is_empty() { "Default" } else { short }
+    let left = a.head_left(agent, m)
+    let who = if left.is_empty() { agent.title() } else { "${agent.title()} · $left" }
+    v.col("card", ui.Box { style: card, w: .Fill, h: .Fixed { pt: if all.len() > 1 { MODEL_CARD_H } else { MODEL_CARD_H - SPACE_4 - STOPS_H } }, pad: ui.Insets.all(CARD_PAD), gap: SPACE_4 }) { mut v =>
+        v.row("model", ui.Box { w: .Fill, h: .Fixed { pt: CARD_FACE }, gap: SPACE_5, align: .Center }) { mut v =>
+            v.row("face", ui.Box { style: face, w: .Fixed { pt: CARD_FACE }, h: .Fixed { pt: CARD_FACE }, justify: .Center, align: .Center }) { mut v =>
+                mark_glyph(mut v, "mark", agent_symbol(agent), 20.0, 18.0, 2u8, t.body, t.body)
+            }
+            v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                let room = col - CARD_FACE - SPACE_5
+                v.text("name", prim.ellipsize(mut v, name, ui.Font.sized(TEXT_H2, SANS_MEDIUM), room), ink(mut v, TEXT_H2, SANS_MEDIUM, t.fg))
+                v.text("who", prim.ellipsize(mut v, who, ui.Font.sized(TEXT_SM, SANS_TABULAR), room), ink(mut v, TEXT_SM, SANS_TABULAR, t.muted))
+            }
+        }
+        let level = if all.len() > 1 { level_label(all[at]) } else { "Not adjustable" }
+        v.row("level", ui.Box { w: .Fill, h: .Fixed { pt: NOTICE_LINE }, align: .Center }) { mut v =>
+            v.text("label", "Reasoning", ink(mut v, TEXT_SM, SANS, t.muted))
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            v.text("value", level, ink(mut v, TEXT_SM, SANS_MEDIUM, if all.len() > 1 { t.fg } else { t.muted }))
+        }
+        if all.len() > 1 {
+            let n = all.len()
+            scale(mut v, "stops", "Reasoning", level, n, at, col, { r => Msg.ModelStop { ix: stop_at(r, n) } }, t)
+        }
+    }
+}
+
+/// The tiles' head: its padding, its agent's mark, and its height whatever it says.
+priv const CARD_PAD: f32 = SPACE_5
+priv const CARD_FACE: f32 = 40.0
+priv const MODEL_CARD_H: f32 = CARD_PAD * 2.0 + CARD_FACE + SPACE_4 * 2.0 + NOTICE_LINE + STOPS_H
 
 /// The model list's panel beside it: what the highlighted model is (its full name, the CLI that
 /// runs it and its maker, what it is for), its facts on one label column and one value column,
@@ -512,7 +585,7 @@ priv fn about_panel(mut v: ui.View<Msg>, m: ModelAbout, t: Theme) {
     v.col("body", ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, top: ABOUT_PAD, right: MENU_ROW_PAD, bottom: ABOUT_PAD } }) { mut v =>
         v.row("name", ui.Box { w: .Fill, h: .Fixed { pt: ABOUT_NAME_H }, align: .Center }) { mut v =>
             let name = prim.ellipsize(mut v, m.name, ui.Font.sized(TEXT_MD, SANS_MEDIUM), col)
-            v.text("text", name, label_ink(mut v, name, TEXT_MD, SANS_MEDIUM, t.fg))
+            v.text("text", name, ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg))
         }
         about_line(mut v, "who", 0, m.who, col, t.muted, t)
         let lines = two_lines(mut v, m.about, small, col)
@@ -547,7 +620,7 @@ priv fn about_line(mut v: ui.View<Msg>, key: str, i: u64, text: str, w: f32, ink
     v.row_at(key, i, ui.Box { w: .Fill, h: .Fixed { pt: ABOUT_LINE }, align: .Center }) { mut v =>
         if text.is_empty() { return }
         let cut = prim.ellipsize(mut v, text, ui.Font.sized(TEXT_SM, SANS), w)
-        v.text("text", cut, label_ink(mut v, cut, TEXT_SM, SANS, ink_of))
+        v.text("text", cut, ink(mut v, TEXT_SM, SANS, ink_of))
     }
 }
 
@@ -555,9 +628,9 @@ priv fn about_line(mut v: ui.View<Msg>, key: str, i: u64, text: str, w: f32, ink
 /// column (`w` wide, muted when "Unknown"), both on one line.
 priv fn fact_row(mut v: ui.View<Msg>, key: str, i: u64, f: Fact, w: f32, t: Theme) {
     v.row_at(key, i, ui.Box { w: .Fill, h: .Fixed { pt: ABOUT_LINE }, gap: ROW_GAP, align: .Center }) { mut v =>
-        v.text_box("label", f.label, .Fixed { pt: ABOUT_LABEL_W }, .Hug, label_ink(mut v, f.label, TEXT_SM, SANS, t.muted))
+        v.text_box("label", f.label, .Fixed { pt: ABOUT_LABEL_W }, .Hug, ink(mut v, TEXT_SM, SANS, t.muted))
         let value = prim.ellipsize(mut v, f.value, ui.Font.sized(TEXT_SM, SANS_TABULAR), w)
-        v.text("value", value, label_ink(mut v, value, TEXT_SM, SANS_TABULAR, if f.value == "Unknown" { t.muted } else { t.fg }))
+        v.text("value", value, ink(mut v, TEXT_SM, SANS_TABULAR, if f.value == "Unknown" { t.muted } else { t.fg }))
     }
 }
 
@@ -582,21 +655,26 @@ priv fn model_note(mut v: ui.View<Msg>, i: u64, text: str, w: f32, t: Theme) {
     let font = ui.Font.sized(TEXT_SM, SANS)
     v.row("note-$i", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v =>
         let cut = prim.ellipsize(mut v, text, font, w - MENU_ROW_PAD * 2.0)
-        v.text("text", cut, label_ink(mut v, cut, TEXT_SM, SANS, t.muted))
+        v.text("text", cut, ink(mut v, TEXT_SM, SANS, t.muted))
     }
 }
 
-/// The highlighted model's reasoning level under the model list's rows: Tab or the arrows step
+/// The highlighted model's reasoning level under the model list's rows, its room kept for one that has none: Tab or the arrows step
 /// it, and a click on the row or Enter picks the model at it.
-priv fn level_strip(mut v: ui.View<Msg>, a: App, r: ModelRow, t: Theme) {
-    let value = level_label(a.row_level(r))
+priv fn level_strip(mut v: ui.View<Msg>, a: App, lit: Option<ModelRow>, t: Theme) {
     separator(mut v, "rule", "", MODELS_W - (MENU_PAD + HAIRLINE) * 2.0, t)
+    let r = lit ?? ModelRow { kind: RowKind.Head, name: "" }
+    if r.levels.is_empty() {
+        model_note(mut v, 1, if r.kind == RowKind.Pick { "No reasoning levels" } else { " " }, MODELS_W - (MENU_PAD + HAIRLINE) * 2.0, t)
+        return
+    }
+    let value = level_label(a.row_level(r))
     v.row("level", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 4.0, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: 4.0 } }) { mut v =>
-        v.text("label", "Reasoning", label_ink(mut v, "Reasoning", TEXT_SM, SANS, t.muted))
+        v.text("label", "Reasoning", ink(mut v, TEXT_SM, SANS, t.muted))
         v.row("gap", ui.Box { w: .Fill }) { mut _v => }
         button(mut v, "less", "chevron.left", "Lower reasoning", .Ghost, .IconSm, .Some(Msg.ModelLevel { back: true }), t)
         // To the whole point, so the button before it stays on one.
-        v.text_box("value", value, .Fixed { pt: std.f32.ceil(v.measure_text(value, ui.Font.sized(TEXT_SM, SANS_MEDIUM))) }, .Hug, label_ink(mut v, value, TEXT_SM, SANS_MEDIUM, t.fg))
+        v.text_box("value", value, .Fixed { pt: std.f32.ceil(v.measure_text(value, ui.Font.sized(TEXT_SM, SANS_MEDIUM))) }, .Hug, ink(mut v, TEXT_SM, SANS_MEDIUM, t.fg))
         button(mut v, "more", "chevron.right", "Higher reasoning", .Ghost, .IconSm, .Some(Msg.ModelLevel { back: false }), t)
     }
 }
@@ -623,11 +701,6 @@ priv fn context_panel(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
     let parts = s.context_parts()
     // What is left of its CLI's limits on its machine, or why that is not known, wrapped to the column.
     let left = a.limit_lines(agent_of(s.series()), machine_of(s.cwd))
-    let left_lines: Vec<(str, i64)> = []
-    for (words, used) in left {
-        let laid = [l.text().trim_end() for l in lay(mut v, [Span { text: words.clone() }], Inks.plain_as(ui.StyleId.none(), TEXT_SM, SANS), col)]
-        for k in 0..laid.len() { left_lines.push((laid[k].clone(), if k + 1 == laid.len() { used } else { -1 })) }
-    }
     popover(mut v, a, p, s, "weights", At.Meter, CONTEXT_W, t) { mut v =>
         let side = ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD }
         v.col("head", ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD, bottom: PANEL_GAP } }) { mut v =>
@@ -640,7 +713,7 @@ priv fn context_panel(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
                 if m.window > 0 { v.text("size", meter_head(m), ink(mut v, TEXT_MD, SANS_TABULAR, tone)) }
             }
             // As wide as the words under it, a whole number of cells: its length is the percent.
-            if m.window > 0 { gauge(mut v, "gauge", col, FIELD_CELL * 4.0, part_of(m.context, m.window), tone) }
+            if m.window > 0 { gauge(mut v, "gauge", col, HEAD_GAUGE_H, part_of(m.context, m.window), tone, t.grain) }
             v.col("note", ui.Box { w: .Fill, pad: ui.Insets { top: if m.window > 0 { PANEL_GAP } else { 0.0 } } }) { mut v =>
                 for i in 0..lines.len() { v.row_at("line", i, ui.Box { w: .Fill }) { mut v => v.text_box("text", lines[i], .Hug, .Fixed { pt: NOTICE_LINE }, ink(mut v, TEXT_SM, SANS, t.muted)) } }
             }
@@ -649,7 +722,7 @@ priv fn context_panel(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
         faded_scroll(mut v, "rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Meter) - panel_fixed_h(lines.len(), m.window > 0, spent.len(), !bot) }, a.scrolls, inner, t) { mut v =>
             for i in 0..parts.len() {
                 let words = share_words(parts[i].tokens, m.context)
-                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: ROW_GAP, align: .Center, pad: side }) { mut v =>
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: H_SM }, gap: ROW_GAP, align: .Center, pad: side }) { mut v =>
                     v.describe(0u8, "${parts[i].label}, $words")
                     v.text("label", parts[i].label, ink(mut v, TEXT_MD, SANS, t.fg))
                     v.row("gap", ui.Box { w: .Fill }) { mut _v => }
@@ -657,24 +730,34 @@ priv fn context_panel(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
                 }
             }
             // What is left of its limits, under what fills it, in the scroll so a low window keeps
-            // the panel inside it: a line each window, a gauge of what is used under it.
+            // the panel inside it: each window as the parts are, a gauge of what is used under it.
             panel_rule(mut v, "left-rule", "Limits", col, t)
-            v.col("left", ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD, top: PANEL_GAP, bottom: PANEL_GAP } }) { mut v =>
-                v.describe(0u8, "Limits: ${std.text.join([l.0.clone() for l in left], ". ")}")
-                for i in 0..left_lines.len() {
-                    let (words, used) = left_lines[i].clone()
-                    v.row_at("line", i, ui.Box { w: .Fill }) { mut v => v.text_box("text", words, .Hug, .Fixed { pt: NOTICE_LINE }, ink(mut v, TEXT_SM, SANS_TABULAR, if used >= 0 { t.fg } else { t.muted })) }
-                    if used >= 0 {
-                        let tone = if used >= 100 { t.destructive } else if used >= NEAR { t.fg } else { t.muted }
-                        v.col_at("gauge", i, ui.Box { w: .Fill, pad: ui.Insets { top: SPACE_1, bottom: SPACE_2 } }) { mut v => gauge(mut v, "bar", col, FIELD_CELL * 2.0, std.f32.min(used.to_f64().to_f32() / 100.0, 1.0), tone) }
+            v.col("left", ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v =>
+                v.describe(0u8, "Limits: ${std.text.join([if l.name.is_empty() { l.words.clone() } else { "${l.name}, ${l.words}" } for l in left], ". ")}")
+                for i in 0..left.len() {
+                    let l = left[i].clone()
+                    if l.used < 0 {
+                        let laid = [x.text().trim_end() for x in lay(mut v, [Span { text: l.words.clone() }], Inks.plain_as(ui.StyleId.none(), TEXT_SM, SANS), col)]
+                        v.col_at("why", i, ui.Box { w: .Fill, pad: ui.Insets { bottom: PANEL_GAP } }) { mut v =>
+                            for k in 0..laid.len() { v.row_at("line", k, ui.Box { w: .Fill }) { mut v => v.text_box("text", laid[k], .Hug, .Fixed { pt: NOTICE_LINE }, ink(mut v, TEXT_SM, SANS, t.muted)) } }
+                        }
+                        continue
                     }
+                    let tone = if l.used >= 100 { t.destructive } else if l.used >= NEAR { t.fg } else { t.muted }
+                    v.row_at("line", i, ui.Box { w: .Fill, h: .Fixed { pt: H_SM }, gap: ROW_GAP, align: .Center }) { mut v =>
+                        let words_w = v.measure_text(l.words, ui.Font.sized(TEXT_SM, SANS_TABULAR))
+                        v.text("name", prim.ellipsize(mut v, l.name, ui.Font.sized(TEXT_MD, SANS), col - words_w - ROW_GAP * 2.0), ink(mut v, TEXT_MD, SANS, t.fg))
+                        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                        v.text("words", l.words, ink(mut v, TEXT_SM, SANS_TABULAR, tone))
+                    }
+                    v.col_at("gauge", i, ui.Box { w: .Fill, pad: ui.Insets { top: SPACE_1, bottom: PANEL_GAP } }) { mut v => gauge(mut v, "bar", col, FIELD_CELL * 2.0, std.f32.min(l.used.to_f64().to_f32() / 100.0, 1.0), tone, t.grain) }
                 }
             }
         }
         // What it cost, once a turn has ended: money and time, then the tokens in all.
         if !spent.is_empty() {
             panel_rule(mut v, "spent-rule", "So far", col, t)
-            v.col("spent", ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD, top: PANEL_GAP, bottom: PANEL_GAP } }) { mut v =>
+            v.col("spent", ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD, bottom: PANEL_GAP } }) { mut v =>
                 v.describe(0u8, "So far: ${std.text.join(spent, ". ")}")
                 let font = ui.Font.sized(TEXT_SM, SANS_TABULAR)
                 for i in 0..spent.len() {
@@ -695,17 +778,21 @@ priv const PANEL_GAP: f32 = SPACE_3
 
 /// A rule between the meter panel's blocks, on the text's column, led by the block's name.
 priv fn panel_rule(mut v: ui.View<Msg>, key: str, label: str, col: f32, t: Theme) {
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: PANEL_RULE_H }, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v => separator(mut v, "rule", label, col, t) }
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: PANEL_RULE_H }, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD, top: SPACE_3 } }) { mut v => separator(mut v, "rule", label, col, t) }
 }
 
-/// Odd, so a rule centred in it (and in its label's line) lands on a whole point.
-priv const PANEL_RULE_H: f32 = 21.0
+/// Odd under its top padding, so a rule centred there (and in its label's line) lands on a whole
+/// point, nearer the block it names than the one before.
+priv const PANEL_RULE_H: f32 = 23.0 + SPACE_3
+
+/// The panel's one large gauge, of the context.
+priv const HEAD_GAUGE_H: f32 = FIELD_CELL * 3.0
 
 /// What the meter panel's rows of parts leave of its room: the head with its gauge and `note`
 /// lines, the rules, `spent` lines and the action.
 priv fn panel_fixed_h(note: u64, gauge: bool, spent: u64, act: bool) -> f32 {
-    let head = ROW_H + (if gauge { FIELD_CELL * 4.0 + PANEL_GAP } else { 0.0 }) + note.to_f64().to_f32() * NOTICE_LINE + PANEL_GAP
-    let cost = if spent == 0 { 0.0 } else { PANEL_RULE_H + spent.to_f64().to_f32() * NOTICE_LINE + PANEL_GAP * 2.0 }
+    let head = ROW_H + (if gauge { HEAD_GAUGE_H + PANEL_GAP } else { 0.0 }) + note.to_f64().to_f32() * NOTICE_LINE + PANEL_GAP
+    let cost = if spent == 0 { 0.0 } else { PANEL_RULE_H + spent.to_f64().to_f32() * NOTICE_LINE + PANEL_GAP }
     let last = if act { PANEL_RULE_H + MENU_PAD + ROW_TALL_H } else { 0.0 }
     head + cost + PANEL_RULE_H + last + MENU_PAD * 2.0 + HAIRLINE * 2.0
 }
@@ -760,7 +847,7 @@ pub fn meter_parts(line: str) -> (str, str) {
     (line[0..at].clone(), line[at..line.len()].clone())
 }
 
-pub const MODELS_W: f32 = 280.0
+pub const MODELS_W: f32 = 320.0
 
 /// The breakdown's width.
 pub const CONTEXT_W: f32 = 340.0

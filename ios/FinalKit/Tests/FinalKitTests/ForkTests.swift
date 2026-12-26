@@ -16,55 +16,41 @@ private func forked() -> Chat {
     return c
 }
 
-@Test func aForksHandOverNamesItsOriginItsTranscriptAndThePoint() {
+@Test func aForkIsACopyWithoutTheMessagesAfterItsPoint() {
     let c = forked()
-    #expect(firstWords("The login fails because the session cookie expires before the redirect lands", 60) == "The login fails because the session cookie expires before")
-    #expect(firstWords("fix the login, it fails on **every** second try", 60) == "fix the login, it fails on every second try")
-    #expect(firstWords("abcdefghij", 4) == "abcd")
-    let h = c.forkHandoff(at: 1, pathThere: c.cwd)
-    #expect(h.hasPrefix("Continue from our previous chat, \"Fix the login\", as it stood after the reply that begins \"The login fails because the session cookie expires before\"."))
-    #expect(h.contains("~/.final/chats/-r-proj-worktrees-fix/c1.md: read it up to there, leave out what came after, then go on from that point."))
-    let e = c.editHandoff(at: 2, pathThere: c.cwd)
-    #expect(e.contains("just before my message that begins \"now add a test\"") && e.hasSuffix("go on from that point.\n\nnow add a test"))
-}
-
-@Test func aForkFromTheEndKeepsItsContextWhereItsAgentForksASession() {
-    let c = forked()
-    #expect(c.lastReply == 3)
-    let end = c.fork(at: nil, pathThere: c.cwd)
-    #expect(end?.0 == Origin(id: "c1", title: "Fix the login", kind: "session") && end?.1 == "")
-    #expect(end?.0.words == "Forked from Fix the login · keeps its context")
-    // From an earlier reply, from a folder that is gone, or on Grok: its transcript, named in the draft.
-    #expect(c.fork(at: 1, pathThere: c.cwd)?.0.kind == "transcript" && c.fork(at: 1, pathThere: c.cwd)?.1 == c.forkHandoff(at: 1, pathThere: c.cwd))
-    #expect(c.fork(at: nil, pathThere: c.cwd, gone: true)?.0.kind == "transcript")
-    var g = forked()
-    g.pick = "grok:grok-4.7"
-    #expect(g.fork(at: nil, pathThere: g.cwd)?.1 == g.forkHandoff(at: 3, pathThere: g.cwd))
-    var y = forked()
-    y.pick = "agy:gemini-helium"
-    #expect(y.fork(at: nil, pathThere: y.cwd)?.0.kind == "session")
+    #expect(c.lastReply == 3 && c.fork() == 0 && c.fork(at: 1) == 1)
     // Not from a message, and Edit in New Chat not from a reply.
-    #expect(c.fork(at: 0, pathThere: c.cwd) == nil && c.editFork(at: 1, pathThere: c.cwd) == nil)
-    #expect(c.editFork(at: 2, pathThere: c.cwd)?.1 == c.editHandoff(at: 2, pathThere: c.cwd))
+    #expect(c.fork(at: 0) == nil && c.editFork(at: 1) == nil)
+    let e = c.editFork(at: 2)
+    #expect(e?.after == 1 && e?.text == "now add a test")
+    // Before the first message there is nothing to copy, but when earlier turns are not held here.
+    let first = c.editFork(at: 0)
+    #expect(first != nil && first?.after == nil)
+    var p = forked()
+    p.earlier = 4
+    #expect(p.editFork(at: 0)?.after == 2)
     // While a turn runs, its own reply is no point to fork from; the earlier ones are.
     var r = forked()
     r.items += [Item(kind: .user, text: "and the docs"), Item(kind: .assistant, text: "Writing them now.")]
     r.busy = true
-    #expect(!r.forksAt(5) && r.forksAt(3) && r.lastReply == 3)
-    #expect(r.fork(at: nil, pathThere: r.cwd)?.0.kind == "transcript")
+    #expect(!r.forksAt(5) && r.lastReply == 3 && r.fork() == 1)
 }
 
-@MainActor @Test func aForkSaysWhereItCameFromBeforeItsFirstMessage() {
+@MainActor @Test func aForkOpensAtOnceAndItsServerMakesIt() {
     let p = Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/r/proj")
-    p.send("f1", cwd: "/r/proj.worktrees/fix", text: "and the docs", pick: "opus", origin: Origin(id: "c1", title: "Fix the login", kind: "session"))
-    #expect(p.outbox.contains(records("origin\tf1\t/r/proj.worktrees/fix", ["c1", "Fix the login", "session"]) + "\n"))
-    let pick = p.outbox.firstIndex { $0.hasPrefix("pick\t") }, origin = p.outbox.firstIndex { $0.hasPrefix("origin\t") }, send = p.outbox.firstIndex { $0.hasPrefix("send\t") }
-    #expect(pick! < origin! && origin! < send!)
-    #expect(p.chat("f1")?.title == "Fork of Fix the login")
-    // Said once: the next message says nothing of it.
-    p.outbox.removeAll()
-    p.send("f1", text: "more", origin: Origin(id: "c1", title: "Fix the login", kind: "session"))
-    #expect(!p.outbox.contains { $0.hasPrefix("origin\t") })
+    p.chats.append(forked())
+    let new = p.fork("c1", after: 1, place: "/r/proj.worktrees/fix")!
+    #expect(p.outbox.contains(records("fork\t\(new)\t/r/proj.worktrees/fix", ["c1", "1"]) + "\n"))
+    #expect(p.chat(new)?.title == "Fork of Fix the login" && p.chat(new)?.whole == false && p.chat(new)?.pick == "opus")
+}
+
+@Test func aCopyBeginsItsOwnSession() {
+    var c = forked()
+    c.session = "s1"
+    c.meter.turns = 2
+    c.meter.context = 900
+    c.apply(record: records("origin", ["c0", "Fix", "session"]))
+    #expect(c.session.isEmpty && c.title == "Fork of Fix" && c.meter.turns == 0 && c.meter.context == 900)
 }
 
 @Test func theOriginRecordIsReadAsTheMacReadsIt() {

@@ -501,6 +501,15 @@ public struct Chat: Equatable, Sendable, Identifiable {
             origin = first
             originTitle = parts.count > 1 ? parts[1] : ""
             originKind = parts.count > 2 ? parts[2] : "transcript"
+            // A copy begins an agent session of its own, and what the origin used is not its use.
+            if !items.isEmpty {
+                session = ""
+                name = ""
+                var m = Meter()
+                m.context = originKind == "session" ? meter.context : 0
+                m.window = meter.window
+                meter = m
+            }
         case "missed": push(Item(kind: .notice, text: "Missed: " + first))
         // What an agent did to a chat it started, or was done to this one by it (server/kids.blood's
         // `noted`): what, the chat it is about, the words.

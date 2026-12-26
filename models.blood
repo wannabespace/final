@@ -135,7 +135,7 @@ pub fn App.fit_picks(mut s: App) {
 /// line that says why an agent lists no models, what answers it (Retry, a sign-in in Terminal),
 /// and a bot's move to another agent: what it does, then doing it or not.
 @derive(Copy, Eq, Show)
-pub enum RowKind { Head, Pick, Older, Agents, Note, Install, Retry, SignIn, Key, Ask, Sure, Back }
+pub enum RowKind { Head, Pick, All, Older, Agents, Note, Install, Retry, SignIn, Key, Ask, Sure, Back }
 
 /// Whether the keyboard can stop on a row of kind `k`: not on a label nor on words.
 pub fn RowKind.takes(k: RowKind) -> bool { !(k is RowKind.Head | RowKind.Note | RowKind.Ask) }
@@ -198,6 +198,7 @@ pub fn App.model_rows(s: App) -> Vec<ModelRow> {
     }
     // What a model of another agent than the started chat's does.
     let elsewhere = if bot { "Start fresh" } else { "New chat" }
+    if s.tiles_on() { return s.tile_rows() }
     let find = std.text.lower(s.model_find.trim())
     if !find.is_empty() {
         for m in s.catalog() {
@@ -266,6 +267,115 @@ pub fn App.model_rows(s: App) -> Vec<ModelRow> {
     let n = s.behind()
     rows.push(ModelRow { kind: .Agents, name: "CLIs…", symbol: "arrow.up.circle", about: if n == 0 { "" } else if n == 1 { "1 behind" } else { "$n behind" } })
     rows
+}
+
+/// Whether the model list shows the chat's model and the newest ones as tiles.
+pub fn App.tiles_on(s: App) -> bool { s.model_tiled && !s.model_all && s.moving.is_empty() && s.model_find.trim().is_empty() && s.catalog().any(|m| !m.older) }
+
+/// The tiles' rows: each agent's newest models under its label, whose words at its end say what is
+/// left of its limits, or why it cannot run or what picking there does; then every model.
+priv fn App.tile_rows(s: App) -> Vec<ModelRow> {
+    let chat = s.chats[s.current].clone()
+    let only = s.chat_agent(s.current)
+    let (series, _) = split_level(chat.pick)
+    let m = machine_of(chat.cwd)
+    // A chat on its agent's default, which no tile is, is on the one that turned out to be.
+    let runs = s.runs_series()
+    let rows: Vec<ModelRow> = []
+    for a in AGENTS {
+        let mine = s.catalog().filter(|x| agent_of(x.series) == a && !x.older)
+        if mine.is_empty() { continue }
+        let far = if only is .Some(b) { a != b } else { false }
+        let live = !(far && !chat.bot.is_empty() && chat.busy)
+        let said = if s.cannot_run(a, m) { "Signed out" } else if !live { "After this turn" } else if far { if chat.bot.is_empty() { "New chat" } else { "Start fresh" } } else { s.head_left(a, m) }
+        rows.push(ModelRow { kind: .Head, name: a.title(), symbol: agent_symbol(a), about: said })
+        for x in mine {
+            let ran = x.series.is_empty() && series.is_empty() && !chat.model.is_empty()
+            rows.push(ModelRow { kind: .Pick, name: x.name.clone(), about: if ran { model_label(chat.model) } else { x.about.clone() }, pick: x.series.clone(), levels: x.levels.clone(), checked: x.series == runs, agent: a, other: far, live })
+        }
+    }
+    rows.push(ModelRow { kind: .All, name: "All ${s.catalog().len()} models" })
+    rows
+}
+
+/// A model's name as its tile says it: the name, and its version under it ("Opus", "5.6"), the
+/// family left out where another word names it ("GPT-6.3 Astra": "Astra", "6.3").
+pub fn tile_words(name: str) -> (str, str) {
+    let words = name.replace("-", " ").split(" ").filter(|w| !w.is_empty())
+    let at = words.find_index(|w| w[0..1] >= "0" && w[0..1] <= "9") ?? return (name.clone(), "")
+    let version = words[at].clone()
+    let rest: Vec<str> = []
+    for k in 0..words.len() { if k != at { rest.push(words[k].clone()) } }
+    if rest.len() > 1 && rest[0] is "GPT" | "Gemini" | "Claude" | "Grok" { rest = rest.slice(1, rest.len()) }
+    if rest.is_empty() { return (name.clone(), "") }
+    (std.text.join(rest, " "), version)
+}
+
+/// The tiles as they lie: the rows' indices line by line, `TILES_ACROSS` at most on each, then
+/// every model's button on a line of its own.
+pub fn tile_lines(rows: Vec<ModelRow>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let fresh = true
+    for i in 0..rows.len() {
+        if rows[i].kind == RowKind.Head { fresh = true; continue }
+        if fresh || rows[i].kind == RowKind.All || out[out.len() - 1].len() == TILES_ACROSS { out.push([]) }
+        fresh = false
+        let last = out.len() - 1
+        out[last].push(i)
+    }
+    out
+}
+
+/// Moves the tiles' highlight: along (`across`) to the one before or after, else to the line
+/// above or below, as near the same column as it has; round at the ends.
+pub fn App.step_tiles(mut s: App, back: bool, across: bool) {
+    let lines = tile_lines(s.model_rows())
+    if lines.is_empty() { return }
+    s.level_set = false
+    if across {
+        let all: Vec<u64> = []
+        for l in lines { for i in l { all.push(i) } }
+        s.model_ix = all[prim.round_step(all.find_index(|i| i == s.model_ix) ?? 0, all.len(), back)]
+        return
+    }
+    let y = lines.find_index(|l| l.contains(s.model_ix)) ?? 0
+    let x = lines[y].find_index(|i| i == s.model_ix) ?? 0
+    let to = lines[prim.round_step(y, lines.len(), back)].clone()
+    s.model_ix = to[std.num.min(x, to.len() - 1)]
+}
+
+/// From the tiles to every model, or back, the highlight on the chat's own.
+pub fn App.toggle_all_models(mut s: App) {
+    s.model_all = !s.model_all
+    s.model_find = ""
+    s.level_set = false
+    s.light_model()
+}
+
+/// The series the chat in view runs: its pick's, else, where its CLI lists no default of its own,
+/// that of the model its default turned out to be ("" while that is not known).
+priv fn App.runs_series(s: App) -> str {
+    let chat = s.chats[s.current]
+    let (series, _) = split_level(chat.pick)
+    if !series.is_empty() || s.catalog().any(|m| m.series.is_empty()) { return series }
+    s.catalog().find(|m| m.name == model_label(chat.model)).map({ move m => m.series.clone() }) ?? ""
+}
+
+/// The reasoning levels of the chat's model, its default ("") first; none when it has none.
+pub fn App.chat_levels(s: App) -> (Vec<str>, u64) {
+    let (_, level) = split_level(s.chats[s.current].pick)
+    let series = s.runs_series()
+    let all: Vec<str> = [""]
+    for m in s.catalog() { if m.series == series { all.append_cloned(m.levels) } }
+    (all, all.find_index(|l| l == level) ?? 0)
+}
+
+/// The chat's model at its `ix`-th level (`chat_levels`), picked in place.
+pub fn App.level_to(mut s: App, ix: u64) {
+    let (all, at) = s.chat_levels()
+    if ix >= all.len() || ix == at { return }
+    let series = s.runs_series()
+    s.pick_model(if all[ix].is_empty() { series } else { "$series@${all[ix]}" })
 }
 
 /// What a search of the model list finds model `m` of CLI `a` by besides its name: its full
@@ -462,7 +572,8 @@ pub fn App.row_level(s: App, r: ModelRow) -> str {
     let (series, level) = split_level(r.pick)
     if !level.is_empty() { return level }
     let (chat, chat_level) = split_level(s.chats[s.current].pick)
-    if chat == series { chat_level } else { "" }
+    // A tile keeps the chat's level where its model has it.
+    if chat == series || (s.tiles_on() && r.levels.contains(chat_level)) { chat_level } else { "" }
 }
 
 /// Opens or closes the model list, its highlight on the chat's model. Opened, the agents of the
@@ -474,9 +585,9 @@ pub fn App.toggle_models(mut s: App) {
     s.model_find = ""
     s.level_set = false
     s.moving = ""
-    let rows = s.model_rows()
-    s.model_ix = rows.find_index(|r| r.checked && r.kind == RowKind.Pick) ?? 0
-    if rows.len() > s.model_ix && !rows[s.model_ix].kind.takes() { s.step_models(false) }
+    s.model_tiled = false
+    s.model_all = false
+    s.light_model()
     // What is left is read again as the list opens, as often as each CLI allows (`ask_probes`); a
     // server of an older build that does not know the word ignores it.
     if s.picking { s.outbox.push("limits\n") }
@@ -485,6 +596,13 @@ pub fn App.toggle_models(mut s: App) {
         s.models_asked = s.now
         s.outbox.push("models\t${s.chats[s.current].id}\n")
     }
+}
+
+/// The highlight on the chat's model.
+pub fn App.light_model(mut s: App) {
+    let rows = s.model_rows()
+    s.model_ix = rows.find_index(|r| r.checked && r.kind == RowKind.Pick) ?? (if s.tiles_on() { 1 } else { 0 })
+    if rows.len() > s.model_ix && !rows[s.model_ix].kind.takes() { s.step_models(false) }
 }
 
 /// How often opening the model list asks the agents that list none again, in nanoseconds.
@@ -496,10 +614,12 @@ pub fn App.find_model(mut s: App, text: str) {
     s.model_find = text.clone()
     s.model_ix = 0
     s.level_set = false
+    if s.tiles_on() { s.light_model() }
 }
 
 /// Moves the model list's highlight to the row above or below, past group labels.
 pub fn App.step_models(mut s: App, up: bool) {
+    if s.tiles_on() { s.step_tiles(up, false); return }
     let rows = s.model_rows()
     let n = rows.len()
     if n == 0 { return }
@@ -514,6 +634,12 @@ pub fn App.step_models(mut s: App, up: bool) {
 
 /// Tab over the model list: the highlighted model's next reasoning level (back with Shift).
 pub fn App.step_level(mut s: App, back: bool) {
+    // Over the tiles, the chat's own model's, which the scale shows.
+    if s.tiles_on() {
+        let (all, at) = s.chat_levels()
+        s.level_to(prim.round_step(at, all.len(), back))
+        return
+    }
     let rows = s.model_rows()
     if s.model_ix >= rows.len() || rows[s.model_ix].levels.is_empty() { return }
     let r = rows[s.model_ix].clone()
@@ -615,6 +741,7 @@ pub fn App.take_model(mut s: App, ix: u64, level: Option<str>) {
         s.picking = false
         return
     }
+    if r.kind == RowKind.All { s.toggle_all_models(); return }
     if r.kind == RowKind.Older {
         s.older = if s.older == r.agent.title() { "" } else { r.agent.title() }
         s.model_ix = ix

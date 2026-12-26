@@ -241,18 +241,19 @@ struct ChatView: View {
         model.path.append(.chat(project.address, new))
     }
 
-    /// Fork From Here, Fork Chat and Edit in New Chat (`App.fork`, `App.edit_fork`): a new chat in
-    /// this one's place and on its model, its draft the hand-over (none for a session fork), kept
-    /// with where it came from, which it says as it is sent.
-    private func fork(_ made: (Origin, String)?) {
-        guard let (origin, text) = made, let c = chat else { return }
+    /// Fork From Here, Fork Chat and Edit in New Chat (`App.fork`, `App.edit_fork`): a copy of this
+    /// chat without its last `after` messages opens at once, in its place and on its model, `text` its
+    /// draft; with nothing to copy (nil), a new chat.
+    private func fork(_ after: Int?, _ text: String) {
+        guard let c = chat else { return }
+        let place = gone ? c.home : c.cwd
+        guard let new = after == nil ? project.newID() : project.fork(id, after: after!, place: place) else { return }
         sheet = nil
-        let new = project.newID(), to = project.address + "#" + new
+        let to = project.address + "#" + new
         Kept.setDraft(to, Kept.Draft(text: text))
-        Kept.setOrigin(to, origin)
         let pick = c.pick.isEmpty ? c.model : c.pick
         if !pick.isEmpty { model.picks[to] = pick }
-        model.places[to] = gone ? c.home : c.cwd
+        model.places[to] = place
         model.path.removeLast()
         model.path.append(.chat(project.address, new))
     }
@@ -309,9 +310,9 @@ struct ChatView: View {
         case let .select(text): sheet = .select(text)
         case .type: typing += 1
         case let .fork(item):
-            if let c = chat, let at = c.index(of: item) { fork(c.fork(at: at, pathThere: c.cwd, gone: gone)) }
+            if let c = chat, let at = c.index(of: item) { if let after = c.fork(at: at) { fork(after, "") } }
         case let .edit(item):
-            if let c = chat, let at = c.index(of: item) { fork(c.editFork(at: at, pathThere: c.cwd)) }
+            if let c = chat, let at = c.index(of: item) { if let made = c.editFork(at: at) { fork(made.after, made.text) } }
         }
     }
 
@@ -321,7 +322,7 @@ struct ChatView: View {
         switch r.name {
         case "new", "agent": open(r.name)
         case "continue": carry(c.handoff(pathThere: c.cwd), in: gone ? c.home : nil)
-        case "fork": fork(c.fork(at: nil, pathThere: c.cwd, gone: gone))
+        case "fork": if let after = c.fork() { fork(after, "") }
         case "rename": rename = c.title; renaming = true
         default: break
         }
@@ -337,7 +338,7 @@ struct ChatView: View {
     /// The title strip: a bot leads with its avatar and says its state; a chat a bot started
     /// names its bot under its title, a tap on which goes back to it.
     @ViewBuilder private func header(_ c: Chat?) -> some View {
-        let title = c?.blank == false || c?.isBot == true ? c!.title : c == nil && !project.ready && !project.isNew(id) ? "" : Kept.origin(project.address + "#" + id).map { fitTitle("Fork of " + $0.title) } ?? "New Chat"
+        let title = c?.blank == false || c?.isBot == true ? c!.title : c == nil && !project.ready && !project.isNew(id) ? "" : "New Chat"
         VStack(spacing: 1) {
             HStack(spacing: 6) {
                 if let c, c.isBot { Avatar(seed: c.seed, side: 16) }
@@ -555,7 +556,6 @@ struct EmptyChat: View {
                     Sunrise(rise: rise).frame(width: 260, height: 92)
                     Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
                     Text(project.name).font(Face.line).foregroundStyle(Ink.muted).padding(.top, -10)
-                    if let o = Kept.origin(project.address + "#" + id) { Text(o.words).font(Face.secondary).foregroundStyle(Ink.muted).multilineTextAlignment(.center) }
                 }
                 Composer(project: project, id: id, sheet: $sheet, centered: true, command: command)
                     .matchedGeometryEffect(id: "composer", in: space)

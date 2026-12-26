@@ -69,8 +69,3 @@ fun parseKeys(rest: String): Map<String, String> {
     return out
 }
 
-/** Who makes the keys it takes (Agent.maker in server/secret.blood). */
-val Agent.maker: String get() = when (this) { Agent.Claude -> "Anthropic"; Agent.Codex -> "OpenAI"; Agent.Antigravity -> "Google"; Agent.Grok -> "xAI" }
-
-/** Its command, as a "keys" record names it. */
-val Agent.command: String get() = when (this) { Agent.Claude -> "claude"; Agent.Codex -> "codex"; Agent.Antigravity -> "agy"; Agent.Grok -> "grok" }

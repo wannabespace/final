@@ -635,9 +635,8 @@ public final class Project: Identifiable {
     public var offline: ((_ id: String, _ text: String) -> Void)?
 
     /// Sends `text` (and the images at `images`) in chat `id`, made in `cwd` when new. While a
-    /// turn runs it goes at once too: the agent takes it in at its next step. A fork says where it
-    /// came from (`origin`) before its first message, as the Mac's does.
-    public func send(_ id: String, cwd: String? = nil, text: String, images: [String] = [], pick: String = "", origin: Origin? = nil) {
+    /// turn runs it goes at once too: the agent takes it in at its next step.
+    public func send(_ id: String, cwd: String? = nil, text: String, images: [String] = [], pick: String = "") {
         guard !text.isEmpty || !images.isEmpty else { return }
         defer { offline?(id, text) }
         let place = cwd ?? chat(id)?.cwd ?? path
@@ -658,12 +657,6 @@ public final class Project: Identifiable {
                 chats[i].pick = pick
                 outbox.append(records("pick\t\(id)\t\(place)", [pick]) + "\n")
             }
-            if let origin, !chats[i].isBot {
-                chats[i].origin = origin.id
-                chats[i].originTitle = origin.title
-                chats[i].originKind = origin.kind
-                outbox.append(records("origin\t\(id)\t\(place)", [origin.id, origin.title, origin.kind]) + "\n")
-            }
         }
         if let c = chat(id) { sent(c, images: images.count) }
         outbox.append(records("send\t\(id)\t\(place)", [text] + images) + "\n")
@@ -673,6 +666,26 @@ public final class Project: Identifiable {
             if chats[i].since == nil { chats[i].since = Date() }
         }
         flush()
+    }
+
+    /// Asks the server for a copy of chat `id` without its last `after` messages, in `place`, and
+    /// returns its id: its transcript comes in as it opens (`App.fork_with`).
+    public func fork(_ id: String, after: Int, place: String) -> String? {
+        guard let old = chat(id) else { return nil }
+        let new = newID()
+        var c = Chat(id: new, cwd: place)
+        c.machine = machine.id
+        c.pick = old.pick
+        c.origin = old.id
+        c.originTitle = old.title
+        c.whole = false
+        c.size = 1
+        c.asked = true
+        c.active = Date()
+        chats.append(c)
+        outbox.append(records("fork\t\(new)\t\(place)", [old.id, "\(after)"]) + "\n")
+        flush()
+        return new
     }
 
     public func interrupt(_ id: String) {

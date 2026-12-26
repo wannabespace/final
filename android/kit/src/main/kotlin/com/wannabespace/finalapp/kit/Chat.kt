@@ -422,6 +422,12 @@ data class Chat(
                 origin = first
                 originTitle = parts.getOrElse(1) { "" }
                 originKind = parts.getOrElse(2) { "transcript" }
+                // A copy begins an agent session of its own, and what the origin used is not its use.
+                if (items.isNotEmpty()) {
+                    session = ""
+                    name = ""
+                    meter = Meter(context = if (originKind == "session") meter.context else 0, window = meter.window)
+                }
             }
             "place" -> cwd = first
             "archive" -> {

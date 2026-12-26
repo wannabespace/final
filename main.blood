@@ -53,6 +53,7 @@ priv fn sync_group<Msg>(mut scene: ui.Scene<Msg>, mut a: App, now: i64, g: u64, 
     // The turn going on eases its rows open and shut, kept on the end (view/grow.blood).
     if chat == a.chats[a.current].id && a.keep_grown(scene, id, now) { changed = true }
     if chat == a.chats[a.current].id && a.follow_section(mut scene, id, now) { changed = true }
+    if chat == a.chats[a.current].id { a.keep_floor(scene, id, chat) }
     // A chat just opened on its end, or one followed whose log just came or grew: the frame
     // that lays it out shows it on its end (`pin_end`). That frame is drawn anew, so laid out.
     // So does one followed that the last frame left short of its end (a resize rewrapping it):
@@ -128,7 +129,8 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         // A highlight Up or Down moved scrolls its list to it.
         if a.reveal {
             let (list, ix) = if a.picking { (list_id(a, "models").child("rows").child("list"), first_take(a.model_rows(), a.model_ix)) } else if a.agents.open { (list_id(a, "agents").child("rows").child("list"), agents_lit_line(a)) } else if a.tidy.open { (tidy_panel_id().child("rows").child("list"), a.menu_ix) } else if a.settings.open { (settings_panel_id().child("rows").child("list"), a.menu_ix) } else if a.placing { (list_id(a, "places").child("rows").child("list"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id(a, "commands").child("rows").child("list"), a.mention_ix) } else { (projects_id(a).child("rows").child("list"), a.menu_ix) }
-            a.reveal = keep_lit(mut lw.session.scene, list, ix)
+            // A tile is on a line of its own list: shown by its own box.
+            a.reveal = keep_lit(mut lw.session.scene, list, ix, if a.picking && a.tiles_on() { model_row_id(a, a.model_rows(), a.model_ix) } else { list.index(ix) })
             if a.reveal { changed = true }
         }
         // The arrangement is placed by its box and height in this frame (`arrange_place`).
@@ -364,9 +366,8 @@ priv fn first_take(rows: Vec<ModelRow>, ix: u64) -> u64 {
 /// takes nothing, and the pointer leaving the rows leaves the highlight where it was.
 priv fn point_model(mut a: App, bits: u64) -> bool {
     let rows = a.model_rows()
-    let list = list_id(a, "models").child("rows").child("list")
     for i in 0..rows.len() {
-        if list.index(i).bits != bits || !rows[i].kind.takes() || i == a.model_ix { continue }
+        if model_row_id(a, rows, i).bits != bits || !rows[i].kind.takes() || i == a.model_ix { continue }
         a.model_ix = i
         a.level_set = false
         return true
@@ -374,16 +375,16 @@ priv fn point_model(mut a: App, bits: u64) -> bool {
     false
 }
 
-priv fn keep_lit(mut scene: ui.Scene<Msg>, id: ui.Id, ix: u64) -> bool {
+priv fn keep_lit(mut scene: ui.Scene<Msg>, id: ui.Id, ix: u64, own: ui.Id) -> bool {
     let .Some(view) = scene.rect_of(id) else { return false }
     let .Some(range) = scene.scroll_range_for(id.bits) else { return false }
     // A row far off may not be laid out yet: it is reckoned from the nearest one that is.
-    let row: Option<ui.Rect> = .None
+    let row: Option<ui.Rect> = scene.rect_of(own)
     for k in 0..40u64 {
+        if row is .Some(_) { break }
         let off = k.to_f64().to_f32() * ROW_H
         if scene.rect_of(id.index(ix + k)) is .Some(r) { row = .Some(ui.Rect { y: r.y - off, ..r }) }
         else if k <= ix && scene.rect_of(id.index(ix - k)) is .Some(r) { row = .Some(ui.Rect { y: r.y + off, ..r }) }
-        if row is .Some(_) { break }
     }
     let .Some(r) = row else { return false }
     // The first rows bring the list's top, its first group's label with them.
@@ -637,6 +638,31 @@ priv fn keep_caret(mut scene: ui.Scene<Msg>, mut a: App, typing: bool) -> bool {
     if dy == 0.0 { return false }
     let _ = scene.eph.scroll_by(lines_id(a), dy, most, scene.now_ns)
     true
+}
+
+/// A selection dragged past the transcript's top or foot scrolls it on, faster the further out the
+/// pointer is, selecting as it goes, as a browser does.
+priv fn drag_scroll(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64) {
+    let dt = std.num.min(now - a.edge_at, 50000000).to_f64().to_f32() / 1000000000.0
+    a.edge_at = now
+    if !a.sel.dragging { return }
+    let .Some(ix) = r.find_slot(Win.Main) else { return }
+    let went = false
+    if move r.take_slot(ix) is .Some(lw) {
+        if lw.session.scene.rect_of(transcript_id(a.tiles.focus, a.chats[a.current].id)) is .Some(view) {
+            let (x, y) = (lw.session.scene.eph.pointer_x, lw.session.scene.eph.pointer_y)
+            let to = prim.edge_step(a.transcript, y - view.y, dt)
+            if to != a.transcript.y {
+                a.transcript.to = .Some(to)
+                a.sel.x = x
+                a.sel.y = std.f32.min(std.f32.max(y, view.y + 1.0), view.y + view.h - 1.0)
+                a.sel.finding = true
+                went = true
+            }
+        }
+        r.restore_slot(ix, move lw)
+    }
+    if went { r.invalidate(Win.Main) }
 }
 
 /// Selects in the one-line field that has the keyboard as the pointer asks (`prim.FieldPress`).
@@ -1275,6 +1301,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
         clear_elsewhere(mut r, mut a)
         press_field(mut r, mut a, a.holding || Menu.mouse_held() == 1)
+        drag_scroll(mut r, mut a, now)
         if a.link_due {
             a.link_due = false
             let (px, py) = pointer_of(mut r)
@@ -1285,6 +1312,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if a.margin is .Some(_) { margin_press(mut r, mut a) }
         // A chat opened that waits for its log: the loop goes on, to open it once it is in or
         // has waited too long (ahead.blood).
+        a.come_due()
         if a.coming is .Some(_) { r.invalidate(Win.Main) }
         let click = Menu.context_take()
         if click >= 0 { context_menu(mut r, mut a, (click >> 32).to_f64().to_f32(), (click & 4294967295).to_f64().to_f32()) }

@@ -32,7 +32,7 @@ class PicturesTests {
 
     @Test fun thePictureScriptIsTheMacs() {
         // The same text as PICTURE_SCRIPT in pictures.blood, read from the Blood source.
-        val s = blood(File("../../pictures.blood").readLines().first { it.startsWith("pub const PICTURE_SCRIPT: str = ") }.substringAfter(" = \"").dropLast(1))
+        val s = blood(File("../../shown.blood").readLines().first { it.startsWith("pub const PICTURE_SCRIPT: str = ") }.substringAfter(" = \"").dropLast(1))
         expect(s == Script.picture)
     }
 
