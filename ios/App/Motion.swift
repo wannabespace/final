@@ -1,6 +1,6 @@
 import SwiftUI
 
-// The motion system (motion.blood, and view/motion.blood near `appear`): two springs without bounce for what opens and
+// The motion system (kit/motion.blood, and view/motion.blood near `appear`): two springs without bounce for what opens and
 // what makes room, and stepped beats for frequent acts, struck only for what the person sees.
 
 enum Motion {
@@ -8,7 +8,7 @@ enum Motion {
     static let fade = Animation.spring(duration: 0.2, bounce: 0)
     /// A slot that makes room grows and shrinks.
     static let room = Animation.spring(duration: Double(roomMs) / 1000, bounce: 0)
-    /// One step of a beat (the step counts are generated in Tokens.swift from motion.blood).
+    /// One step of a beat (the step counts are generated in Tokens.swift from kit/motion.blood).
     static let step: Duration = .milliseconds(stepMs)
 }
 

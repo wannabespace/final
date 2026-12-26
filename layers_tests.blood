@@ -4,14 +4,16 @@ namespace final
 // another package it names whole (`ui.`, `flow.`), and a lower layer naming an upper one fails
 // here, though the workspace, which loads every member together, would compile it.
 
-/// Each package under pkg/, and `server/` (what the Linux servers hold), with the namespaces
-/// its files must not name and the longer ones of those it may (`ui.doc` in `server/`, and as a
-/// dependency in a manifest).
+/// Each package under pkg/, the kit (`kit/`, the layer a new app copies whole: `ui`, `flow`,
+/// `prim` and `edit` are all it may name besides its own) and `server/` (what the Linux servers
+/// hold), with the namespaces its files must not name and the longer ones of those it may
+/// (`ui.doc` in `server/`, and as a dependency in a manifest).
 priv fn layer_rules() -> Vec<(str, Vec<str>, Vec<str>)> {
     [
         ("pkg/flow", ["final", "ui", "prim", "flag", "edit"], []),
         ("pkg/edit", ["final", "ui", "prim", "flag", "flow"], ["ui.doc"]),
         ("pkg/prim", ["final", "flag", "flow"], []),
+        ("kit", ["final", "flag", "ui.app", "md", "mermaid", "ansi", "bsqlite", "http", "chat_title"], []),
         ("server", ["ui", "prim", "flag"], ["ui.doc"]),
     ]
 }
@@ -46,7 +48,7 @@ test "no package names a layer above it, nor the server the window's" {
         }
         for r in rows {
             for e in std.sys.Fs.list(r.0)? {
-                if !e.name.ends_with(".blood") { continue }
+                if !e.name.ends_with(".blood") || e.name.starts_with(".") { continue }
                 let text = std.sys.Fs.read_text("${r.0}/${e.name}")?
                 for ok in r.2 { text = text.replace("$ok.", "").replace("\"$ok\"", "") }
                 for ns in r.1 {
@@ -54,6 +56,139 @@ test "no package names a layer above it, nor the server the window's" {
                     assert !spells(text, ns)
                 }
             }
+        }
+    }
+}
+
+// The kit is in the app's namespace, so what it would use of the app is a bare name: the guard
+// below reads every name the app's own files declare and fails on a kit file that uses one.
+
+/// One identifier of a source outside its comments, strings and characters: the identifier
+/// before it, the characters on either side of it (spaces skipped), and whether it is a variant
+/// of an enum declared there.
+priv struct Spelt { name: str, prev: str, before: u8, after: u8, after2: u8, variant: bool }
+
+priv fn name_byte(c: u8) -> bool { std.text.is_ascii_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+priv fn spelt(text: str) -> Vec<Spelt> {
+    let b: [u8] = text
+    let out: Vec<Spelt> = []
+    let prev = ""
+    let before: u8 = ' '
+    // The brace depth, that of the enum body being read (0: none), and whether an enum's opens next.
+    let depth: u64 = 0
+    let body: u64 = 0
+    let opens = false
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '/' && i + 1 < b.len() && b[i + 1] == '/' {
+            while i < b.len() && b[i] != '\n' { i += 1 }
+        } else if c == '"' || c == '\'' {
+            i += 1
+            while i < b.len() && b[i] != c { i += if b[i] == '\\' { 2 } else { 1 } }
+            i += 1
+            before = c
+        } else if name_byte(c) {
+            let s = i
+            while i < b.len() && name_byte(b[i]) { i += 1 }
+            let j = i
+            while j < b.len() && blank(b[j]) { j += 1 }
+            let name = text[s..i].clone()
+            if !std.text.is_ascii_digit(c) {
+                let after = if j < b.len() { b[j] } else { ' ' }
+                let after2 = if j + 1 < b.len() { b[j + 1] } else { ' ' }
+                out.push(Spelt { name: name.clone(), prev: prev.clone(), before, after, after2, variant: body > 0 && depth == body && (before == '{' || before == ',') })
+            }
+            if name == "enum" { opens = true }
+            prev = name
+            before = 'a'
+        } else {
+            if c == '{' {
+                depth += 1
+                if opens { body = depth }
+                opens = false
+            }
+            if c == '}' && depth > 0 {
+                if depth == body { body = 0 }
+                depth -= 1
+            }
+            if !blank(c) { before = c }
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn declares(w: Spelt) -> bool {
+    let keys: Vec<str> = ["fn", "struct", "enum", "const", "type", "trait"]
+    keys.contains(w.prev)
+}
+
+/// The names `text` declares: its functions (not its methods), types and constants, and with
+/// `variants` its enums' variants.
+priv fn declared(text: str, variants: bool) -> Set<str> {
+    let out = Set.new<str>()
+    for w in spelt(text) {
+        if (variants && w.variant) || (declares(w) && w.after != '.') { let _ = out.insert(w.name.clone()) }
+    }
+    out
+}
+
+/// What `text`, a kit file, uses of `app`'s names that `kit` does not declare: a type or a
+/// constant, or a function called, that is no field, method, binding or type parameter of its own.
+priv fn strays(text: str, app: Set<str>, kit: Set<str>) -> Vec<str> {
+    let ws = spelt(text)
+    let local = Set.new<str>()
+    let binds: Vec<str> = ["let", "for", "mut"]
+    for k in 0..ws.len() {
+        let w = ws[k]
+        if w.after == ':' || w.after == '|' || w.before == '|' || (w.after == '=' && w.after2 == '>') || binds.contains(w.prev) { let _ = local.insert(w.name.clone()) }
+        // A type parameter: what follows a declared name's `<` up to its `>`.
+        if declares(w) && w.after == '<' {
+            let p = k + 1
+            while p < ws.len() {
+                let _ = local.insert(ws[p].name.clone())
+                if ws[p].after != ',' { break }
+                p += 1
+            }
+        }
+    }
+    let out: Vec<str> = []
+    for w in ws {
+        if w.before == '.' || !app.contains(w.name) || kit.contains(w.name) || out.contains(w.name) { continue }
+        let c: [u8] = w.name
+        if !local.contains(w.name) && ((c[0] >= 'A' && c[0] <= 'Z') || w.after == '(' || w.after == '<') { out.push(w.name.clone()) }
+    }
+    out
+}
+
+test "a kit file's use of the app is found, its own names and words are not" {
+    let app = declared("pub struct App { now: i64 }\n@derive(Copy, Eq)\npub enum Msg { Copy, Stop }\npub struct Kept {}\npub fn send_mark(s: u64) -> str { \"\" }\npub fn App.notice(mut a: App) {}\npub const TABS_MAX: u64 = 3", false)
+    assert app.contains("App") && app.contains("Kept") && app.contains("send_mark") && app.contains("TABS_MAX") && !app.contains("notice") && !app.contains("Copy")
+    let kit = declared("pub enum Look { Plain, Kept }", true)
+    assert strays("pub fn chip<Msg>(a: App, n: u64) -> u64 { TABS_MAX + send_mark(n).len() }", app, kit) == ["App", "TABS_MAX", "send_mark"]
+    assert strays("// An App's Msg.\npub fn chip<Msg>(v: ui.View<Msg>, send_mark: |u64| -> Msg) -> Msg { let x = \"App\"; v.notice(); send_mark(TABS) }", app, kit).is_empty()
+    assert strays("@derive(Copy)\npub enum Look { Plain, Kept }\npub fn f() -> Look { let c = '\"'; Look.Kept }", app, kit).is_empty()
+}
+
+test "the kit names nothing of the app's own" {
+    provide { std.sys.Host } {
+        let app = Set.new<str>()
+        for dir in [".", "view", "server", "lib"] {
+            for e in std.sys.Fs.list(dir)? {
+                if !e.name.ends_with(".blood") || e.name.starts_with(".") || e.name == "package.blood" || e.name == "workspace.blood" { continue }
+                for n in declared(std.sys.Fs.read_text("${dir}/${e.name}")?, false).items_view() { let _ = app.insert(n.clone()) }
+            }
+        }
+        assert app.contains("App") && app.contains("Chat") && app.contains("Msg")
+        let files: Vec<str> = [e.name.clone() for e in std.sys.Fs.list("kit")? if e.name.ends_with(".blood")]
+        let kit = Set.new<str>()
+        for f in files { for n in declared(std.sys.Fs.read_text("kit/${f}")?, true).items_view() { let _ = kit.insert(n.clone()) } }
+        for f in files {
+            let found = strays(std.sys.Fs.read_text("kit/${f}")?, app, kit)
+            for n in found { let _ = dbg("kit/${f} names the app's ${n}") }
+            assert found.is_empty()
         }
     }
 }

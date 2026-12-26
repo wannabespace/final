@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Final's tokens (theme.blood): two inks on three steps of neutral paper, solid one-cell
+/// Final's tokens (kit/theme.blood): two inks on three steps of neutral paper, solid one-cell
 /// borders, two inks for dithered levels, and three hues. Colors come only from here.
 enum Ink {
     static func dyn(_ dark: UInt32, _ light: UInt32, _ a: CGFloat = 1, _ la: CGFloat? = nil) -> Color {
@@ -17,7 +17,7 @@ enum Ink {
     static let pressed = dyn(0xfafafa, 0x121212, 0.10, 0.14)
 }
 
-/// The type scale (theme.blood's `TEXT_*`), set for a phone held at arm's length: the Mac's
+/// The type scale (kit/theme.blood's `TEXT_*`), set for a phone held at arm's length: the Mac's
 /// 14-point replies are 16 here, and every size follows Dynamic Type from its text style.
 enum Face {
     static func sans(_ size: CGFloat, _ weight: Font.Weight = .regular, _ style: Font.TextStyle = .body) -> Font {

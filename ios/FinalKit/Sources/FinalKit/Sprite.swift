@@ -134,7 +134,7 @@ public func readableName(_ seed: UInt64) -> String {
     return nameWords[Int(h % 32)] + "-" + spriteNames[Int((h / 32) % 64)].lowercased()
 }
 
-/// The avatars' hues (theme.blood's HUES_DARK and HUES_LIGHT).
+/// The avatars' hues (kit/theme.blood's HUES_DARK and HUES_LIGHT).
 public let avatarHues: UInt64 = 8
 public let huesDark: [UInt32] = [0xff7a6b, 0xf2b23e, 0x9ccf5a, 0x3ccf9e, 0x5ab4ff, 0xab8cff, 0xf47ab8, 0xd7b48c]
 public let huesLight: [UInt32] = [0xc8372b, 0x9a6410, 0x4d7f16, 0x0b7d5c, 0x1b6fc2, 0x6c4fd6, 0xbd2f7e, 0x85622f]

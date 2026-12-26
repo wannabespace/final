@@ -27,7 +27,7 @@ func icon(_ name: String, plate: CGColor?, ink: CGColor) {
 }
 
 func rgb(_ v: Int) -> CGColor { CGColor(srgbRed: CGFloat(v >> 16 & 0xff) / 255, green: CGFloat(v >> 8 & 0xff) / 255, blue: CGFloat(v & 0xff) / 255, alpha: 1) }
-// The Mac's icon: the light mark on the dark plate (theme.blood's fg on body).
+// The Mac's icon: the light mark on the dark plate (kit/theme.blood's fg on body).
 icon("icon", plate: rgb(0x191919), ink: rgb(0xededed))
 // Dark: the mark alone, iOS lays its own dark ground under it.
 icon("icon-dark", plate: nil, ink: rgb(0xededed))

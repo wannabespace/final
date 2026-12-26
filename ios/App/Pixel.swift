@@ -1,7 +1,7 @@
 import SwiftUI
 import FinalKit
 
-// Final's drawing primitives (pixel.blood over pkg/prim/dither.blood), ported once: one grid of
+// Final's drawing primitives (kit/pixel.blood over pkg/prim/dither.blood), ported once: one grid of
 // whole-point cells, notched corners, dithered fades, fields and gauges, and marks drawn
 // from small bitmaps. Every surface takes the style from these, never from a hand-drawn rect.
 
@@ -94,7 +94,7 @@ struct Picked: View {
     var body: some View { DitherBox(level: 0.5, ink: Ink.grain).clipShape(Notched()) }
 }
 
-/// Final's own marks (pixel.blood), 1 cell = 1 point at scale 1.
+/// Final's own marks (kit/pixel.blood), 1 cell = 1 point at scale 1.
 enum Glyph {
 
     /// The bitmap for each SF Symbol's name the app draws itself; the others stay symbols.
