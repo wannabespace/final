@@ -748,12 +748,6 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         say(records("pick\t$id\t${chats[i].cwd}", listOf(pick)))
     }
 
-    /** A fresh start for bot [id] ("fresh"): its server ends its agent session, keeping the rest. */
-    fun fresh(id: String) {
-        chat(id)?.let { trackChat(Usage.Name.BotFresh, it) }
-        say("fresh\t$id")
-    }
-
     /** The person looked at chat [id]: an end of a turn unseen there is seen, and the server told
      *  ("read"), so every window agrees. */
     fun seen(id: String) {

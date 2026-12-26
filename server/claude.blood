@@ -13,10 +13,19 @@ priv fn prompt(cwd: str, home: str, tool: str, bot: str = "", chat: str = "") ->
         p.push("You are $bot, an agent: a chat that lasts, where the person brings you tasks. Your folder is ${bot_dir(home, chat)}; what you keep there lasts when your context does not.\n\n")
         p.push("Your commands: `final spawn` starts a subagent, a chat of its own, on a task; `final send` messages one; `final stop` stops one; `final schedule` sets times when Final starts a turn of yours with a task; `final help` says how. When a subagent ends, Final starts a turn of yours that says how it ended, once you are idle. The person sees and can talk to each subagent.\n\n")
     }
-    p.push("Your context is never compacted automatically. Each message from the person after the first starts with one meter line: the turn number, the current context size against the window, tokens and (where known) cost so far, and the elapsed working time.\n\n")
+    p.push(if bot.is_empty() { "Your context is never compacted automatically. " } else { "When your context reaches ${COMPACT_AT / 1000}K tokens, or fills on a model that holds less, it is compacted: a summary takes the place of what came before, and `final recall` finds what the summary left out. " })
+    p.push("Each message from the person after the first starts with one meter line: the turn number, the current context size against the window, tokens and (where known) cost so far, and the elapsed working time.\n\n")
     p.push("When the work is done, reply without calling a tool: that reply ends your turn, so say what was produced and where.")
     p
 }
+
+/// The context's size at which a bot's is compacted by its CLI (a chat's never is, by Final's
+/// switches): a bot lasts, so its context cannot only grow. A CLI whose model holds less compacts
+/// sooner, at its own share of that window.
+pub const COMPACT_AT: u64 = 400000
+
+/// Claude Code compacts this far under the window it is told (measured on 2.1.352).
+priv const COMPACT_ROOM: u64 = 33000
 
 /// Claude Code's shell, as `prompt` tells it.
 priv const CLAUDE_TOOL: str = "Tool: Bash. A call's description is the line the person watching sees for it. You choose each command's timeout, up to two hours;"
@@ -53,12 +62,12 @@ pub fn claude_args(home: str, cwd: str, session: str, model: str = "", chat: str
         a.push("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
         a.push("DISABLE_TELEMETRY=1")
     }
+    a.push(if bot.is_empty() { "DISABLE_AUTO_COMPACT=1" } else { "CLAUDE_CODE_AUTO_COMPACT_WINDOW=${COMPACT_AT + COMPACT_ROOM}" })
     for x in [
         "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
         "CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1",
         "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1",
-        "DISABLE_AUTO_COMPACT=1",
         "DISABLE_AUTOUPDATER=1",
         "DISABLE_ERROR_REPORTING=1",
         "BASH_MAX_TIMEOUT_MS=7200000",
@@ -84,7 +93,7 @@ pub fn claude_args(home: str, cwd: str, session: str, model: str = "", chat: str
         "--setting-sources",
         "",
         "--settings",
-        SETTINGS,
+        if bot.is_empty() { SETTINGS } else { SETTINGS.replace("\"autoCompactEnabled\":false", "\"autoCompactEnabled\":true") },
         "--strict-mcp-config",
         "--disable-slash-commands",
         "--no-chrome",
@@ -240,6 +249,8 @@ pub enum Event {
     /// What Claude Code says of a task that ended ("Background command … failed with exit code 144").
     Ended { summary: str },
     Context { tokens: u64 },
+    /// The agent compacted its context, which holds `tokens` now (0 when it does not say).
+    Compacted { tokens: u64 },
     /// What one turn used, with how long it ran. One that failed may say its HTTP status
     /// (`api_error_status`), why it stopped (a `Stop` word, Final's own for the RPC CLIs) and when
     /// its limit resets (wall ns, Final's `until`: `with_until`, or a peer's), 0 when unknown.
@@ -277,6 +288,9 @@ priv fn parse_into(mut out: Vec<Event>, bytes: [u8]) fails { std.json.Bad } {
     if kind == "system" {
         let sub = c.str_or("subtype", "")?
         if sub == "init" { out.push(Event.Init { model: c.str_or("model", "")?, session: c.str_or("session_id", "")? }) }
+        if sub == "compact_boundary" {
+            out.push(Event.Compacted { tokens: if c.opt_field("compact_metadata")? is .Some(m) { m.u64_or("post_tokens", 0)? } else { 0 } })
+        }
         if sub == "task_notification" {
             out.push(Event.ToolTime { id: c.str_or("tool_use_id", "")?, ms: c.u64_or("duration_ms", 0)? })
             let summary = c.str_or("summary", "")?

@@ -62,6 +62,13 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.ended == "Finished")
 }
 
+@Test func aCompactedContextSaysSo() {
+    var c = Chat(id: "b", cwd: "/w")
+    for e in parseEvents(#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":400100,"post_tokens":8680}}"#) { c.apply(e) }
+    #expect(c.items.last?.text == "Context compacted" && c.meter.context == 8680)
+    #expect(parseEvents(#"{"type":"system","subtype":"compact_boundary"}"#) == [.compacted(tokens: 0)])
+}
+
 @Test func aFreshStartEmptiesTheSessionAndTheContext() {
     var c = Chat(id: "b", cwd: "/w")
     c.apply(record: record("user", "go"))
@@ -71,7 +78,6 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     c.apply(record: record("fresh", ""))
     #expect(c.session == "" && c.meter.context == 0 && c.meter.tokens == 900)
     #expect(c.items.last?.text == "Fresh start")
-    #expect(c.freshHandoff(pathThere: "/w") == "Go on from before this fresh start. Your earlier turns are saved at ~/.final/chats/-w/b.md, and your folder, with your notes and what else you kept, is ~/.final/bots/b: read what you need from them.")
 }
 
 @Test func aCommandsTimeIsTheLogs() {
@@ -149,7 +155,7 @@ private func claude(_ json: String) -> String { "claude\t" + json }
 @Test func roomNote() {
     func m(_ c: Int) -> Meter { var m = Meter(); m.context = c; m.window = 1_000_000; return m }
     #expect(m(53600).roomNote(who: "Claude", bot: false) == "53.6K of the 1M tokens Claude can hold at once.")
-    #expect(m(850000).roomNote(who: "Pip", bot: true) == "850K of the 1M tokens Pip can hold at once.\nStart fresh soon.")
+    #expect(m(850000).roomNote(who: "Pip", bot: true) == "850K of the 1M tokens Pip can hold at once.\nIt is compacted by itself.")
     #expect(m(970000).roomNote(who: "Claude", bot: false) == "970K of the 1M tokens Claude can hold at once.\nContinue in a new chat before a turn fails.")
     #expect(m(1_000_000).roomNote(who: "Claude", bot: false) == "Claude cannot take in more here.\nContinue in a new chat to go on.")
     #expect(m(1_200_000).percent == "100%" && m(50000).percent == "5%")

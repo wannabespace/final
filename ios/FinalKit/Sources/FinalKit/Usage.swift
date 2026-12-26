@@ -70,8 +70,7 @@ public final class Usage {
         case machineAdd = "machine_add", machineForget = "machine_forget", machineLink = "machine_link", projectOpen = "project_open"
         case chatNew = "chat_new", chatOpen = "chat_open", chatArchive = "chat_archive", chatUnarchive = "chat_unarchive", chatRename = "chat_rename"
         case messageSend = "message_send", turnStop = "turn_stop", turnEnd = "turn_end", modelPick = "model_pick", answerPick = "answer_pick"
-        case botNew = "bot_new", botCreate = "bot_create", botFresh = "bot_fresh"
-    }
+        case botNew = "bot_new", botCreate = "bot_create"    }
 
     enum Outcome: String, Encodable { case ok, failed, stopped }
     enum Failure: String, Encodable {

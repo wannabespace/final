@@ -19,7 +19,6 @@ val slashCommands: List<SlashCommand> = listOf(
     SlashCommand("stop", "Stop", "stop.fill"),
     SlashCommand("context", "What Fills the Context", "chart.bar"),
     SlashCommand("continue", "Continue in a New Chat", "arrow.uturn.forward"),
-    SlashCommand("fresh", "Start Fresh", "arrow.counterclockwise"),
     SlashCommand("rename", "Rename Chat", "pencil", also = "Rename Bot", takes = "A new title, or Enter to edit it"),
     SlashCommand("attach", "Attach Photos…", "paperclip"),
     SlashCommand("bot", "New Bot", "person.crop.circle"),
@@ -28,7 +27,7 @@ val slashCommands: List<SlashCommand> = listOf(
 
 /** The commands that can be done now in chat [c] (null: one not made yet), each with the title it has
  *  now, as each shortcut's "on" says on the Mac (keys.blood): Stop while it works; Context, Rename and
- *  Continue once it has started (a bot: Start Fresh while it rests, never Continue); where it works
+ *  Continue once it has started (a bot never Continue); where it works
  *  only before its first message. */
 fun slashOn(c: Chat?): Map<String, String> {
     val started = c != null && !c.blank
@@ -39,7 +38,6 @@ fun slashOn(c: Chat?): Map<String, String> {
             "stop" -> busy
             "context", "rename" -> started
             "continue" -> started && !bot
-            "fresh" -> started && bot && !busy
             "worktree" -> !started && !bot
             else -> true
         }
@@ -115,7 +113,7 @@ fun readYours(text: String): Pair<List<Yours>, List<String>> {
 
 /** Every built-in name the Mac's list has, which the person's own may not take there either. */
 private val macCommandNames = setOf(
-    "new", "model", "update", "stop", "context", "continue", "fresh", "rename", "attach", "search", "bot", "project", "folder", "machine", "branch", "worktree",
+    "new", "model", "update", "stop", "context", "continue", "rename", "attach", "search", "bot", "project", "folder", "machine", "branch", "worktree",
 )
 
 /** A row of the / list (SlashRow): a command (take its [name]), or one of the person's own. [text] is

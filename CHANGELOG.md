@@ -25,8 +25,9 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   restart, one chat at a time; Try Now, Stop Waiting, or continue now on another model or CLI. What
   is left shows where the CLI tells it (Codex on a ChatGPT login, Claude Code near a limit), and
   says why where it does not.
-- A fresh start for a bot: a new agent session with an empty context, keeping its transcript,
-  totals, board and notes, and a draft to send that points it at what came before.
+- An agent's context is compacted by its CLI at 400K tokens, or sooner on a model that holds less:
+  it goes on in the same chat and searches its earlier turns (`final recall`) for what the summary
+  left out. Moved to another CLI or folder, it is told where its earlier turns are.
 - A quote from the Changes diff names its file and lines, and takes the lines whole with their marks.
 - Final in a terminal: `final tui` opens this machine's chats in the terminal, live beside the
   window and the phone (type in one, watch the others), on the Mac and on Linux, over ssh too.

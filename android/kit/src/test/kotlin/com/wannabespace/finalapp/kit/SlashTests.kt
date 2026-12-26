@@ -26,7 +26,7 @@ class SlashTests {
         expect(all[0].name == "new" && all[0].section == "Chat" && all[0].words == "New Chat")
         expect(all.any { it.name == "worktree" && it.section == "Place" && it.words == "Branch or Worktree" })
         expect(all.last() == SlashRow(name = "review", symbol = "text.quote", words = "Review the diff", section = "Yours", text = "Review the diff\nthen say"))
-        for (n in listOf("stop", "rename", "continue", "fresh", "context")) { expect(!all.any { it.name == n }) }
+        for (n in listOf("stop", "rename", "continue", "context")) { expect(!all.any { it.name == n }) }
         val ranked = slashRows(SlashAt(at = 0, name = "mo"), idle, yours = listOf())
         expect(ranked[0].name == "model" && ranked[0].section == "")
         expect(slashRows(SlashAt(at = 0, name = "zzz"), idle, yours = listOf()).isEmpty())
@@ -40,11 +40,11 @@ class SlashTests {
         c.busy = true
         val busy = slashOn(c)
         for (n in listOf("stop", "rename", "continue", "context")) { expect(busy[n] != null) }
-        expect(busy["fresh"] == null && busy["worktree"] == null)
+        expect(busy["worktree"] == null)
         c.busy = false
         c.bot = "Ada"
         val bot = slashOn(c)
-        expect(bot["fresh"] != null && bot["continue"] == null && bot["stop"] == null && bot["rename"] == "Rename Bot")
+        expect(bot["continue"] == null && bot["stop"] == null && bot["rename"] == "Rename Bot")
     }
 
     @Test fun slashWordsNameAModel() {

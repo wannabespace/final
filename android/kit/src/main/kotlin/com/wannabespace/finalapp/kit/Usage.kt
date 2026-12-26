@@ -70,7 +70,7 @@ class Usage(private val shelf: Shelf, private val file: File, private val scope:
         MachineAdd, MachineForget, MachineLink, ProjectOpen,
         ChatNew, ChatOpen, ChatArchive, ChatUnarchive, ChatRename,
         MessageSend, TurnStop, TurnEnd, ModelPick, AnswerPick,
-        BotNew, BotCreate, BotFresh,
+        BotNew, BotCreate,
     }
 
     internal enum class Outcome { Ok, Failed, Stopped }

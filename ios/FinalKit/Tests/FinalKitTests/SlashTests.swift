@@ -25,7 +25,7 @@ import Foundation
     #expect(all[0].name == "new" && all[0].section == "Chat" && all[0].words == "New Chat")
     #expect(all.contains { $0.name == "worktree" && $0.section == "Place" && $0.words == "Branch or Worktree" })
     #expect(all.last == SlashRow(name: "review", symbol: "text.quote", words: "Review the diff", section: "Yours", text: "Review the diff\nthen say"))
-    for n in ["stop", "rename", "continue", "fresh", "context"] { #expect(!all.contains { $0.name == n }) }
+    for n in ["stop", "rename", "continue", "context"] { #expect(!all.contains { $0.name == n }) }
     let ranked = slashRows(SlashAt(at: 0, name: "mo"), on: idle, yours: [])
     #expect(ranked[0].name == "model" && ranked[0].section == "")
     #expect(slashRows(SlashAt(at: 0, name: "zzz"), on: idle, yours: []).isEmpty)
@@ -39,11 +39,11 @@ import Foundation
     c.busy = true
     let busy = slashOn(c)
     for n in ["stop", "rename", "continue", "context"] { #expect(busy[n] != nil) }
-    #expect(busy["fresh"] == nil && busy["worktree"] == nil)
+    #expect(busy["worktree"] == nil)
     c.busy = false
     c.bot = "Ada"
     let bot = slashOn(c)
-    #expect(bot["fresh"] != nil && bot["continue"] == nil && bot["stop"] == nil && bot["rename"] == "Rename Agent")
+    #expect(bot["continue"] == nil && bot["stop"] == nil && bot["rename"] == "Rename Agent")
 }
 
 @Test func slashWordsNameAModel() {

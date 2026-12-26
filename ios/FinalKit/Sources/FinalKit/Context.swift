@@ -89,13 +89,14 @@ extension Meter {
     }
 
     /// The one sentence under the gauge: the size against what `who` can hold at once and, from
-    /// 80%, what to do on a line of its own; with no window, that it cannot tell (`room_note`).
+    /// 80%, what to do on a line of its own, or that a bot's is compacted by itself; with no window, that it cannot tell (`room_note`).
     public func roomNote(who: String, bot: Bool) -> String {
         guard window > 0 else { return "\(who) does not say how much it can hold, so Final cannot tell how full this is." }
-        let act = bot ? "Start fresh" : "Continue in a new chat"
+        let act = "Continue in a new chat"
         let p = context * 100 / window
-        if p >= 100 { return "\(who) cannot take in more here.\n\(act) to go on." }
         let size = "\(count(context)) of the \(count(window)) tokens \(who) can hold at once."
+        if bot && p >= 80 { return "\(size)\nIt is compacted by itself." }
+        if p >= 100 { return "\(who) cannot take in more here.\n\(act) to go on." }
         return p >= 95 ? "\(size)\n\(act) before a turn fails." : p >= 80 ? "\(size)\n\(act) soon." : size
     }
 

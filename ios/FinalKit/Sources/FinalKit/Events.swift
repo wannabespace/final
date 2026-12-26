@@ -19,6 +19,8 @@ public enum Event: Equatable, Sendable {
     case toolTime(id: String, ms: Int)
     case ended(summary: String)
     case context(tokens: Int)
+    /// The agent compacted its context, which holds `tokens` now (0 when it does not say).
+    case compacted(tokens: Int)
     case done(cost: Double, ms: Int, tokens: Int, cached: Int, window: Int, failed: Bool, detail: String)
     case lost
     case taken(count: Int)
@@ -59,6 +61,7 @@ public func parseEvents(_ line: String) -> [Event] {
     case "system":
         let sub = str(c, "subtype")
         if sub == "init" { out.append(.initialized(model: str(c, "model"), session: str(c, "session_id"))) }
+        if sub == "compact_boundary" { out.append(.compacted(tokens: int(c["compact_metadata"] as? Obj, "post_tokens"))) }
         if sub == "task_notification" {
             out.append(.toolTime(id: str(c, "tool_use_id"), ms: int(c, "duration_ms")))
             let summary = str(c, "summary")

@@ -553,6 +553,10 @@ data class Chat(
                 }
             }
             is Event.Context -> meter = (if (meter.base == 0L) meter.copy(base = e.tokens, baseAt = items.size) else meter).copy(context = e.tokens)
+            is Event.Compacted -> {
+                push(Item(Kind.Notice, "Context compacted"))
+                if (e.tokens > 0) meter = meter.copy(context = e.tokens)
+            }
             is Event.Done -> done(e)
             is Event.Limit -> if (e.status == "rejected") { refused = e.kind.ifEmpty { "five_hour" }; refusedUntil = e.until }
             is Event.Cause -> cause = e.code
@@ -607,10 +611,6 @@ data class Chat(
 
     /** The [k]-th message from the end the person sent (from 1). */
     fun sentBack(k: Int): String? = items.asReversed().filter { it.kind == Kind.User && it.text.isNotBlank() }.getOrNull(k - 1)?.text
-
-    /** What a bot's draft says after a fresh start (Chat.fresh_handoff in app.blood). */
-    fun freshHandoff(pathThere: String): String =
-        "Go on from before this fresh start. Your earlier turns are saved at ${chatsDir("~", pathThere)}/$id.md, and your folder, with your notes and what else you kept, is ~/.final/bots/$id: read what you need from them."
 
     /** The draft that starts a chat where this one left off: it names the Markdown file the server
      *  keeps the chat in, for the model to read what it needs. */

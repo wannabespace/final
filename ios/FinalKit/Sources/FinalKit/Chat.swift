@@ -605,6 +605,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
                 meter.baseAt = items.count
             }
             meter.context = tokens
+        case let .compacted(tokens):
+            items.append(Item(kind: .notice, text: "Context compacted"))
+            if tokens > 0 { meter.context = tokens }
         case let .done(cost, ms, tokens, cached, window, failed, detail):
             meter.turns += 1
             if cost >= 0 { meter.cost += cost; meter.priced = true }
@@ -665,11 +668,6 @@ public struct Chat: Equatable, Sendable, Identifiable {
         guard k > 0 else { return nil }
         let sent = items.reversed().filter { $0.kind == .user && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         return k <= sent.count ? sent[k - 1].text : nil
-    }
-
-    /// What a bot's draft says after a fresh start (`Chat.fresh_handoff` in app.blood).
-    public func freshHandoff(pathThere: String) -> String {
-        "Go on from before this fresh start. Your earlier turns are saved at \(chatsDir("~", pathThere))/\(id).md, and your folder, with your notes and what else you kept, is ~/.final/bots/\(id): read what you need from them."
     }
 
     /// The draft that starts a chat where this one left off: it names the Markdown file the server

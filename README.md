@@ -8,8 +8,7 @@
 Final is a native Mac chat client for coding CLIs: Claude Code, Codex, Antigravity and Grok.
 Each chat runs on the CLI its model belongs to, and every CLI reads the same way. It follows
 [Freehand](https://github.com/microsoft/FreeHand): the model gets a shell, its own memory and a
-meter, and decides everything else. No other tools, no plugins, no approval prompts, no automatic
-compaction, and after every turn you and the model see the context, the tokens, the cost and the time.
+meter, and decides everything else. No other tools, no plugins, no approval prompts, and after every turn you and the model see the context, the tokens, the cost and the time.
 
 <p align="center">
   <img src="assets/brand/screenshot-dark.png" alt="A chat in Final, dark" width="49%">

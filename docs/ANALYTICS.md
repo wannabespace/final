@@ -200,7 +200,6 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `schedule_fire` | A schedule of a bot ran. | count: u64 |
 | `schedule_remove` | The person removes a schedule. | — |
 | `bot_far_open` | A bot of another machine is opened. | — |
-| `bot_fresh` | Start Fresh on a bot. | the chat props |
 | `bot_agent_ask` | Another agent's model is picked in a started bot's model list, which asks before it moves. | agent: enum (the one it would move to) |
 | `bot_agent_back` | Cancel on that question. | — |
 | `bot_agent_change` | The bot moves to another agent, starting fresh on its model. | the chat props (after the move) |
@@ -338,7 +337,6 @@ The chat props are `agent`, `model`, `model_ran`, `level`, `place` (`ssh`, `tail
 | `answer_pick` | A choice a reply offers is taken; never its words. | index: u64 (from 0), count: u64, question: u64 (from 0) |
 | `bot_new` | A new bot comes on screen. | — |
 | `bot_create` | A new bot's first message is sent. | folders: u64, the chat props |
-| `bot_fresh` | Start Fresh on a bot. | the chat props |
 
 A turn sent from the phone while the Mac's window is open is counted by both, each under its own id and `$lib`: add up `turn_end` for one `$lib`, not both.
 

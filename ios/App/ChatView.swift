@@ -113,7 +113,7 @@ struct ChatView: View {
     @State private var phase = ScrollPhase.idle
     /// The piece on top as earlier turns were asked for, kept in place once they come.
     @State private var anchor: String?
-    /// Bumped when a bot's fresh start puts its hand-over in the draft, so the composer reads it.
+    /// Bumped when the screen puts text in the draft, so the composer reads it.
     @State private var handed = 0
     /// Bumped when a question's card asks for the person's own words, so the composer takes the keyboard.
     @State private var typing = 0
@@ -196,7 +196,7 @@ struct ChatView: View {
         .sheet(item: $sheet) { s in
             switch s {
             case let .tool(i): ToolSheet(item: i)
-            case .meter: MeterSheet(project: project, id: id, fresh: { startFresh($0) }) { carry($0) }
+            case .meter: MeterSheet(project: project, id: id) { carry($0) }
             case .models: ModelPicker(project: project, id: id) { otherAgent($0) }
             case .place: PlacePicker(project: project, id: id)
             case .agents: AgentsSheet(project: project, bot: id) { kid in
@@ -258,7 +258,7 @@ struct ChatView: View {
     }
 
     /// Another agent's model in a started chat (`App.continue_on`, `App.move_bot`): a bot moves to it,
-    /// its server ending its session as Start Fresh does, its draft the hand-over; a chat goes on in a
+    /// its server ending its session and telling it where its earlier turns are; a chat goes on in a
     /// new one in the same folder, the draft moved to it and nothing of this chat sent along.
     private func otherAgent(_ pick: String) {
         sheet = nil
@@ -268,8 +268,6 @@ struct ChatView: View {
         if c.isBot {
             guard !c.busy else { return }
             project.pick(id, pick)
-            Kept.setDraft(key, Kept.Draft(text: c.freshHandoff(pathThere: c.cwd)))
-            handed += 1
             return
         }
         let new = project.newID(), to = project.address + "#" + new
@@ -290,14 +288,6 @@ struct ChatView: View {
             return
         }
         sheet = s
-    }
-
-    /// A bot's Start Fresh: a new agent session, its draft the hand-over.
-    private func startFresh(_ text: String) {
-        sheet = nil
-        project.fresh(id)
-        Kept.setDraft(project.address + "#" + id, Kept.Draft(text: text))
-        handed += 1
     }
 
     /// Puts text in the composer's draft: in place of it (an earlier message again) or quoted
@@ -332,7 +322,6 @@ struct ChatView: View {
         case "new", "agent": open(r.name)
         case "continue": carry(c.handoff(pathThere: c.cwd), in: gone ? c.home : nil)
         case "fork": fork(c.fork(at: nil, pathThere: c.cwd, gone: gone))
-        case "fresh" where !c.busy: startFresh(c.freshHandoff(pathThere: c.cwd))
         case "rename": rename = c.title; renaming = true
         default: break
         }

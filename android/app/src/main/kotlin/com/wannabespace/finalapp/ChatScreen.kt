@@ -195,13 +195,6 @@ internal fun ChatScreen(project: Project, id: String) {
         if (place != null) AppModel.places[project.address + "#" + new] = place
         into(new)
     }
-    /** A bot's Start Fresh: a new agent session, its draft the hand-over. */
-    fun startFresh(text: String) {
-        sheet = null
-        project.fresh(id)
-        Kept.setDraft(own, Kept.Draft(text))
-        handed += 1
-    }
     /** Puts text in the draft: in place of it, or quoted after what is there. */
     fun toDraft(text: String, quoted: Boolean) {
         val d = Kept.draft(own)
@@ -216,7 +209,6 @@ internal fun ChatScreen(project: Project, id: String) {
             "new" -> make(false)
             "bot" -> make(true)
             "continue" -> if (c != null) carry(c.handoff(c.cwd), if (gone) c.home else null)
-            "fresh" -> if (c != null && !c.busy) startFresh(c.freshHandoff(c.cwd))
             "rename" -> renaming = c != null
         }
     }
@@ -293,7 +285,7 @@ internal fun ChatScreen(project: Project, id: String) {
         null -> {}
         is Opened.Tool -> ToolSheet(c?.items?.firstOrNull { it.id == s.item.id } ?: s.item, done)
         is Opened.Select -> SelectSheet(s.text, done) { sheet = null; toDraft(it, true) }
-        Opened.Meter -> MeterSheet(project, id, ::startFresh, { carry(it) }, done)
+        Opened.Meter -> MeterSheet(project, id, { carry(it) }, done)
         Opened.Models -> ModelPicker(project, id, done)
         Opened.Place -> PlacePicker(project, id, done)
         Opened.Agents -> AgentsSheet(project, id, done) { sheet = null; AppModel.path.add(Route.OnChat(project.address, it)) }

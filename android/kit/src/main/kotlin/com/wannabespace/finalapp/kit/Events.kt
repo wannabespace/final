@@ -29,6 +29,8 @@ sealed interface Event {
     data class ToolTime(val id: String, val ms: Long) : Event
     data class Ended(val summary: String) : Event
     data class Context(val tokens: Long) : Event
+    /** The agent compacted its context, which holds [tokens] now (0 when it does not say). */
+    data class Compacted(val tokens: Long) : Event
     data class Done(val cost: Double, val ms: Long, val tokens: Long, val cached: Long, val window: Long, val failed: Boolean, val detail: String) : Event
     data object Lost : Event
     data class Taken(val count: Int) : Event
@@ -64,6 +66,7 @@ fun parseEvents(line: String): List<Event> {
     when (c.str("type")) {
         "system" -> when (c.str("subtype")) {
             "init" -> out += Event.Initialized(c.str("model"), c.str("session_id"))
+            "compact_boundary" -> out += Event.Compacted(c.obj("compact_metadata").int("post_tokens"))
             "task_notification" -> {
                 out += Event.ToolTime(c.str("tool_use_id"), c.int("duration_ms"))
                 val summary = c.str("summary")

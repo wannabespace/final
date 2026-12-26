@@ -714,12 +714,6 @@ public final class Project: Identifiable {
         say(records("pick\t\(id)\t\(chats[i].cwd)", [pick]))
     }
 
-    /// A fresh start for bot `id` (`fresh`): its server ends its agent session, keeping the rest.
-    public func fresh(_ id: String) {
-        if let c = chat(id) { track(.botFresh, props(c)) }
-        say("fresh\t\(id)")
-    }
-
     /// The person looked at chat `id`: an end of a turn unseen there is seen, and the server told
     /// (`read`), so every window agrees.
     public func seen(_ id: String) {

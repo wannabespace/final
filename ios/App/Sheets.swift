@@ -301,11 +301,10 @@ struct PlacePicker: View {
 /// room (a sentence with the percent, one gauge, and the one sentence that says what the number
 /// is), what fills it (four parts, largest first, each its share in words), what it cost so far
 /// (sentences; a bot's own and its subagents' apart), and what to do: Continue in a New Chat, or
-/// for a bot Start Fresh (the same bot with an empty context), with what it does under it.
+/// with what it does under it; a bot has none, as its context is compacted.
 struct MeterSheet: View {
     let project: Project
     let id: String
-    var fresh: (String) -> Void
     var carry: (String) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -348,14 +347,9 @@ struct MeterSheet: View {
                         }
                         .accessibilityElement(children: .combine)
                     }
-                    Separator()
-                    VStack(alignment: .leading, spacing: 6) {
-                        if c.isBot {
-                            Button("Start Fresh") { fresh(c.freshHandoff(pathThere: c.cwd)) }
-                                .buttonStyle(.final(.primary))
-                                .disabled(c.busy)
-                            Text(c.busy ? "Once \(c.bot) is done working" : "Clears what \(c.bot) holds, keeps its notes").font(Face.secondary).foregroundStyle(Ink.muted)
-                        } else {
+                    if !c.isBot {
+                        Separator()
+                        VStack(alignment: .leading, spacing: 6) {
                             Button("Continue in a New Chat") { carry(c.handoff(pathThere: c.cwd)) }
                                 .buttonStyle(.final(.primary))
                             Text("A new chat that reads this one first").font(Face.secondary).foregroundStyle(Ink.muted)

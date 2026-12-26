@@ -11,7 +11,7 @@ struct Composer: View {
     let id: String
     @Binding var sheet: ChatView.Sheet?
     var centered = false
-    /// A / command the chat's screen does (a new chat or bot, Continue, Start Fresh, Rename).
+    /// A / command the chat's screen does (a new chat or bot, Continue, Rename).
     var command: (SlashRow) -> Void = { _ in }
     /// Its folder is gone: nothing is sent there, the draft stays for Continue.
     var gone = false

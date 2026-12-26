@@ -66,6 +66,12 @@ class ChatTests {
         expect(c.ended == "Finished")
     }
 
+    @Test fun aCompactedContextSaysSo() {
+        var c = Chat("b", "/w")
+        c.applyRecord("claude\t" + """{"type":"system","subtype":"compact_boundary","compact_metadata":{"post_tokens":8680}}""")
+        expect(c.items.lastOrNull()?.text == "Context compacted" && c.meter.context == 8680L)
+    }
+
     @Test fun aFreshStartEmptiesTheSessionAndTheContext() {
         var c = Chat("b", "/w")
         c.applyRecord(record("user", "go"))
@@ -74,7 +80,6 @@ class ChatTests {
         c.applyRecord(record("fresh", ""))
         expect(c.session == "" && c.meter.context == 0L && c.meter.tokens == 900L)
         expect(c.items.lastOrNull()?.text == "Fresh start")
-        expect(c.freshHandoff("/w") == "Go on from before this fresh start. Your earlier turns are saved at ~/.final/chats/-w/b.md, and your folder, with your notes and what else you kept, is ~/.final/bots/b: read what you need from them.")
     }
 
     @Test fun aCommandsTimeIsTheLogs() {

@@ -175,9 +175,9 @@ internal fun PlacePicker(project: Project, id: String, done: () -> Unit) {
 }
 
 /** The meter opened: how full the context is, what fills it, the heaviest items, and Continue in a new
- *  chat (for a bot, Start Fresh: the same bot with an empty context). */
+ *  chat (a bot has none: its context is compacted). */
 @Composable
-internal fun MeterSheet(project: Project, id: String, fresh: (String) -> Unit, carry: (String) -> Unit, done: () -> Unit) {
+internal fun MeterSheet(project: Project, id: String, carry: (String) -> Unit, done: () -> Unit) {
     val c = project.chat(id) ?: return
     val m = c.meter
     Sheet("Context", done) {
@@ -201,10 +201,9 @@ internal fun MeterSheet(project: Project, id: String, fresh: (String) -> Unit, c
             val heavy = c.heaviest(5)
             if (heavy.isNotEmpty()) SectionLabel("Heaviest")
             for (s in heavy) ShareRow(s, m.context)
-            if (c.isBot) FinalButton("Start Fresh", ButtonKind.Primary, enabled = !c.busy) { fresh(c.freshHandoff(c.cwd)) }
-            else FinalButton("Continue in a New Chat", ButtonKind.Primary) { done(); carry(c.handoff(c.cwd)) }
+            if (!c.isBot) FinalButton("Continue in a New Chat", ButtonKind.Primary) { done(); carry(c.handoff(c.cwd)) }
             Text(
-                if (c.isBot) "Same bot, empty context: its next message starts a new session, with a draft pointing it at its earlier turns and notes on ${project.machine.name}."
+                if (c.isBot) "It is compacted by itself. ${c.bot} searches its earlier turns for what the summary left out."
                 else "A new chat starts empty, with a draft pointing the model at this chat's transcript on ${project.machine.name}.",
                 color = Ink.muted, style = Face.secondary,
             )
