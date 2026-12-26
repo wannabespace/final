@@ -140,6 +140,8 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         if hov.bits != a.hover_bits {
             a.hover_bits = hov.bits
             a.pointed = row_chat(a, hov.bits)
+            // A model row under the pointer is the model list's highlight, as a menu's is.
+            if a.picking && point_model(mut a, hov.bits) { changed = true }
         }
         if focused.bits != a.keyed_bits {
             a.keyed_bits = focused.bits
@@ -184,6 +186,10 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         left = a.focus.key && !a.active
         let turn = a.focus.sync(lw.session.scene, a.active, kind, a.scopes())
         if turn.moved is .Some(m) && a.selects(m.to) { select_name = true }
+        if a.reselect {
+            a.reselect = false
+            select_name = true
+        }
         if turn.moved is .Some(_) || !turn.ask.is_none() { told = .Some(turn) }
         // The focus ring follows the keyboard's control, and the region it is in.
         let ring = focus_box(lw.session.scene, a, turn.ring)
@@ -327,6 +333,21 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
 priv fn first_take(rows: Vec<ModelRow>, ix: u64) -> u64 {
     for k in 0..std.num.min(ix, rows.len()) { if rows[k].kind.takes() { return ix } }
     0
+}
+
+/// The model list's row under the pointer (`bits`, the node hovered) takes the highlight, as a
+/// menu's row does, so the panel beside the list says what the pointer is on; a label or a line
+/// takes nothing, and the pointer leaving the rows leaves the highlight where it was.
+priv fn point_model(mut a: App, bits: u64) -> bool {
+    let rows = a.model_rows()
+    let list = list_id(a, "models").child("rows").child("list")
+    for i in 0..rows.len() {
+        if list.index(i).bits != bits || !rows[i].kind.takes() || i == a.model_ix { continue }
+        a.model_ix = i
+        a.level_set = false
+        return true
+    }
+    false
 }
 
 priv fn keep_lit(mut scene: ui.Scene<Msg>, id: ui.Id, ix: u64) -> bool {
@@ -615,7 +636,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     // and their removal ("clear", only on the review's click); how full the disks are ("store",
     // `STORAGE_SCRIPT`: this Mac's, then each tied machine's, one at a time); the paths the chats
     // name ("paths"); a picture a reply names, fetched from its machine ("fetch", `PICTURE_SCRIPT`,
-    // the picture's key); the @ list's files ("list", the folder) and a usage send ("send").
+    // the picture's key); the @ list's files ("list", the folder), a usage send ("send") and the
+    // makers' facts of their models ("facts", `final --facts-fetch`).
     let jobs = flow.Jobs.new()
     // The agents' versions on the machines asked (`look_script`, all at once) and their updates
     // (`update_script`, every machine's at once), each for the places named.
@@ -706,6 +728,13 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     a.last_pick = kept.read("model").trim()
     kept.hold("model", "${a.last_pick}\n")
     for c in 0..a.chats.len() { if a.chats[c].items.is_empty() && !a.chats[c].busy { a.chats[c].pick = a.last_pick.clone() } }
+    // The makers' facts as last fetched, read at launch so the model list never waits on them,
+    // and asked again at most once a day: now, or as the model list opens (`App.facts_due`).
+    let (listed_at, listed) = read_facts_file(kept.read("facts"))
+    a.listed = listed
+    a.listed_at = listed_at
+    a.facts_url = facts_url(debug, std.sys.Env.var("FINAL_FACTS_URL") ?? "")
+    let facts_ask = true
     for line in kept.read("models").lines() { if !line.trim().is_empty() && a.recent.len() < RECENT_MODELS { a.recent.push(line.trim()) } }
     kept.hold("models", "${std.text.join(a.recent, "\n")}\n")
     a.arrange(kept.read("list").trim())
@@ -922,11 +951,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             a.browsing = false
             let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
             if Menu.choose_folder(picked) == 1 && read_line(picked) is .Some(path) {
-                // At a new chat's Where chip the folder is the chat's, as a row of the list would be.
-                if a.browsing_new {
-                    a.place_new(path)
-                    let _ = r.send(mut a, Win.Main, Msg.Focus { id: draft_id(a) }, update)
-                } else if path != a.cwd { a.switch = .Some(path) }
+                // The folder is the new chat's, as a row of the project list would be.
+                a.place_new(path)
+                let _ = r.send(mut a, Win.Main, Msg.Focus { id: draft_id(a) }, update)
                 r.invalidate(Win.Main)
             }
         }
@@ -952,7 +979,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         // folder the window has left says nothing.
         if !jobs.busy("switch") && !a.switching.is_empty() {
             let dir = a.folder()
-            if !start_at(mut jobs, "switch", dir, SWITCH_SCRIPT, [path_there(dir), a.switching.clone()], dir, a.now) { let _ = r.send(mut a, Win.Main, Msg.Switched { said: "Git did not start." }, update) }
+            let args: Vec<str> = [path_there(dir), a.switching.clone()]
+            if a.switch_base is .Some(base) { args.push(base.clone()) }
+            let script = if a.switch_base is .Some(_) { NEW_BRANCH_SCRIPT } else { SWITCH_SCRIPT }
+            if !start_at(mut jobs, "switch", dir, script, args, dir, a.now) { let _ = r.send(mut a, Win.Main, Msg.Switched { said: "Git did not start." }, update) }
         }
         if jobs.done("switch") is .Some((out, of)) {
             checked = 0
@@ -1041,6 +1071,18 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if a.usage.flush_due(now) { a.usage.flush(now) }
         if a.usage.due(now) && start_send(mut jobs) { a.usage.next_send = now + usage.FLUSH_EVERY }
         if jobs.done("send") is .Some((out, _)) { a.usage.took(usage.read_reply(out), now) }
+        if (facts_ask || a.picking) && a.facts_due(now) && start_facts(mut jobs) { a.listed_tried = now }
+        facts_ask = false
+        // What came is read again as strictly as the list was; nothing that reads keeps what was had.
+        if jobs.done("facts") is .Some((out, _)) {
+            let rows = read_fetched(out)
+            if !rows.is_empty() {
+                a.listed = rows
+                a.listed_at = now
+                let _ = kept.save("facts", facts_file(now, a.listed))
+                r.invalidate(Win.Main)
+            }
+        }
         if now - looked > 190000000 && debug { fl.took(inject(mut r, mut a)) }
         if a.watch(now) { r.invalidate(Win.Main) }
         // What the chat in view's question offers, read once its turn has ended.
@@ -1382,6 +1424,12 @@ priv fn start_send(mut jobs: flow.Jobs) -> bool needs { std.sys.Host } {
     jobs.sh("send", "exec \"$$1\" --usage-send </dev/null 2>/dev/null", [exe], "", 0)
 }
 
+/// Starts `final --facts-fetch` for the makers' facts (job "facts"); whether it started.
+priv fn start_facts(mut jobs: flow.Jobs) -> bool needs { std.sys.Host } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return false }
+    jobs.sh("facts", "exec \"$$1\" --facts-fetch </dev/null 2>/dev/null", [exe], "", 0)
+}
+
 /// At quit: a sender of its own, which outlives the window, for what is left.
 priv fn send_left() needs { std.sys.Host } {
     let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return }
@@ -1406,6 +1454,7 @@ pub fn main() -> u8 {
             return 0
         }
         if args.len() == 1 && args[0] == "--usage-send" { return usage.send_main() }
+        if args.len() == 1 && args[0] == "--facts-fetch" { return facts_fetch_main() }
         // The terminal client, the one verb that takes the terminal itself.
         if !args.is_empty() && args[0] == "tui" {
             let code = provide { std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } { tui_main(args.slice(1, args.len())) }

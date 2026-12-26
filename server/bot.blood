@@ -14,13 +14,29 @@ pub fn Server.spent(s: Server, p: u64) -> Meter {
 }
 
 /// How many of the chats `p` started are working.
-pub fn Server.working_kids(s: Server, p: str) -> u64 { s.chats.count(|ch| ch.parent == p && ch.busy) }
+pub fn Server.working_kids(s: Server, p: str) -> u64 { s.chats.count(|ch| ch.parent == p && (ch.busy || ch.hold is .Some(_))) }
 
 /// Starts a turn of chat `p` telling its agent which of the chats it started ended and what each
 /// said (`ended_note`); the window shows their titles.
-pub fn Server.wake(mut s: Server, p: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    if (s.chats[p].told.is_empty() && s.chats[p].due.is_empty()) || s.chats[p].archived { return }
-    let notes: Vec<str> = []
+pub fn Server.wake(mut s: Server, p: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } { s.wake_with(p, "", "") }
+
+/// `Server.wake`, led by `lead` (a held chat's fact, `Server.resume`), whose transcript says
+/// `said` first; it goes with nothing else to tell. A chat held at its limit, or whose limit another
+/// chat is held at, keeps what it has to tell for when the limit resets.
+pub fn Server.wake_with(mut s: Server, p: u64, lead: str, said_first: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if (lead.is_empty() && s.chats[p].told.is_empty() && s.chats[p].due.is_empty()) || s.chats[p].archived { return }
+    if lead.is_empty() {
+        if s.chats[p].hold is .Some(_) { return }
+        // A turn the server would start into a known limit waits for it instead.
+        let now = std.time.wall_ns()
+        let out = s.out_until(s.chats[p].limit_key(), now)
+        if out > now {
+            s.record(p, held_record(Hold { until: out, kind: "usage", since: now, known: true }))
+            s.timed = true
+            return
+        }
+    }
+    let notes: Vec<str> = if lead.is_empty() { [] } else { [lead.clone()] }
     let titles: Vec<str> = []
     // One that ended on a question is "Asked: <title>", so the person sees it waits on an answer.
     let asked = false
@@ -42,7 +58,7 @@ pub fn Server.wake(mut s: Server, p: u64) needs { std.sys.Env, std.sys.Fs, std.s
     s.chats[p].spent = s.spent(p)
     let text = std.text.join(notes, "\n\n")
     s.chats[p].outbox.push(user_line(s.chats[p].message(text), []))
-    let said: Vec<str> = []
+    let said: Vec<str> = if said_first.is_empty() { [] } else { [said_first.clone()] }
     if titles.len() == 1 { said.push("${if asked { "Asked" } else { "Ended" }}: ${titles[0]}") } else if titles.len() > 1 { said.push("${titles.len()} subagents ended: ${std.text.join(titles, ", ")}") }
     if tasks.len() == 1 { said.push("Scheduled: ${tasks[0]}") } else if tasks.len() > 1 { said.push("${tasks.len()} scheduled: ${std.text.join(tasks, ", ")}") }
     s.record(p, record("wake", std.text.join(said, "; ")))
@@ -57,6 +73,9 @@ pub fn Server.tick(mut s: Server, now: i64) needs { std.sys.Env, std.sys.Fs, std
     for c in 0..s.chats.len() {
         if s.chats[c].schedules.is_empty() || s.chats[c].archived || s.chats[c].bot.is_empty() { continue }
         s.timed = true
+        // A bot waiting for its limit keeps its schedules as they are: those due go with its
+        // resume (`Server.resume`), never counted missed, and a restart meanwhile loses none.
+        if s.chats[c].hold is .Some(_) { continue }
         if !s.chats[c].schedules.any(|x| x.next > 0 && x.next <= now) { continue }
         let kept: Vec<Schedule> = []
         let missed: Vec<str> = []
@@ -84,6 +103,8 @@ pub fn Server.tick(mut s: Server, now: i64) needs { std.sys.Env, std.sys.Fs, std
         for m in missed { s.record(c, record("missed", m)) }
         if !s.chats[c].busy { s.wake(c) }
     }
+    // And the chats held at their limits whose resets came.
+    s.tick_holds(now)
 }
 
 /// A fresh start for chat `c` (`fresh`, a bot's): a new agent session at its next message,

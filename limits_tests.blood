@@ -1,0 +1,98 @@
+namespace final
+
+/// A window with Claude Code's, Codex's and Grok's models, its chat in view stopped at Claude
+/// Code's session limit and held for an hour, the clock at 10:00 UTC.
+priv fn held_app() -> App {
+    let a = App.new("/w", "s")
+    a.models = [
+        Model { series: "claude-opus-5-6", name: "Opus 5.6", about: "o" },
+        Model { series: "claude-sonnet-5-1", name: "Sonnet 5.1", about: "s" },
+        Model { series: "codex:gpt-6.3", name: "GPT-6.3", about: "c" },
+        Model { series: "grok:grok-4.7", name: "Grok 4.7", about: "g" },
+    ]
+    a.now = 1800000000 * 1000000000
+    let c = a.current
+    a.chats[c].pick = "claude-opus-5-6"
+    a.chats[c].apply_record(records("user", ["Fix the failing test"]))
+    a.chats[c].apply_record("claude\t{\"type\":\"result\",\"is_error\":true,\"api_error_status\":429,\"result\":\"You've hit your session limit · resets 3:45pm\",\"until\":${a.now + 3600 * 1000000000}}")
+    a.chats[c].apply_record(held_record(Hold { until: a.now + 3600 * 1000000000, kind: "session", since: a.now, known: true }))
+    a
+}
+
+test "a held chat says it waits and when it goes on, in its row, its banner and its alert; it needs nothing of the person" {
+    let a = held_app()
+    let c = a.current
+    assert a.chats[c].status() == Status.Held && !a.needs_you(c) && a.unseen() == 0
+    let m = row_meta(a, c)
+    assert m.time == "Waiting for the limit · back at 09:00" && m.since.is_empty()
+    assert a.banner(c) == .Some((a.chats[c].title(), "Limit reached, continues at 09:00"))
+    let it = a.chats[c].items[a.chats[c].items.len() - 1]
+    assert it.text == "Claude Code's session limit is reached." && a.limit_now(a.chats[c], it, true) == "Continues by itself at 09:00."
+    // Within the hour, in minutes.
+    a.now += 3000 * 1000000000
+    assert a.held_words(a.chats[c]) == ("Waiting for the limit", "back in 10 min")
+    // Once it went on, the alert says how.
+    a.chats[c].apply_record(unheld_record("resumed", a.now))
+    let it2 = a.chats[c].items[a.chats[c].limit_item() ?? 0]
+    assert a.limit_now(a.chats[c], it2, false) == "Continued by itself at 08:50." && a.chats[c].status() != Status.Held
+}
+
+test "Stop Waiting ends the wait at the server, Escape's Stop does not; Try Now asks it to go on" {
+    let a = held_app()
+    a.outbox.clear()
+    a.try_now()
+    a.stop()
+    a.stop_waiting()
+    assert a.outbox == ["resume\ts-1\n", "stop\ts-1\n"]
+}
+
+test "what is left reads in few words where it is known, and says why where it is not" {
+    let a = held_app()
+    let l = Limits { agent: Agent.Codex, as_of: a.now, windows: [Window { name: "five_hour", used: 62, resets: a.now + 7200 * 1000000000 }, Window { name: "seven_day", used: 30, resets: a.now + 4 * 86400 * 1000000000 }] }
+    a.limits = [l]
+    assert a.head_left(Agent.Codex, "") == "38% left · 10:00"
+    assert a.limit_lines(Agent.Codex, "") == [("Session · 38% left · resets 10:00", 62), ("Week · 70% left · resets Jan 19 at 08:00", 30)]
+    assert a.head_left(Agent.Claude, "") == ""
+    assert a.limit_lines(Agent.Claude, "") == [("Left: not read yet.", -1)]
+    assert unknown_left(Agent.Codex, "key") == "Left: unknown. OpenAI does not tell an API key's balance or limits."
+    assert unknown_left(Agent.Grok, "plan") == "Left: unknown. Grok tells it only for a subscription's sign-in."
+    // The foot says nothing until a limit is near.
+    assert a.limit_foot() is .None
+    a.limits[0].windows[0].used = 91
+    assert (a.limit_foot() ?? ("", "")).0 == "Codex: 9% of the session left" && a.limit_ahead()
+    a.limits[0].windows[0].out = true
+    let (said, key) = a.limit_foot() ?? ("", "")
+    assert said == "Codex: limit reached · back at 10:00"
+    a.limits_hidden.push(key)
+    assert a.limit_foot() is .None && !a.limit_ahead()
+    // A limits line reads back whole.
+    let back: Vec<Limits> = []
+    take_limits_line(mut back, decode_all(fields(limits_line(a.limits[0], a.now).trim_end(), 2)[1]))
+    assert back.len() == 1 && back[0].windows == a.limits[0].windows
+}
+
+test "Continue now: another CLI not at its limit, and the message that did not run goes there at once" {
+    let a = held_app()
+    let old = a.current
+    let ways = a.ways_on(old)
+    assert [w.label.clone() for w in ways] == ["Continue on Codex", "Continue on Grok"]
+    assert ways == [GoOn { pick: "codex:gpt-6.3", label: "Continue on Codex" }, GoOn { pick: "grok:grok-4.7", label: "Continue on Grok" }]
+    // One out too is not offered.
+    a.limits = [Limits { agent: Agent.Codex, windows: [Window { name: "five_hour", used: 100, resets: a.now + 60 * 1000000000, out: true }] }]
+    assert a.ways_on(old) == [GoOn { pick: "grok:grok-4.7", label: "Continue on Grok" }]
+    a.limits = []
+    a.outbox.clear()
+    a.limit_on("codex:gpt-6.3")
+    let n = a.current
+    assert n != old && a.chats[old].hold is .None && a.outbox[0] == "unhold\ts-1\tswitched\n"
+    assert a.chats[n].pick == "codex:gpt-6.3" && a.outbox.any(|l| l.starts_with("send\t") && l.contains("Fix the failing test")) && a.chats[n].draft.text.is_empty()
+    // A turn cut after it did work leaves the draft, saying where the work so far is.
+    let b = held_app()
+    b.chats[b.current].items.insert(1, Item { kind: .Tool, text: "ls" }) ?? ()
+    b.limit_on("grok:grok-4.7")
+    assert b.chats[b.current].draft.text.starts_with("Fix the failing test\n\nThe work so far is in ~/.final/chats/")
+    // An Opus limit offers Sonnet first.
+    let c = held_app()
+    c.chats[c.current].items[c.chats[c.current].items.len() - 1].text = "Claude Code's Opus limit is reached."
+    assert c.ways_on(c.current)[0] == GoOn { pick: "claude-sonnet-5-1", label: "Continue on Sonnet 5.1" }
+}

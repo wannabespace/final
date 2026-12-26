@@ -148,7 +148,8 @@ struct ModelPicker: View {
     }
 }
 
-/// A model: its name and what it is for; a model with reasoning levels offers them as a menu.
+/// A model: its name and what it is for, its maker's facts under them; a model with reasoning
+/// levels offers them as a menu.
 struct ModelRow: View {
     var m: Model
     var current: String
@@ -175,11 +176,23 @@ struct ModelRow: View {
         .listRowBackground(Ink.input)
     }
 
+    /// Its row, and under it what its maker's page says (`aboutLine`: the maker, the context, the
+    /// list price an API key pays), the Mac's panel folded to a line.
     private func row(_ picked: Bool, _ level: String) -> some View {
-        Row(symbol: nil, title: m.name, detail: ran.isEmpty ? m.about : ran, picked: picked) {
-            if !level.isEmpty { Text(level).font(Face.secondary).foregroundStyle(Ink.muted) }
-            if !m.levels.isEmpty { Mark(symbol: "chevron.up.chevron.down") } else if picked { Mark(symbol: "checkmark", ink: Ink.fg) }
+        let facts = aboutLine(m)
+        return VStack(alignment: .leading, spacing: 0) {
+            Row(symbol: nil, title: m.name, detail: ran.isEmpty ? m.about : ran) {
+                if !level.isEmpty { Text(level).font(Face.secondary).foregroundStyle(Ink.muted) }
+                if !m.levels.isEmpty { Mark(symbol: "chevron.up.chevron.down") } else if picked { Mark(symbol: "checkmark", ink: Ink.fg) }
+            }
+            if !facts.isEmpty {
+                Text(facts).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
+                    .padding(.horizontal, 12).padding(.top, -6).padding(.bottom, 8)
+            }
         }
+        .background { if picked { Picked() } }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -218,8 +231,9 @@ struct PlacePicker: View {
     private var list: some View {
         List {
             if !isBot { Section {
-                pickRow("Local", detail: branch.isEmpty ? project.path : branch, symbol: "laptopcomputer", value: project.path, changes: changes)
+                // What can be made first, then what there is, as the Mac's Line list.
                 if git { pickRow("New worktree", detail: "A branch of its own, named from the first message", symbol: "plus", value: "+") }
+                pickRow("Local", detail: branch.isEmpty ? project.path : branch, symbol: "laptopcomputer", value: project.path, changes: changes)
             } footer: { if !git && !loading { Text("Not a git repository: chats work in the folder itself.").font(Face.secondary) } } }
             if !trees.isEmpty && !isBot {
                 Section {

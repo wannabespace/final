@@ -1,0 +1,593 @@
+namespace final
+
+// Limits: why a turn failed, read from the CLI's own words and codes (`stop_of`); a chat held at a
+// usage limit until it resets and resumed then by the server's clock, one chat of a limit at a
+// time (`Server.hold_after`, `Server.tick_holds`, `Server.resume`); and what is left of each CLI's
+// limits on this machine, as the CLIs report it (`Server.limits`, the `limits` line).
+
+/// Why a turn failed: a usage limit that resets by itself, a throttle (requests limited for a
+/// while), no credit, a spend cap, the maker's servers overloaded, a sign-in, anything else.
+@derive(Copy, Eq, Show)
+pub enum Stop { None, Limit, Throttle, Credit, Spend, Overload, Auth, Other }
+
+pub fn Stop.word(s: Stop) -> str {
+    match s { Stop.None => "", Stop.Limit => "limit", Stop.Throttle => "throttle", Stop.Credit => "credit", Stop.Spend => "spend", Stop.Overload => "overload", Stop.Auth => "auth", Stop.Other => "other" }
+}
+
+pub fn stop_named(w: str) -> Stop {
+    match w { "limit" => Stop.Limit, "throttle" => Stop.Throttle, "credit" => Stop.Credit, "spend" => Stop.Spend, "overload" => Stop.Overload, "auth" => Stop.Auth, "other" => Stop.Other, _ => Stop.None }
+}
+
+/// Whether a turn that failed with `s` waits for its limit and goes on by itself: only a limit
+/// and a throttle reset by themselves; nothing billed is waited on or tried again.
+pub fn Stop.waits(s: Stop) -> bool { s == Stop.Limit || s == Stop.Throttle }
+
+/// Whether `w` holds any of `parts`.
+priv fn holds_any(w: str, parts: [str]) -> bool { parts.any(|p| w.contains(p)) }
+
+/// Why a turn of agent `a` failed, from what it said (`detail`), the HTTP status it gave
+/// (0 for none) and its own code: Claude Code's assistant `error` ("rate_limit", "billing_error"…) or
+/// "rejected" for a rate limit event that refused this turn, Codex's `codexErrorInfo`, an ACP error's
+/// number.
+pub fn stop_of(a: Agent, detail: str, status: u64, code: str) -> Stop {
+    let w = std.text.lower(detail)
+    if a == Agent.Codex && !code.is_empty() {
+        if code == "usageLimitExceeded" { return if holds_any(w, ["quota exceeded", "billing", "credit"]) { Stop.Credit } else { Stop.Limit } }
+        if code == "rateLimitExceeded" { return Stop.Throttle }
+        if code == "responseTooManyFailedAttempts" { return if status == 429 { Stop.Throttle } else if status >= 500 { Stop.Overload } else { Stop.Other } }
+        if code.ends_with("SpendLimitExceeded") || code == "sessionBudgetExceeded" { return Stop.Spend }
+        if code == "serverOverloaded" || code == "internalServerError" { return Stop.Overload }
+        if code == "unauthorized" { return Stop.Auth }
+    }
+    // A throttle says it is not the usage limit, so it is read before the limit's words.
+    if holds_any(w, ["temporarily limiting requests", "not your usage limit"]) { return Stop.Throttle }
+    if code == "rejected" || code == "-32003" || (w.contains("hit your") && w.contains("limit")) || holds_any(w, ["usage limit reached", "resource_exhausted", "quota reached"]) { return if holds_any(w, ["spend limit", "usage credits"]) { Stop.Spend } else { Stop.Limit } }
+    if code == "billing_error" || holds_any(w, ["credit balance is too low", "quota exceeded", "insufficient_quota", "out of credit"]) { return Stop.Credit }
+    if holds_any(w, ["spend limit", "usage credits", "budget"]) { return Stop.Spend }
+    if status == 529 || code == "overloaded" || holds_any(w, ["overloaded", "high load"]) { return Stop.Overload }
+    if code == "authentication_failed" || status == 401 || holds_any(w, ["failed to authenticate", "not logged in", "please run /login", "invalid authentication"]) { return Stop.Auth }
+    if status == 429 || code == "rate_limit" || holds_any(w, ["rate limit", "too many requests", "429"]) { return Stop.Throttle }
+    if holds_any(w, ["usage limit", "quota"]) { return Stop.Limit }
+    Stop.Other
+}
+
+/// Which limit a turn hit, as its head names it: "session", "weekly", "Opus", "Sonnet", a Codex
+/// limit's own name, else "usage": from the limit's type (a rate limit event's `rateLimitType`) or
+/// its words.
+pub fn limit_kind(kind: str, detail: str) -> str {
+    let k = std.text.lower(kind)
+    if k == "five_hour" || k == "session" { return "session" }
+    if k == "seven_day" || k == "weekly" { return "weekly" }
+    if k == "seven_day_opus" || k == "opus" { return "Opus" }
+    if k == "seven_day_sonnet" || k == "sonnet" { return "Sonnet" }
+    let w = std.text.lower(detail)
+    if w.contains("session limit") { return "session" }
+    if w.contains("weekly limit") { return "weekly" }
+    if w.contains("opus limit") { return "Opus" }
+    if w.contains("sonnet limit") { return "Sonnet" }
+    if !kind.is_empty() && k != "overage" && !k.contains("_") { return kind.clone() }
+    "usage"
+}
+
+/// Who makes agent `a`'s models, as a throttle or an overload names them.
+pub fn maker_of(a: Agent) -> str {
+    match a { Agent.Claude => "Anthropic", Agent.Codex => "OpenAI", Agent.Antigravity => "Google", Agent.Grok => "xAI" }
+}
+
+/// What a turn that failed with `stop` says first, in its alert's head: "Claude Code's session
+/// limit is reached."; "" for a failure that keeps its own words (a sign-in, anything else).
+pub fn stop_head(a: Agent, stop: Stop, kind: str) -> str {
+    match stop {
+        Stop.Limit => "${a.title()}'s ${kind} limit is reached.",
+        Stop.Throttle => "${maker_of(a)} is limiting requests for now.",
+        Stop.Credit => "The API key's account is out of credit.",
+        Stop.Spend => "A spend limit on the account is reached.",
+        Stop.Overload => "${maker_of(a)}'s servers are overloaded right now.",
+        _ => "",
+    }
+}
+
+priv const SECOND: i64 = 1000000000
+
+/// The reset time the words of a limit say, in wall ns after `now`, or 0: "resets 3:45pm", "resets
+/// Mon 12:00am", "Try again at 3:45 PM", on the machine's clock, the next such moment; "Resets in
+/// 143h57m55s" from now.
+pub fn words_until(detail: str, now: i64) -> i64 needs { std.sys.Clock } {
+    let w = std.text.lower(detail)
+    if (try w.find("resets in ")).ok() is .Some(at) { return now + span_of(w[at + 10..w.len()].clone()) * SECOND }
+    let at = (try w.find("resets ")).ok() ?? (try w.find("try again at ")).ok() ?? return 0
+    let words = w[at..w.len()].clone().split_whitespace()
+    let k: u64 = if words[0] == "resets" { 1 } else { 3 }
+    if k >= words.len() { return 0 }
+    let days: Vec<str> = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+    let day: Option<u64> = .None
+    if words[k].len() >= 3 && days.find_index(|d| d == words[k][0..3]) is .Some(d) {
+        day = .Some(d)
+        k += 1
+        if k >= words.len() { return 0 }
+    }
+    let clock = words[k].clone()
+    // "3:45 pm": a meridiem as a word of its own.
+    if k + 1 < words.len() && (words[k + 1].starts_with("am") || words[k + 1].starts_with("pm")) { clock.push(words[k + 1][0..2]) }
+    let .Some((h, m)) = clock_of(clock) else { return 0 }
+    let today = std.time.days_from_civil(local_at(now).date)
+    let week: Vec<std.time.Weekday> = [.Sun, .Mon, .Tue, .Wed, .Thu, .Fri, .Sat]
+    for ahead in 0..8u64 {
+        let date = std.time.civil_from_days(today + ahead.to_i64())
+        if day is .Some(d) { if week[d] != std.time.weekday(date) { continue } }
+        let t = wall_of(std.time.DateTime { date, time: std.time.TimeOfDay { hour: std.time.Hour(h.to_u8()), minute: std.time.Minute(m.to_u8()), second: 0u8, nano: 0u32 } })
+        if t > now { return t }
+    }
+    0
+}
+
+/// Hours and minutes of "3:45pm", "3pm", "15:45", "12:00am"; none for anything else.
+priv fn clock_of(text: str) -> Option<(u64, u64)> {
+    let t = text.clone()
+    while t.ends_with(".") || t.ends_with(",") { t = t[0..t.len() - 1].clone() }
+    let pm = t.ends_with("pm")
+    let am = t.ends_with("am")
+    let digits = if pm || am { t[0..t.len() - 2].clone() } else { t.clone() }
+    let parts = digits.split(":")
+    let h = parts[0].parse_u64() ?? return .None
+    let m: u64 = if parts.len() > 1 { parts[1].parse_u64() ?? return .None } else { 0 }
+    if h > 23 || m > 59 { return .None }
+    if pm && h < 12 { h += 12 }
+    if am && h == 12 { h = 0 }
+    .Some((h, m))
+}
+
+/// Seconds of "143h57m55s", "12m", "30s"; 0 for none.
+priv fn span_of(text: str) -> i64 {
+    let total: i64 = 0
+    let n: i64 = 0
+    for k in 0..text.len() {
+        let b = text.byte(k)
+        if b >= '0' && b <= '9' {
+            n = n * 10 + (b - '0').to_i64()
+            continue
+        }
+        if b == 'd' { total += n * 86400 } else if b == 'h' { total += n * 3600 } else if b == 'm' { total += n * 60 } else if b == 's' { total += n } else { break }
+        n = 0
+    }
+    total
+}
+
+/// Claude Code's result line `line` with the reset time its words say, when it failed at a limit
+/// whose time no field gave: Final's own `until` (wall ns), which `parse` reads, so every window
+/// replays the reset the server read on its clock. Any other line as it is.
+pub fn with_until(line: str, now: i64) -> str needs { std.sys.Clock } {
+    if !line.contains("\"type\":\"result\"") { return line.clone() }
+    for e in parse(line) {
+        let Event.Done { failed, detail, until, .. } = e else { continue }
+        if !failed || until > 0 { return line.clone() }
+        let t = words_until(detail, now)
+        let body = line.trim_end()
+        if t <= 0 || !body.ends_with("}") { return line.clone() }
+        return "${body[0..body.len() - 1]},\"until\":${t}}"
+    }
+    line.clone()
+}
+
+/// A chat waiting for its limit (`held` record): when it goes on (wall ns), which limit (`limit_kind`,
+/// "throttle" for one), how its CLI is paid for ("" while Final does not know), how many times it
+/// tried with no reset known and how many rounds a known reset came back limited, since when it
+/// waits, and whether `until` is a reset the CLI said (else Final's own wait, `LIMIT_BACKOFF`).
+@derive(Eq, Show)
+pub struct Hold { until: i64, kind: str = "", via: str = "", tries: u64 = 0, rounds: u64 = 0, since: i64 = 0, known: bool = false }
+
+/// The `held` record of hold `h`.
+pub fn held_record(h: Hold) -> str { records("held", ["${h.until}", h.kind.clone(), h.via.clone(), "${h.tries}", "${h.rounds}", "${h.since}", if h.known { "yes" } else { "" }]) }
+
+/// The `held` record that ends a hold: how (`resumed`, `stopped`, `message`, `gaveup`, `switched`) and when.
+pub fn unheld_record(how: str, at: i64) -> str { records("held", ["0", how.clone(), "${at}"]) }
+
+/// Takes a `held` record's parts: a hold, or its end, which the limit's alert keeps as its record
+/// (`Item.waited`, `Item.went`).
+pub fn Chat.take_held(mut s: Chat, parts: Vec<str>) {
+    let until = parts[0].parse_i64() ?? 0
+    let k = s.limit_item()
+    if until > 0 && parts.len() >= 6 {
+        let h = Hold { until, kind: parts[1].clone(), via: parts[2].clone(), tries: parts[3].parse_u64() ?? 0, rounds: parts[4].parse_u64() ?? 0, since: parts[5].parse_i64() ?? 0, known: parts.len() > 6 && parts[6] == "yes" }
+        if k is .Some(i) {
+            s.items[i].when = h.since
+            s.items[i].waited = ""
+        }
+        // Nothing to answer: it goes on by itself.
+        s.unread = false
+        s.hold = .Some(h)
+        return
+    }
+    let was = s.hold is .Some(_)
+    s.hold = .None
+    if !was { return }
+    if k is .Some(i) {
+        s.items[i].waited = if parts.len() > 1 { parts[1].clone() } else { "stopped" }
+        s.items[i].went = if parts.len() > 2 { parts[2].parse_i64() ?? 0 } else { 0 }
+    }
+}
+
+/// The alert of the limit the chat last stopped at: its last error since its last message or wake,
+/// when that waits; none else.
+pub fn Chat.limit_item(s: Chat) -> Option<u64> {
+    let i = s.items.len()
+    while i > 0 {
+        i -= 1
+        if s.items[i].kind == Kind.Error { return if stop_named(s.items[i].stop).waits() { .Some(i) } else { .None } }
+        if s.items[i].kind == Kind.User || s.items[i].kind == Kind.Wake { return .None }
+    }
+    .None
+}
+
+/// Whether the turn since the last message or wake did anything: a thought, a reply or a command.
+pub fn Chat.did_work(s: Chat) -> bool {
+    let i = s.items.len()
+    while i > 0 {
+        i -= 1
+        let k = s.items[i].kind
+        if k == Kind.User || k == Kind.Wake { return false }
+        if k == Kind.Tool || k == Kind.Thinking || (k == Kind.Assistant && !s.items[i].text.trim().is_empty()) { return true }
+    }
+    false
+}
+
+/// The limit chat `s` is held at or would be: its CLI and how it is paid for, the same key for
+/// every chat that one limit holds on a machine.
+pub fn Chat.limit_key(s: Chat) -> str {
+    let via = if s.hold is .Some(h) { h.via.clone() } else { "" }
+    "${s.agent().command()}|${via}"
+}
+
+/// What a hold waits after a known reset (a minute, so the reset has surely come), and with
+/// none known how long each try waits, in minutes: about six hours in all, then it ends.
+pub const LIMIT_MARGIN: i64 = 60
+pub const LIMIT_BACKOFF: [i64; 8] = [5, 15, 30, 60, 60, 60, 60, 60]
+/// How many times a known reset may come back limited before the hold ends, as Claude Code's own cap.
+pub const LIMIT_ROUNDS: u64 = 3
+/// How long after one chat of a limit goes on and gives its first reply the next goes, in seconds.
+pub const LIMIT_GAP: i64 = 20
+
+/// A minute of the limits' clock, in ns: a real one, or with `FINAL_DEBUG=1` the seconds
+/// `FINAL_LIMIT_MINUTE` says, so a test's wait comes in seconds.
+pub fn limit_minute() -> i64 needs { std.sys.Env } {
+    let n = (std.sys.Env.var("FINAL_LIMIT_MINUTE") ?? "").parse_i64() ?? 0
+    if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" && n > 0 { return n * SECOND }
+    60 * SECOND
+}
+
+/// A chat that went on from a hold, until its first reply and `LIMIT_GAP` after it: the next of
+/// its limit waits on it. What it carried of its hold, for a round that comes back limited.
+@derive(Eq, Show)
+pub struct Going { chat: str, key: str, tries: u64 = 0, rounds: u64 = 0, replied: i64 = 0, heard: bool = false, ended: bool = false }
+
+/// Holds chat `c`, whose turn just ended at a limit or a throttle, `now`: it waits for the reset
+/// (a `held` record), and when it came back limited before doing anything, the holds of its limit
+/// behind it wait for the new reset too. True when it is held; false for any other end, or for a
+/// hold that has tried long enough (said, as a failure).
+pub fn Server.hold_after(mut s: Server, c: u64, now: i64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let id = s.chats[c].id.clone()
+    let went: Option<Going> = .None
+    // Its turn after going on has ended: it counts as its first reply, so the next of its limit
+    // still waits out the gap after it.
+    if s.going.find_index(|g| g.chat == id && !g.ended) is .Some(k) {
+        went = .Some(s.going[k].clone())
+        s.going[k].ended = true
+        if !s.going[k].heard {
+            s.going[k].heard = true
+            s.going[k].replied = now
+        }
+    }
+    let .Some(i) = s.chats[c].limit_item() else { return false }
+    if s.chats[c].archived { return false }
+    let it = s.chats[c].items[i].clone()
+    let did = s.chats[c].did_work()
+    let again = went is .Some(_) && !did
+    // A round that did work starts the count again; one limited before doing anything adds to it.
+    let tries: u64 = 0
+    let rounds: u64 = 0
+    if again { if went is .Some(g) {
+        tries = g.tries
+        rounds = g.rounds
+    } }
+    let known = it.until > now
+    if again { if known { rounds += 1 } else { tries += 1 } }
+    let minute = limit_minute()
+    if (known && rounds >= LIMIT_ROUNDS) || (!known && tries >= LIMIT_BACKOFF.len()) {
+        let total: i64 = 0
+        for m in LIMIT_BACKOFF { total += m }
+        let after = if known { "" } else { " after ${(total + 30) / 60} hours" }
+        s.record(c, records("fail", ["Still limited${after}. Retry, or continue on another model.", it.detail.clone()]))
+        return false
+    }
+    let until = if known { it.until + LIMIT_MARGIN * minute / 60 } else { now + LIMIT_BACKOFF[tries] * minute }
+    let kind = if stop_named(it.stop) == Stop.Throttle { "throttle" } else { limit_kind("", it.text) }
+    s.record(c, held_record(Hold { until, kind, via: "", tries, rounds, since: now, known }))
+    s.timed = true
+    if !(again && known) { return true }
+    let key = s.chats[c].limit_key()
+    for k in 0..s.chats.len() {
+        if k == c || s.chats[k].limit_key() != key { continue }
+        let .Some(o) = s.chats[k].hold else { continue }
+        if o.until < until { s.record(k, held_record(Hold { until, ..o.clone() })) }
+    }
+    true
+}
+
+/// The latest reset a hold of limit `key` waits for after `now` (another chat found it), or 0.
+pub fn Server.out_until(s: Server, key: str, now: i64) -> i64 {
+    let most: i64 = 0
+    for ch in s.chats {
+        let .Some(h) = ch.hold else { continue }
+        if ch.limit_key() == key && h.until > now && h.until > most { most = h.until }
+    }
+    most
+}
+
+/// Goes on with the holds whose time came, `now`: of each limit the one waiting longest first, the
+/// next only `LIMIT_GAP` after the one before gave its first reply (or ended).
+pub fn Server.tick_holds(mut s: Server, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let gap = LIMIT_GAP * limit_minute() / 60
+    // What went on: its first reply noted, and let go once the gap after it passed.
+    for k in 0..s.going.len() {
+        let .Some(c) = s.index(s.going[k].chat) else {
+            s.going[k].heard = true
+            s.going[k].replied = now - gap
+            continue
+        }
+        if !s.going[k].heard && (!s.chats[c].waiting || !s.chats[c].busy) {
+            s.going[k].heard = true
+            s.going[k].replied = now
+        }
+    }
+    s.going.retain(|g| !g.heard || now - g.replied < gap)
+    let keys: Vec<str> = []
+    for c in 0..s.chats.len() {
+        if s.chats[c].hold is .None { continue }
+        s.timed = true
+        let key = s.chats[c].limit_key()
+        if !keys.contains(key) { keys.push(key) }
+    }
+    for key in keys {
+        if s.going.any(|g| g.key == key) { continue }
+        let first: Option<u64> = .None
+        let since: i64 = 0
+        for c in 0..s.chats.len() {
+            let .Some(h) = s.chats[c].hold else { continue }
+            if s.chats[c].limit_key() != key || s.chats[c].busy { continue }
+            if first is .None || h.since < since {
+                first = .Some(c)
+                since = h.since
+            }
+        }
+        let .Some(c) = first else { continue }
+        let due = if s.chats[c].hold is .Some(h) { h.until <= now } else { false }
+        if due { s.resume(c, now) }
+    }
+}
+
+/// Goes on with held chat `c` `now`: a new turn in its session whose message is one fact (no CLI can
+/// pick a cut turn up from outside, and its session holds the person's message already), sent as
+/// a wake is, with what its bot had due meanwhile. Messages the person queued are the resume
+/// instead, and a chat with no session to resume sends their last message again.
+pub fn Server.resume(mut s: Server, c: u64, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.warm(c)
+    let .Some(h) = s.chats[c].hold.clone() else { return }
+    if s.chats[c].busy { return }
+    let key = s.chats[c].limit_key()
+    let id = s.chats[c].id.clone()
+    s.record(c, unheld_record("resumed", now))
+    s.going.retain(|g| g.chat != id)
+    s.going.push(Going { chat: id, key, tries: h.tries, rounds: h.rounds })
+    s.due_after_hold(c, now)
+    if !s.chats[c].queue.is_empty() {
+        let again = [user_line(s.chats[c].message(q.text), read_pngs(q.images)) for q in s.chats[c].queue]
+        s.chats[c].outbox.append_move(again)
+        return
+    }
+    let sent = s.chats[c].items.filter(|it| it.kind == Kind.User)
+    let cut = s.chats[c].limit_item() is .Some(_)
+    let fact = if !s.chats[c].session.is_empty() || sent.is_empty() || !cut { resume_fact(h.since, now, cut) } else { sent[sent.len() - 1].text.clone() }
+    s.wake_with(c, fact, "Limit reset")
+}
+
+/// The one sentence a resumed turn sends: when the limit stopped the turn (`cut`), or held back one
+/// the server would have started, and that it no longer applies, on the machine's clock.
+pub fn resume_fact(since: i64, now: i64, cut: bool) -> str needs { std.sys.Clock } {
+    if !cut { return "A usage limit held this turn back at ${std.time.format_civil(local_at(since), "%H:%M")}. It no longer applies (now ${std.time.format_civil(local_at(now), "%H:%M")})." }
+    "A usage limit stopped your last turn at ${std.time.format_civil(local_at(since), "%H:%M")}. It no longer applies (now ${std.time.format_civil(local_at(now), "%H:%M")})."
+}
+
+/// Ends chat `c`'s hold as the person asked: `stopped` (Stop waiting), `message` (their own message
+/// goes instead), `switched` (they went on elsewhere). False when it was not held.
+pub fn Server.unhold(mut s: Server, c: u64, how: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.chats[c].hold is .None { return false }
+    let id = s.chats[c].id.clone()
+    s.going.retain(|g| g.chat != id)
+    s.record(c, unheld_record(how, std.time.wall_ns()))
+    s.due_after_hold(c, std.time.wall_ns())
+    // A held agent of a bot that stops waiting has ended: its bot hears of it.
+    if how == "message" || s.chats[c].parent.is_empty() { return true }
+    if s.index(s.chats[c].parent) is .Some(p) {
+        if !s.chats[p].told.contains(id) { s.chats[p].told.push(id.clone()) }
+        if !s.chats[p].busy { s.wake(p) }
+    }
+    true
+}
+
+// What is left of each CLI's limits.
+
+/// One window of a CLI's limits as it reported it: its name (Claude Code's `five_hour`, `seven_day`…,
+/// Codex's by its length), how much of it is used (0 to 100, -1 unknown), when it resets (wall ns, 0
+/// unknown), and whether the CLI said it refuses turns now.
+@derive(Eq, Show)
+pub struct Window { name: str, used: i64 = -1, resets: i64 = 0, out: bool = false }
+
+/// What a machine knows of one CLI's limits: its windows as last reported, when (wall ns), and
+/// why nothing is known when nothing is ("key": an API key, whose balance and limits no maker
+/// tells; "signedout"; "" not heard yet).
+@derive(Eq, Show)
+pub struct Limits { agent: Agent, via: str = "", windows: Vec<Window> = [], as_of: i64 = 0, why: str = "" }
+
+/// How much used makes a window near its limit, in percent.
+pub const NEAR: i64 = 80
+
+/// Whether window `w` is known and still applies at `now`.
+priv fn Window.live(w: Window, now: i64) -> bool { (w.used >= 0 || w.out) && (w.resets == 0 || w.resets > now) }
+
+/// How `l` stands at `now`: "out" (a window refuses turns until it resets), "near" (one is at
+/// `NEAR` or more), "ok", or "unknown" when no window is known.
+pub fn Limits.state(l: Limits, now: i64) -> str {
+    let known = l.windows.filter(|w| w.live(now))
+    if known.is_empty() { return "unknown" }
+    if known.any(|w| w.out || w.used >= 100) { return "out" }
+    if known.any(|w| w.used >= NEAR) { return "near" }
+    "ok"
+}
+
+/// The tightest window of `l` at `now`: one refusing turns first, then the most used; none when
+/// none is known.
+pub fn Limits.tightest(l: Limits, now: i64) -> Option<Window> {
+    let best: Option<Window> = .None
+    let most: i64 = -1
+    for w in l.windows {
+        if !w.live(now) { continue }
+        let score = if w.out { 1000 } else { w.used }
+        if score > most {
+            most = score
+            best = .Some(w.clone())
+        }
+    }
+    best
+}
+
+/// A window's name as people say it: "Session", "Week", "Opus week", "Sonnet week", else its own.
+pub fn window_name(name: str) -> str {
+    if name == "five_hour" { return "Session" }
+    if name == "seven_day" { return "Week" }
+    if name == "seven_day_opus" { return "Opus week" }
+    if name == "seven_day_sonnet" { return "Sonnet week" }
+    if name.is_empty() { return "Limit" }
+    // A model's own week, as Claude Code's `/usage` names one ("seven_day_fable").
+    if name.starts_with("seven_day_") { return "${window_name(name["seven_day_".len()..name.len()])} week" }
+    let words = name.replace("_", " ")
+    "${std.text.upper(words[0..1])}${words[1..words.len()]}"
+}
+
+/// The limits kept for agent `a` on this machine, made when there are none yet.
+pub fn Server.limits_of(mut s: Server, a: Agent) -> u64 {
+    if s.limits.find_index(|l| l.agent == a && l.via.is_empty()) is .Some(k) { return k }
+    s.limits.push(Limits { agent: a })
+    s.limits.len() - 1
+}
+
+/// Takes what agent `a` reported of window `name` at `now`: its status (`allowed`,
+/// `allowed_warning`, `rejected`), reset and percent used. True when what is known changed.
+pub fn Server.take_limit(mut s: Server, a: Agent, status: str, name: str, resets: i64, used: i64, now: i64) -> bool {
+    let k = s.limits_of(a)
+    let key = if name.is_empty() { "five_hour" } else { name.clone() }
+    let w = Window { name: key.clone(), used: if used >= 0 { used } else if status == "rejected" { 100 } else { -1 }, resets, out: status == "rejected" }
+    // An event that allows turns without saying how much is used keeps what a usage command read of
+    // the same window, while that window has not reset (its reset the same, give or take `SAME_RESET`).
+    if w.used < 0 { for x in s.limits[k].windows { if x.name == key && x.used >= 0 && !x.out && x.resets > now && (resets == 0 || resets <= x.resets + SAME_RESET) { w.used = x.used } } }
+    let before = s.limits[k].windows.clone()
+    let heard = s.limits[k].as_of > 0
+    s.limits[k].windows.retain(|x| x.name != key)
+    s.limits[k].windows.push(w)
+    s.limits[k].windows.sort_by_key({ x => x.name.clone() })
+    s.limits[k].why = ""
+    s.limits[k].as_of = now
+    before != s.limits[k].windows || !heard
+}
+
+/// How far apart two readings of one window's reset may be and still be the same window, in ns.
+pub const SAME_RESET: i64 = 300000000000
+
+/// Forgets what is known of agent `a`'s limits, saying why ("signedout", "key"): another account's
+/// numbers are never shown. True when that changed anything.
+pub fn Server.forget_limits(mut s: Server, a: Agent, why: str) -> bool {
+    let k = s.limits_of(a)
+    if s.limits[k].windows.is_empty() && s.limits[k].why == why { return false }
+    s.limits[k] = Limits { agent: a, why: why.clone() }
+    true
+}
+
+/// The `limits` line of `l` at `now`: the CLI's command, how it is paid for, its state, when it
+/// was read, why it is unknown, a part kept for what the CLI spends by itself, then each window's
+/// name, percent used, reset and whether it refuses turns.
+pub fn limits_line(l: Limits, now: i64) -> str {
+    let parts: Vec<str> = [l.agent.command(), l.via.clone(), l.state(now), "${l.as_of}", l.why.clone(), ""]
+    for w in l.windows {
+        parts.push(w.name.clone())
+        parts.push("${w.used}")
+        parts.push("${w.resets}")
+        parts.push(if w.out { "out" } else { "" })
+    }
+    "${records("limits", parts)}\n"
+}
+
+/// The limits a `limits` line's parts say, or none for one that does not read.
+pub fn read_limits(parts: Vec<str>) -> Option<Limits> {
+    if parts.len() < 6 { return .None }
+    let found: Option<Agent> = .None
+    for x in AGENTS { if x.command() == parts[0] { found = .Some(x) } }
+    let .Some(a) = found else { return .None }
+    let l = Limits { agent: a, via: parts[1].clone(), as_of: parts[3].parse_i64() ?? 0, why: parts[4].clone() }
+    let i: u64 = 6
+    while i + 4 <= parts.len() {
+        l.windows.push(Window { name: parts[i].clone(), used: parts[i + 1].parse_i64() ?? -1, resets: parts[i + 2].parse_i64() ?? 0, out: parts[i + 3] == "out" })
+        i += 4
+    }
+    .Some(l)
+}
+
+/// What every `limits` line says now, one a CLI.
+pub fn Server.limits_text(s: Server, now: i64) -> str {
+    let text = ""
+    for l in s.limits { text.push(limits_line(l, now)) }
+    text
+}
+
+/// Sends every window that takes `limits` lines what is known of each CLI now, and keeps it.
+pub fn Server.say_limits(mut s: Server, now: i64) needs { std.sys.Env, std.sys.Fs } {
+    let text = s.limits_text(now)
+    for k in 0..s.clients.len() { if s.clients[k].limits { s.clients[k].outbox.push_str(text) } }
+    s.keep_state("limits", text)
+}
+
+/// What a start knows of the limits from the last reading kept, with its age.
+pub fn Server.load_limits(mut s: Server, text: str) {
+    for line in text.lines() {
+        let f = fields(line, 2)
+        if f.len() < 2 || f[0] != "limits" { continue }
+        if read_limits(decode_all(f[1])) is .Some(l) { s.limits.push(l) }
+    }
+}
+
+/// Takes what a line of agent `a` says of its limits (`Event.Limit`), `now`, telling the windows
+/// when that changed.
+pub fn Server.take_limits(mut s: Server, a: Agent, events: [Event], now: i64) needs { std.sys.Env, std.sys.Fs } {
+    let changed = false
+    for e in events {
+        let Event.Limit { status, kind, until, used } = e else { continue }
+        if s.take_limit(a, status, kind, until, used, now) { changed = true }
+    }
+    if changed { s.say_limits(now) }
+}
+
+/// What bot `c` had scheduled while it waited for its limit, due now with its next turn: each
+/// schedule whose time came, once, however long the wait (it was held, not missed), moved to its
+/// next time or gone when it ran once.
+pub fn Server.due_after_hold(mut s: Server, c: u64, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.chats[c].bot.is_empty() || !s.chats[c].schedules.any(|x| x.next > 0 && x.next <= now) { return }
+    let kept: Vec<Schedule> = []
+    for x in s.chats[c].schedules {
+        if x.next == 0 || x.next > now {
+            kept.push(x.clone())
+            continue
+        }
+        if !s.chats[c].due.any(|d| d.when == x.when && d.task == x.task) { s.chats[c].due.push(x.clone()) }
+        let next = x.after(now)
+        if next > 0 { kept.push(Schedule { next, last: now, missed: 0, local: local_text(next), ..x.clone() }) }
+    }
+    s.record(c, schedules_record(kept))
+}

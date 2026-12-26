@@ -203,6 +203,8 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
 
     /** What the server's start did to its store ("store"), shown till the person closes it. */
     var note: String by watched<String>("")
+    /** What the machine's server says of each CLI's limits there ("limits" lines, asked with "limits"). */
+    var limits: List<Limits> by watched<List<Limits>>(emptyList())
         private set
 
     /** What the server found for the search [hitsFor] in transcripts this device does not hold
@@ -304,7 +306,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     /** Whether chat [c] waits on the person, for bots and chats alike (App.needs_you in bots.blood): it
      *  ended unseen, nothing it started still works, and it is a bot (which reports back) or its last
      *  turn ended asking the person something (asksAs). */
-    fun needsYou(c: Chat): Boolean = !c.busy && c.unread && kids(c.id).none { it.busy } && (c.isBot || c.asksAs.isNotEmpty())
+    fun needsYou(c: Chat): Boolean = !c.busy && c.hold == null && c.unread && kids(c.id).none { it.busy } && (c.isBot || c.asksAs.isNotEmpty())
 
     /** A new bot drawn from [seed] and named from it, in this folder; made on the server with its first
      *  message. */
@@ -410,7 +412,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                             // Each chat's row (lazy), a chat's log as it opens and its last turns first
                             // (pages), what other folders have (news) and what the start did to the store
                             // (store); build is answered after.
-                            ch.write("lazy\npages\nhello\t$path\nnews\nstore\nbuild\t0\n")
+                            ch.write("lazy\npages\nhello\t$path\nnews\nstore\nlimits\nbuild\t0\n")
                             flush()
                         } else if (l.startsWith(Script.NEED)) {
                             said = StringBuilder("Final is not on ${machine.name} (${l.removePrefix(Script.NEED)}): open a folder there once from Final on a Mac, which puts it there.")
@@ -563,6 +565,8 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         when {
             id == "models" -> parseModels(rec).let { if (it.isNotEmpty()) models = it }
             id == "store" -> note = decodeAll(rec).firstOrNull() ?: note
+            // What the machine's server says of a CLI's limits there, in place of what it said before.
+            id == "limits" -> Limits.of(decodeAll(rec))?.let { l -> limits = limits.filter { it.agent != l.agent || it.via != l.via } + l }
             // The server's answer to an edit: "<id>\tscheduled", or "<id>\trefused\t<why>".
             rec == "scheduled" -> refused = refused - id
             rec.startsWith("refused\t") -> refused = refused + (id to (decodeAll(rec.drop(8)).firstOrNull() ?: ""))

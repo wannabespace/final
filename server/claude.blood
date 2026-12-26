@@ -33,7 +33,7 @@ pub fn with_bin(home: str, path: str) -> str {
 
 /// Claude Code's built-in plugins, each switched off, plus no auto-compaction and no attribution.
 /// Thinking summaries only reach the window: the model's side is unchanged.
-priv const SETTINGS: str = "{\"enabledPlugins\":{\"cc-plugin-agents-md@builtin\":false,\"cc-plugin-privacy@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false,\"cc-plugin-flag-gate@builtin\":false,\"cc-plugin-flag@builtin\":false,\"cc-plugin-verbs@builtin\":false},\"autoCompactEnabled\":false,\"showThinkingSummaries\":true,\"includeCoAuthoredBy\":false}"
+pub const SETTINGS: str = "{\"enabledPlugins\":{\"cc-plugin-agents-md@builtin\":false,\"cc-plugin-privacy@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false,\"cc-plugin-flag-gate@builtin\":false,\"cc-plugin-flag@builtin\":false,\"cc-plugin-verbs@builtin\":false},\"autoCompactEnabled\":false,\"showThinkingSummaries\":true,\"includeCoAuthoredBy\":false}"
 
 /// `/usr/bin/env`'s arguments: the environment that turns things off, then Claude Code with
 /// one Bash tool, a short prompt and no settings, MCP, plugins, skills or slash commands.
@@ -237,8 +237,16 @@ pub enum Event {
     /// What Claude Code says of a task that ended ("Background command … failed with exit code 144").
     Ended { summary: str },
     Context { tokens: u64 },
-    /// What one turn used, with how long it ran.
-    Done { cost: f64, ms: u64, tokens: u64, cached: u64, window: u64, failed: bool, detail: str },
+    /// What one turn used, with how long it ran. One that failed may say its HTTP status
+    /// (`api_error_status`), why it stopped (a `Stop` word, Final's own for the RPC CLIs) and when
+    /// its limit resets (wall ns, Final's `until`: `with_until`, or a peer's), 0 when unknown.
+    Done { cost: f64, ms: u64, tokens: u64, cached: u64, window: u64, failed: bool, detail: str, status: u64 = 0, stop: str = "", until: i64 = 0 },
+    /// What Claude Code's `rate_limit_event` says of one of its limits: its status (`allowed`,
+    /// `allowed_warning`, `rejected`), its type (`five_hour`, `seven_day`…), when it resets (wall ns, 0
+    /// unknown) and how much of it is used (percent, -1 unknown).
+    Limit { status: str, kind: str, until: i64 = 0, used: i64 = -1 },
+    /// Why an assistant message is an error, as Claude Code names it (`rate_limit`, `billing_error`…).
+    Cause { code: str },
     /// Claude Code could not resume the chat's session: the next one starts afresh.
     Lost,
     /// Claude Code took in `count` messages from the person (its echo). Messages queued while
@@ -286,8 +294,23 @@ priv fn parse_into(mut out: Vec<Event>, bytes: [u8]) fails { std.json.Bad } {
                 if d.opt_str("partial_json")? is .Some(json) { if !json.is_empty() { out.push(Event.ToolInput { json }) } }
             }
         }
+    } else if kind == "rate_limit_event" {
+        let .Some(info) = c.opt_field("rate_limit_info")? else { return }
+        let status = info.str_or("status", "")?
+        // Both casings: the TypeScript SDK's and the Python SDK's names.
+        let type_name = info.str_or("rateLimitType", "")?
+        if type_name.is_empty() { type_name = info.str_or("rate_limit_type", "")? }
+        let resets = info.f64_or("resetsAt", -1.0)?
+        if resets < 0.0 { resets = info.f64_or("resets_at", 0.0)? }
+        // Seconds since 1970, or milliseconds from a CLI that writes them so.
+        let until = if resets <= 0.0 { 0i64 } else if resets > 100000000000.0 { (resets * 1000000.0).to_i64() } else { (resets * 1000000000.0).to_i64() }
+        let share = info.f64_or("utilization", -1.0)?
+        // A share of one, or a percent from one that writes it so.
+        let used = if share < 0.0 { -1i64 } else if share <= 1.0 { (share * 100.0 + 0.5).to_i64() } else { (share + 0.5).to_i64() }
+        out.push(Event.Limit { status, kind: type_name, until, used })
     } else if kind == "assistant" {
         let at = stamp_ms(c)?
+        if c.opt_str("error")? is .Some(code) { if !code.is_empty() { out.push(Event.Cause { code }) } }
         let m = c.field("message")?
         if m.opt_field("usage")? is .Some(u) {
             // A peer that tells only the context's size says it as `context_tokens` (`context_line`).
@@ -365,6 +388,9 @@ priv fn parse_into(mut out: Vec<Event>, bytes: [u8]) fails { std.json.Bad } {
             window,
             failed: c.bool_or("is_error", false)?,
             detail: result_detail(c)?,
+            status: c.u64_or("api_error_status", 0)?,
+            stop: c.str_or("stop", "")?,
+            until: c.i64_or("until", 0)?,
         })
     }
 }

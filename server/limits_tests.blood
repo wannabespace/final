@@ -1,0 +1,300 @@
+namespace final
+
+/// A server with one plain chat, `c`, on Claude Code.
+priv fn plain_server() -> Server {
+    let s = Server {}
+    s.chats.push(Chat.new("c", "/w"))
+    s.logs.push([])
+    s
+}
+
+/// Claude Code's rate limit event refusing turns until `resets` (seconds since 1970), in the
+/// TypeScript SDK's casing or the Python SDK's.
+priv fn rejected_line(resets: i64, snake: bool) -> str {
+    if snake { return "claude\t{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resets_at\":${resets},\"rate_limit_type\":\"five_hour\"}}" }
+    "claude\t{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":${resets},\"rateLimitType\":\"five_hour\",\"utilization\":1.0}}"
+}
+
+/// Claude Code's failed result at its session limit.
+priv fn limited_line() -> str {
+    "claude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":429,\"duration_ms\":800,\"result\":\"You've hit your session limit · resets 3:45pm\",\"total_cost_usd\":0}"
+}
+
+priv fn ok_line() -> str { "claude\t{\"type\":\"result\",\"duration_ms\":2000,\"total_cost_usd\":0.01,\"model_usage_since_last_result\":{\"m\":{\"inputTokens\":100,\"costUSD\":0.01}}}" }
+
+priv const S_NS: i64 = 1000000000
+
+test "a limit, a throttle, no credit, a spend cap, an overload and a sign-out are told apart" {
+    let cases: Vec<(Agent, str, u64, str, Stop)> = [
+        (Agent.Claude, "You've hit your session limit · resets 3:45pm", 429, "rate_limit", Stop.Limit),
+        (Agent.Claude, "You've hit your weekly limit · resets Mon 12:00am", 0, "", Stop.Limit),
+        (Agent.Claude, "You've hit your Opus limit · resets 3:45pm", 0, "", Stop.Limit),
+        (Agent.Claude, "anything", 0, "rejected", Stop.Limit),
+        (Agent.Claude, "API Error: Server is temporarily limiting requests (not your usage limit)", 429, "rate_limit", Stop.Throttle),
+        (Agent.Claude, "Request rejected (429)", 429, "", Stop.Throttle),
+        (Agent.Claude, "Credit balance is too low", 400, "billing_error", Stop.Credit),
+        (Agent.Claude, "You've hit your monthly spend limit", 0, "", Stop.Spend),
+        (Agent.Claude, "Your plan now requires usage credits", 0, "", Stop.Spend),
+        (Agent.Claude, "Repeated 529 Overloaded errors", 529, "overloaded", Stop.Overload),
+        (Agent.Claude, "claude-opus is experiencing high load", 0, "", Stop.Overload),
+        (Agent.Claude, "Failed to authenticate. API Error: 401", 401, "authentication_failed", Stop.Auth),
+        (Agent.Claude, "Something else broke", 500, "", Stop.Other),
+        (Agent.Codex, "You've hit your usage limit. Try again at 3:45 PM.", 0, "usageLimitExceeded", Stop.Limit),
+        (Agent.Codex, "Quota exceeded. Check your plan and billing details.", 0, "usageLimitExceeded", Stop.Credit),
+        (Agent.Codex, "rate limited", 0, "rateLimitExceeded", Stop.Throttle),
+        (Agent.Codex, "exceeded retry limit, last status: 429", 429, "responseTooManyFailedAttempts", Stop.Throttle),
+        (Agent.Codex, "spend", 0, "apiKeySpendLimitExceeded", Stop.Spend),
+        (Agent.Codex, "budget", 0, "sessionBudgetExceeded", Stop.Spend),
+        (Agent.Codex, "busy", 0, "serverOverloaded", Stop.Overload),
+        (Agent.Codex, "who", 0, "unauthorized", Stop.Auth),
+        (Agent.Antigravity, "RESOURCE_EXHAUSTED: Individual quota reached. Resets in 143h57m55s", 0, "", Stop.Limit),
+        (Agent.Grok, "Quota exceeded", 0, "-32003", Stop.Limit),
+        (Agent.Grok, "429 Too Many Requests", 0, "", Stop.Throttle),
+    ]
+    for (a, words, status, code, want) in cases { assert stop_of(a, words, status, code) == want }
+    for st in [Stop.None, Stop.Limit, Stop.Throttle, Stop.Credit, Stop.Spend, Stop.Overload, Stop.Auth, Stop.Other] { assert stop_named(st.word()) == st }
+    assert Stop.Limit.waits() && Stop.Throttle.waits() && !Stop.Credit.waits() && !Stop.Spend.waits() && !Stop.Overload.waits()
+    assert limit_kind("seven_day", "") == "weekly" && limit_kind("", "You've hit your Sonnet limit") == "Sonnet" && limit_kind("", "nothing") == "usage"
+    assert stop_head(Agent.Claude, Stop.Limit, "session") == "Claude Code's session limit is reached." && stop_head(Agent.Codex, Stop.Throttle, "") == "OpenAI is limiting requests for now."
+}
+
+test "a limit's words give its reset on the machine's clock, the next such moment" {
+    provide { std.sys.Clock.Test } {
+        // 2026-12-26 10:00 UTC, a Saturday.
+        let now = std.time.days_from_civil(std.time.date(2026, 12, 26)?) * 86400 * S_NS + 10 * 3600 * S_NS
+        assert words_until("You've hit your session limit · resets 3:45pm", now) == now + (5 * 3600 + 45 * 60) * S_NS
+        assert words_until("You've hit your session limit · resets 9am", now) == now + (23 * 3600) * S_NS
+        assert words_until("You've hit your weekly limit · resets Mon 12:00am", now) == now + (38 * 3600) * S_NS
+        assert words_until("You've hit your usage limit. Try again at 3:45 PM.", now) == now + (5 * 3600 + 45 * 60) * S_NS
+        assert words_until("Individual quota reached. Resets in 1h2m3s", now) == now + 3723 * S_NS
+        assert words_until("Credit balance is too low", now) == 0
+        let line = "{\"type\":\"result\",\"is_error\":true,\"result\":\"You've hit your session limit · resets 3:45pm\"}"
+        let back = parse(with_until(line, now))
+        assert back.len() == 1 && (back[0] is Event.Done { until, .. } && until == now + (5 * 3600 + 45 * 60) * S_NS)
+        // A line that said its reset, or did not fail, is as it was.
+        assert with_until(ok_line()[7..ok_line().len()].clone(), now) == ok_line()[7..ok_line().len()]
+    }
+}
+
+test "Claude Code's rate limit event reads in both casings, and a result's status and reset" {
+    assert parse(rejected_line(1800000000, false)[7..rejected_line(1800000000, false).len()].clone()) == [Event.Limit { status: "rejected", kind: "five_hour", until: 1800000000 * S_NS, used: 100 }]
+    assert parse(rejected_line(1800000000, true)[7..rejected_line(1800000000, true).len()].clone()) == [Event.Limit { status: "rejected", kind: "five_hour", until: 1800000000 * S_NS, used: -1 }]
+    let warn = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed_warning\",\"resetsAt\":1800000000,\"rateLimitType\":\"seven_day\",\"utilization\":0.85}}"
+    assert parse(warn) == [Event.Limit { status: "allowed_warning", kind: "seven_day", until: 1800000000 * S_NS, used: 85 }]
+    let done = parse(limited_line()[7..limited_line().len()].clone())
+    assert done.len() == 1 && (done[0] is Event.Done { status, failed, .. } && status == 429 && failed)
+    let cause = parse("{\"type\":\"assistant\",\"error\":\"rate_limit\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"You've hit your session limit · resets 3:45pm\"}]}}")
+    assert cause[0] == Event.Cause { code: "rate_limit" }
+}
+
+test "a turn stopped at a limit says so plainly, with its reset; out of credit and overloaded in their own words" {
+    let s = Chat.new("c", "/w")
+    s.apply_record(records("user", ["hi"]))
+    s.apply_record(rejected_line(1800000000, false))
+    s.apply_record(limited_line())
+    let it = s.items[s.items.len() - 1]
+    assert it.kind == Kind.Error && it.text == "Claude Code's session limit is reached." && it.stop == "limit" && it.until == 1800000000 * S_NS
+    assert it.detail.contains("resets 3:45pm") && s.limit_item() is .Some(_)
+    s.apply_record(records("user", ["again"]))
+    s.apply_record("claude\t{\"type\":\"result\",\"is_error\":true,\"result\":\"Credit balance is too low\"}")
+    assert s.items[s.items.len() - 1].text == "The API key's account is out of credit." && s.limit_item() is .None
+    s.apply_record(records("user", ["and"]))
+    s.apply_record("claude\t{\"type\":\"result\",\"is_error\":true,\"api_error_status\":529,\"result\":\"Repeated 529 Overloaded errors\"}")
+    assert s.items[s.items.len() - 1].text == "Anthropic's servers are overloaded right now."
+    // Anything else keeps its words.
+    s.apply_record(records("user", ["more"]))
+    s.apply_record("claude\t{\"type\":\"result\",\"is_error\":true,\"result\":\"x\"}")
+    assert s.items[s.items.len() - 1].text == "The turn ended with an error." && s.items[s.items.len() - 1].stop == "other"
+}
+
+test "a held record holds a chat and its end is its alert's record; the list row carries the hold" {
+    let s = Chat.new("c", "/w")
+    s.apply_record(records("user", ["hi"]))
+    s.apply_record(limited_line())
+    assert s.unread
+    s.apply_record(held_record(Hold { until: 5000, kind: "session", tries: 1, rounds: 2, since: 4000, known: true }))
+    assert s.hold == .Some(Hold { until: 5000, kind: "session", tries: 1, rounds: 2, since: 4000, known: true }) && !s.unread && s.news() == "idle"
+    let k = s.limit_item() ?? 0
+    assert s.items[k].when == 4000
+    // A window that takes rows sees it too.
+    let row = Chat.new("c", "")
+    row.apply_record(list_record(s))
+    assert row.hold == .Some(Hold { until: 5000, kind: "session", known: true })
+    s.apply_record(unheld_record("stopped", 4500))
+    assert s.hold is .None && s.items[k].waited == "stopped" && s.items[k].went == 4500
+    // A row not held is what it was before limits were read: no part after the question.
+    let parts = decode_all(fields(list_record(s), 2)[1])
+    assert parts.len() == LIST_FIELDS + 1
+    let old = Chat.new("c", "")
+    old.apply_record(records("list", parts))
+    assert old.hold is .None && old.cwd == "/w"
+}
+
+test "a turn at a limit is held, survives a restart, and goes on by the clock with one sentence of fact" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Fs.make_dir_all("/h/.final/logs")?
+        std.sys.write_text("/h/.final/read-kept", "")?
+        let s = plain_server()
+        let t0 = std.time.wall_ns()
+        let reset = t0 / S_NS + 3600
+        s.record(0, records("user", ["fix the build"]))
+        s.record(0, "claude\t{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-5-5\",\"session_id\":\"sess\"}")
+        s.record(0, rejected_line(reset, false))
+        s.record(0, limited_line())
+        let h = s.chats[0].hold.clone() ?? Hold { until: 0 }
+        assert h.known && h.until == reset * S_NS + LIMIT_MARGIN * S_NS && h.kind == "session" && !s.chats[0].busy && s.timed
+        assert s.logs[0].any(|r| r.starts_with("held\t"))
+        // Before its time nothing goes; a restart keeps the hold.
+        s.tick(h.until - S_NS)
+        assert s.chats[0].hold is .Some(_)
+        let back = Server {}
+        back.load()
+        assert back.chats.len() == 1 && back.chats[0].hold == .Some(h.clone())
+        back.tick(h.until)
+        back.warm(0)
+        let n = back.chats[0].items.len()
+        assert back.chats[0].hold is .None && back.chats[0].busy && back.chats[0].items[n - 1].kind == Kind.Wake && back.chats[0].items[n - 1].text == "Limit reset"
+        let sent = back.chats[0].outbox[back.chats[0].outbox.len() - 1]
+        assert sent.contains("A usage limit stopped your last turn at ") && sent.contains("It no longer applies (now ")
+        // The alert keeps what happened.
+        let k = back.chats[0].items.find_index(|it| it.kind == Kind.Error) ?? 0
+        assert back.chats[0].items[k].waited == "resumed"
+    }
+}
+
+test "chats on one limit go on one at a time, the next after the first one's reply and the gap" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = plain_server()
+        s.chats.push(Chat.new("d", "/w"))
+        s.logs.push([])
+        let t0 = std.time.wall_ns()
+        let reset = t0 / S_NS + 600
+        for c in 0..2u64 {
+            s.chats[c].session = "s${c}"
+            s.record(c, records("user", ["task ${c}"]))
+            s.record(c, rejected_line(reset, false))
+            s.record(c, limited_line())
+            assert s.chats[c].hold is .Some(_)
+        }
+        let at = reset * S_NS + LIMIT_MARGIN * S_NS
+        s.tick(at)
+        assert s.chats[0].busy && s.chats[1].hold is .Some(_)
+        // The second waits while the first has not replied, and for the gap after it did.
+        s.tick(at + 5 * S_NS)
+        assert s.chats[1].hold is .Some(_)
+        s.record(0, "claude\t{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"On it.\"}]}}")
+        s.tick(at + 6 * S_NS)
+        // Its turn ending at once (a short reply) lets the next go no sooner.
+        s.record(0, "claude\t{\"type\":\"result\",\"is_error\":false,\"result\":\"On it.\"}")
+        assert !s.chats[0].busy
+        s.tick(at + 7 * S_NS)
+        assert s.chats[1].hold is .Some(_)
+        s.tick(at + 6 * S_NS + (LIMIT_GAP - 1) * S_NS)
+        assert s.chats[1].hold is .Some(_)
+        s.tick(at + 6 * S_NS + LIMIT_GAP * S_NS)
+        assert s.chats[1].hold is .None && s.chats[1].busy
+    }
+}
+
+test "limited again before doing anything moves the line; with no reset known it backs off, then gives up" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = plain_server()
+        s.chats[0].session = "s"
+        s.record(0, records("user", ["go"]))
+        s.record(0, "claude\t{\"type\":\"result\",\"is_error\":true,\"api_error_status\":429,\"result\":\"Request rejected (429)\"}")
+        let first = s.chats[0].hold.clone() ?? Hold { until: 0 }
+        assert !first.known && first.kind == "throttle" && first.tries == 0
+        let minutes: i64 = 0
+        for k in 0..LIMIT_BACKOFF.len() {
+            let h = s.chats[0].hold.clone() ?? Hold { until: 0 }
+            assert h.tries == k
+            s.tick(h.until)
+            assert s.chats[0].busy
+            s.record(0, "claude\t{\"type\":\"result\",\"is_error\":true,\"api_error_status\":429,\"result\":\"Request rejected (429)\"}")
+            minutes += LIMIT_BACKOFF[k]
+        }
+        assert s.chats[0].hold is .None && s.chats[0].items[s.chats[0].items.len() - 1].text.starts_with("Still limited after 6 hours")
+        assert minutes == 350
+    }
+}
+
+test "a schedule due during a wait runs after it; a held subagent has not ended; Stop waiting ends a hold" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = bot_server()
+        s.clients.push(Client { fd: -1 })
+        s.chats[0].session = "s"
+        let t0 = std.time.wall_ns()
+        let reset = t0 / S_NS + 3600
+        s.record(0, records("user", ["work"]))
+        s.record(0, rejected_line(reset, false))
+        s.record(0, limited_line())
+        assert s.chats[0].hold is .Some(_)
+        s.chats[0].schedules = [Schedule { when: "* * * * *", task: "look", next: t0 + 60 * S_NS }]
+        // Due while it waits, it stays as it is, past the grace too, so a restart loses nothing.
+        s.tick(t0 + 60 * S_NS + MISS_GRACE + S_NS)
+        assert !s.chats[0].busy && s.chats[0].due.is_empty() && s.chats[0].schedules.len() == 1 && s.chats[0].schedules[0].next == t0 + 60 * S_NS
+        let at = reset * S_NS + LIMIT_MARGIN * S_NS
+        s.tick(at)
+        let n = s.chats[0].items.len()
+        assert s.chats[0].busy && s.chats[0].items[n - 1].text == "Limit reset; Scheduled: look" && s.chats[0].due.is_empty() && s.chats[0].schedules[0].next > at
+        s.chats[0].schedules = []
+        let sent = s.chats[0].outbox[s.chats[0].outbox.len() - 1]
+        assert sent.contains("A usage limit stopped your last turn") && sent.contains("[final] Scheduled (* * * * *): look")
+        s.record(0, ok_line())
+        // A subagent held at its limit has not ended: its bot is not told, and it counts as working.
+        s.start_kid("k1", "/w", "b", "", "write")
+        s.record(1, rejected_line(reset + 7200, false))
+        s.record(1, limited_line())
+        assert s.chats[1].hold is .Some(_) && !s.chats[0].busy && s.chats[0].told.is_empty() && s.working_kids("b") == 1 && kid_state(s.chats[1]) == "waiting for a limit"
+        // Stop waiting: the hold ends, its bot hears of it.
+        s.handle(0, "stop\tk1")
+        assert s.chats[1].hold is .None && s.chats[0].busy
+        let k = s.chats[1].limit_item() ?? 0
+        assert s.chats[1].items[k].waited == "stopped"
+    }
+}
+
+test "the person's message to a held chat goes now and ends the hold, and Try now goes at once" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = plain_server()
+        s.clients.push(Client { fd: -1 })
+        s.chats[0].session = "s"
+        let reset = std.time.wall_ns() / S_NS + 3600
+        s.record(0, records("user", ["first"]))
+        s.record(0, rejected_line(reset, false))
+        s.record(0, limited_line())
+        assert s.chats[0].hold is .Some(_)
+        s.handle(0, records("send\tc\t/w", ["go on anyway"]))
+        assert s.chats[0].hold is .None && s.chats[0].busy
+        let k = s.chats[0].limit_item()
+        assert k is .None
+        assert s.chats[0].items.any(|it| it.kind == Kind.Error && it.waited == "message")
+        // Try now resumes at once.
+        s.record(0, limited_line())
+        assert s.chats[0].hold is .Some(_)
+        s.handle(0, "resume\tc")
+        assert s.chats[0].hold is .None && s.chats[0].busy
+    }
+}
+
+test "what is left: each CLI's windows as reported, the tightest, near and out, and the line both ways" {
+    let s = Server {}
+    assert s.take_limit(Agent.Claude, "allowed_warning", "five_hour", 9000, 85, 100)
+    assert !s.take_limit(Agent.Claude, "allowed_warning", "five_hour", 9000, 85, 200)
+    assert s.take_limit(Agent.Claude, "allowed", "seven_day", 99000, 40, 200)
+    let l = s.limits[0]
+    assert l.state(300) == "near" && (l.tightest(300) ?? Window { name: "" }).name == "five_hour"
+    assert s.take_limit(Agent.Claude, "rejected", "five_hour", 9000, -1, 300) && s.limits[0].state(300) == "out" && s.limits[0].state(9001) == "ok"
+    let back = read_limits(decode_all(fields(limits_line(s.limits[0], 300).trim_end(), 2)[1])) ?? Limits { agent: Agent.Grok }
+    assert back.agent == Agent.Claude && back.windows == s.limits[0].windows && back.as_of == 300
+    assert s.forget_limits(Agent.Claude, "signedout") && s.limits[0].windows.is_empty() && s.limits[0].state(0) == "unknown" && s.limits[0].why == "signedout"
+    assert window_name("seven_day") == "Week" && window_name("five_hour") == "Session"
+    // A turn's event that allows it without a figure keeps what the usage command read of that
+    // window until it resets; one of a later window does not.
+    assert s.take_limit(Agent.Claude, "allowed", "five_hour", 9000 * S_NS, 92, 100)
+    s.take_limit(Agent.Claude, "allowed", "five_hour", 9000 * S_NS + 60 * S_NS, -1, 200)
+    assert s.limits[0].windows[0].used == 92
+    s.take_limit(Agent.Claude, "allowed", "five_hour", 30000 * S_NS, -1, 300)
+    assert s.limits[0].windows[0].used == -1
+}

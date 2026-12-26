@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wannabespace.finalapp.kit.Arrangement as Arranged
 import com.wannabespace.finalapp.kit.Chat
+import com.wannabespace.finalapp.kit.heldWords
 import com.wannabespace.finalapp.kit.LinkState
 import com.wannabespace.finalapp.kit.Project
 import com.wannabespace.finalapp.kit.ago
@@ -150,7 +151,9 @@ internal fun ChatRow(chat: Chat, model: String, a: Arranged, place: String, need
                     Mark(chat.agent.symbol)
                     Text(model, Modifier.weight(1f, fill = false), Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondary)
                 }
-                if (a.showTime) {
+                val waits = chat.heldWords(now(30_000))
+                if (waits != null) Text(waits, color = Ink.muted, maxLines = 1, style = Face.secondary.digits)
+                else if (a.showTime) {
                     val t = now(if (chat.busy) 1000 else 30_000)
                     val since = chat.since
                     val time = if (chat.busy && since != null) duration(Duration.between(since, t).toMillis()) else chat.active?.let { ago(it, t) } ?: ""

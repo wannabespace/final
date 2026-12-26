@@ -167,11 +167,21 @@ pub fn tree_name_trouble(name: str, branches: Vec<str>, trees: Vec<str>) -> str 
     ""
 }
 
+/// Why `name` cannot be a new branch here ("" when it can): a branch has it, or git never
+/// takes it (a worktree's folder of that name does not stand in its way).
+pub fn App.branch_trouble(s: App, name: str) -> str { tree_name_trouble(name, s.branches, []) }
+
+/// Why the name in the naming level's field cannot be taken, for what that level makes.
+pub fn App.word_trouble(s: App, name: str) -> str { if s.branching { s.branch_trouble(name) } else { s.tree_trouble(name) } }
+
 /// The line under the name field: why the name is refused, else what it makes.
 pub fn App.tree_note(s: App) -> str {
     let name = s.tree_word()
-    let trouble = s.tree_trouble(name)
+    let trouble = s.word_trouble(name)
     if !trouble.is_empty() { return trouble }
+    // With nothing typed the drawn name is taken, and the line says so, in one line.
+    if s.tree_typed.trim().is_empty() { return "Left empty, it is named ${name}." }
+    if s.branching { return "This folder switches to a new branch ${name}." }
     "Folder ${folder_name(s.folder())}.worktrees/${name}, new branch ${name}."
 }
 
@@ -191,12 +201,6 @@ pub fn App.line_label_of(s: App, c: Chat) -> str {
     s.branch.clone()
 }
 
-/// Whether the folders opened before and the bots seen are on more than one machine: then the
-/// sidebar's top row names the window's machine on a line of its own.
-pub fn App.names_machines(a: App) -> bool {
-    let here = machine_of(a.cwd)
-    a.projects.any(|p| machine_of(p) != here) || a.far_bots.any(|b| machine_of(b.place) != here)
-}
 
 /// The folders opened before in the order the project list shows them: by machine, the
 /// window's first and the others as their folders were last used, each machine's folders as
@@ -226,28 +230,35 @@ pub fn tree_name(path: str) -> str {
 
 /// A row of the Line list: its name, what picking it does, what is uncommitted there
 /// (`changes_note`, "" when clean or not made yet), the place it sets (as `App.place`
-/// takes it; "+" names a new worktree, "+<name>" makes one of the name typed), whether it is the chat's, whether it can be picked, and
-/// the section it is in (`PLACE_FOLDER`, `PLACE_TREES`).
+/// takes it; "+" names a new worktree, "+<name>" makes one of the name typed), whether it is the
+/// chat's, whether it can be picked, the section it is in (`PLACE_NEW` and the others), the
+/// branch it switches the folder to, and whether it makes a new branch (`branch` the name typed,
+/// "" to name it a level down).
 @derive(Eq, Show)
-pub struct PlaceRow { name: str, about: str, changes: str = "", path: str, picked: bool = false, live: bool = true, section: u8 = PLACE_FOLDER, branch: str = "" }
+pub struct PlaceRow { name: str, about: str, changes: str = "", path: str, picked: bool = false, live: bool = true, section: u8 = PLACE_FOLDER, branch: str = "", new_branch: bool = false }
 
-/// The Line list's sections: the folder itself, on its branch; the worktrees, a new one first.
-pub const PLACE_FOLDER: u8 = 0
-pub const PLACE_TREES: u8 = 1
+/// The Line list's sections: what can be made (a new worktree, a new branch), then what there is:
+/// the folder on its branch, the worktrees, the other branches.
+pub const PLACE_NEW: u8 = 0
+pub const PLACE_FOLDER: u8 = 1
+pub const PLACE_TREES: u8 = 2
+pub const PLACE_BRANCHES: u8 = 3
 
-/// The Line list: the folder on its branch, a new worktree, the worktrees there are; narrowed by
-/// `place_find`, where a name no branch or worktree has offers a new worktree of that name after
-/// what it finds (first, and lit, when it finds nothing).
+/// The Line list: what can be made first (New worktree…, New branch…), then the folder on its
+/// branch, the worktrees there are and the other branches; narrowed by `place_find`, where what
+/// it finds leads and a name no branch or worktree has offers a new worktree and a new branch of
+/// that name after it (first, and lit, when it finds nothing).
 pub fn App.place_rows(s: App) -> Vec<PlaceRow> {
     let all = s.all_places()
     let part = s.place_find.trim()
     if part.is_empty() { return all }
-    let out = all.filter(|r| r.path != "+" && contains_folded(r.name, part))
+    let out = all.filter(|r| r.section != PLACE_NEW && contains_folded(r.name, part))
     if s.born && !s.branches.contains(part) && !s.trees.any(|t| tree_name(t.path) == part) {
-        let trouble = s.tree_trouble(part)
         let from = if s.branch.is_empty() { "From the last commit" } else { "From ${s.branch}" }
-        let live = trouble.is_empty()
-        out.push(PlaceRow { name: "New worktree: $part", about: if live { from } else { trouble }, path: "+$part", live, section: PLACE_TREES })
+        let trouble = s.tree_trouble(part)
+        out.push(PlaceRow { name: "New worktree “${part}”", about: if trouble.is_empty() { from.clone() } else { trouble.clone() }, path: "+${part}", live: trouble.is_empty(), section: PLACE_NEW })
+        let said = s.branch_trouble(part)
+        out.push(PlaceRow { name: "New branch “${part}”", about: if said.is_empty() { s.branch_about(from) } else { said.clone() }, path: "", live: said.is_empty() && s.branch_still(), section: PLACE_NEW, branch: part, new_branch: true })
     }
     out
 }
@@ -258,16 +269,26 @@ pub fn App.all_places(s: App) -> Vec<PlaceRow> {
     let here = c.cwd == s.folder()
     let new = s.planned()
     let from = if !c.base.is_empty() { c.base.clone() } else { s.branch.clone() }
-    let all: Vec<PlaceRow> = [PlaceRow { name: if s.branch.is_empty() { "This folder" } else { s.branch.clone() }, about: "", changes: s.changes.clone(), path: "", picked: here && !new }]
+    let still = s.branch_still()
+    let all: Vec<PlaceRow> = [PlaceRow { name: if new { "New worktree: ${c.tree}" } else { "New worktree…" }, about: if !s.born { "Needs a first commit" } else if from.is_empty() { "From the last commit" } else { "From ${from}" }, path: "+", picked: new, live: s.born, section: PLACE_NEW }]
+    all.push(PlaceRow { name: "New branch…", about: if !s.born { "Needs a first commit" } else { s.branch_about(if s.branch.is_empty() { "From the last commit" } else { "From ${s.branch}" }) }, path: "", live: s.born && still, section: PLACE_NEW, new_branch: true })
+    all.push(PlaceRow { name: if s.branch.is_empty() { "This folder" } else { s.branch.clone() }, about: "", changes: s.changes.clone(), path: "", picked: here && !new })
+    for t in s.trees { all.push(PlaceRow { name: tree_name(t.path), about: tree_note(t), changes: t.changes.clone(), path: t.path.clone(), picked: c.cwd == t.path, section: PLACE_TREES }) }
     // The other branches the folder can switch to, newest first: not one a worktree has out
     // (git keeps it there), and none while a chat works in the folder or a switch runs.
-    let still = !s.folder_busy() && s.switching.is_empty()
     for b in s.branches {
-        if b != s.branch && !s.trees.any(|t| t.branch == b) { all.push(PlaceRow { name: b.clone(), about: if b == s.switching { "Switching…" } else { "" }, path: "", live: still, branch: b.clone() }) }
+        if b != s.branch && !s.trees.any(|t| t.branch == b) { all.push(PlaceRow { name: b.clone(), about: if b == s.switching { "Switching…" } else { "" }, path: "", live: still, branch: b.clone(), section: PLACE_BRANCHES }) }
     }
-    all.push(PlaceRow { name: if new { "New worktree: ${c.tree}" } else { "New worktree…" }, about: if !s.born { "Needs a first commit" } else if from.is_empty() { "From the last commit" } else { "From ${from}" }, path: "+", picked: new, live: s.born, section: PLACE_TREES })
-    for t in s.trees { all.push(PlaceRow { name: tree_name(t.path), about: tree_note(t), changes: t.changes.clone(), path: t.path.clone(), picked: c.cwd == t.path, section: PLACE_TREES }) }
     all
+}
+
+/// Whether the folder's branch may change now: no chat works in the folder itself and no
+/// switch runs.
+pub fn App.branch_still(s: App) -> bool { !s.folder_busy() && s.switching.is_empty() }
+
+/// What a new branch's row says beside its name: where it starts (`from`), or why it waits.
+pub fn App.branch_about(s: App, from: str) -> str {
+    if s.folder_busy() { "A chat is working in this folder." } else if !s.switching.is_empty() { "Switching…" } else { from.clone() }
 }
 
 /// Whether a chat works in the folder itself (not in a worktree of it): its branch stays.
@@ -302,9 +323,27 @@ pub fn App.take_branch(mut s: App, name: str) -> bool {
     true
 }
 
+/// Asks for the folder to switch to a new branch named as the name field (or, from the list
+/// itself, its find field) says, from `base` ("" the folder's HEAD), as `take_branch` does
+/// (`git switch -c`, `NEW_BRANCH_SCRIPT`); false, and nothing asked, while the name is refused,
+/// a chat works in the folder or a switch runs.
+pub fn App.take_new_branch(mut s: App, name: str, base: str) -> bool {
+    let c = s.current
+    if !s.born || !s.branch_still() || !s.chats[c].unstarted() || !s.chats[c].bot.is_empty() || name.is_empty() || !s.branch_trouble(name).is_empty() { return false }
+    s.place("")
+    s.switching = name.clone()
+    s.switch_base = .Some(base.clone())
+    s.switch_tried = name.clone()
+    s.switch_said = ""
+    s.naming = false
+    s.branching = false
+    true
+}
+
 /// What the switch printed: whether it switched; refused, git's words are kept for the list.
 pub fn App.switched(mut s: App, out: str) -> bool {
     s.switching = ""
+    s.switch_base = .None
     if out.lines().any(|l| l == "final-switched") {
         s.switch_said = ""
         return true
@@ -344,6 +383,7 @@ pub fn remember_project(list: Vec<str>, path: str) -> Vec<str> {
 /// is: its planned worktree goes (it was of the folder before), and a machine with no tie is
 /// tied, as if Stay connected were checked, even one that costs: it was asked for.
 pub fn App.place_new(mut s: App, path: str) {
+    s.placed_at(path)
     if s.gives_way(path) {
         s.switch = .Some(path.clone())
         s.gave_way = true
@@ -356,7 +396,30 @@ pub fn App.place_new(mut s: App, path: str) {
     // On another machine it starts on that machine's default, unless the person picked its model.
     if moved && !s.chose.contains(s.chats[c].id) { s.chats[c].pick = s.default_pick(machine_of(path)) }
     s.tie_to(path)
-    s.keep_project(path)
+}
+
+/// Where the next new chat or new agent starts: where the last one was placed, else the
+/// window's own folder.
+pub fn App.start_dir(s: App) -> str { if s.last_place.is_empty() { s.cwd.clone() } else { s.last_place.clone() } }
+
+/// Notes `path` as where a new chat or a new agent was placed: the next one starts there, and
+/// it is kept in the project list, first when it is on this Mac (so a window opened from the Dock
+/// opens there next time), else after those there.
+pub fn App.placed_at(mut s: App, path: str) {
+    s.last_place = path.clone()
+    if remote_of(path) is .Some(_) { return s.keep_project(path) }
+    if !s.projects.is_empty() && s.projects[0] == path { return }
+    s.projects = remember_project(s.projects, path)
+    s.projects_changed = true
+}
+
+/// Makes the chat in view one that new work can be placed in: a new chat or a new agent stays
+/// as it is; from anything else (a started chat, a made agent) a new chat opens, where the last
+/// one was placed (`App.start_dir`).
+pub fn App.place_target(mut s: App) {
+    if s.chats[s.current].blank() { return }
+    s.new_chat()
+    s.dawn()
 }
 
 /// Whether the window gives way to folder `path` picked for a new chat or a bot not made yet: a

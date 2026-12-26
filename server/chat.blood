@@ -37,6 +37,15 @@ pub struct Item {
     /// A command's output's colours and marks, over `output`, which is the text a terminal
     /// would have left (`term_text`).
     tints: Vec<Tint> = [],
+    /// An error's: why its turn stopped (a `Stop` word, "" for one that does not say) and when its
+    /// limit resets (wall ns, 0 unknown); for one that waits (`limits.blood`), since when it waited,
+    /// how its wait ended ("" while it waits or never did: `resumed`, `stopped`, `message`,
+    /// `switched`) and when.
+    stop: str = "",
+    until: i64 = 0,
+    when: i64 = 0,
+    waited: str = "",
+    went: i64 = 0,
 }
 
 /// Freehand's meter: context, tokens with the cached share, cost and working time.
@@ -218,6 +227,13 @@ pub struct Chat {
     ended_as: str = "",
     /// And the question its last turn ended asking the person (`Chat.question`).
     asks_as: str = "",
+    /// Waiting for a usage limit to reset (`held` record, `limits.blood`), which its server goes on from.
+    hold: Option<Hold> = .None,
+    /// What the running turn heard of its limits: a rate limit event that refused it (its type) and
+    /// its reset (wall ns), and why an assistant message was an error (`Event.Cause`).
+    refused: str = "",
+    refused_until: i64 = 0,
+    cause: str = "",
 }
 
 /// Whether the person sent the chat a message.
@@ -344,6 +360,10 @@ pub fn list_record(s: Chat) -> str {
     parts.push("${m.cost}")
     parts.push(yes(m.priced))
     parts.push(s.question())
+    // A hold, which an older window passes over: when it goes on, the limit, whether that time is known.
+    // Held at its limit, when it goes on, which limit and whether its reset is known; nothing
+    // while it is not, so a row is what it was before limits were read.
+    if s.hold is .Some(h) { parts.push("${h.until} ${h.kind} ${yes(h.known)}") }
     records("list", parts)
 }
 
@@ -372,6 +392,11 @@ priv fn Chat.take_list(mut s: Chat, p: Vec<str>) {
     s.ends = p[14].clone()
     s.ended_as = p[15].clone()
     s.asks_as = if p.len() > LIST_FIELDS { p[LIST_FIELDS].clone() } else { "" }
+    s.hold = .None
+    if p.len() > LIST_FIELDS + 1 {
+        let h = p[LIST_FIELDS + 1].split(" ")
+        if h.len() >= 2 && (h[0].parse_i64() ?? 0) > 0 { s.hold = .Some(Hold { until: h[0].parse_i64() ?? 0, kind: h[1].clone(), known: h.len() > 2 && h[2] == "yes" }) }
+    }
     s.meter = Meter { turns: p[16].parse_u64() ?? 0, context: p[17].parse_u64() ?? 0, window: p[18].parse_u64() ?? 0, tokens: p[19].parse_u64() ?? 0, cached: p[20].parse_u64() ?? 0, ms: p[21].parse_u64() ?? 0, base: p[22].parse_u64() ?? 0, base_at: p[23].parse_u64() ?? 0, cost: std.num.parse_f64(p[24]) ?? 0.0, priced: p[25] == "yes" }
     s.items.clear()
     s.queue.clear()
@@ -642,12 +667,16 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
             s.waiting = true
             s.echo = true
             s.woke = ""
+            s.refused = ""
+            s.refused_until = 0
+            s.cause = ""
         }
         "queued" => {
             s.queue.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()) })
             s.busy = true
         }
         "fail" => s.fail(parts[0], if parts.len() > 1 { parts[1] } else { "" }),
+        "held" => s.take_held(parts),
         _ => {}
     }
 }
@@ -655,14 +684,15 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
 /// Whether a record is the chat doing something (a message, a reply, an end), as the chat
 /// list's time since it was last active counts.
 pub fn lively(rec: str) -> bool {
-    rec.starts_with("user\t") || rec.starts_with("wake\t") || rec.starts_with("queued\t") || rec.starts_with("claude\t") || rec.starts_with("fail\t") || rec.starts_with("stopped\t")
+    rec.starts_with("user\t") || rec.starts_with("wake\t") || rec.starts_with("queued\t") || rec.starts_with("claude\t") || rec.starts_with("fail\t") || rec.starts_with("stopped\t") || rec.starts_with("held\t")
 }
 
 /// What chat `s` is to a window on another folder: `working`, `unseen` (its turn ended and no
 /// window has read it), `failed` (unseen, ending in an error) or `idle`. A chat with no message,
 /// put away, or started by another chat (which hears of it) is always idle.
 pub fn Chat.news(s: Chat) -> str {
-    if s.archived || !s.parent.is_empty() || !s.has_asked() { return "idle" }
+    // One held at a limit has nothing to answer: it goes on by itself.
+    if s.archived || !s.parent.is_empty() || !s.has_asked() || s.hold is .Some(_) { return "idle" }
     if s.busy { return "working" }
     if !s.unread { return "idle" }
     if s.end_mark() == "error" { "failed" } else { "unseen" }
@@ -1030,7 +1060,12 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             }
             s.meter.context = tokens
         }
-        Event.Done { cost, ms, tokens, cached, window, failed, detail } => {
+        Event.Limit { status, kind, until, .. } => if status == "rejected" {
+            s.refused = if kind.is_empty() { "five_hour" } else { kind }
+            s.refused_until = until
+        },
+        Event.Cause { code } => s.cause = code,
+        Event.Done { cost, ms, tokens, cached, window, failed, detail, status, stop, until } => {
             s.meter.add(Meter { turns: 1, cost, priced: cost >= 0.0, ms, tokens, cached })
             if window > 0 { s.meter.window = window }
             if s.stopping {
@@ -1039,7 +1074,12 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
                 // Claude Code says its error as a reply too: once is enough.
                 let n = s.items.len()
                 if n > 0 && s.items[n - 1].kind == Kind.Assistant && s.items[n - 1].text.trim() == detail.trim() { s.items.truncate(n - 1) }
-                s.items.push(Item { kind: .Error, text: "The turn ended with an error.", detail })
+                // Why it stopped, said plainly: a limit, a throttle, no credit, a spend cap, an overload.
+                let a = s.agent()
+                let why = if !stop.is_empty() { stop_named(stop) } else { stop_of(a, detail, status, if !s.refused.is_empty() { "rejected" } else { s.cause.clone() }) }
+                let head = stop_head(a, why, limit_kind(s.refused, detail))
+                let reset = if until > 0 { until } else { s.refused_until }
+                s.items.push(Item { kind: .Error, text: if head.is_empty() { "The turn ended with an error." } else { head }, detail, stop: why.word(), until: reset })
             } else if s.worked {
                 s.items.push(Item { kind: .Notice, text: "Worked for ${duration(ms)}" })
             }

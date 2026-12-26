@@ -29,6 +29,12 @@ data class Item(
     /** When the call was whole by the agent's clock (ms), from its line in the log: with its
      *  result's, how long it ran, the same every time the log is read. */
     val at: Long = 0,
+    /** An error's stop (Stop's word, "" before the server read one) and the reset it said (ns); how
+     *  its wait ended ("resumed", "stopped", "message", "switched") and when. */
+    val stop: String = "",
+    val until: Long = 0,
+    val waited: String = "",
+    val went: Long = 0,
     /** Position in its chat, stable for the life of the chat (items are only appended). */
     val id: Int = 0,
 )
@@ -240,7 +246,19 @@ data class Chat(
     /** The question its last turn ended asking the person, or "" (Chat.question, read by the server
      *  as the turn ends; a "list" record's part past LIST_FIELDS, none from an older one). */
     var asksAs: String = "",
+    /** Held at its limit until it goes on by itself ("held" records, a "list" record's part after
+     *  the question). */
+    var hold: Hold? = null,
 ) {
+    /** What the running turn heard of its limits (Chat.refused): a rate limit event that refused
+     *  it, an assistant error's code, and a failed result's status, stop and reset. */
+    private var refused = ""
+    private var refusedUntil = 0L
+    private var cause = ""
+    private var stoppedStatus = 0
+    private var stoppedStop = ""
+    private var stoppedUntil = 0L
+
     /** Where it is from: its folder as an address on its machine, or the folder alone before the
      *  machine is known. */
     val address: String get() = Remote.of(machine)?.at(cwd) ?: cwd
@@ -280,6 +298,10 @@ data class Chat(
             base = n(22), baseAt = n(23).toInt(), cost = p[24].toDoubleOrNull() ?: 0.0, priced = yes(25),
         )
         asksAs = p.getOrElse(LIST_FIELDS) { "" }
+        // "<until> <kind> <yes|>", or "" while it is not held; none from an older server.
+        val h = p.getOrElse(LIST_FIELDS + 1) { "" }.split(" ")
+        val until = h[0].toLongOrNull() ?: 0L
+        hold = if (until > 0) Hold(until, h.getOrElse(1) { "" }, h.getOrElse(2) { "" } == "yes") else null
         items = emptyList()
         queue = emptyList()
         whole = false
@@ -420,13 +442,43 @@ data class Chat(
                 // A wake is a turn the server started for a bot: chats it started ended.
                 push(if (f[0] == "wake") Item(Kind.Wake, first) else Item(Kind.User, first, images = parts.drop(1)))
                 busy = true; waiting = true; echo = true; woke = ""; asksAs = ""
+                refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
             }
             "queued" -> {
                 queue = queue + Item(Kind.User, first, images = parts.drop(1))
                 busy = true
             }
             "fail" -> fail(first, parts.getOrElse(1) { "" })
+            "held" -> takeHeld(parts)
         }
+    }
+
+    /** The alert of the limit it last stopped at (Chat.limit_item): its last error since its last
+     *  message or wake, when that waits. */
+    val limitItem: Int?
+        get() {
+            for (i in items.indices.reversed()) {
+                if (items[i].kind == Kind.Error) return if (Stop.of(items[i].stop).waits) i else null
+                if (items[i].kind == Kind.User || items[i].kind == Kind.Wake) return null
+            }
+            return null
+        }
+
+    /** Takes a "held" record's parts (Chat.take_held): a hold, or its end, which the limit's alert
+     *  keeps as its record. */
+    fun takeHeld(p: List<String>) {
+        val until = p.firstOrNull()?.toLongOrNull() ?: 0L
+        val k = limitItem
+        if (until > 0 && p.size >= 6) {
+            if (k != null) change(k) { it.copy(waited = "") }
+            unread = false
+            hold = Hold(until, p[1], p.getOrElse(6) { "" } == "yes", p[5].toLongOrNull() ?: 0L)
+            return
+        }
+        val was = hold != null
+        hold = null
+        if (!was || k == null) return
+        change(k) { it.copy(waited = p.getOrElse(1) { "stopped" }, went = p.getOrElse(2) { "" }.toLongOrNull() ?: 0L) }
     }
 
     fun fail(title: String, detail: String) {
@@ -502,6 +554,9 @@ data class Chat(
             }
             is Event.Context -> meter = (if (meter.base == 0L) meter.copy(base = e.tokens, baseAt = items.size) else meter).copy(context = e.tokens)
             is Event.Done -> done(e)
+            is Event.Limit -> if (e.status == "rejected") { refused = e.kind.ifEmpty { "five_hour" }; refusedUntil = e.until }
+            is Event.Cause -> cause = e.code
+            is Event.Stopped -> { stoppedStatus = e.status; stoppedStop = e.stop; stoppedUntil = e.until }
             Event.Lost -> session = ""
             is Event.Taken -> take(e.count)
         }
@@ -518,7 +573,10 @@ data class Chat(
         } else if (e.failed) {
             val last = items.lastOrNull()
             if (last != null && last.kind == Kind.Assistant && last.text.trim() == e.detail.trim()) items = items.dropLast(1)
-            push(Item(Kind.Error, "The turn ended with an error.", e.detail))
+            // Why it stopped, said plainly, as the server reads it (Chat.apply).
+            val why = if (stoppedStop.isNotEmpty()) Stop.of(stoppedStop) else stopOf(agent, e.detail, stoppedStatus, if (refused.isNotEmpty()) "rejected" else cause)
+            val head = stopHead(agent, why, limitKind(refused, e.detail))
+            push(Item(Kind.Error, head.ifEmpty { "The turn ended with an error." }, e.detail, stop = why.word, until = if (stoppedUntil > 0) stoppedUntil else refusedUntil))
         } else if (worked) {
             push(Item(Kind.Notice, "Worked for ${duration(e.ms)}"))
         }

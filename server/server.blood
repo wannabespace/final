@@ -15,6 +15,9 @@ priv struct Client {
     /// Set by `pages`: a window that opens a long chat on its last turns (`earlier`, how many
     /// are before them) and asks for those before as it scrolls up to them (`page`).
     pages: bool = false,
+    /// Set by `limits`: a window that takes `limits` lines (what is left of each CLI's limits), which
+    /// an older one would take for a chat.
+    limits: bool = false,
     /// Set by `window`: a window that reports itself for `final window` (`drive.blood`), its id
     /// and what it shows, as JSON; and for a `final` command waiting on a window's answer, the
     /// ticket the window answers (`drove`).
@@ -91,6 +94,18 @@ pub struct Server {
     /// for its schedules.
     ticked: i64 = 0,
     timed: bool = false,
+    /// The chats that went on from a hold and whose limit's next waits on them (`limits.blood`).
+    going: Vec<Going> = [],
+    /// What this machine knows of each CLI's limits, kept in the store's `state` (`limits`).
+    limits: Vec<Limits> = [],
+    /// A window asked for the limits that can be read for free to be read again (`limits`).
+    relimit: bool = false,
+    /// When they were last read so (wall ns).
+    limited_at: i64 = 0,
+    /// When each CLI's usage command last ran (`probes.blood`), in `AGENTS`' order, wall ns.
+    probed: Vec<i64> = [],
+    /// The CLIs whose usage command showed a model was asked, never run again by this server.
+    probe_off: Vec<str> = [],
 }
 
 /// Passes a streamed line to chat `c`'s windows without keeping it: the line that closes its
@@ -239,8 +254,12 @@ pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.s
     s.tell_list(c)
     if s.kin(c, was, rec) { return }
     // A turn that ended: the chat that started this one hears of it, at once when it is idle, else
-    // when its own turn ends; and this one of the chats it started that ended meanwhile.
+    // when its own turn ends; and this one of the chats it started that ended meanwhile. One held at
+    // its limit has not ended: it goes on by itself.
     if was && !s.chats[c].busy {
+        // What is left is read again after a turn (`ask_limits`, `ask_probes`), at most as often as each allows.
+        s.relimit = true
+        if s.hold_after(c, std.time.wall_ns()) { return }
         if !s.chats[c].parent.is_empty() && s.index(s.chats[c].parent) is .Some(p) {
             if !s.chats[p].told.contains(s.chats[c].id) { s.chats[p].told.push(s.chats[c].id.clone()) }
             if !s.chats[p].busy { s.wake(p) }
@@ -292,6 +311,7 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
     let (rows, standing, kept, note): (Vec<(str, str)>, Vec<(str, str)>, bool, str) = try {
         let db = store_at(home)?
         defer { db.close() }
+        s.load_limits(state_of(mut db, "limits")?)
         (store_rows(mut db)?, store_standing(mut db)?, state_of(mut db, READ_KEPT)? == "yes", state_of(mut db, "note")?)
     } catch { SqlError { .. } => {
         std.sys.Stdio.eprintln("final: the store did not open")
@@ -381,6 +401,8 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
             pngs.push(std.enc.base64_str(png, .Standard))
         }
         let first = !s.chats[c].items.any(|it| it.kind == Kind.User)
+        // The person's own message goes now, whatever is known of the limit: it ends a hold.
+        let _ = s.unhold(c, "message")
         // Messages a turn that failed or was cut off left queued go first.
         if !s.chats[c].busy {
             let again = [user_line(s.chats[c].message(q.text), read_pngs(q.images)) for q in s.chats[c].queue]
@@ -560,8 +582,22 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         s.quit = true
     } else if f[0] == "stop" && f.len() == 2 {
         let c = s.find(f[1], "")
+        // Stop on a chat held at its limit is Stop waiting.
+        if s.unhold(c, "stopped") { return }
         let rec = s.chats[c].interrupt()
         s.record(c, rec)
+    } else if f[0] == "resume" && f.len() == 2 {
+        // Try now: a held chat goes on at once, for when the person knows better than the facts.
+        s.resume(s.index(f[1]) ?? return, std.time.wall_ns())
+    } else if f[0] == "unhold" && f.len() == 3 {
+        // The person went on elsewhere (`switched`): the hold ends, its alert the record.
+        let _ = s.unhold(s.index(f[1]) ?? return, f[2])
+    } else if f[0] == "limits" {
+        // A window that takes `limits` lines: what is known now, and a free reading again at most
+        // every `LIMITS_EVERY`.
+        s.clients[k].limits = true
+        s.clients[k].outbox.push_str(s.limits_text(std.time.wall_ns()))
+        s.relimit = true
     }
 }
 

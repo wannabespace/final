@@ -252,10 +252,31 @@ priv fn value_end(json: str, from: u64) -> u64 {
 /// The requests that ask an agent for its models, answered by a line `rpc_catalog` reads.
 /// Antigravity tells them only to a session, so it opens one in `cwd`.
 pub fn rpc_catalog_requests(a: Agent, cwd: str) -> Vec<str> {
-    if a == Agent.Codex { return [init_request(a), notice("initialized", "{}"), request(2, "model/list", "{}")] }
+    // Codex is asked for its limits too, a free call that a key's login refuses (`rpc_limits`).
+    if a == Agent.Codex { return [init_request(a), notice("initialized", "{}"), request(2, "model/list", "{}"), request(LIMITS_ID, "account/rateLimits/read", "{\"excludeResetCreditDetails\":true}")] }
     if a == Agent.Antigravity { return [init_request(a), request(2, "session/new", "{\"cwd\":${js(cwd)},\"mcpServers\":[]}")] }
     if a == Agent.Grok { return [init_request(a)] }
     []
+}
+
+/// The request id of Codex's `account/rateLimits/read` among `rpc_catalog_requests`.
+pub const LIMITS_ID: u64 = 3
+
+/// What Codex's answer to `account/rateLimits/read` says: its windows as `rate_limit_event` lines,
+/// or none and why (`key`: a key's login, which no limits are told for); `.None` for another line.
+pub fn rpc_limits(line: str) -> Option<(Vec<str>, str)> {
+    try { limits_in(std.bytes.of_str(line))? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn limits_in(bytes: [u8]) -> Option<(Vec<str>, str)> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    if c.u64_or("id", 0)? != LIMITS_ID || c.opt_field("method")? is .Some(_) { return .None }
+    if c.opt_field("error")? is .Some(_) { return .Some(([], "key")) }
+    let .Some(r) = c.opt_field("result")? else { return .None }
+    let .Some(snap) = r.opt_field("rateLimits")? else { return .Some(([], "")) }
+    if snap.kind()? != std.json.Kind.Object { return .Some(([], "")) }
+    let resets: i64 = 0
+    .Some((rate_lines(snap, mut resets)?, ""))
 }
 
 /// The models in an agent's answer to `rpc_catalog_requests`, as picks of that agent; none when
@@ -300,6 +321,8 @@ pub fn rpc_refusal(line: str) -> Option<AgentState> {
 
 priv fn refusal_in(bytes: [u8]) -> Option<str> fails { std.json.Bad } {
     let c = std.json.Cursor.new(bytes)
+    // Codex refusing its limits (a key's login) is not refusing its models.
+    if c.u64_or("id", 0)? == LIMITS_ID { return .None }
     let .Some(e) = c.opt_field("error")? else { return .None }
     if e.kind()? != std.json.Kind.Object { return .None }
     .Some(error_text(e)?)
@@ -386,6 +409,12 @@ pub struct Peer {
     /// Grok's models with their windows.
     ids: Vec<str> = [],
     sizes: Vec<u64> = [],
+    /// Why the running turn failed, as the agent coded it (Codex's `codexErrorInfo`, an ACP error's
+    /// number) and its HTTP status, and when the limit it hit resets (wall ns, 0 unknown): its result
+    /// says why it stopped (`stop_of`).
+    code: str = "",
+    status: u64 = 0,
+    resets: i64 = 0,
 }
 
 /// The request ids of the steps before a session is open; turns count from 10.
@@ -497,6 +526,7 @@ priv fn Peer.take_in(mut p: Peer, mut out: Out, line: str, now: u64) fails { std
         p.opened(mut out, c, now)?
     } else if n == p.asked && p.busy {
         if failed is .Some(e) {
+            p.coded(e)?
             p.finish(mut out, true, error_text(e)?, now - p.started)
             p.flush(mut out, now)?
             return
@@ -613,9 +643,58 @@ priv fn Peer.finish(mut p: Peer, mut out: Out, failed: bool, detail: str, ms: u6
     let (series, _) = split_level(p.model)
     let model = if series.is_empty() { p.agent.title() } else { series }
     let cached = std.num.min(p.cached, p.input)
-    out.lines.push(done_line(model, ms, p.input - cached, cached, p.output, p.window, failed, detail, false))
+    let line = done_line(model, ms, p.input - cached, cached, p.output, p.window, failed, detail, false)
+    // Why it stopped, as `stop_of` reads the agent's code and words, and when its limit resets.
+    let stop = if failed { stop_of(p.agent, detail, p.status, p.code) } else { Stop.None }
+    if stop != Stop.None && stop != Stop.Other {
+        let extra = ",\"stop\":${js(stop.word())}"
+        if p.status > 0 { extra.push(",\"api_error_status\":${p.status}") }
+        if stop.waits() && p.resets > 0 { extra.push(",\"until\":${p.resets}") }
+        line = "${line[0..line.len() - 1]}$extra}"
+    }
+    out.lines.push(line)
     p.busy = false
     p.turn = ""
+    p.code = ""
+    p.status = 0
+}
+
+/// Keeps why an ACP request failed: its error's number, and a reset its data gives (an unstable
+/// RFD's `resetsAt`), as the result of the turn says them.
+priv fn Peer.coded(mut p: Peer, e: std.json.Cursor) fails { std.json.Bad } {
+    if e.opt_field("code")? is .Some(n) { if n.kind()? == std.json.Kind.Number { p.code = "${n.as_i64()?}" } }
+    if e.opt_field("data")? is .Some(d) { if d.kind()? == std.json.Kind.Object {
+        let at = d.f64_or("resetsAt", 0.0)?
+        if at > 0.0 { p.resets = seconds_ns(at) }
+    } }
+}
+
+/// Wall ns of a time in seconds since 1970 (or milliseconds, from an agent that writes them so).
+priv fn seconds_ns(at: f64) -> i64 { if at > 100000000000.0 { (at * 1000000.0).to_i64() } else { (at * 1000000000.0).to_i64() } }
+
+/// Claude Code's `rate_limit_event` lines for Codex's `RateLimitSnapshot` `snap`, a line a window
+/// (its primary and secondary, named by their length as Claude Code names its own), and the reset
+/// a limited turn waits for: the window used up's, else the soonest.
+pub fn rate_lines(snap: std.json.Cursor, mut resets: i64) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let reached = snap.str_or("rateLimitReachedType", "")?
+    let soonest: i64 = 0
+    let spent: i64 = 0
+    for key in ["primary", "secondary"] {
+        let .Some(w) = snap.opt_field(key)? else { continue }
+        if w.kind()? != std.json.Kind.Object { continue }
+        let used = w.i64_or("usedPercent", -1)?
+        let mins = w.i64_or("windowDurationMins", 0)?
+        let at = w.f64_or("resetsAt", 0.0)?
+        let ns = if at > 0.0 { seconds_ns(at) } else { 0 }
+        let name = if mins == 300 { "five_hour" } else if mins == 10080 { "seven_day" } else if mins > 0 { "${mins}m" } else { key.clone() }
+        let status = if used >= 100 { "rejected" } else if used >= NEAR { "allowed_warning" } else { "allowed" }
+        if used >= 100 && ns > 0 { spent = ns }
+        if ns > 0 && (soonest == 0 || ns < soonest) { soonest = ns }
+        out.push("{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":${js(status)},\"resetsAt\":${ns / 1000000000},\"rateLimitType\":${js(name)},\"utilization\":${if used < 0 { "-1" } else { "${used}" }}.0e-2}}")
+    }
+    if spent > 0 { resets = spent } else if !reached.is_empty() && soonest > 0 { resets = soonest }
+    out
 }
 
 /// Sends the next held message once the session is open and no turn runs.
@@ -810,13 +889,36 @@ priv fn Peer.codex_note(mut p: Peer, mut out: Out, method: str, params: std.json
         // The request's own input apart from its output, so a session's first says what it began with.
         let input = std.num.min(last.u64_or("inputTokens", 0)?, p.context)
         out.lines.push(usage_line(input, p.context - input))
+    } else if method == "account/rateLimits/updated" {
+        if params.opt_field("rateLimits")? is .Some(snap) { if snap.kind()? == std.json.Kind.Object { out.lines.append_move(rate_lines(snap, mut p.resets)?) } }
+    } else if method == "error" {
+        if params.opt_field("error")? is .Some(e) { if e.kind()? == std.json.Kind.Object { p.codex_coded(e)? } }
     } else if method == "turn/completed" {
         if !p.busy { return }
         let turn = params.field("turn")?
         let detail = ""
-        if turn.opt_field("error")? is .Some(e) && e.kind()? == std.json.Kind.Object { detail = e.str_or("message", "")? }
+        if turn.opt_field("error")? is .Some(e) {
+            if e.kind()? == std.json.Kind.Object {
+                detail = e.str_or("message", "")?
+                p.codex_coded(e)?
+            }
+        }
         p.finish(mut out, turn.str_or("status", "")? == "failed", detail, turn.u64_or("durationMs", now - p.started)?)
         p.flush(mut out, now)?
+    }
+}
+
+/// Keeps the `codexErrorInfo` of a Codex `TurnError`: its word, or an object's key with its HTTP status.
+priv fn Peer.codex_coded(mut p: Peer, e: std.json.Cursor) fails { std.json.Bad } {
+    let .Some(info) = e.opt_field("codexErrorInfo")? else { return }
+    if info.kind()? == std.json.Kind.Str {
+        p.code = info.as_str()?
+        return
+    }
+    if info.kind()? != std.json.Kind.Object { return }
+    if move info.next_field()? is .Some(f) {
+        p.code = f.key_str()?
+        if f.value.kind()? == std.json.Kind.Object { p.status = f.value.u64_or("httpStatusCode", 0)? }
     }
 }
 

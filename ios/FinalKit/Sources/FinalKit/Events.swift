@@ -22,6 +22,13 @@ public enum Event: Equatable, Sendable {
     case done(cost: Double, ms: Int, tokens: Int, cached: Int, window: Int, failed: Bool, detail: String)
     case lost
     case taken(count: Int)
+    /// A rate limit event (`rate_limit_event`, read in both casings): its status, its type, its
+    /// reset (ns since 1970, 0 for none) and how much is used (0 to 100, -1 unknown).
+    case limit(status: String, kind: String, until: Int64, used: Int)
+    /// Why an assistant message was an error (its `error` code: "rate_limit", "billing_error"…).
+    case cause(String)
+    /// A failed result's HTTP status, and the stop and reset the server or a peer wrote in it.
+    case stopped(status: Int, stop: String, until: Int64)
 }
 
 private typealias Obj = [String: Any]
@@ -73,8 +80,17 @@ public func parseEvents(_ line: String) -> [Event] {
             if let text = d["thinking"] as? String, !text.isEmpty { out.append(.thinkDelta(text)) }
             if let json = d["partial_json"] as? String, !json.isEmpty { out.append(.toolInput(json)) }
         }
+    case "rate_limit_event":
+        guard let info = c["rate_limit_info"] as? Obj else { return [] }
+        func any(_ a: String, _ b: String) -> Any? { info[a] ?? info[b] }
+        let at = (any("resetsAt", "resets_at") as? NSNumber)?.int64Value ?? 0
+        let until: Int64 = at <= 0 ? 0 : at > 100_000_000_000 ? at * 1_000_000 : at * 1_000_000_000
+        var used = -1
+        if let u = (any("utilization", "utilization") as? NSNumber)?.doubleValue { used = Int((u <= 1 ? u * 100 : u).rounded()) }
+        return [.limit(status: str(info, "status"), kind: (any("rateLimitType", "rate_limit_type") as? String) ?? "", until: until, used: used)]
     case "assistant":
-        guard let m = c["message"] as? Obj else { return [] }
+        if let code = c["error"] as? String, !code.isEmpty { out.append(.cause(code)) }
+        guard let m = c["message"] as? Obj else { return out }
         if let u = m["usage"] as? Obj {
             out.append(.context(tokens: int(u, "input_tokens") + int(u, "cache_read_input_tokens") + int(u, "cache_creation_input_tokens") + int(u, "output_tokens")))
         }
@@ -117,6 +133,9 @@ public func parseEvents(_ line: String) -> [Event] {
             }
         }
         if str(c, "startup_failure_reason") == "resume_target_not_found" { out.append(.lost) }
+        if bool(c, "is_error") && (c["api_error_status"] != nil || c["stop"] != nil || c["until"] != nil) {
+            out.append(.stopped(status: int(c, "api_error_status"), stop: str(c, "stop"), until: (c["until"] as? NSNumber)?.int64Value ?? 0))
+        }
         out.append(.done(cost: cost, ms: int(c, "duration_ms"), tokens: tokens, cached: cached, window: window, failed: bool(c, "is_error"), detail: resultDetail(c)))
     default: break
     }

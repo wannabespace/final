@@ -32,6 +32,13 @@ sealed interface Event {
     data class Done(val cost: Double, val ms: Long, val tokens: Long, val cached: Long, val window: Long, val failed: Boolean, val detail: String) : Event
     data object Lost : Event
     data class Taken(val count: Int) : Event
+    /** A rate limit event (rate_limit_event, read in both casings): its status, its type, its reset
+     *  (ns since 1970, 0 for none) and how much is used (0 to 100, -1 unknown). */
+    data class Limit(val status: String, val kind: String, val until: Long, val used: Int) : Event
+    /** Why an assistant message was an error (its error code: "rate_limit", "billing_error"…). */
+    data class Cause(val code: String) : Event
+    /** A failed result's HTTP status, and the stop and reset the server or a peer wrote in it. */
+    data class Stopped(val status: Int, val stop: String, val until: Long) : Event
 }
 
 private fun JsonObject?.obj(k: String) = this?.get(k) as? JsonObject
@@ -81,8 +88,18 @@ fun parseEvents(line: String): List<Event> {
                 if (d.str("partial_json").isNotEmpty()) out += Event.ToolInput(d.str("partial_json"))
             }
         }
+        "rate_limit_event" -> {
+            val info = c.obj("rate_limit_info") ?: return emptyList()
+            val at = if (info["resetsAt"] != null) info.int("resetsAt") else info.int("resets_at")
+            val until = if (at <= 0) 0L else if (at > 100_000_000_000) at * 1_000_000 else at * 1_000_000_000
+            val u = info.num("utilization")?.doubleOrNull
+            val used = if (u == null) -1 else Math.round(if (u <= 1) u * 100 else u).toInt()
+            out += Event.Limit(info.str("status"), info.text("rateLimitType") ?: info.str("rate_limit_type"), until, used)
+        }
         "assistant" -> {
-            val m = c.obj("message") ?: return emptyList()
+            val code = c.str("error")
+            if (code.isNotEmpty()) out += Event.Cause(code)
+            val m = c.obj("message") ?: return out
             m.obj("usage")?.let { u ->
                 out += Event.Context(u.int("input_tokens") + u.int("cache_read_input_tokens") + u.int("cache_creation_input_tokens") + u.int("output_tokens"))
             }
@@ -126,6 +143,9 @@ fun parseEvents(line: String): List<Event> {
                 }
             }
             if (c.str("startup_failure_reason") == "resume_target_not_found") out += Event.Lost
+            if (c.bool("is_error") && (c["api_error_status"] != null || c["stop"] != null || c["until"] != null)) {
+                out += Event.Stopped(c.int("api_error_status").toInt(), c.str("stop"), c.int("until"))
+            }
             out += Event.Done(cost, c.int("duration_ms"), tokens, cached, window, c.bool("is_error"), resultDetail(c))
         }
     }

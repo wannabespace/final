@@ -1,0 +1,304 @@
+namespace final
+
+// What is left of a plan, read with each CLI's own usage command, by the server of the machine
+// that runs it: Claude Code's `/usage` (run inside Claude Code, which answers it with no model
+// request), `grok usage --json` and `agy usage --json`. Codex's comes with its models
+// (`ask_limits`). A probe is not a turn: it sends the model nothing, and a reply that shows a
+// model was asked turns that CLI's probe off for good (`Server.probe_off`).
+
+/// The CLIs whose own usage command is read.
+pub const PROBED: [Agent; 3] = [Agent.Claude, Agent.Grok, Agent.Antigravity]
+
+/// How often a CLI's usage command may run, in ns: Claude Code's `/usage` also reads every
+/// session's transcript on the machine to say what spends the plan (a minute's work on a busy
+/// Mac), so it waits three times as long.
+pub fn probe_every(a: Agent) -> i64 { if a == Agent.Claude { 3 * LIMITS_EVERY } else { LIMITS_EVERY } }
+
+/// How long a usage command may take before it is stopped as failed, in ns.
+pub const PROBE_WAIT: i64 = 150000000000
+
+/// The message that asks Claude Code for `/usage`, sent only once its `initialize` answer lists
+/// the command, so the words never reach a model as a prompt.
+pub const USAGE_LINE: str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"/usage\"}}\n"
+
+/// A usage command running: its CLI, what it has written, since when, and whether Claude Code was
+/// sent `/usage`.
+pub struct Probing { agent: Agent, child: std.sys.PipeChild, pending: std.bytes.Bytes, since: i64, sent: bool = false }
+
+/// What a usage command said: the windows it gave, or why none ("plan": the sign-in has no plan
+/// to tell, as with an API key; "unread": the CLI could not read it just now), and whether it
+/// shows that a model was asked (never used again).
+@derive(Eq, Show)
+pub struct Probed { windows: Vec<Window> = [], why: str = "", model: bool = false }
+
+/// `/usr/bin/env`'s arguments for CLI `a`'s usage command: what Final turns off for a chat of
+/// that CLI, where it applies, then the command. Claude Code keeps its plan reading (Final's
+/// `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` for a chat stops it), and has no tools, settings,
+/// MCP, Chrome or kept session; Grok runs in Final's folder for it, signed in where the person
+/// left it; Antigravity with no shared server and no log.
+pub fn probe_args(a: Agent, home: str) -> Vec<str> {
+    if a == Agent.Claude {
+        return [
+            "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1",
+            "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1", "DISABLE_AUTOUPDATER=1", "DISABLE_ERROR_REPORTING=1", "DISABLE_TELEMETRY=1",
+            "claude", "-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--tools", "", "--setting-sources", "", "--settings", SETTINGS, "--strict-mcp-config", "--no-chrome", "--no-session-persistence",
+        ]
+    }
+    if a == Agent.Grok {
+        return [
+            "GROK_HOME=${rpc_dir(home, a)}", "GROK_AUTH_PATH=$home/.grok/auth.json", "GROK_TELEMETRY_ENABLED=0", "GROK_TELEMETRY_TRACE_UPLOAD=0",
+            "GROK_DISABLE_EXPERIMENTS=1", "GROK_DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1",
+            "grok", "usage", "--json",
+        ]
+    }
+    ["AGY_CLI_DISABLE_AUTO_UPDATE=true", "agy", "--no-server", "--log-file", "/dev/null", "usage", "--json"]
+}
+
+/// When CLI `a`'s usage command last ran here (wall ns), 0 never.
+pub fn Server.probed_of(s: Server, a: Agent) -> i64 {
+    for i in 0..s.probed.len() { if i < AGENTS.len() && AGENTS[i] == a { return s.probed[i] } }
+    0
+}
+
+pub fn Server.probed_is(mut s: Server, a: Agent, at: i64) {
+    while s.probed.len() < AGENTS.len() { s.probed.push(0) }
+    for i in 0..AGENTS.len() { if AGENTS[i] == a { s.probed[i] = at } }
+}
+
+/// Whether CLI `a`'s usage command may run `now`: installed and not missing or signed out, its
+/// probe not turned off, none running, none within `probe_every`, and no chat of it at work, so a
+/// probe never runs beside a turn of its CLI.
+pub fn Server.probe_due(s: Server, a: Agent, now: i64, there: bool) -> bool {
+    if !there || s.probe_off.contains(a.command()) || now - s.probed_of(a) < probe_every(a) { return false }
+    let l = s.listing_of(a)
+    if l == AgentState.Missing || l == AgentState.SignedOut { return false }
+    !s.chats.any(|c| c.busy && agent_of(c.pick) == a)
+}
+
+/// Starts each CLI's usage command that is due, off the frame of any turn: as a window asks for
+/// the limits (it opens, or opens the model list) and after a turn ends.
+pub fn ask_probes(home: str, mut s: Server, mut out: Vec<Probing>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let now = std.time.wall_ns()
+    for a in PROBED {
+        if out.any(|q| q.agent == a) || !s.probe_due(a, now, installed(home, a)) { continue }
+        s.probed_is(a, now)
+        let cmd = std.sys.command("/usr/bin/env")
+        std.sys.arg(mut cmd, "PATH=${agent_path(home)}")
+        for x in probe_args(a, home) { std.sys.arg(mut cmd, x) }
+        std.sys.in_dir(mut cmd, home)
+        let child = try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => continue }
+        let sent = try {
+            if a == Agent.Claude { child.write_all(std.bytes.of_str(INIT_LINE))? } else { child.close_stdin() }
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !sent {
+            child.abort()
+            continue
+        }
+        out.push(Probing { agent: a, child, pending: std.bytes.Bytes.new(), since: now })
+    }
+}
+
+/// Reads each usage command as it answers, takes what it said and stops it; one that exits saying
+/// nothing that reads, or runs past `PROBE_WAIT`, failed.
+pub fn take_probes(mut out: Vec<Probing>, mut s: Server) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let now = std.time.wall_ns()
+    let i: u64 = 0
+    while i < out.len() {
+        let a = out[i].agent
+        let exited = try { poll(mut out[i].child, mut out[i].pending)? == .Some(0) } catch { std.sys.IoError { .. } => true }
+        let got: Option<Probed> = .None
+        if a == Agent.Claude {
+            for line in take_lines(mut out[i].pending) {
+                if got is .Some(_) { continue }
+                if !out[i].sent && line.contains("\"control_response\"") {
+                    // Its commands list `/usage`, or it is not asked (an older Claude Code).
+                    if !lists_usage(line) {
+                        got = .Some(Probed { why: "unread" })
+                        continue
+                    }
+                    let ok = try {
+                        out[i].child.write_all(std.bytes.of_str(USAGE_LINE))?
+                        out[i].child.close_stdin()
+                        true
+                    } catch { std.sys.IoError { .. } => false }
+                    out[i].sent = ok
+                    if !ok { got = .Some(Probed { why: "unread" }) }
+                    continue
+                }
+                if out[i].sent { got = claude_usage(line) }
+            }
+        } else if exited {
+            let text = std.text.from_utf8_lossy(out[i].pending.view_of())
+            got = if a == Agent.Grok { grok_usage(text) } else { agy_usage(text) }
+        }
+        let late = now - out[i].since > PROBE_WAIT
+        if got is .None && !exited && !late {
+            i += 1
+            continue
+        }
+        s.take_probe(a, got, now)
+        let q = out.remove(i) ?? return
+        let Probing { child, .. } = move q
+        child.abort()
+    }
+}
+
+/// Takes what CLI `a`'s usage command said `now`: its windows in place of what was known, or
+/// why none; one that showed a model was asked turns its probe off; a failure says so only where
+/// nothing is known, and leaves a reading in place with its age.
+pub fn Server.take_probe(mut s: Server, a: Agent, got: Option<Probed>, now: i64) needs { std.sys.Env, std.sys.Fs } {
+    let k = s.limits_of(a)
+    let .Some(p) = got else {
+        if s.limits[k].windows.is_empty() && s.limits[k].why.is_empty() {
+            s.limits[k].why = "failed"
+            s.say_limits(now)
+        }
+        return
+    }
+    if p.model {
+        if !s.probe_off.contains(a.command()) { s.probe_off.push(a.command()) }
+        return
+    }
+    if !p.windows.is_empty() {
+        let changed = s.limits[k].windows != p.windows || !s.limits[k].why.is_empty()
+        s.limits[k].windows = p.windows
+        s.limits[k].why = ""
+        s.limits[k].as_of = now
+        if changed { s.say_limits(now) } else { s.keep_state("limits", s.limits_text(now)) }
+        return
+    }
+    // "plan": no plan to tell, whatever was heard before; "unread": a reading in place stays.
+    if p.why == "plan" { if s.forget_limits(a, "plan") { s.say_limits(now) } }
+    else if s.limits[k].windows.is_empty() && s.limits[k].why != p.why {
+        s.limits[k].why = p.why
+        s.say_limits(now)
+    }
+}
+
+/// Whether Claude Code's answer to `initialize` lists `/usage` among its commands.
+pub fn lists_usage(line: str) -> bool {
+    try { lists_usage_of(std.bytes.of_str(line))? } catch { std.json.Bad { .. } => false }
+}
+
+priv fn lists_usage_of(bytes: [u8]) -> bool fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    let .Some(outer) = c.opt_field("response")? else { return false }
+    let .Some(inner) = outer.opt_field("response")? else { return false }
+    let .Some(list) = inner.opt_field("commands")? else { return false }
+    if list.kind()? != std.json.Kind.Array { return false }
+    while list.next_elem()? is .Some(x) { if x.kind()? == std.json.Kind.Object && x.str_or("name", "")? == "usage" { return true } }
+    false
+}
+
+/// An ISO 8601 instant as ns since 1970, 0 for none.
+priv fn iso_ns(text: str) -> i64 {
+    if text.is_empty() { return 0 }
+    try { std.time.parse_rfc3339(text)?.ns } catch { std.Malformed { .. } => 0 }
+}
+
+/// A percent from JSON's number, rounded, within 0 and 100.
+priv fn percent(x: f64) -> i64 {
+    let n = (x + 0.5).to_i64()
+    if n < 0 { 0 } else if n > 100 { 100 } else { n }
+}
+
+/// What a line of Claude Code's answer to `/usage` says, `.None` for a line that says nothing of
+/// it. Its reply carries `usage_report.rate_limits.limits`: each window's `kind` and `group`
+/// (`session`, `weekly`; a model's own week is `weekly_scoped` with `scope.model`), the percent
+/// used and `resets_at`. A reply with no report is a sign-in with no plan to tell; a null
+/// `rate_limits`, one Claude Code could not read. A reply by a model, or a result that spent
+/// anything, says a model was asked.
+pub fn claude_usage(line: str) -> Option<Probed> {
+    try { claude_usage_of(std.bytes.of_str(line))? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn claude_usage_of(bytes: [u8]) -> Option<Probed> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    let kind = c.str_or("type", "")?
+    if kind == "result" {
+        if c.u64_or("num_turns", 0)? > 0 || c.f64_or("total_cost_usd", 0.0)? > 0.0 { return .Some(Probed { model: true }) }
+        return .Some(Probed { why: "unread" })
+    }
+    if kind != "assistant" { return .None }
+    let model = if c.opt_field("message")? is .Some(m) { m.str_or("model", "")? } else { "" }
+    if model != "<synthetic>" { return .Some(Probed { model: true }) }
+    let .Some(report) = c.opt_field("usage_report")? else { return .Some(Probed { why: "plan" }) }
+    let .Some(rl) = report.opt_field("rate_limits")? else { return .Some(Probed { why: "unread" }) }
+    if rl.kind()? != std.json.Kind.Object { return .Some(Probed { why: "unread" }) }
+    let .Some(list) = rl.opt_field("limits")? else { return .Some(Probed { why: "unread" }) }
+    if list.kind()? != std.json.Kind.Array { return .Some(Probed { why: "unread" }) }
+    let windows: Vec<Window> = []
+    while list.next_elem()? is .Some(w) {
+        let group = w.str_or("group", "")?
+        let wkind = w.str_or("kind", "")?
+        let scoped = if w.opt_field("scope")? is .Some(sc) { if sc.kind()? == std.json.Kind.Object { if sc.opt_field("model")? is .Some(m) { if m.kind()? == std.json.Kind.Object { m.str_or("display_name", "")? } else { "" } } else { "" } } else { "" } } else { "" }
+        let name = if group == "session" || wkind.contains("session") || wkind == "five_hour" { "five_hour" } else if group == "weekly" || wkind.starts_with("weekly") { if scoped.is_empty() { "seven_day" } else { "seven_day_${std.text.lower(scoped)}" } } else { wkind.clone() }
+        let resets = if w.opt_field("resets_at")? is .Some(r) { if r.kind()? == std.json.Kind.Str { iso_ns(r.as_str()?) } else { 0 } } else { 0 }
+        let used = percent(w.f64_or("percent", 0.0)?)
+        windows.push(Window { name, used, resets, out: used >= 100 })
+    }
+    windows.sort_by_key({ x => x.name.clone() })
+    if windows.is_empty() { return .Some(Probed { why: "unread" }) }
+    .Some(Probed { windows })
+}
+
+/// What `grok usage --json` printed: the plan's one pool, its percent used (`usedPercent`), its
+/// `period` and when it resets (`resetsAt`); `.None` for anything else (a failure).
+pub fn grok_usage(text: str) -> Option<Probed> {
+    try { grok_usage_of(std.bytes.of_str(json_part(text)))? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn grok_usage_of(bytes: [u8]) -> Option<Probed> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    if c.kind()? != std.json.Kind.Object || c.str_or("status", "")? != "ok" { return .None }
+    let .Some(u) = c.opt_field("usedPercent")? else { return .None }
+    if u.kind()? != std.json.Kind.Number { return .None }
+    let period = c.str_or("period", "")?
+    let name = if period == "weekly" { "seven_day" } else if period.is_empty() { "plan" } else { period.clone() }
+    let used = percent(u.as_f64()?)
+    .Some(Probed { windows: [Window { name, used, resets: iso_ns(c.str_or("resetsAt", "")?), out: used >= 100 }] })
+}
+
+/// What `agy usage --json` printed: each model group's quota, from what is left of it
+/// (`remaining_fraction`) and when it resets (`reset_time`), named for its group when there are
+/// several; `.None` for anything else (a failure, or a sign-in with a Gemini API key).
+pub fn agy_usage(text: str) -> Option<Probed> {
+    try { agy_usage_of(std.bytes.of_str(json_part(text)))? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn agy_usage_of(bytes: [u8]) -> Option<Probed> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    if c.kind()? != std.json.Kind.Object || c.str_or("status", "")? != "SUCCESS" { return .None }
+    let .Some(cmd) = c.opt_field("command")? else { return .None }
+    let .Some(data) = cmd.opt_field("data")? else { return .None }
+    let .Some(groups) = data.opt_field("groups")? else { return .None }
+    if groups.kind()? != std.json.Kind.Array { return .None }
+    let found: Vec<(str, str, i64, i64)> = []
+    while groups.next_elem()? is .Some(g) {
+        let gname = g.str_or("name", "")?
+        let .Some(buckets) = g.opt_field("buckets")? else { continue }
+        if buckets.kind()? != std.json.Kind.Array { continue }
+        while buckets.next_elem()? is .Some(b) {
+            let .Some(f) = b.opt_field("remaining_fraction")? else { continue }
+            if f.kind()? != std.json.Kind.Number { continue }
+            found.push((gname.clone(), b.str_or("window", "")?, percent(100.0 - f.as_f64()? * 100.0), iso_ns(b.str_or("reset_time", "")?)))
+        }
+    }
+    if found.is_empty() { return .None }
+    let windows: Vec<Window> = []
+    for (gname, window, used, resets) in found {
+        let span = if window == "weekly" { "seven_day" } else if window == "daily" { "day" } else { window.clone() }
+        let name = if found.len() == 1 || gname.is_empty() { span } else { "${gname} ${std.text.lower(window_name(span))}" }
+        windows.push(Window { name, used, resets, out: used >= 100 })
+    }
+    .Some(Probed { windows })
+}
+
+/// The JSON object in a command's output, from its first `{`: what a CLI says before it (a note
+/// that it is waiting for its service) is left out.
+priv fn json_part(text: str) -> str {
+    let at = text.find("{") ?? return ""
+    text[at..text.len()].clone()
+}

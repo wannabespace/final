@@ -236,6 +236,10 @@ pub struct App {
     tidy: Tidy = Tidy {},
     /// How full each machine's disk is, and its warning (storage.blood).
     storage: Storage = Storage {},
+    /// What this Mac's server says of each CLI's limits (`limits` lines, `limits.blood`), and the
+    /// limits banners dismissed at the sidebar's foot, until what they say changes.
+    limits: Vec<Limits> = [],
+    limits_hidden: Vec<str> = [],
     /// The agents' versions on every machine, their panel and updates (versions.blood).
     agents: Upkeep = Upkeep {},
     /// The Phones sheet (phones.blood).
@@ -254,9 +258,15 @@ pub struct App {
     branches: Vec<str> = [],
     /// What is typed over the place list, narrowing it.
     place_find: str = "",
-    /// The Line list's level that names a new worktree is open: what is typed in its field, and
-    /// the seed its name is drawn from while nothing is (`App.drawn_tree`).
+    /// The Line list's level that names a new worktree (or, `branching`, a new branch) is open:
+    /// what is typed in its field, and the seed its name is drawn from while nothing is
+    /// (`App.drawn_tree`).
     naming: bool = false,
+    branching: bool = false,
+    /// The naming field's words are to be selected whole again (another name drawn into it).
+    reselect: bool = false,
+    /// A new bot's name field was emptied: it shows its placeholder, the bot keeping its drawn name.
+    bot_blank: bool = false,
     tree_typed: str = "",
     tree_seed: u64 = 0,
     /// The pasted block whose text shows in a card over the composer.
@@ -302,6 +312,13 @@ pub struct App {
     models_asked: i64 = 0,
     /// The last few models picked, newest first, remembered across launches with `last_pick`.
     recent: Vec<str> = [],
+    /// The makers' facts of their models as last fetched (`fetched.blood`), when (wall ns, 0
+    /// none), when they were last asked for, and the address asked ("" none: a test window with
+    /// no listener of its own).
+    listed: Vec<Listed> = [],
+    listed_at: i64 = 0,
+    listed_tried: i64 = 0,
+    facts_url: str = "",
     placing: bool = false,
     choosing: bool = false,
     /// Whether the project list is open at the composer's Where chip rather than under the
@@ -416,15 +433,17 @@ pub struct App {
     /// remove when clean, for the window loop.
     switch: Option<str> = .None,
     browsing: bool = false,
-    /// What the Open panel's folder is for: the new chat at its Where chip (`App.place_new`),
-    /// else the window.
-    browsing_new: bool = false,
+    /// Where the last new chat or new agent was placed (`App.placed_at`), where the next one
+    /// starts; "" for the window's own folder (`App.start_dir`).
+    last_place: str = "",
     /// The composer's plus was pressed: the main loop shows the Open panel for files to attach.
     attaching: bool = false,
     pruning: Option<str> = .None,
     /// The branch the folder is switching to as the Line list asked (`App.take_branch`), the last
     /// one asked, and git's words when it refused.
     switching: str = "",
+    /// With `switching`, a new branch of that name to make from this base ("" the folder's HEAD).
+    switch_base: Option<str> = .None,
     switch_tried: str = "",
     switch_said: str = "",
     /// Set by Send in a new worktree chat until the window has made the worktree.
@@ -563,7 +582,7 @@ pub fn App.working(s: App) -> bool { s.chats.any(|c| c.busy) }
 
 /// Window side: a chat's state at a glance.
 @derive(Copy, Eq, Show)
-pub enum Status { Idle, Working, Unread, Stopped, Failed, Draft }
+pub enum Status { Idle, Working, Unread, Stopped, Failed, Draft, Held }
 
 /// Where a chat's title is renamed: where it is read, its row in the sidebar, the title strip of
 /// group `group` (a bot's row of it under tabs too), or its tab in that group's strip.
@@ -572,6 +591,8 @@ pub enum TitleAt { Row, Strip { group: u64 }, Tab { group: u64 } }
 
 pub fn Chat.status(s: Chat) -> Status {
     if s.busy { return .Working }
+    // Waiting for its limit: it goes on by itself.
+    if s.hold is .Some(_) { return .Held }
     let end = s.end_mark()
     // One stopped before its end has news too, but not that it finished.
     if s.unread { return if end == "stopped" { .Stopped } else { .Unread } }
@@ -618,9 +639,10 @@ pub fn App.reset(mut s: App) {
 
 pub fn App.fresh(mut s: App) -> Chat {
     s.made += 1
-    let c = Chat.new("${s.seed}-${s.made}", s.cwd)
+    let at = s.start_dir()
+    let c = Chat.new("${s.seed}-${s.made}", at)
     // A new chat starts with its machine's default (`default_pick`).
-    c.pick = s.default_pick(machine_of(s.cwd))
+    c.pick = s.default_pick(machine_of(at))
     c
 }
 
@@ -858,8 +880,6 @@ pub fn App.blurred(mut s: App, id: ui.Id) {
     if id == rename_field_id(s) { s.rename_done(true) }
 }
 
-/// Whether a field selects its words whole as it takes the keyboard, as ⌘A would: a title being
-/// renamed.
 /// Gives the keyboard to `id` now and asks for it until it lands (`prim.Focus.to`), so no rule
 /// of the model gives it back elsewhere meanwhile.
 pub fn App.give(mut a: App, mut cmds: ui.Cmds<Msg>, id: ui.Id) {
@@ -867,7 +887,10 @@ pub fn App.give(mut a: App, mut cmds: ui.Cmds<Msg>, id: ui.Id) {
     cmds.focus(id)
 }
 
-pub fn App.selects(s: App, id: ui.Id) -> bool { !id.is_none() && id == rename_field_id(s) }
+/// Whether a field selects its words whole as it takes the keyboard, as ⌘A would: a title being
+/// renamed, and a name the window drew for what is being made (a new worktree's or branch's, a
+/// new bot's), so typing replaces it and an arrow keeps it.
+pub fn App.selects(s: App, id: ui.Id) -> bool { !id.is_none() && (id == rename_field_id(s) || id == tree_id(s) || id == bot_name_id(s)) }
 
 /// Ends the title's edit: `keep` names the chat what was typed (the server keeps it), else
 /// it stays as it was. An empty or unchanged title changes nothing.
@@ -891,6 +914,7 @@ pub fn App.rename_done(mut s: App, keep: bool) {
 /// Asks the server to stop the current chat's turn.
 pub fn App.stop(mut s: App) {
     let c = s.current
+    // A chat waiting for its limit is not stopped by a key (Escape): only its Stop Waiting.
     if !s.chats[c].busy || s.chats[c].stopping { return }
     s.outbox.push("stop\t${s.chats[c].id}\n")
     s.chats[c].stopping = true

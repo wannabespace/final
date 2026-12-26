@@ -160,6 +160,8 @@ public final class Project: Identifiable {
     public var models: [Model] = startingModels
     /// How each agent's list stands on this machine (`parseAgentStates`).
     public var agentStates: [String] = []
+    /// What the machine's server says of each CLI's limits there (`limits` lines, asked with `limits`).
+    public var limits: [Limits] = []
     /// When the agents that list no models were last asked again (`askModels`).
     private var modelsAsked: Date?
     public var state: LinkState = .idle
@@ -252,7 +254,7 @@ public final class Project: Identifiable {
     /// (`asksAs`) until it is answered, seen or not, or it is a bot (which reports back) that
     /// ended unseen.
     public func needsYou(_ c: Chat) -> Bool {
-        if c.busy || kids(c.id).contains(where: \.busy) { return false }
+        if c.busy || c.hold != nil || kids(c.id).contains(where: \.busy) { return false }
         return !c.asksAs.isEmpty || (c.unread && c.isBot)
     }
 
@@ -360,7 +362,7 @@ public final class Project: Identifiable {
                             // Each chat's row (`lazy`), a chat's log as it opens and its last
                             // turns first (`pages`), what other folders have (`news`) and what
                             // the start did to the store (`store`); `build` is answered after.
-                            ch.write("lazy\npages\nhello\t\(path)\nnews\nstore\nbuild\t0\n")
+                            ch.write("lazy\npages\nhello\t\(path)\nnews\nstore\nlimits\nbuild\t0\n")
                             flush()
                         } else if l.hasPrefix(Script.need) {
                             said = "Final is not on \(machine.name) (\(l.dropFirst(Script.need.count))): open a folder there once from Final on a Mac, which puts it there."
@@ -521,6 +523,13 @@ public final class Project: Identifiable {
         }
         if f[0] == "store" {
             if let n = decodeAll(f[1]).first { note = n }
+            return
+        }
+        if f[0] == "limits" {
+            if let l = Limits(parts: decodeAll(f[1])) {
+                limits.removeAll { $0.agent == l.agent && $0.via == l.via }
+                limits.append(l)
+            }
             return
         }
         // The server's answer to an edit: `<id>\tscheduled`, or `<id>\trefused\t"<why>"`.

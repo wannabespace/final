@@ -119,6 +119,10 @@ pub enum Msg {
     TreeName { text: str },
     TreeShuffle,
     TakeTree { base: str },
+    /// The same level naming a new branch for the folder (`branching`), and the name taken with
+    /// the branch it starts from: the folder switches to it (`App.take_new_branch`).
+    NewBranch,
+    TakeBranch { base: str },
     /// Typing over the place list, narrowing it.
     FindPlace { text: str },
     /// The merged worktrees' banner at the sidebar's foot (view/tidy.blood): opens or closes its
@@ -157,11 +161,10 @@ pub enum Msg {
     /// Switches the folder to a branch from the Line list, and what the switch printed.
     Branch { name: str },
     Switched { said: str },
-    /// Opens or closes the project list, switches the window to a folder, and shows the Open
-    /// Folder panel.
-    ToggleProjects,
-    /// The same list at the composer's Where chip (`App.where_at_chip`); on a bot, its folders
-    /// list there, or for one not made yet the project list itself, which picks its one folder.
+    /// Opens or closes the project list at the composer's Where chip, where the new chat in view
+    /// is placed (from a started chat, a new chat's: `App.place_target`); on a bot, its folders
+    /// list there, or for one not made yet the project list itself, which picks its one folder;
+    /// places the new chat in a folder, and shows the Open Folder panel for it.
     ToggleWhere,
     Project { path: str },
     Browse,
@@ -221,6 +224,13 @@ pub enum Msg {
     Focused { turn: prim.Turn },
     Page { to: prim.Page },
     Retry,
+    /// A chat waiting for its limit (`limits.blood`): goes on now, stops waiting, or goes on now
+    /// on another model or CLI.
+    TryNow,
+    StopWaiting,
+    LimitOn { pick: str },
+    /// Dismisses the limits banner at the sidebar's foot until what it says changes.
+    LimitDismiss,
     /// Asks again for what a suspense boundary failed to get.
     Reload,
     /// The store's note was read: it goes, here and in every window that opens after.
@@ -282,9 +292,12 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.NextUnseen | Msg.NewTab | Msg.OpenTab { .. } | Msg.PickTab { .. } | Msg.StepTab { .. } { a.sel.clear() }
     // Taking a row with Enter sends its own message, which closes the list.
     let listing = msg is Msg.MenuStep { .. } | Msg.MenuTake
-    if !listing && !(msg is Msg.TogglePlaces | Msg.FindPlace { .. } | Msg.NewTree | Msg.TreeName { .. } | Msg.TreeShuffle | Msg.TakeTree { .. } | Msg.Branch { .. } | Msg.Switched { .. }) { a.placing = false }
-    if !a.placing { a.naming = false }
-    if !listing && !(msg is Msg.ToggleProjects | Msg.ToggleWhere | Msg.Look { .. } | Msg.MakeFolder { .. } | Msg.Provider { .. } | Msg.LookBack | Msg.LookIn | Msg.CloseMachines | Msg.Forget { .. } | Msg.Stay { .. } | Msg.TypePlace { .. } | Msg.EnterPlace | Msg.AddFolders) { a.choosing = false }
+    if !listing && !(msg is Msg.TogglePlaces | Msg.FindPlace { .. } | Msg.NewTree | Msg.TreeName { .. } | Msg.TreeShuffle | Msg.TakeTree { .. } | Msg.NewBranch | Msg.TakeBranch { .. } | Msg.Branch { .. } | Msg.Switched { .. }) { a.placing = false }
+    if !a.placing {
+        a.naming = false
+        a.branching = false
+    }
+    if !listing && !(msg is Msg.ToggleWhere | Msg.Look { .. } | Msg.MakeFolder { .. } | Msg.Provider { .. } | Msg.LookBack | Msg.LookIn | Msg.CloseMachines | Msg.Forget { .. } | Msg.Stay { .. } | Msg.TypePlace { .. } | Msg.EnterPlace | Msg.AddFolders) { a.choosing = false }
     // A pick there is the bot's only while it is open for the bot (`Msg.Project` reads it first).
     if !a.choosing && !(msg is Msg.Project { .. } | Msg.Browse) { a.for_bot = false }
     // The arrangement stays open while it is picked from, so each pick is seen in the list.
@@ -310,10 +323,13 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let mention = a.mention()
     let slash = a.slash()
     let typed = msg is Msg.Edit { .. } | Msg.Draft { .. } | Msg.Slash { .. }
-    // The project list opens at the Where chip, or under the sidebar's row (where the machine
-    // list starts when it is not open).
-    let at_chip = msg is Msg.ToggleWhere
-    if (msg is Msg.Look { .. } | Msg.MakeFolder { .. }) && !a.choosing { a.where_at_chip = false }
+    // The project list opens at the Where chip; the machine list, asked for with it shut (⇧⌘O),
+    // opens there too, for the new chat (made from a started one) or the agent in view.
+    if (msg is Msg.Look { .. } | Msg.MakeFolder { .. }) && !a.choosing {
+        a.place_target()
+        a.where_at_chip = true
+        a.for_bot = !a.chats[a.current].bot.is_empty()
+    }
     match move msg {
         Msg.Draft { text } => a.chats[c].draft.set(text),
         Msg.Edit { op } => if prim.edit_apply(mut a.chats[c].draft, op) is .Some(text) { a.copy = .Some(text) },
@@ -337,8 +353,15 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.new_bot(spread(a.now.to_u64() ^ a.made))
             a.sidebar_open = true
         }
-        Msg.Shuffle { ix } => if ix < a.chats.len() { a.shuffle(ix, spread(a.now.to_u64() ^ a.chats[ix].seed)) },
-        Msg.BotName { text } => if a.chats[c].items.is_empty() { a.chats[c].bot = if text.trim().is_empty() { sprite_name(a.chats[c].seed) } else { text } },
+        Msg.Shuffle { ix } => if ix < a.chats.len() {
+            a.shuffle(ix, spread(a.now.to_u64() ^ a.chats[ix].seed))
+            a.bot_blank = false
+        },
+        // Emptied, the field shows its placeholder, and the bot keeps the name drawn for it.
+        Msg.BotName { text } => if a.chats[c].items.is_empty() {
+            a.bot_blank = text.is_empty()
+            a.chats[c].bot = if text.trim().is_empty() { sprite_name(a.chats[c].seed) } else { text }
+        },
         Msg.StopKid { ix } => if ix < a.chats.len() && a.chats[ix].busy && !a.chats[ix].stopping {
             a.outbox.push("stop\t${a.chats[ix].id}\n")
             a.chats[ix].stopping = true
@@ -486,13 +509,15 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.NewTree => {
             a.naming = !a.naming && a.placing
+            a.branching = false
             let c = a.current
             if a.naming {
-                // A name planned already is the field's again; else a new one is drawn.
-                if a.planned() { a.tree_typed = if a.chats[c].tree == a.drawn_tree(a.tree_seed) { "" } else { a.chats[c].tree.clone() } }
+                // A name planned already is the field's again; else a new one is drawn, and is the
+                // field's text, selected whole as the field takes the keyboard (`App.selects`).
+                if a.planned() { a.tree_typed = a.chats[c].tree.clone() }
                 else {
                     a.tree_seed = spread(a.now.to_u64() ^ a.tree_seed)
-                    a.tree_typed = ""
+                    a.tree_typed = a.drawn_tree(a.tree_seed)
                 }
                 let base = if a.planned() { a.chats[c].base.clone() } else { "" }
                 a.menu_ix = a.base_rows().find_index(|b| b == base) ?? 0
@@ -502,10 +527,34 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 a.give(mut cmds, places_id(a))
             }
         }
+        Msg.NewBranch => {
+            a.naming = !a.naming && a.placing
+            a.branching = a.naming
+            if a.naming {
+                a.tree_seed = spread(a.now.to_u64() ^ a.tree_seed)
+                a.tree_typed = a.drawn_tree(a.tree_seed)
+                a.menu_ix = 0
+                a.give(mut cmds, tree_id(a))
+            } else {
+                a.menu_ix = a.place_rows().find_index(|r| r.new_branch) ?? 0
+                a.give(mut cmds, places_id(a))
+            }
+        }
+        // The list stays open while the folder switches, as for a branch there is (`Msg.Branch`).
+        Msg.TakeBranch { base } => {
+            // Taken from the Line list itself, the name is the one typed over it.
+            let name = if a.naming { a.tree_word() } else { a.place_find.trim() }
+            if a.take_new_branch(name, base) {
+                a.menu_ix = 0
+                a.give(mut cmds, places_id(a))
+            }
+        }
         Msg.TreeName { text } => a.tree_typed = text,
         Msg.TreeShuffle => {
+            // Another drawn name in the field, selected again, whatever was typed there.
             a.tree_seed = spread(a.now.to_u64() ^ a.tree_seed)
-            a.tree_typed = ""
+            a.tree_typed = a.drawn_tree(a.tree_seed)
+            a.reselect = true
             a.give(mut cmds, tree_id(a))
         }
         Msg.TakeTree { base } => {
@@ -542,7 +591,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.Switched { said } => if a.switched(said) { a.placing = false },
         // A bot's Where chip opens its folders list there; one not made yet, the project list
         // itself, its pick the bot's one folder, lit on the one it has.
-        Msg.ToggleProjects | Msg.ToggleWhere => if at_chip && !a.chats[c].bot.is_empty() {
+        Msg.ToggleWhere => if !a.chats[c].bot.is_empty() {
             let open = a.where_at_chip && (a.foldering || a.choosing)
             let unmade = a.chats[c].unstarted()
             a.foldering = !open && !unmade
@@ -553,13 +602,14 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.menu_ix = 0
             if a.choosing { for i in 0..a.projects.len() { if a.projects[i] == a.chats[c].cwd { a.menu_ix = i } } }
         } else {
+            let open = a.choosing && a.where_at_chip
+            if !open { a.place_target() }
             a.for_bot = false
-            // Where it opens: under the sidebar's row, or over the composer at its chip.
-            a.choosing = !a.choosing || at_chip != a.where_at_chip
-            a.where_at_chip = at_chip
+            a.choosing = !open
+            a.where_at_chip = true
             a.machines = Machines {}
-            a.menu_ix = 0
-            for i in 0..a.projects.len() { if a.projects[i] == a.cwd { a.menu_ix = i } }
+            // Lit on the new chat's place.
+            a.menu_ix = lit_project(a)
         }
         Msg.Look { place } => look_at(mut a, place, mut cmds),
         Msg.MakeFolder { place } => {
@@ -617,10 +667,20 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.foldering = !a.chats[c].unstarted()
             a.bot_folder(FolderOp.Add, path)
             a.for_bot = false
-        } else if a.where_at_chip && a.chats[c].blank() && a.chats[c].bot.is_empty() { a.place_new(path) } else if path != a.cwd { a.switch = .Some(path) },
-        Msg.Browse => if a.for_bot { a.browsing_bot = true; a.for_bot = false } else {
+        } else {
+            // The new chat in view's place (a started chat's makes a new chat for it).
+            a.place_target()
+            a.place_new(path)
+        },
+        // The Open panel, for the agent the list is open for, else an agent in view (its one
+        // folder, or one more), else the new chat in view (a started chat's makes one).
+        Msg.Browse => if a.for_bot { a.browsing_bot = true; a.for_bot = false } else if !a.chats[c].bot.is_empty() {
+            a.browsing_bot = true
+            a.foldering = !a.chats[c].unstarted()
+            a.where_at_chip = true
+        } else {
+            a.place_target()
             a.browsing = true
-            a.browsing_new = a.where_at_chip && a.chats[c].blank() && a.chats[c].bot.is_empty()
         },
         Msg.ToggleModels => {
             a.toggle_models()
@@ -712,6 +772,16 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.give(mut cmds, draft_id(a))
             a.held_in = Region.Composer
         }
+        Msg.TryNow => a.try_now(),
+        Msg.StopWaiting => {
+            a.stop_waiting()
+            a.give(mut cmds, draft_id(a))
+        }
+        Msg.LimitOn { pick } => a.limit_on(pick),
+        Msg.LimitDismiss => {
+            if a.limit_foot() is .Some((_, key)) { a.limits_hidden.push(key) }
+            a.give(mut cmds, draft_id(a))
+        }
         Msg.Press { p } => a.press_text(p),
         Msg.Quote { text } => a.quote(text),
         Msg.Continue => a.continue_chat(),
@@ -785,7 +855,6 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 /// Turns the project list to the folders at a place on another machine, or with "" to the
 /// machines, ready to type over.
 priv fn look_at(mut a: App, place: str, mut cmds: ui.Cmds<Msg>) {
-    if !a.where_at_chip { a.sidebar_open = true }
     a.choosing = true
     // A machine's folders keep the provider it was found in, for Back.
     a.machines = Machines { open: true, at: place.clone(), busy: true, provider: if place.is_empty() { "" } else { a.machines.provider.clone() }, have: a.machines.have.clone() }

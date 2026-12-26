@@ -1,0 +1,258 @@
+namespace final
+
+// The makers' facts of their models fetched from one public list, LiteLLM's price list on GitHub
+// (`FACTS_URL`), kept in `~/.final/facts` and read at launch, over the table in the repository
+// (`model_facts`), which stays the first value and the fallback. Only the window asks, as it sends
+// analytics: its own executable run off the frame loop as a job (`final --facts-fetch`, over
+// Blood's http), never a server. The ask is a plain GET of that one address that says only that
+// it is Final: no id, no query, no cookie, nothing of the person. What comes back is data: it is
+// read strictly, only the fields the panel shows, each bounded, a model out of range dropped, and
+// no address in it is ever followed. It runs at most once a day, at launch or as the model list
+// opens with facts a day old, an hour apart after a failure; a failed or malformed answer keeps
+// what was kept and says nothing.
+
+/// The one address asked: LiteLLM's list of models with their prices and context windows.
+pub const FACTS_URL: str = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+
+/// How old the facts may get before they are asked again (a day), and how long after an ask
+/// that brought nothing the next may go (an hour), in nanoseconds.
+pub const FACTS_EVERY: i64 = 86400000000000
+pub const FACTS_RETRY: i64 = 3600000000000
+
+/// The most of an answer read (32 MiB), the most rows kept, the longest name read.
+pub const FACTS_BYTES: u64 = 33554432
+pub const FACTS_MOST: u64 = 2048
+priv const NAME_MOST: u64 = 96
+
+/// A price per million tokens, in thousandths of a dollar, is kept from 1 to this ($1,000), and a
+/// count of tokens from `TOKENS_LEAST` to `TOKENS_MOST`; anything else is dropped.
+priv const PRICE_MOST: u64 = 1000000
+priv const TOKENS_LEAST: u64 = 1000
+priv const TOKENS_MOST: u64 = 100000000
+
+/// A model of the fetched list: the words of its name (`model_words`, joined by spaces), its
+/// maker, its list price per million tokens in thousandths of a dollar in, out and read from the
+/// cache (0 not given), the prompt past which it costs more (0: one rate), its context window and
+/// longest reply in tokens (0 not given) and whether it takes images.
+@derive(Eq, Show)
+pub struct Listed {
+    words: str,
+    maker: str,
+    input: u64 = 0,
+    output: u64 = 0,
+    cached: u64 = 0,
+    tier: u64 = 0,
+    context: u64 = 0,
+    reply: u64 = 0,
+    images: bool = false,
+}
+
+/// The address this process asks: `FACTS_URL`, or with FINAL_DEBUG only `set` (FINAL_FACTS_URL)
+/// when it is a listener on this Mac, else none, so a test window never asks the real host.
+pub fn facts_url(debug: bool, set: str) -> str {
+    if !debug { return FACTS_URL.clone() }
+    if usage.local(set) { set.clone() } else { "" }
+}
+
+/// The words a model's name is matched by, the fetched list's and the CLI's alike: lower case,
+/// split at spaces and marks, without "claude" (Claude Code calls Claude Opus 5.6
+/// "Opus 5.6"), "latest", or a date or "preview" and what follows them ("claude-sonnet-4-5-20250929"
+/// and "Sonnet 4.5" are both "sonnet 4 5"), and how many words that left out.
+pub fn model_words(name: str) -> (str, u64) {
+    let spaced = name.lower()
+    for p in ["-", "_", ":", ".", "/", "(", ")", ",", "@", "+", "[", "]"] { spaced = spaced.replace(p, " ") }
+    let words = spaced.split(" ").filter(|w| !w.is_empty())
+    let kept: Vec<str> = []
+    let cut: u64 = 0
+    for i in 0..words.len() {
+        let w = words[i].clone()
+        let digits = (w.parse_u64() ?? 0) > 0 || w.starts_with("0")
+        let year = digits && w.len() == 4 && (w.starts_with("20") || w.starts_with("19"))
+        if (digits && w.len() == 8) || year || w == "preview" {
+            cut += words.len() - i
+            break
+        }
+        if w == "claude" || w == "latest" {
+            cut += 1
+            continue
+        }
+        kept.push(w)
+    }
+    (std.text.join(kept, " "), cut)
+}
+
+/// The fetched facts of the model a CLI names `name` (or of its series, without its CLI's prefix),
+/// none when the list has no model of those very words.
+pub fn listed_of(rows: Vec<Listed>, name: str, series: str) -> Option<Listed> {
+    let (by_name, _) = model_words(name)
+    let colon = series.find(":") ?? series.len()
+    let bare = if colon < series.len() { series[colon + 1..series.len()].clone() } else { series.clone() }
+    let (by_series, _) = model_words(bare)
+    rows.find(|r| (!by_name.is_empty() && r.words == by_name) || (!by_series.is_empty() && r.words == by_series))
+}
+
+/// What of the fetched list the panel can show, the four makers' chat models alone, a row each;
+/// none when the text is not that list. A model a later key names in fewer words (no date, no
+/// "preview") takes its words' place; one that reads wrong or out of range is left out.
+pub fn read_facts(text: str) -> Vec<Listed> {
+    let rows: Vec<Listed> = []
+    let cuts: Vec<u64> = []
+    let whole = try { facts_in(text, mut rows, mut cuts)?; true } catch { std.json.Bad { .. } => false }
+    if whole { rows } else { [] }
+}
+
+priv fn facts_in(text: str, mut rows: Vec<Listed>, mut cuts: Vec<u64>) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(text))
+    if c.kind()? != std.json.Kind.Object { return }
+    while c.next_field()? is .Some(f) {
+        let key = f.key_str()?
+        // One that does not read is left out, not the list.
+        let v = f.value
+        let got: Option<Listed> = try { entry_of(key, mut v)? } catch { std.json.Bad { .. } => .None }
+        let .Some(r) = got else { continue }
+        let (_, cut) = model_words(key[(key.rfind("/") ?? 0)..key.len()].clone())
+        if rows.find_index(|x| x.words == r.words) is .Some(i) {
+            if cut < cuts[i] {
+                rows[i] = r
+                cuts[i] = cut
+            }
+            continue
+        }
+        if rows.len() >= FACTS_MOST { continue }
+        rows.push(r)
+        cuts.push(cut)
+    }
+}
+
+/// The model one key of the list names, when it is a chat model of the four makers' own APIs with
+/// a price in and out in range; its context, reply and cached price only when in range too.
+priv fn entry_of(key: str, mut c: std.json.Cursor) -> Option<Listed> fails { std.json.Bad } {
+    if key.len() > NAME_MOST || c.kind()? != std.json.Kind.Object { return .None }
+    let (provider, mode) = ("", "")
+    let (input, output, cached) = (0u64, 0u64, 0u64)
+    let (context, reply, tier) = (0u64, 0u64, 0u64)
+    let images = false
+    while c.next_field()? is .Some(f) {
+        let v = f.value
+        if f.key_eq("litellm_provider") { provider = v.as_str()? }
+        else if f.key_eq("mode") { mode = v.as_str()? }
+        else if f.key_eq("input_cost_per_token") { input = per_million(v.as_f64()?) }
+        else if f.key_eq("output_cost_per_token") { output = per_million(v.as_f64()?) }
+        else if f.key_eq("cache_read_input_token_cost") { cached = per_million(v.as_f64()?) }
+        else if f.key_eq("max_input_tokens") { context = tokens_in(v.as_f64()?) }
+        else if f.key_eq("max_output_tokens") { reply = tokens_in(v.as_f64()?) }
+        else if f.key_eq("supports_vision") { images = v.as_bool()? }
+        else {
+            // The lowest prompt past which input costs more: "input_cost_per_token_above_200k_tokens".
+            let k = f.key_str()?
+            if !k.starts_with("input_cost_per_token_above_") || !k.ends_with("k_tokens") || k.len() > 48 { continue }
+            let at = tokens_in((k[27..k.len() - 8].parse_u64() ?? 0).to_f64() * 1000.0)
+            if at > 0 && (tier == 0 || at < tier) { tier = at }
+        }
+    }
+    let maker = provider_maker(provider)
+    if maker.is_empty() || (mode != "chat" && mode != "responses") || input == 0 || output == 0 { return .None }
+    let (words, _) = model_words(key[(key.rfind("/") ?? 0)..key.len()].clone())
+    if words.is_empty() { return .None }
+    .Some(Listed { words, maker, input, output, cached: if cached <= input { cached } else { 0 }, tier, context, reply, images })
+}
+
+/// The maker whose own API a LiteLLM provider is, "" for any other (a cloud's, a reseller's).
+pub fn provider_maker(provider: str) -> str {
+    if provider == "anthropic" { return "Anthropic" }
+    if provider == "openai" { return "OpenAI" }
+    if provider == "gemini" { return "Google" }
+    if provider == "xai" { return "xAI" }
+    ""
+}
+
+/// Dollars a token as thousandths of a dollar a million tokens, 0 when out of range.
+priv fn per_million(dollars: f64) -> u64 {
+    if !(dollars > 0.0) || dollars > 0.001 { return 0 }
+    let mills = std.f64.round(dollars * 1000000000.0)
+    if mills < 1.0 || mills > PRICE_MOST.to_f64() { 0 } else { mills.to_u64() }
+}
+
+/// A count of tokens, 0 when out of range.
+priv fn tokens_in(n: f64) -> u64 {
+    if !(n >= TOKENS_LEAST.to_f64()) || n > TOKENS_MOST.to_f64() { 0 } else { std.f64.floor(n).to_u64() }
+}
+
+/// What `final --facts-fetch` prints and `~/.final/facts` holds after its first line: a model a
+/// line, its words, maker, prices in, out and cached, tier, context, reply and 1 for images, by tabs.
+pub fn fetched_text(rows: Vec<Listed>) -> str {
+    let out = ""
+    for r in rows { out.push("${r.words}\t${r.maker}\t${r.input}\t${r.output}\t${r.cached}\t${r.tier}\t${r.context}\t${r.reply}\t${if r.images { "1" } else { "0" }}\n") }
+    out
+}
+
+/// The rows of `fetched_text`, read as strictly as the list was: a line that is not one, or holds
+/// anything out of range, is left out; at most `FACTS_MOST`.
+pub fn read_fetched(text: str) -> Vec<Listed> {
+    let rows: Vec<Listed> = []
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f.len() != 9 || rows.len() >= FACTS_MOST || f[0].is_empty() || f[0].len() > NAME_MOST || provider_maker(f[1].lower().replace("google", "gemini")).is_empty() { continue }
+        let n = [f[2].parse_u64() ?? PRICE_MOST + 1, f[3].parse_u64() ?? PRICE_MOST + 1, f[4].parse_u64() ?? PRICE_MOST + 1, f[5].parse_u64() ?? 1, f[6].parse_u64() ?? 1, f[7].parse_u64() ?? 1]
+        let price_ok = n[0] >= 1 && n[0] <= PRICE_MOST && n[1] >= 1 && n[1] <= PRICE_MOST && n[2] <= n[0]
+        let tokens_ok = [n[3], n[4], n[5]].all(|t| t == 0 || (t >= TOKENS_LEAST && t <= TOKENS_MOST))
+        if !price_ok || !tokens_ok || (f[8] != "0" && f[8] != "1") || model_words(f[0]).0 != f[0] { continue }
+        rows.push(Listed { words: f[0].clone(), maker: f[1].clone(), input: n[0], output: n[1], cached: n[2], tier: n[3], context: n[4], reply: n[5], images: f[8] == "1" })
+    }
+    rows
+}
+
+/// `~/.final/facts`: when it was fetched (wall ns), then its rows.
+pub fn facts_file(at: i64, rows: Vec<Listed>) -> str { "fetched\t${at}\n${fetched_text(rows)}" }
+
+/// What `~/.final/facts` holds: when it was fetched and its rows; 0 and none when it is not one.
+pub fn read_facts_file(text: str) -> (i64, Vec<Listed>) {
+    let first = text[0..(text.find("\n") ?? text.len())].clone()
+    if !first.starts_with("fetched\t") { return (0, []) }
+    let at = first[8..first.len()].parse_i64() ?? 0
+    if at <= 0 { return (0, []) }
+    let rows = read_fetched(text[std.num.min(first.len() + 1, text.len())..text.len()].clone())
+    if rows.is_empty() { (0, []) } else { (at, rows) }
+}
+
+/// `final --facts-fetch`: asks for the list once and prints what it read of it (`fetched_text`);
+/// nothing when there is no address to ask, or the ask or the list fails.
+pub fn facts_fetch_main() -> u8 needs { std.sys.Host } {
+    let url = facts_url((std.sys.Env.var("FINAL_DEBUG") ?? "") == "1", std.sys.Env.var("FINAL_FACTS_URL") ?? "")
+    if url.is_empty() { return 0 }
+    let near = usage.local(url)
+    let cfg = http.ClientFetchConfig { allow_http: near, allow_private_ips: near }
+    let rows = read_facts(provide { http.DnsLookup, http.ClientFetch(cfg) } { get_facts(url) })
+    if rows.is_empty() { return 0 }
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(fetched_text(rows)))?; true } catch { std.sys.IoError { .. } => false }
+    0
+}
+
+/// The list's text, "" when the ask fails: a GET of `url` saying only that it is Final.
+pub fn get_facts(url: str) -> str needs { http.Client } {
+    let req = try {
+        http.ClientRequest.get(url)
+            .with_header("User-Agent", "Final")?
+            .with_timeout(http.ClientTimeout { connect_ms: 10000, headers_ms: 15000, total_ms: 60000, idle_ms: 15000 })
+            .with_max_response_bytes(FACTS_BYTES)
+    } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return "" }
+    let resp = try { http.Client.execute(req)? } catch { http.ClientError.Request { .. } => return "", http.ClientError.Response { .. } => return "" }
+    if !resp.is_ok() { return "" }
+    std.text.from_utf8_lossy(resp.bytes())
+}
+
+/// Whether the facts are to be asked for at `now`: an address to ask, the facts a day old or
+/// none, and no ask in the last hour.
+pub fn App.facts_due(s: App, now: i64) -> bool {
+    !s.facts_url.is_empty() && (s.listed_at == 0 || now - s.listed_at >= FACTS_EVERY) && (s.listed_tried == 0 || now - s.listed_tried >= FACTS_RETRY)
+}
+
+/// When the facts were fetched, as the panel's price note says it: "fetched today", "fetched Dec 24".
+pub fn fetched_when(at: i64, now: i64, zone: i64) -> str {
+    let day = day_of(at, zone)
+    if day == day_of(now, zone) { return "fetched today" }
+    let md = std.time.format_civil(std.time.utc(std.time.Timestamp { ns: at + zone * 1000000000 }), "%m %d").split(" ")
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    if md.len() != 2 { return "fetched" }
+    "fetched ${months[((md[0].parse_u64() ?? 1) + 11) % 12]} ${md[1].parse_u64() ?? 1}"
+}

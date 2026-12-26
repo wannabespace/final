@@ -115,6 +115,12 @@ priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
         h = mix_word(h, it.ms)
         h = mix_word(h, (if it.open { 1 } else { 0 }) + (if it.done { 2 } else { 0 }) + (if it.failed { 4 } else { 0 }))
         h = mix_word(h, it.images.len())
+        // A limit's alert says how its wait stands, in minutes, and the ways on (`limit_alert`).
+        if !it.stop.is_empty() {
+            h = mix_word(h, it.waited.len() + it.went.to_u64() + it.when.to_u64())
+            h = mix_word(h, (if s.hold is .Some(x) { x.until.to_u64() } else { 0 }) + (a.now / 60000000000).to_u64() + a.ways_on(a.current).len() * 3)
+            h = mix_word(h, if s.busy { 1 } else { 0 })
+        }
         // A run inside the turn opens from its own first item, not the turn's.
         h = mix_word(h, if s.group_open(k) { 1 } else { 0 })
     }
@@ -502,6 +508,8 @@ priv fn item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Theme)
             }
         }
         Kind.Error => {
+            // A limit or a throttle: not a failure but a wait, said with when it goes on.
+            if stop_named(it.stop).waits() { return limit_alert(mut v, a, s, it, i, pane, t) }
             // An inline alert: the plain cause, the raw text in muted mono (folded when long), and
             // Retry when it ends the chat. Its cause and raw text select as a reply does.
             let box = v.scope_id().index(i).child("alert")
@@ -1086,3 +1094,48 @@ pub const JUMP_BAND: f32 = 38.0
 
 /// Lines of a running tool's output tailed under its line.
 pub const OUTPUT_TAIL: u64 = 6
+
+/// A turn stopped at a limit or by a throttle, in the transcript: not a failure but a wait. The
+/// kit's quiet alert: what happened in plain words, what is happening now ("Continues by itself at
+/// 15:45."), the CLI's own words in muted mono, and while it ends the chat its ways: Try now and
+/// Stop waiting while it waits, Retry once it does not, and Continue on another model or CLI.
+priv fn limit_alert(mut v: ui.View<Msg>, a: App, s: Chat, it: Item, i: u64, pane: Pane, t: Theme) {
+    let box = v.scope_id().index(i).child("alert")
+    let g = box.child("body")
+    let room = alert_room(text_width(pane))
+    let picked = ""
+    let ends = i + 1 == s.items.len() && !s.busy
+    let held = ends && s.hold is .Some(_)
+    let now = a.limit_now(s, it, held)
+    v.col_ix(i, ui.Box { w: .Fill }) { mut v =>
+        alert(mut v, "alert", .Default, t) { mut v =>
+            picked = alert_title(mut v, "title", it.text, room, a.sel.cut(g, 0), t, url_msg)
+            if !now.is_empty() { v.col("now", ui.Box { w: .Fill, pad: ui.Insets { top: SPACE_1 } }) { mut v => v.text("text", now, ink(mut v, TEXT_MD, SANS, t.muted)) } }
+            if !it.detail.trim().is_empty() && it.detail.trim() != it.text {
+                v.col("raw", ui.Box { w: .Fill, pad: ui.Insets { top: SPACE_2 } }) { mut v =>
+                    let got = alert_detail(mut v, "detail", it.detail, room, a.sel.cut(g, 1), it.open, t, url_msg)
+                    if !got.is_empty() {
+                        if !picked.is_empty() { picked.push("\n") }
+                        picked.push(got)
+                    }
+                }
+            }
+            if ends {
+                let ways = a.ways_on(a.current)
+                alert_actions(mut v) { mut v =>
+                    if held {
+                        button(mut v, "try", "arrow.clockwise", "Try Now", .Outline, .Sm, .Some(Msg.TryNow), t)
+                    } else {
+                        button(mut v, "retry", "arrow.clockwise", "Retry", .Outline, .Sm, .Some(Msg.Retry), t)
+                    }
+                    for k in 0..ways.len() { button(mut v, "way${k}", agent_symbol(agent_of(ways[k].pick)), ways[k].label, .Outline, .Sm, .Some(Msg.LimitOn { pick: ways[k].pick.clone() }), t) }
+                    if held { button(mut v, "stop", "", "Stop Waiting", .Ghost, .Sm, .Some(Msg.StopWaiting), t) }
+                    alert_fold(mut v, it.detail, it.open, Msg.Toggle { ix: i }, t)
+                }
+            }
+        }
+        prim.select_input(mut v, a.sel, g, box, i, [g.child("title"), g.child("detail")], press)
+        all_keys(mut v, a, g, box, i, [g.child("title"), g.child("detail")])
+    }
+    selection_keys(mut v, a.sel, g, picked)
+}

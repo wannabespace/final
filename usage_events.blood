@@ -98,8 +98,9 @@ pub fn usage_of(a: App, msg: Msg) -> Vec<usage.Event> {
         Msg.AgentsAll => [usage.event(usage.Name.AgentsUpdateAll)],
         Msg.AgentsAsk { place } => used(usage.Name.AgentsAsk, usage.Props { place: .Some(place_kind(place)) }),
         Msg.Branch { .. } => [usage.event(usage.Name.BranchSwitch)],
-        Msg.ToggleProjects => used(usage.Name.ProjectsToggle, usage.Props { open: .Some(!a.choosing || a.where_at_chip), at_chip: .Some(false) }),
-        Msg.ToggleWhere => if !s.bot.is_empty() { used(usage.Name.BotFoldersToggle, usage.Props { open: .Some(!(a.where_at_chip && (a.foldering || a.choosing))), folders: .Some(s.folders.len() + 1) }) } else { used(usage.Name.ProjectsToggle, usage.Props { open: .Some(!a.choosing || !a.where_at_chip), at_chip: .Some(true) }) },
+        Msg.NewBranch => used(usage.Name.BranchNameOpen, usage.Props { open: .Some(!a.naming || !a.branching) }),
+        Msg.TakeBranch { base } => used(usage.Name.BranchCreate, usage.Props { from_branch: .Some(!base.is_empty()) }),
+        Msg.ToggleWhere => if !s.bot.is_empty() { used(usage.Name.BotFoldersToggle, usage.Props { open: .Some(!(a.where_at_chip && (a.foldering || a.choosing))), folders: .Some(s.folders.len() + 1) }) } else { used(usage.Name.ProjectsToggle, usage.Props { open: .Some(!a.choosing || !a.where_at_chip) }) },
         Msg.Project { path } => used(usage.Name.ProjectOpen, usage.Props { place: .Some(place_kind(path)), bot: .Some(a.for_bot) }),
         Msg.Browse => used(usage.Name.FolderBrowse, usage.Props { bot: .Some(a.for_bot) }),
         Msg.Look { place } => if place.is_empty() { [usage.event(usage.Name.MachinesOpen)] } else { used(usage.Name.MachineFoldersOpen, usage.Props { place: .Some(place_kind(place)) }) },
@@ -122,6 +123,10 @@ pub fn usage_of(a: App, msg: Msg) -> Vec<usage.Event> {
         Msg.Home => [usage.event(usage.Name.ComposerFocus)],
         Msg.Page { to } => used(usage.Name.PageScroll, usage.Props { step: .Some(match to { prim.Page.Up => usage.Move.Up, prim.Page.Down => usage.Move.Down, prim.Page.Top => usage.Move.Top, prim.Page.End => usage.Move.End }) }),
         Msg.Retry => used(usage.Name.TurnRetry, a.chat_props(c)),
+        Msg.TryNow => if s.hold is .Some(_) { used(usage.Name.LimitTryNow, a.chat_props(c)) } else { [] },
+        Msg.StopWaiting => if s.hold is .Some(_) { used(usage.Name.LimitStopWait, a.chat_props(c)) } else { [] },
+        Msg.LimitOn { pick } => used(usage.Name.LimitContinue, usage.Props { agent: .Some(agent_kind(agent_of(pick))), ..a.chat_props(c) }),
+        Msg.LimitDismiss => used(usage.Name.LimitDismiss, usage.Props {}),
         Msg.Reload => [usage.event(usage.Name.Reload)],
         Msg.StoreSeen => [usage.event(usage.Name.StoreNoteSeen)],
         Msg.Url { href } => if diagram_from(href) is .Some(_) { [usage.event(usage.Name.DiagramOpen)] }
@@ -266,9 +271,9 @@ pub fn App.record_msg(mut a: App, used: Vec<usage.Event>, c: u64, id: str, was: 
 }
 
 /// What a chat was before a record of the server was applied to it, for `App.usage_after`.
-pub struct Before { busy: bool = false, meter: Meter = Meter {}, parent: str = "", schedules: Vec<Schedule> = [] }
+pub struct Before { busy: bool = false, meter: Meter = Meter {}, parent: str = "", schedules: Vec<Schedule> = [], held: bool = false }
 
-pub fn Chat.before(c: Chat) -> Before { Before { busy: c.busy, meter: c.meter, parent: c.parent.clone(), schedules: c.schedules.clone() } }
+pub fn Chat.before(c: Chat) -> Before { Before { busy: c.busy, meter: c.meter, parent: c.parent.clone(), schedules: c.schedules.clone(), held: c.hold is .Some(_) } }
 
 /// The facts a record of the server makes of chat `i`, seen live (never in a log replayed or a
 /// chat opening): a turn starting, a turn ending with what its meter says it took, a chat a bot
@@ -293,6 +298,9 @@ pub fn App.usage_after(mut s: App, i: u64, was: Before, rec: str, live: bool) {
     for k in 0..std.num.min(c.schedules.len(), was.schedules.len()) {
         if c.schedules[k].last > was.schedules[k].last { s.record(usage.Event { name: usage.Name.ScheduleFire, props: usage.Props { count: .Some(c.schedules.len()) } }) }
     }
+    // A chat held at its limit (`limits.blood`), and one that goes on by itself after it.
+    if !was.held && c.hold is .Some(h) { s.record(usage.Event { name: usage.Name.LimitHeld, props: usage.Props { wake: .Some(h.known), count: .Some(std.num.max((h.until - s.now) / 60000000000, 0).to_u64()), ..s.chat_props(i) } }) }
+    if was.held && c.hold is .None && rec.contains("resumed") { s.record(usage.Event { name: usage.Name.LimitResume, props: s.chat_props(i) }) }
     // What a bot did to a chat it started (`noted`, `server/kids.blood`), by its kind, never its words.
     if rec.starts_with("noted\t") {
         let parts = decode_all(fields(rec, 2)[1])
@@ -331,7 +339,7 @@ priv fn App.turn_ended(mut s: App, i: u64, was: Before, rec: str, done: bool) {
     let tools = if c.whole && from.items <= n { c.items.slice(from.items, n).filter(|it| it.kind == Kind.Tool).len() } else { 0 }
     let e = usage.Props {
         outcome: .Some(if failed { usage.Outcome.Failed } else if stopped { usage.Outcome.Stopped } else { usage.Outcome.Ok }),
-        failure: if failed { if last is .Some(it) { .Some(usage.failure_of("${it.text} ${it.detail}")) } else { .None } } else { .None },
+        failure: if failed { if last is .Some(it) { .Some(failure_kind(it)) } else { .None } } else { .None },
         tokens: .Some(if c.meter.tokens > from.tokens { c.meter.tokens - from.tokens } else { 0 }),
         cached_tokens: .Some(if c.meter.cached > from.cached { c.meter.cached - from.cached } else { 0 }),
         input_tokens: split.map({ move x => x.0 }),
@@ -402,7 +410,6 @@ pub fn surface_of(t: Thing) -> usage.Surface {
         Thing.Kid { .. } => usage.Surface.Kid,
         Thing.BotsHead => usage.Surface.BotsHead,
         Thing.ChatsHead => usage.Surface.ChatsHead,
-        Thing.Project => usage.Surface.Project,
         Thing.Row { .. } => usage.Surface.Row,
         Thing.Tidy => usage.Surface.Tidy,
         Thing.TidyRow { .. } => usage.Surface.TidyRow,
@@ -489,4 +496,17 @@ pub fn picture_menu_events(k: i32, far: bool) -> Vec<usage.Event> {
     let p = if k == 1 { usage.PictureStep.Open } else if k == 2 { usage.PictureStep.Attach } else if k == 3 { usage.PictureStep.Copy } else if k == 4 && far { usage.PictureStep.CopyPath } else if k == 4 { usage.PictureStep.Show } else { return [] }
     [usage.Event { name: usage.Name.PictureAction, props: usage.Props { via, picture_act: .Some(p) } },
      usage.Event { name: usage.Name.ContextAction, props: usage.Props { via, surface, action: .Some(usage.Name.PictureAction) } }]
+}
+
+/// A failed turn's kind: what the server read of it (`Item.stop`), else what its words say.
+priv fn failure_kind(it: Item) -> usage.Failure {
+    match it.stop {
+        "limit" => usage.Failure.UsageLimit,
+        "throttle" => usage.Failure.RateLimited,
+        "credit" => usage.Failure.NoCredit,
+        "spend" => usage.Failure.SpendLimit,
+        "overload" => usage.Failure.Overloaded,
+        "auth" => usage.Failure.SignedOut,
+        _ => usage.failure_of("${it.text} ${it.detail}"),
+    }
 }

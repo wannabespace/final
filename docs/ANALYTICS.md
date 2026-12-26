@@ -39,7 +39,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | property | values |
 |---|---|
 | `outcome` | `ok`, `failed`, `stopped`, `cancelled` |
-| `failure` | `signed_out`, `rate_limited`, `overloaded`, `context_full`, `session_lost`, `agent_missing`, `network`, `refused`, `timeout`, `other` |
+| `failure` | `signed_out`, `rate_limited` (a throttle), `usage_limit`, `no_credit`, `spend_limit`, `overloaded`, `context_full`, `session_lost`, `agent_missing`, `network`, `refused`, `timeout`, `other` |
 | `theme` | `light`, `dark` |
 | `list_group` | `date`, `model`, `place`, `nothing` |
 | `list_sort` | `active`, `created` |
@@ -58,7 +58,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open` |
 | `file_kind` | `image`, `pdf`, `video`, `audio`, `web`, `table`, `text`, `model`, `doc`, `folder`, `other` |
 | `shown_as` | `picture`, `still`, `card`, `chip`, `missing` |
-| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `project`, `row`, `tidy`, `tidy_row`, `sidebar`, `tab`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
+| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `row`, `tidy`, `tidy_row`, `sidebar`, `tab`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
 | `press` | `copy`, `quote`, `cut`, `paste`, `select_all`, `other` |
 | `path_act` | `open`, `reveal`, `open_with`, `copy_path` |
 
@@ -98,6 +98,12 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `session_start` | An agent session is seen to start live for a chat (its `started` record): what it began with, as counts. | resumed: bool, tools: u64, servers: u64, skills: u64, files: u64, plugins: u64, commands: u64, final_tokens: u64 (Final's runtime description at four bytes a token), the chat props |
 | `turn_end` | A turn is seen to end live: how it ended and what it took. | outcome: enum, failure: enum, tokens: u64, input_tokens: u64, output_tokens: u64, cached_tokens: u64, cost_usd: f64, context_tokens: u64, context_window: u64, duration_ms: u64, tools: u64, asks: bool (it ended asking the person something), the chat props |
 | `turn_stop` | Stop is asked of a working chat. | the chat props |
+| `limit_held` | A chat is seen held at a usage limit or a throttle, waiting to go on by itself. | wake: bool (its reset is known), count: u64 (minutes until it goes on), the chat props |
+| `limit_resume` | A held chat goes on by itself as its limit resets. | the chat props |
+| `limit_try_now` | Try Now on a held chat. | the chat props |
+| `limit_stop_wait` | Stop Waiting on a held chat. | the chat props |
+| `limit_continue` | Continue on another model or CLI from a chat stopped at its limit. | agent: enum (the CLI it goes on with), the chat props |
+| `limit_dismiss` | The limits banner at the sidebar's foot is dismissed. | (none) |
 | `turn_retry` | Retry after a failed turn. | the chat props |
 | `chat_continue` | Continue in a New Chat. | the chat props |
 | `chat_fork` | A chat is forked: Fork or Fork From Here under a reply, Edit in New Chat beside a message, Fork Chat, /fork, their menus. | fork_kind: enum, fork_at: enum, the chat props (the chat forked) |
@@ -237,13 +243,15 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `worktree_plan` | A new worktree is planned. | from_branch: bool |
 | `worktree_create` | A planned worktree is made, or failed. | outcome: enum, place: enum |
 | `branch_switch` | A branch is switched to. | — |
+| `branch_name_open` | The New branch level opens or closes. | open: bool |
+| `branch_create` | A new branch is asked of the folder, from the Line list or its level. | from_branch: bool |
 | `worktrees_review_toggle` | The merged worktrees' review opens or closes. | open: bool, count: u64 |
 | `worktree_check` | A worktree in the review is checked or unchecked. | — |
 | `worktrees_remove` | The review's Remove is pressed. | count: u64 |
 | `worktrees_removed` | The removal ended. | count: u64 (removed), outcome: enum |
 | `worktrees_dismiss` | The merged worktrees' banner is dismissed. | count: u64 |
-| `projects_toggle` | The project list opens or closes. | open: bool, at_chip: bool |
-| `project_open` | A folder is opened. | place: enum, bot: bool |
+| `projects_toggle` | The project list opens or closes at the composer's Where chip. | open: bool |
+| `project_open` | A folder of the project list is picked: where a new chat starts, or a bot's folder. | place: enum, bot: bool |
 | `folder_browse` | Open Folder… (the system panel). | bot: bool |
 
 ### Machines

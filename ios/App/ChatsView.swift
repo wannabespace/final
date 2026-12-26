@@ -222,7 +222,9 @@ struct ChatRow: View {
                             Mark(symbol: chat.agent.symbol, ink: Ink.muted)
                             Text(model).lineLimit(1)
                         }
-                        if arranged.showTime && needsYou {
+                        if let held = chat.heldWords(now: t.date) {
+                            Text(held).monospacedDigit().lineLimit(1).layoutPriority(1)
+                        } else if arranged.showTime && needsYou {
                             Text("\(Text("Needs you").foregroundStyle(Ink.fg))\(chat.active.map { " · " + ago($0, now: t.date) } ?? "")").monospacedDigit().lineLimit(1).layoutPriority(1)
                         } else if arranged.showTime, let when = time(t.date) { Text(when).monospacedDigit().layoutPriority(1) }
                         if !place.isEmpty {

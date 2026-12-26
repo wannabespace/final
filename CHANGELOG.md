@@ -14,6 +14,17 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   project row shows a dot, the Dock badge counts every folder, and ⌘J opens the next unseen chat.
 - Banners: a turn that ends while Final is behind another app shows macOS's banner with how it
   ended; a click opens the chat. None for the chats a bot started, or for a bot still waiting on them.
+- Limits: a turn stopped at a usage limit says so plainly with its reset, waits rather than fails,
+  and goes on by itself in the same chat when the limit resets, with no window open and across a
+  restart, one chat at a time; Try Now, Stop Waiting, or continue now on another model or CLI. What
+  is left shows where the maker tells it: Codex on a ChatGPT login, and Claude Code on a
+  subscription, Grok and Antigravity read with their own usage commands, which start no turn; it
+  says why where it is unknown.
+- Limits: a turn stopped at a usage limit says so plainly with its reset, waits rather than fails,
+  and goes on by itself in the same chat when the limit resets, with no window open and across a
+  restart, one chat at a time; Try Now, Stop Waiting, or continue now on another model or CLI. What
+  is left shows where the CLI tells it (Codex on a ChatGPT login, Claude Code near a limit), and
+  says why where it does not.
 - A fresh start for a bot: a new agent session with an empty context, keeping its transcript,
   totals, board and notes, and a draft to send that points it at what came before.
 - A quote from the Changes diff names its file and lines, and takes the lines whole with their marks.
@@ -37,6 +48,10 @@ The first release of Final, a native Mac chat client for CLI coding agents.
 - A Help menu, whose search finds every command of the menus.
 - The sidebar: chats grouped by day or model and sorted by last activity or creation, rename,
   archive with a way back, search through what the chats say.
+- The model list says what it knows of the highlighted model in a panel beside it: the CLI and
+  maker, context, longest reply, reasoning, images, how it is paid and the maker's list price per
+  million tokens, fetched once a day from LiteLLM's public list (a plain request that carries
+  nothing) over a table kept in the app, and what picking it does; the phone shows it in a line.
 - The composer: queued messages, pasted images and long text as chips, files of the folder with @,
   quoting the transcript, the model list with reasoning levels. No microphone: dictation, which
   understood only English, was taken out of the Mac and the phone, so Final asks for neither the

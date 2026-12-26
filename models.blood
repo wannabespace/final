@@ -202,7 +202,7 @@ pub fn App.model_rows(s: App) -> Vec<ModelRow> {
     if !find.is_empty() {
         for m in s.catalog() {
             let a = agent_of(m.series)
-            if !std.text.lower("${m.name} ${m.series} ${a.title()}").contains(find) { continue }
+            if !std.text.lower("${m.name} ${m.series} ${a.title()} ${found_by(m, a)}").contains(find) { continue }
             let far = if only is .Some(b) { a != b } else { false }
             rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: if far { "${a.title()} · $elsewhere" } else { a.title() }, symbol: agent_symbol(a), pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series, agent: a, other: far, live: !(far && bot && s.chats[c].busy) })
         }
@@ -234,7 +234,8 @@ pub fn App.model_rows(s: App) -> Vec<ModelRow> {
         }
         let far = if only is .Some(b) { a != b } else { false }
         let live = !(far && bot && s.chats[c].busy)
-        rows.push(ModelRow { kind: .Head, name: a.title(), symbol: agent_symbol(a) })
+        // What is left of its limits on the chat's machine, where its CLI says it (`limits.blood`).
+        rows.push(ModelRow { kind: .Head, name: a.title(), symbol: agent_symbol(a), about: s.head_left(a, machine_of(s.chats[c].cwd)) })
         // One that lists its models signed out (Claude Code) says so once a turn there failed on it.
         if s.cannot_run(a, machine_of(s.chats[c].cwd)) {
             rows.push(ModelRow { kind: .Note, name: "Signed out on ${if remote_of(s.chats[c].cwd) is .Some(r) { r.name() } else { "this Mac" }}", agent: a })
@@ -262,6 +263,14 @@ pub fn App.model_rows(s: App) -> Vec<ModelRow> {
     rows
 }
 
+/// What a search of the model list finds model `m` of CLI `a` by besides its name: its full
+/// name and maker from its maker's page, and what it can do ("reasoning", "images", "vision").
+priv fn found_by(m: Model, a: Agent) -> str {
+    let f = facts_of(m.name, m.series) ?? Facts { name: "", full: "", maker: "" }
+    let own = if maker_agent(f.maker) is .Some(b) { b == a } else { false }
+    "${f.full} ${f.maker}${if m.levels.is_empty() { "" } else { " reasoning" }}${if own && f.images { " images vision" } else { "" }}"
+}
+
 /// Agent `a`'s section when it lists no models: its label, one line saying why, and what answers
 /// it: the agents' panel for one not installed (its maker's install line is there), a sign-in in
 /// Terminal for one signed out (or silent, the likeliest why), Retry for one that failed or was silent.
@@ -281,6 +290,156 @@ priv fn App.why_none(s: App, mut rows: Vec<ModelRow>, a: Agent) {
     if state == AgentState.Missing { rows.push(ModelRow { kind: .Install, name: "How to Install…", symbol: "arrow.down.circle", agent: a }) }
     if state == AgentState.SignedOut || state == AgentState.Silent { rows.push(ModelRow { kind: .SignIn, name: "Sign In in Terminal", symbol: "terminal", agent: a }) }
     if state == AgentState.Failed || state == AgentState.Silent { rows.push(ModelRow { kind: .Retry, name: "Retry", symbol: "arrow.clockwise", agent: a }) }
+}
+
+/// How a CLI is paid on a machine: its own sign-in (a plan, or an account billed by the token), or
+/// an API key Final keeps for it.
+@derive(Copy, Eq, Show)
+pub enum Pay { Login, Key }
+
+/// How CLI `a` is paid on machine `m` ("" this Mac) and what is left of it ("" not known): its
+/// sign-in for now. Stored API keys (`Pay.Key`) and what is left of a plan come in here, and the
+/// model list's panel says what this returns.
+@derive(Eq, Show)
+pub struct Billing { pay: Pay = Pay.Login, left: str = "" }
+
+pub fn App.billing(_s: App, _a: Agent, _m: str) -> Billing { Billing {} }
+
+/// One line of the model list's panel: a label and its value.
+@derive(Eq, Show)
+pub struct Fact { label: str, value: str }
+
+/// What the model list's panel says of a model (`App.model_about`): its full name, the CLI that
+/// runs it and its maker, what it is for, its facts (the same labels for every model, "Unknown"
+/// where nothing says), its price per million tokens with what that price is (none when no
+/// maker's page gives one), and what picking it does here.
+@derive(Eq, Show)
+pub struct ModelAbout {
+    name: str,
+    who: str,
+    about: str = "",
+    facts: Vec<Fact> = [],
+    /// "API price per 1M tokens" under a sign-in, where it is what the same use would cost by
+    /// key; "Price per 1M tokens" when paid by key.
+    price_head: str = "",
+    price: Vec<Fact> = [],
+    price_note: str = "",
+    says: str = "",
+}
+
+/// What a screen reader hears of a model after its name: who, what for, each fact, the price,
+/// what a pick does.
+pub fn ModelAbout.said(m: ModelAbout) -> str {
+    let parts: Vec<str> = [m.who.clone()]
+    if !m.about.is_empty() { parts.push(m.about.clone()) }
+    for f in m.facts { parts.push("${f.label}: ${f.value}") }
+    if m.price.is_empty() { parts.push("No list price known") } else {
+        let each = ["${f.label} ${f.value}" for f in m.price]
+        parts.push("${m.price_head}: ${std.text.join(each, ", ")}, ${m.price_note}")
+    }
+    if !m.says.is_empty() { parts.push(m.says.clone()) }
+    std.text.join(parts, ". ")
+}
+
+/// The model list's panel folded into one line, for a window with no room beside the list: the
+/// maker, the context and the price ("Anthropic · 1M context · API $4 in, $20 out").
+pub fn ModelAbout.line(m: ModelAbout) -> str {
+    let parts: Vec<str> = []
+    let dot = m.who.find(" · ") ?? m.who.len()
+    if dot < m.who.len() { parts.push(m.who[dot + " · ".len()..m.who.len()].clone()) }
+    for f in m.facts { if f.label == "Context" && f.value != "Unknown" { parts.push("${f.value.replace(" tokens", "")} context") } }
+    if m.price.len() >= 2 { parts.push("${if m.price_head.starts_with("API") { "API " } else { "" }}${m.price[0].value} in, ${m.price[1].value} out") }
+    std.text.join(parts, " · ")
+}
+
+/// A model's reasoning levels as one value: "Low, Medium, High"; past three, "Low to Max".
+pub fn levels_text(levels: Vec<str>) -> str {
+    if levels.is_empty() { return "Not adjustable" }
+    if levels.len() <= 3 { return std.text.join([level_label(l) for l in levels], ", ") }
+    "${level_label(levels[0])} to ${level_label(levels[levels.len() - 1])}"
+}
+
+/// What the model list's panel says of row `r`, a model: none for any other row. Each fact comes
+/// from what the CLI says (the model's name, what it is for, its reasoning levels, the context
+/// window a turn on it reported on this machine), else from its maker's page (`facts_of`: its
+/// list price anywhere, its context, longest reply and images under the maker's own CLI), else is
+/// "Unknown"; how it is paid is `App.billing`'s.
+pub fn App.model_about(s: App, r: ModelRow) -> Option<ModelAbout> {
+    if r.kind != RowKind.Pick { return .None }
+    let (series, _) = split_level(r.pick)
+    let m = machine_of(s.chats[s.current].cwd)
+    let model = s.catalog().find(|x| x.series == series) ?? Model { series: series.clone(), name: r.name.clone(), about: "" }
+    // The default is the model it resolves to ("Opus 5.5, what Claude Code is set to use").
+    let named = if series.is_empty() { model.about[0..model.about.find(", ") ?? 0].clone() } else { model.name.clone() }
+    let f = facts_of(named, series) ?? Facts { name: "", full: "", maker: "" }
+    // What the fetched list says wins over the table, which is the fallback.
+    let got = listed_of(s.listed, named, series) ?? Listed { words: "", maker: "" }
+    let fetched = !got.words.is_empty()
+    let known = !f.full.is_empty()
+    let maker = if !f.maker.is_empty() { f.maker.clone() } else { got.maker.clone() }
+    let own = if maker_agent(maker) is .Some(b) { b == r.agent } else { false }
+    let cli = r.agent.title()
+    let window = s.window_ran(series, named, m)
+    // An API's context is claimed only where the maker's own CLI holds as much: Codex and Grok hold less.
+    let api_context = own && (r.agent == Agent.Claude || r.agent == Agent.Antigravity)
+    let context = if window > 0 { window } else if api_context && got.context > 0 { got.context } else if own { f.context } else { 0 }
+    let reply = if own && got.reply > 0 { got.reply } else if own { f.reply } else { 0 }
+    let (input, output, cached, tier) = if fetched { (got.input, got.output, got.cached, got.tier) } else { (f.input, f.output, f.cached, f.tier) }
+    let when = if fetched { fetched_when(s.listed_at, s.now, s.zone) } else { f.asof.clone() }
+    let past = if tier > 0 { " · more past ${tokens_text(tier)}" } else { "" }
+    let paid = s.billing(r.agent, m)
+    let facts: Vec<Fact> = [
+        Fact { label: "Context", value: if context > 0 { "${tokens_text(context)} tokens" } else { "Unknown" } },
+        Fact { label: "Longest reply", value: if reply > 0 { "${tokens_text(reply)} tokens" } else { "Unknown" } },
+        Fact { label: "Reasoning", value: levels_text(r.levels) },
+        Fact { label: "Images", value: if own && (f.images || got.images) { "Yes" } else { "Unknown" } },
+        Fact { label: "Paid by", value: if paid.pay == Pay.Key { "API key" } else { "${cli} sign-in" } },
+    ]
+    if !paid.left.is_empty() { facts.push(Fact { label: "Left", value: paid.left.clone() }) }
+    let price: Vec<Fact> = []
+    if input > 0 && output > 0 {
+        price.push(Fact { label: "Input", value: price_text(input) })
+        price.push(Fact { label: "Output", value: price_text(output) })
+        price.push(Fact { label: "Cached", value: if cached > 0 { price_text(cached) } else { "Unknown" } })
+    }
+    let full = if !known { r.name.clone() } else if series.is_empty() { "Default · ${f.full}" } else { f.full.clone() }
+    let about = if model.about.is_empty() { f.about.clone() } else { model.about.clone() }
+    .Some(ModelAbout {
+        name: full,
+        who: if !maker.is_empty() { "$cli · $maker" } else { cli },
+        about,
+        facts,
+        price_head: if paid.pay == Pay.Key { "Price per 1M tokens" } else { "API price per 1M tokens" },
+        price,
+        price_note: if !price.is_empty() { "List price, $when$past" } else { "" },
+        says: s.pick_says(r),
+    })
+}
+
+/// The context window a turn on model `series` (or named `name`, what it resolved to) reported
+/// on machine `m`, as a chat there last ran it; 0 when none did.
+priv fn App.window_ran(s: App, series: str, name: str, m: str) -> u64 {
+    for c in s.chats {
+        if c.meter.window == 0 || machine_of(c.cwd) != m { continue }
+        let (cs, _) = split_level(c.pick)
+        if (!series.is_empty() && cs == series) || (!c.model.is_empty() && !name.is_empty() && model_label(c.model) == name) { return c.meter.window }
+    }
+    0
+}
+
+/// What taking model row `r` does for the chat in view, said before the click: another CLI's
+/// model starts a new chat with the draft, or starts a bot fresh there (once its turn ends).
+pub fn App.pick_says(s: App, r: ModelRow) -> str {
+    let ch = s.chats[s.current]
+    let cli = r.agent.title()
+    if r.other {
+        if ch.bot.is_empty() { return "Starts a new chat on $cli with your draft." }
+        if ch.busy { return "${ch.bot} can move to $cli after this turn." }
+        return "Starts ${ch.bot} fresh on $cli."
+    }
+    if ch.unstarted() && !ch.busy { return if ch.bot.is_empty() { "This chat starts on it." } else { "${ch.title()} starts on it." } }
+    if r.checked { return "This chat runs on it now." }
+    "Your next message runs on it."
 }
 
 /// The reasoning level the list shows for row `r`: the one Tab chose, else the one it picks, else
@@ -305,6 +464,9 @@ pub fn App.toggle_models(mut s: App) {
     let rows = s.model_rows()
     s.model_ix = rows.find_index(|r| r.checked && r.kind == RowKind.Pick) ?? 0
     if rows.len() > s.model_ix && !rows[s.model_ix].kind.takes() { s.step_models(false) }
+    // What is left is read again as the list opens, as often as each CLI allows (`ask_probes`); a
+    // server of an older build that does not know the word ignores it.
+    if s.picking { s.outbox.push("limits\n") }
     let none = AGENTS.any(|a| s.agent_state(a) is AgentState.Missing | AgentState.SignedOut | AgentState.Failed | AgentState.Silent)
     if s.picking && none && s.now - s.models_asked > REASK_EVERY {
         s.models_asked = s.now

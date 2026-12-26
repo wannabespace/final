@@ -26,6 +26,12 @@ public struct Item: Equatable, Sendable, Identifiable {
     /// result's, how long it ran, the same every time the log is read.
     public var at = 0
     public var images: [String] = []
+    /// An error's stop (`Stop`'s word, "" before the server read one) and the reset it said (ns);
+    /// how its wait ended ("resumed", "stopped", "message", "switched") and when.
+    public var stop = ""
+    public var until: Int64 = 0
+    public var waited = ""
+    public var went: Int64 = 0
     /// Position in its chat, stable for the life of the chat (items are only appended).
     public var id = 0
 
@@ -274,6 +280,15 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// The question its last turn ended asking the person, or "" (`Chat.question`, read by the
     /// server as the turn ends; a `list` record's part past `listFields`, none from an older one).
     public var asksAs = ""
+    /// Held at its limit until it goes on by itself (`held` records, a `list` record's part after
+    /// the question), and what the running turn heard of its limits (`Chat.refused`).
+    public var hold: Hold?
+    var refused = ""
+    var refusedUntil: Int64 = 0
+    var cause = ""
+    var stoppedStatus = 0
+    var stoppedStop = ""
+    var stoppedUntil: Int64 = 0
 
     public init(id: String, cwd: String) { self.id = id; self.cwd = cwd }
 
@@ -321,6 +336,12 @@ public struct Chat: Equatable, Sendable, Identifiable {
         m.priced = p[25] == "yes"
         meter = m
         asksAs = p.count > listFields ? p[listFields] : ""
+        // "<until> <kind> <yes|>", or "" while it is not held; none from an older server.
+        hold = nil
+        if p.count > listFields + 1 {
+            let h = p[listFields + 1].split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+            if let until = Int64(h[0]), until > 0 { hold = Hold(until: until, kind: h.count > 1 ? h[1] : "", known: h.count > 2 && h[2] == "yes") }
+        }
         items = []
         queue = []
         whole = false
@@ -490,11 +511,13 @@ public struct Chat: Equatable, Sendable, Identifiable {
             push(f[0] == "wake" ? Item(kind: .wake, text: first) : Item(kind: .user, text: first, images: Array(parts.dropFirst())))
             // The person's message answers what the chat asked; a turn the server starts does not.
             if f[0] == "user" { asksAs = "" }
+            refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
             busy = true; waiting = true; echo = true; woke = ""
         case "queued":
             queue.append(Item(kind: .user, text: first, images: Array(parts.dropFirst())))
             busy = true
         case "fail": fail(first, parts.count > 1 ? parts[1] : "")
+        case "held": takeHeld(parts)
         default: break
         }
     }
@@ -593,7 +616,14 @@ public struct Chat: Equatable, Sendable, Identifiable {
                 push(Item(kind: .notice, text: ms < 1000 ? "Stopped" : "Stopped after \(duration(ms))"))
             } else if failed {
                 if let last = items.last, last.kind == .assistant, last.text.trimmingCharacters(in: .whitespacesAndNewlines) == detail.trimmingCharacters(in: .whitespacesAndNewlines) { items.removeLast() }
-                push(Item(kind: .error, text: "The turn ended with an error.", detail: detail))
+                // Why it stopped, said plainly, as the server reads it (`Chat.apply`).
+                let a = agent
+                let why = !stoppedStop.isEmpty ? (Stop(rawValue: stoppedStop) ?? .other) : stopOf(a, detail, stoppedStatus, !refused.isEmpty ? "rejected" : cause)
+                let head = stopHead(a, why, limitKind(refused, detail))
+                var it = Item(kind: .error, text: head.isEmpty ? "The turn ended with an error." : head, detail: detail)
+                it.stop = why.rawValue
+                it.until = stoppedUntil > 0 ? stoppedUntil : refusedUntil
+                push(it)
             } else if worked {
                 push(Item(kind: .notice, text: "Worked for \(duration(ms))"))
             }
@@ -602,6 +632,10 @@ public struct Chat: Equatable, Sendable, Identifiable {
             if !q.isEmpty || !woken { asksAs = q }
             busy = !queue.isEmpty
             waiting = false; stopping = false; worked = false; echo = false
+        case let .limit(status, kind, until, _):
+            if status == "rejected" { refused = kind.isEmpty ? "five_hour" : kind; refusedUntil = until }
+        case let .cause(code): cause = code
+        case let .stopped(status, stop, until): stoppedStatus = status; stoppedStop = stop; stoppedUntil = until
         case .lost: session = ""
         case let .taken(count): take(count)
         }
