@@ -1,0 +1,251 @@
+package com.wannabespace.finalapp.kit
+
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
+import kotlin.test.Test
+
+class ChatTests {
+    private fun claude(json: String): String = "claude\t" + json
+
+    @Test fun aTurnReplays() {
+        var c = Chat("1-1", "/w")
+        c.applyRecord(records("user", listOf("Run the tests")))
+        expect(c.busy && c.waiting)
+        expect(c.title == "Run the tests")
+        c.applyRecord(claude($$"""{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}"""))
+        c.applyRecord(claude($$"""{"type":"stream_event","event":{"type":"content_block_delta","delta":{"text":"Hel"}}}"""))
+        c.applyRecord(claude($$"""{"type":"stream_event","event":{"type":"content_block_delta","delta":{"text":"lo"}}}"""))
+        expect(c.items.lastOrNull()?.text == "Hello")
+        expect(c.items.lastOrNull()?.done == false)
+        c.applyRecord(claude($$"""{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","input":{"command":"ls","description":"List files"}}]}}"""))
+        c.applyRecord(claude($$"""{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"a\nb"}]}}"""))
+        c.applyRecord(claude($$"""{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}"""))
+        c.applyRecord(claude($$"""{"type":"result","duration_ms":3000,"model_usage_since_last_result":{"m":{"inputTokens":10,"outputTokens":5,"contextWindow":1000}}}"""))
+        expect(!c.busy)
+        expect(c.items.map { it.kind } == listOf(Kind.User, Kind.Assistant, Kind.Tool, Kind.Assistant, Kind.Notice))
+        expect(c.items[2].output == "a\nb")
+        expect(c.items.lastOrNull()?.text == "Worked for 3s")
+        expect(c.meter.turns == 1)
+        expect(!c.meter.priced)
+        expect(c.meter.line == "15 tokens (0% cached) · 3s")
+        expect(c.items.map { it.id } == listOf(0, 1, 2, 3, 4))
+    }
+
+    @Test fun aTurnsEndIsUnseenUntilRead() {
+        var c = Chat("1", "/w")
+        for (line in listOf(records("user", listOf("go")), claude($$"""{"type":"result","duration_ms":1000}"""))) { c.applyRecord(line) }
+        expect(!c.busy && c.unread)
+        c.applyRecord(record("read", ""))
+        expect(!c.unread)
+        c.applyRecord(records("user", listOf("again")))
+        c.applyRecord(records("fail", listOf("Claude Code stopped.", "")))
+        expect(c.unread)
+        c.applyRecord(record("archive", "yes"))
+        expect(!c.unread)
+    }
+
+    @Test fun briefsReadAsTheServerSendsThem() {
+        val b = Brief.of(decodeAll(records("brief", listOf("x", "/p2.worktrees/t", "Fix it", "unseen", "9")).drop(6)))
+        expect(b?.id == "x" && b?.state == "unseen" && b?.active == 9.0)
+        expect(b?.within("/p2") == true && b?.within("/p") == false)
+        expect(Brief.of(listOf("*")) == null)
+    }
+
+    @Test fun aBannerSaysHowATurnEnded() {
+        var c = Chat("c", "/w")
+        c.items = listOf(Item(Kind.User, "go"), Item(Kind.Assistant, "\n  All done.\nMore."))
+        expect(c.ended == "All done.")
+        c.items += Item(Kind.Assistant, "x".repeat(200))
+        expect(c.ended == "x".repeat(120) + "…")
+        c.items += Item(Kind.Error, "Not signed in")
+        expect(c.ended == "Failed: Not signed in")
+        c.items += listOf(Item(Kind.User, "again"), Item(Kind.Notice, "Stopped after 3s"))
+        expect(c.ended == "Stopped")
+        c.items += Item(Kind.User, "more")
+        expect(c.ended == "Finished")
+    }
+
+    @Test fun aFreshStartEmptiesTheSessionAndTheContext() {
+        var c = Chat("b", "/w")
+        c.applyRecord(record("user", "go"))
+        c.session = "s-1"
+        c.meter = c.meter.copy(context = 4000, tokens = 900)
+        c.applyRecord(record("fresh", ""))
+        expect(c.session == "" && c.meter.context == 0L && c.meter.tokens == 900L)
+        expect(c.items.lastOrNull()?.text == "Fresh start")
+        expect(c.freshHandoff("/w") == "Go on from before this fresh start. Your earlier turns are saved at ~/.final/chats/-w/b.md, and your folder, with your notes and what else you kept, is ~/.final/bots/b: read what you need from them.")
+    }
+
+    @Test fun aCommandsTimeIsTheLogs() {
+        val use = claude($$"""{"type":"assistant","timestamp":"2026-12-24T20:27:26.314Z","message":{"content":[{"type":"tool_use","id":"t1","input":{"command":"sleep 5"}}]}}""")
+        val result = claude($$"""{"type":"user","timestamp":"2026-12-24T20:27:31.578Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":""}]}}""")
+        for (late in listOf(0L, 3600L)) {
+            var c = Chat("1", "/w")
+            c.applyRecord(records("user", listOf("go")))
+            c.applyRecord(use)
+            c.stamp(Instant.ofEpochSecond(1000))
+            c.applyRecord(result)
+            c.stamp(Instant.ofEpochSecond(1000 + late))
+            expect(c.items[1].ms == 5264L)
+        }
+    }
+
+    @Test fun queuedMessagesWaitForTheirEcho() {
+        var c = Chat("1", "/w")
+        c.applyRecord(records("user", listOf("first")))
+        c.applyRecord(records("queued", listOf("second")))
+        expect(c.queue.size == 1)
+        c.applyRecord("took\t1")
+        expect(c.queue.size == 1)
+        c.applyRecord("took\t1")
+        expect(c.queue.isEmpty())
+        expect(c.items.filter { it.kind == Kind.User }.size == 2)
+    }
+
+    @Test fun failuresStopAndSpecialRecords() {
+        var c = Chat("1", "/w")
+        c.applyRecord(records("user", listOf("go")))
+        c.applyRecord("stop\t")
+        expect(c.stopping)
+        c.applyRecord("stopped\t")
+        expect(!c.busy && c.items.lastOrNull()?.text == "Stopped")
+        c.applyRecord(records("fail", listOf("Codex stopped.", "why")))
+        expect(c.failed)
+        c.applyRecord(record("archive", "yes"))
+        expect(c.archived)
+        c.applyRecord(record("name", "Named by hand"))
+        expect(c.title == "Named by hand")
+        c.applyRecord("at\t1700000000000000000")
+        expect(c.active == Instant.ofEpochSecond(1_700_000_000))
+        c.applyRecord(record("pick", "codex:gpt-6"))
+        expect(c.agent == Agent.Codex)
+    }
+
+    @Test fun aWokenTurnSaysWhy() {
+        var c = Chat("1", "/w")
+        c.applyRecord(claude($$"""{"type":"system","subtype":"task_notification","tool_use_id":"t","summary":"Background command failed"}"""))
+        c.applyRecord(claude($$"""{"type":"system","subtype":"init","model":"m","session_id":"s"}"""))
+        expect(c.items.firstOrNull()?.kind == Kind.Wake)
+        expect(c.busy)
+    }
+
+    @Test fun contextShares() {
+        var c = Chat("1", "/w")
+        c.applyRecord(records("user", listOf("a".repeat(400))))
+        c.applyRecord(claude($$"""{"type":"assistant","message":{"usage":{"input_tokens":1100},"content":[{"type":"text","text":"ok"}]}}"""))
+        val parts = c.contextShares
+        expect(parts.sumOf { it.tokens } == 1100L)
+        expect(parts.firstOrNull()?.label == "System prompt and tool")
+        expect(c.heaviest(5).firstOrNull()?.note == "Message")
+    }
+
+    @Test fun handoffNamesTheTranscript() {
+        var c = Chat("9-2", "ssh://m/home/u/p")
+        c.applyRecord(records("user", listOf("Fix it")))
+        expect(c.handoff("/home/u/p").contains("~/.final/chats/-home-u-p/9-2.md"))
+    }
+
+    @Test fun groupsByDay() {
+        val now = Instant.parse("2026-12-24T10:00:00Z")
+        fun back(d: Long) = now.minus(Duration.ofDays(d))
+        expect(dayGroup(back(0), now, ZoneOffset.UTC) == "Today")
+        expect(dayGroup(back(1), now, ZoneOffset.UTC) == "Yesterday")
+        expect(dayGroup(back(7), now, ZoneOffset.UTC) == "Previous 7 days")
+        expect(dayGroup(back(30), now, ZoneOffset.UTC) == "Previous 30 days")
+        expect(dayGroup(back(60), now, ZoneOffset.UTC) == "October")
+        expect(dayGroup(Instant.parse("2026-01-05T00:00:00Z"), now, ZoneOffset.UTC) == "January")
+        expect(dayGroup(Instant.parse("2025-12-30T00:00:00Z"), now, ZoneOffset.UTC) == "2025")
+        var c = Chat("1", "/w")
+        c.applyRecord("at\t1798128404664411218")
+        c.applyRecord("at\t1798128504664411218")
+        expect(c.started!! < c.active!!)
+    }
+
+    @Test fun botRecords() {
+        var b = Chat("b", "/w")
+        b.applyRecord(records("bot", listOf("Pip", "42")))
+        b.applyRecord(record("user", "make two files"))
+        expect(b.bot == "Pip" && b.seed == 42uL && b.title == "Pip" && b.isBot)
+        var k = Chat("k", "/w")
+        k.applyRecord(record("parent", "b"))
+        expect(k.parent == "b" && k.kidState == "new")
+        k.applyRecord(record("user", "one"))
+        k.applyRecord("claude\t" + $$"""{"type":"assistant","message":{"content":[{"type":"text","text":"Made one.txt\nand checked it"}]}}""")
+        expect(k.kidState == "working" && k.kidLast == "and checked it")
+        k.applyRecord("claude\t" + $$"""{"type":"result","subtype":"success","duration_ms":1000}""")
+        expect(k.kidState == "done" && k.kidLast == "Made one.txt")
+        b.applyRecord("claude\t" + $$"""{"type":"result","subtype":"success","duration_ms":1000}""")
+        b.applyRecord(record("wake", "One file ended"))
+        expect(b.busy && b.items.lastOrNull()?.kind == Kind.Wake && b.items.lastOrNull()?.text == "One file ended")
+        expect(botWords(BotState.Waiting, 2) == "Waiting on 2 agents" && botWords(BotState.Working, 1) == "Working · 1 agent")
+    }
+
+    // A new bot is made with its first message, as the Mac's window makes it: the bot line with its
+    // name, seed and notes, then its model, then the message.
+    @Test fun newBotLines() {
+        val p = Project(Machine(Remote.of("ssh://u@h")!!, Provider.Ssh), "/w")
+        val id = p.newBot(42uL)
+        expect(p.chat(id)?.bot == "Miso" && p.plain(p.chat(id)!!) == false)
+        p.shuffle(id, 0uL)
+        expect(p.chat(id)?.bot == "Rumi" && p.chat(id)?.seed == 0uL)
+        p.botNotes = p.botNotes + (id to "Keep it short")
+        p.send(id, "make two files", pick = "claude-opus-4-5")
+        expect(p.outbox == listOf(
+            records("bot\t${id}\t/w", listOf("Rumi", "0", "Keep it short")) + "\n",
+            records("pick\t${id}\t/w", listOf("claude-opus-4-5")) + "\n",
+            records("send\t${id}\t/w", listOf("make two files")) + "\n",
+        ))
+    }
+
+    @Test fun aBotsSchedulesReadAsTheServerWritesThem() {
+        var c = Chat("1-1", "/w")
+        c.applyRecord(records("bot", listOf("Ledger", "7")))
+        // A line as the server wrote it, six parts a schedule.
+        c.applyRecord("schedules\t\"at 2026-12-25 14:52\"\t\"Look at the queue\"\t\"1798203120000000000\"\t\"1798201329472982000\"\t\"0\"\t\"2026-12-25 14:52\"\t\"0 9 * * 1-5\"\t\"Read the overnight CI failures\\nand file what is new\"\t\"1798441200000000000\"\t\"0\"\t\"2\"\t\"2026-12-28 09:00\"")
+        expect(c.schedules.size == 2)
+        expect(c.schedules[0].once && c.schedules[0].next == 1798203120000000000L && c.schedules[0].local == "2026-12-25 14:52")
+        expect(c.schedules[1].line == "Read the overnight CI failures" && c.schedules[1].missed == 2 && !c.schedules[1].once)
+        expect(c.schedules[0].words("2026-12-25") == "Once · 14:52")
+        expect(c.schedules[1].words("2026-12-25") == "Weekdays at 09:00 · next Dec 28 at 09:00")
+        expect(c.schedules[1].words("2025-12-25") == "Weekdays at 09:00 · next Dec 28, 2026 at 09:00")
+        expect(c.timersLabel("2026-12-25") == "2 · next 14:52")
+        // None is a record too; a missed run is a notice in the transcript.
+        c.applyRecord("schedules\t")
+        expect(c.schedules.isEmpty() && c.timersLabel("2026-12-25") == "")
+        c.applyRecord(records("missed", listOf("Check the deploy queue (2 runs)")))
+        expect(c.items.lastOrNull()?.kind == Kind.Notice && c.items.lastOrNull()?.text == "Missed: Check the deploy queue (2 runs)")
+        // A chat of an older server has none, and reads the same.
+        var old = Chat("1-2", "/w")
+        old.applyRecord(records("bot", listOf("Pip", "3")))
+        expect(old.schedules.isEmpty())
+    }
+
+    @Test fun aCronIsSaidInWordsWherePlain() {
+        for ((cron, words) in listOf("* * * * *" to "Every minute", "*/15 * * * *" to "Every 15 minutes", "30 * * * *" to "Hourly at :30", "0 9 * * *" to "Daily at 09:00", "5 18 * * 1-5" to "Weekdays at 18:05", "0 9 * * 1" to "Mondays at 09:00", "0 9 * * 7" to "Sundays at 09:00", "0 0 1 * *" to "Monthly on day 1 at 00:00")) {
+            expect(cronWords(cron) == words)
+        }
+        for (cron in listOf("0 9 * 1 *", "0,30 9 * * *", "0 9-17 * * *", "0 9 1 * 1", "*/0x * * * *", "every day")) { expect(cronWords(cron) == cron) }
+    }
+
+    @Test fun aBotsFoldersReadAsTheServerWritesThem() {
+        var c = Chat("1-1", "/w")
+        c.applyRecord(records("bot", listOf("Ledger", "7")))
+        expect(c.places == listOf("/w"))
+        // As the server writes them: the folders past the first, its place.
+        c.applyRecord("folders\t\"/api\"\t\"/web\"")
+        expect(c.places == listOf("/w", "/api", "/web"))
+        c.applyRecord(records("place", listOf("/api")))
+        c.applyRecord("folders\t\"/w\"\t\"/web\"")
+        expect(c.cwd == "/api" && c.places == listOf("/api", "/w", "/web"))
+        // Down to one, the record is empty; a chat of an older server has its one.
+        c.applyRecord("folders\t")
+        expect(c.places == listOf("/api"))
+        var old = Chat("1-2", "/w")
+        old.applyRecord(records("bot", listOf("Pip", "3")))
+        expect(old.folders.isEmpty() && old.places == listOf("/w"))
+        // What it keeps in its own folder, as its server counts it.
+        c.applyRecord("kept\t\"3\"\t\"4300\"")
+        expect(c.keptFiles == 3 && c.keptBytes == 4300L && old.keptFiles == 0)
+    }
+}

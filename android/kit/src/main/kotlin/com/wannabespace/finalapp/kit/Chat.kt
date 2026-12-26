@@ -1,0 +1,562 @@
+package com.wannabespace.finalapp.kit
+
+import java.time.Duration
+import java.time.Instant
+
+/** What an item of the transcript is (server/chat.blood's Kind). Wake begins a turn the agent
+ *  started on its own; its text is why. */
+enum class Kind { User, Thinking, Assistant, Tool, Notice, Error, Wake }
+
+/** One entry of the transcript. A tool keeps its description in [text], its command in [detail],
+ *  its output in [output] and, until the call is whole, its streamed input in [input]; an error
+ *  keeps its title in [text] and raw cause in [detail]. */
+data class Item(
+    val kind: Kind,
+    val text: String = "",
+    val detail: String = "",
+    val callID: String = "",
+    val done: Boolean = false,
+    val images: List<String> = emptyList(),
+    val output: String = "",
+    /** The runs of [output] a terminal draws in colour or marks (termTinted). */
+    val tints: List<Tint> = emptyList(),
+    val failed: Boolean = false,
+    val input: String = "",
+    val ms: Long = 0,
+    val exit: Int = 0,
+    /** Window side: when a running tool call was first seen, for its live timer. */
+    val started: Instant? = null,
+    /** When the call was whole by the agent's clock (ms), from its line in the log: with its
+     *  result's, how long it ran, the same every time the log is read. */
+    val at: Long = 0,
+    /** Position in its chat, stable for the life of the chat (items are only appended). */
+    val id: Int = 0,
+)
+
+/** Freehand's meter: context, tokens with the cached share, cost and working time. */
+data class Meter(
+    val turns: Int = 0,
+    val context: Long = 0,
+    val window: Long = 0,
+    val tokens: Long = 0,
+    val cached: Long = 0,
+    val cost: Double = 0.0,
+    val priced: Boolean = false,
+    val ms: Long = 0,
+    val base: Long = 0,
+    val baseAt: Int = 0,
+) {
+    /** The meter as one line: only the context before the first turn ends, "" before that is known. */
+    val line: String
+        get() {
+            if (turns == 0 || tokens == 0L) return if (context > 0) "context ${count(context)}" else ""
+            if (context == 0L) return totals
+            return "context " + count(context) + (if (window > 0) " / " + count(window) else "") + " · " + totals
+        }
+
+    /** This meter's totals with another's added: a bot's own turns and its agents', the total. */
+    fun plus(m: Meter): Meter = copy(
+        turns = turns + m.turns, tokens = tokens + m.tokens, cached = cached + m.cached,
+        cost = cost + m.cost, priced = priced || m.priced, ms = ms + m.ms,
+    )
+
+    /** The totals alone, as a bot's board and meter say what its agents used. */
+    val totals: String
+        get() {
+            if (tokens <= 0) return ""
+            val said = mutableListOf("${count(tokens)} tokens (${cached * 100 / tokens}% cached)")
+            if (priced) said += money(cost)
+            said += duration(ms)
+            return said.joinToString(" · ")
+        }
+
+    /** How full the context is: 0 under 80%, 1 from 80%, 2 from 95%. */
+    val fill: Int
+        get() {
+            if (window <= 0) return 0
+            val p = context * 100 / window
+            return if (p >= 95) 2 else if (p >= 80) 1 else 0
+        }
+
+    val share: Double get() = if (window > 0) minOf(1.0, context.toDouble() / window) else 0.0
+}
+
+/** 999, 1.2K, 12.3K, 475K, 1M, 2.5M: a tenth only under a hundred and only when it is not 0. */
+fun count(n: Long): String {
+    fun short(whole: Long, tenth: Long, unit: String) = if (whole >= 100 || tenth == 0L) "$whole$unit" else "$whole.$tenth$unit"
+    if (n >= 1_000_000) return short(n / 1_000_000, n % 1_000_000 / 100_000, "M")
+    if (n >= 1000) return short(n / 1000, n % 1000 / 100, "K")
+    return "$n"
+}
+
+/** [part] of [whole] in whole percent, "<1%" for a sliver (view/composer.blood's share). */
+fun share(part: Long, whole: Long): String {
+    if (whole <= 0) return ""
+    val p = part * 100 / whole
+    return if (p == 0L && part > 0) "<1%" else "$p%"
+}
+
+/** $0.41, <$0.01 for a sliver. */
+fun money(cost: Double): String {
+    val cents = (cost * 100 + 0.5).toLong()
+    if (cents == 0L && cost > 0) return "<\$0.01"
+    return "\$${cents / 100}." + (cents % 100).toString().padStart(2, '0')
+}
+
+/** 9s, 2m 13s, 1h 5m. */
+fun duration(ms: Long): String {
+    val s = ms / 1000
+    if (s >= 3600) return "${s / 3600}h ${s % 3600 / 60}m"
+    if (s >= 60) return "${s / 60}m ${s % 60}s"
+    return "${s}s"
+}
+
+/** How long ago, as the chat list says it: "now", "5m", "3h", "2d", "3w", "4mo", "1y". */
+fun ago(then: Instant, now: Instant = Instant.now()): String {
+    val s = maxOf(0L, Duration.between(then, now).seconds)
+    val day = 86400
+    return when {
+        s < 60 -> "now"
+        s < 3600 -> "${s / 60}m"
+        s < day -> "${s / 3600}h"
+        s < 7 * day -> "${s / day}d"
+        s < 30 * day -> "${s / (7 * day)}w"
+        s < 365 * day -> "${s / (30 * day)}mo"
+        else -> "${s / (365 * day)}y"
+    }
+}
+
+/** Bytes of a title shown in the chat list. */
+const val TITLE_MAX = 120
+
+/** [line] cut to fit the chat list. */
+fun fitTitle(line: String): String = if (line.bytes <= TITLE_MAX) line else cutBytes(line, TITLE_MAX).trim() + "…"
+
+/** [line] up to its first ": " or ". " when what comes before reads as a title on its own. */
+fun firstClause(line: String): String =
+    line.substring(0, listOf(": ", ". ").map { line.indexOf(it) }.filter { it >= 12 }.minOrNull() ?: line.length).trim()
+
+/** A command's exit code and its output, without the notes Claude Code adds. */
+fun toolOutput(raw: String): Pair<Int, String> {
+    var text = raw
+    var exit = 0
+    if (text.startsWith("Exit code ")) {
+        exit = text.substringBefore('\n').drop(10).trim().toIntOrNull() ?: 0
+        text = text.substringAfter('\n', "")
+    }
+    val lines = text.trimEnd().split('\n')
+    if (lines.last().startsWith("Shell cwd was reset to ")) text = lines.dropLast(1).joinToString("\n")
+    return exit to text
+}
+
+private val assigns = Regex("^[\\p{L}_][\\p{L}\\p{N}_]*=")
+
+/** A command as its line shows it: its first line with its "cd …&&" / "export …;" set-up cut. */
+fun commandLabel(command: String): String {
+    val lines = command.trim().split('\n')
+    var line = lines[0].trim()
+    while (line.startsWith("cd ") || line.startsWith("export ") || assigns.containsMatchIn(line)) {
+        val amp = line.indexOf("&&").let { if (it < 0) line.length else it }
+        val semi = line.indexOf(';').let { if (it < 0) line.length else it }
+        val at = minOf(amp, semi)
+        if (at >= line.length) break
+        val rest = line.substring(at + if (at == amp) 2 else 1).trim()
+        if (rest.isEmpty()) break
+        line = rest
+    }
+    if ("<<" in line && lines.size > 2) return line.substringBefore("<<").trim().removeSuffix(" -").trim() + " script · ${lines.size - 2} lines"
+    return line
+}
+
+/** What follows a project's folder in the folder holding its worktrees. */
+const val WORKTREES = ".worktrees/"
+
+private fun instant(ns: String): Instant? {
+    val n = ns.toLongOrNull() ?: ns.toDoubleOrNull()?.toLong() ?: return null
+    return if (n > 0) Instant.ofEpochSecond(n / 1_000_000_000, n % 1_000_000_000) else null
+}
+
+/** One chat as the window sees it: the server's log replayed (server/chat.blood's Chat, window
+ *  side). Its lists are never changed in place, so a [copy] is a chat of its own: Project changes a
+ *  copy and puts it where the chat was, and a screen that holds one holds what it was. */
+data class Chat(
+    val id: String,
+    var cwd: String,
+    var items: List<Item> = emptyList(),
+    var name: String = "",
+    var model: String = "",
+    var session: String = "",
+    var meter: Meter = Meter(),
+    var queue: List<Item> = emptyList(),
+    var pick: String = "",
+    var archived: Boolean = false,
+    /** When it was last active, by the server's clock. */
+    var active: Instant? = null,
+    /** When its first message went: the first "at" record, or for a chat started here, its first echo. */
+    var started: Instant? = null,
+    var busy: Boolean = false,
+    var waiting: Boolean = false,
+    var stopping: Boolean = false,
+    var worked: Boolean = false,
+    var woke: String = "",
+    var echo: Boolean = false,
+    /** Window side: when the running turn was first seen. */
+    var since: Instant? = null,
+    /** A turn ended (a record took [busy] from true to false) and no window has read it since
+     *  ("read"): the server's, so the phone and the Mac agree. */
+    var unread: Boolean = false,
+    /** A bot's name and the seed of its avatar ("bot" record), and for a chat a bot (or another
+     *  chat) started, that chat's id ("parent" record). */
+    var bot: String = "",
+    var seed: ULong = 0uL,
+    var parent: String = "",
+    /** A bot's schedules, as the server keeps them ("schedules" record). */
+    var schedules: List<Schedule> = emptyList(),
+    /** A bot's folders past its first, its [cwd], where its turns run ("folders" record). */
+    var folders: List<String> = emptyList(),
+    /** What a bot keeps in its folder: how many files and their bytes ("kept" record). */
+    var keptFiles: Int = 0,
+    var keptBytes: Long = 0,
+    /** The machine it is on, as an address with no path (ssh://mini), "" until its link says: with
+     *  [cwd], where it is from ([address]), as the Mac's rows carry it. */
+    var machine: String = "",
+    /** Whether [items] holds the whole transcript (server/chat.blood's Chat.whole): a chat listed by
+     *  its "list" record keeps only what its row needs until it is opened and its server sends its
+     *  log, between "open" and "shown". */
+    var whole: Boolean = true,
+    /** How many turns of its log come before those it holds ("earlier", then "paged"). */
+    var earlier: Int = 0,
+    /** What its "list" record says of the transcript it does not hold: whether the person sent a
+     *  message, how many items there are, how the last one ends and how the last turn ended. */
+    var asked: Boolean = false,
+    var size: Int = 0,
+    var ends: String = "",
+    var endedAs: String = "",
+    /** The question its last turn ended asking the person, or "" (Chat.question, read by the server
+     *  as the turn ends; a "list" record's part past LIST_FIELDS, none from an older one). */
+    var asksAs: String = "",
+) {
+    /** Where it is from: its folder as an address on its machine, or the folder alone before the
+     *  machine is known. */
+    val address: String get() = Remote.of(machine)?.at(cwd) ?: cwd
+
+    /** Whether the person sent it a message (Chat.has_asked). */
+    val hasAsked: Boolean get() = if (whole) items.any { it.kind == Kind.User } else asked
+
+    /** How many items the whole transcript has (Chat.count). */
+    val count: Int get() = if (whole) items.size else size
+
+    /** How the transcript's last item ends it: "error", "stopped", or "" (Chat.end_mark). */
+    val endMark: String
+        get() {
+            if (!whole) return ends
+            val last = items.lastOrNull() ?: return ""
+            return if (last.kind == Kind.Error) "error" else if (last.stopped) "stopped" else ""
+        }
+
+    /** Whether its user or assistant text holds [part], ASCII case folded (Chat.says). */
+    fun says(part: String): Boolean = items.any { (it.kind == Kind.User || it.kind == Kind.Assistant) && containsFolded(it.text, part) }
+
+    /** Takes a "list" record's parts (Chat.take_list): the chat as its row shows it, its transcript
+     *  not here. */
+    private fun takeList(p: List<String>) {
+        if (p.size < LIST_FIELDS) return
+        fun n(k: Int) = p[k].toLongOrNull() ?: 0L
+        fun yes(k: Int) = p[k] == "yes"
+        cwd = p[0]; name = p[1]; pick = p[2]; model = p[3]; bot = p[4]
+        seed = p[5].toULongOrNull() ?: 0uL
+        parent = p[6]
+        archived = yes(7)
+        active = instant(p[8]); started = instant(p[9])
+        busy = yes(10); unread = yes(11); asked = yes(12)
+        size = n(13).toInt(); ends = p[14]; endedAs = p[15]
+        meter = Meter(
+            turns = n(16).toInt(), context = n(17), window = n(18), tokens = n(19), cached = n(20), ms = n(21),
+            base = n(22), baseAt = n(23).toInt(), cost = p[24].toDoubleOrNull() ?: 0.0, priced = yes(25),
+        )
+        asksAs = p.getOrElse(LIST_FIELDS) { "" }
+        items = emptyList()
+        queue = emptyList()
+        whole = false
+    }
+
+    /** The chat begun again for the log its server sends as it opens (Chat.restart): what only this
+     *  device holds stays, and it is whole only at "shown", keeping what its row said. */
+    fun restart(): Chat = Chat(id, cwd, machine = machine, since = since, whole = false, size = size, asked = asked)
+
+    /** Puts the earlier turns a page brought (App.prepend) before those it holds; [first] of its
+     *  turns are still before them. Those it held keep their ids, so the screen keeps them. */
+    fun prepend(before: List<Item>, first: Int) {
+        earlier = first
+        val base = (items.firstOrNull()?.id ?: 0) - before.size
+        items = before.mapIndexed { j, it -> it.copy(id = base + j) } + items
+    }
+
+    /** A bot's folders, the first where its turns run (Chat.places in server/chat.blood). */
+    val places: List<String> get() = (listOf(cwd) + folders).distinct()
+
+    val agent: Agent get() = Agent.of(pick)
+
+    /** Whether it has nothing yet: a new chat (Chat.blank). */
+    val blank: Boolean get() = count == 0 && queue.isEmpty() && !busy
+
+    /** The name, else its first message's first clause, cut to fit the chat list. */
+    val title: String
+        get() {
+            if (bot.isNotEmpty()) return fitTitle(bot)
+            if (name.isNotEmpty()) return fitTitle(name)
+            val first = items.firstOrNull { it.kind == Kind.User } ?: return "New chat"
+            val text = first.text.trim()
+            return if (text.isEmpty()) "Image" else fitTitle(firstClause(text.substringBefore('\n').trim()))
+        }
+
+    /** Whether the last thing in it is an error: a failed chat. */
+    val failed: Boolean get() = !busy && endMark == "error"
+
+    /** How its last turn ended, as a banner says it (ended in app.blood): the reply's first line, cut
+     *  at 120 characters; "Failed: " and the failure's title; "Stopped"; else "Finished". */
+    val ended: String
+        get() {
+            if (!whole) return endedAs
+            for (it in items.asReversed()) {
+                if (it.kind == Kind.Error) return "Failed: ${it.text}"
+                if (it.stopped) return "Stopped"
+                if (it.kind == Kind.User || it.kind == Kind.Wake) break
+                if (it.kind != Kind.Assistant) continue
+                val line = it.text.split('\n').map { l -> l.trim() }.firstOrNull { l -> l.isNotEmpty() } ?: continue
+                return if (line.length <= 120) line else line.take(120).trim() + "…"
+            }
+            return "Finished"
+        }
+
+    /** How many messages it shows: those sent and those queued. */
+    val said: Int get() = queue.size + items.count { it.kind == Kind.User }
+
+    /** The folder it started in: a worktree's repository (start_of), else its own. */
+    val home: String get() = cwd.substringBefore(WORKTREES)
+
+    /** The worktree branch it runs in, or "" for the folder itself. */
+    val branch: String get() = cwd.substringAfter(WORKTREES, "")
+
+    private fun push(item: Item) { items = items + item.copy(id = (items.lastOrNull()?.id ?: -1) + 1) }
+
+    private inline fun change(i: Int, f: (Item) -> Item) { items = items.toMutableList().also { it[i] = f(it[i]) } }
+
+    /** Applies one entry of the chat's log (server/chat.blood's apply_record): a turn's end is
+     *  unseen until a "read" record. */
+    fun applyRecord(line: String) {
+        val was = busy
+        applyOne(line)
+        if (was && !busy && !line.startsWith("list\t")) unread = true
+    }
+
+    private fun applyOne(line: String) {
+        val f = fields(line, 2)
+        if (f.size < 2) return
+        val rest = f[1]
+        when (f[0]) {
+            "claude" -> { for (e in parseEvents(rest)) applyEvent(e); return }
+            "stop" -> { stopping = true; return }
+            "stopped" -> {
+                push(Item(Kind.Notice, "Stopped"))
+                asksAs = ""
+                return halt()
+            }
+            "took" -> return take(rest.toIntOrNull() ?: 1)
+            "read" -> { unread = false; return }
+            "fresh" -> {
+                push(Item(Kind.Notice, "Fresh start"))
+                session = ""
+                meter = meter.copy(context = 0)
+                return
+            }
+            "schedules" -> { schedules = parseSchedules(decodeAll(rest)); return }
+            "folders" -> { folders = decodeAll(rest); return }
+            "list" -> return takeList(decodeAll(rest))
+            "kept" -> {
+                val p = decodeAll(rest)
+                if (p.size == 2) { keptFiles = p[0].toIntOrNull() ?: 0; keptBytes = p[1].toLongOrNull() ?: 0 }
+                return
+            }
+            "at" -> {
+                instant(rest)?.let {
+                    active = it
+                    if (started == null) started = it
+                }
+                return
+            }
+        }
+        val parts = decodeAll(rest)
+        val first = parts.firstOrNull() ?: return
+        when (f[0]) {
+            "pick" -> pick = first
+            "place" -> cwd = first
+            "archive" -> {
+                archived = first != "no"
+                if (archived) unread = false
+            }
+            "name", "title" -> name = fitTitle(first)
+            "bot" -> {
+                bot = first
+                parts.getOrNull(1)?.toULongOrNull()?.let { seed = it }
+            }
+            "parent" -> parent = first
+            "missed" -> push(Item(Kind.Notice, "Missed: $first"))
+            "wake", "user" -> {
+                // A wake is a turn the server started for a bot: chats it started ended.
+                push(if (f[0] == "wake") Item(Kind.Wake, first) else Item(Kind.User, first, images = parts.drop(1)))
+                busy = true; waiting = true; echo = true; woke = ""; asksAs = ""
+            }
+            "queued" -> {
+                queue = queue + Item(Kind.User, first, images = parts.drop(1))
+                busy = true
+            }
+            "fail" -> fail(first, parts.getOrElse(1) { "" })
+        }
+    }
+
+    fun fail(title: String, detail: String) {
+        push(Item(Kind.Error, title, detail))
+        asksAs = ""
+        halt()
+    }
+
+    private fun halt() {
+        busy = false; waiting = false; stopping = false; worked = false; echo = false
+    }
+
+    private fun stream(kind: Kind, text: String) {
+        waiting = false
+        val last = items.lastOrNull()
+        if (last != null && last.kind == kind && !last.done) change(items.lastIndex) { it.copy(text = it.text + text) } else push(Item(kind, text))
+    }
+
+    private fun close(kind: Kind, text: String) {
+        waiting = false
+        val last = items.lastOrNull()
+        if (last != null && last.kind == kind && !last.done) change(items.lastIndex) { it.copy(text = text, done = true) } else push(Item(kind, text, done = true))
+    }
+
+    private fun findTool(id: String): Int = items.indexOfLast { it.kind == Kind.Tool && it.callID == id }
+
+    fun applyEvent(e: Event) {
+        when (e) {
+            is Event.Initialized -> {
+                model = e.model
+                session = e.session
+                if (!busy && woke.isNotEmpty()) {
+                    push(Item(Kind.Wake, woke))
+                    busy = true; waiting = true; woke = ""
+                }
+            }
+            Event.ThinkStart -> { waiting = false; push(Item(Kind.Thinking)) }
+            is Event.ThinkDelta -> stream(Kind.Thinking, e.text)
+            is Event.Thought -> close(Kind.Thinking, e.text)
+            Event.TextStart -> { waiting = false; push(Item(Kind.Assistant)) }
+            is Event.TextDelta -> stream(Kind.Assistant, e.text)
+            is Event.Text -> close(Kind.Assistant, e.text)
+            is Event.ToolStart -> { waiting = false; push(Item(Kind.Tool, callID = e.id)) }
+            is Event.ToolInput -> {
+                val last = items.lastOrNull()
+                if (last != null && last.kind == Kind.Tool && last.detail.isEmpty()) change(items.lastIndex) { it.copy(input = it.input + e.json) }
+            }
+            is Event.ToolUse -> {
+                waiting = false
+                worked = true
+                val i = findTool(e.id)
+                if (i >= 0) change(i) { it.copy(text = e.description, detail = e.command, input = "", at = e.at) }
+                else push(Item(Kind.Tool, e.description, e.command, e.id, at = e.at))
+            }
+            is Event.ToolTime -> {
+                val i = findTool(e.id)
+                if (i >= 0) change(i) { it.copy(ms = e.ms) }
+            }
+            is Event.Ended -> { if (!busy) woke = e.summary }
+            is Event.ToolResult -> {
+                val i = findTool(e.id)
+                if (i >= 0) {
+                    val (exit, raw) = toolOutput(e.output)
+                    val (text, tints) = termTinted(raw)
+                    change(i) {
+                        it.copy(
+                            output = text, tints = tints, done = true, exit = exit, failed = e.failed && exit == 0 && !stopping,
+                            // How long it ran is the log's to say, never the window's clock.
+                            ms = if (it.ms == 0L && it.at > 0 && e.at >= it.at) e.at - it.at else it.ms,
+                        )
+                    }
+                }
+            }
+            is Event.Context -> meter = (if (meter.base == 0L) meter.copy(base = e.tokens, baseAt = items.size) else meter).copy(context = e.tokens)
+            is Event.Done -> done(e)
+            Event.Lost -> session = ""
+            is Event.Taken -> take(e.count)
+        }
+    }
+
+    private fun done(e: Event.Done) {
+        meter = meter.copy(
+            turns = meter.turns + 1, cost = meter.cost + maxOf(0.0, e.cost), priced = meter.priced || e.cost >= 0,
+            ms = meter.ms + e.ms, tokens = meter.tokens + e.tokens, cached = meter.cached + e.cached,
+            window = if (e.window > 0) e.window else meter.window,
+        )
+        if (stopping) {
+            push(Item(Kind.Notice, if (e.ms < 1000) "Stopped" else "Stopped after ${duration(e.ms)}"))
+        } else if (e.failed) {
+            val last = items.lastOrNull()
+            if (last != null && last.kind == Kind.Assistant && last.text.trim() == e.detail.trim()) items = items.dropLast(1)
+            push(Item(Kind.Error, "The turn ended with an error.", e.detail))
+        } else if (worked) {
+            push(Item(Kind.Notice, "Worked for ${duration(e.ms)}"))
+        }
+        halt()
+        asksAs = endsAsking()
+        busy = queue.isNotEmpty()
+    }
+
+    /** Moves the [count] oldest queued messages into the transcript once the agent took them in. */
+    fun take(count: Int) {
+        var n = count
+        if (echo && n > 0) { echo = false; n -= 1 }
+        repeat(minOf(n, queue.size)) {
+            push(queue[0])
+            queue = queue.drop(1)
+            busy = true
+            waiting = true
+        }
+    }
+
+    /** Window side: notes when the newest item, a running tool call, was first seen, for its live
+     *  timer. Once it ends, how long it ran is the log's (Item.ms). */
+    fun stamp(now: Instant) {
+        val last = items.lastOrNull()
+        if (last != null && last.kind == Kind.Tool && !last.done && last.started == null && last.detail.isNotEmpty()) change(items.lastIndex) { it.copy(started = now) }
+        since = if (busy) since ?: now else null
+    }
+
+    /** The [k]-th message from the end the person sent (from 1). */
+    fun sentBack(k: Int): String? = items.asReversed().filter { it.kind == Kind.User && it.text.isNotBlank() }.getOrNull(k - 1)?.text
+
+    /** What a bot's draft says after a fresh start (Chat.fresh_handoff in app.blood). */
+    fun freshHandoff(pathThere: String): String =
+        "Go on from before this fresh start. Your earlier turns are saved at ${chatsDir("~", pathThere)}/$id.md, and your folder, with your notes and what else you kept, is ~/.final/bots/$id: read what you need from them."
+
+    /** The draft that starts a chat where this one left off: it names the Markdown file the server
+     *  keeps the chat in, for the model to read what it needs. */
+    fun handoff(pathThere: String): String =
+        "Continue from our previous chat, \"$title\". Its transcript is saved at ${chatsDir("~", pathThere)}/$id.md: read what you need from it, then go on with the work."
+}
+
+/** Whether it is the notice a stopped turn ends with. */
+val Item.stopped: Boolean get() = kind == Kind.Notice && text.startsWith("Stopped")
+
+/** Where a working directory's chats are kept as Markdown (server/memory.blood's chats_dir). */
+fun chatsDir(home: String, cwd: String): String {
+    val slug = StringBuilder()
+    var i = 0
+    while (i < cwd.length) {
+        val c = cwd.codePointAt(i)
+        slug.append(if (c < 0x80 && c.toChar().isLetterOrDigit()) c.toChar() else '-')
+        i += Character.charCount(c)
+    }
+    return "$home/.final/chats/$slug"
+}

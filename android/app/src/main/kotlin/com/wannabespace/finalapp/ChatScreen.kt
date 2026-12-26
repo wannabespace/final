@@ -1,0 +1,649 @@
+package com.wannabespace.finalapp
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.wannabespace.finalapp.kit.Item
+import com.wannabespace.finalapp.kit.answered
+import com.wannabespace.finalapp.kit.asking
+import com.wannabespace.finalapp.kit.Asking
+import com.wannabespace.finalapp.kit.Chat
+import com.wannabespace.finalapp.kit.Commit
+import com.wannabespace.finalapp.kit.Job
+import com.wannabespace.finalapp.kit.Kept
+import com.wannabespace.finalapp.kit.Kind
+import com.wannabespace.finalapp.kit.Project
+import com.wannabespace.finalapp.kit.SSHFailure
+import com.wannabespace.finalapp.kit.Script
+import com.wannabespace.finalapp.kit.SlashRow
+import com.wannabespace.finalapp.kit.agentMissing
+import com.wannabespace.finalapp.kit.answersText
+import com.wannabespace.finalapp.kit.botWords
+import com.wannabespace.finalapp.kit.commandLabel
+import com.wannabespace.finalapp.kit.duration
+import com.wannabespace.finalapp.kit.failureTitle
+import com.wannabespace.finalapp.kit.folderName
+import com.wannabespace.finalapp.kit.goneOf
+import com.wannabespace.finalapp.kit.inWorktree
+import com.wannabespace.finalapp.kit.isBot
+import com.wannabespace.finalapp.kit.leftRunning
+import com.wannabespace.finalapp.kit.linkReply
+import com.wannabespace.finalapp.kit.linkedPath
+import com.wannabespace.finalapp.kit.namedPictures
+import com.wannabespace.finalapp.kit.pictureAt
+import com.wannabespace.finalapp.kit.quoteBlock
+import com.wannabespace.finalapp.kit.replyParts
+import com.wannabespace.finalapp.kit.shortCommand
+import com.wannabespace.finalapp.kit.signedOut
+import com.wannabespace.finalapp.kit.turnCommits
+import java.time.Duration
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** One piece of the transcript as the screen shows it. */
+internal sealed interface Piece {
+    val id: String
+
+    data class Of(val item: Item) : Piece { override val id get() = "${item.id}" }
+    /** Part [n] of a long reply, laid out on its own (replyParts). */
+    data class Part(val item: Item, val n: Int, val text: String) : Piece { override val id get() = "${item.id}.$n" }
+    data class Run(val items: List<Item>) : Piece { override val id get() = "run${items[0].id}" }
+    data class Foot(val turn: Int, val reply: String, val worked: String, val commits: List<Commit>) : Piece { override val id get() = "foot$turn" }
+}
+
+/** The transcript as pieces: commands in a row (and the reasoning between them) are one run; a turn that
+ *  ended gets its footer. */
+internal fun pieces(chat: Chat): List<Piece> {
+    val out = mutableListOf<Piece>()
+    var run = listOf<Item>()
+    var tools = listOf<Item>()
+    var reply = ""
+    var worked = ""
+    var turn = 0
+    var open = false
+    val asking = chat.asking?.first
+    fun foot() {
+        // The commits its commands said they made, once the turn has ended (turn_commits).
+        if (open && (reply.isNotEmpty() || worked.isNotEmpty())) out += Piece.Foot(turn, reply, worked, if (worked.isEmpty()) emptyList() else turnCommits(tools))
+        reply = ""
+        open = false
+        worked = ""
+        tools = emptyList()
+    }
+    for (it in chat.items) {
+        if (it.kind == Kind.Tool) { run = run + it; tools = tools + it; continue }
+        if (it.kind == Kind.Thinking && run.isNotEmpty()) { run = run + it; continue }
+        if (run.isNotEmpty()) { out += Piece.Run(run); run = emptyList() }
+        when (it.kind) {
+            Kind.User, Kind.Wake -> { foot(); turn += 1; open = true; out += Piece.Of(it) }
+            Kind.Assistant -> {
+                reply = it.text
+                val parts = replyParts(it.text)
+                if (parts.size > 1 && asking != it.id) parts.forEachIndexed { n, p -> out += Piece.Part(it, n, p) } else out += Piece.Of(it)
+            }
+            Kind.Notice -> if (it.text.startsWith("Worked for")) worked = it.text else out += Piece.Of(it)
+            else -> out += Piece.Of(it)
+        }
+    }
+    if (run.isNotEmpty()) out += Piece.Run(run)
+    if (!chat.busy) foot()
+    return out
+}
+
+/** The sheets a chat opens. */
+internal sealed interface Opened {
+    data class Tool(val item: Item) : Opened
+    data class Select(val text: String) : Opened
+    data object Meter : Opened
+    data object Models : Opened
+    data object Place : Opened
+    data object Agents : Opened
+    data object Folders : Opened
+    data object Timers : Opened
+}
+
+/** What a piece asks of the composer: an earlier message to edit and send again (the Mac's recall), a
+ *  reply quoted after the draft, or one to select part of. */
+internal class Says(val again: (String) -> Unit, val quote: (String) -> Unit, val select: (String) -> Unit, val open: (Item) -> Unit)
+
+/** A chat: its transcript, the composer at its foot, the meter in the menu. */
+@Composable
+internal fun ChatScreen(project: Project, id: String) {
+    val machine = project.machine
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val c = project.chat(id)
+    var sheet by remember { mutableStateOf<Opened?>(null) }
+    var jobs by remember { mutableStateOf(emptyList<Job>()) }
+    var renaming by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    /** Counts what the screen put in the draft itself, so the composer reads it. */
+    var handed by remember { mutableIntStateOf(0) }
+    /** Its worktree was removed (asked of the machine as it opens: Script.goneAll). */
+    var gone by remember { mutableStateOf(false) }
+    /** A path tapped in a reply, with its line: Copy Path or Quote. */
+    var tapped by remember { mutableStateOf<String?>(null) }
+    val own = project.address + "#" + id
+
+    fun into(new: String) = AppModel.swap(Route.OnChat(project.address, new))
+    /** Continue in a New Chat: a new chat in this one's place, its draft the hand-over. */
+    fun carry(text: String, place: String? = null) {
+        val new = project.newID()
+        Kept.setDraft(project.address + "#" + new, Kept.Draft(text))
+        // The folder itself, when the worktree it was in is gone.
+        if (place != null) AppModel.places[project.address + "#" + new] = place
+        into(new)
+    }
+    /** A bot's Start Fresh: a new agent session, its draft the hand-over. */
+    fun startFresh(text: String) {
+        sheet = null
+        project.fresh(id)
+        Kept.setDraft(own, Kept.Draft(text))
+        handed += 1
+    }
+    /** Puts text in the draft: in place of it, or quoted after what is there. */
+    fun toDraft(text: String, quoted: Boolean) {
+        val d = Kept.draft(own)
+        Kept.setDraft(own, d.copy(text = if (quoted) d.text + quoteBlock(text, d.text) else text))
+        handed += 1
+    }
+    val says = Says({ toDraft(it, false) }, { toDraft(it, true) }, { sheet = Opened.Select(it) }, { sheet = Opened.Tool(it) })
+    fun make(bot: Boolean) = into(if (bot) project.newBot(freshSeed()) else project.newID())
+    /** A / command the composer leaves to the screen. */
+    fun command(r: SlashRow) {
+        when (r.name) {
+            "new" -> make(false)
+            "bot" -> make(true)
+            "continue" -> if (c != null) carry(c.handoff(c.cwd), if (gone) c.home else null)
+            "fresh" -> if (c != null && !c.busy) startFresh(c.freshHandoff(c.cwd))
+            "rename" -> renaming = c != null
+        }
+    }
+    suspend fun loadJobs() {
+        if (c == null || c.blank) return
+        try { jobs = leftRunning(machine.run(Script.jobs, listOf(id))) } catch (e: SSHFailure) { }
+    }
+
+    DisposableEffect(project, id) {
+        project.show(id)
+        onDispose { if (project.watching == id) project.watching = null }
+    }
+    LaunchedEffect(c?.unread) { if (c?.unread == true && AppModel.active) project.seen(id) }
+    LaunchedEffect(c?.busy) { loadJobs() }
+    LaunchedEffect(c?.cwd) {
+        if (c == null || !c.inWorktree || machine.id == Demo.ADDRESS) return@LaunchedEffect
+        val out = try { machine.run(Script.goneAll, listOf(c.cwd)) } catch (e: SSHFailure) { "" }
+        gone = goneOf(out, listOf(c.cwd)).isNotEmpty()
+        machine.markGone(c.cwd, gone)
+    }
+
+    // A chat of the server's opened before its rows came (a banner tapped as the app starts) says it is
+    // coming, not that it is new.
+    val coming = c == null && !project.ready && !project.isNew(id)
+    val started = c != null && !c.blank
+    Page({ Header(project, c, coming) }, AppModel::back, Ink.body, actions = {
+        if (c != null && started) Box {
+            IconButton("ellipsis", "More", Ink.fg) { menu = true }
+            Menu(menu, { menu = false }, listOfNotNull(
+                if (c.isBot) Choice("New Avatar", "shuffle") { project.shuffle(id, freshSeed()) } else null,
+                Choice("Context", "gauge") { sheet = Opened.Meter },
+                Choice("Rename", "pencil") { renaming = true },
+                Choice(if (c.archived) "Unarchive" else "Archive", "archivebox") { if (c.archived) project.unarchive(id) else project.archive(id) },
+            ))
+        }
+    }) {
+        val composer: @Composable (Boolean) -> Unit = { centered ->
+            key(handed) { Composer(project, id, { sheet = it }, centered, ::command, gone && c?.busy != true) }
+        }
+        Column(Modifier.weight(1f).windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
+            if (coming) {
+                Pending("Opening chat", Modifier.padding(top = 120.dp))
+                LinkNote(project.state, machine, Modifier.padding(Space.column)) { project.retry() }
+            } else if (c == null || !started) EmptyChat(project, id, c) { composer(true) } else {
+                if (c.isBot) BotStrip(project, c) { sheet = it }
+                CompositionLocalProvider(LocalTake provides { url ->
+                    // A path in a reply is on the chat's machine, which the phone cannot open: a tap offers its words.
+                    val at = linkedPath(url)
+                    if (at != null) tapped = if (at.second > 0) "${at.first}:${at.second}" else at.first
+                    at != null
+                }) {
+                    Transcript(project, c, jobs, says, Modifier.weight(1f)) { job ->
+                        scope.launch {
+                            try { machine.run(Script.kill, listOf("-${job.group}")) } catch (e: SSHFailure) { }
+                            delay(300)
+                            loadJobs()
+                        }
+                    }
+                }
+                if (gone && !c.busy) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    // Its worktree was removed: it sends nothing there, and Continue goes on in the project's folder.
+                    val folder = folderName(c.home)
+                    AlertCard("This chat's worktree was removed.", "Its transcript stays. Continue goes on in $folder, in a new chat that reads this one first.", info = true) {
+                        FinalButton("Continue in $folder", small = true) { carry(c.handoff(c.cwd), c.home) }
+                    }
+                }
+                composer(false)
+            }
+        }
+    }
+
+    val done = { sheet = null }
+    when (val s = sheet) {
+        null -> {}
+        is Opened.Tool -> ToolSheet(c?.items?.firstOrNull { it.id == s.item.id } ?: s.item, done)
+        is Opened.Select -> SelectSheet(s.text, done) { sheet = null; toDraft(it, true) }
+        Opened.Meter -> MeterSheet(project, id, ::startFresh, { carry(it) }, done)
+        Opened.Models -> ModelPicker(project, id, done)
+        Opened.Place -> PlacePicker(project, id, done)
+        Opened.Agents -> AgentsSheet(project, id, done) { sheet = null; AppModel.path.add(Route.OnChat(project.address, it)) }
+        Opened.Folders -> FoldersSheet(project, id, done)
+        Opened.Timers -> Schedules(project, id, done)
+    }
+    if (renaming && c != null) RenameDialog(c.title, { renaming = false }) { project.rename(id, it) }
+    tapped?.let { p ->
+        AlertDialog(
+            { tapped = null }, { FinalButton("Quote") { tapped = null; toDraft(p, true) } },
+            dismissButton = { FinalButton("Copy Path") { tapped = null; context.copy(p) } },
+            title = { Text(p, style = Face.command) }, text = { Text("A file on ${machine.name}", style = Face.line) }, shape = RectangleShape, containerColor = Ink.body,
+        )
+    }
+}
+
+/** The title strip: a bot leads with its avatar and says its state; a chat a bot started names its bot
+ *  under its title, a tap on which goes back to it. */
+@Composable
+private fun Header(project: Project, c: Chat?, coming: Boolean) {
+    val place = listOfNotNull(project.name, c?.branch?.ifEmpty { null }, project.machine.name).joinToString(" · ")
+    val owner = c?.let { project.chat(it.parent) }?.takeIf { it.isBot }
+    val title = if (c != null && (!c.blank || c.isBot)) c.title else if (coming) "" else "New Chat"
+    if (c != null && c.isBot) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Avatar(c.seed, 24.dp)
+        val (st, n) = project.botState(c)
+        Title(title, botWords(st, n) + " · " + project.machine.name)
+    } else if (owner != null) Box(Modifier.tap(label = "Go to ${owner.title}, which started it") {
+        // Back to the bot when it is the screen under this one, else to it.
+        val bot = Route.OnChat(project.address, owner.id)
+        if (AppModel.path.getOrNull(AppModel.path.size - 2) == bot) AppModel.back() else AppModel.path.add(bot)
+    }) { Title(title, owner.title + " · " + place) } else Title(title, place)
+}
+
+/** The transcript, laid out from its end: what streams in keeps it there, and what comes above moves
+ *  nothing. */
+@Composable
+private fun Transcript(project: Project, c: Chat, jobs: List<Job>, says: Says, modifier: Modifier, stop: (Job) -> Unit) {
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val away by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
+    val shown = remember(c.items, c.busy, c.asksAs, c.whole) { pieces(c).asReversed() }
+    val named = remember(c.items, c.cwd) { HashMap<Int, PictureBase>() }
+    Box(modifier) {
+        LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(horizontal = Space.column, vertical = 12.dp), true, Arrangement.spacedBy(Space.item, Alignment.Top)) {
+            item("end") { Spacer(Modifier.height(1.dp)) }
+            if (jobs.isNotEmpty()) item("jobs") { JobsCard(jobs, stop) }
+            if (c.busy) item("working") { Working(c) }
+            // Its row alone so far: its log is on its way (open .. shown).
+            if (!c.whole) item("opening") { Pending("Opening ${c.title}", Modifier.padding(top = 80.dp)) } else {
+                items(shown, { it.id }) { p ->
+                    val base = (p as? Piece.Part)?.item ?: (p as? Piece.Of)?.item
+                    CompositionLocalProvider(LocalPictures provides base?.let { i ->
+                        named.getOrPut(i.id) {
+                            PictureBase(project.machine, c.cwd, namedPictures(i.text).mapNotNull { n -> pictureAt(n.dest, c.cwd).takeIf { it.isNotEmpty() }?.let { PictureRef(project.machine, it, n.alt) } })
+                        }
+                    }) { Box(Modifier.animateItem(fadeOutSpec = null)) { PieceView(p, c, project, says) } }
+                }
+                // Its earlier turns come in as the top nears (page).
+                if (c.earlier > 0) item("earlier") {
+                    LaunchedEffect(c.earlier) { project.more(c.id) }
+                    Pending("Earlier turns", wait = false)
+                }
+            }
+        }
+        if (away) Box(Modifier.align(Alignment.BottomEnd).padding(Space.column).background(Ink.input, Notched()).border(1.dp, Ink.hairlineHover, Notched())) {
+            IconButton("arrow.down", "Jump to the end", Ink.fg) { scope.launch { list.animateScrollToItem(0) } }
+        }
+    }
+}
+
+/** An empty chat: the sunrise, "Let's build" and the folder (or the new bot), and the composer under
+ *  them. */
+@Composable
+private fun EmptyChat(project: Project, id: String, c: Chat?, composer: @Composable () -> Unit) {
+    val still = LocalStill.current
+    var rise by remember { mutableFloatStateOf(if (still) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (!still) for (k in 1..Beat.dawnSteps) {
+            delay(Beat.stepMs)
+            rise = k.toFloat() / Beat.dawnSteps
+        }
+    }
+    // From its end, so the composer stays over the keyboard and the sunrise goes up out of the way.
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState(), reverseScrolling = true).padding(top = 40.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
+        if (c != null && c.isBot) Box(Modifier.padding(horizontal = Space.column)) { BotSheet(project, c) } else {
+            Sunrise(Modifier.size(260.dp, 92.dp), rise.toDouble())
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Let's build", color = Ink.fg, style = Face.pixelTitle)
+                Text(project.name, color = Ink.muted, style = Face.line)
+            }
+        }
+        composer()
+        LinkNote(project.state, project.machine, Modifier.padding(horizontal = Space.column)) { project.retry() }
+    }
+}
+
+/** Held, [choices] in a menu; a screen reader is told it can be held. */
+@Composable
+private fun Held(choices: List<Choice>, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { open = true }) }.semantics { onLongClick("Copy or quote") { open = true; true } }) {
+        content()
+        Menu(open, { open = false }, choices)
+    }
+}
+
+@Composable
+private fun PieceView(piece: Piece, chat: Chat, project: Project, says: Says) {
+    when (piece) {
+        is Piece.Part -> Reply(piece.item, piece.text, chat, says)
+        is Piece.Run -> RunView(piece.items, !(chat.busy && piece.items.last().id == chat.items.lastOrNull()?.id), says)
+        is Piece.Foot -> Footer(piece.reply, piece.worked, piece.commits)
+        is Piece.Of -> {
+            val i = piece.item
+            when (i.kind) {
+                Kind.User -> UserBubble(i, project, says)
+                Kind.Assistant -> {
+                    val a = chat.asking
+                    if (a != null && a.first == i.id) AskView(a.second) { project.send(chat.id, it) } else Reply(i, i.text, chat, says)
+                }
+                Kind.Thinking -> ThoughtLine(i)
+                Kind.Notice -> Text(i.text, Modifier.fillMaxWidth(), Ink.muted, textAlign = TextAlign.Center, style = Face.secondary)
+                Kind.Error -> ErrorCard(i, chat, project, i.id == chat.items.lastOrNull()?.id)
+                Kind.Wake -> Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    Mark("bell")
+                    Text(i.text.ifEmpty { "The agent started this turn itself" }, color = Ink.muted, style = Face.secondary)
+                }
+                Kind.Tool -> {}
+            }
+        }
+    }
+}
+
+/** A reply, or a part of one: its Markdown with what it names linked; held, Copy, Quote and Select Text…. */
+@Composable
+private fun Reply(i: Item, text: String, chat: Chat, says: Says) {
+    val context = LocalContext.current
+    val answered = remember(chat.items.size, i.id) { chat.items.indexOfFirst { it.id == i.id }.let { if (it < 0) emptyList() else chat.answered(it) } }
+    Held(listOf(
+        Choice("Copy", "doc.on.doc") { context.copy(i.text) },
+        Choice("Quote", "text.quote") { says.quote(i.text) },
+        Choice("Select Text…", "text.quote") { says.select(i.text) },
+    )) { MarkdownView(remember(text) { linkReply(text) }, Modifier.padding(vertical = 2.dp), answered = answered) }
+}
+
+/** What the person sent: a bubble at the right, its images above it, held for its menu. */
+@Composable
+private fun UserBubble(item: Item, project: Project, says: Says) {
+    val context = LocalContext.current
+    Column(Modifier.fillMaxWidth().padding(start = 40.dp, top = 8.dp), Arrangement.spacedBy(6.dp), Alignment.End) {
+        if (item.images.isNotEmpty()) {
+            val refs = item.images.map { PictureRef(project.machine, it) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { for (r in refs) Picture(r, refs, Modifier.size(88.dp), fill = true) }
+        }
+        if (item.text.isNotEmpty()) Held(listOf(
+            Choice("Copy", "doc.on.doc") { context.copy(item.text) },
+            Choice("Edit as New Message", "arrow.uturn.forward") { says.again(item.text) },
+        ), Modifier.background(Ink.bubble, Notched())) { Text(item.text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), Ink.fg, style = Face.reply) }
+    }
+}
+
+/** A line that opens what is under it. */
+@Composable
+private fun Fold(open: Boolean, label: String, flip: () -> Unit, end: @Composable () -> Unit = {}) {
+    Row(Modifier.tap(label = if (open) "Hide it" else "Show it", onClick = flip).heightIn(min = 36.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        Text(label, color = Ink.muted, style = Face.line)
+        end()
+        Mark(if (open) "chevron.down" else "chevron.right")
+    }
+}
+
+/** The model's reasoning: one muted line that opens into what it thought. */
+@Composable
+private fun ThoughtLine(item: Item) {
+    var open by rememberSaveable(item.id) { mutableStateOf(false) }
+    Column {
+        Fold(open, if (item.done) "Thought" else "Thinking", { open = !open })
+        Appear(open) { MarkdownView(item.text, Modifier.padding(start = 12.dp, top = 6.dp), muted = true) }
+    }
+}
+
+/** A run of commands: while it runs each shows; once over it folds into one line ("Ran 4 commands ·
+ *  1 error") that opens. */
+@Composable
+private fun RunView(items: List<Item>, folds: Boolean, says: Says) {
+    var open by rememberSaveable(items[0].id) { mutableStateOf(false) }
+    val tools = items.filter { it.kind == Kind.Tool }
+    val failed = tools.count { it.failed }
+    val folded = folds && tools.size > 1
+    Column {
+        if (folded) Fold(open, "Ran ${tools.size} commands", { open = !open }) {
+            if (failed > 0) Text(if (failed == 1) "· 1 error" else "· $failed errors", color = Ink.destructive, style = Face.line)
+        }
+        if (!folded || open) Column(Modifier.padding(start = if (folded) 10.dp else 0.dp)) {
+            for (it in items) if (it.kind == Kind.Tool) ToolLine(it) { says.open(it) } else ThoughtLine(it)
+        }
+    }
+}
+
+private val Item.label: String get() = text.ifEmpty { commandLabel(detail) }
+
+/** A command: its plain label (or the agent's description of it) and its status; a tap opens the command
+ *  and its output. */
+@Composable
+private fun ToolLine(item: Item, open: () -> Unit) {
+    val said = (if (item.failed) "Failed command" else if (item.done) "Command" else "Running command") + ": " + item.label
+    Row(Modifier.semantics(mergeDescendants = true) { contentDescription = said }.tap(label = "Show the command and its output", onClick = open).fillMaxWidth().heightIn(min = 36.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Box(Modifier.width(14.dp), Alignment.Center) { if (!item.done) Spinner() else if (item.failed) FailedMark() else Text("$", color = Ink.faint, style = Face.command) }
+        Text(item.label, Modifier.weight(1f), if (item.done) Ink.muted else Ink.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.command)
+        if (item.done && item.ms >= 1000) Text(duration(item.ms), color = Ink.faint, style = Face.micro.digits)
+        if (item.failed && item.exit != 0) Text("exit ${item.exit}", color = Ink.destructive, style = Face.micro.digits)
+    }
+}
+
+/** A command and what it printed, whole. */
+@Composable
+private fun ToolSheet(item: Item, done: () -> Unit) {
+    Sheet(item.label, done) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(Space.column), Arrangement.spacedBy(14.dp)) {
+            SectionLabel("Command")
+            CodeBlock("sh", item.detail.ifEmpty { item.text })
+            SectionLabel(if (item.failed) "Output · exit ${item.exit}" else "Output")
+            if (item.output.isEmpty()) Text(if (item.done) "No output" else "Running…", color = Ink.muted, style = Face.secondary) else CodeBlock("", item.output, item.tints)
+        }
+    }
+}
+
+/** The foot of a turn: a copy of the reply, then how long it worked on a dotted rule, then the commits
+ *  its commands made, quietly: one as its hash and subject, more behind "3 commits". */
+@Composable
+private fun Footer(reply: String, worked: String, commits: List<Commit>) {
+    var open by remember { mutableStateOf(false) }
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (reply.isNotEmpty()) CopyButton(reply, "Copy the reply")
+            Separator(worked, Modifier.weight(1f))
+        }
+        if (commits.size > 1) Fold(open, "${commits.size} commits", { open = !open })
+        if (commits.size == 1 || open) for (c in commits) CommitLine(c)
+    }
+}
+
+@Composable
+private fun CommitLine(c: Commit) {
+    val context = LocalContext.current
+    Row(
+        Modifier.semantics(mergeDescendants = true) { contentDescription = "Commit ${c.hash.take(7)}: ${c.subject}" }.tap(label = "Copy its hash") { context.copy(c.hash) }.heightIn(min = 32.dp),
+        Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+    ) {
+        Text(c.hash.take(7), color = Ink.faint, style = Face.command)
+        Text(c.subject, color = Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondary)
+    }
+}
+
+/** The working line under a turn in progress: the spinner, what it does now and for how long. */
+@Composable
+private fun Working(chat: Chat) {
+    val t = now(1000)
+    Row(Modifier.heightIn(min = 28.dp).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Spinner()
+        Text(if (chat.stopping) "Stopping" else if (chat.waiting) "Starting ${chat.agent.title}" else "Working", color = Ink.muted, style = Face.line)
+        chat.since?.let { Text(duration(Duration.between(it, t).toMillis().coerceAtLeast(0)), color = Ink.faint, style = Face.line.digits) }
+    }
+}
+
+/** An error that ended a turn: the cause in words, the raw text, and Retry; a sign-in problem says how
+ *  to sign in on that machine. */
+@Composable
+private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean) {
+    val agent = chat.agent
+    val m = project.machine.name
+    val out = signedOut(item.detail + " " + item.text)
+    val missing = agentMissing(item.text)
+    // What to run there, which the phone cannot: its sign-in, or its maker's install line.
+    val run = if (out) agent.login else if (missing) agent.install else ""
+    val detail = when {
+        out -> "Run this once in a terminal on $m to sign in, then Retry."
+        !missing -> ""
+        agent.install.isEmpty() -> "Install it on $m and sign in there, then Retry."
+        else -> "Run this in a terminal on $m to install it, sign in, then Retry."
+    }
+    AlertCard(failureTitle(item, agent, m), detail, if (out || missing) "" else item.detail) {
+        if (run.isNotEmpty()) {
+            SelectionContainer { Text(run, color = Ink.fg, style = Face.command) }
+            CopyButton(run, if (out) "Copy the Sign-In Command" else "Copy the Install Line")
+        }
+        val again = if (last) chat.sentBack(1) else null
+        if (again != null) FinalButton("Retry", small = true) { project.send(chat.id, again) }
+        if (run.isEmpty()) CopyButton(item.text + "\n" + item.detail, "Copy the Error")
+    }
+}
+
+/** What a chat's commands left running, each with Stop. */
+@Composable
+private fun JobsCard(jobs: List<Job>, stop: (Job) -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        SectionLabel("Left running", Modifier.padding(horizontal = 12.dp), rule = false)
+        for (j in jobs) Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Text(shortCommand(j.command), Modifier.weight(1f), Ink.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.command)
+            Text(duration(j.secs * 1000L), color = Ink.muted, style = Face.micro.digits)
+            FinalButton("Stop", ButtonKind.Destructive, small = true) { stop(j) }
+        }
+    }
+}
+
+/** A reply that ends asking the person to pick (lib/asks.blood): its words, then its choices as buttons
+ *  where its list was, a tap sending that answer. Several questions show one at a time and go as one
+ *  message after the last. */
+@Composable
+private fun AskView(ask: Asking, send: (String) -> Unit) {
+    var step by remember { mutableIntStateOf(0) }
+    var picks by remember { mutableStateOf(List(ask.several.size) { "" }) }
+    val still = LocalStill.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (ask.body.isNotEmpty()) MarkdownView(remember(ask.body) { linkReply(ask.body) }, Modifier.padding(vertical = 2.dp))
+        if (ask.several.isEmpty()) Options(ask.choices, "", "Send this as your answer", send) else AnimatedContent(
+            step,
+            transitionSpec = {
+                val way = if (targetState > initialState) 1 else -1
+                if (still) fadeIn(snap()) togetherWith fadeOut(snap()) else slideInHorizontally(tween(Beat.roomMs.toInt())) { way * it } togetherWith slideOutHorizontally(tween(Beat.roomMs.toInt())) { -way * it }
+            },
+            label = "question",
+        ) { at ->
+            val q = ask.several[at]
+            val last = at + 1 == ask.several.size
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(q.lead, Modifier.weight(1f), Ink.fg, style = Face.reply)
+                    Text("${at + 1} of ${ask.several.size}", color = Ink.muted, style = Face.micro.digits)
+                }
+                Options(q.choices, picks[at], if (last) "Send this as your answer" else "Pick this and show the next question") { said ->
+                    picks = picks.mapIndexed { i, p -> if (i == at) said else p }
+                    if (last) send(answersText(ask.several, picks)) else step = at + 1
+                }
+                if (at > 0) FinalButton("Previous Question", ButtonKind.Ghost, small = true) { step = at - 1 }
+            }
+        }
+    }
+}
+
+/** The choices as rows that look like what they are: buttons, each sending its words. */
+@Composable
+private fun Options(choices: List<String>, picked: String, hint: String, take: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (c in choices) Row(
+            Modifier.border(1.dp, if (c == picked) Ink.fg else Ink.hairlineHover, Notched()).tap(label = hint, fill = Ink.input) { take(c) }.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+            Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+        ) {
+            Text(c, Modifier.weight(1f), Ink.fg, style = Face.reply)
+            Mark(if (c == picked) "checkmark" else "arrow.up")
+        }
+    }
+}
