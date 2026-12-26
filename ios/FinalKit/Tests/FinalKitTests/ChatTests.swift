@@ -211,13 +211,22 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.schedules.count == 2)
     #expect(c.schedules[0].once && c.schedules[0].next == 1798203120000000000 && c.schedules[0].local == "2026-12-25 14:52")
     #expect(c.schedules[1].line == "Read the overnight CI failures" && c.schedules[1].missed == 2 && !c.schedules[1].once)
-    #expect(c.schedules[0].words(today: "2026-12-25") == "Once · 14:52")
-    #expect(c.schedules[1].words(today: "2026-12-25") == "Weekdays at 09:00 · next Dec 28 at 09:00")
-    #expect(c.schedules[1].words(today: "2025-12-25") == "Weekdays at 09:00 · next Dec 28, 2026 at 09:00")
-    #expect(c.timersLabel(today: "2026-12-25") == "2 · next 14:52")
+    // Said on the phone's clock (view/view_tests.blood's cases): the machine keeps UTC+2; 09:00 UTC.
+    let noon: Int64 = 1798200000000000000
+    let morning = noon - 3 * 3_600_000_000_000
+    #expect(c.schedules[0].machineZone == 7200 && c.schedules[1].machineZone == 7200)
+    #expect(c.schedules[0].words(now: morning, zone: 7200) == "Once · 14:52")
+    #expect(c.schedules[1].words(now: morning, zone: 7200) == "Weekdays at 09:00 · next Dec 28 at 09:00")
+    #expect(c.schedules[1].words(now: morning, zone: 0) == "Weekdays at 09:00 UTC+2 · next Dec 28 at 07:00")
+    #expect(c.timersLabel(now: morning, zone: 0) == "2 · next 12:52")
+    // Within the hour, the minutes left, never none.
+    #expect(c.timersLabel(now: 1798203120000000000 - 120_000_000_000, zone: 0) == "2 · in 2 min")
+    #expect(c.schedules[0].words(now: 1798203120000000000 - 1_000_000_000, zone: 0) == "Once · in 1 min")
+    #expect(nextShort(noon + 3_600_000_000_000, now: noon, zone: 7200) == "15:00" && nextShort(0, now: noon, zone: 0) == "")
+    #expect(zoneName(0) == "UTC" && zoneName(-12600) == "UTC-3:30" && zoneName(7200) == "UTC+2")
     // None is a record too; a missed run is a notice in the transcript.
     c.apply(record: "schedules\t")
-    #expect(c.schedules.isEmpty && c.timersLabel(today: "2026-12-25") == "")
+    #expect(c.schedules.isEmpty && c.timersLabel(now: noon, zone: 0) == "")
     c.apply(record: records("missed", ["Check the deploy queue (2 runs)"]))
     #expect(c.items.last?.kind == .notice && c.items.last?.text == "Missed: Check the deploy queue (2 runs)")
     // A chat of an older server has none, and reads the same.

@@ -404,7 +404,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "stop": stopping = true; return
         case "stopped":
             push(Item(kind: .notice, text: "Stopped"))
-            asksAs = ""
+            if !woken { asksAs = "" }
             halt()
             return
         case "took": take(Int(f[1]) ?? 1); return
@@ -452,7 +452,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "wake", "user":
             // A wake is a turn the server started for a bot: chats it started ended.
             push(f[0] == "wake" ? Item(kind: .wake, text: first) : Item(kind: .user, text: first, images: Array(parts.dropFirst())))
-            busy = true; waiting = true; echo = true; woke = ""; asksAs = ""
+            // The person's message answers what the chat asked; a turn the server starts does not.
+            if f[0] == "user" { asksAs = "" }
+            busy = true; waiting = true; echo = true; woke = ""
         case "queued":
             queue.append(Item(kind: .user, text: first, images: Array(parts.dropFirst())))
             busy = true
@@ -463,7 +465,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
 
     public mutating func fail(_ title: String, _ detail: String) {
         push(Item(kind: .error, text: title, detail: detail))
-        asksAs = ""
+        if !woken { asksAs = "" }
         halt()
     }
 
@@ -529,7 +531,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
             if !busy { woke = summary }
         case let .toolResult(id, output, failed, at):
             let (exit, text) = toolOutput(output)
-            if let i = findTool(id) {
+            // The first result is the call's: a later one changes nothing of a turn already told.
+            if let i = findTool(id), !items[i].done {
                 (items[i].output, items[i].tints) = termTinted(text)
                 items[i].done = true
                 items[i].exit = exit
@@ -558,7 +561,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
             } else if worked {
                 push(Item(kind: .notice, text: "Worked for \(duration(ms))"))
             }
-            asksAs = endsAsking()
+            // A turn the server started keeps the question the person has not answered, unless it asks another.
+            let q = endsAsking()
+            if !q.isEmpty || !woken { asksAs = q }
             busy = !queue.isEmpty
             waiting = false; stopping = false; worked = false; echo = false
         case .lost: session = ""

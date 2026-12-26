@@ -79,10 +79,10 @@ import Foundation
     var b = Chat(id: "n", cwd: "/Users/me/final")
     b.seed = 42
     b.bot = "Juno"
-    #expect(botOpening(b, machine: "mini", notes: "") == "I'm Juno, and I work in final on mini. Give me a task and I'll start agents on it and come back with what they did; I can also run it on a schedule. I keep notes in my own folder.")
+    #expect(botOpening(b, machine: "mini", notes: "") == "I'm Juno, working in final on mini. Give me a task; when it calls for it, I can start agents and run things on a schedule. I keep notes in my own folder.")
     #expect(botOpening(b, machine: "mini", notes: " Be brief ").hasSuffix("I keep notes in my own folder, starting with your instructions."))
     b.bot = "  "
-    #expect(botOpening(b, machine: "mini", notes: "").hasPrefix("I'm \(spriteName(42)), and"))
+    #expect(botOpening(b, machine: "mini", notes: "").hasPrefix("I'm \(spriteName(42)), working"))
     b.folders = ["/a", "/b"]
     #expect(b.foldersLabel == "final +2")
 }

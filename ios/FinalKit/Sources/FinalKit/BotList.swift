@@ -13,7 +13,7 @@ public func botOpening(_ bot: Chat, machine: String, notes: String) -> String {
     let typed = bot.bot.trimmingCharacters(in: .whitespaces)
     let name = typed.isEmpty ? spriteName(bot.seed) : typed
     let kept = notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : ", starting with your instructions"
-    return "I'm \(name), and I work in \(folderName(bot.cwd)) on \(machine). Give me a task and I'll start agents on it and come back with what they did; I can also run it on a schedule. I keep notes in my own folder\(kept)."
+    return "I'm \(name), working in \(folderName(bot.cwd)) on \(machine). Give me a task; when it calls for it, I can start agents and run things on a schedule. I keep notes in my own folder\(kept)."
 }
 
 // MARK: Bots (bots.blood's `bot_state`, server/agent.blood's `kid_state` and `kid_last`)

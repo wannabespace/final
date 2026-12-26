@@ -48,12 +48,13 @@ struct BotStrip: View {
     var open: (ChatView.Sheet) -> Void
 
     var body: some View {
-        let timers = bot.timersLabel(today: Schedules.today())
+        let timers = bot.timersLabel(now: Schedules.ns(), zone: Schedules.zone())
         let kids = project.kidsLabel(bot.id)
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Scale.space2) {
                 strip(label: bot.foldersLabel, said: "Folders", sheet: .folders) { Mark(symbol: "folder", ink: Ink.muted, side: 14) }
-                if !timers.isEmpty { strip(label: timers, said: "Schedules", sheet: .schedules) { Mark(symbol: "clock", ink: Ink.muted, side: 14) } }
+                // "in 2 min" counts down: read again each minute.
+                if !timers.isEmpty { TimelineView(.everyMinute) { tl in strip(label: bot.timersLabel(now: Schedules.ns(tl.date), zone: Schedules.zone()), said: "Schedules", sheet: .schedules) { Mark(symbol: "clock", ink: Ink.muted, side: 14) } } }
                 if !kids.isEmpty {
                     strip(label: kids, said: "Agents", sheet: .agents, digits: false) {
                         if kids.hasSuffix(" working") { Spinner() } else { Mark(symbol: "person.2", ink: Ink.muted, side: 14) }
@@ -212,7 +213,6 @@ struct Schedules: View {
     @State private var removing: Int?
 
     var body: some View {
-        let today = Schedules.today()
         let bot = project.chat(id) ?? Chat(id: id, cwd: project.path)
         List {
             if let why = project.refused[id] {
@@ -222,7 +222,7 @@ struct Schedules: View {
                 ForEach(Array(bot.schedules.enumerated()), id: \.offset) { n, x in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(x.line).font(Face.line).foregroundStyle(Ink.fg).lineLimit(2)
-                        Text(x.words(today: today)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+                        TimelineView(.everyMinute) { tl in Text(x.words(now: Schedules.ns(tl.date), zone: Schedules.zone())).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1) }
                     }
                     .frame(minHeight: 44, alignment: .leading)
                     .accessibilityElement(children: .combine)
@@ -245,8 +245,11 @@ struct Schedules: View {
         }
     }
 
-    /// Today's date on this phone's clock, as a machine's clock text starts ("2026-12-25").
-    static func today() -> String { Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()) }
+    /// A moment in nanoseconds, as the server's records count it (a schedule's `next`).
+    static func ns(_ d: Date = Date()) -> Int64 { Int64(d.timeIntervalSince1970 * 1e9) }
+
+    /// This phone's offset from UTC, in seconds: a schedule says when on this clock.
+    static func zone() -> Int { TimeZone.current.secondsFromGMT() }
 }
 
 /// A new bot's opening over its composer (view/bots.blood's `opening_row`): a reply of its own,

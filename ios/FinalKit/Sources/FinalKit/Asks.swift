@@ -364,11 +364,32 @@ extension Chat {
     /// record (`asksAs`), so a chat not opened has it too.
     func endsAsking() -> String { finalReply.map { questionOf($0.text) } ?? "" }
 
-    /// The reply the chat waits on the person for, with what it asks to pick: the last turn's
-    /// final reply, when the chat asks (`asksAs`, the one reading of whether it does) and the
-    /// question comes with something to pick; nil while the chat works.
+    /// Whether the running or last turn is one the server started (`Chat.woken`), not one the
+    /// person's message began.
+    public var woken: Bool {
+        for it in items.reversed() {
+            if it.kind == .user { return false }
+            if it.kind == .wake { return true }
+        }
+        return false
+    }
+
+    /// The reply that asks the question the chat waits on (`Chat.asked_at`): the newest that asks
+    /// it with no message of the person's after it, a turn the server started perhaps between.
+    var askedReply: Item? {
+        guard !asksAs.isEmpty else { return nil }
+        for it in items.reversed() {
+            if it.kind == .user { return nil }
+            if it.kind == .assistant && questionOf(it.text) == asksAs { return it }
+        }
+        return nil
+    }
+
+    /// The reply the chat waits on the person for, with what it asks to pick: the reply that
+    /// asks (`asksAs`, the one reading of whether it does), turns the server started since
+    /// perhaps after it, when the question comes with something to pick; nil while the chat works.
     public var asking: (id: Int, ask: Asking)? {
-        guard !busy, whole, !asksAs.isEmpty, let it = finalReply else { return nil }
+        guard !busy, whole, let it = askedReply else { return nil }
         return askingOf(it.text).map { (it.id, $0) }
     }
 
@@ -391,7 +412,7 @@ extension Chat {
         guard i >= 0, i < items.count, items[i].kind == .assistant, !(busy && i == items.count - 1), endsTurn(i), var a = askingOf(items[i].text) else { return nil }
         var k = i + 1
         while k < items.count && items[k].kind != .user { k += 1 }
-        let waits = k >= items.count && !asksAs.isEmpty
+        let waits = askedReply?.id == items[i].id
         a.state = asking?.id == items[i].id ? .live : waits ? .kept : .settled
         guard a.state == .settled else { return a }
         if a.several.isEmpty { a.pages[0].picked = chosen(i) }
@@ -400,12 +421,15 @@ extension Chat {
     }
 
     /// The choice of item `i`'s question that the person's next message answered with, word for
-    /// word (`chosen_of` in answers.blood): none when another reply came between.
+    /// word (`chosen_of` in answers.blood): none when another reply of its turn came between;
+    /// turns the server started between are no answer and hide none.
     public func chosen(_ i: Int) -> Int? {
         guard i >= 0, i < items.count else { return nil }
         var k = i + 1
+        var woke = false
         while k < items.count && items[k].kind != .user {
-            if items[k].kind == .assistant && !items[k].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+            if items[k].kind == .wake { woke = true }
+            if !woke && items[k].kind == .assistant && !items[k].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
             k += 1
         }
         guard k < items.count else { return nil }

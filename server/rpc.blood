@@ -587,8 +587,8 @@ priv fn Peer.whole(mut p: Peer, mut out: Out, block: str, text: str) {
 /// The turn's end with what it used.
 priv fn Peer.finish(mut p: Peer, mut out: Out, failed: bool, detail: str, ms: u64) {
     p.close(mut out, "")
-    // A command a stopped turn cut off ends with it.
-    for id in p.tools { out.lines.push(result_line(id, "", true)) }
+    // A command the turn's end cut off (stopped, or left running) ends with it, as no failure.
+    for id in p.tools { out.lines.push(result_line(id, CUT_OFF, false)) }
     p.tools.clear()
     let (series, _) = split_level(p.model)
     let model = if series.is_empty() { p.agent.title() } else { series }
@@ -792,13 +792,52 @@ priv fn Peer.codex_note(mut p: Peer, mut out: Out, method: str, params: std.json
     }
 }
 
-/// Codex runs each command through a login shell: the command itself, as the model wrote it.
+/// What a command's row says when its turn ended first.
+priv const CUT_OFF: str = "The turn ended before this command did."
+
+/// Codex runs each command through a shell (`/bin/bash -lc "…"`, `zsh -lc '…'`, `sh -c …`): the
+/// command itself, as the model wrote it; as it is when it is not one quoted word after `-c` or `-lc`.
 priv fn unwrap_shell(command: str) -> str {
-    let mark = " -lc '"
-    let at = command.find(mark) ?? return command.clone()
-    if !command.starts_with("/") || !command.ends_with("'") || at + mark.len() > command.len() - 1 { return command.clone() }
-    let inner = command[at + mark.len()..command.len() - 1].clone()
-    inner.replace("'\\''", "'")
+    let sp = command.find(" ") ?? return command.clone()
+    let head = command[0..sp].clone()
+    let shell = head.split("/")
+    let shells: Vec<str> = ["bash", "zsh", "sh", "dash", "ksh"]
+    if !shells.contains(shell[shell.len() - 1]) { return command.clone() }
+    let rest = command[sp + 1..command.len()].clone()
+    let arg = if rest.starts_with("-lc ") { rest[4..rest.len()].clone() } else if rest.starts_with("-c ") { rest[3..rest.len()].clone() } else { return command.clone() }
+    shell_word(arg.trim()) ?? command.clone()
+}
+
+/// One shell word as the shell reads it: single-quoted (a quote inside as `'\''`), double-quoted
+/// (`\` before `$`, a backquote, `"` or `\`) or bare; none when it is more than one word.
+priv fn shell_word(w: str) -> Option<str> {
+    let n = w.len()
+    if n >= 2 && w.starts_with("'") && w.ends_with("'") {
+        let body = w[1..n - 1].clone()
+        let inner = body.replace("'\\''", "'").replace("'\"'\"'", "'")
+        let raw = body.replace("'\\''", "").replace("'\"'\"'", "")
+        if raw.contains("'") { return .None }
+        return .Some(inner)
+    }
+    if n >= 2 && w.starts_with("\"") && w.ends_with("\"") {
+        let out = ""
+        let i: u64 = 1
+        while i < n - 1 {
+            let c = w.byte(i)
+            if c == '"' { return .None }
+            if c == '\\' && i + 1 < n - 1 && (w.byte(i + 1) == '$' || w.byte(i + 1) == '`' || w.byte(i + 1) == '"' || w.byte(i + 1) == '\\') {
+                out.push(w[i + 1..i + 2])
+                i += 2
+                continue
+            }
+            let next = i + 1
+            while next < n - 1 && !w.is_char_boundary(next) { next += 1 }
+            out.push(w[i..next])
+            i = next
+        }
+        return .Some(out)
+    }
+    if w.contains(" ") || w.contains("'") || w.contains("\"") || w.is_empty() { .None } else { .Some(w.clone()) }
 }
 
 /// The answer to a request from the agent. Approvals are off, so a permission asked anyway is

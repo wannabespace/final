@@ -226,3 +226,34 @@ import Testing
     w.apply(record: "claude\t" + #"{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?\n\n1. A\n2. B"}]}}"#)
     #expect(w.busy && w.card(w.items.count - 1) == nil)
 }
+
+// server/chat_tests.blood's and view/view_tests.blood's wake cases: a turn the server starts (a
+// schedule, an ended agent) leaves the question waiting, its card live, none picked until the person picks.
+@Test func aTurnTheServerStartsKeepsTheQuestionThePersonHasNotAnswered() {
+    let reply = #"{"type":"assistant","message":{"content":[{"type":"text","text":"Which dev server should stay running?\n\n1. 8080\n2. 8081"}]}}"#
+    let said = #"{"type":"assistant","message":{"content":[{"type":"text","text":"The scheduled check passed."}]}}"#
+    let done = "claude\t" + #"{"type":"result","duration_ms":1000}"#
+    var c = Chat(id: "b", cwd: "/w")
+    for line in [records("user", ["go"]), "claude\t" + reply, done, records("wake", ["Scheduled: Check the dev server"])] { c.apply(record: line) }
+    #expect(c.asksAs == "Which dev server should stay running?" && c.woken)
+    for line in ["claude\t" + said, done] { c.apply(record: line) }
+    let asked = c.items.firstIndex { $0.kind == .assistant }!
+    #expect(c.asksAs == "Which dev server should stay running?" && c.asking?.id == c.items[asked].id)
+    #expect(c.card(asked)?.state == .live && c.chosen(asked) == nil)
+    // A wake that is stopped or fails leaves it too.
+    for line in [records("wake", ["Ended: Write the README"]), records("stopped", [""]), records("wake", ["Ended: Write the README"])] { c.apply(record: line) }
+    c.fail("Codex stopped.", "")
+    #expect(c.asksAs == "Which dev server should stay running?")
+    // The person's pick answers it, read back after the wakes.
+    for line in [records("user", ["8081"]), "claude\t" + #"{"type":"assistant","message":{"content":[{"type":"text","text":"Kept 8081."}]}}"#, done] { c.apply(record: line) }
+    #expect(c.asksAs == "" && c.asking == nil && c.chosen(asked) == 1 && c.card(asked)?.state == .settled)
+}
+
+@Test func aCommandsFirstResultIsItsOwn() {
+    var c = Chat(id: "a", cwd: "/w")
+    c.apply(record: records("user", ["go"]))
+    c.apply(.toolUse(id: "exec-9", description: "", command: "blood run", at: 0))
+    c.apply(.toolResult(id: "exec-9", output: "The turn ended before this command did.", failed: false, at: 0))
+    c.apply(.toolResult(id: "exec-9", output: "Exit code 143\nterminated", failed: true, at: 0))
+    #expect(c.items[1].done && !c.items[1].failed && c.items[1].exit == 0 && c.items[1].output == "The turn ended before this command did.")
+}
