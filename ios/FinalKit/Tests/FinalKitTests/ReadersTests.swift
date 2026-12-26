@@ -77,13 +77,29 @@ import Foundation
     #expect(p[0].chats == 2)
     // The server's database first (`final projects`), the logs of an older store after.
     #expect(Script.projects.hasPrefix(#"f="$HOME/.local/bin/final"; if [ -x "$f" ] && "$f" projects"#) && Script.projects.contains(".final/logs"))
-    let f = parseFolders("/home/u\nsrc/\nnotes.txt\napp/\n")
+    let f = parseFolders("final-folder\n/home/u\nsrc/\nnotes.txt\napp/\n")
     #expect(f?.at == "/home/u" && f?.folders == ["src", "app"])
-    // The Mac's sample (`take_folders`): a repository is marked, and still a folder.
-    let r = parseFolders("/home/me\napp/\nmy site/\napi/\tgit\n")
-    #expect(r?.folders == ["app", "my site", "api"] && r?.repos == ["api"])
+    // The Mac's samples (`take_folders`): read past a greeting, a repository marked and still a folder.
+    let r = parseFolders("Welcome!\nfinal-folder\n/home/me\napp/\nmy site/\napi/\tgit\n")
+    #expect(r?.at == "/home/me" && r?.folders == ["app", "my site", "api"] && r?.repos == ["api"] && r?.trouble == "")
+    #expect(parseFolders("final-folder\n/\nhome/\n")?.folders == ["home"])
     #expect(Script.folders.contains(#"if [ -e "$d.git" ]; then printf '%s\tgit\n'"#))
+    #expect(parseFolders("ssh: Could not resolve hostname box\n\n") == nil)
     #expect(Script.output("motd\nfinal-out\nhello") == "hello")
+}
+
+@Test func aFolderNotThereSaysSoPlainly() {
+    // Made with a plain mkdir, never -p, only when asked.
+    #expect(Script.folders.hasPrefix(#"if [ -n "$2" ]; then m=$(mkdir -- "$1" 2>&1) || {"#) && !Script.folders.contains("mkdir -p"))
+    let m = parseFolders("bash: line 1: cd: /home/me/qa: No such file or directory\nfinal-nofolder missing\n", path: "/home/me/qa", machine: "box")
+    #expect(m?.nofolder == "missing" && m?.trouble == "There is no folder /home/me/qa on box.")
+    #expect(parseFolders("final-nofolder file\n", path: "/home/me/notes.txt", machine: "box")?.trouble == "/home/me/notes.txt on box is a file, not a folder.")
+    #expect(parseFolders("final-nofolder denied\n", path: "/root", machine: "box")?.trouble == "box does not let you open /root.")
+    let u = parseFolders("final-unmade mkdir: cannot create directory '/home/me/app': File exists\n", path: "/home/me/app", machine: "box")
+    #expect(u?.nofolder == "unmade" && u?.trouble == "Could not create app on box: File exists.")
+    let ok = parseFolders("final-folder\n/home/me/new\n", path: "/home/me/new", machine: "box")
+    #expect(ok?.trouble == "" && ok?.nofolder == "" && ok?.at == "/home/me/new" && ok?.folders == [])
+    #expect(newFolder("app") && !newFolder("a/b") && !newFolder("..") && !newFolder(""))
 }
 
 @Test func jobsLeftRunning() {

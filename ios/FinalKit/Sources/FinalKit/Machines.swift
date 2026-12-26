@@ -192,9 +192,11 @@ public enum Script {
         return String(raw[r.upperBound...])
     }
 
-    /// The folders in `$1` (the home folder when empty): where it is, then one a line, a
-    /// repository's with a tab and `git` after it (`folders_script`).
-    public static let folders = #"if [ -n "$1" ]; then cd "$1" || exit 1; else cd || exit 1; fi; printf '%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$' | while IFS= read -r d; do if [ -e "$d.git" ]; then printf '%s\tgit\n' "$d"; else printf '%s\n' "$d"; fi; done; exit 0"#
+    /// The folders in `$1` (the home folder when empty): a mark, where it is, then one a line, a
+    /// repository's with a tab and `git` after it; with `$2`, it makes `$1` first (never over
+    /// anything there: plain `mkdir`). A folder that is not there says why in one word, one it
+    /// could not make in mkdir's (`folders_script`).
+    public static let folders = #"if [ -n "$2" ]; then m=$(mkdir -- "$1" 2>&1) || { printf 'final-unmade %s\n' "$m"; exit 0; }; fi; if [ -n "$1" ]; then cd "$1" 2>/dev/null || { if [ -d "$1" ]; then w=denied; elif [ -e "$1" ]; then w=file; else w=missing; fi; echo "final-nofolder $w"; exit 0; }; else cd || exit 1; fi; printf 'final-folder\n%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$' | while IFS= read -r d; do if [ -e "$d.git" ]; then printf '%s\tgit\n' "$d"; else printf '%s\n' "$d"; fi; done; exit 0"#
 
     /// The folders the server has chats in, the latest active first, as each log's first line:
     /// what `final projects` prints of the server's database (`projects_main` in
@@ -250,22 +252,51 @@ public func parseProjects(_ out: String) -> [(path: String, chats: Int)] {
     return order.map { ($0, counts[$0] ?? 0) }
 }
 
-/// The folders `Script.folders` printed: where it is, the folders in it, and those of them that
-/// are repositories (`take_folders`).
-public func parseFolders(_ out: String) -> (at: String, folders: [String], repos: [String])? {
-    let lines = out.components(separatedBy: "\n")
-    guard let first = lines.first, first.hasPrefix("/") else { return nil }
-    var names: [String] = [], repos: [String] = []
-    for l in lines.dropFirst() {
-        var t = l.trimmingCharacters(in: .whitespaces)
+/// What `Script.folders` printed (`take_folders`): where it is, the folders in it and those of
+/// them that are repositories; or, for folder `path` on `machine` not there or not made, why
+/// (`nofolder`: `missing`, `file`, `denied` or `unmade`) in a plain sentence (`folder_trouble`).
+public struct Folders: Equatable, Sendable {
+    public var at = ""
+    public var folders: [String] = []
+    public var repos: [String] = []
+    public var nofolder = ""
+    public var trouble = ""
+    public init(at: String = "", nofolder: String = "", trouble: String = "") { self.at = at; self.nofolder = nofolder; self.trouble = trouble }
+}
+
+/// Reads `Script.folders`' output past any login noise; nil when it printed neither its mark nor
+/// why the folder is not there: the connection's trouble.
+public func parseFolders(_ out: String, path: String = "", machine: String = "") -> Folders? {
+    let lines = out.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+    for l in lines {
+        if l.hasPrefix("final-unmade ") {
+            let said = l.dropFirst(13).trimmingCharacters(in: .whitespaces)
+            let why = said.range(of: ": ", options: .backwards).map { String(said[$0.upperBound...]).trimmingCharacters(in: .whitespaces) } ?? said
+            let name = (path as NSString).lastPathComponent
+            return Folders(nofolder: "unmade", trouble: "Could not create \(name) on \(machine)" + (why.isEmpty ? "." : ": \(why)."))
+        }
+        if l.hasPrefix("final-nofolder ") {
+            let w = String(l.dropFirst(15))
+            let trouble = w == "file" ? "\(path) on \(machine) is a file, not a folder." : w == "denied" ? "\(machine) does not let you open \(path)." : "There is no folder \(path) on \(machine)."
+            return Folders(nofolder: w, trouble: trouble)
+        }
+    }
+    guard let mark = lines.firstIndex(of: "final-folder"), mark + 1 < lines.count, lines[mark + 1].hasPrefix("/") else { return nil }
+    var f = Folders(at: lines[mark + 1])
+    for l in lines.dropFirst(mark + 2) {
+        var t = l
         let repo = t.hasSuffix("/\tgit")
         if repo { t = String(t.dropLast(4)) }
         guard t.count >= 2, t.hasSuffix("/") else { continue }
-        names.append(String(t.dropLast()))
-        if repo { repos.append(String(t.dropLast())) }
+        f.folders.append(String(t.dropLast()))
+        if repo { f.repos.append(String(t.dropLast())) }
     }
-    return (first.trimmingCharacters(in: .whitespaces), names, repos)
+    return f
 }
+
+/// Whether `typed` over a machine's folders could name a new folder in it: one name, not a path
+/// (`new_folder`).
+public func newFolder(_ typed: String) -> Bool { !typed.isEmpty && !typed.contains("/") && typed != "." && typed != ".." }
 
 /// What is uncommitted in short, from the three numbers `Script.scan` prints (places.blood's
 /// `changes_note`): the lines added and removed ("+128 −14", a side with none left out), else,

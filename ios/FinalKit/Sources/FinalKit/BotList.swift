@@ -38,6 +38,8 @@ public extension Chat {
     /// What it does now (its running command, else the end of what it says) or, once its turn
     /// is over, the start of its last reply or its error; one line.
     var kidLast: String {
+        // A row not opened here says how its last turn ended, as its `list` record has it.
+        guard whole else { return busy || endedAs == "Finished" ? "" : endedAs }
         for it in items.reversed() {
             if it.kind == .user || it.kind == .wake { break }
             let text = it.kind == .tool ? (it.text.isEmpty ? it.detail : it.text) : it.kind == .assistant || it.kind == .error ? it.text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
@@ -90,12 +92,13 @@ public extension Project {
     /// Whether what bot `id` started is in more than one project (`App.kids_spread`).
     func kidsSpread(_ id: String) -> Bool { Set(kids(id).map(\.home)).count > 1 }
 
-    /// One line of the agents list past a chat's title (`kids_list`): where it works, what it
-    /// used and its last line.
+    /// What the agents list says past a chat's title (`kids_list`): where it works (nothing while
+    /// every one works in its bot's own first folder) and what it used; its last line goes under.
     func kidDetail(_ k: Chat) -> String {
-        let place = k.branch.isEmpty ? folderName(k.cwd) : kidsSpread(k.parent) ? "\(folderName(k.home)) · \(k.branch)" : k.branch
+        let home = kids(k.parent).allSatisfy { $0.cwd == chat(k.parent)?.cwd }
+        let place = home ? "" : k.branch.isEmpty ? folderName(k.cwd) : kidsSpread(k.parent) ? "\(folderName(k.home)) · \(k.branch)" : k.branch
         let used = k.meter.tokens > 0 ? count(k.meter.tokens) : ""
-        return [place, used, k.kidLast].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [place, used].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 

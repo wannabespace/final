@@ -74,8 +74,11 @@ struct MachineView: View {
         .task { await model.measure(machine) }
         .sheet(isPresented: $storage) { if let d = model.disks[machine.id] { StorageSheet(name: machine.name, disk: d) } }
         #if DEBUG
-        // `storage`: a tap on the Storage row.
-        .onChange(of: Debug.Inject.shared.count) { if Debug.Inject.shared.line == "storage", model.disks[machine.id] != nil { storage = true } }
+        // `storage` and `browse`: a tap on the Storage row, on Open Folder.
+        .onChange(of: Debug.Inject.shared.count) {
+            if Debug.Inject.shared.line == "storage", model.disks[machine.id] != nil { storage = true }
+            if Debug.Inject.shared.line == "browse" { browsing = true }
+        }
         #endif
         .sheet(isPresented: $browsing) {
             FolderBrowser(machine: machine) { path in
@@ -154,55 +157,117 @@ struct FolderBrowser: View {
 
     var body: some View {
         NavigationStack(path: $stack) {
-            FolderLevel(machine: machine, path: "", open: open)
-                .navigationDestination(for: String.self) { FolderLevel(machine: machine, path: $0, open: open) }
+            FolderLevel(machine: machine, path: "", top: stack.isEmpty, open: open) { stack.append($0) }
+                .navigationDestination(for: String.self) { p in FolderLevel(machine: machine, path: p, top: stack.last == p, open: open) { stack.append($0) } }
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
     }
 }
 
+/// One level of the browser (the machine list's `machine_picks`): Open, its folders, and a name
+/// typed that none has offers to create it here; a path typed goes to it; one that is not there
+/// says so in a plain sentence and offers to create it.
 struct FolderLevel: View {
     let machine: Machine
     let path: String
+    /// Whether it is the level on top, which the debug lines drive.
+    var top = true
     var open: (String) -> Void
+    var go: (String) -> Void
     @State private var at = ""
     @State private var folders: [String] = []
     @State private var why: String?
+    @State private var said = Folders()
     @State private var loading = true
+    @State private var making = false
     @State private var find = ""
 
     var body: some View {
+        let typed = find.trimmingCharacters(in: .whitespaces)
         List {
-            if let why { AlertCard(title: trouble(why, machine.name)).listRowBackground(Color.clear) }
-            if !at.isEmpty {
+            if why != nil || !said.trouble.isEmpty {
+                Section {
+                    if let why { AlertCard(title: trouble(why, machine.name)) }
+                    if !said.trouble.isEmpty { AlertCard(title: said.trouble) }
+                }
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
+            if !at.isEmpty && typed.isEmpty {
                 Button { open(at) } label: { Row(symbol: "arrow.right.circle", title: "Open \((at as NSString).lastPathComponent)", detail: at) }
                     .listRowBackground(Ink.input)
             }
-            Section {
-                if loading { HStack { Spinner(); Text("Listing…").font(Face.secondary).foregroundStyle(Ink.muted) } }
+            // A path typed that is not there: one row makes it.
+            if said.nofolder == "missing" && typed.isEmpty { create(path, title: "Create \((path as NSString).lastPathComponent)", detail: path) }
+            // A name typed that no folder here has: one row makes it here and opens it.
+            if newFolder(typed) && !at.isEmpty && !loading && !folders.contains(typed) {
+                create((at == "/" ? "" : at) + "/" + typed, title: "Create \(typed) here", detail: (at as NSString).lastPathComponent)
+            }
+            if typed.hasPrefix("/") && typed != at {
+                Button { go(typed) } label: { Row(symbol: "arrow.right", title: "Go to \(typed)") }.listRowBackground(Ink.input)
+            }
+            if loading || making || !shown.isEmpty { Section {
+                if loading || making { HStack { Spinner(); Text(making ? "Creating…" : "Listing…").font(Face.secondary).foregroundStyle(Ink.muted) } }
                 ForEach(shown, id: \.self) { f in
                     NavigationLink(value: (at == "/" ? "" : at) + "/" + f) { Row(symbol: "folder", title: f) }
                 }
-            } header: { SectionLabel(text: "Folders", rule: false) }
+            } header: { SectionLabel(text: "Folders", rule: false) } }
         }
         .scrollContentBackground(.hidden)
         .background(Ink.body)
         .searchable(text: $find, placement: .navigationBarDrawer(displayMode: .always), prompt: "Narrow, or type a /path")
-        .onSubmit(of: .search) { if find.hasPrefix("/") { open(find) } }
-        .navigationTitle(at.isEmpty ? machine.name : (at as NSString).lastPathComponent)
+        .onSubmit(of: .search) { if typed.hasPrefix("/") { go(typed) } }
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        #if DEBUG
+        // `find <text>` (typed in the level's field, `find` alone clears it), `findenter` (its
+        // Search key) and `create` (a tap on its Create row).
+        .onChange(of: Debug.Inject.shared.count) {
+            let l = Debug.Inject.shared.line
+            guard top else { return }
+            if l.hasPrefix("find ") { find = String(l.dropFirst(5)) }
+            if l == "find" { find = "" }
+            if l == "findenter", typed.hasPrefix("/") { go(typed) }
+            if l == "create", !making {
+                if said.nofolder == "missing" { make(path) } else if newFolder(typed), !at.isEmpty { make((at == "/" ? "" : at) + "/" + typed) }
+            }
+        }
+        #endif
         .task {
             do {
                 let f = try await machine.folders(path)
                 at = f.at
                 folders = f.folders
+                said = f
             } catch { why = String(describing: error) }
             loading = false
         }
     }
 
+    private var title: String {
+        let name = ((at.isEmpty ? path : at) as NSString).lastPathComponent
+        return name.isEmpty ? machine.name : name
+    }
+
     private var shown: [String] {
-        let f = find.lowercased()
+        let f = find.trimmingCharacters(in: .whitespaces).lowercased()
         return f.isEmpty || f.hasPrefix("/") ? folders : folders.filter { $0.lowercased().contains(f) }
+    }
+
+    private func create(_ p: String, title: String, detail: String) -> some View {
+        Button { make(p) } label: { Row(symbol: "folder.badge.plus", title: title, detail: detail) }
+            .disabled(making)
+            .listRowBackground(Ink.input)
+    }
+
+    /// Makes folder `p` there and opens it, or says why not.
+    private func make(_ p: String) {
+        making = true
+        Task {
+            do {
+                let f = try await machine.folders(p, make: true)
+                if f.trouble.isEmpty { open(f.at) } else { said = f }
+            } catch { why = String(describing: error) }
+            making = false
+        }
     }
 }

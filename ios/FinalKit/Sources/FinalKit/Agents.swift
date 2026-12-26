@@ -112,3 +112,32 @@ public func parseModels(_ record: String) -> [Model] {
         Model(series: parts[i], name: parts[i + 1], about: parts[i + 2], older: parts[i + 3] == "older", levels: parts[i + 4].split(separator: ",").map(String.init))
     }
 }
+
+/// The chat last active of `chats` (one machine's) that has started, of agent `a` when one is
+/// given (`App.latest_on`).
+func latest(_ chats: [Chat], _ a: Agent?) -> Chat? {
+    chats.filter { $0.count > 0 && (a == nil || $0.agent == a) }.max { ($0.active ?? .distantPast) < ($1.active ?? .distantPast) }
+}
+
+/// Whether agent `a` is known not to run on the machine of `chats` (`App.cannot_run`): not
+/// installed or signed out there as its server says (`states`, `parseAgentStates`), or its
+/// latest chat there failed on its sign-in (Claude Code lists its models signed out too).
+public func cannotRun(_ a: Agent, chats: [Chat], states: [String]) -> Bool {
+    let i = Agent.allCases.firstIndex(of: a) ?? 0
+    if i < states.count && (states[i] == "missing" || states[i] == "signedout") { return true }
+    guard let last = latest(chats, a)?.items.last else { return false }
+    return last.kind == .error && signedOut(last.detail + " " + last.text)
+}
+
+/// The model a new chat or bot on a machine starts with (`App.default_pick`): the one its chat
+/// last active there ran on, else the one picked last (`last`), while its agent is not known not
+/// to run there and the machine lists it; else the first model of the first agent listed there
+/// that can; else the one picked last.
+public func defaultPick(chats: [Chat], last: String, models: [Model], states: [String]) -> String {
+    let tries = (latest(chats, nil).map { [$0.pick] } ?? []) + [last]
+    for p in tries where !cannotRun(Agent.of(p), chats: chats, states: states) && models.contains(where: { $0.series == splitLevel(p).0 }) { return p }
+    for (i, a) in Agent.allCases.enumerated() where i < states.count && states[i] == "listed" && !cannotRun(a, chats: chats, states: states) {
+        if let m = models.first(where: { $0.agent == a && !$0.older }) { return m.series }
+    }
+    return last
+}

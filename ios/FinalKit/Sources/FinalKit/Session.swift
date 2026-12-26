@@ -101,11 +101,11 @@ public final class Machine: Identifiable {
         }
     }
 
-    /// The folders in `path` there (the home folder for ""): where that is, its folders, and
-    /// which of them are repositories.
-    public func folders(_ path: String) async throws -> (at: String, folders: [String], repos: [String]) {
-        let out = try await run(Script.folders, [path])
-        guard let f = parseFolders(out) else { throw SSHFailure.other(lastLine(out)) }
+    /// The folders in `path` there (the home folder for ""), made first with `make`: where that
+    /// is, its folders and which of them are repositories, or why it is not there.
+    public func folders(_ path: String, make: Bool = false) async throws -> Folders {
+        let out = try await run(Script.folders, [path] + (make ? ["make"] : []))
+        guard let f = parseFolders(out, path: path, machine: name) else { throw SSHFailure.other(lastLine(out)) }
         return f
     }
 
@@ -242,11 +242,12 @@ public final class Project: Identifiable {
     }
 
     /// Whether chat `c` waits on the person, for bots and chats alike (`App.needs_you` in
-    /// bots.blood): it ended unseen, nothing it started still works, and it is a bot (which
-    /// reports back) or its last turn ended asking the person something (`asksAs`).
+    /// bots.blood): nothing it started still works, and it asks the person something
+    /// (`asksAs`) until it is answered, seen or not, or it is a bot (which reports back) that
+    /// ended unseen.
     public func needsYou(_ c: Chat) -> Bool {
-        if c.busy || !c.unread || kids(c.id).contains(where: \.busy) { return false }
-        return c.isBot || !c.asksAs.isEmpty
+        if c.busy || kids(c.id).contains(where: \.busy) { return false }
+        return !c.asksAs.isEmpty || (c.unread && c.isBot)
     }
 
     /// What a new bot's person wrote for its notes, until its first message makes it.
@@ -689,6 +690,12 @@ public final class Project: Identifiable {
         let i = Agent.allCases.firstIndex(of: a) ?? 0
         return i < agentStates.count ? agentStates[i] : "asking"
     }
+
+    /// The model a new chat or bot here starts with (`defaultPick`).
+    public var defaultModel: String { defaultPick(chats: chats, last: Kept.lastModel, models: models, states: agentStates) }
+
+    /// Whether agent `a` is known not to run on this machine (`cannotRun`).
+    public func cannotRun(_ a: Agent) -> Bool { FinalKit.cannotRun(a, chats: chats, states: agentStates) }
 
     /// Has the server ask the agents that list no models again (`models`): with `retry` as Retry
     /// does, else as the model list opens, while one is missing, signed out or failed, at most

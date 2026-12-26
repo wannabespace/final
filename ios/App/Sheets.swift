@@ -21,7 +21,7 @@ struct ModelPicker: View {
     var key: String { project.address + "#" + id }
     var current: String {
         if let c = project.chat(id) { return c.pick.isEmpty ? c.model : c.pick }
-        return model.picks[key] ?? Kept.lastModel
+        return model.picks[key] ?? project.defaultModel
     }
     /// The agent a started chat keeps (`App.chat_agent`).
     var only: Agent? { project.chat(id).flatMap { $0.items.isEmpty && !$0.busy ? nil : $0.agent } }
@@ -32,11 +32,8 @@ struct ModelPicker: View {
         let shown = project.models.filter { f.isEmpty || $0.name.lowercased().contains(f) || $0.series.lowercased().contains(f) || $0.agent.title.lowercased().contains(f) }
         let recent = f.isEmpty ? Kept.recentModels.filter { r in (only == nil || Agent.of(r) == only) && project.models.contains { $0.series == splitLevel(r).0 } } : []
         ScrollViewReader { reader in List {
-            if let b = only, let c, f.isEmpty {
-                Text(!bot ? "This chat stays on \(b.title). Another agent's model starts a new chat here with your draft."
-                     : busy ? "\(c.title) can move to another agent once its turn ends."
-                     : "Another agent's model starts \(c.title) fresh on it.")
-                    .font(Face.secondary).foregroundStyle(Ink.muted)
+            if only != nil, let c, bot, busy, f.isEmpty {
+                Text("\(c.title) can move once its turn ends").font(Face.secondary).foregroundStyle(Ink.muted)
                     .listRowBackground(Color.clear)
             }
             if !recent.isEmpty {
@@ -48,6 +45,8 @@ struct ModelPicker: View {
                 let far = only.map { $0 != a } ?? false
                 if !ms.isEmpty {
                     Section {
+                        // One that lists its models signed out (Claude Code) says so once a turn here failed on it.
+                        if project.cannotRun(a) { note("Signed out on \(project.machine.name)", "Sign in from Final on your Mac.") }
                         ForEach(ms) { m in
                             ModelRow(m: m, current: current, ran: far ? (bot ? "Start fresh" : "New chat") : ran(m)) { take($0, far: far) }
                                 .disabled(far && bot && busy)
@@ -97,7 +96,8 @@ struct ModelPicker: View {
     /// Why agent `a` lists no models here, and what answers it: the Mac, for one not installed or
     /// signed out; Retry, which asks it again, for one that stopped or was silent.
     @ViewBuilder private func whyNone(_ a: Agent) -> some View {
-        let m = project.machine.name, state = project.agentState(a)
+        // A failed sign-in here says it, whatever its list said (`App.cannot_run`).
+        let m = project.machine.name, listed = project.agentState(a), state = listed != "missing" && project.cannotRun(a) ? "signedout" : listed
         let (said, then) = switch state {
         case "missing": ("Not installed on \(m)", "Install it from Final on your Mac.")
         case "signedout": ("Signed out on \(m)", "Sign in from Final on your Mac.")
@@ -105,6 +105,15 @@ struct ModelPicker: View {
         case "silent": ("Gave no models in 30 seconds", "")
         default: ("Asking for its models…", "")
         }
+        note(said, then)
+        if state == "failed" || state == "silent" {
+            Button { project.askModels(id, retry: true) } label: { Row(symbol: "arrow.clockwise", title: "Retry") }
+                .listRowBackground(Ink.input)
+        }
+    }
+
+    /// Why an agent cannot run here, and what answers it, in a muted line.
+    private func note(_ said: String, _ then: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(said).font(Face.line).foregroundStyle(Ink.muted)
             if !then.isEmpty { Text(then).font(Face.secondary).foregroundStyle(Ink.muted) }
@@ -112,10 +121,6 @@ struct ModelPicker: View {
         .frame(minHeight: 36, alignment: .leading)
         .accessibilityElement(children: .combine)
         .listRowBackground(Ink.input)
-        if state == "failed" || state == "silent" {
-            Button { project.askModels(id, retry: true) } label: { Row(symbol: "arrow.clockwise", title: "Retry") }
-                .listRowBackground(Ink.input)
-        }
     }
 
     /// A recent pick as the Mac's list has it: the model's name now, its agent and level beside.

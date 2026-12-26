@@ -122,7 +122,7 @@ enum Demo {
     private static func canned(_ script: String) -> String {
         if script == Script.scan { return "branch\tmain\nhere\t1\t1\t1\ntop\nborn\nhead\tmain\ntree\t\(path)\tmain\t0\t\ntree\t\(path).worktrees/dark-mode\tdark-mode\t0\t\n" }
         if script == Script.files { return "src/session.ts\nsrc/settings/Page.tsx\nsrc/settings/Theme.ts\ntest/login.test.ts\npackage.json\nREADME.md\n" }
-        if script == Script.folders { return "\(path)\nsrc/\ntest/\n" }
+        if script == Script.folders { return "final-folder\n\(path)\nsrc/\ntest/\n" }
         return ""
     }
 

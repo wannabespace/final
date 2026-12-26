@@ -29,11 +29,18 @@ import Foundation
     p.watching = "k1"
     #expect(p.under("b").map(\.id) == ["k1", "k2", "k4", "k5"])
     #expect(p.kidDetail(p.chat("k2")!) == "fix")
-    #expect(p.kidDetail(p.chat("k4")!) == "w · boom")
+    #expect(p.kidDetail(p.chat("k4")!) == "w" && p.chat("k4")!.kidLast == "boom")
     #expect(!p.kidsSpread("b"))
     p.interrupt("k2"); p.receive("k2\t" + record("stopped", ""))
     p.interrupt("k5"); p.receive("k5\t" + record("stopped", ""))
     #expect(p.kidsLabel("b") == "5 agents")
+    // Where they work goes without saying while each works where the bot does.
+    p.chats.removeAll { $0.id == "k2" }
+    #expect(p.kidDetail(p.chat("k4")!) == "")
+    // A row not opened here says how its last turn ended.
+    var row = Chat(id: "r", cwd: "/w")
+    row.takeList(["/w", "Lint", "", "", "", "0", "b", "", "0", "0", "", "yes", "yes", "2", "", "Done: lint is clean"] + Array(repeating: "0", count: 9) + [""])
+    #expect(!row.whole && row.kidLast == "Done: lint is clean")
     #expect(Project(machine: p.machine, path: "/w").kidsLabel("b") == "")
 }
 
@@ -43,11 +50,11 @@ import Foundation
     let done = "claude\t" + #"{"type":"result","duration_ms":1000}"#
     let ask = "claude\t" + #"{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?\n\n1. A thing\n2. B thing"}]}}"#
     let tell = "claude\t" + #"{"type":"assistant","message":{"content":[{"type":"text","text":"Done: the tests pass."}]}}"#
-    // A plain chat that ended asking, unseen: it needs the person; once seen, it does not.
+    // A plain chat that ended asking needs the person until it is answered, seen or not.
     for r in [records("user", ["go"]), ask, done] { p.receive("q\t" + r) }
     #expect(p.needsYou(p.chat("q")!))
     p.receive("q\t" + record("read", ""))
-    #expect(!p.needsYou(p.chat("q")!))
+    #expect(p.needsYou(p.chat("q")!) && !p.chat("q")!.unread)
     // One that only finished is news, not a question.
     for r in [records("user", ["go"]), tell, done] { p.receive("t\t" + r) }
     #expect(p.chat("t")!.unread && !p.needsYou(p.chat("t")!))

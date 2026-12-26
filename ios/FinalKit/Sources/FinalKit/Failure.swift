@@ -45,6 +45,15 @@ public func goneOf(_ out: String, _ asked: [String]) -> Set<String> {
 }
 
 extension Chat {
+    /// The draft a new chat on another agent starts with (`App.continue_on`): `draft`, or when
+    /// nothing is written and its last message failed on its agent, that message's words, as
+    /// nothing was done with it (its pictures are the machine's files, not this phone's).
+    public func carried(_ draft: Kept.Draft) -> Kept.Draft {
+        guard draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, draft.images.isEmpty, draft.pastes.isEmpty, endMark == "error",
+              let m = items.last(where: { $0.kind == .user }) else { return draft }
+        return Kept.Draft(text: m.text)
+    }
+
     /// Whether it works in a worktree Final made (`<repo>.worktrees/<name>`), which can be
     /// removed under it.
     public var inWorktree: Bool { cwd.contains(worktrees) }

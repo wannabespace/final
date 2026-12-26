@@ -101,7 +101,9 @@ struct AgentsSheet: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(k.title).font(Face.line.weight(.medium)).foregroundStyle(Ink.fg).lineLimit(1)
                                 let d = project.kidDetail(k)
-                                if !d.isEmpty { Text(d).font(Face.secondary).foregroundStyle(k.failed ? Ink.destructive : Ink.muted).lineLimit(2) }
+                                if !d.isEmpty { Text(d).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1) }
+                                // The last line is the news: the row's whole width under the title.
+                                if !k.kidLast.isEmpty { Text(k.kidLast).font(Face.secondary).foregroundStyle(k.failed ? Ink.destructive : Ink.muted).lineLimit(2) }
                             }
                             Spacer(minLength: 4)
                         }

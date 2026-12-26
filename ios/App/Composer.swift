@@ -41,11 +41,8 @@ struct Composer: View {
     var chat: Chat? { project.chat(id) }
     var busy: Bool { chat?.busy ?? false }
     var pick: String { chat.map { $0.pick.isEmpty ? $0.model : $0.pick }.flatMap { $0.isEmpty ? nil : $0 } ?? model.picks[key] ?? defaultPick }
-    var defaultPick: String {
-        let last = Kept.lastModel
-        if !last.isEmpty, project.models.isEmpty || project.models.contains(where: { $0.series == splitLevel(last).0 }) { return last }
-        return project.models.first?.series ?? ""
-    }
+    /// What this machine can run, the model last used here first (`App.default_pick`).
+    var defaultPick: String { project.defaultModel }
     var canSend: Bool { !gone && (!draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.images.isEmpty) }
 
     var body: some View {

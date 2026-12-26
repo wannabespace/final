@@ -149,7 +149,7 @@ struct ChatView: View {
         #if DEBUG
         .onChange(of: Debug.Inject.shared.count) {
             let l = Debug.Inject.shared.line
-            if l.hasPrefix("sheet ") { sheet = ["agents": .agents, "folders": .folders, "schedules": .schedules, "meter": .meter, "models": .models, "place": .place][String(l.dropFirst(6))] }
+            if l.hasPrefix("sheet "), let s = ["agents": Sheet.agents, "folders": .folders, "schedules": .schedules, "meter": .meter, "models": .models, "place": .place][String(l.dropFirst(6))] { show(s) }
             if l.hasPrefix("botfolder ") {
                 let w = l.split(separator: " ", maxSplits: 2).map(String.init)
                 if w.count == 3, let op = ["first": FolderOp.first, "add": .add, "remove": .remove][w[1]] { project.botFolder(id, op, w[2]) }
@@ -248,12 +248,22 @@ struct ChatView: View {
             return
         }
         let new = project.newID(), to = project.address + "#" + new
-        Kept.setDraft(to, Kept.draft(key))
+        Kept.setDraft(to, c.carried(Kept.draft(key)))
         Kept.setDraft(key, Kept.Draft())
         model.picks[to] = pick
         model.places[to] = gone ? c.home : c.cwd
         model.path.removeLast()
         model.path.append(.chat(project.address, new))
+    }
+
+    /// Opens a sheet; a bot's agents with one alone opens that one instead, as the Mac's ⌘E does:
+    /// a list of one would be a move for nothing.
+    private func show(_ s: Sheet) {
+        if case .agents = s, let c = chat, case let kids = project.kidsNow(c.id), kids.count == 1 {
+            model.path.append(.chat(project.address, kids[0].id))
+            return
+        }
+        sheet = s
     }
 
     /// A bot's Start Fresh: a new agent session, its draft the hand-over.
@@ -447,7 +457,7 @@ struct ChatView: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if c.isBot { BotStrip(project: project, bot: c) { sheet = $0 } }
+                if c.isBot { BotStrip(project: project, bot: c) { show($0) } }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 6) {
