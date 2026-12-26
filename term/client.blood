@@ -3,16 +3,21 @@ namespace final
 // The terminal client's state beside its session, and what each key does to it, with no
 // terminal: what `tui.blood` runs and the tests drive.
 
-/// The client: its session, the draft, how far the transcript is scrolled up, what was sent here
-/// to recall, a note at the foot and until when, until when a second Ctrl+C leaves, how the link
-/// stands, when the turn was first seen working, the chat a turn's end was looked at for, and
-/// whether to leave. `folder`, `want` and `fresh` say which chat it opens: `--chat`'s, a new one.
+/// The list over the transcript: none, the chats, the models, or the keys and commands. The /
+/// list shows by itself while the draft is a command being named.
+@derive(Copy, Eq, Show)
+pub enum TermList { Off, Chats, Models, Help }
+
+/// The client: its session, the draft, how far the transcript is scrolled up, how far back in
+/// what was sent the draft is, a note at the foot and until when, until when a second Ctrl+C
+/// leaves, how the link stands, when the turn was first seen working, the chat a turn's end was
+/// looked at for, and whether to leave. `folder`, `want` and `fresh` say which chat it opens:
+/// `--chat`'s, a new one; `listing` opens the chat list over it (`--list`).
 pub struct TermClient {
     s: Session = Session {},
     draft: edit.Editor = edit.Editor {},
     up: u64 = 0,
     lines: u64 = 0,
-    sent: Vec<str> = [],
     recall: u64 = 0,
     note: str = "",
     note_until: i64 = 0,
@@ -26,9 +31,38 @@ pub struct TermClient {
     fresh: bool = false,
     /// Why it cannot go on ("" while it can): a chat named that is not there.
     fatal: str = "",
-    /// The rows a page scrolls.
+    listing: bool = false,
+    /// The rows a page scrolls, and those the transcript shows.
     page: u64 = 10,
+    view: u64 = 10,
+    /// The list shown, its row picked, what was typed to filter it and when, and the text the
+    /// server was asked to find.
+    list: TermList = TermList.Off,
+    sel: u64 = 0,
+    filter: str = "",
+    typed_at: i64 = 0,
+    asked_find: str = "",
+    /// The draft the / list was shut for with Escape: it stays shut while the draft is that.
+    hush: str = "",
+    /// A question waiting for y or n, and the model it would move an agent to.
+    confirm: str = "",
+    confirm_pick: str = "",
+    /// The drafts of the chats not shown, by chat.
+    drafts: Vec<(str, str)> = [],
+    /// Asked to show the top: every earlier turn is asked for, then shown from its first row.
+    to_top: bool = false,
+    /// A folder /new names, for `tui_run` to look at ("" none), and when the models were asked.
+    check_folder: str = "",
+    asked_models: i64 = 0,
 }
+
+/// How long typing in the chat list rests before the server is asked what transcripts hold it,
+/// and how near the top, in rows, a transcript scrolled up asks for the turns before.
+pub const FIND_AFTER: i64 = 300000000
+pub const PAGE_AHEAD_ROWS: u64 = 40
+
+/// How long a CLI that lists no models goes before the model list asks again.
+pub const MODELS_AGAIN: i64 = 30000000000
 
 /// How long a note stays at the foot, and how long a second Ctrl+C leaves.
 pub const NOTE_NS: i64 = 2000000000
@@ -43,7 +77,300 @@ pub fn TermClient.say(mut c: TermClient, text: str, now: i64) {
 pub fn TermClient.pane(c: TermClient, now: i64) -> TermPane {
     let ch = c.s.shown()
     let bot = if ch.parent.is_empty() { "" } else if c.s.index(ch.parent) is .Some(p) { c.s.chats[p].bot.clone() } else { "" }
-    TermPane { draft: c.draft.text.clone(), caret: c.draft.sel.caret, up: c.up, link: c.link.clone(), note: if now < c.note_until { c.note.clone() } else { "" }, unsent: c.s.unsent(c.s.open), since: c.since, now, held: c.s.held, bot }
+    let rows = c.rows(now)
+    let head = match c.list { TermList.Chats => "Chats", TermList.Models => "Models", TermList.Help => "Keys and commands", TermList.Off => "" }
+    TermPane { draft: c.draft.text.clone(), caret: c.draft.sel.caret, up: c.up, link: c.link.clone(), note: if now < c.note_until { c.note.clone() } else { "" }, unsent: c.s.unsent(c.s.open), since: c.since, now, held: c.s.held, bot, sel: c.fit_sel(rows), rows, head, filter: c.filter.clone(), confirm: c.confirm.clone(), others: c.others() }
+}
+
+/// What the other chats wait on, as the foot says it: how many need the person, how many work.
+pub fn TermClient.others(c: TermClient) -> str {
+    let need = c.s.chats.count(|k| k.id != c.s.open && k.parent.is_empty() && term_needs_you(c.s.chats, k))
+    let busy = c.s.chats.count(|k| k.id != c.s.open && k.parent.is_empty() && k.busy)
+    let parts: Vec<str> = []
+    if need > 0 { parts.push("$need ${if need == 1 { "needs" } else { "need" }} you") }
+    if busy > 0 { parts.push("$busy working") }
+    std.text.join(parts, " · ")
+}
+
+/// The folder a new chat starts in: the shown chat's, else the client's.
+pub fn TermClient.here(c: TermClient) -> str { let cwd = c.s.shown().cwd; if cwd.is_empty() { c.folder.clone() } else { cwd } }
+
+/// The rows of the list shown: the one opened, else the / list while the draft names a command.
+pub fn TermClient.rows(c: TermClient, now: i64) -> Vec<TermRow> {
+    match c.list {
+        TermList.Chats => term_chat_rows(c.s.chats, c.here(), c.filter, c.s.hits_for, c.s.hits, now),
+        TermList.Models => term_model_rows(c.s.models, c.s.listing, c.s.shown(), c.filter),
+        TermList.Help => term_help_rows(),
+        TermList.Off => if c.draft.text == c.hush { [] } else { term_slash_rows(c.draft.text) },
+    }
+}
+
+/// The row picked among `rows`: the one moved to, kept on a row Enter takes.
+pub fn TermClient.fit_sel(c: TermClient, rows: Vec<TermRow>) -> u64 {
+    if rows.is_empty() { return 0 }
+    let at = std.num.min(c.sel, rows.len() - 1)
+    for k in at..rows.len() { if rows[k].takes() { return k } }
+    let k = at
+    while k > 0 {
+        k -= 1
+        if rows[k].takes() { return k }
+    }
+    at
+}
+
+/// Moves the pick `by` rows that Enter takes, up when negative, stopping at either end.
+priv fn TermClient.move_sel(mut c: TermClient, rows: Vec<TermRow>, by: i64) {
+    let at = c.fit_sel(rows)
+    let steps = if by < 0 { 0 - by } else { by }
+    for _ in 0..steps.to_u64() {
+        let k = at
+        let found = false
+        if by < 0 {
+            while k > 0 && !found {
+                k -= 1
+                if rows[k].takes() { found = true }
+            }
+        } else {
+            while k + 1 < rows.len() && !found {
+                k += 1
+                if rows[k].takes() { found = true }
+            }
+        }
+        if !found { break }
+        at = k
+    }
+    c.sel = at
+}
+
+/// Opens list `l` from its first row, unfiltered.
+pub fn TermClient.open_list(mut c: TermClient, l: TermList, now: i64) {
+    c.list = l
+    c.sel = 0
+    c.filter = ""
+    if l != TermList.Models { return }
+    // From the model the chat runs on.
+    if c.rows(now).find_index(|r| r.kind == TermRowKind.Model && r.mark == "✓") is .Some(k) { c.sel = k }
+    // A CLI that lists no models here is asked again, now and then.
+    if c.s.listing.any(|st| st != AgentState.Listed) && (c.asked_models == 0 || now - c.asked_models >= MODELS_AGAIN) {
+        c.asked_models = now
+        c.s.outbox.push("models\t${c.s.open}\n")
+    }
+}
+
+/// Shuts the list shown; the / list stays shut while the draft is as it is.
+pub fn TermClient.shut(mut c: TermClient) {
+    if c.list == TermList.Off { c.hush = c.draft.text.clone() }
+    c.list = TermList.Off
+    c.filter = ""
+    c.sel = 0
+}
+
+/// Keeps the draft of the chat shown, to give back when it is shown again.
+pub fn TermClient.keep_draft(mut c: TermClient) {
+    let open = c.s.open.clone()
+    c.drafts.retain(|d| d.0 != open)
+    if !open.is_empty() && !c.draft.text.trim().is_empty() { c.drafts.push((open, c.draft.text.clone())) }
+}
+
+/// Shows the draft kept for the chat shown, if any, from where it ended.
+priv fn TermClient.take_draft(mut c: TermClient) {
+    let open = c.s.open.clone()
+    let kept = c.drafts.find(|d| d.0 == open)
+    c.draft.set(if kept is .Some(d) { d.1.clone() } else { "" })
+    c.drafts.retain(|d| d.0 != open)
+    c.up = 0
+    c.lines = 0
+    c.since = 0
+    c.recall = 0
+    c.to_top = false
+}
+
+/// Shows chat `id`, its own draft with it.
+pub fn TermClient.switch_to(mut c: TermClient, id: str) {
+    if id == c.s.open { return }
+    c.keep_draft()
+    c.s.show(id)
+    c.take_draft()
+}
+
+/// A new chat in `folder` on `pick` (the default model when "").
+pub fn TermClient.new_chat(mut c: TermClient, folder: str, pick: str, now: i64) {
+    c.keep_draft()
+    c.s.start("${now}-1", folder, if pick.is_empty() { new_pick(c.s.chats, c.s.models, c.s.listing) } else { pick })
+    c.take_draft()
+}
+
+/// The shown chat on model `series`: a chat not begun takes it at once and a started one from its
+/// next message; another CLI's model starts a new chat in the same folder with the draft (nothing of
+/// the chat is sent along), or, for an idle agent, asks first, then starts it fresh on that CLI.
+pub fn TermClient.choose(mut c: TermClient, series: str, now: i64) {
+    let ch = c.s.shown()
+    let name = model_label(series)
+    if (ch.unstarted() && !ch.has_asked()) || agent_of(series) == ch.agent() {
+        c.s.pick(series)
+        return c.say("On $name", now)
+    }
+    if !ch.bot.is_empty() {
+        if ch.busy { return c.say("${clean_line(ch.title())} is working: stop its turn first", now) }
+        c.confirm = "Start ${clean_line(ch.title())} fresh on $name? Its transcript, notes and subagents stay. y or n"
+        c.confirm_pick = series.clone()
+        return
+    }
+    // The message a failed turn was given goes along when nothing else is written.
+    let text = c.draft.text.clone()
+    let sent = ch.items.filter(|it| it.kind == Kind.User)
+    if text.trim().is_empty() && ch.end_mark() == "error" && !sent.is_empty() { text = sent[sent.len() - 1].text.clone() }
+    c.draft.set("")
+    c.new_chat(ch.cwd, series, now)
+    c.draft.set(text)
+    c.say("A new chat on $name", now)
+}
+
+/// The command typed in `t` (`/rename A title`): its name and its words, when it is one of the
+/// / list's.
+pub fn command_of(t: str) -> Option<(str, str)> {
+    if !t.starts_with("/") || t.contains("\n") { return .None }
+    let rest = t[1..t.len()].clone()
+    let parts = std.text.splitn(rest, " ", 2)
+    if parts.is_empty() || !term_command(parts[0]) { return .None }
+    .Some((parts[0].clone(), if parts.len() > 1 { parts[1].trim() } else { "" }))
+}
+
+/// Runs command `name` with `words`: each does what the window does too.
+pub fn TermClient.run(mut c: TermClient, name: str, words: str, now: i64) {
+    let ch = c.s.shown()
+    let begun = !(ch.unstarted() && !ch.has_asked())
+    c.draft.set("")
+    c.recall = 0
+    if name == "chats" { c.open_list(TermList.Chats, now) }
+    else if name == "new" { if words.is_empty() { c.new_chat(c.here(), "", now) } else { c.check_folder = words.clone() } }
+    else if name == "model" { c.open_list(TermList.Models, now) }
+    else if name == "rename" {
+        if words.is_empty() { c.draft.set("/rename ") }
+        else if !begun { c.say("A new chat is named by its first message", now) }
+        else {
+            c.s.outbox.push("${records("rename\t${ch.id}", [words.clone()])}\n")
+            c.say("Renamed", now)
+        }
+    }
+    else if name == "archive" {
+        if !begun { c.say("A new chat has nothing to archive", now) }
+        else if ch.archived {
+            c.s.outbox.push("unarchive\t${ch.id}\n")
+            c.say("Back from the archive", now)
+        } else {
+            c.s.outbox.push("archive\t${ch.id}\n")
+            c.say("Archived: /archive brings it back", now)
+        }
+    }
+    else if name == "stop" { if ch.busy { c.act(TermAct.Interrupt, now) } else { c.say("Nothing is running", now) } }
+    else if name == "help" { c.open_list(TermList.Help, now) }
+    else if name == "quit" { c.quit = true }
+}
+
+/// Takes row `r` of the list shown.
+priv fn TermClient.take(mut c: TermClient, r: TermRow, now: i64) {
+    match r.kind {
+        TermRowKind.Chat => {
+            c.shut()
+            c.switch_to(r.key)
+        }
+        TermRowKind.New => {
+            c.shut()
+            c.new_chat(r.key, "", now)
+        }
+        TermRowKind.Model => {
+            c.shut()
+            c.choose(r.key, now)
+        }
+        TermRowKind.Retry => {
+            c.s.outbox.push("models\t${c.s.open}\tretry\n")
+            c.say("Asking again", now)
+        }
+        TermRowKind.Command => {
+            c.list = TermList.Off
+            c.filter = ""
+            c.sel = 0
+            // A command that takes words waits for them.
+            if r.key == "rename" { c.draft.set("/rename ") } else { c.run(r.key, "", now) }
+        }
+        _ => {}
+    }
+}
+
+/// What a key does while a list is shown (`rows`); false for a key the draft takes instead (the
+/// / list's typing).
+priv fn TermClient.list_act(mut c: TermClient, a: TermAct, rows: Vec<TermRow>, now: i64) -> bool {
+    let slash = c.list == TermList.Off
+    match a {
+        TermAct.Up => c.move_sel(rows, -1),
+        TermAct.Down => c.move_sel(rows, 1),
+        TermAct.PageUp => c.move_sel(rows, 0 - c.page.to_i64()),
+        TermAct.PageDown => c.move_sel(rows, c.page.to_i64()),
+        TermAct.Send => {
+            if slash && command_of(c.draft.text) is .Some(_) && c.draft.text.contains(" ") { return false }
+            let k = c.fit_sel(rows)
+            if k < rows.len() && rows[k].takes() { c.take(rows[k], now) }
+        }
+        TermAct.Escape => c.shut(),
+        TermAct.Interrupt => c.shut(),
+        TermAct.Chats => if c.list == TermList.Chats { c.shut() } else { c.open_list(TermList.Chats, now) },
+        TermAct.Complete => if slash {
+            let k = c.fit_sel(rows)
+            if k < rows.len() { c.draft.set("/${rows[k].key}${if rows[k].text.contains(" ") { " " } else { "" }}") }
+        },
+        TermAct.Type { text } => {
+            if slash { return false }
+            c.filter.push(text)
+            c.typed_at = now
+            c.sel = 0
+        }
+        TermAct.Back => {
+            if slash { return false }
+            if !c.filter.is_empty() { c.filter = c.filter[0..c.filter.floor_char_boundary(c.filter.len() - 1)].clone() }
+            c.typed_at = now
+            c.sel = 0
+        }
+        TermAct.KillStart => if slash { return false } else { c.filter = "" },
+        TermAct.KillWord => if slash { return false } else { c.filter = "" },
+        TermAct.Leave => if slash { return false } else { c.shut() },
+        TermAct.Redraw => return false,
+        _ => if slash { return false },
+    }
+    true
+}
+
+/// The most drafts kept between runs.
+pub const TUI_DRAFTS_KEPT: u64 = 64
+
+/// Drafts as `~/.final/tui-drafts` keeps them: a chat and its text (JSON) a line, the newest
+/// `TUI_DRAFTS_KEPT`.
+pub fn tui_drafts_text(drafts: Vec<(str, str)>) -> str {
+    let from = if drafts.len() > TUI_DRAFTS_KEPT { drafts.len() - TUI_DRAFTS_KEPT } else { 0 }
+    let out = ""
+    for k in from..drafts.len() { out.push("${drafts[k].0}\t${std.json.encode(drafts[k].1)}\n") }
+    out
+}
+
+/// The drafts `tui_drafts_text` wrote.
+pub fn tui_read_drafts(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in text.lines() {
+        let f = fields(line, 2)
+        if f.len() < 2 || f[0].is_empty() { continue }
+        let parts = decode_all(f[1])
+        if !parts.is_empty() && !parts[0].trim().is_empty() { out.push((f[0].clone(), parts[0].clone())) }
+    }
+    out
+}
+
+/// The texts sent in the chat shown, oldest first: its messages, then those not echoed yet.
+priv fn TermClient.sent(c: TermClient) -> Vec<str> {
+    let ch = c.s.shown()
+    let out = [it.text.clone() for it in ch.items if it.kind == Kind.User]
+    for q in ch.queue { out.push(q.text.clone()) }
+    for t in c.s.unsent(c.s.open) { out.push(t.clone()) }
+    out
 }
 
 /// Once the rows are whole, the chat it opens (`--chat`'s, a new one, or the folder's last);
@@ -57,8 +384,18 @@ pub fn TermClient.tick(mut c: TermClient, now: i64, focused: bool) {
             c.quit = true
             return
         }
-        if id.is_empty() { c.s.start("${now}-1", c.folder, new_pick(c.s.chats, c.s.models, c.s.listing)) } else { c.s.show(id) }
+        if id.is_empty() { c.new_chat(c.folder, "", now) } else { c.switch_to(id) }
+        if c.listing { c.open_list(TermList.Chats, now) }
     }
+    // What the chat list's filter finds in transcripts not held here, once typing rests.
+    let find = c.filter.trim()
+    if c.list == TermList.Chats && !find.is_empty() && find != c.asked_find && now - c.typed_at >= FIND_AFTER {
+        c.asked_find = find.clone()
+        c.s.outbox.push("${record("find", find)}\n")
+    }
+    // The turns before those held, as a reader nears them (or all, for the top).
+    if c.to_top { c.s.page_up(true) } else if c.up + c.view + PAGE_AHEAD_ROWS >= c.lines && (c.up > 0 || c.lines < c.view) { c.s.page_up(false) }
+    if c.to_top && c.s.paging.is_empty() && c.s.index(c.s.open) is .Some(i) && c.s.chats[i].earlier == 0 && !c.s.prepended { c.to_top = false }
     let ch = c.s.shown()
     if ch.busy { if c.since == 0 { c.since = now } } else { c.since = 0 }
     let key = "${ch.id}:${ch.meter.turns}:${ch.count()}"
@@ -108,6 +445,17 @@ priv fn TermClient.caret_to(mut c: TermClient, at: u64) { c.draft.sel = ui.doc.S
 
 /// Applies what a key does at `now`.
 pub fn TermClient.act(mut c: TermClient, a: TermAct, now: i64) {
+    if !c.confirm.is_empty() {
+        if a == (TermAct.Type { text: "y" }) || a == (TermAct.Type { text: "Y" }) {
+            c.s.pick(c.confirm_pick)
+            c.say("Starting fresh on ${model_label(c.confirm_pick)}", now)
+        }
+        c.confirm = ""
+        c.confirm_pick = ""
+        return
+    }
+    let rows = c.rows(now)
+    if (c.list != TermList.Off || !rows.is_empty()) && c.list_act(a, rows, now) { return }
     let t = c.draft.text.clone()
     let at = c.draft.sel.caret
     let busy = c.s.shown().busy
@@ -126,9 +474,9 @@ pub fn TermClient.act(mut c: TermClient, a: TermAct, now: i64) {
             }
             let text = t.trim()
             if text.is_empty() { return }
+            if command_of(text) is .Some((name, words)) { return c.run(name, words, now) }
             if !c.s.held { return c.say("The chat is still opening", now) }
             c.s.send(t.trim_end())
-            c.sent.push(t.trim_end())
             c.draft.set("")
             c.recall = 0
             c.up = 0
@@ -143,7 +491,6 @@ pub fn TermClient.act(mut c: TermClient, a: TermAct, now: i64) {
         TermAct.LineEnd => c.caret_to(line_end(t, at)),
         TermAct.KillWord => if at > 0 { c.draft.replace(word_start(t, at), at, "") },
         TermAct.KillStart => c.draft.replace(line_start(t, at), at, ""),
-        TermAct.KillEnd => c.draft.replace(at, line_end(t, at), ""),
         // In a draft of several lines Up and Down move between them; else they scroll, as the
         // wheel does (the terminal sends it as arrows on the alternate screen).
         TermAct.Up => if t.contains("\n") && line_start(t, at) > 0 {
@@ -156,7 +503,10 @@ pub fn TermClient.act(mut c: TermClient, a: TermAct, now: i64) {
         } else { c.up = if c.up > 2 { c.up - 2 } else { 0 } },
         TermAct.PageUp => c.up += c.page,
         TermAct.PageDown => c.up = if c.up > c.page { c.up - c.page } else { 0 },
-        TermAct.Top => c.up = c.lines,
+        TermAct.Top => {
+            c.up = c.lines
+            c.to_top = true
+        }
         TermAct.Bottom => c.up = 0,
         TermAct.Interrupt => {
             if busy {
@@ -173,20 +523,36 @@ pub fn TermClient.act(mut c: TermClient, a: TermAct, now: i64) {
         }
         TermAct.Leave => if t.is_empty() { c.quit = true } else if at < t.len() { c.draft.replace(at, next_char(t, at), "") },
         TermAct.Escape => c.note_until = 0,
-        TermAct.Older => if c.recall < c.sent.len() {
-            c.recall += 1
-            c.draft.set(c.sent[c.sent.len() - c.recall])
-        },
+        TermAct.Older => {
+            let sent = c.sent()
+            if c.recall < sent.len() {
+                c.recall += 1
+                c.draft.set(sent[sent.len() - c.recall])
+            }
+        }
         TermAct.Newer => if c.recall > 0 {
+            let sent = c.sent()
             c.recall -= 1
-            c.draft.set(if c.recall == 0 { "" } else { c.sent[c.sent.len() - c.recall] })
+            c.draft.set(if c.recall == 0 || c.recall > sent.len() { "" } else { sent[sent.len() - c.recall] })
         },
         TermAct.Redraw => {}
+        TermAct.Chats => c.open_list(TermList.Chats, now),
+        TermAct.Complete => {}
     }
 }
 
 /// Keeps the rows shown where they were as the transcript grows above a reader scrolled up.
 pub fn TermClient.follow(mut c: TermClient, lines: u64) {
+    // Turns put before those held add rows above: what is shown stays where it was.
+    if c.s.prepended {
+        c.s.prepended = false
+        if c.to_top {
+            c.up = lines
+            c.to_top = false
+        }
+        c.lines = lines
+        return
+    }
     if c.up > 0 && lines > c.lines { c.up += lines - c.lines }
     c.lines = lines
 }

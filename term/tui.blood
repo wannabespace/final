@@ -6,14 +6,14 @@ namespace final
 // sends.
 
 /// How `final tui` is called.
-pub const TUI_USAGE: str = "usage: final tui [<folder>] [--chat <chat> | --new]\n\nFinal in this terminal: the chats of this machine's server, the same ones the window and\nthe phone show, live in all of them. It opens the chat of <folder> (else the current\ndirectory) last active, or chat <chat> (an id as final window list prints), or a new chat\n(--new). Enter sends, Alt+Enter or Ctrl+J or a backslash before Enter makes a newline,\nCtrl+C stops a turn (twice when idle leaves), Ctrl+D leaves, Up and Down, Page Up and\nDown, Home and End scroll, Ctrl+P and Ctrl+N recall what was sent. On another machine:\nssh -t <machine> final tui. With stdin a pipe it sends that as a message to the chat and\nprints the reply, as final chat does. If a terminal is left in a strange state (after a\nkill -9), reset puts it right.\n"
+pub const TUI_USAGE: str = "usage: final tui [<folder>] [--chat <chat> | --new | --list]\n\nFinal in this terminal: the chats of this machine's server, the same ones the window and\nthe phone show, live in all of them. It opens the chat of <folder> (else the current\ndirectory) last active, or chat <chat> (an id as final window list prints), or a new chat\n(--new), or the chat list (--list). Enter sends, Alt+Enter or Ctrl+J or a backslash before\nEnter makes a newline, Ctrl+C stops a turn (twice when idle leaves), Ctrl+D leaves, Ctrl+K\nlists the chats (those that need you first), / lists the commands (/new [<folder>], /model,\n/rename, /archive, /help), Up and Down, Page Up and Down, Home and End scroll, Ctrl+P and\nCtrl+N recall what was sent. On another machine: ssh -t <machine> final tui (on Linux, bare\nfinal in a terminal is final tui). With stdin a pipe it sends that as a message to the chat\nand prints the reply, as final chat does. If a terminal is left in a strange state (after a\nkill -9), reset puts it right.\n"
 
 /// Why `final tui` does nothing in a chat's shell.
 pub const TUI_REFUSED: str = "final: tui is the person's window; it does not run in a chat of Final"
 
 /// What `final tui` was asked: the folder ("" the current directory), the chat, a new one.
 @derive(Eq, Show)
-priv struct TuiCall { dir: str = "", chat: str = "", fresh: bool = false, bad: bool = false, help: bool = false }
+priv struct TuiCall { dir: str = "", chat: str = "", fresh: bool = false, list: bool = false, bad: bool = false, help: bool = false }
 
 pub fn tui_call(args: Vec<str>) -> TuiCall {
     let c = TuiCall {}
@@ -26,11 +26,12 @@ pub fn tui_call(args: Vec<str>) -> TuiCall {
             i += 1
         }
         else if a == "--new" { c.fresh = true }
+        else if a == "--list" { c.list = true }
         else if a.starts_with("-") || !c.dir.is_empty() { c.bad = true }
         else { c.dir = a.clone() }
         i += 1
     }
-    if c.fresh && !c.chat.is_empty() { c.bad = true }
+    if (c.fresh && !c.chat.is_empty()) || (c.list && (c.fresh || !c.chat.is_empty())) { c.bad = true }
     c
 }
 
@@ -90,6 +91,49 @@ priv fn tui_piped(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Li
         args.push(id.clone())
     }
     chat_main(args)
+}
+
+/// Whether bare `final` (or `final <folder>`) is the terminal client: on a machine with no
+/// window (the Linux server's executable), in a terminal on both ends, outside a chat's shell.
+priv fn bare_tui(args: Vec<str>, in_chat: bool, stdin_tty: bool, stdout_tty: bool, term: str, folder: bool) -> bool {
+    if in_chat || !stdin_tty || !stdout_tty || term.is_empty() || term == "dumb" { return false }
+    args.is_empty() || (args.len() == 1 && !args[0].starts_with("-") && folder)
+}
+
+/// Where the drafts of the chats left unsent are kept between runs.
+pub fn tui_drafts_path(home: str) -> str { "$home/.final/tui-drafts" }
+
+/// The folders `words` (a path typed after /new, from `base`, `~/` the home folder) could go on
+/// to: what Tab makes of it, the folders' common start, or the one folder with a slash.
+pub fn tui_complete_folder(words: str, base: str, home: str) -> str needs { std.sys.Host } {
+    let typed = if words == "~" { "~/" } else { words.clone() }
+    let cut: Option<u64> = try { .Some(typed.rfind("/")?) } catch { std.NotFound { .. } => .None }
+    let (dir_part, prefix) = if cut is .Some(k) { (typed[0..k + 1].clone(), typed[k + 1..typed.len()].clone()) } else { ("", typed.clone()) }
+    let dir = if dir_part.starts_with("~/") { "$home/${dir_part[2..dir_part.len()]}" } else if dir_part.starts_with("/") { dir_part.clone() } else { std.path.join(base, dir_part) }
+    let names: Vec<str> = []
+    let listed = try { std.sys.Fs.list(if dir.is_empty() { "." } else { dir })? } catch { std.sys.IoError { .. } => [] }
+    for e in listed {
+        if e.kind != std.sys.FileKind.Dir || !e.name.starts_with(prefix) { continue }
+        if e.name.starts_with(".") && !prefix.starts_with(".") { continue }
+        names.push(e.name.clone())
+    }
+    if names.is_empty() { return words.clone() }
+    if names.len() == 1 { return "$dir_part${names[0]}/" }
+    let common = names[0].clone()
+    for n in names {
+        let k: u64 = 0
+        while k < common.len() && k < n.len() && common.byte(k) == n.byte(k) { k += 1 }
+        common = common[0..common.floor_char_boundary(k)].clone()
+    }
+    "$dir_part$common"
+}
+
+/// The folder `words` names from `base` (`~/` the home folder), normalized.
+pub fn tui_folder_of(words: str, base: str, home: str) -> str {
+    let w = words.trim()
+    if w == "~" { return home.clone() }
+    if w.starts_with("~/") { return std.path.normalize("$home/${w[2..w.len()]}") }
+    std.path.normalize(std.path.join(base, w))
 }
 
 /// One try at this machine's server, starting it once when none answers: the socket, not
@@ -154,7 +198,11 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
     let wake = terminal.WakeChannel.open()
     let ws = h.size()
     let u = terminal.Screen.new(tui_look(), ws.ws_col, ws.ws_row)
-    let c = TermClient { folder: dir.clone(), want: call.chat.clone(), fresh: call.fresh }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let c = TermClient { folder: dir.clone(), want: call.chat.clone(), fresh: call.fresh, listing: call.list }
+    // None kept (no file, or one not text) is no draft.
+    let kept: Vec<(str, str)> = try { tui_read_drafts(std.sys.Fs.read_text(tui_drafts_path(home))?) } catch { std.sys.IoError { .. } => [], std.Malformed { .. } => [] }
+    c.drafts = kept
     let fd: i32 = -1
     let started = false
     let joined = false
@@ -205,6 +253,7 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
         if c.quit { break }
         let rows = u.rows.to_u64()
         c.page = if rows > 8 { rows - 8 } else { 1 }
+        c.view = if rows > 5 { rows - 5 } else { 1 }
         let ch = c.s.shown()
         let f = screen(ch, c.pane(now), u.cols.to_u64(), rows)
         c.follow(term_transcript(ch, c.pane(now), if u.cols > 2 { u.cols.to_u64() - 2 } else { 1 }).len())
@@ -248,7 +297,21 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
                 } }
                 for a in pasted(acts) {
                     if a == TermAct.Redraw { u.dirty = true }
+                    // Tab after /new completes a folder's name, as a shell's does.
+                    if a == TermAct.Complete && c.draft.text.starts_with("/new ") {
+                        let typed = c.draft.text[5..c.draft.text.len()].clone()
+                        let done = tui_complete_folder(typed, c.here(), home)
+                        c.draft.set("/new $done")
+                        continue
+                    }
                     c.act(a, std.time.wall_ns())
+                    // A folder /new names is this machine's, or said not to be.
+                    if !c.check_folder.is_empty() {
+                        let path = tui_folder_of(c.check_folder, c.here(), home)
+                        c.check_folder = ""
+                        let there = try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+                        if there { c.new_chat(path, "", std.time.wall_ns()) } else { c.say("There is no folder $path", std.time.wall_ns()) }
+                    }
                 }
             }
         }
@@ -260,6 +323,9 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
         let _ = flush(fd, mut out)
         close_fd(fd)
     }
+    // The drafts left unsent, for the next run.
+    c.keep_draft()
+    let _ = try { std.sys.write_text(tui_drafts_path(home), tui_drafts_text(c.drafts))?; true } catch { std.sys.IoError { .. } => false }
     if !c.fatal.is_empty() { return failed(c.fatal) }
     let ch = c.s.shown()
     if ch.has_asked() || !ch.unstarted() { say("chat ${ch.id} · final tui --chat ${ch.id}\n") }

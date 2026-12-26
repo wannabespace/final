@@ -203,6 +203,15 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.started! < c.active!)
 }
 
+@Test func forkOrigin() {
+    var f = Chat(id: "f1", cwd: "/w")
+    f.apply(record: records("origin", ["c1", "Fix the login", "transcript"]))
+    f.apply(record: record("user", "Continue from our previous chat"))
+    #expect(f.origin == "c1" && f.originTitle == "Fix the login" && f.originKind == "transcript" && f.title == "Fork of Fix the login")
+    f.apply(record: record("name", "Login, again"))
+    #expect(f.title == "Login, again")
+}
+
 @Test func botRecords() {
     var b = Chat(id: "b", cwd: "/w")
     b.apply(record: records("bot", ["Pip", "42"]))

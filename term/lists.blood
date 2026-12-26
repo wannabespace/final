@@ -1,0 +1,190 @@
+namespace final
+
+// The terminal client's lists over the transcript, as data: the chats (those that need the
+// person first), each CLI's models, and the / commands. The screen draws their rows; Enter takes one.
+
+/// What a list's row is: a chat, the row that starts a new chat, a CLI's head, a model, a line
+/// saying something (why a CLI lists none, a key), a CLI's Retry, or a command.
+@derive(Copy, Eq, Show)
+pub enum TermRowKind { Chat, New, Head, Model, Note, Retry, Command }
+
+/// A list's row: its kind, what Enter takes (a chat's id, a folder, a model, a CLI's place in
+/// `AGENTS`, a command), its words, the mark before them and its look, and what follows them on
+/// the right: where it is from and what it runs on, cut first when narrow, and when.
+@derive(Eq, Show)
+pub struct TermRow {
+    kind: TermRowKind,
+    key: str = "",
+    text: str = "",
+    mark: str = " ",
+    ink: TermInk = TermInk.Plain,
+    place: str = "",
+    model: str = "",
+    when: str = "",
+}
+
+/// Whether Enter takes the row (a head or a line only says something).
+pub fn TermRow.takes(r: TermRow) -> bool { r.kind != TermRowKind.Head && r.kind != TermRowKind.Note }
+
+/// How long ago `at` was (wall ns), as a chat's row says it: now, 5m, 3h, 2d, 3w, 4mo, 2y (the
+/// window's `ago`).
+pub fn term_ago(at: i64, now: i64) -> str {
+    let s = if now > at { (now - at) / 1000000000 } else { 0 }
+    if s < 60 { return "now" }
+    if s < 3600 { return "${s / 60}m" }
+    if s < 86400 { return "${s / 3600}h" }
+    let d = s / 86400
+    if d < 7 { return "${d}d" }
+    if d < 30 { return "${d / 7}w" }
+    if d < 365 { return "${d / 30}mo" }
+    "${d / 365}y"
+}
+
+/// Whether chat `c` waits on the person (`App.needs_you`'s rule): its last reply asks something,
+/// or it is an agent that ended unseen; not while it or a subagent of it works.
+pub fn term_needs_you(chats: Vec<Chat>, c: Chat) -> bool {
+    if c.busy || chats.any(|k| k.parent == c.id && k.busy) { return false }
+    !c.question().is_empty() || (c.unread && !c.bot.is_empty())
+}
+
+/// Where chat `c` falls in the list: Needs you, working, ended unseen, the rest.
+priv fn term_rank(chats: Vec<Chat>, c: Chat) -> u64 {
+    if term_needs_you(chats, c) { 0 } else if c.busy { 1 } else if c.unread { 2 } else { 3 }
+}
+
+/// Whether chat `c` is what the filter `find` asks for: its title, what its transcript says
+/// when it is held whole, or what the server found for it (`hits`, found for `hits_for`).
+pub fn term_finds(c: Chat, find: str, hits_for: str, hits: Vec<str>) -> bool {
+    let part = find.trim()
+    if part.is_empty() || contains_folded(c.title(), part) { return true }
+    if c.whole && c.earlier == 0 && c.says(part) { return true }
+    hits_for.trim() == part && hits.contains(c.id)
+}
+
+/// The chat list: with no filter a row that starts a chat in `folder`, then this machine's chats
+/// the filter finds: those that need the person, those working, those ended unseen, then the
+/// rest, agents first in each and the latest first. A subagent is its agent's and not listed, an
+/// archived chat only when a filter finds it, and a chat never begun not at all. Each says where
+/// it works once they work in more than one folder, its model and how long ago it was active.
+pub fn term_chat_rows(chats: Vec<Chat>, folder: str, find: str, hits_for: str, hits: Vec<str>, now: i64) -> Vec<TermRow> {
+    let picked: Vec<u64> = []
+    for i in 0..chats.len() {
+        let c = chats[i]
+        if !c.parent.is_empty() || (c.unstarted() && !c.has_asked()) { continue }
+        if c.archived && find.trim().is_empty() { continue }
+        if term_finds(c, find, hits_for, hits) { picked.push(i) }
+    }
+    picked.sort_by_key(|i| 0 - chats[i].active)
+    let ranked: Vec<u64> = []
+    for rank in 0..4u64 {
+        for agents in [true, false] {
+            for i in picked { if term_rank(chats, chats[i]) == rank && chats[i].bot.is_empty() != agents { ranked.push(i) } }
+        }
+    }
+    let places: Vec<str> = []
+    for i in ranked { if !places.contains(chats[i].cwd) { places.push(chats[i].cwd.clone()) } }
+    let out: Vec<TermRow> = []
+    if find.trim().is_empty() { out.push(TermRow { kind: .New, key: folder.clone(), text: "New chat in ${base_name(folder)}", mark: "+", ink: TermInk.Accent }) }
+    for i in ranked {
+        let c = chats[i]
+        let rank = term_rank(chats, c)
+        let failed = kid_state(c) == "failed"
+        let (mark, ink) = if rank == 0 { ("●", TermInk.Accent) } else if rank == 1 { ("◐", TermInk.Warn) } else if rank == 2 { ("•", if failed { TermInk.Bad } else { TermInk.Good }) } else if failed { ("×", TermInk.Bad) } else { (" ", TermInk.Plain) }
+        let place = if places.len() > 1 { if c.branch().is_empty() { base_name(c.cwd) } else { c.branch() } } else { "" }
+        let lead = if c.bot.is_empty() { "" } else { "agent · " }
+        let model = model_label(if c.pick.is_empty() { c.model.clone() } else { c.pick.clone() })
+        out.push(TermRow { kind: .Chat, key: c.id.clone(), text: clean_line(c.title()), mark, ink, place: clean_line(place), model: "$lead$model", when: if c.archived { "archived" } else { term_ago(if c.active > 0 { c.active } else { now }, now) } })
+    }
+    out
+}
+
+/// What a CLI's section says when it lists no models here, and whether Retry asks again.
+pub fn term_why_none(st: AgentState, a: Agent) -> (str, bool) {
+    match st {
+        AgentState.Missing => ("Not installed on this machine", false),
+        AgentState.SignedOut => ("Signed out on this machine: ${a.login()} signs in", false),
+        AgentState.Failed => ("Stopped before it listed its models", true),
+        AgentState.Silent => ("Gave no models in 30 seconds", true),
+        AgentState.Listed => ("", false),
+        _ => ("Asking for its models…", false),
+    }
+}
+
+/// The model list for chat `ch`: a section each CLI in `AGENTS`' order, its models the filter
+/// `find` finds (the one the chat runs on marked), or why it lists none and Retry. A started
+/// chat's other CLIs start a new chat; an agent's start it fresh on that CLI.
+pub fn term_model_rows(models: Vec<Model>, listing: Vec<AgentState>, ch: Chat, find: str) -> Vec<TermRow> {
+    let out: Vec<TermRow> = []
+    let current = if ch.pick.is_empty() { ch.model.clone() } else { ch.pick.clone() }
+    let started = !(ch.unstarted() && !ch.has_asked())
+    for k in 0..AGENTS.len() {
+        let a = AGENTS[k]
+        let st = listing.get_cloned(k) ?? AgentState.Listed
+        let mine = models.filter(|m| agent_of(m.series) == a && (find.trim().is_empty() || contains_folded(m.name, find.trim()) || contains_folded(m.series, find.trim())))
+        if mine.is_empty() && (st == AgentState.Listed || !find.trim().is_empty()) { continue }
+        let other = started && a != ch.agent()
+        let aside = if !other { "" } else if ch.bot.is_empty() { "a new chat" } else { "starts ${clean_line(ch.title())} fresh" }
+        out.push(TermRow { kind: .Head, text: a.title(), ink: TermInk.Bold, when: aside })
+        if mine.is_empty() {
+            let (said, again) = term_why_none(st, a)
+            out.push(TermRow { kind: .Note, text: said, ink: TermInk.Dim })
+            if again { out.push(TermRow { kind: .Retry, key: "$k", text: "Retry", mark: "↻", ink: TermInk.Accent }) }
+            continue
+        }
+        for m in mine {
+            let on = split_level(current).0 == m.series || (!current.is_empty() && (model_label(current) == model_label(m.series) || model_label(current) == m.name))
+            out.push(TermRow { kind: .Model, key: m.series.clone(), text: clean_line(m.name), mark: if on { "✓" } else { " " }, ink: if on { TermInk.Good } else { TermInk.Plain }, when: if m.older { "older" } else { "" } })
+        }
+    }
+    out
+}
+
+/// A command of the / list: its name, the words it takes, and what it does.
+priv struct TermCommand { name: str, words: str, about: str }
+
+/// The / list's commands: each is something the window does too, none an agent's.
+priv fn term_commands() -> Vec<TermCommand> {
+    [
+        TermCommand { name: "chats", words: "", about: "The chat list (Ctrl+K)" },
+        TermCommand { name: "new", words: "[<folder>]", about: "A new chat here, or in a folder" },
+        TermCommand { name: "model", words: "", about: "The model list" },
+        TermCommand { name: "rename", words: "<title>", about: "Renames this chat" },
+        TermCommand { name: "archive", words: "", about: "Archives this chat, or brings it back" },
+        TermCommand { name: "stop", words: "", about: "Stops the turn (Ctrl+C)" },
+        TermCommand { name: "help", words: "", about: "The keys" },
+        TermCommand { name: "quit", words: "", about: "Leaves (Ctrl+D)" },
+    ]
+}
+
+/// Whether `name` is a command of the / list.
+pub fn term_command(name: str) -> bool { term_commands().any(|c| c.name == name) }
+
+/// The / list for `draft` (the command typed so far, before any words): the commands it starts.
+pub fn term_slash_rows(draft: str) -> Vec<TermRow> {
+    if !draft.starts_with("/") || draft.contains(" ") || draft.contains("\n") { return [] }
+    let typed = draft[1..draft.len()]
+    let out: Vec<TermRow> = []
+    for c in term_commands() {
+        if !c.name.starts_with(typed) { continue }
+        out.push(TermRow { kind: .Command, key: c.name.clone(), text: if c.words.is_empty() { "/${c.name}" } else { "/${c.name} ${c.words}" }, mark: " ", model: c.about.clone() })
+    }
+    out
+}
+
+/// What /help lists: the keys, then the commands.
+pub fn term_help_rows() -> Vec<TermRow> {
+    let keys: Vec<str> = [
+        "Enter sends; while a turn runs it waits for it",
+        "Alt+Enter, Ctrl+J or a backslash before Enter: a new line",
+        "Ctrl+C stops a turn, clears the draft, and twice leaves",
+        "Ctrl+D on an empty draft leaves",
+        "Ctrl+K the chats, / the commands, Esc closes a list",
+        "Up, Down, Page Up, Page Down, Home and End scroll",
+        "Ctrl+P and Ctrl+N bring back what was sent",
+        "Ctrl+A, Ctrl+E, Ctrl+W, Ctrl+U and Alt with the arrows edit the line",
+    ]
+    let out: Vec<TermRow> = []
+    for k in keys { out.push(TermRow { kind: .Note, text: k.clone(), ink: TermInk.Plain }) }
+    for r in term_slash_rows("/") { out.push(r.clone()) }
+    out
+}

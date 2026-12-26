@@ -32,6 +32,14 @@ pub struct TermPane {
     now: i64 = 0,
     held: bool = true,
     bot: str = "",
+    /// The list over the transcript: its rows, the one picked, its head ("" the / list's, which has
+    /// none) and the text typed to filter it; a y or n question; what the other chats wait on.
+    rows: Vec<TermRow> = [],
+    sel: u64 = 0,
+    head: str = "",
+    filter: str = "",
+    confirm: str = "",
+    others: str = "",
 }
 
 /// The fewest columns and rows the client draws in.
@@ -233,11 +241,20 @@ pub fn draft_rows(draft: str, caret: u64, w: u64) -> (Vec<(u64, str)>, u64, u64)
     (rows, row, col)
 }
 
-/// The foot row: what the keys do now, and a note for a moment.
+/// The foot row: what the keys do now, and a note for a moment, else what the other chats wait
+/// on; a question waiting for y or n takes the whole row.
 priv fn foot_row(ch: Chat, p: TermPane, cols: u64) -> Vec<TermSpan> {
-    let keys: Vec<str> = if ch.busy { ["Enter queues", "Ctrl+C stops", "Ctrl+D leaves"] } else { ["Enter sends", "Alt+Enter newline", "Ctrl+D leaves"] }
-    let note = ui.tokens.fit(clean_line(p.note), if cols > 2 { cols - 2 } else { 0 }, ui.tokens.Cut.Right)
-    let room = if cols > term_cells(note) + 3 { cols - term_cells(note) - 3 } else { 0 }
+    if !p.confirm.is_empty() { return [span(" ", TermInk.Plain), span(ui.tokens.fit(clean_line(p.confirm), if cols > 2 { cols - 2 } else { 0 }, ui.tokens.Cut.Right), TermInk.Warn)] }
+    let listing = !p.rows.is_empty() || !p.head.is_empty()
+    let keys: Vec<str> = if listing && p.head.is_empty() { ["Enter takes", "Tab completes", "Esc closes"] }
+        else if listing && p.head == "Chats" { ["Enter opens", "type to filter", "Esc closes"] }
+        else if listing { ["Enter takes", "Esc closes"] }
+        else if ch.busy { ["Enter queues", "Ctrl+C stops", "Ctrl+K chats", "/ commands"] }
+        else { ["Enter sends", "/ commands", "Ctrl+K chats", "Ctrl+D leaves"] }
+    let said = if p.note.is_empty() { p.others.clone() } else { p.note.clone() }
+    let note_ink = if !p.note.is_empty() { TermInk.Warn } else if p.others.contains("need") { TermInk.Accent } else { TermInk.Dim }
+    let note = ui.tokens.fit(clean_line(said), if cols > 2 { cols - 2 } else { 0 }, ui.tokens.Cut.Right)
+    let room = if cols > term_cells(note) + 5 { cols - term_cells(note) - 5 } else { 0 }
     // As many whole hints as fit, the first first; the first alone is cut.
     let left = ""
     for k in keys {
@@ -247,7 +264,55 @@ priv fn foot_row(ch: Chat, p: TermPane, cols: u64) -> Vec<TermSpan> {
     }
     if left.is_empty() { left = ui.tokens.fit(keys[0], room, ui.tokens.Cut.Right) }
     let fill = if cols > 1 + term_cells(left) + term_cells(note) + 1 { cols - 2 - term_cells(left) - term_cells(note) } else { 1 }
-    [span(" ", TermInk.Plain), span(left, TermInk.Dim), span(" ".repeat(fill), TermInk.Plain), span(note, TermInk.Warn)]
+    [span(" ", TermInk.Plain), span(left, TermInk.Dim), span(" ".repeat(fill), TermInk.Plain), span(note, note_ink)]
+}
+
+/// A list's row `cols` wide: a head in bold, a line, or the row's mark, its words and on the
+/// right where it is from, what it runs on and when (the model cut first, then where); the row
+/// picked in reverse.
+pub fn term_list_row(r: TermRow, picked: bool, cols: u64) -> Vec<TermSpan> {
+    let w = if cols > 2 { cols - 2 } else { 1 }
+    if r.kind == TermRowKind.Head {
+        let aside = ui.tokens.fit(clean_line(r.when), w / 2, ui.tokens.Cut.Right)
+        let title = ui.tokens.fit(clean_line(r.text), if w > term_cells(aside) + 2 { w - term_cells(aside) - 2 } else { 1 }, ui.tokens.Cut.Right)
+        let fill = if w > term_cells(title) + term_cells(aside) { w - term_cells(title) - term_cells(aside) } else { 1 }
+        return [span(" ", TermInk.Plain), span(title, TermInk.Bold), span(" ".repeat(fill), TermInk.Plain), span(aside, TermInk.Dim)]
+    }
+    if r.kind == TermRowKind.Note { return [span("   ", TermInk.Plain), span(ui.tokens.fit(clean_line(r.text), if w > 2 { w - 2 } else { 1 }, ui.tokens.Cut.Right), r.ink)] }
+    let tries: Vec<Vec<str>> = [[r.place.clone(), r.model.clone(), r.when.clone()], [r.place.clone(), r.when.clone()], [r.when.clone()], []]
+    let right = ""
+    for t in tries {
+        right = std.text.join(t.filter(|x| !x.is_empty()), " · ")
+        if term_cells(right) + 12 <= w || t.is_empty() { break }
+    }
+    let gap: u64 = if right.is_empty() { 0 } else { 2 }
+    let room = if w > 2 + term_cells(right) + gap { w - 2 - term_cells(right) - gap } else { 1 }
+    let text = ui.tokens.fit(clean_line(r.text), room, ui.tokens.Cut.Right)
+    let fill = if w > 2 + term_cells(text) + term_cells(right) { w - 2 - term_cells(text) - term_cells(right) } else { 1 }
+    [span(" ", TermInk.Plain), span(r.mark, picked_or(picked, r.ink)), span(" ", picked_or(picked, TermInk.Plain)), span(text, picked_or(picked, if r.kind == TermRowKind.New { TermInk.Accent } else { TermInk.Plain })), span(" ".repeat(fill), picked_or(picked, TermInk.Plain)), span(right, picked_or(picked, TermInk.Dim)), span(" ", TermInk.Plain)]
+}
+
+/// Ink `i`, or reverse on the row picked.
+priv fn picked_or(picked: bool, i: TermInk) -> TermInk { if picked { TermInk.Picked } else { i }
+}
+
+/// The list over the transcript's foot, at most `room` rows: a rule, its head with the text
+/// typed to filter it, and the rows around the one picked; with where the caret goes in its
+/// filter (column, row within these rows) when it has a head.
+priv fn term_list_rows(p: TermPane, cols: u64, room: u64) -> (Vec<Vec<TermSpan>>, Option<(u64, u64)>) {
+    let out: Vec<Vec<TermSpan>> = [[span("─".repeat(cols), TermInk.Dim)]]
+    let caret: Option<(u64, u64)> = .None
+    if !p.head.is_empty() {
+        let hint = if p.head == "Chats" { "type to filter" } else if p.head == "Models" { "type to filter" } else { "" }
+        let filter = ui.tokens.fit(clean_line(p.filter), if cols > term_cells(p.head) + 6 { cols - term_cells(p.head) - 6 } else { 1 }, ui.tokens.Cut.Left)
+        out.push([span(" ", TermInk.Plain), span(p.head, TermInk.Bold), span("  ", TermInk.Plain), if filter.is_empty() { span(hint, TermInk.Dim) } else { span(filter, TermInk.Plain) }])
+        if !hint.is_empty() { caret = .Some((3 + term_cells(p.head) + term_cells(filter), 1)) }
+    }
+    let n = if room > out.len() { std.num.min(p.rows.len(), room - out.len()) } else { 0 }
+    if p.rows.is_empty() && room > out.len() { out.push([span("   Nothing here", TermInk.Dim)]) }
+    let first = if p.sel >= n && n > 0 { p.sel + 1 - n } else { 0 }
+    for k in first..first + n { out.push(term_list_row(p.rows[k], k == p.sel && p.rows[k].takes(), cols)) }
+    (out, caret)
 }
 
 /// The whole screen of chat `ch` at `cols` by `rows`, top to bottom: the title row, the
@@ -283,6 +348,14 @@ pub fn screen(ch: Chat, p: TermPane, cols: u64, rows: u64) -> TermFrame {
         let more = "↓ $up more · End "
         f.rows[body] = [span(" ".repeat(if cols > term_cells(more) { cols - term_cells(more) } else { 0 }), TermInk.Plain), span(more, TermInk.Accent)]
     }
+    // A list over the transcript's foot, as far up as it needs.
+    let list_caret: Option<(u64, u64)> = .None
+    if !p.rows.is_empty() || !p.head.is_empty() {
+        let (over, caret) = term_list_rows(p, cols, body)
+        let top = 1 + body - over.len()
+        for k in 0..over.len() { f.rows[top + k] = over[k].clone() }
+        if caret is .Some((x, y)) { list_caret = .Some((x, top + y)) }
+    }
     if ch.busy { f.rows.push(working_row(ch, p, cols)) }
     f.rows.push([span("─".repeat(cols), TermInk.Dim)])
     let first = if crow >= shown_draft { crow + 1 - shown_draft } else { 0 }
@@ -292,7 +365,7 @@ pub fn screen(ch: Chat, p: TermPane, cols: u64, rows: u64) -> TermFrame {
         if p.draft.is_empty() { f.rows.push([lead, span(if ch.busy { "Write a message; it waits for this turn" } else { "Write a message" }, TermInk.Dim)]) }
         else { f.rows.push([lead, span(clean_line(drafted[k].1), TermInk.Plain)]) }
     }
-    f.caret = .Some((3 + ccol, top + crow - first))
+    f.caret = if list_caret is .Some(at) { .Some(at) } else if !p.confirm.is_empty() { .None } else { .Some((3 + ccol, top + crow - first)) }
     f.rows.push(foot_row(ch, p, cols))
     f
 }

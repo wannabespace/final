@@ -110,6 +110,8 @@ priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
         // Behind another app it greys (`App.active`, the theme's `selected`).
         h = mix(h, a.sel.stamp() + (if a.sel.dragging { 1 } else { 0 }) + (if a.sel.focused { 2 } else { 0 }) + (if a.active { 0 } else { 4 }))
     }
+    // A fork's first line, and whether its origin is here to open.
+    if from == 0 { h = mix(h, s.origin_title.len() + s.origin_kind.len() * 1000 + (if a.origin_of(s) is .Some(_) { 1000000 } else { 0 })) }
     for k in from..to {
         let it = s.items[k]
         h = mix_word(h, it.text.len())
@@ -318,6 +320,8 @@ pub fn drawn_turns(a: App, p: Pane) -> Vec<(u64, u64)> {
 
 /// Items `from..to`, with runs of two or more tool calls folded into one line unless `live`.
 priv fn items(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, from: u64, n: u64, live: bool, t: Theme) {
+    // A fork's first line says where it came from.
+    if from == 0 && !s.origin.is_empty() { origin_row(mut v, a, s, text_width(p), t) }
     let i = from
     while i < n {
         if !live && (s.items[i].kind is Kind.Tool | Kind.Thinking) {
@@ -434,21 +438,27 @@ priv fn item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Theme)
             let g = v.scope_id().index(i).child("bubble")
             // As wide as the column lets it beside its actions, up to its own widest; the text
             // wraps inside its padding.
-            let widest = std.f32.min(BUBBLE_W, text_width(pane) + 4.0 - copy_width(mut v) - 6.0)
+            let editable = !it.text.trim().is_empty()
+            let widest = std.f32.min(BUBBLE_W, text_width(pane) + 4.0 - copy_width(mut v) - 6.0 - (if editable { edit_width(mut v) + SPACE_2 } else { 0.0 }))
             // A message just sent lands: it comes up from the composer into its place as it fades in.
             let landed = a.beat("landed") is .Some((_, at)) && at == "$i"
             // Its actions show with the keyboard on it or on them too.
             let acts = v.scope_id().index(i).child("acts")
-            let keyed = (a.focus_bits == g.bits && a.pressed_bits != g.bits) || a.focus_bits == acts.child("copy").child("button").bits
+            let keyed = (a.focus_bits == g.bits && a.pressed_bits != g.bits) || a.focus_bits == acts.child("copy").child("button").bits || a.focus_bits == acts.child("edit").child("button").bits
             // The first message rises from the centered field it left; any other from the composer.
             let docking = a.beat("dock") is .Some((_, id)) && id == s.id
             v.row_ix(i, ui.Box { style: if landed { land(mut v, if docking { dock_dy(mut v, a, pane) } else { LAND_DY }) } else { ui.StyleId.none() }, w: .Fill, justify: .End, align: .End, gap: 6.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
                 // Its actions beside the bubble, on its last line, while the pointer is over the
-                // message: they take no line of their own. (Edit in New Chat comes after Copy.)
+                // message: they take no line of their own.
                 if !it.text.is_empty() {
                     let done = just_copied(a, "u$i")
                     v.row("acts", ui.Box { style: v.style(ui.Style { opacity: if done || keyed { 1.0 } else { 0.0 }, ..shown_on_hover(ui.Style {}) }), w: .Hug, gap: SPACE_2, align: .Center, pad: ui.Insets { bottom: SPACE_3 } }) { mut v =>
                         copy_button(mut v, a, "u$i", it.text, "Copy message", t)
+                        if editable {
+                            v.row("edit", ui.Box { w: .Hug, align: .Center }) { mut v =>
+                                button_named(mut v, "button", "pencil", "Edit in New Chat", "Edit this message in a new chat", .Ghost, .Sm, .Some(Msg.EditFork { at: i }), t)
+                            }
+                        }
                     }
                 }
                 v.col("bubble", ui.Box { style: bubble, w: .Hug, max_w: widest, gap: 6.0 }) { mut v =>
@@ -502,6 +512,7 @@ priv fn item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Theme)
                 }
                 prim.select_input(mut v, a.sel, g, g, i, [g.child("words").child("text")], press)
                 whole_keys(mut v, a, g, Msg.Copy { key: "u$i", text: it.text.clone() })
+                if editable { fork_key(mut v, a, g, Msg.EditFork { at: i }) }
                 all_keys(mut v, a, g, g, i, [g.child("words").child("text")])
             }
         }
@@ -539,6 +550,7 @@ priv fn item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Theme)
             // its actions show.
             prim.select_input(mut v, a.sel, g, g, i, leaf_ids(g, parts), press)
             whole_keys(mut v, a, g, Msg.Copy { key: "a$i", text: it.text.clone() })
+            if s.forks_at(i) { fork_key(mut v, a, g, Msg.Fork { at: i }) }
             all_keys(mut v, a, g, g, i, leaf_ids(g, parts))
         }
         Kind.Tool => tool(mut v, a, s.cwd, it, i, s.busy && i == s.items.len() - 1, text_width(pane), t),
@@ -737,14 +749,24 @@ priv fn footer(mut v: ui.View<Msg>, a: App, s: Chat, at: u64, key: str, text: st
     let open = if notice is .Some(n) { s.items[n].open } else { false }
     let reply = v.scope_id()
     let acts = reply.child("foot").child("footer").child("acts")
-    let shown = newest_turn(s, at) || just_copied(a, key) || (a.focus_bits == reply.bits && a.pressed_bits != reply.bits) || a.focus_bits == acts.child("copy").child("button").bits
-    let lead = if copy { copy_width(mut v) + SPACE_2 } else { 0.0 }
+    let shown = newest_turn(s, at) || just_copied(a, key) || (a.focus_bits == reply.bits && a.pressed_bits != reply.bits) || a.focus_bits == acts.child("copy").child("button").bits || a.focus_bits == acts.child("fork").child("button").bits
+    // Fork on the chat's last reply, Fork from Here on an earlier one; none while its turn runs.
+    let fork = copy && s.forks_at(at)
+    let end = s.last_reply() == .Some(at)
+    let fork_word = if end { "Fork" } else { "Fork From Here" }
+    let lead = if copy { copy_width(mut v) + SPACE_2 + (if fork { std.f32.ceil(button_width(mut v, "arrow.triangle.branch", fork_word, .Sm)) + SPACE_2 } else { 0.0 }) } else { 0.0 }
     v.col("foot", ui.Box { style: if coming { appear(mut v) } else { ui.StyleId.none() }, w: .Fill, gap: 2.0 }) { mut v =>
         v.row("footer", ui.Box { w: .Hug, h: .Fixed { pt: H_SM }, gap: SPACE_2, align: .Center }) { mut v =>
-            // The reply's own actions: Copy (then Fork, once there is one).
+            // The reply's own actions: Copy, then Fork.
             if copy {
                 v.row("acts", ui.Box { style: v.style(if shown { ui.Style {} } else { shown_on_hover(ui.Style {}) }), w: .Hug, gap: SPACE_2, align: .Center }) { mut v =>
                     copy_button(mut v, a, key, text, "Copy reply", t)
+                    if fork {
+                        let i = at
+                        v.row("fork", ui.Box { w: .Hug, align: .Center }) { mut v =>
+                            button_named(mut v, "button", "arrow.triangle.branch", fork_word, if end { "Fork this chat" } else { "Fork this chat from this reply" }, .Ghost, .Sm, .Some(Msg.Fork { at: i }), t)
+                        }
+                    }
                 }
             }
             if !note.is_empty() { v.text("note", note, quiet) }
@@ -911,6 +933,33 @@ priv fn copy_button(mut v: ui.View<Msg>, a: App, key: str, text: str, name: str,
         button_named(mut v, "button", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy" }, if done { "Copied" } else { name }, .Ghost, .Sm, .Some(Msg.Copy { key: key.clone(), text: text.clone() }), t)
     }
 }
+
+/// The first line of a fork (`fork.blood`): where it came from, which a click opens while this
+/// window has that chat (its right click is that chat's row menu), else its words alone, and how it
+/// goes on from it.
+priv fn origin_row(mut v: ui.View<Msg>, a: App, s: Chat, width: f32, t: Theme) {
+    let quiet = ink(mut v, TEXT_SM, SANS, t.muted)
+    let how = if s.origin_kind == "session" { "keeps its context" } else { "reads its transcript" }
+    let words = "Forked from ${s.origin_title}"
+    v.row("origin", ui.Box { w: .Fill, h: .Fixed { pt: H_SM }, gap: SPACE_2, align: .Center }) { mut v =>
+        if a.origin_of(s) is .Some(k) {
+            button_named(mut v, "open", "arrow.triangle.branch", words, "Open ${s.origin_title}, the chat this one was forked from", .Ghost, .Sm, .Some(Msg.Select { ix: k }), t)
+        } else {
+            mark_glyph(mut v, "icon", "arrow.triangle.branch", 14.0, 12.0, 1u8, t.muted, t.muted)
+            v.text("text", prim.ellipsize(mut v, words, ui.Font.sized(TEXT_SM, SANS), std.f32.max(0.0, width - 160.0)), quiet)
+        }
+        v.text("how", "· ${how}", quiet)
+    }
+}
+
+/// F on a block the keyboard is on (`owner`) with nothing selected: `msg` forks from it.
+priv fn fork_key(mut v: ui.View<Msg>, a: App, owner: ui.Id, move msg: Msg) {
+    if a.focus_bits != owner.bits || !a.sel.empty() { return }
+    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, msg)
+}
+
+/// The room Edit in New Chat takes beside a message.
+priv fn edit_width(mut v: ui.View<Msg>) -> f32 { std.f32.ceil(button_width(mut v, "pencil", "Edit in New Chat", .Sm)) }
 
 /// The room Copy takes in an action row: its button with the wider of its words.
 priv fn copy_width(mut v: ui.View<Msg>) -> f32 { std.f32.ceil(button_width(mut v, "doc.on.doc", "Copied", .Sm)) }

@@ -21,6 +21,16 @@ pub struct Session {
     held: bool = false,
     /// The shown chat as it was before its log came again (a new connection): drawn till it is in.
     stale: Option<Chat> = .None,
+    /// Chats begun here that the server has not heard of yet (no first message sent).
+    local: Vec<str> = [],
+    /// The chat whose earlier turns were asked for ("" none), those coming, and whether some were
+    /// put before the rows held since the client last looked (`prepended`).
+    paging: str = "",
+    page_in: Chat = Chat.new("", ""),
+    prepended: bool = false,
+    /// What the server found for the text `hits_for` (`find`): the chats whose transcripts hold it.
+    hits_for: str = "",
+    hits: Vec<str> = [],
 }
 
 /// What a terminal says first on each connection: rows for every chat of the machine (as a
@@ -41,15 +51,18 @@ pub fn Session.shown(s: Session) -> Chat {
 /// Shows chat `id`: its log is asked for (and the one shown before let go). A chat the server
 /// does not have yet (a new one) is held at once.
 pub fn Session.show(mut s: Session, id: str) {
-    if !s.open.is_empty() && s.open != id { s.outbox.push("close\t${s.open}\n") }
+    // Its row from now on, as before it was opened: the server sends it again.
+    if !s.open.is_empty() && s.open != id && !s.local.contains(s.open) { s.outbox.push("close\t${s.open}\n") }
     s.open = id.clone()
     s.stale = .None
     s.held = false
-    if s.index(id) is .Some(_) { s.outbox.push("open\t$id\n") } else { s.held = true }
+    s.paging = ""
+    if s.index(id) is .Some(_) && !s.local.contains(id) { s.outbox.push("open\t$id\n") } else { s.held = true }
 }
 
 /// A new chat in `cwd` on model `pick`, kept here until its first message makes it the server's.
 pub fn Session.start(mut s: Session, id: str, cwd: str, pick: str) {
+    s.local.push(id.clone())
     s.show(id)
     let c = Chat.new(id, cwd)
     c.pick = pick.clone()
@@ -63,6 +76,29 @@ pub fn Session.send(mut s: Session, text: str) {
     let ch = s.chats[i]
     if ch.unstarted() && !ch.pick.is_empty() { s.outbox.push("${records("pick\t${ch.id}\t${ch.cwd}", [ch.pick.clone()])}\n") }
     s.outbox.push("${records("send\t${ch.id}\t${ch.cwd}", [text.clone()])}\n")
+}
+
+/// Model `pick` for the shown chat: one not started yet keeps it till its first message; a
+/// started one is told, and its next message runs on it (another CLI's model the server takes only
+/// for an idle agent, which it starts fresh).
+pub fn Session.pick(mut s: Session, pick: str) {
+    let i = s.index(s.open) ?? return
+    if s.chats[i].unstarted() && !s.chats[i].has_asked() {
+        s.chats[i].pick = pick.clone()
+        return
+    }
+    s.outbox.push("${records("pick\t${s.chats[i].id}\t${s.chats[i].cwd}", [pick.clone()])}\n")
+}
+
+/// Asks for the turns before those the shown chat holds, a page of them or (`all`) every one,
+/// unless they are coming or there are none.
+pub fn Session.page_up(mut s: Session, all: bool) {
+    let i = s.index(s.open) ?? return
+    if !s.held || s.chats[i].earlier == 0 || !s.paging.is_empty() { return }
+    s.paging = s.open.clone()
+    let parts: Vec<str> = [s.open.clone(), "${s.chats[i].earlier}"]
+    if all { parts.push("all") }
+    s.outbox.push("${records("page", parts)}\n")
 }
 
 /// The outbox's lines to write: the messages among them wait for their echo.
@@ -137,8 +173,17 @@ pub fn Session.receive(mut s: Session, line: str, now: i64) {
         s.listing = read_listing(parts)
         return
     }
-    if f[0] == "brief" || f[0] == "store" || f[0] == "found" || f[0] == "drive" || f[0] == "window" || f[0] == "windows" || f[0] == "drove" { return }
+    if f[0] == "found" {
+        let parts = decode_all(f[1])
+        if !parts.is_empty() {
+            s.hits_for = parts[0].clone()
+            s.hits = parts.slice(1, parts.len())
+        }
+        return
+    }
+    if f[0] == "brief" || f[0] == "store" || f[0] == "drive" || f[0] == "window" || f[0] == "windows" || f[0] == "drove" { return }
     let (id, rec) = (f[0].clone(), f[1].clone())
+    s.local.retain(|l| l != id)
     // A message's echo: the oldest handed over for its chat got there.
     if s.whole && (rec.starts_with("user\t") || rec.starts_with("queued\t")) {
         if s.unsure.find_index(|u| u.chat == id) is .Some(k) { let _ = s.unsure.try_remove(k) }
@@ -173,8 +218,21 @@ pub fn Session.receive(mut s: Session, line: str, now: i64) {
             s.held = true
             s.stale = .None
         }
-    } else if rec.starts_with("page\t") || rec.starts_with("before\t") || rec.starts_with("paged\t") || rec.starts_with("title\t") {
-        // Earlier turns are asked for only by a list that pages (later); a title the window names itself.
+    } else if rec.starts_with("page\t") {
+        // Earlier turns asked for: gathered apart, then put before those it holds.
+        s.page_in = Chat.new(id, s.chats[i].cwd)
+    } else if rec.starts_with("before\t") {
+        s.page_in.apply_record(rec[7..rec.len()])
+    } else if rec.starts_with("paged\t") {
+        let p = decode_all(rec[6..rec.len()])
+        let pre = std.mem.take(mut s.page_in.items)
+        let users = s.chats[i].prepend(move pre, if p.is_empty() { 0 } else { p[0].parse_u64() ?? 0 })
+        // Messages it already held are counted again with those before them, for the echo awaited.
+        for u in mut s.unsure { if u.chat == id { u.had += users } }
+        if s.paging == id { s.paging = "" }
+        if id == s.open { s.prepended = true }
+    } else if rec.starts_with("title\t") {
+        // A title the window names itself.
     } else {
         s.chats[i].apply_record(rec)
         s.chats[i].stamp(now)

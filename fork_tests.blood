@@ -1,0 +1,104 @@
+namespace final
+
+/// A chat in a worktree with two turns: a message, a reply, a message, a reply.
+priv fn forked_app() -> App {
+    let a = App.new("/r/proj", "s")
+    let c = Chat.new("c1", "/r/proj.worktrees/fix")
+    c.name = "Fix the login"
+    c.pick = "opus"
+    c.items.push(Item { kind: .User, text: "fix the login, it fails on **every** second try" })
+    c.items.push(Item { kind: .Assistant, text: "The login fails because the session cookie expires before the redirect lands; I moved the check after it." })
+    c.items.push(Item { kind: .User, text: "now add a test" })
+    c.items.push(Item { kind: .Assistant, text: "Added a test." })
+    a.chats = [c]
+    a.current = 0
+    a
+}
+
+test "a fork's hand-over names its origin, its transcript and the point, quoted on a word" {
+    let a = forked_app()
+    let c = a.chats[0]
+    assert first_words("The login fails because the session cookie expires before the redirect lands", 60) == "The login fails because the session cookie expires before"
+    assert first_words("fix the login, it fails on **every** second try", 60) == "fix the login, it fails on every second try"
+    assert first_words("abcdefghij", 4) == "abcd"
+    let h = c.fork_handoff(1)
+    assert h.starts_with("Continue from our previous chat, \"Fix the login\", as it stood after the reply that begins \"The login fails because the session cookie expires before\".")
+    assert h.contains("~/.final/chats/") && h.contains("/c1.md: read it up to there, leave out what came after, then go on from that point.")
+    let e = c.edit_handoff(2)
+    assert e.contains("just before my message that begins \"now add a test\"") && e.ends_with("go on from that point.\n\nnow add a test")
+}
+
+test "a fork opens a plain chat in the same place and on the same model, its draft the hand-over, named for its origin" {
+    let a = forked_app()
+    a.chats[0].bot = "Pip"
+    a.chats[0].parent = "b0"
+    a.fork(1)
+    let n = a.chats[a.current].clone()
+    assert a.current != 0 && n.items.is_empty() && n.cwd == "/r/proj.worktrees/fix" && n.pick == "opus" && n.tree.is_empty()
+    assert n.bot.is_empty() && n.parent.is_empty()
+    assert n.origin == "c1" && n.origin_title == "Pip" && n.origin_kind == "transcript" && n.title() == "Fork of Pip"
+    assert n.draft.text == a.chats[0].fork_handoff(1) && n.label() == "Fork of Pip"
+    // Its first message says where it came from first, and does not name it.
+    a.outbox.clear()
+    a.chats[a.current].whole = true
+    a.send()
+    assert a.outbox.len() >= 2 && a.outbox[1] == "${records("origin\t${n.id}\t/r/proj.worktrees/fix", ["c1", "Pip", "transcript"])}\n" && a.outbox[a.outbox.len() - 1].starts_with("send\t${n.id}\t")
+    assert a.chats[a.current].title() == "Fork of Pip"
+}
+
+test "Fork from the end takes the last reply; Edit in New Chat carries the message; a running turn's reply forks nothing" {
+    let a = forked_app()
+    assert a.chats[0].last_reply() == .Some(3)
+    a.fork(FORK_END)
+    assert a.chats[a.current].draft.text == a.chats[0].fork_handoff(3)
+    a.current = 0
+    a.edit_fork(2)
+    assert a.chats[a.current].draft.text == a.chats[0].edit_handoff(2) && a.chats[a.current].origin == "c1"
+    // Not from a reply that is no reply, nor from a message of images alone.
+    let b = forked_app()
+    b.edit_fork(1)
+    b.fork(0)
+    assert b.chats.len() == 1
+    // While a turn runs, its own replies are not points to fork from; the earlier ones are.
+    let r = forked_app()
+    r.chats[0].items.push(Item { kind: .User, text: "and the docs" })
+    r.chats[0].items.push(Item { kind: .Assistant, text: "Writing them now." })
+    r.chats[0].busy = true
+    assert !r.chats[0].forks_at(5) && r.chats[0].forks_at(3) && r.chats[0].last_reply() == .Some(3)
+}
+
+test "a fork records how it forked and from where, and nothing of what was said" {
+    let a = forked_app()
+    let end = usage_of(a, Msg.Fork { at: FORK_END })
+    let earlier = usage_of(a, Msg.Fork { at: 1 })
+    let edit = usage_of(a, Msg.EditFork { at: 2 })
+    assert end.len() == 1 && end[0].name == usage.Name.ChatFork && end[0].props.fork_at == .Some(usage.ForkAt.End) && end[0].props.fork_kind == .Some(usage.ForkKind.Transcript)
+    assert earlier[0].props.fork_at == .Some(usage.ForkAt.Reply) && edit[0].props.fork_at == .Some(usage.ForkAt.Message)
+}
+
+test "a fork's origin is a record: applied, its title then, and its first message names nothing" {
+    let s = Chat.new("f1", "/w")
+    s.apply_record(records("origin", ["c1", "Fix the login", "transcript"]))
+    s.apply_record(records("user", ["Continue from our previous chat"]))
+    assert s.origin == "c1" && s.origin_title == "Fix the login" && s.origin_kind == "transcript" && s.name.is_empty() && s.title() == "Fork of Fix the login"
+    // A name given by hand stands.
+    s.apply_record(record("name", "Login, again"))
+    assert s.title() == "Login, again"
+}
+
+test "the server records a fork's origin once, before its first message" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        std.sys.Env.Test.set("HOME", "/h")
+        let s = Server {}
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        s.handle(0, records("origin\tf1\t/w", ["c1", "Fix the login", "transcript"]))
+        let c = s.index("f1") ?? { assert false; return }
+        assert s.chats[c].origin == "c1" && s.logs[c][s.logs[c].len() - 1] == records("origin", ["c1", "Fix the login", "transcript"])
+        let n = s.logs[c].len()
+        s.handle(0, records("origin\tf1\t/w", ["c2", "Other", "transcript"]))
+        assert s.chats[c].origin == "c1" && s.logs[c].len() == n
+        // A line without its fields changes nothing.
+        s.handle(0, records("origin\tf2\t/w", ["", "x", "transcript"]))
+        assert s.index("f2") is .None
+    }
+}

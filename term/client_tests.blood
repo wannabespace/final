@@ -70,10 +70,13 @@ test "a message waits while the chat is still opening, and Ctrl+P and Ctrl+N rec
     c.act(TermAct.Send, 5)
     assert c.draft.text == "early" && c.pane(6).note == "The chat is still opening"
     let r = tui_client()
+    // What was sent here and what the chat holds, as the loop hands each over.
     tui_typed(mut r, "first")
     r.act(TermAct.Send, 0)
+    let _ = r.s.hand_over()
     tui_typed(mut r, "second")
     r.act(TermAct.Send, 0)
+    let _ = r.s.hand_over()
     r.act(TermAct.Older, 0)
     assert r.draft.text == "second"
     r.act(TermAct.Older, 0)
@@ -88,8 +91,7 @@ test "the line keys move and cut as a shell's do" {
     tui_typed(mut c, "make the redirect")
     c.act(TermAct.KillWord, 0)
     assert c.draft.text == "make the "
-    c.act(TermAct.LineStart, 0)
-    c.act(TermAct.KillEnd, 0)
+    c.act(TermAct.KillStart, 0)
     assert c.draft.text == ""
     tui_typed(mut c, "a b")
     c.act(TermAct.WordLeft, 0)
@@ -141,4 +143,136 @@ test "the chat it opens: --chat's, a new one, the folder's; and a turn's end loo
     assert c.s.hand_over() == ["read\tc1\n"]
     c.tick(12, true)
     assert c.s.hand_over().is_empty()
+}
+
+/// `tui_client` with the list's chats in too.
+priv fn tui_crowd() -> TermClient {
+    let c = tui_client()
+    for k in tui_many() { c.s.receive(list_line(k).trim_end(), 3) }
+    c
+}
+
+/// The lines the client hands its server now, then none.
+priv fn tui_sent(mut c: TermClient) -> Vec<str> { c.s.hand_over() }
+
+test "Ctrl+K lists the chats; Enter shows one, each chat keeps its own draft" {
+    let c = tui_crowd()
+    tui_typed(mut c, "half a thought for c1")
+    c.act(TermAct.Chats, 10)
+    assert c.list == TermList.Chats && c.pane(10).head == "Chats"
+    tui_typed(mut c, "login")
+    assert c.pane(10).rows.map(|r| r.key.clone()) == ["u"]
+    c.act(TermAct.Send, 11)
+    assert c.list == TermList.Off && c.s.open == "u" && c.draft.text == ""
+    assert tui_sent(mut c) == ["close\tc1\n", "open\tu\n"]
+    c.act(TermAct.Chats, 12)
+    // The list from its top: a new chat first, then the chats; Down to the one wanted.
+    let rows = c.pane(12).rows
+    let k = rows.find_index(|r| r.key == "c1") ?? 0
+    for _ in 0..k { c.act(TermAct.Down, 12) }
+    c.act(TermAct.Send, 12)
+    assert c.s.open == "c1" && c.draft.text == "half a thought for c1"
+    // Escape shuts a list and leaves the chat as it was.
+    c.act(TermAct.Chats, 13)
+    c.act(TermAct.Escape, 13)
+    assert c.list == TermList.Off && c.s.open == "c1"
+}
+
+test "the chat list asks the server what transcripts hold its filter once typing rests" {
+    let c = tui_crowd()
+    c.act(TermAct.Chats, 0)
+    let _ = tui_sent(mut c)
+    tui_typed(mut c, "deploy")
+    c.typed_at = 1000
+    c.tick(1000 + FIND_AFTER - 1, true)
+    assert !tui_sent(mut c).any(|l| l.starts_with("find"))
+    c.tick(1000 + FIND_AFTER, true)
+    assert tui_sent(mut c) == ["${record("find", "deploy")}\n"]
+    c.s.receive(records("found", ["deploy", "o"]), 2000)
+    assert c.pane(2000).rows.map(|r| r.key.clone()) == ["o"]
+}
+
+test "the / list: a command named, its words typed, Enter runs it; Escape shuts the list" {
+    let c = tui_client()
+    tui_typed(mut c, "/re")
+    assert c.pane(0).rows.map(|r| r.key.clone()) == ["rename"]
+    c.act(TermAct.Send, 0)
+    assert c.draft.text == "/rename "
+    tui_typed(mut c, "Keep the query")
+    c.act(TermAct.Send, 0)
+    assert tui_sent(mut c) == ["${records("rename\tc1", ["Keep the query"])}\n"] && c.draft.text == ""
+    tui_typed(mut c, "/")
+    assert c.pane(0).rows.len() == 8
+    c.act(TermAct.Escape, 0)
+    assert c.pane(0).rows.is_empty() && c.draft.text == "/"
+    c.act(TermAct.Back, 0)
+    tui_typed(mut c, "/ar")
+    c.act(TermAct.Complete, 0)
+    assert c.draft.text == "/archive"
+    c.act(TermAct.Send, 0)
+    assert tui_sent(mut c) == ["archive\tc1\n"]
+}
+
+test "/new starts a chat here, or names a folder for the loop to look at" {
+    let c = tui_client()
+    c.s.models = [Model { series: "opus", name: "Opus", about: "" }]
+    tui_typed(mut c, "/new")
+    c.act(TermAct.Send, 77)
+    assert c.s.open == "77-1" && c.s.held && c.s.shown().cwd == "/w/api"
+    // Not the server's yet: nothing is opened, and c1 is let go.
+    assert tui_sent(mut c) == ["close\tc1\n"]
+    tui_typed(mut c, "/new ../web")
+    c.act(TermAct.Send, 78)
+    assert c.check_folder == "../web" && c.s.open == "77-1"
+}
+
+test "a model: the chat's CLI picks it, another CLI's starts a new chat with the draft, an agent asks first" {
+    let c = tui_client()
+    c.act(TermAct.Chats, 0)
+    c.act(TermAct.Escape, 0)
+    c.choose("opus", 1)
+    assert tui_sent(mut c) == ["${records("pick\tc1\t/w/api", ["opus"])}\n"]
+    tui_typed(mut c, "go on in codex")
+    c.choose("codex:gpt-5", 2)
+    assert c.s.open == "2-1" && c.draft.text == "go on in codex" && c.s.shown().pick == "codex:gpt-5" && c.s.shown().cwd == "/w/api"
+    let b = tui_client()
+    let i = b.s.index("c1") ?? 0
+    b.s.chats[i].bot = "Wren"
+    b.choose("codex:gpt-5", 3)
+    assert b.confirm.starts_with("Start ") && b.s.open == "c1"
+    b.act(TermAct.Type { text: "n" }, 4)
+    assert b.confirm == "" && tui_sent(mut b).is_empty()
+    b.choose("codex:gpt-5", 5)
+    b.act(TermAct.Type { text: "y" }, 6)
+    assert tui_sent(mut b) == ["${records("pick\tc1\t/w/api", ["codex:gpt-5"])}\n"]
+}
+
+test "scrolled near the top, the turns before are asked for and put above without moving what shows" {
+    let c = tui_client()
+    c.s.receive("c1\t${record("earlier", "3")}", 5)
+    c.view = 10
+    c.follow(100)
+    c.up = 10
+    c.tick(6, true)
+    assert !tui_sent(mut c).any(|l| l.starts_with("page"))
+    c.up = 60
+    c.tick(7, true)
+    assert tui_sent(mut c) == ["${records("page", ["c1", "3"])}\n"]
+    // Asked once until it comes.
+    c.tick(8, true)
+    assert tui_sent(mut c).is_empty()
+    c.s.receive("c1\t${record("page", "")}", 9)
+    c.s.receive("c1\tbefore\t${record("user", "an earlier question")}", 9)
+    c.s.receive("c1\t${record("paged", "0")}", 9)
+    assert c.s.shown().items[0].text == "an earlier question" && c.s.shown().earlier == 0
+    c.follow(104)
+    assert c.up == 60 && c.lines == 104
+}
+
+test "drafts left unsent are kept between runs, the newest 64" {
+    let kept: Vec<(str, str)> = [("c1", "two\nlines"), ("c2", "one")]
+    assert tui_read_drafts(tui_drafts_text(kept)) == kept
+    let many: Vec<(str, str)> = [("c${k}", "d${k}") for k in 0..70u64]
+    let back = tui_read_drafts(tui_drafts_text(many))
+    assert back.len() == 64 && back[0].0 == "c6"
 }

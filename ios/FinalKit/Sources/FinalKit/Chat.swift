@@ -242,6 +242,11 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var bot = ""
     public var seed: UInt64 = 0
     public var parent = ""
+    /// The chat this one was forked from, its title then and how it goes on from it (`origin`
+    /// record: "transcript" or "session"), the twin of `Chat.origin` in server/chat.blood.
+    public var origin = ""
+    public var originTitle = ""
+    public var originKind = ""
     /// A bot's schedules, as the server keeps them (`schedules` record).
     public var schedules: [Schedule] = []
     /// A bot's folders past its first, its `cwd`, where its turns run (`folders` record).
@@ -358,6 +363,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var title: String {
         if !bot.isEmpty { return fitTitle(bot) }
         if !name.isEmpty { return fitTitle(name) }
+        if !origin.isEmpty { return fitTitle("Fork of " + originTitle) }
         if let first = items.first(where: { $0.kind == .user }) {
             let text = asRead(first.text).trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { return "Image" }
@@ -468,6 +474,10 @@ public struct Chat: Equatable, Sendable, Identifiable {
             bot = first
             if parts.count > 1, let s = UInt64(parts[1]) { seed = s }
         case "parent": parent = first
+        case "origin":
+            origin = first
+            originTitle = parts.count > 1 ? parts[1] : ""
+            originKind = parts.count > 2 ? parts[2] : "transcript"
         case "missed": push(Item(kind: .notice, text: "Missed: " + first))
         case "wake", "user":
             // A wake is a turn the server started for a bot: chats it started ended.

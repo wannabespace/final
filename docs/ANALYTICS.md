@@ -49,10 +49,12 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `pane` | `transcript`, `chats` |
 | `by` | `click`, `key`, `drag`, `list` |
 | `change` | `first`, `add`, `remove` |
-| `command` | `new`, `model`, `update`, `stop`, `context`, `continue`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
+| `command` | `new`, `model`, `update`, `stop`, `context`, `continue`, `fork`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
 | `noun` | `window`, `tab`, `group`, `other` |
 | `verb` | `focus`, `close`, `open`, `frame`, `move`, `width`, `height`, `other` |
 | `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev` |
+| `fork_kind` | `session`, `transcript` |
+| `fork_at` | `end`, `reply`, `message` |
 | `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open` |
 | `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `project`, `row`, `tidy`, `tidy_row`, `storage`, `sidebar`, `tab`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
 | `press` | `copy`, `quote`, `cut`, `paste`, `select_all`, `other` |
@@ -102,6 +104,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `turn_stop` | Stop is asked of a working chat. | the chat props |
 | `turn_retry` | Retry after a failed turn. | the chat props |
 | `chat_continue` | Continue in a New Chat. | the chat props |
+| `chat_fork` | A chat is forked: Fork or Fork From Here under a reply, Edit in New Chat beside a message, Fork Chat, /fork, their menus. | fork_kind: enum, fork_at: enum, the chat props (the chat forked) |
 | `chat_continue_agent` | Another agent's model is picked in a started chat's model list: a new chat on it in the same folder, the draft moved there. | the new chat's props |
 | `context_toggle` | What Fills the Context opens or closes. | open: bool |
 
