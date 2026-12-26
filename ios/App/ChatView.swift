@@ -6,37 +6,46 @@ import CryptoKit
 enum Piece: Identifiable {
     case user(Item)
     /// A reply, with the card it ends on when it asks with answers to pick from (`Chat.card`).
-    case reply(Item, Asking?)
+    case reply(Item, Asking?, Shown)
     /// Part `n` of a long reply, laid out on its own (`replyParts`).
-    case part(Item, Int, String)
+    case part(Item, Int, String, Shown)
     case thought(Item)
     case run([Item])
     case notice(Item)
     case error(Item)
     case wake(Item)
-    case footer(turn: Int, reply: String, worked: String, commits: [Commit])
+    case footer(turn: Int, reply: String, worked: String, commits: [Commit], coming: Bool)
 
     var id: String {
         switch self {
-        case let .user(i), let .reply(i, _), let .thought(i), let .notice(i), let .error(i), let .wake(i): "\(i.id)"
-        case let .part(i, n, _): "\(i.id).\(n)"
+        case let .user(i), let .reply(i, _, _), let .thought(i), let .notice(i), let .error(i), let .wake(i): "\(i.id)"
+        case let .part(i, n, _, _): "\(i.id).\(n)"
         case let .run(items): "run\(items[0].id)"
-        case let .footer(turn, _, _, _): "foot\(turn)"
+        case let .footer(turn, _, _, _, _): "foot\(turn)"
         }
     }
 }
 
+/// Which of a reply's blocks show: the first `count`, those from `fresh` on fading in as they come.
+struct Shown { var count = Int.max, fresh = Int.max, coming = false }
+
+/// How the live reply comes in (`Reveal.revealed`): its item, how many of its `all` blocks show,
+/// and the first that fades in.
+struct Showing { var item: Int, shown: Int, fresh: Int, all: Int }
+
 /// The transcript as pieces: commands in a row (and the reasoning between them) are one run; a
-/// turn that ended gets its footer.
-func pieces(_ chat: Chat) -> [Piece] {
+/// turn that ended gets its footer. The live reply (`show`) has only its blocks that came, and its
+/// card and the footer wait for the last of them.
+func pieces(_ chat: Chat, show: Showing? = nil) -> [Piece] {
     var out: [Piece] = []
     var run: [Item] = []
     var reply = "", turn = 0, open = false, worked = ""
     var tools: [Item] = []
+    let held = show.map { $0.shown < $0.all } ?? false, coming = show.map { $0.fresh < $0.all } ?? false
     func flushRun() { if !run.isEmpty { out.append(.run(run)); run = [] } }
     func foot() {
         // The commits its commands said they made, once the turn has ended (`turn_commits`).
-        if open && (!reply.isEmpty || !worked.isEmpty) { out.append(.footer(turn: turn, reply: reply, worked: worked, commits: worked.isEmpty ? [] : turnCommits(tools))) }
+        if open && !held && (!reply.isEmpty || !worked.isEmpty) { out.append(.footer(turn: turn, reply: reply, worked: worked, commits: worked.isEmpty ? [] : turnCommits(tools), coming: coming)) }
         reply = ""; open = false; worked = ""; tools = []
     }
     for (n, it) in chat.items.enumerated() {
@@ -54,9 +63,22 @@ func pieces(_ chat: Chat) -> [Piece] {
         case .user: foot(); turn += 1; open = true; out.append(.user(it))
         case .assistant:
             reply = it.text
+            let s = show?.item == n ? show : nil
+            // Nothing whole yet: the working line under it says it is being written.
+            if let s, s.shown == 0 { continue }
             // A reply that ends on a card is laid out whole, its card after its prose.
-            let card = chat.card(n), parts = replyParts(it.text)
-            if parts.count > 1 && card == nil { for (n, p) in parts.enumerated() { out.append(.part(it, n, p)) } } else { out.append(.reply(it, card)) }
+            let card = s.map { $0.shown < $0.all } == true ? nil : chat.card(n), parts = replyParts(it.text)
+            if parts.count > 1 && card == nil {
+                var at = 0
+                for (k, p) in parts.enumerated() {
+                    let part = s.map { Shown(count: $0.shown - at, fresh: $0.fresh - at) } ?? Shown()
+                    if part.count <= 0 { break }
+                    if s != nil { at += revealCount(parseMarkdown(p)) }
+                    out.append(.part(it, k, p, part))
+                }
+            } else {
+                out.append(.reply(it, card, s.map { Shown(count: $0.shown, fresh: $0.fresh, coming: coming) } ?? Shown()))
+            }
         case .thinking: out.append(.thought(it))
         case .notice where it.text.hasPrefix("Worked for"): worked = it.text
         case .notice: out.append(.notice(it))
@@ -78,6 +100,8 @@ struct ChatView: View {
     @State private var sheet: Sheet?
     @State private var jobs: [Job] = []
     @State private var atEnd = true
+    @State private var endSeen = true
+    @State private var phase = ScrollPhase.idle
     /// The piece on top as earlier turns were asked for, kept in place once they come.
     @State private var anchor: String?
     /// Bumped when a bot's fresh start puts its hand-over in the draft, so the composer reads it.
@@ -86,6 +110,10 @@ struct ChatView: View {
     @State private var typing = 0
     /// Its worktree was removed (asked of the machine as it opens: `Script.goneAll`).
     @State private var gone = false
+    /// How the live reply's blocks come in, and a beat a step, while they cascade.
+    @State private var reveal = Reveal(step: Double(Motion.stepMs) / 1000, most: Motion.revealSteps)
+    @State private var tick = 0
+    @Environment(\.accessibilityReduceMotion) private var still
     @Namespace private var space
 
     enum Sheet: Identifiable {
@@ -162,7 +190,7 @@ struct ChatView: View {
             switch s {
             case let .tool(i): ToolSheet(item: i)
             case .meter: MeterSheet(project: project, id: id, fresh: { startFresh($0) }) { carry($0) }
-            case .models: ModelPicker(project: project, id: id)
+            case .models: ModelPicker(project: project, id: id) { otherAgent($0) }
             case .place: PlacePicker(project: project, id: id)
             case .agents: AgentsSheet(project: project, bot: id) { kid in
                 sheet = nil
@@ -197,6 +225,30 @@ struct ChatView: View {
         Kept.setDraft(project.address + "#" + new, Kept.Draft(text: text))
         // The folder itself, when the worktree it was in is gone.
         if let place { model.places[project.address + "#" + new] = place }
+        model.path.removeLast()
+        model.path.append(.chat(project.address, new))
+    }
+
+    /// Another agent's model in a started chat (`App.continue_on`, `App.move_bot`): a bot moves to it,
+    /// its server ending its session as Start Fresh does, its draft the hand-over; a chat goes on in a
+    /// new one in the same folder, the draft moved to it and nothing of this chat sent along.
+    private func otherAgent(_ pick: String) {
+        sheet = nil
+        guard let c = chat else { return }
+        Kept.use(pick)
+        let key = project.address + "#" + id
+        if c.isBot {
+            guard !c.busy else { return }
+            project.pick(id, pick)
+            Kept.setDraft(key, Kept.Draft(text: c.freshHandoff(pathThere: c.cwd)))
+            handed += 1
+            return
+        }
+        let new = project.newID(), to = project.address + "#" + new
+        Kept.setDraft(to, Kept.draft(key))
+        Kept.setDraft(key, Kept.Draft())
+        model.picks[to] = pick
+        model.places[to] = gone ? c.home : c.cwd
         model.path.removeLast()
         model.path.append(.chat(project.address, new))
     }
@@ -303,7 +355,7 @@ struct ChatView: View {
                             Pending(text: "Earlier turns", wait: false).frame(maxWidth: .infinity).frame(minHeight: 44)
                                 .onAppear { anchor = pieces(c).first?.id; project.more(id) }
                         }
-                        ForEach(pieces(c)) { p in
+                        ForEach(pieces(c, show: showing(c))) { p in
                             PieceView(piece: p, chat: c, project: project, open: { sheet = .tool($0) }, say: say)
                                 .id(p.id)
                         }
@@ -311,7 +363,6 @@ struct ChatView: View {
                     if c.busy { Working(chat: c).id("working") }
                     if !jobs.isEmpty { JobsCard(jobs: jobs) { stop($0) } }
                     Color.clear.frame(height: 1).id("end")
-                        .onAppear { atEnd = true }.onDisappear { atEnd = false }
                 }
                 .padding(.horizontal, Space.column)
                 .padding(.top, 12)
@@ -319,6 +370,19 @@ struct ChatView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
+            // Its end goes out of sight as a block lands too, and as the lazy stack learns the true
+            // heights of what it guessed: only the person's own scroll takes the transcript off its
+            // end, and till then it is kept there.
+            .onScrollGeometryChange(for: Bool.self) { g in
+                g.visibleRect.maxY - g.contentInsets.bottom >= g.contentSize.height - 24
+            } action: { _, seen in
+                endSeen = seen
+                if seen { atEnd = true } else if phase == .idle && atEnd { settle(reader) } else if phase != .animating { atEnd = false }
+            }
+            .onScrollPhaseChange { old, p in
+                phase = p
+                if p == .idle && old != .animating { atEnd = endSeen }
+            }
             // A path in a reply is on the chat's machine, which the phone cannot open: a tap offers its words.
             .environment(\.openURL, OpenURLAction { url in
                 guard let p = linkedPath(url) else { return .systemAction }
@@ -338,15 +402,35 @@ struct ChatView: View {
             #if DEBUG
             .onChange(of: Debug.Inject.shared.count) {
                 let l = Debug.Inject.shared.line
-                if l == "top", let first = pieces(c).first?.id { reader.scrollTo(first, anchor: .top) }
+                if l == "top", let first = pieces(c).first?.id { atEnd = false; reader.scrollTo(first, anchor: .top) }
                 if l == "end" { reader.scrollTo("end", anchor: .bottom) }
             }
             #endif
             .onChange(of: c.earlier) { if let a = anchor { reader.scrollTo(a, anchor: .top); anchor = nil } }
-            .onChange(of: c.items.count) { if atEnd { withAnimation(Motion.room) { reader.scrollTo("end", anchor: .bottom) } } }
-            .onChange(of: c.items.last?.text.count) { if atEnd { reader.scrollTo("end", anchor: .bottom) } }
+            // The reply's blocks come in as each is whole, a step apart, only on screen at the end.
+            .onChange(of: "\(c.id) \(c.whole) \(c.earlier) \(c.items.count) \(c.items.last?.text.count ?? 0) \(c.items.last?.done ?? false) \(c.busy) \(atEnd) \(model.active)", initial: true) {
+                if reveal.notice(c, now: Date.timeIntervalSinceReferenceDate, lively: model.active && atEnd && !still) && atEnd { settle(reader) }
+            }
+            .task(id: reveal.at) {
+                // Followed from where it began: a block taller than the room left takes the end out
+                // of sight before the scroll to it lands.
+                let follow = atEnd
+                for _ in 0..<reveal.steps {
+                    try? await Task.sleep(for: Motion.step)
+                    if Task.isCancelled { return }
+                    tick += 1
+                    if follow { settle(reader) }
+                }
+            }
+            // A message sent makes its room smoothly; a reply's blocks are followed as they land, an
+            // animated scroll to where the first one ended would leave the rest under the composer.
+            .onChange(of: c.items.count) {
+                guard atEnd else { return }
+                if c.items.last?.kind == .user { withAnimation(Motion.room) { reader.scrollTo("end", anchor: .bottom) } } else { settle(reader) }
+            }
+            .onChange(of: c.items.last?.text.count) { if atEnd { settle(reader) } }
             // A turn's end draws its foot and the card its reply ends on, after its last words.
-            .onChange(of: c.busy) { if atEnd { reader.scrollTo("end", anchor: .bottom) } }
+            .onChange(of: c.busy) { if atEnd { settle(reader) } }
             .overlay(alignment: .bottomTrailing) {
                 if !atEnd {
                     Button { withAnimation(Motion.room) { reader.scrollTo("end", anchor: .bottom) } } label: {
@@ -380,6 +464,21 @@ struct ChatView: View {
                 project.machine.markGone(c.cwd, gone)
             }
         }
+    }
+
+    /// To the end once what just changed is laid out: asked in the update a block arrives in, the
+    /// lazy stack's guess at its height puts the end behind the composer.
+    private func settle(_ reader: ScrollViewProxy) {
+        DispatchQueue.main.async { reader.scrollTo("end", anchor: .bottom) }
+    }
+
+    /// How the live reply comes in now (`tick` draws each step of a cascade).
+    private func showing(_ c: Chat) -> Showing? {
+        _ = tick
+        guard let i = liveReply(c) else { return nil }
+        let n = revealCount(parseMarkdown(c.items[i].text))
+        let v = reveal.revealed(c, i, n, now: Date.timeIntervalSinceReferenceDate)
+        return Showing(item: i, shown: v.shown, fresh: v.fresh, all: n)
     }
 
     private func loadJobs() async {
@@ -451,16 +550,13 @@ struct PieceView: View {
     var body: some View {
         switch piece {
         case let .user(i): UserBubble(item: i, project: project, again: { say(.again($0)) }).land()
-        case let .reply(i, card):
-            if let card {
-                VStack(alignment: .leading, spacing: 12) {
-                    if !card.prose.isEmpty { reply(i, card.prose) }
-                    AskCard(ask: card, send: { project.send(chat.id, text: $0) }, other: { say(.type) })
-                }
-            } else {
-                reply(i)
+        case let .reply(i, card, shown):
+            // One stack either way, so the card coming after the last block leaves the prose in place.
+            VStack(alignment: .leading, spacing: 12) {
+                if !(card?.prose ?? i.text).isEmpty { reply(i, card?.prose, shown) }
+                if let card { AskCard(ask: card, send: { project.send(chat.id, text: $0) }, other: { say(.type) }).appear(shown.coming) }
             }
-        case let .part(i, _, text): reply(i, text)
+        case let .part(i, _, text, shown): reply(i, text, shown)
         case let .thought(i): ThoughtLine(item: i)
         case let .run(items): RunView(items: items, open: open, folds: !(chat.busy && items.last?.id == chat.items.last?.id))
         case let .notice(i): Text(i.text).font(Face.secondary).foregroundStyle(Ink.muted).frame(maxWidth: .infinity, alignment: .center)
@@ -471,13 +567,13 @@ struct PieceView: View {
                 Text(i.text.isEmpty ? "The agent started this turn itself" : i.text).font(Face.secondary).foregroundStyle(Ink.muted)
             }
             .accessibilityElement(children: .combine)
-        case let .footer(_, reply, worked, commits): Footer(reply: reply, worked: worked, commits: commits)
+        case let .footer(_, reply, worked, commits, coming): Footer(reply: reply, worked: worked, commits: commits).appear(coming)
         }
     }
 
     /// A reply: its Markdown with what it names linked; held, Copy, Quote and Select Text….
-    private func reply(_ i: Item, _ part: String? = nil) -> some View {
-        MarkdownView(text: linkReply(part ?? i.text)).padding(.vertical, 2)
+    private func reply(_ i: Item, _ part: String? = nil, _ shown: Shown = Shown()) -> some View {
+        MarkdownView(text: linkReply(part ?? i.text), shown: shown).padding(.vertical, 2)
             .contentShape(Rectangle())
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = i.text }

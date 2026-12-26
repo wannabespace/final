@@ -130,7 +130,7 @@ struct AgentsSheet: View {
 }
 
 /// A bot's folders (view/bots.blood's `folder_list`): the first, where its turns run, the others
-/// it works on, then its own folder with what it keeps there. Read-only: the Mac changes them.
+/// it works on; under them, apart, what it keeps in its own folder, which is no place it works.
 struct FoldersSheet: View {
     let project: Project
     let id: String
@@ -164,16 +164,19 @@ struct FoldersSheet: View {
                     Button { adding = true } label: { Row(symbol: "folder.badge.plus", title: "Add Folder…") }
                         .listRowBackground(Ink.input)
                 }
-                if !bot.blank {
-                    // Its own folder, what it keeps across its contexts, as its server counts it.
-                    Row(symbol: "tray.full", title: "Its own folder", detail: bot.keptFiles == 0 ? "Nothing yet" : "\(bot.keptFiles) \(bot.keptFiles == 1 ? "file" : "files") · \(sizeWords(bot.keptBytes))")
-                        .listRowBackground(Ink.input)
-                }
             } footer: {
-                Text(bot.mayMove
-                     ? "A new first folder starts it fresh there: its transcript, notes and agents stay. Swipe a folder to remove it."
-                     : "It works now: its first folder can change once its turn ends.")
-                    .font(Face.micro).foregroundStyle(Ink.muted)
+                VStack(alignment: .leading, spacing: Scale.space4) {
+                    Text(bot.mayMove
+                         ? "A new first folder starts it fresh there: its transcript, notes and agents stay. Swipe a folder to remove it."
+                         : "It works now: its first folder can change once its turn ends.")
+                    // What it keeps across its contexts, as its server counts it: words, not a row.
+                    if !bot.blank {
+                        Rectangle().fill(Ink.hairline).frame(height: CELL)
+                        Text("Its own folder keeps \(bot.keptFiles == 0 ? "nothing yet" : "\(bot.keptFiles) \(bot.keptFiles == 1 ? "file" : "files") · \(sizeWords(bot.keptBytes))")")
+                            .monospacedDigit()
+                    }
+                }
+                .font(Face.micro).foregroundStyle(Ink.muted)
             }
         }
         .scrollContentBackground(.hidden)

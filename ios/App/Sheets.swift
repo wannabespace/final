@@ -1,32 +1,43 @@
 import SwiftUI
 import FinalKit
 
-/// The model list: recent picks, then each agent's models in its own group (only the chat's
-/// agent once it has started), each model with its reasoning levels.
+/// The model list (models.blood's `model_rows`): recent picks, then a section for every agent in
+/// one order, its models under its name, or one line saying why it lists none and what can be done
+/// (the phone installs nothing and signs nothing in). A started chat stays on its agent: another's
+/// models start a new chat in the same place with the draft, or move a bot there with a fresh
+/// start, which asks first (`elsewhere`).
 struct ModelPicker: View {
     let project: Project
     let id: String
+    /// Another agent's model taken in a started chat (a bot's after its question).
+    var elsewhere: (String) -> Void = { _ in }
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var find = ""
     @State private var older = false
+    /// Another agent's model a bot would move to, while its question is asked.
+    @State private var moving: String?
 
     var key: String { project.address + "#" + id }
     var current: String {
         if let c = project.chat(id) { return c.pick.isEmpty ? c.model : c.pick }
         return model.picks[key] ?? Kept.lastModel
     }
+    /// The agent a started chat keeps (`App.chat_agent`).
+    var only: Agent? { project.chat(id).flatMap { $0.items.isEmpty && !$0.busy ? nil : $0.agent } }
 
     var body: some View {
-        let choices = project.choices(for: project.chat(id))
+        let c = project.chat(id), bot = c?.isBot ?? false, busy = c?.busy ?? false
         let f = find.lowercased()
-        let shown = choices.filter { f.isEmpty || $0.name.lowercased().contains(f) || $0.series.lowercased().contains(f) || $0.agent.title.lowercased().contains(f) }
-        let recent = f.isEmpty ? Kept.recentModels.filter { r in choices.contains { $0.series == splitLevel(r).0 } } : []
-        List {
-            if choices.isEmpty, let c = project.chat(id) {
-                // A started chat keeps its agent, and its machine's server has not listed that agent's models.
-                Text("\(c.agent.title) has not listed its models on \(project.machine.name). The chat goes on with \(c.model.isEmpty ? "its model" : modelLabel(c.model)).")
+        let shown = project.models.filter { f.isEmpty || $0.name.lowercased().contains(f) || $0.series.lowercased().contains(f) || $0.agent.title.lowercased().contains(f) }
+        let recent = f.isEmpty ? Kept.recentModels.filter { r in (only == nil || Agent.of(r) == only) && project.models.contains { $0.series == splitLevel(r).0 } } : []
+        ScrollViewReader { reader in List {
+            if let b = only, let c, f.isEmpty {
+                Text(!bot ? "This chat stays on \(b.title). Another agent's model starts a new chat here with your draft."
+                     : busy ? "\(c.title) can move to another agent once its turn ends."
+                     : "Another agent's model starts \(c.title) fresh on it.")
                     .font(Face.secondary).foregroundStyle(Ink.muted)
+                    .listRowBackground(Color.clear)
             }
             if !recent.isEmpty {
                 Section { ForEach(recent, id: \.self) { r in recentRow(r) } }
@@ -34,19 +45,77 @@ struct ModelPicker: View {
             }
             ForEach(Agent.allCases, id: \.self) { a in
                 let ms = shown.filter { $0.agent == a && (older || !$0.older || !f.isEmpty) }
+                let far = only.map { $0 != a } ?? false
                 if !ms.isEmpty {
                     Section {
-                        ForEach(ms) { m in ModelRow(m: m, current: current, ran: ran(m)) { take($0) } }
+                        ForEach(ms) { m in
+                            ModelRow(m: m, current: current, ran: far ? (bot ? "Start fresh" : "New chat") : ran(m)) { take($0, far: far) }
+                                .disabled(far && bot && busy)
+                        }
                     } header: { SectionLabel(text: a.title, symbol: a.symbol, rule: false) }
+                    .id(a)
+                } else if !project.models.contains(where: { $0.agent == a }), f.isEmpty || a.title.lowercased().contains(f), project.agentState(a) != "listed" {
+                    Section { whyNone(a) } header: { SectionLabel(text: a.title, symbol: a.symbol, rule: false) }
+                    .id(a)
                 }
             }
-            if f.isEmpty, choices.contains(where: \.older), !older {
+            if f.isEmpty, shown.contains(where: \.older), !older {
                 Button("Older Models") { withAnimation(Motion.room) { older = true } }.font(Face.line).foregroundStyle(Ink.muted)
             }
+        }
+        #if DEBUG
+        // `modelscroll <agent>` (its section to the top, as a scroll there: claude, codex, antigravity, grok).
+        .onChange(of: Debug.Inject.shared.count) {
+            let l = Debug.Inject.shared.line
+            if l.hasPrefix("modelscroll "), let a = Agent(rawValue: String(l.dropFirst(12))) { reader.scrollTo(a, anchor: .top) }
+        }
+        #endif
         }
         .scrollContentBackground(.hidden)
         .searchable(text: $find, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a model")
         .sheetPage("Model") { dismiss() }
+        .task { project.askModels(id) }
+        #if DEBUG
+        // `takemodel <pick>` (a tap on that model's row, or its level in the row's menu), `modelretry`
+        // (an agent's Retry) and `movesure` (a bot's Start Fresh on another agent, as its question's button).
+        .onChange(of: Debug.Inject.shared.count) {
+            let l = Debug.Inject.shared.line
+            if l.hasPrefix("takemodel ") { let p = String(l.dropFirst(10)); take(p, far: only.map { $0 != Agent.of(p) } ?? false) }
+            if l == "modelretry" { project.askModels(id, retry: true) }
+            if l == "movesure", let p = moving, !busy { moving = nil; dismiss(); elsewhere(p) }
+        }
+        #endif
+        .confirmationDialog(moving.map { "Move \(c?.title ?? "it") to \(Agent.of($0).title)?" } ?? "", isPresented: Binding(get: { moving != nil }, set: { if !$0 { moving = nil } }), titleVisibility: .visible) {
+            if let p = moving {
+                Button("Start Fresh on \(project.label(p))") { moving = nil; if !busy { dismiss(); elsewhere(p) } }.disabled(busy)
+            }
+        } message: {
+            Text("It keeps its name, folders, notes, schedules, agents and transcript. Its \(only?.title ?? "") session ends, and its next turn runs on \(moving.map { project.label($0) } ?? ""), from a draft that says where its earlier turns are.")
+        }
+    }
+
+    /// Why agent `a` lists no models here, and what answers it: the Mac, for one not installed or
+    /// signed out; Retry, which asks it again, for one that stopped or was silent.
+    @ViewBuilder private func whyNone(_ a: Agent) -> some View {
+        let m = project.machine.name, state = project.agentState(a)
+        let (said, then) = switch state {
+        case "missing": ("Not installed on \(m)", "Install it from Final on your Mac.")
+        case "signedout": ("Signed out on \(m)", "Sign in from Final on your Mac.")
+        case "failed": ("Stopped before it listed its models", "")
+        case "silent": ("Gave no models in 30 seconds", "")
+        default: ("Asking for its models…", "")
+        }
+        VStack(alignment: .leading, spacing: 2) {
+            Text(said).font(Face.line).foregroundStyle(Ink.muted)
+            if !then.isEmpty { Text(then).font(Face.secondary).foregroundStyle(Ink.muted) }
+        }
+        .frame(minHeight: 36, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .listRowBackground(Ink.input)
+        if state == "failed" || state == "silent" {
+            Button { project.askModels(id, retry: true) } label: { Row(symbol: "arrow.clockwise", title: "Retry") }
+                .listRowBackground(Ink.input)
+        }
     }
 
     /// A recent pick as the Mac's list has it: the model's name now, its agent and level beside.
@@ -54,7 +123,7 @@ struct ModelPicker: View {
         let (series, level) = splitLevel(r)
         let a = Agent.of(r)
         let name = project.models.first { $0.series == series }?.name ?? modelLabel(series)
-        return Button { take(r) } label: {
+        return Button { take(r, far: false) } label: {
             Row(symbol: a.symbol, title: name, detail: level.isEmpty ? a.title : a.title + " · " + levelLabel(level), picked: r == current) { if r == current { Mark(symbol: "checkmark", ink: Ink.fg) } }
         }
         .listRowBackground(Ink.input)
@@ -66,9 +135,11 @@ struct ModelPicker: View {
         return modelLabel(c.model)
     }
 
-    private func take(_ pick: String) {
-        model.choose(pick, for: id, in: project)
+    /// Picks a model; another agent's in a started chat goes on elsewhere, a bot's after its question.
+    private func take(_ pick: String, far: Bool) {
+        if far, let c = project.chat(id), c.isBot { if !c.busy { moving = pick }; return }
         dismiss()
+        if far { elsewhere(pick) } else { model.choose(pick, for: id, in: project) }
     }
 }
 
@@ -76,7 +147,8 @@ struct ModelPicker: View {
 struct ModelRow: View {
     var m: Model
     var current: String
-    /// What the agent's default turned out to be, for a chat on it.
+    /// What its detail says in place of what it is for: what the agent's default turned out to be,
+    /// for a chat on it, or what picking it does ("New chat", "Start fresh").
     var ran = ""
     var take: (String) -> Void
     var body: some View {

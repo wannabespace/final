@@ -134,12 +134,13 @@ struct Composer: View {
         .onChange(of: typing) { focused = true }
         #if DEBUG
         // As the Mac's inject lines: `draft <text>` (a backslash-n a new line), `slashtake <name>`
-        // (a row of the / list, as a tap), `recall up|down` (a keyboard's Up and Down).
+        // (a row of the / list, as a tap), `recall up|down` (a keyboard's Up and Down), `send` (the send button).
         .onChange(of: Debug.Inject.shared.count) {
             let l = Debug.Inject.shared.line
             if l.hasPrefix("draft ") { draft.text = String(l.dropFirst(6)).replacingOccurrences(of: "\\n", with: "\n") }
             if l.hasPrefix("slashtake "), let t = slash, let r = slashRows(for: t).first(where: { $0.name == String(l.dropFirst(10)) }) { takeSlash(r, t) }
             if l.hasPrefix("recall ") { _ = step(l.hasSuffix("up")) }
+            if l == "send", canSend { act() }
         }
         #endif
         .task(id: "\(project.state)\(busy)") {

@@ -183,11 +183,12 @@ struct Row<Trailing: View>: View {
     /// The detail is a warning (a machine nearly full): it reads in the destructive ink.
     var warn = false
     @ViewBuilder var trailing: Trailing
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
         HStack(spacing: 10) {
             if let symbol { Mark(symbol: symbol, ink: Ink.muted, side: 20) }
-            Text(title).font(Face.row).foregroundStyle(Ink.fg).lineLimit(1).layoutPriority(1)
+            Text(title).font(Face.row).foregroundStyle(enabled ? Ink.fg : Ink.muted).lineLimit(1).layoutPriority(1)
             if !detail.isEmpty { Text(detail).font(Face.secondary).foregroundStyle(warn ? Ink.destructive : Ink.muted).lineLimit(1).truncationMode(.middle) }
             Spacer(minLength: 8)
             trailing

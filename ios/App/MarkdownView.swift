@@ -5,14 +5,20 @@ import FinalKit
 /// lists, lists and quotes keeping their indents and bars, code blocks with their language and a
 /// copy button, and tables that scroll sideways when they do not fit. Reading stays clean paper:
 /// no dither here.
+/// A reply coming in shows its first `shown.count` blocks (a list's each item one), those from
+/// `shown.fresh` on fading in as they come.
 struct MarkdownView: View {
     var text: String
     var muted = false
+    var shown = Shown()
 
     var body: some View {
-        let blocks = parseMarkdown(text)
+        let blocks = revealPrefix(parseMarkdown(text), shown.count)
+        let starts = blocks.reduce(into: [0]) { $0.append($0.last! + revealCount([$1])) }
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, b in BlockView(block: b, muted: muted) }
+            ForEach(Array(blocks.enumerated()), id: \.offset) { k, b in
+                BlockView(block: b, muted: muted, fresh: shown.fresh == Int.max ? Int.max : shown.fresh - starts[k]).appear(starts[k] >= shown.fresh && !b.isList)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -45,6 +51,8 @@ func inline(_ md: String, size: CGFloat = 16, muted: Bool = false) -> Attributed
 struct BlockView: View {
     var block: Block
     var muted = false
+    /// A list's first item that fades in as it comes.
+    var fresh = Int.max
 
     var body: some View {
         switch block {
@@ -78,6 +86,7 @@ struct BlockView: View {
                         .frame(minWidth: 18, alignment: .trailing)
                         VStack(alignment: .leading, spacing: 6) { ForEach(Array(item.blocks.enumerated()), id: \.offset) { BlockView(block: $1, muted: muted) } }
                     }
+                    .appear(i >= fresh)
                 }
             }
         case let .table(header, align, rows):
@@ -215,4 +224,9 @@ struct TableBlock: View {
             .padding(.horizontal, 10).padding(.vertical, 7)
             .gridColumnAlignment(a == .trailing ? .trailing : a == .center ? .center : .leading)
     }
+}
+
+/// A list fades item by item, not as a whole.
+private extension Block {
+    var isList: Bool { if case .list = self { true } else { false } }
 }

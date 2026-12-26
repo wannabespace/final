@@ -159,6 +159,8 @@ public final class Project: Identifiable {
     public var models: [Model] = startingModels
     /// How each agent's list stands on this machine (`parseAgentStates`).
     public var agentStates: [String] = []
+    /// When the agents that list no models were last asked again (`askModels`).
+    private var modelsAsked: Date?
     public var state: LinkState = .idle
     /// Whether the server has replayed its chats since the link was made.
     public var ready = false
@@ -679,6 +681,24 @@ public final class Project: Identifiable {
         guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].unread else { return }
         chats[i].unread = false
         say("read\t\(id)")
+    }
+
+    /// How agent `a`'s list stands here (`App.agent_state`): "asking" until the server says.
+    public func agentState(_ a: Agent) -> String {
+        let i = Agent.allCases.firstIndex(of: a) ?? 0
+        return i < agentStates.count ? agentStates[i] : "asking"
+    }
+
+    /// Has the server ask the agents that list no models again (`models`): with `retry` as Retry
+    /// does, else as the model list opens, while one is missing, signed out or failed, at most
+    /// every 30 seconds (`REASK_EVERY`), so one installed or signed in since shows.
+    public func askModels(_ id: String, retry: Bool = false) {
+        if !retry {
+            guard Agent.allCases.contains(where: { ["missing", "signedout", "failed", "silent"].contains(agentState($0)) }) else { return }
+            if let at = modelsAsked, Date().timeIntervalSince(at) <= 30 { return }
+        }
+        modelsAsked = Date()
+        say("models\t\(id)" + (retry ? "\tretry" : ""))
     }
 
     /// The models a chat may pick: once it has started, only its own agent's.

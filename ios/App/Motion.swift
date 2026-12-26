@@ -58,9 +58,20 @@ struct Roll<Value: Equatable, Content: View>: View {
     }
 }
 
+struct FadeIn: ViewModifier {
+    let on: Bool
+    @State private var shown = false
+    func body(content: Content) -> some View {
+        content.opacity(!on || shown ? 1 : 0).onAppear { if on { withAnimation(Motion.fade) { shown = true } } }
+    }
+}
+
 extension View {
     /// What the person opened fades in where it opens; what goes, goes at once.
     func appear() -> some View { transition(.asymmetric(insertion: .opacity.animation(Motion.fade), removal: .identity)) }
+    /// A block of a reply that came just now (`on`) fades in by itself, whatever its parent does, so a
+    /// reply's blocks come a step apart and one inside another fades once.
+    func appear(_ on: Bool) -> some View { modifier(FadeIn(on: on)) }
     /// A message that lands rises 12 points into its place.
     func land() -> some View { transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 12)).animation(.spring(duration: 0.3, bounce: 0)), removal: .identity)) }
 }
