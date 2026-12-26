@@ -40,15 +40,16 @@ priv fn roughly(ns: i64) -> str {
 }
 
 /// What `final spawn` alone prints for chat `parent` at `now` (wall ns): its subagents, those
-/// working first in the order they started, then those that ended, the newest first and at most
-/// `LISTED_MAX`, none archived. Each says its state, model, folder and meter, its title, what it
+/// working first in the order they started (one waiting for a limit counts as working, as it does
+/// for `KIDS_MAX`), then those that ended, the newest first and at most `LISTED_MAX`, none archived. Each says its state, model, folder and meter, its title, what it
 /// does now, the question it ended asking and, once a turn of it ended, its transcript (under `home`).
-pub fn Server.kids_text(s: Server, parent: str, now: i64, home: str) -> str {
-    let working = [c for c in 0..s.chats.len() if s.chats[c].parent == parent && !s.chats[c].archived && s.chats[c].busy]
-    let ended = [c for c in 0..s.chats.len() if s.chats[c].parent == parent && !s.chats[c].archived && !s.chats[c].busy]
+pub fn Server.kids_text(s: Server, parent: str, now: i64, home: str) -> str needs { std.sys.Clock } {
+    let working = [c for c in 0..s.chats.len() if s.chats[c].parent == parent && !s.chats[c].archived && at_work(s.chats[c])]
+    let ended = [c for c in 0..s.chats.len() if s.chats[c].parent == parent && !s.chats[c].archived && !at_work(s.chats[c])]
     if working.is_empty() && ended.is_empty() { return "No subagents.\n" }
     ended.sort_by_key({ c => 0 - s.chats[c].active })
-    let out = "${working.len()} of $KIDS_MAX working. Final tells you of each that ends in a turn it starts once you are idle.\n\n"
+    let held = working.count(|c| s.chats[c].hold is .Some(_))
+    let out = "${working.len()} of $KIDS_MAX working${if held > 0 { " (${held} waiting for a limit)" } else { "" }}. Final tells you of each that ends in a turn it starts once you are idle.\n\n"
     for c in working { out.push(s.kid_row(c, now, home)) }
     for j in 0..std.num.min(ended.len(), LISTED_MAX) { out.push(s.kid_row(ended[j], now, home)) }
     if ended.len() > LISTED_MAX { out.push("and ${ended.len() - LISTED_MAX} that ended earlier.\n") }
@@ -56,10 +57,10 @@ pub fn Server.kids_text(s: Server, parent: str, now: i64, home: str) -> str {
 }
 
 /// One subagent's lines in `kids_text`.
-priv fn Server.kid_row(s: Server, c: u64, now: i64, home: str) -> str {
+priv fn Server.kid_row(s: Server, c: u64, now: i64, home: str) -> str needs { std.sys.Clock } {
     let ch = s.chats[c]
     let state = kid_state(ch)
-    let when = if ch.busy { if ch.began > 0 { " ${roughly(now - ch.began)}" } else { "" } } else if ch.active > 0 { ", ${roughly(now - ch.active)} ago" } else { "" }
+    let when = if ch.busy { if ch.began > 0 { " ${roughly(now - ch.began)}" } else { "" } } else if ch.hold is .Some(h) { if h.until > 0 { ", goes on by itself at ${local_text(h.until)}" } else { "" } } else if ch.active > 0 { ", ${roughly(now - ch.active)} ago" } else { "" }
     let parts: Vec<str> = []
     for p in [model_label(ch.pick), ch.cwd.clone(), ch.meter.line()] { if !p.is_empty() { parts.push(p.clone()) } }
     let under = s.working_kids(ch.id)
@@ -71,6 +72,10 @@ priv fn Server.kid_row(s: Server, c: u64, now: i64, home: str) -> str {
     if ch.meter.turns > 0 { out.push("  ${transcript_path(home, ch.cwd, ch.id)}\n") }
     out
 }
+
+/// Whether chat `ch` is at work for `final spawn`, `stop` and `send`: working, or waiting for a usage
+/// limit, after which it goes on by itself.
+pub fn at_work(ch: Chat) -> bool { ch.busy || ch.hold is .Some(_) }
 
 /// Whether item `it` is a notice of what an agent did to a chat it started, or what was done to
 /// this chat by its agent (`noted` record): it marks a moment in a turn and ends none, and its
@@ -88,13 +93,13 @@ pub fn Server.halt(mut s: Server, parent: str, kid: str, mut why: str) -> str ne
     }
     let picked: Vec<u64> = []
     if kid == "*" {
-        picked = [c for c in 0..s.chats.len() if s.chats[c].parent == parent && s.chats[c].busy]
+        picked = [c for c in 0..s.chats.len() if s.chats[c].parent == parent && at_work(s.chats[c])]
         if picked.is_empty() { return "No subagent of yours is working.\n" }
     } else {
         why = s.mine(parent, kid)
         if !why.is_empty() { return "" }
         let c = s.index(kid) ?? 0
-        if !s.chats[c].busy {
+        if !at_work(s.chats[c]) {
             why = "$kid is not working: it ended ${kid_state(s.chats[c])}"
             return ""
         }
@@ -105,7 +110,7 @@ pub fn Server.halt(mut s: Server, parent: str, kid: str, mut why: str) -> str ne
     let out = ""
     for c in picked {
         let line = "Stopped ${s.chats[c].id} (${s.chats[c].title()})"
-        if s.chats[c].began > 0 { line.push(" after ${roughly(now - s.chats[c].began)}") }
+        if s.chats[c].hold is .Some(_) { line.push(", which was waiting for a limit") } else if s.chats[c].began > 0 { line.push(" after ${roughly(now - s.chats[c].began)}") }
         let meter = s.chats[c].meter.line()
         if !meter.is_empty() { line.push("; its turns before this one: $meter") }
         out.push("$line. Final does not wake you for it.\n")
@@ -120,8 +125,15 @@ pub fn Server.halt(mut s: Server, parent: str, kid: str, mut why: str) -> str ne
 /// `with` ("" when it is the one asked for): its transcript says so first (`noted`, about the
 /// chat that started it), and its end tells no one.
 priv fn Server.stop_for(mut s: Server, c: u64, by: str, with: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    s.chats[c].hush = by.clone()
     s.record(c, records("noted", ["by", s.chats[c].parent.clone(), if with.is_empty() { "Stop asked by $by" } else { "Stop asked by $by, with $with" }]))
+    // One waiting for a limit stops waiting, as the person's Stop does, and tells no one either.
+    if s.chats[c].hold is .Some(_) {
+        let _ = s.unhold(c, "stopped")
+        let id = s.chats[c].id.clone()
+        if s.index(s.chats[c].parent) is .Some(p) { s.chats[p].told.retain(|t| t != id) }
+        return
+    }
+    s.chats[c].hush = by.clone()
     let rec = s.chats[c].interrupt()
     s.record(c, rec)
 }
@@ -132,7 +144,7 @@ priv fn Server.stop_under(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs
     let by = if s.chats[c].hush.is_empty() { "the person" } else { s.chats[c].hush.clone() }
     let id = s.chats[c].id.clone()
     let title = if s.chats[c].bot.is_empty() { s.chats[c].title() } else { s.chats[c].bot.clone() }
-    for k in 0..s.chats.len() { if s.chats[k].parent == id && s.chats[k].busy && !s.chats[k].stopping { s.stop_for(k, by, title) } }
+    for k in 0..s.chats.len() { if s.chats[k].parent == id && at_work(s.chats[k]) && !s.chats[k].stopping { s.stop_for(k, by, title) } }
 }
 
 /// The head of a message chat `name` (an agent's name, "" a chat that is none) sends a chat it
@@ -166,10 +178,13 @@ pub fn Server.steer(mut s: Server, parent: str, kid: str, text: str, mut why: st
         return ""
     }
     let busy = s.chats[c].busy
-    if !busy && s.working_kids(parent) >= KIDS_MAX {
+    let held = s.chats[c].hold is .Some(_)
+    if !busy && !held && s.working_kids(parent) >= KIDS_MAX {
         why = "$KIDS_MAX subagents of yours are working, the most at once: send to $kid once one ends"
         return ""
     }
+    // One waiting for a limit goes now, as the person's own message would make it.
+    if held { let _ = s.unhold(c, "message") }
     s.warm(c)
     // Messages a turn that failed or was cut off left queued go first, as the person's do.
     if !busy {
@@ -183,7 +198,8 @@ pub fn Server.steer(mut s: Server, parent: str, kid: str, text: str, mut why: st
     s.record(c, rec)
     let title = s.chats[c].title()
     s.record(p, records("noted", [if busy { "queued" } else { "sent" }, kid.clone(), "Message sent: $title"]))
-    if busy { "Queued for $kid ($title): it reads this when its turn ends. To redirect it at once, stop it first.\n" } else { "Sent to $kid ($title): it works now. Final tells you when its turn ends.\n" }
+    if busy { return "Queued for $kid ($title): it reads this when its turn ends. To redirect it at once, stop it first.\n" }
+    "Sent to $kid ($title): it${if held { " was waiting for a limit and" } else { "" }} works now. Final tells you when its turn ends.\n"
 }
 
 /// What record `rec` of chat `c`, busy before it as `was` says, means for the chats around it:
