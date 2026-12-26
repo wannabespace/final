@@ -120,6 +120,10 @@ int32_t final_menu_take(void) {
 static int g_key_command = 0;
 static id g_key_target = nil;
 static NSString *g_key_spec = nil;
+// The keyboard's items built, one a line of the spec (NSNull for a line with none), and each
+// line's menu and separator, to tell them what changed while those stay.
+static NSMutableArray *g_key_items = nil;
+static NSArray *g_key_shape = nil;
 
 @interface FinalKeyTarget : NSObject
 - (void)keyCommand:(NSMenuItem *)sender;
@@ -176,6 +180,32 @@ void final_menu_keys(const uint8_t *spec, uint64_t len) {
         if (!s || !NSApp.mainMenu || [s isEqualToString:g_key_spec]) return;
         g_key_spec = s;
         if (!g_key_target) g_key_target = [[FinalKeyTarget alloc] init];
+        NSArray *lines = [s componentsSeparatedByString:@"\n"];
+        // Each line's menu and whether a separator leads it: while those are as before, the items
+        // built are only told what changed (a title, a key, whether it acts), as AppKit takes a
+        // whole rebuild slowly.
+        NSMutableArray *shape = [NSMutableArray arrayWithCapacity:lines.count];
+        for (NSString *line in lines) {
+            NSArray *f = [line componentsSeparatedByString:@"\t"];
+            [shape addObject:f.count < 6 ? @"" : [NSString stringWithFormat:@"%@\t%@", f[0], f[5]]];
+        }
+        if (g_key_items && [shape isEqualToArray:g_key_shape]) {
+            for (NSUInteger i = 0; i < lines.count; i++) {
+                NSArray *f = [lines[i] componentsSeparatedByString:@"\t"];
+                if (f.count < 6 || ![g_key_items[i] isKindOfClass:[NSMenuItem class]]) continue;
+                NSMenuItem *item = g_key_items[i];
+                if (![item.title isEqualToString:f[1]]) item.title = f[1];
+                NSString *key = key_equivalent(f[2]);
+                if (![item.keyEquivalent isEqualToString:key]) item.keyEquivalent = key;
+                NSEventModifierFlags mask = mods_of([f[3] intValue]);
+                if (item.keyEquivalentModifierMask != mask) item.keyEquivalentModifierMask = mask;
+                BOOL on = [f[4] isEqualToString:@"1"];
+                if ([item.representedObject boolValue] != on) item.representedObject = @(on);
+            }
+            return;
+        }
+        g_key_shape = shape;
+        g_key_items = [NSMutableArray arrayWithCapacity:lines.count];
         // Out with the items built before, and the separator each menu had before them.
         for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
             for (NSMenuItem *item in [top.submenu.itemArray copy]) {
@@ -183,9 +213,9 @@ void final_menu_keys(const uint8_t *spec, uint64_t len) {
             }
         }
         NSMutableSet *opened = [NSMutableSet set];
-        NSArray *lines = [s componentsSeparatedByString:@"\n"];
         for (NSUInteger i = 0; i < lines.count; i++) {
             NSArray *f = [lines[i] componentsSeparatedByString:@"\t"];
+            [g_key_items addObject:[NSNull null]];
             if (f.count < 6) continue;
             NSMenu *menu = key_menu(f[0]);
             // The app's items after macOS's own in a menu that has them, behind a separator, and one
@@ -203,6 +233,7 @@ void final_menu_keys(const uint8_t *spec, uint64_t len) {
             item.tag = (NSInteger)i + 1;
             item.representedObject = @([f[4] isEqualToString:@"1"]);
             [menu addItem:item];
+            g_key_items[i] = item;
         }
         // Help, last, holding nothing of ours: macOS gives it the search field that finds every
         // command of the menus above, and points to it.
@@ -1318,18 +1349,37 @@ void final_window_grow(float w, float h) {
 // For `final window` (driven.blood): the window's frame, its top left from the top left of its
 // display's usable area (under the menu bar, beside the Dock) and its size, in points, and its
 // display (1 the main one); `part` 0 to 4 for x, y, width, height and display.
+// The window's frame as last read, which only AppKit's word that it moved, resized, changed
+// display or that the displays changed makes stale (and two seconds, should a display's usable
+// area change with no word): reading it asks the window server for its display each time.
+static float g_frame[5];
+static __weak NSWindow *g_frame_of = nil;
+static CFAbsoluteTime g_frame_at = 0;
+static BOOL g_frame_watched = NO;
+
 float final_window_frame(int32_t part) {
     NSWindow *win = main_window();
     if (!win) return part == 4 ? 1 : 0;
-    NSScreen *s = win.screen ?: NSScreen.mainScreen;
-    NSRect v = s.visibleFrame, f = win.frame;
-    switch (part) {
-        case 0: return f.origin.x - v.origin.x;
-        case 1: return NSMaxY(v) - NSMaxY(f);
-        case 2: return f.size.width;
-        case 3: return f.size.height;
-        default: { NSUInteger i = [NSScreen.screens indexOfObject:s]; return i == NSNotFound ? 1 : (float)(i + 1); }
+    if (!g_frame_watched) {
+        g_frame_watched = YES;
+        for (NSNotificationName n in @[NSWindowDidMoveNotification, NSWindowDidResizeNotification, NSWindowDidChangeScreenNotification, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification, NSWindowDidDeminiaturizeNotification, NSApplicationDidChangeScreenParametersNotification]) {
+            [NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:nil usingBlock:^(NSNotification *note) { (void)note; g_frame_of = nil; }];
+        }
     }
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (g_frame_of != win || now - g_frame_at > 2.0) {
+        NSScreen *s = win.screen ?: NSScreen.mainScreen;
+        NSRect v = s.visibleFrame, f = win.frame;
+        NSUInteger i = [NSScreen.screens indexOfObject:s];
+        g_frame[0] = f.origin.x - v.origin.x;
+        g_frame[1] = NSMaxY(v) - NSMaxY(f);
+        g_frame[2] = f.size.width;
+        g_frame[3] = f.size.height;
+        g_frame[4] = i == NSNotFound ? 1 : (float)(i + 1);
+        g_frame_of = win;
+        g_frame_at = now;
+    }
+    return g_frame[part < 0 || part > 4 ? 4 : part];
 }
 
 // Puts the window on display `display` (1 the main one, 0 the one it is on): with `how` 0 at x, y

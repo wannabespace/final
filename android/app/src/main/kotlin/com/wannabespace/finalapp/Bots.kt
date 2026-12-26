@@ -152,10 +152,6 @@ internal fun FoldersSheet(project: Project, id: String, done: () -> Unit) {
                 }
             }
             if (list.size < FOLDERS_MAX) item { ListRow("Add Folder…", Modifier.tap { adding = true }, "folder.badge.plus") }
-            // Its own folder, what it keeps across its contexts, as its server counts it.
-            if (!bot.blank) item {
-                ListRow("Its own folder", Modifier, "tray.full", if (bot.keptFiles == 0) "Nothing yet" else "${bot.keptFiles} ${if (bot.keptFiles == 1) "file" else "files"} · ${sizeWords(bot.keptBytes)}")
-            }
             item {
                 Text(
                     if (bot.mayMove) "A new first folder starts it fresh there: its transcript, notes and agents stay." else "It works now: its first folder can change once its turn ends.",

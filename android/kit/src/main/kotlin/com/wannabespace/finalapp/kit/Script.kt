@@ -95,7 +95,7 @@ object Script {
 
     /** What Final keeps under ~/.final there, in kilobytes: disk, its total and its free for the disk
      *  it is on, then each thing there with its size (a kind's parts on lines of their own), then
-     *  all, the whole folder (STORAGE_SCRIPT, the same text). Read only. */
+     *  all, the whole folder. Read only. */
     val storage = $$"""
         exec </dev/null 2>/dev/null
         cd "$HOME/.final" || exit 0

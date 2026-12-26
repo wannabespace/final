@@ -55,8 +55,8 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev` |
 | `fork_kind` | `session`, `transcript` |
 | `fork_at` | `end`, `reply`, `message` |
-| `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open` |
-| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `project`, `row`, `tidy`, `tidy_row`, `storage`, `sidebar`, `tab`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
+| `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path` |
+| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `project`, `row`, `tidy`, `tidy_row`, `sidebar`, `tab`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
 | `press` | `copy`, `quote`, `cut`, `paste`, `select_all`, `other` |
 | `path_act` | `open`, `reveal`, `open_with`, `copy_path` |
 
@@ -71,21 +71,14 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `app_activate` | Final comes to the front (after its first two seconds). | — |
 | `app_quit` | The window closes. | session_ms: u64 |
 | `events_drop` | Events were dropped because the queue or the spool was full. | count: u64 |
-| `storage_review_toggle` | The storage review (at the sidebar's foot) opens or closes. | open: bool, count: u64 (warnings) |
-| `storage_clear_ask` | Clear… is asked for a cache or log. | — |
-| `storage_clear_back` | Back from its confirmation. | — |
-| `storage_clear` | The clearing is confirmed. | count: u64 (megabytes cleared) |
-| `storage_show` | Show in Finder on a row of the review. | — |
-| `storage_dismiss` | The storage banner is dismissed. | count: u64 (warnings) |
+| `storage_dismiss` | The disk warning (at the sidebar's foot) is dismissed. | count: u64 (disks nearly full) |
 
 ### Phones
 
 | event | when | properties |
 |---|---|---|
 | `phones_toggle` | The Phones sheet (File › Phones…) opens or closes. | open: bool |
-| `phone_add` | Add a Key is begun (never the key). | — |
 | `phone_machine_pick` | A machine is checked for a phone. | place: enum |
-| `phone_let_in` | A phone's key is let in on the machines checked. | — |
 | `phone_remove_ask` | Removing a phone is asked. | — |
 | `phone_remove` | The removal is confirmed. | — |
 | `phone_back` | Back in the Phones sheet. | — |
@@ -138,7 +131,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `attach_refused` | A file attached to a chat on another machine is not put in the draft: too large to send there, or it did not read or copy. | place: enum |
 | `image_open` | An image is opened. | — |
 | `viewer_action` | The image viewer is zoomed, fitted, shown at actual size, stepped to the next or previous picture, or closed (its pointer's pans and wheel aside). | viewer_act: enum |
-| `picture_action` | A picture of a reply, or the viewer's, is attached to the draft, copied, shown in Finder, fetched again, its path copied, or opened in its app. | picture_act: enum |
+| `picture_action` | A picture of a reply, or the viewer's, is attached to the draft, copied, shown in Finder, fetched again, or its path copied. | picture_act: enum |
 | `file_open` | A file named in the transcript is opened. | — |
 | `link_open` | A link is opened. | — |
 | `job_kill` | A command left running is stopped. | — |
@@ -274,7 +267,6 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `agent_update` | An agent's update is asked. | agent: enum, place: enum |
 | `agents_update_all` | Update All. | — |
 | `agents_ask` | A machine is asked again what it has. | place: enum |
-| `agents_check` | Check again. | — |
 | `agent_update_end` | An agent's update ended. | agent: enum, place: enum, outcome: enum, failure: enum |
 
 ### CLI

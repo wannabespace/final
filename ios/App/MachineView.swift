@@ -103,7 +103,7 @@ struct MachineView: View {
     }
 }
 
-/// What Final keeps on a machine (view/storage.blood's review, read-only): the disk's free room,
+/// What Final keeps on a machine (read-only; the Mac shows only a disk nearly full): the disk's free room,
 /// then each part with what it is and its size, the parts too large marked. The phone clears
 /// nothing, and says where that is done.
 struct StorageSheet: View {

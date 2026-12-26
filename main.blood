@@ -107,6 +107,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         let own = [transcript_id(d.0, d.1) for d in drawn]
         own.push(threads_id())
         if prim.sync_scrolls(mut lw.session.scene, mut a.scrolls, now, own) { changed = true }
+        a.ticking = prim.timed_in_view(lw.session.scene)
         // A resize lays the window out again without drawing it, as do the frames of a live resize
         // (made while AppKit holds the loop, `draw` reading the size with `vp` so that they can be):
         // once it is over, the window draws at its new size.
@@ -122,7 +123,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         a.let_go()
         // A highlight Up or Down moved scrolls its list to it.
         if a.reveal {
-            let (list, ix) = if a.picking { (list_id(a, "models").child("rows").child("list"), first_take(a.model_rows(), a.model_ix)) } else if a.agents.open { (list_id(a, "agents").child("rows").child("list"), agents_lit_line(a)) } else if a.tidy.open { (tidy_panel_id().child("rows").child("list"), a.menu_ix) } else if a.storage.open { (storage_panel_id().child("rows").child("list"), a.menu_ix) } else if a.placing { (list_id(a, "places").child("rows").child("list"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id(a, "commands").child("rows").child("list"), a.mention_ix) } else { (projects_id(a).child("rows").child("list"), a.menu_ix) }
+            let (list, ix) = if a.picking { (list_id(a, "models").child("rows").child("list"), first_take(a.model_rows(), a.model_ix)) } else if a.agents.open { (list_id(a, "agents").child("rows").child("list"), agents_lit_line(a)) } else if a.tidy.open { (tidy_panel_id().child("rows").child("list"), a.menu_ix) } else if a.placing { (list_id(a, "places").child("rows").child("list"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id(a, "commands").child("rows").child("list"), a.mention_ix) } else { (projects_id(a).child("rows").child("list"), a.menu_ix) }
             a.reveal = keep_lit(mut lw.session.scene, list, ix)
             if a.reveal { changed = true }
         }
@@ -326,8 +327,7 @@ priv fn first_take(rows: Vec<ModelRow>, ix: u64) -> u64 {
 
 priv fn keep_lit(mut scene: ui.Scene<Msg>, id: ui.Id, ix: u64) -> bool {
     let .Some(view) = scene.rect_of(id) else { return false }
-    let .Some(range) = scene.scroll_range(view.x + 1.0, view.y + view.h / 2.0) else { return false }
-    if range.key != id.bits { return false }
+    let .Some(range) = scene.scroll_range_for(id.bits) else { return false }
     // A row far off may not be laid out yet: it is reckoned from the nearest one that is.
     let row: Option<ui.Rect> = .None
     for k in 0..40u64 {
@@ -501,8 +501,7 @@ pub fn points_in(x: f32) -> i32 { (x * 16.0).to_f64().to_i64().to_i32() }
 priv fn keep_caret(mut scene: ui.Scene<Msg>, mut a: App, typing: bool) -> bool {
     let .Some(view) = scene.rect_of(lines_id(a)) else { return false }
     let y = scene.eph.scroll_of(lines_id(a))
-    let range = scene.scroll_range(view.x + 1.0, view.y + view.h / 2.0)
-    let most = if range is .Some(r) && r.key == lines_id(a).bits { r.most } else { 0.0 }
+    let most = if scene.scroll_range_for(lines_id(a).bits) is .Some(r) { r.most } else { 0.0 }
     let d = a.chats[a.current].draft
     if d.text.len() != a.caret_len || d.sel.caret != a.caret_at {
         // Laid out as it was before: the next frame scrolls.
@@ -603,7 +602,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     // worktree being made ("tree", the chat) and one being removed ("prune"), a branch switched
     // to ("switch", the folder); the project's worktrees that are done with ("tidy", `TIDY_SCRIPT`,
     // the folder: asked as the folder opens, as the window comes to the front and as a turn ends)
-    // and their removal ("clear", only on the review's click); what Final keeps ("store",
+    // and their removal ("clear", only on the review's click); how full the disks are ("store",
     // `STORAGE_SCRIPT`: this Mac's, then each tied machine's, one at a time); the paths the chats
     // name ("paths"); a picture a reply names, fetched from its machine ("fetch", `PICTURE_SCRIPT`,
     // the picture's key); the @ list's files ("list", the folder) and a usage send ("send").
@@ -1146,7 +1145,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
         let busy_now = a.chats.count(|c| c.busy)
         if busy_now < working || (a.active && !was_active) { a.tidy.due = true }
-        // Sizes: at launch, every STORAGE_EVERY, and soon after a turn ends.
+        // The disks: at launch, every STORAGE_EVERY, and soon after a turn ends.
         if (busy_now < working && a.now - a.storage.asked > STORAGE_SOON) || a.now - a.storage.asked > STORAGE_EVERY { a.storage.due = true }
         working = busy_now
         was_active = a.active
@@ -1183,20 +1182,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             a.take_disk(a.storage.on, out)
             r.invalidate(Win.Main)
         } else if jobs.busy("store") && a.now - jobs.since("store") > STORAGE_LIMIT {
-            // A walk this slow is let go; that machine keeps what it said last.
+            // An ask this slow is let go; that machine keeps what it said last.
             jobs.stop("store")
-        }
-        if !a.storage.going.is_empty() {
-            if debug { opened("clear ${a.storage.going}") }
-            clear_held(a.home, a.storage.going)
-            a.storage.going = ""
-            a.storage.due = true
-            r.invalidate(Win.Main)
-        }
-        if !a.storage.reveal.is_empty() {
-            if debug { opened("reveal ${a.storage.reveal}") }
-            if !(debug && (std.sys.Env.var("FINAL_OPEN") ?? "") == "none") { Menu.open_path(a.storage.reveal, 0, 0, 1) }
-            a.storage.reveal = ""
         }
         let _ = kept.save("storage", a.storage.hidden)
         if a.tidy.hidden != saved_hidden {
@@ -1212,7 +1199,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if jobs.done("paths") is .Some((out, _)) { if a.take_paths(out) { r.invalidate(Win.Main) } }
         if sync_agents(mut a, mut vlook, mut vlook_out, mut vlook_at, mut vups, mut vups_out, mut vups_at) { r.invalidate(Win.Main) }
         if sync_phones(mut a, mut phone_kid, mut phone_out, mut phone_at) { r.invalidate(Win.Main) }
-        if (a.working() || a.agents_ticking() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.phones.stage == PhoneStage.Pair || a.pictures.any(|p| p.wait.pending()) || a.viewer_resting()) && now - ticked > 100000000 {
+        // A chat at work moves only its marks: the window ticks while one shows, and otherwise
+        // draws for what changes.
+        if ((a.working() && a.ticking) || a.agents_ticking() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.phones.stage == PhoneStage.Pair || a.pictures.any(|p| p.wait.pending()) || a.viewer_resting()) && now - ticked > 100000000 {
             ticked = now
             r.invalidate(Win.Main)
         }

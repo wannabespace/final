@@ -171,12 +171,6 @@ struct FoldersSheet: View {
                     Text(bot.mayMove
                          ? "A new first folder starts it fresh there: its transcript, notes and subagents stay. Swipe a folder to remove it."
                          : "It works now: its first folder can change once its turn ends.")
-                    // What it keeps across its contexts, as its server counts it: words, not a row.
-                    if !bot.blank {
-                        Rectangle().fill(Ink.hairline).frame(height: CELL)
-                        Text("Its own folder keeps \(bot.keptFiles == 0 ? "nothing yet" : "\(bot.keptFiles) \(bot.keptFiles == 1 ? "file" : "files") · \(sizeWords(bot.keptBytes))")")
-                            .monospacedDigit()
-                    }
                 }
                 .font(Face.micro).foregroundStyle(Ink.muted)
             }

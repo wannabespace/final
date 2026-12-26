@@ -1,7 +1,7 @@
 package com.wannabespace.finalapp.kit
 
-// What Final keeps on a machine and how full its disk is (storage.blood), read as the Mac reads it. The
-// phone runs the same read-only script (Script.storage) over a machine's second channel when its screen
+// What Final keeps on a machine and how full its disk is, the phone's own read (the Mac's storage.blood
+// now reads only the disk, for its warning). The phone runs the same read-only script (Script.storage) over a machine's second channel when its screen
 // opens and at most every STORAGE_EVERY, and only says: it clears nothing.
 
 private const val MB = 1_048_576L
@@ -101,7 +101,7 @@ data class Disk(val total: Long = 0, val free: Long = 0, val held: List<Held> = 
         get() = (if (low) listOf(Held("free", free)) else emptyList()) +
             (listOf("all") + heldKeys).map { Held(it, of(it)) }.filter { it.bytes > 0 && tooLarge(it.key, it.bytes) }
 
-    /** The review's rows (App.storage_rows): each kind that holds anything, then the whole folder. */
+    /** The sheet's rows: each kind that holds anything, then the whole folder. */
     val rows: List<Held> get() = (heldKeys + "all").map { Held(it, of(it)) }.filter { it.bytes > 0 }
 }
 

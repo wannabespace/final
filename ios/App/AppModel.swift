@@ -147,7 +147,7 @@ final class AppModel {
         return (w, e, f)
     }
 
-    /// What Final keeps on each machine, as its last `Script.storage` said (storage.blood), and
+    /// What Final keeps on each machine, as its last `Script.storage` said, and
     /// when each was asked: as its screen or the machine list opens, at most every
     /// `storageEvery`. Only said, never cleared from here.
     var disks: [String: Disk] = [:]

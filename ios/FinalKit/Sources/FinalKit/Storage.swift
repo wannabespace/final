@@ -1,13 +1,13 @@
 import Foundation
 
-// What Final keeps on a machine and how full its disk is (storage.blood), read as the Mac reads
-// it. The phone runs the same read-only script over a machine's second channel when its screen
+// What Final keeps on a machine and how full its disk is, the phone's own read (the Mac's
+// storage.blood now reads only the disk, for its warning). The phone runs the same read-only script over a machine's second channel when its screen
 // opens and at most every `storageEvery`, and only says: it clears nothing.
 
 extension Script {
     /// What Final keeps under `~/.final` there, in kilobytes: `disk <total> <free>` for the disk
     /// it is on, then `<kind> <size>` for each thing there (a kind's parts on lines of their own),
-    /// then `all`, the whole folder (`STORAGE_SCRIPT`, the same text). Read only.
+    /// then `all`, the whole folder. Read only.
     public static let storage = #"""
     exec </dev/null 2>/dev/null
     cd "$HOME/.final" || exit 0
@@ -107,7 +107,7 @@ public struct Disk: Equatable, Sendable {
         return out
     }
 
-    /// The review's rows (`App.storage_rows`): each kind that holds anything, then the whole folder.
+    /// The sheet's rows: each kind that holds anything, then the whole folder.
     public var rows: [Held] { (heldKeys + ["all"]).filter { of($0) > 0 }.map { Held(key: $0, bytes: of($0)) } }
 }
 
