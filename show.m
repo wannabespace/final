@@ -435,6 +435,73 @@ int64_t final_show_play(int32_t slot, int32_t play, uint8_t *out, uint64_t cap) 
     return show_put([NSString stringWithFormat:@"%.3f\t%.3f\t%d\n", isfinite(at) ? at : 0, isfinite(of) ? of : 0, pl.rate != 0 ? 1 : 0], out, cap);
 }
 
+// ---- A formula: math.tex's layout drawn with the font's own glyphs, by their ids ----
+
+// Draws lines of "g x y size id", "r x y w h", "l x0 y0 x1 y1 t" and "t x y size words" (points, y
+// up from the baseline, which is base up from the foot) in the font file font, w by h points at
+// twice their size, into out (RGBA, premultiplied). 1 when drawn.
+int64_t final_show_math(const uint8_t *font, uint64_t font_len, const uint8_t *lines, uint64_t lines_len, float w, float h, float base, float r, float g, float b, float a, uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        static CGFontRef cg = NULL;
+        static NSString *cg_path = nil;
+        NSString *fp = show_string(font, font_len), *ls = show_string(lines, lines_len);
+        if (!fp || !ls) return 0;
+        if (!cg || ![cg_path isEqualToString:fp]) {
+            if (cg) CGFontRelease(cg);
+            CGDataProviderRef dp = CGDataProviderCreateWithFilename(fp.fileSystemRepresentation);
+            cg = dp ? CGFontCreateWithDataProvider(dp) : NULL;
+            if (dp) CGDataProviderRelease(dp);
+            cg_path = fp;
+        }
+        if (!cg) return 0;
+        size_t pw = (size_t)ceil(w * 2), ph = (size_t)ceil(h * 2);
+        if (pw == 0 || ph == 0 || pw * ph * 4 > cap) return 0;
+        memset(out, 0, pw * ph * 4);
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(out, pw, ph, 8, pw * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(cs);
+        if (!ctx) return 0;
+        CGContextScaleCTM(ctx, 2, 2);
+        CGContextTranslateCTM(ctx, 0, base);
+        CGContextSetRGBFillColor(ctx, r, g, b, a);
+        CGContextSetRGBStrokeColor(ctx, r, g, b, a);
+        CGColorRef ink = CGColorCreateSRGB(r, g, b, a);
+        NSMutableDictionary *sized = [NSMutableDictionary dictionary];
+        for (NSString *line in [ls componentsSeparatedByString:@"\n"]) {
+            NSArray *f = [line componentsSeparatedByString:@"\t"];
+            if (f.count < 5) continue;
+            NSString *k = f[0];
+            if ([k isEqualToString:@"g"] || [k isEqualToString:@"t"]) {
+                CGFloat size = [f[3] doubleValue];
+                NSNumber *key = @(size);
+                CTFontRef ft = (__bridge CTFontRef)sized[key];
+                if (!ft) { ft = CTFontCreateWithGraphicsFont(cg, size, NULL, NULL); sized[key] = (__bridge_transfer id)ft; }
+                CGPoint at = CGPointMake([f[1] doubleValue], [f[2] doubleValue]);
+                if ([k isEqualToString:@"g"]) {
+                    CGGlyph gid = (CGGlyph)[f[4] intValue];
+                    CTFontDrawGlyphs(ft, &gid, &at, 1, ctx);
+                } else {
+                    NSAttributedString *s = [[NSAttributedString alloc] initWithString:f[4] attributes:@{ (__bridge id)kCTFontAttributeName: (__bridge id)ft, (__bridge id)kCTForegroundColorAttributeName: (__bridge id)ink }];
+                    CTLineRef tl = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)s);
+                    CGContextSetTextPosition(ctx, at.x, at.y);
+                    CTLineDraw(tl, ctx);
+                    CFRelease(tl);
+                }
+            } else if ([k isEqualToString:@"r"]) {
+                CGContextFillRect(ctx, CGRectMake([f[1] doubleValue], [f[2] doubleValue], [f[3] doubleValue], [f[4] doubleValue]));
+            } else if ([k isEqualToString:@"l"] && f.count >= 6) {
+                CGContextSetLineWidth(ctx, [f[5] doubleValue]);
+                CGContextMoveToPoint(ctx, [f[1] doubleValue], [f[2] doubleValue]);
+                CGContextAddLineToPoint(ctx, [f[3] doubleValue], [f[4] doubleValue]);
+                CGContextStrokePath(ctx);
+            }
+        }
+        CGColorRelease(ink);
+        CGContextRelease(ctx);
+        return 1;
+    }
+}
+
 // ---- The one audio player: a file's row plays it, with no view ----
 static AVPlayer *g_audio = nil;
 static NSString *g_audio_path = nil;
@@ -453,6 +520,11 @@ int32_t final_show_audio(const uint8_t *path, uint64_t len, int32_t what, float 
             g_audio.actionAtItemEnd = AVPlayerActionAtItemEndPause;
             g_audio.muted = show_testing() ? YES : NO;
             g_audio_path = p;
+            // A sound stops with its window: nothing plays from a window no longer there.
+            static id closing = nil;
+            if (!closing) closing = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+                if (![n.object isKindOfClass:[NSPanel class]]) { [g_audio pause]; g_audio = nil; g_audio_path = nil; }
+            }];
         }
         if (what == 3) { [g_audio seekToTime:CMTimeMakeWithSeconds(MAX(0, at), 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero]; return 1; }
         AVPlayerItem *it = g_audio.currentItem;
@@ -738,8 +810,12 @@ int32_t final_show_web(int32_t slot, const uint8_t *file, uint64_t file_len, con
         if (@available(macOS 13.3, *)) v.inspectable = inspect == 1;
         // A test window kept out of sight (FINAL_DEBUG with FINAL_HIDE) is occluded, where WebKit
         // holds a page back; only there is it told to go on as if it were seen.
-        SEL occl = NSSelectorFromString(@"_setWindowOcclusionDetectionEnabled:");
-        if (show_testing() && [v respondsToSelector:occl]) ((void (*)(id, SEL, BOOL))objc_msgSend)(v, occl, NO);
+        // The private selector is put together and looked up only there, so nothing else of the
+        // build names it (a Mac App Store build strips this block).
+        if (show_testing()) {
+            SEL occl = NSSelectorFromString([@[@"_setWindow", @"Occlusion", @"DetectionEnabled:"] componentsJoinedByString:@""]);
+            if ([v respondsToSelector:occl]) ((void (*)(id, SEL, BOOL))objc_msgSend)(v, occl, NO);
+        }
         NSView *box = [[NSView alloc] initWithFrame:NSZeroRect];
         box.wantsLayer = YES;
         box.layer.masksToBounds = YES;

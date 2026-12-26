@@ -52,12 +52,13 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `command` | `new`, `model`, `update`, `settings`, `stop`, `context`, `continue`, `fork`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
 | `noun` | `window`, `tab`, `group`, `other` |
 | `verb` | `focus`, `close`, `open`, `frame`, `move`, `width`, `height`, `other` |
-| `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev`, `page_prev`, `page_next`, `play` |
+| `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev`, `page_prev`, `page_next`, `play`, `sort` |
 | `fork_kind` | `session`, `transcript` |
 | `fork_at` | `end`, `reply`, `message` |
 | `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open`, `reload`, `network`, `browser`, `leave`, `play`, `seek` |
 | `file_kind` | `image`, `pdf`, `video`, `audio`, `web`, `table`, `text`, `model`, `doc`, `folder`, `other` |
-| `shown_as` | `picture`, `still`, `card`, `chip`, `row`, `missing` |
+| `shown_as` | `picture`, `still`, `card`, `chip`, `row`, `table`, `text`, `missing` |
+| `fence` | `html`, `svg`, `csv`, `math` |
 | `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `row`, `tidy`, `tidy_row`, `settings`, `key`, `sidebar`, `tab`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
 | `press` | `copy`, `quote`, `cut`, `paste`, `select_all`, `other` |
 | `path_act` | `open`, `reveal`, `open_with`, `copy_path` |
@@ -152,13 +153,14 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `attachment_remove` | An attachment is removed. | — |
 | `attach_refused` | A file attached to a chat on another machine is not put in the draft: too large to send there, or it did not read or copy. | place: enum |
 | `image_open` | An image is opened. | — |
-| `viewer_action` | The viewer is zoomed, fitted, shown at actual size, stepped to the next or previous file or a PDF's next or previous page, a video in it played or paused with Space, or closed (its pointer's pans and wheel aside). | viewer_act: enum |
+| `viewer_action` | The viewer is zoomed, fitted, shown at actual size, stepped to the next or previous file or a PDF's next or previous page, a video in it played or paused with Space, a table in it sorted by a column, or closed (its pointer's pans and wheel aside, and a table's sideways scroll). | viewer_act: enum |
 | `picture_action` | A file a reply shows, or the viewer's, is attached to the draft, copied, shown in Finder, fetched again, its path copied, or opened in its app; a page in the viewer is reloaded, given the network (for that page, until the window quits), opened in the browser, or the address it wanted to leave for is opened in the browser; a sound a reply shows is played or paused, or moved along, in its row. | picture_act: enum |
-| `file_shown` | A file a reply names as a Markdown image is first shown, once the window knows how: its kind, how it shows (a picture, a still, a card of Quick Look's thumbnail, a chip, a sound's row; `missing` when it is not there), its size, and whether it is on another machine. Never its name or path. | file_kind: enum, shown_as: enum, bytes: u64, far: bool |
+| `file_shown` | A file a reply names as a Markdown image is first shown, once the window knows how: its kind, how it shows (a picture, a still, a card of Quick Look's thumbnail, a chip, a sound's row, a table's first rows, a text's first lines; `missing` when it is not there), its size, and whether it is on another machine. Never its name or path. | file_kind: enum, shown_as: enum, bytes: u64, far: bool |
 | `file_open` | A file named in the transcript is opened. | — |
 | `link_open` | A link is opened. | — |
 | `job_kill` | A command left running is stopped. | — |
 | `diagram_source` | A diagram in a reply shows its source, or its drawing again. | open: bool (the source shown) |
+| `fence_preview` | A fence in a reply opens what it makes large in the viewer (an `html` page in its sandbox, an `svg` picture, a `csv` or `tsv` table) on its Preview, or a `math` fence shows its source or its formula again (`open`: the source shown). | fence: enum, open: bool |
 | `diagram_open` | A diagram in a reply opens large in the image viewer (its click, its button, its menu). | — |
 | `path_open` | A path in the transcript is clicked: opened as Finder would, or shown in Finder with ⌘. | far: bool |
 | `answers_show` | The question the chat waits on offers choices: its reply's list items, or two buttons, are live. | count: u64 |

@@ -1,0 +1,61 @@
+namespace final
+
+// The formulas the replies in view hold (lib/math_fence.blood), drawn as their reply comes in, before
+// it is first drawn, so each one's room is known from its first frame and nothing moves: typeset with
+// the Mac's STIX Two Math and drawn by `final_show_math` in the theme's ink, at twice their size.
+
+/// A formula drawn: the hash of its source and the theme it was drawn for (`math_key`), its image
+/// and its size in points; none drawn when it did not typeset (its fence stays code).
+pub struct MathShown { key: u64, id: ui.ImageId = ui.ImageId.none(), w: f32 = 0.0, h: f32 = 0.0 }
+
+pub fn math_key(src: str, dark: bool) -> u64 { std.hash.xxh64(std.bytes.of_str("${dark}\n${math_source(src)}"), 0) }
+
+/// The formula of fence `p` as drawn for the window's theme, once looked at.
+pub fn App.math_of(a: App, p: Part) -> Option<MathShown> {
+    let key = math_key(p.text, a.dark)
+    a.maths.find(|m| m.key == key)
+}
+
+/// Draws the formulas of chats `shown` the window has not drawn yet; a chat is looked at again only
+/// when its items or its last one's text moved. True when any came.
+priv fn load_maths(mut r: ui.app.Runner<Win, Msg>, mut a: App, shown: Vec<str>) -> bool needs { ui.WindowHost, std.sys.Fs, Menu } {
+    let got = false
+    for id in shown {
+        let c = a.chat_ix(id) ?? continue
+        let n = a.chats[c].items.len()
+        let stamp = n * 1000003 + (if n > 0 { a.chats[c].items[n - 1].text.len() } else { 0 }) * 2 + (if a.dark { 1 } else { 0 })
+        let seen = a.mathed.find_index(|x| x.0 == id)
+        if seen is .Some(k) && a.mathed[k].1 == stamp { continue }
+        if seen is .Some(k) { a.mathed[k].1 = stamp } else { a.mathed.push((id.clone(), stamp)) }
+        for i in 0..n {
+            let it = a.chats[c].items[i]
+            if it.kind != Kind.Assistant || !it.text.contains("```") || !(it.text.contains("math") || it.text.contains("tex")) { continue }
+            let live = a.chats[c].busy && i == n - 1
+            for p in parse_markdown(if live { settled_markdown(it.text) } else { it.text.clone() }) {
+                if !is_math(p) || a.math_of(p) is .Some(_) { continue }
+                a.maths.push(draw_math(mut r, mut a, p.text))
+                got = true
+            }
+        }
+    }
+    got
+}
+
+/// Formula `src` drawn for the window's theme; none where it does not typeset or the font is missing.
+priv fn draw_math(mut r: ui.app.Runner<Win, Msg>, mut a: App, src: str) -> MathShown needs { ui.WindowHost, std.sys.Fs, Menu } {
+    let none = MathShown { key: math_key(src, a.dark) }
+    if a.math_font is .None && !a.math_none {
+        a.math_font = try { .Some(math.tex.parse_font(std.sys.Fs.read(MATH_FONT)?.view_of())?) } catch { _ => .None }
+        a.math_none = a.math_font is .None
+    }
+    let .Some(font) = a.math_font.clone() else { return none }
+    let .Some(d) = typeset_math(src, font) else { return none }
+    let ink = (if a.dark { Theme.dark() } else { Theme.light() }).fg
+    let (pw, ph) = (std.f32.ceil(d.w * 2.0).to_f64().to_u64(), std.f32.ceil(d.h * 2.0).to_f64().to_u64())
+    let id = ui.ImageId.none()
+    provide { std.mem.Arena } {
+        let px: [u8] = std.slice.new<u8>(pw * ph * 4, 0)
+        if Menu.show_math(MATH_FONT, d.lines, d.w, d.h, d.base, ink.r, ink.g, ink.b, ink.a, mut px) == 1 { let _ = r.with_window(Win.Main, { mut sh => id = sh.upload_image(px, pw, ph) }) }
+    }
+    MathShown { id, w: d.w, h: d.h, ..none }
+}

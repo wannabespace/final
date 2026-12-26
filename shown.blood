@@ -43,7 +43,9 @@ pub const SHOW_CARD_H: f32 = 180.0
 /// large to show (`big`); Quick Look's still while it is made (`ticket`) and its size in points
 /// (`sw`, `sh`), and its icon. A local address (`local`: `dest` is it, `at` is it here or its
 /// machine's address there, `file` is it only here), and one its reply's prose named (`prose`). A
-/// video's or a sound's length (`secs`).
+/// video's or a sound's length (`secs`). A table's first rows (`sheet`, its columns' widths) and a
+/// text's first lines (`text`), read as it is shown; `part` when only the head of a file on
+/// another machine came (`SHOW_HEAD`).
 pub struct Picture {
     chat: str,
     item: u64,
@@ -72,6 +74,10 @@ pub struct Picture {
     local: bool = false,
     prose: bool = false,
     secs: f32 = 0.0,
+    sheet: Sheet = Sheet {},
+    widths: Vec<f32> = [],
+    text: TextHead = TextHead {},
+    part: bool = false,
 }
 
 /// What a shown file offers: to be attached to the draft (sent back to the agent by the person),
@@ -146,14 +152,15 @@ pub fn picture_copy(home: str, chat: str, item: u64, dest: str) -> str {
 }
 
 /// Prints the file at path `$1` (`/~/` its home's) for the window to show: `dir <items>` for a folder
-/// (its hidden ones aside), `gone` when there is none, `big <bytes>` when it is over `$2` bytes, else
-/// `file` and on the next line its bytes in base64, as the phone fetches an image (`Script.picture`
-/// in FinalKit).
-pub const PICTURE_SCRIPT: str = "exec </dev/null 2>/dev/null\nf=$$1\ncase \"$$f\" in \"/~/\"*) f=$$HOME/$${f#\"/~/\"} ;; esac\n[ -d \"$$f\" ] && { printf 'dir\\t%s\\n' \"$$(ls \"$$f\" | wc -l | tr -d ' ')\"; exit 0; }\n[ -f \"$$f\" ] || { echo gone; exit 0; }\nn=$$(wc -c < \"$$f\" | tr -d ' ')\n[ \"$$n\" -le \"$$2\" ] || { printf 'big\\t%s\\n' \"$$n\"; exit 0; }\necho file\nbase64 < \"$$f\" | tr -d '\\n'\n"
+/// (its hidden ones aside), `gone` when there is none, `head <bytes>` and its first `$3` bytes when
+/// `$3` is given and it is longer (a table's or a text's head), `big <bytes>` when it is over `$2`
+/// bytes, else `file`; the bytes on the next line in base64, as the phone fetches an image
+/// (`Script.picture` in FinalKit).
+pub const PICTURE_SCRIPT: str = "exec </dev/null 2>/dev/null\nf=$$1\ncase \"$$f\" in \"/~/\"*) f=$$HOME/$${f#\"/~/\"} ;; esac\n[ -d \"$$f\" ] && { printf 'dir\\t%s\\n' \"$$(ls \"$$f\" | wc -l | tr -d ' ')\"; exit 0; }\n[ -f \"$$f\" ] || { echo gone; exit 0; }\nn=$$(wc -c < \"$$f\" | tr -d ' ')\n[ -n \"$$3\" ] && [ \"$$n\" -gt \"$$3\" ] && { printf 'head\\t%s\\n' \"$$n\"; head -c \"$$3\" \"$$f\" | base64 | tr -d '\\n'; exit 0; }\n[ \"$$n\" -le \"$$2\" ] || { printf 'big\\t%s\\n' \"$$n\"; exit 0; }\necho file\nbase64 < \"$$f\" | tr -d '\\n'\n"
 
 /// What `PICTURE_SCRIPT` printed.
 @derive(Eq, Show)
-pub enum Fetched { Gone, Dir(u64), Big(u64), Bytes(Vec<u8>), Failed(str) }
+pub enum Fetched { Gone, Dir(u64), Big(u64), Bytes(Vec<u8>), Head(u64, Vec<u8>), Failed(str) }
 
 /// Reads what `PICTURE_SCRIPT` printed; anything else (ssh's own words, a broken copy) is a failure
 /// in its first line's words.
@@ -163,9 +170,10 @@ pub fn read_fetch(out: str) -> Fetched {
     if head == "gone" { return .Gone }
     if head.starts_with("dir\t") { return .Dir(head[4..head.len()].trim().parse_u64() ?? 0) }
     if head.starts_with("big\t") { return .Big(head[4..head.len()].trim().parse_u64() ?? 0) }
-    if head == "file" {
+    if head == "file" || head.starts_with("head\t") {
         let body = if nl < out.len() { out[nl + 1..out.len()].trim() } else { "" }
-        return try { .Bytes(std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard)?) } catch { std.Malformed { .. } => .Failed("The copy that came was broken.") }
+        let data = try { std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard)? } catch { std.Malformed { .. } => return .Failed("The copy that came was broken.") }
+        return if head == "file" { .Bytes(data) } else { .Head(head[5..head.len()].trim().parse_u64() ?? 0, data) }
     }
     let first = out.trim().lines()
     .Failed(if first.is_empty() { "The machine did not answer." } else { first[0].trim() })
@@ -368,6 +376,13 @@ pub fn shown_room(p: Picture, w: f32, many: bool) -> (f32, f32) {
         let form = form_of(kind_by_ext(p.dest) ?? ShownKind.Other)
         if form == .Card { return (std.f32.min(w, SHOW_CARD_W), SHOW_CARD_H) }
         if form == .Chip || form == .Row { return (std.f32.min(w, FILE_CHIP_W), FILE_CHIP_H) }
+        // A table or a text from another machine: the room its most rows or lines take.
+        // Once its rows are in it narrows to its columns: only its height is kept.
+        if form == .Table {
+            let tw = if p.form == .Table && !p.widths.is_empty() { sheet_size(p.widths, 0, false).0 } else { FILE_CHIP_W }
+            return (std.f32.min(w, tw), sheet_size([], SHOW_TABLE_ROWS, true).1)
+        }
+        if form == .Text { return (w, preview_h(SHOW_TEXT_LINES, true)) }
         return if many { (std.f32.min(w, tall * 4.0 / 3.0), tall) } else { (w, std.f32.min(w * 9.0 / 16.0, PICTURE_HELD)) }
     }
     if !p.note.is_empty() { return (w, H_ROW) }
@@ -376,6 +391,12 @@ pub fn shown_room(p: Picture, w: f32, many: bool) -> (f32, f32) {
         .Still => fit(p.w, p.h, w, if many { PICTURES_H } else { SHOW_PAGE_H }),
         .Card => (std.f32.min(w, SHOW_CARD_W), SHOW_CARD_H),
         .Chip | .Row => (std.f32.min(w, FILE_CHIP_W), FILE_CHIP_H),
+        .Table => {
+            let shown = std.num.min(p.sheet.rows.len(), SHOW_TABLE_ROWS)
+            let (sw, sh) = sheet_size(p.widths, shown, !table_more(p.sheet, SHOW_TABLE_ROWS, SHOW_TABLE_COLS).is_empty())
+            (std.f32.min(w, sw), sh)
+        },
+        .Text => (w, preview_h(p.text.lines.len(), !text_more(p.text).is_empty())),
     }
 }
 
@@ -390,6 +411,7 @@ pub fn shown_name(p: Picture) -> str {
 pub fn shown_line(p: Picture) -> str {
     if p.local { return if remote_of(p.at) is .Some(r) { "Local server on ${r.name()}" } else { "Local server" } }
     let d = shown_detail(p.kind, p.what, p.bytes, p.pages, p.items)
+    if p.part { if remote_of(p.at) is .Some(r) { return "$d on ${r.name()}, its start shown" } }
     if !p.big { return d }
     if remote_of(p.at) is .Some(r) { "$d on ${r.name()}, too large to copy here" } else { "$d, too large to preview" }
 }
@@ -398,7 +420,7 @@ pub fn shown_line(p: Picture) -> str {
 /// picture read and uploaded, scaled to the most a reply draws it; a still or a card asked of
 /// Quick Look (`take_stills` takes it), with the file's icon for while it comes or if none comes;
 /// a chip with its icon; or why not: gone, too large.
-priv fn show_file(mut r: ui.app.Runner<Win, Msg>, mut p: Picture) needs { ui.WindowHost, Menu } {
+priv fn show_file(mut r: ui.app.Runner<Win, Msg>, mut p: Picture) needs { ui.WindowHost, std.sys.Fs, Menu } {
     let pr = probe_file(p.file)
     if !pr.there {
         p.note = GONE
@@ -434,6 +456,17 @@ priv fn show_file(mut r: ui.app.Runner<Win, Msg>, mut p: Picture) needs { ui.Win
     }
     if p.form == .Still && !(pr.w > 0.0 && pr.h > 0.0) { p.form = .Card }
     p.icon = icon_of(mut r, p.file)
+    // A table's rows and a text's lines, read whole (a copy from another machine is its head).
+    if read_inline(p.kind) {
+        if pr.bytes > PICTURE_MOST {
+            p.form = .Chip
+            p.big = true
+            return
+        }
+        let data = try { std.sys.Fs.read(p.file)? } catch { std.sys.IoError { .. } => std.bytes.of_str("") }
+        read_held(mut p, data.view_of())
+        return
+    }
     if p.form == .Still {
         p.w = pr.w
         p.h = pr.h
@@ -441,6 +474,19 @@ priv fn show_file(mut r: ui.app.Runner<Win, Msg>, mut p: Picture) needs { ui.Win
         p.ticket = Menu.show_thumb_start(p.file, std.f32.ceil(fw * 2.0).to_i32(), std.f32.ceil(fh * 2.0).to_i32())
     } else if p.form == .Card {
         p.ticket = Menu.show_thumb_start(p.file, (SHOW_CARD_W * 2.0).to_i32(), (SHOW_CARD_H * 2.0).to_i32())
+    }
+}
+
+/// A table's first rows or a text's first lines from `data`, the file's whole or (`p.part`) its head.
+pub fn read_held(mut p: Picture, data: [u8]) {
+    if p.kind == .Table {
+        p.sheet = read_sheet(data, tab_separated(p.dest, data), SHOW_TABLE_ROWS, p.part)
+        p.widths = sheet_widths(p.sheet.head, p.sheet.rows, SHOW_TABLE_COLS, COL_MOST)
+        // A file with no row at all to show is its chip.
+        p.form = if p.sheet.cols == 0 { ShownForm.Chip } else { ShownForm.Table }
+    } else {
+        p.text = text_head(data, SHOW_TEXT_LINES, p.part)
+        p.form = if p.text.lines.is_empty() { ShownForm.Chip } else { ShownForm.Text }
     }
 }
 
@@ -524,6 +570,24 @@ priv fn take_fetch(mut r: ui.app.Runner<Win, Msg>, mut a: App, key: str, out: st
             p.big = true
         },
         .Failed(why) => p.wait.fail(why, a.now),
+        .Head(total, data) => {
+            // A table's or a text's head: kept as its copy, its size the file's whole.
+            let to = picture_copy(home, p.chat, p.item, p.dest)
+            let kept = try {
+                std.sys.Fs.make_dir_all(pictures_dir(home))?
+                std.sys.Fs.write_atomic(to, data.view_of())?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if kept {
+                p.file = to
+                p.part = true
+                show_file(mut r, mut p)
+                p.bytes = total
+                prune_pictures(home)
+            } else {
+                p.note = "Could not be kept on this Mac"
+            }
+        },
         .Bytes(data) => {
             let to = picture_copy(home, p.chat, p.item, p.dest)
             let kept = try {

@@ -1,0 +1,182 @@
+namespace final
+
+// A CSV or TSV file as a table (Blood's `csv`): its header and its first rows, within limits, for
+// the transcript to draw in its table look and the viewer to show whole and sort.
+
+/// The rows and columns a reply shows of a table, the most the viewer holds, and the most columns
+/// either keeps.
+pub const SHOW_TABLE_ROWS: u64 = 12
+pub const SHOW_TABLE_COLS: u64 = 8
+pub const TABLE_ROWS_MOST: u64 = 5000
+pub const TABLE_COLS_MOST: u64 = 64
+
+/// The most of a text or a table read to show it inline, and all that is fetched of one on
+/// another machine (`PICTURE_SCRIPT`'s head).
+pub const SHOW_HEAD: u64 = 262144
+
+/// A table as read: its header, its rows (at most what was asked, each as many cells as the widest
+/// row held, `cols`, up to `TABLE_COLS_MOST`), how many rows came after those held (`more`),
+/// whether that count is the file's (`whole`: false when only its head was read), and whether the
+/// reading stopped at a record it could not read (`broken`).
+@derive(Eq, Show)
+pub struct Sheet {
+    head: Vec<str> = [],
+    rows: Vec<Vec<str>> = [],
+    cols: u64 = 0,
+    more: u64 = 0,
+    whole: bool = true,
+    broken: bool = false,
+}
+
+/// Whether file `name` is read with tabs: a `.tsv`, or one whose first line has tabs and no comma.
+pub fn tab_separated(name: str, data: [u8]) -> bool {
+    if name.ends_with(".tsv") || name.ends_with(".TSV") { return true }
+    if name.ends_with(".csv") || name.ends_with(".CSV") { return false }
+    let (tabs, commas) = (0u64, 0u64)
+    for i in 0..data.len() {
+        let c = data[i]
+        if c == '\n' { break }
+        if c == '\t' { tabs += 1 }
+        if c == ',' { commas += 1 }
+    }
+    tabs > 0 && commas == 0
+}
+
+/// Reads `data` (`tab`: TSV, else CSV) into a sheet of its header and at most `most` rows. A
+/// `head` is the start of a longer file: what follows its last line break is left out, and the
+/// rows past those held are not counted.
+pub fn read_sheet(data: [u8], tab: bool, most: u64, head: bool) -> Sheet {
+    let opts = if tab { csv.Options.tsv() } else { csv.Options.rfc4180() }
+    opts.track_lines = false
+    let end = data.len()
+    if head {
+        end = 0
+        let i = data.len()
+        while i > 0 { i -= 1; if data[i] == '\n' { end = i + 1; break } }
+    }
+    let bytes = data[0..end]
+    let s = Sheet { whole: !head }
+    let cur = csv.Cursor.new(csv.bom_len(bytes), 1)
+    let rec = csv.OwnedRecord.new()
+    let first = true
+    let ok = try {
+        while cur.next_record(bytes, opts, mut rec)? is .Some(_) {
+            // A blank line is no row.
+            if rec.len() == 0 || (rec.len() == 1 && rec.field(0).len() == 0) { continue }
+            if !first && s.rows.len() >= most { s.more += 1; continue }
+            let cells: Vec<str> = []
+            for i in 0..std.num.min(rec.len(), TABLE_COLS_MOST) { cells.push(cell_text(rec.field(i))) }
+            s.cols = std.num.max(s.cols, cells.len())
+            if first { s.head = cells; first = false } else { s.rows.push(cells) }
+        }
+        true
+    } catch { _ => false }
+    s.broken = !ok
+    // Every row as wide as the widest, the header too.
+    while s.head.len() < s.cols { s.head.push("") }
+    for r in 0..s.rows.len() { while s.rows[r].len() < s.cols { s.rows[r].push("") } }
+    s
+}
+
+/// A cell's bytes as one line of text.
+priv fn cell_text(b: [u8]) -> str {
+    let t = std.text.from_utf8_lossy(b)
+    if t.contains("\n") || t.contains("\r") { t = t.replace("\r\n", " ").replace("\n", " ").replace("\r", " ") }
+    t.trim()
+}
+
+/// The order of `rows` sorted by column `col` (`down`: largest first): numbers by their value and
+/// before words, words without regard to case, empty cells last either way; rows that tie keep
+/// their order.
+pub fn sorted_rows(rows: Vec<Vec<str>>, col: u64, down: bool) -> Vec<u64> {
+    let order: Vec<u64> = [i for i in 0..rows.len()]
+    order.sort_by(|i, j| {
+        let (a, b) = (cell_at(rows[i], col), cell_at(rows[j], col))
+        // Empty last whichever way; a tie keeps the rows' order.
+        let k: i64 = if a.is_empty() && b.is_empty() { 0 } else if a.is_empty() { 1 } else if b.is_empty() { -1 } else if down { -cell_order(a, b) } else { cell_order(a, b) }
+        if k < 0 { std.Ordering.Less } else if k > 0 { std.Ordering.Greater } else if i < j { std.Ordering.Less } else if i > j { std.Ordering.Greater } else { std.Ordering.Equal }
+    })
+    order
+}
+
+priv fn cell_at(row: Vec<str>, col: u64) -> str { if col < row.len() { row[col].trim() } else { "" } }
+
+/// -1, 0 or 1 as `a` comes before, with or after `b`.
+priv fn cell_order(a: str, b: str) -> i64 {
+    let (x, y) = (number_of(a), number_of(b))
+    if x is .Some(p) && y is .Some(q) { return if p < q { -1 } else if p > q { 1 } else { 0 } }
+    if x is .Some(_) { return -1 }
+    if y is .Some(_) { return 1 }
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        let (c, d) = (lower(a.byte(i)), lower(b.byte(i)))
+        if c != d { return if c < d { -1 } else { 1 } }
+    }
+    if a.len() < b.len() { -1 } else if a.len() > b.len() { 1 } else { 0 }
+}
+
+priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// A cell's number: digits with a sign, a point, thousands' commas, a leading currency sign or a
+/// trailing percent; none for anything else.
+pub fn number_of(cell: str) -> Option<f64> {
+    let t = cell.trim()
+    if t.starts_with("$") { t = t[1..t.len()].clone() }
+    if t.ends_with("%") { t = t[0..t.len() - 1].clone() }
+    t = t.replace(",", "")
+    if t.is_empty() { return .None }
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if !((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E') { return .None }
+    }
+    let v = std.num.parse_f64(t) ?? return .None
+    .Some(v)
+}
+
+/// Whether column `col` holds numbers (every cell but the empty), so it is set to the right.
+pub fn numeric_col(rows: Vec<Vec<str>>, col: u64) -> bool {
+    let any = false
+    for r in rows {
+        let c = cell_at(r, col)
+        if c.is_empty() { continue }
+        if number_of(c) is .None { return false }
+        any = true
+    }
+    any
+}
+
+/// The line under a table: how many more rows and columns there are than it shows (`rows` and
+/// `cols` of them), "" when it shows them all.
+pub fn table_more(s: Sheet, rows: u64, cols: u64) -> str {
+    let parts: Vec<str> = []
+    let past = if s.rows.len() > rows { s.rows.len() - rows } else { 0 }
+    let n = past + s.more
+    if n > 0 || !s.whole { parts.push(if s.whole { "$n more ${if n == 1 { "row" } else { "rows" }}" } else { "More rows" }) }
+    if s.cols > cols { parts.push("${s.cols - cols} more ${if s.cols - cols == 1 { "column" } else { "columns" }}") }
+    std.text.join(parts, " · ")
+}
+
+/// A column's width as a sheet sets it from its cells (`sheet_widths`): a cell's characters at
+/// about the body's average advance, between the narrowest and the widest.
+pub const CELL_CHAR_W: f32 = 8.2
+pub const COL_LEAST: f32 = 44.0
+pub const COL_MOST: f32 = 240.0
+
+/// The widths of the first `cols` columns of `head` and `rows`, by their longest cell (the
+/// header's in its heavier face counted a little wider), `most` the widest one is set.
+pub fn sheet_widths(head: Vec<str>, rows: Vec<Vec<str>>, cols: u64, most: f32) -> Vec<f32> {
+    let n = std.num.min(cols, head.len())
+    let out: Vec<f32> = []
+    for k in 0..n {
+        let longest = chars_of(head[k]).to_f64().to_f32() * 1.08
+        for r in rows { if k < r.len() { longest = std.f32.max(longest, chars_of(r[k]).to_f64().to_f32()) } }
+        out.push(std.f32.ceil(std.f32.min(most, std.f32.max(COL_LEAST, longest * CELL_CHAR_W + 2.0))))
+    }
+    out
+}
+
+priv fn chars_of(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
