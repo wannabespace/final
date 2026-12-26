@@ -36,4 +36,6 @@ The first release of Final, a native Mac chat client for CLI coding agents.
 - Failures said inline with what to do: sign in, retry, open Terminal.
 - Final's own look: paper and ink on a pixel grid, dithering where a value lies between two inks,
   a one-time first launch, and the Flag F mark as the app icon.
+- Focus as a browser's: the ring only where the keyboard brought focus, an edit that ends whatever
+  takes the keyboard away, and a window behind another app that greys its selection and takes no keys.
 - Final.app for Apple silicon, built by `release/build.sh` into a zip and a DMG.

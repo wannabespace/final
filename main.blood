@@ -82,15 +82,16 @@ priv fn sync_group<Msg>(mut scene: ui.Scene<Msg>, mut a: App, now: i64, g: u64, 
 
 /// Reads the window's scroll views back into `a`, keeps the transcript on its newest message,
 /// and shows the resize cursor over the sidebar's edge. True when the window should draw again.
-priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: Vec<(u64, str, Vec<(u64, u64)>)>) -> bool needs { ui.WindowHost, Menu } {
+priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: Vec<(u64, str, Vec<(u64, u64)>)>) -> bool needs { ui.WindowHost, Menu, std.sys.Env, std.sys.Fs, std.sys.Host } {
     let .Some(ix) = r.find_slot(Win.Main) else { return false }
     let changed = false
-    let refocus = false
     // A title whose field has just taken the keyboard is selected whole, as ⌘A would.
     let select_name = false
     let rest = false
-    let place = false
     let walked: Option<ui.Id> = .None
+    // What focus did this frame, told to `update`, and whether the window just went behind.
+    let told: Option<prim.Turn> = .None
+    let left = false
     if move r.take_slot(ix) is .Some(lw) {
         let id = transcript_id(a.tiles.focus, a.chats[a.current].id)
         // Each group's transcript as the focused one's: the others' views are swapped in to be read
@@ -160,44 +161,34 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
             a.in_sheet = in_sheet
             changed = true
         }
-        // A title being edited is kept once its field loses the keyboard, as Enter keeps it.
-        let (moved, select, again) = a.rename_focus(focused == rename_field_id(a))
-        if moved { changed = true }
-        if select { select_name = true }
-        if again { refocus = true }
-        // The machine list's field, new in the window, asks for the keyboard until it has it.
-        if a.place_wait > 0 {
-            if focused == place_id(a) || !a.choosing || !a.machines.open { a.place_wait = 0 }
-            else {
-                a.place_wait -= 1
-                place = true
-            }
-        }
-        if a.focus_tries > 0 {
-            if focused == a.focus_wait { a.focus_tries = 0 }
-            else {
-                a.focus_tries -= 1
-                walked = .Some(a.focus_wait)
-            }
-        }
-        // What the window arrived on is ready to type in, its caret showing, once its field is drawn.
-        if a.draft_wait > 0 {
-            if focused == draft_id(a) { a.draft_wait = 0 }
-            else {
-                a.draft_wait -= 1
-                walked = .Some(draft_id(a))
-            }
+        let in_rename = a.renaming is .Some(_) && focused == rename_field_id(a)
+        if in_rename != a.in_rename {
+            a.in_rename = in_rename
+            changed = true
         }
         let finding = focused == search_id() || focused == place_id(a) || focused == places_id(a) || focused == models_id(a) || focused == tree_id(a)
         if finding != a.in_search {
             a.in_search = finding
             changed = true
         }
+        // The one owner of focus (`prim.Focus`): what it left and for what, whose blur commits
+        // (`App.blurred`, sent once the slot is back), a field asked for until it has the
+        // keyboard, and the control the ring goes round while the window is in front.
+        let kind = if focused == draft_id(a) || lw.session.scene.field_route(focused) is .Some(_) { prim.Kind.Text } else { prim.Kind.Control }
+        let was = (a.focus.key, a.ring)
+        left = a.focus.key && !a.active
+        let turn = a.focus.sync(lw.session.scene, a.active, kind)
+        if turn.moved is .Some(m) && a.selects(m.to) { select_name = true }
+        if turn.moved is .Some(_) || !turn.ask.is_none() { told = .Some(turn) }
         // The focus ring follows the keyboard's control, and the region it is in.
-        let ring = focus_box(lw.session.scene, a)
+        let ring = focus_box(lw.session.scene, a, turn.ring)
         if ring != a.ring {
             a.ring = ring
             changed = true
+        }
+        if turn.moved is .Some(_) || was != (a.focus.key, a.ring) {
+            changed = true
+            if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { focus_line(lw.session.scene, a, turn) }
         }
         a.held_in = if focused.is_none() { Region.Window } else if lw.session.scene.rect_of(focused) is .Some(f) { region_at(lw.session.scene, a, f) } else { a.held_in }
         let bits = if a.held_in == Region.Transcript { focused.bits } else { 0 }
@@ -228,7 +219,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
             }
         }
         // ⌘ held alone shows what each control's keys are, and hides them once let go.
-        let hold = a.held || Menu.held() >= HINT_AFTER
+        let hold = a.active && (a.held || Menu.held() >= HINT_AFTER)
         let shown = if hold { hints(lw.session.scene, a) } else { [] }
         if hold != a.hinting || shown != a.hints {
             a.hinting = hold
@@ -310,17 +301,12 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
     }
     // The loop wakes when the pointer has rested on a divider long enough for it to show.
     if rest { let _ = r.send(mut a, Win.Main, Msg.SeamRest, update) }
-    if refocus {
-        let _ = r.send(mut a, Win.Main, Msg.FocusRename, update)
-        changed = true
-    }
+    if told is .Some(turn) { let _ = r.send(mut a, Win.Main, Msg.Focused { turn }, update) }
+    // A window behind another app shows nothing under the pointer, as the pointer gone would.
+    if left { let _ = r.with_window(Win.Main, |mut sh| { let _ = sh.post_event(ui.engine.EV_MOVE, 0, -16, -16) }) }
     if select_name {
         let (kind, mods, k, b) = inject_event("cmd+a")
         let _ = r.with_window(Win.Main, |mut sh| { let _ = sh.post_event(kind, mods, k, b) })
-    }
-    if place {
-        let _ = r.send(mut a, Win.Main, Msg.FocusPlace, update)
-        changed = true
     }
     if walked is .Some(to) {
         let _ = r.send(mut a, Win.Main, Msg.Focus { id: to }, update)
@@ -1329,7 +1315,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 r.invalidate(Win.Main)
             }
             // In front, the open chat is looked at; with FINAL_DEBUG the inject lines say (`away`).
-            a.active = if debug { !a.away } else { Menu.active() == 1 }
+            let active = if debug { !a.away } else { Menu.active() == 1 }
+            // In front or behind, the ring, the selection's tint and what is under the pointer change.
+            if active != a.active { r.invalidate(Win.Main) }
+            a.active = active
             let still = Menu.still() == 1 || (debug && (std.sys.Env.var("FINAL_MOTION") ?? "") == "still")
             if still != a.still {
                 a.still = still

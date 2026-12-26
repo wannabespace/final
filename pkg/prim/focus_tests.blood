@@ -23,3 +23,107 @@ test "a page goes a viewport less a line, and stops at the ends" {
 test "a step goes round past either end" {
     assert round_step(0, 3, true) == 2 && round_step(2, 3, false) == 0 && round_step(7, 3, false) == 0 && round_step(7, 3, true) == 2
 }
+
+
+@derive(Eq)
+priv enum Probe { Text { s: str }, Tap }
+
+priv struct Form { show: bool = true, v: str = "", taps: u64 = 0 }
+
+priv fn form(s: Form, mut v: ui.View<Probe>) {
+    v.col("root", ui.Box { gap: 8.0 }) { mut v =>
+        if s.show { v.field("name", "Name", s.v, ui.FieldSpec {}, { move t => Probe.Text { s: t } }) }
+        v.button("ok", "OK", Probe.Tap)
+        v.button("go", "Go", Probe.Tap)
+    }
+}
+
+priv fn heard(mut s: Form, move msg: Probe, move cmds: ui.Cmds<Probe>) -> ui.Cmds<Probe> {
+    match msg {
+        Probe.Text { s: t } => s.v = t,
+        Probe.Tap => s.taps += 1,
+    }
+    move cmds
+}
+
+priv fn click(mut w: ui.Scene<Probe>, mut s: Form, id: ui.Id) {
+    let r = w.rect_of(id) ?? ui.Rect.zero()
+    w.input_with(mut s, .Down { x: r.x + 4.0, y: r.y + 4.0 }, form, heard)
+    w.input_with(mut s, .Up { x: r.x + 4.0, y: r.y + 4.0 }, form, heard)
+}
+
+priv fn kind_in(w: ui.Scene<Probe>) -> Kind { if w.field_route(w.focused()) is .Some(_) { Kind.Text } else { Kind.Control } }
+
+priv fn opened() -> (ui.Scene<Probe>, ui.Window, Form) {
+    let sh = ui.Window.headless(.Dark)
+    let s = Form {}
+    let w = ui.Scene.open<Probe>(64u64, 320.0, 240.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, form)
+    (w, sh, s)
+}
+
+test "blur is told whatever takes focus away, and a control that leaves the window with it" {
+    let (w, sh, s) = opened()
+    let f = Focus {}
+    let root = ui.key("root")
+    click(mut w, mut s, root.child("name"))
+    let t = f.sync(w, true, kind_in(w))
+    assert t.moved == .Some(Moved { from: ui.Id.none(), to: root.child("name"), gone: false, came: Came.Pointer })
+    // Nothing moved: nothing is told.
+    assert f.sync(w, true, kind_in(w)).moved is .None
+    click(mut w, mut s, root.child("ok"))
+    assert f.sync(w, true, kind_in(w)).moved == .Some(Moved { from: root.child("name"), to: root.child("ok"), gone: false, came: Came.Pointer })
+    w.input_with(mut s, .Key { key: .Tab }, form, heard)
+    assert f.sync(w, true, kind_in(w)).moved == .Some(Moved { from: root.child("ok"), to: root.child("go"), gone: false, came: Came.Keys })
+    // The field focused, then drawn no more: `ui` sends it no Blur, the difference does.
+    w.input_with(mut s, .Focus { id: root.child("name") }, form, heard)
+    let _ = f.sync(w, true, kind_in(w))
+    s.show = false
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, form)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, form)
+    assert f.sync(w, true, kind_in(w)).moved == .Some(Moved { from: root.child("name"), to: ui.Id.none(), gone: true, came: Came.Keys })
+}
+
+test "the ring goes round a control the keyboard brought focus to, never after a press, never round text, never behind" {
+    let (w, _sh, s) = opened()
+    let f = Focus {}
+    let root = ui.key("root")
+    click(mut w, mut s, root.child("ok"))
+    assert f.sync(w, true, kind_in(w)).ring.is_none()
+    // A key after the press (a letter, an arrow) does not ring what the pointer focused.
+    w.input_with(mut s, .Key { key: .Char { ch: 'a' } }, form, heard)
+    assert f.sync(w, true, kind_in(w)).ring.is_none()
+    w.input_with(mut s, .Key { key: .Tab }, form, heard)
+    assert f.sync(w, true, kind_in(w)).ring == root.child("go")
+    // The window behind: no ring, and focus stays where it was.
+    let t = f.sync(w, false, kind_in(w))
+    assert t.ring.is_none() && t.moved is .None && f.sync(w, true, kind_in(w)).ring == root.child("go")
+    // A field reached by the keyboard shows its caret, not a ring.
+    w.input_with(mut s, .Focus { id: root.child("name") }, form, heard)
+    let t2 = f.sync(w, true, kind_in(w))
+    assert t2.moved is .Some(_) && t2.ring.is_none()
+}
+
+test "a focus asked for is asked again until it lands, and one that never comes is let go as a blur" {
+    let (w, _sh, s) = opened()
+    let root = ui.key("root")
+    let f = Focus {}
+    f.to(root.child("go"))
+    assert f.sync(w, true, kind_in(w)).ask == root.child("go")
+    w.input_with(mut s, .Focus { id: root.child("go") }, form, heard)
+    let t = f.sync(w, true, kind_in(w))
+    assert t.moved == .Some(Moved { from: ui.Id.none(), to: root.child("go"), gone: false, came: Came.Asked }) && t.ask.is_none() && t.ring == root.child("go")
+    // Never drawn: asked `FOCUS_TRIES` frames, then one blur, then nothing.
+    let gone = root.child("never")
+    f.to(gone)
+    let asks: u64 = 0
+    let last = f.sync(w, true, kind_in(w))
+    while last.ask == gone {
+        asks += 1
+        last = f.sync(w, true, kind_in(w))
+    }
+    assert asks == FOCUS_TRIES && last.moved == .Some(Moved { from: gone, to: root.child("go"), gone: true, came: Came.Asked })
+    assert f.sync(w, true, kind_in(w)) == Turn { ring: root.child("go") }
+}

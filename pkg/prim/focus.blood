@@ -1,7 +1,8 @@
 namespace prim
 
 // What the keyboard does that any window does: how a key is written, the controls Tab stops at,
-// whether a box holds a point, paging and revealing in a scroll view, and stepping round a list.
+// whether a box holds a point, paging and revealing in a scroll view, stepping round a list, and
+// the one owner of focus (`Focus`): blur by difference, the ring by how focus came.
 
 /// A scroll by the keyboard of the region that has it: a page up or down, or to the top or the end.
 @derive(Copy, Eq, Show)
@@ -93,3 +94,75 @@ pub fn revealed(s: Scrolled, view: ui.Rect, r: ui.Rect, margin: f32) -> Scrolled
 /// Row `i` of `n`'s next (before it with `back`), round past either end; from past the last (a
 /// list that shrank under its highlight), the last before it and the first after it.
 pub fn round_step(i: u64, n: u64, back: bool) -> u64 { if back { (std.num.min(i, n) + n - 1) % n } else { (std.num.min(i, n - 1) + 1) % n } }
+
+
+/// How the keyboard came to where it is, decided as it arrives and kept until it moves (the
+/// web's `:focus-visible`): a press of the pointer, a key (Tab, an arrow, a shortcut, a focus
+/// asked for by the window), or `Focus.to`. A key pressed later never makes a pointer's focus ringed.
+@derive(Copy, Eq, Show)
+pub enum Came { Pointer, Keys, Asked }
+
+/// What has the keyboard: a control, ringed when the keyboard brought it there, or text one
+/// types in (a field, an editor), whose caret is its focus and which is never ringed.
+@derive(Copy, Eq, Show)
+pub enum Kind { Control, Text }
+
+/// Focus left `from` for `to` (either may be none), as `came` says: whatever moved it (a click,
+/// Tab, a list opening, a focus asked for) and when `from` left the window with it (`gone`:
+/// removed, folded, scrolled out of what was built, which `ui` sends no Blur for). A focus asked
+/// for that never came is one too, `from` it and `gone`, so what its blur ends ends either way.
+@derive(Copy, Eq, Show)
+pub struct Moved { from: ui.Id, to: ui.Id, gone: bool, came: Came }
+
+/// What one frame found: where focus moved (once a change, never twice, never missed), the
+/// control to ask the keyboard for again, and the control to ring (none when no ring shows).
+@derive(Copy, Eq)
+pub struct Turn { moved: Option<Moved> = .None, ask: ui.Id = ui.Id.none(), ring: ui.Id = ui.Id.none() }
+
+/// The window's one owner of keyboard focus: where it is and how it came there, whether the
+/// window has the keys (`key`, the window in front), and a focus asked for until it lands.
+@derive(Copy, Eq)
+pub struct Focus { at: ui.Id = ui.Id.none(), came: Came = Came.Pointer, key: bool = true, ask: ui.Id = ui.Id.none(), tries: u64 = 0 }
+
+/// How many frames a focus asked for is asked for again, for a control drawn only from the
+/// next frame on (a field in a list that just opened), before it is let go.
+pub const FOCUS_TRIES: u64 = 30
+
+/// Asks for the keyboard on `id`: `sync` asks again each frame until it has it, at most
+/// `FOCUS_TRIES` frames. The latest ask wins.
+pub fn Focus.to(mut f: Focus, id: ui.Id) {
+    f.ask = id
+    f.tries = FOCUS_TRIES
+}
+
+/// Reads one frame's focus from `scene` once its events are in: `key` whether the window has
+/// the keys, `kind` what the control focused now is. By difference, so blur is never missed: a
+/// focus that is not where it was moved, whatever moved it. The ring goes round a control the
+/// keyboard brought focus to, while the window has the keys; never round text, never after a press.
+pub fn Focus.sync<Msg>(mut f: Focus, scene: ui.Scene<Msg>, key: bool, kind: Kind) -> Turn {
+    let now = scene.focused()
+    let out = Turn {}
+    if now != f.at {
+        let came = if scene.eph.pointer_focus { Came.Pointer } else if !now.is_none() && now == f.ask { Came.Asked } else { Came.Keys }
+        out.moved = .Some(Moved { from: f.at, to: now, gone: !f.at.is_none() && scene.rect_of(f.at) is .None, came })
+        f.at = now
+        f.came = came
+    } else if scene.eph.pointer_focus {
+        // A press on what the keyboard brought focus to takes its ring away, as on the web.
+        f.came = Came.Pointer
+    }
+    if !f.ask.is_none() {
+        if now == f.ask { f.ask = ui.Id.none() }
+        else if f.tries > 0 {
+            f.tries -= 1
+            out.ask = f.ask
+        } else if out.moved is .None {
+            // It never came: let go as a blur, a frame after any real move.
+            out.moved = .Some(Moved { from: f.ask, to: now, gone: true, came: Came.Asked })
+            f.ask = ui.Id.none()
+        }
+    }
+    f.key = key
+    if key && !f.at.is_none() && f.came != Came.Pointer && kind == Kind.Control { out.ring = f.at }
+    out
+}

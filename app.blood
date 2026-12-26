@@ -140,6 +140,9 @@ pub struct App {
     in_search: bool = false,
     /// Whether a new bot's name has the keyboard, so keys and typing are its.
     in_sheet: bool = false,
+    /// The window's one owner of the keyboard's focus (`prim.Focus`, read once a frame in
+    /// `sync_views`): where it is, how it came there, a focus asked for until it lands.
+    focus: prim.Focus = prim.Focus {},
     /// The box of the control that has the keyboard, round which the focus ring draws (none while
     /// a field has it, or nothing), and the region it is in (keys.blood).
     ring: Option<ui.Rect> = .None,
@@ -169,8 +172,6 @@ pub struct App {
     rename_at: TitleAt = TitleAt.Row,
     rename_text: str = "",
     in_rename: bool = false,
-    /// Frames the rename still asks for the keyboard before it has had it.
-    rename_wait: u64 = 0,
     /// Whether the chat list's Archived section is open.
     show_archived: bool = false,
     /// Whether the Chats section is open, as its row last set it; none, it follows `chats_open`.
@@ -330,12 +331,6 @@ pub struct App {
     /// asked now, in the order the probe numbers them.
     hosts_asked: i64 = 0,
     asking: Vec<str> = [],
-    /// Frames the machine list's field still asks for the keyboard: it is not in the window yet
-    /// on the frame that opens it (as `rename_wait`).
-    place_wait: u64 = 0,
-    /// A control drawn only from the next frame on (a sheet's new field), given the keyboard once it is there.
-    focus_wait: ui.Id = ui.Id.none(),
-    focus_tries: u64 = 0,
     /// How the connection to the project's machine goes; "" while it holds, or on this Mac.
     far: str = "",
     /// Whether that is why it failed, not how it goes; and set to connect again at once.
@@ -417,8 +412,6 @@ pub struct App {
     /// What the Open panel's folder is for: the new chat at its Where chip (`App.place_new`),
     /// else the window.
     browsing_new: bool = false,
-    /// Frames left for the composer of what the window arrived on to take the keyboard.
-    draft_wait: u64 = 0,
     /// The composer's plus was pressed: the main loop shows the Open panel for files to attach.
     attaching: bool = false,
     pruning: Option<str> = .None,
@@ -832,7 +825,7 @@ pub fn App.rename(mut s: App, ix: u64, at: TitleAt) {
     s.renaming = .Some(ix)
     s.rename_at = at
     s.rename_text = s.chats[ix].label()
-    s.rename_wait = 30
+    s.focus.to(rename_field_id(s))
 }
 
 /// Where ⌘R (the menu bar's Rename, /rename) renames chat `c`: in its row while the sidebar shows
@@ -843,32 +836,19 @@ pub fn App.title_at(s: App, c: u64) -> TitleAt {
     if s.tabbed() && !s.bot_bar(c) { TitleAt.Tab { group: s.tiles.focus } } else { TitleAt.Strip { group: s.tiles.focus } }
 }
 
-/// What a frame does while a title is renamed, `has` whether its field has the keyboard: the
-/// field's first frame with it selects the title whole (`select`); losing it for any reason (a
-/// click or a press anywhere else, Tab, a list opening, another chat picked, its row scrolled
-/// away or folded) keeps what was typed, as Enter does; a field that never gets it is asked
-/// again (`refocus`) for `rename_wait` frames, then the edit is let go. The window going behind
-/// moves no keyboard, so the edit waits for the person. Returns (changed, select, refocus).
-pub fn App.rename_focus(mut s: App, has: bool) -> (bool, bool, bool) {
-    if s.renaming is .None { return (false, false, false) }
-    if s.in_rename && !has {
-        s.rename_done(true)
-        return (true, false, false)
-    }
-    if has && !s.in_rename {
-        s.in_rename = true
-        return (true, true, false)
-    }
-    if !has && !s.in_rename {
-        if s.rename_wait == 0 {
-            s.rename_done(false)
-            return (true, false, false)
-        }
-        s.rename_wait -= 1
-        return (false, false, true)
-    }
-    (false, false, false)
+/// What losing the keyboard commits, a row a control (`prim.Moved`'s `from`, whatever moved it:
+/// a click or a press anywhere else, Tab, a list opening, another chat picked, its row scrolled
+/// away or folded, a field asked for that never came): a title being renamed keeps what was
+/// typed, as Enter does. The window going behind moves no keyboard, so an edit waits for the
+/// person. A field that commits on blur adds its row here, not a poll of its own.
+pub fn App.blurred(mut s: App, id: ui.Id) {
+    if id.is_none() { return }
+    if id == rename_field_id(s) { s.rename_done(true) }
 }
+
+/// Whether a field selects its words whole as it takes the keyboard, as ⌘A would: a title being
+/// renamed.
+pub fn App.selects(s: App, id: ui.Id) -> bool { !id.is_none() && id == rename_field_id(s) }
 
 /// Ends the title's edit: `keep` names the chat what was typed (the server keeps it), else
 /// it stays as it was. An empty or unchanged title changes nothing.
@@ -876,7 +856,6 @@ pub fn App.rename_done(mut s: App, keep: bool) {
     let .Some(ix) = s.renaming else { return }
     s.renaming = .None
     s.in_rename = false
-    s.rename_wait = 0
     let name = s.rename_text.trim()
     s.rename_text = ""
     if !keep || ix >= s.chats.len() || name.is_empty() || name == s.chats[ix].label() { return }
