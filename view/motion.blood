@@ -33,6 +33,14 @@ pub struct Noticed {
     earlier: u64 = 0,
     working: Vec<str> = [],
     dawned: str = "",
+    /// The reply its blocks come in for (`App.revealed`): its item, how many of its blocks are
+    /// whole, how many were whole as it came into view (those show with no fade), and what they
+    /// were counted for (its length and whether it was still being written).
+    reply: Option<u64> = .None,
+    ready: u64 = 0,
+    shown: u64 = 0,
+    base: u64 = 0,
+    counted: u64 = 0,
     phase: u64 = 0,
 }
 
@@ -86,12 +94,70 @@ pub fn App.notice(mut a: App, now: i64) -> bool {
         let seen = c.status() == Status.Idle || c.status() == Status.Draft
         a.strike("settle:${c.id}", "", MORPH_STEPS, if seen { HOLD } else { 0 })
     }
+    // The reply's blocks come in as each is whole: those that become whole together a `STEP`
+    // apart, each fading in as it comes. Only for the chat in view, followed on its end in a
+    // window in front: anything else shows whole at once (`base`), as does what had come before.
+    let reply = live_reply(s)
+    let ready: u64 = 0
+    let counted: u64 = 0
+    if reply is .Some(i) {
+        counted = mix(mix(s.items[i].text.len(), if s.items[i].done { 1 } else { 0 }), if s.busy && i + 1 == s.items.len() { 1 } else { 0 })
+        ready = if same && was.reply == reply && was.counted == counted { was.ready } else { whole_blocks(s, i, parse_markdown(reply_text(s, i)).len()) }
+    }
+    let kept = same && s.earlier == was.earlier
+    let followed = kept && was.reply == reply
+    let lively = kept && a.active && a.transcript.follow && !a.still && !a.replaying
+    let showing = if !followed { 0 } else if a.beat("reveal") is .Some((k, from)) { cascade(from.parse_u64() ?? was.ready, was.ready, k) } else { was.ready }
+    let base = if !lively { ready } else if followed { was.base } else { 0 }
+    if lively && ready > (if followed { was.ready } else { 0 }) { a.strike("reveal", "${showing}", cascade_steps(showing, ready), 0) }
+    let shown = std.num.max(if a.beat("reveal") is .Some((k, from)) { cascade(from.parse_u64() ?? ready, ready, k) } else { ready }, base)
+    // A block come in on a step of its own, with no line to say so, shows on the end of a
+    // followed transcript in the frame that lays it out, as what a line adds does.
+    if shown != was.shown && a.transcript.follow { a.land_end = true }
     // A beat is kept a step past its life.
     a.beats.sweep(now - STEP)
     let phase = mix(a.beat_phase(now), a.wait_phase())
     let moved = phase != was.phase
-    a.noticed = Noticed { chat: s.id.clone(), send, cells, meter, model, queued, stored, users, whole: s.whole, earlier: s.earlier, working, dawned: was.dawned, phase }
+    a.noticed = Noticed { chat: s.id.clone(), send, cells, meter, model, queued, stored, users, whole: s.whole, earlier: s.earlier, working, dawned: was.dawned, reply, ready, shown, base, counted, phase }
     moved
+}
+
+/// The reply in chat `s` its blocks come in for: its last reply since the person's last message.
+pub fn live_reply(s: Chat) -> Option<u64> {
+    let k = s.items.len()
+    while k > 0 {
+        k -= 1
+        if s.items[k].kind == Kind.User { return .None }
+        if s.items[k].kind == Kind.Assistant { return .Some(k) }
+    }
+    .None
+}
+
+/// The text reply `i` of chat `s` is drawn from: while it is written, without a table still
+/// waiting for its delimiter row or a last line that may be an image (`settled_markdown`).
+pub fn reply_text(s: Chat, i: u64) -> str { if s.busy && i + 1 == s.items.len() { settled_markdown(s.items[i].text) } else { s.items[i].text.clone() } }
+
+/// How many of reply `i`'s `n` blocks are whole: all once it is, else all but the last, which may
+/// still be being written (a paragraph, a list's item, a fence not closed, a table).
+pub fn whole_blocks(s: Chat, i: u64, n: u64) -> u64 { if n == 0 || s.items[i].done || !(s.busy && i + 1 == s.items.len()) { n } else { n - 1 } }
+
+/// How many steps a cascade from `from` blocks shown to `ready` whole takes: a block a `STEP`,
+/// `REVEAL_STEPS` at most, the rest coming with the last.
+pub fn cascade_steps(from: u64, ready: u64) -> u64 { if ready <= from { 0 } else { std.num.min(ready - from - 1, REVEAL_STEPS) } }
+
+/// How many blocks show at step `k` of a cascade from `from` to `ready`: the first at once.
+pub fn cascade(from: u64, ready: u64, k: u64) -> u64 { if k >= cascade_steps(from, ready) { ready } else { from + k + 1 } }
+
+/// How many of reply `i`'s `n` blocks show, and the first of them that fades in as it comes in
+/// (`appear`), as `App.notice` decided: a reply it does not follow shows its whole blocks, with
+/// none fading.
+pub fn App.revealed(a: App, s: Chat, i: u64, n: u64) -> (u64, u64) {
+    let whole = whole_blocks(s, i, n)
+    let w = a.noticed
+    if w.chat != s.id || w.reply != .Some(i) { return (whole, n) }
+    let ready = std.num.min(w.ready, whole)
+    let shown = if a.beat("reveal") is .Some((k, from)) { cascade(from.parse_u64() ?? ready, ready, k) } else { ready }
+    (std.num.min(std.num.max(shown, w.base), whole), w.base)
 }
 
 /// A gauge's cells at step `k` of its fill from `from` to `to`: a cell a step while that takes
@@ -190,5 +256,8 @@ pub const FILL_STEPS: u64 = 4
 pub const DAWN_STEPS: u64 = 4
 pub const HELLO_STEPS: u64 = 30
 pub const DOCK_STEPS: u64 = 6
+/// A reply's blocks that become whole together come in a `STEP` apart, top to bottom, each on
+/// `ui`'s own fade (`appear`): at most this many steps (160 ms), the rest with the last.
+pub const REVEAL_STEPS: u64 = 4
 /// A question of several sliding out as the next slides in (`steps`): 160 ms.
 pub const SLIDE_STEPS: u64 = 4
