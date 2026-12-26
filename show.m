@@ -15,6 +15,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
+#import <AVKit/AVKit.h>
 #import <objc/message.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -101,6 +102,14 @@ int64_t final_show_probe(const uint8_t *path, uint64_t len, uint8_t *out, uint64
                 }
                 CGPDFDocumentRelease(doc);
             }
+        } else if ([ty conformsToType:UTTypeImage]) {
+            // An animated picture's frames, as a document's pages are counted.
+            CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)u, NULL);
+            if (src) {
+                size_t n = CGImageSourceGetCount(src);
+                if (n > 1 && ![ty conformsToType:UTTypeTIFF] && ![ty conformsToType:UTTypeICO]) pages = (long)n;
+                CFRelease(src);
+            }
         } else if ([ty conformsToType:UTTypeMovie]) {
             AVURLAsset *a = [AVURLAsset URLAssetWithURL:u options:nil];
             dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -127,9 +136,22 @@ int64_t final_show_probe(const uint8_t *path, uint64_t len, uint8_t *out, uint64
             w = size.width;
             h = size.height;
         }
-        NSString *line = [NSString stringWithFormat:@"1\t%d\t%llu\t%@\t%@\t%ld\t%ld\t%ld\t%ld\t%@",
+        // A video's or a sound's length.
+        double secs = 0;
+        if ([ty conformsToType:UTTypeAudiovisualContent]) {
+            AVURLAsset *a = [AVURLAsset URLAssetWithURL:u options:nil];
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            __block double got_secs = 0;
+            [a loadValuesAsynchronouslyForKeys:@[@"duration"] completionHandler:^{
+                CMTime d = a.duration;
+                if (CMTIME_IS_NUMERIC(d)) got_secs = CMTimeGetSeconds(d);
+                dispatch_semaphore_signal(done);
+            }];
+            if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0 && isfinite(got_secs)) secs = got_secs;
+        }
+        NSString *line = [NSString stringWithFormat:@"1\t%d\t%llu\t%@\t%@\t%ld\t%ld\t%ld\t%ld\t%@\t%.3f",
             folder ? 1 : 0, bytes, uti, [what stringByReplacingOccurrencesOfString:@"\t" withString:@" "],
-            lround(w), lround(h), pages, items, hex];
+            lround(w), lround(h), pages, items, hex, secs];
         return show_put(line, out, cap);
     }
 }
@@ -284,6 +306,33 @@ static int32_t g_show_escape = 0;
 @end
 static FinalShowLinks *g_show_links = nil;
 
+static int show_testing(void);
+
+// AVKit's player: its own controls, paused until the person presses play, never full screen or
+// picture in picture; Escape is the window's.
+@interface FinalShowPlayer : AVPlayerView
+@end
+@implementation FinalShowPlayer
+- (void)keyDown:(NSEvent *)e { if (e.keyCode == 53) g_show_escape = 1; else [super keyDown:e]; }
+- (void)cancelOperation:(id)s { g_show_escape = 1; }
+@end
+
+// An animated picture, playing as it is drawn, scaled to fit; Escape is the window's.
+@interface FinalShowMoving : NSImageView
+@end
+@implementation FinalShowMoving
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)keyDown:(NSEvent *)e { if (e.keyCode == 53) g_show_escape = 1; else [super keyDown:e]; }
+- (void)cancelOperation:(id)s { g_show_escape = 1; }
+@end
+
+// What a slot's box plays stops with it.
+static void show_stop_media(NSView *box) {
+    NSView *v = box.subviews.firstObject;
+    if ([v isKindOfClass:AVPlayerView.class]) { [((AVPlayerView *)v).player pause]; ((AVPlayerView *)v).player = nil; }
+    if ([v isKindOfClass:NSImageView.class]) ((NSImageView *)v).animates = NO;
+}
+
 // Quick Look's preview: nothing starts before a press, and Escape is the window's.
 @interface FinalShowLook : QLPreviewView
 @end
@@ -292,14 +341,16 @@ static FinalShowLinks *g_show_links = nil;
 - (void)cancelOperation:(id)s { g_show_escape = 1; }
 @end
 
-// Shows the file at path in slot slot: how 3 a PDF in PDFKit's view, 5 Quick Look's preview,
-// hidden until it is placed; 1 when made. A slot's view before is let go.
+// Shows the file at path in slot slot: how 3 a PDF in PDFKit's view, 4 a video in AVKit's player
+// (paused; muted in a test window), 5 Quick Look's preview, 6 an animated picture playing, hidden
+// until it is placed; 1 when made. A slot's view before is let go.
 int32_t final_show_open(int32_t slot, int32_t how, const uint8_t *path, uint64_t len) {
     @autoreleasepool {
         NSWindow *w = show_window();
         NSString *p = show_string(path, len);
         if (!w || !p) return 0;
         if (!g_show_boxes) g_show_boxes = [NSMutableDictionary dictionary];
+        show_stop_media(show_box(slot));
         [show_box(slot) removeFromSuperview];
         [g_show_boxes removeObjectForKey:@(slot)];
         NSURL *u = [NSURL fileURLWithPath:p];
@@ -315,6 +366,28 @@ int32_t final_show_open(int32_t slot, int32_t how, const uint8_t *path, uint64_t
             v.displayMode = kPDFDisplaySinglePageContinuous;
             v.displaysPageBreaks = YES;
             v.backgroundColor = NSColor.clearColor;
+            inner = v;
+        } else if (how == 4) {
+            AVPlayer *pl = [AVPlayer playerWithURL:u];
+            pl.actionAtItemEnd = AVPlayerActionAtItemEndPause;
+            pl.muted = show_testing() ? YES : NO;
+            pl.allowsExternalPlayback = NO;
+            FinalShowPlayer *v = [[FinalShowPlayer alloc] initWithFrame:NSZeroRect];
+            v.controlsStyle = AVPlayerViewControlsStyleInline;
+            v.showsFullScreenToggleButton = NO;
+            v.allowsPictureInPicturePlayback = NO;
+            v.showsSharingServiceButton = NO;
+            v.player = pl;
+            inner = v;
+        } else if (how == 6) {
+            NSImage *img = [[NSImage alloc] initWithContentsOfURL:u];
+            if (!img) return 0;
+            FinalShowMoving *v = [[FinalShowMoving alloc] initWithFrame:NSZeroRect];
+            v.image = img;
+            v.animates = YES;
+            v.imageScaling = NSImageScaleProportionallyUpOrDown;
+            v.imageAlignment = NSImageAlignCenter;
+            v.editable = NO;
             inner = v;
         } else if (how == 5) {
             FinalShowLook *v = [[FinalShowLook alloc] initWithFrame:NSZeroRect style:QLPreviewViewStyleNormal];
@@ -345,6 +418,56 @@ int32_t final_show_page(int32_t slot, int32_t step) {
     if (step < 0 && v.canGoToPreviousPage) [v goToPreviousPage:nil];
     NSInteger n = v.currentPage ? [v.document indexForPage:v.currentPage] + 1 : 1;
     return (int32_t)((MIN(n, 32767) << 16) | MIN(v.document.pageCount, 65535));
+}
+
+// The video in slot slot played or paused (play 1 plays, 0 pauses, -1 toggles), and how it stands
+// in out: "at\tof\tplaying\n" in seconds; 0 bytes for a slot with no video.
+int64_t final_show_play(int32_t slot, int32_t play, uint8_t *out, uint64_t cap) {
+    AVPlayerView *v = (AVPlayerView *)show_box(slot).subviews.firstObject;
+    if (![v isKindOfClass:AVPlayerView.class] || !v.player) return 0;
+    AVPlayer *pl = v.player;
+    BOOL on = pl.rate != 0;
+    if (play == 1 || (play == -1 && !on)) {
+        if (pl.currentItem && CMTimeCompare(pl.currentTime, pl.currentItem.duration) >= 0) [pl seekToTime:kCMTimeZero];
+        [pl play];
+    } else if (play == 0 || (play == -1 && on)) [pl pause];
+    double at = CMTimeGetSeconds(pl.currentTime), of = pl.currentItem ? CMTimeGetSeconds(pl.currentItem.duration) : 0;
+    return show_put([NSString stringWithFormat:@"%.3f\t%.3f\t%d\n", isfinite(at) ? at : 0, isfinite(of) ? of : 0, pl.rate != 0 ? 1 : 0], out, cap);
+}
+
+// ---- The one audio player: a file's row plays it, with no view ----
+static AVPlayer *g_audio = nil;
+static NSString *g_audio_path = nil;
+
+// The audio player: what 1 plays path (from where it was, or from its start once it ended), 2
+// pauses, 3 seeks path to at seconds, 0 stops; muted in a test window. 1 when done.
+int32_t final_show_audio(const uint8_t *path, uint64_t len, int32_t what, float at) {
+    @autoreleasepool {
+        if (what == 0) { [g_audio pause]; g_audio = nil; g_audio_path = nil; return 1; }
+        NSString *p = show_string(path, len);
+        if (!p) return 0;
+        if (what == 2) { if ([p isEqualToString:g_audio_path]) [g_audio pause]; return 1; }
+        if (![p isEqualToString:g_audio_path]) {
+            [g_audio pause];
+            g_audio = [AVPlayer playerWithURL:[NSURL fileURLWithPath:p]];
+            g_audio.actionAtItemEnd = AVPlayerActionAtItemEndPause;
+            g_audio.muted = show_testing() ? YES : NO;
+            g_audio_path = p;
+        }
+        if (what == 3) { [g_audio seekToTime:CMTimeMakeWithSeconds(MAX(0, at), 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero]; return 1; }
+        AVPlayerItem *it = g_audio.currentItem;
+        if (it && CMTIME_IS_NUMERIC(it.duration) && CMTimeCompare(g_audio.currentTime, it.duration) >= 0) [g_audio seekToTime:kCMTimeZero];
+        [g_audio play];
+        return 1;
+    }
+}
+
+// How the audio player stands: "path\tat\tof\tplaying\n" (seconds), "" when it holds nothing.
+int64_t final_show_audio_state(uint8_t *out, uint64_t cap) {
+    if (!g_audio || !g_audio_path) return show_put(@"", out, cap);
+    double at = CMTimeGetSeconds(g_audio.currentTime);
+    double of = g_audio.currentItem ? CMTimeGetSeconds(g_audio.currentItem.duration) : 0;
+    return show_put([NSString stringWithFormat:@"%@\t%.3f\t%.3f\t%d\n", g_audio_path, isfinite(at) ? at : 0, isfinite(of) ? of : 0, g_audio.rate != 0 ? 1 : 0], out, cap);
 }
 
 // 1 once after Escape was pressed in a hosted view.
@@ -393,6 +516,7 @@ void final_show_close(int32_t slot) {
         web.navigationDelegate = nil;
         web.UIDelegate = nil;
     }
+    show_stop_media(box);
     [g_show_pages removeObjectForKey:@(slot)];
     [box removeFromSuperview];
     [g_show_boxes removeObjectForKey:@(slot)];
