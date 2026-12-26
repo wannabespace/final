@@ -157,6 +157,8 @@ public final class Project: Identifiable {
     public var chats: [Chat] = []
     /// What the machine's server listed, else what the Mac starts with (`startingModels`).
     public var models: [Model] = startingModels
+    /// How each agent's list stands on this machine (`parseAgentStates`).
+    public var agentStates: [String] = []
     public var state: LinkState = .idle
     /// Whether the server has replayed its chats since the link was made.
     public var ready = false
@@ -499,6 +501,7 @@ public final class Project: Identifiable {
         if f[0] == "models" {
             let list = parseModels(f[1])
             if !list.isEmpty { models = list }
+            agentStates = parseAgentStates(f[1])
             return
         }
         if f[0] == "store" {

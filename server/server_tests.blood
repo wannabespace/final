@@ -520,3 +520,88 @@ test "server.log past LOG_MAX moves aside as a server starts, the one before goe
         assert std.sys.Fs.list("$h/.final")?.len() == 2 && std.sys.Fs.read_text("$h/.final/chats/w-1.md")? == "kept"
     }
 }
+
+test "a started bot moves to another agent with a fresh start, never while it works; a started chat stays on its own" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = bot_server()
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        s.record(0, records("user", ["hi"]))
+        s.record(0, done_json(10))
+        s.chats[0].session = "claude-session"
+        s.handle(0, records("pick\tb\t/w", ["codex:gpt-6.3-astra"]))
+        assert s.chats[0].pick == "codex:gpt-6.3-astra" && s.chats[0].session.is_empty() && s.chats[0].renew
+        assert s.logs[0].any(|r| r.starts_with("fresh")) && s.chats[0].agent() == Agent.Codex
+        // What it starts runs on its new agent unless told otherwise.
+        s.start_kid("k1", "/w", "b", "", "task")
+        assert s.chats[s.index("k1") ?? 0].pick == "codex:gpt-6.3-astra"
+        // At work it stays where it is.
+        s.record(0, records("user", ["again"]))
+        s.handle(0, records("pick\tb\t/w", ["grok:grok-4.7"]))
+        assert s.chats[0].pick == "codex:gpt-6.3-astra"
+        // A chat that is no bot keeps its agent; its own agent's models still switch in place.
+        s.chats.push(Chat.new("c", "/w"))
+        s.logs.push([])
+        let c = s.index("c") ?? 0
+        s.record(c, records("user", ["hi"]))
+        s.record(c, done_json(10))
+        s.handle(0, records("pick\tc\t/w", ["codex:gpt-6.3-astra"]))
+        assert s.chats[c].pick.is_empty()
+        s.handle(0, records("pick\tc\t/w", ["opus"]))
+        assert s.chats[c].pick == "opus" && s.chats[c].switched
+    }
+}
+
+test "the models record ends with how each agent stands, which a reader of fives passes over" {
+    let m = Model { series: "opus", name: "Opus 5.6", about: "" }
+    let parts = decode_all(fields(models_record([m.clone()], [AgentState.Listed, AgentState.Missing, AgentState.SignedOut, AgentState.Silent]), 2)[1])
+    assert parts.len() == MODEL_FIELDS + 1 && parts[0] == "opus"
+    assert read_listing(parts) == [AgentState.Listed, AgentState.Missing, AgentState.SignedOut, AgentState.Silent]
+    assert read_listing(decode_all(fields(models_record([m]), 2)[1])).is_empty()
+    // With no model listed yet, the record is the states alone.
+    assert read_listing(decode_all(fields(models_record([], [AgentState.Asking, AgentState.Failed, AgentState.Missing, AgentState.Missing]), 2)[1]))[1] == AgentState.Failed
+}
+
+test "an agent that refuses its model list is signed out or failing, by its own words" {
+    assert rpc_refusal(r#"{"jsonrpc":"2.0","error":{"code":-32000,"message":"Authentication required"},"id":2}"#) == .Some(AgentState.SignedOut)
+    assert rpc_refusal(r#"{"id":2,"error":{"code":-32000,"message":"Not logged in. Please run codex login"}}"#) == .Some(AgentState.SignedOut)
+    assert rpc_refusal(r#"{"id":2,"error":{"code":-1,"message":"catalog is broken"}}"#) == .Some(AgentState.Failed)
+    assert rpc_refusal(r#"{"id":2,"result":{"data":[]}}"#) is .None && rpc_refusal("not json") is .None
+}
+
+test "an agent asked for its models is said to list, refuse, stop or stay silent, never dropped unsaid" {
+    provide { std.sys.Host } {
+        let s = Server {}
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        let now = std.time.wall_ns()
+        // Each agent played by a shell: one that lists, one that exits, one that refuses, one asked too long ago.
+        let cases: Vec<(Agent, str, i64)> = [
+            (Agent.Claude, "echo '{\"type\":\"control_response\",\"response\":{\"response\":{\"models\":[{\"value\":\"opus\",\"resolvedModel\":\"claude-opus-5-6\",\"description\":\"Opus 5.6 · x\"}]}}}'; sleep 5", now),
+            (Agent.Codex, "exit 3", now),
+            (Agent.Antigravity, "echo '{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"Authentication required\"},\"id\":2}'; sleep 5", now),
+            (Agent.Grok, "sleep 5", now - MODELS_WAIT - 1),
+        ]
+        let asking = Vec.new_linear<Asking>()
+        for (a, script, since) in cases {
+            let cmd = std.sys.command("/bin/sh")
+            std.sys.arg(mut cmd, "-c")
+            std.sys.arg(mut cmd, script)
+            let child = try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => continue }
+            asking.push(Asking { agent: a, child, pending: std.bytes.Bytes.new(), since })
+        }
+        for _ in 0..300u64 {
+            if asking.is_empty() { break }
+            take_models(mut asking, mut s)
+            std.time.sleep(std.time.millis(10))
+        }
+        let left = asking.len()
+        Vec.drain_with(move asking) { move q =>
+            let Asking { child, .. } = move q
+            child.abort()
+        }
+        assert left == 0
+        assert s.listing_of(Agent.Claude) == AgentState.Listed && s.catalog.len() == 1 && s.catalog[0].name == "Opus 5.6"
+        assert s.listing_of(Agent.Codex) == AgentState.Failed && s.listing_of(Agent.Antigravity) == AgentState.SignedOut && s.listing_of(Agent.Grok) == AgentState.Silent
+        assert read_listing(decode_all(fields(s.models, 2)[1])) == [AgentState.Listed, AgentState.Failed, AgentState.SignedOut, AgentState.Silent]
+        assert (s.clients[0].outbox.to_str() ?? "").contains("models\t")
+    }
+}

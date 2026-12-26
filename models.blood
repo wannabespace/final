@@ -13,8 +13,13 @@ pub fn models() -> Vec<Model> {
 /// Picks the current chat's model, which new chats then start with too. A started chat tells
 /// the server at once; its next message runs on the model. A started chat keeps its agent.
 pub fn App.pick_model(mut s: App, model: str) {
+    if s.chat_agent(s.current) is .Some(a) { if agent_of(model) != a { return } }
+    s.set_pick(model)
+}
+
+/// Sets the current chat's model as `pick_model` does, whatever its agent.
+priv fn App.set_pick(mut s: App, model: str) {
     let c = s.current
-    if s.chat_agent(c) is .Some(a) { if agent_of(model) != a { return } }
     s.last_pick = model.clone()
     if !model.is_empty() {
         let recent: Vec<str> = [model.clone()]
@@ -58,13 +63,27 @@ pub fn App.model_short(s: App, c: u64) -> str {
 /// The agent chat `c` keeps once it has started (a session does not move between agents).
 pub fn App.chat_agent(s: App, c: u64) -> Option<Agent> {
     if s.chats[c].unstarted() && !s.chats[c].busy { return .None }
-    .Some(agent_of(if s.chats[c].pick.is_empty() { s.chats[c].model } else { s.chats[c].pick }))
+    .Some(s.chats[c].agent())
 }
 
-/// A row of the model list: a group's label, a model to pick, or the row that shows a group's
-/// older models or hides them again.
+/// How agent `a`'s model list stands on the chat in view's machine, as its server said (being
+/// asked until it has).
+pub fn App.agent_state(s: App, a: Agent) -> AgentState {
+    let m = machine_of(s.chats[s.current].cwd)
+    let said = if m == machine_of(s.cwd) { s.agent_states.clone() } else if s.tie(m) is .Some(t) { t.agent_states.clone() } else { [] }
+    for i in 0..std.num.min(said.len(), AGENTS.len()) { if AGENTS[i] == a { return said[i] } }
+    AgentState.Asking
+}
+
+/// A row of the model list: a group's label, a model to pick, the row that shows a group's older
+/// models or hides them again, the agents' panel (at the foot, or for an agent not installed), a
+/// line that says why an agent lists no models, what answers it (Retry, a sign-in in Terminal),
+/// and a bot's move to another agent: what it does, then doing it or not.
 @derive(Copy, Eq, Show)
-pub enum RowKind { Head, Pick, Older, Agents }
+pub enum RowKind { Head, Pick, Older, Agents, Note, Install, Retry, SignIn, Ask, Sure, Back }
+
+/// Whether the keyboard can stop on a row of kind `k`: not on a label nor on words.
+pub fn RowKind.takes(k: RowKind) -> bool { !(k is RowKind.Head | RowKind.Note | RowKind.Ask) }
 
 @derive(Eq, Show)
 pub struct ModelRow {
@@ -77,8 +96,13 @@ pub struct ModelRow {
     pick: str = "",
     levels: Vec<str> = [],
     checked: bool = false,
-    /// The agent an Older row is of.
+    /// The agent an Older row is of, or a model's, or what a Note, Retry or Sign In row is about.
     agent: Agent = Agent.Claude,
+    /// A model of another agent than the started chat's: picking it starts a new chat, or moves
+    /// the bot (`about` says which).
+    other: bool = false,
+    /// Whether taking it does anything now (a bot at work does not move).
+    live: bool = true,
 }
 
 /// How many recent picks the model list keeps.
@@ -94,24 +118,45 @@ pub fn agent_symbol(a: Agent) -> str {
     }
 }
 
-/// The model list: with something typed, every model that matches; else the recent picks, then
-/// each agent's newest models under its label, its earlier ones behind its Older row. A started
-/// chat lists only its own agent's.
+/// The model list: with something typed, every model that matches (and an agent with none whose
+/// name does); else the recent picks, then a section for every agent in one order, its newest
+/// models under its label and its earlier ones behind its Older row, or why it lists none and
+/// what answers that. A started chat stays on its agent: another's models start a new chat, or
+/// move a bot there with a fresh start, which asks first (`moving`).
 pub fn App.model_rows(s: App) -> Vec<ModelRow> {
     let c = s.current
     let only = s.chat_agent(c)
     let pick = s.chats[c].pick.clone()
     let (series, _) = split_level(pick)
     let rows: Vec<ModelRow> = []
+    let bot = !s.chats[c].bot.is_empty()
+    let name = s.chats[c].title()
+    if !s.moving.is_empty() {
+        let to = agent_of(s.moving)
+        let (ms, _) = split_level(s.moving)
+        let model = s.catalog().find(|m| m.series == ms).map({ move m => m.name.clone() }) ?? ms
+        let own = if only is .Some(b) { b.title() } else { "" }
+        rows.push(ModelRow { kind: .Ask, name: "Move $name to ${to.title()}?", symbol: agent_symbol(to), about: "It keeps its name, folders, notes, schedules, agents and transcript. Its $own session ends, and its next turn runs on $model, from a draft that says where its earlier turns are." })
+        rows.push(ModelRow { kind: .Sure, name: "Start Fresh on $model", symbol: "arrow.counterclockwise", live: !s.chats[c].busy })
+        rows.push(ModelRow { kind: .Back, name: "Cancel", symbol: "xmark" })
+        return rows
+    }
+    // What a model of another agent than the started chat's does.
+    let elsewhere = if bot { "Start fresh" } else { "New chat" }
     let find = std.text.lower(s.model_find.trim())
     if !find.is_empty() {
         for m in s.catalog() {
             let a = agent_of(m.series)
-            if only is .Some(b) && a != b { continue }
             if !std.text.lower("${m.name} ${m.series} ${a.title()}").contains(find) { continue }
-            rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: a.title(), symbol: agent_symbol(a), pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series })
+            let far = if only is .Some(b) { a != b } else { false }
+            rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: if far { "${a.title()} · $elsewhere" } else { a.title() }, symbol: agent_symbol(a), pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series, agent: a, other: far, live: !(far && bot && s.chats[c].busy) })
         }
+        for a in AGENTS { if !s.catalog().any(|m| agent_of(m.series) == a) && std.text.lower(a.title()).contains(find) { s.why_none(mut rows, a) } }
         return rows
+    }
+    if only is .Some(b) {
+        let said = if !bot { "This chat stays on ${b.title()}" } else if s.chats[c].busy { "$name can move once its turn ends" } else { "Another agent starts $name fresh" }
+        rows.push(ModelRow { kind: .Note, name: said, agent: b })
     }
     let recent: Vec<ModelRow> = []
     for p in s.recent {
@@ -121,7 +166,7 @@ pub fn App.model_rows(s: App) -> Vec<ModelRow> {
         for m in s.catalog() {
             if m.series != rs { continue }
             let about = if level.is_empty() { a.title() } else { "${a.title()} · ${level_label(level)}" }
-            recent.push(ModelRow { kind: .Pick, name: m.name.clone(), about, symbol: agent_symbol(a), pick: p.clone(), levels: m.levels.clone(), checked: p == pick })
+            recent.push(ModelRow { kind: .Pick, name: m.name.clone(), about, symbol: agent_symbol(a), pick: p.clone(), levels: m.levels.clone(), checked: p == pick, agent: a })
         }
     }
     if !recent.is_empty() {
@@ -129,9 +174,13 @@ pub fn App.model_rows(s: App) -> Vec<ModelRow> {
         for r in recent { rows.push(r.clone()) }
     }
     for a in AGENTS {
-        if only is .Some(b) && a != b { continue }
         let mine = s.catalog().filter(|m| agent_of(m.series) == a)
-        if mine.is_empty() { continue }
+        if mine.is_empty() {
+            s.why_none(mut rows, a)
+            continue
+        }
+        let far = if only is .Some(b) { a != b } else { false }
+        let live = !(far && bot && s.chats[c].busy)
         rows.push(ModelRow { kind: .Head, name: a.title(), symbol: agent_symbol(a) })
         let open = s.older == a.title()
         let held = false
@@ -142,17 +191,38 @@ pub fn App.model_rows(s: App) -> Vec<ModelRow> {
             }
             // A chat on the default says what it turned out to be, as its chip does.
             let ran = m.series.is_empty() && series.is_empty() && !s.chats[c].model.is_empty()
-            rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: if ran { model_label(s.chats[c].model) } else { m.about.clone() }, pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series })
+            rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: if far { elsewhere.clone() } else if ran { model_label(s.chats[c].model) } else { m.about.clone() }, pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series, agent: a, other: far, live })
         }
         if !mine.any(|m| m.older) { continue }
         rows.push(ModelRow { kind: .Older, name: if open { "Fewer models" } else { "Older models" }, about: if open { "Only the newest versions" } else { "Earlier versions" }, checked: held && !open, agent: a })
         if !open { continue }
-        for m in mine { if m.older { rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: m.about.clone(), pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series }) } }
+        for m in mine { if m.older { rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: if far { elsewhere.clone() } else { m.about.clone() }, pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series, agent: a, other: far, live }) } }
     }
     // At the foot, the agents' panel, with how many are behind when any are.
     let n = s.behind()
-    rows.push(ModelRow { kind: .Agents, name: "Update Agents…", symbol: "arrow.up.circle", about: if n == 0 { "" } else if n == 1 { "1 behind" } else { "$n behind" } })
+    rows.push(ModelRow { kind: .Agents, name: "Agents…", symbol: "arrow.up.circle", about: if n == 0 { "" } else if n == 1 { "1 behind" } else { "$n behind" } })
     rows
+}
+
+/// Agent `a`'s section when it lists no models: its label, one line saying why, and what answers
+/// it: the agents' panel for one not installed (its maker's install line is there), a sign-in in
+/// Terminal for one signed out (or silent, the likeliest why), Retry for one that failed or was silent.
+priv fn App.why_none(s: App, mut rows: Vec<ModelRow>, a: Agent) {
+    let state = s.agent_state(a)
+    if state == AgentState.Listed { return }
+    let here = if remote_of(s.chats[s.current].cwd) is .Some(r) { r.name() } else { "this Mac" }
+    rows.push(ModelRow { kind: .Head, name: a.title(), symbol: agent_symbol(a) })
+    let said = match state {
+        AgentState.Missing => "Not installed on $here",
+        AgentState.SignedOut => "Signed out on $here",
+        AgentState.Failed => "Stopped before it listed its models",
+        AgentState.Silent => "Gave no models in 30 seconds",
+        _ => "Asking for its models…",
+    }
+    rows.push(ModelRow { kind: .Note, name: said, agent: a })
+    if state == AgentState.Missing { rows.push(ModelRow { kind: .Install, name: "How to Install…", symbol: "arrow.down.circle", agent: a }) }
+    if state == AgentState.SignedOut || state == AgentState.Silent { rows.push(ModelRow { kind: .SignIn, name: "Sign In in Terminal", symbol: "terminal", agent: a }) }
+    if state == AgentState.Failed || state == AgentState.Silent { rows.push(ModelRow { kind: .Retry, name: "Retry", symbol: "arrow.clockwise", agent: a }) }
 }
 
 /// The reasoning level the list shows for row `r`: the one Tab chose, else the one it picks, else
@@ -165,19 +235,31 @@ pub fn App.row_level(s: App, r: ModelRow) -> str {
     if chat == series { chat_level } else { "" }
 }
 
-/// Opens or closes the model list, its highlight on the chat's model.
+/// Opens or closes the model list, its highlight on the chat's model. Opened, the agents of the
+/// chat's machine that list no models are asked again (an agent installed or signed in since),
+/// at most every `REASK_EVERY`.
 pub fn App.toggle_models(mut s: App) {
     s.picking = !s.picking
     s.older = ""
     s.model_find = ""
     s.level_set = false
+    s.moving = ""
     let rows = s.model_rows()
     s.model_ix = rows.find_index(|r| r.checked && r.kind == RowKind.Pick) ?? 0
-    if rows.len() > s.model_ix && rows[s.model_ix].kind == RowKind.Head { s.step_models(false) }
+    if rows.len() > s.model_ix && !rows[s.model_ix].kind.takes() { s.step_models(false) }
+    let none = AGENTS.any(|a| s.agent_state(a) is AgentState.Missing | AgentState.SignedOut | AgentState.Failed | AgentState.Silent)
+    if s.picking && none && s.now - s.models_asked > REASK_EVERY {
+        s.models_asked = s.now
+        s.outbox.push("models\t${s.chats[s.current].id}\n")
+    }
 }
+
+/// How often opening the model list asks the agents that list none again, in nanoseconds.
+pub const REASK_EVERY: i64 = 30000000000
 
 /// Narrows the model list to what is typed, highlighting the first row left.
 pub fn App.find_model(mut s: App, text: str) {
+    s.moving = ""
     s.model_find = text.clone()
     s.model_ix = 0
     s.level_set = false
@@ -191,7 +273,7 @@ pub fn App.step_models(mut s: App, up: bool) {
     let i = std.num.min(s.model_ix, n - 1)
     for _ in 0..n {
         i = round_step(i, n, up)
-        if rows[i].kind != RowKind.Head { break }
+        if rows[i].kind.takes() { break }
     }
     s.model_ix = i
     s.level_set = false
@@ -250,10 +332,43 @@ pub fn App.take_model(mut s: App, ix: u64, level: Option<str>) {
     let rows = s.model_rows()
     if ix >= rows.len() { return }
     let r = rows[ix].clone()
-    // The foot row opens the agents' panel (versions.blood) in the list's place.
-    if r.kind == RowKind.Agents {
+    // The foot row opens the agents' panel (versions.blood) in the list's place, as an agent's
+    // that is not installed does: its maker's install line is there.
+    if r.kind == RowKind.Agents || r.kind == RowKind.Install {
         s.picking = false
-        if !s.agents.open { s.toggle_agents() }
+        if !s.agents.open {
+            s.record(usage.Event { name: usage.Name.AgentsPanelToggle, props: usage.Props { open: .Some(true) } })
+            s.toggle_agents()
+        }
+        return
+    }
+    if r.kind == RowKind.Retry {
+        s.outbox.push("models\t${s.chats[s.current].id}\tretry\n")
+        s.models_asked = s.now
+        s.record(usage.Event { name: usage.Name.ModelsRetry, props: usage.Props { agent: .Some(agent_kind(r.agent)) } })
+        return
+    }
+    // Terminal on the chat's machine, running the agent's own sign-in (`open_terminal`).
+    if r.kind == RowKind.SignIn {
+        let cwd = s.chats[s.current].cwd.clone()
+        s.record(usage.Event { name: usage.Name.TerminalOpen, props: usage.Props { place: .Some(place_kind(cwd)), login: .Some(true) } })
+        s.terminal = .Some(if remote_of(cwd) is .Some(far) { far.at("") } else { "" })
+        s.signing_in = r.agent.login()
+        s.picking = false
+        return
+    }
+    if r.kind == RowKind.Back {
+        s.record(usage.event(usage.Name.BotAgentBack))
+        s.moving = ""
+        s.model_ix = 0
+        s.step_models(false)
+        return
+    }
+    if r.kind == RowKind.Sure {
+        if !r.live { return }
+        s.move_bot(s.moving)
+        s.moving = ""
+        s.picking = false
         return
     }
     if r.kind == RowKind.Older {
@@ -261,12 +376,58 @@ pub fn App.take_model(mut s: App, ix: u64, level: Option<str>) {
         s.model_ix = ix
         return
     }
-    if r.kind != RowKind.Pick { return }
+    if r.kind != RowKind.Pick || !r.live { return }
     // A level Tab chose is the highlighted row's.
     if ix != s.model_ix { s.level_set = false }
     s.model_ix = ix
     let chosen = level ?? s.row_level(r)
     let (series, _) = split_level(r.pick)
-    s.pick_model(if chosen.is_empty() { series } else { "$series@$chosen" })
+    let picked = if chosen.is_empty() { series } else { "$series@$chosen" }
+    // Another agent's model: a bot asks before it moves; a chat goes on in a new one.
+    if r.other && !s.chats[s.current].bot.is_empty() {
+        s.record(usage.Event { name: usage.Name.BotAgentAsk, props: usage.Props { agent: .Some(agent_kind(r.agent)) } })
+        s.moving = picked
+        s.model_find = ""
+        s.model_ix = s.model_rows().find_index(|r| r.kind == RowKind.Sure) ?? 0
+        return
+    }
+    if r.other { s.continue_on(picked) } else { s.pick_model(picked) }
     s.picking = false
+}
+
+/// Moves the bot in view to `pick`, another agent's model, while it is idle: its server ends its
+/// agent session as a fresh start does (a pick of another agent, `Server.handle`), and the draft
+/// hands what came before over, for the person to send or change. It stays itself: its name,
+/// folders, notes, schedules, agents and transcript.
+pub fn App.move_bot(mut s: App, pick: str) {
+    let c = s.current
+    if s.chats[c].bot.is_empty() || s.chats[c].busy || pick.is_empty() { return }
+    s.set_pick(pick)
+    s.chats[c].draft.set(s.chats[c].fresh_handoff())
+    s.record(usage.Event { name: usage.Name.BotAgentChange, props: s.chat_props(c) })
+}
+
+/// Goes on from the chat in view on `pick`, another agent's model, in a new chat in the same folder
+/// (a session does not move between agents), the draft moved to it. Nothing of the chat is sent
+/// along: only what the person sends.
+pub fn App.continue_on(mut s: App, pick: str) {
+    let old = s.current
+    let cwd = if s.folder_gone(old) { s.cwd.clone() } else { s.chats[old].cwd.clone() }
+    let text = s.chats[old].draft.text.clone()
+    let pastes = s.chats[old].pastes.clone()
+    let images = s.chats[old].images.clone()
+    s.chats[old].draft.set("")
+    s.chats[old].pastes = []
+    s.chats[old].images = []
+    s.new_chat()
+    let c = s.current
+    s.chats[c].cwd = cwd
+    // The folder itself, not a new worktree of it.
+    s.chats[c].tree = ""
+    s.chats[c].base = ""
+    s.set_pick(pick)
+    s.chats[c].draft.set(text)
+    s.chats[c].pastes = pastes
+    s.chats[c].images = images
+    s.record(usage.Event { name: usage.Name.ChatContinueAgent, props: s.chat_props(c) })
 }

@@ -102,6 +102,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `turn_stop` | Stop is asked of a working chat. | the chat props |
 | `turn_retry` | Retry after a failed turn. | the chat props |
 | `chat_continue` | Continue in a New Chat. | the chat props |
+| `chat_continue_agent` | Another agent's model is picked in a started chat's model list: a new chat on it in the same folder, the draft moved there. | the new chat's props |
 | `context_toggle` | What Fills the Context opens or closes. | open: bool |
 
 ### Chats
@@ -175,6 +176,9 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `schedule_remove` | The person removes a schedule. | — |
 | `bot_far_open` | A bot of another machine is opened. | — |
 | `bot_fresh` | Start Fresh on a bot. | the chat props |
+| `bot_agent_ask` | Another agent's model is picked in a started bot's model list, which asks before it moves. | agent: enum (the one it would move to) |
+| `bot_agent_back` | Cancel on that question. | — |
+| `bot_agent_change` | The bot moves to another agent, starting fresh on its model. | the chat props (after the move) |
 
 ### Tabs
 
@@ -217,6 +221,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 |---|---|---|
 | `models_toggle` | The model list opens or closes. | open: bool |
 | `model_pick` | A chat's model or level changes. | the chat props |
+| `models_retry` | Retry on an agent in the model list that failed or did not answer with its models. | agent: enum |
 
 ### Places
 
@@ -252,7 +257,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `machine_forget` | A machine is forgotten. | place: enum |
 | `machine_stay` | A machine is set to stay connected or not. | place: enum, on: bool |
 | `machine_rejoin` | Try Again on a lost machine. | — |
-| `terminal_open` | Terminal is opened for a machine (a sign-in or a key). | place: enum, login: bool |
+| `terminal_open` | Terminal is opened for a machine (a sign-in, also an agent's from the model list, or a key). | place: enum, login: bool |
 | `machine_add` | A machine is added. | place: enum, machines: u64 |
 | `machine_link` | A machine's link comes whole. | place: enum, machines: u64 |
 | `machine_lose` | A machine's link is lost. | place: enum |
@@ -261,7 +266,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 
 | event | when | properties |
 |---|---|---|
-| `agents_panel_toggle` | Update Agents… opens or closes. | open: bool |
+| `agents_panel_toggle` | The agents' panel opens or closes (Update Agents…, or the model list's Agents… or How to Install…). | open: bool |
 | `agent_update` | An agent's update is asked. | agent: enum, place: enum |
 | `agents_update_all` | Update All. | — |
 | `agents_ask` | A machine is asked again what it has. | place: enum |

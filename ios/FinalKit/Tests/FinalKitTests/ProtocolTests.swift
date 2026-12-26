@@ -45,6 +45,11 @@ import Foundation
     #expect(models[0].levels == ["low", "high"])
     #expect(models[1].agent == .codex)
     #expect(models[1].older)
+    #expect(parseAgentStates(fields(rec, 2)[1]).isEmpty)
+    // A newer server ends it with how each agent's list stands, which the models ignore.
+    let said = records("models", ["", "Default", "Opus 5.5", "", "", "listed missing signedout asking"])
+    #expect(parseModels(fields(said, 2)[1]).count == 1)
+    #expect(parseAgentStates(fields(said, 2)[1]) == ["listed", "missing", "signedout", "asking"])
 }
 
 @Test func labels() {

@@ -400,12 +400,12 @@ priv fn names(rows: Vec<ModelRow>) -> Vec<str> {
 
 test "the model list groups each agent's newest models, the older ones behind its own row" {
     let a = picker_app()
-    assert names(a.model_rows()) == ["Claude Code", "Default", "Opus 5.6", "Older models", "Codex", "GPT-6.3-Astra", "Grok", "Grok 4.7", "Older models", "Update Agents…"]
+    assert names(a.model_rows()) == ["Claude Code", "Default", "Opus 5.6", "Older models", "Codex", "GPT-6.3-Astra", "Antigravity", "Asking for its models…", "Grok", "Grok 4.7", "Older models", "Agents…"]
     a.toggle_models()
     // The highlight starts on the chat's model, past the group's label.
     assert a.picking && a.model_ix == 1
-    a.take_model(8, .None)
-    assert a.picking && names(a.model_rows())[9] == "Claude Opus 5.6"
+    a.take_model(10, .None)
+    assert a.picking && names(a.model_rows())[11] == "Claude Opus 5.6"
     a.find_model("opus")
     assert names(a.model_rows()) == ["Opus 5.6", "Opus 4.8", "Claude Opus 5.6"]
 }
@@ -424,13 +424,116 @@ test "a pick goes first in the recent ones, and its level steps with Tab" {
     assert rows[0].name == "Recent" && rows[1].about == "Claude Code · Low" && rows[1].checked
 }
 
-test "a started chat lists only its own agent's models" {
+/// The row of the model list named `name`.
+priv fn row_named(a: App, name: str) -> u64 { a.model_rows().find_index(|r| r.name == name) ?? 999 }
+
+test "a started chat stays on its agent: another's model goes on in a new chat, with the draft" {
     let a = picker_app()
     a.pick_model("codex:gpt-6.3-astra")
-    a.chats[a.current].items.push(Item { kind: .User, text: "hi" })
-    assert names(a.model_rows()) == ["Recent", "GPT-6.3-Astra", "Codex", "GPT-6.3-Astra", "Update Agents…"]
+    let old = a.current
+    a.chats[old].items.push(Item { kind: .User, text: "hi" })
+    let rows = a.model_rows()
+    assert names(rows) == ["This chat stays on Codex", "Recent", "GPT-6.3-Astra", "Claude Code", "Default", "Opus 5.6", "Older models", "Codex", "GPT-6.3-Astra", "Antigravity", "Asking for its models…", "Grok", "Grok 4.7", "Older models", "Agents…"]
+    // Another agent's rows say what picking them does; the chat's own say nothing more.
+    assert rows[5].other && rows[5].about == "New chat" && !rows[8].other
+    // In place, a pick of another agent is refused.
     a.pick_model("claude-opus-5-6")
-    assert a.chats[a.current].pick == "codex:gpt-6.3-astra"
+    assert a.chats[old].pick == "codex:gpt-6.3-astra"
+    a.chats[old].draft.set("go on")
+    a.chats[old].images = ["/i/1.png"]
+    a.picking = true
+    a.take_model(5, .None)
+    let c = a.current
+    assert c != old && !a.picking && a.chats[c].pick == "claude-opus-5-6" && a.chats[c].cwd == a.chats[old].cwd
+    assert a.chats[c].draft.text == "go on" && a.chats[c].images == ["/i/1.png"] && a.chats[old].draft.text.is_empty() && a.chats[old].images.is_empty()
+    // Nothing of the old chat is sent: the new one is a draft until the person sends it.
+    assert a.chats[c].items.is_empty() && !a.outbox.any(|l| l.starts_with("pick\t"))
+}
+
+test "every agent has a section: one that lists no models says why and what answers it" {
+    let a = App.new("/w", "s")
+    a.models = [Model { series: "", name: "Default", about: "d" }]
+    a.agent_states = [AgentState.Listed, AgentState.Missing, AgentState.SignedOut, AgentState.Silent]
+    assert names(a.model_rows()) == ["Claude Code", "Default", "Codex", "Not installed on this Mac", "How to Install…", "Antigravity", "Signed out on this Mac", "Sign In in Terminal", "Grok", "Gave no models in 30 seconds", "Sign In in Terminal", "Retry", "Agents…"]
+    a.agent_states[3] = AgentState.Failed
+    assert names(a.model_rows()).slice(8, 11) == ["Grok", "Stopped before it listed its models", "Retry"]
+    // Opening the list asks the agents that list none again, at most every so often.
+    a.now = 100000000000
+    a.toggle_models()
+    assert a.outbox == ["models\t${a.chats[a.current].id}\n"]
+    a.toggle_models()
+    a.toggle_models()
+    assert a.outbox.len() == 1
+    // The keyboard steps over labels and words, and the ⌘ badges name only rows to take.
+    a.model_ix = row_named(a, "How to Install…")
+    a.step_models(false)
+    assert a.model_rows()[a.model_ix].name == "Sign In in Terminal"
+    assert list_rows(a).len() == 5
+    // Retry asks again, saying so; Sign In opens Terminal on the chat's machine with the agent's own sign-in.
+    a.take_model(row_named(a, "Retry"), .None)
+    assert a.picking && a.outbox[1] == "models\t${a.chats[a.current].id}\tretry\n"
+    a.take_model(row_named(a, "Sign In in Terminal"), .None)
+    assert !a.picking && a.terminal == .Some("") && a.signing_in == "agy login"
+    // How to Install… is the agents' panel, where the maker's install line is.
+    a.toggle_models()
+    a.take_model(row_named(a, "How to Install…"), .None)
+    assert !a.picking && a.agents.open
+}
+
+test "with every agent listing its models the list is their sections and nothing more" {
+    let a = picker_app()
+    a.models.push(Model { series: "agy:gemini-helium", name: "Gemini Helium", about: "" })
+    a.agent_states = [AgentState.Listed, AgentState.Listed, AgentState.Listed, AgentState.Listed]
+    assert a.model_rows().all(|r| r.kind is RowKind.Head | RowKind.Pick | RowKind.Older | RowKind.Agents)
+    assert a.model_rows().filter(|r| r.kind == RowKind.Head).len() == 4
+    // A search finds across them, and an agent with none by its name.
+    a.agent_states[2] = AgentState.Missing
+    let _ = a.models.pop()?
+    a.find_model("antigravity")
+    assert names(a.model_rows()) == ["Antigravity", "Not installed on this Mac", "How to Install…"]
+}
+
+test "another machine's chat follows its own server's word on its agents" {
+    let a = picker_app()
+    a.ties = [Tie { machine: "ssh://mini", models: [Model { series: "", name: "Default", about: "d" }], agent_states: [AgentState.Listed, AgentState.SignedOut, AgentState.Missing, AgentState.Missing] }]
+    a.chats[a.current].cwd = "ssh://mini/code"
+    let rows = names(a.model_rows())
+    assert rows.contains("Signed out on mini") && rows.contains("Not installed on mini") && !rows.contains("GPT-6.3-Astra")
+    a.take_model(row_named(a, "Sign In in Terminal"), .None)
+    assert a.terminal == .Some("ssh://mini") && a.signing_in == "codex login --device-auth"
+}
+
+test "a started bot moves to another agent's model after one question, never while it works" {
+    let a = picker_app()
+    let c = a.current
+    a.chats[c].bot = "Pip"
+    a.pick_model("claude-opus-5-6")
+    a.chats[c].items.push(Item { kind: .User, text: "hi" })
+    a.picking = true
+    assert a.model_rows()[0].name == "Another agent starts Pip fresh"
+    let codex = row_named(a, "GPT-6.3-Astra")
+    assert a.model_rows()[codex].about == "Start fresh"
+    a.take_model(codex, .None)
+    // It asks first, saying what stays and what ends; Cancel goes back.
+    let rows = a.model_rows()
+    assert a.picking && a.moving == "codex:gpt-6.3-astra" && rows[0].kind == RowKind.Ask && rows[0].name == "Move Pip to Codex?"
+    assert rows[0].about.contains("keeps its name, folders, notes, schedules, agents and transcript") && rows[0].about.contains("Its Claude Code session ends")
+    assert rows[a.model_ix].kind == RowKind.Sure && rows[a.model_ix].name == "Start Fresh on GPT-6.3-Astra"
+    a.take_model(2, .None)
+    assert a.moving.is_empty() && a.chats[c].pick == "claude-opus-5-6"
+    a.take_model(codex, .None)
+    a.take_model(a.model_ix, .None)
+    // The server ends the session as Start fresh does: the window sends the pick and leaves the hand-over.
+    assert !a.picking && a.chats[c].pick == "codex:gpt-6.3-astra" && a.chats[c].agent() == Agent.Codex
+    assert a.outbox[a.outbox.len() - 1].starts_with("pick\t${a.chats[c].id}\t") && a.chats[c].draft.text == a.chats[c].fresh_handoff()
+    // At work, its other agents' models wait for its turn to end.
+    a.chats[c].busy = true
+    a.picking = true
+    assert a.model_rows()[0].name == "Pip can move once its turn ends"
+    let claude = row_named(a, "Opus 5.6")
+    assert !a.model_rows()[claude].live
+    a.take_model(claude, .None)
+    assert a.moving.is_empty() && a.chats[c].pick == "codex:gpt-6.3-astra"
 }
 
 

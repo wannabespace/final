@@ -96,6 +96,15 @@ public let startingModels: [Model] = [
     Model(series: "haiku", name: "Haiku", about: "Fastest, for quick tasks"),
 ]
 
+/// How each agent's list stands, in `Agent.allCases`' order, from the part the server's
+/// `models` record ends with (chat.blood's `read_listing`): "listed", "missing", "asking",
+/// "signedout", "failed" or "silent"; none from a server that does not say.
+public func parseAgentStates(_ record: String) -> [String] {
+    let parts = decodeAll(record)
+    guard parts.count % 5 == 1, let last = parts.last else { return [] }
+    return last.split(separator: " ").map(String.init)
+}
+
 /// The models in the server's `models` record: five fields a model.
 public func parseModels(_ record: String) -> [Model] {
     let parts = decodeAll(record)
