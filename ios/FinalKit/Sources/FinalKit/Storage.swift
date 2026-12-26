@@ -42,11 +42,11 @@ private let heldWords: [String: (name: String, about: String)] = [
     "db": ("Chats", "Every chat you have"),
     "backup": ("Backups", "Copies of the chats"),
     "chats": ("Markdown copies", "The chats as text"),
-    "bots": ("Bots' folders", "What bots keep"),
+    "bots": ("Agents' folders", "What agents keep"),
     "images": ("Pasted images", "Sent in messages"),
     "pictures": ("Picture copies", "Made again, nothing lost"),
     "logs": ("Server log", "Not needed, nothing lost"),
-    "agents": ("Agents' folders", "The agents' sessions"),
+    "agents": ("CLIs' folders", "The CLIs' sessions"),
 ]
 
 public func heldName(_ key: String) -> String { heldWords[key]?.name ?? key }

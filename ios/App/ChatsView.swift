@@ -74,7 +74,7 @@ struct ChatsView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("New Chat", systemImage: "square.and.pencil") { model.path.append(.chat(project.address, project.newID())) }
-                    Button("New Bot", systemImage: "person.crop.square") { newBot() }
+                    Button("New Agent", systemImage: "person.crop.square") { newBot() }
                 } label: { Image(systemName: "square.and.pencil") } primaryAction: {
                     model.path.append(.chat(project.address, project.newID()))
                 }
@@ -150,10 +150,10 @@ struct ChatsView: View {
             }
         } header: {
             HStack {
-                SectionLabel(text: "Bots")
+                SectionLabel(text: "Agents")
                 Button(action: newBot) { Mark(symbol: "plus", side: 28) }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("New bot")
+                    .accessibilityLabel("New agent")
             }
             .padding(.top, 10)
         }

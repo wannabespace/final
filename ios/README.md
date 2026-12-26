@@ -1,6 +1,6 @@
 # Final for iOS
 
-Final on an iPhone: a window onto the Final server on your machines (a Mac, a Linux box, a tailnet device, an OrbStack or Boat machine reached through its Mac), to watch and steer agents that run there.
+Final on an iPhone: a window onto the Final server on your machines (a Mac, a Linux box, a tailnet device, an OrbStack or Boat machine reached through its Mac), to watch and steer the chats and agents that run there.
 
 ## Build and run
 
@@ -20,7 +20,7 @@ To try it against a real server on the simulator, the machine must take this dev
 
 ## Architecture
 
-The phone cannot run the agents, so it is one more window. The Mac window reaches a server elsewhere by running `final --attach` over `ssh` and speaking the server's line protocol on that pipe; the phone does the same over its own SSH client (Apple's [swift-nio-ssh](https://github.com/apple/swift-nio-ssh), the only dependency). So:
+The phone cannot run Claude Code or the other CLIs, so it is one more window. The Mac window reaches a server elsewhere by running `final --attach` over `ssh` and speaking the server's line protocol on that pipe; the phone does the same over its own SSH client (Apple's [swift-nio-ssh](https://github.com/apple/swift-nio-ssh), the only dependency). So:
 
 - it works with every machine the Mac works with, and the server needs no listener, no pairing and no new protocol;
 - ssh stays the boundary: the phone makes an ed25519 key on first use and keeps it in the Keychain (this device only, after first unlock), shows its public line to add to `authorized_keys`, trusts a host key once (its fingerprint shown), and never asks for or keeps a password;

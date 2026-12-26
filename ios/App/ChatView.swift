@@ -297,9 +297,9 @@ struct ChatView: View {
 
     /// A / command the composer leaves to the screen.
     private func command(_ r: SlashRow) {
-        guard let c = chat else { if r.name == "new" || r.name == "bot" { open(r.name) }; return }
+        guard let c = chat else { if r.name == "new" || r.name == "agent" { open(r.name) }; return }
         switch r.name {
-        case "new", "bot": open(r.name)
+        case "new", "agent": open(r.name)
         case "continue": carry(c.handoff(pathThere: c.cwd), in: gone ? c.home : nil)
         case "fresh" where !c.busy: startFresh(c.freshHandoff(pathThere: c.cwd))
         case "rename": rename = c.title; renaming = true
@@ -309,7 +309,7 @@ struct ChatView: View {
 
     /// A new chat or a new bot in this one's place, as the list's buttons make them.
     private func open(_ what: String) {
-        let new = what == "bot" ? project.newBot(freshSeed()) : project.newID()
+        let new = what == "agent" ? project.newBot(freshSeed()) : project.newID()
         model.path.removeLast()
         model.path.append(.chat(project.address, new))
     }
@@ -577,7 +577,7 @@ struct PieceView: View {
         case let .wake(i):
             HStack(spacing: 8) {
                 Image(systemName: "bell").font(.system(size: 12)).foregroundStyle(Ink.muted)
-                Text(i.text.isEmpty ? "The agent started this turn itself" : i.text).font(Face.secondary).foregroundStyle(Ink.muted)
+                Text(i.text.isEmpty ? "Final started this turn" : i.text).font(Face.secondary).foregroundStyle(Ink.muted)
             }
             .accessibilityElement(children: .combine)
         case let .footer(_, reply, worked, commits, coming): Footer(reply: reply, worked: worked, commits: commits).appear(coming)

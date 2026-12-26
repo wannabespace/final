@@ -33,7 +33,7 @@ import Foundation
     #expect(!p.kidsSpread("b"))
     p.interrupt("k2"); p.receive("k2\t" + record("stopped", ""))
     p.interrupt("k5"); p.receive("k5\t" + record("stopped", ""))
-    #expect(p.kidsLabel("b") == "5 agents")
+    #expect(p.kidsLabel("b") == "5 subagents")
     // Where they work goes without saying while each works where the bot does.
     p.chats.removeAll { $0.id == "k2" }
     #expect(p.kidDetail(p.chat("k4")!) == "")
@@ -86,10 +86,9 @@ import Foundation
     var b = Chat(id: "n", cwd: "/Users/me/final")
     b.seed = 42
     b.bot = "Juno"
-    #expect(botOpening(b, machine: "mini", notes: "") == "I'm Juno, working in final on mini. Give me a task; when it calls for it, I can start agents and run things on a schedule. I keep notes in my own folder.")
-    #expect(botOpening(b, machine: "mini", notes: " Be brief ").hasSuffix("I keep notes in my own folder, starting with your instructions."))
+    #expect(botOpening(b, machine: "mini") == "I'm Juno, working in final on mini. Give me a task; when it calls for it, I can start subagents and run things on a schedule. I keep notes in my own folder.")
     b.bot = "  "
-    #expect(botOpening(b, machine: "mini", notes: "").hasPrefix("I'm \(spriteName(42)), working"))
+    #expect(botOpening(b, machine: "mini").hasPrefix("I'm \(spriteName(42)), working"))
     b.folders = ["/a", "/b"]
     #expect(b.foldersLabel == "final +2")
 }

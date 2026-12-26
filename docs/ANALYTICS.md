@@ -165,7 +165,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `bot_new` | A new bot is begun (its sheet opens). | — |
 | `bot_create` | A new bot's first message is sent (it is made). | folders: u64, the chat props |
 | `bot_avatar_shuffle` | A bot's avatar is drawn again. | — |
-| `bot_agents_toggle` | A bot's Agents list opens or closes. | open: bool, count: u64 |
+| `bot_agents_toggle` | A bot's Subagents list opens or closes. | open: bool, count: u64 |
 | `bot_agent_start` | A chat a bot started is seen live. | count: u64 (working at once), the chat props |
 | `bot_agent_stop` | The person stops a chat a bot started. | — |
 | `bot_folders_toggle` | A bot's folders open or close (a new bot's: the project list that picks its one folder). | open: bool, folders: u64 |
@@ -266,7 +266,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 
 | event | when | properties |
 |---|---|---|
-| `agents_panel_toggle` | The agents' panel opens or closes (Update Agents…, or the model list's Agents… or How to Install…). | open: bool |
+| `agents_panel_toggle` | The CLIs' panel opens or closes (Update CLIs…, or the model list's CLIs… or How to Install…). | open: bool |
 | `agent_update` | An agent's update is asked. | agent: enum, place: enum |
 | `agents_update_all` | Update All. | — |
 | `agents_ask` | A machine is asked again what it has. | place: enum |
@@ -281,4 +281,4 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 
 ## Not events
 
-What is typed (a draft, a name, notes, a search, a field of a list), a highlight moving in a list, a scroll or a drag as it goes (its end is one), focus given back, and the window's own wakes record nothing: `usage_exempt` in `usage_events.blood` lists them, and its test fails on a message that is neither mapped nor listed there.
+What is typed (a draft, a name, a search, a field of a list), a highlight moving in a list, a scroll or a drag as it goes (its end is one), focus given back, and the window's own wakes record nothing: `usage_exempt` in `usage_events.blood` lists them, and its test fails on a message that is neither mapped nor listed there.

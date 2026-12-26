@@ -43,7 +43,7 @@ import Foundation
     c.busy = false
     c.bot = "Ada"
     let bot = slashOn(c)
-    #expect(bot["fresh"] != nil && bot["continue"] == nil && bot["stop"] == nil && bot["rename"] == "Rename Bot")
+    #expect(bot["fresh"] != nil && bot["continue"] == nil && bot["stop"] == nil && bot["rename"] == "Rename Agent")
 }
 
 @Test func slashWordsNameAModel() {

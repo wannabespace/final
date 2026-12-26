@@ -110,7 +110,7 @@ enum Demo {
             records("bot", ["Miso", "42"]),
             record("pick", "claude-opus-4-5"),
             record("user", "Get the release ready: the CI login test, dark mode in settings, and a preview deploy."),
-            claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"I split it into three agents: the login test, dark mode, and the preview deploy, plus four small chores. I'll check each as it ends."}]}}"#),
+            claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"I split it into three subagents: the login test, dark mode, and the preview deploy, plus four small chores. I'll check each as it ends."}]}}"#),
             done,
             record("wake", "Ended: Why does the login test fail on CI"),
             claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"The login fix is in: expiry now uses `setUTCHours`, and all 12 tests pass in UTC. The preview deploy failed because Claude Code is signed out on that machine; it needs you to sign in there. Dark mode is still working."}]}}"#),
@@ -136,7 +136,7 @@ enum Demo {
         say(claude(#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"x1","name":"Bash","input":{"command":"git status --short","description":"See what changed"}}]}}"#))
         try? await Task.sleep(for: .milliseconds(900))
         say(claude(#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"x1","content":" M src/session.ts","is_error":false}]}}"#))
-        let words = "This is the demo: on your own machine the agent would work on this now. One file has changed, src/session.ts: its lines show beside the composer's chips.".split(separator: " ")
+        let words = "This is the demo: on your own machine Claude Code would work on this now. One file has changed, src/session.ts: its lines show beside the composer's chips.".split(separator: " ")
         say(claude(#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}"#))
         for w in words {
             try? await Task.sleep(for: .milliseconds(60))

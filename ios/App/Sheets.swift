@@ -89,7 +89,7 @@ struct ModelPicker: View {
                 Button("Start Fresh on \(project.label(p))") { moving = nil; if !busy { dismiss(); elsewhere(p) } }.disabled(busy)
             }
         } message: {
-            Text("It keeps its name, folders, notes, schedules, agents and transcript. Its \(only?.title ?? "") session ends, and its next turn runs on \(moving.map { project.label($0) } ?? ""), from a draft that says where its earlier turns are.")
+            Text("It keeps its name, folders, notes, schedules, subagents and transcript. Its \(only?.title ?? "") session ends, and its next turn runs on \(moving.map { project.label($0) } ?? ""), from a draft that says where its earlier turns are.")
         }
     }
 
@@ -305,7 +305,7 @@ struct MeterSheet: View {
                         if !c.meter.totals.isEmpty { used("Used", c.meter.totals) }
                     } else {
                         used("Its turns", c.meter.totals.isEmpty ? "None yet" : c.meter.totals)
-                        used("Its agents", kids)
+                        used("Its subagents", kids)
                         used("Total", c.meter.plus(project.spent(id)).totals)
                     }
                     let shares = c.shownShares
@@ -318,7 +318,7 @@ struct MeterSheet: View {
                         Button("Start Fresh") { fresh(c.freshHandoff(pathThere: c.cwd)) }
                             .buttonStyle(.final(.primary))
                             .disabled(c.busy)
-                        Text("Same bot, empty context").font(Face.secondary).foregroundStyle(Ink.muted)
+                        Text("Same agent, empty context").font(Face.secondary).foregroundStyle(Ink.muted)
                     } else {
                         Button("Continue in a New Chat") { carry(c.handoff(pathThere: c.cwd)) }
                             .buttonStyle(.final(.primary))

@@ -5,8 +5,8 @@
   </picture>
 </p>
 
-Final is a native Mac chat client for CLI coding agents: Claude Code, Codex, Antigravity and Grok.
-Each chat runs on the agent its model belongs to, and every agent reads the same way. It follows
+Final is a native Mac chat client for coding CLIs: Claude Code, Codex, Antigravity and Grok.
+Each chat runs on the CLI its model belongs to, and every CLI reads the same way. It follows
 [Freehand](https://github.com/microsoft/FreeHand): the model gets a shell, its own memory and a
 meter, and decides everything else. No other tools, no plugins, no approval prompts, no automatic
 compaction, and after every turn you and the model see the context, the tokens, the cost and the time.
@@ -33,7 +33,7 @@ Deleting the app leaves `~/.final` as it is.
 ## Requirements
 
 - macOS 15 or later on Apple silicon. Intel Macs are not supported.
-- At least one agent's command line tool, installed and signed in:
+- At least one of these CLIs, installed and signed in:
   [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://github.com/openai/codex),
   [Antigravity](https://antigravity.google) or Grok's CLI (`grok`).
 

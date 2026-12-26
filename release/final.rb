@@ -6,7 +6,7 @@ cask "final" do
 
   url "https://github.com/<owner>/final/releases/download/v#{version}/Final-#{version}.dmg"
   name "Final"
-  desc "Native chat client for CLI coding agents"
+  desc "Native chat client for coding CLIs"
   homepage "https://github.com/<owner>/final"
 
   depends_on arch: :arm64

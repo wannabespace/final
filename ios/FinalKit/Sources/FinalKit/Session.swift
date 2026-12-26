@@ -250,8 +250,6 @@ public final class Project: Identifiable {
         return !c.asksAs.isEmpty || (c.unread && c.isBot)
     }
 
-    /// What a new bot's person wrote for its notes, until its first message makes it.
-    public var botNotes: [String: String] = [:]
     /// Why the server refused the last edit of a chat's (`refused`, in its own words), till the next.
     public var refused: [String: String] = [:]
 
@@ -615,11 +613,10 @@ public final class Project: Identifiable {
             chats.append(c)
         }
         if let i = chats.firstIndex(where: { $0.id == id }), chats[i].blank {
-            // A new bot is made first, with its standing instructions for its notes.
+            // A new bot is made first, its name and face; what the person wants of it is its message.
             if chats[i].isBot {
                 let name = chats[i].bot.trimmingCharacters(in: .whitespacesAndNewlines)
-                outbox.append(records("bot\t\(id)\t\(place)", [name.isEmpty ? spriteName(chats[i].seed) : name, "\(chats[i].seed)", (botNotes[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)]) + "\n")
-                botNotes[id] = nil
+                outbox.append(records("bot\t\(id)\t\(place)", [name.isEmpty ? spriteName(chats[i].seed) : name, "\(chats[i].seed)"]) + "\n")
                 // Its folders past the first, as the Mac sends them once it is made.
                 if !chats[i].folders.isEmpty { outbox.append(records("folders\t\(id)", chats[i].places) + "\n") }
             }

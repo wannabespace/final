@@ -183,21 +183,20 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     b.apply(record: "claude\t" + #"{"type":"result","subtype":"success","duration_ms":1000}"#)
     b.apply(record: record("wake", "One file ended"))
     #expect(b.busy && b.items.last?.kind == .wake && b.items.last?.text == "One file ended")
-    #expect(botWords(.waiting, 2) == "Waiting on 2 agents" && botWords(.working, 1) == "Working · 1 agent")
+    #expect(botWords(.waiting, 2) == "Waiting on 2 subagents" && botWords(.working, 1) == "Working · 1 subagent")
 }
 
 /// A new bot is made with its first message, as the Mac's window makes it: the bot line with its
-/// name, seed and notes, then its model, then the message.
+/// name and seed, then its model, then the message.
 @MainActor @Test func newBotLines() {
     let p = Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w")
     let id = p.newBot(42)
     #expect(p.chat(id)?.bot == "Miso" && p.plain(p.chat(id)!) == false)
     p.shuffle(id, 0)
     #expect(p.chat(id)?.bot == "Rumi" && p.chat(id)?.seed == 0)
-    p.botNotes[id] = "Keep it short"
     p.send(id, text: "make two files", pick: "claude-opus-4-5")
     #expect(p.outbox == [
-        records("bot\t\(id)\t/w", ["Rumi", "0", "Keep it short"]) + "\n",
+        records("bot\t\(id)\t/w", ["Rumi", "0"]) + "\n",
         records("pick\t\(id)\t/w", ["claude-opus-4-5"]) + "\n",
         records("send\t\(id)\t/w", ["make two files"]) + "\n",
     ])

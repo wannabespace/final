@@ -40,7 +40,7 @@ struct BotRow: View {
 
 /// A bot's title strip under the bar (view/window.blood's `header`): its folders (the first and
 /// "+N"), its schedules (how many, when the soonest runs) and what it has at work ("2 working",
-/// its spinner turning, else "3 agents"), each a quiet chip that opens its list; nothing of one
+/// its spinner turning, else "3 subagents"), each a quiet chip that opens its list; nothing of one
 /// that has nothing to say.
 struct BotStrip: View {
     let project: Project
@@ -56,7 +56,7 @@ struct BotStrip: View {
                 // "in 2 min" counts down: read again each minute.
                 if !timers.isEmpty { TimelineView(.everyMinute) { tl in strip(label: bot.timersLabel(now: Schedules.ns(tl.date), zone: Schedules.zone()), said: "Schedules", sheet: .schedules) { Mark(symbol: "clock", ink: Ink.muted, side: 14) } } }
                 if !kids.isEmpty {
-                    strip(label: kids, said: "Agents", sheet: .agents, digits: false) {
+                    strip(label: kids, said: "Subagents", sheet: .agents, digits: false) {
                         if kids.hasSuffix(" working") { Spinner() } else { Mark(symbol: "person.2", ink: Ink.muted, side: 14) }
                     }
                 }
@@ -128,7 +128,7 @@ struct AgentsSheet: View {
         }
         .scrollContentBackground(.hidden)
         .overlay { if kids.isEmpty { Text("It has started nothing yet").font(Face.line).foregroundStyle(Ink.muted) } }
-        .sheetPage(said.isEmpty ? "Agents" : said.prefix(1).uppercased() + said.dropFirst()) { dismiss() }
+        .sheetPage(said.isEmpty ? "Subagents" : said.prefix(1).uppercased() + said.dropFirst()) { dismiss() }
     }
 }
 
@@ -169,7 +169,7 @@ struct FoldersSheet: View {
             } footer: {
                 VStack(alignment: .leading, spacing: Scale.space4) {
                     Text(bot.mayMove
-                         ? "A new first folder starts it fresh there: its transcript, notes and agents stay. Swipe a folder to remove it."
+                         ? "A new first folder starts it fresh there: its transcript, notes and subagents stay. Swipe a folder to remove it."
                          : "It works now: its first folder can change once its turn ends.")
                     // What it keeps across its contexts, as its server counts it: words, not a row.
                     if !bot.blank {
@@ -270,13 +270,12 @@ struct Opening: View {
 }
 
 /// A new bot before its first message (view/bots.blood's `bot_sheet`): its avatar and Shuffle, its
-/// name, its standing instructions for its notes, where it lives (its one folder, picked in the
-/// Place sheet its composer's chip opens too), and what it does.
+/// name, where it lives (its one folder, picked in the Place sheet its composer's chip opens too),
+/// and what it does. What the person wants of it is its first message, in the composer under it.
 struct BotSheet: View {
     let project: Project
     var bot: Chat
     var place: () -> Void
-    @State private var notes = ""
 
     var body: some View {
         VStack(spacing: Scale.space6) {
@@ -289,17 +288,10 @@ struct BotSheet: View {
                 .buttonStyle(.final(.ghost, small: true))
             VStack(alignment: .leading, spacing: 6) {
                 Text("Name").font(Face.micro.weight(.medium)).foregroundStyle(Ink.muted)
-                TextField("Bot name", text: Binding(get: { bot.bot }, set: { project.nameBot(bot.id, $0) }))
+                TextField("Agent name", text: Binding(get: { bot.bot }, set: { project.nameBot(bot.id, $0) }))
                     .font(Face.sans(17, .medium)).foregroundStyle(Ink.fg)
                     .padding(.horizontal, Scale.space5).frame(height: 40)
                     .background(Ink.input).overlay(Notched().stroke(Ink.hairline, lineWidth: 1))
-                Text("Standing instructions").font(Face.micro.weight(.medium)).foregroundStyle(Ink.muted).padding(.top, Scale.space2)
-                TextField("Optional: how it works, what it knows", text: $notes, axis: .vertical)
-                    .font(Face.line).foregroundStyle(Ink.fg).lineLimit(1...4)
-                    .padding(.horizontal, Scale.space5).padding(.vertical, Scale.space4)
-                    .background(Ink.input).overlay(Notched().stroke(Ink.hairline, lineWidth: 1))
-                    .onChange(of: notes) { _, n in project.botNotes[bot.id] = n }
-                Text("Kept in its own notes file, which the bot reads and rewrites itself.").font(Face.micro).foregroundStyle(Ink.muted)
                 Button(action: place) {
                     HStack(spacing: 6) {
                         Image(systemName: "server.rack").font(.system(size: 11)).foregroundStyle(Ink.muted)
@@ -311,10 +303,9 @@ struct BotSheet: View {
                 .buttonStyle(.plain)
                 .padding(.top, Scale.space4)
                 .accessibilityLabel("Folder: \(project.machine.name), \(bot.foldersLabel)")
-                Opening(text: botOpening(bot, machine: project.machine.name, notes: notes), seed: bot.seed).padding(.top, Scale.space6)
+                Opening(text: botOpening(bot, machine: project.machine.name), seed: bot.seed).padding(.top, Scale.space6)
             }
             .frame(maxWidth: 420)
         }
-        .onAppear { notes = project.botNotes[bot.id] ?? "" }
     }
 }

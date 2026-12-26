@@ -268,7 +268,6 @@ final class AppModel {
         if let c, c.isBot {
             nid = p.newBot(c.seed)
             p.nameBot(nid, c.bot)
-            p.botNotes[nid] = from.botNotes[id]
             from.chats.removeAll { $0.id == id }
         } else {
             nid = p.newID()

@@ -7,13 +7,12 @@ import Foundation
 public func folderName(_ path: String) -> String { path.split(separator: "/").last.map(String.init) ?? path }
 
 /// What a new bot says first, before any task (view/bots.blood's `opening`): who it is, where it
-/// works, what it does with a task and that it keeps notes, with the instructions typed for them.
-/// The app writes it; no turn starts and nothing is sent.
-public func botOpening(_ bot: Chat, machine: String, notes: String) -> String {
+/// works, what it does with a task and that it keeps notes in its own folder. The app writes it;
+/// no turn starts and nothing is sent.
+public func botOpening(_ bot: Chat, machine: String) -> String {
     let typed = bot.bot.trimmingCharacters(in: .whitespaces)
     let name = typed.isEmpty ? spriteName(bot.seed) : typed
-    let kept = notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : ", starting with your instructions"
-    return "I'm \(name), working in \(folderName(bot.cwd)) on \(machine). Give me a task; when it calls for it, I can start agents and run things on a schedule. I keep notes in my own folder\(kept)."
+    return "I'm \(name), working in \(folderName(bot.cwd)) on \(machine). Give me a task; when it calls for it, I can start subagents and run things on a schedule. I keep notes in my own folder."
 }
 
 // MARK: Bots (bots.blood's `bot_state`, server/agent.blood's `kid_state` and `kid_last`)
@@ -54,7 +53,7 @@ public extension Chat {
 
 /// A bot's state in words, as its row and header say it.
 public func botWords(_ st: BotState, _ working: Int) -> String {
-    let agents = working == 1 ? "agent" : "agents"
+    let agents = working == 1 ? "subagent" : "subagents"
     switch st {
     case .new: return "New"
     case .working: return working > 0 ? "Working · \(working) \(agents)" : "Working"
@@ -86,7 +85,7 @@ public extension Project {
         let all = kids(bot)
         let n = all.filter(\.busy).count
         if n > 0 { return "\(n) working" }
-        return all.isEmpty ? "" : all.count == 1 ? "1 agent" : "\(all.count) agents"
+        return all.isEmpty ? "" : all.count == 1 ? "1 subagent" : "\(all.count) subagents"
     }
 
     /// Whether what bot `id` started is in more than one project (`App.kids_spread`).

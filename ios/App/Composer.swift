@@ -356,7 +356,7 @@ struct Queue: View {
                     if k == 0 {
                         Button(stopping ? "Interrupting…" : "Interrupt", action: interrupt)
                             .buttonStyle(.final(.outline, small: true)).disabled(stopping)
-                            .accessibilityHint("Stops the turn so the agent reads these now")
+                            .accessibilityHint("Stops the turn so these are read at once")
                     }
                 }
                 .padding(.horizontal, 10).frame(minHeight: 36)
