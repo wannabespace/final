@@ -190,8 +190,10 @@ struct PlacePicker: View {
     let id: String
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var trees: [(path: String, branch: String)] = []
+    @State private var trees: [(path: String, branch: String, changes: String)] = []
     @State private var branch = ""
+    /// What is uncommitted in the folder itself (`changesNote`), "" when clean.
+    @State private var changes = ""
     @State private var git = true
     @State private var loading = true
     @State private var browsing: Machine?
@@ -216,12 +218,12 @@ struct PlacePicker: View {
     private var list: some View {
         List {
             if !isBot { Section {
-                pickRow("Local", detail: branch.isEmpty ? project.path : branch, symbol: "laptopcomputer", value: project.path)
+                pickRow("Local", detail: branch.isEmpty ? project.path : branch, symbol: "laptopcomputer", value: project.path, changes: changes)
                 if git { pickRow("New worktree", detail: "A branch of its own, named from the first message", symbol: "plus", value: "+") }
             } footer: { if !git && !loading { Text("Not a git repository: chats work in the folder itself.").font(Face.secondary) } } }
             if !trees.isEmpty && !isBot {
                 Section {
-                    ForEach(trees, id: \.path) { t in pickRow((t.path as NSString).lastPathComponent, detail: t.branch, symbol: "arrow.triangle.branch", value: t.path) }
+                    ForEach(trees, id: \.path) { t in pickRow((t.path as NSString).lastPathComponent, detail: t.branch, symbol: "arrow.triangle.branch", value: t.path, changes: t.changes) }
                 } header: { SectionLabel(text: "Worktrees", rule: false) }
             }
             if loading && !isBot { HStack { Spinner(); Text("Looking…").font(Face.secondary).foregroundStyle(Ink.muted) }.listRowBackground(Color.clear) }
@@ -259,21 +261,23 @@ struct PlacePicker: View {
         if address != project.address { model.move(project, id, to: address) }
     }
 
-    private func pickRow(_ title: String, detail: String, symbol: String, value: String) -> some View {
+    /// A place to pick, what is uncommitted there (`changes`, as the Mac's Line list has it) at
+    /// its end in small muted figures, before the check of the one chosen.
+    private func pickRow(_ title: String, detail: String, symbol: String, value: String, changes: String = "") -> some View {
         Button { model.places[key] = value; dismiss() } label: {
-            Row(symbol: symbol, title: title, detail: detail, picked: current == value) { if current == value { Mark(symbol: "checkmark", ink: Ink.fg) } }
+            Row(symbol: symbol, title: title, detail: detail, picked: current == value) {
+                if !changes.isEmpty { Text(changes).font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted).lineLimit(1).accessibilityLabel(changesSaid(changes)) }
+                if current == value { Mark(symbol: "checkmark", ink: Ink.fg) }
+            }
         }
         .listRowBackground(Ink.input)
     }
 
     private func scan() async {
         let out = (try? await project.machine.run(Script.scan, [project.path])) ?? ""
-        branch = scanChanges(out).branch
+        (branch, changes) = scanChanges(out)
         git = !branch.isEmpty
-        trees = out.components(separatedBy: "\n").compactMap { l in
-            let f = l.components(separatedBy: "\t")
-            return f.first == "tree" && f.count > 2 && f[1].hasPrefix(project.path + worktrees) ? (f[1], f[2]) : nil
-        }
+        trees = scanTrees(out, under: project.path)
         loading = false
     }
 }

@@ -18,16 +18,16 @@ test "forgetting a machine takes its folders off the recent ones and leaves the 
     assert forget_machine(list, "ssh://me@box") == left && forget_machine(list, "boat://bx_1") == no_boat
 }
 
-test "the Line chip names the branch alone; its changes are the mark's beside it" {
+test "the Line chip names the branch alone; its changes are its list's" {
     let a = repo_app()
-    assert a.line_label() == "main" && a.place_changes() == "+12 −4"
+    assert a.line_label() == "main" && a.place_rows()[0].changes == "+12 −4"
     // Outside a repository there is no line to name: no chip, not an empty one.
     a.branch = ""
     assert a.line_label() == ""
     // A new worktree not made yet has nothing uncommitted.
     a.branch = "main"
     a.tree_typed = "calm-juno"
-    assert a.take_tree("dev") && a.place_changes() == ""
+    assert a.take_tree("dev") && a.line_label() == "New worktree: calm-juno"
 }
 
 test "the Line list has the folder's branch and the others, then a new worktree and the worktrees there are" {
@@ -43,7 +43,7 @@ test "the Line list has the folder's branch and the others, then a new worktree 
     // The folder's row is its branch, then those it can switch to, a worktree's its name (its
     // folder under .worktrees).
     let rows = a.place_rows()
-    assert rows[0].name == "main" && rows[0].about == "+12 −4" && rows[1].name == "dev" && rows[2].name == "feature-login"
+    assert rows[0].name == "main" && rows[0].changes == "+12 −4" && rows[0].about.is_empty() && rows[1].name == "dev" && rows[2].name == "feature-login"
     assert rows[3].name == "New worktree…" && rows[3].about == "From main" && rows[4].name == "fix"
     // A new worktree is named first, a level down; the branches it can start from are there.
     a.placing = true
@@ -1938,4 +1938,85 @@ test "a provider level lists again once what it needed was done elsewhere; a mac
     a.machines = Machines { open: true, at: "ssh://mini/home/me", provider: "tailscale" }
     a.list_again()
     assert !a.machines.busy && a.look == .None
+}
+
+test "an agent renamed where it is read keeps its seed, folder and all else; an empty name changes nothing" {
+    let a = App.new("/Users/x/proj", "s")
+    let b = Chat.new("b1", "/Users/x/proj")
+    b.bot = "Pip"
+    b.seed = 42
+    b.items.push(Item { kind: .User, text: "Tidy the docs" })
+    a.chats = [b]
+    a.current = 0
+    a.rename(0, TitleAt.Strip { group: a.tiles.focus })
+    assert a.renaming == .Some(0) && a.rename_text == "Pip"
+    a.rename_text = "  Ada  "
+    a.rename_done(true)
+    assert a.chats[0].bot == "Ada" && a.chats[0].seed == 42 && a.chats[0].cwd == "/Users/x/proj" && a.chats[0].label() == "Ada"
+    assert a.outbox == ["${records("bot\tb1\t/Users/x/proj", ["Ada", "42"])}\n"]
+    a.outbox.clear()
+    a.rename(0, TitleAt.Row)
+    a.rename_text = "   "
+    a.rename_done(true)
+    assert a.chats[0].bot == "Ada" && a.outbox.is_empty() && a.renaming is .None
+}
+
+
+test "losing the keyboard ends a title's edit and keeps what was typed, wherever it is renamed; Escape leaves it; the window behind waits" {
+    let places = [TitleAt.Row, TitleAt.Strip { group: 1 }, TitleAt.Tab { group: 1 }]
+    for at in places {
+        for bot in [false, true] {
+            let a = App.new("/Users/x/proj", "s")
+            let c = Chat.new("c1", "/Users/x/proj")
+            c.items.push(Item { kind: .User, text: "fix the strip" })
+            if bot { c.bot = "Rook"; c.seed = 7 }
+            a.chats = [c]
+            a.rename(0, at)
+            // Its first frame with the keyboard selects the title whole.
+            assert a.rename_focus(true) == (true, true, false) && a.in_rename
+            assert a.rename_focus(true) == (false, false, false)
+            a.rename_text = "Atlas"
+            // A click elsewhere, Tab, a list opening, another chat picked, its row scrolled away
+            // or folded: the field has lost the keyboard, and what was typed is kept.
+            assert a.rename_focus(false) == (true, false, false) && a.renaming is .None && !a.in_rename
+            assert a.chats[0].label() == "Atlas" && a.outbox.len() == 1
+            // Escape leaves the title as it was.
+            a.rename(0, at)
+            let _ = a.rename_focus(true)
+            a.rename_text = "Not this"
+            a.rename_done(false)
+            assert a.chats[0].label() == "Atlas" && a.outbox.len() == 1
+            // An empty name keeps the old one, the edit ended all the same.
+            a.rename(0, at)
+            let _ = a.rename_focus(true)
+            a.rename_text = "   "
+            let _ = a.rename_focus(false)
+            assert a.renaming is .None && a.chats[0].label() == "Atlas" && a.outbox.len() == 1
+            if bot { assert a.chats[0].seed == 7 }
+        }
+    }
+}
+
+test "one title is edited at a time, and an edit whose field never gets the keyboard is let go" {
+    let a = App.new("/Users/x/proj", "s")
+    let c = Chat.new("c1", "/Users/x/proj")
+    c.items.push(Item { kind: .User, text: "one" })
+    let d = Chat.new("c2", "/Users/x/proj")
+    d.items.push(Item { kind: .User, text: "two" })
+    a.chats = [c, d]
+    a.rename(0, TitleAt.Row)
+    let _ = a.rename_focus(true)
+    a.rename_text = "First"
+    // Another row's rename keeps the first's, as a click away would.
+    a.rename(1, TitleAt.Row)
+    assert a.chats[0].label() == "First" && a.renaming == .Some(1) && !a.in_rename
+    // Its field is asked for the keyboard a few frames, then the edit goes, nothing kept.
+    a.rename_text = "Second"
+    let asks: u64 = 0
+    while a.renaming is .Some(_) {
+        let (_, _, again) = a.rename_focus(false)
+        if again { asks += 1 }
+        assert asks <= 30
+    }
+    assert asks == 30 && a.chats[1].label() == "two"
 }

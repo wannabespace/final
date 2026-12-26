@@ -296,6 +296,9 @@ int32_t final_window_typed(void) {
 // `g_strip` points, but for the traffic lights and the clickable parts) dragging the window
 // and zooming it on a double click, as a native title bar does.
 static float g_strip = 44.0f, g_a0 = 0, g_a1 = 0, g_w = 0;
+// More x ranges of the strip that stay clickable: the title strip's own controls.
+#define HOLES 8
+static float g_holes[HOLES][2];
 static id g_monitor = nil;
 
 static NSWindow *g_win = nil;
@@ -339,6 +342,10 @@ void final_window_chrome(float h, float a0, float a1, float w) {
     if (moved && g_win) place_lights(g_win);
 }
 
+void final_window_hole(int32_t k, float a0, float a1) {
+    if (k >= 0 && k < HOLES) { g_holes[k][0] = a0; g_holes[k][1] = a1; }
+}
+
 // Where the lights are, in the window's coordinates: a press there is theirs, not the strip's.
 static NSRect lights_rect(NSWindow *win) {
     NSRect all = NSZeroRect;
@@ -357,6 +364,7 @@ static bool in_strip(NSWindow *win, NSEvent *e) {
     if (top < 0 || top > g_strip) return false;
     if ((win.styleMask & NSWindowStyleMaskFullScreen) == 0 && NSPointInRect(p, lights_rect(win))) return false;
     if (p.x >= g_a0 && p.x <= g_a1) return false;
+    for (int k = 0; k < HOLES; k++) if (g_holes[k][1] > g_holes[k][0] && p.x >= g_holes[k][0] && p.x <= g_holes[k][1]) return false;
     if (p.x >= g_w) return false;
     return true;
 }

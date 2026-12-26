@@ -113,6 +113,9 @@ pub struct App {
     sel: prim.Selection = prim.Selection {},
     /// Whether the resize cursor is up.
     resize_cursor: bool = false,
+    /// The title strip's own controls, as x ranges across the window, that take their clicks
+    /// where the rest of the strip drags the window (`Menu.hole`), as last told.
+    holes: Vec<(f32, f32)> = [],
     /// The window's size in points as last laid out, for what is placed outside the view (the
     /// title strip's drag region by the sidebar's toggle) and to draw again once it changed.
     window_w: f32 = 0.0,
@@ -151,9 +154,10 @@ pub struct App {
     hinting: bool = false,
     held: bool = false,
     hints: Vec<Hint> = [],
-    /// The chat whose title is being edited in its row, what is typed there, and whether that
-    /// field has the keyboard (losing it keeps what is typed, as Enter does).
+    /// The chat whose title is being edited, where (`TitleAt`), what is typed there, and whether
+    /// that field has the keyboard (losing it keeps what is typed, as Enter does).
     renaming: Option<u64> = .None,
+    rename_at: TitleAt = TitleAt.Row,
     rename_text: str = "",
     in_rename: bool = false,
     /// Frames the rename still asks for the keyboard before it has had it.
@@ -548,6 +552,11 @@ pub fn App.working(s: App) -> bool { s.chats.any(|c| c.busy) }
 @derive(Copy, Eq, Show)
 pub enum Status { Idle, Working, Unread, Stopped, Failed, Draft }
 
+/// Where a chat's title is renamed: where it is read, its row in the sidebar, the title strip of
+/// group `group` (a bot's row of it under tabs too), or its tab in that group's strip.
+@derive(Copy, Eq, Show)
+pub enum TitleAt { Row, Strip { group: u64 }, Tab { group: u64 } }
+
 pub fn Chat.status(s: Chat) -> Status {
     if s.busy { return .Working }
     let end = s.end_mark()
@@ -803,12 +812,50 @@ pub fn App.unarchive(mut s: App, ix: u64) {
     s.select(ix)
 }
 
-/// Starts editing chat `ix`'s title in its row, from the title it shows.
-pub fn App.rename(mut s: App, ix: u64) {
+/// Starts editing chat `ix`'s title where `at` says, from the title it shows.
+pub fn App.rename(mut s: App, ix: u64, at: TitleAt) {
     if ix >= s.chats.len() || s.chats[ix].unstarted() { return }
+    // One title is edited at a time: another one's edit keeps what it had, as a click away does.
+    if s.renaming is .Some(other) && (other != ix || s.rename_at != at) { s.rename_done(true) }
     s.renaming = .Some(ix)
+    s.rename_at = at
     s.rename_text = s.chats[ix].label()
     s.rename_wait = 30
+}
+
+/// Where ⌘R (the menu bar's Rename, /rename) renames chat `c`: in its row while the sidebar shows
+/// it, else where the focused group reads its title, its title strip, or under tabs its tab (a
+/// bot's chat keeps a row of its strip there).
+pub fn App.title_at(s: App, c: u64) -> TitleAt {
+    if s.sidebar_open && c < s.chats.len() && s.rows_shown.contains(s.chats[c].id) { return TitleAt.Row }
+    if s.tabbed() && !s.bot_bar(c) { TitleAt.Tab { group: s.tiles.focus } } else { TitleAt.Strip { group: s.tiles.focus } }
+}
+
+/// What a frame does while a title is renamed, `has` whether its field has the keyboard: the
+/// field's first frame with it selects the title whole (`select`); losing it for any reason (a
+/// click or a press anywhere else, Tab, a list opening, another chat picked, its row scrolled
+/// away or folded) keeps what was typed, as Enter does; a field that never gets it is asked
+/// again (`refocus`) for `rename_wait` frames, then the edit is let go. The window going behind
+/// moves no keyboard, so the edit waits for the person. Returns (changed, select, refocus).
+pub fn App.rename_focus(mut s: App, has: bool) -> (bool, bool, bool) {
+    if s.renaming is .None { return (false, false, false) }
+    if s.in_rename && !has {
+        s.rename_done(true)
+        return (true, false, false)
+    }
+    if has && !s.in_rename {
+        s.in_rename = true
+        return (true, true, false)
+    }
+    if !has && !s.in_rename {
+        if s.rename_wait == 0 {
+            s.rename_done(false)
+            return (true, false, false)
+        }
+        s.rename_wait -= 1
+        return (false, false, true)
+    }
+    (false, false, false)
 }
 
 /// Ends the title's edit: `keep` names the chat what was typed (the server keeps it), else

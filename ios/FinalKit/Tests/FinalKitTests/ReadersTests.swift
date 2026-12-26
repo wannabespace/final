@@ -12,6 +12,13 @@ import Foundation
     #expect(changesSaid("+1") == "1 line added, uncommitted" && changesSaid("−3") == "3 lines removed, uncommitted" && changesSaid("1 file") == "1 file uncommitted")
 }
 
+@Test func worktreesWithWhatIsUncommitted() {
+    let out = "branch\tmain\nhere\t1\t2\t0\ntree\t/p\tmain\t0\t1\t2\t0\ntree\t/p.worktrees/calm\tcalm\t0\t3\t128\t14\ntree\t/p.worktrees/dark\tdark\t1\t0\t0\t0\ntree\t/q.worktrees/x\tx\t0\t1\t1\t1\n"
+    let trees = scanTrees(out, under: "/p")
+    #expect(trees.map(\.path) == ["/p.worktrees/calm", "/p.worktrees/dark"])
+    #expect(trees.map(\.branch) == ["calm", "dark"] && trees.map(\.changes) == ["+128 −14", ""])
+}
+
 @Test func markdownBlocks() {
     let md = """
     # Title

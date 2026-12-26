@@ -30,11 +30,6 @@ struct Composer: View {
     @State private var picking = false
     /// How far back Up has gone through what was sent (`recall` on the Mac), 0 for the draft.
     @State private var recall = 0
-    /// What is uncommitted where the chat works (`changesNote`: "+128 −14"), from the folder's
-    /// scan as the chat opens and after each turn; "" when clean.
-    @State private var changes = ""
-    /// The branch the chat works on, from the same scan, which the label sits beside.
-    @State private var branch = ""
     @FocusState private var focused: Bool
 
     var key: String { project.address + "#" + id }
@@ -80,22 +75,6 @@ struct Composer: View {
                             .buttonStyle(ChipStyle())
                             .accessibilityLabel("Place, \(placeLabel)")
                     }
-                    // As the Mac's: the lines added and removed, a label that opens nothing, beside
-                    // the branch they are on, so it reads as what is uncommitted there.
-                    if !changes.isEmpty {
-                        HStack(spacing: Scale.space2) {
-                            if !branch.isEmpty {
-                                Mark(symbol: "arrow.triangle.branch", ink: Ink.muted, side: 14)
-                                Text(branch).font(Face.micro).foregroundStyle(Ink.muted).lineLimit(1)
-                            }
-                            ForEach(changes.hasPrefix("+") || changes.hasPrefix("−") ? changes.split(separator: " ").map(String.init) : [changes], id: \.self) { w in
-                                Text(w).font(Face.micro.monospacedDigit()).foregroundStyle(w.hasPrefix("+") ? Ink.done : w.hasPrefix("−") ? Ink.destructive : Ink.muted)
-                            }
-                        }
-                        .padding(.horizontal, Scale.space4).frame(height: 36)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(branch.isEmpty ? changesSaid(changes) : "\(branch), \(changesSaid(changes))")
-                    }
                     Spacer(minLength: 4)
                     if let c = chat, c.meter.context > 0 {
                         Button { sheet = .meter } label: {
@@ -140,11 +119,6 @@ struct Composer: View {
             if l == "send", canSend { act() }
         }
         #endif
-        .task(id: "\(project.state)\(busy)") {
-            // As the Mac's changes label: read as the chat opens and as each turn ends.
-            guard project.state == .joined, !busy, chat != nil, place != "+" else { return }
-            (branch, changes) = ((try? await project.machine.run(Script.scan, [place])).map(scanChanges)) ?? ("", "")
-        }
         .onChange(of: photos) { _, items in Task { await load(items) } }
         .onChange(of: mention != nil) { _, on in if on && files == nil { Task { await loadFiles() } } }
         .sheet(isPresented: $camera) { CameraPicker { save($0) }.ignoresSafeArea() }

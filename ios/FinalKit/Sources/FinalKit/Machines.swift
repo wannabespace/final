@@ -320,6 +320,16 @@ public func scanChanges(_ out: String) -> (branch: String, changes: String) {
     return (branch, changes)
 }
 
+/// The worktrees under folder `root` that `Script.scan` lists, each with its branch and what is
+/// uncommitted in it (`changesNote`), as places.blood's `take_scan` reads its `tree` lines.
+public func scanTrees(_ out: String, under root: String) -> [(path: String, branch: String, changes: String)] {
+    out.split(separator: "\n").compactMap { l in
+        let f = l.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+        guard f.first == "tree", f.count > 2, f[1].hasPrefix(root + worktrees) else { return nil }
+        return (f[1], f[2], f.count > 6 ? changesNote(f[4], f[5], f[6]) : "")
+    }
+}
+
 /// What a screen reader hears for `changesNote`'s `note` (`changes_said`): "128 lines added, 14
 /// removed, uncommitted", "1 file uncommitted".
 public func changesSaid(_ note: String) -> String {

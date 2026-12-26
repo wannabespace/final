@@ -179,8 +179,8 @@ struct ChatView: View {
                 }
             }
         }
-        .alert("Rename Chat", isPresented: $renaming) {
-            TextField("Title", text: $rename)
+        .alert(c?.isBot == true ? "Rename Agent" : "Rename Chat", isPresented: $renaming) {
+            TextField(c?.isBot == true ? "Name" : "Title", text: $rename)
             Button("Rename") { project.rename(id, rename) }
             Button("Cancel", role: .cancel) {}
         }

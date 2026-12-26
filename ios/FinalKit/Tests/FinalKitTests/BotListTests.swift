@@ -135,3 +135,20 @@ import Foundation
     p.send(id, text: "go")
     #expect(p.outbox.contains(records("folders\t\(id)", ["/w", "/w/d"]) + "\n"))
 }
+
+
+// An agent renamed is its `bot` record again, its seed and place kept; an empty or unchanged name says nothing.
+@MainActor @Test func anAgentRenamedKeepsItsSeedAndPlace() {
+    let p = Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w")
+    p.receive("b\t" + records("bot", ["Pip", "7"]))
+    p.receive("b\t" + records("place", ["/w/a"]))
+    p.receive("b\t" + records("user", ["hi"]))
+    let cwd = p.chat("b")!.cwd
+    p.rename("b", "  Atlas ")
+    #expect(p.outbox.last == records("bot\tb\t\(cwd)", ["Atlas", "7"]) + "\n")
+    #expect(p.chat("b")?.title == "Atlas" && p.chat("b")?.seed == 7 && p.chat("b")?.cwd == cwd)
+    let n = p.outbox.count
+    p.rename("b", "   ")
+    p.rename("b", "Atlas")
+    #expect(p.outbox.count == n && p.chat("b")?.title == "Atlas")
+}

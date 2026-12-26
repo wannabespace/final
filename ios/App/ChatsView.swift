@@ -90,8 +90,8 @@ struct ChatsView: View {
                 }
             }
         }
-        .alert("Rename Chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("Title", text: $title)
+        .alert(renaming?.isBot == true ? "Rename Agent" : "Rename Chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField(renaming?.isBot == true ? "Name" : "Title", text: $title)
             Button("Rename") { if let c = renaming { project.rename(c.id, title) }; renaming = nil }
             Button("Cancel", role: .cancel) { renaming = nil }
         }
@@ -138,6 +138,9 @@ struct ChatsView: View {
                     .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))
                     .swipeActions(edge: .trailing) {
                         Button("Archive", systemImage: "archivebox") { withAnimation(Motion.room) { project.archive(b.id) } }.tint(Ink.muted)
+                    }
+                    .swipeActions(edge: .leading) {
+                        Button("Rename", systemImage: "pencil") { title = b.title; renaming = b }.tint(Ink.button)
                     }
                     .contextMenu {
                         Button("Rename", systemImage: "pencil") { title = b.title; renaming = b }
