@@ -167,7 +167,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `bot_agents_toggle` | A bot's Agents list opens or closes. | open: bool, count: u64 |
 | `bot_agent_start` | A chat a bot started is seen live. | count: u64 (working at once), the chat props |
 | `bot_agent_stop` | The person stops a chat a bot started. | — |
-| `bot_folders_toggle` | A bot's folders open or close. | open: bool, folders: u64 |
+| `bot_folders_toggle` | A bot's folders open or close (a new bot's: the project list that picks its one folder). | open: bool, folders: u64 |
 | `bot_folder_change` | A bot's folder is set, added or removed. | change: enum |
 | `bot_folder_pick` | Folders are picked for a bot. | — |
 | `bot_schedules_toggle` | A bot's schedules open or close. | open: bool, count: u64 |
@@ -236,9 +236,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `branch_switch` | A branch is switched to. | — |
 | `worktrees_review_toggle` | The merged worktrees' review opens or closes. | open: bool, count: u64 |
 | `worktree_check` | A worktree in the review is checked or unchecked. | — |
-| `worktrees_remove_ask` | Remove… is asked. | count: u64 |
-| `worktrees_remove_back` | Back from the confirmation. | — |
-| `worktrees_remove` | The removal is confirmed. | count: u64 |
+| `worktrees_remove` | The review's Remove is pressed. | count: u64 |
 | `worktrees_removed` | The removal ended. | count: u64 (removed), outcome: enum |
 | `worktrees_dismiss` | The merged worktrees' banner is dismissed. | count: u64 |
 | `projects_toggle` | The project list opens or closes. | open: bool, at_chip: bool |
