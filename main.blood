@@ -100,6 +100,10 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
             if !mine { a.swap_view(d.0) }
         }
         if a.sidebar_open && sync_scroll(mut lw.session.scene, threads_id(), mut a.threads, now) { changed = true }
+        // Every other scroll view, a list's or a panel's, for the fades at its edges.
+        let own = [transcript_id(d.0, d.1) for d in drawn]
+        own.push(threads_id())
+        if sync_scrolls(mut lw.session.scene, mut a.scrolls, now, own) { changed = true }
         // A resize lays the window out again without drawing it, as do the frames of a live resize
         // (made while AppKit holds the loop, `draw` reading the size with `vp` so that they can be):
         // once it is over, the window draws at its new size.
@@ -114,7 +118,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         if a.sel.find(lw.session.scene) { changed = true }
         // A highlight Up or Down moved scrolls its list to it.
         if a.reveal {
-            let (list, ix) = if a.picking { (list_id(a, "models").child("rows"), first_take(a.model_rows(), a.model_ix)) } else if a.agents.open { (list_id(a, "agents").child("rows"), agents_lit_line(a)) } else if a.tidy.open { (tidy_panel_id().child("rows"), a.menu_ix) } else if a.storage.open { (storage_panel_id().child("rows"), a.menu_ix) } else if a.placing { (list_id(a, "places").child("rows"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id(a, "commands").child("rows"), a.mention_ix) } else { (projects_id(a).child("rows"), a.menu_ix) }
+            let (list, ix) = if a.picking { (list_id(a, "models").child("rows").child("list"), first_take(a.model_rows(), a.model_ix)) } else if a.agents.open { (list_id(a, "agents").child("rows").child("list"), agents_lit_line(a)) } else if a.tidy.open { (tidy_panel_id().child("rows").child("list"), a.menu_ix) } else if a.storage.open { (storage_panel_id().child("rows").child("list"), a.menu_ix) } else if a.placing { (list_id(a, "places").child("rows").child("list"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id(a, "commands").child("rows").child("list"), a.mention_ix) } else { (projects_id(a).child("rows").child("list"), a.menu_ix) }
             a.reveal = keep_lit(mut lw.session.scene, list, ix)
             if a.reveal { changed = true }
         }
@@ -174,6 +178,13 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
             else {
                 a.place_wait -= 1
                 place = true
+            }
+        }
+        if a.focus_tries > 0 {
+            if focused == a.focus_wait { a.focus_tries = 0 }
+            else {
+                a.focus_tries -= 1
+                walked = .Some(a.focus_wait)
             }
         }
         // What the window arrived on is ready to type in, its caret showing, once its field is drawn.
@@ -449,7 +460,9 @@ pub fn menu_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32) -> (Thing
 }
 
 /// Does what menu item `x` of the menu for `t` does: its messages in order, each recording
-/// its events as the context menu's, then the key it presses; and records `context_action`.
+/// its events as the context menu's, then the key it presses (into the window's own input, to
+/// what has its keyboard, whatever has the system's: so it acts as the key does, a hidden test
+/// window too); and records `context_action`.
 pub fn take_act(mut r: ui.app.Runner<Win, Msg>, mut a: App, t: Thing, x: Act) needs { ui.WindowHost, Menu } {
     if !x.on { return }
     let e = act_event(a, t, x)
@@ -458,9 +471,28 @@ pub fn take_act(mut r: ui.app.Runner<Win, Msg>, mut a: App, t: Thing, x: Act) ne
         let _ = r.send(mut a, Win.Main, m.clone(), update)
     }
     a.usage.via = usage.Via.Window
-    if !x.press.is_empty() { Menu.post_key(x.press) }
+    if !x.press.is_empty() {
+        let low = std.text.lower(x.press)
+        let (kind, mods, k, b) = inject_event(if low != x.press { "cmd+shift+$low" } else { "cmd+$low" })
+        let _ = r.with_window(Win.Main, |mut sh| { let _ = sh.post_event(kind, mods, k, b) })
+    }
     a.record(e)
 }
+
+/// Gives a press caught on a group without the focus (`App.catch`) again to what lies under it,
+/// now that the group is drawn live: down where it went down, then on to where it moved (the drag
+/// goes on from there, the pointer's own moves and lift after it) or up again (a click).
+priv fn replay_caught(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost } {
+    let c = a.caught
+    a.caught = Caught {}
+    let _ = r.with_window(Win.Main, |mut sh| {
+        let _ = sh.post_event(ui.engine.EV_DOWN, 0, points_in(c.x), points_in(c.y))
+        if c.push == Push.Move { let _ = sh.post_event(ui.engine.EV_MOVE, 0, points_in(c.mx), points_in(c.my)) } else { let _ = sh.post_event(ui.engine.EV_UP, 0, points_in(c.x), points_in(c.y)) }
+    })
+}
+
+/// Window points as a posted pointer event carries them (sixteenths).
+priv fn points_in(x: f32) -> i32 { (x * 16.0).to_f64().to_i64().to_i32() }
 
 /// Keeps the draft's field showing what it holds: a field taller than its room scrolls to the
 /// caret as it moves (scrolled by hand, it stays), and one that got shorter comes back from past
@@ -840,11 +872,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if a.browsing_bot {
             a.browsing_bot = false
             let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
-            if Menu.choose_folder(picked) == 1 && read_line(picked) is .Some(path) {
-                a.bot_folder(FolderOp.Add, path)
-                let _ = r.send(mut a, Win.Main, Msg.Focus { id: draft_id(a) }, update)
-                r.invalidate(Win.Main)
-            }
+            if Menu.choose_folder(picked) == 1 && read_line(picked) is .Some(path) { a.bot_folder(FolderOp.Add, path) }
+            // Picked or not, back to the folders list it was asked from, the folder in it.
+            let _ = r.send(mut a, Win.Main, Msg.FoldersBack, update)
+            r.invalidate(Win.Main)
         }
         if a.browsing {
             a.browsing = false
@@ -941,7 +972,11 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             scanned = 0
         }
         a.kill = .None
-        if a.copy is .Some(text) { let host = r.window_handle(Win.Main); if host != 0 { let _ = ui.WindowHost.clipboard_write(host, text) } }
+        // A test window (`FINAL_COPY=none`) writes what it would copy to `~/.final/copied` instead.
+        if a.copy is .Some(text) {
+            let host = r.window_handle(Win.Main)
+            if debug && (std.sys.Env.var("FINAL_COPY") ?? "") == "none" { write_quiet("${std.sys.Env.var("HOME") ?? ""}/.final/copied", "${text_or_none("${std.sys.Env.var("HOME") ?? ""}/.final/copied")}$text\n") } else if host != 0 { let _ = ui.WindowHost.clipboard_write(host, text) }
+        }
         a.copy = .None
         let now = std.time.wall_ns()
         a.now = now
@@ -979,6 +1014,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             }
         }
         if sync_views(mut r, mut a, now, drawn_groups) { r.invalidate(Win.Main) }
+        // A press that gave a group the focus goes again to what lies under it, drawn live now.
+        if a.caught.group != 0 && a.caught.push != Push.Down { replay_caught(mut r, mut a) }
         // A chat opened that waits for its log: the loop goes on, to open it once it is in or
         // has waited too long (ahead.blood).
         if a.coming is .Some(_) { r.invalidate(Win.Main) }

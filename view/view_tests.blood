@@ -55,6 +55,23 @@ test "the machine list goes a level at a time: providers, their machines, a mach
     assert menu_msg(a, 1) == .Some(Msg.Terminal { place: "ssh://qa-nohost.invalid", login: "" })
 }
 
+test "a machine that never answers its list is given up after the agents panel's time limit, with Retry" {
+    let a = App.new("/Users/me/app", "s")
+    a.choosing = true
+    a.machines = Machines { open: true, at: "ssh://deadbox", busy: true }
+    a.look_wait = waiting()
+    a.look_wait.ask(a.now)
+    a.now += LOOK_LIMIT.to_i64() * 1000000000
+    assert !a.look_late() && a.look_phase() == .Fallback
+    a.now += 1000000000
+    assert a.look_late() && a.look_phase() == .Failed && a.look_wait.why() == "deadbox did not answer."
+    // Once said, it is not said again; Retry lists the level anew.
+    assert !a.look_late()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, Msg.Reload, mut cmds)
+    assert cmds.len() > 0
+}
+
 test "a provider says what it needs in place of machines: a sign-in, that it has none, why it failed" {
     let a = App.new("/Users/me/app", "s")
     a.choosing = true
@@ -150,7 +167,7 @@ test "at the narrowest picker every level's words stay inside it, each row on on
         let (scene, _) = drawn(a, 600.0)
         let panel = scene.rect_of(projects_panel()) ?? { assert false; return }
         assert panel.w <= 200.0
-        let rows = if a.machines.open { projects_panel().child("level").index(level_key(a.machines)).child("rows") } else { projects_panel().child("rows") }
+        let rows = if a.machines.open { projects_panel().child("level").index(level_key(a.machines)).child("rows").child("list") } else { projects_panel().child("rows").child("list") }
         for i in 0..menu_len(a) {
             let row = scene.rect_of(rows.index(i)) ?? { assert false; return }
             assert row.h == ROW_H && row.x >= panel.x && row.x + row.w <= panel.x + panel.w
@@ -2112,7 +2129,7 @@ test "the chat list's arrangement drops from its button: group, sort and show, c
     let button = scene.rect_of(chats_head_id().child("arrange").child("button")) ?? { assert false; return }
     let panel = scene.rect_of(side.child("lists").child("arrange").child("place").child("panel")) ?? { assert false; return }
     assert std.f32.abs(panel.x + panel.w - (button.x + button.w)) < 0.5 && panel.y == button.y + button.h + POPOVER_GAP
-    for i in 0..9u64 { assert scene.rect_of(side.child("lists").child("arrange").child("place").child("panel").child("rows").index(i)) is .Some(_) }
+    for i in 0..9u64 { assert scene.rect_of(side.child("lists").child("arrange").child("place").child("panel").child("rows").child("list").index(i)) is .Some(_) }
     assert menu_len(a) == 9 && arranged(a, 0) && !arranged(a, 1) && !arranged(a, 2) && arranged(a, 4) && !arranged(a, 5) && arranged(a, 6) && arranged(a, 7) && arranged(a, 8)
     assert arrange_msg(2) == Msg.GroupBy { by: GroupBy.Place } && arrange_msg(3) == Msg.GroupBy { by: GroupBy.Nothing } && arrange_msg(5) == Msg.SortBy { by: SortBy.Created } && arrange_msg(8) == Msg.ToggleShow { part: 2 }
     assert a.list_open()
@@ -2367,6 +2384,28 @@ test "the Chats section opens until a bot starts, keeps the person's click, and 
     assert c.chats_open()
 }
 
+/// How many chats' rows the sidebar's slots hold.
+priv fn chat_rows(a: App) -> u64 { a.slots().filter(|s| s.chat is .Some(_)).len() }
+
+test "the Chats section's count is the rows it lists open, shut or open, and what a search finds" {
+    let a = bots_app(6)
+    // Shut, it says what opening it shows, never the one row of the chat in view; a bot's agents
+    // are not among them.
+    let n = a.chats_listed()
+    assert !a.chats_open() && chat_rows(a) == 1 && n > 1
+    a.chats_shown = .Some(true)
+    assert chat_rows(a) == n && !a.chats.any(|c| c.parent == "bot0" && a.slots().any(|s| s.chat == a.chat_ix(c.id)))
+    // An archived chat leaves the count as it leaves the rows.
+    let i = [k for k in 0..a.chats.len() if a.plain(k) && a.listed(k)][0]
+    a.chats[i].archived = true
+    assert a.chats_listed() == n - 1 && chat_rows(a) == n - 1
+    // A search counts what it finds, as the rows show it.
+    a.search = a.chats[[k for k in 0..a.chats.len() if a.plain(k) && a.listed(k)][0]].label()
+    assert a.chats_listed() == chat_rows(a) && a.chats_listed() < n - 1
+    a.search = "nothing by this name"
+    assert a.chats_listed() == 0 && chat_rows(a) == 0
+}
+
 test "a bot's row says its state first, whole at the narrowest sidebar, and no model" {
     let a = bots_app(3)
     a.chats[a.chats.len() - 1].active = a.now
@@ -2535,7 +2574,7 @@ test "a bot's schedules are one quiet button in its title strip that opens their
     // Under the button (headless, `measure_text` and the outline text it lays out differ by a few
     // points over a word or two; in the window they are one).
     assert std.f32.abs(panel.x - at[0]) <= 8.0 && panel.y >= HEADER_H
-    let rows = card_id(a).child("heads").child("timers").child("place").child("panel").child("rows")
+    let rows = card_id(a).child("heads").child("timers").child("place").child("panel").child("rows").child("list")
     for i in 0..3u64 {
         let row = open.rect_of(rows.index(i)) ?? { assert false; return }
         assert row.h == ROW_H && row.x + row.w <= panel.x + panel.w
@@ -2567,7 +2606,7 @@ test "the schedules list closes with Escape or anything else, and stays while on
     let _ = on(mut a, Msg.MenuStep { up: false }, ui.Cmds.new<Msg>())
     assert a.menu_ix == 0
     let (lit, _) = drawn(a, 1180.0)
-    let rows = card_id(a).child("heads").child("timers").child("place").child("panel").child("rows")
+    let rows = card_id(a).child("heads").child("timers").child("place").child("panel").child("rows").child("list")
     assert lit.rect_of(rows.index(0).child("line").child("aside").child("button")) is .Some(_)
     // A bot with none opens nothing.
     let b = timed_app(0)
@@ -2619,11 +2658,32 @@ test "a new bot's sheet goes name, where it runs, instructions, task, and where 
         assert rows[0].0.checked && rows[0].0.name == "proj" && rows[1].1 is .Some(Msg.AddFolders)
         settle(mut scene, mut sh, a)
         let panel = heads_id(a, "folders")
-        assert scene.rect_of(panel.child("rows").index(1)) is .Some(_)
-        // Add Folder… opens the project list for the bot, where Folders was, and its pick is the bot's.
+        assert scene.rect_of(panel.child("rows").child("list").index(1)) is .Some(_)
+        // With nothing to pick but Open Folder…, Add Folder… opens the panel at once, its list
+        // staying under it.
         host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_DOWN, 0, mut scene, mut a)
         host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ENTER, 0, mut scene, mut a)
+        assert a.browsing_bot && a.foldering && !a.choosing
+        a.browsing_bot = false
+        // With a folder to pick, it is a level of the same list, where Folders was, its pick the
+        // bot's; Escape steps back to the folders, one level at a time.
+        a.projects = ["/Users/x/api", "/Users/x/web"]
+        settle(mut scene, mut sh, a)
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ENTER, 0, mut scene, mut a)
+        assert a.choosing && a.for_bot && !a.foldering && a.menu_ix == 1 && menu_msg(a, 0) == .Some(Msg.FoldersBack)
+        settle(mut scene, mut sh, a)
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ESCAPE, 0, mut scene, mut a)
+        assert a.foldering && !a.choosing && !a.for_bot
+        settle(mut scene, mut sh, a)
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_DOWN, 0, mut scene, mut a)
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ENTER, 0, mut scene, mut a)
+        assert a.choosing && a.for_bot
+        // A pick adds it and comes back to the folders, showing it there.
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ENTER, 0, mut scene, mut a)
+        assert a.foldering && !a.choosing && a.bot_folders(a.current) == ["/Users/x/proj", "/Users/x/api"]
+        act(mut a, Msg.AddFolders)
         assert a.choosing && a.for_bot && !a.foldering
+        scene.invalidate()
         settle(mut scene, mut sh, a)
         assert scene.rect_of(projects_id(a)) is .Some(_) && projects_id(a) == heads_id(a, "projects")
         // The sidebar's own list and its row stay shut.
@@ -2680,13 +2740,27 @@ test "a started bot's folders are a quiet button in its title strip: the first a
     let b = scene.rect_of(header.child("folders")) ?? { assert false; return }
     let state = scene.rect_of(header.child("state")) ?? { assert false; return }
     assert b.x >= state.x + state.w && b.h == H_SM
-    // Open, its three folders, Add Folder… and what a new first one does, over its transcript.
+    // Open, its three folders, Add Folder… and what a new first one does, over its transcript;
+    // under a rule at its foot, apart from them and out of Up and Down, its own folder, with
+    // Show in Finder.
     a.foldering = true
     let (open, _) = drawn(a, 1180.0)
     let panel = open.rect_of(heads_id(a, "folders")) ?? { assert false; return }
     assert std.f32.abs(panel.x - b.x) <= 8.0 && panel.y >= HEADER_H
-    for i in 0..5u64 { assert open.rect_of(heads_id(a, "folders").child("rows").index(i)) is .Some(_) }
-    assert menu_len(a) == 5 && menu_msg(a, 1) is .Some(Msg.BotFolder { op: .First, .. })
+    for i in 0..4u64 { assert open.rect_of(heads_id(a, "folders").child("rows").child("list").index(i)) is .Some(_) }
+    assert open.rect_of(heads_id(a, "folders").child("rows").child("list").index(4)) is .None
+    assert menu_len(a) == 4 && menu_msg(a, 1) is .Some(Msg.BotFolder { op: .First, .. })
+    let rows = open.rect_of(heads_id(a, "folders").child("rows")) ?? { assert false; return }
+    let foot = open.rect_of(kept_id(a)) ?? { assert false; return }
+    let show = open.rect_of(kept_id(a).child("show")) ?? { assert false; return }
+    let note = open.rect_of(heads_id(a, "folders").child("none")) ?? { assert false; return }
+    assert note.y >= rows.y + rows.h - 0.5 && foot.y > note.y + note.h && show.x + show.w <= panel.x + panel.w
+    assert thing_at(open, a, show.x + 4.0, show.y + 4.0) == Thing.Kept { path: bot_dir("~", a.chats[1].id) }
+    assert acts(a, Thing.Kept { path: bot_dir("~", a.chats[1].id) })[0].title == "Show in Finder"
+    // On another machine, where nothing opens, only its words.
+    a.chats[1].cwd = "ssh://mini/srv"
+    let (far, _) = drawn(a, 1180.0)
+    assert far.rect_of(kept_id(a)) is .Some(_) && far.rect_of(kept_id(a).child("show")) is .None
     // A plain chat has no such button.
     a.current = 0
     let (plain, _) = drawn(a, 1180.0)
@@ -2730,8 +2804,8 @@ test "what a bot has at work is a quiet button in its title strip, its list one 
         let panel = scene.rect_of(heads_id(a, "kids")) ?? { assert false; return }
         assert panel.y >= HEADER_H
         assert std.f32.abs(panel.x - std.f32.min(b.x, 1180.0 - panel.w)) <= 260.0
-        for i in 0..3u64 { assert scene.rect_of(heads_id(a, "kids").child("rows").index(i)) is .Some(_) }
-        assert scene.rect_of(heads_id(a, "kids").child("rows").index(3)) is .None
+        for i in 0..3u64 { assert scene.rect_of(heads_id(a, "kids").child("rows").child("list").index(i)) is .Some(_) }
+        assert scene.rect_of(heads_id(a, "kids").child("rows").child("list").index(3)) is .None
         // Down lights the second at work; Backspace stops it; Enter on the ended one opens it.
         host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_DOWN, 0, mut scene, mut a)
         host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_BACKSPACE, 0, mut scene, mut a)
@@ -3081,7 +3155,7 @@ test "the model list draws a section for every agent, with its words and what an
     a.models = [Model { series: "", name: "Default", about: "d" }, Model { series: "codex:gpt-fake", name: "GPT-Fake", about: "" }]
     a.agent_states = [AgentState.Listed, AgentState.Listed, AgentState.SignedOut, AgentState.Missing]
     a.picking = true
-    let at = list_id(a, "models").child("rows")
+    let at = list_id(a, "models").child("rows").child("list")
     for state in ["new", "started", "bot", "asking"] {
         let c = a.current
         if state == "started" { a.chats[c].items.push(Item { kind: .User, text: "hi" }) }
