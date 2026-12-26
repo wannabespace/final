@@ -386,6 +386,53 @@ static bool debugging(void) { const char *d = getenv("FINAL_DEBUG"); return d &&
 // A test window that stays out of sight (FINAL_DEBUG=1 with FINAL_HIDE=1).
 static bool hidden(void) { const char *h = getenv("FINAL_HIDE"); return debugging() && h && strcmp(h, "1") == 0; }
 static NSString *frame_name(void) { return debugging() ? @"FinalMainDebug" : @"FinalMain"; }
+// A test window (FINAL_HIDE) never takes the keyboard, not even for a frame. `ui` shows a
+// window by making it key and activating the app, before the first frame's setup could put it
+// out of sight, so keys typed in another app went to it as it opened. So from the process's
+// start, before `ui` makes the app or its window: its policy is an accessory's (no Dock icon)
+// whatever it asks, it never becomes the active app, no window of it can become key, and one
+// ordered to the front goes under the desktop instead. Were it to become active or a window key
+// all the same, a line of `$HOME/.final/focus` says so.
+static IMP g_policy_imp = NULL;
+static BOOL hidden_policy(id self, SEL cmd, NSApplicationActivationPolicy p) {
+    (void)p;
+    return ((BOOL (*)(id, SEL, NSApplicationActivationPolicy))g_policy_imp)(self, cmd, NSApplicationActivationPolicyAccessory);
+}
+static void hidden_activate(id self, SEL cmd, BOOL others) { (void)self; (void)cmd; (void)others; }
+static void hidden_activate_plain(id self, SEL cmd) { (void)self; (void)cmd; }
+static BOOL hidden_no_key(id self, SEL cmd) { (void)self; (void)cmd; return NO; }
+static void under_desktop(NSWindow *w) {
+    [w setLevel:CGWindowLevelForKey(kCGDesktopWindowLevelKey) - 1];
+    [w orderBack:nil];
+}
+static void hidden_front(id self, SEL cmd, id sender) { (void)cmd; (void)sender; under_desktop(self); }
+static void hidden_front_plain(id self, SEL cmd) { (void)cmd; under_desktop(self); }
+static void hidden_noted(NSString *what) {
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@".final/focus"];
+    FILE *f = fopen(path.fileSystemRepresentation, "a");
+    if (!f) return;
+    fprintf(f, "%s\n", what.UTF8String);
+    fclose(f);
+}
+static void hidden_swap(Class c, SEL sel, IMP imp) {
+    Method m = class_getInstanceMethod(c, sel);
+    if (m) method_setImplementation(m, imp);
+}
+__attribute__((constructor)) static void hide_from_start(void) {
+    if (!hidden()) return;
+    Method policy = class_getInstanceMethod(NSApplication.class, @selector(setActivationPolicy:));
+    if (policy) g_policy_imp = method_setImplementation(policy, (IMP)hidden_policy);
+    hidden_swap(NSApplication.class, @selector(activateIgnoringOtherApps:), (IMP)hidden_activate);
+    hidden_swap(NSApplication.class, @selector(activate), (IMP)hidden_activate_plain);
+    hidden_swap(NSWindow.class, @selector(canBecomeKeyWindow), (IMP)hidden_no_key);
+    hidden_swap(NSWindow.class, @selector(makeKeyAndOrderFront:), (IMP)hidden_front);
+    hidden_swap(NSWindow.class, @selector(orderFront:), (IMP)hidden_front);
+    hidden_swap(NSWindow.class, @selector(orderFrontRegardless), (IMP)hidden_front_plain);
+    for (NSNotificationName n in @[NSApplicationDidBecomeActiveNotification, NSWindowDidBecomeKeyNotification]) {
+        [NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:nil usingBlock:^(NSNotification *note) { hidden_noted(note.name); }];
+    }
+}
+
 static NSUserDefaults *prefs(void) {
     static NSUserDefaults *debug = nil;
     if (!debugging()) return NSUserDefaults.standardUserDefaults;
@@ -411,7 +458,8 @@ int32_t final_window_setup(void) {
     // Opened from a terminal, the window comes to the front, ready to type in. A test window
     // (FINAL_DEBUG=1 with FINAL_HIDE=1) stays where no one sees it instead: under the desktop,
     // never in front, with no Dock icon, so it takes neither the screen nor the keys from the
-    // person at this Mac; the inject lines still drive it and screencapture -l still shoots it.
+    // person at this Mac (`hide_from_start` holds it so from the first event on); the inject
+    // lines still drive it and screencapture -l still shoots it.
     if (hidden()) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [win setLevel:CGWindowLevelForKey(kCGDesktopWindowLevelKey) - 1];
@@ -440,6 +488,7 @@ int32_t final_window_setup(void) {
 // has none, and kept until the window asks what lies under it and shows a menu there.
 static NSEvent *g_click = nil;
 static NSEvent *g_middle = nil;
+static NSEvent *g_down = nil;
 static NSInteger g_picked = -1;
 static id g_clicks = nil;
 
@@ -480,7 +529,12 @@ int64_t final_menu_context_take(void) {
                 if (e.buttonNumber == 2) g_middle = e;
                 return e;
             }
-            if (e.type == NSEventTypeLeftMouseDown && !(e.modifierFlags & NSEventModifierFlagControl)) return e;
+            // A left press is kept too, for the window to give one in a transcript's margin to
+            // the text at its edge (`margin_press`).
+            if (e.type == NSEventTypeLeftMouseDown && !(e.modifierFlags & NSEventModifierFlagControl)) {
+                g_down = e;
+                return e;
+            }
             g_click = e;
             return nil;
         }];
@@ -498,6 +552,18 @@ int64_t final_menu_middle_take(void) {
     if (!e || !e.window.contentView || !e.window.isVisible) return -1;
     return click_point(e);
 }
+
+// Where the last left press fell, as `final_menu_context_take` gives a right click's; -1 when
+// there was none since the last call.
+int64_t final_menu_down_take(void) {
+    NSEvent *e = g_down;
+    g_down = nil;
+    if (!e || !e.window.contentView || !e.window.isVisible) return -1;
+    return click_point(e);
+}
+
+// 1 while the left mouse button is down.
+int32_t final_menu_mouse_held(void) { return ([NSEvent pressedMouseButtons] & 1) ? 1 : 0; }
 
 // Debugging only (`menushow`): a right click at `x`, `y` (points from the content's top left) as
 // the window would take one, its menu closing by itself after `secs`, so it can be captured.
@@ -554,7 +620,8 @@ int32_t final_menu_context_show(const uint8_t *items, uint64_t len) {
 // window, as the keyboard would: a context menu's Copy, Quote, Cut, Paste and Select All do what
 // their keys do.
 void final_menu_post_key(const uint8_t *key, uint64_t len) {
-    NSWindow *w = NSApp.keyWindow ?: NSApp.mainWindow;
+    // A window kept out of sight (FINAL_HIDE) is never key nor main: its own, all the same.
+    NSWindow *w = NSApp.keyWindow ?: NSApp.mainWindow ?: main_window();
     if (!w || len != 1) return;
     char k = (char)key[0];
     BOOL shift = k >= 'A' && k <= 'Z';
@@ -570,6 +637,25 @@ void final_menu_post_key(const uint8_t *key, uint64_t len) {
             windowNumber:w.windowNumber context:nil characters:ch charactersIgnoringModifiers:bare isARepeat:NO keyCode:code];
         if (e) [NSApp postEvent:e atStart:NO];
     }
+}
+
+// Debugging only: chooses the menu bar's item titled `title` (Edit ▸ Copy, Select All…) as a
+// click in the menu would: asked of the window's first responder whether it is on, then its action
+// sent there. 1 when it was on and done, 0 when off, -1 when there is no such item.
+int32_t final_menu_debug_item(const uint8_t *title, uint64_t len) {
+    NSString *want = [[NSString alloc] initWithBytes:title length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+    NSWindow *w = main_window();
+    if (!want || !w) return -1;
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+        for (NSMenuItem *item in top.submenu.itemArray) {
+            if (![item.title isEqualToString:want] || !item.action) continue;
+            id to = item.target ?: w.firstResponder;
+            BOOL on = [to respondsToSelector:@selector(validateUserInterfaceItem:)] ? [(id<NSUserInterfaceValidations>)to validateUserInterfaceItem:item] : [to respondsToSelector:item.action];
+            if (!on) return 0;
+            return [to tryToPerform:item.action with:item] ? 1 : 0;
+        }
+    }
+    return -1;
 }
 
 // Paths a reply names, opened as macOS would: a file in its default app, a folder in Finder.

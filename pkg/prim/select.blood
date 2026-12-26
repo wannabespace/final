@@ -16,9 +16,9 @@ pub fn Spot.before(a: Spot, b: Spot) -> bool {
     a.x < b.x
 }
 
-/// What a press over selectable text did.
+/// What a press over selectable text did; `All` selects the whole group (⌘A).
 @derive(Copy, Eq, Show)
-pub enum Push { Down, Move, Up }
+pub enum Push { Down, Move, Up, All }
 
 /// A press over a group of selectable text, as its handler sends it: where the pointer was in
 /// the window, how many clicks in a row, which node took it (`owner`) and the group's leaves,
@@ -54,10 +54,13 @@ pub struct Selection {
     dragging: bool = false,
     /// Whether the node that took the press has the keyboard, so ⌘C copies the selection.
     focused: bool = false,
+    /// What the press selects by: 1 characters, 2 words (a double click), 3 whole leaves (a
+    /// triple click). A drag after it goes on by the same.
+    grain: u32 = 1,
 }
 
-/// Whether nothing is selected.
-pub fn Selection.empty(s: Selection) -> bool { s.group.is_none() || s.anchor == s.focus }
+/// Whether nothing is selected: a point selects only by words or leaves.
+pub fn Selection.empty(s: Selection) -> bool { s.group.is_none() || (s.anchor == s.focus && s.grain < 2) }
 
 /// Follows a press: a press down starts a selection in its group, a move in that group drags it,
 /// a release ends the drag; the point is found in the text (`finding`) as the group is next drawn.
@@ -70,6 +73,11 @@ pub fn Selection.press(mut s: Selection, p: Press) {
             s.leaves = p.leaves.clone()
             s.fresh = true
             s.dragging = true
+            s.grain = std.num.min(std.num.max(p.clicks, 1u32), 3u32)
+        }
+        Push.All => {
+            s.all(p)
+            return
         }
         Push.Move => if !s.dragging || s.group != p.group { return },
         Push.Up => {
@@ -81,6 +89,23 @@ pub fn Selection.press(mut s: Selection, p: Press) {
     s.y = p.y
     s.finding = true
 }
+
+/// Selects every leaf of the press's group, from the start of its first to the end of its last.
+pub fn Selection.all(mut s: Selection, p: Press) {
+    s.group = p.group
+    s.owner = p.owner
+    s.tag = p.tag
+    s.leaves = p.leaves.clone()
+    s.grain = 1
+    s.anchor = Spot { leaf: 0, line: 0, x: -SPOT_FAR }
+    s.focus = Spot { leaf: if p.leaves.is_empty() { 0 } else { p.leaves.len() - 1 }, line: LINE_LAST, x: SPOT_FAR }
+    s.finding = false
+    s.fresh = false
+    s.dragging = false
+}
+
+/// A line past every leaf's last.
+pub const LINE_LAST: u64 = 18446744073709551615
 
 /// Selects nothing.
 pub fn Selection.clear(mut s: Selection) {
@@ -99,7 +124,7 @@ pub fn Selection.stamp(s: Selection) -> u64 {
         h = (h ^ p.line).wrapping_mul(std.hash.FNV_PRIME)
         h = (h ^ (p.x + 100000.0).to_f64().to_u64()).wrapping_mul(std.hash.FNV_PRIME)
     }
-    h
+    (h ^ s.grain.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
 }
 
 /// Finds the waiting point among the group's lines as `scene` last showed them, and whether the
@@ -144,7 +169,8 @@ pub fn spot_at<Msg>(scene: ui.Scene<Msg>, leaves: Vec<ui.Id>, x: f32, y: f32) ->
 }
 
 /// The part of leaf `n` of `group` the selection covers: from line `from_line` at `from_x` to
-/// line `to_line` at `to_x` (`on` false when none).
+/// line `to_line` at `to_x` (`on` false when none), widened to whole words at its ends when
+/// `words` (a double click's selection).
 @derive(Copy, Eq, Show)
 pub struct Cut {
     on: bool = false,
@@ -152,6 +178,7 @@ pub struct Cut {
     from_x: f32 = 0.0,
     to_line: u64 = 0,
     to_x: f32 = 0.0,
+    words: bool = false,
 }
 
 /// What of leaf `n` of `group` the selection covers, nothing when it is elsewhere or empty.
@@ -159,13 +186,71 @@ pub fn Selection.cut(s: Selection, group: ui.Id, n: u64) -> Cut {
     if s.group != group || s.empty() { return Cut {} }
     let (lo, hi) = if s.focus.before(s.anchor) { (s.focus, s.anchor) } else { (s.anchor, s.focus) }
     if n < lo.leaf || n > hi.leaf { return Cut {} }
+    // A triple click's selection takes its leaves whole.
+    let whole = s.grain >= 3
     Cut {
         on: true,
-        from_line: if n == lo.leaf { lo.line } else { 0 },
-        from_x: if n == lo.leaf { lo.x } else { -SPOT_FAR },
-        to_line: if n == hi.leaf { hi.line } else { 18446744073709551615 },
-        to_x: if n == hi.leaf { hi.x } else { SPOT_FAR },
+        from_line: if n == lo.leaf && !whole { lo.line } else { 0 },
+        from_x: if n == lo.leaf && !whole { lo.x } else { -SPOT_FAR },
+        to_line: if n == hi.leaf && !whole { hi.line } else { LINE_LAST },
+        to_x: if n == hi.leaf && !whole { hi.x } else { SPOT_FAR },
+        words: s.grain == 2,
     }
+}
+
+/// Whether window point `x`, `y` is on a line of what is selected, as `scene` last showed it:
+/// so a secondary click there acts on the selection, and one elsewhere in its group on what lies
+/// under it.
+pub fn Selection.covers<Msg>(s: Selection, scene: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    if s.empty() { return false }
+    let at = spot_at(scene, s.leaves, x, y)
+    if at.leaf >= s.leaves.len() { return false }
+    let .Some(line) = scene.rect_of(s.leaves[at.leaf].index(at.line)) else { return false }
+    if y < line.y || y >= line.y + line.h { return false }
+    let (lo, hi) = if s.focus.before(s.anchor) { (s.focus, s.anchor) } else { (s.anchor, s.focus) }
+    if s.grain >= 3 { return at.leaf >= lo.leaf && at.leaf <= hi.leaf }
+    // A double click's word lies round its one point: the line it is on.
+    if s.grain == 2 && lo == hi { return at.leaf == lo.leaf && at.line == lo.line }
+    !at.before(lo) && !hi.before(at)
+}
+
+/// The word (a run of letters, digits and `_`, or of one other kind of character) at byte `b` of
+/// `text`, as byte offsets: the one starting there, else the one ending there, so a point on
+/// either side of a word's edge finds that word.
+pub fn word_span(text: str, b: u64) -> (u64, u64) {
+    let n = text.len()
+    if n == 0 { return (0, 0) }
+    let bytes: [u8] = text
+    let at = std.num.min(b, n)
+    while at > 0 && at < n && !text.is_char_boundary(at) { at -= 1 }
+    // The character it is in: the one after the point, or before it where that is a word's and
+    // the one after is not.
+    let i = if at >= n { prev_char(text, n) } else if !wordy(bytes[at]) && at > 0 && wordy(bytes[prev_char(text, at)]) { prev_char(text, at) } else { at }
+    let kind = class_of(bytes[i])
+    let start = i
+    while start > 0 && class_of(bytes[prev_char(text, start)]) == kind { start = prev_char(text, start) }
+    let end = i
+    while end < n && class_of(bytes[end]) == kind { end = next_char(text, end) }
+    (start, end)
+}
+
+/// Whether a character starting with byte `c` is a word's: a letter, a digit, `_`, or any
+/// character past ASCII.
+priv fn wordy(c: u8) -> bool { c >= 0x80u8 || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// 0 a word's character, 1 a space, 2 anything else.
+priv fn class_of(c: u8) -> u8 { if wordy(c) { 0u8 } else if c == ' ' || c == '\t' { 1u8 } else { 2u8 } }
+
+priv fn prev_char(text: str, at: u64) -> u64 {
+    let i = at - 1
+    while i > 0 && !text.is_char_boundary(i) { i -= 1 }
+    i
+}
+
+priv fn next_char(text: str, at: u64) -> u64 {
+    let i = at + 1
+    while i < text.len() && !text.is_char_boundary(i) { i += 1 }
+    i
 }
 
 /// Makes the node just closed take presses that select text in `group`, whose leaves are
@@ -183,6 +268,12 @@ pub fn select_input<Msg>(mut v: ui.View<Msg>, s: Selection, group: ui.Id, owner:
         let clicks = if e.kind is ui.InputKind.Down { clicks, .. } { clicks } else { 1u32 }
         ui.Reply.Send(send(Press { push, x: e.rect.x + e.x, y: e.rect.y + e.y, clicks, group, owner, tag, leaves: leaves.clone() }))
     })
+}
+
+/// Binds ⌘A to `msg` (selecting all of a group), on Cyrillic layouts too ("ф").
+pub fn all_key<Msg: std.Clone>(mut v: ui.View<Msg>, move msg: Msg) {
+    v.key(ui.KeyIn.Char { ch: 'a' }, ui.Mods { cmd: true }, msg.clone())
+    v.key(ui.KeyIn.Char { ch: 0x0444u32 }, ui.Mods { cmd: true }, move msg)
 }
 
 /// Binds ⇧⌘C to `msg` (quoting a selection), on Cyrillic layouts too.
