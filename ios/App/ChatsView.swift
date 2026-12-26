@@ -226,7 +226,7 @@ struct ChatRow: View {
                             Text("\(Text("Needs you").foregroundStyle(Ink.fg))\(chat.active.map { " · " + ago($0, now: t.date) } ?? "")").monospacedDigit().lineLimit(1).layoutPriority(1)
                         } else if arranged.showTime, let when = time(t.date) { Text(when).monospacedDigit().layoutPriority(1) }
                         if !place.isEmpty {
-                            Image(systemName: place == "Removed" ? "folder.badge.minus" : chat.branch.isEmpty ? "folder" : "arrow.triangle.branch").font(.system(size: 11))
+                            Image(systemName: place == "Removed" ? "folder.badge.minus" : "folder").font(.system(size: 11))
                             Text(place).lineLimit(1).truncationMode(.middle)
                         }
                     }

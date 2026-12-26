@@ -59,22 +59,23 @@ public func manyStarts(_ chats: [Chat]) -> Bool {
 /// Whether `chats` are on more than one machine, so each row also names its machine.
 public func manyMachines(_ chats: [Chat]) -> Bool { Set(chats.map(\.machine)).count > 1 }
 
-/// Where a chat is from, as its row and its group by place say it (`App.where_from`): its
-/// worktree's branch, else its folder's name; before it its machine's name when `machine` is given.
+/// Where a chat is from, as its group by place says it (`App.where_from`): its project, the
+/// folder's name (a worktree's repository's, `home`); before it its machine's name when `machine`
+/// is given.
 public func whereFrom(_ c: Chat, machine: String?) -> String {
-    let w = c.branch.isEmpty ? (c.cwd as NSString).lastPathComponent : c.branch
+    let w = (c.home as NSString).lastPathComponent
     return machine.map { $0 + " · " + w } ?? w
 }
 
 /// What a row's second line says of where its chat is from (`row_meta`): nothing unless the
-/// arrangement shows it; a worktree's branch, or every chat's folder once the list holds chats of
-/// more than one start (`many`).
+/// arrangement shows it; a worktree's project and branch, or every chat's project once the list
+/// holds chats of more than one start (`many`): a branch alone could be any repository's.
 /// A chat whose worktree is gone says Removed (`gone`, `App.folder_gone`).
 public func rowPlace(_ c: Chat, _ a: Arrangement, many: Bool, machine: String?, gone: Bool = false) -> String {
     guard a.showPlace else { return "" }
     if gone { return "Removed" }
     guard !c.branch.isEmpty || many else { return "" }
-    return whereFrom(c, machine: machine)
+    return whereFrom(c, machine: machine) + (c.branch.isEmpty ? "" : " · " + c.branch)
 }
 
 /// Chats in the list's order, newest first: by when each started for Created, else by when each

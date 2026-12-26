@@ -100,6 +100,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 |---|---|---|
 | `message_send` | A message is sent (Enter, ⌘Enter). | first: bool, queued: bool, interrupt: bool, images: u64, pastes: u64, the chat props |
 | `turn_start` | A turn is seen to start live (a message, a bot woken by what it started). | wake: bool, the chat props |
+| `session_start` | An agent session is seen to start live for a chat (its `started` record): what it began with, as counts. | resumed: bool, tools: u64, servers: u64, skills: u64, files: u64, plugins: u64, commands: u64, final_tokens: u64 (Final's runtime description at four bytes a token), the chat props |
 | `turn_end` | A turn is seen to end live: how it ended and what it took. | outcome: enum, failure: enum, tokens: u64, input_tokens: u64, output_tokens: u64, cached_tokens: u64, cost_usd: f64, context_tokens: u64, context_window: u64, duration_ms: u64, tools: u64, asks: bool (it ended asking the person something), the chat props |
 | `turn_stop` | Stop is asked of a working chat. | the chat props |
 | `turn_retry` | Retry after a failed turn. | the chat props |

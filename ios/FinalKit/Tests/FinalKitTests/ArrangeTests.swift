@@ -16,12 +16,13 @@ import Testing
     var b = Chat(id: "b", cwd: "/w/r.worktrees/fix"); b.machine = "ssh://mini"; b.apply(record: records("user", ["hi"]))
     var c = Chat(id: "c", cwd: "/w/site"); c.machine = "ssh://mini"; c.apply(record: records("user", ["hi"]))
     let shown = Arrangement()
-    // One start (a worktree counts with its repository): only a worktree says its branch.
+    // One start (a worktree counts with its repository): only a worktree says where, its project then its branch.
     #expect(!manyStarts([a, b]))
-    #expect(rowPlace(a, shown, many: false, machine: nil) == "" && rowPlace(b, shown, many: false, machine: nil) == "fix")
+    #expect(rowPlace(a, shown, many: false, machine: nil) == "" && rowPlace(b, shown, many: false, machine: nil) == "r · fix")
     // Two starts: every row says its folder; across machines, its machine first.
     #expect(manyStarts([a, b, c]))
     #expect(rowPlace(a, shown, many: true, machine: nil) == "r" && rowPlace(c, shown, many: true, machine: "mini") == "mini · site")
+    #expect(rowPlace(b, shown, many: true, machine: "mini") == "mini · r · fix" && whereFrom(b, machine: nil) == "r")
     var off = shown; off.showPlace = false
     #expect(rowPlace(b, off, many: true, machine: nil) == "")
     // A chat not started does not count.

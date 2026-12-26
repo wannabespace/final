@@ -92,6 +92,8 @@ pub fn rpc_args(a: Agent, home: str, chat: str) -> Vec<str> {
             "agents.enabled=false",
             // AGENTS.md and the other project docs.
             "project_doc_max_bytes=0",
+            // Developer instructions a person's config.toml sets.
+            "developer_instructions=\"\"",
             "include_permissions_instructions=false",
             "include_environment_context=false",
             "include_apps_instructions=false",
@@ -499,7 +501,7 @@ priv fn Peer.take_in(mut p: Peer, mut out: Out, line: str, now: u64) fails { std
             if r.opt_field("_meta")? is .Some(meta) {
                 usage = meta.opt_field("usage")?
                 p.context = meta.u64_or("totalTokens", p.context)?
-                out.lines.push(usage_line(p.context))
+                out.lines.push(context_line(p.context))
             }
         }
         if usage is .Some(u) {
@@ -527,9 +529,14 @@ priv fn Peer.opened(mut p: Peer, mut out: Out, c: std.json.Cursor, now: u64) fai
     }
     let r = c.field("result")?
     let current = ""
+    // The instruction files Codex says it loaded, which the session's start names.
+    let sources: Vec<str> = []
     if p.agent == Agent.Codex {
         p.session = r.field("thread")?.str_or("id", "")?
         current = r.str_or("model", "")?
+        if move r.opt_field("instructionSources")? is .Some(list) && list.kind()? == std.json.Kind.Array {
+            while list.next_elem()? is .Some(e) { if e.kind()? == std.json.Kind.Str { sources.push(e.as_str()?) } }
+        }
     } else {
         p.session = r.str_or("sessionId", p.session)?
         if r.opt_field("models")? is .Some(models) {
@@ -547,7 +554,7 @@ priv fn Peer.opened(mut p: Peer, mut out: Out, c: std.json.Cursor, now: u64) fai
     p.ready = true
     p.resuming = false
     let model = if p.model.is_empty() { current } else { p.model.clone() }
-    out.lines.push(init_line("${p.agent.prefix()}$model", p.session))
+    out.lines.push(init_line("${p.agent.prefix()}$model", p.session, sources, p.servers))
     p.size_of(model)
     p.apply_model(mut out)
     p.flush(mut out, now)?
@@ -724,7 +731,7 @@ priv fn Peer.update(mut p: Peer, mut out: Out, u: std.json.Cursor) fails { std.j
     } else if kind == "usage_update" {
         p.context = u.u64_or("used", p.context)?
         p.window = u.u64_or("size", p.window)?
-        if p.context > 0 { out.lines.push(usage_line(p.context)) }
+        if p.context > 0 { out.lines.push(context_line(p.context)) }
     }
 }
 
@@ -781,7 +788,9 @@ priv fn Peer.codex_note(mut p: Peer, mut out: Out, method: str, params: std.json
         p.output += last.u64_or("outputTokens", 0)?
         p.context = last.u64_or("totalTokens", p.context)?
         p.window = usage.u64_or("modelContextWindow", p.window)?
-        out.lines.push(usage_line(p.context))
+        // The request's own input apart from its output, so a session's first says what it began with.
+        let input = std.num.min(last.u64_or("inputTokens", 0)?, p.context)
+        out.lines.push(usage_line(input, p.context - input))
     } else if method == "turn/completed" {
         if !p.busy { return }
         let turn = params.field("turn")?
@@ -887,8 +896,13 @@ priv fn js(s: str) -> str { std.json.encode(s) }
 
 // Claude Code's stream-json lines, as `parse` reads them.
 
-priv fn init_line(model: str, session: str) -> str {
-    "{\"type\":\"system\",\"subtype\":\"init\",\"model\":${js(model)},\"session_id\":${js(session)}}"
+/// A session's start, with the instruction files the agent says it loaded and the MCP servers of its
+/// config Final turned off, as `started_of` reads them.
+priv fn init_line(model: str, session: str, sources: Vec<str> = [], off: Vec<str> = []) -> str {
+    let more = ""
+    if !sources.is_empty() { more.push(",\"instruction_sources\":[${std.text.join([js(x) for x in sources], ",")}]") }
+    if !off.is_empty() { more.push(",\"mcp_off\":[${std.text.join([js(x) for x in off], ",")}]") }
+    "{\"type\":\"system\",\"subtype\":\"init\",\"model\":${js(model)},\"session_id\":${js(session)}$more}"
 }
 
 /// A whole `block`, "thinking" or "text", the key its text is under too.
@@ -896,8 +910,14 @@ priv fn block_line(block: str, text: str) -> str {
     "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"$block\",\"$block\":${js(text)}}]}}"
 }
 
-priv fn usage_line(context: u64) -> str {
-    "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":$context},\"content\":[]}}"
+/// One request's use: its input (with the cached part) and its output, which make the context.
+priv fn usage_line(input: u64, output: u64) -> str {
+    "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":$input,\"output_tokens\":$output},\"content\":[]}}"
+}
+
+/// The context's size alone, from an agent that tells no request's own use (`context_tokens`).
+priv fn context_line(context: u64) -> str {
+    "{\"type\":\"assistant\",\"message\":{\"usage\":{\"context_tokens\":$context},\"content\":[]}}"
 }
 
 priv fn tool_line(id: str, description: str, command: str) -> str {

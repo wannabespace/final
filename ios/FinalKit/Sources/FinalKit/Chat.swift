@@ -251,6 +251,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var schedules: [Schedule] = []
     /// A bot's folders past its first, its `cwd`, where its turns run (`folders` record).
     public var folders: [String] = []
+    /// What each of its agent sessions began with, oldest first (`started` records).
+    public var starts: [Started] = []
     /// What a bot keeps in its folder: how many files and their bytes (`kept` record).
     public var keptFiles = 0
     public var keptBytes = 0
@@ -479,6 +481,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             originTitle = parts.count > 1 ? parts[1] : ""
             originKind = parts.count > 2 ? parts[2] : "transcript"
         case "missed": push(Item(kind: .notice, text: "Missed: " + first))
+        case "started": if let st = Started.from(first) { starts.append(st) }
         case "wake", "user":
             // A wake is a turn the server started for a bot: chats it started ended.
             push(f[0] == "wake" ? Item(kind: .wake, text: first) : Item(kind: .user, text: first, images: Array(parts.dropFirst())))
