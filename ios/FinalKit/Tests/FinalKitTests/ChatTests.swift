@@ -133,8 +133,14 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     c.apply(record: claude(#"{"type":"assistant","message":{"usage":{"input_tokens":1100},"content":[{"type":"text","text":"ok"}]}}"#))
     let parts = c.contextShares
     #expect(parts.reduce(0) { $0 + $1.tokens } == 1100)
-    #expect(parts.first?.label == "System prompt and tool")
-    #expect(c.heaviest(5).first?.note == "Message")
+    #expect(parts.first?.label == "System prompt")
+}
+
+@Test func foldedShares() {
+    let parts = [Share(label: "System prompt", tokens: 940), Share(label: "Your messages", tokens: 10), Share(label: "Replies", tokens: 40), Share(label: "Reasoning", tokens: 10)]
+    #expect(folded(parts, 1000) == [Share(label: "System prompt", tokens: 940), Share(label: "Other", tokens: 60)])
+    let two = [Share(label: "System prompt", tokens: 960), Share(label: "Replies", tokens: 40)]
+    #expect(folded(two, 1000) == two && folded([], 0).isEmpty)
 }
 
 @Test func handoffNamesTheTranscript() {

@@ -1,11 +1,10 @@
 import Foundation
 
-/// One part of what fills the context: what it is, a word on its kind, and its tokens.
+/// One part of what fills the context: what it is and its tokens.
 public struct Share: Equatable, Sendable, Identifiable {
     public var label: String
-    public var note = ""
     public var tokens: Int
-    public var id: String { label + note }
+    public var id: String { label }
 }
 
 public let contextParts = ["Your messages", "Replies", "Reasoning", "Commands", "Command output"]
@@ -47,7 +46,7 @@ extension Chat {
         let (fixed, rest, total) = scale
         var sums = [0, 0, 0, 0, 0]
         for it in items { for (p, w) in it.weights.enumerated() { sums[p] += w } }
-        var out = [Share(label: "System prompt and tool", tokens: fixed)]
+        var out = [Share(label: "System prompt", tokens: fixed)]
         var given = 0
         for p in 0..<5 where sums[p] > 0 && total > 0 {
             let n = sums[p] * rest / total
@@ -58,19 +57,17 @@ extension Chat {
         return out
     }
 
-    /// The `n` items that take the most of the context, largest first.
-    public func heaviest(_ n: Int) -> [Share] {
-        guard meter.context > 0 else { return [] }
-        let (_, rest, total) = scale
-        guard total > 0 else { return [] }
-        var all: [Share] = []
-        for it in items {
-            let sum = it.weights.reduce(0, +)
-            guard sum > 0 else { continue }
-            let label = it.kind == .tool && !it.text.isEmpty ? it.text : it.kind == .tool ? commandLabel(it.detail) : (it.text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").first ?? "")
-            let note = it.kind == .user ? "Message" : it.kind == .assistant ? "Reply" : it.kind == .thinking ? "Reasoning" : "Command"
-            all.append(Share(label: label.isEmpty ? "Image" : label, note: note, tokens: sum * rest / total))
-        }
-        return Array(all.sorted { $0.tokens > $1.tokens }.prefix(n))
-    }
+    /// `contextShares` as the breakdown lists them (`folded`).
+    public var shownShares: [Share] { folded(contextShares, meter.context) }
+}
+
+/// The least share, in percent, a part of the context has a row of its own at (`PART_LEAST`).
+public let partLeast = 5
+
+/// `parts` as the breakdown lists them: each that is at least `partLeast` of `whole` in its
+/// place, and those under it together last as "Other"; one alone keeps its name (`folded`).
+public func folded(_ parts: [Share], _ whole: Int) -> [Share] {
+    let small = parts.filter { $0.tokens * 100 < whole * partLeast }
+    guard small.count >= 2 else { return parts }
+    return parts.filter { $0.tokens * 100 >= whole * partLeast } + [Share(label: "Other", tokens: small.reduce(0) { $0 + $1.tokens })]
 }

@@ -194,8 +194,10 @@ struct PlacePicker: View {
     }
 }
 
-/// The meter opened: how full the context is, what fills it, the heaviest items, and Continue
-/// in a new chat (for a bot, Start Fresh: the same bot with an empty context).
+/// The meter opened, as the Mac's breakdown: how full the context is, what was used (a bot's own
+/// turns, then its agents' and the total), what fills it part by part (each a visible share, the
+/// rest together, estimated: "≈"), and Continue in a New Chat (for a bot, Start Fresh: the same
+/// bot with an empty context).
 struct MeterSheet: View {
     let project: Project
     let id: String
@@ -213,34 +215,30 @@ struct MeterSheet: View {
                         Text(c.meter.window > 0 ? "\(count(c.meter.context)) of \(count(c.meter.window)) tokens" : "tokens in context").font(Face.line.monospacedDigit()).foregroundStyle(Ink.muted)
                     }
                     if c.meter.window > 0 { Gauge(share: c.meter.share, ink: c.meter.fill == 2 ? Ink.destructive : Ink.fg, width: nil, height: 10) }
-                    // The chat's whole reading: tokens with the cached share, cost where the agent gives one, the time it worked.
-                    if !c.meter.totals.isEmpty { used(c.isBot ? "Its own turns" : "Used", c.meter.totals) }
-                    if c.isBot, !project.spent(id).totals.isEmpty {
-                        used("Agents", project.spent(id).totals)
+                    // The whole reading: tokens with the cached share, cost where the agent gives one, the time it worked.
+                    let kids = c.isBot ? project.spent(id).totals : ""
+                    if kids.isEmpty {
+                        if !c.meter.totals.isEmpty { used("Used", c.meter.totals) }
+                    } else {
+                        used("Its turns", c.meter.totals.isEmpty ? "None yet" : c.meter.totals)
+                        used("Its agents", kids)
                         used("Total", c.meter.plus(project.spent(id)).totals)
                     }
-                    SectionLabel(text: "What fills it")
-                    ForEach(c.contextShares) { s in shareRow(s, c) }
-                    let heavy = c.heaviest(5)
-                    if !heavy.isEmpty {
-                        SectionLabel(text: "Heaviest")
-                        ForEach(heavy) { s in shareRow(s, c) }
+                    let shares = c.shownShares
+                    if !shares.isEmpty {
+                        Separator()
+                        ForEach(shares) { s in shareRow(s, c) }
                     }
+                    Separator()
                     if c.isBot {
                         Button("Start Fresh") { fresh(c.freshHandoff(pathThere: c.cwd)) }
                             .buttonStyle(.final(.primary))
                             .disabled(c.busy)
-                            .padding(.top, 8)
-                        Text("Same bot, empty context: its next message starts a new session, with a draft pointing it at its earlier turns and notes on \(project.machine.name).")
-                            .font(Face.secondary).foregroundStyle(Ink.muted)
+                        Text("Same bot, empty context").font(Face.secondary).foregroundStyle(Ink.muted)
                     } else {
                         Button("Continue in a New Chat") { carry(c.handoff(pathThere: c.cwd)) }
                             .buttonStyle(.final(.primary))
-                            .padding(.top, 8)
-                        Text("A new chat starts empty, with a draft pointing the model at this chat's transcript on \(project.machine.name).")
-                            .font(Face.secondary).foregroundStyle(Ink.muted)
                     }
-                    Text("The total is \(c.agent.title)'s; its parts are estimated.").font(Face.micro).foregroundStyle(Ink.muted)
                 }
                 .padding(Space.column)
             }
@@ -259,13 +257,10 @@ struct MeterSheet: View {
 
     private func shareRow(_ s: Share, _ c: Chat) -> some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(s.label).font(Face.line).foregroundStyle(Ink.fg).lineLimit(2)
-                if !s.note.isEmpty { Text(s.note).font(Face.micro).foregroundStyle(Ink.muted) }
-            }
+            Text(s.label).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
             Spacer()
             Gauge(share: c.meter.context > 0 ? Double(s.tokens) / Double(c.meter.context) : 0, width: 48, height: 6)
-            Text("\(count(s.tokens)) · \(share(s.tokens, c.meter.context))").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted).frame(minWidth: 72, alignment: .trailing)
+            Text("≈\(count(s.tokens)) · \(share(s.tokens, c.meter.context))").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted).frame(minWidth: 72, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
     }
