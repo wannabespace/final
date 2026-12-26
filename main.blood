@@ -639,6 +639,35 @@ priv fn keep_caret(mut scene: ui.Scene<Msg>, mut a: App, typing: bool) -> bool {
     true
 }
 
+/// Selects in the one-line field that has the keyboard as the pointer asks (`prim.FieldPress`).
+priv fn press_field(mut r: ui.app.Runner<Win, Msg>, mut a: App, held: bool) {
+    let press = a.pressed
+    a.pressed = .None
+    let .Some(ix) = r.find_slot(Win.Main) else { return }
+    let changed = false
+    if move r.take_slot(ix) is .Some(lw) {
+        changed = a.field_press.sync(mut lw.session.scene, press, held)
+        r.restore_slot(ix, move lw)
+    }
+    if changed { r.invalidate(Win.Main) }
+}
+
+/// Which field has the keyboard and where its caret and selection are: any change lights the caret.
+/// And whether it holds a selection, when a browser shows no caret.
+priv fn caret_mark(mut r: ui.app.Runner<Win, Msg>, a: App) -> (u64, bool) {
+    let s = a.chats[a.current]
+    let (from, to) = s.draft.span()
+    let ranged = a.composing && from < to
+    let out = mix(mix(mix(mix(a.focus_at.bits, s.draft.text.len()), s.draft.composing.len()), s.draft.sel.caret), a.current)
+    let .Some(ix) = r.find_slot(Win.Main) else { return (out, ranged) }
+    if move r.take_slot(ix) is .Some(lw) {
+        if lw.session.scene.eph.selection is .Some(x) && x.field == a.focus_at { ranged = x.anchor != x.head }
+        if lw.session.scene.eph.caret is .Some(c) { out = mix(out, c.at.to_u64()) }
+        r.restore_slot(ix, move lw)
+    }
+    (out, ranged)
+}
+
 /// Where the draft's caret is drawn, in the window.
 priv fn caret_rect(scene: ui.Scene<Msg>, a: App) -> Option<ui.Rect> {
     // The caret is on one of the editor's lines; it has as many as the text has, at most.
@@ -1223,12 +1252,29 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             }
         }
         if sync_views(mut r, mut a, now, drawn_groups) { r.invalidate(Win.Main) }
+        // The caret blinks while its field waits; the frame log holds it lit, so a frame it
+        // compares differs only by what the window did.
+        let (mark, ranged) = caret_mark(mut r, a)
+        if mark != a.caret_mark {
+            a.caret_mark = mark
+            a.caret_since = now
+        }
+        let off = a.typing() && a.active && (ranged || (!fl.on && !a.still && caret_away(now, a.caret_since)))
+        if off != a.caret_off {
+            a.caret_off = off
+            r.invalidate(Win.Main)
+        }
         // A press that gave a group the focus goes again to what lies under it, drawn live now.
         if a.caught.group != 0 && a.caught.push != prim.Push.Down { replay_caught(mut r, mut a) }
         // A press in the transcript's margin goes again to the text at its edge, which takes it on.
         let down = Menu.down_take()
         if down >= 0 { a.margin = .Some(((down >> 32).to_f64().to_f32(), (down & 4294967295).to_f64().to_f32(), Menu.mouse_held() == 1)) }
+        if down >= 0 {
+            let kind = Menu.down_kind()
+            a.pressed = .Some(((kind & 255).to_u64(), kind >= 256))
+        }
         clear_elsewhere(mut r, mut a)
+        press_field(mut r, mut a, a.holding || Menu.mouse_held() == 1)
         if a.link_due {
             a.link_due = false
             let (px, py) = pointer_of(mut r)

@@ -609,12 +609,17 @@ int64_t final_menu_middle_take(void) {
 
 // Where the last left press fell, as `final_menu_context_take` gives a right click's; -1 when
 // there was none since the last call.
+static int32_t g_down_kind = 0;
 int64_t final_menu_down_take(void) {
     NSEvent *e = g_down;
     g_down = nil;
+    if (e) g_down_kind = (int32_t)MAX(1, MIN(255, e.clickCount)) | (e.modifierFlags & NSEventModifierFlagShift ? 256 : 0);
     if (!e || !e.window.contentView || !e.window.isVisible) return -1;
     return click_point(e);
 }
+
+// The press `final_menu_down_take` gave last: its click count, and 256 with Shift held.
+int32_t final_menu_down_kind(void) { return g_down_kind; }
 
 // 1 while the left mouse button is down.
 int32_t final_menu_mouse_held(void) { return ([NSEvent pressedMouseButtons] & 1) ? 1 : 0; }
