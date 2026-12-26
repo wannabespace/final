@@ -52,6 +52,33 @@ final class AppModel {
     var active = true
     /// The first launch's set piece is playing (once per install).
     var hello = !UserDefaults.standard.bool(forKey: "seen.hello")
+    /// Whether the person shares how they use Final (Usage.swift): nil until they said. Asked once,
+    /// when this build can send and the first launch's set piece is over.
+    private(set) var sharing = AppModel.beginUsage()
+    var asksToShare: Bool { Usage.shared.available && sharing == nil && !hello && pairing == nil }
+
+    func share(_ yes: Bool) {
+        Usage.shared.share(yes, dark: Self.dark, still: UIAccessibility.isReduceMotionEnabled)
+        sharing = Usage.shared.agreed
+    }
+
+    private static var dark: Bool { UITraitCollection.current.userInterfaceStyle == .dark }
+
+    /// Where events go: posthog.blood's project; a debug build only to a listener on this device
+    /// that its launch arguments name (`-usagekey`, `-usagehost`), so none reaches the project.
+    private static func beginUsage() -> Bool? {
+        #if DEBUG
+        let d = UserDefaults.standard, host = d.string(forKey: "usagehost") ?? ""
+        let to = (d.string(forKey: "usagekey") ?? "", Usage.local(host) ? host : "")
+        #else
+        let to = (Posthog.key, Posthog.host)
+        #endif
+        let app = Bundle.main.infoDictionary, os = ProcessInfo.processInfo.operatingSystemVersion
+        Usage.shared.begin(key: to.0, host: to.1, version: app?["CFBundleShortVersionString"] as? String ?? "", build: Int(app?["CFBundleVersion"] as? String ?? "") ?? 0,
+                           os: (os.majorVersion, os.minorVersion), language: Locale(identifier: Locale.preferredLanguages.first ?? "").language.languageCode?.identifier ?? "")
+        return Usage.shared.agreed
+    }
+
     /// A Mac's pairing code, opened from the Camera.
     var pairing: PairLink?
 
@@ -71,6 +98,7 @@ final class AppModel {
         let r = Remote(address: address) ?? Remote(host: address)
         let p = linked(Project(machine: machine(r.machine.address), path: r.path))
         projects[address] = p
+        Usage.shared.projectOpen(p.machine.provider)
         remember(project: address)
         return p
     }
@@ -94,6 +122,7 @@ final class AppModel {
         if !kept.contains(where: { $0.address == key }) {
             kept.insert(Kept.Machine(address: key, provider: provider), at: 0)
             Kept.machines = kept
+            Usage.shared.machineAdd(provider)
         }
         if !r.path.isEmpty { remember(project: r.address) }
         linkEverywhere()
@@ -141,6 +170,7 @@ final class AppModel {
     }
 
     func forget(_ address: String) {
+        if address != Demo.address, let m = kept.first(where: { $0.address == address }) { Usage.shared.machineForget(m.provider) }
         Kept.forget(address)
         kept = Kept.machines
         for (k, p) in projects where p.machine.id == address { p.stop(); projects[k] = nil }
@@ -248,6 +278,7 @@ final class AppModel {
     /// Back in front: links that gave up for a while try again at once.
     func resume() {
         active = true
+        Usage.shared.front(dark: Self.dark, still: UIAccessibility.isReduceMotionEnabled)
         for p in everywhere.values { if case .failed(_, false) = p.state { p.retry() } }
         for p in projects.values {
             if case .failed(_, false) = p.state { p.retry() }
@@ -272,6 +303,7 @@ final class AppModel {
         } else {
             nid = p.newID()
         }
+        p.moved(nid)
         let was = from.address + "#" + id
         Kept.setDraft(address + "#" + nid, Kept.draft(was))
         Kept.setDraft(was, Kept.Draft())
@@ -282,7 +314,7 @@ final class AppModel {
     /// Picks a model for chat `id` as the model list does: a started chat's own, else what it
     /// will be made with.
     func choose(_ pick: String, for id: String, in p: Project) {
-        if p.chat(id)?.items.isEmpty == false { p.pick(id, pick) } else { picks[p.address + "#" + id] = pick }
+        if p.chat(id)?.items.isEmpty == false { p.pick(id, pick) } else { picks[p.address + "#" + id] = pick; p.picked(pick, for: id) }
         Kept.use(pick)
     }
 

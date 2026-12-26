@@ -22,7 +22,7 @@ struct FinalApp: App {
                 }
                 .onChange(of: phase) { _, now in
                     if now == .active { model.resume() } else { model.active = false }
-                    if now == .background { Background.hold(); Background.schedule() }
+                    if now == .background { Background.hold(); Background.schedule(); Usage.shared.back() }
                 }
         }
     }
@@ -127,5 +127,7 @@ struct RootView: View {
         .sheet(isPresented: Binding(get: { model.pairing != nil }, set: { if !$0 { model.pairing = nil } })) {
             if let l = model.pairing { PairSheet(link: l) }
         }
+        // Swiped away without an answer is no.
+        .sheet(isPresented: Binding(get: { model.asksToShare }, set: { if !$0, model.asksToShare { model.share(false) } })) { ShareUsage() }
     }
 }

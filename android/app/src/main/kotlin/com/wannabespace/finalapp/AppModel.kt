@@ -2,8 +2,13 @@ package com.wannabespace.finalapp
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
+import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -22,14 +27,19 @@ import com.wannabespace.finalapp.kit.Provider
 import com.wannabespace.finalapp.kit.Remote
 import com.wannabespace.finalapp.kit.STORAGE_EVERY
 import com.wannabespace.finalapp.kit.Script
+import com.wannabespace.finalapp.kit.Usage
 import com.wannabespace.finalapp.kit.isBot
 import com.wannabespace.finalapp.kit.levelLabel
 import com.wannabespace.finalapp.kit.modelLabel
+import com.wannabespace.finalapp.kit.moved
+import com.wannabespace.finalapp.kit.picked
 import com.wannabespace.finalapp.kit.readDisk
 import com.wannabespace.finalapp.kit.splitLevel
 import com.wannabespace.finalapp.kit.spread
 import com.wannabespace.finalapp.kit.typed
+import java.io.File
 import java.time.Instant
+import java.util.Locale
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -80,9 +90,45 @@ internal object AppModel {
     var arranged by mutableStateOf(Arranged())
         private set
 
+    /** Usage analytics (Usage.kt), and whether the person shares how they use Final: null until they said.
+     *  Asked once, when this build can send and the first launch's set piece is over. */
+    private lateinit var usage: Usage
+    var sharing: Boolean? by mutableStateOf(null)
+        private set
+    var canShare by mutableStateOf(false)
+        private set
+    val asksToShare: Boolean get() = canShare && sharing == null && !hello && pairing == null
+
+    fun share(yes: Boolean) {
+        usage.share(yes, dark, still)
+        sharing = usage.agreed
+    }
+
+    private val dark: Boolean get() = app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    private val still: Boolean get() = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+
+    private val debuggable: Boolean get() = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    /** Where events go: posthog.blood's project; a debug build only to a listener on this device that its
+     *  launch extras name (usagekey, usagehost), so none reaches the project. */
+    fun beginUsage(extras: Intent? = null) {
+        // Once: the activity asks again each time it is made.
+        if (canShare || debuggable && extras?.hasExtra("usagekey") != true) return
+        val key = if (debuggable) extras?.getStringExtra("usagekey") ?: "" else Posthog.KEY
+        val host = if (debuggable) (extras?.getStringExtra("usagehost") ?: "").takeIf(Usage::local) ?: "" else Posthog.HOST
+        val info = app.packageManager.getPackageInfo(app.packageName, 0)
+        val os = Build.VERSION.RELEASE.split('.').map { it.toIntOrNull() ?: 0 }
+        usage.begin(key, host, info.versionName ?: "", info.longVersionCode.toInt(), os[0] to (os.getOrNull(1) ?: 0), Locale.getDefault().language)
+        canShare = usage.available
+        sharing = usage.agreed
+    }
+
     fun start(app: Application) {
         this.app = app
         kept = Kept.machines
+        usage = Usage(Kept.shelf, File(app.cacheDir, "usage"))
+        Usage.shared = usage
+        beginUsage()
         hello = !prefs.getBoolean("seen.hello", false)
         arranged = Arranged.read(prefs.getString("arrangement", "") ?: "")
         Notify.start(app)
@@ -111,6 +157,7 @@ internal object AppModel {
         val r = Remote.of(address) ?: Remote(address)
         val p = linked(Project(machine(r.machine.address), r.path))
         projects[address] = p
+        usage.projectOpen(p.machine.provider)
         remember(address)
         p
     }
@@ -128,7 +175,10 @@ internal object AppModel {
     fun add(words: String, provider: Provider): String? {
         val r = Remote.of(typed(words.trim()).place) ?: return null
         val key = r.machine.address
-        if (kept.none { it.address == key }) keep(listOf(Kept.Machine(key, provider)) + kept)
+        if (kept.none { it.address == key }) {
+            keep(listOf(Kept.Machine(key, provider)) + kept)
+            usage.machineAdd(provider)
+        }
         if (r.path.isNotEmpty()) remember(r.address)
         linkEverywhere()
         return key
@@ -165,6 +215,7 @@ internal object AppModel {
     }
 
     fun forget(address: String) {
+        if (address != Demo.ADDRESS) kept.firstOrNull { it.address == address }?.let { usage.machineForget(it.provider) }
         Kept.forget(address)
         kept = Kept.machines
         for (key in projects.filterValues { it.machine.id == address }.keys.toList()) projects.remove(key)?.stop()
@@ -184,7 +235,9 @@ internal object AppModel {
 
     /** What a pairing kept is shown, and linked. */
     fun paired() {
+        val before = kept.map { it.address }
         kept = Kept.machines
+        for (m in kept) if (m.address !in before) usage.machineAdd(m.provider)
         linkEverywhere()
     }
 
@@ -209,9 +262,16 @@ internal object AppModel {
         for (p in everywhere.values.toList()) for (c in p.chats) if (c.unread && !c.archived && !c.busy) Notify.ring(app, c, p)
     }
 
+    /** Gone away: what usage waits is sent while Android still lets it. */
+    fun away() {
+        active = false
+        usage.back()
+    }
+
     /** Back in front: links that gave up for a while try again at once. */
     fun resume() {
         active = true
+        usage.front(dark, still)
         linkEverywhere()
         for (p in everywhere.values + projects.values) {
             if ((p.state as? LinkState.Failed)?.lasting == false) p.retry()
@@ -231,6 +291,7 @@ internal object AppModel {
             p.botNotes = p.botNotes + (it to (from.botNotes[id] ?: ""))
             from.chats = from.chats.filter { it.id != id }
         } else p.newID()
+        p.moved(new)
         val was = from.address + "#" + id
         Kept.setDraft("$address#$new", Kept.draft(was))
         Kept.setDraft(was, Kept.Draft())
@@ -241,7 +302,10 @@ internal object AppModel {
     /** Picks a model for chat [id] as the model list does: a started chat's own, else what it will be
      *  made with. */
     fun choose(pick: String, id: String, p: Project) {
-        if (p.chat(id)?.items?.isNotEmpty() == true) p.pick(id, pick) else picks[p.address + "#" + id] = pick
+        if (p.chat(id)?.items?.isNotEmpty() == true) p.pick(id, pick) else {
+            picks[p.address + "#" + id] = pick
+            p.picked(pick, id)
+        }
         Kept.use(pick)
     }
 

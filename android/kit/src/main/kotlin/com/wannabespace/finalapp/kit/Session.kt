@@ -217,6 +217,13 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     var refused: Map<String, String> by watched<Map<String, String>>(emptyMap())
         private set
 
+    /** Usage.kt: where events go, the new chats already said, the turns this phone's messages began, and
+     *  whether this link was said to have come whole. */
+    internal var usage: Usage? = Usage.shared
+    internal val begun = HashSet<String>()
+    internal val turns = HashMap<String, Turn>()
+    private var linkSaid = false
+
     /** Called when a turn ends live (not in a replay), for the notification. */
     var finished: ((Chat) -> Unit)? = null
 
@@ -232,7 +239,6 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     private var askedFind = ""
 
     internal var outbox: List<String> = emptyList()
-        private set
     private var unsure: List<Unsure> = emptyList()
 
     /** Messages sent on the link before this one, not yet echoed: the replay says which arrived. */
@@ -466,6 +472,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     internal fun rejoin() {
         carried = unsure
         unsure = emptyList()
+        replayed(null)
         // New bots are this device's alone: the server's replay does not bring them back (App.rejoin).
         chats = chats.filter { it.blank && it.isBot }
         replaying = true
@@ -487,6 +494,11 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         carried = emptyList()
         ask()
         flush()
+        caughtUp((unsure.map { it.chat } + outbox.filter { it.startsWith("send\t") }.map { fields(it, 3)[1] }).toSet())
+        if (path == "*" && !linkSaid) {
+            linkSaid = true
+            trackLink()
+        }
     }
 
     /** What this device needs of a server that sends "list" records (App.ask): the log of the chat on
@@ -502,6 +514,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     /** Chat [id] is on screen: it is looked at, and its log asked for when it is only a row. */
     fun show(id: String) {
         watching = id
+        opened(id)
         seen(id)
         ask()
         flush()
@@ -597,6 +610,10 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
             }
             stamp(now)
         }
+        if (!quiet) {
+            if (rec.startsWith("user\t") || rec.startsWith("queued\t")) heard(id)
+            ended(chats[i])
+        }
         if (was && !chats[i].busy && !quiet) finished?.invoke(chats[i])
     }
 
@@ -610,6 +627,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
             "open" -> {
                 chats = chats.toMutableList().also { it[i] = it[i].restart() }
                 opening = opening + id
+                replayed(id)
             }
             "earlier" -> change(i) { earlier = firstNumber(rest) }
             "list" -> {
@@ -667,6 +685,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                 outbox = outbox + (records("pick\t$id\t$place", listOf(pick)) + "\n")
             }
         }
+        sent(chats[i], images.size)
         outbox = outbox + (records("send\t$id\t$place", listOf(text) + images) + "\n")
         change(i) {
             if (!busy) waiting = true
@@ -681,6 +700,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         val i = index(id)
         if (i < 0 || !chats[i].busy || chats[i].stopping) return
         change(i) { stopping = true }
+        trackChat(Usage.Name.TurnStop, chats[i])
         say("stop\t$id")
     }
 
@@ -688,6 +708,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         val t = name.trim()
         val i = index(id)
         if (i < 0 || t.isEmpty() || t == chats[i].title) return
+        track(Usage.Name.ChatRename, Usage.Props(outcome = Usage.Outcome.Ok))
         // A bot's name is its "bot" record's.
         if (chats[i].isBot) {
             change(i) { bot = t }
@@ -705,6 +726,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         val i = index(id)
         if (i < 0) return
         change(i) { archived = away }
+        track(if (away) Usage.Name.ChatArchive else Usage.Name.ChatUnarchive, Usage.Props(bot = chats[i].isBot))
         say((if (away) "archive\t" else "unarchive\t") + id)
     }
 
@@ -713,11 +735,15 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         val i = index(id)
         if (i < 0 || chats[i].pick == pick) return
         change(i) { this.pick = pick }
+        trackChat(Usage.Name.ModelPick, chats[i])
         say(records("pick\t$id\t${chats[i].cwd}", listOf(pick)))
     }
 
     /** A fresh start for bot [id] ("fresh"): its server ends its agent session, keeping the rest. */
-    fun fresh(id: String) = say("fresh\t$id")
+    fun fresh(id: String) {
+        chat(id)?.let { trackChat(Usage.Name.BotFresh, it) }
+        say("fresh\t$id")
+    }
 
     /** The person looked at chat [id]: an end of a turn unseen there is seen, and the server told
      *  ("read"), so every window agrees. */

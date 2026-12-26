@@ -77,6 +77,7 @@ import com.wannabespace.finalapp.kit.SSHFailure
 import com.wannabespace.finalapp.kit.Script
 import com.wannabespace.finalapp.kit.SlashRow
 import com.wannabespace.finalapp.kit.agentMissing
+import com.wannabespace.finalapp.kit.answered
 import com.wannabespace.finalapp.kit.answersText
 import com.wannabespace.finalapp.kit.botWords
 import com.wannabespace.finalapp.kit.commandLabel
@@ -412,7 +413,7 @@ private fun PieceView(piece: Piece, chat: Chat, project: Project, says: Says) {
                 Kind.User -> UserBubble(i, project, says)
                 Kind.Assistant -> {
                     val a = chat.asking
-                    if (a != null && a.first == i.id) AskView(a.second) { project.send(chat.id, it) } else Reply(i, i.text, chat, says)
+                    if (a != null && a.first == i.id) AskView(a.second, project::answered) { project.send(chat.id, it) } else Reply(i, i.text, chat, says)
                 }
                 Kind.Thinking -> ThoughtLine(i)
                 Kind.Notice -> Text(i.text, Modifier.fillMaxWidth(), Ink.muted, textAlign = TextAlign.Center, style = Face.secondary)
@@ -603,13 +604,13 @@ private fun JobsCard(jobs: List<Job>, stop: (Job) -> Unit) {
  *  where its list was, a tap sending that answer. Several questions show one at a time and go as one
  *  message after the last. */
 @Composable
-private fun AskView(ask: Asking, send: (String) -> Unit) {
+private fun AskView(ask: Asking, picked: (index: Int, count: Int, question: Int) -> Unit, send: (String) -> Unit) {
     var step by remember { mutableIntStateOf(0) }
     var picks by remember { mutableStateOf(List(ask.several.size) { "" }) }
     val still = LocalStill.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (ask.body.isNotEmpty()) MarkdownView(remember(ask.body) { linkReply(ask.body) }, Modifier.padding(vertical = 2.dp))
-        if (ask.several.isEmpty()) Options(ask.choices, "", "Send this as your answer", send) else AnimatedContent(
+        if (ask.several.isEmpty()) Options(ask.choices, "", "Send this as your answer") { picked(ask.choices.indexOf(it), ask.choices.size, 0); send(it) } else AnimatedContent(
             step,
             transitionSpec = {
                 val way = if (targetState > initialState) 1 else -1
@@ -625,6 +626,7 @@ private fun AskView(ask: Asking, send: (String) -> Unit) {
                     Text("${at + 1} of ${ask.several.size}", color = Ink.muted, style = Face.micro.digits)
                 }
                 Options(q.choices, picks[at], if (last) "Send this as your answer" else "Pick this and show the next question") { said ->
+                    picked(q.choices.indexOf(said), q.choices.size, at)
                     picks = picks.mapIndexed { i, p -> if (i == at) said else p }
                     if (last) send(answersText(ask.several, picks)) else step = at + 1
                 }

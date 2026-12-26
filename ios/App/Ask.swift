@@ -10,6 +10,8 @@ import FinalKit
 /// question with its pick checked and the rest dimmed, no foot.
 struct AskCard: View {
     var ask: Asking
+    /// A choice taken: its place, of how many, and its question's.
+    var picked: (_ index: Int, _ count: Int, _ question: Int) -> Void
     /// What a pick sends: one choice's words, or the several questions' one message.
     var send: (String) -> Void
     /// The person's own words: the keyboard to the composer.
@@ -157,6 +159,8 @@ struct AskCard: View {
     /// A pick: one question's sends its words; one of several is kept and the next slides in, and
     /// the last sends them all as one message (`answersText`).
     private func take(_ words: String) {
+        let choices = ask.pages[at].choices
+        picked(choices.firstIndex(of: words) ?? 0, choices.count, at)
         if n == 1 { send(words); return }
         if picks.count != n { picks = Array(repeating: "", count: n) }
         picks[at] = words

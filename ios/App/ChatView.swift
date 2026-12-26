@@ -251,6 +251,7 @@ struct ChatView: View {
         Kept.setDraft(to, c.carried(Kept.draft(key)))
         Kept.setDraft(key, Kept.Draft())
         model.picks[to] = pick
+        project.picked(pick, for: new)
         model.places[to] = gone ? c.home : c.cwd
         model.path.removeLast()
         model.path.append(.chat(project.address, new))
@@ -567,7 +568,7 @@ struct PieceView: View {
             // One stack either way, so the card coming after the last block leaves the prose in place.
             VStack(alignment: .leading, spacing: 12) {
                 if !(card?.prose ?? i.text).isEmpty { reply(i, card?.prose, shown) }
-                if let card { AskCard(ask: card, send: { project.send(chat.id, text: $0) }, other: { say(.type) }).appear(shown.coming) }
+                if let card { AskCard(ask: card, picked: project.answered, send: { project.send(chat.id, text: $0) }, other: { say(.type) }).appear(shown.coming) }
             }
         case let .part(i, _, text, shown): reply(i, text, shown)
         case let .thought(i): ThoughtLine(item: i)

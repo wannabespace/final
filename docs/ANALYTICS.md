@@ -14,7 +14,7 @@ By the owner's decision, Final always sends its developer's PostHog project what
 
 ## How it goes
 
-The window records an event as it handles what was done (`usage_events.blood` maps each message to its events), keeps them in memory, and every 10 seconds adds them to `~/.final/usage/spool` (at most 2,000 lines; past that the oldest go and `events_drop` counts them). A child of its own (`final --usage-send`) posts up to 100 at a time to PostHog's batch endpoint (`POST <host>/batch/`, `{"api_key", "batch": [...]}`), each with its `uuid` (v7) and `timestamp`; an answer of 5xx, 404, 408 or 429 (after `Retry-After`) or no answer is tried again after 15 seconds, doubling to 30 minutes, with jitter; any other 4xx drops the batch. At quit what is left goes with a sender that outlives the window. Only the window on the person's Mac sends; a server on another machine has no network code, and what happens there is known by the lines the window already gets. Turns are counted as the window sees them end: one that runs while no window is open is not. The iPhone app sends nothing, and neither does the terminal client (`final tui`), which has no network code.
+The window records an event as it handles what was done (`usage_events.blood` maps each message to its events), keeps them in memory, and every 10 seconds adds them to `~/.final/usage/spool` (at most 2,000 lines; past that the oldest go and `events_drop` counts them). A child of its own (`final --usage-send`) posts up to 100 at a time to PostHog's batch endpoint (`POST <host>/batch/`, `{"api_key", "batch": [...]}`), each with its `uuid` (v7) and `timestamp`; an answer of 5xx, 404, 408 or 429 (after `Retry-After`) or no answer is tried again after 15 seconds, doubling to 30 minutes, with jitter; any other 4xx drops the batch. At quit what is left goes with a sender that outlives the window. Only the window on the person's Mac sends; a server on another machine has no network code, and what happens there is known by the lines the window already gets. Turns are counted as the window sees them end: one that runs while no window is open is not. The iPhone and Android apps send their own, once the person agrees (Phones, below); the terminal client (`final tui`) sends nothing: it has no network code.
 
 ## Every event carries
 
@@ -278,6 +278,100 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | event | when | properties |
 |---|---|---|
 | `cli_command` | A `final window` command reaches the window. | noun: enum, verb: enum, ok: bool |
+
+## Phones
+
+The iPhone and Android apps send a few of the events above to the same project, from the phone itself, with the same line: never a message, a reply, a title, a name, a path, a host, a user, an error's text, a search or anything typed. `ios/FinalKit/Sources/FinalKit/Usage.swift` and its twin `android/kit/…/Usage.kt` are the code, with tests on the same cases; each one's `Props` holds only numbers, booleans, values of enums and a `Token` only that file makes. The key and host are `posthog.blood`'s: `ios/gen.swift` and `android/gen.swift` write them into the generated `Tokens.swift` and `Tokens.kt`, so run both after changing either.
+
+**Consent**, unlike the Mac: Apple's App Review Guideline 5.1.1(ii) asks for it even for anonymous usage data. Nothing is recorded, queued or sent, and no id is made, before the person says Share. They are asked once, after the first launch's animation (Share how you use Final?, with Share and Don't Share alike; closing the sheet is Don't Share), and Share usage at the foot of Machines gives or takes it back at any time: off empties the queue and deletes the id, and on again makes a new one. With no key or host nothing is recorded and nobody is asked; only the Privacy Policy link is there.
+
+**Who**: a random UUID made at Share, as `distinct_id`. `$lib` is `final-ios` or `final-android`, which tells the phones from the Mac (`final`). Every event also carries `app_version`, `app_build`, `os_major`, `os_minor` (iOS's or Android's version), `language`, `$lib_version` and `$geoip_disable`, and `app_launch` sets the first five on the person (`$set`); there is no `arch`, `window` or `via`.
+
+**How it goes**: at most 500 events wait in a small file of the app's caches (past that the oldest go, uncounted), sent up to 100 at a time 10 seconds after one is recorded and as the app goes away, each with a `uuid` (v4). No answer, 404, 408, 429 and 5xx are tried again after 15 seconds, doubling to 30 minutes (or after `Retry-After`); any other 4xx drops the batch.
+
+**Silent**: the demo (`final://demo`), and debug builds and tests, which never use the key above: a debug build sends only to a listener on the phone's own loopback, given as launch arguments (`-usagekey phc_test -usagehost http://127.0.0.1:<port>`; on Android the extras `usagekey` and `usagehost`).
+
+The chat props are `agent`, `model`, `model_ran`, `level`, `place` (`ssh`, `tailscale`), `bot` and `kid`, as on the Mac.
+
+| event | when | properties |
+|---|---|---|
+| `app_launch` | The app is in front for the first time since it started, or the person just agreed to share. | first: bool (the first of this id), theme: enum, reduce_motion: bool, machines: u64 |
+| `app_activate` | The app comes back in front. | — |
+| `machine_add` | A machine is added, typed or by pairing. | place: enum, machines: u64 |
+| `machine_forget` | A machine is forgotten. | place: enum |
+| `machine_link` | A machine's link of its every chat comes whole, once a launch. | place: enum, machines: u64 |
+| `project_open` | A folder is opened, once a launch. | place: enum |
+| `chat_new` | A new chat comes on screen. | — |
+| `chat_open` | A chat comes on screen, also on coming back to it. | bot: bool, archived: bool, place: enum |
+| `chat_archive` | A chat is archived. | bot: bool |
+| `chat_unarchive` | A chat is unarchived. | bot: bool |
+| `chat_rename` | A chat or a bot is renamed (never the title). | outcome: enum (ok) |
+| `message_send` | A message is sent. | first: bool, queued: bool, images: u64, the chat props |
+| `turn_stop` | Stop is asked of a working chat. | the chat props |
+| `turn_end` | A turn a message of this phone began ends, counted once, by the link it was sent on; one that ended while the phone was away is counted as it links again, and lost if the app was closed. | outcome: enum, failure: enum, tokens: u64, cached_tokens: u64, cost_usd: f64, context_tokens: u64, context_window: u64, duration_ms: u64, tools: u64 (when the transcript was held throughout), asks: bool, the chat props |
+| `model_pick` | A chat's model or level is picked. | the chat props |
+| `answer_pick` | A choice a reply offers is taken; never its words. | index: u64 (from 0), count: u64, question: u64 (from 0) |
+| `bot_new` | A new bot comes on screen. | — |
+| `bot_create` | A new bot's first message is sent. | folders: u64, the chat props |
+| `bot_fresh` | Start Fresh on a bot. | the chat props |
+
+A turn sent from the phone while the Mac's window is open is counted by both, each under its own id and `$lib`: add up `turn_end` for one `$lib`, not both.
+
+### Switching the phones on
+
+The code ships switched off: with `KEY` empty the phones collect nothing, and what the stores are told says so. The release that sets `KEY` (then `swift ios/gen.swift` and `swift android/gen.swift`) changes these with it, and no earlier one does:
+
+1. **The privacy manifest**, `ios/App/PrivacyInfo.xcprivacy`: the empty `NSPrivacyCollectedDataTypes` becomes
+
+```xml
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array>
+		<dict>
+			<!-- Which features are used: an app launch, a chat opened, a message sent (never its words). -->
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeProductInteraction</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+			</array>
+		</dict>
+		<dict>
+			<!-- How much a turn used: tokens, cost, time, commands run, the model, how it ended. -->
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeOtherUsageData</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+			</array>
+		</dict>
+		<dict>
+			<!-- A random id of this install, made when the person agrees and deleted when they stop. -->
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeDeviceID</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+			</array>
+		</dict>
+	</array>
+```
+
+2. **The App Store privacy label** (App Store Connect, App Privacy): from Data Not Collected to three types, each with purpose Analytics, not used for tracking and not linked to the user: Usage Data, Product Interaction (which features are used); Usage Data, Other Usage Data (what a turn used); Identifiers, Device ID (the random id of the install). Not linked holds only while no event carries an account, a name or an address: switch on Discard client IP data in the PostHog project first, since every request shows it the phone's IP address.
+3. **Google Play's Data safety form**: collects data, yes; shares it, no (PostHog processes it for the developer); encrypted in transit, yes. App activity, App interactions and Other actions, and Device or other IDs: collected, optional, for Analytics.
+4. **The privacy page**, https://final.wannabespace.com/privacy: what is sent and never sent, that it is asked first and how to stop, the random id, and PostHog (EU) as the processor.
+5. **The review notes**, `ios/TestFlight.md` and the stores' own: "It collects no data and has no analytics or accounts" becomes "It has no accounts. Once, it asks whether to share anonymous usage (which features are used and how much each turn used, never what is written, names or paths); nothing is collected before Share, and Share usage at the foot of Machines stops it."
 
 ## Not events
 

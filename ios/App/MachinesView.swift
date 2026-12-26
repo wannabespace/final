@@ -49,6 +49,7 @@ struct MachinesView: View {
                         .font(Face.secondary).foregroundStyle(Ink.muted)
                         .padding(.horizontal, Space.column).padding(.top, 12)
                 }
+                privacy
             }
             .padding(.horizontal, Space.inset)
         }
@@ -65,6 +66,29 @@ struct MachinesView: View {
         .task { await model.measureAll() }
         .sheet(item: $adding) { p in AddMachine(provider: p) }
         .sheet(isPresented: $showKey) { DeviceKeySheet() }
+    }
+
+    /// The list's foot: whether usage is shared, where this build can send it, and the policy.
+    private var privacy: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionLabel(text: "Privacy").padding(.bottom, 6)
+            if Usage.shared.available {
+                Toggle("Share usage", isOn: Binding(get: { model.sharing == true }, set: { model.share($0) }))
+                    .font(Face.row).foregroundStyle(Ink.fg).tint(Ink.done)
+                    .frame(minHeight: 44)
+                    .accessibilityHint(ShareUsage.what)
+            }
+            Link(destination: URL(string: "https://final.wannabespace.com/privacy")!) {
+                HStack {
+                    Text("Privacy Policy").font(Face.row).foregroundStyle(Ink.fg)
+                    Spacer()
+                    Mark(symbol: "chevron.right")
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(RowStyle())
+        }
+        .padding(.horizontal, Space.column).padding(.top, 24).padding(.bottom, 16)
     }
 
     private var shown: [Kept.Machine] {
@@ -102,6 +126,32 @@ struct MachineRow: View {
         if n > 0 { parts.append(n == 1 ? "1 project" : "\(n) projects") }
         if case let .failed(why, _)? = machine?.state { parts.append(why) }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Asked once: whether to share how the person uses Final. Both answers look and weigh the same.
+struct ShareUsage: View {
+    static let what = "Final sends which features you use and how much each turn used, never what you write, names or paths."
+    @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Share how you use Final?").font(Face.sans(20, .semibold)).foregroundStyle(Ink.fg)
+                .accessibilityAddTraits(.isHeader)
+            Text(Self.what).font(Face.line).foregroundStyle(Ink.muted)
+            Spacer(minLength: 0)
+            HStack(spacing: 8) {
+                Button { model.share(false) } label: { Text("Don't Share").frame(maxWidth: .infinity) }
+                Button { model.share(true) } label: { Text("Share").frame(maxWidth: .infinity) }
+            }
+            .buttonStyle(.final(.outline))
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(Space.column).padding(.top, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Ink.body)
+        .presentationDetents(size.isAccessibilitySize ? [.large] : [.height(210), .medium])
     }
 }
 

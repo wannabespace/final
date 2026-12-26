@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         enableEdgeToEdge()
+        AppModel.beginUsage(intent)
         if (state == null) take(intent)
         setContent { FinalTheme { Root() } }
     }
@@ -41,7 +42,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        AppModel.active = false
+        AppModel.away()
     }
 
     /** A notification's tap goes to its chat, a final:// link to what it names. */
@@ -81,4 +82,5 @@ private fun Root() {
         if (AppModel.hello) Hello(AppModel::seenHello)
     }
     AppModel.pairing?.let { PairSheet(it) { AppModel.pairing = null } }
+    if (AppModel.asksToShare) ShareUsage()
 }

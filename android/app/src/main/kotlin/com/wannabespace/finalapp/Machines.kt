@@ -1,5 +1,7 @@
 package com.wannabespace.finalapp
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,14 +10,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,7 +34,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -74,10 +85,45 @@ internal fun MachinesScreen() {
                     Modifier.padding(horizontal = Space.inset, vertical = 12.dp), Ink.muted, style = Face.secondary,
                 )
             }
+            item { Privacy() }
         }
     }
     adding?.let { AddMachine(it) { adding = null } }
     if (key) KeySheet { key = false }
+}
+
+/** The list's foot: whether usage is shared, where this build can send it, and the policy. */
+@Composable
+private fun Privacy() {
+    val context = LocalContext.current
+    SectionLabel("Privacy", Modifier.padding(horizontal = Space.inset).padding(top = 16.dp))
+    if (AppModel.canShare) Row(
+        Modifier.fillMaxWidth().toggleable(AppModel.sharing == true, role = Role.Switch, onValueChange = AppModel::share).heightIn(min = Space.row).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Share usage", Modifier.weight(1f), Ink.fg, style = Face.row)
+        Switch(AppModel.sharing == true, null)
+    }
+    ListRow("Privacy Policy", Modifier.tap(label = "Open in the browser") {
+        // A phone with no browser has nowhere to show it.
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://final.wannabespace.com/privacy"))) }
+    }) { Mark("chevron.right") }
+}
+
+/** Asked once: whether to share how the person uses Final. Both answers look and weigh the same; closed
+ *  without one, it is no. */
+@Composable
+internal fun ShareUsage() {
+    ModalBottomSheet({ AppModel.share(false) }, shape = RectangleShape, containerColor = Ink.body, dragHandle = null) {
+        Column(Modifier.fillMaxWidth().padding(Space.column), Arrangement.spacedBy(14.dp)) {
+            Text("Share how you use Final?", Modifier.semantics { heading() }, Ink.fg, style = Face.text(20, FontWeight.SemiBold))
+            Text("Final sends which features you use and how much each turn used, never what you write, names or paths.", color = Ink.muted, style = Face.line)
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f), propagateMinConstraints = true) { FinalButton("Don't Share") { AppModel.share(false) } }
+                Box(Modifier.weight(1f), propagateMinConstraints = true) { FinalButton("Share") { AppModel.share(true) } }
+            }
+        }
+    }
 }
 
 /** How many chats work or ended unseen, and the mark of it. */

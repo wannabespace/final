@@ -201,6 +201,8 @@ enum Debug {
                 }
                 // `catchup`: what a background check does, now. `notetap <project> <chat>`: a tap
                 // on a chat's banner, wherever the app is.
+                // `share yes|no`: the consent sheet's answer, or the toggle's.
+                if l.hasPrefix("share ") { model.share(l == "share yes") }
                 if l == "catchup" { Task { await model.catchUp() } }
                 if l.hasPrefix("notetap ") {
                     let w = l.split(separator: " ").map(String.init)

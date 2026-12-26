@@ -197,6 +197,12 @@ public final class Project: Identifiable {
     @ObservationIgnored var kick: CheckedContinuation<Void, Never>?
     @ObservationIgnored let seed: String
     @ObservationIgnored var made = 0
+    /// Usage.swift: where events go, the new chats already said, the turns this phone's messages
+    /// began, and whether this link was said to have come whole.
+    @ObservationIgnored var usage = Usage.shared
+    @ObservationIgnored var begun: Set<String> = []
+    @ObservationIgnored var turns: [String: Turn] = [:]
+    @ObservationIgnored private var linkSaid = false
 
     public nonisolated var id: String { "\(machine.id)\(path)" }
 
@@ -419,6 +425,7 @@ public final class Project: Identifiable {
     func rejoin() {
         carried = unsure
         unsure = []
+        for id in turns.keys { turns[id]?.after = nil }
         // New bots are this device's alone: the server's replay does not bring them back (`App.rejoin`).
         chats = chats.filter { $0.blank && $0.isBot }
         replaying = true
@@ -442,6 +449,11 @@ public final class Project: Identifiable {
         outbox = again + outbox
         ask()
         flush()
+        caughtUp()
+        if path == "*", !linkSaid, tracks {
+            linkSaid = true
+            track(.machineLink, Usage.Props(place: Usage.place(machine.provider), machines: Kept.machines.count))
+        }
     }
 
     /// What this device needs of a server that sends `list` records (`App.ask`): the log of the
@@ -455,6 +467,7 @@ public final class Project: Identifiable {
     /// Chat `id` is on screen: it is looked at, and its log asked for when it is only a row.
     public func show(_ id: String) {
         watching = id
+        opened(id)
         seen(id)
         ask()
         flush()
@@ -547,6 +560,10 @@ public final class Project: Identifiable {
                 chats[i].active = now
             }
             chats[i].stamp(now)
+            if !quiet {
+                if f[1].hasPrefix("user\t") || f[1].hasPrefix("queued\t") { turns[f[0]]?.heard = true }
+                ended(chats[i])
+            }
             if was && !chats[i].busy && !quiet { finished?(chats[i]) }
             return
         }
@@ -567,6 +584,7 @@ public final class Project: Identifiable {
         case "open":
             chats[i] = chats[i].restart()
             opening.insert(id)
+            turns[id]?.after = nil
         case "earlier":
             chats[i].earlier = firstNumber(rest)
         case "list" where opening.contains(id):
@@ -625,6 +643,7 @@ public final class Project: Identifiable {
                 outbox.append(records("pick\t\(id)\t\(place)", [pick]) + "\n")
             }
         }
+        if let c = chat(id) { sent(c, images: images.count) }
         outbox.append(records("send\t\(id)\t\(place)", [text] + images) + "\n")
         if let i = chats.firstIndex(where: { $0.id == id }) {
             if !chats[i].busy { chats[i].waiting = true }
@@ -637,12 +656,14 @@ public final class Project: Identifiable {
     public func interrupt(_ id: String) {
         guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].busy, !chats[i].stopping else { return }
         chats[i].stopping = true
+        track(.turnStop, props(chats[i]))
         say("stop\t\(id)")
     }
 
     public func rename(_ id: String, _ name: String) {
         let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, let i = chats.firstIndex(where: { $0.id == id }), t != chats[i].title else { return }
+        track(.chatRename, Usage.Props(outcome: .ok))
         // A bot's name is its `bot` record's.
         if chats[i].isBot {
             chats[i].bot = t
@@ -659,6 +680,7 @@ public final class Project: Identifiable {
     private func putAway(_ id: String, _ away: Bool) {
         guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
         chats[i].archived = away
+        track(away ? .chatArchive : .chatUnarchive, Usage.Props(bot: chats[i].isBot))
         say((away ? "archive\t" : "unarchive\t") + id)
     }
 
@@ -666,11 +688,13 @@ public final class Project: Identifiable {
     public func pick(_ id: String, _ pick: String) {
         guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].pick != pick else { return }
         chats[i].pick = pick
+        track(.modelPick, props(chats[i]))
         say(records("pick\t\(id)\t\(chats[i].cwd)", [pick]))
     }
 
     /// A fresh start for bot `id` (`fresh`): its server ends its agent session, keeping the rest.
     public func fresh(_ id: String) {
+        if let c = chat(id) { track(.botFresh, props(c)) }
         say("fresh\t\(id)")
     }
 
