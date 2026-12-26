@@ -21,6 +21,7 @@ pub fn App.pick_model(mut s: App, model: str) {
 priv fn App.set_pick(mut s: App, model: str) {
     let c = s.current
     s.last_pick = model.clone()
+    if !s.chose.contains(s.chats[c].id) { s.chose.push(s.chats[c].id.clone()) }
     if !model.is_empty() {
         let recent: Vec<str> = [model.clone()]
         for p in s.recent { if p != model && recent.len() < RECENT_MODELS { recent.push(p.clone()) } }
@@ -68,11 +69,65 @@ pub fn App.chat_agent(s: App, c: u64) -> Option<Agent> {
 
 /// How agent `a`'s model list stands on the chat in view's machine, as its server said (being
 /// asked until it has).
-pub fn App.agent_state(s: App, a: Agent) -> AgentState {
-    let m = machine_of(s.chats[s.current].cwd)
+pub fn App.agent_state(s: App, a: Agent) -> AgentState { s.state_on(a, machine_of(s.chats[s.current].cwd)) }
+
+/// How agent `a`'s model list stands on machine `m` ("" this Mac), as its server said.
+pub fn App.state_on(s: App, a: Agent, m: str) -> AgentState {
     let said = if m == machine_of(s.cwd) { s.agent_states.clone() } else if s.tie(m) is .Some(t) { t.agent_states.clone() } else { [] }
     for i in 0..std.num.min(said.len(), AGENTS.len()) { if AGENTS[i] == a { return said[i] } }
     AgentState.Asking
+}
+
+/// Whether agent `a` is known not to run on machine `m`: not installed or signed out there as its
+/// server says, or its latest chat there failed on its sign-in (Claude Code lists its models
+/// signed out too).
+pub fn App.cannot_run(s: App, a: Agent, m: str) -> bool {
+    let st = s.state_on(a, m)
+    if st == AgentState.Missing || st == AgentState.SignedOut { return true }
+    let latest = s.latest_on(m, .Some(a)) ?? return false
+    let items = s.chats[latest].items
+    !items.is_empty() && items[items.len() - 1].kind == Kind.Error && signed_out(items[items.len() - 1].detail)
+}
+
+/// The chat last active on machine `m` that has started, of agent `a` when one is given.
+pub fn App.latest_on(s: App, m: str, a: Option<Agent>) -> Option<u64> {
+    let out: Option<u64> = .None
+    for i in 0..s.chats.len() {
+        let c = s.chats[i]
+        if c.unstarted() || machine_of(c.cwd) != m { continue }
+        if a is .Some(b) { if c.agent() != b { continue } }
+        let newer = if out is .Some(k) { c.active > s.chats[k].active } else { true }
+        if newer { out = .Some(i) }
+    }
+    out
+}
+
+/// The model a new chat or bot on machine `m` starts with: the one its chat last active there ran
+/// on, else the one picked last, while its agent is not known not to run there; else the first
+/// model of the first agent listed there that can; else the one picked last.
+pub fn App.default_pick(s: App, m: str) -> str {
+    let tries: Vec<str> = []
+    if s.latest_on(m, .None) is .Some(i) { tries.push(s.chats[i].pick.clone()) }
+    tries.push(s.last_pick.clone())
+    for p in tries { if !s.cannot_run(agent_of(p), m) { return p.clone() } }
+    let list = s.catalog_on(m)
+    for a in AGENTS {
+        if s.state_on(a, m) != AgentState.Listed || s.cannot_run(a, m) { continue }
+        if list.find(|x| agent_of(x.series) == a && !x.older) is .Some(x) { return x.series.clone() }
+    }
+    s.last_pick.clone()
+}
+
+/// A chat not started whose model's agent turns out not to run where it is (the facts came in,
+/// or a sign-in failed there) starts on that machine's default instead, unless the person picked it.
+pub fn App.fit_picks(mut s: App) {
+    for i in 0..s.chats.len() {
+        let c = s.chats[i]
+        if !c.blank() || s.chose.contains(c.id) { continue }
+        let m = machine_of(c.cwd)
+        if !s.cannot_run(agent_of(c.pick), m) { continue }
+        s.chats[i].pick = s.default_pick(m)
+    }
 }
 
 /// A row of the model list: a group's label, a model to pick, the row that shows a group's older
@@ -180,6 +235,11 @@ pub fn App.model_rows(s: App) -> Vec<ModelRow> {
         let far = if only is .Some(b) { a != b } else { false }
         let live = !(far && bot && s.chats[c].busy)
         rows.push(ModelRow { kind: .Head, name: a.title(), symbol: agent_symbol(a) })
+        // One that lists its models signed out (Claude Code) says so once a turn there failed on it.
+        if s.cannot_run(a, machine_of(s.chats[c].cwd)) {
+            rows.push(ModelRow { kind: .Note, name: "Signed out on ${if remote_of(s.chats[c].cwd) is .Some(r) { r.name() } else { "this Mac" }}", agent: a })
+            rows.push(ModelRow { kind: .SignIn, name: "Sign In in Terminal", symbol: "terminal", agent: a })
+        }
         let open = s.older == a.title()
         let held = false
         for m in mine {
@@ -414,6 +474,13 @@ pub fn App.continue_on(mut s: App, pick: str) {
     let text = s.chats[old].draft.text.clone()
     let pastes = s.chats[old].pastes.clone()
     let images = s.chats[old].images.clone()
+    // A message whose turn failed (its agent signed out or missing there) goes on with the person,
+    // when nothing else is written: nothing was done with it.
+    let sent = s.chats[old].items.filter(|it| it.kind == Kind.User)
+    if text.trim().is_empty() && images.is_empty() && pastes.is_empty() && s.chats[old].end_mark() == "error" && !sent.is_empty() {
+        text = sent[sent.len() - 1].text.clone()
+        images = sent[sent.len() - 1].images.clone()
+    }
     s.chats[old].draft.set("")
     s.chats[old].pastes = []
     s.chats[old].images = []

@@ -197,10 +197,10 @@ test "an @ at the start of a word opens the file list, narrowed by what follows"
     a.chats[0].draft.set("look at @rea")
     a.take_mention("README.md")
     assert a.chats[0].draft.text == "look at README.md "
-    // Not on another machine.
+    // On another machine too: its files are listed over its connection.
     a.chats[0].cwd = "ssh://box/r/proj"
     a.chats[0].draft.set("@")
-    assert a.mention() is .None
+    assert a.mention() is .Some(_)
 }
 
 test "drafts are kept by chat, written and read back, and another window's are left alone" {
@@ -1136,6 +1136,98 @@ test "the window opens on the bot that needs the person longest, else the last a
     e.current = 0
     e.arrive(9)
     assert e.current == 0
+}
+
+test "arrival waits for a tied machine's rows before it draws a new bot, and one drawn and left untouched is no bot" {
+    let a = App.new("/p1", "s")
+    a.hosts = ["ssh://mini"]
+    a.linked = ["ssh://mini"]
+    a.arrive(9)
+    assert a.chats[a.current].bot.is_empty() && a.arriving != 0
+    // Its bot comes in, waiting on the person: once every row is in, the window arrives on it.
+    let b = Chat.new("b1", "ssh://mini/srv")
+    b.bot = "Maple"
+    b.items.push(Item { kind: .User, text: "go" })
+    b.unread = true
+    a.chats.insert(0, b) ?? ()
+    a.current = a.chats.len() - 1
+    a.linked = []
+    assert a.all_in()
+    a.arrive(a.arriving)
+    assert a.chats[a.current].bot == "Maple"
+    // A new bot drawn on arrival, left for a chat untouched, is a plain new chat again.
+    let c = App.new("/p1", "s")
+    c.arrive(9)
+    let drawn = c.current
+    assert !c.chats[drawn].bot.is_empty() && c.arrived == c.chats[drawn].id
+    let chat = Chat.new("c1", "/p1")
+    chat.items.push(Item { kind: .User, text: "hi" })
+    c.chats.insert(0, chat) ?? ()
+    c.current = 0
+    c.unarrive()
+    assert c.chats[drawn + 1].bot.is_empty() && c.arrived.is_empty()
+    // One the person named is theirs: it stays.
+    let d = App.new("/p1", "s")
+    d.arrive(9)
+    let mine = d.current
+    d.chats[mine].bot = "Quill the reviewer"
+    d.chats.insert(0, Chat.new("c2", "/p1")) ?? ()
+    d.chats[0].items.push(Item { kind: .User, text: "hi" })
+    d.current = 0
+    d.unarrive()
+    assert d.chats[mine + 1].bot == "Quill the reviewer"
+}
+
+test "a new chat starts on what its machine can run: its last chat's model there, else one of an agent listed there" {
+    let a = App.new("/p1", "s")
+    a.last_pick = "opus"
+    // Facts not in yet: the one picked last.
+    assert a.default_pick("ssh://box") == "opus"
+    // That machine said Claude Code is not there and Codex listed its models.
+    let t = Tie { machine: "ssh://box", agent_states: [AgentState.Missing, AgentState.Listed, AgentState.Missing, AgentState.Missing], models: [Model { series: "codex:gpt-6", name: "GPT-6", about: "" }] }
+    a.ties.push(t)
+    assert agent_of("codex:gpt-6") == Agent.Codex && a.cannot_run(Agent.Claude, "ssh://box")
+    assert a.default_pick("ssh://box") == "codex:gpt-6"
+    // A new chat placed there takes it; this Mac's keeps the one picked last.
+    a.place_new("ssh://box/srv")
+    assert a.chats[a.current].pick == "codex:gpt-6"
+    // Claude Code lists its models signed out: its last chat there failing on its sign-in says it.
+    let b = App.new("/p1", "s")
+    let f = Chat.new("f1", "/p1")
+    f.items.push(Item { kind: .User, text: "build it" })
+    f.items.push(Item { kind: .Error, text: "Failed", detail: "Failed to authenticate. API Error: 401" })
+    f.active = 5
+    b.chats.insert(0, f) ?? ()
+    assert b.cannot_run(Agent.Claude, "")
+    // A new chat not picked by the person moves off it; one the person picked stays.
+    b.fit_picks()
+    b.chose.push(b.chats[b.current].id.clone())
+    b.chats[b.current].pick = "haiku"
+    b.fit_picks()
+    assert b.chats[b.current].pick == "haiku"
+}
+
+test "going on with another agent after a message failed on its agent carries that message as the draft" {
+    let a = App.new("/p1", "s")
+    let c = a.current
+    a.chats[c].items.push(Item { kind: .User, text: "Build a todo app", images: ["/i/a.png"] })
+    a.chats[c].items.push(Item { kind: .Error, text: "Failed", detail: "Failed to authenticate" })
+    a.continue_on("codex:gpt-6")
+    let n = a.current
+    assert n != c && a.chats[n].draft.text == "Build a todo app" && a.chats[n].images == ["/i/a.png"] && a.chats[n].pick == "codex:gpt-6"
+    // A draft written there goes instead.
+    let b = App.new("/p1", "s")
+    b.chats[b.current].items.push(Item { kind: .User, text: "old" })
+    b.chats[b.current].items.push(Item { kind: .Error, text: "Failed" })
+    b.chats[b.current].draft.set("new words")
+    b.continue_on("codex:gpt-6")
+    assert b.chats[b.current].draft.text == "new words"
+}
+
+test "a file for another machine goes as its copy's path there, the message naming it carries it" {
+    assert plain_name("spec v2 (final).pdf") == "spec-v2--final-.pdf"
+    assert carried("Read ~/.final/images/s-3-spec.pdf and ~/.final/images/s-4-a.txt\nthen ~/.final/images/s-3-spec.pdf") == ["s-3-spec.pdf", "s-4-a.txt"]
+    assert carried("nothing here, ~/.final/images/") == []
 }
 
 test "a bot's agents ending unseen count for nothing in the Dock and ⌘J passes them: their bot heard" {

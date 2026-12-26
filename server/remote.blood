@@ -418,11 +418,19 @@ pub fn install_script(b: Build, size: u64) -> str {
 /// The line the folder list starts after, past anything the machine's login prints.
 const FOLDER_MARK: str = "final-folder"
 
+/// What the folder list says instead when its folder is not there (`missing`, `file` or `denied`
+/// after it), or when `make` could not make it (mkdir's own words after it).
+const NO_FOLDER: str = "final-nofolder "
+const UNMADE: str = "final-unmade "
+
 /// The script that lists the folders in `r` (the home folder when it has no path), a repository's
-/// with a tab and `git` after it.
-pub fn folders_script(r: Remote) -> str {
-    let to = if r.path.is_empty() { "cd" } else { "cd ${quoted(r.path)}" }
-    "$to || exit 1\nprintf '$FOLDER_MARK\\n%s\\n' \"$$PWD\"\nls -1pL 2>/dev/null | grep '/$$' | while IFS= read -r d; do if [ -e \"$$d.git\" ]; then printf '%s\\tgit\\n' \"$$d\"; else printf '%s\\n' \"$$d\"; fi; done\nexit 0\n"
+/// with a tab and `git` after it; with `make`, it makes `r`'s folder first (never over anything
+/// there: plain `mkdir`, no `-p`). A folder that is not there says why in one word.
+pub fn folders_script(r: Remote, make: bool) -> str {
+    let p = quoted(r.path)
+    let made = if make { "m=$$(mkdir -- $p 2>&1) || { printf '$UNMADE%s\\n' \"$$m\"; exit 0; }\n" } else { "" }
+    let to = if r.path.is_empty() { "cd || exit 1" } else { "cd $p 2>/dev/null || { if [ -d $p ]; then w=denied; elif [ -e $p ]; then w=file; else w=missing; fi; echo \"$NO_FOLDER$$w\"; exit 0; }" }
+    "$made$to\nprintf '$FOLDER_MARK\\n%s\\n' \"$$PWD\"\nls -1pL 2>/dev/null | grep '/$$' | while IFS= read -r d; do if [ -e \"$$d.git\" ]; then printf '%s\\tgit\\n' \"$$d\"; else printf '%s\\n' \"$$d\"; fi; done\nexit 0\n"
 }
 
 /// A row of the machine list: a machine, or a folder on one. A machine's `about` says what its
@@ -466,6 +474,31 @@ pub struct Machines {
     probing: bool = false,
     /// The provider whose level was left for the first one, where its highlight lands.
     from: str = "",
+    /// The level was asked to make its folder first ("Create <name> here"), and the folder it
+    /// made, to be picked once it is listed.
+    make: bool = false,
+    made: str = "",
+    /// Its trouble is the folder's, not the connection's, so Terminal would not help: `missing`
+    /// (not there, which it offers to make), `file`, `denied` or `unmade`; "" for none.
+    nofolder: str = "",
+}
+
+/// What the folder list says of a folder that is not there or could not be made (`line`, the
+/// script's): a plain sentence, with mkdir's own reason for one it could not make.
+pub fn folder_trouble(line: str, r: Remote) -> str {
+    let at = r.path.clone()
+    if line.starts_with(UNMADE) {
+        let said = line[UNMADE.len()..line.len()].trim()
+        let k = said.rfind(": ") ?? 0
+        let why = if said.contains(": ") { said[k + 2..said.len()].trim() } else { said }
+        let s = at.rfind("/") ?? 0
+        let name = if at.contains("/") { at[s + 1..at.len()].clone() } else { at.clone() }
+        return "Could not create $name on ${r.name()}${if why.is_empty() { "." } else { ": $why." }}"
+    }
+    let w = line[NO_FOLDER.len()..line.len()].trim()
+    if w == "file" { return "$at on ${r.name()} is a file, not a folder." }
+    if w == "denied" { return "${r.name()} does not let you open $at." }
+    "There is no folder $at on ${r.name()}."
 }
 
 /// Takes in what the machine printed for `folders_script`: where the folder is and those in it.
@@ -474,7 +507,16 @@ pub fn Machines.take_folders(mut m: Machines, out: str) {
     let r = remote_of(m.at) ?? return
     let lines = out.lines()
     let from: u64 = 0
-    for i in 0..lines.len() { if lines[i].trim() == FOLDER_MARK { from = i + 1 } }
+    for i in 0..lines.len() {
+        let l = lines[i].trim()
+        if l == FOLDER_MARK { from = i + 1 }
+        // The folder itself is the trouble, not the connection: said in plain words.
+        if l.starts_with(NO_FOLDER) || l.starts_with(UNMADE) {
+            m.nofolder = if l.starts_with(UNMADE) { "unmade" } else { l[NO_FOLDER.len()..l.len()].trim() }
+            m.trouble = folder_trouble(l, r)
+            return
+        }
+    }
     if from == 0 || from >= lines.len() {
         m.trouble = trouble(out, r.name())
         return

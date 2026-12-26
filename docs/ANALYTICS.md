@@ -131,6 +131,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `paste_peek` | A pasted text is shown or hidden. | open: bool |
 | `attach_open` | The + (attach files) panel opens. | — |
 | `attachment_remove` | An attachment is removed. | — |
+| `attach_refused` | A file attached to a chat on another machine is not put in the draft: too large to send there, or it did not read or copy. | place: enum |
 | `image_open` | An image is opened. | — |
 | `viewer_action` | The image viewer is zoomed, fitted, shown at actual size, stepped to the next or previous picture, or closed (its pointer's pans and wheel aside). | viewer_act: enum |
 | `picture_action` | A picture of a reply, or the viewer's, is attached to the draft, copied, shown in Finder, fetched again, its path copied, or opened in its app. | picture_act: enum |
@@ -249,6 +250,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 |---|---|---|
 | `machines_open` | Add Machine… (the providers). | — |
 | `machine_folders_open` | A machine's folders are listed. | place: enum |
+| `folder_make` | A folder is made on a machine from its folder list (Create <name> here), to be picked. | place: enum |
 | `provider_open` | A provider's machines are listed. | place: enum |
 | `machines_back` | Back in the machine list. | — |
 | `machines_close` | The machine list is closed. | — |
