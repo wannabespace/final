@@ -583,7 +583,7 @@ private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean) {
         agent.install.isEmpty() -> "Install it on $m and sign in there, then Retry."
         else -> "Run this in a terminal on $m to install it, sign in, then Retry."
     }
-    AlertCard(failureTitle(item, agent, m), detail, if (out || missing) "" else item.detail) {
+    AlertCard(failureTitle(item, agent, m, project.keys[agent.command] ?: ""), detail, if (out || missing) "" else item.detail) {
         if (run.isNotEmpty()) {
             SelectionContainer { Text(run, color = Ink.fg, style = Face.command) }
             CopyButton(run, if (out) "Copy the Sign-In Command" else "Copy the Install Line")

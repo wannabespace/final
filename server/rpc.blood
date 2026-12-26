@@ -87,7 +87,7 @@ pub fn codex_catalog_path(home: str) -> str { "${rpc_dir(home, Agent.Codex)}/mod
 /// shell and switch off, for this launch only, what the agent can switch off. Nothing of the
 /// agent's own config is read or written: what has to be a file lives in Final's folder
 /// (`rpc_files`, `codex_catalog_path`), written before the launch.
-pub fn rpc_args(a: Agent, home: str, chat: str) -> Vec<str> {
+pub fn rpc_args(a: Agent, home: str, chat: str, keyed: bool = false) -> Vec<str> {
     let out: Vec<str> = []
     if a == Agent.Codex {
         out.push("codex")
@@ -115,6 +115,12 @@ pub fn rpc_args(a: Agent, home: str, chat: str) -> Vec<str> {
         ] {
             out.push("-c")
             out.push(c.clone())
+        }
+        // Started with an API key, its sign-in is held in memory for this launch only: the key
+        // comes over stdin (`login_request`) and no auth.json is written or read.
+        if keyed {
+            out.push("-c")
+            out.push("cli_auth_credentials_store=\"ephemeral\"")
         }
         out.push("-c")
         out.push("model_catalog_json=${js(codex_catalog_path(home))}")
@@ -362,7 +368,9 @@ priv const AGY_LEVELS: [str; 4] = ["low", "medium", "high", "xhigh"]
 
 /// What reading or sending one line gives: lines for the agent's stdin, and Claude Code
 /// stream-json lines for the chat (`parse`).
-pub struct Out { requests: Vec<str> = [], lines: Vec<str> = [] }
+/// `login`: the sign-in with the key is due now (`codex_login`, written by whoever holds the pipe,
+/// so the key never sits in a peer).
+pub struct Out { requests: Vec<str> = [], lines: Vec<str> = [], login: bool = false }
 
 /// One running agent's side of the conversation. For Claude Code it passes lines through.
 pub struct Peer {
@@ -381,6 +389,11 @@ pub struct Peer {
     forking: bool = false,
     /// The model, without the agent's prefix; "" is the agent's default.
     model: str = "",
+    /// Started with an API key (Codex: its sign-in comes before the session, `account/login/start`).
+    keyed: bool = false,
+    /// The sign-in with the key not answered yet, and the config read that waits for it.
+    signing: bool = false,
+    configured: bool = false,
     inited: bool = false,
     starting: bool = false,
     ready: bool = false,
@@ -421,14 +434,15 @@ pub struct Peer {
 priv const INIT_ID: u64 = 1
 priv const CONFIG_ID: u64 = 2
 priv const OPEN_ID: u64 = 3
+priv const LOGIN_ID: u64 = 4
 
 /// A peer for a chat in `cwd` on `pick`'s agent, which resumes `session` when there is one.
-pub fn peer(home: str, cwd: str, chat: str, session: str, pick: str, bot: str = "", forks: str = "") -> Peer {
+pub fn peer(home: str, cwd: str, chat: str, session: str, pick: str, bot: str = "", forks: str = "", keyed: bool = false) -> Peer {
     let a = agent_of(pick)
     // A session fork not started yet opens on its origin's session, forked.
     let fork = session.is_empty() && !forks.is_empty() && a != Agent.Claude && a.forks()
     let from = if fork { forks.clone() } else { session.clone() }
-    Peer { agent: a, cwd: cwd.clone(), prompt: if a == Agent.Codex { prompt(cwd, home, a.tool(), bot, chat) } else { "" }, profile: rpc_profile(chat), session: from.clone(), resuming: !from.is_empty(), forking: fork, model: model_of(pick) }
+    Peer { agent: a, cwd: cwd.clone(), prompt: if a == Agent.Codex { prompt(cwd, home, a.tool(), bot, chat) } else { "" }, profile: rpc_profile(chat), session: from.clone(), resuming: !from.is_empty(), forking: fork, model: model_of(pick), keyed: keyed && a == Agent.Codex }
 }
 
 /// What to write once the agent has started.
@@ -510,6 +524,12 @@ priv fn Peer.take_in(mut p: Peer, mut out: Out, line: str, now: u64) fails { std
             out.requests.push(notice("initialized", "{}"))
             out.requests.push(request(CONFIG_ID, "config/read", "{\"cwd\":${js(p.cwd)}}"))
             p.starting = true
+            // Keyed, it signs in with the key first (held in memory only: `rpc_args`), and the
+            // session opens once that is answered.
+            if p.keyed {
+                out.login = true
+                p.signing = true
+            }
         } else {
             p.open_session(mut out)
         }
@@ -521,7 +541,10 @@ priv fn Peer.take_in(mut p: Peer, mut out: Out, line: str, now: u64) fails { std
                 }
             }
         }
-        p.open_session(mut out)
+        p.configured = true
+        if !p.signing { p.open_session(mut out) }
+    } else if n == LOGIN_ID {
+        if failed is .Some(e) { p.refused(mut out, error_text(e)?) }
     } else if n == OPEN_ID {
         p.opened(mut out, c, now)?
     } else if n == p.asked && p.busy {
@@ -844,7 +867,11 @@ priv fn command_output(text: str) -> str {
 
 /// One Codex notification.
 priv fn Peer.codex_note(mut p: Peer, mut out: Out, method: str, params: std.json.Cursor, now: u64) fails { std.json.Bad } {
-    if method == "item/agentMessage/delta" {
+    if method == "account/login/completed" && p.signing {
+        if !params.bool_or("success", false)? { return p.refused(mut out, params.str_or("error", "Codex did not take the API key.")?) }
+        p.signing = false
+        if p.configured { p.open_session(mut out) }
+    } else if method == "item/agentMessage/delta" {
         p.stream(mut out, "text", params.str_or("delta", "")?)
     } else if method == "item/reasoning/summaryTextDelta" {
         p.stream(mut out, "thinking", params.str_or("delta", "")?)
@@ -994,6 +1021,18 @@ priv fn error_text(e: std.json.Cursor) -> str fails { std.json.Bad } {
     }
     e.str_or("message", "The CLI refused the request.")?
 }
+
+/// The sign-in with the key failed: the turn waiting on it ends with its words, and the next
+/// message starts the agent again.
+priv fn Peer.refused(mut p: Peer, mut out: Out, why: str) {
+    p.signing = false
+    p.starting = false
+    p.held.clear()
+    out.lines.push(done_line("", 0, 0, 0, 0, 0, true, why, false))
+}
+
+/// Codex's sign-in with an API key (`codex_login`).
+pub fn login_request(key: str) -> str { request(LOGIN_ID, "account/login/start", "{\"type\":\"apiKey\",\"apiKey\":${js(key)}}") }
 
 priv fn init_request(a: Agent) -> str {
     if a == Agent.Codex { return request(INIT_ID, "initialize", "{\"clientInfo\":{\"name\":\"final\",\"version\":\"0.1\"},\"capabilities\":{\"experimentalApi\":true}}") }

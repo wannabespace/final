@@ -46,6 +46,7 @@ struct ModelPicker: View {
                 if !ms.isEmpty {
                     Section {
                         // One that lists its models signed out (Claude Code) says so once a turn here failed on it.
+                        if let k = project.keys[a.command] { note("API key ••••\(k)", "") }
                         if project.cannotRun(a) { note("Signed out on \(project.machine.name)", "Sign in from Final on your Mac.") }
                         ForEach(ms) { m in
                             ModelRow(m: m, current: current, ran: far ? (bot ? "Start fresh" : "New chat") : ran(m)) { take($0, far: far) }

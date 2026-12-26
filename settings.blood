@@ -1,0 +1,112 @@
+namespace final
+
+// The mini settings at the sidebar's foot (view/settings.blood): the API keys of this Mac's CLIs,
+// as its server says they stand (`keys`, server/secret.blood), and the panels Final already has.
+// A key itself is never here: it is typed into a native sheet (menu.m) that writes the Keychain
+// itself, and the window hears only how each stands and its last four characters.
+
+/// The popover's state: open, the CLI whose key it asks to remove, the keys of this Mac's server,
+/// what the window loop does next with the Keychain ("ask <cli>": the sheet; "remove <cli>";
+/// "unlock <cli>": macOS asked, in the window), and the CLI whose sheet is up.
+pub struct Settings {
+    open: bool = false,
+    sure: str = "",
+    keys: Vec<KeyFact> = [],
+    /// A test window's fixed states (`keyfake`), which the server's do not replace, and the CLIs
+    /// whose key it holds refused.
+    fake: bool = false,
+    refused: Vec<str> = [],
+    job: str = "",
+    asking: str = "",
+    /// Whether the CLI whose sheet is up had a key already (a key kept replaces it).
+    had: bool = false,
+}
+
+/// How agent `g`'s key stands on this Mac.
+pub fn App.key_of(a: App, g: Agent) -> KeyFact { a.settings.keys.find(|k| k.agent == g) ?? KeyFact { agent: g } }
+
+/// Whether the model list offers agent `g`'s API key: one that takes it from Final, in a chat on this
+/// Mac (another machine's keys come later, kept there).
+pub fn App.keys_here(a: App, g: Agent) -> bool { g.keyable() && remote_of(a.chats[a.current].cwd) is .None }
+
+/// How agent `g`'s key stands for the chat in view: this Mac's, none for another machine's.
+pub fn App.key_here(a: App, g: Agent) -> KeyFact { if a.keys_here(g) { a.key_of(g) } else { KeyFact { agent: g } } }
+
+/// The last four of the API key chat `s`'s CLI starts with ("" for none: another machine's, or none set).
+pub fn App.keyed_last4(a: App, s: Chat) -> str {
+    let k = a.key_of(agent_of(s.series()))
+    if remote_of(s.cwd) is .None && k.state == KeyState.Set { k.last4 } else { "" }
+}
+
+/// Whether the last turn of agent `g` on this Mac failed on its key.
+pub fn App.key_refused(a: App, g: Agent) -> bool {
+    if a.settings.fake { return a.settings.refused.contains(g.command()) }
+    if a.key_of(g).state != KeyState.Set { return false }
+    let latest = a.latest_on("", .Some(g)) ?? return false
+    let items = a.chats[latest].items
+    if items.is_empty() { return false }
+    let it = items[items.len() - 1]
+    it.kind == Kind.Error && key_why("${it.text} ${it.detail}") == KeyWhy.Invalid
+}
+
+/// A key's row under its CLI's name: its last four and where it is, or how the CLI signs in.
+pub fn App.key_words(a: App, g: Agent) -> str {
+    let k = a.key_of(g)
+    let dots = "Key ••••${k.last4}"
+    if k.state == KeyState.Locked { return "$dots · Keychain is locked" }
+    if k.state == KeyState.Set { return if a.key_refused(g) { "$dots · refused" } else { "$dots · Keychain" } }
+    if remote_of(a.cwd) is .Some(_) { return "Use an API Key…" }
+    if a.state_on(g, "") == AgentState.Missing { return "Not installed" }
+    if a.cannot_run(g, "") { return "Signed out · Use an API Key…" }
+    // Signed in only when it listed its models: one still being asked, stopped or silent says nothing of it.
+    if a.state_on(g, "") == AgentState.Listed { "Signed in · Use an API Key…" } else { "Use an API Key…" }
+}
+
+/// One row of the popover: a CLI's key (`agent`), or a panel that exists.
+pub struct SetRow { agent: Option<Agent> = .None, name: str, symbol: str = "", under: str = "", keys: str = "", end: str = "", msg: Msg }
+
+/// The popover's rows, in its order: a key a CLI that takes one, then the four panels.
+pub fn App.settings_rows(a: App) -> Vec<SetRow> {
+    let rows: Vec<SetRow> = []
+    for g in KEYED { rows.push(SetRow { agent: .Some(g), name: g.title(), symbol: agent_symbol(g), under: a.key_words(g), msg: Msg.KeyUse { cli: g.command() } }) }
+    let n = a.behind()
+    rows.push(SetRow { name: "Update CLIs…", symbol: "arrow.up.circle", keys: "⇧⌘U", end: if n == 0 { "" } else { "$n behind" }, msg: Msg.Agents })
+    rows.push(SetRow { name: "Machines…", symbol: "server.rack", keys: "⇧⌘O", msg: Msg.Look { place: "" } })
+    rows.push(SetRow { name: "Phones…", symbol: "iphone", msg: Msg.Phones })
+    rows
+}
+
+/// The sheet's words for agent `g`: its title, what it says, and the field's placeholder.
+pub fn key_sheet(g: Agent) -> (str, str, str) {
+    let body = "Paste your ${g.maker()} API key. Final keeps it in your Keychain on this Mac and starts ${g.title()} with it instead of its sign-in. Usage is billed to the key's account.\n\nCommands the agent runs are yours too: treat this key like your sign-in, and give it a spending limit at ${g.maker()}."
+    ("API key for ${g.title()}", body, match g { Agent.Claude => "sk-ant-…", Agent.Codex => "sk-…", Agent.Antigravity => "AIza…", Agent.Grok => "xai-…" })
+}
+
+/// What the sheet says of a key refused before it is kept (`Secret.check`'s code).
+pub fn key_refusal(g: Agent, code: i32) -> str {
+    if code == 1 { return "That is empty." }
+    if code == 2 { return "A key has no spaces or line breaks." }
+    if code >= 10 && code < 14 { return "That looks like ${a_an(MAKERS[(code - 10).to_u64()])} key. ${g.title()} needs ${a_an(g.maker())} key." }
+    ""
+}
+
+priv fn a_an(word: str) -> str { if ["A", "E", "I", "O", "U"].any(|v| word.starts_with(v)) { "an $word" } else { "a $word" } }
+
+/// The confirmation's words for removing agent `g`'s key.
+pub fn App.remove_words(a: App, g: Agent) -> str {
+    "Remove the key ending ${a.key_of(g).last4} from this Mac? ${g.title()} goes back to its sign-in. To revoke the key itself, delete it at ${g.console()}."
+}
+
+/// Takes the server's `keys` record, unless a test holds its own.
+pub fn App.take_keys(mut a: App, parts: Vec<str>) {
+    if a.settings.fake { return }
+    a.settings.keys = read_keys(parts)
+}
+
+/// Opens or closes the popover; open, it shows the sidebar it stands in.
+pub fn App.toggle_settings(mut a: App) {
+    a.settings.open = !a.settings.open
+    a.settings.sure = ""
+    a.menu_ix = 0
+    if a.settings.open { a.sidebar_open = true }
+}

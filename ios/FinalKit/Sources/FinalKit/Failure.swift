@@ -14,7 +14,10 @@ public func agentMissing(_ text: String) -> Bool { text.hasSuffix(" is not insta
 
 /// An error item's title (`failure_title` in app.blood): what a sign-in that ran out says, a
 /// missing agent by the machine's name, the item's own words else.
-public func failureTitle(_ it: Item, agent: Agent, machine: String) -> String {
+public func failureTitle(_ it: Item, agent: Agent, machine: String, last4: String = "") -> String {
+    // Run on an API key whose maker refused it, the plain cause (`keyTrouble`).
+    let keyed = it.kind == .error ? keyTrouble(agent, last4: last4, text: it.text + " " + it.detail) : ""
+    if !keyed.isEmpty { return keyed }
     if it.kind == .error && signedOut(it.detail + " " + it.text) { return "\(agent.title) is signed out on \(machine)." }
     if agentMissing(it.text) { return "\(agent.title) is not installed on \(machine)." }
     return it.text
@@ -57,4 +60,42 @@ extension Chat {
     /// Whether it works in a worktree Final made (`<repo>.worktrees/<name>`), which can be
     /// removed under it.
     public var inWorktree: Bool { cwd.contains(worktrees) }
+}
+
+/// Why a turn run on an API key failed, from its words (`key_why` in server/secret.blood).
+public enum KeyWhy: Sendable { case invalid, credit, rate, disabled, other }
+
+public func keyWhy(_ text: String) -> KeyWhy {
+    let l = text.lowercased()
+    if ["invalid api key", "invalid x-api-key", "incorrect api key", "fix external api key", "invalid_api_key"].contains(where: { l.contains($0) }) { return .invalid }
+    if ["credit balance is too low", "insufficient_quota", "exceeded your current quota", "usagelimitexceeded"].contains(where: { l.contains($0) }) { return .credit }
+    if ["organization has been disabled", "organization is disabled"].contains(where: { l.contains($0) }) { return .disabled }
+    if ["rate limit", "rate_limit", "request rejected (429)", "too many requests"].contains(where: { l.contains($0) }) { return .rate }
+    return .other
+}
+
+/// A failed turn's plain cause when its CLI ran on an API key ending `last4` ("" for none) and its
+/// words say the key was the trouble; "" otherwise (`key_trouble` in server/secret.blood).
+public func keyTrouble(_ a: Agent, last4: String, text: String) -> String {
+    if last4.isEmpty { return "" }
+    switch keyWhy(text) {
+    case .invalid: return "\(a.maker) refused the API key ending \(last4). Replace it in Settings."
+    case .credit: return "The API key's account is out of credit. Add funds at \(a.maker), or remove the key to use your sign-in."
+    case .rate: return "The API key is rate limited. Try again in a moment."
+    case .disabled: return "The API key's organization is disabled."
+    case .other: return ""
+    }
+}
+
+/// The last four of each CLI's API key a `keys` record says is set (`read_keys` in
+/// server/secret.blood), by its command: never a key, only how it stands.
+public func parseKeys(_ rest: String) -> [String: String] {
+    let p = decodeAll(rest)
+    var out: [String: String] = [:]
+    var i = 0
+    while i + 2 < p.count {
+        if p[i + 1] == "set" { out[p[i]] = p[i + 2] }
+        i += 3
+    }
+    return out
 }

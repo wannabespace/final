@@ -127,7 +127,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         a.let_go()
         // A highlight Up or Down moved scrolls its list to it.
         if a.reveal {
-            let (list, ix) = if a.picking { (list_id(a, "models").child("rows").child("list"), first_take(a.model_rows(), a.model_ix)) } else if a.agents.open { (list_id(a, "agents").child("rows").child("list"), agents_lit_line(a)) } else if a.tidy.open { (tidy_panel_id().child("rows").child("list"), a.menu_ix) } else if a.placing { (list_id(a, "places").child("rows").child("list"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id(a, "commands").child("rows").child("list"), a.mention_ix) } else { (projects_id(a).child("rows").child("list"), a.menu_ix) }
+            let (list, ix) = if a.picking { (list_id(a, "models").child("rows").child("list"), first_take(a.model_rows(), a.model_ix)) } else if a.agents.open { (list_id(a, "agents").child("rows").child("list"), agents_lit_line(a)) } else if a.tidy.open { (tidy_panel_id().child("rows").child("list"), a.menu_ix) } else if a.settings.open { (settings_panel_id().child("rows").child("list"), a.menu_ix) } else if a.placing { (list_id(a, "places").child("rows").child("list"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id(a, "commands").child("rows").child("list"), a.mention_ix) } else { (projects_id(a).child("rows").child("list"), a.menu_ix) }
             a.reveal = keep_lit(mut lw.session.scene, list, ix)
             if a.reveal { changed = true }
         }
@@ -425,6 +425,53 @@ priv fn local_time(at: i64, now: i64) -> str needs { std.sys.Clock } {
     exact_time(when, today.date)
 }
 
+/// Does a step of the mini settings with the Keychain (`App.settings.job`: "ask <cli>", "remove
+/// <cli>" or "unlock <cli>"). A key is never a value here: the sheet keeps it itself, and the
+/// server is told only that the keys changed, which it reads again.
+priv fn key_job(mut a: App, job: str) needs { std.sys.Host, Menu, Secret } {
+    let cut = job.find(" ") ?? return
+    let verb = job[0..cut].clone()
+    let cli = job[cut + 1..job.len()].clone()
+    let g = agent_named(cli) ?? return
+    let where = key_store(std.sys.Env.var("HOME") ?? "")
+    let b = std.bytes.of_str(where)
+    let c = std.bytes.of_str(cli)
+    if verb == "ask" {
+        let (title, body, hint) = key_sheet(g)
+        let refusals = std.text.join([key_refusal(g, k) for k in [1i32, 2, 10, 11, 12, 13]], "\n")
+        let shown = Menu.key_ask(b.view_of(), c.view_of(), std.bytes.of_str("Final: ${g.title()} API key").view_of(), std.bytes.of_str(title).view_of(), std.bytes.of_str(body).view_of(), std.bytes.of_str(hint).view_of(), std.bytes.of_str(refusals).view_of())
+        // A test window shows no sheet: it says it would have.
+        if shown == -1 { opened("keyask\t$cli") }
+        if shown == 1 {
+            a.settings.asking = cli.clone()
+            a.settings.had = a.key_of(g).state != KeyState.None
+        }
+    } else if verb == "remove" {
+        if Secret.forget(b.view_of(), c.view_of()) == 0 { a.outbox.push("keys\tchanged\n") }
+    } else if verb == "unlock" {
+        let _ = Secret.unlock(b.view_of(), c.view_of())
+        a.outbox.push("keys\tchanged\n")
+    }
+}
+
+/// What the API key sheet did, once it is down: a key kept is said to the server (which reads it
+/// again and ends that CLI's idle processes), and a build the Keychain does not trust yet with it
+/// has macOS ask once, now, while the person is there. Whether anything happened.
+priv fn key_answered(mut a: App) -> bool needs { std.sys.Host, Menu, Secret } {
+    let k = Menu.key_asked()
+    if k == 0 { return false }
+    let cli = a.settings.asking.clone()
+    a.settings.asking = ""
+    let g = agent_named(cli) ?? return true
+    if k == 1 {
+        let where = key_store(std.sys.Env.var("HOME") ?? "")
+        if key_fact(where, g).state == KeyState.Locked { let _ = Secret.unlock(std.bytes.of_str(where).view_of(), std.bytes.of_str(cli).view_of()) }
+        a.record(usage.Event { name: usage.Name.KeySet, props: usage.Props { agent: .Some(agent_kind(g)), place: .Some(usage.Place.Mac), replaced: .Some(a.settings.had) } })
+        a.outbox.push("keys\tchanged\n")
+    }
+    true
+}
+
 /// A right click over a picture or a file a reply shows, drawn from `file`: Open (in the viewer, or
 /// in its app for one the viewer does not take), Open in Default App, Attach to Message, Copy (the
 /// image, else the file), and Show in Finder, or Copy Path for one from another machine.
@@ -617,7 +664,7 @@ pub const FIRST_WAIT: u64 = 150000000
 /// The longest the drafts wait to be written while typing goes on (ns).
 pub const DRAFTS_MOST: i64 = 5000000000
 
-priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, Secret } {
     std.sys.Process.ignore_sigpipe()
     let l = Link {}
     let far = Vec.new_linear<std.sys.IoChild>()
@@ -938,6 +985,15 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             a.attaching = false
             if pick_files(mut a) { r.invalidate(Win.Main) }
         }
+        // The mini settings' Keychain steps, on the person's press (settings.blood): the API key
+        // sheet, a key removed, or macOS asked to trust this build with one; then what the sheet did.
+        if !a.settings.job.is_empty() {
+            let job = a.settings.job.clone()
+            a.settings.job = ""
+            key_job(mut a, job)
+            r.invalidate(Win.Main)
+        }
+        if !a.settings.asking.is_empty() && key_answered(mut a) { r.invalidate(Win.Main) }
         if a.browsing_bot {
             a.browsing_bot = false
             let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
@@ -1450,7 +1506,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc } {
         let args = std.os.args()
         if !args.is_empty() && args[0] == "--serve" {
-            provide { Vision } { serve() }
+            provide { Vision, Secret } { serve() }
             return 0
         }
         if args.len() == 1 && args[0] == "--usage-send" { return usage.send_main() }
@@ -1465,7 +1521,7 @@ pub fn main() -> u8 {
         let in_chat = !(std.sys.Env.var("FINAL_CHAT") ?? "").is_empty()
         if launch_main(args, in_chat, !args.is_empty() && is_folder(args[0])) is .Some(code) { return code }
     }
-    provide { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, Secret } {
         let a = App.new(folder(), "${std.time.wall_ns()}")
         if Menu.saved_w() >= 720.0 && Menu.saved_h() >= 480.0 {
             a.opens_w = Menu.saved_w()

@@ -135,7 +135,7 @@ pub fn App.fit_picks(mut s: App) {
 /// line that says why an agent lists no models, what answers it (Retry, a sign-in in Terminal),
 /// and a bot's move to another agent: what it does, then doing it or not.
 @derive(Copy, Eq, Show)
-pub enum RowKind { Head, Pick, Older, Agents, Note, Install, Retry, SignIn, Ask, Sure, Back }
+pub enum RowKind { Head, Pick, Older, Agents, Note, Install, Retry, SignIn, Key, Ask, Sure, Back }
 
 /// Whether the keyboard can stop on a row of kind `k`: not on a label nor on words.
 pub fn RowKind.takes(k: RowKind) -> bool { !(k is RowKind.Head | RowKind.Note | RowKind.Ask) }
@@ -236,6 +236,9 @@ pub fn App.model_rows(s: App) -> Vec<ModelRow> {
         let live = !(far && bot && s.chats[c].busy)
         // What is left of its limits on the chat's machine, where its CLI says it (`limits.blood`).
         rows.push(ModelRow { kind: .Head, name: a.title(), symbol: agent_symbol(a), about: s.head_left(a, machine_of(s.chats[c].cwd)) })
+        // Started with an API key on this Mac, it says so, quiet, by its last four (settings.blood).
+        let keyed = s.key_here(a)
+        if keyed.state == KeyState.Set { rows.push(ModelRow { kind: .Note, name: "API key ••••${keyed.last4}", agent: a }) }
         // One that lists its models signed out (Claude Code) says so once a turn there failed on it.
         if s.cannot_run(a, machine_of(s.chats[c].cwd)) {
             rows.push(ModelRow { kind: .Note, name: "Signed out on ${if remote_of(s.chats[c].cwd) is .Some(r) { r.name() } else { "this Mac" }}", agent: a })
@@ -252,10 +255,12 @@ pub fn App.model_rows(s: App) -> Vec<ModelRow> {
             let ran = m.series.is_empty() && series.is_empty() && !s.chats[c].model.is_empty()
             rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: if far { elsewhere.clone() } else if ran { model_label(s.chats[c].model) } else { m.about.clone() }, pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series, agent: a, other: far, live })
         }
-        if !mine.any(|m| m.older) { continue }
-        rows.push(ModelRow { kind: .Older, name: if open { "Fewer models" } else { "Older models" }, about: if open { "Only the newest versions" } else { "Earlier versions" }, checked: held && !open, agent: a })
-        if !open { continue }
-        for m in mine { if m.older { rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: if far { elsewhere.clone() } else { m.about.clone() }, pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series, agent: a, other: far, live }) } }
+        if mine.any(|m| m.older) {
+            rows.push(ModelRow { kind: .Older, name: if open { "Fewer models" } else { "Older models" }, about: if open { "Only the newest versions" } else { "Earlier versions" }, checked: held && !open, agent: a })
+            if open { for m in mine { if m.older { rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: if far { elsewhere.clone() } else { m.about.clone() }, pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series, agent: a, other: far, live }) } } }
+        }
+        // Last, its API key in Settings, for a CLI that takes one from Final on this Mac.
+        if s.keys_here(a) { rows.push(ModelRow { kind: .Key, name: "API Key…", symbol: "key", agent: a }) }
     }
     // At the foot, the agents' panel, with how many are behind when any are.
     let n = s.behind()
@@ -288,7 +293,11 @@ priv fn App.why_none(s: App, mut rows: Vec<ModelRow>, a: Agent) {
     }
     rows.push(ModelRow { kind: .Note, name: said, agent: a })
     if state == AgentState.Missing { rows.push(ModelRow { kind: .Install, name: "How to Install…", symbol: "arrow.down.circle", agent: a }) }
-    if state == AgentState.SignedOut || state == AgentState.Silent { rows.push(ModelRow { kind: .SignIn, name: "Sign In in Terminal", symbol: "terminal", agent: a }) }
+    if state == AgentState.SignedOut || state == AgentState.Silent {
+        rows.push(ModelRow { kind: .SignIn, name: "Sign In in Terminal", symbol: "terminal", agent: a })
+        // Or an API key instead of the sign-in, kept in Settings.
+        if s.keys_here(a) { rows.push(ModelRow { kind: .Key, name: if s.key_here(a).state == KeyState.Set { "API Key…" } else { "Use an API Key…" }, symbol: "key", agent: a }) }
+    }
     if state == AgentState.Failed || state == AgentState.Silent { rows.push(ModelRow { kind: .Retry, name: "Retry", symbol: "arrow.clockwise", agent: a }) }
 }
 
@@ -297,13 +306,17 @@ priv fn App.why_none(s: App, mut rows: Vec<ModelRow>, a: Agent) {
 @derive(Copy, Eq, Show)
 pub enum Pay { Login, Key }
 
-/// How CLI `a` is paid on machine `m` ("" this Mac) and what is left of it ("" not known): its
-/// sign-in for now. Stored API keys (`Pay.Key`) and what is left of a plan come in here, and the
-/// model list's panel says what this returns.
+/// How CLI `a` is paid on machine `m` ("" this Mac) and what is left of it ("" not known): the API
+/// key Final keeps for it on this Mac (`Pay.Key`, by its last four), else its sign-in. What is left
+/// of a plan comes in here too, and the model list's panel says what this returns.
 @derive(Eq, Show)
-pub struct Billing { pay: Pay = Pay.Login, left: str = "" }
+pub struct Billing { pay: Pay = Pay.Login, left: str = "", last4: str = "" }
 
-pub fn App.billing(_s: App, _a: Agent, _m: str) -> Billing { Billing {} }
+pub fn App.billing(s: App, a: Agent, m: str) -> Billing {
+    let k = s.key_of(a)
+    if m.is_empty() && a.keyable() && k.state == KeyState.Set { return Billing { pay: Pay.Key, last4: k.last4.clone() } }
+    Billing {}
+}
 
 /// One line of the model list's panel: a label and its value.
 @derive(Eq, Show)
@@ -393,7 +406,7 @@ pub fn App.model_about(s: App, r: ModelRow) -> Option<ModelAbout> {
         Fact { label: "Longest reply", value: if reply > 0 { "${tokens_text(reply)} tokens" } else { "Unknown" } },
         Fact { label: "Reasoning", value: levels_text(r.levels) },
         Fact { label: "Images", value: if own && (f.images || got.images) { "Yes" } else { "Unknown" } },
-        Fact { label: "Paid by", value: if paid.pay == Pay.Key { "API key" } else { "${cli} sign-in" } },
+        Fact { label: "Paid by", value: if paid.pay == Pay.Key { "API key ••••${paid.last4}" } else { "${cli} sign-in" } },
     ]
     if !paid.left.is_empty() { facts.push(Fact { label: "Left", value: paid.left.clone() }) }
     let price: Vec<Fact> = []
@@ -566,6 +579,17 @@ pub fn App.take_model(mut s: App, ix: u64, level: Option<str>) {
         s.outbox.push("models\t${s.chats[s.current].id}\tretry\n")
         s.models_asked = s.now
         s.record(usage.Event { name: usage.Name.ModelsRetry, props: usage.Props { agent: .Some(agent_kind(r.agent)) } })
+        return
+    }
+    // Its key's row in Settings, the sheet up on it (settings.blood).
+    if r.kind == RowKind.Key {
+        s.picking = false
+        if !s.settings.open {
+            s.record(usage.Event { name: usage.Name.SettingsToggle, props: usage.Props { open: .Some(true) } })
+            s.toggle_settings()
+        }
+        s.menu_ix = KEYED.find_index(|g| g == r.agent) ?? 0
+        s.settings.job = "${if s.key_of(r.agent).state == KeyState.Locked { "unlock" } else { "ask" }} ${r.agent.command()}"
         return
     }
     // Terminal on the chat's machine, running the agent's own sign-in (`open_terminal`).

@@ -14,7 +14,7 @@ public enum Stop: String, Sendable, CaseIterable {
 extension Agent {
     /// The command it runs as (`Agent.command`).
     public var command: String { self == .antigravity ? "agy" : rawValue }
-    /// Who makes its models, as a throttle or an overload names them (`maker_of`).
+    /// Who makes its models, as a throttle or an overload names them (`Agent.maker`).
     public var maker: String {
         switch self { case .claude: "Anthropic"; case .codex: "OpenAI"; case .antigravity: "Google"; case .grok: "xAI" }
     }

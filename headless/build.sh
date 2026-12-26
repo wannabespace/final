@@ -20,7 +20,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tree=$(mktemp -d)
 trap 'rm -rf "$tree"' EXIT
 mkdir -p "$tree/lib" "$tree/pkg/edit" "$root/servers"
-cp "$root"/headless/*.blood "$root"/headless/vision.c "$tree"
+cp "$root"/headless/*.blood "$root"/headless/vision.c "$root"/server/secret.c "$tree"
 for f in "$root"/server/*.blood; do
     case $f in *_tests.blood) ;; *) cp "$f" "$tree" ;; esac
 done

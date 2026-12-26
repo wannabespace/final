@@ -49,7 +49,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `pane` | `transcript`, `chats` |
 | `by` | `click`, `key`, `drag`, `list` |
 | `change` | `first`, `add`, `remove` |
-| `command` | `new`, `model`, `update`, `stop`, `context`, `continue`, `fork`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
+| `command` | `new`, `model`, `update`, `settings`, `stop`, `context`, `continue`, `fork`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
 | `noun` | `window`, `tab`, `group`, `other` |
 | `verb` | `focus`, `close`, `open`, `frame`, `move`, `width`, `height`, `other` |
 | `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev`, `page_prev`, `page_next` |
@@ -58,9 +58,10 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open` |
 | `file_kind` | `image`, `pdf`, `video`, `audio`, `web`, `table`, `text`, `model`, `doc`, `folder`, `other` |
 | `shown_as` | `picture`, `still`, `card`, `chip`, `missing` |
-| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `row`, `tidy`, `tidy_row`, `sidebar`, `tab`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
+| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `row`, `tidy`, `tidy_row`, `settings`, `key`, `sidebar`, `tab`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
 | `press` | `copy`, `quote`, `cut`, `paste`, `select_all`, `other` |
 | `path_act` | `open`, `reveal`, `open_with`, `copy_path` |
+| `key_fault` | `invalid`, `credit`, `rate`, `disabled` |
 
 ## Events
 
@@ -74,6 +75,19 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `app_quit` | The window closes. | session_ms: u64 |
 | `events_drop` | Events were dropped because the queue or the spool was full. | count: u64 |
 | `storage_dismiss` | The disk warning (at the sidebar's foot) is dismissed. | count: u64 (disks nearly full) |
+
+### Settings
+
+Never a key, its length, its prefix or its last characters: only which CLI and what happened.
+
+| event | when | properties |
+|---|---|---|
+| `settings_toggle` | The mini settings at the sidebar's foot open or close (the gear, ⌘,, /settings, the model list's API Key row). | open: bool |
+| `key_set` | A CLI's API key is kept from the sheet. | agent: enum, place: enum, replaced: bool |
+| `key_remove_ask` | Removing a CLI's key is asked (its confirmation). | agent: enum |
+| `key_remove_back` | Back from that confirmation. | — |
+| `key_removed` | The removal is confirmed. | agent: enum, place: enum |
+| `key_refused` | A turn that ran on an API key failed on it. | agent: enum, key_fault: enum, and the chat props |
 
 ### Phones
 

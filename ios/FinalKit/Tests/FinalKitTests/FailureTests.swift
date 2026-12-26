@@ -47,3 +47,15 @@ import Testing
     c.items.append(Item(kind: .assistant, text: "Done."))
     #expect(c.carried(Kept.Draft()).isEmpty)
 }
+
+// server/secret.blood's key_trouble cases and server/secret.blood's keys record.
+@Test func whatAFailedTurnOnAnAPIKeySays() {
+    let bad = Item(kind: .error, text: "Claude Code failed", detail: "Invalid API key · Fix external API key")
+    #expect(failureTitle(bad, agent: .claude, machine: "mini", last4: "a1b2") == "Anthropic refused the API key ending a1b2. Replace it in Settings.")
+    #expect(failureTitle(bad, agent: .claude, machine: "mini") == "Claude Code failed")
+    #expect(keyTrouble(.codex, last4: "9f3c", text: "usageLimitExceeded") == "The API key's account is out of credit. Add funds at OpenAI, or remove the key to use your sign-in.")
+    #expect(keyTrouble(.claude, last4: "a1b2", text: "Request rejected (429)") == "The API key is rate limited. Try again in a moment.")
+    #expect(keyTrouble(.claude, last4: "a1b2", text: "This organization has been disabled.") == "The API key's organization is disabled.")
+    #expect(keyTrouble(.claude, last4: "a1b2", text: "API Error: 529 overloaded").isEmpty)
+    #expect(parseKeys("\"claude\"\t\"set\"\t\"a1b2\"\t\"codex\"\t\"locked\"\t\"\"") == ["claude": "a1b2"])
+}

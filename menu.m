@@ -157,6 +157,8 @@ static NSString *key_equivalent(NSString *name) {
 // it (File after the app's menu, Go after View, Chat before Window).
 static NSMenu *key_menu(NSString *title) {
     NSMenu *bar = NSApp.mainMenu;
+    // The app's own menu, where macOS puts Settings…: its first.
+    if ([title isEqualToString:@"App"]) return bar.itemArray.firstObject.submenu;
     for (NSMenuItem *top in bar.itemArray) if ([top.title isEqualToString:title] && top.submenu) return top.submenu;
     NSInteger at = bar.numberOfItems;
     NSString *after = [title isEqualToString:@"Go"] ? @"View" : nil;
@@ -222,7 +224,7 @@ void final_menu_keys(const uint8_t *spec, uint64_t len) {
             // before an item that asks for it.
             BOOL first = ![opened containsObject:f[0]];
             [opened addObject:f[0]];
-            if ((first || [f[5] isEqualToString:@"1"]) && menu.numberOfItems > 0) {
+            if ((first || [f[5] isEqualToString:@"1"]) && menu.numberOfItems > 0 && ![f[0] isEqualToString:@"App"]) {
                 NSMenuItem *sep = [NSMenuItem separatorItem];
                 sep.tag = -77;
                 [menu addItem:sep];
@@ -232,6 +234,15 @@ void final_menu_keys(const uint8_t *spec, uint64_t len) {
             item.target = g_key_target;
             item.tag = (NSInteger)i + 1;
             item.representedObject = @([f[4] isEqualToString:@"1"]);
+            // In the app's menu, after About and its separator, with one of its own after it.
+            if ([f[0] isEqualToString:@"App"]) {
+                NSInteger at = MIN((NSInteger)2, menu.numberOfItems);
+                [menu insertItem:item atIndex:at];
+                NSMenuItem *sep = [NSMenuItem separatorItem];
+                sep.tag = -77;
+                [menu insertItem:sep atIndex:at + 1];
+                continue;
+            }
             [menu addItem:item];
             g_key_items[i] = item;
         }
@@ -265,6 +276,8 @@ static bool g_home = false;
 static NSString *g_keep = @"";
 static NSMutableArray *g_typed = nil;
 static id g_key_monitor = nil;
+// The API key sheet while it is up (final_key_ask, below).
+static NSAlert *g_key_alert;
 
 static void key_monitor(void) {
     if (g_key_monitor) return;
@@ -273,6 +286,16 @@ static void key_monitor(void) {
     g_key_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e) {
         NSEventModifierFlags all = NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl;
         NSEventModifierFlags m = e.modifierFlags & all;
+        // The API key sheet's keys are its own: never kept for the composer, and ⌘V, ⌘A, ⌘X,
+        // ⌘C and ⌘Z go to its field, never to the window's own bindings.
+        if (g_key_alert && e.window == g_key_alert.window) {
+            if (e.type == NSEventTypeKeyDown && m == NSEventModifierFlagCommand && e.charactersIgnoringModifiers.length == 1) {
+                unichar c = [e.charactersIgnoringModifiers.lowercaseString characterAtIndex:0];
+                SEL act = c == 'v' ? @selector(paste:) : c == 'a' ? @selector(selectAll:) : c == 'x' ? @selector(cut:) : c == 'c' ? @selector(copy:) : c == 'z' ? @selector(undo:) : NULL;
+                if (act) { [NSApp sendAction:act to:nil from:nil]; return nil; }
+            }
+            return e;
+        }
         if (e.type == NSEventTypeFlagsChanged) {
             if (m == NSEventModifierFlagCommand) {
                 if (g_cmd_at == 0 && !g_cmd_used && NSEvent.pressedMouseButtons == 0) g_cmd_at = CFAbsoluteTimeGetCurrent();
@@ -1418,4 +1441,135 @@ void final_window_front(void) {
 void final_window_close(void) {
     NSWindow *win = main_window();
     if (win) dispatch_async(dispatch_get_main_queue(), ^{ [win performClose:nil]; });
+}
+
+
+// The API key sheet (settings.blood, view/settings.blood): a native sheet on the window whose
+// field is an NSSecureTextField, so a key typed or pasted is never Final's text (not the editor, a
+// draft, an undo, a frame log or an inject line) and never crosses into Blood. Use Key checks it
+// (final_secret_check) and keeps the sheet up saying what is wrong, else keeps it where keys are
+// kept (final_secret_put_with, the Keychain allowed to ask, in front of the person), clears the
+// bytes it copied and ends. What it did is polled (final_key_asked).
+int32_t final_secret_check(const uint8_t *cli, size_t cn, const uint8_t *key, size_t n);
+int32_t final_secret_put_with(const char *where, const char *cli, const char *label, const uint8_t *key, size_t n);
+void final_secret_asking(int32_t on);
+
+static NSSecureTextField *g_key_field = nil;
+static NSTextField *g_key_said = nil;
+static NSArray *g_key_refusals = nil;
+static char g_key_where[1024], g_key_cli[64], g_key_label[160];
+static int32_t g_key_result = 0;
+static id g_key_sheet = nil;
+
+static void key_clear(uint8_t *p, size_t n) { volatile uint8_t *v = p; while (n--) *v++ = 0; }
+
+static BOOL key_copy(char *to, size_t cap, const uint8_t *s, uint64_t len) {
+    if (len + 1 > cap) return NO;
+    memcpy(to, s, (size_t)len);
+    to[len] = 0;
+    return YES;
+}
+
+@interface FinalKeySheet : NSObject
+- (void)use:(id)sender;
+@end
+
+@implementation FinalKeySheet
+- (void)use:(id)sender {
+    (void)sender;
+    NSString *typed = [g_key_field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSUInteger cap = [typed maximumLengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+    uint8_t *buf = calloc(cap, 1);
+    if (!buf) return;
+    NSUInteger n = 0;
+    [typed getBytes:buf maxLength:cap - 1 usedLength:&n encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, typed.length) remainingRange:NULL];
+    int32_t code = final_secret_check((const uint8_t *)g_key_cli, strlen(g_key_cli), buf, n);
+    int32_t kept = -1;
+    if (code == 0) {
+        final_secret_asking(1);
+        kept = final_secret_put_with(g_key_where, g_key_cli, g_key_label, buf, n);
+        final_secret_asking(0);
+    }
+    key_clear(buf, cap);
+    free(buf);
+    if (code != 0) {
+        NSUInteger at = code >= 10 ? (NSUInteger)(code - 10 + 2) : (NSUInteger)(code - 1);
+        g_key_said.stringValue = at < g_key_refusals.count ? g_key_refusals[at] : @"";
+        [g_key_alert.window makeFirstResponder:g_key_field];
+        return;
+    }
+    if (kept != 0) {
+        g_key_said.stringValue = kept == 2 ? @"Could not save the key: the Keychain refused it." : [NSString stringWithFormat:@"Could not save the key (error %d).", kept];
+        return;
+    }
+    g_key_field.stringValue = @"";
+    g_key_result = 1;
+    NSWindow *sheet = g_key_alert.window;
+    [sheet.sheetParent endSheet:sheet returnCode:NSAlertFirstButtonReturn];
+}
+@end
+
+// The sheet's alert, its field and its line for what is wrong, not shown.
+static NSAlert *key_alert(NSString *title, NSString *body, NSString *hint, NSString *use, NSString *cancel) {
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = title;
+    alert.informativeText = body;
+    NSButton *ok = [alert addButtonWithTitle:use];
+    [alert addButtonWithTitle:cancel];
+    // The field, then room for a refusal of two lines under it, so a long one is never cut.
+    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 62)];
+    NSSecureTextField *field = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 38, 300, 24)];
+    field.placeholderString = hint;
+    field.usesSingleLineMode = YES;
+    field.cell.scrollable = YES;
+    NSTextField *said = [NSTextField wrappingLabelWithString:@""];
+    said.frame = NSMakeRect(0, 0, 300, 34);
+    said.selectable = NO;
+    said.textColor = NSColor.systemRedColor;
+    said.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    [box addSubview:field];
+    [box addSubview:said];
+    alert.accessoryView = box;
+    alert.window.initialFirstResponder = field;
+    if (!g_key_sheet) g_key_sheet = [[FinalKeySheet alloc] init];
+    ok.target = g_key_sheet;
+    ok.action = @selector(use:);
+    g_key_field = field;
+    g_key_said = said;
+    return alert;
+}
+
+// Shows the sheet on the window for a CLI: where its key is kept ("" the login Keychain), its
+// command, the Keychain item's label, the sheet's words, and what each refusal says (a line each:
+// empty, a space inside, then another maker's key, Anthropic, OpenAI, Google, xAI). 1 shown, 0 no
+// window or one is up, -1 a test window (FINAL_HIDE), which shows none.
+int32_t final_key_ask(const uint8_t *where, uint64_t wn, const uint8_t *cli, uint64_t cn, const uint8_t *label, uint64_t ln, const uint8_t *title, uint64_t tn, const uint8_t *body, uint64_t bn, const uint8_t *hint, uint64_t hn, const uint8_t *refusals, uint64_t rn) {
+    @autoreleasepool {
+        if (hidden()) return -1;
+        NSWindow *w = main_window();
+        if (!w || g_key_alert || w.attachedSheet) return 0;
+        if (!key_copy(g_key_where, sizeof g_key_where, where, wn) || !key_copy(g_key_cli, sizeof g_key_cli, cli, cn) || !key_copy(g_key_label, sizeof g_key_label, label, ln)) return 0;
+        key_monitor();
+        g_key_refusals = [(utf8_string(refusals, rn) ?: @"") componentsSeparatedByString:@"\n"];
+        g_key_result = 0;
+        g_key_alert = key_alert(utf8_string(title, tn) ?: @"", utf8_string(body, bn) ?: @"", utf8_string(hint, hn) ?: @"", @"Use Key", @"Cancel");
+        [g_key_alert beginSheetModalForWindow:w completionHandler:^(NSModalResponse r) {
+            (void)r;
+            if (g_key_result == 0) g_key_result = 2;
+            g_key_field.stringValue = @"";
+            g_key_alert = nil;
+            g_key_field = nil;
+            g_key_said = nil;
+        }];
+        [g_key_alert.window makeFirstResponder:g_key_field];
+        return 1;
+    }
+}
+
+// What the sheet did since the last call: 1 a key kept, 2 cancelled, 0 nothing yet.
+int32_t final_key_asked(void) {
+    if (g_key_alert) return 0;
+    int32_t r = g_key_result;
+    g_key_result = 0;
+    return r;
 }

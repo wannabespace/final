@@ -207,6 +207,10 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     var limits: List<Limits> by watched<List<Limits>>(emptyList())
         private set
 
+    /** The last four of each CLI's API key on this machine, by its command ("keys"): never a key. */
+    var keys: Map<String, String> by watched<Map<String, String>>(emptyMap())
+        private set
+
     /** What the server found for the search [hitsFor] in transcripts this device does not hold
      *  ("found"): the chats' ids. */
     private var hitsFor = ""
@@ -412,7 +416,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                             // Each chat's row (lazy), a chat's log as it opens and its last turns first
                             // (pages), what other folders have (news) and what the start did to the store
                             // (store); build is answered after.
-                            ch.write("lazy\npages\nhello\t$path\nnews\nstore\nlimits\nbuild\t0\n")
+                            ch.write("lazy\npages\nhello\t$path\nnews\nstore\nkeys\nlimits\nbuild\t0\n")
                             flush()
                         } else if (l.startsWith(Script.NEED)) {
                             said = StringBuilder("Final is not on ${machine.name} (${l.removePrefix(Script.NEED)}): open a folder there once from Final on a Mac, which puts it there.")
@@ -565,6 +569,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         when {
             id == "models" -> parseModels(rec).let { if (it.isNotEmpty()) models = it }
             id == "store" -> note = decodeAll(rec).firstOrNull() ?: note
+            id == "keys" -> keys = parseKeys(rec)
             // What the machine's server says of a CLI's limits there, in place of what it said before.
             id == "limits" -> Limits.of(decodeAll(rec))?.let { l -> limits = limits.filter { it.agent != l.agent || it.via != l.via } + l }
             // The server's answer to an edit: "<id>\tscheduled", or "<id>\trefused\t<why>".

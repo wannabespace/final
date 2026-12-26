@@ -26,7 +26,7 @@ enum class Stop(val word: String) {
 /** The command it runs as (Agent.command). */
 val Agent.command: String get() = if (this == Agent.Antigravity) "agy" else name.lowercase()
 
-/** Who makes its models, as a throttle or an overload names them (maker_of). */
+/** Who makes its models, as a throttle or an overload names them (Agent.maker). */
 val Agent.maker: String get() = when (this) {
     Agent.Claude -> "Anthropic"
     Agent.Codex -> "OpenAI"

@@ -909,7 +909,7 @@ struct ErrorCard: View {
         let detail = out ? "Run this once in a terminal on \(m) to sign in, then Retry."
             : missing ? (agent.install.isEmpty ? "Install it on \(m) and sign in there, then Retry." : "Run this in a terminal on \(m) to install it, sign in, then Retry.")
             : ""
-        AlertCard(title: failureTitle(item, agent: agent, machine: m), detail: detail, raw: out || missing ? "" : item.detail) {
+        AlertCard(title: failureTitle(item, agent: agent, machine: m, last4: project.keys[agent.command] ?? ""), detail: detail, raw: out || missing ? "" : item.detail) {
             if !run.isEmpty {
                 Text(run).font(Face.command).foregroundStyle(Ink.fg).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 CopyButton(text: run, label: out ? "Copy the Sign-In Command" : "Copy the Install Line")
