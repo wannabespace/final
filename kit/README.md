@@ -3,7 +3,7 @@
 Final's components, the fourth layer of its interface: Blood's `ui`, then the framework `flow`,
 the primitives `prim` (behaviour with no look, over the editor's model `edit`), then this folder,
 Final's look. Like shadcn/ui it is no package: a new app copies the folder and owns it. It names
-only `ui`, `flow`, `prim`, `edit`, `std` and itself, which Final's `layers_tests.blood` holds and
+only `ui`, `motion`, `flow`, `prim`, `edit`, `std` and itself, which Final's `layers_tests.blood` holds and
 `pkg/check.sh` proves by building the example below on a copy of it.
 
 `theme.blood` is the tokens: both themes' inks (`Theme.dark()`, `Theme.light()`), the type scale
@@ -18,8 +18,8 @@ suspense boundary, marks and the focus ring, each generic over the app's message
 
 1. Copy `kit/` into the app, and Final's `assets/fonts` (Geist, under the OFL) beside it.
 2. Add the packages from a tag of Final's repository: `blood pkg add github:<owner>/final@<tag>
-   --path pkg/flow`, the same for `pkg/edit` and `pkg/prim`, then `ui` and `ui.app` as `blood guide
-   ui` says.
+   --path pkg/flow`, the same for `pkg/edit` and `pkg/prim`, then `ui`, `ui.app` and
+   `motion` as `blood guide ui` says.
 3. Give its files the app's namespace, so its names are bare there:
    `sed -i '' 's/^namespace final$/namespace myapp/' kit/*.blood`.
 4. Register the faces as the window opens, as here. `blood test` runs the kit's tests too.

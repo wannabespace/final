@@ -27,7 +27,7 @@ cat > "$tree/demo/package.blood" <<'EOF'
 Package {
     name: "myapp"
     entry: "myapp.main"
-    deps: [Dep { name: "flow" }, Dep { name: "edit" }, Dep { name: "prim" }, Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }]
+    deps: [Dep { name: "flow" }, Dep { name: "edit" }, Dep { name: "prim" }, Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }, Dep { name: "motion", source: .Blood }]
 }
 EOF
 printf 'Workspace { members: ["demo", "pkg/*"], toolchain: "%s" }\n' "$toolchain" > workspace.blood
