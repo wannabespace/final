@@ -594,6 +594,9 @@ priv fn looks_dark(debug: bool) -> bool needs { std.sys.Env, Menu } {
 /// How long the window waits for the server's chats before its first frame, in nanoseconds.
 pub const FIRST_WAIT: u64 = 150000000
 
+/// The longest the drafts wait to be written while typing goes on (ns).
+pub const DRAFTS_MOST: i64 = 5000000000
+
 priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
     std.sys.Process.ignore_sigpipe()
     let l = Link {}
@@ -717,6 +720,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     a.drafts = parse_drafts(text_or_none(drafts_path()))
     a.restore_draft(a.current)
     let saved_drafts = drafts_text(a.drafts)
+    // What the drafts were at the last look, and since when they wait to be written.
+    let seen_drafts = saved_drafts.clone()
+    let drafts_since: i64 = 0
     a.now = std.time.wall_ns()
     a.warm_until = a.now + WARM_NS
     // The first launch plays its set piece once per install, from its first frame; with Reduce
@@ -730,13 +736,15 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         note_seen(SEEN_HELLO)
     }
     let frames_mode = if debug { std.sys.Env.var("FINAL_FRAMES") ?? "" } else { "" }
-    let fl = FrameLog { on: !frames_mode.is_empty(), shots: frames_mode == "shots", span: ((std.sys.Env.var("FINAL_SHOTS_MS") ?? "").parse_u64() ?? 1000) * 1000000 }
+    let fl = FrameLog { on: !frames_mode.is_empty(), shots: frames_mode == "shots", lean: frames_mode == "lean", span: ((std.sys.Env.var("FINAL_SHOTS_MS") ?? "").parse_u64() ?? 1000) * 1000000 }
     if fl.shots { let _ = try { std.sys.Fs.make_dir_all("${std.sys.Env.var("HOME") ?? ""}/.final/shots")?; true } catch { std.sys.IoError { .. } => false } }
     let drawn: u64 = 0
     let drew: u64 = 0
+    let drawc: u64 = 0
     let built: f32 = 0.0
     let hw = if fl.on { std.perf.HwCounters.open() } else { std.perf.HwCounters.none() }
     a.hearing = fl.on
+    a.ahead_off = debug && (std.sys.Env.var("FINAL_AHEAD") ?? "") == "off"
     // Each group's chat and its turns as the main window last drew them, for `keep_turns`.
     let drawn_groups: Vec<(u64, str, Vec<(u64, u64)>)> = []
     a.list_wait.ask(a.now)
@@ -758,9 +766,11 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     a.launched(first)
     while r.next(mut a, shell, { id, s, mut v =>
         let t = std.perf.now_ns()
+        let c = if fl.on { hw.read().cycles ?? 0 } else { 0 }
         draw(id, s, mut v)
         drew = std.perf.now_ns()
         drawn += drew - t
+        if fl.on { drawc += (hw.read().cycles ?? c) - c }
         if id == Win.Main {
             built = v.vp().w
             drawn_groups.clear()
@@ -769,8 +779,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
     }, update) {
         if fl.on {
-            fl.note(mut r, drawn, drew, built, std.perf.now_ns(), hw.read().cycles ?? 0, a.frame_groups(), a.chats.count(|c| c.whole && !c.unstarted()), heard_of(mut a))
+            let hs = hw.read()
+            fl.note(mut r, drawn, drew, built, std.perf.now_ns(), hs.cycles ?? 0, hs.instructions ?? 0, drawc, a.frame_groups(), a.chats.count(|c| c.whole && !c.unstarted()), heard_of(mut a))
             drawn = 0
+            drawc = 0
         }
         if !menu { menu = Menu.install() == 1 }
         if !window { window = Menu.setup() == 1 }
@@ -1266,13 +1278,20 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 a.list_again()
                 r.invalidate(Win.Main)
             }
-            // The drafts, written once a second when they changed, never as each key is typed.
+            // The drafts, written once typing rests a second, and every `DRAFTS_MOST` while it goes
+            // on, never as each key is typed: a write waits for the disk (a full sync, tens of
+            // milliseconds), which the next key would wait for too.
             a.keep_drafts()
             let own = drafts_text(a.drafts)
             if own != saved_drafts {
-                saved_drafts = own
-                write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path())))
+                if drafts_since == 0 { drafts_since = now }
+                if own == seen_drafts || now - drafts_since >= DRAFTS_MOST {
+                    saved_drafts = own.clone()
+                    drafts_since = 0
+                    write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path())))
+                }
             }
+            seen_drafts = own
             // An image taken out of a draft goes, when this window pasted it and no draft holds it.
             for path in std.mem.take(mut a.unattached) {
                 if path.starts_with("${images_dir(a.home)}/") && !a.image_held(path, text_or_none(drafts_path())) { std.os.unlink_quiet(path) }
@@ -1314,9 +1333,17 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 r.invalidate(Win.Main)
             }
         }
-        if fl.on { fl.left = std.perf.now_ns() }
+        if fl.on {
+            fl.left = std.perf.now_ns()
+            let hs = hw.read()
+            fl.mark = hs.cycles ?? 0
+            fl.mark_i = hs.instructions ?? 0
+        }
     }
     hw.close()
+    // The drafts typed since they were last written.
+    a.keep_drafts()
+    if drafts_text(a.drafts) != saved_drafts { write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path()))) }
     // What is left to send goes with a sender of its own.
     a.record(usage.Event { name: usage.Name.AppQuit, props: usage.Props { session_ms: .Some(((std.time.wall_ns() - a.usage.started) / 1000000).to_u64()) } })
     a.usage.flush(std.time.wall_ns())

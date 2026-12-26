@@ -1,7 +1,8 @@
 namespace final
 
 /// Debugging only (FINAL_DEBUG=1 with FINAL_FRAMES=1): one line a presented frame in
-/// `~/.final/frames`, kept once a second: `t` the milliseconds since the window opened,
+/// `~/.final/frames`, kept once a second: `t` the milliseconds since the window opened, `wall`
+/// the wall clock's (to time a launch from outside),
 /// `gap` those since the frame before, `draw` those `draw` took, `after` those from its end to
 /// the turn's (layout, paint, present and any wait for input), `turn` the whole turn's, `cpu`
 /// the millions of cycles the process ran since the frame before (no waiting in it), the phases that ran
@@ -13,6 +14,9 @@ namespace final
 struct FrameLog {
     on: bool = false
     shots: bool = false
+    /// `FINAL_FRAMES=lean`: no `looks` (encoding the frame again for them costs as much as a
+    /// frame), so `cpu` is the window's own work.
+    lean: bool = false
     start: u64 = 0
     shown: u64 = 0
     left: u64 = 0
@@ -21,6 +25,16 @@ struct FrameLog {
     kept: u64 = 0
     cycles: u64 = 0
     work: u64 = 0
+    /// The cycles at the end of the loop's last pass (`main.blood`), and those spent inside
+    /// `Runner.next` since the frame before (`next`: routing, `update`, `draw`, layout, paint
+    /// and present, without the window loop's own pass), so a frame's own work reads apart from
+    /// what the loop does between frames.
+    mark: u64 = 0
+    inner: u64 = 0
+    /// The same in instructions (`nexti`), which other work on the Mac does not move as it
+    /// moves cycles.
+    mark_i: u64 = 0
+    inner_i: u64 = 0
     shoot_until: u64 = 0
     /// The kinds of the server's lines taken since the frame before (`App.heard`).
     heard: str = ""
@@ -32,10 +46,12 @@ struct FrameLog {
 /// Notes the frame the turn that just ended presented, if it did, with `drawn` nanoseconds of
 /// `draw` in it, the last of which ended at `drew` for a window `built` points wide, while the
 /// window held `held` chats' logs.
-pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64, drew: u64, built: f32, now: u64, cycles: u64, groups: Vec<(u64, str, bool)>, held: u64, heard: str) needs { ui.WindowHost, std.sys.Host } {
+pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64, drew: u64, built: f32, now: u64, cycles: u64, inst: u64, drawc: u64, groups: Vec<(u64, str, bool)>, held: u64, heard: str) needs { ui.WindowHost, std.sys.Host } {
     f.heard = if f.heard.is_empty() { heard } else if heard.is_empty() { f.heard.clone() } else { "${f.heard},$heard" }
     let turn = if f.left == 0 { 0 } else { now - f.left }
     let spent = if f.cycles == 0 || cycles < f.cycles { 0 } else { cycles - f.cycles }
+    f.inner += if f.mark == 0 || cycles < f.mark { 0 } else { cycles - f.mark }
+    f.inner_i += if f.mark_i == 0 || inst < f.mark_i { 0 } else { inst - f.mark_i }
     f.cycles = cycles
     let .Some(ix) = r.find_slot(Win.Main) else { return }
     if move r.take_slot(ix) is .Some(lw) {
@@ -56,16 +72,18 @@ pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64
             for g in groups {
                 let (y, most) = scroll_now(mut lw.session.scene, transcript_id(g.0, g.1))
                 let col = if lw.session.scene.rect_of(transcript_id(g.0, g.1).child("center").child("column")) is .Some(c) { "${c.w}x${c.h}" } else { "-" }
-                let looks = if each.is_empty() { " looks ${looks_of(lw.session.scene, g.0, g.1)}" } else { "" }
+                let looks = if !each.is_empty() { "" } else if f.lean { " looks -" } else { " looks ${looks_of(lw.session.scene, g.0, g.1)}" }
                 each = "${each}${if each.is_empty() { "" } else { " | " }}group ${g.0} chat ${g.1} shown ${if g.2 { "1" } else { "0" }} y ${y} most ${most} col ${col}${looks}"
             }
             // The width the frame was laid out at (the window's, as it was presented), not the
             // viewport now, which an event routed since may have moved on.
             let laid = if lw.session.scene.rect_of(ui.key("root")) is .Some(root) { root.w } else { -1.0 }
-            f.lines.push("t ${(shown - f.start) / 1000000} gap ${ms(gap)} draw ${ms(drawn)} after ${if drawn > 0 { ms(now - drew) } else { "-" }} turn ${ms(turn)} cpu ${f.work / 1000000}.${f.work / 100000 % 10}Mc ${if ran.is_empty() { "-" } else { ran }} nodes ${lw.session.scene.slab.v.decl.len()} ${each} win ${laid} built ${built} held ${held}${if f.heard.is_empty() { "" } else { " in ${f.heard}" }}${if f.cause.is_empty() { "" } else { "  <- ${f.cause}" }}")
+            f.lines.push("t ${(shown - f.start) / 1000000} wall ${std.time.wall_ns() / 1000000} gap ${ms(gap)} draw ${ms(drawn)} after ${if drawn > 0 { ms(now - drew) } else { "-" }} turn ${ms(turn)} cpu ${f.work / 1000000}.${f.work / 100000 % 10}Mc next ${f.inner / 1000000}.${f.inner / 100000 % 10}Mc nexti ${f.inner_i / 1000000}.${f.inner_i / 100000 % 10}Mi drawc ${drawc / 1000000}.${drawc / 100000 % 10}Mc ${if ran.is_empty() { "-" } else { ran }} nodes ${lw.session.scene.slab.v.decl.len()} long ${long_texts(lw.session.scene, if groups.is_empty() { 0 } else { groups[0].0 }, if groups.is_empty() { "" } else { groups[0].1 })} ${each} win ${laid} built ${built} held ${held}${if f.heard.is_empty() { "" } else { " in ${f.heard}" }}${if f.cause.is_empty() { "" } else { "  <- ${f.cause}" }}")
             f.cause = ""
             f.heard = ""
             f.work = 0
+            f.inner = 0
+            f.inner_i = 0
             if now < f.shoot_until {
                 f.shot += 1
                 let _ = lw.sh.screenshot("${std.sys.Env.var("HOME") ?? ""}/.final/shots/${f.shot}.png")
@@ -75,6 +93,35 @@ pub fn FrameLog.note(mut f: FrameLog, mut r: ui.app.Runner<Win, Msg>, drawn: u64
         }
         r.restore_slot(ix, move lw)
     }
+}
+
+/// How many of the frame's texts are longer than `ui` keeps the measure of (96 bytes), in the
+/// sidebar, the focused group's transcript (sans, then mono), its composer and elsewhere, as
+/// `s<n>,t<n>,m<n>,b<n>,o<n>`: each is measured again on every layout, and keeps a settled turn
+/// from keeping its layout.
+pub fn long_texts<Msg>(scene: ui.Scene<Msg>, g: u64, chat: str) -> str {
+    let d = scene.slab.v.decl
+    let side = sidebar_id().bits
+    let talk = transcript_id(g, chat).bits
+    let bottom = card_in(g).child("bottom").bits
+    let (s, t, m, b, o) = (0u64, 0u64, 0u64, 0u64, 0u64)
+    for i in 0..d.len() {
+        if !(d.kind[i] is .Text | .Button) || d.text_len[i].to_u64() <= 96 { continue }
+        let at = "o"
+        let j = i
+        loop {
+            let bits = d.id[j].bits
+            if bits == side { at = "s"; break }
+            if bits == talk { at = "t"; break }
+            if bits == bottom { at = "b"; break }
+            if j == 0 { break }
+            let p = d.parent[j].to_u64()
+            if p >= j { break }
+            j = p
+        }
+        if at == "s" { s += 1 } else if at == "t" { if d.font[i].face == MONO { m += 1 } else { t += 1 } } else if at == "b" { b += 1 } else { o += 1 }
+    }
+    "s$s,t$t,m$m,b$b,o$o"
 }
 
 /// What the frame paints in each region of the window, as a number for each that changes when
@@ -366,8 +413,21 @@ pub fn FrameLog.took(mut f: FrameLog, text: str) {
 /// Writes the log out when it has grown.
 pub fn FrameLog.keep(mut f: FrameLog) needs { std.sys.Host, std.os.Libc } {
     if f.lines.len() == f.kept { return }
-    f.kept = f.lines.len()
     let home = std.sys.Env.var("HOME") ?? ""
+    // Lean, the new lines are appended and nothing is read back: the log costs the window loop
+    // what it adds, not what it holds, so a long run measures the same at its end.
+    if f.lean {
+        let more = "${std.text.join(f.lines[f.kept..f.lines.len()].to_vec(), "\n")}\n"
+        f.kept = f.lines.len()
+        let _ = try {
+            let fd = std.os.open("$home/.final/frames", std.os.O_WRONLY | std.os.O_CREAT | std.os.O_APPEND, 420)?
+            let wrote = try { std.os.write_all(fd, std.bytes.of_str(more))?; true } catch { std.os.Errno { .. } => false }
+            std.os.close_quiet(move fd)
+            wrote
+        } catch { std.os.Errno { .. } => false }
+        return
+    }
+    f.kept = f.lines.len()
     let text = "${std.text.join(f.lines, "\n")}\n"
     write_quiet("$home/.final/frames", text)
     // What it shows wrong with the transcript's scroll and with the size it was drawn for, beside it.
