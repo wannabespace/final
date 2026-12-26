@@ -282,10 +282,11 @@ struct PlacePicker: View {
     }
 }
 
-/// The meter opened, as the Mac's breakdown: how full the context is, what was used (a bot's own
-/// turns, then its agents' and the total), what fills it part by part (each a visible share, the
-/// rest together, estimated: "≈"), and Continue in a New Chat (for a bot, Start Fresh: the same
-/// bot with an empty context).
+/// The meter opened, as the Mac's panel, a person's four questions in their order: is there
+/// room (a sentence with the percent, one gauge, and the one sentence that says what the number
+/// is), what fills it (four parts, largest first, each its share in words), what it cost so far
+/// (sentences; a bot's own and its subagents' apart), and what to do: Continue in a New Chat, or
+/// for a bot Start Fresh (the same bot with an empty context), with what it does under it.
 struct MeterSheet: View {
     let project: Project
     let id: String
@@ -296,36 +297,54 @@ struct MeterSheet: View {
     var body: some View {
         ScrollView {
             if let c = project.chat(id) {
+                let m = c.meter
+                let note = m.roomNote(who: c.isBot ? c.bot : Agent.of(c.pick).who, bot: c.isBot)
                 VStack(alignment: .leading, spacing: 16) {
-                    // Against its window when the agent says one, as the Mac's head row: else its size alone.
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(c.meter.window > 0 ? share(c.meter.context, c.meter.window) : count(c.meter.context)).font(Face.sans(34, .medium).monospacedDigit()).foregroundStyle(c.meter.fill == 2 ? Ink.destructive : Ink.fg)
-                        Text(c.meter.window > 0 ? "\(count(c.meter.context)) of \(count(c.meter.window)) tokens" : "tokens in context").font(Face.line.monospacedDigit()).foregroundStyle(Ink.muted)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(m.says).font(Face.sans(22, .medium)).foregroundStyle(Ink.fg)
+                            Spacer()
+                            if m.window > 0 { Text(m.percent).font(Face.sans(22, .medium).monospacedDigit()).foregroundStyle(ink(m)) }
+                        }
+                        if m.window > 0 { Gauge(share: m.share, ink: ink(m), width: nil, height: 10) }
+                        Text(note).font(Face.secondary).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                     }
-                    if c.meter.window > 0 { Gauge(share: c.meter.share, ink: c.meter.fill == 2 ? Ink.destructive : Ink.fg, width: nil, height: 10) }
-                    // The whole reading: tokens with the cached share, cost where the agent gives one, the time it worked.
-                    let kids = c.isBot ? project.spent(id).totals : ""
-                    if kids.isEmpty {
-                        if !c.meter.totals.isEmpty { used("Used", c.meter.totals) }
-                    } else {
-                        used("Its turns", c.meter.totals.isEmpty ? "None yet" : c.meter.totals)
-                        used("Its subagents", kids)
-                        used("Total", c.meter.plus(project.spent(id)).totals)
-                    }
-                    let shares = c.shownShares
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(m.window > 0 ? "\(m.says), \(m.percent) full. \(note)" : "\(m.says). \(note)")
+                    let shares = c.contextShares
                     if !shares.isEmpty {
-                        Separator()
-                        ForEach(shares) { s in shareRow(s, c) }
+                        Separator(label: "What fills it")
+                        ForEach(shares) { s in
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(s.label).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
+                                Spacer()
+                                Text(shareWords(s.tokens, m.context)).font(Face.secondary).foregroundStyle(Ink.muted)
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                    let lines = spentLines(m, kids: c.isBot ? project.spent(id) : Meter(), name: c.bot)
+                    if !lines.isEmpty {
+                        Separator(label: "So far")
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(lines.enumerated()), id: \.offset) { i, l in
+                                Text(l).font(Face.secondary.monospacedDigit()).foregroundStyle(i == 0 ? Ink.fg : Ink.muted).lineLimit(1).truncationMode(.tail)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                     Separator()
-                    if c.isBot {
-                        Button("Start Fresh") { fresh(c.freshHandoff(pathThere: c.cwd)) }
-                            .buttonStyle(.final(.primary))
-                            .disabled(c.busy)
-                        Text("Same agent, empty context").font(Face.secondary).foregroundStyle(Ink.muted)
-                    } else {
-                        Button("Continue in a New Chat") { carry(c.handoff(pathThere: c.cwd)) }
-                            .buttonStyle(.final(.primary))
+                    VStack(alignment: .leading, spacing: 6) {
+                        if c.isBot {
+                            Button("Start Fresh") { fresh(c.freshHandoff(pathThere: c.cwd)) }
+                                .buttonStyle(.final(.primary))
+                                .disabled(c.busy)
+                            Text(c.busy ? "Once \(c.bot) is done working" : "Clears what \(c.bot) holds, keeps its notes").font(Face.secondary).foregroundStyle(Ink.muted)
+                        } else {
+                            Button("Continue in a New Chat") { carry(c.handoff(pathThere: c.cwd)) }
+                                .buttonStyle(.final(.primary))
+                            Text("A new chat that reads this one first").font(Face.secondary).foregroundStyle(Ink.muted)
+                        }
                     }
                 }
                 .padding(Space.column)
@@ -334,24 +353,8 @@ struct MeterSheet: View {
         .sheetPage("Context") { dismiss() }
     }
 
-    private func used(_ what: String, _ totals: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(what).font(Face.secondary).foregroundStyle(Ink.muted)
-            Spacer()
-            Text(totals).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.fg).multilineTextAlignment(.trailing)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func shareRow(_ s: Share, _ c: Chat) -> some View {
-        HStack(spacing: 10) {
-            Text(s.label).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
-            Spacer()
-            Gauge(share: c.meter.context > 0 ? Double(s.tokens) / Double(c.meter.context) : 0, width: 48, height: 6)
-            Text("≈\(count(s.tokens)) · \(share(s.tokens, c.meter.context))").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted).frame(minWidth: 72, alignment: .trailing)
-        }
-        .accessibilityElement(children: .combine)
-    }
+    /// The reading's ink as the Mac's: muted, fg from 80%, destructive from 95%.
+    private func ink(_ m: Meter) -> Color { m.fill == 2 ? Ink.destructive : m.fill == 1 ? Ink.fg : Ink.muted }
 }
 
 /// A reply as plain text to select part of: the selection's menu and the bar's button quote it

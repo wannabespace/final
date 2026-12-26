@@ -84,7 +84,7 @@ struct Composer: View {
                             }
                         }
                         .buttonStyle(QuietButtonStyle())
-                        .accessibilityLabel(c.meter.window > 0 ? "Context \(Int(c.meter.share * 100)) percent full" : "Context \(count(c.meter.context)) tokens")
+                        .accessibilityLabel(c.meter.said(busy: c.busy))
                     }
                     SendStop(stop: busy && !canSend, enabled: canSend || busy, stopping: chat?.stopping ?? false, waits: busy) { act() }
                 }

@@ -7,21 +7,19 @@ public struct Share: Equatable, Sendable, Identifiable {
     public var id: String { label }
 }
 
-public let contextParts = ["Your messages", "Replies", "Reasoning", "Commands", "Command output"]
+/// The parts of the context an item falls in (meter.blood's `PARTS`).
+public let contextParts = ["Your messages", "Replies and thinking", "Commands and their output"]
 
 /// A rough token count: four bytes a token, about 1.6K an image.
 public func estimate(_ text: String, _ images: Int) -> Int { (text.utf8.count + 3) / 4 + images * 1600 }
 
 extension Item {
     var weights: [Int] {
-        var w = [0, 0, 0, 0, 0]
+        var w = [0, 0, 0]
         switch kind {
         case .user: w[0] = estimate(text, images.count)
-        case .assistant: w[1] = estimate(text, 0)
-        case .thinking: w[2] = estimate(text, 0)
-        case .tool:
-            w[3] = estimate(detail.isEmpty ? input : detail, 0) + estimate(text, 0)
-            w[4] = estimate(output, 0)
+        case .assistant, .thinking: w[1] = estimate(text, 0)
+        case .tool: w[2] = estimate(detail.isEmpty ? input : detail, 0) + estimate(text, 0) + estimate(output, 0)
         default: break
         }
         return w
@@ -40,34 +38,88 @@ extension Chat {
         return (fixed, meter.context - fixed, total)
     }
 
-    /// What fills the context, part by part, adding up to it; none before it is known.
+    /// What fills the context, at most four parts adding up to it, largest first (a tie keeps
+    /// `contextParts`' order, the built-in instructions last); none before it is known.
     public var contextShares: [Share] {
         guard meter.context > 0 else { return [] }
         let (fixed, rest, total) = scale
-        var sums = [0, 0, 0, 0, 0]
+        var sums = [0, 0, 0]
         for it in items { for (p, w) in it.weights.enumerated() { sums[p] += w } }
-        var out = [Share(label: "System prompt", tokens: fixed)]
+        var parts: [Share] = []
         var given = 0
-        for p in 0..<5 where sums[p] > 0 && total > 0 {
+        for p in 0..<3 where sums[p] > 0 && total > 0 {
             let n = sums[p] * rest / total
             given += n
-            out.append(Share(label: contextParts[p], tokens: n))
+            parts.append(Share(label: contextParts[p], tokens: n))
         }
-        if out.count > 1 { out[out.count - 1].tokens += rest - given }
+        if !parts.isEmpty { parts[parts.count - 1].tokens += rest - given }
+        parts.append(Share(label: "Built-in instructions", tokens: fixed))
+        // Largest first: the first of the largest left each time, so a tie keeps its order.
+        var left = parts.filter { $0.tokens > 0 }
+        var out: [Share] = []
+        while !left.isEmpty {
+            var best = 0
+            for i in left.indices where left[i].tokens > left[best].tokens { best = i }
+            out.append(left.remove(at: best))
+        }
         return out
     }
-
-    /// `contextShares` as the breakdown lists them (`folded`).
-    public var shownShares: [Share] { folded(contextShares, meter.context) }
 }
 
-/// The least share, in percent, a part of the context has a row of its own at (`PART_LEAST`).
-public let partLeast = 5
+/// What `part` is of `whole` in words, as honest as an estimate is (meter.blood's `share_words`).
+public func shareWords(_ part: Int, _ whole: Int) -> String {
+    guard whole > 0 else { return "" }
+    let p = part * 100 / whole
+    return p >= 85 ? "nearly all" : p >= 71 ? "about three quarters" : p >= 59 ? "about two thirds" : p >= 42 ? "about half" : p >= 30 ? "about a third" : p >= 18 ? "about a quarter" : p >= 8 ? "about a tenth" : "very little"
+}
 
-/// `parts` as the breakdown lists them: each that is at least `partLeast` of `whole` in its
-/// place, and those under it together last as "Other"; one alone keeps its name (`folded`).
-public func folded(_ parts: [Share], _ whole: Int) -> [Share] {
-    let small = parts.filter { $0.tokens * 100 < whole * partLeast }
-    guard small.count >= 2 else { return parts }
-    return parts.filter { $0.tokens * 100 >= whole * partLeast } + [Share(label: "Other", tokens: small.reduce(0) { $0 + $1.tokens })]
+extension Meter {
+    /// What the meter's sheet leads with: how full the context is in words, or with no window
+    /// its size (meter.blood's `Meter.says`).
+    public var says: String {
+        guard window > 0 else { return "\(count(context)) tokens so far" }
+        let p = context * 100 / window
+        return p >= 100 ? "Full" : p >= 95 ? "Nearly full" : p >= 80 ? "Getting full" : p >= 50 ? "Over half full" : "Plenty of room"
+    }
+
+    /// The percent of the window, "100%" past it, "" with none (view/composer.blood's `meter_head`).
+    public var percent: String {
+        guard window > 0, context > 0 else { return "" }
+        return context >= window ? "100%" : FinalKit.share(context, window)
+    }
+
+    /// The one sentence under the gauge: the size against what `who` can hold at once and, from
+    /// 80%, what to do on a line of its own; with no window, that it cannot tell (`room_note`).
+    public func roomNote(who: String, bot: Bool) -> String {
+        guard window > 0 else { return "\(who) does not say how much it can hold, so Final cannot tell how full this is." }
+        let act = bot ? "Start fresh" : "Continue in a new chat"
+        let p = context * 100 / window
+        if p >= 100 { return "\(who) cannot take in more here.\n\(act) to go on." }
+        let size = "\(count(context)) of the \(count(window)) tokens \(who) can hold at once."
+        return p >= 95 ? "\(size)\n\(act) before a turn fails." : p >= 80 ? "\(size)\n\(act) soon." : size
+    }
+
+    /// What a screen reader hears for the closed meter: the sentence and the percent, then the
+    /// totals, none while a turn works (`meter_said`).
+    public func said(busy: Bool) -> String {
+        let head = window > 0 ? "\(says), \(percent) full." : "\(says)."
+        let rest = busy || turns == 0 ? "" : totals.replacingOccurrences(of: " · ", with: ", ")
+        return rest.isEmpty ? head : "\(head) \(rest)"
+    }
+}
+
+/// The sheet's "So far", a line each: what was spent and for how long, then the tokens in all
+/// with the cached share; a bot (`name`) whose subagents used any (`kids`), the two together,
+/// then its own and theirs apart; none before a turn has ended (`App.spent`).
+public func spentLines(_ own: Meter, kids: Meter, name: String) -> [String] {
+    let all = own.plus(kids)
+    guard all.turns > 0, all.tokens > 0 else { return [] }
+    let work = "\(duration(all.ms)) of work"
+    let first = all.priced ? "\(money(all.cost)) for \(work)" : work
+    var out = [kids.tokens > 0 ? "\(first), subagents included" : first, "\(count(all.tokens)) tokens in all, \(all.cached * 100 / all.tokens)% of them cached"]
+    guard kids.tokens > 0 else { return out }
+    let mine = own.turns > 0 ? own.totals : ""
+    out.append("\(name): \(mine.isEmpty ? "none yet" : mine)")
+    out.append("Subagents: \(kids.totals)")
+    return out
 }

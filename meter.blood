@@ -7,26 +7,43 @@ pub fn Meter.fill(m: Meter) -> u8 {
     if p >= 95 { 2 } else if p >= 80 { 1 } else { 0 }
 }
 
+/// What the meter's panel leads with: how full the context is, in words ("Plenty of room" to
+/// "Full", the line at 50% for words only, `fill`'s at 80% and 95%), or, with no window, its size.
+pub fn Meter.says(m: Meter) -> str {
+    if m.window == 0 { return "${count(m.context)} tokens so far" }
+    let p = m.context * 100 / m.window
+    if p >= 100 { "Full" } else if p >= 95 { "Nearly full" } else if p >= 80 { "Getting full" } else if p >= 50 { "Over half full" } else { "Plenty of room" }
+}
+
+/// The one sentence under the panel's gauge, which says what the number is: the size against
+/// what `who` (the agent, or the bot by its name) can hold at once and, from 80%, what to do
+/// (a chat's Continue in a new chat, a bot's Start fresh) on a line of its own, so the action's
+/// name is never broken; with no window, that it cannot tell.
+pub fn room_note(m: Meter, who: str, bot: bool) -> str {
+    if m.window == 0 { return "$who does not say how much it can hold, so Final cannot tell how full this is." }
+    let act = if bot { "Start fresh" } else { "Continue in a new chat" }
+    let p = m.context * 100 / m.window
+    if p >= 100 { return "$who cannot take in more here.\n$act to go on." }
+    let size = "${count(m.context)} of the ${count(m.window)} tokens $who can hold at once."
+    if p >= 95 { "$size\n$act before a turn fails." } else if p >= 80 { "$size\n$act soon." } else { size }
+}
+
 /// One part of what fills the context: what it is and its tokens.
 @derive(Eq, Show)
 pub struct Share { label: str, tokens: u64 }
 
 /// The parts of the context an item falls in.
-pub const PARTS: [str; 5] = ["Your messages", "Replies", "Reasoning", "Commands", "Command output"]
+pub const PARTS: [str; 3] = ["Your messages", "Replies and thinking", "Commands and their output"]
 
 /// A rough token count: four bytes a token, about 1.6K an image.
 pub fn estimate(text: str, images: u64) -> u64 { (text.len() + 3) / 4 + images * 1600 }
 
 /// An item's rough tokens in each part of `PARTS`.
-priv fn Item.weights(it: Item) -> [u64; 5] {
-    let w: [u64; 5] = [0, 0, 0, 0, 0]
+priv fn Item.weights(it: Item) -> [u64; 3] {
+    let w: [u64; 3] = [0, 0, 0]
     if it.kind == Kind.User { w[0] = estimate(it.text, it.images.len()) }
-    if it.kind == Kind.Assistant { w[1] = estimate(it.text, 0) }
-    if it.kind == Kind.Thinking { w[2] = estimate(it.text, 0) }
-    if it.kind == Kind.Tool {
-        w[3] = estimate(if it.detail.is_empty() { it.input } else { it.detail }, 0) + estimate(it.text, 0)
-        w[4] = estimate(it.output, 0)
-    }
+    if it.kind == Kind.Assistant || it.kind == Kind.Thinking { w[1] = estimate(it.text, 0) }
+    if it.kind == Kind.Tool { w[2] = estimate(if it.detail.is_empty() { it.input } else { it.detail }, 0) + estimate(it.text, 0) + estimate(it.output, 0) }
     w
 }
 
@@ -40,7 +57,7 @@ priv fn Chat.scale(s: Chat) -> (u64, u64, u64) {
     let total: u64 = 0
     for k in 0..s.items.len() {
         let w = s.items[k].weights()
-        let n = w[0] + w[1] + w[2] + w[3] + w[4]
+        let n = w[0] + w[1] + w[2]
         total += n
         if k < m.base_at { first += n }
     }
@@ -48,39 +65,43 @@ priv fn Chat.scale(s: Chat) -> (u64, u64, u64) {
     (fixed, m.context - fixed, total)
 }
 
-/// What fills the context, part by part, adding up to it; none before it is known.
+/// What fills the context, at most four parts adding up to it, largest first (a tie keeps
+/// `PARTS`' order, the built-in instructions last); none before it is known.
 pub fn Chat.context_parts(s: Chat) -> Vec<Share> {
     if s.meter.context == 0 { return [] }
     let (fixed, rest, total) = s.scale()
-    let sums: [u64; 5] = [0, 0, 0, 0, 0]
+    let sums: [u64; 3] = [0, 0, 0]
     for it in s.items {
         let w = it.weights()
-        for p in 0..5u64 { sums[p] += w[p] }
+        for p in 0..3u64 { sums[p] += w[p] }
     }
-    let out: Vec<Share> = [Share { label: "System prompt", tokens: fixed }]
+    let parts: Vec<Share> = []
     let given: u64 = 0
-    for p in 0..5u64 {
+    for p in 0..3u64 {
         if sums[p] == 0 || total == 0 { continue }
         let n = sums[p] * rest / total
         given += n
-        out.push(Share { label: PARTS[p].clone(), tokens: n })
+        parts.push(Share { label: PARTS[p].clone(), tokens: n })
     }
     // What rounding left over goes to the last part, so the parts add up.
-    if out.len() > 1 { out[out.len() - 1].tokens += rest - given }
+    if !parts.is_empty() { parts[parts.len() - 1].tokens += rest - given }
+    parts.push(Share { label: "Built-in instructions", tokens: fixed })
+    // Largest first: the first of the largest left each time, so a tie keeps its order.
+    let left = [p.clone() for p in parts if p.tokens > 0]
+    let out: Vec<Share> = []
+    while !left.is_empty() {
+        let best: u64 = 0
+        for i in 0..left.len() { if left[i].tokens > left[best].tokens { best = i } }
+        out.push(left[best].clone())
+        left = [left[i].clone() for i in 0..left.len() if i != best]
+    }
     out
 }
 
-/// The least share, in percent, a part of the context has a row of its own at.
-pub const PART_LEAST: u64 = 5
-
-/// `parts` as the breakdown lists them: each that is at least `PART_LEAST` of `whole` in its
-/// place, and those under it together last as "Other"; one alone keeps its name.
-pub fn folded(parts: Vec<Share>, whole: u64) -> Vec<Share> {
-    let small = [p.clone() for p in parts if p.tokens * 100 < whole * PART_LEAST]
-    if small.len() < 2 { return parts.clone() }
-    let out = [p.clone() for p in parts if p.tokens * 100 >= whole * PART_LEAST]
-    let tokens: u64 = 0
-    for p in small { tokens += p.tokens }
-    out.push(Share { label: "Other", tokens })
-    out
+/// What `part` is of `whole` in words, as honest as an estimate is: "very little", "about a
+/// tenth" … "nearly all"; "" for nothing of nothing.
+pub fn share_words(part: u64, whole: u64) -> str {
+    if whole == 0 { return "" }
+    let p = part * 100 / whole
+    if p >= 85 { "nearly all" } else if p >= 71 { "about three quarters" } else if p >= 59 { "about two thirds" } else if p >= 42 { "about half" } else if p >= 30 { "about a third" } else if p >= 18 { "about a quarter" } else if p >= 8 { "about a tenth" } else { "very little" }
 }

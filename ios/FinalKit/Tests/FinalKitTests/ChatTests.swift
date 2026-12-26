@@ -133,14 +133,50 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     c.apply(record: claude(#"{"type":"assistant","message":{"usage":{"input_tokens":1100},"content":[{"type":"text","text":"ok"}]}}"#))
     let parts = c.contextShares
     #expect(parts.reduce(0) { $0 + $1.tokens } == 1100)
-    #expect(parts.first?.label == "System prompt")
+    #expect(parts.first?.label == "Built-in instructions" && parts.count <= 4)
+    #expect(zip(parts, parts.dropFirst()).allSatisfy { $0.tokens >= $1.tokens })
 }
 
-@Test func foldedShares() {
-    let parts = [Share(label: "System prompt", tokens: 940), Share(label: "Your messages", tokens: 10), Share(label: "Replies", tokens: 40), Share(label: "Reasoning", tokens: 10)]
-    #expect(folded(parts, 1000) == [Share(label: "System prompt", tokens: 940), Share(label: "Other", tokens: 60)])
-    let two = [Share(label: "System prompt", tokens: 960), Share(label: "Replies", tokens: 40)]
-    #expect(folded(two, 1000) == two && folded([], 0).isEmpty)
+@Test func meterSays() {
+    func at(_ p: Int) -> String { var m = Meter(); m.context = p; m.window = 100; return m.says }
+    #expect(at(0) == "Plenty of room" && at(49) == "Plenty of room" && at(50) == "Over half full" && at(79) == "Over half full")
+    #expect(at(80) == "Getting full" && at(94) == "Getting full" && at(95) == "Nearly full" && at(99) == "Nearly full")
+    #expect(at(100) == "Full" && at(120) == "Full")
+    var none = Meter(); none.context = 53600
+    #expect(none.says == "53.6K tokens so far" && none.percent == "")
+}
+
+@Test func roomNote() {
+    func m(_ c: Int) -> Meter { var m = Meter(); m.context = c; m.window = 1_000_000; return m }
+    #expect(m(53600).roomNote(who: "Claude", bot: false) == "53.6K of the 1M tokens Claude can hold at once.")
+    #expect(m(850000).roomNote(who: "Pip", bot: true) == "850K of the 1M tokens Pip can hold at once.\nStart fresh soon.")
+    #expect(m(970000).roomNote(who: "Claude", bot: false) == "970K of the 1M tokens Claude can hold at once.\nContinue in a new chat before a turn fails.")
+    #expect(m(1_000_000).roomNote(who: "Claude", bot: false) == "Claude cannot take in more here.\nContinue in a new chat to go on.")
+    #expect(m(1_200_000).percent == "100%" && m(50000).percent == "5%")
+    var none = Meter(); none.context = 53600
+    #expect(none.roomNote(who: "Grok", bot: false) == "Grok does not say how much it can hold, so Final cannot tell how full this is.")
+}
+
+@Test func partWords() {
+    #expect(shareWords(7, 100) == "very little" && shareWords(8, 100) == "about a tenth" && shareWords(18, 100) == "about a quarter")
+    #expect(shareWords(30, 100) == "about a third" && shareWords(42, 100) == "about half" && shareWords(59, 100) == "about two thirds")
+    #expect(shareWords(71, 100) == "about three quarters" && shareWords(84, 100) == "about three quarters" && shareWords(85, 100) == "nearly all")
+    #expect(shareWords(0, 0) == "")
+}
+
+@Test func spentLines() {
+    var own = Meter(); own.turns = 1; own.tokens = 1_200_000; own.cached = 1_104_000; own.cost = 1.21; own.priced = true; own.ms = 307_000
+    #expect(spentLines(Meter(), kids: Meter(), name: "") == [])
+    #expect(spentLines(own, kids: Meter(), name: "") == ["$1.21 for 5m 7s of work", "1.2M tokens in all, 92% of them cached"])
+    own.priced = false
+    #expect(spentLines(own, kids: Meter(), name: "").first == "5m 7s of work")
+    var bot = Meter(); bot.turns = 1; bot.tokens = 2000; bot.cached = 1000; bot.ms = 3000
+    var kid = Meter(); kid.turns = 1; kid.tokens = 1000; kid.ms = 1000
+    #expect(spentLines(bot, kids: kid, name: "Pip") == ["4s of work, subagents included", "3K tokens in all, 33% of them cached", "Pip: 2K tokens (50% cached) · 3s", "Subagents: 1K tokens (0% cached) · 1s"])
+    #expect(spentLines(Meter(), kids: kid, name: "Pip")[2] == "Pip: none yet")
+    var m = Meter(); m.turns = 1; m.context = 53600; m.window = 1_000_000; m.tokens = 1_200_000; m.cached = 1_104_000; m.cost = 1.21; m.priced = true; m.ms = 307_000
+    #expect(m.said(busy: false) == "Plenty of room, 5% full. 1.2M tokens (92% cached), $1.21, 5m 7s")
+    #expect(m.said(busy: true) == "Plenty of room, 5% full.")
 }
 
 @Test func handoffNamesTheTranscript() {

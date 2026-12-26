@@ -891,7 +891,7 @@ test "a fresh chat's pick goes with its first message" {
     assert a.outbox.is_empty() && a.chats[0].pick == "sonnet"
 }
 
-test "the context's parts add up to it, the prompt first" {
+test "the context's parts add up to it, at most four, largest first" {
     let s = Chat.new("c1", "/w")
     assert s.context_parts().is_empty()
     s.apply_record(record("user", "x".repeat(400)))
@@ -901,35 +901,78 @@ test "the context's parts add up to it, the prompt first" {
     s.apply(Event.ToolResult { id: "t", output: "z".repeat(8000), failed: false })
     s.apply(Event.Context { tokens: 7400 })
     let parts = s.context_parts()
-    // The first reading less the first message (100 tokens) is the prompt and tool.
-    assert parts[0] == Share { label: "System prompt", tokens: 5000 }
+    // The first reading less the first message (100 tokens) is the built-in instructions, the largest.
+    assert parts[0] == Share { label: "Built-in instructions", tokens: 5000 }
+    assert parts[1].label == "Commands and their output" && parts.len() == 4
     let sum: u64 = 0
-    for p in parts { sum += p.tokens }
-    assert sum == 7400 && parts.len() == 5 && parts[4].label == "Command output"
+    for k in 0..parts.len() {
+        sum += parts[k].tokens
+        if k > 0 { assert parts[k - 1].tokens >= parts[k].tokens }
+    }
+    assert sum == 7400
+    // A part with nothing in it has no row; a tie keeps the parts' order.
+    let t = Chat.new("c2", "/w")
+    t.apply_record(record("user", "x".repeat(400)))
+    t.apply(Event.Text { text: "y".repeat(400) })
+    t.apply(Event.Context { tokens: 200 })
+    let two: Vec<Share> = [Share { label: "Your messages", tokens: 100 }, Share { label: "Replies and thinking", tokens: 100 }]
+    assert t.context_parts() == two
 }
 
-test "a bot's breakdown says what its agents used and the total, a chat's only what it used" {
+test "the meter's panel leads with how full the context is, in words" {
+    let at: fn(u64) -> str = { p => Meter { context: p, window: 100 }.says() }
+    assert at(0) == "Plenty of room" && at(49) == "Plenty of room" && at(50) == "Over half full" && at(79) == "Over half full"
+    assert at(80) == "Getting full" && at(94) == "Getting full" && at(95) == "Nearly full" && at(99) == "Nearly full"
+    assert at(100) == "Full" && at(120) == "Full"
+    assert Meter { context: 53600 }.says() == "53.6K tokens so far"
+}
+
+test "the panel's one sentence says what the number is, and from 80% what to do" {
+    let m: fn(u64) -> Meter = { c => Meter { context: c, window: 1000000 } }
+    assert room_note(m(53600), "Claude", false) == "53.6K of the 1M tokens Claude can hold at once."
+    assert room_note(m(700000), "Codex", false) == "700K of the 1M tokens Codex can hold at once."
+    assert room_note(m(850000), "Claude", false) == "850K of the 1M tokens Claude can hold at once.\nContinue in a new chat soon."
+    assert room_note(m(850000), "Pip", true) == "850K of the 1M tokens Pip can hold at once.\nStart fresh soon."
+    assert room_note(m(970000), "Claude", false) == "970K of the 1M tokens Claude can hold at once.\nContinue in a new chat before a turn fails."
+    assert room_note(m(970000), "Pip", true) == "970K of the 1M tokens Pip can hold at once.\nStart fresh before a turn fails."
+    assert room_note(m(1000000), "Claude", false) == "Claude cannot take in more here.\nContinue in a new chat to go on."
+    assert room_note(m(1200000), "Pip", true) == "Pip cannot take in more here.\nStart fresh to go on."
+    assert room_note(Meter { context: 53600 }, "Grok", false) == "Grok does not say how much it can hold, so Final cannot tell how full this is."
+}
+
+test "a part's share is said in words, as honest as its estimate" {
+    let w: fn(u64) -> str = { p => share_words(p, 100) }
+    assert w(0) == "very little" && w(7) == "very little" && w(8) == "about a tenth" && w(17) == "about a tenth"
+    assert w(18) == "about a quarter" && w(29) == "about a quarter" && w(30) == "about a third" && w(41) == "about a third"
+    assert w(42) == "about half" && w(58) == "about half" && w(59) == "about two thirds" && w(70) == "about two thirds"
+    assert w(71) == "about three quarters" && w(84) == "about three quarters" && w(85) == "nearly all" && w(100) == "nearly all"
+    assert share_words(0, 0) == ""
+}
+
+test "the panel's So far says what was spent in sentences, a bot's subagents included and apart" {
     let a = App.new("/w", "s")
+    assert a.spent(a.chats[0]).is_empty()
+    a.chats[0].meter = Meter { turns: 1, tokens: 1200000, cached: 1104000, cost: 1.21, priced: true, ms: 307000, context: 53600, window: 1000000 }
+    let chat: Vec<str> = ["$1.21 for 5m 7s of work", "1.2M tokens in all, 92% of them cached"]
+    assert a.spent(a.chats[0]) == chat
+    a.chats[0].meter.priced = false
+    let unpriced: Vec<str> = ["5m 7s of work", "1.2M tokens in all, 92% of them cached"]
+    assert a.spent(a.chats[0]) == unpriced
+    // A bot whose subagents used nothing reads as a chat; once they have, the total, then each apart.
+    a.chats[0].bot = "Pip"
     a.chats[0].meter = Meter { turns: 1, tokens: 2000, cached: 1000, ms: 3000, context: 900 }
-    let chat: Vec<(str, str)> = [("Used", "2K tokens (50% cached) · 3s")]
-    assert a.used_rows(a.chats[0]) == chat
-    a.chats[0].bot = "b"
-    assert a.used_rows(a.chats[0]) == chat
+    let alone: Vec<str> = ["3s of work", "2K tokens in all, 50% of them cached"]
+    assert a.spent(a.chats[0]) == alone
     let kid = Chat.new("k", "/w")
     kid.parent = a.chats[0].id.clone()
     kid.meter = Meter { turns: 1, tokens: 1000, ms: 1000, context: 400 }
     a.chats.push(kid)
-    let bot: Vec<(str, str)> = [("Its turns", "2K tokens (50% cached) · 3s"), ("Its subagents", "1K tokens (0% cached) · 1s"), ("Total", "3K tokens (33% cached) · 4s")]
-    assert a.used_rows(a.chats[0]) == bot
-}
-
-test "the breakdown puts the parts too small to read together, last, and keeps the rest in place" {
-    let parts: Vec<Share> = [Share { label: "System prompt", tokens: 940 }, Share { label: "Your messages", tokens: 10 }, Share { label: "Replies", tokens: 40 }, Share { label: "Reasoning", tokens: 10 }]
-    let want: Vec<Share> = [Share { label: "System prompt", tokens: 940 }, Share { label: "Other", tokens: 60 }]
-    assert folded(parts, 1000) == want
-    // One part alone under the least share keeps its own name, and nothing small is nothing folded.
-    let two: Vec<Share> = [Share { label: "System prompt", tokens: 960 }, Share { label: "Replies", tokens: 40 }]
-    assert folded(two, 1000) == two && folded([], 0).is_empty()
+    let bot: Vec<str> = ["4s of work, subagents included", "3K tokens in all, 33% of them cached", "Pip: 2K tokens (50% cached) · 3s", "Subagents: 1K tokens (0% cached) · 1s"]
+    assert a.spent(a.chats[0]) == bot
+    // Before its own first turn ends, its subagents' alone.
+    a.chats[0].meter = Meter {}
+    let kids_only: Vec<str> = ["1s of work, subagents included", "1K tokens in all, 0% of them cached", "Pip: none yet", "Subagents: 1K tokens (0% cached) · 1s"]
+    assert a.spent(a.chats[0]) == kids_only
 }
 
 test "an unsent draft marks its chat, and a new chat left with one is listed by it" {

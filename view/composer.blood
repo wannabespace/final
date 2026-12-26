@@ -136,10 +136,13 @@ priv fn composer(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, l: prim.EditLayo
 /// The room under the composer's shadow, to the chat card's foot.
 pub const COMPOSER_FOOT: f32 = 14.0
 
+/// Who a chat's words name: a bot by its name, else its agent ("Claude", "Codex").
+pub fn who_of(s: Chat, agent: Agent) -> str { if !s.bot.is_empty() { s.bot.clone() } else if agent == Agent.Claude { "Claude" } else { agent.title() } }
+
 /// What the empty field says, by what the chat is doing: what a new chat can do and the @ that
 /// is nowhere in sight, what a message written while the agent works does, or a reply.
 pub fn draft_hint(a: App, s: Chat, agent: Agent) -> str {
-    let who = if !s.bot.is_empty() { s.bot.clone() } else if agent == Agent.Claude { "Claude" } else { agent.title() }
+    let who = who_of(s, agent)
     if a.making_tree { return "Making a worktree…" }
     if a.folder_gone(a.current) && !s.busy { return "Its folder is gone · Continue goes on in ${folder_name(a.cwd)}" }
     // A bot's composer is always where it is given a task.
@@ -179,8 +182,8 @@ priv fn toolbar(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, room: f32) -> Bar
     let line = line_word(a, s)
     let model = a.model_name(p.ix)
     let reading = meter_line(s)
-    let (head, whole) = meter_parts(reading)
-    let totals = meter_totals(whole)
+    let head = meter_head(s.meter)
+    let totals = meter_totals(meter_parts(reading).1)
     let from: u64 = 0
     let b = Bar { place: prim.ellipsize(mut v, place, words, WHERE_CHIP_W), line: prim.ellipsize(mut v, line, words, LINE_CHIP_W), lined: !line.is_empty(), model: prim.ellipsize(mut v, model, words, MODEL_CHIP_W), totals: closed(totals), head, gauge: !reading.is_empty() && s.meter.window > 0 }
     loop {
@@ -269,7 +272,7 @@ priv fn meter(mut v: ui.View<Msg>, a: App, s: Chat, b: Bar, t: Theme) {
         notch_marks(mut v, t.input, ui.Color.clear())
         if live {
             v.on_click(Msg.ToggleContext)
-            v.describe(0u8, meter_line(s))
+            v.describe(0u8, meter_said(s))
         }
         // A turn's totals rise into place as it ends, as an odometer's wheels turn.
         let rolling = a.beat("meter")
@@ -294,6 +297,15 @@ priv fn meter(mut v: ui.View<Msg>, a: App, s: Chat, b: Bar, t: Theme) {
             gauge_cells(mut v, "gauge", SHARE_W, FIELD_CELL * 3.0, shown, if full == 2 { t.destructive } else if full == 1 { t.fg } else { t.muted })
         }
     }
+}
+
+/// What a screen reader hears for the meter: the panel's sentence and the percent, then the
+/// totals ("Plenty of room, 5% full. 1.2M tokens (92% cached), $1.21, 5m 7s").
+pub fn meter_said(s: Chat) -> str {
+    let m = s.meter
+    let said = if m.window > 0 { "${m.says()}, ${meter_head(m)} full." } else { "${m.says()}." }
+    let totals = std.text.join(meter_totals(meter_parts(meter_line(s)).1), ", ")
+    if totals.is_empty() { said } else { "$said $totals" }
 }
 
 /// The meter line's totals after its context part, one a part: " · 52K tokens · 2s" is
@@ -482,66 +494,126 @@ priv fn level_strip(mut v: ui.View<Msg>, a: App, r: ModelRow, t: Theme) {
     }
 }
 
-/// The meter's breakdown, open above it on the right: the context against the window, what was
-/// used (a bot's own turns, then its agents' and the total), what fills the context part by part
-/// (each a visible share, the rest together, their sizes estimated: "≈"), then Continue in a new
-/// chat, or a bot's Start fresh.
+/// The meter's panel, open above it on the right, a person's four questions in their order:
+/// is there room (a sentence, the percent and one gauge, then the one sentence that says what
+/// the number is), what fills it (four parts, largest first, each its share in words), what it
+/// cost so far (a sentence of money and time, one of tokens; a bot's own and its subagents'
+/// apart), and what to do: Continue in a new chat, or a bot's Start fresh, always last.
 priv fn context_panel(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
     let m = s.meter
     let inner = CONTEXT_W - (MENU_PAD + HAIRLINE) * 2.0
-    // Near the window's end the reading and its gauge ink as the toolbar's do.
+    // The text's column: the panel's inside (its outline is drawn inside its padding) less the
+    // rows' padding, 312, a whole number of cells.
+    let col = CONTEXT_W - (MENU_PAD + MENU_ROW_PAD) * 2.0
+    let who = who_of(s, agent_of(s.series()))
+    let bot = !s.bot.is_empty()
+    // The gauge, the percent and the sentence share one ink: muted, fg from 80%, destructive from 95%.
     let full = m.fill()
-    let used = a.used_rows(s)
+    let tone = if full == 2 { t.destructive } else if full == 1 { t.fg } else { t.muted }
+    let note = room_note(m, who, bot)
+    let lines = [l.text().trim_end() for l in lay(mut v, [Span { text: note.clone() }], Inks.plain_as(ui.StyleId.none(), TEXT_SM, SANS), col)]
+    let spent = a.spent(s)
+    let parts = s.context_parts()
     popover(mut v, a, p, s, "weights", At.Meter, CONTEXT_W, t) { mut v =>
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseModels)
-        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v =>
-            v.text("title", "Context", ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg))
-            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-            v.text("size", if m.window > 0 { "${count(m.context)} of ${count(m.window)} · ${share(m.context, m.window)}" } else { count(m.context) }, ink(mut v, TEXT_SM, SANS_TABULAR, if full == 2 { t.destructive } else { t.muted }))
-            if m.window > 0 { gauge(mut v, "gauge", SHARE_W, FIELD_CELL * 3.0, m.context.to_f64().to_f32() / m.window.to_f64().to_f32(), if full == 2 { t.destructive } else { t.fg }) }
-        }
-        // The whole reading, which the toolbar may have had no room for: tokens with the cached
-        // share, cost where the agent gives one, and the time it worked.
-        for i in 0..used.len() {
-            let (title, words) = used[i].clone()
-            let label = ui.Font.sized(TEXT_SM, SANS)
-            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v =>
-                v.text("title", title, ink(mut v, TEXT_SM, SANS, t.muted))
+        let side = ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD }
+        v.col("head", ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD, bottom: PANEL_GAP } }) { mut v =>
+            let said = note.replace("\n", " ")
+            v.describe(0u8, if m.window > 0 { "${m.says()}, ${meter_head(m)} full. $said" } else { "${m.says()}. $said" })
+            v.row("says", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: ROW_GAP, align: .Center }) { mut v =>
+                v.text("title", m.says(), ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg))
                 v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-                v.text("totals", prim.ellipsize(mut v, words, ui.Font.sized(TEXT_SM, SANS_TABULAR), inner - MENU_ROW_PAD * 2.0 - ROW_GAP - std.f32.ceil(v.measure_text(title, label))), ink(mut v, TEXT_SM, SANS_TABULAR, t.muted))
+                // In the headline's size, so the two share a baseline.
+                if m.window > 0 { v.text("size", meter_head(m), ink(mut v, TEXT_MD, SANS_TABULAR, tone)) }
+            }
+            // As wide as the words under it, a whole number of cells: its length is the percent.
+            if m.window > 0 { gauge(mut v, "gauge", col, FIELD_CELL * 4.0, part_of(m.context, m.window), tone) }
+            v.col("note", ui.Box { w: .Fill, pad: ui.Insets { top: if m.window > 0 { PANEL_GAP } else { 0.0 } } }) { mut v =>
+                for i in 0..lines.len() { v.row_at("line", i, ui.Box { w: .Fill }) { mut v => v.text_box("text", lines[i], .Hug, .Fixed { pt: NOTICE_LINE }, ink(mut v, TEXT_SM, SANS, t.muted)) } }
             }
         }
-        separator(mut v, "parts-rule", "", inner, t)
-        faded_scroll(mut v, "rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Meter) - ROW_H * (used.len() + 2).to_f64().to_f32() - HAIRLINE * 2.0 - MENU_PAD * 4.0 }, a.scrolls, inner, t) { mut v =>
-            let parts = folded(s.context_parts(), m.context)
+        panel_rule(mut v, "parts-rule", "What fills it", col, t)
+        faded_scroll(mut v, "rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, At.Meter) - panel_fixed_h(lines.len(), m.window > 0, spent.len()) }, a.scrolls, inner, t) { mut v =>
             for i in 0..parts.len() {
-                list_row(mut v, i, Row { symbol: part_symbol(parts[i].label), name: parts[i].label.clone(), end: "≈${count(parts[i].tokens)} · ${share(parts[i].tokens, m.context)}", share: part_of(parts[i].tokens, m.context) }, .None, inner, t)
+                let words = share_words(parts[i].tokens, m.context)
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: ROW_GAP, align: .Center, pad: side }) { mut v =>
+                    v.describe(0u8, "${parts[i].label}, $words")
+                    v.text("label", parts[i].label, ink(mut v, TEXT_MD, SANS, t.fg))
+                    v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                    v.text("share", words, ink(mut v, TEXT_SM, SANS, t.muted))
+                }
             }
         }
-        separator(mut v, "rule", "", inner, t)
+        // What it cost, once a turn has ended: money and time, then the tokens in all.
+        if !spent.is_empty() {
+            panel_rule(mut v, "spent-rule", "So far", col, t)
+            v.col("spent", ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD, top: PANEL_GAP, bottom: PANEL_GAP } }) { mut v =>
+                v.describe(0u8, "So far: ${std.text.join(spent, ". ")}")
+                let font = ui.Font.sized(TEXT_SM, SANS_TABULAR)
+                for i in 0..spent.len() {
+                    v.row_at("line", i, ui.Box { w: .Fill }) { mut v => v.text_box("text", prim.ellipsize(mut v, spent[i], font, col), .Hug, .Fixed { pt: NOTICE_LINE }, ink(mut v, TEXT_SM, SANS_TABULAR, if i == 0 { t.fg } else { t.muted })) }
+                }
+            }
+        }
+        panel_rule(mut v, "rule", "", col, t)
         // Nothing is compacted: a full context goes on in a new chat that reads this one; a bot
         // stays itself, with a fresh session that reads its earlier turns.
         v.col("continue", ui.Box { w: .Fill, pad: ui.Insets { top: MENU_PAD } }) { mut v =>
-            if s.bot.is_empty() {
-                list_row(mut v, 0, Row { symbol: "arrow.uturn.forward", name: "Continue in a new chat" }, .Some(Msg.Continue), inner, t)
-            } else {
-                list_row(mut v, 0, Row { symbol: "arrow.counterclockwise", name: "Start fresh", detail: "Same agent, empty context", live: !s.busy }, .Some(Msg.Fresh), inner, t)
-            }
+            // A long name gives way to "it", so the line under the action is never cut.
+            let act = panel_act(s)
+            if bot && v.measure_text(act.under, ui.Font.sized(TEXT_SM, SANS)) > ACT_UNDER_W { act.under = act.under.replace(s.bot, "it") }
+            list_row(mut v, 0, act, if bot { .Some(Msg.Fresh) } else { .Some(Msg.Continue) }, inner, t)
         }
     }
 }
 
-/// The breakdown's rows of what was used, a title and its totals each: a chat's, or a bot's own
-/// turns, then what its agents used and the two together once they have used any.
-pub fn App.used_rows(a: App, s: Chat) -> Vec<(str, str)> {
-    let own = std.text.join(meter_totals(meter_parts(s.meter.line()).1), " · ")
+/// The room the panel's action row gives its line under (`list_row`'s: its padding and glyph).
+pub const ACT_UNDER_W: f32 = CONTEXT_W - (MENU_PAD + HAIRLINE) * 2.0 - MENU_ROW_PAD * 2.0 - 16.0 - ROW_GAP
+
+/// The room between the meter panel's blocks and inside them.
+priv const PANEL_GAP: f32 = SPACE_3
+
+/// A rule between the meter panel's blocks, on the text's column, led by the block's name.
+priv fn panel_rule(mut v: ui.View<Msg>, key: str, label: str, col: f32, t: Theme) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: PANEL_RULE_H }, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v => separator(mut v, "rule", label, col, t) }
+}
+
+/// Odd, so a rule centred in it (and in its label's line) lands on a whole point.
+priv const PANEL_RULE_H: f32 = 21.0
+
+/// What the meter panel's rows of parts leave of its room: the head with its gauge and `note`
+/// lines, the rules, `spent` lines and the action.
+priv fn panel_fixed_h(note: u64, gauge: bool, spent: u64) -> f32 {
+    let head = ROW_H + (if gauge { FIELD_CELL * 4.0 + PANEL_GAP } else { 0.0 }) + note.to_f64().to_f32() * NOTICE_LINE + PANEL_GAP
+    let cost = if spent == 0 { 0.0 } else { PANEL_RULE_H + spent.to_f64().to_f32() * NOTICE_LINE + PANEL_GAP * 2.0 }
+    head + cost + PANEL_RULE_H * 2.0 + MENU_PAD + ROW_TALL_H + MENU_PAD * 2.0 + HAIRLINE * 2.0
+}
+
+/// The meter panel's last row, what to do: a chat's Continue in a new chat, a bot's Start fresh,
+/// each saying under its name what it does (a bot's, while it works, when it can).
+pub fn panel_act(s: Chat) -> Row {
+    if s.bot.is_empty() { return Row { symbol: "arrow.uturn.forward", name: "Continue in a new chat", under: "A new chat that reads this one first" } }
+    Row { symbol: "arrow.counterclockwise", name: "Start fresh", under: if s.busy { "Once ${s.bot} is done working" } else { "Clears what ${s.bot} holds, keeps its notes" }, live: !s.busy }
+}
+
+/// The meter panel's "So far", a line each: what was spent and for how long ("$1.21 for 5m 7s
+/// of work", no money where the agent gives none), then the tokens in all with the cached share;
+/// a bot whose subagents used any, the two together, then its own and theirs apart. None
+/// before a turn has ended.
+pub fn App.spent(a: App, s: Chat) -> Vec<str> {
     let kids = Meter {}
     if !s.bot.is_empty() { for k in a.kids(s.id) { kids.add(a.chats[k].meter) } }
-    let theirs = kids.line()
-    if theirs.is_empty() { return if own.is_empty() { [] } else { [("Used", own)] } }
     let all = Meter { context: 0, ..s.meter }
     all.add(kids)
-    [("Its turns", if own.is_empty() { "None yet" } else { own }), ("Its subagents", theirs), ("Total", all.line())]
+    if all.turns == 0 || all.tokens == 0 { return [] }
+    let work = "${duration(all.ms)} of work"
+    let first = if all.priced { "${money(all.cost)} for $work" } else { work }
+    let out: Vec<str> = [if kids.tokens > 0 { "$first, subagents included" } else { first }, "${count(all.tokens)} tokens in all, ${all.cached * 100 / all.tokens}% of them cached"]
+    if kids.tokens == 0 { return out }
+    let own = Meter { context: 0, ..s.meter }.line()
+    out.push("${s.bot}: ${if own.is_empty() { "none yet" } else { own }}")
+    out.push("Subagents: ${kids.line()}")
+    out
 }
 
 /// What `part` is of `whole`, 0..1, for a gauge.
@@ -550,15 +622,12 @@ pub fn part_of(part: u64, whole: u64) -> f32 {
     std.f32.min(1.0, part.to_f64().to_f32() / whole.to_f64().to_f32())
 }
 
-/// The SF Symbol of a part of the context in the meter's breakdown.
-pub fn part_symbol(label: str) -> str {
-    if label.starts_with("System") { return "gearshape" }
-    if label.contains("message") { return "person" }
-    if label.starts_with("Repl") { return "text.bubble" }
-    if label.starts_with("Reason") { return "brain" }
-    if label == "Command output" { return "text.alignleft" }
-    if label == "Other" { return "ellipsis" }
-    "terminal"
+/// The closed meter's context words: the percent of the window ("5%", "100%" past it), or with
+/// no window its size ("context 53.6K"); none before it is known.
+pub fn meter_head(m: Meter) -> str {
+    if m.context == 0 { return "" }
+    if m.window == 0 { return "context ${count(m.context)}" }
+    if m.context >= m.window { "100%" } else { share(m.context, m.window) }
 }
 
 /// The meter line split after its context part ("context 12K / 1M"), which takes a colour of
