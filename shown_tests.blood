@@ -1,0 +1,144 @@
+namespace final
+
+/// Runs `script` with /bin/sh and `args`; what it printed, or "" when it failed.
+priv fn pic_sh(script: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let err = ""
+    let all: Vec<str> = ["-c", script.clone(), "sh"]
+    for x in args { all.push(x.clone()) }
+    run_tool("/bin/sh", all, "/", mut err) ?? ""
+}
+
+test "a shown file is a file: a path, from home, from the chat's folder or a file URL; never the web" {
+    for d in ["/tmp/a.png", "a.png", "./shots/a.png", "~/a.png", "file:///tmp/a.png", "out/a:b.png"] { assert names_file(d) }
+    for d in ["https://x.y/a.png", "http://x.y/a.png", "data:image/png;base64,AAAA", "#top", "//cdn.x/a.png", "", "mailto:a@b.c"] { assert !names_file(d) }
+}
+
+test "where a picture is: on this Mac, or at the chat's machine's address" {
+    assert picture_at("/tmp/a.png", "/p", "/h") == "/tmp/a.png"
+    assert picture_at("a.png", "/p", "/h") == "/p/a.png"
+    assert picture_at("./shots/a.png", "/p/", "/h") == "/p/shots/a.png"
+    assert picture_at("~/a.png", "/p", "/h") == "/h/a.png"
+    assert picture_at("file:///tmp/my%20shot.png", "/p", "/h") == "/tmp/my shot.png"
+    assert picture_at("file://localhost/tmp/a.png", "/p", "/h") == "/tmp/a.png"
+    assert picture_at("file://other/tmp/a.png", "/p", "/h") == ""
+    assert picture_at("https://x.y/a.png", "/p", "/h") == ""
+    assert picture_at("a.png", "ssh://box/srv/p", "/h") == "ssh://box/srv/p/a.png"
+    assert picture_at("/tmp/a.png", "boat://sb/w", "/h") == "boat://sb/tmp/a.png"
+    assert picture_at("~/a.png", "ssh://box/srv/p", "/h") == "ssh://box/~/a.png"
+    assert path_there(picture_at("~/a.png", "ssh://box/srv/p", "/h")) == "/~/a.png"
+}
+
+test "only images on their own make pictures, and one still coming waits for its line" {
+    assert named_pictures("Here:\n\n![chart](/tmp/c.png)\n\n![b](https://x.y/b.png)", false) == [Pic { dest: "/tmp/c.png", alt: "chart" }, Pic { dest: "https://x.y/b.png", alt: "b" }]
+    assert named_pictures("see ![a](a.png) here", false).is_empty()
+    assert named_pictures("![a](a.png)\n![b](b.p", true) == [Pic { dest: "a.png", alt: "a" }]
+    assert named_pictures("no pictures", false).is_empty()
+}
+
+test "what the fetch printed reads as the file, its absence, its size or the failure" {
+    assert read_fetch("gone\n") == Fetched.Gone
+    assert read_fetch("big\t47185920\n") == Fetched.Big(47185920)
+    assert read_fetch("dir\t14\n") == Fetched.Dir(14)
+    assert read_fetch("file\naGk=") == Fetched.Bytes([104u8, 105u8])
+    assert read_fetch("file\n!!!") == Fetched.Failed("The copy that came was broken.")
+    assert read_fetch("ssh: connect to host box port 22: Connection refused\n") == Fetched.Failed("ssh: connect to host box port 22: Connection refused")
+    assert read_fetch("") == Fetched.Failed("The machine did not answer.")
+}
+
+test "the fetch script prints a file, says it is gone or too large, and reads home" {
+    provide { std.sys.Host } {
+        let d = pic_sh("cd -P -- \"$(mktemp -d)\" && pwd -P", []).trim()
+        assert d.starts_with("/")
+        let _ = pic_sh("printf 'hi' > \"$$1/a.png\"", [d.clone()])
+        assert read_fetch(pic_sh(PICTURE_SCRIPT, ["$d/a.png", "100"])) == Fetched.Bytes([104u8, 105u8])
+        assert read_fetch(pic_sh(PICTURE_SCRIPT, ["$d/a.png", "1"])) == Fetched.Big(2)
+        assert read_fetch(pic_sh(PICTURE_SCRIPT, ["$d/none.png", "100"])) == Fetched.Gone
+        // A folder says its items, its hidden ones aside.
+        let _ = pic_sh("mkdir -p \"$$1/out\" && touch \"$$1/out/x\" \"$$1/out/y\" \"$$1/out/.z\"", [d.clone()])
+        assert read_fetch(pic_sh(PICTURE_SCRIPT, ["$d/out", "100"])) == Fetched.Dir(2)
+        assert read_fetch(pic_sh("HOME=\"$$1\" sh -c \"$$2\" sh /~/a.png 100", [d.clone(), PICTURE_SCRIPT])) == Fetched.Bytes([104u8, 105u8])
+    }
+}
+
+test "copies are kept per reply with their extension, and the oldest go past the cap" {
+    let a = picture_copy("/h", "c1", 3, "shots/a.png")
+    assert a.starts_with("/h/.final/pictures/") && a.ends_with(".png")
+    assert a != picture_copy("/h", "c1", 4, "shots/a.png")
+    assert a == picture_copy("/h", "c1", 3, "shots/a.png")
+    assert pictures_to_drop([("a", 100u64, 3i64), ("b", 100u64, 1i64), ("c", 100u64, 2i64)], 150) == ["b", "c"]
+    assert pictures_to_drop([("a", 100u64, 3i64)], 150).is_empty()
+}
+
+test "what the probe says of a file reads as its fields; anything short is a file not there" {
+    let p = read_probe("1\t0\t12345\tcom.adobe.pdf\tPDF document\t612\t792\t3\t0\t255044462d312e34")
+    assert p.there && !p.folder && p.bytes == 12345 && p.uti == "com.adobe.pdf" && p.what == "PDF document"
+    assert p.w == 612.0 && p.h == 792.0 && p.pages == 3
+    assert p.head == [0x25u8, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]
+    assert kind_of("report-copy", p.head, p.uti, p.folder) == ShownKind.Pdf
+    let d = read_probe("1\t1\t0\tpublic.folder\tFolder\t0\t0\t0\t14\t")
+    assert d.folder && d.items == 14 && d.head.is_empty()
+    assert !read_probe("0").there && !read_probe("").there && !read_probe("1\t0").there
+}
+
+priv fn shown(dest: str, form: ShownForm, w: f32, h: f32) -> Picture { Picture { chat: "c", item: 1, dest: dest.clone(), at: "/p/$dest", form, w, h } }
+
+test "each form's room is set before what it holds lands, so nothing moves" {
+    // A PDF's page at its own shape, as tall as SHOW_PAGE_H alone, smaller beside others.
+    assert shown_room(shown("r.pdf", .Still, 612.0, 792.0), 680.0, false) == fit(612.0, 792.0, 680.0, SHOW_PAGE_H)
+    assert std.f32.abs(shown_room(shown("r.pdf", .Still, 612.0, 792.0), 680.0, false).1 - SHOW_PAGE_H) < 0.01
+    assert shown_room(shown("v.mp4", .Still, 1920.0, 1080.0), 680.0, false) == (680.0, 382.5)
+    assert shown_room(shown("v.mp4", .Still, 1920.0, 1080.0), 680.0, true).1 == PICTURES_H
+    // A card is a set room, a chip its line, whatever comes.
+    assert shown_room(shown("b.csv", .Card, 0.0, 0.0), 680.0, false) == (SHOW_CARD_W, SHOW_CARD_H)
+    assert shown_room(shown("b.csv", .Card, 0.0, 0.0), 200.0, false) == (200.0, SHOW_CARD_H)
+    assert shown_room(shown("s.zip", .Chip, 0.0, 0.0), 680.0, false) == (FILE_CHIP_W, FILE_CHIP_H)
+    // A note is a line.
+    assert shown_room(Picture { note: GONE, ..shown("g.png", .Picture, 0.0, 0.0) }, 680.0, false) == (680.0, H_ROW)
+}
+
+priv fn held_one(dest: str) -> Picture { Picture { held: true, ..shown(dest, .Picture, 0.0, 0.0) } }
+
+test "one coming from another machine holds the room its name's kind has there" {
+    assert shown_room(held_one("a.png"), 640.0, false) == (640.0, 280.0)
+    assert shown_room(held_one("r.pdf"), 640.0, false) == (640.0, 280.0)
+    assert shown_room(held_one("b.csv"), 640.0, false) == (SHOW_CARD_W, SHOW_CARD_H)
+    assert shown_room(held_one("s.zip"), 640.0, false) == (FILE_CHIP_W, FILE_CHIP_H)
+    assert shown_room(held_one("noext"), 640.0, false) == (FILE_CHIP_W, FILE_CHIP_H)
+    // Once it lands, too large to copy: a chip in the room it held, its size said.
+    let big = Picture { held: true, form: .Chip, kind: .Video, big: true, bytes: 104857600, at: "ssh://mini/srv/v.mp4", ..shown("v.mp4", .Chip, 0.0, 0.0) }
+    assert shown_room(big, 640.0, false) == (FILE_CHIP_W, FILE_CHIP_H)
+    assert shown_line(big) == "Video · 100.0 MB on mini, too large to copy here"
+}
+
+test "a shown file's line says its kind, pages or items and size, and a picture too large says so" {
+    let pdf = Picture { kind: .Pdf, what: "PDF document", bytes: 13312, pages: 3, ..shown("r.pdf", .Still, 612.0, 792.0) }
+    assert shown_line(pdf) == "PDF · 3 pages · 13 KB"
+    assert shown_name(pdf) == "r.pdf" && shown_name(Picture { alt: " Q3 report ", ..pdf }) == "Q3 report"
+    let huge = Picture { kind: .Image, what: "PNG image", bytes: 41943040, big: true, ..shown("huge.png", .Chip, 0.0, 0.0) }
+    assert shown_line(huge) == "PNG image · 40.0 MB, too large to preview"
+}
+
+test "the viewer takes a PDF in PDFKit, anything else Quick Look previews in its preview, and no page" {
+    let a = App.new("/p", "s")
+    a.pictures = [
+        Picture { file: "/p/r.pdf", kind: .Pdf, ..shown("r.pdf", .Still, 612.0, 792.0) },
+        Picture { file: "/p/b.csv", kind: .Table, ..shown("b.csv", .Card, 0.0, 0.0) },
+        Picture { file: "/p/a.png", kind: .Image, ..shown("a.png", .Picture, 10.0, 10.0) },
+        Picture { file: "/p/d.html", kind: .Web, ..shown("d.html", .Chip, 0.0, 0.0) },
+        Picture { file: "/p/s.zip", kind: .Other, ..shown("s.zip", .Chip, 0.0, 0.0) },
+        Picture { file: "/p/x.svg", kind: .Image, ..shown("x.svg", .Card, 0.0, 0.0) },
+    ]
+    assert native_how(a, "/p/r.pdf") == 3 && native_how(a, "/p/b.csv") == 5 && native_how(a, "/p/x.svg") == 5
+    assert native_how(a, "/p/a.png") == 0 && native_how(a, "/p/d.html") == 0 && native_how(a, "/p/s.zip") == 0 && native_how(a, "/p/none") == 0
+}
+
+test "a still and a card say what they are under them; a chip and a note in themselves" {
+    let still = Picture { kind: .Pdf, bytes: 2048, pages: 2, ..shown("r.pdf", .Still, 612.0, 792.0) }
+    assert shown_captioned(still, "") && shown_caption(still, "") == "r.pdf · PDF · 2 pages · 2 KB"
+    assert !shown_captioned(shown("s.zip", .Chip, 0.0, 0.0), "zip")
+    assert !shown_captioned(shown("a.png", .Picture, 10.0, 10.0), "chart")
+    assert shown_captioned(Picture { held: true, ..shown("b.csv", .Picture, 0.0, 0.0) }, "")
+    assert !shown_captioned(Picture { held: true, ..shown("a.png", .Picture, 0.0, 0.0) }, "")
+    // One too large to copy here lands as a chip, which has no line under it.
+    assert !shown_captioned(Picture { held: true, big: true, ..shown("big.mp4", .Chip, 0.0, 0.0) }, "")
+}

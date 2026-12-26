@@ -53,6 +53,7 @@ enum PictureState {
         do { out = try await m.run(Script.picture, [r.path, "\(pictureMost)"]) } catch { return .failed(trouble(String(describing: error), m.name)) }
         switch readFetch(out) {
         case .gone: return .gone
+        case .dir: return .failed("It is a folder, not a picture.")
         case let .big(n): return .big(n)
         case let .failed(w): return .failed(w)
         case let .bytes(d):
@@ -122,7 +123,7 @@ struct Picture: View {
 }
 
 /// A reply's image block: one picture as wide as fits up to PICTURE_H tall, several side by side
-/// PICTURES_H tall, as pictures.blood draws them; a picture that names no file reads as its link.
+/// PICTURES_H tall, as shown.blood draws them; a picture that names no file reads as its link.
 struct PictureBlock: View {
     var pics: [Pic]
     @Environment(\.pictures) private var set

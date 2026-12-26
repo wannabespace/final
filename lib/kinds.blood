@@ -1,0 +1,129 @@
+namespace final
+
+// What a file a reply shows is (`shown.blood`): its kind, read from its name's extension, else from its
+// first bytes, else from the type the Mac gives it. The kind decides how it shows: a picture as itself, a
+// PDF and a video as a still at their own shape, anything Quick Look previews as its thumbnail in a card,
+// and anything else (a folder, an archive, an unknown binary, a page) as a chip.
+
+/// The kinds of file a reply shows.
+@derive(Copy, Eq, Show)
+pub enum ShownKind { Image, Pdf, Video, Audio, Web, Table, Text, Model, Doc, Folder, Other }
+
+/// How a kind shows inline: a picture drawn from its own pixels, a still at the file's own shape
+/// (Quick Look's thumbnail of a PDF's first page or a video's poster frame), a card of a set shape
+/// holding Quick Look's thumbnail (or the file's icon where it has none), or a chip (icon, name, kind, size).
+@derive(Copy, Eq, Show)
+pub enum ShownForm { Picture, Still, Card, Chip }
+
+priv fn ext_in(ext: str, list: Vec<str>) -> bool { list.contains(ext) }
+
+/// The kind a file's extension says, if it says one.
+pub fn kind_by_ext(name: str) -> Option<ShownKind> {
+    let base = name.trim()
+    let slash = base.rfind("/") ?? 0
+    let dot = base.rfind(".") ?? return .None
+    if dot < slash || dot + 1 >= base.len() { return .None }
+    let ext = base[dot + 1..base.len()].lower()
+    if ext_in(ext, ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp", "svg", "ico"]) { return .Some(.Image) }
+    if ext == "pdf" { return .Some(.Pdf) }
+    if ext_in(ext, ["mp4", "mov", "m4v", "webm", "mkv", "avi"]) { return .Some(.Video) }
+    if ext_in(ext, ["mp3", "m4a", "wav", "aiff", "aif", "flac", "ogg", "aac"]) { return .Some(.Audio) }
+    if ext_in(ext, ["html", "htm", "xhtml"]) { return .Some(.Web) }
+    if ext_in(ext, ["csv", "tsv"]) { return .Some(.Table) }
+    if ext_in(ext, ["md", "markdown", "txt", "log", "json", "jsonl", "yaml", "yml", "toml", "xml", "ini", "conf", "py", "js", "ts", "tsx", "jsx", "rs", "go", "c", "h", "m", "swift", "rb", "sh", "css", "sql", "blood", "java", "kt"]) { return .Some(.Text) }
+    if ext_in(ext, ["usdz", "obj", "stl", "dae", "ply"]) { return .Some(.Model) }
+    if ext_in(ext, ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "rtf", "rtfd", "odt", "ods", "odp", "epub", "ttf", "otf", "ttc", "sketch"]) { return .Some(.Doc) }
+    if ext_in(ext, ["zip", "gz", "tgz", "bz2", "xz", "tar", "7z", "rar", "dmg", "pkg", "iso", "app", "exe", "bin", "dylib", "so", "o", "a", "class", "jar", "wasm", "sqlite", "db", "webloc", "inetloc", "webarchive"]) { return .Some(.Other) }
+    .None
+}
+
+priv fn head_is(head: Vec<u8>, at: u64, sig: Vec<u8>) -> bool {
+    if head.len() < at + sig.len() { return false }
+    for i in 0..sig.len() { if head[at + i] != sig[i] { return false } }
+    true
+}
+
+/// The kind a file's first bytes say, if they say one.
+pub fn kind_by_head(head: Vec<u8>) -> Option<ShownKind> {
+    if head_is(head, 0, [0x25u8, 0x50, 0x44, 0x46]) { return .Some(.Pdf) }
+    if head_is(head, 0, [0x89u8, 0x50, 0x4e, 0x47]) || head_is(head, 0, [0xffu8, 0xd8, 0xff]) || head_is(head, 0, [0x47u8, 0x49, 0x46, 0x38]) { return .Some(.Image) }
+    if head_is(head, 0, [0x52u8, 0x49, 0x46, 0x46]) && head_is(head, 8, [0x57u8, 0x45, 0x42, 0x50]) { return .Some(.Image) }
+    if head_is(head, 4, [0x66u8, 0x74, 0x79, 0x70]) {
+        // An ISO media file: HEIC and AVIF are pictures, the rest video.
+        let pic = head_is(head, 8, [0x68u8, 0x65, 0x69, 0x63]) || head_is(head, 8, [0x68u8, 0x65, 0x69, 0x78]) || head_is(head, 8, [0x6du8, 0x69, 0x66, 0x31]) || head_is(head, 8, [0x61u8, 0x76, 0x69, 0x66])
+        return .Some(if pic { .Image } else { .Video })
+    }
+    if head_is(head, 0, [0x49u8, 0x44, 0x33]) || head_is(head, 0, [0x66u8, 0x4c, 0x61, 0x43]) || head_is(head, 0, [0x4fu8, 0x67, 0x67, 0x53]) { return .Some(.Audio) }
+    if head_is(head, 0, [0x50u8, 0x4b, 0x03, 0x04]) { return .Some(.Other) }
+    let text = std.text.from_utf8_lossy(head.view_of()).trim().lower()
+    if text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg")) { return .Some(.Image) }
+    if text.starts_with("<!doctype html") || text.starts_with("<html") { return .Some(.Web) }
+    .None
+}
+
+/// A file's kind from its name and first bytes: the extension first, else the bytes, else what the Mac's
+/// type for it (`uti`, its identifier, "" when unknown) says, else `Other`. A folder is `Folder`.
+pub fn kind_of(name: str, head: Vec<u8>, uti: str, folder: bool) -> ShownKind {
+    if folder { return .Folder }
+    if kind_by_ext(name) is .Some(k) { return k }
+    if kind_by_head(head) is .Some(k) { return k }
+    if uti.starts_with("public.image") || uti == "public.jpeg" || uti == "public.png" { return .Image }
+    if uti == "com.adobe.pdf" { return .Pdf }
+    if uti.contains("movie") || uti.contains("video") { return .Video }
+    if uti.contains("audio") { return .Audio }
+    if uti == "public.comma-separated-values-text" { return .Table }
+    if uti == "public.plain-text" || uti.contains("source") || uti == "public.json" { return .Text }
+    .Other
+}
+
+/// How a kind shows inline (`ShownForm`). A page (Web) has no view of its own yet and shows as a chip: a
+/// page is never handed to Quick Look, which would run it. Audio is a card, its thumbnail or its icon,
+/// and plays only once the person presses play in the viewer.
+pub fn form_of(k: ShownKind) -> ShownForm {
+    match k {
+        .Image => .Picture,
+        .Pdf | .Video => .Still,
+        .Table | .Text | .Model | .Doc | .Audio => .Card,
+        .Web | .Folder | .Other => .Chip,
+    }
+}
+
+/// Whether a kind opens large in the viewer: a picture as itself, a PDF in PDFKit, the rest of what
+/// Quick Look previews in its preview (paused: nothing plays before the person presses play).
+pub fn opens_large(k: ShownKind) -> bool { !(k == .Web || k == .Folder || k == .Other) }
+
+/// The most bytes of a kind fetched from another machine: a video 64 MB, a page 4 MB, the rest 32 MB.
+pub const SHOW_VIDEO_MOST: u64 = 67108864
+pub const SHOW_WEB_MOST: u64 = 4194304
+pub fn far_most(k: ShownKind) -> u64 {
+    if k == .Video { SHOW_VIDEO_MOST } else if k == .Web { SHOW_WEB_MOST } else { PICTURE_MOST }
+}
+
+/// A kind in a word or two, where the Mac gives no name for the file's type.
+pub fn kind_words(k: ShownKind) -> str {
+    match k {
+        .Image => "Image",
+        .Pdf => "PDF",
+        .Video => "Video",
+        .Audio => "Audio",
+        .Web => "Web page",
+        .Table => "Table",
+        .Text => "Text",
+        .Model => "3D model",
+        .Doc => "Document",
+        .Folder => "Folder",
+        .Other => "File",
+    }
+}
+
+/// The line under a shown file: its kind (the Mac's name for its type when it gives one), then its
+/// pages, a folder's items, or its size.
+pub fn shown_detail(k: ShownKind, what: str, bytes: u64, pages: u64, items: u64) -> str {
+    let parts: Vec<str> = [if what.is_empty() || k == .Pdf || k == .Folder { kind_words(k) } else { what.clone() }]
+    if k == .Folder { parts.push("$items ${if items == 1 { "item" } else { "items" }}") }
+    else {
+        if pages > 1 { parts.push("$pages pages") }
+        parts.push(size_words(bytes))
+    }
+    std.text.join(parts, " · ")
+}

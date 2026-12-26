@@ -1,7 +1,8 @@
 namespace final
 
-// The one way the window opens a picture large (`Msg.OpenImage`, and `Msg.OpenFile` for an image):
-// the kit's image viewer (kit/viewer.blood) over the whole window. It shows the thumbnail the
+// The one way the window opens a picture or a shown file large (`Msg.OpenImage`, and `Msg.OpenFile` for
+// an image): the kit's image viewer (kit/viewer.blood) over the whole window; a file of another kind in
+// a native view between its bars (`show.blood`: PDFKit's, or Quick Look's preview). It shows the thumbnail the
 // window already has at once, scaled to the image's own size, and the full image once it is
 // decoded off the frame loop (`Menu.thumb_start`), with no move as it lands.
 
@@ -39,6 +40,7 @@ pub struct Viewer {
     paper: bool = false,
     rest_at: i64 = 0,
     closing: bool = false,
+    step: i32 = 0,
 }
 
 /// What an image in the viewer offers, in its bar's order.
@@ -91,9 +93,10 @@ pub fn App.viewer_open(a: App) -> f32 {
 /// What the kit draws now.
 pub fn App.viewing(a: App) -> Viewing {
     let .Some(w) = a.viewer else { return Viewing {} }
-    let acts: Vec<(str, str)> = [viewer_do_button(d) for d in a.viewer_does(w.files[w.k])]
+    // A file in a native view copies as a file, and its bars stay (the pointer over it is the view's).
+    let acts: Vec<(str, str)> = [if d == ViewerDo.Copy && w.view.native != 0 { ("doc.on.doc", "Copy File") } else { viewer_do_button(d) } for d in a.viewer_does(w.files[w.k])]
     let wait = if w.view.id == ui.ImageId.none() && w.loading { a.held(w.full.phase(a.now)) } else { flow.Phase.Shown }
-    Viewing { acts, open: a.viewer_open(), wait, ..w.view.clone() }
+    Viewing { acts, open: a.viewer_open(), wait, shown: w.view.shown || w.view.native != 0, ..w.view.clone() }
 }
 
 /// Starts closing the viewer, from as far as it has opened.
@@ -123,6 +126,8 @@ pub fn App.viewer_act(mut a: App, act: ViewerAct, mut cmds: ui.Cmds<Msg>) {
         ViewerAct.Toggle { x, y } => next.view = zoom_toggle(s, x, y, vw, vh),
         ViewerAct.Next => if w.k + 1 < w.files.len() { next.k = w.k + 1; next.rest_at = 0 },
         ViewerAct.Prev => if w.k > 0 { next.k = w.k - 1; next.rest_at = 0 },
+        ViewerAct.PagePrev => next.step = -1,
+        ViewerAct.PageNext => next.step = 1,
         ViewerAct.Act { k } => {
             let does = a.viewer_does(w.files[w.k])
             if k >= does.len() { return }
@@ -184,6 +189,7 @@ priv fn sync_viewer(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { 
     let pinch = Menu.magnify()
     let .Some(w) = a.viewer.clone() else { return false }
     if w.closing {
+        close_native(mut a)
         if a.beat("unviewer") is .Some(_) { return false }
         if w.full_id != ui.ImageId.none() { let _ = r.with_window(Win.Main, { mut sh => sh.release_image(w.full_id) }) }
         a.viewer = .None
@@ -207,7 +213,28 @@ priv fn sync_viewer(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { 
         }
     }
     let file = w.files[w.k].clone()
-    if w.made != file {
+    if w.made != file && native_how(a, file) > 0 {
+        // A file of another kind: in its native view (`show.blood`), between the bars.
+        if w.full_id != ui.ImageId.none() { let _ = r.with_window(Win.Main, { mut sh => sh.release_image(w.full_id) }) }
+        next.view = native_viewing(mut a, file, w.k, w.files.len(), if w.made.is_empty() { next.view.from } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) })
+        next.made = file.clone()
+        next.full = waiting()
+        next.full_id = ui.ImageId.none()
+        next.loading = false
+        moved = true
+    } else if next.view.native != 0 {
+        // A PDF's page, stepped or scrolled to.
+        if next.view.pages > 1 {
+            let code = Menu.show_page(SHOW_SLOT.to_i32(), next.step)
+            next.step = 0
+            let page = (code >> 16).to_u64()
+            if code > 0 && page != next.view.page {
+                next.view = Viewing { page, ..next.view.clone() }
+                moved = true
+            }
+        }
+    } else if w.made != file {
+        close_native(mut a)
         // Another picture: its thumbnail and size at once, fitted; the full one asked for.
         if w.full_id != ui.ImageId.none() { let _ = r.with_window(Win.Main, { mut sh => sh.release_image(w.full_id) }) }
         let thumb = if a.pictures.find(|p| p.file == file && p.id != ui.ImageId.none()) is .Some(p) { p.id } else if a.thumb(file) is .Some(th) { th.id } else { ui.ImageId.none() }
@@ -263,6 +290,8 @@ priv fn sync_viewer(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { 
         moved = true
     }
     a.viewer = .Some(move next)
+    // Escape in the native view, which has the keys once it is clicked, is the viewer's.
+    if Menu.show_escaped() == 1 { let _ = r.send(mut a, Win.Main, Msg.Viewer { act: ViewerAct.Close }, update) }
     moved
 }
 
@@ -271,13 +300,15 @@ priv fn sync_viewer(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { 
 pub fn App.viewer_resting(a: App) -> bool { if a.viewer is .Some(w) { w.view.shown || w.closing } else { false } }
 
 /// The viewer's keys, the window's only ones while it is open: Escape and Space close it, Left
-/// and Right step, ⌘+ ⌘- zoom, ⌘0 fits and ⌘1 shows actual size.
+/// and Right step, Page Up and Page Down turn a PDF's pages, ⌘+ ⌘- zoom, ⌘0 fits and ⌘1 shows actual size.
 priv fn viewer_keys(mut v: ui.View<Msg>) {
     let cmd = ui.Mods { cmd: true }
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Viewer { act: ViewerAct.Close })
     v.key(ui.KeyIn.Space, ui.Mods {}, Msg.Viewer { act: ViewerAct.Close })
     v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Viewer { act: ViewerAct.Prev })
     v.key(ui.KeyIn.Right, ui.Mods {}, Msg.Viewer { act: ViewerAct.Next })
+    v.key(ui.KeyIn.PageUp, ui.Mods {}, Msg.Viewer { act: ViewerAct.PagePrev })
+    v.key(ui.KeyIn.PageDown, ui.Mods {}, Msg.Viewer { act: ViewerAct.PageNext })
     v.key(ui.KeyIn.Char { ch: '=' }, cmd, Msg.Viewer { act: ViewerAct.In })
     v.key(ui.KeyIn.Char { ch: '+' }, cmd, Msg.Viewer { act: ViewerAct.In })
     v.key(ui.KeyIn.Char { ch: '-' }, cmd, Msg.Viewer { act: ViewerAct.Out })

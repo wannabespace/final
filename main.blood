@@ -110,6 +110,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         let own = [transcript_id(d.0, d.1) for d in drawn]
         own.push(threads_id())
         if prim.sync_scrolls(mut lw.session.scene, mut a.scrolls, now, own) { changed = true }
+        place_shown(lw.session.scene, mut a)
         a.ticking = prim.timed_in_view(lw.session.scene)
         // A resize lays the window out again without drawing it, as do the frames of a live resize
         // (made while AppKit holds the loop, `draw` reading the size with `vp` so that they can be):
@@ -384,6 +385,8 @@ priv fn link_at(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) -> s
             lw.session.scene.dispatch_pick_with(mut a, p, { s, mut v => draw(Win.Main, s, mut v) }, { mut s, move msg, move c =>
                 if msg is Msg.Url { href } { s.probed = href.clone() }
                 if msg is Msg.OpenImage { path } { s.probed = "image\t${path}" }
+                // A shown file's chip, which opens it in its app.
+                if msg is Msg.Picture { act, chat, item, dest } { if act == PictureAct.Open && s.picture(chat, item, dest) is .Some(p) { s.probed = "image\t${p.file}" } }
                 c
             })
         }
@@ -401,21 +404,25 @@ priv fn local_time(at: i64, now: i64) -> str needs { std.sys.Clock } {
     exact_time(when, today.date)
 }
 
-/// A right click over the image drawn from `file`: Open, Attach to Message, Copy Image, and
-/// Show in Finder, or Copy Path for a reply's picture from another machine.
+/// A right click over a picture or a file a reply shows, drawn from `file`: Open (in the viewer, or
+/// in its app for one the viewer does not take), Open in Default App, Attach to Message, Copy (the
+/// image, else the file), and Show in Finder, or Copy Path for one from another machine.
 priv fn image_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, file: str) needs { ui.WindowHost, Menu } {
     let pic = a.pictures.find(|p| p.file == file)
     let far = if pic is .Some(p) { remote_of(p.at) is .Some(_) } else { false }
     let chat = if pic is .Some(p) { p.chat.clone() } else { a.chats[a.current].id.clone() }
+    let image = if pic is .Some(p) { p.form == .Picture } else { true }
+    let large = image || native_how(a, file) > 0
     let last = if far { "Copy Path\tlink" } else { "Show in Finder\tfolder" }
-    let k = Menu.context_show("Open\tphoto\nAttach to Message\tpaperclip\nCopy Image\tdoc.on.doc\n${last}")
+    let k = Menu.context_show("Open\t${if large { "photo" } else { "arrow.up.forward.app" }}\nOpen in Default App\tarrow.up.forward.app\nAttach to Message\tpaperclip\n${if image { "Copy Image" } else { "Copy File" }}\tdoc.on.doc\n${last}")
     a.usage.via = usage.Via.ContextMenu
     for e in picture_menu_events(k, far) { a.record(e) }
-    if k == 0 { let _ = r.send(mut a, Win.Main, Msg.OpenImage { path: file.clone(), from: ui.Id.none(), all: [] }, update) }
-    else if k == 1 { a.picture_do = .Some((PictureAct.Attach, file.clone(), chat)) }
-    else if k == 2 { a.picture_do = .Some((PictureAct.Copy, file.clone(), chat)) }
-    else if k == 3 && far && pic is .Some(p) { let _ = r.send(mut a, Win.Main, Msg.Copy { key: "path-${picture_key(p.chat, p.item, p.dest)}", text: path_there(p.at) }, update) }
-    else if k == 3 { a.picture_do = .Some((PictureAct.Show, file.clone(), chat)) }
+    if k == 0 && large { let _ = r.send(mut a, Win.Main, Msg.OpenImage { path: file.clone(), from: ui.Id.none(), all: [] }, update) }
+    else if k == 0 || k == 1 { a.open_in_app(file) }
+    else if k == 2 { a.picture_do = .Some((PictureAct.Attach, file.clone(), chat)) }
+    else if k == 3 { a.picture_do = .Some((PictureAct.Copy, file.clone(), chat)) }
+    else if k == 4 && far && pic is .Some(p) { let _ = r.send(mut a, Win.Main, Msg.Copy { key: "path-${picture_key(p.chat, p.item, p.dest)}", text: path_there(p.at) }, update) }
+    else if k == 4 { a.picture_do = .Some((PictureAct.Show, file.clone(), chat)) }
     a.usage.via = usage.Via.Window
 }
 
@@ -1084,11 +1091,12 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         for d in drawn_groups { shown.push(d.1.clone()) }
         for id in a.whole_held { if !shown.contains(id) { shown.push(id.clone()) } }
         if load_pictures(mut r, mut a, shown) { r.invalidate(Win.Main) }
+        if take_stills(mut r, mut a) { r.invalidate(Win.Main) }
         if !jobs.busy("fetch") && a.next_fetch() is .Some(k) {
             let p = a.pictures[k].clone()
             a.pictures[k].fetch = false
             let key = picture_key(p.chat, p.item, p.dest)
-            let args: Vec<str> = [path_there(p.at), "$PICTURE_MOST"]
+            let args: Vec<str> = [path_there(p.at), "${far_most(kind_by_ext(p.dest) ?? ShownKind.Image)}"]
             let started = if remote_of(p.at) is .Some(_) { start_at(mut jobs, "fetch", p.at, PICTURE_SCRIPT, args, key, now) } else { jobs.sh("fetch", if a.far_pictures.is_empty() { PICTURE_SCRIPT } else { "${a.far_pictures}\n$PICTURE_SCRIPT" }, args, key, now) }
             if !started && take_fetch(mut r, mut a, key, "The machine could not be reached.") { r.invalidate(Win.Main) }
         }
@@ -1200,7 +1208,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if sync_phones(mut a, mut phone_kid, mut phone_out, mut phone_at) { r.invalidate(Win.Main) }
         // A chat at work moves only its marks: the window ticks while one shows, and otherwise
         // draws for what changes.
-        if ((a.working() && a.ticking) || a.agents_ticking() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.phones.stage == PhoneStage.Pair || a.pictures.any(|p| p.wait.pending()) || a.viewer_resting()) && now - ticked > 100000000 {
+        if ((a.working() && a.ticking) || a.agents_ticking() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.phones.stage == PhoneStage.Pair || a.pictures.any(|p| p.wait.pending() || p.ticket > 0) || a.viewer_resting()) && now - ticked > 100000000 {
             ticked = now
             r.invalidate(Win.Main)
         }

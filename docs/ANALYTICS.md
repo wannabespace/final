@@ -52,10 +52,12 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `command` | `new`, `model`, `update`, `stop`, `context`, `continue`, `fork`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
 | `noun` | `window`, `tab`, `group`, `other` |
 | `verb` | `focus`, `close`, `open`, `frame`, `move`, `width`, `height`, `other` |
-| `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev` |
+| `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev`, `page_prev`, `page_next` |
 | `fork_kind` | `session`, `transcript` |
 | `fork_at` | `end`, `reply`, `message` |
-| `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path` |
+| `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open` |
+| `file_kind` | `image`, `pdf`, `video`, `audio`, `web`, `table`, `text`, `model`, `doc`, `folder`, `other` |
+| `shown_as` | `picture`, `still`, `card`, `chip`, `missing` |
 | `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `project`, `row`, `tidy`, `tidy_row`, `sidebar`, `tab`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
 | `press` | `copy`, `quote`, `cut`, `paste`, `select_all`, `other` |
 | `path_act` | `open`, `reveal`, `open_with`, `copy_path` |
@@ -130,8 +132,9 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `attachment_remove` | An attachment is removed. | — |
 | `attach_refused` | A file attached to a chat on another machine is not put in the draft: too large to send there, or it did not read or copy. | place: enum |
 | `image_open` | An image is opened. | — |
-| `viewer_action` | The image viewer is zoomed, fitted, shown at actual size, stepped to the next or previous picture, or closed (its pointer's pans and wheel aside). | viewer_act: enum |
-| `picture_action` | A picture of a reply, or the viewer's, is attached to the draft, copied, shown in Finder, fetched again, or its path copied. | picture_act: enum |
+| `viewer_action` | The viewer is zoomed, fitted, shown at actual size, stepped to the next or previous file or a PDF's next or previous page, or closed (its pointer's pans and wheel aside). | viewer_act: enum |
+| `picture_action` | A file a reply shows, or the viewer's, is attached to the draft, copied, shown in Finder, fetched again, its path copied, or opened in its app. | picture_act: enum |
+| `file_shown` | A file a reply names as a Markdown image is first shown, once the window knows how: its kind, how it shows (a picture, a still, a card of Quick Look's thumbnail, a chip; `missing` when it is not there), its size, and whether it is on another machine. Never its name or path. | file_kind: enum, shown_as: enum, bytes: u64, far: bool |
 | `file_open` | A file named in the transcript is opened. | — |
 | `link_open` | A link is opened. | — |
 | `job_kill` | A command left running is stopped. | — |

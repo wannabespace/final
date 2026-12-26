@@ -66,7 +66,7 @@ public func pictureAt(_ dest: String, cwd: String) -> String {
     return (cwd.hasSuffix("/") ? String(cwd.dropLast()) : cwd) + "/" + rest
 }
 
-/// s with its %XX escapes read back (`std.enc.push_percent_decode_lossy` in pictures.blood's `picture_at`).
+/// s with its %XX escapes read back (`std.enc.push_percent_decode_lossy` in shown.blood's `picture_at`).
 public func unescapeURL(_ s: String) -> String {
     let b = Array(s.utf8)
     var out: [UInt8] = []
@@ -90,7 +90,7 @@ public func unescapeURL(_ s: String) -> String {
 public let pictureMost = 33_554_432
 
 /// What Script.picture printed (Fetched).
-public enum Fetched: Equatable, Sendable { case gone, big(Int), bytes(Data), failed(String) }
+public enum Fetched: Equatable, Sendable { case gone, dir(Int), big(Int), bytes(Data), failed(String) }
 
 /// Reads what Script.picture printed; anything else (ssh's own words, a broken copy) is a
 /// failure in its first line's words (read_fetch).
@@ -98,6 +98,7 @@ public func readFetch(_ out: String) -> Fetched {
     let nl = out.firstIndex(of: "\n") ?? out.endIndex
     let head = out[..<nl].trimmingCharacters(in: .whitespaces)
     if head == "gone" { return .gone }
+    if head.hasPrefix("dir\t") { return .dir(Int(head.dropFirst(4).trimmingCharacters(in: .whitespaces)) ?? 0) }
     if head.hasPrefix("big\t") { return .big(Int(head.dropFirst(4).trimmingCharacters(in: .whitespaces)) ?? 0) }
     if head == "file" {
         let body = nl < out.endIndex ? out[out.index(after: nl)...].trimmingCharacters(in: .whitespacesAndNewlines) : ""
@@ -109,13 +110,14 @@ public func readFetch(_ out: String) -> Fetched {
 }
 
 extension Script {
-    /// Prints the file at path $1 (/~/ its home's): gone when there is none, big <bytes> when it
-    /// is over $2 bytes, else file and on the next line its bytes in base64 (PICTURE_SCRIPT in
-    /// pictures.blood, the same text).
+    /// Prints the file at path $1 (/~/ its home's): dir <items> for a folder, gone when there is
+    /// none, big <bytes> when it is over $2 bytes, else file and on the next line its bytes in
+    /// base64 (PICTURE_SCRIPT in shown.blood, the same text).
     public static let picture = #"""
     exec </dev/null 2>/dev/null
     f=$1
     case "$f" in "/~/"*) f=$HOME/${f#"/~/"} ;; esac
+    [ -d "$f" ] && { printf 'dir\t%s\n' "$(ls "$f" | wc -l | tr -d ' ')"; exit 0; }
     [ -f "$f" ] || { echo gone; exit 0; }
     n=$(wc -c < "$f" | tr -d ' ')
     [ "$n" -le "$2" ] || { printf 'big\t%s\n' "$n"; exit 0; }
@@ -126,10 +128,10 @@ extension Script {
 }
 
 /// What the copies fetched from machines keep together at most (PICTURES_KEPT).
-public let picturesKept = 268_435_456
+public let picturesKept = 536_870_912
 
 /// The kept copies that go so the rest keep at most `most` bytes together, the oldest first:
-/// each one's name, size and time (`pictures_to_drop` in pictures.blood).
+/// each one's name, size and time (`pictures_to_drop` in shown.blood).
 public func picturesToDrop(_ files: [(name: String, size: Int, time: Date)], most: Int) -> [String] {
     var total = files.reduce(0) { $0 + $1.size }
     var out: [String] = []

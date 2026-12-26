@@ -1,0 +1,552 @@
+namespace final
+
+// The files a reply shows: an image block's (`Block.Image` in lib/markdown.blood) of any file or
+// folder, shown in the transcript where the reply puts it, by its kind (lib/kinds.blood): a picture as
+// itself, a PDF's first page and a video's frame as a still at their own shape, anything Quick Look
+// previews as its thumbnail in a card, and anything else as a chip (kit/shown.blood). Each one's room
+// is set before it is first drawn (`show_file`, the probe), so nothing moves as its still lands
+// (`take_stills`, Quick Look's thumbnails made off the main thread). A file on this Mac is read where
+// it is; one on another machine is fetched once with `PICTURE_SCRIPT`, off the frame loop, into the
+// window's own folder (`pictures_dir`). A web address is never fetched: it stays the link it reads as.
+// Showing a file runs nothing and loads nothing: a page is a chip, and only the person's click opens
+// one in its app.
+
+/// The tallest a reply's picture is drawn, alone and beside others, and the room one alone is
+/// given while it comes from another machine, its size not yet known.
+pub const PICTURE_H: f32 = 400.0
+pub const PICTURES_H: f32 = 200.0
+pub const PICTURE_HELD: f32 = 280.0
+
+/// The gap between pictures side by side, and over a caption.
+pub const PICTURE_GAP: f32 = 8.0
+
+/// The largest picture shown (and the most fetched of most kinds, `far_most`), and the most the
+/// copies fetched from other machines keep together.
+pub const PICTURE_MOST: u64 = 33554432
+pub const PICTURES_KEPT: u64 = 536870912
+
+/// The tallest a PDF's page or a video's frame is drawn alone, and a card's room (Quick Look's
+/// thumbnail of anything else it previews).
+pub const SHOW_PAGE_H: f32 = 400.0
+pub const SHOW_CARD_W: f32 = 280.0
+pub const SHOW_CARD_H: f32 = 180.0
+
+/// A file a reply shows, as the window holds it: the reply (its chat and item) and what its
+/// Markdown wrote (`dest`); where the file is (`at`: a path on this Mac, or a machine's address);
+/// the file on this Mac it is drawn from (`at` itself, or its copy under `pictures_dir`), its
+/// image uploaded to the window (a picture's own, or Quick Look's still of it) and its size in
+/// points (a picture's as drawn, a still's file's own shape); why it is not shown (`note`, "" while
+/// it is or may be); its fetch from another machine (`wait`, and `fetch` until it starts). One
+/// not there when its reply was first drawn (`held`) keeps the room it was given then, so the
+/// transcript never moves as it lands. What it is: its kind, how it shows (`form`), the Mac's
+/// name for its type (`what`), its bytes, a PDF's pages and a folder's items, whether it is too
+/// large to show (`big`); Quick Look's still while it is made (`ticket`) and its size in points
+/// (`sw`, `sh`), and its icon.
+pub struct Picture {
+    chat: str,
+    item: u64,
+    dest: str,
+    at: str,
+    file: str = "",
+    id: ui.ImageId = ui.ImageId.none(),
+    w: f32 = 0.0,
+    h: f32 = 0.0,
+    note: str = "",
+    alt: str = "",
+    wait: flow.Resource<u64> = waiting(),
+    fetch: bool = false,
+    held: bool = false,
+    kind: ShownKind = ShownKind.Image,
+    form: ShownForm = ShownForm.Picture,
+    what: str = "",
+    bytes: u64 = 0,
+    pages: u64 = 0,
+    items: u64 = 0,
+    big: bool = false,
+    ticket: i64 = 0,
+    sw: f32 = 0.0,
+    sh: f32 = 0.0,
+    icon: ui.ImageId = ui.ImageId.none(),
+}
+
+/// What a shown file offers: to be attached to the draft (sent back to the agent by the person),
+/// copied, shown in Finder, fetched again, or opened in the app the Mac opens it with.
+@derive(Copy, Eq, Show)
+pub enum PictureAct { Attach, Copy, Show, Again, Open }
+
+/// The picture reply `item` of chat `chat` names as `dest`, once the window has looked for it.
+pub fn App.picture(a: App, chat: str, item: u64, dest: str) -> Option<Picture> {
+    a.pictures.find(|p| p.item == item && p.dest == dest && p.chat == chat)
+}
+
+/// Whether the window looks for the file a Markdown image's `dest` names, rather than read it as
+/// its link: a path (absolute, from `~`, or from the chat's folder) or a `file://` URL; never a
+/// web address or anything else with a scheme.
+pub fn names_file(dest: str) -> bool {
+    let d = dest.trim()
+    if d.is_empty() || d.starts_with("#") || d.starts_with("//") { return false }
+    if d.starts_with("file://") { return true }
+    let colon = d.find(":") ?? return true
+    // A colon after the first slash is part of a path, not a scheme's.
+    colon > (d.find("/") ?? d.len())
+}
+
+/// The file `dest` names for a chat working in `cwd`: a path on this Mac (`home` its home), or
+/// the address of one on the chat's machine (`~` there as `/~`, for `PICTURE_SCRIPT` to read); "" for
+/// what names no file.
+pub fn picture_at(dest: str, cwd: str, home: str) -> str {
+    if !names_file(dest) { return "" }
+    let d = dest.trim()
+    if d.starts_with("file://") {
+        let path = ""
+        std.enc.push_percent_decode_lossy(mut path, d[7..d.len()])
+        d = path
+        if d.starts_with("localhost/") { d = d[9..d.len()].clone() }
+        if !d.starts_with("/") { return "" }
+    }
+    let far = remote_of(cwd)
+    let path = if d.starts_with("/") { d.clone() } else if d == "~" || d.starts_with("~/") {
+        if far is .Some(_) { "/${d}" } else { "$home${d[1..d.len()]}" }
+    } else {
+        let rest = if d.starts_with("./") { d[2..d.len()].clone() } else { d.clone() }
+        let base = path_there(cwd)
+        "${if base.ends_with("/") { base[0..base.len() - 1].clone() } else { base }}/$rest"
+    }
+    if far is .Some(r) { r.at(path) } else { path }
+}
+
+/// The images reply `text` names as image blocks; `live` while it is still coming, when only
+/// what is settled counts (`settled_markdown`).
+pub fn named_pictures(text: str, live: bool) -> Vec<Pic> {
+    let out: Vec<Pic> = []
+    if !text.contains("![") { return out }
+    for p in parse_markdown(if live { settled_markdown(text) } else { text.clone() }) {
+        for x in p.pics { out.push(x.clone()) }
+    }
+    out
+}
+
+/// The window's copies of pictures fetched from other machines.
+pub fn pictures_dir(home: str) -> str { "$home/.final/pictures" }
+
+/// Where the copy of picture `dest` of reply `item` of chat `chat` is kept: a name drawn from all
+/// three, so a file the agent wrote again under the same name for a later reply is fetched again,
+/// with the extension it had.
+pub fn picture_copy(home: str, chat: str, item: u64, dest: str) -> str {
+    let h = std.hash.fnv1a(std.bytes.of_str("$chat\t$item\t$dest"))
+    let name = folder_name(dest)
+    let dot = name.rfind(".") ?? name.len()
+    let ext = name[dot..name.len()].clone()
+    "${pictures_dir(home)}/$h${if ext.len() <= 6 && !ext.contains("?") { ext } else { "" }}"
+}
+
+/// Prints the file at path `$1` (`/~/` its home's) for the window to show: `dir <items>` for a folder
+/// (its hidden ones aside), `gone` when there is none, `big <bytes>` when it is over `$2` bytes, else
+/// `file` and on the next line its bytes in base64, as the phone fetches an image (`Script.picture`
+/// in FinalKit).
+pub const PICTURE_SCRIPT: str = "exec </dev/null 2>/dev/null\nf=$$1\ncase \"$$f\" in \"/~/\"*) f=$$HOME/$${f#\"/~/\"} ;; esac\n[ -d \"$$f\" ] && { printf 'dir\\t%s\\n' \"$$(ls \"$$f\" | wc -l | tr -d ' ')\"; exit 0; }\n[ -f \"$$f\" ] || { echo gone; exit 0; }\nn=$$(wc -c < \"$$f\" | tr -d ' ')\n[ \"$$n\" -le \"$$2\" ] || { printf 'big\\t%s\\n' \"$$n\"; exit 0; }\necho file\nbase64 < \"$$f\" | tr -d '\\n'\n"
+
+/// What `PICTURE_SCRIPT` printed.
+@derive(Eq, Show)
+pub enum Fetched { Gone, Dir(u64), Big(u64), Bytes(Vec<u8>), Failed(str) }
+
+/// Reads what `PICTURE_SCRIPT` printed; anything else (ssh's own words, a broken copy) is a failure
+/// in its first line's words.
+pub fn read_fetch(out: str) -> Fetched {
+    let nl = out.find("\n") ?? out.len()
+    let head = out[0..nl].trim()
+    if head == "gone" { return .Gone }
+    if head.starts_with("dir\t") { return .Dir(head[4..head.len()].trim().parse_u64() ?? 0) }
+    if head.starts_with("big\t") { return .Big(head[4..head.len()].trim().parse_u64() ?? 0) }
+    if head == "file" {
+        let body = if nl < out.len() { out[nl + 1..out.len()].trim() } else { "" }
+        return try { .Bytes(std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard)?) } catch { std.Malformed { .. } => .Failed("The copy that came was broken.") }
+    }
+    let first = out.trim().lines()
+    .Failed(if first.is_empty() { "The machine did not answer." } else { first[0].trim() })
+}
+
+/// The note of a picture whose file is not there.
+pub const GONE: str = "No longer there"
+
+/// The kept copies that go so the rest keep at most `most` bytes together, the oldest first:
+/// each one's name, size and time.
+pub fn pictures_to_drop(files: Vec<(str, u64, i64)>, most: u64) -> Vec<str> {
+    let total: u64 = 0
+    for f in files { total += f.1 }
+    let oldest = files.clone()
+    oldest.sort_by_key(|f| f.2)
+    let out: Vec<str> = []
+    for f in oldest {
+        if total <= most { break }
+        total -= f.1
+        out.push(f.0.clone())
+    }
+    out
+}
+
+/// What a reply's pictures offer, as their buttons and keys ask.
+pub fn App.picture_act(mut a: App, act: PictureAct, chat: str, item: u64, dest: str) {
+    let k = a.pictures.find_index(|p| p.item == item && p.dest == dest && p.chat == chat) ?? return
+    if act == .Again {
+        a.pictures[k].wait.ask(a.now)
+        a.pictures[k].fetch = true
+        a.pictures[k].note = ""
+        a.pictures_gen += 1
+        return
+    }
+    if a.pictures[k].file.is_empty() || !a.pictures[k].note.is_empty() { return }
+    if act == .Open {
+        a.open_in_app(a.pictures[k].file)
+        return
+    }
+    a.picture_do = .Some((act, a.pictures[k].file.clone(), chat.clone()))
+    if act == .Copy {
+        a.copied = picture_key(chat, item, dest)
+        a.copied_at = a.now
+    }
+}
+
+/// The key a picture is known by: its fetch's, and its Copy's while its check shows.
+pub fn picture_key(chat: str, item: u64, dest: str) -> str { "p$chat-$item-$dest" }
+
+/// A number that changes whenever what the pictures show does: what came, and the phase each
+/// still on its way is in.
+pub fn App.pictures_stamp(a: App) -> u64 {
+    let h = a.pictures_gen
+    for p in a.pictures { if p.wait.pending() || !p.wait.why().is_empty() { h = mix(h, a.held(p.wait.phase(a.now)).ord()) } }
+    h
+}
+
+/// The next picture to fetch from its machine, the chat in view's first.
+pub fn App.next_fetch(a: App) -> Option<u64> {
+    let mine = a.chats[a.current].id
+    if a.pictures.find_index(|p| p.fetch && p.chat == mine) is .Some(k) { return .Some(k) }
+    a.pictures.find_index(|p| p.fetch)
+}
+
+/// Looks at the pictures the replies of chats `shown` name that the window does not hold yet: one
+/// on this Mac (or kept from an earlier fetch) is read and uploaded at once, so its height is known
+/// before its reply is first drawn; one on another machine waits for `PICTURE_SCRIPT`. A chat is
+/// looked at again only when its items or its last one's text moved. True when any came.
+priv fn load_pictures(mut r: ui.app.Runner<Win, Msg>, mut a: App, shown: Vec<str>) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs, Menu } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let got = false
+    for id in shown {
+        let c = a.chat_ix(id) ?? continue
+        let n = a.chats[c].items.len()
+        let stamp = n * 1000003 + (if n > 0 { a.chats[c].items[n - 1].text.len() } else { 0 }) * 2 + (if a.chats[c].busy { 1 } else { 0 })
+        let seen = a.pictured.find_index(|x| x.0 == id)
+        if seen is .Some(k) && a.pictured[k].1 == stamp { continue }
+        if seen is .Some(k) { a.pictured[k].1 = stamp } else { a.pictured.push((id.clone(), stamp)) }
+        for i in 0..n {
+            let it = a.chats[c].items[i]
+            if it.kind != Kind.Assistant { continue }
+            for x in named_pictures(it.text, a.chats[c].busy && i == n - 1) {
+                if a.picture(id, i, x.dest) is .Some(_) { continue }
+                let at = picture_at(x.dest, a.chats[c].cwd, home)
+                if at.is_empty() { continue }
+                let p = Picture { chat: id.clone(), item: i, dest: x.dest.clone(), at: at.clone(), alt: x.alt.trim().clone() }
+                // One on another machine fetched before is its copy; with `farpics` every one is fetched.
+                let far = remote_of(at) is .Some(_)
+                let kept = picture_copy(home, id, i, x.dest)
+                let have = far && (std.sys.Fs.exists(kept) ?? false)
+                if (far && !have) || !a.far_pictures.is_empty() {
+                    p.held = true
+                    p.fetch = true
+                    p.wait.ask(a.now)
+                } else {
+                    p.file = if far { kept } else { at.clone() }
+                    show_file(mut r, mut p)
+                    // A file in a worktree that was removed says why it is gone.
+                    if p.note == GONE && a.tidy.gone.contains(a.chats[c].cwd) && at.starts_with(a.chats[c].cwd) { p.note = "${GONE}: its worktree was removed" }
+                    a.record(shown_event(p))
+                }
+                a.pictures.push(move p)
+                a.pictures_gen += 1
+                got = true
+            }
+        }
+    }
+    got
+}
+
+/// What `final_show_probe` says of a file (`read_probe`).
+@derive(Eq, Show)
+pub struct FileProbe {
+    there: bool = false,
+    folder: bool = false,
+    bytes: u64 = 0,
+    uti: str = "",
+    what: str = "",
+    w: f32 = 0.0,
+    h: f32 = 0.0,
+    pages: u64 = 0,
+    items: u64 = 0,
+    head: Vec<u8> = [],
+}
+
+/// Reads `final_show_probe`'s line: there, folder, bytes, type, its name, width, height, pages,
+/// items, and the first bytes in hex; anything short of it is a file that is not there.
+pub fn read_probe(line: str) -> FileProbe {
+    let f = line.split("\t")
+    if f.len() < 10 || f[0] != "1" { return FileProbe {} }
+    let head: Vec<u8> = []
+    let hex = std.bytes.of_str(f[9].trim())
+    let i: u64 = 0
+    while i + 2 <= hex.len() {
+        let (hi, lo) = (hex_digit(hex[i]), hex_digit(hex[i + 1]))
+        if hi > 15 || lo > 15 { break }
+        head.push(hi * 16 + lo)
+        i += 2
+    }
+    FileProbe {
+        there: true,
+        folder: f[1] == "1",
+        bytes: f[2].parse_u64() ?? 0,
+        uti: f[3].clone(),
+        what: f[4].clone(),
+        w: (f[5].parse_u64() ?? 0).to_f64().to_f32(),
+        h: (f[6].parse_u64() ?? 0).to_f64().to_f32(),
+        pages: f[7].parse_u64() ?? 0,
+        items: f[8].parse_u64() ?? 0,
+        head,
+    }
+}
+
+/// A hex digit's value; 16 for anything else.
+priv fn hex_digit(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 16 }
+}
+
+/// Where a shown file's still or picture goes in a column `w` wide, beside others (`many`) or alone:
+/// its room, caption aside. A picture at its own size fit to the column; a PDF's page or a video's
+/// frame at its own shape, `SHOW_PAGE_H` tall at most alone; a card's set room; a chip's line; a
+/// note's line. One held while it comes from another machine has the room its kind has there
+/// (by its name: a picture's or a still's 16:9, a card's, a chip's) and keeps it once it lands.
+pub fn shown_room(p: Picture, w: f32, many: bool) -> (f32, f32) {
+    let tall = if many { PICTURES_H } else { PICTURE_H }
+    if p.held {
+        let form = form_of(kind_by_ext(p.dest) ?? ShownKind.Other)
+        if form == .Card { return (std.f32.min(w, SHOW_CARD_W), SHOW_CARD_H) }
+        if form == .Chip || p.form == .Chip { return (std.f32.min(w, FILE_CHIP_W), FILE_CHIP_H) }
+        return if many { (std.f32.min(w, tall * 4.0 / 3.0), tall) } else { (w, std.f32.min(w * 9.0 / 16.0, PICTURE_HELD)) }
+    }
+    if !p.note.is_empty() { return (w, H_ROW) }
+    match p.form {
+        .Picture => if p.id != ui.ImageId.none() { fit(p.w, p.h, w, tall) } else { (w, H_ROW) },
+        .Still => fit(p.w, p.h, w, if many { PICTURES_H } else { SHOW_PAGE_H }),
+        .Card => (std.f32.min(w, SHOW_CARD_W), SHOW_CARD_H),
+        .Chip => (std.f32.min(w, FILE_CHIP_W), FILE_CHIP_H),
+    }
+}
+
+/// A shown file's name as its caption and chip say it: its alt text, else its file's name.
+pub fn shown_name(p: Picture) -> str { if p.alt.trim().is_empty() { folder_name(p.dest) } else { p.alt.trim() } }
+
+/// The line under a shown file: its kind, pages or items, size, and why it is not shown.
+pub fn shown_line(p: Picture) -> str {
+    let d = shown_detail(p.kind, p.what, p.bytes, p.pages, p.items)
+    if !p.big { return d }
+    if remote_of(p.at) is .Some(r) { "$d on ${r.name()}, too large to copy here" } else { "$d, too large to preview" }
+}
+
+/// Probes shown file `p`'s file and sets how it shows, its room known before it is first drawn: a
+/// picture read and uploaded, scaled to the most a reply draws it; a still or a card asked of
+/// Quick Look (`take_stills` takes it), with the file's icon for while it comes or if none comes;
+/// a chip with its icon; or why not: gone, too large.
+priv fn show_file(mut r: ui.app.Runner<Win, Msg>, mut p: Picture) needs { ui.WindowHost, Menu } {
+    let pr = probe_file(p.file)
+    if !pr.there {
+        p.note = GONE
+        return
+    }
+    p.kind = kind_of(p.file, pr.head, pr.uti, pr.folder)
+    p.form = form_of(p.kind)
+    p.what = pr.what.clone()
+    p.bytes = pr.bytes
+    p.pages = pr.pages
+    p.items = pr.items
+    let col = COLUMN_W - TRANSCRIPT_SIDE * 2.0
+    if p.kind == .Image {
+        if pr.bytes > PICTURE_MOST {
+            p.form = .Chip
+            p.big = true
+            p.icon = icon_of(mut r, p.file)
+            return
+        }
+        // Its size as Preview shows it at actual size, then uploaded at the most a reply draws it.
+        let code = Menu.thumb_points(p.file)
+        let (fw, fh) = fit((code >> 16).to_f64().to_f32(), (code & 65535).to_f64().to_f32(), col, PICTURE_H)
+        let (id, _, _) = if code <= 0 { (ui.ImageId.none(), 0u64, 0u64) } else { thumb_of(mut r, p.file, std.f32.ceil(std.f32.max(fw, fh)).to_i32()) }
+        if id != ui.ImageId.none() {
+            p.id = id
+            p.w = std.f32.floor(fw)
+            p.h = std.f32.floor(fh)
+            return
+        }
+        // One the Mac cannot draw itself is Quick Look's to show.
+        p.form = .Card
+    }
+    if p.form == .Still && !(pr.w > 0.0 && pr.h > 0.0) { p.form = .Card }
+    p.icon = icon_of(mut r, p.file)
+    if p.form == .Still {
+        p.w = pr.w
+        p.h = pr.h
+        let (fw, fh) = fit(pr.w, pr.h, col, SHOW_PAGE_H)
+        p.ticket = Menu.show_thumb_start(p.file, std.f32.ceil(fw * 2.0).to_i32(), std.f32.ceil(fh * 2.0).to_i32())
+    } else if p.form == .Card {
+        p.ticket = Menu.show_thumb_start(p.file, (SHOW_CARD_W * 2.0).to_i32(), (SHOW_CARD_H * 2.0).to_i32())
+    }
+}
+
+/// What `final_show_probe` says of `path`.
+priv fn probe_file(path: str) -> FileProbe needs { Menu } {
+    let line = ""
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(4096, 0)
+        let n = Menu.show_probe(path, mut out)
+        if n > 0 && n <= 4096 { line = std.text.from_utf8_lossy(out[0..n.to_u64()]) }
+    }
+    read_probe(line)
+}
+
+/// The icon Finder shows for `path`, uploaded; none when it could not be made.
+priv fn icon_of(mut r: ui.app.Runner<Win, Msg>, path: str) -> ui.ImageId needs { ui.WindowHost, Menu } {
+    let side = FILE_ICON.to_i32()
+    let px = (side * 2).to_u64()
+    let id = ui.ImageId.none()
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(px * px * 4, 0)
+        if Menu.show_icon(path, side, mut out) > 0 { let _ = r.with_window(Win.Main, { mut sh => id = sh.upload_image(out, px, px) }) }
+    }
+    id
+}
+
+/// Takes in the stills Quick Look has made since the last turn, each uploaded into the room its
+/// file was given; one it had none for keeps its icon. True when any came.
+priv fn take_stills(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { ui.WindowHost, Menu } {
+    let got = false
+    for k in 0..a.pictures.len() {
+        let ticket = a.pictures[k].ticket
+        if ticket <= 0 { continue }
+        let code: i64 = 0
+        provide { std.mem.Arena } {
+            let empty: [u8] = std.slice.new<u8>(0, 0)
+            code = Menu.show_thumb_ready(ticket, mut empty)
+        }
+        if code == 0 { continue }
+        a.pictures[k].ticket = 0
+        if code > 0 {
+            let (pw, ph) = ((code >> 16).to_u64(), (code & 65535).to_u64())
+            let id = ui.ImageId.none()
+            provide { std.mem.Arena } {
+                let px: [u8] = std.slice.new<u8>(pw * ph * 4, 0)
+                if Menu.show_thumb_ready(ticket, mut px) > 0 { let _ = r.with_window(Win.Main, { mut sh => id = sh.upload_image(px, pw, ph) }) }
+            }
+            a.pictures[k].id = id
+            a.pictures[k].sw = pw.to_f64().to_f32() / 2.0
+            a.pictures[k].sh = ph.to_f64().to_f32() / 2.0
+        }
+        a.pictures_gen += 1
+        got = true
+    }
+    got
+}
+
+/// Takes in what `PICTURE_SCRIPT` printed for the picture keyed `key` (`picture_key`): its copy
+/// kept and shown, or why not. True when it was still wanted.
+priv fn take_fetch(mut r: ui.app.Runner<Win, Msg>, mut a: App, key: str, out: str) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs, Menu } {
+    let k = a.pictures.find_index(|p| picture_key(p.chat, p.item, p.dest) == key) ?? return false
+    let home = std.sys.Env.var("HOME") ?? ""
+    let p = a.pictures[k].clone()
+    let fetched = read_fetch(out)
+    let kind = kind_by_ext(p.dest) ?? ShownKind.Other
+    match fetched {
+        .Gone => p.note = GONE,
+        .Dir(n) => {
+            p.kind = .Folder
+            p.form = .Chip
+            p.items = n
+        },
+        .Big(n) => {
+            // Too large to copy here: a chip with its size, and its path to copy.
+            p.kind = kind
+            p.form = .Chip
+            p.bytes = n
+            p.big = true
+        },
+        .Failed(why) => p.wait.fail(why, a.now),
+        .Bytes(data) => {
+            let to = picture_copy(home, p.chat, p.item, p.dest)
+            let kept = try {
+                std.sys.Fs.make_dir_all(pictures_dir(home))?
+                std.sys.Fs.write_atomic(to, data.view_of())?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if kept {
+                p.file = to
+                show_file(mut r, mut p)
+                prune_pictures(home)
+            } else {
+                p.note = "Could not be kept on this Mac"
+            }
+        }
+    }
+    if !(fetched is .Failed(_)) {
+        p.wait.got(1, a.now)
+        a.record(shown_event(p))
+    }
+    a.pictures[k] = p
+    a.pictures_gen += 1
+    true
+}
+
+/// Does what a reply's shown file asked (`App.picture_do`): its file put on the clipboard (a picture
+/// as its image), shown in Finder, or attached to the draft of its chat (a picture as a PNG, as a
+/// pasted image is, `IMAGE_SIDE`; any other file as its path), for the person to send back to the agent.
+priv fn do_picture(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+    let .Some((act, file, chat)) = a.picture_do.clone() else { return }
+    a.picture_do = .None
+    let shown = a.pictures.find(|p| p.file == file)
+    let image = if shown is .Some(p) { p.kind == .Image && p.form == .Picture } else { is_image(file) }
+    if act == .Copy { let _ = if image { Menu.copy_image(file) } else { Menu.copy_file(file) } }
+    if act == .Show {
+        let err = ""
+        let _ = run_tool("/usr/bin/open", ["-R", file.clone()], "", mut err)
+    }
+    if act != .Attach { return }
+    // Its chat takes the keyboard first, in the group that shows it.
+    if a.chats[a.current].id != chat {
+        if a.tiles.find(chat) is .Some((g, _)) { a.focus_group(g) } else if a.chat_ix(chat) is .Some(c) { a.select(c) }
+    }
+    // Any other file goes in as its path at the caret, the path it has where the chat works.
+    if !image {
+        insert_word(mut a, if shown is .Some(p) && remote_of(p.at) is .Some(_) { path_there(p.at) } else { file.clone() })
+        let _ = r.send(mut a, Win.Main, Msg.Focus { id: draft_id(a) }, update)
+        return
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let to = a.next_image(home)
+    let made = try { std.sys.Fs.make_dir_all(images_dir(home))?; true } catch { std.sys.IoError { .. } => false }
+    if made && Menu.png(file, to, IMAGE_SIDE.to_i32()) == 1 { a.chats[a.current].images.push(to) }
+    let _ = r.send(mut a, Win.Main, Msg.Focus { id: draft_id(a) }, update)
+}
+
+/// Keeps the copies fetched from other machines under `PICTURES_KEPT` together, the oldest going.
+priv fn prune_pictures(home: str) needs { std.sys.Fs } {
+    let dir = pictures_dir(home)
+    let files: Vec<(str, u64, i64)> = []
+    let _ = try {
+        for e in std.sys.Fs.list(dir)? {
+            let st = std.sys.Fs.stat("$dir/${e.name}")?
+            files.push((e.name.clone(), st.len, st.modified.ns))
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    for name in pictures_to_drop(files, PICTURES_KEPT) { let _ = try { std.sys.Fs.remove("$dir/$name")?; true } catch { std.sys.IoError { .. } => false } }
+}
+
+/// Opens `file` in the app the Mac opens it with, as Finder would: a shown file's Open (its
+/// chip's, its right click's Open and Open in Default App), on the person's press alone.
+pub fn App.open_in_app(mut a: App, file: str) { a.open = .Some(file.clone()) }
