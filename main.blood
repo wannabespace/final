@@ -131,6 +131,8 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
             a.reveal = keep_lit(mut lw.session.scene, list, ix)
             if a.reveal { changed = true }
         }
+        // The arrangement is placed by its box and height in this frame (`arrange_place`).
+        if a.fit_arrange(lw.session.scene) { changed = true }
         let focused = lw.session.scene.focused()
         a.focus_at = focused
         a.focus_on(focused.bits)
@@ -139,6 +141,10 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         let hov = lw.session.scene.hovered()
         if hov.bits != a.hover_bits {
             a.hover_bits = hov.bits
+            a.reads = reads_at(lw.session.scene, a, lw.session.scene.eph.pointer_x, lw.session.scene.eph.pointer_y)
+            // What a click there opens is asked of the frame once the slot is back.
+            a.over_link = false
+            a.link_due = !hov.is_none() && !a.reads && region_at(lw.session.scene, a, ui.Rect.new(lw.session.scene.eph.pointer_x, lw.session.scene.eph.pointer_y, 0.0, 0.0)) == Region.Transcript
             a.pointed = row_chat(a, hov.bits)
             // A model row under the pointer is the model list's highlight, as a menu's is.
             if a.picking && point_model(mut a, hov.bits) { changed = true }
@@ -273,12 +279,30 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
             a.holes = holes
         }
         let seam = seam_cursor_of(a, aim)
-        let text = !over && seam == 0u8 && lw.session.scene.hovered() == draft_id(a)
-        if over != a.resize_cursor || text != a.text_cursor || seam != a.seam_cursor {
+        // The I-beam over text and fields, the hand over a link, the arrow over the rest.
+        let text = !over && seam == 0u8 && a.reads
+        let link = !over && seam == 0u8 && a.over_link
+        if over != a.resize_cursor || text != a.text_cursor || seam != a.seam_cursor || link != a.link_cursor {
             a.resize_cursor = over
             a.text_cursor = text
             a.seam_cursor = seam
-            let _ = lw.sh.set_cursor(if over || seam == 1u8 { ui.PointerCursor.ResizeEW } else if seam == 2u8 { ui.PointerCursor.ResizeNS } else if text { ui.PointerCursor.Text } else { ui.PointerCursor.Default })
+            a.link_cursor = link
+            let _ = lw.sh.set_cursor(if over || seam == 1u8 { ui.PointerCursor.ResizeEW } else if seam == 2u8 { ui.PointerCursor.ResizeNS } else if text { ui.PointerCursor.Text } else if link { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default })
+            if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { cursor_line(if over || seam != 0u8 { "resize" } else if text { "text" } else if link { "link" } else { "arrow" }) }
+        }
+        // A reply come whole in the chat in view is said to a screen reader, politely, as a web
+        // page's live region would (`reply_said`), once, as its turn ends in a window in front.
+        let heard = a.chats[a.current]
+        if heard.id == a.heard_id && a.heard_busy && !heard.busy && a.active {
+            let said = reply_said(heard)
+            if !said.is_empty() {
+                let _ = lw.sh.a11y_announce(said, true)
+                if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { said_line(said) }
+            }
+        }
+        if heard.id != a.heard_id || heard.busy != a.heard_busy {
+            a.heard_id = heard.id.clone()
+            a.heard_busy = heard.busy
         }
         // A tab dragged: where it would land, from this frame.
         if a.dragging.clone() is .Some(d) {
@@ -393,6 +417,17 @@ priv fn middle_click(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32)
         r.restore_slot(ix, move lw)
     }
     if msg is .Some(m) { let _ = r.send(mut a, Win.Main, m, update) }
+}
+
+/// Where the pointer is over the window, in its points.
+priv fn pointer_of(mut r: ui.app.Runner<Win, Msg>) -> (f32, f32) {
+    let .Some(ix) = r.find_slot(Win.Main) else { return (-1.0, -1.0) }
+    let out = (-1.0, -1.0)
+    if move r.take_slot(ix) is .Some(lw) {
+        out = (lw.session.scene.eph.pointer_x, lw.session.scene.eph.pointer_y)
+        r.restore_slot(ix, move lw)
+    }
+    out
 }
 
 /// The link under `x`, `y` (window points), as a click there would open it; "" for none. The
@@ -1173,6 +1208,14 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         // A press in the transcript's margin goes again to the text at its edge, which takes it on.
         let down = Menu.down_take()
         if down >= 0 { a.margin = .Some(((down >> 32).to_f64().to_f32(), (down & 4294967295).to_f64().to_f32(), Menu.mouse_held() == 1)) }
+        clear_elsewhere(mut r, mut a)
+        if a.link_due {
+            a.link_due = false
+            let (px, py) = pointer_of(mut r)
+            let l = link_at(mut r, mut a, px, py)
+            a.over_link = !l.is_empty() && !l.starts_with("image\t")
+            if a.over_link { r.invalidate(Win.Main) }
+        }
         if a.margin is .Some(_) { margin_press(mut r, mut a) }
         // A chat opened that waits for its log: the loop goes on, to open it once it is in or
         // has waited too long (ahead.blood).

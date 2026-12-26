@@ -64,4 +64,7 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   a one-time first launch, and the Flag F mark as the app icon.
 - Focus as a browser's: the ring only where the keyboard brought focus, an edit that ends whatever
   takes the keyboard away, and a window behind another app that greys its selection and takes no keys.
+  Arrows inside lists and tabs, Home and End to their ends, no list off the window, buttons shown
+  only under the pointer shown for the keyboard too, Shift-click to extend a selection, the I-beam
+  and the hand where a browser shows them, and a finished reply read out to VoiceOver.
 - Final.app for Apple silicon, built by `release/build.sh` into a zip and a DMG.
