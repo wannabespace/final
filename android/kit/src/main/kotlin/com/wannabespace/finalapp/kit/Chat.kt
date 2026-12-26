@@ -210,6 +210,11 @@ data class Chat(
     var bot: String = "",
     var seed: ULong = 0uL,
     var parent: String = "",
+    /** The chat this one was forked from, its title then and how it goes on from it ("origin"
+     *  record: "transcript" or "session"), the twin of Chat.origin in server/chat.blood. */
+    var origin: String = "",
+    var originTitle: String = "",
+    var originKind: String = "",
     /** A bot's schedules, as the server keeps them ("schedules" record). */
     var schedules: List<Schedule> = emptyList(),
     /** A bot's folders past its first, its [cwd], where its turns run ("folders" record). */
@@ -305,6 +310,7 @@ data class Chat(
         get() {
             if (bot.isNotEmpty()) return fitTitle(bot)
             if (name.isNotEmpty()) return fitTitle(name)
+            if (origin.isNotEmpty()) return fitTitle("Fork of $originTitle")
             val first = items.firstOrNull { it.kind == Kind.User } ?: return "New chat"
             val text = first.text.trim()
             return if (text.isEmpty()) "Image" else fitTitle(firstClause(text.substringBefore('\n').trim()))
@@ -390,6 +396,11 @@ data class Chat(
         val first = parts.firstOrNull() ?: return
         when (f[0]) {
             "pick" -> pick = first
+            "origin" -> {
+                origin = first
+                originTitle = parts.getOrElse(1) { "" }
+                originKind = parts.getOrElse(2) { "transcript" }
+            }
             "place" -> cwd = first
             "archive" -> {
                 archived = first != "no"

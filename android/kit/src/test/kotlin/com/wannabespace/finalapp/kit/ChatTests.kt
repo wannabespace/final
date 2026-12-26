@@ -162,6 +162,15 @@ class ChatTests {
         expect(c.started!! < c.active!!)
     }
 
+    @Test fun forkOrigin() {
+        var f = Chat("f1", "/w")
+        f.applyRecord(records("origin", listOf("c1", "Fix the login", "transcript")))
+        f.applyRecord(record("user", "Continue from our previous chat"))
+        expect(f.origin == "c1" && f.originTitle == "Fix the login" && f.originKind == "transcript" && f.title == "Fork of Fix the login")
+        f.applyRecord(record("name", "Login, again"))
+        expect(f.title == "Login, again")
+    }
+
     @Test fun botRecords() {
         var b = Chat("b", "/w")
         b.applyRecord(records("bot", listOf("Pip", "42")))

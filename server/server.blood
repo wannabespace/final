@@ -121,6 +121,18 @@ priv fn Server.tell_list(mut s: Server, c: u64) {
     for k in 0..s.clients.len() { if s.sees(k, c) && !s.follows(k, c) { s.clients[k].outbox.push_str(line) } }
 }
 
+/// The agent session a session fork of chat `origin` in `cwd`, on `pick`, starts from: the
+/// origin's, when it has one, works in that folder, and runs on the same agent, one that forks a
+/// session (Claude Code, Codex); else "".
+pub fn Server.fork_from(mut s: Server, origin: str, cwd: str, pick: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let o = s.index(origin) ?? return ""
+    s.warm(o)
+    let ch = s.chats[o].clone()
+    let a = agent_of(ch.pick)
+    if ch.session.is_empty() || ch.cwd != cwd || a != agent_of(pick) || !a.forks() { return "" }
+    ch.session.clone()
+}
+
 /// Brings folded chat `c`'s transcript and log back from its file before anything changes it.
 pub fn Server.warm(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs } {
     if s.chats[c].whole { return }
@@ -375,7 +387,9 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
             s.chats[c].outbox.append_move(again)
         }
         s.chats[c].spent = s.spent(c)
-        let rec = s.chats[c].ask(parts[0], paths, pngs)
+        let said = if s.chats[c].fork_note.is_empty() { parts[0].clone() } else { "${s.chats[c].fork_note}\n\n${parts[0]}" }
+        s.chats[c].fork_note = ""
+        let rec = s.chats[c].ask(said, paths, pngs)
         s.record(c, rec)
         // A first message with images is named from what they show as well, once Vision has
         // read them (`name_chats`).
@@ -438,7 +452,18 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         if parts.len() < 3 || parts[0].is_empty() { return }
         let c = s.find(f[1], f[2])
         if !s.chats[c].origin.is_empty() { return }
-        s.record(c, records("origin", [parts[0].clone(), parts[1].clone(), parts[2].clone()]))
+        // A session fork starts on a copy of its origin's agent session; one that cannot be made
+        // (`fork_from`) reads the origin's transcript instead, which its first message is told.
+        let pick = s.chats[c].pick.clone()
+        let from = if parts[2] == "session" { s.fork_from(parts[0], f[2], pick) } else { "" }
+        let kind = if parts[2] == "session" && from.is_empty() { "transcript" } else { parts[2].clone() }
+        s.record(c, records("origin", [parts[0].clone(), parts[1].clone(), kind.clone()]))
+        if !from.is_empty() {
+            s.record(c, record("forks", from))
+        } else if parts[2] == "session" {
+            let file = if s.index(parts[0]) is .Some(o) { "${chats_dir("~", s.chats[o].cwd)}/${parts[0]}.md" } else { "" }
+            if !file.is_empty() { s.chats[c].fork_note = "Continue from our previous chat, \"${parts[1]}\". Its transcript is saved at ${file}: read it, then go on from its end." }
+        }
     } else if f[0] == "image" && f.len() == 3 {
         keep_image(f[1], f[2])
     } else if f[0] == "pick" && f.len() == 4 {

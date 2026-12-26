@@ -26,6 +26,7 @@ public let slashCommands: [SlashCommand] = [
     SlashCommand(name: "stop", title: "Stop", symbol: "stop.fill"),
     SlashCommand(name: "context", title: "What Fills the Context", symbol: "chart.bar"),
     SlashCommand(name: "continue", title: "Continue in a New Chat", symbol: "arrow.uturn.forward"),
+    SlashCommand(name: "fork", title: "Fork Chat", symbol: "arrow.triangle.branch"),
     SlashCommand(name: "fresh", title: "Start Fresh", symbol: "arrow.counterclockwise"),
     SlashCommand(name: "rename", title: "Rename Chat", also: "Rename Agent", symbol: "pencil", takes: "A new title, or Enter to edit it"),
     SlashCommand(name: "attach", title: "Attach Photos…", symbol: "paperclip"),
@@ -35,7 +36,8 @@ public let slashCommands: [SlashCommand] = [
 
 /// The commands that can be done now in chat `c` (nil: one not made yet), each with the title it
 /// has now, as each shortcut's `on` says on the Mac (keys.blood): Stop while it works; Context,
-/// Rename and Continue once it has started (a bot: Start Fresh while it rests, never Continue);
+/// Rename and Continue once it has started (a bot: Start Fresh while it rests, never Continue),
+/// and Fork once it has a whole reply;
 /// where it works only before its first message.
 public func slashOn(_ c: Chat?) -> [String: String] {
     let started = !(c?.blank ?? true), bot = c?.isBot ?? false, busy = c?.busy == true
@@ -44,6 +46,7 @@ public func slashOn(_ c: Chat?) -> [String: String] {
     if started {
         names.formUnion(["context", "rename"])
         if !bot { names.insert("continue") } else if !busy { names.insert("fresh") }
+        if c?.lastReply != nil { names.insert("fork") }
     } else if !bot {
         names.insert("worktree")
     }
@@ -137,7 +140,7 @@ public func readYours(_ text: String) -> ([Yours], [String]) {
 }
 
 /// Every built-in name the Mac's list has, which the person's own may not take there either.
-let macCommandNames: Set<String> = ["new", "model", "update", "stop", "context", "continue", "fresh", "rename", "attach", "search", "agent", "project", "folder", "machine", "branch", "worktree"]
+let macCommandNames: Set<String> = ["new", "model", "update", "stop", "context", "continue", "fork", "fresh", "rename", "attach", "search", "agent", "project", "folder", "machine", "branch", "worktree"]
 
 /// Where the person's own commands are: the machine's `~/.final/commands`, which the Mac window
 /// reads there too (the server never does).

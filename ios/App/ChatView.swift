@@ -241,6 +241,22 @@ struct ChatView: View {
         model.path.append(.chat(project.address, new))
     }
 
+    /// Fork From Here, Fork Chat and Edit in New Chat (`App.fork`, `App.edit_fork`): a new chat in
+    /// this one's place and on its model, its draft the hand-over (none for a session fork), kept
+    /// with where it came from, which it says as it is sent.
+    private func fork(_ made: (Origin, String)?) {
+        guard let (origin, text) = made, let c = chat else { return }
+        sheet = nil
+        let new = project.newID(), to = project.address + "#" + new
+        Kept.setDraft(to, Kept.Draft(text: text))
+        Kept.setOrigin(to, origin)
+        let pick = c.pick.isEmpty ? c.model : c.pick
+        if !pick.isEmpty { model.picks[to] = pick }
+        model.places[to] = gone ? c.home : c.cwd
+        model.path.removeLast()
+        model.path.append(.chat(project.address, new))
+    }
+
     /// Another agent's model in a started chat (`App.continue_on`, `App.move_bot`): a bot moves to it,
     /// its server ending its session as Start Fresh does, its draft the hand-over; a chat goes on in a
     /// new one in the same folder, the draft moved to it and nothing of this chat sent along.
@@ -302,6 +318,10 @@ struct ChatView: View {
         case let .quote(text): toDraft(text, quoted: true)
         case let .select(text): sheet = .select(text)
         case .type: typing += 1
+        case let .fork(item):
+            if let c = chat, let at = c.index(of: item) { fork(c.fork(at: at, pathThere: c.cwd, gone: gone)) }
+        case let .edit(item):
+            if let c = chat, let at = c.index(of: item) { fork(c.editFork(at: at, pathThere: c.cwd)) }
         }
     }
 
@@ -311,6 +331,7 @@ struct ChatView: View {
         switch r.name {
         case "new", "agent": open(r.name)
         case "continue": carry(c.handoff(pathThere: c.cwd), in: gone ? c.home : nil)
+        case "fork": fork(c.fork(at: nil, pathThere: c.cwd, gone: gone))
         case "fresh" where !c.busy: startFresh(c.freshHandoff(pathThere: c.cwd))
         case "rename": rename = c.title; renaming = true
         default: break
@@ -327,7 +348,7 @@ struct ChatView: View {
     /// The title strip: a bot leads with its avatar and says its state; a chat a bot started
     /// names its bot under its title, a tap on which goes back to it.
     @ViewBuilder private func header(_ c: Chat?) -> some View {
-        let title = c?.blank == false || c?.isBot == true ? c!.title : c == nil && !project.ready && !project.isNew(id) ? "" : "New Chat"
+        let title = c?.blank == false || c?.isBot == true ? c!.title : c == nil && !project.ready && !project.isNew(id) ? "" : Kept.origin(project.address + "#" + id).map { fitTitle("Fork of " + $0.title) } ?? "New Chat"
         VStack(spacing: 1) {
             HStack(spacing: 6) {
                 if let c, c.isBot { Avatar(seed: c.seed, side: 16) }
@@ -377,6 +398,9 @@ struct ChatView: View {
                             // Its earlier turns come in as the top nears (`page`), held where it is.
                             Pending(text: "Earlier turns", wait: false).frame(maxWidth: .infinity).frame(minHeight: 44)
                                 .onAppear { anchor = pieces(c).first?.id; project.more(id) }
+                        }
+                        if c.earlier == 0, let o = c.forkedFrom {
+                            OriginLine(origin: o, open: project.chat(o.id) == nil ? nil : { model.path.append(.chat(project.address, o.id)) })
                         }
                         ForEach(pieces(c, show: showing(c))) { p in
                             PieceView(piece: p, chat: c, project: project, open: { sheet = .tool($0) }, say: say)
@@ -542,6 +566,7 @@ struct EmptyChat: View {
                     Sunrise(rise: rise).frame(width: 260, height: 92)
                     Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
                     Text(project.name).font(Face.line).foregroundStyle(Ink.muted).padding(.top, -10)
+                    if let o = Kept.origin(project.address + "#" + id) { Text(o.words).font(Face.secondary).foregroundStyle(Ink.muted).multilineTextAlignment(.center) }
                 }
                 Composer(project: project, id: id, sheet: $sheet, centered: true, command: command)
                     .matchedGeometryEffect(id: "composer", in: space)
@@ -575,7 +600,7 @@ struct PieceView: View {
 
     var body: some View {
         switch piece {
-        case let .user(i): UserBubble(item: i, project: project, again: { say(.again($0)) }).land()
+        case let .user(i): UserBubble(item: i, project: project, again: { say(.again($0)) }, edit: { say(.edit(i)) }).land()
         case let .reply(i, card, shown):
             // One stack either way, so the card coming after the last block leaves the prose in place.
             VStack(alignment: .leading, spacing: 12) {
@@ -602,6 +627,7 @@ struct PieceView: View {
         MarkdownView(text: linkReply(part ?? i.text), shown: shown).padding(.vertical, 2)
             .contentShape(Rectangle())
             .contextMenu {
+                if let at = chat.index(of: i), chat.forksAt(at) { Button("Fork From Here", systemImage: "arrow.triangle.branch") { say(.fork(i)) } }
                 Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = i.text }
                 Button("Quote", systemImage: "text.quote") { say(.quote(i.text)) }
                 Button("Select Text…", systemImage: "selection.pin.in.out") { say(.select(i.text)) }
@@ -624,6 +650,30 @@ enum Said {
     case select(String)
     /// The person's own words: the keyboard to the composer (a card's foot).
     case type
+    /// Fork From Here: a new chat that goes on from this reply.
+    case fork(Item)
+    /// Edit in New Chat: a new chat from just before this message, its words in the draft.
+    case edit(Item)
+}
+
+/// A fork's first line (`origin_row`): where it came from and how it goes on from it; a tap opens
+/// the origin while this machine has it.
+struct OriginLine: View {
+    var origin: Origin
+    var open: (() -> Void)?
+    var body: some View {
+        let line = HStack(spacing: 6) {
+            BitmapView(bits: Glyph.branch, ink: Ink.muted)
+            Text("Forked from \(origin.title)").font(Face.secondary).foregroundStyle(open == nil ? Ink.muted : Ink.fg).lineLimit(1)
+            Text("· " + originHow(origin.kind)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1).layoutPriority(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if let open {
+            Button(action: open) { line }.buttonStyle(.plain).accessibilityLabel(origin.words).accessibilityHint("Opens it")
+        } else {
+            line.accessibilityElement(children: .combine)
+        }
+    }
 }
 
 /// What the person sent: a bubble at the right, its images above it, held to make a context menu.
@@ -631,6 +681,7 @@ struct UserBubble: View {
     var item: Item
     var project: Project
     var again: (String) -> Void
+    var edit: () -> Void
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if !item.images.isEmpty {
@@ -648,6 +699,7 @@ struct UserBubble: View {
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Notched().fill(Ink.bubble))
                     .contextMenu {
+                        Button("Edit in New Chat", systemImage: "pencil") { edit() }
                         Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text }
                         Button("Edit as New Message", systemImage: "arrow.uturn.up") { again(item.text) }
                     }

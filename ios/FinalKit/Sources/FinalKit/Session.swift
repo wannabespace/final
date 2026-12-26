@@ -620,8 +620,9 @@ public final class Project: Identifiable {
     public var offline: ((_ id: String, _ text: String) -> Void)?
 
     /// Sends `text` (and the images at `images`) in chat `id`, made in `cwd` when new. While a
-    /// turn runs it goes at once too: the agent takes it in at its next step.
-    public func send(_ id: String, cwd: String? = nil, text: String, images: [String] = [], pick: String = "") {
+    /// turn runs it goes at once too: the agent takes it in at its next step. A fork says where it
+    /// came from (`origin`) before its first message, as the Mac's does.
+    public func send(_ id: String, cwd: String? = nil, text: String, images: [String] = [], pick: String = "", origin: Origin? = nil) {
         guard !text.isEmpty || !images.isEmpty else { return }
         defer { offline?(id, text) }
         let place = cwd ?? chat(id)?.cwd ?? path
@@ -641,6 +642,12 @@ public final class Project: Identifiable {
             if !pick.isEmpty {
                 chats[i].pick = pick
                 outbox.append(records("pick\t\(id)\t\(place)", [pick]) + "\n")
+            }
+            if let origin, !chats[i].isBot {
+                chats[i].origin = origin.id
+                chats[i].originTitle = origin.title
+                chats[i].originKind = origin.kind
+                outbox.append(records("origin\t\(id)\t\(place)", [origin.id, origin.title, origin.kind]) + "\n")
             }
         }
         if let c = chat(id) { sent(c, images: images.count) }

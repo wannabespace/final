@@ -233,6 +233,9 @@ struct Composer: View {
         model.askToNotify()
         draft = Kept.Draft()
         Kept.setDraft(key, draft)
+        // A fork says where it came from with its first message, and is a fork no more after it.
+        let origin = chat?.blank ?? true ? Kept.origin(key) : nil
+        Kept.setOrigin(key, nil)
         photos = []
         if chat == nil && place == "+" {
             making = true
@@ -243,10 +246,10 @@ struct Composer: View {
                 let line = made?.components(separatedBy: "\n").first { $0.hasPrefix("final-made\t") }
                 making = false
                 guard let line else { return }
-                withAnimation(Motion.room) { project.send(id, cwd: String(line.dropFirst(11)), text: text, images: images, pick: p) }
+                withAnimation(Motion.room) { project.send(id, cwd: String(line.dropFirst(11)), text: text, images: images, pick: p, origin: origin) }
             }
         } else {
-            withAnimation(Motion.room) { project.send(id, cwd: place, text: text, images: images, pick: chat?.blank ?? true ? p : "") }
+            withAnimation(Motion.room) { project.send(id, cwd: place, text: text, images: images, pick: chat?.blank ?? true ? p : "", origin: origin) }
         }
     }
 

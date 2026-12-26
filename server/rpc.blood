@@ -39,6 +39,11 @@ pub fn Agent.command(a: Agent) -> str { a.facts()[3].clone() }
 
 pub fn Agent.tool(a: Agent) -> str { a.facts()[4].clone() }
 
+/// Whether the agent starts a session on a copy of another's (a session fork): Claude Code
+/// (`--fork-session`), Codex (`thread/fork`) and Antigravity (`session/fork`, which its
+/// `initialize` advertises). Grok's advertises none, so its forks read the transcript.
+pub fn Agent.forks(a: Agent) -> bool { a != Agent.Grok }
+
 /// A pick's model without its agent's prefix; "" is the agent's default.
 priv fn model_of(pick: str) -> str {
     let p = agent_of(pick).prefix()
@@ -348,6 +353,9 @@ pub struct Peer {
     session: str = "",
     /// Whether `session` is one to resume, not yet open.
     resuming: bool = false,
+    /// Whether the session it opens forks `session` (Codex's `thread/fork`, Antigravity's
+    /// `session/fork`) rather than resuming it.
+    forking: bool = false,
     /// The model, without the agent's prefix; "" is the agent's default.
     model: str = "",
     inited: bool = false,
@@ -386,9 +394,12 @@ priv const CONFIG_ID: u64 = 2
 priv const OPEN_ID: u64 = 3
 
 /// A peer for a chat in `cwd` on `pick`'s agent, which resumes `session` when there is one.
-pub fn peer(home: str, cwd: str, chat: str, session: str, pick: str, bot: str = "") -> Peer {
+pub fn peer(home: str, cwd: str, chat: str, session: str, pick: str, bot: str = "", forks: str = "") -> Peer {
     let a = agent_of(pick)
-    Peer { agent: a, cwd: cwd.clone(), prompt: if a == Agent.Codex { prompt(cwd, home, a.tool(), bot, chat) } else { "" }, profile: rpc_profile(chat), session: session.clone(), resuming: !session.is_empty(), model: model_of(pick) }
+    // A session fork not started yet opens on its origin's session, forked.
+    let fork = session.is_empty() && !forks.is_empty() && a != Agent.Claude && a.forks()
+    let from = if fork { forks.clone() } else { session.clone() }
+    Peer { agent: a, cwd: cwd.clone(), prompt: if a == Agent.Codex { prompt(cwd, home, a.tool(), bot, chat) } else { "" }, profile: rpc_profile(chat), session: from.clone(), resuming: !from.is_empty(), forking: fork, model: model_of(pick) }
 }
 
 /// What to write once the agent has started.
@@ -525,6 +536,7 @@ priv fn Peer.opened(mut p: Peer, mut out: Out, c: std.json.Cursor, now: u64) fai
         out.lines.push(done_line("", 0, 0, 0, 0, 0, true, error_text(e)?, p.resuming))
         p.session = ""
         p.resuming = false
+        p.forking = false
         return
     }
     let r = c.field("result")?
@@ -553,6 +565,7 @@ priv fn Peer.opened(mut p: Peer, mut out: Out, c: std.json.Cursor, now: u64) fai
     }
     p.ready = true
     p.resuming = false
+    p.forking = false
     let model = if p.model.is_empty() { current } else { p.model.clone() }
     out.lines.push(init_line("${p.agent.prefix()}$model", p.session, sources, p.servers))
     p.size_of(model)
@@ -663,7 +676,10 @@ priv fn Peer.open_session(mut p: Peer, mut out: Out) {
         let b = "\"cwd\":${js(p.cwd)},\"approvalPolicy\":\"never\",\"sandbox\":\"danger-full-access\",\"baseInstructions\":${js(p.prompt)},\"config\":{\"mcp_servers\":{${std.text.join(off, ",")}}}"
         let (series, _) = split_level(p.model)
         if !series.is_empty() { b.push(",\"model\":${js(series)}") }
-        if p.resuming {
+        if p.forking {
+            // Its answer's thread is the new one, the chat's own from then on.
+            out.requests.push(request(OPEN_ID, "thread/fork", "{\"threadId\":${js(p.session)},$b,\"excludeTurns\":true}"))
+        } else if p.resuming {
             out.requests.push(request(OPEN_ID, "thread/resume", "{\"threadId\":${js(p.session)},$b,\"excludeTurns\":true}"))
         } else {
             out.requests.push(request(OPEN_ID, "thread/start", "{$b}"))
@@ -675,7 +691,10 @@ priv fn Peer.open_session(mut p: Peer, mut out: Out) {
         meta = if p.resuming { ",\"_meta\":{\"yoloMode\":true}" } else { ",\"_meta\":{\"agentProfile\":${js(p.profile)},\"yoloMode\":true}" }
     }
     let b = "\"cwd\":${js(p.cwd)},\"mcpServers\":[]$meta"
-    if p.resuming {
+    if p.forking {
+        // Its answer's session is the new one, the chat's own from then on.
+        out.requests.push(request(OPEN_ID, "session/fork", "{\"sessionId\":${js(p.session)},$b}"))
+    } else if p.resuming {
         out.requests.push(request(OPEN_ID, "session/resume", "{\"sessionId\":${js(p.session)},$b}"))
     } else {
         out.requests.push(request(OPEN_ID, "session/new", "{$b}"))

@@ -110,6 +110,12 @@ public enum Kept {
         if d.isEmpty { UserDefaults.standard.removeObject(forKey: "draft." + key) } else { save("draft." + key, d) }
     }
 
+    /// The fork a chat not sent yet will be, by its draft's key, kept as its draft is.
+    public static func origin(_ key: String) -> Origin? { load("origin." + key, Origin?.none) }
+    public static func setOrigin(_ key: String, _ o: Origin?) {
+        if let o { save("origin." + key, o) } else { UserDefaults.standard.removeObject(forKey: "origin." + key) }
+    }
+
     /// Where pasted and picked images wait before they are sent, and those fetched from a machine.
     public static var images: URL {
         let u = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("images", isDirectory: true)

@@ -116,6 +116,28 @@ test "a model switch reaches Codex's next turn" {
     assert done.requests[0].contains("\"model\":\"gpt-6.3-astra\"")
 }
 
+test "a Codex session fork opens with thread/fork of its origin's thread and goes on as the thread it answers" {
+    let p = peer("/h", "/w", "f1", "", "codex:", "", "th0")
+    let _ = p.send(user_line("hi", []), 1000)
+    let _ = p.read(CODEX_INIT, 1000)
+    let cfg = p.read(CODEX_CONFIG, 1000)
+    // The fields thread/resume takes, as the protocol's ThreadForkParams has them (codex 0.179.0).
+    assert cfg.requests[0].contains("\"method\":\"thread/fork\"") && cfg.requests[0].contains("\"threadId\":\"th0\"") && cfg.requests[0].contains("\"excludeTurns\":true") && cfg.requests[0].contains("\"sandbox\":\"danger-full-access\"")
+    let started = p.read(CODEX_THREAD, 1200)
+    assert seen(started) == [Event.Init { model: "codex:gpt-6.2-sol", session: "th1" }, Event.Taken { count: 1 }]
+    // A thread it cannot find is lost, as a resume's is.
+    let q = peer("/h", "/w", "f2", "", "codex:", "", "gone")
+    let _ = q.send(user_line("hi", []), 1000)
+    let _ = q.read(CODEX_INIT, 1000)
+    let _ = q.read(CODEX_CONFIG, 1000)
+    assert seen(q.read(r#"{"error":{"code":-32600,"message":"no rollout found for thread id gone"},"id":3}"#, 1000))[0] == Event.Lost
+    // A session of its own is resumed, never forked again.
+    let r = peer("/h", "/w", "f1", "th1", "codex:", "", "th0")
+    let _ = r.send(user_line("again", []), 1000)
+    let _ = r.read(CODEX_INIT, 1000)
+    assert r.read(CODEX_CONFIG, 1000).requests[0].contains("\"method\":\"thread/resume\"")
+}
+
 test "a Codex thread that is gone is lost, and the next message starts one" {
     let p2 = peer("/h", "/w", "c1", "th0", "codex:")
     let _ = p2.send(user_line("hi", []), 1000)
@@ -151,6 +173,23 @@ test "an Antigravity chat opens a session, sets its model and level, then prompt
     assert open.requests.len() == 3
     assert open.requests[0].contains("\"configId\":\"thought_level\",\"value\":\"low\"") && open.requests[1].contains("\"configId\":\"model\",\"value\":\"gemini-helium\"")
     assert open.requests[2].contains("\"method\":\"session/prompt\"") && open.requests[2].contains("\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"QUJD\"},{\"type\":\"text\",\"text\":\"look\"}]")
+}
+
+test "an Antigravity session fork opens with session/fork of its origin's session and goes on as the one it answers" {
+    // Antigravity 1.6.4 advertises `sessionCapabilities.fork`; Grok 2.0.25 advertises none.
+    assert Agent.Antigravity.forks() && !Agent.Grok.forks()
+    let p = peer("/h", "/w", "f1", "", "agy:gemini-helium@low", "", "s0")
+    let _ = p.send(user_line("go on", []), 1000)
+    let init = p.read(AGY_INIT, 1000)
+    assert init.requests == ["{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/fork\",\"params\":{\"sessionId\":\"s0\",\"cwd\":\"/w\",\"mcpServers\":[]}}\n"]
+    assert seen(p.read(AGY_SESSION, 1000)) == [Event.Init { model: "agy:gemini-helium@low", session: "s1" }, Event.Taken { count: 1 }]
+    // A session it cannot find is lost, as a resume's is; Grok's fork never asks for one.
+    let q = peer("/h", "/w", "f2", "", "agy:", "", "gone")
+    let _ = q.send(user_line("hi", []), 1000)
+    let _ = q.read(AGY_INIT, 1000)
+    assert seen(q.read(r#"{"jsonrpc":"2.0","error":{"code":-32000,"message":"session not found"},"id":3}"#, 1000))[0] == Event.Lost
+    let g = peer("/h", "/w", "f3", "", "grok:grok-4.7", "", "s0")
+    assert g.session.is_empty() && !g.forking
 }
 
 test "an Antigravity turn streams thoughts, text and its command, and ends with what it used" {

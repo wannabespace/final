@@ -15,6 +15,12 @@ priv fn forked_app() -> App {
     a
 }
 
+priv fn forked_app_with(session: str) -> App {
+    let a = forked_app()
+    a.chats[0].session = session.clone()
+    a
+}
+
 test "a fork's hand-over names its origin, its transcript and the point, quoted on a word" {
     let a = forked_app()
     let c = a.chats[0]
@@ -46,9 +52,24 @@ test "a fork opens a plain chat in the same place and on the same model, its dra
     assert a.chats[a.current].title() == "Fork of Pip"
 }
 
+test "a fork leaves what the person had written in a new chat where it is, and a fork not sent stays" {
+    let a = forked_app()
+    a.new_chat()
+    let mine = a.current
+    a.chats[mine].draft.set("my own words")
+    a.current = 0
+    a.fork(1)
+    let first = a.current
+    assert first != mine && a.chats[mine].draft.text == "my own words" && a.chats[first].draft.text == a.chats[0].fork_handoff(1)
+    a.current = 0
+    a.edit_fork(2)
+    assert a.current != first && a.chats[first].origin == "c1" && a.chats[a.current].draft.text == a.chats[0].edit_handoff(2)
+}
+
 test "Fork from the end takes the last reply; Edit in New Chat carries the message; a running turn's reply forks nothing" {
     let a = forked_app()
     assert a.chats[0].last_reply() == .Some(3)
+    a.chats[0].pick = "grok:grok-4.7"
     a.fork(FORK_END)
     assert a.chats[a.current].draft.text == a.chats[0].fork_handoff(3)
     a.current = 0
@@ -72,8 +93,117 @@ test "a fork records how it forked and from where, and nothing of what was said"
     let end = usage_of(a, Msg.Fork { at: FORK_END })
     let earlier = usage_of(a, Msg.Fork { at: 1 })
     let edit = usage_of(a, Msg.EditFork { at: 2 })
-    assert end.len() == 1 && end[0].name == usage.Name.ChatFork && end[0].props.fork_at == .Some(usage.ForkAt.End) && end[0].props.fork_kind == .Some(usage.ForkKind.Transcript)
-    assert earlier[0].props.fork_at == .Some(usage.ForkAt.Reply) && edit[0].props.fork_at == .Some(usage.ForkAt.Message)
+    assert end.len() == 1 && end[0].name == usage.Name.ChatFork && end[0].props.fork_at == .Some(usage.ForkAt.End) && end[0].props.fork_kind == .Some(usage.ForkKind.Session)
+    assert earlier[0].props.fork_kind == .Some(usage.ForkKind.Transcript) && earlier[0].props.fork_at == .Some(usage.ForkAt.Reply) && edit[0].props.fork_at == .Some(usage.ForkAt.Message)
+}
+
+test "a fork not sent yet outlasts a quit: its draft keeps its origin, and it is sent as a fork" {
+    let a = forked_app()
+    a.fork(1)
+    a.keep_drafts()
+    let file = a.drafts_file("")
+    // The next launch reads it back onto the folder's new chat.
+    let b = App.new("/r/proj", "t")
+    b.drafts = parse_drafts(file)
+    b.chats[0].cwd = "/r/proj.worktrees/fix"
+    b.restore_draft(0)
+    let n = b.chats[0].clone()
+    assert n.origin == "c1" && n.origin_title == "Fix the login" && n.origin_kind == "transcript" && n.label() == "Fork of Fix the login"
+    assert n.draft.text == a.chats[0].fork_handoff(1)
+    b.chats[0].whole = true
+    b.send()
+    assert b.outbox.any(|l| l == "${records("origin\t${n.id}\t/r/proj.worktrees/fix", ["c1", "Fix the login", "transcript"])}\n")
+    // Edit in New Chat the same.
+    let e = forked_app()
+    e.edit_fork(2)
+    e.keep_drafts()
+    let back = parse_drafts(e.drafts_file(""))
+    assert back.any(|d| d.origin == ["c1", "Fix the login", "transcript"] && d.text.ends_with("now add a test"))
+}
+
+test "the drafts file keeps a fork's origin on a line an older build carries through, and reads an older file" {
+    let a = forked_app()
+    a.fork(1)
+    a.keep_drafts()
+    let file = a.drafts_file("")
+    // Every line is a draft as an older build reads one: a key, its text, a count of pasted blocks
+    // and the rest as images; the origin's key is no chat's, so nothing of it is put back there.
+    let lines = file.lines()
+    assert lines.len() == 2
+    for l in lines {
+        let f = fields(l, 2)
+        let parts = decode_all(f[1])
+        assert parts.len() >= 2 && (parts[1].parse_u64() ?? 999) == 0
+    }
+    assert lines[1].starts_with("fork:new:/r/proj.worktrees/fix\t") && !a.chats.any(|c| c.id.starts_with("fork:"))
+    // A file an older build wrote has no such line: its drafts come back with no origin.
+    let old = parse_drafts("new:/r/proj\t\"just words\"\t\"0\"\n")
+    assert old.len() == 1 && old[0].origin.is_empty()
+    let b = App.new("/r/proj", "t")
+    b.drafts = old
+    b.restore_draft(0)
+    assert b.chats[0].origin.is_empty() && b.chats[0].draft.text == "just words"
+    // An origin outlived by its draft (an older build sent that one) is put on no other.
+    let stale = parse_drafts("new:/r/proj\t\"other words\"\t\"0\"\n${lines[1].replace("fork:new:/r/proj.worktrees/fix", "fork:new:/r/proj")}\n")
+    assert stale.len() == 1 && stale[0].origin.is_empty()
+}
+
+test "a fork from the chat's end keeps its context where its session forks: an empty draft, said so" {
+    let a = forked_app()
+    a.chats[0].session = "s0"
+    assert a.forks_session(FORK_END) && a.forks_session(3) && !a.forks_session(1)
+    a.fork(FORK_END)
+    let n = a.chats[a.current].clone()
+    assert n.origin_kind == "session" && n.draft.text.is_empty() && n.origin_words() == "Forked from Fix the login · keeps its context"
+    assert usage_of(forked_app_with("s0"), Msg.Fork { at: FORK_END })[0].props.fork_kind == .Some(usage.ForkKind.Session)
+    // Its first message says so before it goes.
+    a.chats[a.current].draft.set("and now the docs")
+    a.chats[a.current].whole = true
+    a.send()
+    assert a.outbox.any(|l| l == "${records("origin\t${n.id}\t/r/proj.worktrees/fix", ["c1", "Fix the login", "session"])}\n")
+    // From an earlier reply, while a turn runs, or on an agent that forks nothing: a transcript fork.
+    let b = forked_app_with("s0")
+    b.fork(1)
+    assert b.chats[b.current].origin_kind == "transcript"
+    let w = forked_app_with("s0")
+    w.chats[0].busy = true
+    assert !w.forks_session(FORK_END)
+    let g = forked_app_with("s0")
+    g.chats[0].pick = "grok:grok-4.7"
+    assert !g.forks_session(FORK_END)
+    let y = forked_app_with("s0")
+    y.chats[0].pick = "agy:gemini-helium"
+    assert y.forks_session(FORK_END)
+    // A window that does not hold the record naming its session asks all the same: the server knows.
+    assert forked_app().forks_session(FORK_END)
+}
+
+test "the server forks the origin's session once, or tells the first message where its transcript is" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        std.sys.Env.Test.set("HOME", "/h")
+        let s = Server {}
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        s.chats.push(Chat.new("c1", "/w"))
+        s.logs.push([])
+        s.saved.push(0)
+        s.chats[0].session = "s0"
+        s.chats[0].whole = true
+        s.handle(0, records("origin\tf1\t/w", ["c1", "Fix", "session"]))
+        let c = s.index("f1") ?? { assert false; return }
+        assert s.chats[c].origin_kind == "session" && s.chats[c].forks == "s0"
+        assert s.logs[c][s.logs[c].len() - 1] == record("forks", "s0")
+        // Its agent's start takes the new session as its own: the origin's is not forked again.
+        s.chats[c].apply(Event.Init { model: "opus", session: "s9" })
+        assert s.chats[c].forks.is_empty() && s.chats[c].session == "s9"
+        // An origin with no session (or another folder, or an agent that forks none): its transcript.
+        s.chats[0].session = ""
+        s.handle(0, records("origin\tf2\t/w", ["c1", "Fix", "session"]))
+        let d = s.index("f2") ?? { assert false; return }
+        assert s.chats[d].origin_kind == "transcript" && s.chats[d].forks.is_empty()
+        s.handle(0, records("send\tf2\t/w", ["go on"]))
+        assert s.chats[d].items.any(|it| it.kind == Kind.User && it.text.starts_with("Continue from our previous chat, \"Fix\". Its transcript is saved at ~/.final/chats/") && it.text.ends_with("c1.md: read it, then go on from its end.\n\ngo on"))
+        assert s.chats[0].session.is_empty() && s.fork_from("c1", "/w", "") == ""
+    }
 }
 
 test "a fork's origin is a record: applied, its title then, and its first message names nothing" {
