@@ -55,7 +55,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev`, `page_prev`, `page_next` |
 | `fork_kind` | `session`, `transcript` |
 | `fork_at` | `end`, `reply`, `message` |
-| `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open` |
+| `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open`, `reload`, `network`, `browser`, `leave` |
 | `file_kind` | `image`, `pdf`, `video`, `audio`, `web`, `table`, `text`, `model`, `doc`, `folder`, `other` |
 | `shown_as` | `picture`, `still`, `card`, `chip`, `missing` |
 | `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `row`, `tidy`, `tidy_row`, `settings`, `key`, `sidebar`, `tab`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
@@ -153,7 +153,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `attach_refused` | A file attached to a chat on another machine is not put in the draft: too large to send there, or it did not read or copy. | place: enum |
 | `image_open` | An image is opened. | — |
 | `viewer_action` | The viewer is zoomed, fitted, shown at actual size, stepped to the next or previous file or a PDF's next or previous page, or closed (its pointer's pans and wheel aside). | viewer_act: enum |
-| `picture_action` | A file a reply shows, or the viewer's, is attached to the draft, copied, shown in Finder, fetched again, its path copied, or opened in its app. | picture_act: enum |
+| `picture_action` | A file a reply shows, or the viewer's, is attached to the draft, copied, shown in Finder, fetched again, its path copied, or opened in its app; a page in the viewer is reloaded, given the network (for that page, until the window quits), opened in the browser, or the address it wanted to leave for is opened in the browser. | picture_act: enum |
 | `file_shown` | A file a reply names as a Markdown image is first shown, once the window knows how: its kind, how it shows (a picture, a still, a card of Quick Look's thumbnail, a chip; `missing` when it is not there), its size, and whether it is on another machine. Never its name or path. | file_kind: enum, shown_as: enum, bytes: u64, far: bool |
 | `file_open` | A file named in the transcript is opened. | — |
 | `link_open` | A link is opened. | — |

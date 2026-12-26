@@ -41,7 +41,8 @@ pub const SHOW_CARD_H: f32 = 180.0
 /// transcript never moves as it lands. What it is: its kind, how it shows (`form`), the Mac's
 /// name for its type (`what`), its bytes, a PDF's pages and a folder's items, whether it is too
 /// large to show (`big`); Quick Look's still while it is made (`ticket`) and its size in points
-/// (`sw`, `sh`), and its icon.
+/// (`sw`, `sh`), and its icon. A local address (`local`: `dest` is it, `at` is it here or its
+/// machine's address there, `file` is it only here), and one its reply's prose named (`prose`).
 pub struct Picture {
     chat: str,
     item: u64,
@@ -67,6 +68,8 @@ pub struct Picture {
     sw: f32 = 0.0,
     sh: f32 = 0.0,
     icon: ui.ImageId = ui.ImageId.none(),
+    local: bool = false,
+    prose: bool = false,
 }
 
 /// What a shown file offers: to be attached to the draft (sent back to the agent by the person),
@@ -242,8 +245,18 @@ priv fn load_pictures(mut r: ui.app.Runner<Win, Msg>, mut a: App, shown: Vec<str
         for i in 0..n {
             let it = a.chats[c].items[i]
             if it.kind != Kind.Assistant { continue }
-            for x in named_pictures(it.text, a.chats[c].busy && i == n - 1) {
+            let live = a.chats[c].busy && i == n - 1
+            for x in named_pictures(it.text, live) {
                 if a.picture(id, i, x.dest) is .Some(_) { continue }
+                // A local address written as an image: a chip that loads it on the person's press.
+                if local_address(x.dest) is .Some(_) {
+                    let p = local_picture(id, i, x.dest, x.alt, a.chats[c].cwd, false)
+                    a.record(shown_event(p))
+                    a.pictures.push(move p)
+                    a.pictures_gen += 1
+                    got = true
+                    continue
+                }
                 let at = picture_at(x.dest, a.chats[c].cwd, home)
                 if at.is_empty() { continue }
                 let p = Picture { chat: id.clone(), item: i, dest: x.dest.clone(), at: at.clone(), alt: x.alt.trim().clone() }
@@ -266,9 +279,28 @@ priv fn load_pictures(mut r: ui.app.Runner<Win, Msg>, mut a: App, shown: Vec<str
                 a.pictures_gen += 1
                 got = true
             }
+            // A local address the reply's prose names, once it is whole: a chip at its end, unless
+            // the reply shows that origin already.
+            if live { continue }
+            for l in local_spots(it.text) {
+                let mine = a.pictures.filter(|p| p.chat == id && p.item == i && p.local)
+                if mine.any(|p| if local_address(p.dest) is .Some(o) { o.origin() == l.origin() } else { false }) { continue }
+                let p = local_picture(id, i, l.url(), "", a.chats[c].cwd, true)
+                a.record(shown_event(p))
+                a.pictures.push(move p)
+                a.pictures_gen += 1
+                got = true
+            }
         }
     }
     got
+}
+
+/// A local address reply `item` of chat `id` (working in `cwd`) names as `dest`: a page's chip,
+/// which loads it only on a press, and only on this Mac (another machine's localhost is its own).
+pub fn local_picture(id: str, item: u64, dest: str, alt: str, cwd: str, prose: bool) -> Picture {
+    let far = remote_of(cwd) is .Some(_)
+    Picture { chat: id.clone(), item, dest: dest.clone(), at: if far { cwd.clone() } else { dest.clone() }, file: if far { "" } else { dest.clone() }, alt: alt.trim(), kind: .Web, form: .Chip, what: "Local server", local: true, prose }
 }
 
 /// What `final_show_probe` says of a file (`read_probe`).
@@ -323,13 +355,14 @@ priv fn hex_digit(c: u8) -> u8 {
 /// its room, caption aside. A picture at its own size fit to the column; a PDF's page or a video's
 /// frame at its own shape, `SHOW_PAGE_H` tall at most alone; a card's set room; a chip's line; a
 /// note's line. One held while it comes from another machine has the room its kind has there
-/// (by its name: a picture's or a still's 16:9, a card's, a chip's) and keeps it once it lands.
+/// (by its name: a picture's or a still's 16:9, a card's, a chip's) and keeps it once it lands,
+/// whatever it turns out to be (too large to copy, a folder: a card of its chip in that room).
 pub fn shown_room(p: Picture, w: f32, many: bool) -> (f32, f32) {
     let tall = if many { PICTURES_H } else { PICTURE_H }
     if p.held {
         let form = form_of(kind_by_ext(p.dest) ?? ShownKind.Other)
         if form == .Card { return (std.f32.min(w, SHOW_CARD_W), SHOW_CARD_H) }
-        if form == .Chip || p.form == .Chip { return (std.f32.min(w, FILE_CHIP_W), FILE_CHIP_H) }
+        if form == .Chip { return (std.f32.min(w, FILE_CHIP_W), FILE_CHIP_H) }
         return if many { (std.f32.min(w, tall * 4.0 / 3.0), tall) } else { (w, std.f32.min(w * 9.0 / 16.0, PICTURE_HELD)) }
     }
     if !p.note.is_empty() { return (w, H_ROW) }
@@ -342,10 +375,15 @@ pub fn shown_room(p: Picture, w: f32, many: bool) -> (f32, f32) {
 }
 
 /// A shown file's name as its caption and chip say it: its alt text, else its file's name.
-pub fn shown_name(p: Picture) -> str { if p.alt.trim().is_empty() { folder_name(p.dest) } else { p.alt.trim() } }
+pub fn shown_name(p: Picture) -> str {
+    if !p.alt.trim().is_empty() { return p.alt.trim() }
+    if p.local { if local_address(p.dest) is .Some(l) { return l.name() } }
+    folder_name(p.dest)
+}
 
 /// The line under a shown file: its kind, pages or items, size, and why it is not shown.
 pub fn shown_line(p: Picture) -> str {
+    if p.local { return if remote_of(p.at) is .Some(r) { "Local server on ${r.name()}" } else { "Local server" } }
     let d = shown_detail(p.kind, p.what, p.bytes, p.pages, p.items)
     if !p.big { return d }
     if remote_of(p.at) is .Some(r) { "$d on ${r.name()}, too large to copy here" } else { "$d, too large to preview" }

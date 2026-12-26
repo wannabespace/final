@@ -1,0 +1,54 @@
+namespace final
+
+/// A rule of WebKit's rule list, as the tests read it back.
+@derive(std.Json)
+priv struct TestRule { trigger: TestTrigger, action: TestAction }
+@derive(std.Json)
+priv struct TestTrigger {
+    @std.Json(rename: "url-filter")
+    filter: str,
+}
+@derive(std.Json)
+priv struct TestAction {
+    @std.Json(rename: "type")
+    kind: str,
+}
+
+test "a page's rules block every load but its own: a file's its scheme, a local server's its origin" {
+    let rules = std.json.decode<Vec<TestRule>>(web_rules(web_allow(.None)))?
+    assert rules.len() == 2 && rules[0].trigger.filter == ".*" && rules[0].action.kind == "block"
+    assert rules[1].trigger.filter == "^final-show://" && rules[1].action.kind == "ignore-previous-rules"
+    // The first rule blocks everything; every other one only lets its own addresses through.
+    assert web_rules([]) == "[{\"trigger\":{\"url-filter\":\".*\"},\"action\":{\"type\":\"block\"}}]"
+    assert web_rules(web_allow(.None)).contains("{\"trigger\":{\"url-filter\":\"^final-show://\"},\"action\":{\"type\":\"ignore-previous-rules\"}}")
+    let l = local_address("http://127.0.0.1:5173/app") ?? return assert false
+    assert web_allow(.Some(l.clone())) == ["^http://127\\.0\\.0\\.1:5173[/?#]", "^http://127\\.0\\.0\\.1:5173$", "^ws://127\\.0\\.0\\.1:5173[/?#]"]
+    let v6 = local_address("https://[::1]:8443") ?? return assert false
+    assert web_allow(.Some(v6))[2] == "^wss://\\[::1\\]:8443[/?#]"
+    let local = std.json.decode<Vec<TestRule>>(web_rules(web_allow(.Some(l))))?
+    assert local.len() == 4 && local[0].action.kind == "block" && local[1..4].all(|r| r.action.kind == "ignore-previous-rules")
+}
+
+test "a file's page is served with a policy that keeps it to its own files" {
+    assert WEB_CSP.starts_with("default-src 'self' data: blob: ")
+    for open in ["http:", "https:", "ws:", " * ", "*.", "connect-src"] { assert !WEB_CSP.contains(open) }
+}
+
+test "a page's root is its folder in the chat's folder or a temporary one, else the file alone, and never the home folder" {
+    assert web_root("/w/p/out/dash.html", "/w/p", "/Users/me") == ("/w/p/out", false)
+    assert web_root("/private/tmp/x/a.html", "/w/p", "/Users/me") == ("/private/tmp/x", false)
+    assert web_root("/Users/me/Downloads/a.html", "/w/p", "/Users/me") == ("/Users/me/Downloads", true)
+    // A chat in the home folder: its pages are served alone.
+    assert web_root("/Users/me/.ssh/a.html", "/Users/me", "/Users/me") == ("/Users/me/.ssh", true)
+    assert web_root("/Users/me/a.html", "/Users/me", "/Users/me").1 && web_root("/a.html", "/", "/Users/me").1
+    assert web_root("/Users/me/.final/pictures/1.html", "ssh://mini/w", "/Users/me").1
+}
+
+test "what a page did reads back, and the viewer's line says it" {
+    let s = read_web("loaded\t1\nfailed\t\nblocked\tcdn.jsdelivr.net,127.0.0.1:9\nwants\thttps://example.com/a\nnet\t0\n")
+    assert s.loaded && s.blocked == ["cdn.jsdelivr.net", "127.0.0.1:9"] && s.wants == "https://example.com/a" && !s.net
+    assert web_words(s) == "Blocked: cdn.jsdelivr.net, 127.0.0.1:9"
+    assert web_words(WebSeen { wants: "https://example.com/a" }) == "Wants to open example.com/a"
+    assert web_words(WebSeen { failed: "Nothing is answering at localhost:5173", blocked: ["x"] }) == "Nothing is answering at localhost:5173"
+    assert web_words(read_web("")) == "" && read_web("") == WebSeen {}
+}

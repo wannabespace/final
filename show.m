@@ -4,6 +4,9 @@
 // hosted in the window at a ui surface's placement and kept in step with it each frame.
 // Nothing here runs a file, loads from the network or plays a sound: a PDF's links do nothing,
 // Quick Look's previews do not start, and a page is never handed to Quick Look (lib/kinds.blood).
+// A page runs only in the web view the person's press opens (final_show_web), in the sandbox
+// show.blood describes: served from its folder by a scheme of Final's, the network cut by a rule
+// list and a Content-Security-Policy, no way out of it, nothing kept and nothing of Final reachable.
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <PDFKit/PDFKit.h>
@@ -11,6 +14,10 @@
 #import <QuickLookThumbnailing/QuickLookThumbnailing.h>
 #import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <WebKit/WebKit.h>
+#import <objc/message.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -254,6 +261,9 @@ int32_t final_clip_put_file(const uint8_t *path, uint64_t len) {
 // Each slot's view, in a clipping box of its own laid in the window's content view over the Metal
 // view, so ui routes the pointer to it as a hosted sibling.
 static NSMutableDictionary<NSNumber *, NSView *> *g_show_boxes = nil;
+// A page's slot's state (final_show_web), beside its view.
+@class FinalShowPage;
+static NSMutableDictionary<NSNumber *, FinalShowPage *> *g_show_pages = nil;
 static NSView *show_box(int32_t slot) { return g_show_boxes ? g_show_boxes[@(slot)] : nil; }
 
 // Escape pressed in a hosted view, which has the keys once it is clicked: for the window to close it.
@@ -376,9 +386,299 @@ void final_show_close(int32_t slot) {
     NSWindow *w = box.window;
     NSResponder *r = w.firstResponder;
     BOOL inside = [r isKindOfClass:NSView.class] && [(NSView *)r isDescendantOf:box];
+    WKWebView *web = [box.subviews.firstObject isKindOfClass:WKWebView.class] ? (WKWebView *)box.subviews.firstObject : nil;
+    if (web) {
+        [web stopLoading];
+        [web.configuration.userContentController removeAllScriptMessageHandlers];
+        web.navigationDelegate = nil;
+        web.UIDelegate = nil;
+    }
+    [g_show_pages removeObjectForKey:@(slot)];
     [box removeFromSuperview];
     [g_show_boxes removeObjectForKey:@(slot)];
     if (inside && w) {
         for (NSView *v in w.contentView.subviews) if (v.acceptsFirstResponder) { [w makeFirstResponder:v]; break; }
     }
+}
+
+// ---- A page, run on the person's press (show.blood's sandbox) ----
+
+// What a page's slot knows: where its files may come from (root, and only that file when only is
+// set), the origin it may load (a file's own scheme, or a local server's), whether the person
+// allowed the network, the rules and the policy that cut it, and what it did: loaded, failed, the
+// hosts its policy blocked, the last address it wanted to leave for.
+@interface FinalShowPage : NSObject <WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
+@property (copy) NSString *root;
+@property (copy) NSString *only;
+@property (copy) NSURL *start;
+@property (copy) NSString *rules;
+@property (copy) NSString *csp;
+@property BOOL net;
+@property BOOL first;
+@property BOOL loaded;
+@property (copy) NSString *failed;
+@property (strong) NSMutableOrderedSet<NSString *> *blocked;
+@property (copy) NSString *wants;
+@end
+
+static NSString *const SHOW_SCHEME = @"final-show";
+
+static NSString *show_origin(NSURL *u) {
+    if (!u.scheme) return @"";
+    if ([u.scheme isEqualToString:SHOW_SCHEME]) return SHOW_SCHEME;
+    return [NSString stringWithFormat:@"%@://%@:%@", u.scheme.lowercaseString, u.host.lowercaseString ?: @"", u.port ?: @""];
+}
+
+@implementation FinalShowPage
+- (void)want:(NSURL *)u {
+    NSString *s = u.absoluteString;
+    if (([u.scheme isEqualToString:@"http"] || [u.scheme isEqualToString:@"https"]) && s.length) self.wants = s;
+}
+// A file of the page's root, served with the page's policy; anything outside it is not there.
+- (void)webView:(WKWebView *)wv startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    NSURL *u = task.request.URL;
+    NSData *data = nil;
+    NSString *type = @"text/plain";
+    NSString *rel = [u.host isEqualToString:@"page"] ? u.path : nil;
+    if (rel.length > 1 && self.root.length) {
+        NSString *joined = [self.root stringByAppendingPathComponent:[rel substringFromIndex:1]];
+        char real[PATH_MAX];
+        if (realpath(joined.fileSystemRepresentation, real)) {
+            NSString *rp = [NSString stringWithUTF8String:real];
+            BOOL inside = self.only.length ? [rp isEqualToString:self.only] : [rp hasPrefix:[self.root stringByAppendingString:@"/"]];
+            NSDictionary *at = inside ? [NSFileManager.defaultManager attributesOfItemAtPath:rp error:nil] : nil;
+            if ([at.fileType isEqualToString:NSFileTypeRegular] && at.fileSize <= 64ull * 1024 * 1024) {
+                data = [NSData dataWithContentsOfFile:rp];
+                UTType *t = [UTType typeWithFilenameExtension:rp.pathExtension];
+                if (t.preferredMIMEType) type = t.preferredMIMEType;
+                else type = @"application/octet-stream";
+            }
+        }
+    }
+    NSMutableDictionary *h = [@{ @"Content-Type": data ? type : @"text/plain", @"Cache-Control": @"no-store" } mutableCopy];
+    if (!self.net) h[@"Content-Security-Policy"] = self.csp;
+    NSHTTPURLResponse *r = [[NSHTTPURLResponse alloc] initWithURL:u statusCode:data ? 200 : 404 HTTPVersion:@"HTTP/1.1" headerFields:h];
+    [task didReceiveResponse:r];
+    [task didReceiveData:data ?: [@"Not here." dataUsingEncoding:NSUTF8StringEncoding]];
+    [task didFinish];
+}
+- (void)webView:(WKWebView *)wv stopURLSchemeTask:(id<WKURLSchemeTask>)task {}
+// Only the first load, a move within the page and its own origin: the rest is cancelled, and an
+// address of the web is kept for the bar to offer, by the person's press, in their browser.
+- (void)webView:(WKWebView *)wv decidePolicyForNavigationAction:(WKNavigationAction *)na decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
+    NSURL *u = na.request.URL;
+    if (na.shouldPerformDownload) { decide(WKNavigationActionPolicyCancel); return; }
+    BOOL main = na.targetFrame.isMainFrame;
+    if (!na.targetFrame) { [self want:u]; decide(WKNavigationActionPolicyCancel); return; }
+    if (main && !self.first) { self.first = YES; decide(WKNavigationActionPolicyAllow); return; }
+    BOOL own = [show_origin(u) isEqualToString:show_origin(self.start)];
+    BOOL blank = [u.scheme isEqualToString:@"about"];
+    if (own || (blank && !main)) { decide(WKNavigationActionPolicyAllow); return; }
+    if (main) [self want:u];
+    decide(WKNavigationActionPolicyCancel);
+}
+// Nothing downloads: what the view cannot show is not taken.
+- (void)webView:(WKWebView *)wv decidePolicyForNavigationResponse:(WKNavigationResponse *)nr decisionHandler:(void (^)(WKNavigationResponsePolicy))decide {
+    decide(nr.canShowMIMEType ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
+}
+- (void)webView:(WKWebView *)wv navigationAction:(WKNavigationAction *)na didBecomeDownload:(WKDownload *)d { [d cancel:nil]; }
+- (void)webView:(WKWebView *)wv navigationResponse:(WKNavigationResponse *)nr didBecomeDownload:(WKDownload *)d { [d cancel:nil]; }
+- (void)webView:(WKWebView *)wv didFinishNavigation:(WKNavigation *)n { self.loaded = YES; self.failed = nil; wv.hidden = NO; }
+// A page that could not be read leaves the viewer's paper showing, and its line says why.
+- (void)webView:(WKWebView *)wv didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
+    if (e.code == NSURLErrorCancelled) return;
+    wv.hidden = YES;
+    self.failed = [self.start.scheme isEqualToString:SHOW_SCHEME] ? @"The page could not be read." : [NSString stringWithFormat:@"Nothing is answering at %@%@", self.start.host ?: @"", self.start.port ? [NSString stringWithFormat:@":%@", self.start.port] : @""];
+}
+- (void)webView:(WKWebView *)wv didFailNavigation:(WKNavigation *)n withError:(NSError *)e { if (e.code != NSURLErrorCancelled) self.failed = @"The page stopped loading."; }
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv { self.failed = @"The page stopped."; }
+// No popups, no panels, no camera, microphone or place.
+- (WKWebView *)webView:(WKWebView *)wv createWebViewWithConfiguration:(WKWebViewConfiguration *)c forNavigationAction:(WKNavigationAction *)na windowFeatures:(WKWindowFeatures *)f { [self want:na.request.URL]; return nil; }
+- (void)webView:(WKWebView *)wv runJavaScriptAlertPanelWithMessage:(NSString *)m initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(void))done { done(); }
+- (void)webView:(WKWebView *)wv runJavaScriptConfirmPanelWithMessage:(NSString *)m initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(BOOL))done { done(NO); }
+- (void)webView:(WKWebView *)wv runJavaScriptTextInputPanelWithPrompt:(NSString *)p defaultText:(NSString *)d initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(NSString *))done { done(nil); }
+- (void)webView:(WKWebView *)wv runOpenPanelWithParameters:(WKOpenPanelParameters *)p initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(NSArray<NSURL *> *))done { done(nil); }
+- (void)webView:(WKWebView *)wv requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)o initiatedByFrame:(WKFrameInfo *)f type:(WKMediaCaptureType)t decisionHandler:(void (^)(WKPermissionDecision))decide API_AVAILABLE(macos(12.0)) { decide(WKPermissionDecisionDeny); }
+// A host the page's policy blocked, told by Final's own script in a world of its own, which the
+// page cannot see or reach.
+- (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)m {
+    if (![m.body isKindOfClass:NSString.class]) return;
+    NSURL *u = [NSURL URLWithString:m.body];
+    NSString *host = u.host.length ? (u.port ? [NSString stringWithFormat:@"%@:%@", u.host, u.port] : u.host) : nil;
+    if (host && self.blocked.count < 8) [self.blocked addObject:host];
+}
+@end
+
+// The page's view: no menu of WebKit's own (Final's is on the item), and Escape is the window's.
+@interface FinalShowWeb : WKWebView
+@end
+@implementation FinalShowWeb
+- (void)willOpenMenu:(NSMenu *)menu withEvent:(NSEvent *)e { [menu removeAllItems]; }
+- (void)keyDown:(NSEvent *)e { if (e.keyCode == 53) g_show_escape = 1; else [super keyDown:e]; }
+- (void)cancelOperation:(id)s { g_show_escape = 1; }
+@end
+
+static FinalShowPage *show_page_of(int32_t slot) { return g_show_pages ? g_show_pages[@(slot)] : nil; }
+static WKWebView *show_web_of(int32_t slot) {
+    WKWebView *v = (WKWebView *)show_box(slot).subviews.firstObject;
+    return [v isKindOfClass:WKWebView.class] ? v : nil;
+}
+
+// Where compiled rule lists are kept: the temporary folder, not WebKit's own store.
+static WKContentRuleListStore *show_rule_store(void) {
+    static WKContentRuleListStore *store = nil;
+    if (!store) {
+        NSURL *d = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"final-show-rules"] isDirectory:YES];
+        [NSFileManager.defaultManager createDirectoryAtURL:d withIntermediateDirectories:YES attributes:nil error:nil];
+        store = [WKContentRuleListStore storeWithURL:d];
+    }
+    return store;
+}
+
+// Loads the slot's page: with its rules first, unless the person allowed the network.
+static void show_web_load(int32_t slot) {
+    WKWebView *v = show_web_of(slot);
+    FinalShowPage *p = show_page_of(slot);
+    if (!v || !p) return;
+    [v.configuration.userContentController removeAllContentRuleLists];
+    p.first = NO;
+    p.loaded = NO;
+    p.failed = nil;
+    p.wants = nil;
+    [p.blocked removeAllObjects];
+    if (p.net) { [v loadRequest:[NSURLRequest requestWithURL:p.start]]; return; }
+    NSString *ident = [NSString stringWithFormat:@"final-show-%d", slot];
+    [show_rule_store() compileContentRuleListForIdentifier:ident encodedContentRuleList:p.rules completionHandler:^(WKContentRuleList *list, NSError *e) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            WKWebView *now = show_web_of(slot);
+            if (now != v) return;
+            if (!list) { p.failed = @"The page's sandbox could not be set up, so it was not run."; return; }
+            [v.configuration.userContentController addContentRuleList:list];
+            [v loadRequest:[NSURLRequest requestWithURL:p.start]];
+        });
+    }];
+}
+
+static int show_testing(void) {
+    const char *d = getenv("FINAL_DEBUG"), *h = getenv("FINAL_HIDE");
+    return d && h && strcmp(d, "1") == 0 && strcmp(h, "1") == 0;
+}
+
+// Runs a page in slot slot, hidden until it is placed: the file at file served from root (that file
+// alone when only is 1), or the local address url; rules and csp cut the network unless net is
+// 1; inspect lets Web Inspector in (FINAL_DEBUG). 1 when made.
+int32_t final_show_web(int32_t slot, const uint8_t *file, uint64_t file_len, const uint8_t *root, uint64_t root_len, int32_t only, const uint8_t *url, uint64_t url_len, const uint8_t *rules, uint64_t rules_len, const uint8_t *csp, uint64_t csp_len, int32_t net, int32_t inspect) {
+    @autoreleasepool {
+        NSWindow *w = show_window();
+        if (!w) return 0;
+        final_show_close(slot);
+        FinalShowPage *p = [FinalShowPage new];
+        p.blocked = [NSMutableOrderedSet orderedSet];
+        p.rules = show_string(rules, rules_len);
+        p.csp = show_string(csp, csp_len);
+        p.net = net == 1;
+        NSString *f = show_string(file, file_len), *r = show_string(root, root_len), *u = show_string(url, url_len);
+        if (f.length) {
+            char real[PATH_MAX];
+            if (!realpath(r.fileSystemRepresentation, real)) return 0;
+            p.root = [NSString stringWithUTF8String:real];
+            if (!realpath(f.fileSystemRepresentation, real)) return 0;
+            NSString *rf = [NSString stringWithUTF8String:real];
+            if (only == 1) p.only = rf;
+            if (![rf hasPrefix:[p.root stringByAppendingString:@"/"]]) return 0;
+            NSString *rel = [rf substringFromIndex:p.root.length + 1];
+            NSString *path = [rel stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
+            p.start = [NSURL URLWithString:[NSString stringWithFormat:@"%@://page/%@", SHOW_SCHEME, path]];
+        } else {
+            p.start = [NSURL URLWithString:u];
+            if (!([p.start.scheme isEqualToString:@"http"] || [p.start.scheme isEqualToString:@"https"])) return 0;
+        }
+        if (!p.start || !p.rules || !p.csp) return 0;
+        WKWebViewConfiguration *c = [WKWebViewConfiguration new];
+        c.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+        c.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;
+        c.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+        c.suppressesIncrementalRendering = NO;
+        if (f.length) [c setURLSchemeHandler:p forURLScheme:SHOW_SCHEME];
+        WKContentWorld *world = [WKContentWorld worldWithName:@"final-show"];
+        NSString *js = @"document.addEventListener('securitypolicyviolation', function (e) { try { window.webkit.messageHandlers.blocked.postMessage(String(e.blockedURI)); } catch (x) {} }, true);";
+        [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:js injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:world]];
+        [c.userContentController addScriptMessageHandler:p contentWorld:world name:@"blocked"];
+        FinalShowWeb *v = [[FinalShowWeb alloc] initWithFrame:NSZeroRect configuration:c];
+        v.navigationDelegate = p;
+        v.UIDelegate = p;
+        v.allowsBackForwardNavigationGestures = NO;
+        v.allowsLinkPreview = NO;
+        v.allowsMagnification = YES;
+        [v unregisterDraggedTypes];
+        if (@available(macOS 13.3, *)) v.inspectable = inspect == 1;
+        // A test window kept out of sight (FINAL_DEBUG with FINAL_HIDE) is occluded, where WebKit
+        // holds a page back; only there is it told to go on as if it were seen.
+        SEL occl = NSSelectorFromString(@"_setWindowOcclusionDetectionEnabled:");
+        if (show_testing() && [v respondsToSelector:occl]) ((void (*)(id, SEL, BOOL))objc_msgSend)(v, occl, NO);
+        NSView *box = [[NSView alloc] initWithFrame:NSZeroRect];
+        box.wantsLayer = YES;
+        box.layer.masksToBounds = YES;
+        box.hidden = YES;
+        v.wantsLayer = YES;
+        [box addSubview:v];
+        [w.contentView addSubview:box];
+        if (!g_show_boxes) g_show_boxes = [NSMutableDictionary dictionary];
+        if (!g_show_pages) g_show_pages = [NSMutableDictionary dictionary];
+        g_show_boxes[@(slot)] = box;
+        g_show_pages[@(slot)] = p;
+        g_show_escape = 0;
+        show_web_load(slot);
+        return 1;
+    }
+}
+
+// The slot's page as lines: loaded 0 or 1, failed and why, the hosts its policy blocked, the
+// address it last wanted to leave for; its length (copied when it fits), 0 with no page.
+int64_t final_show_web_state(int32_t slot, uint8_t *out, uint64_t cap) {
+    FinalShowPage *p = show_page_of(slot);
+    if (!p || !show_web_of(slot)) return 0;
+    NSString *s = [NSString stringWithFormat:@"loaded\t%d\nfailed\t%@\nblocked\t%@\nwants\t%@\nnet\t%d\n", p.loaded ? 1 : 0, p.failed ?: @"", [p.blocked.array componentsJoinedByString:@","], p.wants ?: @"", p.net ? 1 : 0];
+    return show_put(s, out, cap);
+}
+
+// Loads the slot's page again; with net 1 the person allowed the network: without its rules and
+// its policy from then on. 1 when there was a page.
+int32_t final_show_web_reload(int32_t slot, int32_t net) {
+    FinalShowPage *p = show_page_of(slot);
+    if (!p || !show_web_of(slot)) return 0;
+    if (net == 1) p.net = YES;
+    show_web_load(slot);
+    return 1;
+}
+
+// Writes what the slot's page shows to a PNG at path (a test's check that it draws); 1 when asked.
+int32_t final_show_web_snap(int32_t slot, const uint8_t *path, uint64_t len) {
+    WKWebView *v = show_web_of(slot);
+    NSString *to = show_string(path, len);
+    if (!v || !to) return 0;
+    WKSnapshotConfiguration *c = [WKSnapshotConfiguration new];
+    [v takeSnapshotWithConfiguration:c completionHandler:^(NSImage *img, NSError *e) {
+        CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+        if (!cg) { [[NSString stringWithFormat:@"failed %@\n", e.localizedDescription ?: @""] writeToFile:[to stringByAppendingString:@".err"] atomically:YES encoding:NSUTF8StringEncoding error:nil]; return; }
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+        [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:to atomically:YES];
+    }];
+    return 1;
+}
+
+// The slot's sandbox as it is set, a fact a line, for a test to check; its length, 0 with no page.
+int64_t final_show_web_facts(int32_t slot, uint8_t *out, uint64_t cap) {
+    WKWebView *v = show_web_of(slot);
+    FinalShowPage *p = show_page_of(slot);
+    if (!v || !p) return 0;
+    WKWebViewConfiguration *c = v.configuration;
+    int inspectable = 0;
+    if (@available(macOS 13.3, *)) inspectable = v.inspectable ? 1 : 0;
+    NSString *s = [NSString stringWithFormat:@"persistent\t%d\nwindows\t%d\nmedia_user\t%d\ngestures\t%d\nlink_preview\t%d\ndrags\t%lu\ninspectable\t%d\nnavigation\t%d\nui\t%d\nscheme\t%d\nstart\t%@\nroot\t%@\nonly\t%@\n",
+        c.websiteDataStore.isPersistent ? 1 : 0, c.preferences.javaScriptCanOpenWindowsAutomatically ? 1 : 0,
+        c.mediaTypesRequiringUserActionForPlayback == WKAudiovisualMediaTypeAll ? 1 : 0, v.allowsBackForwardNavigationGestures ? 1 : 0,
+        v.allowsLinkPreview ? 1 : 0, (unsigned long)v.registeredDraggedTypes.count, inspectable, v.navigationDelegate == p ? 1 : 0, v.UIDelegate == p ? 1 : 0,
+        [c urlSchemeHandlerForURLScheme:SHOW_SCHEME] == p ? 1 : 0, p.start.absoluteString, p.root ?: @"", p.only ?: @""];
+    return show_put(s, out, cap);
 }
