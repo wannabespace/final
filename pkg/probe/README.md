@@ -97,15 +97,15 @@ press let go away sends nothing, but what hovering alone sends; focus that leave
 window is told as a blur; nothing disabled is a stop or takes a press.
 
 Tell it what the frame cannot: `home` (where typing lives; else the first field), `drags`
-(surfaces a drag belongs to), `quiet` (stops never ringed), `within` (an open layer's panel, held
+(surfaces a drag belongs to), `quiet` (stops never ringed that the view does not mark
+with `prim.quiet`; an editor marked with `prim.types` is known too), `within` (an open layer's panel, held
 by what is drawn in it),
 `only` (some rules, for a test a rule). `p.walk(m)` returns the faults and how much was walked.
 The walk needs your state to be `Eq`: it puts the state back after a control that acts.
 
-What it cannot hold, it counts: `Walked.unreached` is how many live controls are scrolled out of
-view or under a layer's catcher, which take neither Tab nor a press (what a panel covers whole is
-not in the frame at all). Open the page tall enough to lay
-everything out, and assert that it is 0. The walk puts back the state and the messages sent, not
+What it cannot hold, it names: `Walked.unreached` is the controls scrolled out of view or under a
+layer's catcher, which take neither Tab nor a press (what a panel covers whole is not in the frame
+at all). Open the page tall enough to lay everything out, and assert that it is empty. The walk puts back the state and the messages sent, not
 where the keyboard is nor a timer a control started, so give it a page of its own. A test case is
 stopped at 30 seconds; over a view of many controls, use `only` and a test a rule.
 
