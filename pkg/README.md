@@ -85,6 +85,7 @@ pub fn main() -> u8 {
 
 The same pieces with a window, the kit's components and tests are in
 [examples/tasks](examples/tasks), a task list written to be read, and to start an app from.
+[examples/panes](examples/panes) is a window of tabs and splits, dragged about from a list.
 
 ## Install
 

@@ -271,7 +271,7 @@ pub fn Dock.on(mut d: Dock, t: Tiles, move m: DockMsg) -> DockDid {
         DockMsg.Even { aim } => {
             let u = t.clone()
             let (_, seams) = d.layout(t, d.at)
-            for m in aim.seams(seams, d.gap) { u.even(seams[m].node) }
+            for i in aim.seams(seams, d.gap) { u.even(seams[i].node) }
             DockDid.Laid { tiles: u }
         }
         DockMsg.Pan { group, dx, most } => {
@@ -358,6 +358,12 @@ fn Dock.frame<Msg>(mut d: Dock, scene: ui.Scene<Msg>, now: i64, dt: f32) -> (boo
         d.drag = .None
         if live { again = true }
     }
+    // A seam that went while it was held (its group closed) holds nothing more.
+    if !d.grab.is_empty() && scene.drag_id().is_none() {
+        d.grab = []
+        d.held = Aim {}
+        again = true
+    }
     if d.dragging() is .Some(g) && d.edge(g.x, g.y, dt) is .Some((pan_in, pan)) {
         d.drag = .Some(Drag { pan_in, pan, ..g })
         again = true
@@ -403,72 +409,79 @@ priv fn Dock.edge(d: Dock, x: f32, y: f32, dt: f32) -> Option<(u64, f32)> {
 pub fn drags<Msg: std.Clone>(mut v: ui.View<Msg>, d: Dock, key: str, title: str, out: bool, click: Option<Msg>, wrap: |move DockMsg| -> Msg) {
     // A drag's events are read by drawing again, so this is what is pressed as each one comes.
     let still = if d.drag is .Some(g) { !g.live && !g.off } else { false }
-    let (key, title) = (key.clone(), title.clone())
+    let (what, said) = (key.clone(), title.clone())
     v.on_drag({ e =>
         if e.kind == ui.DragKind.End && still && click is .Some(m) { return .Some(m.clone()) }
-        .Some(wrap(DockMsg.Drag { key: key.clone(), title: title.clone(), out, kind: e.kind, x: e.x, y: e.y }))
+        .Some(wrap(DockMsg.Drag { key: what.clone(), title: said.clone(), out, kind: e.kind, x: e.x, y: e.y }))
     })
+}
+
+/// A seam that shows: its hit box from the top left of what holds the groups, whether it runs
+/// across, and whether it is held; else it is rested on, focused, or of a crossing that is.
+@derive(Copy, Eq, Show)
+pub struct SeamLine { x: f32, y: f32, w: f32, h: f32, across: bool, held: bool }
+
+/// The seams of `t` laid out in `at` that show now, for the app to draw just before `seams`, in
+/// the same container (`me`: its id). At rest none does.
+pub fn Root.seam_lines(r: Root, t: Tiles, at: ui.Rect, me: ui.Id) -> Vec<SeamLine> {
+    let (_, list) = r.dock.layout(t, at)
+    let lit = r.dock.lit.seams(list, r.dock.gap)
+    let out: Vec<SeamLine> = []
+    for k in 0..list.len() {
+        let held = r.dock.grab.any(|g| g.node == list[k].node && g.k == list[k].k)
+        if !held && !lit.contains(k) && r.focus.at != me.child("s$k").child("seam") { continue }
+        let b = list[k].hit()
+        out.push(SeamLine { x: b.x - at.x, y: b.y - at.y, w: b.w, h: b.h, across: list[k].axis == Axis.Down, held })
+    }
+    out
+}
+
+/// A seam's hit box, wider across than the gap it lies in.
+priv fn Seam.hit(s: Seam) -> ui.Rect {
+    if s.axis == Axis.Down { ui.Rect.new(s.x, s.y + std.f32.floor((s.h - SEAM_HIT) / 2.0), s.w, SEAM_HIT) } else { ui.Rect.new(s.x + std.f32.floor((s.w - SEAM_HIT) / 2.0), s.y, SEAM_HIT, s.h) }
 }
 
 /// The seams of `t` laid out in `at`, and over them the crossings where they meet, in a container
-/// whose top left is `at`'s, after the groups. Each is a hit box with the resize cursor that drags,
-/// evens its split on a double click, is in the Tab order, takes the arrow keys (Shift further)
-/// and has a name for a screen reader. `each` draws one, as one node under the key
-/// "seam": how wide and tall, whether it runs across, and its look (0 at rest, 1 lit: rested on,
-/// focused, or of a crossing that is, 2 held). A crossing draws nothing: the seams it moves light.
+/// whose top left is `at`'s, after the groups. Each is a hit box, seen by nobody (`seam_lines`),
+/// with the resize cursor, that drags, evens its split on a double click, is in the Tab order,
+/// takes the arrow keys (Shift further) and has a name for a screen reader.
 @inline
-pub fn seams<Msg>(mut v: ui.View<Msg>, r: Root, t: Tiles, at: ui.Rect, wrap: |move DockMsg| -> Msg, each: |mut ui.View<Msg>, f32, f32, bool, u8| -> ()) {
-    let d = r.dock
-    let (_, list) = d.layout(t, at)
-    let lit = d.lit.seams(list, d.gap)
-    let me = v.scope_id()
-    for k in 0..list.len() {
-        let s = list[k]
-        let across = s.axis == Axis.Down
-        let (x, y, w, h) = if across { (s.x, s.y + std.f32.floor((s.h - SEAM_HIT) / 2.0), s.w, SEAM_HIT) } else { (s.x + std.f32.floor((s.w - SEAM_HIT) / 2.0), s.y, SEAM_HIT, s.h) }
-        let look = if d.grab.any(|g| g.node == s.node && g.k == s.k) { 2u8 } else if r.focus.at == me.child("s$k").child("seam") || lit.contains(k) { 1u8 } else { 0u8 }
-        v.col("s$k", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x - at.x, top: y - at.y } }) { mut v =>
-            each(mut v, w, h, across, look)
-            seam_input(mut v, Aim { on: true, at: k }, !across, across, wrap)
-            quiet(mut v, .Some(!across))
-            mark(mut v, DOCK_SEAM, k.to_u32())
-            v.describe(0u8, t.seam_name(s))
-        }
-    }
-    let xs = crossings(list, d.gap)
-    for c in 0..xs.len() {
-        v.col("x$c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.floor(xs[c].x - CROSS_HIT / 2.0) - at.x, top: std.f32.floor(xs[c].y - CROSS_HIT / 2.0) - at.y } }) { mut v =>
-            v.rect("cross", ui.Box { w: .Fixed { pt: CROSS_HIT }, h: .Fixed { pt: CROSS_HIT } })
-            seam_input(mut v, Aim { on: true, cross: true, at: c }, true, true, wrap)
-            quiet(mut v, .None)
-            mark(mut v, DOCK_CROSS, c.to_u32())
-            v.describe(0u8, t.cross_name([list[m] for m in xs[c].seams]))
+pub fn seams<Msg: std.Clone>(mut v: ui.View<Msg>, r: Root, t: Tiles, at: ui.Rect, wrap: |move DockMsg| -> Msg) {
+    let (_, list) = r.dock.layout(t, at)
+    let xs = crossings(list, r.dock.gap)
+    for i in 0..list.len() + xs.len() {
+        // The crossings after the seams, so over them.
+        let cross = i >= list.len()
+        let k = if cross { i - list.len() } else { i }
+        let across = !cross && list[k].axis == Axis.Down
+        let b = if cross { ui.Rect.new(std.f32.floor(xs[k].x - CROSS_HIT / 2.0), std.f32.floor(xs[k].y - CROSS_HIT / 2.0), CROSS_HIT, CROSS_HIT) } else { list[k].hit() }
+        v.col(if cross { "x$k" } else { "s$k" }, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: b.x - at.x, top: b.y - at.y } }) { mut v =>
+            v.rect(if cross { "cross" } else { "seam" }, ui.Box { w: .Fixed { pt: b.w }, h: .Fixed { pt: b.h } })
+            let aim = Aim { on: true, cross, at: k }
+            // A click only makes it a stop of the Tab order.
+            v.on_click(wrap(DockMsg.Step { aim, dx: 0.0, dy: 0.0 }))
+            let even = wrap(DockMsg.Even { aim })
+            v.on_input({ move e =>
+                if e.kind is ui.InputKind.Down { clicks, .. } && clicks == 2 { return ui.Reply.Send(even.clone()) }
+                ui.Reply.Pass
+            })
+            seam_drag(mut v, aim, wrap)
+            for shift in [false, true] {
+                let step = if shift { SEAM_LEAP } else { SEAM_STEP }
+                for (key, dx, dy) in [(ui.KeyIn.Left, 0.0 - step, 0.0f32), (ui.KeyIn.Right, step, 0.0f32), (ui.KeyIn.Up, 0.0f32, 0.0 - step), (ui.KeyIn.Down, 0.0f32, step)] {
+                    // Along its axis alone; a crossing goes both ways.
+                    if cross || (dx == 0.0) == across { v.on_key(key, ui.Mods { shift }, wrap(DockMsg.Step { aim, dx, dy })) }
+                }
+            }
+            quiet(mut v, if cross { .None } else { .Some(!across) })
+            mark(mut v, if cross { DOCK_CROSS } else { DOCK_SEAM }, k.to_u32())
+            v.describe(0u8, if cross { t.cross_name([list[m] for m in xs[k].seams]) } else { t.seam_name(list[k]) })
         }
     }
 }
 
-/// What a seam or a crossing takes: a drag, a double click, a click (which only makes it a stop in
-/// the Tab order) and the arrow keys along the axes it moves on.
-priv fn seam_input<Msg>(mut v: ui.View<Msg>, aim: Aim, sideways: bool, upways: bool, wrap: |move DockMsg| -> Msg) {
-    v.on_click(wrap(DockMsg.Step { aim, dx: 0.0, dy: 0.0 }))
-    v.on_input({ move e =>
-        if e.kind is ui.InputKind.Down { clicks, .. } && clicks == 2 { return ui.Reply.Send(wrap(DockMsg.Even { aim })) }
-        ui.Reply.Pass
-    })
-    v.on_drag({ e => .Some(wrap(DockMsg.Seam { aim, kind: e.kind, dx: e.x - e.start_x, dy: e.y - e.start_y })) })
-    for shift in [false, true] {
-        let step = if shift { SEAM_LEAP } else { SEAM_STEP }
-        let mods = ui.Mods { shift }
-        if sideways {
-            v.on_key(ui.KeyIn.Left, mods, wrap(DockMsg.Step { aim, dx: 0.0 - step, dy: 0.0 }))
-            v.on_key(ui.KeyIn.Right, mods, wrap(DockMsg.Step { aim, dx: step, dy: 0.0 }))
-        }
-        if upways {
-            v.on_key(ui.KeyIn.Up, mods, wrap(DockMsg.Step { aim, dx: 0.0, dy: 0.0 - step }))
-            v.on_key(ui.KeyIn.Down, mods, wrap(DockMsg.Step { aim, dx: 0.0, dy: step }))
-        }
-    }
-}
+@inline
+priv fn seam_drag<Msg>(mut v: ui.View<Msg>, aim: Aim, wrap: |move DockMsg| -> Msg) { v.on_drag({ e => .Some(wrap(DockMsg.Seam { aim, kind: e.kind, dx: e.x - e.start_x, dy: e.y - e.start_y })) }) }
 
 /// The least group number (its place in reading order, from 1) under node `n`.
 priv fn Tiles.first_number(t: Tiles, n: u64) -> u64 {
