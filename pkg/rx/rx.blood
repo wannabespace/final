@@ -1,30 +1,275 @@
 namespace rx
 
-/// The revisions of every signal made from it.
-pub struct Reactor { revs: Vec<u64> = [] }
+// Reactivity by revision. A stored closure cannot capture in Blood, so nothing subscribes and
+// nothing runs on a write: a write moves a revision, and a memo or an effect, handed its function
+// at the call, runs it again only when a revision it read has moved. Reads are recorded as the
+// function runs.
 
-/// A value with a revision: a write that changes it moves the revision.
-pub struct Signal<T: Discard> { id: u64, value: T }
+/// Names one signal or memo of one reactor, for `Reactor.track`, `Reactor.rev`, `Reactor.stamp`,
+/// `Stamp.revs` and `Reactor.release`. The default one names nothing, and no reactor owns it.
+@derive(Copy, Eq, Show, Default)
+pub struct Id { priv home: u64 = 0, priv at: u64 = 0 }
 
-pub fn Reactor.signal<T>(mut r: Reactor, move value: T) -> Signal<T> {
-    r.revs.push(1)
-    Signal { id: r.revs.len() - 1, value }
+// What `Reactor.seen` holds for a slot given back and not yet used again; no frame has this serial.
+priv const SPARE: u64 = std.u64.MAX
+
+/// The reads of one memo or effect while its function runs.
+priv struct Frame { serial: u64, deps: Vec<(u64, u64)> = [] }
+
+/// The revision of every signal and memo made from it, and the reads being recorded. An app has
+/// one, beside its signals. It holds 16 bytes for each signal and memo alive at once, whatever
+/// their values are; a slot comes back with `release`.
+@derive(Default)
+pub struct Reactor {
+    priv home: u64 = 0,
+    priv revs: Vec<u64> = [],
+    priv seen: Vec<u64> = [],
+    priv spare: Vec<u64> = [],
+    priv frames: Vec<Frame> = [],
+    priv serial: u64 = 0,
 }
 
-pub fn Signal.rev<T>(s: Signal<T>, r: Reactor) -> u64 { r.revs[s.id] }
+/// A reactor with nothing in it.
+pub fn Reactor.new() -> Reactor { Reactor {} }
 
-/// Writes; an equal value is no change.
-pub fn Signal.set<T: std.Eq>(mut s: Signal<T>, mut r: Reactor, move value: T) -> bool {
+/// A reactor with a name of the caller's choosing, for a program that has several: a signal or
+/// memo used with a reactor of another name traps (`requires_violation`) at that call. Reactors
+/// with the same name, or none (0 is none), cannot be told apart.
+pub fn Reactor.named(name: u64) -> Reactor { Reactor { home: name } }
+
+/// Whether this reactor made `id` (as far as names tell: see `named`).
+pub fn Reactor.owns(r: Reactor, id: Id) -> bool { id.home == r.home && id.at >= 1 && id.at <= r.revs.len() }
+
+/// How many signals and memos it holds a revision for.
+pub fn Reactor.len(r: Reactor) -> u64 { r.revs.len() - r.spare.len() }
+
+/// Whether it has none.
+pub fn Reactor.is_empty(r: Reactor) -> bool { r.len() == 0 }
+
+/// A slot for a new signal or memo: a released one first, its revision moved on so that
+/// whatever read the one before runs again.
+priv fn Reactor.slot(mut r: Reactor) -> Id {
+    let at = r.spare.pop() ?? 0
+    if at > 0 {
+        r.revs[at - 1] += 1
+        r.seen[at - 1] = 0
+        return Id { home: r.home, at }
+    }
+    r.revs.push(1)
+    r.seen.push(0)
+    Id { home: r.home, at: r.revs.len() }
+}
+
+/// Gives back the slot of a signal or memo that is being dropped for good, for the next one made.
+/// Without it a dropped one keeps its 16 bytes. Revisions only go up, so a slot used again costs
+/// what read it one more run and never a stale value; releasing again before then does nothing.
+/// Forget the id with it: once the slot is used again the old id names the new signal, and
+/// releasing it then makes two live ones share a revision.
+pub fn Reactor.release(mut r: Reactor, id: Id) requires r.owns(id) {
+    if r.seen[id.at - 1] == SPARE { return }
+    r.seen[id.at - 1] = SPARE
+    r.revs[id.at - 1] += 1
+    r.spare.push(id.at)
+}
+
+/// Records a read of `id` for the memo or effect whose function is running; nothing outside one.
+/// `Signal.get` and `Signal.get_view` call it: call it yourself to depend on a signal or memo
+/// that is only at hand as its id.
+pub fn Reactor.track(mut r: Reactor, id: Id) requires r.owns(id) { r.note(id.at - 1, r.revs[id.at - 1]) }
+
+/// Records slot `at` at revision `rev` in the frame on top, once a frame.
+priv fn Reactor.note(mut r: Reactor, at: u64, rev: u64) {
+    let n = r.frames.len()
+    if n == 0 { return }
+    if r.seen[at] == r.frames[n - 1].serial { return }
+    // A released slot, read through a forgotten clone, keeps its mark.
+    if r.seen[at] != SPARE { r.seen[at] = r.frames[n - 1].serial }
+    r.frames[n - 1].deps.push((at, rev))
+}
+
+/// The revision of `id`: a number that goes up with each change, and never comes back.
+pub fn Reactor.rev(r: Reactor, id: Id) -> u64 requires r.owns(id) { r.revs[id.at - 1] }
+
+/// Whether a memo's or an effect's function is running, so reads are being recorded.
+pub fn Reactor.tracking(r: Reactor) -> bool { !r.frames.is_empty() }
+
+priv fn Reactor.bump(mut r: Reactor, id: Id) { r.revs[id.at - 1] += 1 }
+
+priv fn Reactor.open(mut r: Reactor) {
+    r.serial += 1
+    r.frames.push(Frame { serial: r.serial })
+}
+
+priv fn Reactor.close(mut r: Reactor) -> Vec<(u64, u64)> {
+    let n = r.frames.len()
+    if n == 0 { return [] }
+    let deps = std.mem.take(mut r.frames[n - 1].deps)
+    r.frames.truncate(n - 1)
+    deps
+}
+
+/// Whether any of these reads has a newer revision.
+priv fn Reactor.moved(r: Reactor, deps: Vec<(u64, u64)>) -> bool {
+    for d in deps { if r.revs[d.0] != d.1 { return true } }
+    false
+}
+
+/// A revision for a memoised view (ui's `col_rev` and `row_rev`): moves when any of these
+/// signals or memos changed. With plain values too, build it with `Stamp`.
+pub fn Reactor.stamp(r: Reactor, ids: [Id]) -> u64 { Stamp.new().revs(r, ids).finish() }
+
+/// A value with a revision: a write that changes it moves the revision, and with it every memo
+/// and effect that read it. Made by `Reactor.signal` and used with that reactor only. It is
+/// not `Copy`, and a `.clone()` of one is a second value under the same revision: do not keep one.
+@derive(Default)
+pub struct Signal<T: Discard> { priv id: Id, priv value: T }
+
+/// A new signal holding `value`.
+pub fn Reactor.signal<T>(mut r: Reactor, move value: T) -> Signal<T> { Signal { id: r.slot(), value } }
+
+/// Its name in its reactor.
+pub fn Signal.id<T>(s: Signal<T>) -> Id { s.id }
+
+/// A copy of the value, recorded as a read of the memo or effect running.
+pub fn Signal.get<T: std.Clone>(s: Signal<T>, mut r: Reactor) -> T requires r.owns(s.id) {
+    r.track(s.id)
+    s.value.clone()
+}
+
+/// The value lent, recorded as a read: `get` without the copy.
+pub fn Signal.get_view<T>(s: Signal<T>, mut r: Reactor) -> view T from { s } requires r.owns(s.id) {
+    r.track(s.id)
+    s.value
+}
+
+/// The value lent and nothing recorded: for `draw`, whose state is read-only, and for a read
+/// that must not become a dependency (Solid's `untrack`).
+pub fn Signal.peek<T>(s: Signal<T>) -> view T from { s } { s.value }
+
+/// Writes `value`. An equal one changes nothing; whether it changed.
+pub fn Signal.set<T: std.Eq>(mut s: Signal<T>, mut r: Reactor, move value: T) -> bool requires r.owns(s.id) {
     if s.value == value { return false }
     s.value = move value
-    r.revs[s.id] += 1
+    r.bump(s.id)
     true
 }
 
-test "a write moves a signal's revision, an equal one does not" {
-    let r = Reactor {}
-    let s = r.signal(1u64)
-    let before = s.rev(r)
-    assert !s.set(mut r, 1) && s.rev(r) == before
-    assert s.set(mut r, 2) && s.rev(r) != before
+/// Changes the value in place. Always a change: nothing is compared.
+pub fn Signal.update<T>(mut s: Signal<T>, mut r: Reactor, f: (mut T) -> ()) requires r.owns(s.id) {
+    f(mut s.value)
+    r.bump(s.id)
 }
+
+/// A derived value: its function runs on the first `get` and again only after a signal or memo
+/// it read has changed. The function is handed over at each `get`, so write one function per
+/// memo around that call. Everything it reads must be a signal or a memo: a plain value that
+/// changes is not heard.
+@derive(Default)
+pub struct Memo<T: Discard> { priv out: Signal<T>, priv deps: Vec<(u64, u64)> = [], priv runs: u64 = 0 }
+
+/// A new memo. It holds `seed` until its first `get` (there is no function to run yet), which
+/// is what `peek` shows before then.
+pub fn Reactor.memo<T>(mut r: Reactor, move seed: T) -> Memo<T> { Memo { out: r.signal(move seed) } }
+
+/// Its name in its reactor.
+pub fn Memo.id<T>(m: Memo<T>) -> Id { m.out.id }
+
+/// Brings the memo up to date, running `f` if it never ran or something it read has changed,
+/// and lends its value as a signal nobody else can write: read it with `get` inside another
+/// memo's or an effect's function and it is a dependency of that one. A result equal to the last
+/// moves nothing that read it. Called inside another memo's function, what this one read
+/// becomes that one's dependency too.
+pub fn Memo.get<T: std.Eq>(mut m: Memo<T>, mut r: Reactor, f: (mut Reactor) -> T from {}) -> view Signal<T> from { m } requires r.owns(m.out.id) {
+    m.derive(mut r, f)
+    if r.tracking() { for d in m.deps { r.note(d.0, d.1) } }
+    m.out
+}
+
+priv fn Memo.derive<T: std.Eq>(mut m: Memo<T>, mut r: Reactor, f: (mut Reactor) -> T from {}) {
+    if m.runs > 0 && !r.moved(m.deps) { return }
+    r.open()
+    let value = f(mut r)
+    m.deps = r.close()
+    m.runs += 1
+    if m.out.value != value {
+        m.out.value = move value
+        r.bump(m.out.id)
+    }
+}
+
+/// The value as last derived, lent, with nothing recorded and nothing checked: for `draw`. It
+/// may be out of date; `fresh` tells.
+pub fn Memo.peek<T>(m: Memo<T>) -> view T from { m } { m.out.value }
+
+/// Whether it has run and nothing it read has changed since. A memo that reads another memo
+/// hears of a change only once that one is derived, so the values are all up to date when every
+/// memo is fresh: a test asserts that after `update`, before `draw` peeks.
+pub fn Memo.fresh<T>(m: Memo<T>, r: Reactor) -> bool requires r.owns(m.out.id) { m.runs > 0 && !r.moved(m.deps) }
+
+/// Its value as a signal nobody else can write, where the memo is only lent (an effect, another
+/// function): a tracked read without deriving. The memo must be fresh.
+pub fn Memo.as_signal<T>(m: Memo<T>, r: Reactor) -> view Signal<T> from { m } requires m.fresh(r) { m.out }
+
+/// How many times its function has run.
+pub fn Memo.runs<T>(m: Memo<T>) -> u64 { m.runs }
+
+/// A side effect: its function runs on the first `run` and again only after a signal or memo it
+/// read has changed.
+@derive(Default)
+pub struct Effect { priv home: u64 = 0, priv deps: Vec<(u64, u64)> = [], priv runs: u64 = 0 }
+
+/// A new effect, which has not run.
+pub fn Effect.new() -> Effect { Effect {} }
+
+/// Runs `f` if it never ran or something it read has changed; whether it ran. An effect that
+/// writes a signal it read runs once more on the next call.
+pub fn Effect.run(mut e: Effect, mut r: Reactor, f: (mut Reactor) -> ()) -> bool requires e.runs == 0 || e.home == r.home {
+    if e.runs > 0 && !r.moved(e.deps) { return false }
+    e.home = r.home
+    r.open()
+    f(mut r)
+    e.deps = r.close()
+    e.runs += 1
+    true
+}
+
+/// How many times its function has run.
+pub fn Effect.runs(e: Effect) -> u64 { e.runs }
+
+/// A revision built from what a view reads, for ui's `col_rev` and `row_rev`: signals by their
+/// revisions, plain values by themselves, in order. One value that differs always gives another
+/// stamp for `u64`, `i64`, `bool`, `f32`, `f64` and revisions; `str` and `hash` go through a
+/// 64-bit hash first, and several values that differ at once can give the same stamp, each with
+/// a chance of 1 in 2^64.
+@derive(Copy, Eq, Show)
+pub struct Stamp { priv h: u64 }
+
+pub fn Stamp.new() -> Stamp { Stamp { h: std.hash.FNV_BASIS } }
+
+pub fn Stamp.u64(s: Stamp, x: u64) -> Stamp { Stamp { h: std.hash.mix64(s.h.wrapping_add(std.rand.SPLITMIX_GAMMA) ^ x) } }
+
+pub fn Stamp.i64(s: Stamp, x: i64) -> Stamp { s.u64(x.to_u64()) }
+
+pub fn Stamp.bool(s: Stamp, x: bool) -> Stamp { s.u64(if x { 1 } else { 0 }) }
+
+/// By its bits: every fraction counts, and 0.0 is not -0.0.
+pub fn Stamp.f32(s: Stamp, x: f32) -> Stamp { s.u64(x.to_bits().to_u64()) }
+
+/// By its bits, as `f32`.
+pub fn Stamp.f64(s: Stamp, x: f64) -> Stamp { s.u64(x.to_bits()) }
+
+/// Its length, then its bytes' hash.
+pub fn Stamp.str(s: Stamp, x: str) -> Stamp { s.u64(x.len()).u64(x.hash()) }
+
+/// Any value that hashes (`@derive(Hash)`).
+pub fn Stamp.hash<T: std.Hash>(s: Stamp, x: T) -> Stamp { s.u64(x.hash()) }
+
+/// The revisions of these signals and memos.
+pub fn Stamp.revs(s: Stamp, r: Reactor, ids: [Id]) -> Stamp {
+    let out = s
+    for id in ids { out = out.u64(r.rev(id)) }
+    out
+}
+
+/// The revision to hand to the view.
+pub fn Stamp.finish(s: Stamp) -> u64 { s.h }
