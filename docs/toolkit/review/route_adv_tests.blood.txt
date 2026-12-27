@@ -1,0 +1,125 @@
+namespace route
+
+@derive(Eq, Show, Copy)
+enum P { Home, A, B, C, D }
+
+test "ADV search round trips awkward text" {
+    let s = Search.new().with("a+b", "c d&e=f#g%h").with("", "x").with("k", "").with("é", "日本 \u{1F600}")
+    let back = Search.parse(s.encode())
+    assert back == .Some(s)
+}
+
+test "ADV location round trips awkward hash and path" {
+    let l = Location { path: joined(["a b", "c/d", "e?f", "g#h", "%41", "+"]) ?? "", search: Search.new().with("q", "1/2?3#4"), hash: "x#y?z w" }
+    let back = Location.parse(l.href())
+    assert l.segments() == ["a b", "c/d", "e?f", "g#h", "%41", "+"]
+    assert back == .Some(l)
+    // == ["a b", "c/d", "e?f", "g#h", "%41", "+"]
+}
+
+test "ADV malformed addresses are refused" {
+    assert Location.parse("/a%") is .None
+    assert Location.parse("/a%zz") is .None
+    assert Location.parse("/%c3%28") is .None
+    assert Location.parse("/a?x=%zz") is .None
+    assert Location.parse("/a#%zz") is .None
+    assert Location.parse("a/b") is .None
+    assert Location.parse("http://x/y") is .None
+    assert Location.parse("/a/../b") is .None
+    assert Location.parse("/a/%2e%2e/b") is .None
+    assert Location.parse("/a/%00") is .None
+}
+
+test "ADV empty and odd addresses" {
+    assert Location.parse("") == .Some(Location { path: "/" })
+    assert Location.parse("?a=1") == .Some(Location { path: "/", search: Search.new().with("a", "1") })
+    assert Location.parse("#h") == .Some(Location { path: "/", hash: "h" })
+    assert Location.parse("/a?") == .Some(Location { path: "/a" })
+    assert Location.parse("/a#") == .Some(Location { path: "/a" })
+    assert Location.parse("/a?b#c?d#e") == .Some(Location { path: "/a", search: Search.new().with("b", ""), hash: "c?d#e" })
+    assert Location.parse("//evil.example/x") == .Some(Location { path: "/evil.example/x" })
+}
+
+test "ADV a parameter holding a dot-dot inside is one segment, and a slash round trips" {
+    let p = Pattern.new("/f/:name") ?? Pattern.new("/") ?? return
+    let got = p.matches("/f/..%2F..%2Fetc")
+    assert got == .Some(Params.new().with("name", "../../etc"))
+    assert p.fill(Params.new().with("name", "../../etc")) == .Some("/f/..%2F..%2Fetc")
+}
+
+test "ADV rest round trip through an encoded slash" {
+    let p = Pattern.new("/files/*path") ?? return
+    let m = p.matches("/files/a%2Fb/c") ?? return
+    let filled = p.fill(m) ?? ""
+    assert filled == "/files/a%2Fb/c"
+}
+
+test "ADV patterns refused" {
+    assert Pattern.new("/*") is .None
+    assert Pattern.new("/:") is .None
+    assert Pattern.new("/a/*r/b") is .None
+    assert Pattern.new("/:a/:a") is .None
+    assert Pattern.new("/:a/*a") is .None
+    assert Pattern.new("/a/./b") is .None
+    assert Pattern.new("") is .Some(_)
+}
+
+test "ADV numbers" {
+    let p = Params.new().with("a", "0012").with("b", "18446744073709551616").with("c", "+5").with("d", "18446744073709551615").with("e", "١٢")
+    assert p.u64("a") == .Some(12)
+    assert p.u64("b") is .None
+    assert p.u64("c") is .None
+    assert p.u64("d") == .Some(18446744073709551615)
+    assert p.u64("e") is .None
+}
+
+test "ADV history cap keeps home, place and forward sane" {
+    let h = History.bounded(P.Home, 3)
+    assert h.push(P.A) && h.push(P.B) && h.push(P.C)
+    assert h.len() == 3 && h.now() == P.C && h.trail() == [P.Home, P.B, P.C]
+    assert h.back() && h.back() && !h.back()
+    assert h.now() == P.Home && h.can_forward()
+    assert h.push(P.D)
+    assert h.trail() == [P.Home, P.D] && !h.can_forward() && h.len() == 2
+    let two = History.bounded(P.Home, 0)
+    assert two.push(P.A) && two.push(P.B)
+    assert two.trail() == [P.Home, P.B]
+    assert two.back() && two.now() == P.Home && two.forward() && two.now() == P.B
+}
+
+test "ADV replace at home changes home, reset goes there" {
+    let h = History.new(P.Home)
+    h.replace(P.A)
+    assert h.push(P.B)
+    assert h.reset()
+    assert h.now() == P.Home
+}
+
+test "ADV guard: eight redirects pass, nine refuse; a refused go keeps what is held" {
+    let h = History.new(P.Home)
+    let n: u64 = 0
+    let went = h.go(P.A) { _from, to => n += 1; if n <= 8 { Guard.Redirect { to: if to == P.A { P.B } else { P.A } } } else { Guard.Pass } }
+    assert went == Went.Redirected
+    n = 0
+    let went = h.go(P.C) { _from, to => n += 1; if n <= 9 { Guard.Redirect { to: if to == P.C { P.D } else { P.C } } } else { Guard.Pass } }
+    assert went == Went.Refused
+    h.hold(P.D)
+    assert h.go(P.C) { _f, _t => Guard.Refuse } == Went.Refused
+    assert h.held() == .Some(P.D)
+    let here = h.now().to_owned()
+    assert h.go(here) { _f, _t => Guard.Pass } == Went.Same
+    assert h.held() is .None
+}
+
+test "ADV back_to and land" {
+    let h = History.new(P.Home)
+    let _ = h.push(P.A)
+    let _ = h.push(P.B)
+    let _ = h.push(P.C)
+    assert h.back() 
+    assert h.back_to(|r| r == P.A)
+    assert h.now() == P.A && !h.can_forward() && h.len() == 2
+    assert !h.back_to(|r| r == P.A)
+    h.hold(P.A)
+    assert !h.land() && h.held() is .None
+}
