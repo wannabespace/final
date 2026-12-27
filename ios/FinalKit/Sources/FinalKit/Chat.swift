@@ -533,6 +533,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "wake" where parts.count > 1 && parts[1] == "handover":
             var it = Item(kind: .carry, callID: parts.count > 2 ? parts[2] : "line", mid: true)
             it.at = meter.context
+            it.input = parts.count > 3 ? parts[3] : ""
             push(it)
             carry = .handing
             refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
@@ -643,7 +644,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case let .compacted(tokens):
             items.append(Item(kind: .notice, text: "Context compacted by \(agent.title)"))
             if tokens > 0 { meter.context = tokens }
-        case let .done(cost, ms, tokens, cached, window, failed, detail):
+        case let .done(cost, ms, tokens, cached, window, failed, detail, whole):
             // A hand-over is no turn of the chat's (`Chat.apply`).
             if !handing { meter.turns += 1 }
             if cost >= 0 { meter.cost += cost; meter.priced = true }
@@ -651,7 +652,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             meter.tokens += tokens
             meter.cached += cached
             if window > 0 { meter.window = window }
-            if carryEnded(!failed ? "" : failure(detail)) { return }
+            if carryEnded(!failed ? "" : failure(detail), whole: whole) { return }
             if stopping {
                 push(Item(kind: .notice, text: ms < 1000 ? "Stopped" : "Stopped after \(duration(ms))"))
             } else if failed {

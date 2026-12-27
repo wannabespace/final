@@ -154,7 +154,7 @@ internal fun FoldersSheet(project: Project, id: String, done: () -> Unit) {
             if (list.size < FOLDERS_MAX) item { ListRow("Add Folder…", Modifier.tap { adding = true }, "folder.badge.plus") }
             item {
                 Text(
-                    if (bot.mayMove) "A new first folder starts it fresh there: its transcript, notes and agents stay." else "It works now: its first folder can change once its turn ends.",
+                    if (bot.mayMove) "A new first folder begins a new session there, with a hand-over." else "It works now: its first folder can change once its turn ends.",
                     Modifier.padding(12.dp), Ink.muted, style = Face.micro,
                 )
             }
@@ -162,7 +162,7 @@ internal fun FoldersSheet(project: Project, id: String, done: () -> Unit) {
     }
     if (adding) FolderBrowser(project.machine, { adding = false }) { project.botFolder(id, FolderOp.Add, it) }
     first?.let { p ->
-        Ask("Make ${folderName(p)} the first folder?", if (bot.blank) "Its turns will run there." else "${bot.bot}'s turns run there from now on, in a fresh session.", "Make First", { first = null }) { project.botFolder(id, FolderOp.First, p) }
+        Ask("Make ${folderName(p)} the first folder?", if (bot.blank) "Its turns will run there." else "${bot.bot}'s turns run there from now on, in a new session that starts with a hand-over.", "Make First", { first = null }) { project.botFolder(id, FolderOp.First, p) }
     }
     removing?.let { p ->
         Ask("Remove ${folderName(p)} from ${bot.bot}'s folders?", "The folder itself stays as it is.", "Remove", { removing = null }, true) { project.botFolder(id, FolderOp.Remove, p) }

@@ -101,6 +101,15 @@ class ChatTests {
         expect(!c.busy && !c.stopping && c.items.last().detail == "Stopped")
     }
 
+    @Test fun aMoveTakesPlaceWithTheCutItsHandOverEndsIn() {
+        val done = claude("""{"type":"result","result":"ok"}""")
+        val c = Chat("b", "/w")
+        for (r in listOf(record("bot", "Pip"), record("user", "go"), done, records("wake", listOf("Compacting", "handover", "moved", record("pick", "codex:gpt-5") + "\n" + record("place", "/api"))))) c.applyRecord(r)
+        expect(c.pick == "" && c.cwd == "/w" && c.busy)
+        for (r in listOf(done, records("carried", listOf("moved", "9000", "204000", "", "172", "2", "1")))) c.applyRecord(r)
+        expect(c.pick == "codex:gpt-5" && c.cwd == "/api" && !c.busy && c.items.last().input == "")
+    }
+
     @Test fun aFreshStartEmptiesTheSessionAndTheContext() {
         var c = Chat("b", "/w")
         c.applyRecord(record("user", "go"))

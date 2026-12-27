@@ -31,7 +31,7 @@ sealed interface Event {
     data class Context(val tokens: Long) : Event
     /** The agent compacted its context, which holds [tokens] now (0 when it does not say). */
     data class Compacted(val tokens: Long) : Event
-    data class Done(val cost: Double, val ms: Long, val tokens: Long, val cached: Long, val window: Long, val failed: Boolean, val detail: String) : Event
+    data class Done(val cost: Double, val ms: Long, val tokens: Long, val cached: Long, val window: Long, val failed: Boolean, val detail: String, val whole: Boolean = false) : Event
     data object Lost : Event
     data class Taken(val count: Int) : Event
     /** A rate limit event (rate_limit_event, read in both casings): its status, its type, its reset
@@ -149,7 +149,7 @@ fun parseEvents(line: String): List<Event> {
             if (c.bool("is_error") && (c["api_error_status"] != null || c["stop"] != null || c["until"] != null)) {
                 out += Event.Stopped(c.int("api_error_status").toInt(), c.str("stop"), c.int("until"))
             }
-            out += Event.Done(cost, c.int("duration_ms"), tokens, cached, window, c.bool("is_error"), resultDetail(c))
+            out += Event.Done(cost, c.int("duration_ms"), tokens, cached, window, c.bool("is_error"), resultDetail(c), c.str("subtype") == "success")
         }
     }
     return out

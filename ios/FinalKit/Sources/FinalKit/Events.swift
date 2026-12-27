@@ -21,7 +21,7 @@ public enum Event: Equatable, Sendable {
     case context(tokens: Int)
     /// The agent compacted its context, which holds `tokens` now (0 when it does not say).
     case compacted(tokens: Int)
-    case done(cost: Double, ms: Int, tokens: Int, cached: Int, window: Int, failed: Bool, detail: String)
+    case done(cost: Double, ms: Int, tokens: Int, cached: Int, window: Int, failed: Bool, detail: String, whole: Bool = false)
     case lost
     case taken(count: Int)
     /// A rate limit event (`rate_limit_event`, read in both casings): its status, its type, its
@@ -139,7 +139,7 @@ public func parseEvents(_ line: String) -> [Event] {
         if bool(c, "is_error") && (c["api_error_status"] != nil || c["stop"] != nil || c["until"] != nil) {
             out.append(.stopped(status: int(c, "api_error_status"), stop: str(c, "stop"), until: (c["until"] as? NSNumber)?.int64Value ?? 0))
         }
-        out.append(.done(cost: cost, ms: int(c, "duration_ms"), tokens: tokens, cached: cached, window: window, failed: bool(c, "is_error"), detail: resultDetail(c)))
+        out.append(.done(cost: cost, ms: int(c, "duration_ms"), tokens: tokens, cached: cached, window: window, failed: bool(c, "is_error"), detail: resultDetail(c), whole: str(c, "subtype") == "success"))
     default: break
     }
     return out

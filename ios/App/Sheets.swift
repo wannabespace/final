@@ -90,7 +90,7 @@ struct ModelPicker: View {
                 Button("Start Fresh on \(project.label(p))") { moving = nil; if !busy { dismiss(); elsewhere(p) } }.disabled(busy)
             }
         } message: {
-            Text("It keeps its name, folders, notes, schedules, subagents and transcript. Its \(only?.title ?? "") session ends, and its next turn runs on \(moving.map { project.label($0) } ?? ""), from a draft that says where its earlier turns are.")
+            Text("It keeps its name, folders, notes, schedules, subagents and transcript. \(only?.title ?? "") writes a hand-over, and a new session begins with it on \(moving.map { project.label($0) } ?? "").")
         }
     }
 

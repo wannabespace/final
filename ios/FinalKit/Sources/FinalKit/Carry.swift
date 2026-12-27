@@ -32,7 +32,7 @@ extension Chat {
 
     /// Takes the end of a turn Final cut, or of the hand-over turn (`Chat.carry_ended`): true for such
     /// a turn, whose end says nothing.
-    mutating func carryEnded(_ why: String, gone: Bool = false) -> Bool {
+    mutating func carryEnded(_ why: String, gone: Bool = false, whole: Bool = false) -> Bool {
         if handing {
             if let k = items.lastIndex(where: { $0.kind == .carry }) { items[k].detail = stopping ? "Stopped" : why }
             waiting = false
@@ -40,6 +40,8 @@ extension Chat {
             return true
         }
         if carry != .cutting || stopping { return false }
+        // It came to its own end before the interrupt did.
+        if whole, items.last?.kind == .assistant { carry = .none; return false }
         halt()
         busy = true
         if queue.isEmpty || gone { carry = .cut }
@@ -64,6 +66,9 @@ extension Chat {
             row.detail = last.detail
             items.removeLast()
         }
+        // Where it moves, asked for before its hand-over.
+        let after = row.input
+        row.input = ""
         row.text = said.joined(separator: "\n\n")
         row.callID = p[0]
         row.at = Int(p[1]) ?? 0
@@ -76,5 +81,6 @@ extension Chat {
         meter.context = 0; meter.base = 0; meter.baseAt = 0
         busy = p[3] == "go" || p[3] == "next"
         waiting = busy
+        for l in after.split(separator: "\n") { apply(record: String(l)) }
     }
 }

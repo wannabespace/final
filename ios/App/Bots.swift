@@ -169,7 +169,7 @@ struct FoldersSheet: View {
             } footer: {
                 VStack(alignment: .leading, spacing: Scale.space4) {
                     Text(bot.mayMove
-                         ? "A new first folder starts it fresh there: its transcript, notes and subagents stay. Swipe a folder to remove it."
+                         ? "A new first folder begins a new session there, with a hand-over. Swipe a folder to remove it."
                          : "It works now: its first folder can change once its turn ends.")
                 }
                 .font(Face.micro).foregroundStyle(Ink.muted)
@@ -186,7 +186,7 @@ struct FoldersSheet: View {
         .confirmationDialog(first.map { "Make \(folderName($0)) the first folder?" } ?? "", isPresented: Binding(get: { first != nil }, set: { if !$0 { first = nil } }), titleVisibility: .visible) {
             Button("Make First") { if let p = first { project.botFolder(id, .first, p) }; first = nil }
         } message: {
-            Text("\(bot.bot)'s turns run there from now on, in a fresh session.")
+            Text("\(bot.bot)'s turns run there from now on, in a new session that starts with a hand-over.")
         }
     }
 }

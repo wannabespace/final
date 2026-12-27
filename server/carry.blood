@@ -111,9 +111,10 @@ pub fn Chat.carry_at(s: Chat) -> Option<u64> {
 pub fn Chat.take_cut(mut s: Chat) { if s.handing() { s.carry = .Closing } else if s.busy { s.carry = .Cutting } }
 
 /// Takes the end of a turn Final cut, or of the hand-over turn, which failed as `why` says ("" it did
-/// not), its agent `gone` with it: true for such a turn, whose end says nothing. Messages the agent
+/// not), its agent `gone` with it: true for such a turn, whose end says nothing. One that came to its own end
+/// (`whole`, on a reply) before the interrupt did ended as any turn does. Messages the agent
 /// still has queued run in the old session as its next turn, and the cut comes again.
-pub fn Chat.carry_ended(mut s: Chat, why: str, gone: bool = false) -> bool {
+pub fn Chat.carry_ended(mut s: Chat, why: str, gone: bool = false, whole: bool = false) -> bool {
     if s.handing() {
         if s.carry_at() is .Some(k) { s.items[k].detail = if s.stopping { "Stopped" } else { why.clone() } }
         s.waiting = false
@@ -122,6 +123,11 @@ pub fn Chat.carry_ended(mut s: Chat, why: str, gone: bool = false) -> bool {
     }
     // The person's own Stop is a stop.
     if s.carry != Carry.Cutting || s.stopping { return false }
+    let n = s.items.len()
+    if whole && n > 0 && s.items[n - 1].kind == Kind.Assistant {
+        s.carry = .None
+        return false
+    }
     s.halt()
     s.busy = true
     if s.queue.is_empty() || gone {
@@ -163,8 +169,10 @@ pub fn Chat.take_carried(mut s: Chat, p: Vec<str>) {
     if p.len() < 7 { return }
     let k = s.items.len()
     let said: Vec<str> = []
+    let after = ""
     if s.handing() && s.carry_at() is .Some(i) {
         k = i
+        after = s.items[k].input.clone()
         let kept: Vec<Item> = []
         for it in s.items.slice(k + 1, s.items.len()) {
             if it.kind == Kind.Assistant && !it.text.trim().is_empty() { said.push(it.text.trim()) }
@@ -196,6 +204,8 @@ pub fn Chat.take_carried(mut s: Chat, p: Vec<str>) {
     s.begin_anew(.Cut)
     s.busy = p[3] == "go" || p[3] == "next"
     s.waiting = s.busy
+    // Where it moves, asked for before its hand-over: with the cut, so no crash leaves one without the other.
+    for rec in after.lines() { s.apply_record(rec) }
 }
 
 /// Whether the next message has to say what came before: its session begins without it, and something
@@ -321,16 +331,17 @@ priv fn Server.window_of(s: Server, c: u64) -> u64 {
     if series.contains("[1m]") || ch.meter.context > UNKNOWN_WINDOW { 1000000 } else { 0 }
 }
 
-/// Whether chat `c`'s context is at its line. Right after a compaction it is not: the new session
-/// has to be read once and to grow by a quarter of the line first, so a compaction never leads
-/// straight to another, however much the session began with.
+/// Whether chat `c`'s context is at its line. Right after a compaction it is not: the new session has
+/// to grow by a quarter of the line past its first reading first, or, not read yet (Grok says its
+/// context only as a turn ends), to have taken in the line's worth itself, so a compaction never
+/// leads straight to another, however much the session began with.
 pub fn Server.over(s: Server, c: u64) -> bool {
     let ch = s.chats[c]
     if ch.archived { return false }
     let line = compact_line(s.window_of(c))
     let holds = ch.holds()
     if holds < line { return false }
-    !ch.items.any(|it| it.kind == Kind.Carry && it.done) || (ch.meter.base > 0 && holds >= ch.meter.base + line / 4)
+    !ch.items.any(|it| it.kind == Kind.Carry && it.done) || ch.meter.base == 0 || holds >= ch.meter.base + line / 4
 }
 
 /// Before chat `c`, idle, is given its next message: one past its line hands over first (`true`
@@ -353,18 +364,28 @@ pub fn Server.compact(mut s: Server, id: str) needs { std.sys.Env, std.sys.Fs, s
     s.hand_over(c, "asked")
 }
 
+/// Moves idle bot `c` to another CLI or folder, as `after` (records, a line each) says, in a new session:
+/// the old CLI is asked for a hand-over first, where it still can be. One waiting for its limit, or whose
+/// last turn failed, goes with its last part alone.
+pub fn Server.move_to(mut s: Server, c: u64, after: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.warm(c)
+    if s.chats[c].hold is .None && s.chats[c].end_mark() != "error" && !s.chats[c].session.is_empty() && s.chats[c].holds() > 0 { s.hand_over(c, "moved", after) } else { s.cut_over(c, "moved", [], after) }
+}
+
 /// Starts chat `c`'s hand-over turn, the last of its session. With no room for one (17/20 of the
 /// window), or no session to ask, the session is cut at once.
-priv fn Server.hand_over(mut s: Server, c: u64, why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn Server.hand_over(mut s: Server, c: u64, why: str, after: str = "") needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let window = s.window_of(c)
     if (window > 0 && s.chats[c].holds() > window * 17 / 20) || (s.chats[c].session.is_empty() && s.chats[c].forks.is_empty()) {
-        s.cut_over(c, why)
+        s.cut_over(c, why, [], after)
         return
     }
     let ask = s.chats[c].handover_ask(window)
     s.chats[c].outbox.push(user_line(ask, []))
     s.chats[c].handed = std.time.wall_ns()
-    s.record(c, records("wake", ["Compacting", "handover", why.clone()]))
+    let parts: Vec<str> = ["Compacting", "handover", why.clone()]
+    if !after.is_empty() { parts.push(after.clone()) }
+    s.record(c, records("wake", parts))
 }
 
 /// Whether chat `c`'s turn, just ended, was refused because its context is full: its session is cut
@@ -435,12 +456,19 @@ pub fn Server.cut_turn(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, s
 
 /// Ends chat `c`'s agent session (`carried`, why): the next message begins another, led by the note.
 /// The turn that was cut goes on at once, and what was sent meanwhile goes, unless the person stopped it.
-pub fn Server.cut_over(mut s: Server, c: u64, why: str, running: Vec<str> = []) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+/// `after` are the records of where it moves, those its hand-over was begun with left out here.
+pub fn Server.cut_over(mut s: Server, c: u64, why: str, running: Vec<str> = [], after: str = "") needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     s.warm(c)
     // What still waited for the old session's agent (an interrupt) is not the new one's.
     s.chats[c].outbox.clear()
     let then = s.chats[c].after_cut()
+    let to = if s.chats[c].handing() && s.chats[c].carry_at() is .Some(k) { s.chats[c].items[k].input.clone() } else { after.clone() }
     s.record(c, s.chats[c].cut_record(why, then, running))
+    // Said on their own too, for a window that does not read them in the hand-over's record.
+    for rec in to.lines() {
+        if rec.starts_with("pick\t") { s.chats[c].switched = true }
+        s.record(c, rec)
+    }
     if then != "go" && then != "next" { return }
     s.chats[c].spent = s.spent(c)
     if !s.chats[c].queue.is_empty() {

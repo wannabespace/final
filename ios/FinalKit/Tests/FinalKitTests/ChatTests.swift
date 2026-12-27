@@ -98,6 +98,15 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(!c.busy && !c.stopping && c.items.last?.detail == "Stopped" && c.meter.turns == 1 && c.ended == "Done.")
 }
 
+@Test func aMoveTakesPlaceWithTheCutItsHandOverEndsIn() {
+    let done = claude(#"{"type":"result","result":"ok"}"#)
+    var c = Chat(id: "b", cwd: "/w")
+    for r in [record("bot", "Pip"), record("user", "go"), done, records("wake", ["Compacting", "handover", "moved", record("pick", "codex:gpt-5") + "\n" + record("place", "/api")])] { c.apply(record: r) }
+    #expect(c.pick == "" && c.cwd == "/w" && c.busy)
+    for r in [done, records("carried", ["moved", "9000", "204000", "", "172", "2", "1"])] { c.apply(record: r) }
+    #expect(c.pick == "codex:gpt-5" && c.cwd == "/api" && !c.busy && c.items.last?.input == "")
+}
+
 @Test func aFreshStartEmptiesTheSessionAndTheContext() {
     var c = Chat(id: "b", cwd: "/w")
     c.apply(record: record("user", "go"))

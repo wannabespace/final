@@ -464,7 +464,7 @@ data class Chat(
             "wake", "user" -> {
                 // A wake is a turn the server started for a bot: chats it started ended.
                 val handover = f[0] == "wake" && parts.getOrNull(1) == "handover"
-                push(if (handover) Item(Kind.Carry, callID = parts.getOrElse(2) { "line" }, at = meter.context, mid = true)
+                push(if (handover) Item(Kind.Carry, callID = parts.getOrElse(2) { "line" }, input = parts.getOrElse(3) { "" }, at = meter.context, mid = true)
                     else if (f[0] == "wake") Item(Kind.Wake, first, detail = parts.getOrElse(1) { "" }) else Item(Kind.User, first, images = parts.drop(1)))
                 if (handover) carry = Carry.Handing else asksAs = ""
                 busy = true; waiting = true; echo = true; woke = ""
@@ -513,7 +513,7 @@ data class Chat(
 
     /** Takes the end of a turn Final cut, or of the hand-over turn (Chat.carry_ended): true for such
      *  a turn, whose end says nothing. */
-    private fun carryEnded(why: String, gone: Boolean = false): Boolean {
+    private fun carryEnded(why: String, gone: Boolean = false, whole: Boolean = false): Boolean {
         if (handing) {
             val k = items.indexOfLast { it.kind == Kind.Carry }
             if (k >= 0) change(k) { it.copy(detail = if (stopping) "Stopped" else why) }
@@ -522,6 +522,8 @@ data class Chat(
             return true
         }
         if (carry != Carry.Cutting || stopping) return false
+        // It came to its own end before the interrupt did.
+        if (whole && items.lastOrNull()?.kind == Kind.Assistant) { carry = Carry.None; return false }
         halt()
         busy = true
         if (queue.isEmpty() || gone) carry = Carry.Cut
@@ -534,9 +536,11 @@ data class Chat(
         var row = Item(Kind.Carry)
         var kept = listOf<Item>()
         var said = listOf<String>()
+        var to = ""
         val k = if (handing) items.indexOfLast { it.kind == Kind.Carry } else -1
         if (k >= 0) {
             row = items[k]
+            to = row.input
             val after = items.drop(k + 1)
             said = after.filter { it.kind == Kind.Assistant && it.text.isNotBlank() }.map { it.text.trim() }
             kept = after.filter { it.kind != Kind.Assistant && it.kind != Kind.Thinking }
@@ -545,7 +549,7 @@ data class Chat(
             row = row.copy(detail = items.last().detail)
             items = items.dropLast(1)
         }
-        row = row.copy(text = said.joinToString("\n\n"), callID = p[0], at = p[1].toLongOrNull() ?: 0, exit = p[4].toIntOrNull() ?: 0, done = true)
+        row = row.copy(input = "", text = said.joinToString("\n\n"), callID = p[0], at = p[1].toLongOrNull() ?: 0, exit = p[4].toIntOrNull() ?: 0, done = true)
         if (row.mid) items = items + row else push(row)
         items = items + kept
         halt()
@@ -553,6 +557,8 @@ data class Chat(
         meter = meter.copy(context = 0, base = 0, baseAt = 0)
         busy = p[3] == "go" || p[3] == "next"
         waiting = busy
+        // Where it moves, asked for before its hand-over.
+        for (l in to.lines()) applyRecord(l)
     }
 
     fun fail(title: String, detail: String) {
@@ -655,7 +661,7 @@ data class Chat(
             ms = meter.ms + e.ms, tokens = meter.tokens + e.tokens, cached = meter.cached + e.cached,
             window = if (e.window > 0) e.window else meter.window,
         )
-        if (carryEnded(if (e.failed) failure(e.detail) else "")) return
+        if (carryEnded(if (e.failed) failure(e.detail) else "", whole = e.whole)) return
         if (stopping) {
             push(Item(Kind.Notice, if (e.ms < 1000) "Stopped" else "Stopped after ${duration(e.ms)}"))
         } else if (e.failed) {

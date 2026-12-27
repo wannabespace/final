@@ -185,6 +185,45 @@ test "a plain chat is compacted as a bot is, and any at rest when the person ask
     }
 }
 
+test "a bot moves to another CLI or folder once the old one wrote its hand-over, and a crash leaves it moved or as it was" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.Fs.make_dir_all("/api")?
+        for folder in [false, true] {
+            let s = held_server(20000)
+            s.clients.push(Client { fd: -1, cwd: "/w" })
+            if folder { assert s.set_folders("b", ["/api", "/w"]) == "" } else { s.handle(0, "pick\tb\t/w\t\"codex:gpt-5\"") }
+            // It is asked where it is, on the CLI it runs on.
+            assert s.chats[0].busy && s.chats[0].cwd == "/w" && s.chats[0].agent() == Agent.Claude && given_to(mut s).contains("Your context holds 20K")
+            s.record(0, s.chats[0].ask("and the docs", [], []))
+            // The server dies here: started again, the bot has moved, without a hand-over.
+            let died = Server {}
+            died.chats.push(Chat.new("b", "/w"))
+            died.logs.push(s.logs[0].clone())
+            for l in s.logs[0] { died.chats[0].apply_record(l) }
+            hand_it(mut s, "The login is fixed.")
+            let ch = s.chats[0]
+            assert (if folder { ch.cwd == "/api" && ch.folders == ["/w"] } else { ch.agent() == Agent.Codex }) && ch.busy && ch.session.is_empty() && ch.renew
+            assert ch.outbox.len() == 1 && ch.outbox[0].contains("The login is fixed.") && ch.outbox[0].contains("and the docs") && carry_words(ch.items[ch.carry_at() ?? 0]).starts_with("New session · 152K")
+            died.settle(0)
+            let back = died.chats[0]
+            assert back.cwd == ch.cwd && back.pick == ch.pick && back.session.is_empty() && !back.busy && back.queue.len() == 1
+            // Read again from its records, it is the same.
+            let again = Chat.new("b", "/w")
+            for l in s.logs[0] { again.apply_record(l) }
+            assert again.cwd == ch.cwd && again.pick == ch.pick && again.folders == ch.folders
+        }
+        // One whose last turn failed is asked nothing.
+        let s = held_server(20000)
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        s.record(0, s.chats[0].ask("more", [], []))
+        s.record(0, ends_as("signed out"))
+        s.chats[0].outbox.clear()
+        s.handle(0, "pick\tb\t/w\t\"codex:gpt-5\"")
+        assert !s.chats[0].busy && s.chats[0].agent() == Agent.Codex && s.chats[0].outbox.is_empty()
+    }
+}
+
 /// Runs the hand-over turn chat 0 was asked for, and the loop that cuts after it.
 priv fn hand_it(mut s: Server, words: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     assert s.chats[0].carry == Carry.Handing
@@ -372,6 +411,47 @@ test "a running turn is cut between two commands at its line, hands over and goe
         assert s.chats[0].carry == Carry.None
         s.record(0, ends_as())
         assert s.chats[0].unread && s.chats[0].items.count(|it| it.kind == Kind.Notice && it.text.starts_with("Stopped")) == 0
+    }
+}
+
+test "a turn that came to its own end as it was interrupted ended as any does: nothing goes on, and it hands over" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = held_server(100000)
+        s.record(0, s.chats[0].ask("build", [], []))
+        s.record(0, calls("a"))
+        s.record(0, says_at(155000))
+        s.record(0, calls("b"))
+        s.record(0, gives("b", 9))
+        s.record(0, gives("a", 9))
+        assert s.chats[0].carry == Carry.Cutting
+        s.record(0, says_at(155000, "All built."))
+        s.record(0, ends_as().replace("\"result\",", "\"result\",\"subtype\":\"success\","))
+        assert !s.chats[0].go && s.chats[0].items.any(|it| it.kind == Kind.Assistant && it.text == "All built.")
+        if s.chats[0].carry != Carry.Handing { assert s.chats[0].carry == Carry.None && !s.chats[0].busy && s.compact_after(0) }
+        s.chats[0].outbox.clear()
+        hand_it(mut s, "All built.")
+        assert !s.chats[0].busy && s.chats[0].items.count(|it| it.kind == Kind.Wake) == 0
+    }
+}
+
+test "a session whose agent says its context only as a turn ends is cut again once it took in its line's worth" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = held_server(140000)
+        s.record(0, s.chats[0].ask("build", [], []))
+        s.record(0, calls("a"))
+        s.record(0, gives("a", 120000))
+        s.record(0, ends_as("interrupted"))
+        s.carry_on(0, [])
+        assert s.chats[0].items.any(|it| it.kind == Kind.Carry && it.done) && s.chats[0].carry == Carry.None && s.chats[0].meter.base == 0
+        s.chats[0].outbox.clear()
+        for id in ["b", "c", "d", "e"] {
+            s.record(0, calls(id))
+            s.record(0, gives(id, 120000))
+            assert s.chats[0].carry == Carry.None
+        }
+        s.record(0, calls("f"))
+        s.record(0, gives("f", 120000))
+        assert s.chats[0].carry == Carry.Cutting
     }
 }
 
