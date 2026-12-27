@@ -7,8 +7,7 @@ does not, one spring family, anything in flight turns round from where it is, an
 honoured everywhere.
 
 Worktree read: /Users/letstri/Projects/Own/final.worktrees/toolkit-drag (Blood 0.0.24, `ui` 0.0.24).
-Docking is read from /Users/letstri/Projects/Own/final.worktrees/toolkit-dock (HEAD eadcb27 plus its
-uncommitted work). Build on toolkit-dock once it lands: section 9.
+Docking was read from the branch toolkit-dock at eadcb27, before it was done.
 
 Contents: 1 what Blood gives, measured · 2 what Blood cannot do · 3 tokens · 4 the library pieces ·
 5 every element · 6 what stays still · 7 design rules to reword · 8 guards and the frame budget ·
@@ -18,13 +17,13 @@ Contents: 1 what Blood gives, measured · 2 what Blood cannot do · 3 tokens · 
 
 ## 0. What is built, and where it differs
 
-Steps 0, 3 and 5 are built. Steps 1, 2 and 4 wait for toolkit-dock; step 6 is not wanted yet. Where
+Steps 0 to 5 are built; step 6 is not to be (REVIEW.md). Where
 building showed the plan wrong, the sections below are corrected; in short:
 
 - **No frame budget in `Root`.** The time from one frame to the next includes the wait for an event, so
-  `Root` cannot tell a slow frame from a quiet window. What moves layout (step 1) lands itself when its
-  own two reads, a frame apart while it is moving, are too far apart. No `turn_ns`, `Root.slow` or
-  `MOTION_BUDGET_NS`.
+  `Root` cannot tell a slow frame from a quiet window. No `turn_ns`, `Root.slow` or `MOTION_BUDGET_NS`,
+  and what moves layout does not land itself at a slow frame either: a closed form of the time only shows
+  fewer steps then, and is at its place at the same moment.
 - **`Root.frame` tells `ui` about Reduce Motion** from `FrameIn.still`, so every app gets it with no call
   of its own. A caret held lit without reducing motion is `FrameIn.lit`.
 - **Who opened a surface is known before the root has seen it**: `Root.opened_by_key(id)` is right on its
@@ -33,7 +32,21 @@ building showed the plan wrong, the sections below are corrected; in short:
 - **What waited behind a suspense boundary comes at once**, not on a fade: it is what was waited for, and
   the boundary does not draw it. The bars and the failure fade in.
 - **A tooltip's warmth is Blood's own `TooltipState` cooldown** (600 ms), not a clock of ours.
-- **`FINAL_MOTION=slow` is not there**: it slows `prim.Sprung`, which nothing uses before step 1.
+- **`FINAL_MOTION=slow` is not there**: a test reads any moment, and `FINAL_FRAMES=shots` shows each frame.
+- **A motion sets out with the first frame that draws it**, not from the clock of the one on screen: a window
+  that stood still a second ago would have had it over before it was drawn. So `Sprung.aim` takes no time and
+  `Sprung.frame`, after each frame, says when it began.
+- **The dock keeps how far each edge is from its place, not the boxes** (4.3): `Dock.layout`, `landing`,
+  `seams` and all that reads them answer with where things will be, as before, and only what is drawn asks
+  `Dock.shown` and `Dock.shade`. Two groups that share an edge share its lag, so nothing overlaps on the way.
+  No `SprungRect`, no `Dock.targets`.
+- **A double click on a divider is the pointer's** though no frame has seen its second press held when it is
+  heard; it says so itself.
+- **The dropped tab is at its place at once** and whole: only those that make room for it glide.
+- **The chat list's sections still fold at once** (5.2): nothing stands under the last of them to push, and a
+  list of a thousand rows folding on `ROOM` shows only its last rows doing it. What goes, goes at once.
+- **Rows and tabs are keyed by their chat**, not their place, or `ui` would take a reordered list for the
+  same rows with other words.
 - **Nothing fades out** (REVIEW.md, 1, 4, 7). A canvas leaves no ghost in `ui`, so a card that fades out
   loses its shadow and marks first and its words after: two stages, over what is live under it. Lists, menus,
   tooltips, banners, dialogs and toasts go at once.
@@ -150,19 +163,17 @@ the tests exact. `pkg/prim/package.blood` gains `Dep { name: "motion", source: .
 stands on it; `layers_tests`' row for prim forbids only final, flag and flow).
 
 ```blood
-pub struct Sprung { to: f32, x0: f32, v0: f32, since: i64, end: i64 }   // ns; at rest once now >= end
-pub fn Sprung.rest(x: f32) -> Sprung
-pub fn Sprung.aim(mut s, to: f32, now: i64, spring: motion.Spring)   // from its pose at now, with its speed
-pub fn Sprung.at(s, now: i64, spring: motion.Spring) -> f32          // exactly `to` once settled
-pub fn Sprung.moving(s, now: i64) -> bool
+pub struct Sprung { to, x0, v0, since, end, clock }                  // at rest `since` is 0
+pub fn Sprung.rest(x) -> Sprung
+pub fn Sprung.aim(mut s, to, spring)                                 // from what is on screen, with its speed
+pub fn Sprung.at(s, now, spring) -> f32                              // exactly `to` once settled
+pub fn Sprung.moving(s) -> bool
+pub fn Sprung.frame(mut s, now, next, spring) -> bool                // after a frame: whether to draw another
 pub fn Sprung.land(mut s)                                            // at its target, at once
-
-pub struct SprungRect { .. }                                         // the same, a rect: four springs
 pub struct Glide { until: i64 }                                      // mark(now, spring), on(now): siblings may glide for this long
 ```
 
-`aim` to the target it already has does nothing (so a redraw never restarts a motion). X, Y, W and H are
-four springs, never one on a distance.
+`aim` to the target it already has does nothing (so a redraw never restarts a motion).
 
 ### 4.2 `prim.Root` knows the motion preference
 
@@ -171,30 +182,25 @@ four springs, never one on a distance.
 while keeping fades (measured, F), so each component below gets its Reduce Motion form with no code of
 its own. `Root.opened_by_key(id)` says how a layer was opened, from its first frame until it is gone.
 
-### 4.3 `prim.Dock` animates its layout (`pkg/prim/dock.blood`, on toolkit-dock)
+### 4.3 `prim.Dock` animates its layout (`pkg/prim/flight.blood`)
 
-`Dock.layout(t, at) -> (Vec<Tile>, Vec<Seam>)` is the one place group rects come from, and
-`Dock.landing(ts) -> Option<Landing>` the one place the drop shade's rect comes from. Both become sprung:
+`Dock.layout(t, at)` is the one place a group's box comes from and `Dock.landing(t)` the one place the
+shade's does. Both keep answering with where things will be; how far short of it they still show is kept
+beside them, as an offset and a speed for each edge:
 
-- `Dock` keeps `rects: Vec<(u64, SprungRect)>` by group id, `shade: SprungRect`, `shade_on: bool`,
-  `changed: Vec<(u64, i64)>` (when a group's tabs last changed order or number), and `now: i64`,
-  `still: bool`, `spring: motion.Token` set by the after-frame hook from `Root`.
-- `layout` computes the target tiles as today, then for each group: known → `aim` its rect at the target;
-  new → start it as the strip of the rect it was split from on the side it came from (a split right
-  starts at the parent's right edge with zero width and full height; down, the bottom edge; a drop the
-  same from the zone's side), then `aim`; gone → forgotten (a closed group leaves at once and its
-  neighbours glide into its room: no ghost of a pane). It returns the tiles at `at(now)`, seams placed
-  between the presented tiles.
-- **A drag of a seam or a crossing, a key step on one and a window resize are not motion**: they set the
-  rects with `end()` (1:1, nothing after release, as Rex's dividers). Only `DockMsg`s that change
-  structure aim: a split, a close, a drop, Even (the double click), a move of a tab that empties a group.
-  `Dock.on` knows which; give it a private `glide: bool` it sets per message.
-- `still`, or two reads too far apart while moving → `land()` everything.
-- The hook returns `again = true` while any rect moves (through `FrameOut.again`), nothing once all rest.
-- `Dock.gliding(group) -> bool`: true for `motion.settling(SWIFT)` after that group's tabs changed
-  (opened, closed, reordered, dropped in). The kit gives the tabs their FLIP style only then (4.4).
+- `Dock.shown(t, at, now) -> Vec<Pane>`: each group's box at `now`, in whole points, and the room to lay its
+  content out in: its whole room from the start for one that is opening, its box for the rest.
+- `Dock.shade(t, now)`: where what is dragged would land, and the box to shade for it now.
+- `Dock.gliding(group, tab)`: whether that tab gives its place up or takes it back now, for its FLIP style.
+- `Dock.went(was, to, moved)`: a layout changed. `Dock.on` says it of what it does (a drop, a tab closed, a
+  double click on a divider); an app says it of a close button of its own. A new group opens out of the edge
+  it was split at, keeping to what it meets across the gap; a closed one is gone at once.
+- `Dock.pace` and `Dock.hop_pace` are its springs, `SWIFT` and `TICK`: the kit's tests hold them to its tokens.
+- **A divider dragged, a key step on one and a window resize are not motion**: nothing says `went` of them.
+- A key's change (no press was held in the last frame) and any under Reduce Motion is there at once.
+- The after-frame hook asks for a frame while anything is on its way and no longer.
 
-Content is laid out at the presented size on every frame, as a seam drag already does: the same path, so
+But for a group that opens, content is laid out at the presented size on every frame, as a seam drag already does: the same path, so
 nothing new to make fast, and `size_faults` stays true (each frame is drawn for the width it is laid out
 at). The transcript keeps its end through it by what a resize already uses (`land_end`).
 
@@ -223,19 +229,19 @@ or 0.5 pt, never from a picture. Every test also asserts rest: after `p.settle(6
 target and `wants_frame()` is false; and its Reduce Motion twin (`prefer(.Reduced)`): geometry at the
 target on the first frame.
 
-### 5.1 Docking: groups, seams, shade, ghost, tabs (on toolkit-dock)
+### 5.1 Docking: groups, seams, shade, ghost, tabs
 
 | Element | Now | Rex | Ours | Where, `ui` call | Cost | Test |
 |---|---|---|---|---|---|---|
-| **Group (pane) on a split** | new layout in one frame | old pane shrinks, new grows into the room, text reflows each frame | split by the pointer (a drop on a zone, a menu) → each group's rect from where it is to its target on `SWIFT`, shown on whole points and landed once within half a point; the new group's content is laid out at its target size and clipped by the room it has so far, so no line of it wraps on the way. By a key: at once. I: `aim` from the presented pose and velocity. RM: at once. | `prim.Dock.layout` over `SprungRect` (4.3); `kit/dock.blood` unchanged (it places what `layout` returns) | a rebuild and a reflow of the groups each frame for about 230 ms, the same work as dragging a seam; ended at once by a slow frame (section 8) | `dock_tests`: after a split of a 800-wide tile at t0, `layout(now = t0 + 64 ms)` gives the new group's w = `motion.sample(SWIFT, 0, 0, 400, 0.064).x`; widths of the two always sum to 800 less the seam; at t0 + 600 ms exactly the target and `moving` false |
+| **Group (pane) on a split** | new layout in one frame | old pane shrinks, new grows into the room, text reflows each frame | split by the pointer (a drop on a zone, a menu) → each group's rect from where it is to its target on `SWIFT`, shown on whole points and landed once within half a point; the new group's content is laid out at its target size and clipped by the room it has so far, so no line of it wraps on the way. By a key: at once. I: `aim` from the presented pose and velocity. RM: at once. | `prim.Dock.shown` (4.3), which `kit/dock.blood` places | a rebuild and a reflow of the groups each frame for about 230 ms, the same work as dragging a seam | `flight_tests`: after a split at t0, `shown(now = t0 + 64 ms)` gives the new group's w = `motion.sample(SWIFT, 0, 0, 400, 0.064).x`; widths of the two always sum to 800 less the seam; at t0 + 600 ms exactly the target and `moving` false |
 | **Group on a close** | one frame | the pane shrinks away, the neighbour grows | Close Group, a last tab moved out → the closed group is gone at once (its chat's content is not kept alive to shrink); the neighbours' rects go to their targets on `SWIFT`, uncovering the paper. I, RM as above. | same | same | `dock_tests`: the neighbour's w at 64 ms is the sample; no tile of the closed id is returned from the first frame |
 | **Even out (double click a seam or crossing)** | one frame | dividers move to even | rects to target on `SWIFT` | same | same | as the split's |
-| **Seam or crossing dragged; arrow keys on one; a window resize** | 1:1 | 1:1, nothing after release | **still**: `end()` the rects on these. Never a spring behind the pointer. | `Dock.on` sets `glide` only for structural messages | none | `dock_tests`: a drag of d at t gives the seam at +d in `layout(t)`; a key step too |
+| **Seam or crossing dragged; arrow keys on one; a window resize** | 1:1 | 1:1, nothing after release | **still**. Never a spring behind the pointer. | `went` is said of structural messages only | none | `dock_tests`: a drag of d at t gives the seam at +d in `layout(t)`; a key step too |
 | **Seam lighting after a rest** | at once after `SEAM_HOVER` | not known | **still**. Its place is already sprung by the dock; a `.Curve` on it would glide twice. | | | |
-| **Drop shade** (`drop_shade`) | appears and jumps between zones | a placeholder holds the gap; it is held until the pane arrives | first shown → at its target, fading in on `TICK`; the aim changes zone or group → its rect from where it is to the new zone on `TICK` (it is feedback under a moving hand). X: on a drop or a cancel gone at once, as is the ghost: the new group grows where it was. RM: jumps. | rect: `Dock.shade` (`SprungRect`), read by `Dock.landing`; look: `kit/tabs.blood` `drop_shade` with `comes(.Some(0.0), …)` | a rebuild a frame while it travels (the drag already rebuilds on every pointer move) | `dock_tests`: zone left → right of a 400 × 300 group, `landing(t0 + 64 ms).x` is the sample; `kit/dock_tests`: `probe.alpha` of the shade 0.60 ± 0.03 at 64 ms after it first shows; after the drop, its alpha falls and `probe.hit` at its middle is the group's body, never the shade |
+| **Drop shade** (`drop_shade`) | appears and jumps between zones | a placeholder holds the gap; it is held until the pane arrives | first shown → at its target, fading in on `TICK`; the aim changes zone or group → its rect from where it is to the new zone on `TICK` (it is feedback under a moving hand). X: on a drop or a cancel gone at once, as is the ghost: the new group grows where it was. RM: jumps. | rect: `Dock.shade`; look: `kit/tabs.blood` `drop_shade` with `comes(.Some(0.0), …)` | a rebuild a frame while it travels (the drag already rebuilds on every pointer move) | `dock_tests`: zone left → right of a 400 × 300 group, `landing(t0 + 64 ms).x` is the sample; `kit/dock_tests`: `probe.alpha` of the shade 0.60 ± 0.03 at 64 ms after it first shows; after the drop, its alpha falls and `probe.hit` at its middle is the group's body, never the shade |
 | **Drop bar** (between tabs) | appears and jumps | an insertion mark | the same as the shade along the strip | `drop_bar` | as above | x at 64 ms is the sample |
 | **Dragged tab's ghost** (`tab_ghost`) | appears at the pointer after `DRAG_AFTER` | a chip with icon and title, lifted | at the pointer at once and 1:1 with its grab offset, **never sprung**; X: gone at once | `kit/tabs.blood` `tab_ghost` | paint frames | its rect is the pointer's plus the offset on the frame of a move |
-| **Tabs in a strip** on open, close, reorder, a tab dropped in | one frame | reorder animates; a detached tab leaves a placeholder | a tab comes, goes or changes place → its neighbours' x from where they are to their targets by FLIP on `SWIFT`; the new tab fades in (`fade_enter`); a closed tab is gone at once. Only while `Dock.gliding(group)` (4.3): outside that window tabs carry no `.Curve`, because a key closed or opened one (⌘W again and again is at once) and because the strip scrolls by layout (`tab_strip`'s row is `full - x` wide) and a pan must not glide. I: FLIP retargets. RM: at once. | `kit/tabs.blood` `Tab` gains `glide: bool`; `tab` spreads `..glides(SWIFT)` when set; `kit/dock.blood` passes `r.dock.gliding(id)` | paint frames (measured 0.9 to 1.0 ms for 120 boxes) | `kit/dock_tests`: close the first of three tabs: the second's x at 64 ms lies strictly between its old and new x and is within 0.5 pt of the sample; a `Pan` of 40 pt moves every tab 40 pt in the same frame, at any time |
+| **Tabs in a strip** on open, close, reorder, a tab dropped in | one frame | reorder animates; a detached tab leaves a placeholder | a tab comes, goes or changes place → its neighbours' x from where they are to their targets by FLIP on `SWIFT`; the new tab fades in (`fade_enter`); a closed tab is gone at once. Only while `Dock.gliding(group, tab)` (4.3): outside that window tabs carry no `.Curve`, because a key closed or opened one (⌘W again and again is at once) and because the strip scrolls by layout (`tab_strip`'s row is `full - x` wide) and a pan must not glide. I: FLIP retargets. RM: at once. | `kit/tabs.blood` `Tab` gains `glide: bool`; `tab` spreads `..glides(SWIFT)` when set; `kit/dock.blood` passes `r.dock.gliding(id, key)` | paint frames (measured 0.9 to 1.0 ms for 120 boxes) | `kit/dock_tests`: close the first of three tabs: the second's x at 64 ms lies strictly between its old and new x and is within 0.5 pt of the sample; a `Pan` of 40 pt moves every tab 40 pt in the same frame, at any time |
 | **Tab picked, tab hover, close button** | at once | highlight travels (inferred) | **still**: picked a hundred times a day and by keys | | | |
 | **Dragged tab's own place** (`away`, 0.4) | at once | lift | **still** | | | |
 
@@ -243,9 +249,9 @@ target on the first frame.
 
 | Element | Now | Rex | Ours | Where, `ui` call | Cost | Test |
 |---|---|---|---|---|---|---|
-| **Sidebar shown or hidden** (`Msg.ToggleSidebar`, `a.sidebar_open`) | one frame | folds on a curve of its own, panes resize with it | by its button → its width 0 ↔ its width on `SWIFT`, on whole points, its content laid out at full width and clipped; the dock's `at` follows 1:1. By a key: at once. I: `aim`. RM: at once. | the app keeps `side: prim.Sprung` aimed in `update`; `view/window.blood` reads `side.at(now, …)`; outer box `clip_children: true`, inner `w: .Fixed` full | a rebuild and reflow of the main pane each frame for about 230 ms, as a window resize | `view/sidebar_tests`: after the toggle at t0 the sidebar's `rect_of`.w at 64 ms is the sample and the dock's x equals it; a second toggle at 80 ms goes back from that width with no jump (the value at 96 ms is below the value at 80 ms and above 0) |
+| **Sidebar shown or hidden** (`Msg.ToggleSidebar`, `a.sidebar_open`) | one frame | folds on a curve of its own, panes resize with it | by its button → its width 0 ↔ its width on `SWIFT`, on whole points, its content laid out at full width and clipped; the dock's `at` follows 1:1. By a key: at once. I: `aim`. RM: at once. | the app keeps `slide: prim.Sprung`, sent by `App.toggle_sidebar`; `App.main_box` reads it at the frame's time; outer box `clip_children: true`, inner `w: .Fixed` full | a rebuild and reflow of the main pane each frame for about 230 ms, as a window resize | `view/sidebar_tests`: after the toggle at t0 the sidebar's `rect_of`.w at 64 ms is the sample and the dock's x equals it; a second toggle at 80 ms goes back from that width with no jump (the value at 96 ms is below the value at 80 ms and above 0) |
 | **Chat rows changing place** (a chat ends, starts, is renamed into another group, comes from another machine) | one frame | rows animate insertion | the server's news changed the rows' order, the pointer is not over the list (a row never slides from under a click) → rows y from where they are to their targets by FLIP on `SWIFT`. **Not** when the person filters, searches, arranges, folds, scrolls or switches chat. A new row does not fade. RM: at once. | `prim.Glide { since }` with `mark(now)` and `on(now, spring) -> bool` (also what `Dock.gliding` is made of); `kit/row.blood` `Row` gains `glide: bool` → `..glides(SWIFT)`; the app marks it where `App.notice` sees the listed ids change with no input in that turn | paint frames | `view/sidebar_tests`: a chat ending moves a row: its y at 64 ms is between old and new; a wheel of 30 pt and a typed search letter each move rows to their final y in the same frame, even inside the window |
-| **Chats section fold**, **Archived fold** | one frame (archive's own row closes on `ROOM`) | sessions collapse and expand | a click on the head → the section's box height 0 ↔ rows × row height on `ROOM`, content clipped at its foot (the existing `drawer`); by the keyboard too (it is rare). RM: at once. | `view/sidebar.blood`, `drawer` + `v.spring_size()` on a fixed height | relayout frames (measured: no `draw`) | height at 64 ms within 0.5 pt of `motion.sample(ROOM, …)`; the rows under it are at its foot on every frame |
+| **Chats section fold**, **Archived fold** | one frame (archive's own row closes on `ROOM`) | sessions collapse and expand | **still** (section 0): nothing under the last section to push, and a long list would show only its end closing | | | |
 | **Row hover, row picked, keyboard highlight, typing in a list, switching chats** | at once | | **still** | | | `still_tests` as today |
 | **Foot banner** (limit, disk, worktrees) | comes and goes at once in a slot that never moves | notices | comes → `fades_in`; goes → at once; the slot stays still | `view/tidy.blood` `foot_banner`'s content box | paint | alpha 0.60 at 64 ms; the list over it has the same rect on every frame |
 | **Windowed list** (`virtual_list`) | builds what is in view | | **still**: scrolling is the person's hand | | | |
@@ -346,10 +352,8 @@ together is on one clock; a bitmap or a number changes in steps.
 - **`scroll_faults`**: a followed transcript keeps its end while its group's width moves, by the path a
   resize uses. Add to `view/still_tests`: "a group that grows keeps a followed transcript on its end on
   every frame".
-- **The budget** is the mover's own: `Dock` and the sidebar, while moving, read the time each frame; two
-  reads more than a few refreshes apart mean the frame between was slow, and they `land()`. So a long
-  transcript that cannot reflow at 60 Hz gets one frame of motion and then its place, never a string of
-  dropped frames. Test in `dock_tests` with the two times.
+- **The budget**: a structure in motion costs what dragging a divider does each frame, for about 230 ms. A
+  machine too slow for that shows fewer steps of it and is at rest at the same moment (section 0).
 - **`design_tests`** additions: no `motion.Spring {`, `motion.Token {`, `motion.SWIFT`, `.Curve(`,
   `fade_exit`, `fade_enter`, `animate:`, `enter_dy`, `v.spring(` or `.shared(` outside `kit/motion.blood`,
   `kit/viewer.blood`, `lib/markdown.blood`'s `fresh`, `kit/inline.blood`'s `flow_fading` and
@@ -359,37 +363,18 @@ together is on one clock; a bitmap or a number changes in steps.
 - **`model_tests`** (the gallery held to the interaction model) runs with motion on (`prefer(.Full)`; no
   app runs with `.Instant`, so once is enough), pressing and typing on the frame right after each open: every assertion must hold
   unchanged. That is the proof that nothing waits for motion.
-- **Looking at it move**: `FINAL_FRAMES=shots` and the inject lines as today. Add, with step 1, `FINAL_MOTION=slow`
-  (with `FINAL_DEBUG=1`): `prim.Sprung` reads time at a fifth of its rate, so a shot sequence shows each
-  step; the engine's own fades are not slowed (`Scene.set_motion_scale` does not reach them yet).
+- **Looking at it move**: `FINAL_FRAMES=shots` and the inject lines as today.
   Each step of section 10 ends with a frame log read: one `B` frame, then `P` frames under 1 ms for the
   paint-only motions; for structure, `turn` under 12 ms on a transcript of ordinary length.
 
-## 9. The other agents
+## 9. Beside it
 
-- **toolkit-dock** owns `pkg/prim/dock.blood`, `kit/dock.blood`, `view/groups.blood`,
-  `view/window.blood`, `view/gallery.blood`, `model_tests.blood`, `kit/base_tests.blood` and the docs, with
-  uncommitted work in all of them. Steps 1 and 2 are written against its `Dock`: wait for it to land, then
-  change `Dock.layout`, `Dock.landing`, `Dock.on` and the after-frame hook only, and `drop_shade`,
-  `drop_bar`, `tab_ghost`, `tab` in `kit/tabs.blood`. `kit/dock.blood` should need two lines
-  (`glide: r.dock.gliding(id)` and nothing else). Do not do steps 1 and 2 in toolkit-drag's
-  `groups.blood`: it is being deleted. Its example `pkg/examples/panes` gets the motion for free and is
-  the place to try it first.
-- **toolkit-fix2** (HEAD 82bc188) holds "Every group keeps its least width and height, however it is made
-  or sized" (a24c4e3). That rule is about **targets**: a presented rect in flight is under the least size
-  on purpose (a new group starts at zero). Keep `Dock.least` and `Dock.fits` on targets, and make sure no
-  check reads `layout`'s presented tiles as if they were the layout (the `window` report to the server,
-  `final window list`, and `~/.final/layouts` must read targets: add `Dock.targets(t, at)` for them).
-  Its other commits do not touch motion.
-- Steps 0, 3, 4 and 5 touch neither: `kit/motion.blood`, `pkg/prim/sprung.blood`, `kit/panel.blood`,
-  `kit/dialog.blood`, `kit/toast.blood`, `kit/check.blood`, `kit/tile.blood`, `kit/form.blood`,
-  `kit/suspense.blood`, `kit/row.blood`, `view/lists.blood`, `view/sidebar.blood`, `view/tidy.blood`. Step 0
-  and 3 can start now, in parallel with them. `view/window.blood` (the sidebar's width, step 4) is shared
-  with toolkit-dock: after it lands.
-- The phones: `swift ios/gen.swift` and `swift android/gen.swift` read `kit/motion.blood`; run both after
-  step 0 and make the generators skip or carry the new tokens. No phone view changes.
+- A group's least width and height (`Dock.least`, `Dock.fits`) are about **where it will be**: one that opens is
+  under them on the way, on purpose. The `window` report to the server, `final window list` and
+  `~/.final/layouts` read the layout, never what a frame shows.
+- The phones: `swift ios/gen.swift` and `swift android/gen.swift` read `kit/motion.blood`.
 - `headless/build.sh` copies neither `kit/` nor `prim`: the servers are untouched.
-- Analytics: no new action, so no new event.
+- No new action, so no new event.
 
 ## 10. The steps, each leaving the app whole
 
@@ -399,15 +384,15 @@ empty; the same with `FINAL_MOTION=still`.
 
 | Step | Work | What a person notices |
 |---|---|---|
-| **0. Foundation** | tokens and `comes`/`opens`/`glides` in `kit/motion.blood` (move `appear`, `land`, `drawer`, `LAND_DY` there); `prim.Sprung`, `SprungRect`, `Glide` with tests; `motion` dep in prim; `scene.prefer` from `still`; `FrameIn.turn_ns`, `Root.slow`; the `design_tests` and `base_tests` guards; the skill's rules reworded (section 7); the generators | nothing, and that is the test: every existing test and fault file as before; Reduce Motion as before |
-| **1. Groups move** | `Dock.layout` on `SprungRect`s in whole points, `Dock.targets`, a group's content at its target size, clipped; the end at a slow frame | A pane split off by a drop grows out of its side; closing one with its button lets the others flow into its room; a double click on a seam evens them out in motion. By keys all of it is at once. |
+| **0. Foundation** | tokens and `comes`/`opens`/`glides` in `kit/motion.blood` (move `appear`, `land`, `drawer`, `LAND_DY` there); `prim.Sprung`, `Glide` with tests; `motion` dep in prim; `scene.prefer` from `still`; the `design_tests` and `base_tests` guards; the skill's rules reworded (section 7); the generators | nothing, and that is the test: every existing test and fault file as before; Reduce Motion as before |
+| **1. Groups move** | `Dock.went`, `Dock.shown` in whole points, a group's content at its target size, clipped | A pane split off by a drop grows out of its side; closing one with its button lets the others flow into its room; a double click on a seam evens them out in motion. By keys all of it is at once. |
 | **2. Dragging says where** | `Dock.shade` on `TICK`, `Dock.gliding` and `glides(SWIFT)` on tabs | A dragged chat's shade slides from zone to zone instead of blinking and is gone on the drop as the pane grows; tabs slide apart for a tab and close up after one. |
 | **3. Surfaces come** | `panel`, `menu`, `select`, the app's `popover`, `dialog`, `toasts`, `tip_layer`, `suspense`, the foot banner | A list clicked open rises out of its chip, sharp in a tenth of a second, and is gone when closed; the same list from its key is there at once; a confirmation dims the window under it; toasts push each other up; the first tooltip fades, the next ones are just there. |
-| **4. The sidebar** | `side: prim.Sprung`, the section folds on `drawer`, `Row.glide` with `prim.Glide` | The sidebar's button slides it and the chat with it (its key is at once); folding Chats closes the section instead of cutting it; when a chat finishes, its row moves to its new place unless the pointer is on the list. |
+| **4. The sidebar** | `App.slide: prim.Sprung`, rows on `glides(SWIFT)` while `prim.Glide` is on | The sidebar's button slides it and the chat with it (its key is at once); when a chat finishes, its row moves to its new place unless the pointer is on the list. |
 | **5. Controls** | switch knob, segments' fill, progress width | Small things: a switch slides, the reasoning level's highlight travels, a progress bar grows. |
 | **6. Viewer** | not to be built (REVIEW.md) | the viewer opens and closes at once |
 
-Steps 1 and 2 need toolkit-dock landed. Steps 0, then 3 and 5 can go first if it has not; step 4 after it.
+Steps 0, 3 and 5 were built first; 1, 2 and 4 together once toolkit-dock had landed.
 
 ## 11. Choices that are the owner's (the default is taken unless told otherwise)
 
@@ -421,7 +406,7 @@ Steps 1 and 2 need toolkit-dock landed. Steps 0, then 3 and 5 can go first if it
    alive. Default: **yes** (Blood cannot shrink a leaving node, and a dying chat kept alive for a quarter
    second is state for nothing).
 5. **Chat rows glide when the server reorders them.** Default: **yes**, only then.
-6. **Panes reflow their text on each frame of a move**, ended by one slow frame. Default: **yes** (it is
+6. **Panes reflow their text on each frame of a move.** Default: **yes** (it is
    what a seam drag already does). The cheaper form, content laid out once at its final width and clipped,
    shows one re-wrap at the start.
 7. **No attention bounce, no sounds, no haptics.** Rex has all three. Default: **none**; a chat client

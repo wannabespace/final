@@ -68,10 +68,10 @@ Whether a key or the pointer opened a layer is `root.opened_by_key(id)`, right f
 a kit lets what the pointer opened come and shows what a key opened at once. `FrameIn.still`
 (Reduce Motion) is told to `ui`, which then puts every box at its place and keeps its fades.
 
-What moves by the app's own hand is a `prim.Sprung` (a number) or a `prim.SprungRect` (a box):
-`aim(to, now, spring)` turns it round from where it is with the speed it has, `at(now, spring)` is
-its value then, `moving(now)` says whether to draw again. They are closed forms of the time and know
-no `ui`, so a test reads them at any moment. `prim.Glide` says for how long siblings may glide after
+A number that moves by the app's own hand is a `prim.Sprung`: `aim(to, spring)` turns it round from
+where it is with the speed it has, `at(now, spring)` is its value in the frame drawn at `now`
+(`v.now_ns`), and `frame(scene.shown_ns, scene.now_ns, spring)` after each frame says whether to draw
+another. It is a closed form of the time and knows no `ui`, so a test reads it at any moment. `prim.Glide` says for how long siblings may glide after
 a change, where the same rows must not when they scroll.
 
 The parts stand alone too: `prim.Focus`, `prim.Selection`, `prim.Scrolls`, `prim.FieldPress`,
@@ -170,13 +170,20 @@ Its frame is `Root.frame`, as above, and nothing more. `a.tiles.text()` is the l
 | `root.seam_lines(tiles, at, me)` | the dividers that show now, to draw |
 | `dock.on(tiles, msg)` | in `update`: `Moved`, `Laid`, `Out` or `Nothing` |
 | `dock.layout(tiles, at)`, `dock.strip(group, widths, shown, room)` | the groups' boxes; how far a strip is scrolled |
+| `dock.shown(tiles, at, now)`, `dock.shade(tiles, now)`, `dock.gliding(group, tab)` | the same as a frame draws them: a group on its way (`Pane`, with the room to lay it out in), the shade on its way, and whether a tab glides |
+| `dock.went(was, to, moved)` | an app of its own close button says so, and the groups move there; `dock.on` says it of what it does |
+| `dock.pace`, `dock.hop_pace` | the springs: a group's and a tab's, and the shade's |
 | `dock.dragging()`, `dock.landing(tiles)` | what is under the pointer (`past`: beyond the window's edge; `out`: and may be let go there), and where it would land |
 | `dock.dropped(tiles, key, group, zone, at)`, `dock.fits(tiles)`, `dock.least(tiles)` | the same rules, for a command or a key |
 | `dock.busy()`, `dock.cancel()` | whether Escape is its own, and calling a drag off |
 
-`dock.blood`, `tiles.blood`, `strip.blood` and `pan.blood` name no `ui`: they are the model, for any
+Where things will be and what a frame shows are apart: `layout`, `landing` and every rule answer with
+the first, at once, so a press, a drop or a saved layout never waits. What the pointer changed moves
+there; what a key changed, a divider dragged and anything under Reduce Motion is there at once.
+
+`dock.blood`, `flight.blood`, `tiles.blood`, `strip.blood` and `pan.blood` name no `ui`: they are the model, for any
 platform. One other than `ui` gives `dock.read` a `DockFrame` (the boxes of its strips, tabs and
-bodies, the time, the seam under the pointer) after each frame, sends `dock.on` its pointer's steps
+bodies, the time and the clocks of this frame and the next, whether a press is held, the seam under the pointer) after each frame, sends `dock.on` its pointer's steps
 (`DragStep`, a click being a press for which `travelled` is false) and draws `dock.seam_boxes`;
 `dock_ui.blood` is that for `ui`.
 
