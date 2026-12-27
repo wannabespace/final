@@ -830,6 +830,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     // When the composer's chips began to wait (`App.ready`).
     let held: i64 = 0
     let checked_at = ""
+    // The folder those scans are of (`App.folder`).
+    let held_for = a.folder()
     let checked_busy = false
     // Worktrees are offered for a repository's top folder, where they mirror it whole.
     learn_folder(mut a)
@@ -1152,6 +1154,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             a.set_panel(Panel.Tidy, false)
             saved_hidden = a.tidy.hidden.clone()
             saved_tree = a.worktree
+            held_for = a.folder()
             checked = 0
             r.invalidate(Win.Main)
         }
@@ -1159,15 +1162,16 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         // A worktree whose chats are put away goes, and its branch once merged, when nothing in it
         // is uncommitted: one with changes stays, listed under the place chip.
         if !jobs.busy("prune") && a.pruning is .Some(path) {
-            let branch = if a.tree(path) is .Some(t) { t.branch.clone() } else { "" }
+            // Its own branch, the one made with it: another it was switched to is the person's.
+            let branch = if a.line_at(path).branch == tree_name(path) { tree_name(path) } else { "" }
             let _ = start_at(mut jobs, "prune", a.cwd, PRUNE_SCRIPT, [path_there(a.cwd), path_there(path), branch, if remote_of(a.cwd) is .Some(_) { "" } else { a.tidy.trash.clone() }], "", a.now)
             a.pruning = .None
         }
         if jobs.done("prune") is .Some(_) { checked = 0 }
-        // The folder to the branch its Line list asked for, then scanned again; a switch of a
-        // folder the window has left says nothing.
+        // The folder (or a begun chat's worktree) to the branch its Line list asked for, then
+        // scanned again; a switch in a folder the window has left says nothing.
         if !jobs.busy("switch") && !a.switching.is_empty() {
-            let dir = a.folder()
+            let dir = a.switch_at.clone()
             let args: Vec<str> = [path_there(dir), a.switching.clone()]
             if a.switch_base is .Some(base) { args.push(base.clone()) }
             let script = if a.switch_base is .Some(_) { NEW_BRANCH_SCRIPT } else { SWITCH_SCRIPT }
@@ -1175,7 +1179,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
         if jobs.done("switch") is .Some((out, of)) {
             checked = 0
-            if of == a.folder() { let _ = r.send(mut a, Win.Main, Msg.Switched { said: out }, update) }
+            if of == a.switch_at { let _ = r.send(mut a, Win.Main, Msg.Switched { said: out }, update) }
         }
         if sync_look(mut a, mut looking, mut heard) {
             r.invalidate(Win.Main)
@@ -1384,15 +1388,18 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
         // The worktrees' state, every few seconds (on another machine, through a connection of
         // its own, every ten, and not while it does not answer) and as a turn ends.
-        // A new chat placed in another project: the window holds that folder's branch and
-        // worktrees while it is in view, and its own again after.
-        let placed = a.placed_for()
-        if placed != a.placed {
-            let ready = a.ready
-            a.placed = placed
-            learn_folder(mut a)
+        // A chat of another project in view: the window holds that folder's branch and worktrees
+        // meanwhile, and its own again after. A new chat's place is asked now, since what it starts
+        // as depends on it; a started one's never holds the frame that opens it.
+        let _ = a.follow()
+        if a.folder() != held_for {
+            held_for = a.folder()
+            if !a.scanned && a.chats[a.current].blank() {
+                let ready = a.ready
+                learn_folder(mut a)
+                a.ready = ready
+            }
             a.start_place(Menu.pref(PREF_WORKTREE))
-            a.ready = ready
             checked = 0
         }
         let at = a.chats[a.current].cwd.clone()
@@ -1404,7 +1411,11 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             checked_at = at
             checked_busy = a.chats[a.current].busy
             let _ = start_at(mut jobs, "scan", held_at, SCAN_SCRIPT, [path_there(held_at)], held_at, now)
+        } else if a.scanned && !jobs.busy("ahead") && a.read_next() is .Some(next) {
+            // The other chats' folders, one at a time, so a chat's chips are whole as it opens.
+            let _ = start_at(mut jobs, "ahead", next, SCAN_SCRIPT, [path_there(next)], next, now)
         }
+        if jobs.done("ahead") is .Some((out, of)) { if a.take_other(of, out) { r.invalidate(Win.Main) } }
         // The composer's chips wait for the folder's scan, the server's replay and the models
         // (which a server just started asks the agents for), but not for
         // a slow scan (a large repository) or a server still starting.
@@ -1416,9 +1427,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 r.invalidate(Win.Main)
             }
         }
-        // A scan of the folder the window has left is of no use.
         if jobs.done("scan") is .Some((out, of)) {
-            if of == a.folder() && a.take_scan(out) { r.invalidate(Win.Main) }
+            if of == a.folder() { if a.take_scan(out) { r.invalidate(Win.Main) } } else { let _ = a.take_other(of, out) }
             // Chats whose folder is gone (a worktree removed) say so rather than fail as they send.
             let gone = gone_folders(a)
             if gone != a.tidy.gone {
@@ -1432,9 +1442,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if (busy_now < working && a.now - a.storage.asked > STORAGE_SOON) || a.now - a.storage.asked > STORAGE_EVERY { a.storage.due = true }
         working = busy_now
         was_active = a.active
-        if a.tidy.due && !jobs.busy("tidy") && !jobs.busy("clear") && a.placed.is_empty() {
+        if a.tidy.due && !jobs.busy("tidy") && !jobs.busy("clear") && a.knows(a.cwd) {
             a.tidy.due = false
-            if !a.repo.is_empty() && remote_of(a.cwd) is .None { let _ = jobs.sh("tidy", TIDY_SCRIPT, [a.cwd.clone()], a.cwd, now) }
+            if a.line_at(a.cwd).known && remote_of(a.cwd) is .None { let _ = jobs.sh("tidy", TIDY_SCRIPT, [a.cwd.clone()], a.cwd, now) }
         }
         if jobs.done("tidy") is .Some((out, of)) { if of == a.cwd && a.take_sweep(of, out) { r.invalidate(Win.Main) } }
         if !a.tidy.going.is_empty() && !jobs.busy("clear") {

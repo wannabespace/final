@@ -61,6 +61,8 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   with its name and status, and a chat is dragged to split, to take a place, to change places or out
   into a window of its own.
 - What is uncommitted where a chat works, as its lines added and removed beside the branch.
+- A started chat's branch switches from the composer, in its folder or its worktree, or to a new one;
+  git's refusal is said in its words, and it waits while a chat works there.
 - Other machines: folders on SSH hosts, Tailscale devices, OrbStack machines and Boat sandboxes,
   each with its own Final server, which Final puts there.
 - Failures said inline with what to do: sign in, retry, open Terminal.

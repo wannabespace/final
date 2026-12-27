@@ -3,11 +3,58 @@ namespace final
 /// A worktree of the repository: its folder, branch, uncommitted changes in short ("" when
 /// clean) and whether its branch is in the repository's current one.
 @derive(Eq, Show)
-pub struct Tree { path: str, branch: str, changes: str = "", merged: bool = false }
+pub struct Tree { path: str, branch: str, changes: str = "", merged: bool = false, loose: bool = false }
 
-/// Takes in what `SCAN_SCRIPT` printed for the folder: its branch and changes, its local branches
-/// and the worktrees beside it. True when anything moved.
+/// What a folder's scan said of its git: the repository it is the top of ("" for none), whether
+/// that has a commit, the branch it is on (a short commit when it is on none), what is uncommitted,
+/// its local branches and the worktrees beside it; and when it was read.
+@derive(Eq, Show)
+pub struct Git { at: str, repo: str = "", born: bool = false, branch: str = "", changes: str = "", branches: Vec<str> = [], trees: Vec<Tree> = [], seen: i64 = 0 }
+
+/// Takes in what `SCAN_SCRIPT` printed for the folder the window holds: its branch and changes, its
+/// local branches and the worktrees beside it. True when anything moved.
 pub fn App.take_scan(mut s: App, out: str) -> bool {
+    let was = s.git()
+    let now = read_scan(out, was)
+    let learned = now.repo != was.repo || now.born != was.born
+    let moved = learned || !s.scanned || now != was
+    s.hold_git(now)
+    s.scanned = true
+    // A new chat there is planned in a worktree once the scan says it can be (`start_place`).
+    if learned { s.plan_tree(s.current) }
+    moved
+}
+
+/// Takes in the same of a folder the window does not hold, read ahead or left meanwhile (`App.others`).
+/// True when anything moved.
+pub fn App.take_other(mut s: App, at: str, out: str) -> bool {
+    let i = s.others.find_index(|g| g.at == at)
+    let was = if i is .Some(k) { s.others[k].clone() } else { Git { at: at.clone() } }
+    let now = Git { seen: s.now, ..read_scan(out, was) }
+    let moved = i is .None || now != Git { seen: s.now, ..was }
+    s.keep_git(now)
+    moved
+}
+
+/// The git facts of the folder the window holds, as one value, and that value held.
+priv fn App.git(s: App) -> Git { Git { at: s.folder(), repo: s.repo.clone(), born: s.born, branch: s.branch.clone(), changes: s.changes.clone(), branches: s.branches.clone(), trees: s.trees.clone() } }
+
+priv fn App.hold_git(mut s: App, g: Git) {
+    s.repo = g.repo.clone()
+    s.born = g.born
+    s.branch = g.branch.clone()
+    s.changes = g.changes.clone()
+    s.branches = g.branches.clone()
+    s.trees = g.trees.clone()
+}
+
+/// Keeps `g` as what is known of its folder while the window holds another.
+priv fn App.keep_git(mut s: App, g: Git) {
+    if s.others.find_index(|o| o.at == g.at) is .Some(i) { s.others[i] = g.clone() } else { s.others.push(g.clone()) }
+}
+
+/// What `SCAN_SCRIPT` printed for folder `was.at`, over what was known of it.
+pub fn read_scan(out: str, was: Git) -> Git {
     let branch = ""
     let here = ""
     let heads: Vec<str> = []
@@ -15,8 +62,10 @@ pub fn App.take_scan(mut s: App, out: str) -> bool {
     let top = false
     let born = false
     // On another machine the worktrees' paths are its, and they are kept as its addresses.
-    let at = s.folder()
+    let at = was.at.clone()
     let there = path_there(at)
+    // Another machine that did not answer says nothing of the folder: what was known of it stays.
+    if out.trim().is_empty() && remote_of(at) is .Some(_) { return was.clone() }
     for l in out.lines() {
         let f = l.split("\t")
         if f[0] == "top" { top = true }
@@ -28,24 +77,14 @@ pub fn App.take_scan(mut s: App, out: str) -> bool {
             let path = if remote_of(at) is .Some(r) { r.at(f[1]) } else { f[1].clone() }
             trees.push(Tree { path, branch: f[2].clone(), merged: f[3] == "1", changes: changes_note(f[4], f[5], f[6]) })
         }
+        if f[0] == "loose" && f.len() > 5 && f[1] != there && belongs(f[1], there) {
+            let path = if remote_of(at) is .Some(r) { r.at(f[1]) } else { f[1].clone() }
+            trees.push(Tree { path, branch: f[2].clone(), changes: changes_note(f[3], f[4], f[5]), loose: true })
+        }
     }
-    // Here `learn_folder` asked git already; there only the scan does.
-    let learned = false
-    if remote_of(at) is .Some(_) {
-        let repo = if top { at.clone() } else { "" }
-        learned = repo != s.repo || born != s.born
-        s.repo = repo
-        s.born = born
-    }
-    let moved = learned || !s.scanned || branch != s.branch || here != s.changes || heads != s.branches || trees != s.trees
-    s.scanned = true
-    s.branch = branch
-    s.changes = here
-    s.branches = heads
-    s.trees = trees
-    // A new chat there is planned in a worktree once the scan says it can be (`start_place`).
-    if learned { s.plan_tree(s.current) }
-    moved
+    // Here `learn_folder` may have asked git already, and what it found stays.
+    let far = remote_of(at) is .Some(_)
+    Git { at: at.clone(), repo: if top { at } else if far { "" } else { was.repo.clone() }, born: born || (!far && was.born), branch, changes: here, branches: heads, trees }
 }
 
 /// What is uncommitted in short, from the three numbers `SCAN_SCRIPT` prints: the lines added
@@ -102,8 +141,9 @@ pub fn App.plan_tree(mut s: App, c: u64) {
 /// is named first (`App.take_tree`).
 pub fn App.place(mut s: App, path: str) {
     let c = s.current
+    if s.chats[c].rooted() { return }
     s.chats[c].unfail()
-    if !s.chats[c].unstarted() || s.chats[c].busy || path.starts_with("+") { return }
+    if path.starts_with("+") { return }
     s.chats[c].tree = ""
     s.chats[c].base = ""
     if path.is_empty() {
@@ -118,7 +158,7 @@ pub fn App.place(mut s: App, path: str) {
 /// folder's HEAD); false, and nothing set, while the name is refused.
 pub fn App.take_tree(mut s: App, base: str) -> bool {
     let c = s.current
-    if !s.born || !s.chats[c].unstarted() || s.chats[c].busy || !s.chats[c].bot.is_empty() { return false }
+    if !s.born || s.chats[c].rooted() || !s.chats[c].bot.is_empty() { return false }
     let name = s.tree_word()
     if !s.tree_trouble(name).is_empty() { return false }
     s.chats[c].unfail()
@@ -182,24 +222,71 @@ pub fn App.tree_note(s: App) -> str {
     if !trouble.is_empty() { return trouble }
     // With nothing typed the drawn name is taken, and the line says so, in one line.
     if s.tree_typed.trim().is_empty() { return "Left empty, it is named ${name}." }
-    if s.branching { return "This folder switches to a new branch ${name}." }
+    if s.branching { return "${if s.in_tree() { "This worktree" } else { "This folder" }} switches to a new branch ${name}." }
     "Folder ${folder_name(s.folder())}.worktrees/${name}, new branch ${name}."
 }
 
-/// The branches a new worktree can start from, under its name: the folder's own first ("" for
-/// its HEAD), then the other local branches, newest first.
+/// The branches a new worktree or a new branch can start from, under its name: the one where the
+/// chat works first ("" for its HEAD), then the other local branches, newest first.
 pub fn App.base_rows(s: App) -> Vec<str> {
     let out: Vec<str> = [""]
-    for b in s.branches { if b != s.branch { out.push(b.clone()) } }
+    let own = s.checkout().branch
+    for b in s.branches { if b != own { out.push(b.clone()) } }
     out
 }
 
-/// The Line chip's word for chat `c`, which may be a parked group's: the worktree it works in,
-/// else the one a new chat is to make, else the folder's branch ("" outside a repository).
+/// The Line chip's word for chat `c`, which may be a parked group's: the worktree a new chat is to
+/// make or is set to work in, else the branch the chat works on ("" outside a repository, or while
+/// nothing is known of its folder); a worktree nothing is known of is its name.
 pub fn App.line_label_of(s: App, c: Chat) -> str {
-    if c.cwd != s.folder() { return tree_name(c.cwd) }
     if s.planned_of(c) { return "New worktree: ${c.tree}" }
-    s.branch.clone()
+    let name = if c.cwd == s.git_home(c.cwd) { "" } else { tree_name(c.cwd) }
+    if !c.rooted() && !name.is_empty() { return name }
+    let on = s.line_at(c.cwd).branch
+    if on.is_empty() { name } else { on }
+}
+
+/// What the window knows of the line a folder is on: whether its repository can switch branches (it
+/// was read, and the folder is its top or a worktree of it), and the branch it is on.
+@derive(Eq, Show)
+pub struct LineAt { known: bool = false, branch: str = "" }
+
+/// The folder whose scan says what line `cwd` is on: the repository a worktree is of, else `cwd`
+/// itself (the window's own too, where that is a worktree).
+pub fn App.git_home(s: App, cwd: str) -> str { if cwd == s.folder() || cwd == s.cwd { cwd.clone() } else { start_of(cwd) } }
+
+/// The line folder `cwd` is on, from the folder the window holds or one read before (`App.others`).
+pub fn App.line_at(s: App, cwd: str) -> LineAt {
+    let home = s.git_home(cwd)
+    if home == s.folder() { return line_in(s.repo, s.branch, s.trees, home, cwd) }
+    for g in s.others { if g.at == home { return line_in(g.repo, g.branch, g.trees, home, cwd) } }
+    LineAt {}
+}
+
+priv fn line_in(repo: str, branch: str, trees: Vec<Tree>, home: str, cwd: str) -> LineAt {
+    if cwd == home { return LineAt { known: !repo.is_empty(), branch: branch.clone() } }
+    for t in trees { if t.path == cwd { return LineAt { known: !repo.is_empty(), branch: t.branch.clone() } } }
+    LineAt {}
+}
+
+/// The branch chat `i`'s worktree is on, "" for the folder itself: what git said of it last, else
+/// the worktree's name, which is its branch as Final made it.
+pub fn App.branch_of(s: App, i: u64) -> str {
+    let c = s.chats[i]
+    if c.branch().is_empty() { return "" }
+    let on = s.line_at(c.cwd).branch
+    if on.is_empty() { c.branch() } else { on }
+}
+
+/// Whether chat `c`'s Line chip opens the Line list: in a repository's top folder or a worktree of
+/// it, for a chat and not a bot (it lives in its folder); once the chat has begun, only while its
+/// folder is there and its machine answers, since all the list does then is run git in it.
+pub fn App.picks_line(s: App, c: Chat) -> bool {
+    if !c.bot.is_empty() { return false }
+    if !c.rooted() { return s.line_at(s.git_home(c.cwd)).known }
+    if s.tidy.gone.contains(c.cwd) || !s.line_at(c.cwd).known { return false }
+    let m = machine_of(c.cwd)
+    if m == machine_of(s.cwd) { s.far.is_empty() } else if s.tie(m) is .Some(t) { t.state() == TieState.Live } else { false }
 }
 
 
@@ -255,69 +342,137 @@ pub fn App.place_rows(s: App) -> Vec<PlaceRow> {
     if part.is_empty() { return all }
     let out = all.filter(|r| r.section != PLACE_NEW && contains_folded(r.name, part))
     if s.born && !s.branches.contains(part) && !s.trees.any(|t| tree_name(t.path) == part) {
-        let from = if s.branch.is_empty() { "From the last commit" } else { "From ${s.branch}" }
+        let on = s.checkout().branch
+        let from = if on.is_empty() { "From the last commit" } else { "From ${on}" }
         let trouble = s.tree_trouble(part)
-        out.push(PlaceRow { name: "New worktree “${part}”", about: if trouble.is_empty() { from.clone() } else { trouble.clone() }, path: "+${part}", live: trouble.is_empty(), section: PLACE_NEW })
+        if !s.chats[s.current].rooted() { out.push(PlaceRow { name: "New worktree “${part}”", about: if trouble.is_empty() { from.clone() } else { trouble.clone() }, path: "+${part}", live: trouble.is_empty(), section: PLACE_NEW }) }
         let said = s.branch_trouble(part)
         out.push(PlaceRow { name: "New branch “${part}”", about: if said.is_empty() { s.branch_about(from) } else { said.clone() }, path: "", live: said.is_empty() && s.branch_still(), section: PLACE_NEW, branch: part, new_branch: true })
     }
     out
 }
 
-/// Every row of the place list, before `place_find` narrows it.
+/// Every row of the place list, before `place_find` narrows it. A chat that has begun stays in its
+/// folder (its agent's session belongs to it), so it is offered that folder's branches alone.
 pub fn App.all_places(s: App) -> Vec<PlaceRow> {
     let c = s.chats[s.current]
+    let begun = c.rooted()
+    let work = s.checkout()
     let here = c.cwd == s.folder()
     let new = s.planned()
     let from = if !c.base.is_empty() { c.base.clone() } else { s.branch.clone() }
     let still = s.branch_still()
-    let all: Vec<PlaceRow> = [PlaceRow { name: if new { "New worktree: ${c.tree}" } else { "New worktree…" }, about: if !s.born { "Needs a first commit" } else if from.is_empty() { "From the last commit" } else { "From ${from}" }, path: "+", picked: new, live: s.born, section: PLACE_NEW }]
-    all.push(PlaceRow { name: "New branch…", about: if !s.born { "Needs a first commit" } else { s.branch_about(if s.branch.is_empty() { "From the last commit" } else { "From ${s.branch}" }) }, path: "", live: s.born && still, section: PLACE_NEW, new_branch: true })
-    all.push(PlaceRow { name: if s.branch.is_empty() { "This folder" } else { s.branch.clone() }, about: "", changes: s.changes.clone(), path: "", picked: here && !new })
-    for t in s.trees { all.push(PlaceRow { name: tree_name(t.path), about: tree_note(t), changes: t.changes.clone(), path: t.path.clone(), picked: c.cwd == t.path, section: PLACE_TREES }) }
-    // The other branches the folder can switch to, newest first: not one a worktree has out
-    // (git keeps it there), and none while a chat works in the folder or a switch runs.
+    let all: Vec<PlaceRow> = []
+    if !begun { all.push(PlaceRow { name: if new { "New worktree: ${c.tree}" } else { "New worktree…" }, about: if !s.born { "Needs a first commit" } else if from.is_empty() { "From the last commit" } else { "From ${from}" }, path: "+", picked: new, live: s.born, section: PLACE_NEW }) }
+    all.push(PlaceRow { name: "New branch…", about: if !s.born { "Needs a first commit" } else { s.branch_about(if work.branch.is_empty() { "From the last commit" } else { "From ${work.branch}" }) }, path: "", live: s.born && still, section: PLACE_NEW, new_branch: true })
+    all.push(PlaceRow { name: if work.branch.is_empty() { "This folder" } else { work.branch.clone() }, about: "", changes: work.changes.clone(), path: "", picked: begun || (here && !new) })
+    if !begun { for t in s.trees { if !t.loose { all.push(PlaceRow { name: tree_name(t.path), about: tree_note(t), changes: t.changes.clone(), path: t.path.clone(), picked: c.cwd == t.path, section: PLACE_TREES }) } } }
+    // The other branches it can switch to, newest first: not one the folder or a worktree has out
+    // (git keeps it there), and none while a chat works where it would switch or a switch runs.
     for b in s.branches {
         if b != s.branch && !s.trees.any(|t| t.branch == b) { all.push(PlaceRow { name: b.clone(), about: if b == s.switching { "Switching…" } else { "" }, path: "", live: still, branch: b.clone(), section: PLACE_BRANCHES }) }
     }
     all
 }
 
-/// Whether the folder's branch may change now: no chat works in the folder itself and no
-/// switch runs.
+/// Where the chat in view works, as git sees it: the folder a switch of branch runs in, the branch
+/// it is on and what is uncommitted there. A chat that has begun is in its own folder, which may be
+/// a worktree; a new one, whatever it is set to, switches the folder.
+@derive(Eq, Show)
+pub struct Checkout { at: str, branch: str = "", changes: str = "" }
+
+pub fn App.checkout(s: App) -> Checkout {
+    let c = s.chats[s.current]
+    if s.in_tree() { return if s.tree(c.cwd) is .Some(t) { Checkout { at: t.path.clone(), branch: t.branch.clone(), changes: t.changes.clone() } } else { Checkout { at: c.cwd.clone() } } }
+    Checkout { at: s.folder(), branch: s.branch.clone(), changes: s.changes.clone() }
+}
+
+/// Whether the chat in view has begun in a worktree, so its branch is that worktree's.
+pub fn App.in_tree(s: App) -> bool { s.chats[s.current].rooted() && s.chats[s.current].cwd != s.folder() }
+
+/// Whether the branch where the chat works may change now: no chat works there and no switch runs.
 pub fn App.branch_still(s: App) -> bool { !s.folder_busy() && s.switching.is_empty() }
 
 /// What a new branch's row says beside its name: where it starts (`from`), or why it waits.
 pub fn App.branch_about(s: App, from: str) -> str {
-    if s.folder_busy() { "A chat is working in this folder." } else if !s.switching.is_empty() { "Switching…" } else { from.clone() }
+    if s.folder_busy() { s.busy_note() } else if !s.switching.is_empty() { "Switching…" } else { from.clone() }
 }
 
-/// Whether a chat works in the folder itself (not in a worktree of it): its branch stays.
+/// Whether a chat works where a switch would change the files under it (the folder, or the
+/// worktree of a chat begun in one; not a worktree of the folder): its branch stays.
 pub fn App.folder_busy(s: App) -> bool {
-    let at = s.folder()
-    s.chats.any(|c| c.busy && c.cwd == at)
+    let at = s.checkout().at
+    s.chats.any(|c| c.busy && in_folder(c.cwd, at))
 }
 
-/// The folder whose branch, worktrees and changes the window holds: the new chat in view's, when
-/// it was placed in another project, else the window's own.
+/// Why the branches are held, in one line: the chat in view works, or another in the same folder does.
+pub fn App.busy_note(s: App) -> str {
+    let c = s.chats[s.current]
+    if c.busy && c.rooted() { "This chat is working here." } else { "A chat is working here." }
+}
+
+/// The folder whose branch, worktrees and changes the window holds: the chat in view's project,
+/// when it is another than the window's, else the window's own.
 pub fn App.folder(s: App) -> str { if s.placed.is_empty() { s.cwd.clone() } else { s.placed.clone() } }
 
-/// The folder the window should hold (`App.folder`) for the chat in view: a new chat's (not a
-/// bot's) project when it is not the window's, else "" for the window's own.
+/// The folder the window should hold (`App.folder`) for the chat in view: its project (not a
+/// bot's) when that is not the window's, else "" for the window's own.
 pub fn App.placed_for(s: App) -> str {
     let c = s.chats[s.current]
-    if !c.blank() || !c.bot.is_empty() || c.cwd.is_empty() { return "" }
+    if !c.bot.is_empty() || c.cwd.is_empty() || c.cwd == s.cwd { return "" }
     let at = start_of(c.cwd)
-    if at == start_of(s.cwd) { "" } else { at }
+    if at == s.cwd || (!c.rooted() && at == start_of(s.cwd)) { "" } else { at }
 }
 
-/// Asks for the folder to switch to branch `name` (`SWITCH_SCRIPT`, run off the frame loop), the
-/// new chat set to work in the folder; false, and nothing asked, while a chat works there or a
-/// switch runs.
+/// Has the window hold the folder of the chat in view (`App.placed_for`), what is known of the one
+/// it leaves kept (`App.others`) and what was known of this one back at once; one never read is
+/// blank until its scan (`scanned` false). Whether the folder changed.
+pub fn App.follow(mut s: App) -> bool {
+    let at = s.placed_for()
+    if at == s.placed { return false }
+    if s.scanned { s.keep_git(Git { seen: s.now, ..s.git() }) }
+    s.placed = at
+    let here = s.folder()
+    let i = s.others.find_index(|g| g.at == here)
+    s.scanned = i is .Some(_)
+    s.hold_git(if i is .Some(k) { s.others[k].clone() } else { Git { at: here } })
+    true
+}
+
+/// Whether anything is known of folder `at`'s git: the one held, or one read before.
+pub fn App.knows(s: App, at: str) -> bool { at == s.folder() || s.others.any(|g| g.at == at) }
+
+/// The next folder to read ahead, so a chat's chips are whole as it opens: another group's shown
+/// chat's, read again every `AHEAD_AGAIN`, then each folder of this Mac the list's chats started in,
+/// once, at most `AHEAD_MOST` of them.
+pub fn App.read_next(s: App) -> Option<str> {
+    for g in s.tiles.groups { for id in g.tabs {
+        let i = s.chat_ix(id) ?? continue
+        let at = s.git_home(s.chats[i].cwd)
+        if at == s.folder() || !s.chats[i].bot.is_empty() || !s.live_row(i) || at.is_empty() { continue }
+        if !s.others.any(|o| o.at == at && s.now - o.seen < AHEAD_AGAIN) { return .Some(at) }
+    } }
+    if s.others.len() >= AHEAD_MOST { return .None }
+    for i in 0..s.chats.len() {
+        let at = s.git_home(s.chats[i].cwd)
+        if at.is_empty() || remote_of(at) is .Some(_) || !s.kept(i) || !s.chats[i].bot.is_empty() || s.knows(at) { continue }
+        return .Some(at)
+    }
+    .None
+}
+
+/// The most folders read ahead, and how long what is known of another group's folder holds.
+pub const AHEAD_MOST: u64 = 16
+pub const AHEAD_AGAIN: i64 = 10000000000
+
+/// Asks for the folder the chat works in to switch to branch `name` (`SWITCH_SCRIPT`, run off the
+/// frame loop), a new chat set to work in the folder; false, and nothing asked, while a chat works
+/// there or a switch runs, or for the branch a begun chat is on.
 pub fn App.take_branch(mut s: App, name: str) -> bool {
-    let c = s.current
-    if s.folder_busy() || !s.switching.is_empty() || !s.chats[c].unstarted() || !s.chats[c].bot.is_empty() || !s.branches.contains(name) { return false }
+    let c = s.chats[s.current]
+    if !s.branch_still() || !s.picks_line(c) || !s.branches.contains(name) || (c.rooted() && name == s.checkout().branch) { return false }
     s.place("")
+    s.switch_at = s.checkout().at
     s.switching = name.clone()
     s.switch_tried = name.clone()
     s.switch_said = ""
@@ -329,9 +484,9 @@ pub fn App.take_branch(mut s: App, name: str) -> bool {
 /// (`git switch -c`, `NEW_BRANCH_SCRIPT`); false, and nothing asked, while the name is refused,
 /// a chat works in the folder or a switch runs.
 pub fn App.take_new_branch(mut s: App, name: str, base: str) -> bool {
-    let c = s.current
-    if !s.born || !s.branch_still() || !s.chats[c].unstarted() || !s.chats[c].bot.is_empty() || name.is_empty() || !s.branch_trouble(name).is_empty() { return false }
+    if !s.born || !s.branch_still() || !s.picks_line(s.chats[s.current]) || name.is_empty() || !s.branch_trouble(name).is_empty() { return false }
     s.place("")
+    s.switch_at = s.checkout().at
     s.switching = name.clone()
     s.switch_base = .Some(base.clone())
     s.switch_tried = name.clone()
@@ -341,17 +496,21 @@ pub fn App.take_new_branch(mut s: App, name: str, base: str) -> bool {
     true
 }
 
-/// What the switch printed: whether it switched; refused, git's words are kept for the list.
+/// What the switch printed: whether it switched the folder of the chat in view; refused, git's
+/// words are kept for the list. One asked in another chat's folder, left since, says nothing here.
 pub fn App.switched(mut s: App, out: str) -> bool {
+    let at = s.switch_at.clone()
     s.switching = ""
+    s.switch_at = ""
     s.switch_base = .None
+    if at != s.checkout().at { return false }
     if out.lines().any(|l| l == "final-switched") {
         s.switch_said = ""
         return true
     }
     // Git's lines as one sentence to read, without its last word that it stopped.
     s.switch_said = std.text.join([l.trim() for l in out.lines() if !l.trim().is_empty() && l.trim() != "Aborting"], " ")
-    if s.switch_said.is_empty() { s.switch_said = "Git did not say why." }
+    if s.switch_said.is_empty() { s.switch_said = if remote_of(at) is .Some(r) { "${r.name()} did not answer." } else { "Git did not say why." } }
     false
 }
 

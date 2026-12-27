@@ -246,12 +246,12 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | event | when | properties |
 |---|---|---|
 | `places_toggle` | The Line list (branch or worktree) opens or closes. | open: bool |
-| `place_pick` | A folder or worktree is picked for a chat. | worktree: bool |
+| `place_pick` | A folder or worktree is picked for a new chat. | worktree: bool |
 | `worktree_name_open` | The New worktree level opens or closes. | open: bool |
 | `worktree_name_shuffle` | Another worktree name is drawn. | — |
 | `worktree_plan` | A new worktree is planned. | from_branch: bool |
 | `worktree_create` | A planned worktree is made, or failed. | outcome: enum, place: enum |
-| `branch_switch` | A branch is switched to. | — |
+| `branch_switch` | A branch is switched to, from a new chat or a started one. | — |
 | `branch_name_open` | The New branch level opens or closes. | open: bool |
 | `branch_create` | A new branch is asked of the folder, from the Line list or its level. | from_branch: bool |
 | `worktrees_review_toggle` | The merged worktrees' review opens or closes. | open: bool, count: u64 |

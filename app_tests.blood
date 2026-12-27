@@ -2176,9 +2176,135 @@ test "the Line list offers the folder's other branches, not those a worktree has
     assert a.all_places()[4].live && a.all_places()[1].live
     a.chats.push(Chat { id: "f", cwd: "/r/proj", busy: true })
     assert !a.all_places()[4].live && !a.all_places()[5].live && !a.all_places()[1].live && a.all_places()[0].live
-    assert a.all_places()[1].about == "A chat is working in this folder."
+    assert a.all_places()[1].about == "A chat is working here."
     assert menu_msg(a, 4) is .None && !a.take_branch("develop") && !a.take_new_branch("spike", "")
     ()
+}
+
+/// A window on /r/proj, on main with develop beside it, showing chat "a" that has begun in `cwd`.
+priv fn begun_in(cwd: str) -> App {
+    let a = App.new("/r/proj", "s")
+    let c = Chat.new("a", cwd)
+    c.items.push(Item { kind: .User, text: "go" })
+    c.items.push(Item { kind: .Assistant, text: "Done." })
+    a.chats = [c]
+    a.current = 0
+    assert a.take_scan("top\nborn\nbranch\tmain\nhere\t1\t2\t0\nhead\tmain\nhead\tdevelop\nhead\tfix-login\nhead\tspare\ntree\t/r/proj\tmain\t0\t1\t2\t0\ntree\t/r/proj.worktrees/fix-login\tfix-login\t0\t1\t5\t1\nloose\t/r/proj.worktrees/bisect\tab12cd3\t0\t0\t0\n")
+    a
+}
+
+test "a begun chat's Line list holds its own folder's branches alone, and switches that folder" {
+    let a = begun_in("/r/proj")
+    let rows = a.all_places()
+    assert [r.name.clone() for r in rows] == ["New branch…", "main", "develop", "spare"]
+    assert rows[0].about == "From main" && rows[1].picked && rows[1].changes == "+2" && rows.all(|r| r.live)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, Msg.TogglePlaces, mut cmds)
+    assert a.placing() && a.menu_ix == 1
+    // The branch it is on: nothing is asked of git, and the chat stays where it is.
+    assert menu_msg(a, 1) == .Some(Msg.Place { path: "" }) && !a.take_branch("main")
+    update(mut a, Msg.Place { path: "" }, mut cmds)
+    assert !a.placing() && a.switching.is_empty() && a.chats[0].cwd == "/r/proj" && a.chats[0].items.len() == 2
+    // Another: the folder is asked to switch.
+    update(mut a, Msg.TogglePlaces, mut cmds)
+    update(mut a, Msg.Branch { name: "develop" }, mut cmds)
+    assert a.switching == "develop" && a.switch_at == "/r/proj" && a.placing()
+    // Refused, its words are the list's; switched, it closes.
+    update(mut a, Msg.Switched { said: "error: Your local changes would be overwritten\nAborting\n" }, mut cmds)
+    assert a.placing() && a.switch_said == "error: Your local changes would be overwritten"
+    update(mut a, Msg.Branch { name: "develop" }, mut cmds)
+    update(mut a, Msg.Switched { said: "final-switched\n" }, mut cmds)
+    assert !a.placing() && a.switch_said.is_empty() && a.chats[0].cwd == "/r/proj"
+    // Typed over, a name nothing has makes a branch, never a worktree.
+    a.place_find = "spike"
+    assert [r.name.clone() for r in a.place_rows()] == ["New branch “spike”"]
+    a.place_find = ""
+    assert a.take_new_branch("spike", "develop") && a.switch_at == "/r/proj" && a.switch_base == .Some("develop")
+}
+
+test "a chat begun in a worktree switches the worktree, and what the project has out is not offered" {
+    let a = begun_in("/r/proj.worktrees/fix-login")
+    let rows = a.all_places()
+    assert [r.name.clone() for r in rows] == ["New branch…", "fix-login", "develop", "spare"] && rows[0].about == "From fix-login" && rows[1].changes == "+5 −1"
+    assert a.base_rows() == ["", "main", "develop", "spare"] && a.line_label_of(a.chats[0]) == "fix-login"
+    a.branching = true
+    a.tree_typed = "spike"
+    assert a.tree_note() == "This worktree switches to a new branch spike."
+    // A chat at work in the project's own folder holds nothing here; one in the worktree does.
+    a.chats.push(Chat { id: "f", cwd: "/r/proj", busy: true })
+    assert a.branch_still() && a.take_branch("develop") && a.switch_at == "/r/proj.worktrees/fix-login"
+    // Left for another chat meanwhile, what git says is not that one's to hear.
+    a.current = 1
+    assert !a.switched("fatal: no\n") && a.switch_said.is_empty() && a.switching.is_empty()
+    a.current = 0
+    a.chats.push(Chat { id: "w", cwd: "/r/proj.worktrees/fix-login", busy: true })
+    assert !a.branch_still() && a.busy_note() == "A chat is working here." && !a.take_branch("develop") && !a.take_new_branch("x", "")
+    // On another branch, the chip and the chat's row say that one; the chat stays in its worktree.
+    assert a.take_scan("top\nborn\nbranch\tmain\nhead\tmain\nhead\tdevelop\ntree\t/r/proj.worktrees/fix-login\tdevelop\t0\t0\t0\t0\n")
+    assert a.line_label_of(a.chats[0]) == "develop" && a.branch_of(0) == "develop" && a.branch_of(1).is_empty()
+}
+
+test "a begun chat's branch cannot change while it works, where nothing is known, and once its folder is gone" {
+    let a = begun_in("/r/proj")
+    assert a.picks_line(a.chats[0])
+    a.chats[0].busy = true
+    assert a.busy_note() == "This chat is working here." && !a.take_branch("develop")
+    assert [r.live for r in a.all_places()] == [false, true, false, false] && a.all_places()[0].about == a.busy_note()
+    a.chats[0].busy = false
+    // A folder under it is the same files.
+    a.chats.push(Chat { id: "sub", cwd: "/r/proj/web", busy: true })
+    assert a.folder_busy()
+    a.chats.truncate(1)
+    // On no branch, the short commit is the line, and every branch can be gone to.
+    let loose = begun_in("/r/proj.worktrees/bisect")
+    assert loose.line_label_of(loose.chats[0]) == "ab12cd3" && loose.picks_line(loose.chats[0]) && loose.all_places().len() == 4
+    // A new chat's list leaves that worktree out, as before.
+    let fresh = begun_in("/r/proj")
+    fresh.new_chat()
+    assert [r.name.clone() for r in fresh.all_places() if r.section == PLACE_TREES] == ["fix-login"]
+    a.tidy.gone = ["/r/proj"]
+    assert !a.picks_line(a.chats[0])
+    // A worktree no scan knows is its name, a label; so is a folder that is no repository's top.
+    let lost = begun_in("/r/proj.worktrees/old")
+    assert lost.line_label_of(lost.chats[0]) == "old" && !lost.picks_line(lost.chats[0])
+    let plain = App.new("/n", "s")
+    plain.chats[0].items.push(Item { kind: .User, text: "go" })
+    let _ = plain.take_scan("branch\t\n")
+    assert !plain.picks_line(plain.chats[0]) && plain.line_label_of(plain.chats[0]).is_empty()
+    // A bot lives in its folder.
+    a.tidy.gone = []
+    a.chats[0].bot = "Pip"
+    assert !a.picks_line(a.chats[0])
+    // A chat whose worktree could not be made has not begun: its list places it again.
+    let failed = begun_in("/r/proj")
+    failed.chats[0].items = [Item { kind: .Error, text: "Could not make a worktree for this chat." }]
+    assert !failed.chats[0].rooted() && failed.picks_line(failed.chats[0]) && failed.all_places()[0].name == "New worktree…"
+    failed.tree_typed = "calm-juno"
+    assert failed.take_tree("") && failed.chats[0].items.is_empty()
+}
+
+test "the folders chats work in are read ahead, once each, another group's shown chat's again" {
+    let a = begun_in("/r/proj")
+    a.now = AHEAD_AGAIN * 10
+    for (id, cwd) in [("b", "/r/api"), ("c", "/r/api.worktrees/x"), ("d", "/r/web"), ("e", "ssh://mini/srv")] {
+        let c = Chat.new(id, cwd)
+        c.items.push(Item { kind: .User, text: "go" })
+        a.chats.push(c)
+    }
+    assert a.read_next() == .Some("/r/api") && a.line_label_of(a.chats[1]).is_empty()
+    assert a.take_other("/r/api", "top\nborn\nbranch\tdev\ntree\t/r/api.worktrees/x\ty\t0\t0\t0\t0\n")
+    assert a.line_label_of(a.chats[1]) == "dev" && a.line_label_of(a.chats[2]) == "y" && a.branch_of(2) == "y"
+    assert a.read_next() == .Some("/r/web")
+    let _ = a.take_other("/r/web", "")
+    assert a.read_next() is .None
+    // The same again moves nothing.
+    assert !a.take_other("/r/web", "")
+    a.tiles = prim.Tiles {}
+    a.tiles.show("a", false)
+    assert a.tiles.split(a.tiles.focus, prim.Zone.Right, "b") is .Some(_)
+    assert a.read_next() is .None
+    a.now += AHEAD_AGAIN
+    assert a.read_next() == .Some("/r/api")
 }
 
 test "a switch asked runs once, and git's refusal is kept in its words, one line" {
