@@ -57,6 +57,9 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   quoting the transcript, the model list with reasoning levels. No microphone: dictation, which
   understood only English, was taken out of the Mac and the phone, so Final asks for neither the
   microphone nor speech recognition.
+- Several chats side by side or one over another: each group shows one chat under one title strip
+  with its name and status, and a chat is dragged to split, to take a place, to change places or out
+  into a window of its own.
 - What is uncommitted where a chat works, as its lines added and removed beside the branch.
 - Other machines: folders on SSH hosts, Tailscale devices, OrbStack machines and Boat sandboxes,
   each with its own Final server, which Final puts there.
@@ -65,7 +68,7 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   a one-time first launch, and the Flag F mark as the app icon.
 - Focus as a browser's: the ring only where the keyboard brought focus, an edit that ends whatever
   takes the keyboard away, and a window behind another app that greys its selection and takes no keys.
-  Arrows inside lists and tabs, Home and End to their ends, no list off the window, buttons shown
+  Arrows inside lists, Home and End to their ends, no list off the window, buttons shown
   only under the pointer shown for the keyboard too, Shift-click to extend a selection, the I-beam
   and the hand where a browser shows them, and a finished reply read out to VoiceOver.
 - Final.app for Apple silicon, built by `release/build.sh` into a zip and a DMG.
