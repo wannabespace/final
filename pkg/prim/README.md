@@ -5,7 +5,7 @@ leaves to the app. Focus and its ring (ringed only when the keyboard brought it,
 text), focus given back when a press leaves it on a button or a layer closes, layers that close
 on Escape and on a press outside, text selection, the caret's blink, the pointer's shape,
 scroll views read back and scrolled by Page Down, Page Up, Home, End and Space, the keyboard put on
-a new screen, roving arrows, tooltips' timing, placement of panels against their
+a new screen, roving arrows, a list's one highlight moved by the pointer too, tooltips' timing, placement of panels against their
 controls. Every ink, font and radius is a parameter: looks are a kit's.
 
 It is on by default through one value and three calls (a fourth where a panel opens over a dialog).

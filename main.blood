@@ -108,6 +108,8 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
     // What focus did this frame, told to `update`, and whether the window just went behind.
     let told: Option<prim.Turn> = .None
     let left = false
+    // Whether a press is still held whose release never came.
+    let lost = false
     if move r.take_slot(ix) is .Some(lw) {
         let id = transcript_id(a.tiles.focus, a.chats[a.current].id)
         // Each group's transcript as the focused one's: the others' views are swapped in to be read
@@ -140,9 +142,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         }
         // A highlight Up or Down moved scrolls its list to it.
         if a.reveal {
-            let (list, ix) = if a.picking() { (list_id(a, "models").child("rows").child("list"), first_take(a.model_rows(), a.model_ix)) } else if a.agents_open() { (list_id(a, "agents").child("rows").child("list"), agents_lit_line(a)) } else if a.tidy_open() { (tidy_panel_id().child("rows").child("list"), a.menu_ix) } else if a.settings_open() { (settings_panel_id().child("rows").child("list"), a.menu_ix) } else if a.placing() { (list_id(a, "places").child("rows").child("list"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id(a, "commands").child("rows").child("list"), a.mention_ix) } else { (projects_id(a).child("rows").child("list"), a.menu_ix) }
-            // A tile is on a line of its own list: shown by its own box.
-            a.reveal = keep_lit(mut lw.session.scene, list, ix, if a.picking() && a.tiles_on() { model_row_id(a, a.model_rows(), a.model_ix) } else { list.index(ix) })
+            a.reveal = if a.lit_list() is .Some(l) { keep_lit(mut lw.session.scene, l.view, l.line, if l.ix < l.rows.len() { l.rows[l.ix] } else { ui.Id.none() }) } else { false }
             if a.reveal { changed = true }
         }
         // The arrangement is placed by its box and height in this frame (`arrange_place`).
@@ -160,8 +160,6 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
             a.over_link = false
             a.link_due = !hov.is_none() && !a.reads && region_at(lw.session.scene, a, ui.Rect.new(lw.session.scene.eph.pointer_x, lw.session.scene.eph.pointer_y, 0.0, 0.0)) == Region.Transcript
             a.pointed = row_chat(a, hov.bits)
-            // A model row under the pointer is the model list's highlight, as a menu's is.
-            if a.picking() && point_model(mut a, hov.bits) { changed = true }
         }
         if focused.bits != a.keyed_bits {
             a.keyed_bits = focused.bits
@@ -225,8 +223,10 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
             select_name = true
         }
         if turn.moved is .Some(_) || !turn.ask.is_none() { told = .Some(turn) }
+        // A list has one highlight, which the pointer moves too.
+        if a.follow_lit(lw.session.scene, turn) { changed = true }
         // The focus ring follows the keyboard's control, and the region it is in.
-        let ring = focus_box(lw.session.scene, a, turn.ring)
+        let ring = focus_box(lw.session.scene, a, if a.left_lit(turn.ring) { ui.Id.none() } else { turn.ring })
         if ring != a.ring {
             a.ring = ring
             changed = true
@@ -350,11 +350,14 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         a.drew = [(d.0, d.1.clone()) for d in drawn if lw.session.scene.rect_of(transcript_id(d.0, d.1)) is .Some(_)]
         a.drew_group = a.tiles.focus
         a.drew_view = a.transcript
+        lost = a.lost.lost(lw.session.scene, held, now)
+        if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { a.hover_said = hover_line(lw.session.scene, a, a.hover_said) }
         r.restore_slot(ix, move lw)
     }
     if told is .Some(turn) { let _ = r.send(mut a, Win.Main, Msg.Focused { turn }, update) }
     // A window behind another app shows nothing under the pointer, as the pointer gone would.
     if left { let _ = r.with_window(Win.Main, |mut sh| { let _ = sh.post_event(ui.engine.EV_MOVE, 0, -16, -16) }) }
+    if lost { let _ = r.with_window(Win.Main, |mut sh| { let _ = sh.post_event(ui.engine.EV_BLUR, 0, 0, 0) }) }
     if select_name {
         let (kind, mods, k, b) = inject_event("cmd+a")
         let _ = r.with_window(Win.Main, |mut sh| { let _ = sh.post_event(kind, mods, k, b) })
@@ -368,27 +371,6 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
 
 /// Scrolls list view `id` toward its row `ix` until the row shows whole. True while it still
 /// has to go, so the window draws again and comes back.
-/// Row `ix` of the model list as `keep_lit` reckons it: the first, with the words over it, when
-/// nothing before it can be taken.
-priv fn first_take(rows: Vec<ModelRow>, ix: u64) -> u64 {
-    for k in 0..std.num.min(ix, rows.len()) { if rows[k].kind.takes() { return ix } }
-    0
-}
-
-/// The model list's row under the pointer (`bits`, the node hovered) takes the highlight, as a
-/// menu's row does, so the panel beside the list says what the pointer is on; a label or a line
-/// takes nothing, and the pointer leaving the rows leaves the highlight where it was.
-priv fn point_model(mut a: App, bits: u64) -> bool {
-    let rows = a.model_rows()
-    for i in 0..rows.len() {
-        if model_row_id(a, rows, i).bits != bits || !rows[i].kind.takes() || i == a.model_ix { continue }
-        a.model_ix = i
-        a.level_set = false
-        return true
-    }
-    false
-}
-
 priv fn keep_lit(mut scene: ui.Scene<Msg>, id: ui.Id, ix: u64, own: ui.Id) -> bool {
     let .Some(view) = scene.rect_of(id) else { return false }
     let .Some(range) = scene.scroll_range_for(id.bits) else { return false }
@@ -607,13 +589,15 @@ pub fn take_act(mut r: ui.app.Runner<Win, Msg>, mut a: App, t: Thing, x: Act) ne
 
 /// Gives a press caught on a group without the focus (`App.catch`) again to what lies under it,
 /// now that the group is drawn live: down where it went down, then on to where it moved (the drag
-/// goes on from there, the pointer's own moves and lift after it) or up again (a click).
-priv fn replay_caught(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost } {
+/// goes on from there, the pointer's own moves and lift after it) or up again (a click). A quick
+/// one is already let go, its lift gone by before this (`held` false): that is given again too, or
+/// `ui` would hold a button no one holds and nothing else would take its hover.
+priv fn replay_caught(mut r: ui.app.Runner<Win, Msg>, mut a: App, held: bool) needs { ui.WindowHost } {
     let c = a.caught
     a.caught = Caught {}
+    let (ex, ey) = pointer_of(mut r)
     let _ = r.with_window(Win.Main, |mut sh| {
-        let _ = sh.post_event(ui.engine.EV_DOWN, 0, points_in(c.x), points_in(c.y))
-        if c.push == prim.Push.Move { let _ = sh.post_event(ui.engine.EV_MOVE, 0, points_in(c.mx), points_in(c.my)) } else { let _ = sh.post_event(ui.engine.EV_UP, 0, points_in(c.x), points_in(c.y)) }
+        for e in caught_again(c, held, ex, ey) { let _ = sh.post_event(e.0, 0, points_in(e.1), points_in(e.2)) }
     })
 }
 
@@ -1338,7 +1322,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         a.pressed = .None
         if sync_views(mut r, mut a, now, drawn_groups, press, a.holding || Menu.mouse_held() == 1, fl.on) { r.invalidate(Win.Main) }
         // A press that gave a group the focus goes again to what lies under it, drawn live now.
-        if a.caught.group != 0 && a.caught.push != prim.Push.Down { replay_caught(mut r, mut a) }
+        if a.caught.group != 0 && a.caught.push != prim.Push.Down { replay_caught(mut r, mut a, a.holding || Menu.mouse_held() == 1) }
         // A press in the transcript's margin goes again to the text at its edge, which takes it on.
         drag_scroll(mut r, mut a, now)
         if a.link_due {
