@@ -542,6 +542,15 @@ int64_t final_show_audio_state(uint8_t *out, uint64_t cap) {
     return show_put([NSString stringWithFormat:@"%@\t%.3f\t%.3f\t%d\n", g_audio_path, isfinite(at) ? at : 0, isfinite(of) ? of : 0, g_audio.rate != 0 ? 1 : 0], out, cap);
 }
 
+// 1 while a hosted view, or a view in it, has the keyboard.
+int32_t final_show_has_keys(void) {
+    for (NSView *box in g_show_boxes.allValues) {
+        NSResponder *r = box.window.firstResponder;
+        if (!box.hidden && [r isKindOfClass:NSView.class] && [(NSView *)r isDescendantOf:box]) return 1;
+    }
+    return 0;
+}
+
 // 1 once after Escape was pressed in a hosted view.
 int32_t final_show_escaped(void) {
     int32_t e = g_show_escape;

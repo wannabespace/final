@@ -279,6 +279,9 @@ static id g_key_monitor = nil;
 // The API key sheet while it is up (final_key_ask, below).
 static NSAlert *g_key_alert;
 
+// Whether a hosted view (a page) has the keyboard (show.m).
+int32_t final_show_has_keys(void);
+
 static void key_monitor(void) {
     if (g_key_monitor) return;
     g_typed = [NSMutableArray array];
@@ -304,7 +307,7 @@ static void key_monitor(void) {
             return e;
         }
         if (m & NSEventModifierFlagCommand) { g_cmd_at = 0; g_cmd_used = true; }
-        if (e.type == NSEventTypeKeyDown && g_home && !(m & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) && e.characters.length > 0) {
+        if (e.type == NSEventTypeKeyDown && g_home && !final_show_has_keys() && !(m & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) && e.characters.length > 0) {
             unichar c = [e.characters characterAtIndex:0];
             bool text = c >= 32 && c != 127 && !(c >= 0xF700 && c <= 0xF8FF);
             if (text && [g_keep rangeOfString:[e.characters substringToIndex:1]].location == NSNotFound) {
@@ -696,6 +699,73 @@ void final_menu_post_key(const uint8_t *key, uint64_t len) {
         NSEvent *e = [NSEvent keyEventWithType:types[i] location:NSZeroPoint modifierFlags:mods timestamp:NSProcessInfo.processInfo.systemUptime
             windowNumber:w.windowNumber context:nil characters:ch charactersIgnoringModifiers:bare isARepeat:NO keyCode:code];
         if (e) [NSApp postEvent:e atStart:NO];
+    }
+}
+
+// Debugging only: the pointer as AppKit gives it, an NSEvent in the app's own queue addressed to the
+// window, so it goes the way a real one does: through the event monitors (the title strip's), the
+// window's hit test and the view it falls on, a hosted one too. `what` 0 moves, 1 presses, 2 lets
+// go, 3 drags, at `x`, `y` (points from the content's top left); 4 scrolls by `dy` points with the
+// trackpad's `phase` (1 began, 2 goes on, 4 ended; 0 a mouse's wheel, `dy` then its lines).
+//
+// AppKit holds a press in the title strip of a window that is not key for half a second (it may be a
+// drag of a window behind), and a test window out of sight never is key: from the first such event on
+// it answers that it is, so a press there goes as it does in the window a person works in.
+static BOOL answers_key(id self, SEL s) { (void)self; (void)s; return YES; }
+void final_menu_debug_mouse(int32_t what, float x, float y, float dy, int32_t phase) {
+    NSWindow *w = main_window();
+    if (!w) return;
+    static bool said = false;
+    if (hidden() && !said) {
+        said = true;
+        class_replaceMethod(object_getClass(w), @selector(isKeyWindow), (IMP)answers_key, "c@:");
+    }
+    NSPoint at = NSMakePoint(x, w.contentView.bounds.size.height - y);
+    if (what == 4) {
+        CGEventRef c = CGEventCreateScrollWheelEvent2(NULL, phase ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 1, (int32_t)lround(dy), 0, 0);
+        if (!c) return;
+        NSPoint s = [w convertPointToScreen:at];
+        CGEventSetLocation(c, CGPointMake(s.x, NSMaxY(NSScreen.screens.firstObject.frame) - s.y));
+        if (phase) {
+            CGEventSetIntegerValueField(c, kCGScrollWheelEventIsContinuous, 1);
+            CGEventSetIntegerValueField(c, kCGScrollWheelEventScrollPhase, phase == 1 ? kCGScrollPhaseBegan : phase == 2 ? kCGScrollPhaseChanged : kCGScrollPhaseEnded);
+        }
+        // The window it is for, as the window server marks a real one.
+        CGEventSetIntegerValueField(c, (CGEventField)51, w.windowNumber);
+        CGEventSetIntegerValueField(c, kCGMouseEventWindowUnderMousePointer, w.windowNumber);
+        CGEventSetIntegerValueField(c, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, w.windowNumber);
+        NSEvent *e = [NSEvent eventWithCGEvent:c];
+        CFRelease(c);
+        if (e) [NSApp postEvent:e atStart:NO];
+        return;
+    }
+    static const NSEventType types[4] = {NSEventTypeMouseMoved, NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp, NSEventTypeLeftMouseDragged};
+    if (what < 0 || what > 3) return;
+    static NSInteger n = 0;
+    if (what == 1) n++;
+    NSEvent *e = [NSEvent mouseEventWithType:types[what] location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+        windowNumber:w.windowNumber context:nil eventNumber:n clickCount:what == 0 ? 0 : 1 pressure:what == 1 || what == 3 ? 1.0 : 0.0];
+    if (e) [NSApp postEvent:e atStart:NO];
+}
+
+// Debugging only: a key as the keyboard gives it, an NSEvent in the app's own queue: `code` its
+// virtual key, `mods` 1 ⌘, 2 ⇧, 4 ⌥, 8 ⌃, `text` what it types.
+void final_menu_debug_key(int32_t code, int32_t mods, const uint8_t *text, uint64_t len) {
+    NSWindow *w = main_window();
+    NSString *s = [[NSString alloc] initWithBytes:text length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+    if (!w || !s) return;
+    NSEventModifierFlags m = (mods & 1 ? NSEventModifierFlagCommand : 0) | (mods & 2 ? NSEventModifierFlagShift : 0) | (mods & 4 ? NSEventModifierFlagOption : 0) | (mods & 8 ? NSEventModifierFlagControl : 0);
+    // A test window out of sight is never key, where NSApp gives a key to no one: a hosted view that has
+    // the keyboard is given it here as NSApp would, the menu bar and the views asked for a ⌘ key first.
+    bool alone = hidden() && final_show_has_keys();
+    NSEventType types[2] = {NSEventTypeKeyDown, NSEventTypeKeyUp};
+    for (int i = 0; i < 2; i++) {
+        NSEvent *e = [NSEvent keyEventWithType:types[i] location:NSZeroPoint modifierFlags:m timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:w.windowNumber context:nil characters:s charactersIgnoringModifiers:s isARepeat:NO keyCode:(unsigned short)code];
+        if (!e) continue;
+        if (!alone) [NSApp postEvent:e atStart:NO];
+        else if (i == 0 && (mods & 1) && ([NSApp.mainMenu performKeyEquivalent:e] || [w performKeyEquivalent:e])) return;
+        else [w sendEvent:e];
     }
 }
 
