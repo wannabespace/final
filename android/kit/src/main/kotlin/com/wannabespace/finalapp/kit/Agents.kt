@@ -5,10 +5,10 @@ package com.wannabespace.finalapp.kit
  *  Agent.login); [install] the line its maker gives to install it (versions.blood), "" where Final
  *  knows none; [symbol] the bitmap the Mac draws for it. */
 enum class Agent(val prefix: String, val title: String, val login: String, val install: String, val symbol: String) {
-    Claude("", "Claude Code", "claude auth login", "curl -fsSL https://claude.ai/install.sh | bash", "asterisk"),
-    Codex("codex:", "Codex", "codex login --device-auth", "npm install -g @openai/codex", "curlybraces"),
-    Antigravity("agy:", "Antigravity", "agy login", "curl -fsSL https://antigravity.google/cli/install.sh | bash", "atom"),
-    Grok("grok:", "Grok", "grok login", "", "bolt");
+    Claude("", "Claude Code", "claude auth login", "curl -fsSL https://claude.ai/install.sh | bash", "logo.claude"),
+    Codex("codex:", "Codex", "codex login --device-auth", "npm install -g @openai/codex", "logo.openai"),
+    Antigravity("agy:", "Antigravity", "agy login", "curl -fsSL https://antigravity.google/cli/install.sh | bash", "logo.antigravity"),
+    Grok("grok:", "Grok", "grok login", "", "logo.grok");
 
     /** Who the composer's hint names ("Ask Claude…"). */
     val who: String get() = if (this == Claude) "Claude" else title

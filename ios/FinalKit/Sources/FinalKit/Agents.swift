@@ -31,7 +31,7 @@ public enum Agent: String, CaseIterable, Sendable {
 
     /// The SF Symbol name the Mac's `pixel_mark` draws as this agent's bitmap.
     public var symbol: String {
-        switch self { case .claude: "asterisk"; case .codex: "curlybraces"; case .antigravity: "atom"; case .grok: "bolt" }
+        switch self { case .claude: "logo.claude"; case .codex: "logo.openai"; case .antigravity: "logo.antigravity"; case .grok: "logo.grok" }
     }
 }
 

@@ -125,8 +125,15 @@ struct Mark: View {
     var scale: CGFloat = 1
     var side: CGFloat? = nil
 
+    /// The agents' own logos, a letter each of the FinalMarks face (assets/fonts/marks.py).
+    static let logos = ["logo.claude": "A", "logo.openai": "B", "logo.antigravity": "C", "logo.grok": "D"]
+
     var body: some View {
-        if let bits = Glyph.of[symbol] {
+        if let logo = Self.logos[symbol] {
+            Text(logo).font(.custom("FinalMarks", fixedSize: 13 * scale)).foregroundStyle(ink)
+                .frame(width: side, height: side)
+                .accessibilityHidden(true)
+        } else if let bits = Glyph.of[symbol] {
             BitmapView(bits: bits, ink: ink, scale: scale, side: side).accessibilityHidden(true)
         } else {
             Image(systemName: symbol).font(.system(size: 13 * scale, weight: .medium)).foregroundStyle(ink)

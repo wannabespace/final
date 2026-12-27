@@ -72,6 +72,8 @@ test "a fork records how it forked and from where, and nothing of what was said"
     assert end.len() == 1 && end[0].name == usage.Name.ChatFork && end[0].props.fork_at == .Some(usage.ForkAt.End) && end[0].props.fork_kind == .Some(usage.ForkKind.Session)
     assert earlier[0].props.fork_kind == .Some(usage.ForkKind.Session) && earlier[0].props.fork_at == .Some(usage.ForkAt.Reply) && edit[0].props.fork_at == .Some(usage.ForkAt.Message)
     a.chats[0].pick = "codex:gpt-6.3-astra"
+    assert usage_of(a, Msg.Fork { at: 1 })[0].props.fork_kind == .Some(usage.ForkKind.Session)
+    a.chats[0].pick = "agy:gemini-helium"
     assert usage_of(a, Msg.Fork { at: 1 })[0].props.fork_kind == .Some(usage.ForkKind.Transcript)
 }
 
@@ -127,7 +129,7 @@ test "the server copies a chat up to the point, and its agent goes on from its s
     }
 }
 
-test "a copy whose session cannot be cut is told once where what was said is" {
+test "a copy whose session cannot be cut carries the conversation in its first message" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
         std.sys.Env.Test.set("HOME", "/h")
         let s = fork_server()
@@ -135,9 +137,44 @@ test "a copy whose session cannot be cut is told once where what was said is" {
         let f = s.chats[s.index("f1") ?? { assert false; return }].clone()
         assert f.forks.is_empty() && f.origin_kind == "transcript"
         let sent = f.message("go on")
-        assert sent.starts_with("[final] This chat is a copy") && sent.contains("/f1.md") && sent.ends_with("\n\ngo on")
+        assert sent.contains("Person: one\n\nYou: ONE\n</conversation>") && !sent.contains("/f1.md") && !sent.contains("two") && sent.ends_with("next message:\n\ngo on")
         f.session = "s1"
-        assert !f.message("go on").contains("copy")
+        assert !f.message("go on").contains("conversation")
+    }
+}
+
+test "a conversation retold keeps its newest whole and drops the oldest past its room" {
+    let s = Chat.new("c", "/w")
+    s.items.push(Item { kind: .User, text: "first" })
+    s.items.push(Item { kind: .Tool, detail: "ls", output: "a\nb" })
+    s.items.push(Item { kind: .Thinking, text: "hm" })
+    s.items.push(Item { kind: .Assistant, text: "done" })
+    let whole = s.retold(1000)
+    assert whole.0 == "Person: first\n\nYou ran: ls\nOutput:\na\nb\n\nYou: done" && !whole.1
+    let short = s.retold(12)
+    assert short.0 == "You: done" && short.1
+}
+
+test "a Codex chat forks from an earlier reply by the id of the turn it ends with" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        std.sys.Env.Test.set("HOME", "/h")
+        let s = Server {}
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        s.chats.push(Chat.new("c1", "/w"))
+        s.logs.push([])
+        s.saved.push(0)
+        s.chats[0].whole = true
+        s.record(0, record("pick", "codex:gpt-5.5"))
+        for (said, turn) in [("one", "t1"), ("two", "t2")] {
+            s.record(0, records("user", [said.clone()]))
+            s.record(0, "claude\t{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"th0\",\"model\":\"codex:gpt-5.5\"}")
+            s.record(0, "claude\t{\"type\":\"assistant\",\"message\":{\"id\":\"m$turn\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}")
+            s.record(0, "claude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"turn_id\":\"$turn\"}")
+        }
+        s.handle(0, records("fork\tf1\t/w", ["c1", "1"]))
+        assert s.chats[s.index("f1") ?? { assert false; return }].forks == "th0@t1"
+        s.handle(0, records("fork\tf2\t/w", ["c1", "0"]))
+        assert s.chats[s.index("f2") ?? { assert false; return }].forks == "th0"
     }
 }
 

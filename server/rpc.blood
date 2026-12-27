@@ -388,6 +388,8 @@ pub struct Peer {
     /// Whether the session it opens forks `session` (Codex's `thread/fork`, Antigravity's
     /// `session/fork`) rather than resuming it.
     forking: bool = false,
+    /// The turn a Codex fork ends with, "" for the whole thread.
+    cut: str = "",
     /// The model, without the agent's prefix; "" is the agent's default.
     model: str = "",
     /// Started with an API key (Codex: its sign-in comes before the session, `account/login/start`).
@@ -446,8 +448,11 @@ pub fn peer(home: str, cwd: str, chat: str, session: str, pick: str, bot: str = 
     let a = agent_of(pick)
     // A session fork not started yet opens on its origin's session, forked.
     let fork = session.is_empty() && !forks.is_empty() && a != Agent.Claude && a.forks()
-    let from = if fork { forks.clone() } else { session.clone() }
-    Peer { agent: a, cwd: cwd.clone(), prompt: if a == Agent.Codex { prompt(cwd, home, a.tool(), bot, chat) } else { "" }, profile: rpc_profile(chat), compacts: !bot.is_empty() && a != Agent.Codex, session: from.clone(), resuming: !from.is_empty(), forking: fork, model: model_of(pick), keyed: keyed && a == Agent.Codex }
+    // From an earlier point it names the turn to cut at too: `<session>@<turn>`.
+    let at = if fork { forks.find("@") ?? forks.len() } else { 0 }
+    let from = if fork { forks[0..at].clone() } else { session.clone() }
+    let cut = if fork && at < forks.len() { forks[at + 1..forks.len()].clone() } else { "" }
+    Peer { agent: a, cwd: cwd.clone(), prompt: if a == Agent.Codex { prompt(cwd, home, a.tool(), bot, chat) } else { "" }, profile: rpc_profile(chat), compacts: !bot.is_empty() && a != Agent.Codex, session: from.clone(), resuming: !from.is_empty(), forking: fork, cut, model: model_of(pick), keyed: keyed && a == Agent.Codex }
 }
 
 /// What to write once the agent has started.
@@ -695,6 +700,8 @@ priv fn Peer.finish(mut p: Peer, mut out: Out, failed: bool, detail: str, ms: u6
         if stop.waits() && p.resets > 0 { extra.push(",\"until\":${p.resets}") }
         line = "${line[0..line.len() - 1]}$extra}"
     }
+    // Codex's own id of the turn, which a fork from here cuts its session at (`thread/fork`).
+    if p.agent == Agent.Codex && !p.turn.is_empty() { line = "${line[0..line.len() - 1]},\"turn_id\":${js(p.turn)}}" }
     out.lines.push(line)
     p.busy = false
     p.turn = ""
@@ -775,8 +782,9 @@ priv fn Peer.flush(mut p: Peer, mut out: Out, now: u64) fails { std.json.Bad } {
     p.input = 0
     p.cached = 0
     p.output = 0
-    // The echo of a message taken in, as Claude Code gives it.
-    out.lines.push("{\"type\":\"user\",\"isReplay\":true,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${js(text)}}]}}")
+    // The echo of a message taken in, as Claude Code gives it: only that it was taken is read, so
+    // one that carries a whole conversation (`Chat.copy_note`) is not kept twice.
+    out.lines.push("{\"type\":\"user\",\"isReplay\":true,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${js(ends_of(text, 2000))}}]}}")
     let parts: Vec<str> = []
     if p.agent == Agent.Codex {
         parts.push("{\"type\":\"text\",\"text\":${js(text)},\"text_elements\":[]}")
@@ -812,7 +820,7 @@ priv fn Peer.open_session(mut p: Peer, mut out: Out) {
         if !series.is_empty() { b.push(",\"model\":${js(series)}") }
         if p.forking {
             // Its answer's thread is the new one, the chat's own from then on.
-            out.requests.push(request(OPEN_ID, "thread/fork", "{\"threadId\":${js(p.session)},$b,\"excludeTurns\":true}"))
+            out.requests.push(request(OPEN_ID, "thread/fork", "{\"threadId\":${js(p.session)},$b${if p.cut.is_empty() { "" } else { ",\"lastTurnId\":${js(p.cut)}" }},\"excludeTurns\":true}"))
         } else if p.resuming {
             out.requests.push(request(OPEN_ID, "thread/resume", "{\"threadId\":${js(p.session)},$b,\"excludeTurns\":true}"))
         } else {

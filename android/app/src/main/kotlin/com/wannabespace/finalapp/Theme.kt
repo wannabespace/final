@@ -38,6 +38,7 @@ internal object Face {
     lateinit var sans: FontFamily
     lateinit var mono: FontFamily
     lateinit var pixel: FontFamily
+    lateinit var marks: FontFamily
 
     fun load(a: AssetManager) {
         sans = FontFamily(
@@ -48,10 +49,13 @@ internal object Face {
         )
         mono = FontFamily(Font("GeistMono-Regular.ttf", a, FontWeight.Normal))
         pixel = FontFamily(Font("GeistPixel-Square.ttf", a, FontWeight.Normal))
+        marks = FontFamily(Font("FinalMarks.ttf", a, FontWeight.Normal))
     }
 
     private fun style(size: Double, weight: FontWeight = FontWeight.Normal, family: FontFamily = sans) =
         TextStyle(fontFamily = family, fontWeight = weight, fontSize = size.sp, lineHeight = (size * 1.4).sp)
+
+    fun logo(size: Float) = TextStyle(fontFamily = marks, fontSize = size.sp, lineHeight = size.sp)
 
     fun text(size: Int, weight: FontWeight = FontWeight.Normal) = style(size.toDouble(), weight)
 
