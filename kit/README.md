@@ -18,6 +18,11 @@ tabs, cards and dividers, `dock_over` where what is dragged would land, its ghos
 draws its own groups uses the parts: `tab`, `tab_strip`, `dock_lines`, `dock_over`. Anything outside
 them is made draggable with `prim.drags`.
 
+`page.blood` is a screen's parts: `page` (a centred column `PAGE_W` wide that scrolls, keyed by the
+screen's address), `title` (its heading), `list` and `item`. Going to another page puts the keyboard
+on its title, or on its first control when it has none, as routers on the web do; nothing else is
+to be called for it.
+
 The base set, a file a family: `check.blood` (checkbox, switch, radio group), `panel.blood` (the
 pop-up panel, menu, select, tooltip), `dialog.blood` (dialog, confirmation), `form.blood` (a field
 with its label and error, progress, badge, empty state, rule), `toast.blood`, `list.blood` (a long
@@ -40,6 +45,16 @@ A menu that opens over a dialog needs `prim.over(mut v, layers)` after the dialo
 group's pick moves the keyboard with `Root.give(radio_id(group, i))`; a menu taller than the
 window scrolls, its lit row kept in sight by `menu_lit`. An icon button's tooltip is for the eye
 only: its own label is what a screen reader hears.
+
+A field finds out for itself whether it has the keyboard, from `Theme.rooted`, and takes a name for
+a screen reader apart from its placeholder. One of several buttons says whether it is the one chosen
+with `button_in(…, State { chosen: .Some(on) }, …)`: its pressed fill holds, and a screen reader
+hears a radio button. `segments` is the other choice among a few, one control on one track.
+
+What a screen reader hears is `ui`'s to say, and it has no role for some of these: a checkbox is a
+switch, which macOS announces as a checkbox, both with their state; a tab, a menu's row and a select
+are buttons, with what they are in their words ("tab, 2 of 5") or their state; `segments` is a button
+with its value; a menu and progress are groups.
 
 ## Starting an app on it
 
@@ -77,7 +92,7 @@ fn draw(_w: u64, a: App, mut v: ui.View<Msg>) {
     let t = Theme.dark().rooted(a.root)
     let vp = ui.Rect.new(0.0, 0.0, v.width(), v.height())
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.body) }) }) { mut v =>
-        prim.root(mut v, a.root, layers(a))
+        prim.root(mut v, a.root, layers(a), { turn => Msg.Focused { turn } })
         v.col("page", ui.Box { w: .Fill, h: .Fill, gap: SPACE_4, pad: ui.Insets.all(SPACE_8) }) { mut v =>
             checkbox(mut v, "check", "Remember me", a.check, .Some(Msg.Check), t)
             select(mut v, "size", "Size", a.size, "Choose a size", a.menu.open, 180.0, .Some(Msg.Open), t)

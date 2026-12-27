@@ -4,7 +4,8 @@ Behaviour for Blood's `ui` with no look of its own: what a browser does for a pa
 leaves to the app. Focus and its ring (ringed only when the keyboard brought it, never round
 text), focus given back when a press leaves it on a button or a layer closes, layers that close
 on Escape and on a press outside, text selection, the caret's blink, the pointer's shape,
-scroll views read back, roving arrows, tooltips' timing, placement of panels against their
+scroll views read back and scrolled by Page Down, Page Up, Home, End and Space, the keyboard put on
+a new screen, roving arrows, tooltips' timing, placement of panels against their
 controls. Every ink, font and radius is a parameter: looks are a kit's.
 
 It is on by default through one value and three calls (a fourth where a panel opens over a dialog).
@@ -13,7 +14,7 @@ It is on by default through one value and three calls (a fourth where a panel op
     root: prim.Root = prim.Root {}
 
     // 2. In draw, first in the window's root stack.
-    prim.root(mut v, a.root, layers(a))
+    prim.root(mut v, a.root, layers(a), { turn => Msg.Focused { turn } })
 
     // 3. After each frame, with the window's scene.
     let out = a.root.frame(mut scene, prim.FrameIn { now }, layers(a), home)
@@ -32,6 +33,18 @@ kit's `dialog` does), and an app whose dialog opens a panel over itself (a selec
 calls `prim.over(mut v, layers(a))` after its dialogs and before those panels: Escape and a press
 outside then close the panel, not the dialog.
 
+With nothing open over the window the keys a browser scrolls by scroll here: the innermost scroll
+view round what has the keyboard that can go further, else the largest. A key the app binds itself
+(`View.key`) is the app's, Home, End and Space in a field are the field's, and Space on a control
+presses it. A scroll view the app keeps itself (`FrameIn.own`) is left alone.
+
+A change of screen is told by `prim.screen(mut v)` on the node that holds the screen, keyed by its
+address: when it is another node than the frame before, the keyboard goes to the text in it marked
+`prim.heading(mut v, takes)`, else to its first control, once there is one. It stays where it is in a
+field that stayed, where typing has a home (`home`), and where the app gave it as it went. A heading
+is no Tab stop: it can hold the keyboard only while `takes`, `a.root.wanted()` being its id. A
+screen's filter or tab is best left out of its key, or each is a new screen.
+
 `Root.reveal(list, row)` scrolls a row into sight over the next frames, `Root.give(id)` moves the
 keyboard, `Root.press(p)` takes the `Press` that `prim.select_input` sends, and `Root.toast` raises
 a toast. `Root.frame` runs once after every frame: an input that arrives before it is read
@@ -46,7 +59,10 @@ What a view leaves for it, each one call after the node: `prim.reads(mut v)` (te
 I-beam), `prim.link(mut v)` (the hand), `prim.quiet(mut v, resize)` (keeps the keyboard, never
 ringed: a divider), `prim.types(mut v, editor)` (an editor the app draws;
 `draw_editor` leaves it itself, as `select_input` leaves `reads`), `prim.anchor(mut v)`
-(a panel opens from here: `root.rect(id)`), `prim.tips(mut v, text)` (a tooltip).
+(a panel opens from here: `root.rect(id)`), `prim.tips(mut v, text)` (a tooltip),
+`prim.switches(mut v, on)` (a row that is a switch or a checkbox, to a screen reader) and
+`prim.named(mut v, name)` (a field's name apart from its placeholder). `prim.listed` is a column a
+screen reader hears as a list.
 
 Whether a key or the pointer opened a layer is `root.opened_by_key(id)`, right from its first frame:
 a kit lets what the pointer opened come and shows what a key opened at once. `FrameIn.still`
@@ -178,6 +194,10 @@ state, and no other file here does. An upgrade of Blood that breaks `prim` break
 - **What `ui` remembers between frames** (`Scene.eph`): how far a view is scrolled (and moving it),
   whether a press brought the focus, where the pointer is, a field's caret and selection.
 - **Its routes** (`Scene.routing`, `Scene.latch`): the Tab stops, and where each letter of a field is.
-- **A mark of its own** (`MARK_PRIM`): `reads`, `link`, `quiet`, `types`, `anchor` and `tips` ask `ui`
+- **The keys bound** (`View.key`), to leave the app its own, and which node lies in which.
+- **Roles** `ui` gives no public way to: `View.describe_switch` does nothing on a row (`switches`), a
+  one-line field's name is its placeholder (`named`), and a list must know its count before its rows
+  are drawn (`listed` counts them after).
+- **A mark of its own** (`MARK_PRIM`): `reads`, `link`, `quiet`, `types`, `anchor`, `tips`, `screen` and `heading` ask `ui`
   for a traversal mark, the one kind that finds the node just declared, and make it theirs.
 - **A field's letter stops** (`field_stops`), written into the view being declared.
