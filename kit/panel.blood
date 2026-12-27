@@ -1,0 +1,197 @@
+namespace final
+
+// What opens over the window from a control: a panel placed against its anchor, a menu and a select
+// on it, a tooltip. Each is drawn in the window's root stack, after the page, and is a
+// `prim.Layer` in the app's list while it is open, so the root closes it and returns the keyboard.
+
+/// The gap between a panel and what it opens from, and the padding inside a panel of rows.
+pub const POP_GAP: f32 = SPACE_3
+pub const PANEL_PAD: f32 = SPACE_2
+
+/// A raised panel at `at` (window points, from `prim.place_at`): raised paper in a hairline on the
+/// one corner, notched into `paper` (the colour under it), a dithered shadow under its foot. It is
+/// keyed `key`, and its box, the layer's root, is `key`/"panel". `body` lays out what it holds.
+@inline
+pub fn panel<Msg>(mut v: ui.View<Msg>, key: str, at: ui.Rect, paper: ui.Color, t: Theme, body: |mut ui.View<Msg>| -> ()) {
+    let style = v.style(ui.Style { overlay: true, pad: ui.Insets.all(PANEL_PAD), ..card_surface(t) })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: at.x, top: at.y } }) { mut v =>
+        v.col("panel", ui.Box { style, w: .Fixed { pt: at.w } }) { mut v =>
+            notch_marks(mut v, paper, t.hairline)
+            body(mut v)
+            shadow_below(mut v, "shadow", at.w, PANEL_PAD + HAIRLINE, t.shadow)
+        }
+    }
+}
+
+/// The id of the panel `key` declared in scope `under`: its layer's root.
+pub fn panel_id(under: ui.Id, key: str) -> ui.Id { under.child(key).child("panel") }
+
+/// The room a menu's rule takes.
+pub const MENU_RULE_H: f32 = SPACE_4 + CELL
+
+/// How tall a menu of `entries` is, to place it before it is drawn.
+pub fn menu_height(entries: [ui.kit.MenuEntry]) -> f32 {
+    let h: f32 = PANEL_PAD * 2.0
+    for e in entries {
+        h += match e {
+            ui.kit.MenuEntry.Action { id: _, label: _, shortcut: _, disabled: _, destructive: _ } => ROW_H,
+            ui.kit.MenuEntry.Separator => MENU_RULE_H,
+            ui.kit.MenuEntry.SectionHeader { label: _ } => H_SM,
+        }
+    }
+    h
+}
+
+/// A menu `w` wide opened from the anchor whose box is `anchor`, in a window `vp`: `entries` as rows
+/// (an action with its shortcut at its end, one that is `destructive` in that ink, a disabled one
+/// dimmed; a rule; a section's label), the one `state` highlights lit. Up and Down move the
+/// highlight round the actions that can be taken, Home and End go to the first and last, a letter
+/// goes to the next action that starts with it, and Enter and Space take the one lit: each move
+/// sends `step` with the state after it. A click or a take sends `take` with the entry's place.
+/// Escape and a press off it are the root's (its `prim.Layer`: root `panel_id(scope, key)`, home
+/// `menu_home(scope, key)`). One taller than the window scrolls, its fades from `r`; the app calls
+/// `menu_lit` as it opens the menu and as it takes a step, so the lit row stays in sight.
+pub fn menu<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, anchor: ui.Rect, vp: ui.Rect, r: prim.Root, entries: [ui.kit.MenuEntry], state: ui.kit.MenuState, w: f32, paper: ui.Color, t: Theme, step: |ui.kit.MenuState| -> Msg, take: |u64| -> Msg) {
+    let at = prim.place_at(anchor, w, std.f32.min(menu_height(entries), vp.h - prim.PLACE_EDGE * 2.0), vp, .Below, .Start, POP_GAP)
+    let inner = w - PANEL_PAD * 2.0 - HAIRLINE * 2.0
+    let lit = state.select_highlighted(entries)
+    panel(mut v, key, at, paper, t) { mut v =>
+        faded_scroll(mut v, "scroll", ui.Box { w: .Fill, max_h: at.h - PANEL_PAD * 2.0 }, r.scrolls, inner, t) { mut v =>
+        v.col("rows", ui.Box { w: .Fill }) { mut v =>
+            // The rows' box holds the keyboard, unringed: the highlight says where it is.
+            v.on_click(step(state))
+            prim.quiet(mut v, .None)
+            v.describe(ui.EXPANDED, "menu")
+            let down = state
+            let _ = down.move_next(entries)
+            v.key(ui.KeyIn.Down, ui.Mods {}, step(down))
+            let up = state
+            let _ = up.move_prev(entries)
+            v.key(ui.KeyIn.Up, ui.Mods {}, step(up))
+            let home = state
+            let _ = home.move_first(entries)
+            v.key(ui.KeyIn.Home, ui.Mods {}, step(home))
+            let end = state
+            let _ = end.move_last(entries)
+            v.key(ui.KeyIn.End, ui.Mods {}, step(end))
+            if lit is .Some(i) {
+                v.key(ui.KeyIn.Enter, ui.Mods {}, take(i.to_u64()))
+                v.key(ui.KeyIn.Space, ui.Mods {}, take(i.to_u64()))
+            }
+            let seen: Vec<u8> = []
+            for i in 0..entries.len() {
+                match entries[i] {
+                    ui.kit.MenuEntry.Action { id: _, label, shortcut, disabled, destructive } => {
+                        let on = lit is .Some(l) && l.to_u64() == i
+                        // A letter goes to the next action that starts with it.
+                        let low = std.text.lower(label)
+                        let first: [u8] = low
+                        if !disabled && first.len() > 0 && first[0] < 128u8 && first[0] != ' ' && !seen.contains(first[0]) {
+                            seen.push(first[0])
+                            let s = state
+                            if s.typeahead(entries, low[0..1]) { v.key(ui.KeyIn.Char { ch: first[0].to_u32() }, ui.Mods {}, step(s)) }
+                        }
+                        let said = if shortcut.is_empty() { label.clone() } else { "$label, $shortcut" }
+                        v.row_ix(i, ui.Box { style: v.style(row_surface(t, !disabled, on)), w: .Fixed { pt: inner }, h: .Fixed { pt: ROW_H }, align: .Center }) { mut v =>
+                            if !disabled {
+                                v.on_click(take(i))
+                                // Tab may have brought the keyboard to this row: then it is the one taken.
+                                v.on_key(ui.KeyIn.Enter, ui.Mods {}, take(i))
+                                v.on_key(ui.KeyIn.Space, ui.Mods {}, take(i))
+                            }
+                            v.describe((if on { ui.SELECTED } else { 0u8 }) | (if disabled { ui.DISABLED } else { 0u8 }) | ui.SELECTABLE, said)
+                            v.stack("in", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: ROW_H } }) { mut v =>
+                                if on { row_fill(mut v, inner, ROW_H, t.input, t) }
+                                v.row("words", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: ROW_H }, align: .Center, gap: ROW_GAP, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v =>
+                                    let room = inner - MENU_ROW_PAD * 2.0 - (if shortcut.is_empty() { 0.0 } else { kbd_width(mut v, shortcut) + ROW_GAP })
+                                    v.text("name", prim.ellipsize(mut v, label, ui.Font.sized(TEXT_MD, SANS), room), ink(mut v, TEXT_MD, SANS, if destructive { t.destructive } else { t.fg }))
+                                    v.spacer("gap", .Fill, .Fixed { pt: 0.0 })
+                                    if !shortcut.is_empty() { kbd(mut v, "keys", shortcut, t) }
+                                }
+                            }
+                            v.decorative()
+                        }
+                    }
+                    ui.kit.MenuEntry.Separator => {
+                        v.row_ix(i, ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: MENU_RULE_H }, align: .Center }) { mut v => separator(mut v, "rule", "", inner, t) }
+                        v.decorative()
+                    }
+                    ui.kit.MenuEntry.SectionHeader { label } => {
+                        v.row_ix(i, ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: H_SM }, align: .Center }) { mut v => section_label(mut v, "label", "", label, 0.0, ui.Insets { left: MENU_ROW_PAD }, t) }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+/// Where the keyboard is while menu `key` (declared in scope `under`) is open: its layer's home.
+pub fn menu_home(under: ui.Id, key: str) -> ui.Id { menu_scroll(under, key).child("rows") }
+
+priv fn menu_scroll(under: ui.Id, key: str) -> ui.Id { panel_id(under, key).child("scroll").child("list") }
+
+/// Brings the row `state` lights into sight in menu `key` (declared in scope `under`): called as the
+/// menu opens and as its state takes a step.
+pub fn menu_lit(mut r: prim.Root, under: ui.Id, key: str, state: ui.kit.MenuState) {
+    if state.open && state.highlighted is .Some(i) { r.reveal(menu_scroll(under, key), menu_home(under, key).index(i.to_u64())) }
+}
+
+/// A menu's state as it opens: open, its first action lit.
+pub fn menu_opened(entries: [ui.kit.MenuEntry]) -> ui.kit.MenuState {
+    let s = ui.kit.MenuState { open: true }
+    let _ = s.move_first(entries)
+    s
+}
+
+/// A menu's state as it opens on entry `at` (a select's chosen one); on its first action when that
+/// one cannot be taken.
+pub fn menu_opened_at(entries: [ui.kit.MenuEntry], at: u64) -> ui.kit.MenuState {
+    if at < entries.len() && entries[at] is ui.kit.MenuEntry.Action { disabled, .. } && !disabled { return ui.kit.MenuState { open: true, highlighted: .Some(at.to_u32()) } }
+    menu_opened(entries)
+}
+
+/// A select's control: an Outline box `w` wide and `H_CONTROL` tall with the chosen `value` (or
+/// `placeholder`, muted) and the pop-up chevron, held in its pressed fill while its menu is up
+/// (`open`). A press, Space or Enter sends `msg` (open its menu: `menu` with one action an option,
+/// anchored on this control, which is marked an anchor); without one it is disabled. `name` is
+/// what a screen reader hears before its value.
+pub fn select<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str, placeholder: str, open: bool, w: f32, move msg: Option<Msg>, t: Theme) {
+    let live = msg is .Some(_)
+    let style = v.style(ui.Style { bg: .Some(if open { t.selected } else { t.input }), hover_bg: if live && !open { .Some(t.accent) } else { .None }, pressed_bg: if live { .Some(t.selected) } else { .None }, border: .Some(t.hairline), hover_border: .Some(if live { t.hairline_hover } else { t.hairline }), border_w: HAIRLINE, radius: NOTCH_RADIUS, opacity: if live { 1.0 } else { t.dim } })
+    let shown = if value.is_empty() { placeholder.clone() } else { value.clone() }
+    v.row(key, ui.Box { style, w: .Fixed { pt: w }, h: .Fixed { pt: H_CONTROL }, align: .Center, gap: SPACE_3, pad: ui.Insets { left: FIELD_INSET, right: SPACE_4 } }) { mut v =>
+        if move msg is .Some(m) { v.on_click(move m) }
+        v.describe((if open { ui.EXPANDED } else { 0u8 }) | (if live { 0u8 } else { ui.DISABLED }), "$name: $shown")
+        let room = w - FIELD_INSET - SPACE_4 - SPACE_3 - 8.0 - HAIRLINE * 2.0
+        v.text("value", prim.ellipsize(mut v, shown, ui.Font.sized(TEXT_MD, SANS), room), ink(mut v, TEXT_MD, SANS, if value.is_empty() { t.muted } else { t.fg }))
+        v.spacer("gap", .Fill, .Fixed { pt: 0.0 })
+        bitmap(mut v, "chevron", GLYPH_UPDOWN, t.muted)
+    }
+    prim.anchor(mut v)
+}
+
+/// The widest a tooltip grows; longer words are cut.
+pub const TIP_MAX_W: f32 = 240.0
+
+/// A control's tooltip: called right after the control, it leaves `text` on it (`prim.tips`). It
+/// draws nothing: `tip_layer` shows the one tooltip the root has up.
+pub fn tooltip<Msg>(mut v: ui.View<Msg>, text: str) { prim.tips(mut v, text) }
+
+/// The tooltip the root shows now, drawn once, last in the window's root stack: its words in a
+/// small inverted box over the control they are for, centred on it, under it when there is no
+/// room over it (`vp` is the window). It takes no input and no room, and a screen reader hears
+/// nothing of it: the control's own name says what it does.
+pub fn tip_layer<Msg>(mut v: ui.View<Msg>, r: prim.Root, vp: ui.Rect, t: Theme) {
+    let .Some((text, anchor)) = r.tip_shown() else { return }
+    let font = ui.Font.sized(TEXT_XS, SANS_MEDIUM)
+    let w = std.f32.min(TIP_MAX_W, std.f32.ceil(v.measure_text(text, font)) + SPACE_4 * 2.0)
+    let at = prim.place_at(anchor, w, H_ICON_SM, vp, .Above, .Center, SPACE_2)
+    let style = v.style(ui.Style { bg: .Some(t.fg), radius: NOTCH_RADIUS })
+    v.col("tip", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: false }), w: .Fill, h: .Fill, pad: ui.Insets { left: at.x, top: at.y } }) { mut v =>
+        v.row("box", ui.Box { style, w: .Fixed { pt: w }, h: .Fixed { pt: H_ICON_SM }, align: .Center, justify: .Center }) { mut v =>
+            v.text("text", prim.ellipsize(mut v, text, font, w - SPACE_4 * 2.0), ink(mut v, TEXT_XS, SANS_MEDIUM, t.body))
+        }
+    }
+    v.decorative()
+}
