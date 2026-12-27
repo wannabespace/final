@@ -1,0 +1,134 @@
+namespace final
+
+// How the chat list moves, read at a time on the scene's own clock: it slides in and out from its
+// button, and its rows glide to where news of a chat puts them.
+
+/// A window with chats "a", "b" and "c", the newest first, in motion.
+priv struct Sl { a: App, w: ui.Scene<Msg>, sh: ui.Window }
+
+priv fn sl_open(pref: ui.MotionPref = .Full) -> Sl {
+    let a = App.new("/Users/x/proj", "s")
+    let list: Vec<Chat> = []
+    for k in 0..3u64 {
+        let c = Chat.new(["c", "b", "a"][k], "/Users/x/proj")
+        c.items.push(Item { kind: .User, text: "Question" })
+        c.items.push(Item { kind: .Assistant, text: "A reply.", done: true })
+        c.active = 1000000000000 + k.to_i64() * 1000000000
+        list.push(c)
+    }
+    list.push(Chat.new("n", "/Users/x/proj"))
+    a.chats = list
+    a.current = 3
+    a.tiles.show("n", true)
+    a.replaying = false
+    a.active = true
+    a.chats_shown = .Some(true)
+    a.window_w = 1180.0
+    let s = Sl { a, w: ui.Scene.new<Msg>(1180.0, 760.0), sh: ui.Window.headless(ui.tokens.Theme.Dark) }
+    s.w.prefer(pref)
+    s.w.now_ns = 1000000000
+    for _ in 0..3u64 { let _ = s.pass(16) }
+    s
+}
+
+/// `ms` pass and a frame is drawn, the window's loop after it; whether the slide asks for another.
+priv fn Sl.pass(mut s: Sl, ms: u64) -> bool {
+    s.w.now_ns = s.w.now_ns + ms * 1000000
+    s.a.now = 1000000000000 + s.w.now_ns.to_i64()
+    let _ = s.a.notice(s.a.now)
+    s.w.invalidate()
+    let _ = s.w.step_with(s.a, mut s.sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    s.a.slide.frame(s.w.shown_ns.to_i64(), s.w.now_ns.to_i64(), SWIFT)
+}
+
+priv fn Sl.box(s: Sl, id: ui.Id) -> ui.Rect { s.w.rect_of(id) ?? ui.Rect.zero() }
+
+/// The main pane's left edge as drawn: its first card's.
+priv fn Sl.edge(s: Sl) -> f32 { s.box(card_id(s.a)).x }
+
+test "the chat list slides out from its button and in again, whole in itself, the card on its edge; from a key it is there" {
+    let s = sl_open()
+    let w = s.a.sidebar_at(1180.0)
+    assert s.edge() == w && s.box(sidebar_id()).w == w
+    s.a.root.by_key = false
+    s.a.toggle_sidebar()
+    assert s.pass(500) && s.edge() == w
+    let x = w
+    for ms in [16i64, 32, 64] {
+        let step = (ms - (if ms == 16 { 0 } else if ms == 32 { 16 } else { 32 })).to_u64()
+        assert s.pass(step)
+        let want = motion.sample(SWIFT, w, 0.0, INSET, ms.to_f32() / 1000.0).x
+        assert std.f32.abs(s.edge() - want) <= 1.0 && s.edge() < x && s.edge() == std.f32.floor(s.edge())
+        assert s.box(sidebar_id()).w == s.edge() && s.box(search_id()).w > 100.0
+        assert s.box(sidebar_id().child("body")).w == w
+        x = s.edge()
+    }
+    // Turned round on the way it goes back from there, carried on a little first.
+    s.a.toggle_sidebar()
+    let _ = s.pass(0)
+    assert s.edge() == x
+    let _ = s.pass(48)
+    assert s.edge() > x && s.edge() < w
+    let _ = s.pass(1000)
+    assert s.edge() == w && !s.pass(16) && !s.a.slide.moving()
+    s.a.toggle_sidebar()
+    for _ in 0..3u64 { let _ = s.pass(400) }
+    assert s.edge() == INSET && s.w.rect_of(sidebar_id()) is .None
+    // From a key, and under Reduce Motion, there is no way: it is there.
+    for (key, still) in [(true, false), (false, true)] {
+        s.a.root.by_key = key
+        s.a.still = still
+        s.a.toggle_sidebar()
+        assert !s.pass(0) && s.edge() == (if s.a.sidebar_open { w } else { INSET })
+    }
+}
+
+test "what a strip starts with never jumps as the chat list slides: its title clears the lights and the button all the way" {
+    let s = sl_open()
+    s.a.current = 0
+    s.a.tiles.show("c", true)
+    let _ = s.pass(16)
+    s.a.root.by_key = false
+    s.a.toggle_sidebar()
+    let _ = s.pass(0)
+    let head = group_id(s.a.tiles.focus).child("header")
+    let was = s.box(head.child("title")).x
+    assert was > 0.0
+    for _ in 0..40u64 {
+        let _ = s.pass(8)
+        let x = s.box(head.child("title")).x
+        assert x <= was && was - x < 30.0 && x >= LIGHTS_W + H_CONTROL
+        was = x
+    }
+    assert s.w.rect_of(head.child("toggle")) is .Some(_) && s.edge() == INSET
+}
+
+test "news of a chat glides the list's rows to their places; the person's own doing, the pointer there and Reduce Motion have them there" {
+    let lost = ""
+    for how in ["news", "typed", "over", "still"] {
+        let s = sl_open(if how == "still" { .Reduced } else { .Full })
+        let (first, last) = (row_box_id(s.a, 2), row_box_id(s.a, 0))
+        let (top, low) = (s.box(first).y, s.box(last).y)
+        assert top > 0.0 && low > top
+        s.a.over_list = how == "over"
+        s.a.receive("c\t${record("user", "More")}")
+        s.a.chats[0].active = 1000000000000 + 9000000000
+        if how == "typed" {
+            let cmds = ui.Cmds.new<Msg>()
+            update(mut s.a, Msg.Search { text: "" }, mut cmds)
+        }
+        let _ = s.pass(16)
+        if how != "news" {
+            if s.box(last).y != top || s.box(first).y == top { lost.push("$how ") }
+            continue
+        }
+        // From where each was, and there once the spring has settled; those between make its room.
+        assert std.f32.abs(s.box(last).y - low) <= 0.5 && std.f32.abs(s.box(first).y - top) <= 0.5
+        let _ = s.pass(48)
+        assert s.box(last).y < low - 5.0 && s.box(last).y > top && s.box(first).y > top
+        let _ = s.pass(1000)
+        let _ = s.pass(16)
+        assert s.box(last).y == top && s.box(first).y > top + 10.0 && !s.w.wants_frame()
+    }
+    assert lost == ""
+}

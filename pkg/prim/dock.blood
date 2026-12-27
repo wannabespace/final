@@ -39,6 +39,10 @@ pub struct Dock {
     room_w: f32 = 0.0,
     room_h: f32 = 0.0,
     yields: f32 = 0.0,
+    /// The springs of what the pointer changed (`flight.blood`): the groups and the tabs, and the
+    /// shade of where a drag would land.
+    pace: motion.Spring = motion.Spring { duration: 0.20, bounce: 0.0 },
+    hop_pace: motion.Spring = motion.Spring { duration: 0.12, bounce: 0.0 },
     /// What is pressed or dragged.
     drag: Option<Drag> = .None,
     /// Seams held, each as it was when pressed; what was pressed, what the pointer is over since
@@ -57,6 +61,13 @@ pub struct Dock {
     at: Area = Area {},
     window_w: f32 = 0.0,
     window_h: f32 = 0.0,
+    /// What is on its way, the clock of the last frame, and whether a change now is there at once: a
+    /// key's, or any under Reduce Motion.
+    flight: Flight = Flight {},
+    slid: Vec<Slid> = [],
+    hop: Hop = Hop {},
+    clock: i64 = 0,
+    at_once: bool = true,
 }
 
 /// A box, in window points.
@@ -74,8 +85,9 @@ pub struct Part { kind: PartKind, group: u64, at: Area }
 /// What `Dock.read` is given of a frame: its strips, tabs (each group's in their order) and
 /// bodies; the window's size; whether the button that pressed something is still down and what was
 /// pressed still there; the seam under the pointer and which way it goes; the clock in
-/// nanoseconds, and the seconds since the frame before.
-pub struct DockFrame { parts: Vec<Part>, w: f32, h: f32, down: bool, over: Aim = Aim {}, way: Option<Axis> = .None, now: i64, dt: f32 }
+/// nanoseconds, and the seconds since the frame before; the clock of the frame on screen (`clock`)
+/// and of the one drawn since, or next (`next`), and whether what changes next is there at once.
+pub struct DockFrame { parts: Vec<Part>, w: f32, h: f32, down: bool, over: Aim = Aim {}, way: Option<Axis> = .None, now: i64, dt: f32, clock: i64 = 0, next: i64 = 0, at_once: bool = true }
 
 /// Where a drag stands: pressed, moved, let go, or taken back by the system.
 @derive(Copy, Eq, Show)
@@ -202,7 +214,7 @@ pub fn Dock.landing(d: Dock, t: Tiles) -> Option<Landing> {
 
 /// The box the groups fill with `t` in it: the frame's, wider at the left by what `t` lacks and
 /// `yields` gives.
-priv fn Dock.room(d: Dock, t: Tiles) -> Area {
+fn Dock.room(d: Dock, t: Tiles) -> Area {
     let more = std.f32.max(0.0, std.f32.min(d.yields, d.least(t).0 - d.at.w))
     Area { x: d.at.x - more, w: d.at.w + more, ..d.at }
 }
@@ -264,6 +276,7 @@ pub fn Dock.on(mut d: Dock, t: Tiles, move m: DockMsg) -> DockDid {
                 return DockDid.Nothing
             }
             let .Some(g) = d.drag.clone() else { return DockDid.Nothing }
+            let was = if step == DragStep.Move { d.shade(t, d.clock) } else { Option<(Landing, Area)>.None }
             // A release counts where it is as a move there would: a flick may give no move at all.
             if step != DragStep.Cancel {
                 let live = g.live || travelled(x - g.x0, y - g.y0)
@@ -271,13 +284,19 @@ pub fn Dock.on(mut d: Dock, t: Tiles, move m: DockMsg) -> DockDid {
                 g = Drag { x, y, live, past, out: live && out && past, ..g }
                 d.drag = .Some(g.clone())
             }
-            if step == DragStep.Move { return DockDid.Nothing }
+            if step == DragStep.Move {
+                d.hops(t, was)
+                return DockDid.Nothing
+            }
             let to = if step == DragStep.End { d.landing(t) } else { Option<Landing>.None }
             d.drag = .None
+            d.hop = Hop {}
             if step != DragStep.End || !g.live || g.off { return DockDid.Nothing }
             if g.pan_in != 0 { d.pans.by("${g.pan_in}", g.pan - d.pans.at("${g.pan_in}"), g.pan) }
             if g.out { return DockDid.Out { key: g.key, x, y } }
-            if to is .Some(l) { DockDid.Moved { key: g.key, onto: l.group, tiles: l.tiles } } else { DockDid.Nothing }
+            let .Some(l) = to else { return DockDid.Nothing }
+            d.went(t, l.tiles, g.key)
+            DockDid.Moved { key: g.key, onto: l.group, tiles: l.tiles }
         }
         DockMsg.Seam { aim, step, dx, dy } => d.drag_seams(t, aim, step, dx, dy),
         DockMsg.Step { aim, dx, dy } => {
@@ -289,6 +308,7 @@ pub fn Dock.on(mut d: Dock, t: Tiles, move m: DockMsg) -> DockDid {
             let u = t.clone()
             let (_, seams) = d.layout(t, d.at)
             for i in aim.seams(seams, d.gap) { u.even(seams[i].node) }
+            d.went(t, u, "")
             DockDid.Laid { tiles: u }
         }
         DockMsg.Pan { group, dx, most } => {
@@ -303,6 +323,7 @@ pub fn Dock.on(mut d: Dock, t: Tiles, move m: DockMsg) -> DockDid {
         DockMsg.Close { group, tab } => {
             let u = t.clone()
             let _ = u.close(group, tab)
+            d.went(t, u, "")
             DockDid.Laid { tiles: u }
         }
         DockMsg.Cancel => {
@@ -353,7 +374,8 @@ priv fn Aim.seams(a: Aim, seams: Vec<Seam>, gap: f32) -> Vec<u64> {
 /// held at the end of, and lights the seam rested on. Whether the next frame draws something else,
 /// and in how long it would by the clock alone (0 never).
 pub fn Dock.read(mut d: Dock, move f: DockFrame) -> (bool, i64) {
-    let again = false
+    f.parts = [d.lands(p, f.clock) for p in f.parts]
+    let again = d.fly(f.clock, f.next)
     let due: i64 = 0
     let (x0, y0, x1, y1) = (std.f32.MAX, std.f32.MAX, 0.0f32, 0.0f32)
     for p in f.parts {
@@ -364,6 +386,7 @@ pub fn Dock.read(mut d: Dock, move f: DockFrame) -> (bool, i64) {
         y1 = std.f32.max(y1, p.at.y + p.at.h)
     }
     let live = d.dragging() is .Some(_)
+    d.at_once = f.at_once
     // What the pointer is over moved under it: it lands elsewhere now.
     if live && f.parts != d.parts { again = true }
     d.parts = f.parts.clone()
