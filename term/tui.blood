@@ -285,34 +285,22 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
         // Woken by a key, a new size, the server, or a moment for the spinner and the notes.
         let moving = ch.busy || now < c.note_until || now < c.armed_until
         let wait: i64 = if moving { TERM_SPIN_NS } else if fd < 0 { std.num.max(next_dial - now, 10000000) } else { 1000000000 }
+        // A lone Escape may yet be the start of a longer key, so it waits a moment for the rest.
+        let due = u.wait_deadline(0)
+        if due > 0 { wait = std.num.clamp(due.to_i64() - std.perf.now_ns().to_i64(), 1, wait) }
         let ready = wake.wait_host(mut h, fd, wait)
         if ready < 0 { break }
         if (ready & terminal.WAIT_RESIZE) != 0 {
             let s = h.size()
             u.fit(s.ws_col, s.ws_row)
         }
-        if (ready & terminal.WAIT_INPUT) != 0 {
-            let got = h.read(h.now() + 1000000, mut buf)
+        if (ready & terminal.WAIT_INPUT) != 0 || (due > 0 && std.perf.now_ns() >= due) {
+            let got = if (ready & terminal.WAIT_INPUT) != 0 { h.read(h.now() + 1000000, mut buf) } else { 0 }
             if got < 0 { gone = true }
-            if got > 0 {
-                u.keys_from_host(h)
-                let acts: Vec<TermAct> = []
+            if got >= 0 {
+                if got > 0 { u.keys_from_host(h) }
                 // A lone line feed is Ctrl+J, which the decoder reads as Enter.
-                if got == 1 && buf[0] == 10u8 { acts.push(TermAct.Newline) } else { loop {
-                    let ev = u.read_event(buf[0..got.to_u64()])
-                    match ev {
-                        terminal.Event.None => break,
-                        terminal.Event.Key { code, mods, kind, .. } => if kind != terminal.KEY_RELEASE { acts.push(key_act(code, mods)) },
-                        terminal.Event.Paste { span } => {
-                            let bytes = u.rx.view_of()
-                            let from = span.off.to_u64()
-                            let to = std.num.min(from + span.len.to_u64(), bytes.len())
-                            let text = std.text.from_utf8_lossy(bytes[from..to]).replace("\r\n", "\n").replace("\r", "\n")
-                            acts.push(TermAct.Type { text })
-                        }
-                        _ => {}
-                    }
-                } }
+                let acts: Vec<TermAct> = if got == 1 && buf[0] == 10u8 { [TermAct.Newline] } else { read_acts(mut u, buf[0..got.to_u64()], std.perf.now_ns()) }
                 for a in pasted(acts) {
                     if a == TermAct.Redraw { u.dirty = true }
                     // Tab after /new completes a folder's name, as a shell's does.
