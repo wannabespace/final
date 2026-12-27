@@ -54,15 +54,19 @@ pub struct Pane {
     bottom: bool = true,
 }
 
-/// A tab or a chat row being dragged: the tab (its group and place; group 0 for a chat row, its
-/// place in `chats` then `chat`), its title for the ghost, where it was pressed and where the
-/// pointer is now (window points), whether it has gone `DRAG_AFTER` from there (till then nothing
-/// moves), and where it would land.
+/// What of a chat was pressed to drag it: its row in the chat list, its tab, its title in the
+/// title strip, or the mark beside that title. A press that does not travel is that thing's click.
+@derive(Copy, Eq, Show)
+pub enum Held { Row, Tab, Title, Mark }
+
+/// A chat being dragged, by a row, a tab or a title: its id (its tab's key), what was pressed, its
+/// title for the ghost, where it was pressed and where the pointer is now (window points), whether
+/// it has gone `DRAG_AFTER` from there (till then nothing moves), where it would land, and the
+/// group whose strip it scrolls, held at its end (0 none), and how far.
 @derive(Eq, Show)
 pub struct Drag {
-    group: u64 = 0,
-    tab: u64 = 0,
-    chat: u64 = 0,
+    key: str,
+    from: Held = Held.Row,
     title: str = "",
     x0: f32 = 0.0,
     y0: f32 = 0.0,
@@ -70,14 +74,16 @@ pub struct Drag {
     y: f32 = 0.0,
     live: bool = false,
     over: Option<Target> = .None,
+    pan_in: u64 = 0,
+    pan: f32 = 0.0,
 }
 
-/// Where a dragged tab would land: group `group`, at `zone` of its card, or (`at`) at that place
+/// Where a dragged chat would land: group `group`, at `zone` of its card, or (`at`) at that place
 /// in its strip, its bar's left at `bar` (window points).
 @derive(Copy, Eq, Show)
 pub struct Target { group: u64, zone: prim.Zone = prim.Zone.Centre, at: Option<u64> = .None, bar: f32 = 0.0 }
 
-/// How far the pointer goes with a tab pressed before the tab moves.
+/// How far the pointer goes with a chat pressed before the chat moves.
 pub const DRAG_AFTER: f32 = 4.0
 
 /// A press on a group that did not have the focus (`focus_catch`), which gave it the focus and
@@ -456,9 +462,13 @@ pub fn App.can_split(a: App, side: prim.Zone) -> bool {
 /// Whether a new group at `side` of group `g` leaves every group its least in the window as it
 /// is now (or the window could grow to it: it is not known yet).
 pub fn App.fits_drop(a: App, g: u64, side: prim.Zone) -> bool {
-    if a.window_w <= 0.0 { return true }
     let t = a.tiles.clone()
-    if t.split(g, side, "") is .None { return false }
+    t.split(g, side, "") is .Some(_) && a.fits(t)
+}
+
+/// Whether layout `t` leaves every group its least in the window as it is, or could grow to be.
+priv fn App.fits(a: App, t: prim.Tiles) -> bool {
+    if a.window_w <= 0.0 { return true }
     let side_w = if a.sidebar_open { sidebar_width(a.sidebar_w, a.window_w) } else { INSET }
     let (across, down) = least_of(t)
     // The screen's room is not known here: up to what a large display holds.
@@ -532,30 +542,45 @@ pub fn App.move_to_group(mut s: App, back: bool) {
     if g.tabs.len() > 1 && s.fits_drop(s.tiles.focus, prim.Zone.Right) { s.drop_tab(s.tiles.focus, i, s.tiles.focus, prim.Zone.Right) }
 }
 
-/// Chat `ix` (a row of the chat list) dropped on group `onto`: at `zone` (in its middle, a new
-/// tab there; at an edge, a new group), or at `at` in its strip.
+/// The layout with the chat of tab key `key` dropped on group `onto`, focused where it lands: at
+/// `zone` (in its middle, a tab there; at an edge, a new group), or at `at` in its strip. Its tab
+/// moves when it has one, a group left empty giving its room back. None where nothing would move or
+/// a group would not fit.
+pub fn App.dropped(a: App, key: str, onto: u64, zone: prim.Zone, at: Option<u64>) -> Option<prim.Tiles> {
+    let t = a.tiles.clone()
+    if t.at(onto) is .None { return .None }
+    if at is .None && zone != prim.Zone.Centre {
+        let made = if t.find(key) is .Some((g, i)) { t.drop(g, i, onto, zone) } else { t.split(onto, zone, key) is .Some(_) }
+        return if made && a.fits(t) { .Some(t) } else { .None }
+    }
+    if t.find(key) is .Some((g, i)) {
+        if at is .Some(k) { t.move_tab(g, i, onto, k) } else if !t.drop(g, i, onto, zone) { return .None }
+        return .Some(t)
+    }
+    t.focus = onto
+    t.show(key, false)
+    if at is .Some(k) && t.find(key) is .Some((g, i)) { t.move_tab(g, i, onto, k) }
+    .Some(t)
+}
+
+/// Chat `ix` dropped on group `onto` (`App.dropped`): its group gets the focus, and it is as it
+/// was left, or as it shows now where a group shows it.
 pub fn App.drop_chat(mut s: App, ix: u64, onto: u64, zone: prim.Zone, at: Option<u64>) {
-    if ix >= s.chats.len() || s.tiles.at(onto) is .None { return }
-    let id = s.chats[ix].id.clone()
-    // Open already: its tab is what moves.
-    if s.tiles.find(id) is .Some((g, i)) {
-        if at is .Some(k) { return s.move_tab(g, i, onto, k) }
-        return s.drop_tab(g, i, onto, zone)
+    if ix < s.chats.len() { s.drop_key(s.chats[ix].id.clone(), onto, zone, at) }
+}
+
+priv fn App.drop_key(mut s: App, key: str, onto: u64, zone: prim.Zone, at: Option<u64>) {
+    let .Some(t) = s.dropped(key, onto, zone, at) else { return }
+    if s.tiles.find(key) is .Some(_) {
+        s.park()
+        s.tiles = t
+        s.parked.retain(|p| s.tiles.at(p.group) is .Some(_))
+        return s.unpark_moved()
     }
     s.focus_group(onto)
-    if zone == prim.Zone.Centre || at is .Some(_) {
-        s.tiles.show(id, false)
-        if at is .Some(k) {
-            let (g, i) = s.tiles.find(id) ?? (onto, 0)
-            s.tiles.move_tab(g, i, onto, k)
-        }
-        return s.view_chat(ix)
-    }
-    if !s.fits_drop(s.tiles.focus, zone) { return }
-    s.park()
-    let .Some(made) = s.tiles.split(onto, zone, id) else { return }
-    s.tiles.focus = made
-    s.view_chat(ix)
+    if t.focus != onto { s.park() }
+    s.tiles = t
+    if s.chat_ix(key) is .Some(ix) { s.view_chat(ix) }
 }
 
 /// Keeps the tabs and the views right after anything moved under them: the focused group's tab
@@ -919,28 +944,66 @@ pub fn App.cross_name(a: App, c: u64) -> str {
     "Crossing of dividers between groups ${said}, ${across}, ${down}"
 }
 
-/// Tab `i` of group `g` dragged: pressed (`Start`), it waits; once the pointer has gone
+/// Chat `key` dragged by `from`: pressed (`Start`), it waits; once the pointer has gone
 /// `DRAG_AFTER` it moves, its ghost under the pointer, and where it would land shows (`over`, which
-/// the window loop works out from the frame drawn); let go, it lands there. Let go before it
-/// moved, it was a click: the tab is shown.
-pub fn App.tab_drag(mut s: App, g: u64, i: u64, kind: ui.DragKind, x: f32, y: f32) {
+/// the window loop works out from the frame drawn); let go, it lands there. It is held by its id,
+/// so what the pointer pressed may move in its list meanwhile. Let go before it moved, it was a
+/// click, which `update` gives in its place (`drag_click`).
+pub fn App.tab_drag(mut s: App, key: str, from: Held, kind: ui.DragKind, x: f32, y: f32) {
     if kind == ui.DragKind.Start {
-        let key = if s.tiles.at(g) is .Some(k) { if i < s.tiles.groups[k].tabs.len() { s.tiles.groups[k].tabs[i] } else { return } } else { return }
-        s.dragging = .Some(Drag { group: g, tab: i, title: s.tab_of(key, s.current).title, x0: x, y0: y, x, y })
+        let title = if from == Held.Row && s.chat_ix(key) is .Some(ix) { s.row_label(ix) } else { s.tab_of(key, s.current).title }
+        s.dragging = .Some(Drag { key: key.clone(), from, title, x0: x, y0: y, x, y })
         return
     }
     let .Some(d) = s.dragging.clone() else { return }
-    if d.group != g || d.tab != i { return }
     if kind == ui.DragKind.Move {
         let live = d.live || std.f32.abs(x - d.x0) + std.f32.abs(y - d.y0) >= DRAG_AFTER
         s.dragging = .Some(Drag { x, y, live, ..d })
         return
     }
     s.dragging = .None
-    if kind == ui.DragKind.Cancel { return }
-    if !d.live { return s.pick_tab(g, i) }
-    let .Some(tg) = d.over else { return }
-    if tg.at is .Some(at) { s.move_tab(g, i, tg.group, at) } else { s.drop_tab(g, i, tg.group, tg.zone) }
+    if kind == ui.DragKind.Cancel || !d.live { return }
+    if d.pan_in != 0 { s.strips.by("s${d.pan_in}", d.pan - s.strips.at("s${d.pan_in}"), d.pan) }
+    if d.over is .Some(tg) { s.drop_key(d.key, tg.group, tg.zone, tg.at) }
+}
+
+/// What the chat pressed does when the press did not travel: its row opens it, its tab shows it,
+/// its title is renamed there. None while it travels, and for what takes no click.
+pub fn App.drag_click(a: App) -> Option<Msg> {
+    let .Some(d) = a.dragging else { return .None }
+    if d.live { return .None }
+    let ix = a.chat_ix(d.key)
+    let (group, tab) = a.tiles.find(d.key) ?? (a.tiles.focus, 0)
+    match d.from {
+        Held.Row => if ix is .Some(i) { .Some(Msg.Select { ix: i }) } else { .None },
+        Held.Tab => .Some(Msg.PickTab { group, tab }),
+        Held.Title => if ix is .Some(i) && !a.chats[i].unstarted() { .Some(Msg.Rename { ix: i, at: TitleAt.Strip { group } }) } else { .None },
+        Held.Mark => .None,
+    }
+}
+
+/// Whether chat `id` is the one pressed or dragged: its row stays built, wherever its list goes.
+pub fn App.drags(a: App, id: str) -> bool { a.dragging is .Some(d) && d.key == id }
+
+/// Where the dragged chat let go over group `g` at `zone` would land: there; in its middle where a
+/// split has no room; none where nothing would change.
+pub fn App.landing_on(a: App, key: str, g: u64, zone: prim.Zone) -> Option<Target> {
+    for z in [zone, prim.Zone.Centre] {
+        if a.dropped(key, g, z, .None) is .Some(t) { return if t.same(a.tiles) { .None } else { .Some(Target { group: g, zone: z }) } }
+    }
+    .None
+}
+
+/// The card, in a window `vw` by `vh`, that the chat of tab key `key` has once dropped as `tg`
+/// says: the layout then, not a guess at it from the one there is.
+pub fn App.drop_box(a: App, key: str, tg: Target, vw: f32, vh: f32) -> ui.Rect {
+    let .Some(t) = a.dropped(key, tg.group, tg.zone, tg.at) else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let (side, w, h) = a.main_box(vw, vh)
+    let (tiles, _) = t.layout_least(side, 0.0, w, h, INSET, GROUP_MIN_W, GROUP_MIN_H + H_BAR)
+    let b = tiles.find(|b| b.group == t.focus) ?? tiles[0]
+    let bar = if a.chat_ix(key) is .Some(ix) && a.bot_bar(ix) { STRIP_H } else { 0.0 }
+    let head = (if b.y > 0.5 { STRIP_H } else { H_BAR }) + bar
+    ui.Rect.new(b.x, b.y + head, b.w, b.h - head)
 }
 
 /// What the frame log says of each group with a chat in it, the focused one first: its id, its

@@ -16,16 +16,17 @@ priv fn strip(mut v: ui.View<Msg>, a: App, p: Pane, t: Theme) {
     let room = std.f32.max(0.0, p.w - lead - (if corner { H_CONTROL + SPACE_4 } else { 0.0 }))
     let shown = if n == 0 { 0 } else { std.num.min(g.active, n - 1) }
     let pk = a.parked_in(p.group)
-    let away: Option<u64> = if a.dragging is .Some(d) { if d.live && d.group == g.id { .Some(d.tab) } else { .None } } else { .None }
+    let (held, panned, pan) = if a.dragging is .Some(d) && d.live { (d.key.clone(), d.pan_in, d.pan) } else { ("", 0u64, 0.0f32) }
     let tabs: Vec<Tab> = []
     let widths: Vec<f32> = []
     for i in 0..n {
         let tb = a.tab_of(g.tabs[i], if i == shown { p.ix } else { pk.ix })
         widths.push(tab_width(mut v, tb.title))
-        tabs.push(Tab { shown: i == shown, lit: p.focused, n: i + 1, of: n, away: away == .Some(i), focus: a.root.focus.at, ..tb })
+        tabs.push(Tab { shown: i == shown, lit: p.focused, n: i + 1, of: n, away: g.tabs[i] == held, focus: a.root.focus.at, ..tb })
     }
     let (_, full) = prim.tab_starts(widths, TAB_GAP)
-    let (x, most) = prim.strip_pan(widths, shown, room, a.strips.at("s${g.id}"), TAB_GAP)
+    // Scrolled by a drag held at its end, it goes past the tab it shows.
+    let (x, most) = if panned == g.id { prim.strip_pan(widths, n, room, pan, TAB_GAP) } else { prim.strip_pan(widths, shown, room, a.strips.at("s${g.id}"), TAB_GAP) }
     let gid = g.id
     v.row("header", ui.Box { w: if p.right { .Fill } else { .Fixed { pt: p.w } }, h: .Fixed { pt: p.head }, gap: SPACE_4, align: .Center, pad: ui.Insets { left: lead } }) { mut v =>
         if corner { button(mut v, "toggle", "sidebar.left", "Show sidebar", .Ghost, .Icon, .Some(Msg.ToggleSidebar), t) }
@@ -43,7 +44,7 @@ priv fn strip(mut v: ui.View<Msg>, a: App, p: Pane, t: Theme) {
                 tab(mut v, i, tabs[i], widths[i], Msg.PickTab { group: gid, tab: i }, Msg.CloseTab { group: gid, tab: i }, t)
                 // Left and Right, Home and End pick the tab beside it, the keyboard going with them.
                 for k in [ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Home, ui.KeyIn.End] { if prim.rove(k, i, n, true) is .Some(to) { v.on_key(k, ui.Mods {}, Msg.PickTab { group: gid, tab: to }) } }
-                v.on_drag({ e => .Some(Msg.TabDrag { group: gid, tab: i, kind: e.kind, x: e.x, y: e.y }) })
+                grip(mut v, g.tabs[i], Held.Tab)
                 if named {
                     v.on_input({ move e =>
                         if e.kind is ui.InputKind.Down { clicks, .. } && clicks >= 2 { return ui.Reply.Send(Msg.Rename { ix, at: TitleAt.Tab { group: gid } }) }
@@ -148,49 +149,66 @@ priv fn focus_catch(mut v: ui.View<Msg>, a: App, p: Pane, left: f32) {
     }
 }
 
-/// A tab being dragged: where it would land (the part of a group it would take, shaded, or the bar
-/// where it would go in a strip), and its ghost under the pointer.
+/// Makes the control closed last, or the one open before its first child, a handle on chat `key`:
+/// pressed and moved, it drags the chat (`App.tab_drag`); its click is as it was.
+priv fn grip(mut v: ui.View<Msg>, key: str, from: Held) {
+    let id = key.clone()
+    v.on_drag({ e => .Some(Msg.TabDrag { key: id.clone(), from, kind: e.kind, x: e.x, y: e.y }) })
+}
+
+/// A chat being dragged: where it would land (the card it would have, shaded, or the bar where it
+/// would go in a strip), and its ghost under the pointer.
 priv fn dragged(mut v: ui.View<Msg>, a: App, d: Drag, panes: Vec<Pane>, t: Theme) {
     if d.over is .Some(tg) {
-        for p in panes {
-            if p.group != tg.group { continue }
-            if tg.at is .Some(_) {
-                drop_bar(mut v, "bar", tg.bar, p.y + std.f32.floor((p.head - TAB_H) / 2.0), TAB_H, t)
-            } else {
-                let (x, y, w, h) = prim.zone_box(tg.zone, p.x, p.y + p.head + p.bar, p.w, p.h)
-                drop_shade(mut v, "shade", ui.Rect.new(x, y, w, h), t)
-            }
-        }
+        if tg.at is .None { drop_shade(mut v, "shade", a.drop_box(d.key, tg, v.vp().w, v.vp().h), t) }
+        else if panes.find(|p| p.group == tg.group) is .Some(p) { drop_bar(mut v, "bar", tg.bar, p.y + std.f32.floor((p.head - TAB_H) / 2.0), TAB_H, t) }
     }
     tab_ghost(mut v, "ghost", d.title, d.x + SPACE_4, d.y + SPACE_4, t)
 }
 
-/// Where a tab dragged from group `from` (0: a chat row) let go at `x`, `y` would land, from the
-/// frame just drawn: a place in a strip under it, or the zone of a card under it; none where it
-/// would change nothing (its group's only tab over that group) or a split would not fit.
-pub fn drop_target<Msg>(scene: ui.Scene<Msg>, a: App, from: u64, x: f32, y: f32) -> Option<Target> {
+/// Where the chat of tab key `key` let go at `x`, `y` would land, from the frame just drawn: a
+/// place in a strip under it, or a zone of the card under it (over a title strip, or a bot's row
+/// under its tabs, the middle); none where it would change nothing.
+pub fn drop_target<Msg>(scene: ui.Scene<Msg>, a: App, key: str, x: f32, y: f32) -> Option<Target> {
     for g in a.tiles.groups {
-        if !a.tabbed() { break }
         let .Some(head) = scene.rect_of(group_id(g.id).child("header")) else { continue }
-        if !(x >= head.x && x < head.x + head.w && y >= head.y && y < head.y + head.h) { continue }
-        let n = g.tabs.len()
-        let last: f32 = head.x + SPACE_4
-        for i in 0..n {
-            let .Some(r) = scene.rect_of(strip_id(g.id).index(i)) else { continue }
-            if x < r.x + r.w / 2.0 { return .Some(Target { group: g.id, at: .Some(i), bar: r.x - SPACE_1 }) }
-            last = r.x + r.w + SPACE_1
-        }
-        return .Some(Target { group: g.id, at: .Some(n), bar: std.f32.min(last, head.x + head.w - CELL * 2.0) })
-    }
-    for g in a.tiles.groups {
         let .Some(r) = scene.rect_of(card_in(g.id)) else { continue }
-        if !(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) { continue }
-        let zone = prim.zone_in(x - r.x, y - r.y, r.w, r.h)
-        let alone = from == g.id && g.tabs.len() <= 1
-        if alone { return .None }
-        if zone == prim.Zone.Centre { return if from == g.id { .None } else { .Some(Target { group: g.id }) } }
-        if !a.tiles.can_split(g.id, zone) || !a.fits_drop(g.id, zone) { return .Some(Target { group: g.id }) }
-        return .Some(Target { group: g.id, zone })
+        if !(x >= r.x && x < r.x + r.w && y >= head.y && y < r.y + r.h) { continue }
+        if !a.tabbed() || y >= head.y + head.h { return a.landing_on(key, g.id, if y < r.y { prim.Zone.Centre } else { prim.zone_in(x - r.x, y - r.y, r.w, r.h) }) }
+        let n = g.tabs.len()
+        let at = n
+        let bar: f32 = head.x + SPACE_4
+        for i in 0..n {
+            let .Some(b) = scene.rect_of(strip_id(g.id).index(i)) else { continue }
+            if x < b.x + b.w / 2.0 {
+                at = i
+                bar = b.x - SPACE_1
+                break
+            }
+            bar = b.x + b.w + SPACE_1
+        }
+        // In its own strip, the places before and after it are where it is; those past it count it out.
+        if g.tabs.find_index(|k| k == key) is .Some(i) {
+            if at == i || at == i + 1 { return .None }
+            if at > i { at -= 1 }
+        }
+        return .Some(Target { group: g.id, at: .Some(at), bar: std.f32.min(std.f32.max(bar, head.x), head.x + head.w - CELL * 2.0) })
+    }
+    .None
+}
+
+/// The strip a chat dragged to `x`, `y` scrolls, held near an end of it that hides tabs: its group
+/// and how far it is scrolled `dt` seconds on, from the frame just drawn; none where it stays.
+pub fn strip_scroll<Msg>(scene: ui.Scene<Msg>, a: App, x: f32, y: f32, dt: f32) -> Option<(u64, f32)> {
+    if !a.tabbed() { return .None }
+    for g in a.tiles.groups {
+        let .Some(r) = scene.rect_of(group_id(g.id).child("header").child("strip")) else { continue }
+        if !(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) || g.tabs.is_empty() { continue }
+        let .Some(first) = scene.rect_of(strip_id(g.id).index(0)) else { continue }
+        let .Some(last) = scene.rect_of(strip_id(g.id).index(g.tabs.len() - 1)) else { continue }
+        let at = r.x - first.x
+        let to = std.f32.min(std.f32.max(at + prim.strip_edge(x - r.x, r.w, dt), 0.0), std.f32.max(0.0, last.x + last.w - first.x - r.w))
+        return if to == at { .None } else { .Some((g.id, to)) }
     }
     .None
 }

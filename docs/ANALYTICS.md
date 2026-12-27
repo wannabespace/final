@@ -220,7 +220,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `tab_move` | A tab is moved in its strip. | — |
 | `tab_drop` | A dragged tab is dropped on a group's zone. | side: enum |
 | `tab_move_group` | A tab is moved to the next or previous group. | back: bool |
-| `tab_drag` | A tab drag ends. | — |
+| `tab_drag` | A chat dragged by its row, its tab or its title is let go; its side where it landed, none where it landed nowhere. | side: enum |
 | `drag_cancel` | A drag is cancelled (Escape). | — |
 | `group_split` | A group is split. | side: enum, groups: u64, by: enum |
 | `group_focus` | A group is focused. | — |
