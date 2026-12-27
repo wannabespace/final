@@ -199,6 +199,8 @@ beside them, as an offset and a speed for each edge:
 - **A divider dragged, a key step on one and a window resize are not motion**: nothing says `went` of them.
 - A key's change (no press was held in the last frame) and any under Reduce Motion is there at once.
 - The after-frame hook asks for a frame while anything is on its way and no longer.
+- What an app lays out to the window's foot (`h: .Fill`) it must give the box's own height while that is on
+  its way, or a group whose lower neighbour closed is there at once (`Pane.bottom` in the app's groups).
 
 But for a group that opens, content is laid out at the presented size on every frame, as a seam drag already does: the same path, so
 nothing new to make fast, and `size_faults` stays true (each frame is drawn for the width it is laid out
