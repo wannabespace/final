@@ -59,7 +59,7 @@ pub struct Cleared { path: str, ok: bool, how: str = "", deleted: bool = false, 
 
 /// The merged worktrees' banner and its review: what the last scan found and for which folder,
 /// whether to scan again, the folders checked in the review (`Panel.Tidy`), those asked to go (for the window loop) and while they go, what removing them
-/// said, the set the banner was dismissed for (`tidy_key`), and the chats' folders found gone.
+/// said and whether that waits to be shown, the set the banner was dismissed for (`tidy_key`), and the chats' folders found gone.
 @derive(Eq, Show)
 pub struct Tidy {
     sweep: Sweep = Sweep {},
@@ -69,6 +69,7 @@ pub struct Tidy {
     going: Vec<Spare> = [],
     busy: bool = false,
     said: Vec<Cleared> = [],
+    waits: bool = false,
     hidden: str = "",
     gone: Vec<str> = [],
     /// The command that moves a folder to the Trash, "" where this Mac has none.
@@ -170,10 +171,11 @@ pub fn tidy_key(spares: Vec<Spare>) -> str {
     std.text.join(parts, "\t")
 }
 
-/// Whether the banner shows: something to offer that was not dismissed as it is, or the review open.
+/// Whether the banner shows: something to offer that was not dismissed as it is, a removal's result
+/// not shown yet, or the review open.
 pub fn App.tidy_shown(a: App) -> bool {
     let spares = a.spares()
-    a.tidy_open() || a.tidy.busy || (!spares.is_empty() && tidy_key(spares) != a.tidy.hidden)
+    a.tidy_open() || a.tidy.busy || a.tidy.waits || (!spares.is_empty() && tidy_key(spares) != a.tidy.hidden)
 }
 
 /// Takes in what `TIDY_SCRIPT` printed for folder `of`. True when anything moved.
@@ -188,10 +190,11 @@ pub fn App.take_sweep(mut a: App, of: str, out: str) -> bool {
 }
 
 /// Opens the review, checking the worktrees Final made (one made elsewhere goes only when it is
-/// checked by hand), or closes it.
+/// checked by hand), or closes it. A removal's result that waited is what it opens on.
 pub fn App.toggle_tidy(mut a: App) {
     a.set_panel(Panel.Tidy, !a.tidy_open())
-    a.tidy.said = []
+    if !a.tidy.waits { a.tidy.said = [] }
+    a.tidy.waits = false
     a.menu_ix = 0
     if a.tidy_open() { a.tidy.picked = [p.path.clone() for p in a.spares() if p.made] }
 }
@@ -212,12 +215,10 @@ pub fn App.tidy_go(mut a: App) {
     a.tidy.busy = true
 }
 
-/// Takes in what `CLEAR_SCRIPT` said: shown in the review, and the folder scanned again.
+/// Takes in what `CLEAR_SCRIPT` said: shown in the review as soon as it may be (`show_cleared`),
+/// and the folder scanned again.
 pub fn App.take_cleared(mut a: App, out: str) {
-    a.tidy.said = read_cleared(out)
-    // What happened is shown where it was asked for, even if the review was closed meanwhile.
-    a.set_panel(Panel.Tidy, true)
-    a.tidy.busy = false
+    a.tell_cleared(read_cleared(out))
     a.tidy.picked = []
     a.tidy.due = true
     for c in a.tidy.said { if c.ok && !a.tidy.gone.contains(c.path) { a.tidy.gone.push(c.path.clone()) } }
@@ -225,8 +226,37 @@ pub fn App.take_cleared(mut a: App, out: str) {
     a.record(usage.Event { name: usage.Name.WorktreesRemoved, props: usage.Props { count: .Some(removed), outcome: .Some(if removed == a.tidy.said.len() { usage.Outcome.Ok } else { usage.Outcome.Failed }) } })
 }
 
-/// Hides the banner for the worktrees it offers now, until they change.
+priv fn App.tell_cleared(mut a: App, said: Vec<Cleared>) {
+    a.tidy.said = said.clone()
+    a.tidy.busy = false
+    a.tidy.waits = true
+    let _ = a.show_cleared()
+}
+
+/// Shows a removal's result that waits, once: what happened is shown where it was asked for, even if
+/// the review was closed meanwhile, but never over what the person has open (closing the Phones
+/// sheet would cancel its pairing), so until nothing is it waits, and the window loop asks again.
+/// The review takes the keyboard as it does opened by hand. Whether it showed.
+pub fn App.show_cleared(mut a: App) -> bool {
+    if !a.tidy.waits || !(a.tidy_open() || a.layers().is_empty()) { return false }
+    a.set_panel(Panel.Tidy, true)
+    a.tidy.waits = false
+    a.menu_ix = 0
+    // A card or a picture over the open review keeps it.
+    if a.layers().len() == 1 { a.root.focus.to(tidy_home(a)) }
+    true
+}
+
+/// Where the keyboard goes in the review: Done under what a removal said, else the row lit, else
+/// the banner.
+pub fn tidy_home(a: App) -> ui.Id {
+    if !a.tidy.said.is_empty() { return tidy_done_id() }
+    if a.spares().is_empty() { tidy_button_id() } else { tidy_row_id(a.menu_ix) }
+}
+
+/// Hides the banner for the worktrees it offers now, until they change, and a result not shown yet.
 pub fn App.tidy_dismiss(mut a: App) {
+    a.tidy.waits = false
     a.tidy.hidden = tidy_key(a.spares())
     a.set_panel(Panel.Tidy, false)
 }
@@ -278,9 +308,7 @@ pub fn App.fake_tidy(mut a: App, what: str) {
         return
     }
     if what == "said" {
-        a.set_panel(Panel.Tidy, true)
-        a.tidy.busy = false
-        a.tidy.said = [
+        a.tell_cleared([
             Cleared { path: "${a.cwd}${WORKTREES}fix-login", ok: true, how: "trashed", deleted: true },
             Cleared { path: "${a.cwd}${WORKTREES}dark-theme", ok: true, how: "trashed", words: "error: the branch 'final/dark-theme' is not fully merged" },
             Cleared { path: "${a.cwd}${WORKTREES}old-spike", ok: true, how: "pruned" },
@@ -289,7 +317,7 @@ pub fn App.fake_tidy(mut a: App, what: str) {
             Cleared { path: "${a.cwd}${WORKTREES}release-notes", ok: true, how: "trashed", words: "error: the branch 'final/release-notes' is not fully merged" },
             Cleared { path: "${a.cwd}${WORKTREES}sidebar-width", ok: true, how: "trashed", deleted: true },
             Cleared { path: "${a.cwd}${WORKTREES}api-retry", ok: true, how: "trashed", deleted: true },
-        ]
+        ])
         return
     }
     let names = ["fix-login", "dark-theme", "api-retry", "old-spike", "docs", "bench", "release-notes", "sidebar-width", "a-very-long-worktree-name-that-does-not-fit"]
@@ -305,5 +333,6 @@ pub fn App.fake_tidy(mut a: App, what: str) {
     a.tidy.of = a.cwd.clone()
     a.tidy.hidden = ""
     a.tidy.said = []
+    a.tidy.waits = false
     a.tidy.due = false
 }
