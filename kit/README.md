@@ -1,10 +1,9 @@
 # The kit
 
-Final's components, the fourth layer of its interface: Blood's `ui`, then the framework `flow`,
-the primitives `prim` (behaviour with no look, over the editor's model `edit`), then this folder,
-Final's look. Like shadcn/ui it is no package: a new app copies the folder and owns it. It names
-only `ui`, `motion`, `flow`, `prim`, `edit`, `std` and itself, which Final's `layers_tests.blood` holds and
-`pkg/check.sh` proves by building the example below on a copy of it.
+Components for Blood's `ui`, as a folder you copy: like shadcn/ui it is no package. An app copies
+`kit/` and owns it. It stands on the packages `flow`, `edit` and `prim` and on Blood's `ui` and
+`motion`, and names nothing else, which `check.sh` proves by building the program below on a copy
+of it in another namespace and running the kit's tests there.
 
 `theme.blood` is the tokens: both themes' inks (`Theme.dark()`, `Theme.light()`), the type scale
 (`TEXT_*`), spacing (`SPACE_*`), heights (`H_*`) and the faces (`SANS`, `MONO`, …, and `FACES`, each
@@ -34,13 +33,15 @@ only: its own label is what a screen reader hears.
 
 ## Starting an app on it
 
-1. Copy `kit/` into the app, and Final's `assets/fonts` (Geist, under the OFL) beside it.
-2. Add the packages from a tag of Final's repository: `blood pkg add github:<owner>/final@<tag>
-   --path pkg/flow`, the same for `pkg/edit` and `pkg/prim`, then `ui`, `ui.app` and
-   `motion` as `blood guide ui` says.
+1. Copy `kit/` into the app, and the `fonts` folder (Geist, under the OFL, with its `OFL.txt`)
+   beside it.
+2. Write `package.blood` as the repository's README says under Install, with
+   `Dep { name: "motion", source: .Blood }` after its `ui.app` line.
 3. Give its files the app's namespace, so its names are bare there:
-   `sed -i '' 's/^namespace final$/namespace myapp/' kit/*.blood`.
-4. Register the faces as the window opens, as here. `blood test` runs the kit's tests too.
+   `sed -i '' '1s/^namespace .*/namespace myapp/' kit/*.blood` (on macOS).
+4. Put the program below in `main.blood`, then `blood pkg lock` and `blood run`, from the app's
+   folder, where it finds `fonts`. It registers the faces as its window opens. `blood test` runs the
+   kit's tests too.
 
 ```blood
 namespace myapp
@@ -48,7 +49,7 @@ namespace myapp
 // A window on the kit with the root connected: a button with a tooltip, a checkbox, and a menu
 // that opens under a select, closes on Escape or a press outside, and gives the keyboard back.
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub enum Msg { Check, Open, Close, Step { s: ui.kit.MenuState }, Take { i: u64 }, Saved, Drop { id: u64 }, Focused { turn: prim.Turn } }
 
 pub struct App { root: prim.Root = prim.Root {}, check: ui.kit.CheckState = ui.kit.CheckState.Unchecked, menu: ui.kit.MenuState = ui.kit.MenuState {}, size: str = "" }
@@ -115,7 +116,7 @@ pub fn main() -> u8 {
     provide { ui.WindowHost } {
         let r = ui.app.Runner.open<u64, Msg>()
         defer r.close()
-        for f in FACES { r.font(f.0, "assets/fonts/${f.1}") }
+        for f in FACES { r.font(f.0, "fonts/${f.1}") }
         let a = App {}
         while r.next(mut a, { _a, mut sh => sh.window(0u64, "Kit", 480.0, 360.0) }, draw, update) {
             // After each frame: the root reads the scene once.

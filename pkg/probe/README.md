@@ -79,6 +79,10 @@ test "the view behaves as a web page would" {
 
 Everything else is `p.scene`, a plain `ui.Scene`.
 
+A page runs your `draw` and `on`, not your window loop: a `prim.Root` in your state is not given its
+frames, so its toasts do not time out, nor do its tooltips open or its ring move, as `p.advance` goes
+on.
+
 Names match exactly, and of two controls with one name the first drawn is found
 (`probe.all(p.scene, .Button)` has both). Words are what is in view with any ink; a word something
 opaque is painted over is still told.

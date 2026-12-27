@@ -1,0 +1,146 @@
+namespace app
+
+// The app's tests, written on probe: a page with no window, driven as a person drives it.
+
+impl ui.App<Msg> for App {
+    fn draw(s: App, mut v: ui.View<Msg>) { draw(0u64, s, mut v) }
+    fn on(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) { update(mut s, msg.clone(), mut cmds) }
+}
+
+/// A page on the app with three tasks loaded, the first done.
+priv fn page() -> probe.Page<App, Msg> {
+    let p = probe.open(sample(), 640.0, 900.0)
+    p.redraw()
+    p
+}
+
+test "a task is added by typing its title and pressing Add" {
+    let p = page()
+    assert probe.shows(p.scene, "2 left") && !probe.shows(p.scene, "Buy milk")
+    p.fill("What needs doing?", "Buy milk")
+    p.click_on(.Button, "Add")
+    assert probe.shows(p.scene, "Buy milk") && probe.shows(p.scene, "3 left")
+    assert p.app.state.src.draft.peek() == ""
+    // Enter in the field adds too; an empty title adds nothing.
+    p.fill("What needs doing?", "Water the plants")
+    p.key(.Enter)
+    assert probe.shows(p.scene, "Water the plants") && p.app.state.src.tasks.peek().len() == 5
+    p.send(Msg.Add)
+    assert p.app.state.src.tasks.peek().len() == 5
+}
+
+test "the filter is part of the address, and the list follows it" {
+    let p = page()
+    p.click_on(.Button, "Open")
+    assert route.Route.path<Screen>(p.app.state.nav.now()) == "/?show=open"
+    assert !probe.shows(p.scene, "Read the README") && probe.shows(p.scene, "Copy the kit")
+    p.click_on(.Button, "Done")
+    assert probe.shows(p.scene, "Read the README") && !probe.shows(p.scene, "Copy the kit")
+    // Back and forward walk the filters that were shown.
+    assert p.app.state.nav.back() && p.app.state.nav.now() == Screen.List { show: Filter.Open }
+}
+
+test "checking a task counts it done, and its page says so" {
+    let p = page()
+    p.click_on(.Button, "Copy the kit")
+    assert probe.shows(p.scene, "1 left")
+    p.click_on(.Button, "Open Copy the kit")
+    assert p.app.state.nav.now() == Screen.One { id: 2 } && probe.shows(p.scene, "Done")
+    p.click_on(.Button, "Back")
+    assert p.app.state.nav.now() == HOME
+}
+
+test "a task that is not there goes to the list" {
+    let p = page()
+    p.send(Msg.Go { to: Screen.One { id: 99 } })
+    assert p.app.state.nav.now() == HOME
+    assert route.resolve<Screen>("/tasks/2") == .Some(Screen.One { id: 2 })
+    assert route.resolve<Screen>("/tasks/two") is .None && route.resolve<Screen>("/?show=late") is .None
+}
+
+test "every route's address names it again" {
+    for r in [HOME, Screen.List { show: Filter.Done }, Screen.One { id: 7 }, Screen.Gallery] {
+        assert route.round_trips(r)
+    }
+}
+
+test "after every message each memo is up to date" {
+    let p = page()
+    for m in [Msg.Toggle { id: 1 }, Msg.Go { to: Screen.List { show: Filter.Open } }, Msg.Draft { text: "x" }, Msg.Add, Msg.Back] {
+        p.send(m)
+        assert p.app.state.d.shown.fresh(p.app.state.r) && p.app.state.d.left.fresh(p.app.state.r)
+    }
+    // A message that changes no task runs neither memo again.
+    let runs = p.app.state.d.left.runs()
+    p.send(Msg.Flip)
+    assert p.app.state.d.left.runs() == runs
+}
+
+test "the tasks are written once for each change, and read back the same" {
+    let a = sample()
+    assert a.unsaved() == .Some("1\t1\tRead the README\n2\t0\tCopy the kit\n3\t0\tWrite a view\n")
+    assert a.unsaved() is .None
+    a.src.tasks.update(mut a.r) { mut l => l[1].done = true }
+    let text = a.unsaved() ?? ""
+    assert decode(text) == a.src.tasks.peek().clone() && decode(text)[1].done
+}
+
+test "a title keeps to its line of the file, and a line that is no task is left out" {
+    assert decode(encode([Task { id: 1, title: "a\tb\nc" }])) == [Task { id: 1, title: "a b c" }]
+    assert decode("1\t0\tKept\nx\t0\tNo id\n2\t0\n") == [Task { id: 1, title: "Kept" }]
+}
+
+test "no file is an empty list; a file that cannot be read is said, and not written over" {
+    provide { std.sys.MemFs } {
+        assert read_tasks("none") == Msg.Loaded { tasks: [] }
+        std.sys.Fs.make_dir_all("d")?
+        std.sys.write_text("d/tasks", "4\t1\tFrom the file\n")?
+        assert read_tasks("d") == Msg.Loaded { tasks: [Task { id: 4, title: "From the file", done: true }] }
+    }
+    let a = App.new()
+    assert a.unsaved() is .None
+    a.loaded.fail("the disk is full", 2)
+    assert a.unsaved() is .None
+    a.load([])
+    assert a.unsaved() == .Some("")
+}
+
+test "while the list is not loaded the page waits, and a failure is said" {
+    let p = probe.open(App.new(), 640.0, 900.0)
+    assert !probe.shows(p.scene, "Nothing here")
+    p.send(Msg.Failed { why: "the disk is full" })
+    assert probe.shows(p.scene, "The tasks could not be read: the disk is full")
+}
+
+test "the pages are written as static HTML, a file a route" {
+    provide { std.sys.MemFs } {
+        let files = write_site("dist")?
+        assert files == ["dist/index.html", "dist/tasks/2/index.html", "dist/gallery/index.html"]
+        let list = std.sys.Fs.read_text("dist/index.html")?
+        assert list.contains("<title>Tasks</title>") && list.contains("Read the README") && list.contains("2 left")
+        let gallery = std.sys.Fs.read_text("dist/gallery/index.html")?
+        for name in ["Primary", "Outline", "Ghost", "Destructive", "Checked", "Switch", "Medium", "A name is needed", "Failed", "Strong", "Nothing here"] {
+            assert gallery.contains(name)
+        }
+        assert !gallery.contains("<script")
+    }
+    // Nothing on these pages differs from the window's frame in a way snap knows of.
+    for at in pages() { assert snap.audit(frame(at, true), options("")).is_empty() }
+}
+
+/// The gallery alone, as a page of its own: its state is plain, so probe can walk it.
+@derive(Copy, Eq)
+priv struct Shelf { dark: bool = true }
+
+impl ui.App<Msg> for Shelf {
+    fn draw(s: Shelf, mut v: ui.View<Msg>) {
+        let t = if s.dark { Theme.dark() } else { Theme.light() }
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(SPACE_8), style: v.style(ui.Style { bg: .Some(t.body) }) }) { mut v => gallery_screen(mut v, t) }
+    }
+    fn on(mut _s: Shelf, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "every component of the gallery behaves as a web page's would" {
+    let p = probe.open(Shelf {}, 640.0, 900.0)
+    p.assert_model(probe.Model {})
+}

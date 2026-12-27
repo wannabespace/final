@@ -1,0 +1,21 @@
+# Changelog
+
+Every package carries the repository's version. Until 1.0 any release may change an API; what
+changed is said here.
+
+## 0.1.0 (unreleased)
+
+The first release.
+
+- `rx`: signals, memos and effects by revision, with `Stamp` for the revision of a memoised view.
+- `route`: path patterns, search params, typed routes through the `Route` trait, guards with
+  redirects, and a bounded history with `admit`, `hold` and `land` for data that loads.
+- `flow`: `Resource` with `due` and the suspense phases, `Jobs`, `Kept`, `Beats`.
+- `edit`: the editor's model.
+- `prim`: focus, layers, selection, scrolling, field presses, roving, placement and the rest of
+  the behaviours, with `Root` as their one owner.
+- `probe`: a headless page for any `ui.App`, readers of a frame, and the interaction model as
+  one assertion.
+- `snap`: `page`, `fragment`, `page_pair`, `site` and `audit`.
+- The kit: the components listed in its README, in two themes.
+- The umbrella package, the example app, and `check.sh` as the gate.
