@@ -124,3 +124,11 @@ change below is caught.
 `probe.drawn(state, w, h, probe.WARM, |s, mut v| draw(s, mut v))` returns a scene;
 `probe.given(mut scene, mut shell, mut state, ev, draw, on)` gives it one input (`on` a named
 function). The readers above take that scene too.
+
+## Limits
+
+`read.blood`, and no other file here, reads what `ui` does not promise: the frame it declared and
+laid out (`Scene.slab`: ids, boxes, alphas, nesting, the marks of disabled nodes), its accessibility
+tree (`Scene.a11y`) and the buffers it makes for the GPU (`ui.engine.encode_gpu`, which `frame` and
+`texts` read). Beyond that it walks as `prim` says a page behaves, so it shares `prim`'s limits. It
+opens no window: how a view looks, and what AppKit does with a key before `ui` has it, are not tested.

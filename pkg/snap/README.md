@@ -111,6 +111,9 @@ Where a test shows what is drawn, it is named.
   like). A link put in the way while `site` runs is not seen either. It removes nothing: clear
   the folder yourself to drop old pages. ("the limits of names: two spellings of one letter,
   and Windows' own".)
+- **It reads what `ui` does not promise:** the frame it laid out (`Scene.slab`) and the buffers it
+  makes for the GPU (`ui.engine.encode_gpu`, their flags and bands), all in `page.blood`. An
+  upgrade of Blood that changes how a frame is painted breaks that file, and its tests say so.
 - **One width.** A page is one viewport's frame; make another for another width.
 
 ## Safety

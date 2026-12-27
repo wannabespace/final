@@ -1,0 +1,238 @@
+namespace prim
+
+// Everything of this package that reads or writes what `ui` keeps to itself: the frame it declared
+// and laid out (`Scene.slab`, `View.decl`), what it remembers between frames (`Scene.eph`), its
+// routes (`Scene.routing`, `Scene.latch`) and the marks on its nodes. None of it is promised by
+// `ui`, so a Blood upgrade that breaks these primitives breaks them here, and no other file of the
+// package names any of it. Each is here because `ui` has no public way to it yet.
+
+/// The payload kind of the marks the primitives leave on nodes (`ui.engine.Mark.extra`): far past
+/// `ui`'s own kinds, which its accessibility tree reads and this one it does not.
+pub const MARK_PRIM: u8 = 225u8
+
+/// The traversal index `mark` asks `ui` to leave, to find the mark it then takes over.
+priv const MARK_SEEK: i32 = 1347569997
+
+/// `mark`, and where among the frame's marks it is; none with no node to leave it on.
+fn put_mark<Msg>(mut v: ui.View<Msg>, bits: u32, stamp: u32) -> Option<u64> {
+    // `ui` keeps the target node to itself, so it is asked to mark it (a traversal index no view
+    // uses), and that mark is made the primitives' own.
+    let n = v.decl.marks.len()
+    v.describe_traversal(MARK_SEEK)
+    if v.decl.marks.len() == n { return .None }
+    let k = v.decl.marks.len()
+    while k > 0 {
+        k -= 1
+        if v.decl.marks[k].extra == ui.engine.MARK_TRAVERSAL && v.decl.marks[k].aux0 == MARK_SEEK.to_u32() {
+            v.decl.marks[k].extra = MARK_PRIM
+            v.decl.marks[k].aux0 = bits
+            v.decl.marks[k].aux1 = stamp
+            return .Some(k)
+        }
+    }
+    .None
+}
+
+/// The words of mark `k` (`put_mark`).
+fn word_mark<Msg>(mut v: ui.View<Msg>, k: u64, text: str) {
+    v.decl.marks[k].value_at = v.decl.bytes.len().to_u32()
+    v.decl.marks[k].value_len = text.len().to_u32()
+    v.decl.bytes.push_bytes(text)
+}
+
+/// The words of the tooltip left on node `id` (`tips`), as the last frame declared it.
+pub fn tip_text<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> str {
+    let d = scene.slab.v.decl
+    let .Some(node) = d.find(id) else { return "" }
+    for mk in d.marks {
+        if mk.node == node && mk.extra == MARK_PRIM && mk.aux0 & TIP != 0u32 {
+            let bytes: [u8] = d.bytes.view_of()
+            let (lo, hi) = (mk.value_at.to_u64(), mk.value_at.to_u64() + mk.value_len.to_u64())
+            if hi <= bytes.len() { return std.text.from_utf8_lossy(bytes[lo..hi]) }
+        }
+    }
+    ""
+}
+
+/// The primitives' mark on node `id` as the last frame declared it: its bits and its stamp.
+pub fn marked<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> (u32, u32) {
+    if id.is_none() { return (0u32, 0u32) }
+    let d = scene.slab.v.decl
+    let .Some(node) = d.find(id) else { return (0u32, 0u32) }
+    let (lo, hi): (u64, u64) = (0, d.marks.len())
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if d.marks[mid].node < node { lo = mid + 1 } else { hi = mid }
+    }
+    let bits = 0u32
+    let stamp = 0u32
+    while lo < d.marks.len() && d.marks[lo].node == node {
+        if d.marks[lo].extra == MARK_PRIM {
+            bits = bits | d.marks[lo].aux0
+            stamp = stamp ^ d.marks[lo].aux1
+        }
+        lo += 1
+    }
+    (bits, stamp)
+}
+
+/// The nodes the primitives marked with any of `bits`, by their ids, and their boxes in the last frame.
+fn marked_boxes<Msg>(scene: ui.Scene<Msg>, bits: u32) -> Vec<(u64, ui.Rect)> {
+    let d = scene.slab.v.decl
+    let out: Vec<(u64, ui.Rect)> = []
+    for mk in d.marks {
+        if mk.extra != MARK_PRIM || mk.aux0 & bits == 0u32 { continue }
+        let id = d.id[mk.node.to_u64()]
+        if scene.rect_of(id) is .Some(at) { out.push((id.bits, at)) }
+    }
+    out
+}
+
+/// Whether node `id` is one of `ui`'s fields, as the last frame declared them, focused or not.
+pub fn is_field<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> bool {
+    for f in scene.slab.v.fields { if f.id == id { return true } }
+    false
+}
+
+/// What shows of box `id` inside whatever clips it (a scroll, a panel), as the last frame showed
+/// it: where the focus ring goes. None when less than a point of it shows.
+pub fn shown_box<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    if id.is_none() { return .None }
+    let r = scene.rect_of(id)?
+    let ix = scene.slab.v.decl.find(id)?
+    let u = ix.to_u64()
+    if u >= scene.slab.shown.clip.len() { return .Some(r) }
+    let c = scene.slab.shown.clip[u]
+    if ui.engine.is_no_clip(c) { return .Some(r) }
+    let x = std.f32.max(r.x, c.x)
+    let y = std.f32.max(r.y, c.y)
+    let w = std.f32.min(r.x + r.w, c.x + c.w) - x
+    let h = std.f32.min(r.y + r.h, c.y + c.h) - y
+    if w < 1.0 || h < 1.0 { .None } else { .Some(ui.Rect.new(x, y, w, h)) }
+}
+
+/// The controls Tab stops at, in its order (the order they are drawn in), with their boxes, but
+/// `skip` (a control only the pointer takes) and any with no room.
+pub fn tab_stops<Msg>(scene: ui.Scene<Msg>, skip: ui.Id) -> Vec<(ui.Id, ui.Rect)> {
+    let out: Vec<(ui.Id, ui.Rect)> = []
+    for t in scene.routing.displayed.tabs {
+        let id = ui.Id { bits: t.owner.key }
+        if id == skip { continue }
+        if scene.rect_of(id) is .Some(r) { if r.w > 0.0 && r.h > 0.0 { out.push((id, r)) } }
+    }
+    out
+}
+
+/// Whether the keyboard is where it is because of a press.
+fn from_pointer<Msg>(scene: ui.Scene<Msg>) -> bool { scene.eph.pointer_focus }
+
+/// Where the pointer is, in window points.
+fn pointer_at<Msg>(scene: ui.Scene<Msg>) -> (f32, f32) { (scene.eph.pointer_x, scene.eph.pointer_y) }
+
+/// Whether a control holds a press that has not lifted.
+fn pointer_held<Msg>(scene: ui.Scene<Msg>) -> bool { !scene.eph.press.is_none() }
+
+/// The scroll views the last frame showed, in the order drawn.
+fn scroll_views<Msg>(scene: ui.Scene<Msg>) -> Vec<ui.Id> {
+    let shown = scene.slab.shown
+    [shown.id[u] for u in 0..std.num.min(shown.id.len(), shown.kind.len()) if shown.kind[u] is ui.engine.Kind.Scroll]
+}
+
+/// How far scroll view `id` is scrolled.
+fn scroll_at<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> f32 { scene.eph.scroll_of(id) }
+
+/// Scrolls view `id` by `dy`, at most to `most`.
+fn scroll_move<Msg>(mut scene: ui.Scene<Msg>, id: ui.Id, dy: f32, most: f32) { let _ = scene.eph.scroll_by(id, dy, most, scene.now_ns) }
+
+/// The one-line field with a caret, and the byte it is at.
+fn caret_at<Msg>(scene: ui.Scene<Msg>) -> Option<(ui.Id, u64)> { if scene.eph.caret is .Some(c) { .Some((c.field, c.at.to_u64())) } else { .None } }
+
+/// The one-line field with a selection, its anchor and its head.
+fn field_range<Msg>(scene: ui.Scene<Msg>) -> Option<(ui.Id, u64, u64)> { if scene.eph.selection is .Some(s) { .Some((s.field, s.anchor.to_u64(), s.head.to_u64())) } else { .None } }
+
+/// Selects from `anchor` to `head` in field `id`, or puts the caret there when they are one; whether it changed.
+fn field_select<Msg>(mut scene: ui.Scene<Msg>, id: ui.Id, anchor: u64, head: u64) -> bool {
+    if anchor == head { scene.eph.caret_to(id, head.to_u32()) } else { scene.eph.select(id, anchor.to_u32(), head.to_u32()) }
+}
+
+/// Field `id`'s text, as the last frame drew it.
+fn field_words<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> str {
+    let d = scene.slab.v.decl
+    for f in scene.slab.v.fields {
+        if f.id != id || f.value_len == 0u32 { continue }
+        let at = d.text_at[f.node.to_u64()].to_u64()
+        return std.text.from_utf8_lossy(d.bytes[at..at + f.value_len.to_u64()])
+    }
+    ""
+}
+
+/// The byte of field `id`'s text nearest `x` (window points), from the glyphs drawn.
+fn field_at<Msg>(scene: ui.Scene<Msg>, id: ui.Id, x: f32) -> Option<u64> {
+    let route = scene.field_route(id)?
+    let stops = scene.latch.routes().stops
+    let first = route.first_stop.to_u64()
+    let count = route.stop_count.to_u64()
+    if count == 0 || first + count > stops.len() { return .None }
+    for f in scene.routing.displayed.fields {
+        if f.target != route.target { continue }
+        let left = stops[first].x
+        let right = left
+        for k in 1..count {
+            left = std.f32.min(left, stops[first + k].x)
+            right = std.f32.max(right, stops[first + k].x)
+        }
+        let room = std.f32.max(0.0, f.text_rect.w - (right - left))
+        let lead = if f.wide_field { 0.0 } else if f.align is .Center { room / 2.0 } else if f.align is .Right { room } else { 0.0 }
+        let want = x - f.text_rect.x - f.slide_dx - lead + left
+        let best = 0
+        for k in 1..count { if std.f32.abs(stops[first + k].x - want) < std.f32.abs(stops[first + best].x - want) { best = k } }
+        return .Some(stops[first + best].byte)
+    }
+    .None
+}
+
+/// Where each character of the field just declared starts, in `font`: `ui` spaces a plain field's
+/// characters evenly over its words' width, so its caret, its selection and a press would fall
+/// inside the letters. Right after the `v.field` that shows `value`.
+pub fn field_stops<Msg>(mut v: ui.View<Msg>, value: str, font: ui.Font) {
+    if value.is_empty() || v.fields.is_empty() || v.is_probe { return }
+    let k = v.fields.len() - 1
+    if v.fields[k].stop_count > 0u32 || v.fields[k].value_len.to_u64() != value.len() { return }
+    v.fields[k].first_stop = v.field_stops.len().to_u32()
+    let at: u64 = 0
+    let n: u32 = 0
+    loop {
+        v.field_stops.push(ui.authority.GlyphStop { byte: at, x: if at == 0 { 0.0 } else { v.measure_text(value[0..at], font) } })
+        n += 1u32
+        if at >= value.len() { break }
+        at = next_char(value, at)
+    }
+    v.fields[k].stop_count = n
+}
+
+/// Whether the frame `scene` last laid out shows a canvas painted from the frame's time (a
+/// spinner, a moving band, a skeleton: `View.canvas`, not the timeless `canvas_static`), not
+/// faded out, and on screen inside whatever clips it. A window that draws again on a clock for
+/// such marks needs to only while one shows.
+pub fn timed_in_view<Msg>(scene: ui.Scene<Msg>) -> bool {
+    let decl = scene.slab.v.decl
+    let shown = scene.slab.shown
+    let vp = scene.vp()
+    let window = ui.Rect.new(0.0, 0.0, vp.w, vp.h)
+    for rec in decl.canvases {
+        if rec.pure { continue }
+        let n = rec.node.to_u64()
+        if n >= shown.presented.len() || n >= shown.alpha.len() || n >= shown.clip.len() { continue }
+        if shown.alpha[n] <= 0.0 { continue }
+        let at = shown.presented[n]
+        if !meets(at, window) { continue }
+        let clip = shown.clip[n]
+        if ui.engine.is_no_clip(clip) || meets(at, clip) { return true }
+    }
+    false
+}
+
+/// Whether rectangles `a` and `b` share some area.
+fn meets(a: ui.Rect, b: ui.Rect) -> bool {
+    a.w > 0.0 && a.h > 0.0 && b.w > 0.0 && b.h > 0.0 && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}

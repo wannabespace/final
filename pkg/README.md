@@ -159,8 +159,10 @@ Each folder has a README: how it is used, the rules worth knowing and what is le
   its state, one call in `draw`, one call after each frame. An app that cannot tell a press's
   click count loses two behaviours (a press on nothing does not clear a selection; a double
   click in a field does not select a word). [prim/README.md](prim/README.md).
-- **`prim` and `snap` read parts of `ui` that it does not promise** (a frame's paint buffers, a
-  node's marks). An upgrade of Blood can break them; their tests are where that shows.
+- **`prim`, `probe` and `snap` read parts of `ui` that it does not promise** (a frame's paint
+  buffers, a node's marks), each in one file (`prim/inside.blood`, `probe/read.blood`,
+  `snap/page.blood`). An upgrade of Blood can break them; their tests are where that shows, and
+  each README's Limits says what is read.
 - **Package names are short and shared.** Blood requires a fetched package's namespace to be its
   name, so the packages are called `rx`, `route`, `flow`, `edit`, `prim`, `probe` and `snap`,
   not `bloodkit.rx`. An app cannot also depend on another package of one of those names.

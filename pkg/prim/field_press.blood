@@ -24,61 +24,6 @@ pub fn reach(text: str, from: u64, to: u64, clicks: u64, at: u64) -> (u64, u64) 
     if lo < from { (to, lo) } else { (from, std.num.max(to, hi)) }
 }
 
-/// Field `id`'s text, as the last frame drew it.
-priv fn field_words<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> str {
-    let d = scene.slab.v.decl
-    for f in scene.slab.v.fields {
-        if f.id != id || f.value_len == 0u32 { continue }
-        let at = d.text_at[f.node.to_u64()].to_u64()
-        return std.text.from_utf8_lossy(d.bytes[at..at + f.value_len.to_u64()])
-    }
-    ""
-}
-
-/// The byte of field `id`'s text nearest `x` (window points), from the glyphs drawn.
-priv fn field_at<Msg>(scene: ui.Scene<Msg>, id: ui.Id, x: f32) -> Option<u64> {
-    let route = scene.field_route(id)?
-    let stops = scene.latch.routes().stops
-    let first = route.first_stop.to_u64()
-    let count = route.stop_count.to_u64()
-    if count == 0 || first + count > stops.len() { return .None }
-    for f in scene.routing.displayed.fields {
-        if f.target != route.target { continue }
-        let left = stops[first].x
-        let right = left
-        for k in 1..count {
-            left = std.f32.min(left, stops[first + k].x)
-            right = std.f32.max(right, stops[first + k].x)
-        }
-        let room = std.f32.max(0.0, f.text_rect.w - (right - left))
-        let lead = if f.wide_field { 0.0 } else if f.align is .Center { room / 2.0 } else if f.align is .Right { room } else { 0.0 }
-        let want = x - f.text_rect.x - f.slide_dx - lead + left
-        let best = 0
-        for k in 1..count { if std.f32.abs(stops[first + k].x - want) < std.f32.abs(stops[first + best].x - want) { best = k } }
-        return .Some(stops[first + best].byte)
-    }
-    .None
-}
-
-/// Where each character of the field just declared starts, in `font`: `ui` spaces a plain field's
-/// characters evenly over its words' width, so its caret, its selection and a press would fall
-/// inside the letters. Right after the `v.field` that shows `value`.
-pub fn field_stops<Msg>(mut v: ui.View<Msg>, value: str, font: ui.Font) {
-    if value.is_empty() || v.fields.is_empty() || v.is_probe { return }
-    let k = v.fields.len() - 1
-    if v.fields[k].stop_count > 0u32 || v.fields[k].value_len.to_u64() != value.len() { return }
-    v.fields[k].first_stop = v.field_stops.len().to_u32()
-    let at: u64 = 0
-    let n: u32 = 0
-    loop {
-        v.field_stops.push(ui.authority.GlyphStop { byte: at, x: if at == 0 { 0.0 } else { v.measure_text(value[0..at], font) } })
-        n += 1u32
-        if at >= value.len() { break }
-        at = next_char(value, at)
-    }
-    v.fields[k].stop_count = n
-}
-
 /// Goes on from what `ui` did this frame: `press` the click count and whether Shift was held when
 /// a press came since the frame before, `held` while the button is down. True when it selected.
 pub fn FieldPress.sync<Msg>(mut p: FieldPress, mut scene: ui.Scene<Msg>, press: Option<(u64, bool)>, held: bool) -> bool {
@@ -88,8 +33,8 @@ pub fn FieldPress.sync<Msg>(mut p: FieldPress, mut scene: ui.Scene<Msg>, press: 
     }
     let id = scene.focused()
     let changed = false
-    let x = scene.eph.pointer_x
-    let inside = scene.rect_of(id) is .Some(r) && x >= r.x && x < r.x + r.w && scene.eph.pointer_y >= r.y && scene.eph.pointer_y < r.y + r.h
+    let (x, y) = pointer_at(scene)
+    let inside = scene.rect_of(id) is .Some(r) && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
     if p.due is .Some((clicks, shift)) {
         p.due = .None
         p.field = ui.Id.none()
@@ -101,16 +46,16 @@ pub fn FieldPress.sync<Msg>(mut p: FieldPress, mut scene: ui.Scene<Msg>, press: 
             p.from = from
             p.to = to
             let (a, h) = if p.clicks >= 2 { (p.from, p.to) } else { reach(text, p.from, p.to, 1, at) }
-            if a != h { changed = scene.eph.select(id, a.to_u32(), h.to_u32()) }
+            if a != h { changed = field_select(mut scene, id, a, h) }
         }
     } else if held && !p.field.is_none() && p.field == id && p.clicks < 3 {
         if field_at(scene, id, x) is .Some(at) {
             let (a, h) = reach(field_words(scene, id), p.from, p.to, p.clicks, at)
-            changed = if a == h { scene.eph.caret_to(id, h.to_u32()) } else { scene.eph.select(id, a.to_u32(), h.to_u32()) }
+            changed = field_select(mut scene, id, a, h)
         }
     }
     if !held { p.field = ui.Id.none() }
     p.was = id
-    p.anchor = if scene.eph.selection is .Some(s) && s.field == id { s.anchor.to_u64() } else if scene.eph.caret is .Some(c) && c.field == id { c.at.to_u64() } else { 0 }
+    p.anchor = if field_range(scene) is .Some((f, a, _)) && f == id { a } else if caret_at(scene) is .Some((f, at)) && f == id { at } else { 0 }
     changed
 }

@@ -5,10 +5,6 @@ namespace prim
 // fields, the caret's blink and the pointer's shape. One value in the app's state (`Root`), one
 // call after each frame (`Root.frame`), one call in `draw` (`root`).
 
-/// The payload kind of the marks the primitives leave on nodes (`ui.engine.Mark.extra`): far past
-/// `ui`'s own kinds, which its accessibility tree reads and this one it does not.
-pub const MARK_PRIM: u8 = 225u8
-
 /// What a mark says of its node (`mark`'s `bits`): text one reads (the I-beam over it), a link (the
 /// hand), text one types in that `ui` does not know as a field (an editor drawn by the app: never
 /// ringed, its caret blinks), a surface that keeps the keyboard and is never ringed (a divider), a
@@ -29,29 +25,6 @@ pub const TIP: u32 = 256u32
 /// declared, as `View.describe` picks it): `bits` what it is, `stamp` a number that changes when
 /// what it holds does (an editor's text and caret). It draws nothing, takes no room and no input.
 pub fn mark<Msg>(mut v: ui.View<Msg>, bits: u32, stamp: u32) { let _ = put_mark(mut v, bits, stamp) }
-
-/// `mark`, and where among the frame's marks it is; none with no node to leave it on.
-priv fn put_mark<Msg>(mut v: ui.View<Msg>, bits: u32, stamp: u32) -> Option<u64> {
-    // `ui` keeps the target node to itself, so it is asked to mark it (a traversal index no view
-    // uses), and that mark is made the primitives' own.
-    let n = v.decl.marks.len()
-    v.describe_traversal(MARK_SEEK)
-    if v.decl.marks.len() == n { return .None }
-    let k = v.decl.marks.len()
-    while k > 0 {
-        k -= 1
-        if v.decl.marks[k].extra == ui.engine.MARK_TRAVERSAL && v.decl.marks[k].aux0 == MARK_SEEK.to_u32() {
-            v.decl.marks[k].extra = MARK_PRIM
-            v.decl.marks[k].aux0 = bits
-            v.decl.marks[k].aux1 = stamp
-            return .Some(k)
-        }
-    }
-    .None
-}
-
-/// The traversal index `mark` asks `ui` to leave, to find the mark it then takes over.
-priv const MARK_SEEK: i32 = 1347569997
 
 /// The target node is text one reads: the pointer is the I-beam over it.
 pub fn reads<Msg>(mut v: ui.View<Msg>) { mark(mut v, READS, 0u32) }
@@ -79,45 +52,7 @@ pub fn anchor<Msg>(mut v: ui.View<Msg>) { mark(mut v, ANCHOR, 0u32) }
 pub fn tips<Msg>(mut v: ui.View<Msg>, text: str) {
     if text.is_empty() { return }
     let .Some(k) = put_mark(mut v, TIP | ANCHOR, 0u32) else { return }
-    v.decl.marks[k].value_at = v.decl.bytes.len().to_u32()
-    v.decl.marks[k].value_len = text.len().to_u32()
-    v.decl.bytes.push_bytes(text)
-}
-
-/// The words of the tooltip left on node `id` (`tips`), as the last frame declared it.
-pub fn tip_text<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> str {
-    let d = scene.slab.v.decl
-    let .Some(node) = d.find(id) else { return "" }
-    for mk in d.marks {
-        if mk.node == node && mk.extra == MARK_PRIM && mk.aux0 & TIP != 0u32 {
-            let bytes: [u8] = d.bytes.view_of()
-            let (lo, hi) = (mk.value_at.to_u64(), mk.value_at.to_u64() + mk.value_len.to_u64())
-            if hi <= bytes.len() { return std.text.from_utf8_lossy(bytes[lo..hi]) }
-        }
-    }
-    ""
-}
-
-/// The primitives' mark on node `id` as the last frame declared it: its bits and its stamp.
-pub fn marked<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> (u32, u32) {
-    if id.is_none() { return (0u32, 0u32) }
-    let d = scene.slab.v.decl
-    let .Some(node) = d.find(id) else { return (0u32, 0u32) }
-    let (lo, hi): (u64, u64) = (0, d.marks.len())
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        if d.marks[mid].node < node { lo = mid + 1 } else { hi = mid }
-    }
-    let bits = 0u32
-    let stamp = 0u32
-    while lo < d.marks.len() && d.marks[lo].node == node {
-        if d.marks[lo].extra == MARK_PRIM {
-            bits = bits | d.marks[lo].aux0
-            stamp = stamp ^ d.marks[lo].aux1
-        }
-        lo += 1
-    }
-    (bits, stamp)
+    word_mark(mut v, k, text)
 }
 
 /// How long a caret shows, and then hides, while its field waits.
@@ -222,12 +157,6 @@ pub fn FrameOut.wait_ms(o: FrameOut, most: u64) -> u64 { if o.due <= 0 { most } 
 /// of focus or a focus to ask for.
 pub fn FrameOut.told(o: FrameOut) -> Option<Turn> { if o.turn.moved is .Some(_) || !o.turn.ask.is_none() { .Some(o.turn) } else { .None } }
 
-/// Whether node `id` is one of `ui`'s fields, as the last frame declared them, focused or not.
-pub fn is_field<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> bool {
-    for f in scene.slab.v.fields { if f.id == id { return true } }
-    false
-}
-
 /// What the control with the keyboard is: text when `ui` knows it as a field or a primitive marked
 /// it typed in; quiet when marked so, named in `quiet`, or while it is the text a press selected in;
 /// else a control.
@@ -299,10 +228,10 @@ pub fn Root.frame<Msg>(mut r: Root, mut scene: ui.Scene<Msg>, f: FrameIn, layers
             } else {
                 let m = std.f32.min(REVEAL_MARGIN, std.f32.max(0.0, (view.h - at.h) / 2.0))
                 let dy = if at.y < view.y + m { at.y - view.y - m } else if at.y + at.h > view.y + view.h - m { at.y + at.h - view.y - view.h + m } else { 0.0 }
-                let y = scene.eph.scroll_of(list)
-                if std.f32.abs(dy) >= 0.5 { let _ = scene.eph.scroll_by(list, dy, range.most, scene.now_ns) }
+                let y = scroll_at(scene, list)
+                if std.f32.abs(dy) >= 0.5 { scroll_move(mut scene, list, dy, range.most) }
                 // At an end it goes no further: then it is done.
-                if scene.eph.scroll_of(list) != y {
+                if scroll_at(scene, list) != y {
                     for i in 0..r.scrolls.ids.len() { if r.scrolls.ids[i] == list.bits { r.scrolls.at[i].pinned = true } }
                     r.show = .Some(Reveal { list, row, seen: at.y, tries: s.tries - 1 })
                     out.again = true
@@ -348,8 +277,8 @@ pub fn Root.frame<Msg>(mut r: Root, mut scene: ui.Scene<Msg>, f: FrameIn, layers
     if r.field_press.due is .Some(_) { out.wake(1) }
     // 6. The caret: lit from each move, away between blinks and while there is a selection.
     let (bits, stamp) = marked(scene, focused)
-    let mark = ((focused.bits ^ stamp.to_u64()).wrapping_mul(std.hash.FNV_PRIME) ^ (if scene.eph.caret is .Some(c) { c.at.to_u64() + 1 } else { 0 })).wrapping_mul(std.hash.FNV_PRIME)
-    let ranged = bits & RANGED != 0u32 || (scene.eph.selection is .Some(x) && x.field == focused && x.anchor != x.head)
+    let mark = ((focused.bits ^ stamp.to_u64()).wrapping_mul(std.hash.FNV_PRIME) ^ (if caret_at(scene) is .Some((_, at)) { at + 1 } else { 0 })).wrapping_mul(std.hash.FNV_PRIME)
+    let ranged = bits & RANGED != 0u32 || (field_range(scene) is .Some((id, a, h)) && id == focused && a != h)
     if mark != r.caret.mark {
         r.caret.mark = mark
         r.caret.since = f.now
@@ -361,14 +290,11 @@ pub fn Root.frame<Msg>(mut r: Root, mut scene: ui.Scene<Msg>, f: FrameIn, layers
     }
     if kind == Kind.Text && f.key && !ranged && !f.still { out.wake(r.caret.due(f.now)) }
     // 7. Anchors' boxes and the ring's, for what `draw` places by them.
-    let d = scene.slab.v.decl
-    let had = std.mem.take(mut r.rects)
-    for mk in d.marks {
-        if mk.extra != MARK_PRIM || mk.aux0 & ANCHOR == 0u32 { continue }
-        let id = d.id[mk.node.to_u64()]
-        if scene.rect_of(id) is .Some(at) { r.rects.push((id.bits, at)) }
+    let rects = marked_boxes(scene, ANCHOR)
+    if rects != r.rects {
+        r.rects = rects
+        out.again = true
     }
-    if had != r.rects { out.again = true }
     let ring_at = shown_box(scene, r.ring)
     if ring_at != r.ring_at {
         r.ring_at = ring_at
@@ -396,7 +322,7 @@ pub fn Root.frame<Msg>(mut r: Root, mut scene: ui.Scene<Msg>, f: FrameIn, layers
             out.again = true
         }
     }
-    if f.press is .Some(_) || !scene.eph.press.is_none() { r.tip.on_pointer_down() }
+    if f.press is .Some(_) || pointer_held(scene) { r.tip.on_pointer_down() }
     if r.toasting && r.toasts.tick(dt) > 0 { out.again = true }
     r.toasting = !r.toasts.is_empty()
     if r.toasting { out.wake(TOAST_TICK) }
@@ -530,21 +456,4 @@ pub fn over<Msg: std.Clone>(mut v: ui.View<Msg>, layers: Vec<Layer<Msg>>) {
         if !top.pass { catcher(mut v, top.close.clone()) }
         v.key(ui.KeyIn.Escape, ui.Mods {}, top.close.clone())
     }
-}
-
-/// What shows of box `id` inside whatever clips it (a scroll, a panel), as the last frame showed
-/// it: where the focus ring goes. None when less than a point of it shows.
-pub fn shown_box<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Rect> {
-    if id.is_none() { return .None }
-    let r = scene.rect_of(id)?
-    let ix = scene.slab.v.decl.find(id)?
-    let u = ix.to_u64()
-    if u >= scene.slab.shown.clip.len() { return .Some(r) }
-    let c = scene.slab.shown.clip[u]
-    if ui.engine.is_no_clip(c) { return .Some(r) }
-    let x = std.f32.max(r.x, c.x)
-    let y = std.f32.max(r.y, c.y)
-    let w = std.f32.min(r.x + r.w, c.x + c.w) - x
-    let h = std.f32.min(r.y + r.h, c.y + c.h) - y
-    if w < 1.0 || h < 1.0 { .None } else { .Some(ui.Rect.new(x, y, w, h)) }
 }

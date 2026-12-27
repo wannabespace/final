@@ -51,3 +51,17 @@ ringed: a divider), `prim.types(mut v, editor)` (an editor the app draws;
 The parts stand alone too: `prim.Focus`, `prim.Selection`, `prim.Scrolls`, `prim.FieldPress`,
 `prim.rove`, `prim.place_at`, `prim.window`, `prim.Tiles`, the editor's layout and drawing.
 `Root` is those, called in the one order that is right.
+
+## Limits
+
+`ui` has no public way yet to some of what this needs, so `inside.blood` reads it from `ui`'s own
+state, and no other file here does. An upgrade of Blood that breaks `prim` breaks that file:
+
+- **The frame declared and laid out** (`Scene.slab`): the marks on nodes, what clips a box, which
+  nodes are scroll views, a field's words, whether a canvas is painted from the clock.
+- **What `ui` remembers between frames** (`Scene.eph`): how far a view is scrolled (and moving it),
+  whether a press brought the focus, where the pointer is, a field's caret and selection.
+- **Its routes** (`Scene.routing`, `Scene.latch`): the Tab stops, and where each letter of a field is.
+- **A mark of its own** (`MARK_PRIM`): `reads`, `link`, `quiet`, `types`, `anchor` and `tips` ask `ui`
+  for a traversal mark, the one kind that finds the node just declared, and make it theirs.
+- **A field's letter stops** (`field_stops`), written into the view being declared.
