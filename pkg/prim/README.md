@@ -204,7 +204,8 @@ state, and no other file here does. An upgrade of Blood that breaks `prim` break
 - **The keys bound** (`View.key`), to leave the app its own, and which node lies in which.
 - **Roles** `ui` gives no public way to: `View.describe_switch` does nothing on a row (`switches`), a
   one-line field's name is its placeholder (`named`), and a list must know its count before its rows
-  are drawn (`listed` counts them after).
+  are drawn (`listed` counts them after). A control given no press leaves the accessibility tree, so
+  `disabled` keeps it there, named, by a drag it does not take.
 - **A mark of its own** (`MARK_PRIM`): `reads`, `link`, `quiet`, `types`, `anchor`, `tips`, `screen` and `heading` ask `ui`
   for a traversal mark, the one kind that finds the node just declared, and make it theirs.
 - **A field's letter stops** (`field_stops`), written into the view being declared.

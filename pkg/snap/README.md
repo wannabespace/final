@@ -82,6 +82,11 @@ Where a test shows what is drawn, it is named.
   scene with; the browser uses its own font. For an exact fit, step with `snap.mono_text()`
   and set `font: snap.MONO`, or step with your web font's metrics. (Tests "mono_text measures
   as a page set in MONO does", "text that wraps keeps its box and wraps on the page".)
+- **See-through inks are written for one paper.** `ui` blends in linear light and a browser in
+  sRGB, so an alpha is changed to look as the window's does on `Options.paper`: black for the dark
+  theme and white for the light one when it is not given. Over another colour it is a little off;
+  leave it out with `page_pair`, whose two themes share it. (Test "a see-through ink shows in a
+  browser as the window shows it".)
 - **Icons and images need you.** A frame holds an icon's name and an image's number. Give
   `Options.icons` (SVG path data) and `Options.images` (an address and alt text); without
   them their places are left empty, labelled, and named by `audit`. ("an icon and an image
