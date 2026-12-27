@@ -771,7 +771,7 @@ test "the chat list sorts by last activity or by when chats started, and groups 
     a.sort_by = SortBy.Active
     a.group_by = GroupBy.Model
     let by = a.shelves()
-    assert by.len() == 2 && by[0].label == "Haiku" && by[1].label == "Opus" && ids(a, by[1].chats) == ["mid", "old"] && by[0].symbol == "logo.claude"
+    assert by.len() == 2 && by[0].label == "Haiku" && by[1].label == "Opus" && ids(a, by[1].chats) == ["mid", "old"] && by[0].symbol == "own.A"
     a.group_by = GroupBy.Nothing
     assert a.shelves().len() == 1 && a.shelves()[0].label.is_empty()
 }
@@ -2265,4 +2265,60 @@ test "one title is edited at a time, and an edit whose field never gets the keyb
     assert a.root.focus.ask == rename_field_id(a) && a.root.focus.tries == prim.FOCUS_TRIES
     a.blurred(rename_field_id(a))
     assert a.renaming is .None && a.chats[1].label() == "two" && a.outbox.len() == 1
+}
+
+/// Where `font`'s table `tag` begins, 0 when it has none.
+priv fn font_table(font: [u8], tag: str) -> u64 {
+    let want: [u8] = tag
+    for i in 0..std.bytes.load_u16_be(font, 4).to_u64() {
+        let at = 12 + i * 16
+        if font[at..at + 4] == want { return std.bytes.load_u32_be(font, at + 8).to_u64() }
+    }
+    0
+}
+
+/// The outline `font` draws for the ASCII letter `c`: where it lies in the file and its bytes,
+/// (0, 0) for a letter the font does not have or draws nothing for. It reads a `cmap` of format 4.
+priv fn font_outline(font: [u8], c: u8) -> (u64, u64) {
+    let cmap = font_table(font, "cmap")
+    let glyph: u64 = 0
+    for i in 0..std.bytes.load_u16_be(font, cmap + 2).to_u64() {
+        let sub = cmap + std.bytes.load_u32_be(font, cmap + 8 + i * 8).to_u64()
+        if std.bytes.load_u16_be(font, sub) != 4 { continue }
+        let twice = std.bytes.load_u16_be(font, sub + 6).to_u64()
+        for k in 0..twice / 2 {
+            let end = sub + 14 + k * 2
+            let start = end + twice + 2
+            if c.to_u16() > std.bytes.load_u16_be(font, end) || c.to_u16() < std.bytes.load_u16_be(font, start) { continue }
+            let delta = std.bytes.load_u16_be(font, start + twice).to_u64()
+            let far = std.bytes.load_u16_be(font, start + twice * 2).to_u64()
+            let first = std.bytes.load_u16_be(font, start).to_u64()
+            glyph = if far == 0 { (c.to_u64() + delta) % 65536 } else { std.bytes.load_u16_be(font, start + twice * 2 + far + (c.to_u64() - first) * 2).to_u64() }
+        }
+    }
+    if glyph == 0 { return (0, 0) }
+    let loca = font_table(font, "loca")
+    let long = std.bytes.load_u16_be(font, font_table(font, "head") + 50) == 1
+    let from = if long { std.bytes.load_u32_be(font, loca + glyph * 4).to_u64() } else { std.bytes.load_u16_be(font, loca + glyph * 2).to_u64() * 2 }
+    let to = if long { std.bytes.load_u32_be(font, loca + glyph * 4 + 4).to_u64() } else { std.bytes.load_u16_be(font, loca + glyph * 2 + 2).to_u64() * 2 }
+    if to == from { return (0, 0) }
+    (font_table(font, "glyf") + from, to - from)
+}
+
+test "every agent's mark is a logo of its own in the font the window registers" {
+    provide { std.sys.Host } {
+        // The kit draws `own.<letters>` in its `OWN` slot, which only this line of main fills.
+        assert std.sys.Fs.read_text("main.blood")?.contains("r.font(OWN, \"$$fonts/FinalMarks.ttf\")")
+        let font = std.sys.Fs.read("assets/fonts/FinalMarks.ttf")?
+        let seen: Vec<u64> = []
+        for a in AGENTS {
+            let letters: [u8] = own_letters(agent_symbol(a))
+            assert letters.len() == 1
+            let (at, size) = font_outline(font.view_of(), letters[0])
+            assert size > 0 && !seen.contains(at)
+            seen.push(at)
+        }
+        // A letter with no logo has no outline.
+        assert font_outline(font.view_of(), 'E').1 == 0
+    }
 }

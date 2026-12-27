@@ -141,6 +141,9 @@ To retheme, change `theme.blood`, where every colour is and nowhere else: `Theme
 `Theme.light()`, the scale, `FACES` for other fonts. Its tests hold each ink against the papers it
 sits on (WCAG ratios), so a change that leaves a role unreadable fails there first.
 
+`OWN` is a face left for the app's own marks, which the kit has no font for: register a font
+there (`r.font(OWN, path)`) and a mark named `own.A` is drawn as the letter A of it, in any ink.
+
 The one rule: a view writes no hover or press style; every interactive look is the kit's. A view
 composes components and gives them its messages; a look that is missing is a new variant here,
 with its states, never a style at the call site.

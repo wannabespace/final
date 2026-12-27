@@ -35,10 +35,6 @@ toolchain=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$pin")
 id=$(sed -n 's/^ *name: *"\([^"]*\)".*/\1/p' "$here/all/package.blood" | head -1)
 version=$(sed -n 's/^pub const VERSION: str = "\([^"]*\)".*/\1/p' "$here/all/$id.blood")
 [ -n "$toolchain" ] && [ -n "$id" ] && [ -n "$version" ] || die "no toolchain pin, umbrella name or VERSION found"
-# Whether the kit is held to step 1 while it lives in the larger repository: set to 1 by the
-# change that takes the last private name out of kit/. In a repository of its own it always is.
-kit_clean=0
-[ "$alone" = 0 ] || kit_clean=1
 
 # 1. Nothing private ships: names written with a capital, and makers' names in any case.
 say "1 nothing private"
@@ -52,7 +48,7 @@ scan() {
     if grep -rnIE --exclude=check.sh --exclude=install.sh --exclude=OFL.txt --exclude-dir=.git --exclude-dir=.blood "$person" "$@"; then die "a person's folder or address ships (above)"; fi
 }
 scan "$here"
-[ "$kit_clean" = 0 ] || scan "$kit"
+scan "$kit"
 if [ "$alone" = 1 ] && grep -rn --include='*.blood' '^namespace final$' "$here"; then die "a file is still in the application's namespace (above)"; fi
 marks=$(find "$here" \( -name '*Marks*' -o -name 'marks.json' -o -name 'marks.py' \) -not -path '*/.git/*' | head -1)
 [ -z "$marks" ] || die "a logo file ships: $marks"
