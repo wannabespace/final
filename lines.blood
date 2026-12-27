@@ -34,10 +34,8 @@ pub fn App.prepend(mut s: App, i: u64, first: u64) {
     let k = pre.len()
     let id = s.chats[i].id.clone()
     let before = turns(s.chats[i]).len()
-    let users = s.chats[i].prepend(move pre, first)
+    s.chats[i].prepend(move pre, first)
     if k == 0 { return }
-    // Messages it already held are counted again with those before them, for the echo awaited.
-    for u in mut s.unsure { if u.chat == id { u.had += users } }
     let z = s.sizes_of(id)
     let guess = z.stand_in(TURN_GUESS)
     z.shift(k)
@@ -59,6 +57,7 @@ pub fn App.prepend(mut s: App, i: u64, first: u64) {
 /// alone. What was not sent yet is kept.
 pub fn App.rejoin(mut s: App) {
     s.keep_drafts()
+    s.doubt(machine_of(s.cwd))
     s.stale = [c.id.clone() for c in s.chats if same_machine(c.cwd, s.cwd) && !c.blank()]
     s.told = ""
     s.replaying = true
@@ -85,20 +84,51 @@ pub fn App.rejoin(mut s: App) {
 pub fn App.hand_over(mut s: App) -> Vec<str> { s.hand_over_to(machine_of(s.cwd)) }
 
 /// The outbox's lines for the link to machine `m` (the window's own, or a tie's) to send: those
-/// whose chat is on it, a line that names none going by the window's own. The others wait.
+/// whose chat is on it, a line that names none going by the window's own. The others wait, as a
+/// message does, with what its chat is sent after it, while an earlier one of the chat is in doubt
+/// or the chat's log is not in, which is what says where the message stands (`Unsure.after`).
 pub fn App.hand_over_to(mut s: App, m: str) -> Vec<str> {
     s.ask()
     let out: Vec<str> = []
     let keep: Vec<str> = []
-    for line in std.mem.take(mut s.outbox) { if s.machine_of_chat(line_chat(line)) == m { out.push(line.clone()) } else { keep.push(line.clone()) } }
-    s.outbox = keep
-    for line in out {
-        if !line.starts_with("send\t") { continue }
-        let id = fields(line, 3)[1].clone()
-        let had = s.unsure.count(|u| u.chat == id)
-        for ch in s.chats { if ch.id == id { had += ch.said() } }
-        s.unsure.push(Unsure { chat: id, line: line.clone(), had })
+    let held: Vec<str> = [u.chat.clone() for u in s.unsure if u.doubt]
+    for line in std.mem.take(mut s.outbox) {
+        let id = line_chat(line)
+        if s.machine_of_chat(id) != m { keep.push(line.clone()); continue }
+        if line.starts_with("send\t") && !held.contains(id) && s.chats.any(|c| c.id == id && !c.whole) {
+            held.push(id.clone())
+            if s.want_log(id) { out.push("open\t$id\n") }
+        }
+        let log = line.starts_with("open\t") || line.starts_with("close\t") || line.starts_with("page\t")
+        if !log && held.contains(id) { keep.push(line.clone()) } else { out.push(line.clone()) }
     }
+    s.outbox = keep
+    await_echoes(mut s.unsure, out, s.chats)
+    out
+}
+
+/// Whether chat `id`'s log is to be asked for (`open`): not when it is on its way.
+priv fn App.want_log(mut s: App, id: str) -> bool {
+    if s.asked_open == id || s.asked_also.contains(id) || s.opening.contains(id) { return false }
+    s.asked_also.push(id.clone())
+    true
+}
+
+/// The link to machine `m` was made again: whether what went on the last one and was not echoed
+/// arrived is in doubt.
+pub fn App.doubt(mut s: App, m: str) {
+    let theirs = [u.chat.clone() for u in s.unsure if s.machine_of_chat(u.chat) == m]
+    for u in mut s.unsure { if theirs.contains(u.chat) { u.doubt = true } }
+}
+
+/// The words of chat `c`'s messages that have not reached its server while its machine's link is
+/// down or was made again, oldest first; none while the link holds, when they are on their way.
+pub fn App.unsent(s: App, c: u64) -> Vec<str> {
+    let id = s.chats[c].id.clone()
+    let m = machine_of(s.chats[c].cwd)
+    let down = if m == machine_of(s.cwd) { !s.far.is_empty() || s.replaying } else { !s.ties.any(|t| t.machine == m && t.whole) }
+    let out = [sent_words(u.line) for u in s.unsure if u.chat == id && (down || u.doubt)]
+    if down || !out.is_empty() { for l in s.outbox { if l.starts_with("send\t$id\t") { out.push(sent_words(l)) } } }
     out
 }
 
@@ -140,17 +170,22 @@ pub fn App.settle(mut s: App) {
 }
 
 /// Machine `m`'s server has replayed its chats on a new link: a message to one of them it shows
-/// no sign of getting goes again.
+/// no sign of getting goes again, once the chat's log is in to say so (`shown`) when its server
+/// sends rows first.
 pub fn App.settle_for(mut s: App, m: str) {
-    let again: Vec<str> = []
-    let keep: Vec<Unsure> = []
-    for u in s.unsure {
-        if s.machine_of_chat(u.chat) != m { keep.push(u.clone()); continue }
-        let said = for ch in s.chats { if ch.id == u.chat { break ch.said() } } else { 0 }
-        if said <= u.had { again.push(u.line.clone()) }
+    let ids: Vec<str> = []
+    for u in s.unsure { if u.doubt && !ids.contains(u.chat) && s.machine_of_chat(u.chat) == m { ids.push(u.chat.clone()) } }
+    for id in ids {
+        let known = if m == machine_of(s.cwd) { !s.stale.contains(id) } else { s.ties.any(|t| t.machine == m && t.seen.contains(id)) }
+        if known && s.chats.any(|c| c.id == id && !c.whole) { if s.want_log(id) { s.outbox.push("open\t$id\n") } } else { s.send_again(id, known) }
     }
-    s.unsure = keep
-    for line in s.outbox { again.push(line.clone()) }
+}
+
+/// Chat `id`'s messages in doubt that its server, which has the chat when `known`, does not have
+/// go again, first.
+priv fn App.send_again(mut s: App, id: str, known: bool) {
+    let again = settle_doubts(mut s.unsure, id, s.chats, known)
+    again.append_move(std.mem.take(mut s.outbox))
     s.outbox = again
 }
 
@@ -200,8 +235,8 @@ pub fn App.receive_chat(mut s: App, base: str, line: str) {
     if f.len() < 2 { return }
     if s.hearing { s.heard.push("${if s.chat_ix(f[0]) == .Some(s.current) { "*" } else { "" }}${f[1].split("\t")[0]}") }
     let replaying = s.replaying_at(machine_of(base))
-    // A message's echo, once the replay is in: the oldest one handed over for its chat got there.
-    if !replaying && (f[1].starts_with("user\t") || f[1].starts_with("queued\t")) { if s.unsure.find_index(|u| u.chat == f[0]) is .Some(k) { let _ = s.unsure.try_remove(k) } }
+    // A message's echo, once the replay is in and not the chat's log coming.
+    if !replaying && !s.opening.contains(f[0]) { take_echo(mut s.unsure, f[0], s.chats, f[1]) }
     if s.chat_ix(f[0]) is .Some(i) {
         // Its first line on a new connection: it starts afresh from what the server has.
         if s.stale.find_index(|x| x == f[0]) is .Some(k) {
@@ -246,6 +281,7 @@ pub fn App.receive_chat(mut s: App, base: str, line: str) {
         } else if f[1].starts_with("shown\t") {
             s.chats[i].whole = true
             s.opening.retain(|id| id != f[0])
+            if s.unsure.any(|u| u.doubt && u.chat == f[0]) { s.send_again(f[0], true) }
             if s.log_for == s.chats[i].id { s.log_wait.got(move s.chats[i].items.len(), s.now) }
             // Its transcript is in: it lands again, so its first frame shows it as it rests.
             if i == s.current {
