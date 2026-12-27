@@ -69,70 +69,43 @@ priv fn in_run(s: Chat, i: u64) -> bool {
     it.kind == Kind.Tool || it.kind == Kind.Thinking || (it.kind == Kind.Assistant && it.text.trim().is_empty())
 }
 
-/// Mixes `x` into the stamp `h` (FNV-1a over its eight bytes).
-pub fn mix(h: u64, x: u64) -> u64 {
-    let out = h
-    for k in 0..8u64 { out = (out ^ ((x >> (k * 8)) & 255)).wrapping_mul(std.hash.FNV_PRIME) }
-    out
-}
-
 /// What items `from..to` show, as a number that changes whenever any of it does: their text,
-/// output and state, their thumbnails, the width they wrap to and what was just copied.
+/// output and state, their thumbnails, the width they wrap to and what was just copied. Each value
+/// goes in apart (`rx.Stamp`), so none can make up for another.
 priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
-    let h: u64 = mix(std.hash.FNV_BASIS, from)
-    h = mix(h, to)
-    h = mix(h, width.to_f64().to_u64())
-    h = mix(h, a.copied.len() + (if a.now - a.copied_at < COPIED_FOR { 1 } else { 0 }))
-    for byte in std.bytes.of_str(a.copied) { h = mix(h, byte.to_u64()) }
-    h = mix(h, a.thumbs.len())
-    h = mix(h, a.pictures_stamp())
-    h = mix(h, a.pans.stamp())
-    h = mix(h, if a.dark { 1 } else { 0 })
-    h = mix(h, a.paths_gen)
+    // The width in whole points: a fraction more wraps nothing.
+    let h = rx.Stamp.new().u64(from).u64(to).u64(width.to_f64().to_u64())
+        .str(a.copied).bool(a.now - a.copied_at < COPIED_FOR)
+        .u64(a.thumbs.len()).u64(a.pictures_stamp()).u64(a.pans.stamp()).bool(a.dark).u64(a.paths_gen)
+        // The keyboard in the transcript shows what only the pointer would.
+        .u64(a.focus_bits).u64(a.pressed_bits)
     // A reply whose choices are live draws them as controls.
     if a.choices_ix >= from && a.choices_ix < to {
-        h = mix(h, a.answers_of(s).len())
-        h = mix(h, a.step + (if a.stepless == a.choices_at { 1000 } else { 0 }))
-        for p in a.picks { h = mix(h, p.len()) }
-        if a.beat("steps") is .Some((st, way)) { h = mix(h, st + 1 + way.len() * 100) }
+        h = h.u64(a.answers_of(s).len()).u64(a.step).bool(a.stepless == a.choices_at)
+        for p in a.picks { h = h.u64(p.len()) }
+        if a.beat("steps") is .Some((st, way)) { h = h.u64(st + 1).str(way) }
     }
-    // The keyboard in the transcript shows what only the pointer would.
-    h = mix(h, a.focus_bits)
-    h = mix(h, a.pressed_bits)
     if !a.root.sel.group.is_none() && a.root.sel.tag >= from && a.root.sel.tag < to {
-        h = mix(h, a.root.sel.group.bits)
         // Behind another app it greys (`App.active`, the theme's `selected`).
-        h = mix(h, a.root.sel.stamp() + (if a.root.sel.dragging { 1 } else { 0 }) + (if a.root.sel.focused { 2 } else { 0 }) + (if a.active { 0 } else { 4 }))
+        h = h.u64(a.root.sel.group.bits).u64(a.root.sel.stamp()).bool(a.root.sel.dragging).bool(a.root.sel.focused).bool(a.active)
     }
     // A fork's first line, and whether its origin is here to open.
-    if from == 0 { h = mix(h, s.origin_title.len() + s.origin_kind.len() * 1000 + (if a.origin_of(s) is .Some(_) { 1000000 } else { 0 })) }
+    if from == 0 { h = h.str(s.origin_title).str(s.origin_kind).bool(a.origin_of(s) is .Some(_)) }
     for k in from..to {
         let it = s.items[k]
-        h = mix_word(h, it.text.len())
-        h = mix_word(h, it.output.len())
-        h = mix_word(h, it.detail.len())
-        h = mix_word(h, it.input.len())
-        h = mix_word(h, it.ms)
-        h = mix_word(h, (if it.open { 1 } else { 0 }) + (if it.done { 2 } else { 0 }) + (if it.failed { 4 } else { 0 }))
-        h = mix_word(h, it.images.len())
+        // Every item of every turn, each frame: so its lengths go in two to a word (none is near
+        // 4 GB) and its flags in one with its pictures. A run inside the turn opens from its own
+        // first item, not the turn's.
+        h = h.u64(it.text.len() | (it.output.len() << 32)).u64(it.detail.len() | (it.input.len() << 32)).u64(it.ms)
+            .u64((if it.open { 1u64 } else { 0 }) | (if it.done { 2 } else { 0 }) | (if it.failed { 4 } else { 0 }) | (if s.group_open(k) { 8 } else { 0 }) | (it.images.len() << 8))
         // A limit's alert says how its wait stands, in minutes, and the ways on (`limit_alert`).
         if !it.stop.is_empty() {
-            h = mix_word(h, it.waited.len() + it.went.to_u64() + it.when.to_u64())
-            h = mix_word(h, (if s.hold is .Some(x) { x.until.to_u64() } else { 0 }) + (a.now / 60000000000).to_u64() + a.ways_on(a.current).len() * 3)
-            h = mix_word(h, if s.busy { 1 } else { 0 })
+            h = h.str(it.waited).i64(it.went).i64(it.when)
+                .i64(if s.hold is .Some(x) { x.until } else { 0 }).i64(a.now / 60000000000)
+                .u64(a.ways_on(a.current).len()).bool(s.busy)
         }
-        // A run inside the turn opens from its own first item, not the turn's.
-        h = mix_word(h, if s.group_open(k) { 1 } else { 0 })
     }
-    h
-}
-
-/// Mixes `x` into the stamp `h` a word at a time, as `mix` does a byte at a time, for the items
-/// of every turn drawn, each frame: an odd multiply and a fold of the high half, each a bijection,
-/// so one value that changes always changes the stamp.
-priv fn mix_word(h: u64, x: u64) -> u64 {
-    let y = (h ^ x).wrapping_mul(0x9e3779b97f4a7c15u64)
-    y ^ (y >> 32)
+    h.finish()
 }
 
 /// The transcript's items, with runs of two or more tool calls folded into one line. Turns
@@ -234,13 +207,10 @@ priv fn transcript(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
 /// What the newest turn of an idle chat shows, items `from..to`: what a settled turn's `stamp`
 /// covers, the beats' phase and how its reply's blocks were revealed (`App.revealed`).
 priv fn newest_stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
-    let h = mix(stamp(a, s, from, to, width), a.beat_phase(a.now))
+    let h = rx.Stamp.new().u64(stamp(a, s, from, to, width)).u64(a.beat_phase(a.now))
     let w = a.noticed
-    if w.chat == s.id {
-        h = mix(h, if w.reply is .Some(r) { r + 1 } else { 0 })
-        h = mix(mix(mix(h, w.ready), w.shown), w.base)
-    }
-    h
+    if w.chat == s.id { h = h.u64(if w.reply is .Some(r) { r + 1 } else { 0 }).u64(w.ready).u64(w.shown).u64(w.base) }
+    h.finish()
 }
 
 /// The transcript column's side padding: its text a little in from the composer's edge.
