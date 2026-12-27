@@ -104,7 +104,8 @@ Tell it what the frame cannot: `home` (where typing lives; else the first field)
 (surfaces a drag belongs to), `quiet` (stops never ringed that the view does not mark
 with `prim.quiet`; an editor marked with `prim.types` is known too), `within` (an open layer's panel, held
 by what is drawn in it),
-`only` (some rules, for a test a rule). `p.walk(m)` returns the faults and how much was walked.
+`only` (some rules, for a test a rule), `part` and `parts` (a share of the stops, for the slow rules
+of a large page). `p.walk(m)` returns the faults and how much was walked.
 The walk needs your state to be `Eq`: it puts the state back after a control that acts.
 
 What it cannot hold, it names: `Walked.unreached` is the controls scrolled out of view or under a
