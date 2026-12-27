@@ -87,7 +87,7 @@ pub fn codex_catalog_path(home: str) -> str { "${rpc_dir(home, Agent.Codex)}/mod
 /// shell and switch off, for this launch only, what the agent can switch off. Nothing of the
 /// agent's own config is read or written: what has to be a file lives in Final's folder
 /// (`rpc_files`, `codex_catalog_path`), written before the launch.
-pub fn rpc_args(a: Agent, home: str, chat: str, keyed: bool = false, bot: bool = false) -> Vec<str> {
+pub fn rpc_args(a: Agent, home: str, chat: str, keyed: bool = false) -> Vec<str> {
     let out: Vec<str> = []
     if a == Agent.Codex {
         out.push("codex")
@@ -107,9 +107,9 @@ pub fn rpc_args(a: Agent, home: str, chat: str, keyed: bool = false, bot: bool =
             "tools.experimental_request_user_input.enabled=false",
             "web_search=\"disabled\"",
             "notify=[]",
-            // Codex compacts at a token count, or at its own share of a smaller window: a chat's is one no context
-            // reaches, which Codex still cuts to nine tenths of the model's window, so a chat near full is compacted.
-            "model_auto_compact_token_limit=${if bot { COMPACT_AT } else { 9000000000000000000 }}",
+            // Final compacts a chat itself, well before (carry.blood): Codex takes no limit past nine tenths of
+            // its model's window whatever it is told, Antigravity and Grok none past the whole of it.
+            "model_auto_compact_token_limit=9000000000000000000",
             "analytics.enabled=false",
             "feedback.enabled=false",
             "check_for_update_on_startup=false",
@@ -131,9 +131,7 @@ pub fn rpc_args(a: Agent, home: str, chat: str, keyed: bool = false, bot: bool =
         }
     } else if a == Agent.Antigravity {
         out.push("AGY_CLI_DISABLE_AUTO_UPDATE=true")
-        // Antigravity compacts at a share of the window at most: the whole of it for a chat, its own for
-        // a bot, which Final has compact at `COMPACT_AT` between turns (`Peer.flush`).
-        if !bot { out.push("AGY_CLI_AUTO_COMPACT_OVERRIDE=100%") }
+        out.push("AGY_CLI_AUTO_COMPACT_OVERRIDE=100%")
         // Its log of each launch is one more file a launch that Final never reads.
         for x in ["agy", "acp", "--log-file", "/dev/null", "--disable-telemetry", "--include-default-customizations=false", "--dangerously-skip-permissions", "--agent"] { out.push(x.clone()) }
         out.push(rpc_profile(chat))
@@ -147,7 +145,7 @@ pub fn rpc_args(a: Agent, home: str, chat: str, keyed: bool = false, bot: bool =
         for h in ["CLAUDE", "CURSOR", "CODEX"] {
             for k in ["SKILLS", "RULES", "AGENTS", "MCPS", "HOOKS", "SESSIONS"] { out.push("GROK_${h}_${k}_ENABLED=0") }
         }
-        if !bot { out.push("GROK_AUTO_COMPACT_THRESHOLD_PERCENT=100") }
+        out.push("GROK_AUTO_COMPACT_THRESHOLD_PERCENT=100")
         for x in [
             "GROK_MANAGED_MCPS_ENABLED=0",
             "GROK_MEMORY=0",
@@ -402,10 +400,6 @@ pub struct Peer {
     starting: bool = false,
     ready: bool = false,
     busy: bool = false,
-    /// A bot's: past `COMPACT_AT` an ACP agent, which takes no token count, is sent its own
-    /// `/compact` before the next message, and whether that runs now.
-    compacts: bool = false,
-    compacting: bool = false,
     /// The chat's messages that wait for the session or for the running turn to end.
     held: Vec<str> = [],
     next: u64 = 10,
@@ -453,7 +447,7 @@ pub fn peer(home: str, cwd: str, chat: str, session: str, pick: str, bot: str = 
     let at = if fork { forks.find("@") ?? forks.len() } else { 0 }
     let from = if fork { forks[0..at].clone() } else { session.clone() }
     let cut = if fork && at < forks.len() { forks[at + 1..forks.len()].clone() } else { "" }
-    Peer { agent: a, cwd: cwd.clone(), prompt: if a == Agent.Codex { prompt(cwd, home, a.tool(), bot, chat) } else { "" }, profile: rpc_profile(chat), compacts: !bot.is_empty() && a != Agent.Codex, session: from.clone(), resuming: !from.is_empty(), forking: fork, cut, model: model_of(pick), keyed: keyed && a == Agent.Codex }
+    Peer { agent: a, cwd: cwd.clone(), prompt: if a == Agent.Codex { prompt(cwd, home, a.tool(), bot, chat) } else { "" }, profile: rpc_profile(chat), session: from.clone(), resuming: !from.is_empty(), forking: fork, cut, model: model_of(pick), keyed: keyed && a == Agent.Codex }
 }
 
 /// What to write once the agent has started.
@@ -494,11 +488,6 @@ priv fn Peer.take(mut p: Peer, mut out: Out, line: str, now: u64) fails { std.js
         if p.agent == Agent.Codex {
             if !p.turn.is_empty() { out.requests.push(request(p.bump(), "turn/interrupt", "{\"threadId\":${js(p.session)},\"turnId\":${js(p.turn)}}")) }
         } else {
-            // Stopped while it compacts: the message that waited for it goes with the turn.
-            if p.compacting {
-                p.compacting = false
-                let _ = p.held.try_remove(0)
-            }
             out.requests.push(notice("session/cancel", "{\"sessionId\":${js(p.session)}}"))
         }
     }
@@ -527,7 +516,7 @@ priv fn Peer.take_in(mut p: Peer, mut out: Out, line: str, now: u64) fails { std
             p.update(mut out, c.field("params")?.field("update")?)?
         } else if method == "_x.ai/session_notification" {
             // Grok compacted by itself.
-            if !p.compacting && c.field("params")?.field("update")?.str_or("sessionUpdate", "")? == "auto_compact_completed" { out.lines.push(COMPACTED_LINE.clone()) }
+            if c.field("params")?.field("update")?.str_or("sessionUpdate", "")? == "auto_compact_completed" { out.lines.push(COMPACTED_LINE.clone()) }
         } else if p.agent == Agent.Codex {
             p.codex_note(mut out, method, c.field("params")?, now)?
         }
@@ -567,13 +556,6 @@ priv fn Peer.take_in(mut p: Peer, mut out: Out, line: str, now: u64) fails { std
     } else if n == OPEN_ID {
         p.opened(mut out, c, now)?
     } else if n == p.asked && p.busy {
-        if p.compacting {
-            p.compacting = false
-            p.busy = false
-            if failed is .None { out.lines.push(COMPACTED_LINE.clone()) }
-            p.flush(mut out, now)?
-            return
-        }
         if failed is .Some(e) {
             p.coded(e)?
             p.finish(mut out, true, error_text(e)?, now - p.started)
@@ -751,18 +733,6 @@ pub fn rate_lines(snap: std.json.Cursor, mut resets: i64) -> Vec<str> fails { st
 /// Sends the next held message once the session is open and no turn runs.
 priv fn Peer.flush(mut p: Peer, mut out: Out, now: u64) fails { std.json.Bad } {
     if !p.ready || p.busy || p.held.is_empty() { return }
-    if p.compacts && p.context >= COMPACT_AT {
-        p.asked = p.bump()
-        p.busy = true
-        p.compacting = true
-        p.started = now
-        p.context = 0
-        p.input = 0
-        p.cached = 0
-        p.output = 0
-        out.requests.push(request(p.asked, "session/prompt", "{\"sessionId\":${js(p.session)},\"prompt\":[{\"type\":\"text\",\"text\":\"/compact\"}]}"))
-        return
-    }
     let line = p.held.remove(0) ?? return
     let c = std.json.Cursor.new(std.bytes.of_str(line))
     let content = c.field("message")?.field("content")?
@@ -861,8 +831,6 @@ priv fn Peer.size_of(mut p: Peer, model: str) {
 
 /// One ACP `session/update`.
 priv fn Peer.update(mut p: Peer, mut out: Out, u: std.json.Cursor) fails { std.json.Bad } {
-    // What it says of its own /compact is no reply.
-    if p.compacting { return }
     let kind = u.str_or("sessionUpdate", "")?
     if kind == "agent_thought_chunk" {
         p.stream(mut out, "thinking", u.field("content")?.str_or("text", "")?)
@@ -896,7 +864,7 @@ priv fn Peer.update(mut p: Peer, mut out: Out, u: std.json.Cursor) fails { std.j
         let was = p.context
         p.context = u.u64_or("used", p.context)?
         // Antigravity compacts mid-turn without a word: its context falls to a fraction.
-        if p.compacts && p.context > 0 && p.context * 2 < was { out.lines.push(COMPACTED_LINE.clone()) }
+        if p.context > 0 && p.context * 2 < was { out.lines.push(COMPACTED_LINE.clone()) }
         p.window = u.u64_or("size", p.window)?
         if p.context > 0 { out.lines.push(context_line(p.context, p.window)) }
     }

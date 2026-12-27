@@ -56,7 +56,7 @@ priv fn spawn(chat: str, cwd: str, session: str, pick: str, bot: str = "", forks
             std.sys.write_text(f.path, f.text)?
         }
         if a == Agent.Codex && !std.sys.Fs.exists(codex_catalog_path(home))? { let _ = codex_catalog(home)? }
-        for x in rpc_args(a, home, chat, keyed && a == Agent.Codex, !bot.is_empty()) { std.sys.arg(mut cmd, x) }
+        for x in rpc_args(a, home, chat, keyed && a == Agent.Codex) { std.sys.arg(mut cmd, x) }
     }
     std.sys.in_dir(mut cmd, cwd)
     let lent = keyed && !a.key_var().is_empty() && Secret.lend(std.bytes.of_str(key_store(home)).view_of(), std.bytes.of_str(a.command()).view_of(), std.bytes.of_str(a.key_var()).view_of()) == 1
@@ -209,12 +209,13 @@ priv fn step(mut procs: Vec<Proc>, mut s: Server) needs { std.sys.Process, std.s
             }
         }
         if !exited {
-            if !s.chats[c].stopping { procs[i].stopping = 0 } else if procs[i].stopping == 0 { procs[i].stopping = now }
+            if !s.chats[c].stopping && !(s.chats[c].carry is Carry.Cutting | Carry.Closing) { procs[i].stopping = 0 } else if procs[i].stopping == 0 { procs[i].stopping = now }
             let idle = !s.chats[c].busy && s.chats[c].outbox.is_empty()
             if !idle { procs[i].idle = 0 } else if procs[i].idle == 0 { procs[i].idle = now }
             // A stop with no result in time cuts the turn off with its Claude Code. An idle one
             // goes too, at once for a chat put away or a bot renamed (its next turn starts again on
             // its session, told its new name).
+            // Final's own interrupt is given the same time.
             let wedged = procs[i].stopping > 0 && now - procs[i].stopping > STOP_WAIT
             // An idle one started under keys that changed since goes too: its next turn starts on them.
             let spare = idle && (s.chats[c].archived || (procs[i].peer.agent == Agent.Claude && s.chats[c].account != procs[i].account) || s.chats[c].bot != procs[i].bot || now - procs[i].idle > IDLE_WAIT || (procs[i].key_gen != s.key_gen && procs[i].peer.agent.keyable()))
@@ -229,8 +230,28 @@ priv fn step(mut procs: Vec<Proc>, mut s: Server) needs { std.sys.Process, std.s
         abort(procs.remove(i) ?? return)
         // What the gone process did not read is not sent to the next.
         s.chats[c].outbox.clear()
+        // Between a turn's end and the cut nothing runs that could fail, and one Final interrupted is cut.
+        if s.chats[c].carry is Carry.Cut | Carry.Handed { continue }
+        if s.chats[c].carry == Carry.Cutting && !s.chats[c].stopping {
+            s.record(c, "stopped\t")
+            continue
+        }
         s.record(c, records("fail", ["$title stopped. Your next message starts it again.", cause]))
     }
+    for c in 0..s.chats.len() {
+        if s.chats[c].full || s.chats[c].carry is Carry.Cut | Carry.Handed { s.carry_on(c, still_running(std.sys.Env.var("HOME") ?? "", s.chats[c])) }
+    }
+}
+
+/// The commands chat `ch` left running, which outlive its agent: Claude Code's, whose commands run
+/// through `MARK`; no other agent has a like of it.
+priv fn still_running(home: str, ch: Chat) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    if ch.agent() != Agent.Claude { return [] }
+    let ours = groups(std.sys.Fs.read_text(procs_path(home, ch.id)) ?? return [])
+    let cmd = std.sys.command("/bin/ps")
+    for x in ["-axo", "pid=,pgid=,etime=,command="] { std.sys.arg(mut cmd, x) }
+    let ps = try { std.text.from_utf8_lossy(std.sys.run_bytes(cmd, 0)?.stdout) } catch { std.sys.IoError { .. } => return [] }
+    [ends_of("- ${j.command}", 300) for j in left_running(ps, ours)]
 }
 
 /// The end of what Claude Code wrote to stderr, which says why it stopped.

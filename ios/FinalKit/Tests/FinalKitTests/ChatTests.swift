@@ -94,8 +94,8 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     c.apply(record: records("wake", ["Compacting", "handover", "line"]))
     c.apply(record: "stop\t")
     c.apply(record: claude(#"{"type":"result","is_error":true,"result":"interrupted"}"#))
-    c.apply(record: records("carried", ["line", "9000", "204000", "", "172", "2", "1"]))
-    #expect(!c.busy && !c.stopping && c.items.last?.detail == "Stopped")
+    c.apply(record: records("carried", ["line", "9000", "204000", "stopped", "172", "2", "1"]))
+    #expect(!c.busy && !c.stopping && c.items.last?.detail == "Stopped" && c.meter.turns == 1 && c.ended == "Done.")
 }
 
 @Test func aFreshStartEmptiesTheSessionAndTheContext() {

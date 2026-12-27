@@ -23,6 +23,8 @@ private func claude(_ json: String) -> String { "claude\t" + json }
         (.codex, "spend", 0, "apiKeySpendLimitExceeded", .spend),
         (.antigravity, "RESOURCE_EXHAUSTED: Individual quota reached. Resets in 143h57m55s", 0, "", .limit),
         (.grok, "Quota exceeded", 0, "-32003", .limit),
+        (.claude, "Prompt is too long", 400, "", .full),
+        (.codex, "Codex ran out of room in the model's context window.", 0, "contextWindowExceeded", .full),
     ]
     for (a, words, status, code, want) in cases { #expect(stopOf(a, words, status, code) == want) }
     #expect(stopHead(.claude, .limit, limitKind("five_hour", "")) == "Claude Code's session limit is reached.")

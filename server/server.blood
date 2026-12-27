@@ -240,14 +240,17 @@ pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.s
     s.warm(c)
     let named = s.chats[c].name.clone()
     let was = s.chats[c].busy
+    let session = s.chats[c].session.clone()
+    let owes = s.chats[c].owes
     s.chats[c].apply_record(rec)
     if lively(rec) { s.chats[c].active = std.time.wall_ns() }
     s.logs[c].push(rec.clone())
     // When it was last active goes in the log with each message and each turn's end, so it
     // outlives the server (a rename or an archive writes the log too, but is not activity).
     if lively(rec) && (!rec.starts_with("claude\t") || s.chats[c].save) { s.logs[c].push("at\t${s.chats[c].active}") }
-    // Streamed lines are saved with the turn's end; everything else at once.
-    if !rec.starts_with("claude\t") || s.chats[c].save { s.persist(c) }
+    // Streamed lines are saved with the turn's end; everything else at once, and what says that a new
+    // session has begun and holds what came before, so a crash goes on in it.
+    if !rec.starts_with("claude\t") || s.chats[c].save || s.chats[c].session != session || s.chats[c].owes != owes { s.persist(c) }
     s.tell(c, "${s.chats[c].id}\t$rec\n")
     // The name the title model gave the first message, for a window that has no title model
     // (the phone's); it is worked out again from the log, so it is not kept.
@@ -266,11 +269,14 @@ pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.s
     if was && !s.chats[c].busy {
         // What is left is read again after a turn (`ask_limits`, `ask_probes`), at most as often as each allows.
         s.relimit = true
-        if s.hold_after(c, std.time.wall_ns()) { return }
+        if s.hold_after(c, std.time.wall_ns()) || s.refused_full(c) { return }
         if !s.chats[c].parent.is_empty() && s.index(s.chats[c].parent) is .Some(p) {
             if !s.chats[p].told.contains(s.chats[c].id) { s.chats[p].told.push(s.chats[c].id.clone()) }
             if !s.chats[p].busy { s.wake(p) }
         }
+        if s.compact_after(c) { return }
+        // Stopped by the person as it was compacted: what else it has to tell waits for its next turn.
+        if rec.starts_with("carried\t") && s.chats[c].carry_at() is .Some(k) && s.chats[c].items[k].detail == "Stopped" { return }
         s.wake(c)
     }
 }
@@ -338,13 +344,7 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
     for (id, rec) in standing { if s.index(id) is .Some(c) { s.chats[c].apply_record(rec) } }
     for c in 0..s.chats.len() {
         // A turn the store leaves running ended with the server that ran it.
-        if s.chats[c].busy {
-            s.warm(c)
-            let rec = halted()
-            s.chats[c].apply_record(rec)
-            s.logs[c].push(rec)
-            s.persist(c)
-        }
+        if s.chats[c].busy { s.settle(c) }
         if !kept && s.chats[c].unread {
             s.warm(c)
             let rec = record("read", "")
@@ -375,7 +375,7 @@ pub fn Server.keep_state(s: Server, key: str, value: str) needs { std.sys.Env, s
 pub const READ_KEPT: str = "read-kept"
 
 /// The lines whose first field is a chat's id, which may be a chat not there yet.
-const NAMES_CHAT: [str; 11] = ["send", "spawn", "bot", "fork", "origin", "pick", "account", "archive", "unarchive", "rename", "stop"]
+const NAMES_CHAT: [str; 12] = ["compact", "send", "spawn", "bot", "fork", "origin", "pick", "account", "archive", "unarchive", "rename", "stop"]
 
 /// Handles one line from window `k`: `build <id>`, `hello <cwd>`, `send <id> <cwd> <json text>
 /// <json image path>…`, `follow <id>`, `stop <id>`, `quit`, or from a window on another machine
@@ -416,6 +416,7 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         let first = !s.chats[c].items.any(|it| it.kind == Kind.User)
         // The person's own message goes now, whatever is known of the limit: it ends a hold.
         let _ = s.unhold(c, "message")
+        let _ = s.begin(c)
         // Messages a turn that failed or was cut off left queued go first.
         if !s.chats[c].busy {
             s.chats[c].spent = s.spent(c)
@@ -514,7 +515,7 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         // (`cut_over`), while it is idle; a started chat stays on its own.
         if !s.chats[c].unstarted() && agent_of(parts[0]) != s.chats[c].agent() {
             if s.chats[c].bot.is_empty() || s.chats[c].busy { return }
-            s.cut_over(c, "moved", false)
+            s.cut_over(c, "moved")
         }
         // A started chat keeps its process: the next message sets the model first.
         if !s.chats[c].unstarted() { s.chats[c].switched = true }
@@ -621,6 +622,8 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         if s.unhold(c, "stopped") { return }
         let rec = s.chats[c].interrupt()
         s.record(c, rec)
+    } else if f[0] == "compact" && f.len() == 2 {
+        s.compact(f[1])
     } else if f[0] == "resume" && f.len() == 2 {
         // Try now: a held chat goes on at once, for when the person knows better than the facts.
         s.resume(s.index(f[1]) ?? return, std.time.wall_ns())

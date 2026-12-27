@@ -271,7 +271,14 @@ data class Chat(
     val hasAsked: Boolean get() = if (whole) items.any { it.kind == Kind.User } else asked
 
     /** How many items the whole transcript has (Chat.count). */
-    val count: Int get() = if (whole) items.size else size
+    val count: Int get() = if (whole) toldTo else size
+
+    /** Where the last turn's own items end, a compaction after it apart (Chat.told_to). */
+    private val toldTo: Int
+        get() {
+            val k = items.indexOfLast { it.opens || it.kind == Kind.Carry }
+            return if (k >= 0 && items[k].kind == Kind.Carry) k else items.size
+        }
 
     /** How the transcript's last item ends it: "error", "stopped", or "" (Chat.end_mark). */
     val endMark: String
@@ -350,7 +357,7 @@ data class Chat(
     val ended: String
         get() {
             if (!whole) return endedAs
-            for (it in items.asReversed()) {
+            for (it in items.take(toldTo).asReversed()) {
                 if (it.kind == Kind.Error) return "Failed: ${it.text}"
                 if (it.stopped) return "Stopped"
                 if (it.opens) break
@@ -524,7 +531,6 @@ data class Chat(
     /** Takes a "carried" record (Chat.take_carried): the row keeps the hand-over, and a new session begins. */
     private fun takeCarried(p: List<String>) {
         if (p.size < 7) return
-        val stopped = stopping
         var row = Item(Kind.Carry)
         var kept = listOf<Item>()
         var said = listOf<String>()
@@ -545,7 +551,7 @@ data class Chat(
         halt()
         session = ""
         meter = meter.copy(context = 0, base = 0, baseAt = 0)
-        busy = (p[3] == "go" || queue.isNotEmpty()) && !stopped
+        busy = p[3] == "go" || p[3] == "next"
         waiting = busy
     }
 
@@ -644,7 +650,8 @@ data class Chat(
 
     private fun done(e: Event.Done) {
         meter = meter.copy(
-            turns = meter.turns + 1, cost = meter.cost + maxOf(0.0, e.cost), priced = meter.priced || e.cost >= 0,
+            // A hand-over is no turn of the chat's (Chat.apply).
+            turns = meter.turns + if (handing) 0 else 1, cost = meter.cost + maxOf(0.0, e.cost), priced = meter.priced || e.cost >= 0,
             ms = meter.ms + e.ms, tokens = meter.tokens + e.tokens, cached = meter.cached + e.cached,
             window = if (e.window > 0) e.window else meter.window,
         )

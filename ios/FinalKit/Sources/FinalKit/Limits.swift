@@ -5,9 +5,9 @@ import Foundation
 // clock; and what each CLI says is left of its limits on a machine (`limits` lines).
 
 /// Why a turn stopped (`Stop`): a usage limit, a throttle, no credit, a spend cap, an overload, a
-/// sign-out, or anything else. Only a limit and a throttle wait and go on by themselves.
+/// sign-out, a full context, or anything else. Only a limit and a throttle wait and go on by themselves.
 public enum Stop: String, Sendable, CaseIterable {
-    case none = "", limit, throttle, credit, spend, overload, auth, other
+    case none = "", limit, throttle, credit, spend, overload, auth, full, other
     public var waits: Bool { self == .limit || self == .throttle }
 }
 
@@ -20,6 +20,9 @@ extension Agent {
     }
 }
 
+/// What the makers' APIs say of a request larger than their model's window (`FULL_WORDS`).
+private let fullWords = ["prompt is too long", "input is too long", "exceeds the context window", "exceed context limit", "maximum context length", "context_length_exceeded", "maximum prompt length", "exceeds the maximum number of tokens", "ran out of room in the model's context window"]
+
 private func holdsAny(_ w: String, _ parts: [String]) -> Bool { parts.contains { w.contains($0) } }
 
 /// Why a turn of agent `a` failed (`stop_of`): from what it said, its HTTP status (0 for none) and its
@@ -27,6 +30,7 @@ private func holdsAny(_ w: String, _ parts: [String]) -> Bool { parts.contains {
 /// turn, Codex's `codexErrorInfo`, an ACP error's number).
 public func stopOf(_ a: Agent, _ detail: String, _ status: Int, _ code: String) -> Stop {
     let w = detail.lowercased()
+    if code == "contextWindowExceeded" || holdsAny(w, fullWords) { return .full }
     if a == .codex && !code.isEmpty {
         if code == "usageLimitExceeded" { return holdsAny(w, ["quota exceeded", "billing", "credit"]) ? .credit : .limit }
         if code == "rateLimitExceeded" { return .throttle }
@@ -72,6 +76,7 @@ public func stopHead(_ a: Agent, _ stop: Stop, _ kind: String) -> String {
     case .credit: "The API key's account is out of credit."
     case .spend: "A spend limit on the account is reached."
     case .overload: "\(a.maker)'s servers are overloaded right now."
+    case .full: "The context is full."
     default: ""
     }
 }

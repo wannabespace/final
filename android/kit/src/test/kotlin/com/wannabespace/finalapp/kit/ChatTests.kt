@@ -97,7 +97,7 @@ class ChatTests {
         c.applyRecord(records("wake", listOf("Compacting", "handover", "line")))
         c.applyRecord("stop\t")
         c.applyRecord(claude("""{"type":"result","is_error":true,"result":"interrupted"}"""))
-        c.applyRecord(records("carried", listOf("line", "9000", "204000", "", "172", "2", "1")))
+        c.applyRecord(records("carried", listOf("line", "9000", "204000", "stopped", "172", "2", "1")))
         expect(!c.busy && !c.stopping && c.items.last().detail == "Stopped")
     }
 

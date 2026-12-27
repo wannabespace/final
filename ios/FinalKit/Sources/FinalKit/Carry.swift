@@ -46,7 +46,6 @@ extension Chat {
     /// Takes a `carried` record (`Chat.take_carried`): the row keeps the hand-over, and a new session begins.
     mutating func takeCarried(_ p: [String]) {
         guard p.count >= 7 else { return }
-        let stopped = stopping
         var row = Item(kind: .carry)
         var kept: [Item] = []
         var said: [String] = []
@@ -72,7 +71,7 @@ extension Chat {
         halt()
         session = ""
         meter.context = 0; meter.base = 0; meter.baseAt = 0
-        busy = (p[3] == "go" || !queue.isEmpty) && !stopped
+        busy = p[3] == "go" || p[3] == "next"
         waiting = busy
     }
 }

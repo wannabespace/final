@@ -12,9 +12,9 @@ import java.util.Locale
 // ("limits" lines).
 
 /** Why a turn stopped (Stop): a usage limit, a throttle, no credit, a spend cap, an overload, a
- *  sign-out, or anything else. Only a limit and a throttle wait and go on by themselves. */
+ *  sign-out, a full context, or anything else. Only a limit and a throttle wait and go on by themselves. */
 enum class Stop(val word: String) {
-    None(""), Limit("limit"), Throttle("throttle"), Credit("credit"), Spend("spend"), Overload("overload"), Auth("auth"), Other("other");
+    None(""), Limit("limit"), Throttle("throttle"), Credit("credit"), Spend("spend"), Overload("overload"), Auth("auth"), Full("full"), Other("other");
 
     val waits: Boolean get() = this == Limit || this == Throttle
 
@@ -34,6 +34,9 @@ val Agent.maker: String get() = when (this) {
     Agent.Grok -> "xAI"
 }
 
+/** What the makers' APIs say of a request larger than their model's window (FULL_WORDS). */
+private val FULL_WORDS = arrayOf("prompt is too long", "input is too long", "exceeds the context window", "exceed context limit", "maximum context length", "context_length_exceeded", "maximum prompt length", "exceeds the maximum number of tokens", "ran out of room in the model's context window")
+
 private fun String.holdsAny(vararg parts: String) = parts.any { contains(it) }
 
 /** Why a turn of agent [a] failed (stop_of): from what it said, its HTTP status (0 for none) and its
@@ -41,6 +44,7 @@ private fun String.holdsAny(vararg parts: String) = parts.any { contains(it) }
  *  Codex's codexErrorInfo, an ACP error's number). */
 fun stopOf(a: Agent, detail: String, status: Int, code: String): Stop {
     val w = detail.lowercase()
+    if (code == "contextWindowExceeded" || w.holdsAny(*FULL_WORDS)) return Stop.Full
     if (a == Agent.Codex && code.isNotEmpty()) {
         if (code == "usageLimitExceeded") return if (w.holdsAny("quota exceeded", "billing", "credit")) Stop.Credit else Stop.Limit
         if (code == "rateLimitExceeded") return Stop.Throttle
@@ -85,6 +89,7 @@ fun stopHead(a: Agent, stop: Stop, kind: String): String = when (stop) {
     Stop.Credit -> "The API key's account is out of credit."
     Stop.Spend -> "A spend limit on the account is reached."
     Stop.Overload -> "${a.maker}'s servers are overloaded right now."
+    Stop.Full -> "The context is full."
     else -> ""
 }
 

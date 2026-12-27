@@ -304,7 +304,13 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var hasAsked: Bool { whole ? items.contains { $0.kind == .user } : asked }
 
     /// How many items the whole transcript has (`Chat.count`).
-    public var count: Int { whole ? items.count : size }
+    public var count: Int { whole ? toldTo : size }
+
+    /// Where the last turn's own items end, a compaction after it apart (`Chat.told_to`).
+    private var toldTo: Int {
+        guard let k = items.lastIndex(where: { $0.opens || $0.kind == .carry }), items[k].kind == .carry else { return items.count }
+        return k
+    }
 
     /// How the transcript's last item ends it: "error", "stopped", or "" (`Chat.end_mark`).
     public var endMark: String {
@@ -406,7 +412,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// line, cut at 120 characters; "Failed: " and the failure's title; "Stopped"; else "Finished".
     public var ended: String {
         guard whole else { return endedAs }
-        for it in items.reversed() {
+        for it in items.prefix(toldTo).reversed() {
             if it.kind == .error { return "Failed: \(it.text)" }
             if it.kind == .notice && it.text.hasPrefix("Stopped") { return "Stopped" }
             if it.opens { break }
@@ -638,7 +644,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
             items.append(Item(kind: .notice, text: "Context compacted by \(agent.title)"))
             if tokens > 0 { meter.context = tokens }
         case let .done(cost, ms, tokens, cached, window, failed, detail):
-            meter.turns += 1
+            // A hand-over is no turn of the chat's (`Chat.apply`).
+            if !handing { meter.turns += 1 }
             if cost >= 0 { meter.cost += cost; meter.priced = true }
             meter.ms += ms
             meter.tokens += tokens

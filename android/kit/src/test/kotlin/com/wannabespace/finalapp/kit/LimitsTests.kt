@@ -24,6 +24,8 @@ class LimitsTests {
             listOf(Agent.Codex, "spend", 0, "apiKeySpendLimitExceeded", Stop.Spend),
             listOf(Agent.Antigravity, "RESOURCE_EXHAUSTED: Individual quota reached. Resets in 143h57m55s", 0, "", Stop.Limit),
             listOf(Agent.Grok, "Quota exceeded", 0, "-32003", Stop.Limit),
+            listOf(Agent.Claude, "Prompt is too long", 400, "", Stop.Full),
+            listOf(Agent.Codex, "Codex ran out of room in the model's context window.", 0, "contextWindowExceeded", Stop.Full),
         )
         for (c in cases) expect(stopOf(c[0] as Agent, c[1] as String, c[2] as Int, c[3] as String) == c[4], c.toString())
         expect(stopHead(Agent.Claude, Stop.Limit, limitKind("five_hour", "")) == "Claude Code's session limit is reached.")
