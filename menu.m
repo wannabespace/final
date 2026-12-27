@@ -623,7 +623,8 @@ int64_t final_menu_down_take(void) {
 int32_t final_menu_down_kind(void) { return g_down_kind; }
 
 // 1 while the left mouse button is down.
-int32_t final_menu_mouse_held(void) { return ([NSEvent pressedMouseButtons] & 1) ? 1 : 0; }
+static bool g_debug_held = false;
+int32_t final_menu_mouse_held(void) { return g_debug_held || ([NSEvent pressedMouseButtons] & 1) ? 1 : 0; }
 
 // Debugging only (`menushow`): a right click at `x`, `y` (points from the content's top left) as
 // the window would take one, its menu closing by itself after `secs`, so it can be captured.
@@ -1207,6 +1208,35 @@ static void drag_note(NSWindow *win, int step, int shots) {
 
 static NSEvent *drag_event(NSEventType type, NSWindow *win, NSPoint at) {
     return [NSEvent mouseEventWithType:type location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0.0 : 1.0];
+}
+
+// Debugging only (`nsmove`, `nsclick`): the pointer as a hand moves it, real NSEvents in the app's own
+// queue, so they go the way a mouse's do (the monitors, the view, the shell) with the person's
+// pointer left alone. A move glides there from where the last ended, an event every 8 ms; with
+// `press` it then presses for that many ms and lets go `slip` points away.
+void final_window_debug_mouse(float x, float y, int32_t press, float slip) {
+    static NSPoint last = {0, 0};
+    NSWindow *win = main_window();
+    if (!win) return;
+    CGFloat h = win.contentView.frame.size.height;
+    NSPoint from = last, to = NSMakePoint(x, h - y), let = NSMakePoint(to.x + slip, to.y - slip);
+    last = press > 0 ? let : to;
+    int steps = 12;
+    double at = 0;
+    for (int k = 1; k <= steps; k++, at += 0.008) {
+        NSPoint p = NSMakePoint(from.x + (to.x - from.x) * k / steps, from.y + (to.y - from.y) * k / steps);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(at * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [NSApp postEvent:drag_event(NSEventTypeMouseMoved, win, p) atStart:NO]; });
+    }
+    if (press <= 0) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(at * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        g_debug_held = true;
+        [NSApp postEvent:drag_event(NSEventTypeLeftMouseDown, win, to) atStart:NO];
+    });
+    if (slip != 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((at + press / 2000.0) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [NSApp postEvent:drag_event(NSEventTypeLeftMouseDragged, win, let) atStart:NO]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((at + press / 1000.0) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        g_debug_held = false;
+        [NSApp postEvent:drag_event(NSEventTypeLeftMouseUp, win, let) atStart:NO];
+    });
 }
 
 void final_window_debug_drag(float w, float h, int32_t steps, int32_t ms, int32_t shots) {
