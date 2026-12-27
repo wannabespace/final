@@ -23,7 +23,7 @@ pub const USAGE_LINE: str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\
 
 /// A usage command running: its CLI, what it has written, since when, and whether Claude Code was
 /// sent `/usage`.
-pub struct Probing { agent: Agent, child: std.sys.PipeChild, pending: std.bytes.Bytes, since: i64, sent: bool = false }
+pub struct Probing { agent: Agent, child: std.sys.PipeChild, pending: std.bytes.Bytes, since: i64, sent: bool = false, via: str = "" }
 
 /// What a usage command said: the windows it gave, or why none ("plan": the sign-in has no plan
 /// to tell, as with an API key; "unread": the CLI could not read it just now), and whether it
@@ -83,8 +83,13 @@ pub fn ask_probes(home: str, mut s: Server, mut out: Vec<Probing>) needs { std.s
     for a in PROBED {
         if out.any(|q| q.agent == a) || !s.probe_due(a, now, installed(home, a)) { continue }
         s.probed_is(a, now)
+        // Claude Code's once for each of its sign-ins, whose limits are their own.
+        let vias: Vec<str> = if a == Agent.Claude { [x.id.clone() for x in accounts(home)] } else { [""] }
+        for via in vias {
         let cmd = std.sys.command("/usr/bin/env")
         std.sys.arg(mut cmd, "PATH=${agent_path(home)}")
+        let as_who = account_env(home, via)
+        if !as_who.is_empty() { std.sys.arg(mut cmd, as_who) }
         for x in probe_args(a, home) { std.sys.arg(mut cmd, x) }
         std.sys.in_dir(mut cmd, home)
         let child = try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => continue }
@@ -96,7 +101,8 @@ pub fn ask_probes(home: str, mut s: Server, mut out: Vec<Probing>) needs { std.s
             child.abort()
             continue
         }
-        out.push(Probing { agent: a, child, pending: std.bytes.Bytes.new(), since: now })
+        out.push(Probing { agent: a, child, pending: std.bytes.Bytes.new(), since: now, via: via.clone() })
+        }
     }
 }
 
@@ -138,7 +144,7 @@ pub fn take_probes(mut out: Vec<Probing>, mut s: Server) needs { std.sys.Process
             i += 1
             continue
         }
-        s.take_probe(a, got, now)
+        s.take_probe(a, got, now, out[i].via.clone())
         let q = out.remove(i) ?? return
         let Probing { child, .. } = move q
         child.abort()
@@ -148,8 +154,8 @@ pub fn take_probes(mut out: Vec<Probing>, mut s: Server) needs { std.sys.Process
 /// Takes what CLI `a`'s usage command said `now`: its windows in place of what was known, or
 /// why none; one that showed a model was asked turns its probe off; a failure says so only where
 /// nothing is known, and leaves a reading in place with its age.
-pub fn Server.take_probe(mut s: Server, a: Agent, got: Option<Probed>, now: i64) needs { std.sys.Env, std.sys.Fs } {
-    let k = s.limits_of(a)
+pub fn Server.take_probe(mut s: Server, a: Agent, got: Option<Probed>, now: i64, via: str = "") needs { std.sys.Env, std.sys.Fs } {
+    let k = s.limits_of(a, via)
     let .Some(p) = got else {
         if s.limits[k].windows.is_empty() && s.limits[k].why.is_empty() {
             s.limits[k].why = "failed"
@@ -170,7 +176,7 @@ pub fn Server.take_probe(mut s: Server, a: Agent, got: Option<Probed>, now: i64)
         return
     }
     // "plan": no plan to tell, whatever was heard before; "unread": a reading in place stays.
-    if p.why == "plan" { if s.forget_limits(a, "plan") { s.say_limits(now) } }
+    if p.why == "plan" { if s.forget_limits(a, "plan", via) { s.say_limits(now) } }
     else if s.limits[k].windows.is_empty() && s.limits[k].why != p.why {
         s.limits[k].why = p.why.clone()
         s.say_limits(now)

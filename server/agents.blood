@@ -21,6 +21,8 @@ priv struct Proc {
     bot: str = "",
     /// The keys' generation it started under (`Server.key_gen`): an idle one of an older goes.
     key_gen: u64 = 0,
+    /// The account it was started as: an idle one of another goes.
+    account: str = "",
     /// Whether it was started on the chat's earlier session, and whether its start is recorded
     /// (`started`, after the agent's first line).
     resumed: bool = false,
@@ -37,7 +39,7 @@ priv const IDLE_WAIT: i64 = 600000000000
 /// only answers for its model list. Another agent than Claude Code first gets the files it reads.
 /// With a key kept for its CLI (`keyed`), Claude Code finds it in its environment for this one
 /// launch (`Secret.lend`, taken back as soon as it has started) and Codex signs in with it.
-priv fn spawn(chat: str, cwd: str, session: str, pick: str, bot: str = "", forks: str = "", keyed: bool = false) -> std.sys.PipeChild needs { std.sys.Process, std.sys.Env, std.sys.Fs, Secret } fails { std.sys.IoError } {
+priv fn spawn(chat: str, cwd: str, session: str, pick: str, bot: str = "", forks: str = "", keyed: bool = false, account: str = "") -> std.sys.PipeChild needs { std.sys.Process, std.sys.Env, std.sys.Fs, Secret } fails { std.sys.IoError } {
     let cmd = std.sys.command("/usr/bin/env")
     let home = std.sys.Env.var("HOME") ?? ""
     let a = agent_of(pick)
@@ -45,6 +47,8 @@ priv fn spawn(chat: str, cwd: str, session: str, pick: str, bot: str = "", forks
     // The chat its commands run in, for `final spawn` and the commands beside it (`agent.blood`).
     if !chat.is_empty() { std.sys.arg(mut cmd, "FINAL_CHAT=$chat") }
     if a == Agent.Claude {
+        let as_who = account_env(home, account)
+        if !as_who.is_empty() { std.sys.arg(mut cmd, as_who) }
         for x in claude_args(home, cwd, if session.is_empty() { forks } else { session }, pick, chat, bot, session.is_empty() && !forks.is_empty(), keyed) { std.sys.arg(mut cmd, x) }
     } else {
         for f in rpc_files(a, home, cwd, chat, bot) {
@@ -144,11 +148,13 @@ priv fn step(mut procs: Vec<Proc>, mut s: Server) needs { std.sys.Process, std.s
         let groups = procs_path(home, s.chats[c].id)
         if agent == Agent.Claude && (std.sys.Fs.exists(groups) ?? false) { prune_procs([groups]) }
         try {
-            let keyed = agent.keyable() && has_key(key_store(home), agent)
+            // A key is the CLI's own sign-in's: another account is started as itself.
+            let account = if agent == Agent.Claude { s.chats[c].account.clone() } else { "" }
+            let keyed = agent.keyable() && account.is_empty() && has_key(key_store(home), agent)
             let peer = peer(home, s.chats[c].cwd, s.chats[c].id, s.chats[c].session, s.chats[c].pick, s.chats[c].bot, s.chats[c].forks, keyed)
             // A session fork's first start carries its origin's context, as a resume does.
             let carried = !s.chats[c].session.is_empty() || !s.chats[c].forks.is_empty()
-            procs.push(Proc { chat: c, child: spawn(s.chats[c].id, s.chats[c].cwd, s.chats[c].session, s.chats[c].pick, s.chats[c].bot, s.chats[c].forks, keyed)?, pending: std.bytes.Bytes.new(), peer, bot: s.chats[c].bot.clone(), resumed: carried, key_gen: s.key_gen })
+            procs.push(Proc { chat: c, child: spawn(s.chats[c].id, s.chats[c].cwd, s.chats[c].session, s.chats[c].pick, s.chats[c].bot, s.chats[c].forks, keyed, account)?, account, pending: std.bytes.Bytes.new(), peer, bot: s.chats[c].bot.clone(), resumed: carried, key_gen: s.key_gen })
         } catch {
             std.sys.IoError { .. } => {
                 s.chats[c].outbox.clear()
@@ -182,7 +188,7 @@ priv fn step(mut procs: Vec<Proc>, mut s: Server) needs { std.sys.Process, std.s
             // What it says of its limits is the machine's; one that only says a limit allows turns
             // is not the chat's.
             if events.any(|e| e is Event.Limit { .. }) {
-                s.take_limits(agent_now, events, now)
+                s.take_limits(agent_now, events, now, procs[i].account)
                 if events.all(|e| e is Event.Limit { status, .. } && status == "allowed") { continue }
             }
             // The echo of a message is kept short: it repeats the message and its images.
@@ -211,7 +217,7 @@ priv fn step(mut procs: Vec<Proc>, mut s: Server) needs { std.sys.Process, std.s
             // its session, told its new name).
             let wedged = procs[i].stopping > 0 && now - procs[i].stopping > STOP_WAIT
             // An idle one started under keys that changed since goes too: its next turn starts on them.
-            let spare = idle && (s.chats[c].archived || s.chats[c].bot != procs[i].bot || now - procs[i].idle > IDLE_WAIT || (procs[i].key_gen != s.key_gen && procs[i].peer.agent.keyable()))
+            let spare = idle && (s.chats[c].archived || (procs[i].peer.agent == Agent.Claude && s.chats[c].account != procs[i].account) || s.chats[c].bot != procs[i].bot || now - procs[i].idle > IDLE_WAIT || (procs[i].key_gen != s.key_gen && procs[i].peer.agent.keyable()))
             if !wedged && !spare { i += 1; continue }
             abort(procs.remove(i) ?? return)
             s.chats[c].outbox.clear()

@@ -88,6 +88,9 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `key_remove_ask` | Removing a CLI's key is asked (its confirmation). | agent: enum |
 | `key_remove_back` | Back from that confirmation. | — |
 | `key_removed` | The removal is confirmed. | agent: enum, place: enum |
+| `account_pick` | One of Claude Code's sign-ins is picked. | — |
+| `account_remove_ask` | Taking a sign-in off this Mac is asked (its confirmation). | — |
+| `account_remove` | That removal is confirmed. | — |
 | `key_refused` | A turn that ran on an API key failed on it. | agent: enum, key_fault: enum, and the chat props |
 
 ### Phones

@@ -11,8 +11,8 @@ pub fn App.limits_on(s: App, m: str) -> Vec<Limits> {
 }
 
 /// What machine `m` knows of agent `a`'s limits, none when its server said nothing (an older one).
-pub fn App.limits_of(s: App, a: Agent, m: str) -> Option<Limits> {
-    for l in s.limits_on(m) { if l.agent == a && l.via.is_empty() { return .Some(l.clone()) } }
+pub fn App.limits_of(s: App, a: Agent, m: str, via: str = "") -> Option<Limits> {
+    for l in s.limits_on(m) { if l.agent == a && l.via == via { return .Some(l.clone()) } }
     .None
 }
 
@@ -39,18 +39,18 @@ pub fn App.at_past(s: App, at: i64) -> str {
     if when.starts_with("Today at ") { when[9..when.len()].clone() } else { when }
 }
 
-/// How much of window `w` is used, as its gauge shows it: "62% used · resets 15:45", or at its
+/// How much of window `w` is left, as its gauge shows it: "38% left · resets 15:45", or at its
 /// limit "Limit reached · back at 15:45".
 pub fn App.used_words(s: App, w: Window) -> str {
     let when = s.at_short(w.resets)
     if w.out || w.used >= 100 { return "Limit reached${if when.is_empty() { "" } else { " · back ${if when.starts_with("in ") { "" } else { "at " }}${when}" }}" }
-    "${w.used}% used${if when.is_empty() { "" } else { " · resets ${when}" }}"
+    "${100 - w.used}% left${if when.is_empty() { "" } else { " · resets ${when}" }}"
 }
 
 /// What a model list's section head says of agent `a`'s limits on machine `m`, its tightest
 /// window in few words ("38% left · 15:45", "Limit reached · 15:45"); "" when nothing is known.
-pub fn App.head_left(s: App, a: Agent, m: str) -> str {
-    let .Some(l) = s.limits_of(a, m) else { return "" }
+pub fn App.head_left(s: App, a: Agent, m: str, via: str = "") -> str {
+    let .Some(l) = s.limits_of(a, m, via) else { return "" }
     let .Some(w) = l.tightest(s.now) else { return "" }
     let when = s.at_short(w.resets)
     let tail = if when.is_empty() { "" } else { " · ${when}" }
@@ -58,27 +58,42 @@ pub fn App.head_left(s: App, a: Agent, m: str) -> str {
     "${std.num.max(100 - w.used, 0)}% left${tail}"
 }
 
-/// A line of the meter panel's limits: a window's name, its words and how much of it is used
-/// (0 to 100); or with no name a sentence alone, -1 beside it.
+/// How long window `name` runs, in ns, 0 where its name does not say.
+priv fn window_span(name: str) -> i64 {
+    if name == "five_hour" { return 300 * MINUTE_NS }
+    if name.starts_with("seven_day") { return 10080 * MINUTE_NS }
+    0
+}
+
+/// How far past the time gone what is used may run and still be on pace, in percent.
+priv const PACE_SLACK: i64 = 5
+
+/// A line of the meter panel's limits: a window's name, its words, how much of it is left and how
+/// much of its time (0 to 100, -1 unknown), and whether it is spent faster than its time goes; or
+/// with no name a sentence alone, -1 beside it.
 @derive(Eq, Show)
-pub struct LimitLine { name: str, words: str, used: i64 }
+pub struct LimitLine { name: str, words: str, left: i64, time: i64 = -1, fast: bool = false }
 
 /// The lines the meter's panel says of agent `a`'s limits on machine `m`: each window known,
-/// the tightest first, two at most, then when they were read once that is a while ago; or one
+/// the tightest first, three at most, then when they were read once that is a while ago; or one
 /// sentence of why nothing is known.
-pub fn App.limit_lines(s: App, a: Agent, m: str) -> Vec<LimitLine> {
-    let l = s.limits_of(a, m) ?? Limits { agent: a }
+pub fn App.limit_lines(s: App, a: Agent, m: str, via: str = "") -> Vec<LimitLine> {
+    let l = s.limits_of(a, m, via) ?? Limits { agent: a }
     let live = l.windows.filter(|w| (w.used >= 0 || w.out) && (w.resets == 0 || w.resets > s.now))
     live.sort_by_key({ w => if w.out { -1000 } else { -w.used } })
     let out: Vec<LimitLine> = []
     for w in live {
-        if out.len() < 2 { out.push(LimitLine { name: window_name(w.name), words: s.used_words(w), used: if w.out { 100 } else { w.used } }) }
+        if out.len() >= 3 { break }
+        let left = if w.out { 0 } else { std.num.max(100 - w.used, 0) }
+        let span = window_span(w.name)
+        let time: i64 = if span == 0 || w.resets == 0 { -1 } else { std.num.min((w.resets - s.now) * 100 / span, 100) }
+        out.push(LimitLine { name: window_name(w.name), words: s.used_words(w), left, time, fast: left > 0 && time >= 0 && left + PACE_SLACK < time })
     }
     if !out.is_empty() {
-        if s.now - l.as_of > LIMITS_STALE && l.as_of > 0 { out.push(LimitLine { name: "", words: "As of ${s.at_past(l.as_of)}.", used: -1 }) }
+        if s.now - l.as_of > LIMITS_STALE && l.as_of > 0 { out.push(LimitLine { name: "", words: "As of ${s.at_past(l.as_of)}.", left: -1 }) }
         return out
     }
-    [LimitLine { name: "", words: unknown_left(a, l.why), used: -1 }]
+    [LimitLine { name: "", words: unknown_left(a, l.why), left: -1 }]
 }
 
 /// Why nothing is known of agent `a`'s limits, as a sentence: what its CLI tells, and when.
@@ -109,7 +124,10 @@ pub fn App.held_words(s: App, c: Chat) -> (str, str) {
 @derive(Eq, Show)
 pub struct GoOn { pick: str, label: str }
 
-/// The ways chat `i` can go on now: another model of its CLI when its limit names a family (Opus,
+/// What a way to go on that changes the account, not the model, has before the account's id.
+pub const ACCOUNT_WAY: str = "account "
+
+/// The ways chat `i` can go on now: another sign-in of Claude Code; another model of its CLI when its limit names a family (Opus,
 /// Sonnet), then another CLI that can run on its machine (the one picked last first, then in the
 /// list's order), its first model, two at most; none known at its own limit.
 pub fn App.ways_on(s: App, i: u64) -> Vec<GoOn> {
@@ -120,6 +138,12 @@ pub fn App.ways_on(s: App, i: u64) -> Vec<GoOn> {
     let out: Vec<GoOn> = []
     let k = c.limit_item() ?? return out
     let kind = limit_kind("", c.items[k].text)
+    // Another of its sign-ins first: the same model, the same chat.
+    for x in s.accounts_for(i) {
+        if x.id == c.account || !out.is_empty() { continue }
+        if s.limits_of(own, m, x.id) is .Some(l) { if l.state(s.now) == "out" { continue } }
+        out.push(GoOn { pick: "$ACCOUNT_WAY${x.id}", label: "Continue as ${x.title()}" })
+    }
     if own == Agent.Claude && (kind == "Opus" || kind == "Sonnet") {
         let other = if kind == "Opus" { "sonnet" } else { "opus" }
         if list.find(|x| agent_of(x.series) == own && !x.older && x.series.contains(other)) is .Some(x) { out.push(GoOn { pick: x.series.clone(), label: "Continue on ${x.name}" }) }
@@ -144,6 +168,11 @@ pub fn App.ways_on(s: App, i: u64) -> Vec<GoOn> {
 pub fn App.limit_on(mut s: App, pick: str) {
     let old = s.current
     let ch = s.chats[old].clone()
+    if pick.starts_with(ACCOUNT_WAY) {
+        s.use_account(pick[ACCOUNT_WAY.len()..pick.len()].clone())
+        s.outbox.push("resume\t${ch.id}\n")
+        return
+    }
     if agent_of(pick) == ch.agent() {
         s.pick_model(pick)
         s.outbox.push("${records("pick\t${ch.id}\t${ch.cwd}", [pick.clone()])}\n")
@@ -198,7 +227,7 @@ pub fn App.limit_foot(s: App) -> Option<(str, str)> {
     let .Some((l, w)) = best else { return .None }
     let when = s.at_short(w.resets)
     let text = if w.out || w.used >= 100 { "${l.agent.title()}: limit reached${if when.is_empty() { "" } else { " · back ${if when.starts_with("in ") { "" } else { "at " }}${when}" }}" } else { "${l.agent.title()}: ${std.num.max(100 - w.used, 0)}% of the ${std.text.lower(window_name(w.name))} left" }
-    let key = "${l.agent.command()} ${w.name} ${if w.out || w.used >= 100 { "out" } else { "near" }} ${w.resets}"
+    let key = "${l.agent.command()}${l.via} ${w.name} ${if w.out || w.used >= 100 { "out" } else { "near" }} ${w.resets}"
     if s.limits_hidden.contains(key) { return .None }
     .Some((text, key))
 }
