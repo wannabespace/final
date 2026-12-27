@@ -86,7 +86,7 @@ priv fn sync_group<Msg>(mut scene: ui.Scene<Msg>, mut a: App, now: i64, g: u64, 
 
 /// Reads the window's scroll views back into `a`, keeps the transcript on its newest message,
 /// and shows the resize cursor over the sidebar's edge. True when the window should draw again.
-priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: Vec<(u64, str, Vec<(u64, u64)>)>) -> bool needs { ui.WindowHost, Menu, std.sys.Env, std.sys.Fs, std.sys.Host } {
+priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: Vec<(u64, str, Vec<(u64, u64)>)>, press: Option<(u64, bool)>, held: bool, lit: bool) -> bool needs { ui.WindowHost, Menu, std.sys.Env, std.sys.Fs, std.sys.Host } {
     let .Some(ix) = r.find_slot(Win.Main) else { return false }
     let changed = false
     // A title whose field has just taken the keyboard is selected whole, as ⌘A would.
@@ -110,7 +110,6 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         // Every other scroll view, a list's or a panel's, for the fades at its edges.
         let own = [transcript_id(d.0, d.1) for d in drawn]
         own.push(threads_id())
-        if prim.sync_scrolls(mut lw.session.scene, mut a.scrolls, now, own) { changed = true }
         place_shown(lw.session.scene, mut a)
         a.ticking = prim.timed_in_view(lw.session.scene)
         // A resize lays the window out again without drawing it, as do the frames of a live resize
@@ -124,8 +123,6 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
             let (lw, lh) = a.least_window()
             if root.w + 0.5 < lw || root.h + 0.5 < lh { Menu.grow_window(lw, lh) }
         }
-        if a.sel.find(lw.session.scene) { changed = true }
-        a.let_go()
         // A highlight Up or Down moved scrolls its list to it.
         if a.reveal {
             let (list, ix) = if a.picking() { (list_id(a, "models").child("rows").child("list"), first_take(a.model_rows(), a.model_ix)) } else if a.agents_open() { (list_id(a, "agents").child("rows").child("list"), agents_lit_line(a)) } else if a.tidy_open() { (tidy_panel_id().child("rows").child("list"), a.menu_ix) } else if a.settings_open() { (settings_panel_id().child("rows").child("list"), a.menu_ix) } else if a.placing() { (list_id(a, "places").child("rows").child("list"), a.menu_ix) } else if a.slash() is .Some(_) { (list_id(a, "commands").child("rows").child("list"), a.mention_ix) } else { (projects_id(a).child("rows").child("list"), a.menu_ix) }
@@ -186,13 +183,18 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
             a.in_search = finding
             changed = true
         }
-        // The one owner of focus (`prim.Focus`): what it left and for what, whose blur commits
-        // (`App.blurred`, sent once the slot is back), a field asked for until it has the
-        // keyboard, and the control the ring goes round while the window is in front.
-        let kind = focus_kind(lw.session.scene, a, focused)
-        let was = (a.focus.key, a.ring)
-        left = a.focus.key && !a.active
-        let turn = a.focus.sync(lw.session.scene, a.active, kind, a.scopes())
+        // One call for what a browser does for a page (`prim.Root`): every other scroll view read
+        // back, the selection's point, a press that clears the selection, a one-line field's
+        // presses, the caret's blink (the frame log holds it lit) and focus by difference: what it
+        // left and for what, whose blur commits (`App.blurred`, sent once the slot is back), a field
+        // asked for until it has the keyboard, and the control the ring goes round.
+        let was = (a.root.focus.key, a.ring)
+        let quiet: Vec<ui.Id> = if focus_kind(lw.session.scene, a, focused) == prim.Kind.Quiet { [focused] } else { [] }
+        let out = a.root.frame(mut lw.session.scene, prim.FrameIn { now, key: a.active, press, held, still: a.still || lit, own, quiet }, a.layers(), draft_id(a))
+        if out.again { changed = true }
+        a.let_go()
+        left = out.left
+        let turn = out.turn
         if turn.moved is .Some(m) && a.selects(m.to) { select_name = true }
         if a.reselect {
             a.reselect = false
@@ -205,7 +207,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
             a.ring = ring
             changed = true
         }
-        if turn.moved is .Some(_) || was != (a.focus.key, a.ring) {
+        if turn.moved is .Some(_) || was != (a.root.focus.key, a.ring) {
             changed = true
             if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { focus_line(lw.session.scene, a, turn) }
         }
@@ -645,7 +647,7 @@ priv fn keep_caret(mut scene: ui.Scene<Msg>, mut a: App, typing: bool) -> bool {
 priv fn drag_scroll(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64) {
     let dt = std.num.min(now - a.edge_at, 50000000).to_f64().to_f32() / 1000000000.0
     a.edge_at = now
-    if !a.sel.dragging { return }
+    if !a.root.sel.dragging { return }
     let .Some(ix) = r.find_slot(Win.Main) else { return }
     let went = false
     if move r.take_slot(ix) is .Some(lw) {
@@ -654,44 +656,15 @@ priv fn drag_scroll(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64) {
             let to = prim.edge_step(a.transcript, y - view.y, dt)
             if to != a.transcript.y {
                 a.transcript.to = .Some(to)
-                a.sel.x = x
-                a.sel.y = std.f32.min(std.f32.max(y, view.y + 1.0), view.y + view.h - 1.0)
-                a.sel.finding = true
+                a.root.sel.x = x
+                a.root.sel.y = std.f32.min(std.f32.max(y, view.y + 1.0), view.y + view.h - 1.0)
+                a.root.sel.finding = true
                 went = true
             }
         }
         r.restore_slot(ix, move lw)
     }
     if went { r.invalidate(Win.Main) }
-}
-
-/// Selects in the one-line field that has the keyboard as the pointer asks (`prim.FieldPress`).
-priv fn press_field(mut r: ui.app.Runner<Win, Msg>, mut a: App, held: bool) {
-    let press = a.pressed
-    a.pressed = .None
-    let .Some(ix) = r.find_slot(Win.Main) else { return }
-    let changed = false
-    if move r.take_slot(ix) is .Some(lw) {
-        changed = a.field_press.sync(mut lw.session.scene, press, held)
-        r.restore_slot(ix, move lw)
-    }
-    if changed { r.invalidate(Win.Main) }
-}
-
-/// Which field has the keyboard and where its caret and selection are: any change lights the caret.
-/// And whether it holds a selection, when a browser shows no caret.
-priv fn caret_mark(mut r: ui.app.Runner<Win, Msg>, a: App) -> (u64, bool) {
-    let s = a.chats[a.current]
-    let (from, to) = s.draft.span()
-    let ranged = a.composing && from < to
-    let out = mix(mix(mix(mix(a.focus_at.bits, s.draft.text.len()), s.draft.composing.len()), s.draft.sel.caret), a.current)
-    let .Some(ix) = r.find_slot(Win.Main) else { return (out, ranged) }
-    if move r.take_slot(ix) is .Some(lw) {
-        if lw.session.scene.eph.selection is .Some(x) && x.field == a.focus_at { ranged = x.anchor != x.head }
-        if lw.session.scene.eph.caret is .Some(c) { out = mix(out, c.at.to_u64()) }
-        r.restore_slot(ix, move lw)
-    }
-    (out, ranged)
 }
 
 /// Where the draft's caret is drawn, in the window.
@@ -1283,30 +1256,21 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 r.invalidate(Win.Main)
             }
         }
-        if sync_views(mut r, mut a, now, drawn_groups) { r.invalidate(Win.Main) }
-        // The caret blinks while its field waits; the frame log holds it lit, so a frame it
-        // compares differs only by what the window did.
-        let (mark, ranged) = caret_mark(mut r, a)
-        if mark != a.caret_mark {
-            a.caret_mark = mark
-            a.caret_since = now
-        }
-        let off = a.typing() && a.active && (ranged || (!fl.on && !a.still && caret_away(now, a.caret_since)))
-        if off != a.caret_off {
-            a.caret_off = off
-            r.invalidate(Win.Main)
-        }
-        // A press that gave a group the focus goes again to what lies under it, drawn live now.
-        if a.caught.group != 0 && a.caught.push != prim.Push.Down { replay_caught(mut r, mut a) }
-        // A press in the transcript's margin goes again to the text at its edge, which takes it on.
+        // A press as AppKit saw it, for this frame's reading of the window: one in the transcript's
+        // margin goes again to the text at its edge (`margin_press`, below), one on nothing clears
+        // the selection and one in a field selects by word and line (`prim.Root`).
         let down = Menu.down_take()
         if down >= 0 { a.margin = .Some(((down >> 32).to_f64().to_f32(), (down & 4294967295).to_f64().to_f32(), Menu.mouse_held() == 1)) }
         if down >= 0 {
             let kind = Menu.down_kind()
             a.pressed = .Some(((kind & 255).to_u64(), kind >= 256))
         }
-        clear_elsewhere(mut r, mut a)
-        press_field(mut r, mut a, a.holding || Menu.mouse_held() == 1)
+        let press = a.pressed
+        a.pressed = .None
+        if sync_views(mut r, mut a, now, drawn_groups, press, a.holding || Menu.mouse_held() == 1, fl.on) { r.invalidate(Win.Main) }
+        // A press that gave a group the focus goes again to what lies under it, drawn live now.
+        if a.caught.group != 0 && a.caught.push != prim.Push.Down { replay_caught(mut r, mut a) }
+        // A press in the transcript's margin goes again to the text at its edge, which takes it on.
         drag_scroll(mut r, mut a, now)
         if a.link_due {
             a.link_due = false
