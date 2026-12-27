@@ -94,7 +94,7 @@ fails with a line for each thing a web page would not do:
 
     press-ring: button "Alpha" at 0,74 51x24: expected no ring after a press on it; got the ring on button "Beta" at 0,106 44x24
 
-The rules: a control is one Tab stop; Tab reaches each once, in order; what Tab reaches is
+The rules: a control is one Tab stop (no two stops share a box); Tab reaches each once, in order; what Tab reaches is
 ringed, except text; a press rings nothing, nor a key after it; a press on a control gives the
 keyboard back to where typing was, unless it puts it in other text or in what it just opened; a
 press let go away sends nothing, but what hovering alone sends; focus that leaves the
@@ -109,7 +109,8 @@ The walk needs your state to be `Eq`: it puts the state back after a control tha
 
 What it cannot hold, it names: `Walked.unreached` is the controls scrolled out of view or under a
 layer's catcher, which take neither Tab nor a press (what a panel covers whole is not in the frame
-at all). Open the page tall enough to lay everything out, and assert that it is empty. The walk puts back the state and the messages sent, not
+at all), and a live control in view that is no Tab stop at all. None of them is a fault by itself, since the
+walk cannot tell which was meant. Open the page tall enough to lay everything out, and assert that it is empty. The walk puts back the state and the messages sent, not
 where the keyboard is nor a timer a control started, so give it a page of its own. A test case is
 stopped at 30 seconds; over a view of many controls, use `only` and a test a rule.
 
