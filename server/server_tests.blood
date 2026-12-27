@@ -235,7 +235,7 @@ test "a window that asked for news hears of other folders' chats as they change;
     }
 }
 
-test "fresh empties the session and the context and keeps the totals and the children" {
+test "a moved bot's new session starts with an empty context and keeps the totals and the children" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
         let s = Server {}
         s.chats.push(Chat.new("b", "/w"))
@@ -249,34 +249,25 @@ test "fresh empties the session and the context and keeps the totals and the chi
         s.chats[0].meter.context = 4000
         let before = s.chats[0].meter
         assert s.chats[0].session == "s-1"
-        s.fresh(0)
+        s.cut_over(0, "moved", false)
         let m = s.chats[0].meter
         assert s.chats[0].session == "" && m.context == 0 && s.chats[0].renew
         assert m.tokens == before.tokens && m.cost == before.cost && m.turns == before.turns && m.ms == before.ms
-        assert s.chats[0].items[s.chats[0].items.len() - 1].text == "Fresh start"
-        assert s.chats[1].parent == "b" && s.logs[0].any(|l| l.starts_with("fresh\t"))
+        assert carry_words(s.chats[0].items[s.chats[0].items.len() - 1]) == "New session · 4K to about 4 tokens" && !s.chats[0].busy
+        assert s.chats[1].parent == "b" && s.logs[0].any(|l| l.starts_with("carried\t"))
         // The log brings it back as it was: replayed, the session stays empty.
         let again = Chat.new("b", "/w")
         for l in s.logs[0] { again.apply_record(l) }
-        assert again.session == "" && again.meter.context == 0
-        // Its next message says where what came before is; a chat's, or one in its session, does not.
+        assert again.session == "" && again.meter.context == 0 && again.items == s.chats[0].items
+        // Its next message says what came before; once the model answered it, none does.
         let said = s.chats[0].message("go")
-        assert said.ends_with("\n\ngo") && said.contains("This is a new session") && said.contains("~/.final/chats/-w/b.md") && said.contains("~/.final/bots/b")
-        s.chats[0].session = "s-2"
-        assert !s.chats[0].message("go").contains("new session")
-    }
-}
-
-test "a busy chat refuses a fresh start" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
-        let s = Server {}
-        s.chats.push(Chat.new("b", "/w"))
-        s.logs.push([])
-        s.chats[0].bot = "Pip"
-        s.record(0, s.chats[0].ask("go", [], []))
-        s.record(0, "claude\t{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}")
-        s.fresh(0)
-        assert s.chats[0].session == "s-1" && !s.logs[0].any(|l| l.starts_with("fresh\t"))
+        assert said.ends_with("\n\ngo") && said.contains("[final] This session goes on from an earlier session of this conversation, which held 4K tokens.") && said.contains("Person: start one")
+        assert !s.chats[0].message("and").contains("[final]")
+        s.record(0, records("user", ["go"]))
+        s.record(0, "claude\t{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-2\"}")
+        assert s.chats[0].owes_note()
+        s.record(0, "claude\t{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"on it\"}]}}")
+        assert !s.chats[0].owes_note() && !s.chats[0].message("go").contains("[final]")
     }
 }
 
@@ -413,7 +404,7 @@ test "a bot's folders are set whole from a window: added, made first (a fresh se
         s.chats[0].session = "s1"
         assert s.set_folders("b", ["/api", "/w", "/web"]) == ""
         assert s.chats[0].cwd == "/api" && s.chats[0].session.is_empty() && s.chats[0].folders == ["/w", "/web"]
-        assert s.logs[0].any(|r| r == record("place", "/api")) && s.logs[0].any(|r| r.starts_with("fresh"))
+        assert s.logs[0].any(|r| r == record("place", "/api")) && s.logs[0].any(|r| r.starts_with("carried\t"))
         // Reordered past the first, nothing moves and no session ends.
         s.chats[0].session = "s2"
         assert s.set_folders("b", ["/api", "/web", "/w"]) == "" && s.chats[0].session == "s2" && s.chats[0].folders == ["/web", "/w"]
@@ -508,9 +499,9 @@ test "a bot's own folder outlasts its context: counted as its turns end, kept ac
         let n = s.logs[0].len()
         s.tally(0)
         assert s.logs[0].len() == n
-        // A fresh start ends its session, never its folder.
+        // A new session never ends its folder.
         s.chats[0].session = "s1"
-        s.fresh(0)
+        s.cut_over(0, "moved", false)
         assert s.chats[0].session.is_empty() && std.sys.Fs.exists("/h/.final/bots/w-1/memory/plan.md")?
         // What it writes in a turn is counted as that turn ends.
         std.sys.write_text("/h/.final/bots/w-1/memory/seen.md", "a\n")?
@@ -567,7 +558,7 @@ test "server.log past LOG_MAX moves aside as a server starts, the one before goe
     }
 }
 
-test "a started bot moves to another agent with a fresh start, never while it works; a started chat stays on its own" {
+test "a started bot moves to another agent in a new session, never while it works; a started chat stays on its own" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
         let s = bot_server()
         s.clients.push(Client { fd: -1, cwd: "/w" })
@@ -576,7 +567,7 @@ test "a started bot moves to another agent with a fresh start, never while it wo
         s.chats[0].session = "claude-session"
         s.handle(0, records("pick\tb\t/w", ["codex:gpt-6.3-astra"]))
         assert s.chats[0].pick == "codex:gpt-6.3-astra" && s.chats[0].session.is_empty() && s.chats[0].renew
-        assert s.logs[0].any(|r| r.starts_with("fresh")) && s.chats[0].agent() == Agent.Codex
+        assert s.logs[0].any(|r| r.starts_with("carried\t")) && s.chats[0].agent() == Agent.Codex
         // What it starts runs on its new agent unless told otherwise.
         s.start_kid("k1", "/w", "b", "", "task")
         assert s.chats[s.index("k1") ?? 0].pick == "codex:gpt-6.3-astra"

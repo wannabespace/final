@@ -28,11 +28,15 @@ private class Scale(val fixed: Long, val rest: Long, val total: Long)
 
 private val Chat.scale: Scale
     get() {
-        val sums = items.map { it.weights.sum() }
-        val first = sums.take(meter.baseAt).sum()
+        val sums = items.mapIndexed { k, it -> if (k < sessionFrom) 0L else it.weights.sum() }
+        val first = sums.take(meter.baseAt).sum() + carriedOver
         val fixed = minOf(meter.context, if (meter.base > first) meter.base - first else 0L)
-        return Scale(fixed, meter.context - fixed, sums.sum())
+        return Scale(fixed, meter.context - fixed, sums.sum() + carriedOver)
     }
+
+/** Where the context it holds began, and what that was given of the one before (Item.given). */
+private val Chat.sessionFrom: Int get() = items.indexOfLast { it.kind == Kind.Carry && it.done } + 1
+private val Chat.carriedOver: Long get() = if (sessionFrom > 0) items[sessionFrom - 1].given else 0L
 
 /** What fills the context, part by part, adding up to it; none before it is known. */
 val Chat.contextShares: List<Share>
@@ -40,13 +44,18 @@ val Chat.contextShares: List<Share>
         if (meter.context <= 0) return emptyList()
         val s = scale
         val sums = MutableList(5) { 0L }
-        for (it in items) it.weights.forEachIndexed { p, w -> sums[p] += w }
+        for (it in items.drop(sessionFrom)) it.weights.forEachIndexed { p, w -> sums[p] += w }
         val out = mutableListOf(Share("System prompt and tool", tokens = s.fixed))
         var given = 0L
         for (p in 0 until 5) if (sums[p] > 0 && s.total > 0) {
             val n = sums[p] * s.rest / s.total
             given += n
             out += Share(contextParts[p], tokens = n)
+        }
+        if (carriedOver > 0) {
+            val n = carriedOver * s.rest / s.total
+            given += n
+            out += Share("Carried over", tokens = n)
         }
         if (out.size > 1) out[out.lastIndex] = out.last().let { it.copy(tokens = it.tokens + s.rest - given) }
         return out
@@ -57,7 +66,7 @@ fun Chat.heaviest(n: Int): List<Share> {
     if (meter.context <= 0) return emptyList()
     val s = scale
     if (s.total <= 0) return emptyList()
-    return items.mapNotNull { it ->
+    return items.drop(sessionFrom).mapNotNull { it ->
         val sum = it.weights.sum()
         if (sum <= 0) return@mapNotNull null
         val label = if (it.kind == Kind.Tool) it.text.ifEmpty { commandLabel(it.detail) } else it.text.trim().substringBefore('\n')

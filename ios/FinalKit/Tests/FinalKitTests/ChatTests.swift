@@ -65,8 +65,37 @@ private func claude(_ json: String) -> String { "claude\t" + json }
 @Test func aCompactedContextSaysSo() {
     var c = Chat(id: "b", cwd: "/w")
     for e in parseEvents(#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":400100,"post_tokens":8680}}"#) { c.apply(e) }
-    #expect(c.items.last?.text == "Context compacted" && c.meter.context == 8680)
+    #expect(c.items.last?.text == "Context compacted by Claude Code" && c.meter.context == 8680)
     #expect(parseEvents(#"{"type":"system","subtype":"compact_boundary"}"#) == [.compacted(tokens: 0)])
+}
+
+/// The records of a compaction as the server writes them (server/carry_tests.blood says the same words).
+@Test func aCompactionIsOneRowAndTheChatWorksThroughIt() {
+    var c = Chat(id: "c", cwd: "/w")
+    let done = claude(#"{"type":"result","duration_ms":8000,"model_usage_since_last_result":{"m":{"inputTokens":12000,"contextWindow":272000}}}"#)
+    c.apply(record: records("user", ["fix the login"]))
+    c.apply(record: claude(#"{"type":"assistant","message":{"usage":{"context_tokens":204000},"content":[{"type":"text","text":"The cookie expires first."}]}}"#))
+    c.apply(record: "cut\t")
+    c.apply(record: claude(#"{"type":"result","is_error":true,"result":"interrupted"}"#))
+    #expect(c.busy && !c.unread && c.items.count == 2)
+    c.apply(record: records("wake", ["Compacting", "handover", "line"]))
+    #expect(c.handing && c.items.last?.carryWords == "Compacting…")
+    c.apply(record: claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"Tests are next."}]}}"#))
+    c.apply(record: records("queued", ["and the docs"]))
+    c.apply(record: done)
+    #expect(c.busy)
+    c.apply(record: records("carried", ["line", "204000", "204000", "go", "172", "2", "1"]))
+    #expect(c.busy && !c.unread && !c.handing && c.session == "" && c.meter.context == 0 && c.meter.window == 272000)
+    #expect(c.items.last?.text == "Tests are next." && c.items.last?.carryWords == "Compacted · 204K to about 46 tokens" && c.queue.count == 1)
+    c.apply(record: records("wake", ["Going on", "carried"]))
+    c.apply(record: claude(#"{"type":"assistant","message":{"usage":{"context_tokens":3000},"content":[{"type":"text","text":"Done."}]}}"#))
+    #expect(c.contextShares.reduce(0) { $0 + $1.tokens } == 3000 && c.contextShares.contains { $0.label == "Carried over" && $0.tokens == 45 })
+    // Stopped by the person within it, nothing goes on.
+    c.apply(record: records("wake", ["Compacting", "handover", "line"]))
+    c.apply(record: "stop\t")
+    c.apply(record: claude(#"{"type":"result","is_error":true,"result":"interrupted"}"#))
+    c.apply(record: records("carried", ["line", "9000", "204000", "", "172", "2", "1"]))
+    #expect(!c.busy && !c.stopping && c.items.last?.detail == "Stopped")
 }
 
 @Test func aFreshStartEmptiesTheSessionAndTheContext() {

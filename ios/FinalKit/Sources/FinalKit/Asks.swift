@@ -397,7 +397,7 @@ extension Chat {
     /// command nor other reply after it in its turn.
     func endsTurn(_ i: Int) -> Bool {
         var k = i + 1
-        while k < items.count && items[k].kind != .user && items[k].kind != .wake {
+        while k < items.count && !items[k].opens && items[k].kind != .carry {
             if items[k].kind == .tool || (items[k].kind == .assistant && !items[k].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { return false }
             k += 1
         }
@@ -428,7 +428,7 @@ extension Chat {
         var k = i + 1
         var woke = false
         while k < items.count && items[k].kind != .user {
-            if items[k].kind == .wake { woke = true }
+            if items[k].kind == .wake || items[k].kind == .carry { woke = true }
             if !woke && items[k].kind == .assistant && !items[k].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
             k += 1
         }

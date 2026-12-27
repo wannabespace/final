@@ -80,7 +80,9 @@ import com.wannabespace.finalapp.kit.agentMissing
 import com.wannabespace.finalapp.kit.answered
 import com.wannabespace.finalapp.kit.answersText
 import com.wannabespace.finalapp.kit.botWords
+import com.wannabespace.finalapp.kit.carryWords
 import com.wannabespace.finalapp.kit.commandLabel
+import com.wannabespace.finalapp.kit.saidFrom
 import com.wannabespace.finalapp.kit.duration
 import com.wannabespace.finalapp.kit.failureTitle
 import com.wannabespace.finalapp.kit.folderName
@@ -131,12 +133,16 @@ internal fun pieces(chat: Chat): List<Piece> {
         worked = ""
         tools = emptyList()
     }
-    for (it in chat.items) {
+    // A hand-over being written shows only as its row (Chat.in_carry).
+    val writing = if (chat.handing) chat.items.indexOfLast { it.kind == Kind.Carry } else Int.MAX_VALUE
+    for ((n, it) in chat.items.withIndex()) {
+        if (n > writing && (it.kind == Kind.Assistant || it.kind == Kind.Thinking)) continue
         if (it.kind == Kind.Tool) { run = run + it; tools = tools + it; continue }
         if (it.kind == Kind.Thinking && run.isNotEmpty()) { run = run + it; continue }
         if (run.isNotEmpty()) { out += Piece.Run(run); run = emptyList() }
         when (it.kind) {
-            Kind.User, Kind.Wake -> { foot(); turn += 1; open = true; out += Piece.Of(it) }
+            Kind.User, Kind.Wake -> { foot(); turn += 1; open = true; if (it.detail != "carried") out += Piece.Of(it) }
+            Kind.Carry -> { foot(); out += Piece.Of(it) }
             Kind.Assistant -> {
                 reply = it.text
                 val parts = replyParts(it.text)
@@ -413,6 +419,10 @@ private fun PieceView(piece: Piece, chat: Chat, project: Project, says: Says) {
                 Kind.Wake -> Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Mark("bell")
                     Text(i.text.ifEmpty { "The agent started this turn itself" }, color = Ink.muted, style = Face.secondary)
+                }
+                Kind.Carry -> Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    Mark("arrow.uturn.forward")
+                    Text(i.carryWords, color = Ink.muted, style = Face.secondary)
                 }
                 Kind.Tool -> {}
             }

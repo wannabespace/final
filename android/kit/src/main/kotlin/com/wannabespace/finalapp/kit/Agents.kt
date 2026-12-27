@@ -13,6 +13,9 @@ enum class Agent(val prefix: String, val title: String, val login: String, val i
     /** Who the composer's hint names ("Ask Claude…"). */
     val who: String get() = if (this == Claude) "Claude" else title
 
+    /** Its command's name (Agent.command). */
+    val command: String get() = login.substringBefore(' ')
+
     companion object {
         fun of(pick: String): Agent = entries.firstOrNull { it.prefix.isNotEmpty() && pick.startsWith(it.prefix) } ?: Claude
     }

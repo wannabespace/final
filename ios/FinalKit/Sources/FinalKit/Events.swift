@@ -95,7 +95,7 @@ public func parseEvents(_ line: String) -> [Event] {
         if let code = c["error"] as? String, !code.isEmpty { out.append(.cause(code)) }
         guard let m = c["message"] as? Obj else { return out }
         if let u = m["usage"] as? Obj {
-            out.append(.context(tokens: int(u, "input_tokens") + int(u, "cache_read_input_tokens") + int(u, "cache_creation_input_tokens") + int(u, "output_tokens")))
+            out.append(.context(tokens: int(u, "input_tokens") + int(u, "cache_read_input_tokens") + int(u, "cache_creation_input_tokens") + int(u, "output_tokens") + int(u, "context_tokens")))
         }
         for b in (m["content"] as? [Obj]) ?? [] {
             switch str(b, "type") {

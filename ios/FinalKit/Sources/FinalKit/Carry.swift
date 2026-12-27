@@ -1,0 +1,78 @@
+import Foundation
+
+// Final's own compaction as the phone reads it (server/carry.blood): the `cut`, `wake … handover` and
+// `carried` records, and the row they are.
+
+/// Where a compaction stands (`Carry`).
+enum Carry: Sendable, Equatable { case none, cutting, cut, handing, closing, handed }
+
+/// The most bytes of a hand-over a new session is given.
+private let handoverMost = 40000
+
+extension Item {
+    /// Whether it begins a turn: the person's message, one the server began, or a hand-over (`Item.opens`).
+    public var opens: Bool { kind == .user || kind == .wake || (kind == .carry && mid) }
+
+    /// About how many tokens the new session was given of the old one (`Item.given`).
+    var given: Int { (exit + min(text.utf8.count, handoverMost)) / 4 }
+
+    /// What a compaction's row says (`carry_words`).
+    public var carryWords: String {
+        if !done { return "Compacting…" }
+        return (callID == "moved" ? "New session" : "Compacted") + (at > 0 ? " · \(count(at)) to about \(count(given)) tokens" : " · about \(count(given)) tokens kept")
+    }
+}
+
+extension Chat {
+    /// Whether the hand-over turn runs, or just ended (`Chat.handing`).
+    public var handing: Bool { carry == .handing || carry == .closing || carry == .handed }
+
+    /// Takes the end of a turn Final cut, or of the hand-over turn (`Chat.carry_ended`): true for such
+    /// a turn, whose end says nothing.
+    mutating func carryEnded(_ why: String, gone: Bool = false) -> Bool {
+        if handing {
+            if let k = items.lastIndex(where: { $0.kind == .carry }) { items[k].detail = stopping ? "Stopped" : why }
+            waiting = false
+            carry = .handed
+            return true
+        }
+        if carry != .cutting || stopping { return false }
+        halt()
+        busy = true
+        if queue.isEmpty || gone { carry = .cut }
+        return true
+    }
+
+    /// Takes a `carried` record (`Chat.take_carried`): the row keeps the hand-over, and a new session begins.
+    mutating func takeCarried(_ p: [String]) {
+        guard p.count >= 7 else { return }
+        let stopped = stopping
+        var row = Item(kind: .carry)
+        var kept: [Item] = []
+        var said: [String] = []
+        if handing, let k = items.lastIndex(where: { $0.kind == .carry }) {
+            row = items[k]
+            for it in items[(k + 1)...] {
+                let t = it.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if it.kind == .assistant, !t.isEmpty { said.append(t) }
+                if it.kind != .assistant, it.kind != .thinking { kept.append(it) }
+            }
+            items.removeSubrange(k...)
+        } else if p[0] == "full", let last = items.last, last.kind == .error {
+            row.detail = last.detail
+            items.removeLast()
+        }
+        row.text = said.joined(separator: "\n\n")
+        row.callID = p[0]
+        row.at = Int(p[1]) ?? 0
+        row.exit = Int(p[4]) ?? 0
+        row.done = true
+        if row.mid { items.append(row) } else { push(row) }
+        items += kept
+        halt()
+        session = ""
+        meter.context = 0; meter.base = 0; meter.baseAt = 0
+        busy = (p[3] == "go" || !queue.isEmpty) && !stopped
+        waiting = busy
+    }
+}

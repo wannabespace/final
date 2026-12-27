@@ -14,11 +14,12 @@ enum Piece: Identifiable {
     case notice(Item)
     case error(Item)
     case wake(Item)
+    case carry(Item)
     case footer(turn: Int, reply: String, worked: String, commits: [Commit], coming: Bool)
 
     var id: String {
         switch self {
-        case let .user(i), let .reply(i, _, _), let .thought(i), let .notice(i), let .error(i), let .wake(i): "\(i.id)"
+        case let .user(i), let .reply(i, _, _), let .thought(i), let .notice(i), let .error(i), let .wake(i), let .carry(i): "\(i.id)"
         case let .part(i, n, _, _): "\(i.id).\(n)"
         case let .run(items): "run\(items[0].id)"
         case let .footer(turn, _, _, _, _): "foot\(turn)"
@@ -48,7 +49,10 @@ func pieces(_ chat: Chat, show: Showing? = nil) -> [Piece] {
         if open && !held && (!reply.isEmpty || !worked.isEmpty) { out.append(.footer(turn: turn, reply: reply, worked: worked, commits: worked.isEmpty ? [] : turnCommits(tools), coming: coming)) }
         reply = ""; open = false; worked = ""; tools = []
     }
+    // A hand-over being written shows only as its row (`Chat.in_carry`).
+    let writing = chat.handing ? chat.items.lastIndex { $0.kind == .carry } ?? Int.max : Int.max
     for (n, it) in chat.items.enumerated() {
+        if n > writing, it.kind == .assistant || it.kind == .thinking { continue }
         switch it.kind {
         case .tool:
             run.append(it); tools.append(it)
@@ -86,7 +90,8 @@ func pieces(_ chat: Chat, show: Showing? = nil) -> [Piece] {
         case .notice where it.text.hasPrefix("Worked for"): worked = it.text
         case .notice: out.append(.notice(it))
         case .error: out.append(.error(it))
-        case .wake: foot(); turn += 1; open = true; out.append(.wake(it))
+        case .wake: foot(); turn += 1; open = true; if it.detail != "carried" { out.append(.wake(it)) }
+        case .carry: foot(); out.append(.carry(it))
         case .tool: break
         }
     }
@@ -605,6 +610,12 @@ struct PieceView: View {
             HStack(spacing: 8) {
                 Image(systemName: "bell").font(.system(size: 12)).foregroundStyle(Ink.muted)
                 Text(i.text.isEmpty ? "Final started this turn" : i.text).font(Face.secondary).foregroundStyle(Ink.muted)
+            }
+            .accessibilityElement(children: .combine)
+        case let .carry(i):
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.uturn.forward").font(.system(size: 12)).foregroundStyle(Ink.muted)
+                Text(i.carryWords).font(Face.secondary).monospacedDigit().foregroundStyle(Ink.muted)
             }
             .accessibilityElement(children: .combine)
         case let .footer(_, reply, worked, commits, coming): Footer(reply: reply, worked: worked, commits: commits).appear(coming)

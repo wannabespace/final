@@ -4,8 +4,10 @@ namespace final
 /// `Wake` begins a turn the agent started on its own; its text is why, as Claude Code told the
 /// model ("Background command … failed with exit code 144"). `Start` is where an agent session
 /// began (`started.blood`): its record's facts in `text`, and once its first usage came, `done`
-/// with its reading in `ms` (`failed` when that is the context, not the request).
-pub enum Kind { User, Thinking, Assistant, Tool, Notice, Error, Wake, Start }
+/// with its reading in `ms` (`failed` when that is the context, not the request). `Carry` is
+/// where Final compacted the chat (`carry.blood`): the hand-over turn while it runs (`mid`), then
+/// the cut (`done`).
+pub enum Kind { User, Thinking, Assistant, Tool, Notice, Error, Wake, Start, Carry }
 
 /// One entry of the transcript. A tool keeps its description in `text`, its command in
 /// `detail`, its output in `output` and, until the call is whole, its streamed input in
@@ -174,6 +176,15 @@ pub struct Chat {
     forks: str = "",
     /// Which of Claude Code's sign-ins it runs on (`account` record, accounts.blood), "" its own.
     account: str = "",
+    /// Where Final's own compaction of the chat stands, and whether the turn it cut goes on after it.
+    carry: Carry = .None,
+    go: bool = false,
+    /// Whether the chat's agent session begins without what came before it, so the next message is led
+    /// by a note of that (`Chat.owes_note`), and whether the running agent was sent it.
+    owes: Owes = .Nothing,
+    led: bool = false,
+    /// The bytes of messages and results the context took in since its last reading (`Chat.holds`).
+    grown: u64 = 0,
     /// Words the server puts before a fork's first message, when the session fork it was asked for
     /// could not be made: where the origin's transcript is (never stored).
     fork_note: str = "",
@@ -462,70 +473,16 @@ pub fn Chat.new(id: str, cwd: str) -> Chat {
 }
 
 /// What Claude Code gets for `text`: from the second message on, the meter line comes first,
-/// with what the chats it started have used once there is any.
-pub fn Chat.message(s: Chat, text: str) -> str {
-    // A bot in a new session (moved to another CLI or folder, or its session lost) hears where
-    // its earlier turns are.
-    let text = if !s.bot.is_empty() && s.session.is_empty() && s.meter.turns > 0 { "${s.moved_note()}\n\n$text" }
-        else if !s.origin.is_empty() && s.session.is_empty() && s.forks.is_empty() && s.items.any(|it| it.kind == Kind.Assistant) { "${s.copy_note()}\n\n$text" }
-        else { text.clone() }
+/// with what the chats it started have used once there is any. The first message of a session that
+/// began without what came before it is led by a note of that (`Chat.carried_note`).
+pub fn Chat.message(mut s: Chat, text: str) -> str {
+    let text = if s.owes_note() && !s.led { "${s.carried_note()}\n\nThe next message:\n\n$text" } else { text.clone() }
+    if s.owes_note() { s.led = true }
     let line = s.meter.line()
     if line.is_empty() { return text }
     let kids = s.spent.line()
     if s.spent.turns > 0 && !kids.is_empty() { line.push(" · subagents ${kids}") }
     "[meter] turn ${s.meter.turns + 1} · $line\n\n$text"
-}
-
-/// What a bot's first message in a new session says first.
-pub fn Chat.moved_note(s: Chat) -> str {
-    "[final] This is a new session: its context is empty. Your earlier turns are saved at ${transcript_path("~", s.cwd, s.id)}, and your folder is ${bot_dir("~", s.id)}."
-}
-
-/// What a fork's first message in a session that could not start on its origin's says first: the
-/// conversation itself, so the agent goes on from it as if it had been there.
-pub fn Chat.copy_note(s: Chat) -> str {
-    let (said, cut) = s.retold(COPY_MOST)
-    let rest = if cut { " Its longest parts are cut; the whole is at ${transcript_path("~", s.cwd, s.id)}." } else { "" }
-    "[final] This chat goes on from the conversation below, which you had with this person up to here.$rest\n\n<conversation>\n$said\n</conversation>\n\nThe person's next message:"
-}
-
-/// The most bytes of a conversation a copy's first message carries (about 100K tokens), and of one
-/// command's output in it.
-pub const COPY_MOST: u64 = 400000
-priv const COPY_OUTPUT: u64 = 4000
-
-/// What was said in the chat as text, at most `most` bytes of it, and whether anything was left
-/// out: messages, replies and commands with their output. The newest is kept whole: past half the
-/// room commands go without their output, and past all of it the oldest goes.
-pub fn Chat.retold(s: Chat, most: u64) -> (str, bool) {
-    let parts: Vec<str> = []
-    let size: u64 = 0
-    let cut = false
-    let k = s.items.len()
-    while k > 0 {
-        k -= 1
-        let it = s.items[k].clone()
-        let part = match it.kind {
-            Kind.User => "Person: ${it.text}${std.text.join(["\n[image: $p]" for p in it.images], "")}",
-            Kind.Assistant => "You: ${it.text}",
-            Kind.Wake => "Final: ${it.text}",
-            Kind.Tool => {
-                let out = if size * 2 > most { "" } else { ends_of(it.output, COPY_OUTPUT) }
-                if out.len() < it.output.len() { cut = true }
-                "You ran: ${it.detail}${if out.is_empty() { "" } else { "\nOutput:\n$out" }}"
-            },
-            _ => continue,
-        }
-        if size + part.len() > most {
-            cut = true
-            if parts.is_empty() { parts.push(ends_of(part, most)) }
-            break
-        }
-        size += part.len() + 2
-        parts.push(part)
-    }
-    parts.reverse()
-    (std.text.join(parts, "\n\n"), cut)
 }
 
 /// `text` whole within `most` bytes, else its start and its end with a mark between.
@@ -670,10 +627,23 @@ pub fn Chat.ask(mut s: Chat, text: str, paths: Vec<str>, pngs: Vec<str>) -> str 
         s.requests += 1
         s.outbox.push(model_line(s.pick, s.requests))
     }
-    s.outbox.push(user_line(s.message(text), pngs))
+    // While Final compacts the chat its messages wait for the new session (`Server.carry_on`).
+    if !s.handing() {
+        let said = s.message(text)
+        s.outbox.push(user_line(said, pngs))
+    }
     let parts: Vec<str> = [text.clone()]
     for p in paths { parts.push(p.clone()) }
     records(if s.busy || !s.queue.is_empty() { "queued" } else { "user" }, parts)
+}
+
+/// Server side: sends the queued messages (left by a turn that failed or was cut off, or sent while
+/// Final compacted the chat) to its agent, ahead of any other.
+pub fn Chat.send_queue(mut s: Chat) needs { std.sys.Fs } {
+    for q in s.queue.clone() {
+        let said = s.message(q.text)
+        s.outbox.push(user_line(said, read_pngs(q.images)))
+    }
 }
 
 /// Server side: queues an interrupt for the running turn and gives its record, or "" when
@@ -748,12 +718,13 @@ pub fn log_text(cwd: str, log: Vec<str>) -> str {
 /// `fresh` (a bot's fresh start: a new agent session at its next message), `folders` (a bot's
 /// folders past the one its turns run in, all of them), `schedules` (a bot's
 /// schedules, all of them), `missed` (a schedule's run that did not happen: the server was
-/// not running) and `started` (an agent session began: what it began with, `started.blood`).
+/// not running), `started` (an agent session began: what it began with, `started.blood`), and
+/// `cut` and `carried` (Final's own compaction, `carry.blood`).
 pub fn Chat.apply_record(mut s: Chat, line: str) {
     let was = s.busy
     s.apply_one(line)
-    // A turn's end is unseen until a window reads it.
-    if was && !s.busy { s.unread = true }
+    // A turn's end is unseen until a window reads it; a compaction's is nothing to see.
+    if was && !s.busy && !line.starts_with("carried\t") { s.unread = true }
 }
 
 /// One record of `apply_record`, before what it does to `unread`; `read` (a window looked
@@ -767,17 +738,18 @@ priv fn Chat.apply_one(mut s: Chat, line: str) {
             for e in move parse(f[1]) { s.apply(move e) }
         }
         "stop" => s.stopping = true,
+        "cut" => s.take_cut(),
         "stopped" => {
+            // The turn Final interrupted, or its own, ended with its agent.
+            if s.carry_ended("", true) { return }
             s.items.push(Item { kind: .Notice, text: "Stopped" })
             if !s.woken() { s.asks_as = "" }
             s.halt()
         }
-        // A fresh start: the agent's session and its context go, the transcript and totals stay.
+        // How older logs say a bot's new session, before `carried`.
         "fresh" => {
             s.items.push(Item { kind: .Notice, text: "Fresh start" })
-            s.session = ""
-            s.meter.context = 0
-            s.renew = true
+            s.begin_anew(.Copy)
         }
         "read" => s.unread = false,
         // Older logs give no count: one message.
@@ -835,6 +807,8 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
             // A copy (`Server.fork`) begins an agent session of its own, and what the origin used is not its use.
             if !s.items.is_empty() {
                 s.session = ""
+                if s.owes == Owes.Nothing { s.owes = .Copy }
+                s.led = false
                 s.name = ""
                 s.meter = Meter { context: if s.origin_kind == "session" { s.meter.context } else { 0 }, window: s.meter.window }
             }
@@ -846,9 +820,15 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
                 s.items.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()) })
                 // The person's message answers what the chat asked; a turn the server starts does not.
                 s.asks_as = ""
+                s.took_in(parts[0], parts.len() - 1)
+            } else if parts.len() > 1 && parts[1] == "handover" {
+                // The turn that ends a session Final compacts, asking for a hand-over.
+                s.items.push(Item { kind: .Carry, text: "", id: if parts.len() > 2 { parts[2].clone() } else { "line" }, at: s.meter.context.to_i64(), mid: true })
+                s.carry = .Handing
             } else {
-                // A turn the server started for the agent: chats it started ended (`Server.wake`).
-                s.items.push(Item { kind: .Wake, text: parts[0].clone() })
+                // A turn the server started for the agent: chats it started ended (`Server.wake`), or it
+                // goes on with one it cut (`carried`).
+                s.items.push(Item { kind: .Wake, text: parts[0].clone(), detail: if parts.len() > 1 { parts[1].clone() } else { "" } })
             }
             s.busy = true
             s.waiting = true
@@ -860,10 +840,12 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
         }
         "queued" => {
             s.queue.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()), mid: true })
+            s.took_in(parts[0], parts.len() - 1)
             s.busy = true
         }
         "fail" => s.fail(parts[0], if parts.len() > 1 { parts[1] } else { "" }),
         "held" => s.take_held(parts),
+        "carried" => s.take_carried(parts),
         _ => {}
     }
 }
@@ -1156,6 +1138,7 @@ pub fn Chat.stamp(mut s: Chat, now: i64) {
 }
 
 pub fn Chat.fail(mut s: Chat, title: str, detail: str) {
+    if s.handing() && s.carry_ended(title, true) { return }
     s.items.push(Item { kind: .Error, text: title.clone(), detail: detail.clone() })
     if !s.woken() { s.asks_as = "" }
     s.halt()
@@ -1163,19 +1146,26 @@ pub fn Chat.fail(mut s: Chat, title: str, detail: str) {
 
 /// Ends the running turn without its result. Messages still queued stay in view; Claude Code
 /// never took them in, so they go again ahead of the next message.
-priv fn Chat.halt(mut s: Chat) {
+pub fn Chat.halt(mut s: Chat) {
     s.busy = false
     s.waiting = false
     s.stopping = false
     s.worked = false
     s.echo = false
+    s.led = false
+    s.carry = .None
+    s.go = false
 }
 
 pub fn Chat.apply(mut s: Chat, move e: Event) {
     match move e {
         Event.Init { model, session } => {
+            // Another model's window is not known until it says it.
+            if !s.model.is_empty() && model != s.model { s.meter.window = 0 }
             s.model = model
             s.session = session
+            // A copy of a session holds what came before.
+            if !s.forks.is_empty() { s.owes = .Nothing }
             s.forks = ""
             // A turn nobody sent: the agent woke for what ended, so it says why and runs as any turn.
             if !s.busy && !s.woke.is_empty() {
@@ -1190,13 +1180,19 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             s.items.push(Item { kind: .Thinking })
         }
         Event.ThinkDelta { text } => s.stream(Kind.Thinking, text),
-        Event.Thought { text } => s.stream(Kind.Thinking, text, true),
+        Event.Thought { text } => {
+            s.owes = .Nothing
+            s.stream(Kind.Thinking, text, true)
+        }
         Event.TextStart => {
             s.waiting = false
             s.items.push(Item { kind: .Assistant })
         }
         Event.TextDelta { text } => s.stream(Kind.Assistant, text),
-        Event.Text { text } => s.stream(Kind.Assistant, text, true),
+        Event.Text { text } => {
+            s.owes = .Nothing
+            s.stream(Kind.Assistant, text, true)
+        }
         Event.ToolStart { id } => {
             s.waiting = false
             s.items.push(Item { kind: .Tool, id })
@@ -1208,6 +1204,7 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
         Event.ToolUse { id, description, command, at } => {
             s.waiting = false
             s.worked = true
+            s.owes = .Nothing
             let i = s.find_tool(id)
             if i < s.items.len() {
                 s.items[i].text = description
@@ -1228,6 +1225,7 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             // command its turn left running) changes nothing of a turn already told.
             let i = s.find_tool(id)
             if i == s.items.len() || s.items[i].done { return }
+            s.grown += std.num.min(output.len(), s.agent().result_most())
             let (exit, said) = tool_output(output)
             let (text, tints) = term_text(said)
             s.items[i].output = text
@@ -1240,7 +1238,10 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             // How long it ran is the log's to say (the agent's own time, else its lines'), never the window's clock.
             if s.items[i].ms == 0 && s.items[i].at > 0 && at >= s.items[i].at { s.items[i].ms = (at - s.items[i].at).to_u64() }
         }
-        Event.Context { tokens } => {
+        // A failed request tells no size.
+        Event.Context { tokens, window } => if tokens > 0 {
+            s.grown = 0
+            if window > 0 { s.meter.window = window }
             if s.meter.base == 0 {
                 s.meter.base = tokens
                 s.meter.base_at = s.items.len()
@@ -1248,7 +1249,9 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             s.meter.context = tokens
         }
         Event.Compacted { tokens } => {
-            s.items.push(Item { kind: .Notice, text: "Context compacted" })
+            // Final compacts a chat itself: one its CLI compacted all the same says whose doing it is.
+            s.items.push(Item { kind: .Notice, text: "Context compacted by ${s.agent().title()}" })
+            s.grown = 0
             if tokens > 0 { s.meter.context = tokens }
         }
         Event.Limit { status, kind, until, .. } => if status == "rejected" {
@@ -1259,18 +1262,20 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
         Event.Done { cost, ms, tokens, cached, window, failed, detail, status, stop, until } => {
             s.meter.add(Meter { turns: 1, cost, priced: cost >= 0.0, ms, tokens, cached })
             if window > 0 { s.meter.window = window }
+            // A turn that ended well took its message, and the note leading it, in.
+            if !failed && !s.stopping { s.owes = .Nothing }
+            s.save = true
+            if s.handing() && s.carry_at() is .Some(k) { s.items[k].output = "${count(tokens)} tokens${if cost > 0.0 { " · ${money(cost)}" } else { "" }} · ${duration(ms)}" }
+            if s.carry_ended(if !failed { "" } else { s.failure(detail, status, stop) }) { return }
             if s.stopping {
                 s.items.push(Item { kind: .Notice, text: if ms < 1000 { "Stopped" } else { "Stopped after ${duration(ms)}" } })
             } else if failed {
                 // Claude Code says its error as a reply too: once is enough.
                 let n = s.items.len()
                 if n > 0 && s.items[n - 1].kind == Kind.Assistant && s.items[n - 1].text.trim() == detail.trim() { s.items.truncate(n - 1) }
-                // Why it stopped, said plainly: a limit, a throttle, no credit, a spend cap, an overload.
-                let a = s.agent()
-                let why = if !stop.is_empty() { stop_named(stop) } else { stop_of(a, detail, status, if !s.refused.is_empty() { "rejected" } else { s.cause.clone() }) }
-                let head = stop_head(a, why, limit_kind(s.refused, detail))
                 let reset = if until > 0 { until } else { s.refused_until }
-                s.items.push(Item { kind: .Error, text: if head.is_empty() { "The turn ended with an error." } else { head }, detail, stop: why.word(), until: reset })
+                let why = s.why_stopped(detail, status, stop)
+                s.items.push(Item { kind: .Error, text: s.failure(detail, status, stop), detail, stop: why.word(), until: reset })
             } else if s.worked {
                 s.items.push(Item { kind: .Notice, text: "Worked for ${duration(ms)}" })
             }
@@ -1281,15 +1286,28 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             s.halt()
             // A message Claude Code has not taken in yet runs as the next turn.
             s.busy = !s.queue.is_empty()
-            s.save = true
         }
         // A session to resume or fork that is gone: the next start opens a new one.
         Event.Lost => {
             s.session = ""
+            if s.owes == Owes.Nothing { s.owes = .Copy }
+            s.led = false
             s.forks = ""
         }
         Event.Taken { count } => s.take(count),
     }
+}
+
+/// Why a failed turn stopped, said by its CLI's words and codes: a limit, a throttle, no credit, a
+/// spend cap, an overload.
+priv fn Chat.why_stopped(s: Chat, detail: str, status: u64, stop: str) -> Stop {
+    if !stop.is_empty() { stop_named(stop) } else { stop_of(s.agent(), detail, status, if !s.refused.is_empty() { "rejected" } else { s.cause.clone() }) }
+}
+
+/// The head a failed turn's alert says it with.
+priv fn Chat.failure(s: Chat, detail: str, status: u64, stop: str) -> str {
+    let head = stop_head(s.agent(), s.why_stopped(detail, status, stop), limit_kind(s.refused, detail))
+    if head.is_empty() { "The turn ended with an error." } else { head }
 }
 
 /// Moves the `count` oldest queued messages into the transcript once Claude Code has taken

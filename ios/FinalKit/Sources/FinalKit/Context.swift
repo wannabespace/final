@@ -27,9 +27,13 @@ extension Item {
 }
 
 extension Chat {
+    /// Where the context it holds began, and what that was given of the one before (`Item.given`).
+    private var sessionFrom: Int { items.lastIndex { $0.kind == .carry && $0.done }.map { $0 + 1 } ?? 0 }
+    private var carriedOver: Int { sessionFrom > 0 ? items[sessionFrom - 1].given : 0 }
+
     private var scale: (fixed: Int, rest: Int, total: Int) {
-        var first = 0, total = 0
-        for (k, it) in items.enumerated() {
+        var first = carriedOver, total = carriedOver
+        for (k, it) in items.enumerated() where k >= sessionFrom {
             let n = it.weights.reduce(0, +)
             total += n
             if k < meter.baseAt { first += n }
@@ -38,19 +42,24 @@ extension Chat {
         return (fixed, meter.context - fixed, total)
     }
 
-    /// What fills the context, at most four parts adding up to it, largest first (a tie keeps
+    /// What fills the context, a few parts adding up to it, largest first (a tie keeps
     /// `contextParts`' order, the built-in instructions last); none before it is known.
     public var contextShares: [Share] {
         guard meter.context > 0 else { return [] }
         let (fixed, rest, total) = scale
         var sums = [0, 0, 0]
-        for it in items { for (p, w) in it.weights.enumerated() { sums[p] += w } }
+        for it in items[sessionFrom...] { for (p, w) in it.weights.enumerated() { sums[p] += w } }
         var parts: [Share] = []
         var given = 0
         for p in 0..<3 where sums[p] > 0 && total > 0 {
             let n = sums[p] * rest / total
             given += n
             parts.append(Share(label: contextParts[p], tokens: n))
+        }
+        if carriedOver > 0 {
+            let n = carriedOver * rest / total
+            given += n
+            parts.append(Share(label: "Carried over", tokens: n))
         }
         if !parts.isEmpty { parts[parts.count - 1].tokens += rest - given }
         parts.append(Share(label: "Built-in instructions", tokens: fixed))

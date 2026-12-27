@@ -1,8 +1,8 @@
 import Foundation
 
 /// What an item of the transcript is (server/chat.blood's `Kind`). `wake` begins a turn the agent
-/// started on its own; its text is why.
-public enum Kind: Sendable, Equatable { case user, thinking, assistant, tool, notice, error, wake }
+/// started on its own; its text is why. `carry` is where Final compacted the chat (Carry.swift).
+public enum Kind: Sendable, Equatable { case user, thinking, assistant, tool, notice, error, wake, carry }
 
 /// One entry of the transcript. A tool keeps its description in `text`, its command in `detail`,
 /// its output in `output` and, until the call is whole, its streamed input in `input`; an error
@@ -285,6 +285,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// Held at its limit until it goes on by itself (`held` records, a `list` record's part after
     /// the question), and what the running turn heard of its limits (`Chat.refused`).
     public var hold: Hold?
+    /// Where Final's own compaction of the chat stands (`Chat.carry`, server/carry.blood).
+    var carry = Carry.none
     var refused = ""
     var refusedUntil: Int64 = 0
     var cause = ""
@@ -407,7 +409,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         for it in items.reversed() {
             if it.kind == .error { return "Failed: \(it.text)" }
             if it.kind == .notice && it.text.hasPrefix("Stopped") { return "Stopped" }
-            if it.kind == .user || it.kind == .wake { break }
+            if it.opens { break }
             guard it.kind == .assistant else { continue }
             for l in it.text.split(separator: "\n") {
                 let t = l.trimmingCharacters(in: .whitespaces)
@@ -434,7 +436,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         return String(cwd[r.upperBound...])
     }
 
-    private mutating func push(_ item: Item) {
+    mutating func push(_ item: Item) {
         var it = item
         it.id = (items.last?.id ?? -1) + 1
         items.append(it)
@@ -445,7 +447,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public mutating func apply(record line: String) {
         let was = busy
         applyOne(line)
-        if was && !busy && !line.hasPrefix("list\t") { unread = true }
+        if was && !busy && !line.hasPrefix("list\t"), !line.hasPrefix("carried\t") { unread = true }
     }
 
     private mutating func applyOne(_ line: String) {
@@ -456,7 +458,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
             for e in parseEvents(f[1]) { apply(e) }
             return
         case "stop": stopping = true; return
+        case "cut": carry = handing ? .closing : busy ? .cutting : carry; return
         case "stopped":
+            if carryEnded("", gone: true) { return }
             push(Item(kind: .notice, text: "Stopped"))
             if !woken { asksAs = "" }
             halt()
@@ -520,9 +524,17 @@ public struct Chat: Equatable, Sendable, Identifiable {
         // `noted`): what, the chat it is about, the words.
         case "noted" where parts.count >= 3: push(Item(kind: .notice, text: parts[2], detail: parts[0], callID: parts[1]))
         case "started": if let st = Started.from(first) { starts.append(st) }
+        case "wake" where parts.count > 1 && parts[1] == "handover":
+            var it = Item(kind: .carry, callID: parts.count > 2 ? parts[2] : "line", mid: true)
+            it.at = meter.context
+            push(it)
+            carry = .handing
+            refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
+            busy = true; waiting = true; echo = true; woke = ""
+        case "carried": takeCarried(parts)
         case "wake", "user":
             // A wake is a turn the server started for a bot: chats it started ended.
-            push(f[0] == "wake" ? Item(kind: .wake, text: first) : Item(kind: .user, text: first, images: Array(parts.dropFirst())))
+            push(f[0] == "wake" ? Item(kind: .wake, text: first, detail: parts.count > 1 ? parts[1] : "") : Item(kind: .user, text: first, images: Array(parts.dropFirst())))
             // The person's message answers what the chat asked; a turn the server starts does not.
             if f[0] == "user" { asksAs = "" }
             refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
@@ -537,13 +549,14 @@ public struct Chat: Equatable, Sendable, Identifiable {
     }
 
     public mutating func fail(_ title: String, _ detail: String) {
+        if handing, carryEnded(title, gone: true) { return }
         push(Item(kind: .error, text: title, detail: detail))
         if !woken { asksAs = "" }
         halt()
     }
 
-    private mutating func halt() {
-        busy = false; waiting = false; stopping = false; worked = false; echo = false
+    mutating func halt() {
+        busy = false; waiting = false; stopping = false; worked = false; echo = false; carry = .none
     }
 
     private mutating func stream(_ kind: Kind, _ text: String) {
@@ -614,13 +627,15 @@ public struct Chat: Equatable, Sendable, Identifiable {
                 if items[i].ms == 0 && items[i].at > 0 && at >= items[i].at { items[i].ms = at - items[i].at }
             }
         case let .context(tokens):
+            // A failed request tells no size.
+            if tokens == 0 { return }
             if meter.base == 0 {
                 meter.base = tokens
                 meter.baseAt = items.count
             }
             meter.context = tokens
         case let .compacted(tokens):
-            items.append(Item(kind: .notice, text: "Context compacted"))
+            items.append(Item(kind: .notice, text: "Context compacted by \(agent.title)"))
             if tokens > 0 { meter.context = tokens }
         case let .done(cost, ms, tokens, cached, window, failed, detail):
             meter.turns += 1
@@ -629,15 +644,14 @@ public struct Chat: Equatable, Sendable, Identifiable {
             meter.tokens += tokens
             meter.cached += cached
             if window > 0 { meter.window = window }
+            if carryEnded(!failed ? "" : failure(detail)) { return }
             if stopping {
                 push(Item(kind: .notice, text: ms < 1000 ? "Stopped" : "Stopped after \(duration(ms))"))
             } else if failed {
                 if let last = items.last, last.kind == .assistant, last.text.trimmingCharacters(in: .whitespacesAndNewlines) == detail.trimmingCharacters(in: .whitespacesAndNewlines) { items.removeLast() }
                 // Why it stopped, said plainly, as the server reads it (`Chat.apply`).
-                let a = agent
-                let why = !stoppedStop.isEmpty ? (Stop(rawValue: stoppedStop) ?? .other) : stopOf(a, detail, stoppedStatus, !refused.isEmpty ? "rejected" : cause)
-                let head = stopHead(a, why, limitKind(refused, detail))
-                var it = Item(kind: .error, text: head.isEmpty ? "The turn ended with an error." : head, detail: detail)
+                let why = whyStopped(detail)
+                var it = Item(kind: .error, text: failure(detail), detail: detail)
                 it.stop = why.rawValue
                 it.until = stoppedUntil > 0 ? stoppedUntil : refusedUntil
                 push(it)
@@ -648,7 +662,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             let q = endsAsking()
             if !q.isEmpty || !woken { asksAs = q }
             busy = !queue.isEmpty
-            waiting = false; stopping = false; worked = false; echo = false
+            waiting = false; stopping = false; worked = false; echo = false; carry = .none
         case let .limit(status, kind, until, _):
             if status == "rejected" { refused = kind.isEmpty ? "five_hour" : kind; refusedUntil = until }
         case let .cause(code): cause = code
@@ -656,6 +670,15 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case .lost: session = ""
         case let .taken(count): take(count)
         }
+    }
+
+    /// Why a failed turn stopped, and the head its alert says it with (`Chat.failure`).
+    private func whyStopped(_ detail: String) -> Stop {
+        !stoppedStop.isEmpty ? (Stop(rawValue: stoppedStop) ?? .other) : stopOf(agent, detail, stoppedStatus, !refused.isEmpty ? "rejected" : cause)
+    }
+    private func failure(_ detail: String) -> String {
+        let head = stopHead(agent, whyStopped(detail), limitKind(refused, detail))
+        return head.isEmpty ? "The turn ended with an error." : head
     }
 
     /// Moves the `count` oldest queued messages into the transcript once the agent took them in.

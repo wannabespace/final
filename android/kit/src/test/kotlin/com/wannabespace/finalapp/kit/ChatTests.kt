@@ -69,7 +69,36 @@ class ChatTests {
     @Test fun aCompactedContextSaysSo() {
         var c = Chat("b", "/w")
         c.applyRecord("claude\t" + """{"type":"system","subtype":"compact_boundary","compact_metadata":{"post_tokens":8680}}""")
-        expect(c.items.lastOrNull()?.text == "Context compacted" && c.meter.context == 8680L)
+        expect(c.items.lastOrNull()?.text == "Context compacted by Claude Code" && c.meter.context == 8680L)
+    }
+
+    /** The records of a compaction as the server writes them (server/carry_tests.blood says the same words). */
+    @Test fun aCompactionIsOneRowAndTheChatWorksThroughIt() {
+        val c = Chat("c", "/w")
+        val done = claude("""{"type":"result","duration_ms":8000,"model_usage_since_last_result":{"m":{"inputTokens":12000,"contextWindow":272000}}}""")
+        c.applyRecord(records("user", listOf("fix the login")))
+        c.applyRecord(claude("""{"type":"assistant","message":{"usage":{"context_tokens":204000},"content":[{"type":"text","text":"The cookie expires first."}]}}"""))
+        c.applyRecord("cut\t")
+        c.applyRecord(claude("""{"type":"result","is_error":true,"result":"interrupted"}"""))
+        expect(c.busy && !c.unread && c.items.size == 2)
+        c.applyRecord(records("wake", listOf("Compacting", "handover", "line")))
+        expect(c.handing && c.items.last().carryWords == "Compacting…")
+        c.applyRecord(claude("""{"type":"assistant","message":{"content":[{"type":"text","text":"Tests are next."}]}}"""))
+        c.applyRecord(records("queued", listOf("and the docs")))
+        c.applyRecord(done)
+        expect(c.busy)
+        c.applyRecord(records("carried", listOf("line", "204000", "204000", "go", "172", "2", "1")))
+        expect(c.busy && !c.unread && !c.handing && c.session == "" && c.meter.context == 0L && c.meter.window == 272000L)
+        expect(c.items.last().text == "Tests are next." && c.items.last().carryWords == "Compacted · 204K to about 46 tokens" && c.queue.size == 1)
+        c.applyRecord(records("wake", listOf("Going on", "carried")))
+        c.applyRecord(claude("""{"type":"assistant","message":{"usage":{"context_tokens":3000},"content":[{"type":"text","text":"Done."}]}}"""))
+        expect(c.contextShares.sumOf { it.tokens } == 3000L && c.contextShares.any { it.label == "Carried over" && it.tokens == 45L })
+        // Stopped by the person within it, nothing goes on.
+        c.applyRecord(records("wake", listOf("Compacting", "handover", "line")))
+        c.applyRecord("stop\t")
+        c.applyRecord(claude("""{"type":"result","is_error":true,"result":"interrupted"}"""))
+        c.applyRecord(records("carried", listOf("line", "9000", "204000", "", "172", "2", "1")))
+        expect(!c.busy && !c.stopping && c.items.last().detail == "Stopped")
     }
 
     @Test fun aFreshStartEmptiesTheSessionAndTheContext() {

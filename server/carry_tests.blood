@@ -1,0 +1,133 @@
+namespace final
+
+/// A chat with one turn whose command printed `output`, its context at 204K of 272K tokens.
+priv fn worked(output: str) -> Chat {
+    let s = Chat.new("c", "/w")
+    s.apply_record(records("user", ["fix the login"]))
+    s.apply_record("claude\t{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"model\":\"m\"}")
+    s.apply(Event.ToolUse { id: "t1", description: "Read it", command: "cat login.ts", at: 0 })
+    s.apply(Event.ToolResult { id: "t1", output: output.clone(), failed: false, at: 0 })
+    s.apply(Event.Context { tokens: 204000, window: 272000 })
+    s.apply(Event.Text { text: "The cookie expires first." })
+    s
+}
+
+/// Ends the running turn as its CLI does.
+priv fn turn_end(mut s: Chat, failed: bool = false) {
+    s.apply(Event.Done { cost: 0.04, ms: 8000, tokens: 12000, cached: 0, window: 0, failed, detail: if failed { "boom" } else { "" }, status: 0, stop: "", until: 0 })
+}
+
+priv fn cut_it(mut s: Chat, why: str, goes: bool) {
+    let most = s.carry_most()
+    let rec = carried_record(why, s.holds(), most, goes, s.retold(most))
+    s.apply_record(rec)
+}
+
+test "a context is compacted at 400K tokens or three quarters of a smaller window, one not known taken as 200K" {
+    assert compact_line(1000000) == 400000 && compact_line(272000) == 204000 && compact_line(200000) == 150000 && compact_line(0) == 150000
+    let s = worked("x".repeat(4000))
+    assert s.holds() == 204000 && s.carry_most() == 204000
+    // What came since the reading counts, a long output only as far as its CLI gives it to the model.
+    s.apply(Event.ToolUse { id: "t2", description: "", command: "yes", at: 0 })
+    s.apply(Event.ToolResult { id: "t2", output: "y".repeat(8000000), failed: false, at: 0 })
+    assert s.holds() == 204000 + 30000
+    s.apply(Event.Context { tokens: 210000 })
+    assert s.holds() == 210000 && s.meter.window == 272000
+}
+
+test "the note leads with the hand-over, then the last part word for word, and is owed until the model answers it" {
+    let s = worked("ok")
+    turn_end(mut s)
+    s.unread = false
+    s.apply_record(records("wake", ["Compacting", "handover", "line"]))
+    assert s.busy && s.handing() && carry_words(s.items[4]) == "Compacting…"
+    s.apply(Event.Text { text: "The fix is in login.ts; tests are next." })
+    turn_end(mut s)
+    // The turn's end says nothing yet: the chat works until the cut.
+    assert s.busy && s.carry == Carry.Handed && !s.unread
+    cut_it(mut s, "line", false)
+    let it = s.items[s.items.len() - 1]
+    assert it.kind == Kind.Carry && it.done && it.text == "The fix is in login.ts; tests are next." && it.output == "12K tokens · $0.04 · 8s" && it.at == 204000
+    assert !s.busy && !s.unread && s.session.is_empty() && s.renew && s.meter.context == 0 && s.meter.turns == 2 && s.meter.window == 272000
+    assert carry_words(it) == "Compacted · 204K to about 31 tokens" && carry_kept(it) == "the last 2 messages and 1 command"
+    let said = s.message("go on")
+    assert said.ends_with("The next message:\n\ngo on")
+    assert said.contains("[final] This session goes on from an earlier session of this conversation, which held 204K tokens.\n\nYour hand-over, written at its end:\n<handover>\nThe fix is in login.ts; tests are next.\n</handover>\n\nIts last part, word for word:\n<conversation>\nPerson: fix the login\n\nYou ran: cat login.ts\nOutput:\nok\n\nYou: The cookie expires first.\n</conversation>")
+    // Whole, there is no rest to point to; the next message of the batch says it no more.
+    assert !said.contains("final recall") && !s.message("and").contains("[final]")
+    // A crash before the model answers leaves it owed.
+    s.apply_record(records("user", ["go on"]))
+    s.apply_record("claude\t{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s2\",\"model\":\"m\"}")
+    s.fail("gone", "")
+    assert s.owes_note() && s.message("again").contains("<handover>")
+}
+
+test "a turn cut between two commands goes on, unless the person stopped it" {
+    let s = worked("ok")
+    s.apply_record("cut\t")
+    assert s.carry == Carry.Cutting
+    turn_end(mut s, true)
+    assert s.busy && s.go && s.carry == Carry.Cut && !s.items.any(|x| x.kind == Kind.Error || x.kind == Kind.Notice)
+    let stopped = s.clone()
+    s.apply_record(records("wake", ["Compacting", "handover", "line"]))
+    s.apply(Event.Text { text: "half done" })
+    turn_end(mut s)
+    cut_it(mut s, "line", true)
+    assert s.busy && s.message("x").contains("The last turn was stopped between two commands: what it was doing is not done.")
+    // Stopped within the hand-over, nothing goes on, and what it wrote by then is no hand-over.
+    stopped.apply_record(records("wake", ["Compacting", "handover", "line"]))
+    stopped.apply(Event.Text { text: "half a tho" })
+    stopped.apply_record("stop\t")
+    turn_end(mut stopped, true)
+    cut_it(mut stopped, "line", false)
+    assert !stopped.busy && !stopped.stopping && stopped.items[stopped.items.len() - 1].detail == "Stopped" && !stopped.message("x").contains("<handover>")
+    // The person's Stop of a turn being cut is a stop.
+    let own = worked("ok")
+    own.apply_record("cut\t")
+    own.apply_record("stop\t")
+    turn_end(mut own, true)
+    assert !own.busy && own.carry == Carry.None && own.end_mark() == "stopped"
+}
+
+test "a second compaction and a session begun later lead with the newest hand-over, and an older one is told in its place" {
+    let s = worked("ok")
+    turn_end(mut s)
+    for said in ["first hand-over", "second hand-over"] {
+        s.apply_record(records("wake", ["Compacting", "handover", "line"]))
+        s.apply(Event.Text { text: said.clone() })
+        turn_end(mut s)
+        cut_it(mut s, "line", false)
+        s.apply_record(records("user", ["after the $said"]))
+        s.apply(Event.Text { text: "yes" })
+        turn_end(mut s)
+    }
+    assert !s.owes_note()
+    // Its CLI lost the session: what came after the last cut is told, with that cut's hand-over.
+    s.apply(Event.Lost)
+    let note = s.carried_note()
+    assert note.contains("Your last hand-over, written earlier in it:\n<handover>\nsecond hand-over") && note.contains("You handed over: first hand-over") && note.contains("Person: after the second hand-over") && !note.contains("which held")
+}
+
+test "what was said and done is found again after a cut: in the note, by final recall, or in neither where the texts say so" {
+    // A fact of each kind at each age: the last turn, five turns back, a hundred and fifty.
+    let s = Chat.new("c", "/w")
+    for k in 0..160u64 {
+        s.apply_record(records("user", ["Requirement q${k}need: keep the port open. ${"Please. ".repeat(40)}"]))
+        s.apply(Event.ToolUse { id: "t$k", description: "", command: "cat /src/q${k}path.ts", at: 0 })
+        s.apply(Event.ToolResult { id: "t$k", output: "${"line\n".repeat(600)}q${k}value", failed: false, at: 0 })
+        s.apply(Event.Text { text: "I decided q${k}choice. ${"So it is. ".repeat(40)}" })
+        turn_end(mut s)
+    }
+    s.meter.window = 200000
+    let note = s.retold(s.carry_most()).text
+    let docs: Vec<Doc> = [Doc { name: "c", text: s.markdown("") }]
+    for (k, near) in [(159u64, true), (155, true), (3, false)] {
+        for fact in ["q${k}need", "q${k}path", "q${k}choice"] {
+            assert note.contains(fact) == near
+            assert near || recall(docs, fact, 5).any(|h| h.text.contains(fact))
+        }
+        // The gap the note and the prompt name: an old command's output is nowhere the model can reach.
+        assert note.contains("q${k}value") == near
+        assert !s.markdown("").contains("q${k}value")
+    }
+}

@@ -104,7 +104,7 @@ fun parseEvents(line: String): List<Event> {
             if (code.isNotEmpty()) out += Event.Cause(code)
             val m = c.obj("message") ?: return out
             m.obj("usage")?.let { u ->
-                out += Event.Context(u.int("input_tokens") + u.int("cache_read_input_tokens") + u.int("cache_creation_input_tokens") + u.int("output_tokens"))
+                out += Event.Context(u.int("input_tokens") + u.int("cache_read_input_tokens") + u.int("cache_creation_input_tokens") + u.int("output_tokens") + u.int("context_tokens"))
             }
             for (b in m.objects("content")) when (b.str("type")) {
                 "thinking" -> out += Event.Thought(b.str("thinking"))

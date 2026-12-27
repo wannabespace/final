@@ -43,7 +43,7 @@ extension Chat {
     }
 
     /// How many messages (the person's, or a turn the server began) it holds from item `from` on (`Chat.messages_from`).
-    func messages(from: Int) -> Int { items[from...].filter { $0.kind == .user || $0.kind == .wake }.count }
+    func messages(from: Int) -> Int { items[from...].filter { $0.opens }.count }
 
     /// A fork from reply `at` (nil: its last): how many of its last messages the copy leaves out
     /// (`App.fork`). Nil where it cannot fork.

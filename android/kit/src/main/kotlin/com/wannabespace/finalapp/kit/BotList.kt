@@ -35,7 +35,7 @@ val Chat.kidState: String
 val Chat.kidLast: String
     get() {
         for (it in items.asReversed()) {
-            if (it.kind == Kind.User || it.kind == Kind.Wake) break
+            if (it.opens) break
             val text = when (it.kind) {
                 Kind.Tool -> it.text.ifEmpty { it.detail }
                 Kind.Assistant, Kind.Error -> it.text.trim()

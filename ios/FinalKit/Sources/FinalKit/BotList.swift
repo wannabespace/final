@@ -40,7 +40,7 @@ public extension Chat {
         // A row not opened here says how its last turn ended, as its `list` record has it.
         guard whole else { return busy || endedAs == "Finished" ? "" : endedAs }
         for it in items.reversed() {
-            if it.kind == .user || it.kind == .wake { break }
+            if it.opens { break }
             let text = it.kind == .tool ? (it.text.isEmpty ? it.detail : it.text) : it.kind == .assistant || it.kind == .error ? it.text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
             if text.isEmpty { continue }
             let lines = text.components(separatedBy: "\n")

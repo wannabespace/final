@@ -54,7 +54,7 @@ pub fn phase(s: Chat) -> str {
 /// Whether reply `i` is the last one its turn says.
 priv fn final_reply(s: Chat, i: u64) -> bool {
     let k = i + 1
-    while k < s.items.len() && s.items[k].kind != Kind.User && s.items[k].kind != Kind.Wake {
+    while k < s.items.len() && !parts_turns(s, k) {
         if s.items[k].kind == Kind.Tool || (s.items[k].kind == Kind.Assistant && !s.items[k].text.trim().is_empty()) { return false }
         k += 1
     }
@@ -97,6 +97,8 @@ priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
         // first item, not the turn's.
         h = h.u64(it.text.len() | (it.output.len() << 32)).u64(it.detail.len() | (it.input.len() << 32)).u64(it.ms)
             .u64((if it.open { 1u64 } else { 0 }) | (if it.done { 2 } else { 0 }) | (if it.failed { 4 } else { 0 }) | (if s.group_open(k) { 8 } else { 0 }) | (if it.unsent { 16 } else { 0 }) | (it.images.len() << 8))
+        // A compaction's row, open, holds what its session began with.
+        if it.kind == Kind.Carry && it.open && s.carry_start(k) is .Some(x) { h = h.u64(s.items[x].text.len()).u64(s.items[x].ms) }
         // A limit's alert says how its wait stands, in minutes, and the ways on (`limit_alert`).
         if !it.stop.is_empty() {
             h = h.str(it.waited).i64(it.went).i64(it.when)
@@ -302,6 +304,7 @@ priv fn items(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, from: u64, n: u64, 
         if s.items[i].kind == Kind.Tool || s.items[i].kind == Kind.Thinking {
             // A run of calls and reasoning is one section: live while the turn works on it, then folded (view/section.blood).
             let j = run_end(s, i, n)
+            if s.in_carry(i) && j == n { return }
             run_block(mut v, a, p, s, i, j, live, t)
             i = j
             continue
@@ -310,6 +313,9 @@ priv fn items(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, from: u64, n: u64, 
         i += 1
     }
 }
+
+/// Whether item `k` ends the turn before it: one begins there, or the chat was compacted.
+priv fn parts_turns(s: Chat, k: u64) -> bool { s.items[k].opens() || s.items[k].kind == Kind.Carry }
 
 /// Where the run of steps that starts at item `i` ends, items `..to`, and how many steps it
 /// holds (two or more fold once it ends): what the model says between steps is not one of them.
@@ -426,7 +432,7 @@ priv fn one_item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Th
             }
         }
         Kind.Assistant => {
-            if it.text.trim().is_empty() { return }
+            if it.text.trim().is_empty() || s.in_carry(i) { return }
             let streaming = s.busy && i == s.items.len() - 1
             let g = v.scope_id().index(i)
             let all = a.link_parts(s.cwd, parse_markdown(reply_text(s, i)))
@@ -473,8 +479,11 @@ priv fn one_item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Th
             if replied(s, i) { return }
             v.row_ix(i, ui.Box { w: .Fill }) { mut v => footer(mut v, a, s, i, "", "", it.text, false, t) }
         }
-        Kind.Start => started_item(mut v, a, pane, s, i, t),
+        Kind.Start => if s.start_carry(i) is .None { started_item(mut v, a, pane, s, i, t) },
+        Kind.Carry => carried_item(mut v, a, pane, s, i, t),
         Kind.Wake => {
+            // A turn going on after a compaction, whose row says it.
+            if it.detail == "carried" { return }
             // Why a turn nobody sent began: what ended, as Claude Code told the model.
             let note = ink(mut v, TEXT_MD, SANS, t.muted)
             let glyph = v.style(ui.Style { color: .Some(t.muted) })
@@ -745,7 +754,7 @@ pub fn turn_notice(s: Chat, i: u64) -> Option<u64> {
     let k = i
     while k < s.items.len() {
         if s.items[k].kind == Kind.Notice && !noted(s.items[k]) { return .Some(k) }
-        if k > i && (s.items[k].kind == Kind.User || s.items[k].kind == Kind.Wake) { return .None }
+        if k > i && parts_turns(s, k) { return .None }
         k += 1
     }
     .None
@@ -754,7 +763,7 @@ pub fn turn_notice(s: Chat, i: u64) -> Option<u64> {
 /// How the turn of reply `i` ended, from its notice ("Worked for 2m 14s"), or "".
 pub fn turn_note(s: Chat, i: u64) -> str {
     let k = i + 1
-    while k < s.items.len() && s.items[k].kind != Kind.User && s.items[k].kind != Kind.Wake {
+    while k < s.items.len() && !parts_turns(s, k) {
         if s.items[k].kind == Kind.Notice && !noted(s.items[k]) { return s.items[k].text.clone() }
         k += 1
     }
@@ -847,7 +856,7 @@ pub fn newest_whole(s: Chat) -> Option<u64> {
     while k > 0 {
         k -= 1
         let it = s.items[k]
-        if it.kind == Kind.User || it.kind == Kind.Wake { return .None }
+        if parts_turns(s, k) { return .None }
         if it.kind == Kind.Assistant && !it.text.trim().is_empty() && k + 1 < n { return .Some(k) }
     }
     .None
