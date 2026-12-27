@@ -31,12 +31,12 @@ Copy this folder out of the repository, `fonts/` into it, and give it a name of 
 
 ```text
 cp -R examples/tasks ../myapp && cp -R fonts ../myapp/ && cd ../myapp
-sed -i '' '1s/^namespace .*/namespace myapp/' *.blood kit/*.blood
+sed -i '' '1s/^namespace .*/namespace myapp/' *.blood kit/*.blood      # on macOS
 ```
 
-Then replace `package.blood` by the one under Install in the repository's README, with these lines
-more: `entry: "myapp.main"` after the name, and `Dep { name: "motion", source: .Blood }` and
-`Dep { name: "html", source: .Blood }` among its `deps`. `blood pkg lock`, `blood test` and
+Then replace `package.blood` by the one under Install in the repository's README, with
+`Dep { name: "motion", source: .Blood }` and `Dep { name: "html", source: .Blood }` more among its
+`deps`. `blood pkg lock`, `blood test` and
 `blood run` work there. Leave out `gallery.blood` and `site.blood` with what names them when you
 do not need them.
 

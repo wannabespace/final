@@ -35,11 +35,13 @@ only: its own label is what a screen reader hears.
 
 1. Copy `kit/` into the app, and the `fonts` folder (Geist, under the OFL, with its `OFL.txt`)
    beside it.
-2. Add the packages as the repository's README says under Install, and
-   `Dep { name: "motion", source: .Blood }`.
+2. Write `package.blood` as the repository's README says under Install, with
+   `Dep { name: "motion", source: .Blood }` after its `ui.app` line.
 3. Give its files the app's namespace, so its names are bare there:
-   `sed -i '' '1s/^namespace .*/namespace myapp/' kit/*.blood`.
-4. Register the faces as the window opens, as here. `blood test` runs the kit's tests too.
+   `sed -i '' '1s/^namespace .*/namespace myapp/' kit/*.blood` (on macOS).
+4. Put the program below in `main.blood`, then `blood pkg lock` and `blood run`, from the app's
+   folder, where it finds `fonts`. It registers the faces as its window opens. `blood test` runs the
+   kit's tests too.
 
 ```blood
 namespace myapp

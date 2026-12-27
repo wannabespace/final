@@ -92,6 +92,7 @@ all seven packages, each under its own name (`rx.Signal`, `route.History`, ...).
 ```blood
 Package {
     name: "myapp"
+    entry: "myapp.main"
     toolchain: "0.0.24"
     deps: [
         Dep { name: "bloodkit", source: .Git { url: "https://github.com/OWNER/bloodkit.git", tag: "v0.1.0", path: "all" } }
@@ -105,17 +106,19 @@ Package {
 }
 ```
 
-Put that in `package.blood` in a new folder, then `blood pkg lock`. The two grants are Blood's rule, not a choice of this toolkit: a package
+Put that in `package.blood` in a new folder, then `blood pkg lock`. `entry` is the `main` you
+write in `main.blood`, in `namespace myapp`: [kit/README.md](kit/README.md) has one that opens a
+window, to paste. The two grants are Blood's rule, not a choice of this toolkit: a package
 that reaches the file system or starts processes through another package must be approved by
 the app that fetches it. `flow` reads and writes small files (`Kept`) and runs child processes
 (`Jobs`); `snap` writes pages (`site`). If a grant is missing, `blood pkg lock` prints the
 line to add. `ui` is a direct dependency because an app with a window needs it anyway; a
-package with no window of its own replaces that line with
+package with no window of its own drops the `ui` and `ui.app` lines and adds
 `Grant { via: ["bloodkit", "ui"], allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }`.
-`check.sh` builds a consumer from exactly this manifest.
+`check.sh` builds an app from this manifest and the kit's four steps, against a local repository.
 
-One package alone is its folder: `Dep { name: "rx", source: .Git { url: "...", tag: "v0.1.0", path: "rx" } }`.
-Add `caps: [.Fs, .Process]` to `flow`'s line and `caps: [.Fs]` to `snap`'s, and keep the `ui`
+One package alone is its folder: `Dep { name: "rx", source: .Git { url: "...", tag: "v0.1.0", path: "rx" } }`,
+in a `package.blood` that pins `toolchain` too. Add `caps: [.Fs, .Process]` to `flow`'s line and `caps: [.Fs]` to `snap`'s, and keep the `ui`
 line for `prim`, `probe` and `snap`.
 
 The kit is not a package. Copy [kit/](kit) into your app, give its files your namespace, and

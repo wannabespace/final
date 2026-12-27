@@ -48,4 +48,5 @@ if grep -rnI -e "$(id -un)" "$to"; then die "the account name $(id -un) is in th
 sh "$to/check.sh"
 # The lock a clone starts from: it names only Blood's own packages, at the pinned release.
 (cd "$to" && blood pkg lock >/dev/null)
+if grep -rqI 'github.com/OWNER/' "$to"; then printf '%s\n' "split: addresses still say github.com/OWNER: run rename.sh <Name> <github owner> before publishing"; fi
 printf '%s\n' "split: $to is ready. Look at it, then: cd $to && git init && git add -A && git commit"

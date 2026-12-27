@@ -8,8 +8,9 @@
 #   3. the packages lock, check, test and lint with no finding, standing alone;
 #   4. every blood block of every README compiles; one with a main and no window is run;
 #   5. the example app checks, its tests pass, and it writes its pages as static HTML;
-#   6. a consumer in another folder, whose manifest is the README's own, fetches the umbrella
-#      from a Git repository made of this tree and names every package;
+#   6. an app in another folder, made as the READMEs say (the root's manifest, the kit copied and
+#      its program as main.blood), fetches the umbrella from a Git repository made of this tree,
+#      names every package and builds;
 #   7. rename.sh gives a tree that passes this gate, and brings back the same bytes.
 #
 #   sh check.sh          everything
@@ -180,6 +181,13 @@ sed "s|source: \.Git { url: \"[^\"]*\", tag: \"[^\"]*\", path: \"all\" }|source:
 grep -q "file://$tree/repo" "$tree/app/package.blood" || die "the README's manifest has no .Git source for the umbrella to point at this tree"
 grep -q "toolchain: \"$toolchain\"" "$tree/app/package.blood" || die "the README's manifest does not pin Blood $toolchain"
 app=$(sed -n 's/^ *name: *"\([^"]*\)".*/\1/p' "$tree/app/package.blood" | head -1)
+# The kit README's steps: the kit in the app's namespace, motion after ui.app, its program.
+kit_into "$tree/app/kit" "$app"
+sed '/name: "ui\.app"/a\
+        Dep { name: "motion", source: .Blood }
+' "$tree/app/package.blood" > "$tree/app/with" && mv "$tree/app/with" "$tree/app/package.blood"
+awk '/^```blood$/ { on = 1; next } /^```$/ { on = 0 } on' "$kit/README.md" > "$tree/app/main.blood"
+grep -q "^namespace $app$" "$tree/app/main.blood" || die "the kit README's program is not in the namespace of the README's manifest"
 cat > "$tree/app/names_tests.blood" <<EOF
 namespace $app
 
@@ -203,7 +211,8 @@ EOF
     cd "$tree/app"
     blood pkg lock >/dev/null
     blood check
-    blood test
+    blood test names_tests.blood
+    blood build
 )
 
 # 7. The rename: another name gives a tree that passes this gate, no trace of the old name is
