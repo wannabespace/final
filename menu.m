@@ -3,6 +3,7 @@
 // dropped files), the clipboard's images and text, thumbnails, preferences, and banners.
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UserNotifications/UserNotifications.h>
 #import <objc/runtime.h>
 #include <crt_externs.h>
@@ -763,12 +764,53 @@ static NSURL *line_url(NSURL *app, NSString *path, int32_t line, int32_t col) {
     return url;
 }
 
+// Whether the file at `path` reads as text: UTF-8 with no zero byte in its first 8 KB (a character
+// cut at their end allowed for). An empty file is text.
+static BOOL reads_as_text(NSString *path) {
+    NSData *d = [[NSFileHandle fileHandleForReadingAtPath:path] readDataUpToLength:8192 error:nil];
+    if (!d) return NO;
+    if (d.length && memchr(d.bytes, 0, d.length)) return NO;
+    for (NSUInteger cut = 0; cut < 4 && cut <= d.length; cut++) {
+        if ([[NSString alloc] initWithBytes:d.bytes length:d.length - cut encoding:NSUTF8StringEncoding]) return YES;
+        if (d.length < 8192) return NO;
+    }
+    return NO;
+}
+
+// The editors a text file no app claims opens in: the ones `line_url` knows that are on this Mac,
+// those running first, then the apps macOS opens source code and plain text with.
+static NSArray<NSURL *> *text_apps(void) {
+    NSWorkspace *ws = NSWorkspace.sharedWorkspace;
+    NSMutableArray<NSURL *> *out = [NSMutableArray array];
+    NSUInteger running = 0;
+    for (NSString *b in @[@"com.microsoft.VSCode", @"com.todesktop.230313mzl4w4u92", @"dev.zed.Zed", @"com.exafunction.windsurf", @"com.sublimetext.4",
+                          @"com.vscodium", @"com.microsoft.VSCodeInsiders", @"com.sublimetext.3", @"com.macromates.TextMate", @"com.barebones.bbedit"]) {
+        NSURL *app = [ws URLForApplicationWithBundleIdentifier:b];
+        if (!app || [out containsObject:app]) continue;
+        if ([NSRunningApplication runningApplicationsWithBundleIdentifier:b].count) [out insertObject:app atIndex:running++]; else [out addObject:app];
+    }
+    for (UTType *t in @[UTTypeSourceCode, UTTypePlainText]) {
+        NSURL *app = [ws URLForApplicationToOpenContentType:t];
+        if (app && ![out containsObject:app]) [out addObject:app];
+    }
+    return out;
+}
+
+// The app `file` opens in: its default one, else, for a file that reads as text (a source file of a
+// language macOS does not know), an editor; nil where there is none.
+static NSURL *app_for(NSURL *file) {
+    return [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:file] ?: (reads_as_text(file.path) ? text_apps().firstObject : nil);
+}
+
+// Opens `path` in its app; a file no app opens shows in Finder, rather than macOS's question.
 static void open_file(NSString *path, int32_t line, int32_t col) {
     NSWorkspace *ws = NSWorkspace.sharedWorkspace;
     NSURL *file = [NSURL fileURLWithPath:path];
-    NSURL *app = [ws URLForApplicationToOpenURL:file];
-    NSURL *at = (line > 0 && app) ? line_url(app, path, line, col) : nil;
-    [ws openURL:at ?: file];
+    NSURL *app = app_for(file);
+    if (!app) { [ws activateFileViewerSelectingURLs:@[file]]; return; }
+    NSURL *at = line > 0 ? line_url(app, path, line, col) : nil;
+    if (at) [ws openURL:at];
+    else [ws openURLs:@[file] withApplicationAtURL:app configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
 }
 
 static void reveal_file(NSString *path) {
@@ -811,8 +853,9 @@ int32_t final_menu_path_show(const uint8_t *path, uint64_t len, int32_t line, in
             [menu addItem:reveal];
             if (!folder) {
                 NSURL *file = [NSURL fileURLWithPath:p];
-                NSURL *main = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:file];
+                NSURL *main = app_for(file);
                 if (@available(macOS 12.0, *)) apps = [NSWorkspace.sharedWorkspace URLsForApplicationsToOpenURL:file];
+                if (!apps.count && reads_as_text(p)) apps = text_apps();
                 if (apps.count) {
                     NSMenu *with = [[NSMenu alloc] initWithTitle:@"Open With"];
                     with.autoenablesItems = NO;
