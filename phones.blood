@@ -1,9 +1,9 @@
 namespace final
 
-// Phones (Phones…): a phone's own key let in on the machines the person picks, as one line of
-// each one's ~/.ssh/authorized_keys, and taken out again. The scripts run on every machine at
-// once over the window's own ssh (`fan_script`); nothing here keeps or types a password, and
-// ~/.ssh/config is never written.
+// A phone's way in to a machine, given from the machine's page (connect.blood): the phone scans a
+// code, the six digits agree, and its own key is one line of that machine's ~/.ssh/authorized_keys,
+// taken out again from the same page. The scripts run over the window's own ssh, or here for this
+// Mac (`fan_script`); nothing here keeps or types a password, and ~/.ssh/config is never written.
 
 /// The tag that ends every line Final writes for a phone, with the phone's id after it: a line
 /// is Final's only when it is the whole line it wrote.
@@ -14,10 +14,10 @@ pub const PHONE_TAG: str = "final-phone-"
 @derive(Eq, Show)
 pub struct Phone { id: str, name: str, line: str, when: i64 = 0, machines: Vec<str> = [] }
 
-/// Where the Phones sheet is: at rest (the phones), asking to remove one, pairing (choosing the machines, the code shown, the phone's knock to confirm), writing, or
-/// saying what each machine did.
+/// How the pairing on a machine's page goes: none, the code shown, the phone's knock to confirm,
+/// writing (a phone let in, or taken out), or saying why that did not go.
 @derive(Copy, Eq, Show)
-pub enum PhoneStage { Rest, Sure, Pair, Code, Offer, Busy, Said }
+pub enum PhoneStage { Rest, Code, Offer, Busy, Said }
 
 /// What a run on the machines does: reads their ssh config here (`ssh -G`), lets a key in, takes
 /// it out, or, on the machine that shows the code (the door), writes the pairing line, looks
@@ -25,10 +25,11 @@ pub enum PhoneStage { Rest, Sure, Pair, Code, Offer, Busy, Said }
 @derive(Copy, Eq, Show)
 pub enum PhoneJob { Facts, LetIn, Remove, Pair, Poll, Grant, Deny, Cancel }
 
-/// What ssh's config says of a machine (`ssh -G`, read here, connecting nowhere): where a
-/// phone would go, and whether it is behind a jump.
+/// Where a phone or another computer would go for a machine: what ssh's config says of it (`ssh -G`,
+/// read here, connecting nowhere) with the line for a jump it goes through; for this Mac its names
+/// (`also` its name on this network when `host` is its tailnet's), and whether Remote Login is off.
 @derive(Eq, Show)
-pub struct SshFacts { host: str = "", port: str = "22", user: str = "", jump: bool = false }
+pub struct SshFacts { host: str = "", port: str = "22", user: str = "", jump: str = "", also: str = "", closed: bool = false }
 
 /// A pairing in progress: its id and key (the seed held here only, never written), the door,
 /// the line written there, the door's user and host key, until when the code holds, and the
@@ -51,30 +52,27 @@ pub struct Pairing {
     given: Vec<(str, str, str)> = [],
 }
 
-/// What one machine said: whether it did it, how (`added`, `had`, `removed`, `none`), and
-/// otherwise the words of the tool that failed.
+/// What one machine said: whether it did it, and otherwise the words of the tool that failed.
 @derive(Eq, Show)
-pub struct PhoneSaid { place: str, ok: bool = false, how: str = "", words: str = "" }
+pub struct PhoneSaid { place: str, ok: bool = false, words: str = "" }
 
 pub struct Phones {
     list: Vec<Phone> = [],
     stage: PhoneStage = PhoneStage.Rest,
-    /// The machines checked for a pairing.
-    picked: Vec<str> = [],
-    /// The phone being let in or removed, and whether it is a removal.
+    /// The phone being let in or taken out.
     at: Phone = Phone { id: "", name: "", line: "" },
-    removing: bool = false,
+    /// What each machine of the last writing did.
     said: Vec<PhoneSaid> = [],
-    /// The machines to run on, waiting for the loop (`sync_phones`), what for, and when the run began.
+    /// The run asked for, waiting for the one going on to end (`sync_phones`): its machines, and what for.
     asks: Vec<str> = [],
-    job: PhoneJob = PhoneJob.LetIn,
+    want: PhoneJob = PhoneJob.Facts,
+    /// The run going on (or the last), and when it began.
+    job: PhoneJob = PhoneJob.Facts,
     began: i64 = 0,
-    /// Each machine's ssh config, read as the machines are first offered.
+    /// Where each machine is reached, read as its ways in are first shown.
     facts: Vec<(str, SshFacts)> = [],
     pair: Pairing = Pairing {},
     qr: Option<Qr> = .None,
-    /// Whether a run is going: nothing else starts until it ends.
-    running: bool = false,
 }
 
 /// How long a run waits for its machines (ns); one that has not answered by then is said not to.
@@ -128,10 +126,13 @@ pub const LET_IN_SCRIPT: str = "cd || exit 1\numask 077\nf=.ssh/authorized_keys\
 /// file beside it, so its owner and mode stay), which is read again.
 pub const REMOVE_SCRIPT: str = "cd || exit 1\numask 077\nf=.ssh/authorized_keys\nif [ ! -f \"$$f\" ] || ! grep -qxF -- \"$$L\" \"$$f\"; then printf 'final-key\\t%s\\tnone\\n' \"$$i\"; exit 0; fi\nt=$$(mktemp .ssh/.final-keys.XXXXXX) || exit 1\ngrep -vxF -- \"$$L\" \"$$f\" > \"$$t\"; [ $$? -le 1 ] || { rm -f \"$$t\"; exit 1; }\ncat \"$$t\" > \"$$f\" || { echo \"The rest of the file is kept in ~/$$t.\"; exit 1; }\nrm -f \"$$t\"\nif grep -qxF -- \"$$L\" \"$$f\"; then echo 'The line is still there.'; exit 1; fi\nprintf 'final-key\\t%s\\tremoved\\n' \"$$i\"\n"
 
+/// This Mac in the phones file, whose machines are addresses.
+priv const HERE: str = "this-mac"
+
 /// The phones file: a phone a line.
 pub fn phones_text(list: Vec<Phone>) -> str {
     let out = ""
-    for p in list { out.push("${records(p.id, [p.name.clone(), p.line.clone(), "${p.when}", std.text.join(p.machines, " ")])}\n") }
+    for p in list { out.push("${records(p.id, [p.name.clone(), p.line.clone(), "${p.when}", std.text.join(p.machines.map(|m| if m.is_empty() { HERE.clone() } else { m.clone() }), " ")])}\n") }
     out
 }
 
@@ -142,7 +143,7 @@ pub fn parse_phones(text: str) -> Vec<Phone> {
         if f.len() < 2 { continue }
         let parts = decode_all(f[1])
         if parts.len() < 4 { continue }
-        out.push(Phone { id: f[0].clone(), name: parts[0].clone(), line: parts[1].clone(), when: parts[2].parse_i64() ?? 0, machines: parts[3].split(" ").filter(|m| !m.is_empty()) })
+        out.push(Phone { id: f[0].clone(), name: parts[0].clone(), line: parts[1].clone(), when: parts[2].parse_i64() ?? 0, machines: parts[3].split(" ").filter(|m| !m.is_empty()).map(|m| if m == HERE { "" } else { m.clone() }) })
     }
     out
 }
@@ -150,26 +151,23 @@ pub fn parse_phones(text: str) -> Vec<Phone> {
 /// Where Final keeps the phones it let in.
 pub fn phones_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/phones" }
 
-/// What `ssh -G` printed of a machine.
-pub fn parse_ssh_g(out: str) -> SshFacts {
-    let r = SshFacts {}
-    for l in out.lines() {
-        let f = l.trim().split(" ")
-        if f.len() < 2 { continue }
-        let v = std.text.join(f.slice(1, f.len()), " ")
-        if f[0] == "hostname" { r.host = v } else if f[0] == "port" { r.port = v } else if f[0] == "user" { r.user = v }
-        else if (f[0] == "proxyjump" || f[0] == "proxycommand") && v != "none" { r.jump = true }
-    }
-    r
+/// Takes one of its facts, as `facts_script` prints them.
+pub fn SshFacts.take(mut r: SshFacts, k: str, v: str) {
+    if k == "hostname" { r.host = v.clone() } else if k == "port" { r.port = v.clone() } else if k == "user" { r.user = v.clone() }
+    else if k == "proxyjump" && v != "none" { r.jump = "ProxyJump $v" } else if k == "proxycommand" && v != "none" { r.jump = "ProxyCommand $v" }
+    else if k == "also" { r.also = v.clone() } else if k == "closed" { r.closed = true }
 }
 
-/// How a phone would reach machine `place`, in a few words, and whether it can at all: one
-/// reached through this Mac's own tools, or behind a jump, cannot be.
+/// Whether a phone can reach machine `place`, and what to know of it in a few words: what it takes,
+/// or why it cannot (this Mac's own tools or a jump lead there, or nothing answers).
 pub fn phone_reach(place: str, g: SshFacts) -> (str, bool) {
-    let r = remote_of(place) ?? return ("", false)
-    let p = provider_of(r)
-    if p == Provider.Boat || p == Provider.OrbStack { return ("${p.name()}: only from this Mac", false) }
-    if g.jump { return ("Behind a jump host: not from a phone yet", false) }
+    if g.closed { return ("Remote Login is off on this Mac. Turn it on for your user in System Settings ▸ General ▸ Sharing.", false) }
+    if remote_of(place) is .Some(r) {
+        let p = provider_of(r)
+        if p == Provider.OrbStack { return ("${r.name()} runs inside this Mac's OrbStack, so only this Mac reaches it. A phone can reach this Mac.", false) }
+        if p == Provider.Boat { return ("Only a computer signed in to Boat reaches this sandbox, so a phone cannot.", false) }
+    }
+    if !g.jump.is_empty() { return ("${machine_name(place)} is behind a jump host, which a phone cannot go through. A computer can.", false) }
     let name = phone_host(place, g)
     if name.ends_with(TAILNET) || name.starts_with("100.") { return ("With Tailscale on the phone", true) }
     if name.ends_with(".local") || name.starts_with("192.168.") || name.starts_with("10.") || name.starts_with("172.") { return ("On this network only", true) }
@@ -181,44 +179,14 @@ priv fn phone_host(place: str, g: SshFacts) -> str { if !g.host.is_empty() { g.h
 
 pub fn App.reach_of(a: App, place: str) -> SshFacts { if a.phones.facts.find(|f| f.0 == place) is .Some(f) { f.1.clone() } else { SshFacts {} } }
 
-/// The machines the sheet offers: those added.
-pub fn App.phone_places(a: App) -> Vec<str> { a.hosts.filter(|h| remote_of(h) is .Some(_)) }
-
-/// Opens or closes the sheet, at rest unless a run is going; a pairing left open is taken back.
-pub fn App.toggle_phones(mut a: App) {
-    a.set_panel(Panel.Phones, !a.phones_open())
-    a.menu_ix = 0
-    if !a.phones_open() { a.pair_cancel() }
-    if a.phones_open() && a.phones.stage != PhoneStage.Busy { a.phones.stage = PhoneStage.Rest }
-}
-
-/// Starts a run of `job` on `places`.
+/// Asks for a run of `job` on `places`, which starts once the one going on ends.
 priv fn App.phone_run(mut a: App, job: PhoneJob, places: Vec<str>) {
-    a.phones.job = job
+    a.phones.want = job
     a.phones.asks = places.clone()
-    a.phones.said = [PhoneSaid { place: m.clone() } for m in places]
-    if job != PhoneJob.Facts && job != PhoneJob.Poll { a.phones.stage = PhoneStage.Busy }
 }
 
-/// The machines offered, with their ssh config read once (a run here, no connection).
-priv fn App.phone_offer(mut a: App, stage: PhoneStage) {
-    a.phones.stage = stage
-    a.phones.picked = []
-    a.menu_ix = 0
-    let unread = a.phone_places().filter(|m| !a.phones.facts.any(|f| f.0 == m))
-    if !unread.is_empty() { a.phone_run(PhoneJob.Facts, unread) }
-}
-
-/// Pairing a phone: the machines to give it, nothing written yet.
-pub fn App.phone_pair(mut a: App) {
-    a.phones.pair = Pairing {}
-    a.phone_offer(PhoneStage.Pair)
-}
-
-pub fn App.phone_pick(mut a: App, place: str) {
-    if !phone_reach(place, a.reach_of(place)).1 { return }
-    if a.phones.picked.contains(place) { a.phones.picked.retain(|p| p != place) } else { a.phones.picked.push(place.clone()) }
-}
+/// Whether the page that pairs a phone with `place` is the one shown.
+priv fn App.pairs(a: App, place: str) -> bool { a.machines_open() && a.hub.page == MachinePage.Phone && a.hub.at == place }
 
 /// The phone a key line names: one already known again, by its key.
 pub fn phone_of(list: Vec<Phone>, line: str) -> Option<Phone> {
@@ -226,56 +194,47 @@ pub fn phone_of(list: Vec<Phone>, line: str) -> Option<Phone> {
     let id = phone_id(blob)
     if list.find(|p| p.id == id) is .Some(p) { return .Some(p.clone()) }
     let name = phone_name(comment)
-    .Some(Phone { id, name: if name.is_empty() { "iPhone" } else { name }, line: phone_line(blob) })
+    .Some(Phone { id, name: if name.is_empty() { "Phone" } else { name }, line: phone_line(blob) })
 }
 
-/// Asks to remove phone `id` from every machine it is let in on.
+/// Asks to take phone `id`'s way in to the machine shown.
 pub fn App.phone_remove(mut a: App, id: str) {
     let p = a.phones.list.find(|p| p.id == id) ?? return
     a.phones.at = p.clone()
-    a.phones.stage = PhoneStage.Sure
+    a.hub.page = MachinePage.Remove
 }
 
-/// Removes it, as the confirmation said.
-pub fn App.phone_sure(mut a: App) {
-    if a.phones.running { return }
-    a.phones.removing = true
-    a.phone_run(PhoneJob.Remove, a.phones.at.machines.clone())
+/// Takes it, as the confirmation said: from the machine shown, or (`all`) from every one it is let in on.
+pub fn App.phone_sure(mut a: App, all: bool) {
+    // Tried again, it goes only where it did not.
+    let places: Vec<str> = if a.phones.stage == PhoneStage.Said { [s.place.clone() for s in a.phones.said if !s.ok] } else if all { a.phones.at.machines.clone() } else { [a.hub.at.clone()] }
+    a.phones.stage = PhoneStage.Busy
+    a.phone_run(PhoneJob.Remove, places)
 }
 
 /// How long a code holds (ns): the pairing line's own expiry is the door's ten minutes.
 pub const PAIR_LIMIT: i64 = 600000000000
 
-/// Shows the code: the pairing line goes on the door, the first machine checked.
-pub fn App.phone_code(mut a: App) {
-    if a.phones.running || a.phones.picked.is_empty() || a.phones.pair.blob.is_empty() { return }
-    a.phones.pair.door = a.phones.picked[0].clone()
-    a.phones.removing = false
-    a.phone_run(PhoneJob.Pair, [a.phones.picked[0].clone()])
-}
-
-/// The phone that knocked is let in on the machines checked; the door then answers it.
+/// The phone that knocked is let in on the machine; the machine then answers it.
 pub fn App.pair_grant(mut a: App) {
-    if a.phones.running { return }
     let p = phone_of(a.phones.list, a.phones.pair.offer) ?? return
     a.phones.at = Phone { name: a.phones.pair.name.clone(), when: a.now, ..p }
-    a.phones.removing = false
-    a.phone_run(PhoneJob.LetIn, a.phones.picked.clone())
+    a.phones.stage = PhoneStage.Busy
+    a.phone_run(PhoneJob.LetIn, [a.phones.pair.door.clone()])
 }
 
-/// Not Mine: the door turns the knock away and the pairing line goes.
-pub fn App.pair_deny(mut a: App) { if !a.phones.running && !a.phones.pair.line.is_empty() { a.phone_run(PhoneJob.Deny, [a.phones.pair.door.clone()]) } }
-
-/// A pairing let go before it was answered: its line goes from the door.
-pub fn App.pair_cancel(mut a: App) {
-    // Only its machines being picked: nothing was written anywhere.
-    if a.phones.stage == PhoneStage.Pair { a.phones.stage = PhoneStage.Rest; return }
-    if a.phones.stage != PhoneStage.Code && a.phones.stage != PhoneStage.Offer { return }
-    let door = a.phones.pair.door.clone()
-    a.phones.qr = .None
-    if a.phones.pair.line.is_empty() { a.phones.stage = PhoneStage.Rest; return }
-    a.phone_run(PhoneJob.Cancel, [door])
+/// Not Mine: the machine turns the knock away and the pairing line goes.
+pub fn App.pair_deny(mut a: App) {
     a.phones.stage = PhoneStage.Rest
+    a.hub.page = MachinePage.Machine
+    a.phone_run(PhoneJob.Deny, [a.phones.pair.door.clone()])
+}
+
+/// The code shown, or its other address: this Mac's on this network instead of its tailnet's, or back.
+pub fn App.phone_code(mut a: App, other: bool) {
+    let k = a.phones.facts.find_index(|f| f.0 == a.phones.pair.door) ?? return
+    if other { std.mem.swap(mut a.phones.facts[k].1.host, mut a.phones.facts[k].1.also) }
+    a.phones.qr = qr_encode(std.bytes.of_str(pair_link(a.phones.pair, a.phones.facts[k].1)), QrLevel.M)
 }
 
 /// The six digits both sides show for a knock: of SHA-256 over the phone's key and the
@@ -301,9 +260,6 @@ pub fn ed25519_blob(public: [u8]) -> str {
 /// What the pairing key may do on the door, the line's forced command: take one line of at most
 /// 600 bytes as the knock (once: a second is refused), then wait for the Mac's answer and print it.
 pub fn pair_command(id: str) -> str { "exec /bin/sh -c 'case $$SSH_ORIGINAL_COMMAND in final-knock) ;; *) exit 2 ;; esac; cd || exit 1; umask 077; set -C; d=.final/pairing/$id; { head -n 1 | head -c 600; } > $$d.offer 2>/dev/null || { echo final-used; exit 5; }; n=0; while [ $$n -lt 600 ]; do if [ -f $$d.grant ]; then cat $$d.grant; rm -f $$d.*; exit 0; fi; if [ -f $$d.deny ]; then echo final-denied; rm -f $$d.*; exit 3; fi; n=$$((n+1)); sleep 1; done; echo final-expired; rm -f $$d.*; exit 4'" }
-
-/// The pairing line as the sheet shows it before writing: the door puts its own clock's time in.
-pub fn pair_line_shown(id: str, blob: str) -> str { "restrict,expiry-time=\"<ten minutes from now>\",command=\"${pair_command(id)}\" ssh-ed25519 $blob final-pair-$id" }
 
 /// On the door: clears pairings older than a quarter hour and pairing lines of Final's whose time
 /// has passed (whole lines, by their tag), appends the pairing line (made and
@@ -342,7 +298,8 @@ pub fn grant_text(mac: str, given: Vec<(str, SshFacts, str, str)>) -> str {
         let (place, r, user, key) = g
         let host = phone_host(place, r)
         let kind = if host.ends_with(TAILNET) || host.starts_with("100.") { "tailscale" } else { "ssh" }
-        out.push("${machine_name(place)}\t$user\t$host\t${r.port}\t$kind\t${phone_reach(place, r).0}\t$key\n")
+        if place.is_empty() { out.push(mac) } else { out.push(machine_name(place)) }
+        out.push("\t$user\t$host\t${r.port}\t$kind\t${phone_reach(place, r).0}\t$key\n")
     }
     out
 }
@@ -369,12 +326,11 @@ pub fn App.take_phone(mut a: App, line: str, places: Vec<str>) -> bool {
     let f = line.split("\t")
     if f.len() < 3 { return false }
     let i = f[1].parse_u64() ?? return false
-    if i >= places.len() || i >= a.phones.said.len() { return false }
+    if i >= places.len() { return false }
+    // Only a writing's answer is kept to show: a door that is asked, answered or cleared says nothing of it.
+    let writes = a.phones.job is PhoneJob.Pair | PhoneJob.LetIn | PhoneJob.Remove && i < a.phones.said.len()
     if f[0] == "final-key" {
-        // A door's run takes its pairing line out: that is not what the phone was let in as.
-        if a.phones.job == PhoneJob.Grant || a.phones.job == PhoneJob.Deny || a.phones.job == PhoneJob.Cancel { return true }
-        a.phones.said[i].ok = true
-        a.phones.said[i].how = f[2].trim()
+        if writes { a.phones.said[i].ok = true }
         return true
     }
     if f[0] == "final-whom" {
@@ -382,14 +338,11 @@ pub fn App.take_phone(mut a: App, line: str, places: Vec<str>) -> bool {
         a.phones.pair.given.push((places[i].clone(), f[2].trim(), if f.len() > 3 { f[3].trim() } else { "" }))
         return true
     }
-    if f[0] == "final-granted" {
-        a.phones.said[i].ok = true
-        return true
-    }
+    if f[0] == "final-granted" { return true }
     if f[0] == "final-pair" && f.len() > 3 {
         let v = std.text.join(f.slice(3, f.len()), "\t")
         if f[2] == "line" { a.phones.pair.line = v } else if f[2] == "user" { a.phones.pair.user = v.trim() } else if f[2] == "host" { a.phones.pair.host_key = v.trim() }
-        a.phones.said[i].ok = !a.phones.pair.line.is_empty() && !a.phones.pair.host_key.is_empty()
+        if writes { a.phones.said[i].ok = !a.phones.pair.line.is_empty() && !a.phones.pair.host_key.is_empty() }
         return true
     }
     if f[0] == "final-offer" && f.len() > 3 {
@@ -398,14 +351,14 @@ pub fn App.take_phone(mut a: App, line: str, places: Vec<str>) -> bool {
         return true
     }
     if f[0] == "final-g" && f.len() > 3 {
-        let r = a.reach_of(places[i])
-        let g = parse_ssh_g("${f[2]} ${f[3]}")
-        let next = SshFacts { host: if g.host.is_empty() { r.host } else { g.host }, port: if f[2] == "port" { g.port } else { r.port }, user: if g.user.is_empty() { r.user } else { g.user }, jump: r.jump || g.jump }
+        let next = a.reach_of(places[i])
+        next.take(f[2], f[3].trim())
         a.phones.facts.retain(|x| x.0 != places[i])
         a.phones.facts.push((places[i].clone(), next))
         return true
     }
     if f[0] == "final-noise" {
+        if !writes { return true }
         let w = f[2].trim()
         a.phones.said[i].words = if a.phones.said[i].words.is_empty() { w } else { "${a.phones.said[i].words}\n$w" }
         return true
@@ -414,142 +367,151 @@ pub fn App.take_phone(mut a: App, line: str, places: Vec<str>) -> bool {
 }
 
 /// A run ended: what it did, by what it was.
-pub fn App.phones_done(mut a: App) {
-    if a.phones.job == PhoneJob.Poll && !a.phones.pair.offer.is_empty() && a.phones.stage == PhoneStage.Code {
-        if phone_key(a.phones.pair.offer) is .Some(_) { a.phones.stage = PhoneStage.Offer } else { a.phones.pair.offer = "" }
+pub fn App.phones_done(mut a: App, places: Vec<str>) {
+    let door = a.phones.pair.door.clone()
+    match a.phones.job {
+        // A machine that said nothing of itself goes by its address, and is not asked again.
+        PhoneJob.Facts => { for m in places { if !a.phones.facts.any(|f| f.0 == m) { a.phones.facts.push((m.clone(), SshFacts {})) } } }
+        PhoneJob.Poll => if !a.phones.pair.offer.is_empty() && a.phones.stage == PhoneStage.Code {
+            if phone_key(a.phones.pair.offer) is .Some(_) { a.phones.stage = PhoneStage.Offer } else { a.phones.pair.offer = "" }
+        }
+        PhoneJob.Cancel | PhoneJob.Deny | PhoneJob.Grant => a.phones.pair = Pairing {},
+        PhoneJob.Pair | PhoneJob.LetIn | PhoneJob.Remove => {
+            for k in 0..a.phones.said.len() {
+                if !a.phones.said[k].ok && a.phones.said[k].words.is_empty() { a.phones.said[k].words = "${machine_name(a.phones.said[k].place)} did not answer in time, so what is there is not known: doing it again is safe." }
+            }
+            let ok = a.phones.said.all(|s| s.ok)
+            if a.phones.job == PhoneJob.Pair {
+                // Left before its line was there: `phone_next` takes it out again.
+                if !ok { a.phones.pair = Pairing {} }
+                if !a.pairs(door) { return }
+                a.phones.stage = if ok { PhoneStage.Code } else { PhoneStage.Said }
+                a.phones.pair.until = a.now + PAIR_LIMIT
+                a.phone_code(false)
+                return
+            }
+            a.phones.stage = if ok { PhoneStage.Rest } else { PhoneStage.Said }
+            a.phone_kept()
+            // Back on the machine's page, which says who has a way in; the machine is gone from the
+            // list when that was all it was there for.
+            if ok && a.machines_open() && a.hub.page is MachinePage.Phone | MachinePage.Remove {
+                a.hub.page = MachinePage.Machine
+                a.menu_ix = 1
+                if !a.hub_machines().contains(a.hub.at) { a.hub = Hub {} }
+            }
+        }
     }
-    if a.phones.job == PhoneJob.Facts || a.phones.job == PhoneJob.Poll || a.phones.job == PhoneJob.Cancel { return }
-    for k in 0..a.phones.said.len() {
-        if !a.phones.said[k].ok && a.phones.said[k].words.is_empty() { a.phones.said[k].words = "${machine_name(a.phones.said[k].place)} did not answer in time, so what is there is not known: doing it again is safe." }
-    }
-    if a.phones.job == PhoneJob.Pair {
-        if a.phones.said.len() == 1 && a.phones.said[0].ok {
-            a.phones.pair.until = a.now + PAIR_LIMIT
-            a.phones.qr = qr_encode(std.bytes.of_str(pair_link(a.phones.pair, a.reach_of(a.phones.pair.door))), QrLevel.M)
-            a.phones.stage = PhoneStage.Code
-        } else { a.phones.stage = PhoneStage.Said }
-        return
-    }
-    if a.phones.job == PhoneJob.Grant || a.phones.job == PhoneJob.Deny {
-        // What the person sees is what each machine did when the phone was let in.
-        a.phones.pair = Pairing {}
-        a.phones.stage = if a.phones.job == PhoneJob.Deny { PhoneStage.Rest } else { PhoneStage.Said }
-        return
-    }
+}
+
+/// The phones' list after a writing, by what each machine said, and the answer a pairing's phone waits for.
+priv fn App.phone_kept(mut a: App) {
     let p = a.phones.at.clone()
     let done = a.phones.said.filter(|s| s.ok).map(|s| s.place.clone())
-    let machines = if a.phones.removing { p.machines.filter(|m| !done.contains(m)) } else {
-        let all = p.machines.clone()
-        for m in done { if !all.contains(m) { all.push(m.clone()) } }
-        all
-    }
+    let machines = p.machines.filter(|m| !done.contains(m))
+    if a.phones.job == PhoneJob.LetIn { machines.append_cloned(done) }
+    a.phones.at.machines = machines.clone()
     let next: Vec<Phone> = []
     if !machines.is_empty() { next.push(Phone { machines, ..p.clone() }) }
     for q in a.phones.list { if q.id != p.id { next.push(q.clone()) } }
     a.phones.list = next
-    a.phones.stage = PhoneStage.Said
-    // A pairing's phone is let in: the door answers it with the machines that took it.
-    if !a.phones.pair.line.is_empty() && !a.phones.removing {
-        let given = a.phones.pair.given.filter(|g| done.contains(g.0)).map(|g| (g.0.clone(), a.reach_of(g.0), g.1.clone(), g.2.clone()))
-        let grant = grant_text(a.phones.pair.mac, given)
-        a.phones.pair.offer = grant
-        let said = a.phones.said.clone()
-        a.phone_run(PhoneJob.Grant, [a.phones.pair.door.clone()])
-        a.phones.said = said
-    }
-}
-
-/// What one machine did, in short.
-pub fn phone_said_note(s: PhoneSaid, removing: bool) -> str {
-    if !s.ok { return if removing { "Not removed: still let in there" } else { "Not let in" } }
-    if s.how == "had" { return "Already let in" }
-    if s.how == "none" { return "Its line was not there" }
-    if removing { "Removed" } else { "Let in" }
+    if a.phones.job != PhoneJob.LetIn { return }
+    let given = a.phones.pair.given.filter(|g| done.contains(g.0)).map(|g| (g.0.clone(), a.reach_of(g.0), g.1.clone(), g.2.clone()))
+    a.phones.pair.offer = grant_text(a.phones.pair.mac, given)
+    a.phone_run(PhoneJob.Grant, [a.phones.pair.door.clone()])
 }
 
 /// What to do by hand where a removal did not go: the line to delete there.
 pub fn phone_by_hand(p: Phone) -> str { "Delete the line ending in $PHONE_TAG${p.id} from ~/.ssh/authorized_keys there." }
 
-/// The script a run sends each of its machines.
-priv fn App.phone_each(a: App, places: Vec<str>) -> Vec<str> {
+/// The script the run going on sends machine `i` of it.
+priv fn App.phone_each(a: App, i: u64) -> str {
     let p = a.phones.pair
     match a.phones.job {
-        PhoneJob.Facts => [""  for _ in places],
-        PhoneJob.LetIn => [phone_script(i, a.phones.at.line, LET_IN_SCRIPT) for i in 0..places.len()],
-        PhoneJob.Remove => [phone_script(i, a.phones.at.line, REMOVE_SCRIPT) for i in 0..places.len()],
-        PhoneJob.Pair => [pair_script(p, "", PAIR_SCRIPT)],
-        PhoneJob.Poll => [pair_script(p, "", POLL_SCRIPT)],
-        PhoneJob.Grant => [pair_script(p, p.offer, GRANT_SCRIPT)],
-        PhoneJob.Deny => [pair_script(p, "", DENY_SCRIPT)],
-        PhoneJob.Cancel => [pair_script(p, "", CANCEL_SCRIPT)],
+        PhoneJob.Facts => "",
+        PhoneJob.LetIn => phone_script(i, a.phones.at.line, LET_IN_SCRIPT),
+        PhoneJob.Remove => phone_script(i, a.phones.at.line, REMOVE_SCRIPT),
+        PhoneJob.Pair => pair_script(p, "", PAIR_SCRIPT),
+        PhoneJob.Poll => pair_script(p, "", POLL_SCRIPT),
+        PhoneJob.Grant => pair_script(p, p.offer, GRANT_SCRIPT),
+        PhoneJob.Deny => pair_script(p, "", DENY_SCRIPT),
+        PhoneJob.Cancel => pair_script(p, "", CANCEL_SCRIPT),
     }
 }
 
-/// `ssh -G` for each machine, here: what its config says, connecting nowhere.
-pub fn facts_script(places: Vec<str>) -> str {
-    let out = ""
-    for i in 0..places.len() {
-        let r = remote_of(places[i]) ?? continue
-        out.push("ssh -G -- ${quoted(r.dest())} </dev/null 2>/dev/null | while read -r k v; do case $$k in hostname|port|user|proxyjump|proxycommand) printf 'final-g\\t$i\\t%s\\t%s\\n' \"$$k\" \"$$v\" ;; esac; done\n")
+/// Where machine `place` is reached, read here: `ssh -G`, which connects nowhere, or for this Mac
+/// its user, its name on this network and its tailnet's (first, when Tailscale runs), and whether
+/// anything answers where Remote Login would.
+pub fn facts_script(place: str) -> str {
+    let .Some(r) = remote_of(place) else {
+        return "p() { printf 'final-g\\t0\\t%s\\t%s\\n' \"$$1\" \"$$2\"; }\np user \"$$(id -un)\"\nn=$$(scutil --get LocalHostName 2>/dev/null || hostname -s)\ns=$$(tailscale status --json --peers=false 2>/dev/null)\nt=\ncase $$s in *'\"BackendState\": \"Running\"'*) t=$$(printf '%s\\n' \"$$s\" | sed -n 's/^ *\"DNSName\": \"\\(.*\\)\\.\",*$$/\\1/p' | head -n 1) ;; esac\nif [ -n \"$$t\" ]; then p hostname \"$$t\"; p also \"$$n.local\"; else p hostname \"$$n.local\"; fi\nnc -z -w 2 127.0.0.1 22 >/dev/null 2>&1 || p closed 1\n"
     }
-    out
+    // Boat has its own way in, which no ssh config names.
+    if provider_of(r) == Provider.Boat { return "" }
+    "ssh -G -- ${quoted(r.dest())} </dev/null 2>/dev/null | while read -r k v; do case $$k in hostname|port|user|proxyjump|proxycommand) printf 'final-g\\t0\\t%s\\t%s\\n' \"$$k\" \"$$v\" ;; esac; done\n"
 }
 
-/// Runs what the sheet asked on each machine, every one at once, and reads what they said; while
-/// a code is shown, looks for the phone's knock every two seconds, and lets the code go at its end.
+/// What the machines' panel wants next while nothing runs: a pairing left or expired has its line
+/// taken out again, wherever the window is by then; the page shown reads where its machine is
+/// reached, then has a code made and looks for a knock every two seconds. Whether anything moved.
+pub fn App.phone_next(mut a: App) -> bool needs { std.sys.Random } {
+    let door = a.phones.pair.door.clone()
+    let up = a.phones.stage is PhoneStage.Code | PhoneStage.Offer
+    if up && a.now > a.phones.pair.until {
+        a.phones.said = [PhoneSaid { place: door.clone(), words: "The code expired: nothing was let in." }]
+        a.phones.stage = PhoneStage.Said
+        return true
+    }
+    if !a.phones.pair.line.is_empty() && !(up && a.pairs(door)) {
+        a.phone_run(PhoneJob.Cancel, [door])
+        return true
+    }
+    let at = a.hub.at.clone()
+    if !a.machines_open() || !(a.hub.page is MachinePage.Phone | MachinePage.Computer) { return false }
+    if !a.phones.facts.any(|f| f.0 == at) {
+        a.phone_run(PhoneJob.Facts, [at])
+        return true
+    }
+    if a.hub.page != MachinePage.Phone { return false }
+    if up {
+        if a.phones.stage == PhoneStage.Offer || a.now - a.phones.pair.polled <= 2000000000 { return false }
+        a.phones.pair.polled = a.now
+        a.phone_run(PhoneJob.Poll, [door])
+        return false
+    }
+    if a.phones.stage != PhoneStage.Rest || !phone_reach(at, a.reach_of(at)).1 { return false }
+    // The pairing key; its seed stays in memory.
+    let seed = try { std.crypto.ed25519_keygen()? } catch { std.os.Errno { .. } => { a.phones.stage = PhoneStage.Said; a.phones.said = [PhoneSaid { place: "", words: "This Mac gave no random bytes for a key." }]; return true } }
+    let public = std.crypto.ed25519_public(seed)
+    // The id is of the public key: nothing drawn from the seed is written anywhere or shown in clear.
+    a.phones.pair = Pairing { id: std.enc.hex_str(std.crypto.sha256(public))[0..16].clone(), seed: [b for b in seed], blob: ed25519_blob(public), door: at.clone() }
+    a.phone_run(PhoneJob.Pair, [at])
+    true
+}
+
+/// Runs what was asked on each of its machines, every one at once, and reads what they said.
 pub fn sync_phones(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut out: std.bytes.Bytes, mut at: Vec<str>) -> bool needs { std.sys.Host } {
-    let home = std.sys.Env.var("HOME") ?? ""
-    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
-    let moved = false
-    if kid.is_empty() && a.phones.asks.is_empty() && a.phones_open() {
-        if (a.phones.stage == PhoneStage.Code || a.phones.stage == PhoneStage.Offer) && a.now > a.phones.pair.until && a.phones.pair.until > 0 {
-            a.pair_cancel()
-            a.phones.said = [PhoneSaid { place: a.phones.pair.door.clone(), words: "The code expired: nothing was let in." }]
-            a.phones.stage = PhoneStage.Said
-            moved = true
-        } else if a.phones.stage == PhoneStage.Code && a.now - a.phones.pair.polled > 2000000000 {
-            a.phones.pair.polled = a.now
-            a.phones.job = PhoneJob.Poll
-            a.phones.asks = [a.phones.pair.door.clone()]
-            a.phones.said = [PhoneSaid { place: a.phones.pair.door.clone() }]
-        }
-    }
-    if a.phones.stage == PhoneStage.Pair && a.phones.pair.blob.is_empty() {
-        // The pairing key, made as the sheet asks which machines; its seed stays in memory.
-        let seed = try { std.crypto.ed25519_keygen()? } catch { std.os.Errno { .. } => { a.phones.stage = PhoneStage.Said; a.phones.said = [PhoneSaid { place: "", words: "This Mac gave no random bytes for a key." }]; return true } }
-        a.phones.pair.seed = [b for b in seed]
-        let public = std.crypto.ed25519_public(seed)
-        a.phones.pair.blob = ed25519_blob(public)
-        // Of the public key: nothing drawn from the seed is written anywhere or shown in clear.
-        a.phones.pair.id = std.enc.hex_str(std.crypto.sha256(public))[0..16].clone()
-        moved = true
-    }
+    let moved = kid.is_empty() && a.phones.asks.is_empty() && a.phone_next()
     if kid.is_empty() && !a.phones.asks.is_empty() {
-        let places = std.mem.take(mut a.phones.asks)
-        let local = if a.phones.job == PhoneJob.Facts { facts_script(places) } else if a.phones.job == PhoneJob.Pair { "printf 'final-mac\\t0\\t%s\\n' \"$$(scutil --get ComputerName 2>/dev/null || hostname -s)\"\n" } else { "" }
-        let script = if a.phones.job == PhoneJob.Facts { local } else { "${fan_script(home, path, places, a.phone_each(places), [], fake_text(home))}$local" }
+        let home = std.sys.Env.var("HOME") ?? ""
+        let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+        at = std.mem.take(mut a.phones.asks)
+        a.phones.job = a.phones.want
+        if a.phones.job is PhoneJob.Pair | PhoneJob.LetIn | PhoneJob.Remove { a.phones.said = [PhoneSaid { place: m.clone() } for m in at] }
+        let mac = if a.phones.job == PhoneJob.Pair { "printf 'final-mac\\t0\\t%s\\n' \"$$(scutil --get ComputerName 2>/dev/null || hostname -s)\"\n" } else { "" }
+        let script = if a.phones.job == PhoneJob.Facts { "PATH=${quoted(tools_path(home, path))}\n${facts_script(at[0])}" } else { "${fan_script(home, path, at, [a.phone_each(i) for i in 0..at.len()], [], fake_text(home))}$mac" }
         a.phones.began = a.now
-        if start_sh(mut kid, mut out, script, []) {
-            at = places
-            a.phones.running = true
-        } else { a.phones_done() }
+        if !start_sh(mut kid, mut out, script, []) { a.phones_done(at) }
         moved = true
     }
-    if !kid.is_empty() {
-        let done = (try { poll(mut kid[0], mut out)? == .Some(0) } catch { std.sys.IoError { .. } => true }) || a.now - a.phones.began > PHONE_LIMIT
-        for line in take_lines(mut out) {
-            if line.starts_with("final-mac\t") { a.phones.pair.mac = line[12..line.len()].trim(); continue }
-            if a.take_phone(line, at) { moved = true }
-        }
-        if done {
-            (kid.remove(0) ?? return true).abort()
-            a.phones.running = false
-            let job = a.phones.job
-            a.phones_done()
-            if job == PhoneJob.LetIn || job == PhoneJob.Remove { write_quiet(phones_file(), phones_text(a.phones.list)) }
-            at = []
-            moved = true
-        }
+    if kid.is_empty() { return moved }
+    let done = (try { poll(mut kid[0], mut out)? == .Some(0) } catch { std.sys.IoError { .. } => true }) || a.now - a.phones.began > PHONE_LIMIT
+    for line in take_lines(mut out) {
+        if line.starts_with("final-mac\t") { a.phones.pair.mac = line[12..line.len()].trim(); continue }
+        if a.take_phone(line, at) { moved = true }
     }
-    moved
+    if !done { return moved }
+    (kid.remove(0) ?? return true).abort()
+    a.phones_done(at)
+    if a.phones.job is PhoneJob.LetIn | PhoneJob.Remove { write_quiet(phones_file(), phones_text(a.phones.list)) }
+    true
 }

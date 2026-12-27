@@ -162,7 +162,7 @@ struct Welcome: View {
         VStack(spacing: 14) {
             Sunrise().frame(width: 240, height: 84)
             Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
-            Text("Your agents work on your own machines, so connect one that runs Final. Scan the code Final on your Mac shows in File ▸ Phones… to pair, or add a machine here.")
+            Text("Your agents work on your own machines, so connect one that runs Final. On your Mac, choose File ▸ Machines…, then a machine and From a Phone…, and scan the code it shows; or add a machine here.")
                 .font(Face.line).foregroundStyle(Ink.muted).multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
             Button("Add a Machine", action: add).buttonStyle(.final(.primary))

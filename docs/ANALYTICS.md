@@ -55,6 +55,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev`, `page_prev`, `page_next`, `play`, `sort` |
 | `fork_kind` | `session`, `transcript` |
 | `fork_at` | `end`, `reply`, `message` |
+| `page` | `list`, `machine`, `phone`, `computer`, `remove` |
 | `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open`, `reload`, `network`, `browser`, `leave`, `play`, `seek` |
 | `file_kind` | `image`, `pdf`, `video`, `audio`, `web`, `table`, `text`, `model`, `doc`, `folder`, `other` |
 | `shown_as` | `picture`, `still`, `card`, `chip`, `row`, `table`, `text`, `missing` |
@@ -97,13 +98,9 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 
 | event | when | properties |
 |---|---|---|
-| `phones_toggle` | The Phones sheet (File › Phones…) opens or closes. | open: bool |
-| `phone_machine_pick` | A machine is checked for a phone. | place: enum |
-| `phone_remove_ask` | Removing a phone is asked. | — |
-| `phone_remove` | The removal is confirmed. | — |
-| `phone_back` | Back in the Phones sheet. | — |
-| `phone_pair` | Pairing is begun. | — |
-| `phone_code_show` | The pairing code is shown. | — |
+| `phone_remove_ask` | Removing a phone's way in is asked. | — |
+| `phone_remove` | The removal is confirmed; count is of machines. | count: int |
+| `phone_address` | The pairing code is shown for this Mac's other address. | — |
 | `phone_grant` | A phone asking to pair is added. | — |
 | `phone_deny` | A phone asking to pair is refused (Not Mine). | — |
 
@@ -284,6 +281,8 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `machines_close` | The machine list is closed. | — |
 | `machine_forget` | A machine is forgotten. | place: enum |
 | `machine_stay` | A machine is set to stay connected or not. | place: enum, on: bool |
+| `machines_toggle` | The Machines panel (File › Machines…) opens or closes. | open: bool |
+| `machine_page` | A page of the Machines panel opens: the list, a machine's, a phone's or another computer's way in, taking a way in back. | place: enum, page: enum |
 | `machine_rejoin` | Try Again on a lost machine. | — |
 | `terminal_open` | Terminal is opened for a machine (a sign-in, also an agent's from the model list, or a key). | place: enum, login: bool |
 | `machine_add` | A machine is added. | place: enum, machines: u64 |

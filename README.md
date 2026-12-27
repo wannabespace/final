@@ -56,7 +56,7 @@ diffs; a question with choices is answered with its number and Enter; Ctrl+O sho
 
 Enter sends, Shift-Enter breaks the line, Escape stops the turn. ⌘N new chat, ⌘B sidebar,
 ⌘[ and ⌘] previous and next chat, ⌘J the next chat that ended unseen, in any folder, ⌘K search the chats, ⌘D the changes in the folder, ⌘O open a
-folder, ⇧⌘O another machine, ⇧⌘C quote the selection, @ a file of the folder, Up and Down in an
+folder, ⇧⌘O your machines, ⇧⌘C quote the selection, @ a file of the folder, Up and Down in an
 empty draft the messages sent before.
 
 ## Building from source
