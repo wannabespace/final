@@ -122,15 +122,67 @@ pub fn App.doubt(mut s: App, m: str) {
     for u in mut s.unsure { if theirs.contains(u.chat) { u.doubt = true } }
 }
 
-/// The words of chat `c`'s messages that have not reached its server while its machine's link is
-/// down or was made again, oldest first; none while the link holds, when they are on their way.
-pub fn App.unsent(s: App, c: u64) -> Vec<str> {
-    let id = s.chats[c].id.clone()
-    let m = machine_of(s.chats[c].cwd)
-    let down = if m == machine_of(s.cwd) { !s.far.is_empty() || s.replaying } else { !s.ties.any(|t| t.machine == m && t.whole) }
-    let out = [sent_words(u.line) for u in s.unsure if u.chat == id && (down || u.doubt)]
-    if down || !out.is_empty() { for l in s.outbox { if l.starts_with("send\t$id\t") { out.push(sent_words(l)) } } }
-    out
+/// Whether the link to machine `m` holds, as far as the window knows: joined, its chats in.
+pub fn App.linked_to(s: App, m: str) -> bool {
+    if m == machine_of(s.cwd) { s.far.is_empty() && !s.replaying } else { s.ties.any(|t| t.machine == m && t.whole) }
+}
+
+/// Shows chat `id`'s messages that its server has not echoed, handed to a link or not yet, where
+/// they will stand: the first as the transcript's last while the chat is idle, the others (every one
+/// while it works) after what is queued. The echo takes the same place, so nothing moves as it comes.
+pub fn App.show_unsent(mut s: App, id: str) {
+    let c = s.chat_ix(id) ?? return
+    let _ = s.chats[c].take_unsent()
+    let lines = [u.line.clone() for u in s.unsure if u.chat == id]
+    for l in s.outbox { if l.starts_with("send\t$id\t") { lines.push(l.clone()) } }
+    for i in 0..lines.len() {
+        if i == 0 && !s.chats[c].busy && s.chats[c].queue.is_empty() { s.chats[c].items.push(sent_item(lines[i])) } else { s.chats[c].queue.push(sent_item(lines[i])) }
+    }
+}
+
+/// How long a message waits for its echo before it says so.
+pub const SENDING_QUIET: i64 = 1000000000
+
+/// Whether chat `id`'s last message went so lately that nothing is said of it yet.
+pub fn App.just_sent(s: App, id: str) -> bool { s.beats.at("sending:$id", s.now) is .Some(_) }
+
+/// What chat `s`'s messages not echoed yet say of themselves: "" at first, then that they are on
+/// their way, or that they have not gone while its machine cannot be reached.
+pub fn App.sent_note(a: App, s: Chat) -> str {
+    if a.link_to(s.cwd).failed { "Not sent" } else if a.just_sent(s.id) { "" } else { "Sending…" }
+}
+
+/// The link to machine `m` is lost: whether its chats still work is not known until their rows
+/// come again, so none says it does.
+pub fn App.unlink(mut s: App, m: str) {
+    for i in 0..s.chats.len() {
+        if machine_of(s.chats[i].cwd) != m { continue }
+        s.chats[i].stopping = false
+        if !s.chats[i].busy { continue }
+        s.chats[i].busy = false
+        s.chats[i].waiting = false
+        // It did not end: nothing settles and nothing is said to a screen reader.
+        let id = s.chats[i].id.clone()
+        s.noticed.working.retain(|x| x != id)
+        if s.heard_id == id { s.heard_busy = false }
+    }
+}
+
+/// Whether a message to a chat of machine `m` has not been echoed yet.
+pub fn App.owes(s: App, m: str) -> bool {
+    s.unsure.any(|u| s.machine_of_chat(u.chat) == m) || s.outbox.any(|l| l.starts_with("send\t") && s.machine_of_chat(line_chat(l)) == m)
+}
+
+/// The person wants the machine `place` is on now (a message sent, Start): a link that failed is
+/// made again at once, and a stopped machine its provider can start is started, once
+/// (`wakes`, taken by the link). Nothing else starts one.
+pub fn App.want(mut s: App, place: str) {
+    let r = remote_of(place) ?? return
+    let m = machine_of(place)
+    if s.linked_to(m) && !s.owes(m) { return }
+    if !provider_of(r).start(r).is_empty() && !s.wakes.contains(m) { s.wakes.push(m.clone()) }
+    if m == machine_of(s.cwd) { if s.far_failed { s.rejoining = true } }
+    for k in 0..s.ties.len() { if s.ties[k].machine == m && s.ties[k].failed { s.ties[k].again = true } }
 }
 
 /// What the window needs from a server that sends `list` lines: the log of the chat it shows,
@@ -188,6 +240,7 @@ priv fn App.send_again(mut s: App, id: str, known: bool) {
     let again = settle_doubts(mut s.unsure, id, s.chats, known)
     again.append_move(std.mem.take(mut s.outbox))
     s.outbox = again
+    s.show_unsent(id)
 }
 
 /// Applies one line from the server: a chat id, a tab, then a record. A chat the window has
@@ -230,10 +283,21 @@ pub fn App.receive(mut s: App, line: str) {
 }
 
 /// Applies a line of a chat from the server of the machine `base` is on (the window's own, or a
-/// tie's): its folder is an address on that machine.
+/// tie's): its folder is an address on that machine. What the chat shows of messages not echoed yet
+/// is put after what the line brought.
 pub fn App.receive_chat(mut s: App, base: str, line: str) {
     let f = fields(line, 2)
     if f.len() < 2 { return }
+    let shows = if s.chat_ix(f[0]) is .Some(i) { !s.chats[i].take_unsent().is_empty() } else { false }
+    s.take_record(base, line, f)
+    if !shows { return }
+    s.show_unsent(f[0])
+    // The message arrived: what wanted its machine up wants it no more.
+    let m = machine_of(base)
+    if !s.owes(m) { s.wakes.retain(|x| x != m) }
+}
+
+priv fn App.take_record(mut s: App, base: str, line: str, f: Vec<str>) {
     if s.hearing { s.heard.push("${if s.chat_ix(f[0]) == .Some(s.current) { "*" } else { "" }}${f[1].split("\t")[0]}") }
     let replaying = s.replaying_at(machine_of(base))
     if !replaying { s.row_news = true }

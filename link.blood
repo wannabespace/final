@@ -31,6 +31,14 @@ priv struct Link {
     /// stopped as it was dialled, so it was left alone.
     at: str = "",
     asleep: bool = false,
+    /// Whether this connection starts the machine first, and what the command that does said when it
+    /// did not (`start_first`), kept until it runs or is started again.
+    starting: bool = false,
+    unstarted: str = "",
+    /// When a message handed to it must have had some answer (0: none awaited), and whether the
+    /// link was made again for want of one (`owe`), which it is once until the message arrives.
+    owed: i64 = 0,
+    checked: bool = false,
 }
 
 /// The builds of Final this app can put on another machine: Linux ones from `servers` in the
@@ -48,8 +56,9 @@ priv fn builds() -> Vec<Build> needs { std.sys.Host } {
 
 /// Opens the connection to a machine: to join its server, or first to put Final there. How it
 /// goes is said in `note`, and `failed` when that is why it cannot. A tie (`tie`) leaves a
-/// machine alone that its provider says is stopped, since reaching it would start it.
-priv fn dial_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, tie: bool, mut note: str, mut failed: bool) needs { std.sys.Host } {
+/// machine alone that its provider says is stopped, since reaching it would start it. One found
+/// stopped that the person wants up (`wake`, `App.wakes`) is started first.
+priv fn dial_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, tie: bool, wake: bool, mut note: str, mut failed: bool) needs { std.sys.Host } {
     let now = std.time.wall_ns()
     if now < l.retry { return }
     l.retry = now + 5000000000
@@ -80,7 +89,14 @@ priv fn dial_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, tie: boo
     let near = fake.is_empty()
     let args = if near { connect_args(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", r) } else { fake }
     let awake = provider_of(r).awake(r)
-    if near && tie && !awake.is_empty() { args[3] = awake_first(awake) }
+    l.starting = near && wake
+    if l.starting {
+        args[3] = start_first(provider_of(r).start(r))
+        l.asleep = false
+        l.unstarted = ""
+        failed = false
+        note = "Starting ${r.name()}…"
+    } else if near && tie && !awake.is_empty() { args[3] = awake_first(awake) }
     let cmd = std.sys.command("/usr/bin/env")
     for x in args { std.sys.arg(mut cmd, x) }
     std.sys.in_dir(mut cmd, home)
@@ -93,6 +109,31 @@ priv fn dial_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, tie: boo
 pub fn awake_first(awake: str) -> str {
     "T=10\n${HEAD}t=$$(date +%s)\nlim /bin/sh -c ${quoted(awake)}; s=$$?\nif [ $$s -ne 0 ] && [ $$(( $$(date +%s) - t )) -ge $$T ]; then echo 'timed out asking whether it runs'; exit 255; fi\n[ $$s -eq 0 ] || { echo $ASLEEP; exit 0; }\nexec \"$$@\" 2>&1"
 }
+
+/// The shell line that starts a machine with `start`, its provider's command, then reaches it. The
+/// windows of this Mac start one at a time, so two never start a machine at once; one that finds it
+/// running already goes on to reach it, as does a start that failed: what it said is told
+/// (`UNSTARTED`) in case the machine is not reached either. Given `START_LIMIT` seconds.
+pub fn start_first(start: str) -> str {
+    "T=$START_LIMIT\n${HEAD}out=$$(lim lockf -k \"$$HOME/.final/starting\" /bin/sh -c ${quoted(start)} 2>&1) || printf '%s\\n' \"$$out\" | sed 's/^/$UNSTARTED/'\necho $STARTED\nexec \"$$@\" 2>&1"
+}
+
+/// How long a machine is given to start, in seconds.
+pub const START_LIMIT: u64 = 180
+
+/// What that line says as the machine is reached, and before each line of why it did not start.
+pub const STARTED: str = "final-started"
+pub const UNSTARTED: str = "final-unstarted "
+
+/// Notes that `line`, handed to a link on another machine, is a message: its echo or anything else is
+/// to come within `ECHO_WAIT` and the time its bytes take, or the link is taken for dead
+/// (`pump_far`) and made again, which asks a live link nothing and tells a stopped machine in seconds
+/// where ssh takes half a minute.
+priv fn owe(mut l: Link, line: str) needs { std.sys.Clock } {
+    if line.starts_with("send\t") && !l.checked { l.owed = std.time.wall_ns() + ECHO_WAIT + l.outbox.len().to_i64() * 20000 }
+}
+
+pub const ECHO_WAIT: i64 = 3000000000
 
 /// With FINAL_DEBUG, a host `$HOME/.final/fake-hosts` names (`<host>\t<command>` a line) is a
 /// stand-in machine on this Mac: that command stands for `ssh <host>`, given `words` (what ssh
@@ -137,15 +178,24 @@ priv fn exchange_far(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: 
         a.far_failed = false
     }
     a.rejoining = false
-    if !reach_far(mut l, mut far, r, false, mut a.far, mut a.far_failed) { return a.far != note }
+    let said = a.far.clone()
+    let failed = a.far_failed
+    let up = reach_wanted(mut l, mut far, mut a, r, false, mut said, mut failed)
+    a.far = said
+    a.far_failed = failed
+    a.far_asleep = l.asleep
+    if !up { return a.far != note }
+    let was = l.joined
     if l.joined {
         for line in a.hand_over() {
             send_images(line, mut l.outbox)
             l.outbox.push_str(line)
+            owe(mut l, line)
         }
     }
     // Build 0 is older than any, so it only asks for the answer.
     let (lines, joined, moved) = pump_far(mut l, mut far, r, "lazy\nhello\t*\nnews\nstore\nbuild\t0\n", mut a.far, mut a.far_failed)
+    a.far_asleep = l.asleep
     if joined {
         l.answered = false
         a.rejoin()
@@ -157,12 +207,29 @@ priv fn exchange_far(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: 
             a.settle()
         } else { a.receive(line) }
     }
+    if was && !l.joined { a.unlink(machine_of(a.cwd)) }
     moved || a.far != note
+}
+
+/// Makes the link to machine `r` when there is none (`reach_far`), starting the machine first when it
+/// was found stopped and the person wants it up: one start answers every message waiting for it.
+priv fn reach_wanted(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: Remote, tie: bool, mut note: str, mut failed: bool) -> bool needs { std.sys.Host } {
+    let m = r.at("")
+    let wake = l.asleep && a.wakes.contains(m)
+    if wake { l.retry = 0 }
+    if l.checked && !a.owes(m) { l.checked = false }
+    let was = l.starting
+    let up = reach_far(mut l, mut far, r, tie, wake, mut note, mut failed)
+    if l.starting {
+        a.wakes.retain(|x| x != m)
+        if !was { a.record(usage.Event { name: usage.Name.MachineStart, props: usage.Props { place: .Some(place_kind(m)) } }) }
+    }
+    up
 }
 
 /// Makes the link to machine `r` when there is none, and again when the Mac slept past
 /// `WAKE_GAP`; whether there is one to pump.
-priv fn reach_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, tie: bool, mut note: str, mut failed: bool) -> bool needs { std.sys.Host } {
+priv fn reach_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, tie: bool, wake: bool, mut note: str, mut failed: bool) -> bool needs { std.sys.Host } {
     let now = std.time.wall_ns()
     if l.joined && l.beat > 0 && now - l.beat > WAKE_GAP && !far.is_empty() {
         (far.remove(0) ?? return false).abort()
@@ -171,7 +238,7 @@ priv fn reach_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, tie: bo
         note = "Connecting to ${r.name()} again…"
     }
     l.beat = now
-    if far.is_empty() { dial_far(mut l, mut far, r, tie, mut note, mut failed) }
+    if far.is_empty() { dial_far(mut l, mut far, r, tie, wake, mut note, mut failed) }
     !far.is_empty()
 }
 
@@ -201,12 +268,20 @@ priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: s
         alive = true
     }
     let moved = l.inbox.len() != before
+    // Anything it says is an answer; none in time, and it is dead whatever ssh thinks.
+    if moved { l.owed = 0 }
+    if l.joined && l.owed > 0 && std.time.wall_ns() > l.owed {
+        alive = false
+        l.checked = true
+    }
     let again = false
     for line in take_lines(mut l.inbox) {
         if l.joined { out.push(line.clone()) } else if line == ATTACHED {
             l.joined = true
             l.installed = false
             l.asleep = false
+            l.unstarted = ""
+            l.owed = 0
             l.fails = 0
             note = ""
             failed = false
@@ -220,7 +295,7 @@ priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: s
             l.need = ""
             l.installed = true
             again = true
-        } else if line == ASLEEP { l.asleep = true } else if !line.trim().is_empty() {
+        } else if line == STARTED { note = "Connecting to ${r.name()}…" } else if line.starts_with(UNSTARTED) { l.unstarted.push("${line[UNSTARTED.len()..line.len()]}\n") } else if !line.trim().is_empty() {
             // The last few lines, for `trouble` to read why.
             if l.said.len() > 2000 { l.said = l.said[l.said.floor_char_boundary(l.said.len() - 1000)..l.said.len()].clone() }
             l.said.push("${line.trim()}\n")
@@ -228,9 +303,12 @@ priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: s
     }
     if !alive || again {
         (far.remove(0) ?? return (out, joined, true)).abort()
+        l.owed = 0
+        l.starting = false
+        l.asleep = !again && !l.joined && (l.said.contains(ASLEEP) || !l.unstarted.is_empty() || (said_error(l.said) ?? ("", "")).0 == STOPPED)
         if again { l.retry = 0 } else if l.asleep {
-            // Stopped: looked at again in a minute, never woken.
-            note = "Stopped"
+            // Stopped, or not started: looked at again in a minute, never started by that.
+            note = if l.unstarted.is_empty() { "${r.name()} is stopped." } else { start_trouble(l.unstarted, r.name()) }
             failed = true
             l.fails = 0
             l.retry = std.time.wall_ns() + 60000000000
@@ -374,6 +452,7 @@ priv fn exchange(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App) -> bool
     for line in a.hand_over() { l.outbox.push_str(line) }
     let (lines, moved) = pump_local(mut l)
     for line in lines { if line.starts_with("build\t") { a.settle() } else { a.receive(line) } }
+    if l.fd < 0 { a.unlink("") }
     moved || a.far != note
 }
 
@@ -457,19 +536,22 @@ priv fn pump_tie(mut a: App, i: u64, mut links: Vec<Link>, mut kids: Vec<std.sys
     let joined = false
     let moved = false
     if remote_of(m) is .Some(r) {
+        let note_now = a.ties[i].note.clone()
+        let failed_now = a.ties[i].failed
         // Its connection, taken out to pump and put back.
         let one = Vec.new_linear<std.sys.IoChild>()
         if kid_of.find_index(|x| x == m) is .Some(at) {
             try { let _ = kid_of.remove(at)?; one.push(kids.remove(at)?) } catch { std.NotFound { .. } => kid_of.retain(|x| x != m) }
         }
-        if reach_far(mut links[j], mut one, r, true, mut a.ties[i].note, mut a.ties[i].failed) {
+        if reach_wanted(mut links[j], mut one, mut a, r, true, mut note_now, mut failed_now) {
             if links[j].joined {
                 for line in a.hand_over_to(m) {
                     send_images(line, mut links[j].outbox)
                     links[j].outbox.push_str(line)
+                    owe(mut links[j], line)
                 }
             }
-            let (got, now_joined, now_moved) = pump_far(mut links[j], mut one, r, TIE_HELLO, mut a.ties[i].note, mut a.ties[i].failed)
+            let (got, now_joined, now_moved) = pump_far(mut links[j], mut one, r, TIE_HELLO, mut note_now, mut failed_now)
             lines = got
             joined = now_joined
             moved = now_moved
@@ -479,6 +561,8 @@ priv fn pump_tie(mut a: App, i: u64, mut links: Vec<Link>, mut kids: Vec<std.sys
             kid_of.push(m.clone())
         }
         Vec.drain_with(move one) { move p => p.abort() }
+        a.ties[i].note = note_now
+        a.ties[i].failed = failed_now
         a.ties[i].asleep = links[j].asleep
         a.ties[i].lasting = links[j].retry == NEVER
         if !links[j].joined && a.ties[i].joined { a.tie_lost(m) }

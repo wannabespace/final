@@ -109,6 +109,18 @@ priv fn tied_on_mini() -> App {
     a
 }
 
+/// The messages chat in view shows as not echoed yet, oldest first.
+priv fn waiting_in(a: App) -> Vec<str> {
+    let s = a.chats[a.current].clone()
+    [it.text.clone() for it in s.take_unsent()]
+}
+
+/// How many times the chat in view shows a message of those words.
+priv fn times(a: App, text: str) -> u64 {
+    let s = a.chats[a.current]
+    s.items.count(|it| it.kind == Kind.User && it.text == text) + s.queue.count(|q| q.text == text)
+}
+
 /// The link to mini drops and is made again, its rows whole; the lines the window then sends it.
 priv fn mini_again(mut a: App) -> Vec<str> {
     a.tie_lost("ssh://mini")
@@ -125,11 +137,11 @@ test "a message sent while a machine's link is down goes once when it is back, a
     a.tie_lost("ssh://mini")
     a.chats[a.current].draft.set("go")
     a.send()
-    assert a.unsent(a.current) == ["go"]
+    assert waiting_in(a) == ["go"]
     // It goes on the new link before the rows are whole, and they are no answer to it.
     assert mini_again(mut a).count(|l| l.starts_with("send\t")) == 1
     a.tie_line("ssh://mini", "m1\t${record("user", "go")}")
-    assert a.unsure.is_empty() && a.unsent(a.current).is_empty()
+    assert a.unsure.is_empty() && waiting_in(a).is_empty()
     tie_log(mut a, [record("user", "go"), record("user", "go")])
     assert a.hand_over_to("ssh://mini").is_empty()
 }
@@ -145,7 +157,7 @@ test "a message the link dropped with is sent again only when the chat's log doe
         let _ = mini_again(mut a)
         a.chats[a.current].draft.set("then")
         a.post(a.current, "then", [])
-        assert a.hand_over_to("ssh://mini").is_empty() && a.unsent(a.current) == ["go", "then"]
+        assert a.hand_over_to("ssh://mini").is_empty() && waiting_in(a) == ["go", "then"]
         let log: Vec<str> = [record("user", "go")]
         if others { log.push(record("queued", "from another window")) }
         if arrived { log.push(record("queued", "go")) }
@@ -169,11 +181,18 @@ test "a message that never went is its chat's draft again as the window closes" 
     a.give_back()
     assert a.chats[a.current].draft.text.is_empty()
     a.tie_lost("ssh://mini")
-    a.post(a.current, "are you there", [])
+    a.post(a.current, "are you there", ["/i/s-1.png"])
     a.chats[a.current].draft.set("and then")
+    a.chats[a.current].images = ["/i/s-2.png"]
     a.give_back()
     a.keep_drafts()
-    assert a.drafts.any(|d| d.key == "m1" && d.text == "are you there\n\nand then")
+    assert a.drafts.any(|d| d.key == "m1" && d.text == "are you there\n\nand then" && d.images == ["/i/s-1.png", "/i/s-2.png"])
+    // One handed to a link that has said nothing yet comes back too.
+    let b = tied_on_mini()
+    b.post(b.current, "still there?", [])
+    let _ = b.hand_over_to("ssh://mini")
+    b.give_back()
+    assert b.chats[b.current].draft.text == "still there?" && !b.chats[b.current].sending()
 }
 
 test "a new chat's first message lost with its link goes again with its model, and once" {
@@ -445,4 +464,126 @@ test "a tie asks whether its machine runs first, and gives up on an answer that 
 test "a list line is what the phone's twin reads (FinalKit's ChatTests has the same line)" {
     let c = Chat { id: "x", cwd: "/w/r.worktrees/fix", name: "Fix it", pick: "opus", model: "claude-opus", active: 1700000000000000000, started: 1699999999000000000, unread: true, asked: true, size: 3, ends: "error", ended_as: "Failed: boom", asks_as: "Shall I retry?", whole: false, meter: Meter { turns: 2, context: 100, window: 1000, tokens: 500, cached: 50, ms: 3000, cost: 0.25, priced: true } }
     assert list_line(c).trim_end() == "x\tlist\t\"/w/r.worktrees/fix\"\t\"Fix it\"\t\"opus\"\t\"claude-opus\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1699999999000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"3\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"100\"\t\"1000\"\t\"500\"\t\"50\"\t\"3000\"\t\"0\"\t\"0\"\t\"0.25\"\t\"yes\"\t\"Shall I retry?\""
+}
+
+test "a message is in sight, once, from the press to its echo, wherever the link is cut" {
+    for arrived in [true, false] {
+        // The link is cut after this many of the steps a message takes.
+        for cut in 0..4u64 {
+            let a = tied_on_mini()
+            a.now = 1000
+            a.chats[a.current].draft.set("where do you hosted?")
+            a.chats[a.current].images = ["/i/s-1.png"]
+            a.send()
+            assert times(a, "where do you hosted?") == 1 && !a.chats[a.current].busy
+            let sent: u64 = 0
+            if cut > 0 { sent += a.hand_over_to("ssh://mini").count(|l| l.starts_with("send\t")) }
+            // Nothing is heard, and the window still takes the link for a good one.
+            if cut > 1 {
+                assert a.sent_note(a.chats[a.current]) == ""
+                a.now += 5000000000
+                assert a.sent_note(a.chats[a.current]) == "Sending…"
+            }
+            // A second one waits behind it, in order.
+            if cut > 2 { a.post(a.current, "and now?", []) }
+            assert times(a, "where do you hosted?") == 1
+            a.tie_lost("ssh://mini")
+            a.ties[0].failed = true
+            assert times(a, "where do you hosted?") == 1 && a.sent_note(a.chats[a.current]) == "Not sent"
+            a.ties[0].failed = false
+            a.tie_join("ssh://mini")
+            sent += a.hand_over_to("ssh://mini").count(|l| l.starts_with("send\t"))
+            assert times(a, "where do you hosted?") == 1
+            a.tie_line("ssh://mini", tie_row("m1", "/home/v/api", false))
+            assert times(a, "where do you hosted?") == 1
+            a.tie_line("ssh://mini", "build\t7")
+            sent += a.hand_over_to("ssh://mini").count(|l| l.starts_with("send\t"))
+            assert times(a, "where do you hosted?") == 1
+            // Only what was handed over can have arrived.
+            let there = arrived && cut > 0
+            let mine = records("user", ["where do you hosted?", "/i/s-1.png"])
+            a.tie_line("ssh://mini", "m1\t${record("open", "")}")
+            assert times(a, "where do you hosted?") == 1
+            a.tie_line("ssh://mini", "m1\t${record("user", "go")}")
+            if there { a.tie_line("ssh://mini", "m1\t$mine") }
+            a.tie_line("ssh://mini", "m1\t${record("shown", "")}")
+            assert times(a, "where do you hosted?") == 1
+            let again = [l.clone() for l in a.hand_over_to("ssh://mini") if l.starts_with("send\t")]
+            let mine_again = again.count(|l| sent_words(l) == "where do you hosted?")
+            // Exactly once: never when it is there; else as the one line on the link that holds, its picture with it.
+            assert if there { mine_again == 0 } else if cut == 0 { sent + mine_again == 1 } else { mine_again == 1 }
+            if mine_again == 1 { assert again[0].contains("/i/s-1.png") }
+            if cut > 2 { assert again.len() > 0 && sent_words(again[again.len() - 1]) == "and now?" && times(a, "and now?") == 1 }
+            if !there { a.tie_line("ssh://mini", "m1\t$mine") }
+            if cut > 2 { a.tie_line("ssh://mini", "m1\t${record("queued", "and now?")}") }
+            assert times(a, "where do you hosted?") == 1 && waiting_in(a).is_empty() && a.unsure.is_empty() && a.outbox.is_empty() && a.chats[a.current].busy
+        }
+    }
+}
+
+test "a chat whose link is lost is not said to work, and its own row says so again" {
+    let a = tied_on_mini()
+    a.tie_line("ssh://mini", "m1\t${record("user", "build it")}")
+    assert a.chats[a.current].busy
+    a.tie_lost("ssh://mini")
+    let s = a.chats[a.current]
+    assert !s.busy && send_mark(s) == "arrow.up" && s.status() != Status.Working && !draft_hint(a, s, Agent.Claude).contains("Esc")
+    // Escape there stops nothing, now or once the link is back.
+    a.stop()
+    assert !a.outbox.any(|l| l.starts_with("stop\t")) && !a.chats[a.current].stopping
+    a.tie_join("ssh://mini")
+    let c = Chat.new("m1", "/home/v/api")
+    c.items.push(Item { kind: .User, text: "build it" })
+    c.busy = true
+    a.tie_line("ssh://mini", list_line(c).trim_end())
+    assert a.chats[a.current].busy
+}
+
+test "a machine is started for a message or by Start, and by nothing else" {
+    let m = "boat://bx_1"
+    let a = App.new("/w", "s")
+    a.ties = [Tie { machine: m.clone() }]
+    a.tie_join(m)
+    a.tie_line(m, tie_row("m1", "/srv", false))
+    a.tie_line(m, "build\t7")
+    // Looked at, its tie lost, looked at again, tried again.
+    a.select(a.chats.find_index(|c| c.id == "m1") ?? 0)
+    a.tie_lost(m)
+    a.ties[0].failed = true
+    a.ties[0].asleep = true
+    a.ties[0].note = "bx_1 is stopped."
+    a.chats[a.current].draft.set("hello")
+    assert a.wakes.is_empty() && a.link_to(a.chats[a.current].cwd).stopped && a.tie_words(m) != ""
+    // Sent: it is wanted up, once whatever is sent after.
+    a.send()
+    a.post(a.current, "again", [])
+    assert a.wakes == [m.clone()] && a.ties[0].again && waiting_in(a) == ["hello", "again"]
+    // The message arrived: a machine stopped later is left alone.
+    a.tie_join(m)
+    a.tie_line(m, tie_row("m1", "/srv", false))
+    a.tie_line(m, "build\t7")
+    let _ = a.hand_over_to(m)
+    a.tie_line(m, "m1\t${record("open", "")}")
+    a.tie_line(m, "m1\t${record("shown", "")}")
+    assert a.hand_over_to(m).count(|l| l.starts_with("send\t")) == 2
+    a.tie_line(m, "m1\t${record("user", "hello")}")
+    assert a.wakes == [m.clone()]
+    a.tie_line(m, "m1\t${record("queued", "again")}")
+    assert a.wakes.is_empty()
+    a.want("${m}/srv")
+    assert a.wakes.is_empty()
+    // Start, with nothing to send.
+    a.tie_lost(m)
+    a.want("${m}/srv")
+    assert a.wakes == [m.clone()]
+    // A plain ssh machine has nothing to start it with.
+    let b = tied_on_mini()
+    b.tie_lost("ssh://mini")
+    b.post(b.current, "hi", [])
+    assert b.wakes.is_empty()
+}
+
+test "a machine is started once, then reached whatever its start said" {
+    let line = start_first("boat resume --no-update 'bx_1'")
+    assert line.contains("lockf -k ") && line.contains(UNSTARTED) && line.ends_with("echo $STARTED\nexec \"$$@\" 2>&1") && line.starts_with("T=$START_LIMIT\n")
 }

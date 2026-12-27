@@ -285,6 +285,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `machine_forget` | A machine is forgotten. | place: enum |
 | `machine_stay` | A machine is set to stay connected or not. | place: enum, on: bool |
 | `machine_rejoin` | Try Again on a lost machine. | — |
+| `machine_start` | A stopped machine is started, for a message sent to it or by Start. | place: enum |
 | `terminal_open` | Terminal is opened for a machine (a sign-in, also an agent's from the model list, or a key). | place: enum, login: bool |
 | `machine_add` | A machine is added. | place: enum, machines: u64 |
 | `machine_link` | A machine's link comes whole. | place: enum, machines: u64 |

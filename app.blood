@@ -380,7 +380,11 @@ pub struct App {
     far: str = "",
     /// Whether that is why it failed, not how it goes; and set to connect again at once.
     far_failed: bool = false,
+    /// Whether that is that the machine is stopped, as `Tie.asleep`.
+    far_asleep: bool = false,
     rejoining: bool = false,
+    /// Stopped machines the person's act may start, each once (`App.want`).
+    wakes: Vec<str> = [],
     /// A machine to open in Terminal, and whether to sign Claude Code in there, for the window loop.
     terminal: Option<str> = .None,
     /// The recent folders changed outside a move (a machine forgotten): saved once the frame ends.
@@ -711,13 +715,13 @@ pub fn signed_out(text: str) -> bool {
 
 /// Whether a connection's failure says it will fail again until something is done about it: a
 /// refused key or login, a changed host key, a missing program.
-pub fn lasting(said: str) -> bool { ["permission denied", "host key verification failed", "command not found", "does not run"].any(|p| contains_folded(said, p)) }
+pub fn lasting(said: str) -> bool { ["permission denied", "host key verification failed", "command not found", "does not run", "\"unauthorized\""].any(|p| contains_folded(said, p)) }
 
 /// Sends the last message again after a turn failed, with its own images; the draft stays. A
 /// chat that never started (its worktree could not be made) tries its draft again.
 pub fn App.retry(mut s: App) {
     let c = s.current
-    if s.chats[c].busy { return }
+    if s.chats[c].busy || s.chats[c].sending() { return }
     let sent = s.chats[c].items.filter(|it| it.kind == Kind.User)
     if sent.is_empty() { return s.send() }
     let it = sent[sent.len() - 1]
@@ -801,8 +805,9 @@ pub fn App.continue_chat(mut s: App) {
 
 /// Asks the server to send the current draft.
 pub fn App.send(mut s: App) {
-    // Not before the chat's transcript is in: its echo is matched against what it shows.
-    if !s.chats[s.current].whole { return }
+    // Not before the chat's transcript is in, while it comes: its echo is matched against what it
+    // shows. With no link the message waits for one, and for the transcript after it (`hand_over_to`).
+    if !s.chats[s.current].whole && s.linked_to(machine_of(s.chats[s.current].cwd)) { return }
     // Nor into a folder that is gone: the draft stays, for Continue.
     if s.folder_gone(s.current) { return }
     s.send_in(s.current)
@@ -816,21 +821,21 @@ pub fn App.send_in(mut s: App, c: u64) {
     // A new bot is made first, its name and face; it is not kept as new. What the person wants of
     // it is its first message.
     if s.chats[c].unstarted() && !s.chats[c].bot.is_empty() { s.drafts.retain(|d| d.key != new_bot_key(s.cwd)) }
-    if s.chats[c].items.is_empty() && !s.chats[c].bot.is_empty() {
+    if s.chats[c].unstarted() && !s.chats[c].bot.is_empty() {
         s.outbox.push("${records("bot\t${s.chats[c].id}\t${path_there(s.chats[c].cwd)}", [s.chats[c].bot.trim(), "${s.chats[c].seed}"])}\n")
         if !s.chats[c].folders.is_empty() { s.outbox.push("${records("folders\t${s.chats[c].id}", [path_there(p) for p in s.chats[c].places()])}\n") }
     }
     // The first message of the chat in view sends its centered composer down to its place.
-    if c == s.current && s.chats[c].items.is_empty() && !s.chats[c].busy { s.strike("dock", s.chats[c].id.clone(), DOCK_STEPS, 0) }
+    if c == s.current && s.chats[c].unstarted() && !s.chats[c].busy { s.strike("dock", s.chats[c].id.clone(), DOCK_STEPS, 0) }
     // A new chat set to a worktree gets one first; the window loop makes it and sends again.
-    if s.chats[c].items.is_empty() && s.chats[c].bot.is_empty() && !s.chats[c].tree.is_empty() && s.born && !s.repo.is_empty() && s.chats[c].cwd == s.folder() {
+    if s.chats[c].unstarted() && s.chats[c].bot.is_empty() && !s.chats[c].tree.is_empty() && s.born && !s.repo.is_empty() && s.chats[c].cwd == s.folder() {
         s.making_tree = true
         return
     }
-    if s.chats[c].items.is_empty() && !s.chats[c].pick.is_empty() {
+    if s.chats[c].unstarted() && !s.chats[c].pick.is_empty() {
         s.outbox.push("${records("pick\t${s.chats[c].id}\t${path_there(s.chats[c].cwd)}", [s.chats[c].pick.clone()])}\n")
     }
-    if s.chats[c].items.is_empty() {
+    if s.chats[c].unstarted() {
         let who = s.account_of(c)
         if !who.is_empty() {
             s.chats[c].account = who.clone()
@@ -838,7 +843,7 @@ pub fn App.send_in(mut s: App, c: u64) {
         }
     }
     // Named at once, so the list does not show "New chat" until the server's echo.
-    if s.chats[c].items.is_empty() && s.chats[c].name.is_empty() { s.chats[c].name = name_of(text) }
+    if s.chats[c].unstarted() && s.chats[c].name.is_empty() { s.chats[c].name = name_of(text) }
     // Its kept draft goes too, before the chat's key changes from its window's to its id; what
     // shares the key is noted again.
     let key = s.draft_key(c)
@@ -861,8 +866,11 @@ pub fn App.post(mut s: App, c: u64, text: str, images: Vec<str>) {
     let parts: Vec<str> = [text.clone()]
     for p in images { parts.push(p.clone()) }
     s.outbox.push("${records("send\t${s.chats[c].id}\t${path_there(s.chats[c].cwd)}", parts)}\n")
-    if !s.chats[c].busy { s.chats[c].waiting = true }
-    s.chats[c].busy = true
+    // It shows at once; that the chat works is its server's to say, with the echo.
+    let id = s.chats[c].id.clone()
+    s.strike("sending:$id", "", 1, SENDING_QUIET)
+    s.show_unsent(id)
+    s.want(s.chats[c].cwd.clone())
 }
 
 /// Asks the server to put chat `ix` away, and opens another when it was open.
@@ -954,7 +962,8 @@ pub fn App.rename_done(mut s: App, keep: bool) {
 pub fn App.stop(mut s: App) {
     let c = s.current
     // A chat waiting for its limit is not stopped by a key (Escape): only its Stop Waiting.
-    if !s.chats[c].busy || s.chats[c].stopping { return }
+    // One just sent is stopped too: its server has it first. With no link there is nothing to stop.
+    if !(s.chats[c].busy || (s.chats[c].sending() && s.linked_to(machine_of(s.chats[c].cwd)))) || s.chats[c].stopping { return }
     s.outbox.push("stop\t${s.chats[c].id}\n")
     s.chats[c].stopping = true
 }

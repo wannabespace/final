@@ -52,7 +52,7 @@ pub fn Tie.state(t: Tie) -> TieState {
     if t.asleep { return .Asleep }
     if t.whole { return .Live }
     if t.failed && t.lasting { return .Refused }
-    if t.failed || (!t.note.is_empty() && !t.note.starts_with("Connecting") && !t.note.starts_with("Putting")) { return .Lost }
+    if t.failed || (!t.note.is_empty() && !t.note.starts_with("Connecting") && !t.note.starts_with("Putting") && !t.note.starts_with("Starting")) { return .Lost }
     .Linking
 }
 
@@ -106,7 +106,7 @@ pub fn App.tie_words(s: App, h: str) -> str {
             for m in t.models { let name = agent_of(m.series).title(); if !agents.contains(name) { agents.push(name) } }
             if agents.is_empty() { "Live" } else { "Live · ${std.text.join(agents, ", ")}" }
         }
-        TieState.Linking => "Connecting…",
+        TieState.Linking => if t.note.starts_with("Starting") { "Starting…" } else { "Connecting…" },
         TieState.Asleep => "Stopped",
         TieState.Lost => "Did not answer · trying again",
         TieState.Refused => t.note.clone(),
@@ -135,7 +135,7 @@ pub fn App.tie_join(mut s: App, m: str) {
     s.asked_also.retain(|id| !asked.contains(id))
     if s.chats.any(|c| c.id == s.asked_open && !c.whole && machine_of(c.cwd) == m) { s.asked_open = "" }
     for c in s.chats {
-        if machine_of(c.cwd) != m || !c.whole || c.unstarted() { continue }
+        if machine_of(c.cwd) != m || !c.whole || !c.items.any(|it| !it.unsent) { continue }
         s.outbox.push("open\t${c.id}\n")
         s.asked_also.push(c.id.clone())
     }
@@ -147,6 +147,7 @@ pub fn App.tie_lost(mut s: App, m: str) {
     if s.ties[k].whole { s.record(usage.Event { name: usage.Name.MachineLose, props: usage.Props { place: .Some(place_kind(m)) } }) }
     s.ties[k].joined = false
     s.ties[k].whole = false
+    s.unlink(m)
 }
 
 /// Applies one line from machine `m`'s server, as `App.receive` does the window's own: its
@@ -159,7 +160,7 @@ pub fn App.tie_line(mut s: App, m: str, line: str) {
         if !s.ties[k].whole { s.record(usage.Event { name: usage.Name.MachineLink, props: usage.Props { place: .Some(place_kind(m)), machines: .Some(s.ties.len()) } }) }
         s.ties[k].whole = true
         // A chat started there that its server has not echoed yet stays.
-        let gone = [c.id.clone() for c in s.chats if machine_of(c.cwd) == m && !s.ties[k].seen.contains(c.id) && !c.blank() && !s.unsure.any(|u| u.chat == c.id)]
+        let gone = [c.id.clone() for c in s.chats if machine_of(c.cwd) == m && !s.ties[k].seen.contains(c.id) && !c.blank() && !c.sending()]
         s.drop_chats(gone)
         s.settle_for(m)
         return
@@ -213,14 +214,17 @@ pub fn App.live_machines(s: App, own: bool) -> Vec<str> {
     out
 }
 
-/// How the link to the chat in view's machine goes, as the composer's card says it: its words,
-/// whether that is why it failed, and the place Terminal opens. A tie's for a chat of another
-/// machine, the window's own else.
-pub fn App.link_note(s: App) -> (str, bool, str) {
-    let c = s.chats[s.current]
-    let m = machine_of(c.cwd)
-    if m == machine_of(s.cwd) { return (s.far.clone(), s.far_failed, s.cwd.clone()) }
-    if s.tie(m) is .Some(t) { (t.note.clone(), t.failed && !t.asleep, c.cwd.clone()) } else { ("", false, c.cwd.clone()) }
+/// How the link to the machine `place` is on goes, as the composer says it: its words, whether that
+/// is why it failed, and whether that is a stopped machine its provider can start.
+@derive(Eq, Show)
+pub struct LinkSaid { note: str = "", failed: bool = false, stopped: bool = false }
+
+/// A tie's for a place on another machine, the window's own else.
+pub fn App.link_to(s: App, place: str) -> LinkSaid {
+    let m = machine_of(place)
+    let starts = if remote_of(place) is .Some(r) { !provider_of(r).start(r).is_empty() } else { false }
+    if m == machine_of(s.cwd) { return LinkSaid { note: s.far.clone(), failed: s.far_failed, stopped: s.far_failed && s.far_asleep && starts } }
+    if s.tie(m) is .Some(t) { LinkSaid { note: t.note.clone(), failed: t.failed, stopped: t.failed && t.asleep && starts } } else { LinkSaid {} }
 }
 
 /// Keeps a tie to the machine `path` is on, unless it is the window's own or this Mac's.
