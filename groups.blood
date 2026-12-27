@@ -76,6 +76,8 @@ pub struct Drag {
     over: Option<Target> = .None,
     pan_in: u64 = 0,
     pan: f32 = 0.0,
+    /// Out of the window, where it would open in one of its own.
+    out: bool = false,
 }
 
 /// Where a dragged chat would land: group `group`, at `zone` of its card, or (`at`) at that place
@@ -85,6 +87,18 @@ pub struct Target { group: u64, zone: prim.Zone = prim.Zone.Centre, at: Option<u
 
 /// How far the pointer goes with a chat pressed before the chat moves.
 pub const DRAG_AFTER: f32 = 4.0
+
+/// How far past the window's edge a chat dragged is out of it; nearer, it is at that edge.
+pub const DRAG_OUT: f32 = 24.0
+
+/// A chat dragged out of the window that opens in one of its own (`App.tear_out`): its id, and
+/// where the pointer let go of it.
+@derive(Eq, Show)
+pub struct Torn { chat: str, x: f32, y: f32 }
+
+/// A chat now in a window of its own, with its draft: that window's process.
+@derive(Eq, Show)
+pub struct Lent { chat: str, pid: u64 }
 
 /// A press on a group that did not have the focus (`focus_catch`), which gave it the focus and
 /// is held for what lies under it: where it went down (window points) and, once it lifts
@@ -958,13 +972,14 @@ pub fn App.tab_drag(mut s: App, key: str, from: Held, kind: ui.DragKind, x: f32,
     let .Some(d) = s.dragging.clone() else { return }
     if kind == ui.DragKind.Move {
         let live = d.live || std.f32.abs(x - d.x0) + std.f32.abs(y - d.y0) >= DRAG_AFTER
-        s.dragging = .Some(Drag { x, y, live, ..d })
+        s.dragging = .Some(Drag { x, y, live, out: live && s.is_out(x, y) && s.can_tear(d.key), ..d })
         return
     }
     s.dragging = .None
     if kind == ui.DragKind.Cancel || !d.live { return }
     if d.pan_in != 0 { s.strips.by("s${d.pan_in}", d.pan - s.strips.at("s${d.pan_in}"), d.pan) }
-    if d.over is .Some(tg) { s.drop_key(d.key, tg.group, tg.zone, tg.at) }
+    if d.out { s.torn = .Some(Torn { chat: d.key.clone(), x, y }) }
+    else if d.over is .Some(tg) { s.drop_key(d.key, tg.group, tg.zone, tg.at) }
 }
 
 /// What the chat pressed does when the press did not travel: its row opens it, its tab shows it,
@@ -979,6 +994,41 @@ pub fn App.drag_click(a: App) -> Option<Msg> {
         Held.Tab => .Some(Msg.PickTab { group, tab }),
         Held.Title => if ix is .Some(i) && !a.chats[i].unstarted() { .Some(Msg.Rename { ix: i, at: TitleAt.Strip { group } }) } else { .None },
         Held.Mark => .None,
+    }
+}
+
+/// Whether `x`, `y` is out of the window by more than a slip past its edge.
+priv fn App.is_out(a: App, x: f32, y: f32) -> bool {
+    a.window_w > 0.0 && (x < -DRAG_OUT || y < -DRAG_OUT || x > a.window_w + DRAG_OUT || y > a.window_h + DRAG_OUT)
+}
+
+/// Whether chat `key` can go to a window of its own: one the server has, not in one already. A
+/// chat not started is this window's alone.
+pub fn App.can_tear(a: App, key: str) -> bool {
+    a.chat_ix(key) is .Some(ix) && !a.chats[ix].unstarted() && !a.lent.any(|l| l.chat == key)
+}
+
+/// Chat `key` is window `pid`'s now: its draft, which that window has, and its tab leave this one.
+pub fn App.lend(mut s: App, key: str, pid: u64) {
+    let .Some(ix) = s.chat_ix(key) else { return }
+    s.chats[ix].draft.set("")
+    s.chats[ix].pastes = []
+    s.chats[ix].images = []
+    s.drafts.retain(|d| d.key != key)
+    s.lent.push(Lent { chat: key.clone(), pid })
+    if s.tiles.find(key) is .Some((g, i)) { s.close_tab(g, i) }
+}
+
+/// The windows still there are `pids`: a chat of one that is gone is this window's again, with the
+/// draft `file` (the drafts file) has of it, unless one was begun here meanwhile.
+pub fn App.take_back(mut s: App, pids: Vec<u64>, file: str) {
+    let back = s.lent.filter(|l| !pids.contains(l.pid))
+    if back.is_empty() { return }
+    s.lent.retain(|l| pids.contains(l.pid))
+    for d in parse_drafts(file) {
+        if !back.any(|l| l.chat == d.key) || s.drafts.any(|k| k.key == d.key) { continue }
+        s.drafts.push(d.clone())
+        if s.chat_ix(d.key) is .Some(ix) { s.restore_draft(ix) }
     }
 }
 
