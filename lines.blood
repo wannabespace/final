@@ -53,53 +53,31 @@ pub fn App.prepend(mut s: App, i: u64, first: u64) {
     if !s.transcript.follow { s.prepended += (turns(s.chats[i]).len() - before).to_f32() * (guess + TURN_GAP) }
 }
 
-/// Starts over on a new connection to the server, which replays its chats: the open chat, every
-/// draft (kept as in `reset`) and what was not sent yet are kept.
+/// Starts over on a new connection to the server, which replays its chats: as with a tie's
+/// (`tie_join`), every chat stays where it is, in its tab and with its draft, until its row comes
+/// (`stale`), so nothing typed meanwhile goes to another; new chats and new bots are the window's
+/// alone. What was not sent yet is kept.
 pub fn App.rejoin(mut s: App) {
-    let unsent = s.outbox.clone()
-    let was_new = s.chats[s.chats.len() - 1].id.clone()
-    let open = s.chats[s.current].id.clone()
-    let blank = s.chats[s.current].blank()
-    // One clicked whose log was on its way is the one to open once the rows are in again.
-    let clicked = if s.coming.clone() is .Some((id, _, _)) { id } else { "" }
-    let place = s.chats[s.current].cwd.clone()
-    // New bots are the window's alone: the server's replay does not bring them back.
-    let news = s.chats.filter(|c| c.blank() && !c.bot.is_empty())
-    s.reset()
-    // The fresh chat, after other machines' chats (`reset`).
-    let first = s.chats.len() - 1
-    s.outbox = unsent
+    s.keep_drafts()
+    s.stale = [c.id.clone() for c in s.chats if same_machine(c.cwd, s.cwd) && !c.blank()]
     s.told = ""
     s.replaying = true
     s.list_wait.ask(s.now)
     s.asked_open = ""
     s.asked_also.clear()
-    s.coming = .None
     s.ahead = ""
+    if s.machine_of_chat(s.paging) == machine_of(s.cwd) { s.paging = "" }
     s.whole_held.clear()
     s.closed.clear()
     s.asked_find = ""
+    s.tabs_seen = 0
     let own = [id.clone() for id in s.opening if s.machine_of_chat(id) == machine_of(s.cwd)]
     s.opening.retain(|id| !own.contains(id))
     s.found = false
     s.primed = false
     s.elsewhere.retain(|b| !same_machine(b.cwd, s.cwd))
-    // On a blank chat, a chat asked for before the connection (a bot opened from another
-    // machine's row) is still the one to open once it comes.
-    s.back = if !clicked.is_empty() { clicked } else if blank { s.back.clone() } else { open.clone() }
-    // A new chat set to work in a worktree stays there, with its own draft.
-    if blank && place != s.cwd {
-        s.chats[first].cwd = place
-        s.chats[first].draft.set("")
-        s.chats[first].pastes.clear()
-        s.chats[first].images.clear()
-        s.restore_draft(first)
-    }
-    let at = news.find_index(|c| c.id == open)
-    for k in 0..news.len() { try { s.chats.insert(first + k, news[k].clone())? } catch { std.NotFound {} => return } }
-    s.current = first + (at ?? news.len())
-    // The new chat's tab is the fresh one's.
-    s.tiles.rename(was_new, s.chats[first + news.len()].id)
+    // One clicked whose log was on its way opens now: its log is asked for again.
+    if std.mem.take(mut s.coming) is .Some((id, tab, _)) { if s.chat_ix(id) is .Some(i) { s.show_in(i, tab) } }
 }
 
 /// The outbox's lines for the window's own link to send: the messages among them wait for
@@ -155,6 +133,10 @@ pub fn App.settle(mut s: App) {
     s.replaying = false
     s.list_wait.got(move s.chats.len(), s.now)
     s.settle_for(machine_of(s.cwd))
+    // The chats the server has no more go; one whose first message goes again stays.
+    let gone = std.mem.take(mut s.stale)
+    gone.retain(|id| !s.outbox.any(|l| line_chat(l) == id))
+    s.drop_chats(gone)
 }
 
 /// Machine `m`'s server has replayed its chats on a new link: a message to one of them it shows
@@ -221,6 +203,11 @@ pub fn App.receive_chat(mut s: App, base: str, line: str) {
     // A message's echo, once the replay is in: the oldest one handed over for its chat got there.
     if !replaying && (f[1].starts_with("user\t") || f[1].starts_with("queued\t")) { if s.unsure.find_index(|u| u.chat == f[0]) is .Some(k) { let _ = s.unsure.try_remove(k) } }
     if s.chat_ix(f[0]) is .Some(i) {
+        // Its first line on a new connection: it starts afresh from what the server has.
+        if s.stale.find_index(|x| x == f[0]) is .Some(k) {
+            let _ = s.stale.try_remove(k)
+            s.chats[i] = s.chats[i].restart()
+        }
         // A chat folded again whose server still sends it (an older one, which has no
         // `close`): its log is asked for again, and what comes till then is left.
         if s.closed.contains(f[0]) && !f[1].starts_with("list\t") {
