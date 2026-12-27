@@ -162,9 +162,23 @@ class Machine(remote: Remote, val provider: Provider) : Watched() {
     }
 }
 
-/** A "send" line handed to the server and not yet echoed back, and how many messages its chat showed
- *  before it (app.blood's Unsure). */
-private data class Unsure(val chat: String, val line: String, val had: Int)
+/** Where a message stands in its chat's log: how many turns the person began up to it, and how many
+ *  messages were queued in that turn up to it (Spot in server/chat.blood). */
+internal data class Spot(val turn: Int = 0, val n: Int = 0) : Comparable<Spot> {
+    fun next(mid: Boolean) = if (mid) copy(n = n + 1) else Spot(turn + 1)
+    override fun compareTo(other: Spot) = compareValuesBy(this, other, { it.turn }, { it.n })
+}
+
+/** A "send" line handed to the server and not yet echoed back: the lines just before it that say what
+ *  its chat is, where its chat's last message stood then, and whether its link was lost since, so only
+ *  the chat's log says if it arrived (Unsure in server/chat.blood). */
+private data class Unsure(val chat: String, val line: String, val setup: List<String>, val after: Spot, val doubt: Boolean = false) {
+    /** Whether [text], as the log has a message, is the one it sent (a fork's first is led by the server's words). */
+    fun sent(text: String): Boolean {
+        val words = decodeAll(fields(line.removeSuffix("\n"), 4).getOrElse(3) { "" }).firstOrNull() ?: ""
+        return text == words || text.endsWith("\n\n" + words)
+    }
+}
 
 /** A chat of another folder on the machine, as its server tells of it (brief in server/server.blood):
  *  its id, folder, title, state ("working", "unseen", "failed", "idle") and when it was last active
@@ -246,11 +260,8 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
 
     internal var outbox: List<String> = emptyList()
     private var unsure: List<Unsure> = emptyList()
-
-    /** Messages sent on the link before this one, not yet echoed: the replay says which arrived. */
-    private var carried: List<Unsure> = emptyList()
     private var replaying = false
-    private var channel: Exec? = null
+    internal var channel: Exec? = null
     private var loop: Running? = null
     private var fails = 0
     private var kick: CompletableDeferred<Unit>? = null
@@ -457,13 +468,26 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     private fun flush() {
         val ch = channel ?: return
         if (state != LinkState.Joined || outbox.isEmpty()) return
-        val out = outbox
-        outbox = emptyList()
-        for (line in out) {
+        // A message, with what its chat is sent after it, waits while an earlier one is in doubt or the
+        // chat's log is not in, which says where it stands (App.hand_over_to).
+        val held = unsure.filter { it.doubt }.map { it.chat }.toMutableSet()
+        val keep = mutableListOf<String>()
+        val out = mutableListOf<String>()
+        for (line in outbox) {
+            val f = fields(line.removeSuffix("\n"), 3)
+            val id = f.getOrElse(1) { "" }
+            if (f[0] == "send" && id !in held && (replaying || chat(id)?.whole == false)) {
+                held += id
+                if (!replaying && wantsLog(id)) out += "open\t$id\n"
+            }
+            if (id in held && f[0] != "open" && f[0] != "page") keep += line else out += line
+        }
+        outbox = keep
+        for ((i, line) in out.withIndex()) {
             if (line.startsWith("send\t")) {
                 val f = fields(line.removeSuffix("\n"), 4)
-                val had = unsure.count { it.chat == f[1] } + (chat(f[1])?.said ?: 0)
-                unsure = unsure + Unsure(f[1], line, had)
+                val setup = out.take(i).filter { l -> listOf("bot", "folders", "pick").any { l.startsWith("$it\t${f[1]}\t") } }
+                unsure = unsure + Unsure(f[1], line, setup, chat(f[1])?.spots?.lastOrNull()?.first ?: Spot())
                 // The images it names go first, for a server that cannot read this device's files.
                 for (path in decodeAll(f[3]).drop(1)) {
                     val data = runCatching { File(path).readBytes() }.getOrNull() ?: continue
@@ -476,8 +500,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
 
     /** Starts over on a new link, which replays every chat: what was not sent yet is kept. */
     internal fun rejoin() {
-        carried = unsure
-        unsure = emptyList()
+        unsure = unsure.map { it.copy(doubt = true) }
         replayed(null)
         // New bots are this device's alone: the server's replay does not bring them back (App.rejoin).
         chats = chats.filter { it.blank && it.isBot }
@@ -491,16 +514,41 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         askedFind = ""
     }
 
-    /** The server has replayed its chats: a message it shows no sign of getting goes again. */
+    /** Whether chat [id]'s log is to be asked for: not when it is on its way (App.want_log). */
+    private fun wantsLog(id: String): Boolean {
+        if (askedOpen == id || id in opening) return false
+        opening = opening + id
+        return true
+    }
+
+    /** Chat [id]'s messages in doubt that its log does not have past where they were sent go again,
+     *  first (settle_doubts). */
+    private fun sendAgain(id: String) {
+        val spots = chat(id)?.spots ?: emptyList()
+        val again = mutableListOf<String>()
+        var from = Spot()
+        for (u in unsure.filter { it.chat == id && it.doubt }) {
+            val s = spots.firstOrNull { it.first > maxOf(from, u.after) && u.sent(it.second) }
+            if (s != null) from = s.first else again += u.setup + u.line
+        }
+        unsure = unsure.filterNot { it.chat == id && it.doubt }
+        outbox = again + outbox
+    }
+
+    /** The chats with a message still on its way. */
+    private val waiting: Set<String> get() = (unsure.map { it.chat } + outbox.filter { it.startsWith("send\t") }.map { fields(it, 3)[1] }).toSet()
+
+    /** The server has replayed its chats: a message it shows no sign of getting goes again, once its
+     *  chat's log is in to say so ("shown"). */
     internal fun settle() {
         replaying = false
         ready = true
-        // Only what went on an earlier link: what was sent on this one is answered after the replay.
-        outbox = carried.filter { (chat(it.chat)?.said ?: 0) <= it.had }.map { it.line } + outbox
-        carried = emptyList()
         ask()
+        for (id in unsure.filter { it.doubt }.map { it.chat }.toSet()) {
+            if (chat(id)?.whole == false) { if (wantsLog(id)) outbox = outbox + "open\t$id\n" } else sendAgain(id)
+        }
         flush()
-        caughtUp((unsure.map { it.chat } + outbox.filter { it.startsWith("send\t") }.map { fields(it, 3)[1] }).toSet())
+        caughtUp(waiting)
         if (path == "*" && !linkSaid) {
             linkSaid = true
             trackLink()
@@ -593,9 +641,13 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     }
 
     private fun receive(id: String, rec: String) {
-        if (!replaying && (rec.startsWith("user\t") || rec.startsWith("queued\t"))) {
-            val k = unsure.indexOfFirst { it.chat == id }
-            if (k >= 0) unsure = unsure.filterIndexed { j, _ -> j != k }
+        // A message's echo (take_echo): the oldest it repeats got there, those after it stand past it.
+        val mid = rec.startsWith("queued\t")
+        if (!replaying && id !in opening && (mid || rec.startsWith("user\t"))) {
+            val text = decodeAll(fields(rec, 2)[1]).firstOrNull()
+            val k = if (text == null) -1 else unsure.indexOfFirst { it.chat == id && !it.doubt && it.sent(text) }
+            val at = (chat(id)?.spots?.lastOrNull()?.first ?: Spot()).next(mid)
+            unsure = unsure.filterIndexed { j, _ -> j != k }.map { if (it.chat == id && !it.doubt) it.copy(after = at) else it }
         }
         val now = Instant.now()
         val i = index(id)
@@ -656,14 +708,16 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                 val before = pageIn?.items ?: emptyList()
                 pageIn = null
                 paging = ""
-                // Messages it already held are counted again with those before them, for the echo.
-                val users = before.count { it.kind == Kind.User }
-                unsure = unsure.map { if (it.chat == id) it.copy(had = it.had + users) else it }
                 change(i) { prepend(before, firstNumber(rest)) }
             }
             "shown" -> {
                 change(i) { whole = true }
                 opening = opening - id
+                if (unsure.any { it.chat == id && it.doubt }) {
+                    sendAgain(id)
+                    caughtUp(waiting)
+                }
+                flush()
             }
             else -> return false
         }

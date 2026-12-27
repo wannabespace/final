@@ -148,25 +148,26 @@ pub fn Session.page_up(mut s: Session, all: bool) {
 
 /// The outbox's lines to write: the messages among them wait for their echo.
 pub fn Session.hand_over(mut s: Session) -> Vec<str> {
-    let out = std.mem.take(mut s.outbox)
-    for line in out {
-        if !line.starts_with("send\t") { continue }
-        let id = fields(line, 3)[1].clone()
-        let had = s.unsure.count(|u| u.chat == id)
-        if s.index(id) is .Some(i) { had += s.chats[i].said() }
-        s.unsure.push(Unsure { chat: id, line: line.clone(), had })
+    let out: Vec<str> = []
+    let keep: Vec<str> = []
+    // A message, with what its chat is sent after it, waits while an earlier one is in doubt or the
+    // shown chat's log is coming (`App.hand_over_to`'s rule).
+    let held: Vec<str> = [u.chat.clone() for u in s.unsure if u.doubt]
+    for line in std.mem.take(mut s.outbox) {
+        let f = fields(line.trim_end(), 3)
+        if f[0] == "send" && f[1] == s.open && !s.held && !held.contains(f[1]) { held.push(f[1].clone()) }
+        let log = f[0] == "open" || f[0] == "close" || f[0] == "page"
+        if !log && f.len() > 1 && held.contains(f[1]) { keep.push(line.clone()) } else { out.push(line.clone()) }
     }
+    s.outbox = keep
+    await_echoes(mut s.unsure, out, s.chats)
     out
 }
 
-/// The texts sent to chat `id` whose echo has not come, oldest first.
+/// The texts sent to chat `id` whose echo has not come, oldest first, those not handed over last.
 pub fn Session.unsent(s: Session, id: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for u in s.unsure {
-        if u.chat != id { continue }
-        let parts = decode_all(fields(u.line.trim_end(), 4)[3])
-        if !parts.is_empty() { out.push(parts[0].clone()) }
-    }
+    let out = [sent_words(u.line) for u in s.unsure if u.chat == id]
+    for l in s.outbox { if l.starts_with("send\t$id\t") { out.push(sent_words(l)) } }
     out
 }
 
@@ -174,6 +175,7 @@ pub fn Session.unsent(s: Session, id: str) -> Vec<str> {
 /// asked again, which goes first; what was not sent stays.
 pub fn Session.rejoin(mut s: Session) {
     s.whole = false
+    for u in mut s.unsure { u.doubt = true }
     if s.held && s.index(s.open) is .Some(i) {
         if !s.chats[i].unstarted() || s.chats[i].has_asked() { s.stale = .Some(s.chats[i].clone()) }
     }
@@ -189,16 +191,21 @@ pub fn Session.rejoin(mut s: Session) {
 }
 
 /// The server's rows are whole (its answer to `build`): a message it shows no sign of getting
-/// goes again, ahead of what was not sent yet.
+/// goes again, ahead of what was not sent yet, once its chat's log is in to say so (`shown`).
 pub fn Session.settle(mut s: Session) {
     s.whole = true
-    let again: Vec<str> = []
-    for u in s.unsure {
-        let said = if s.index(u.chat) is .Some(i) { s.chats[i].said() } else { 0 }
-        if said <= u.had { again.push(u.line.clone()) }
+    let ids: Vec<str> = []
+    for u in s.unsure { if u.doubt && !ids.contains(u.chat) { ids.push(u.chat.clone()) } }
+    for id in ids {
+        if s.local.contains(id) { s.send_again(id, false) } else if id != s.open || s.held { s.outbox.push("open\t$id\n") }
     }
-    s.unsure.clear()
-    for line in s.outbox { again.push(line.clone()) }
+}
+
+/// Chat `id`'s messages in doubt that its server, which has the chat when `known`, does not have
+/// go again, first.
+priv fn Session.send_again(mut s: Session, id: str, known: bool) {
+    let again = settle_doubts(mut s.unsure, id, s.chats, known)
+    again.append_move(std.mem.take(mut s.outbox))
     s.outbox = again
 }
 
@@ -247,10 +254,8 @@ pub fn Session.receive(mut s: Session, line: str, now: i64) {
     if f[0] == "brief" || f[0] == "store" || f[0] == "drive" || f[0] == "window" || f[0] == "windows" || f[0] == "drove" { return }
     let (id, rec) = (f[0].clone(), f[1].clone())
     s.local.retain(|l| l != id)
-    // A message's echo: the oldest handed over for its chat got there.
-    if s.whole && (rec.starts_with("user\t") || rec.starts_with("queued\t")) {
-        if s.unsure.find_index(|u| u.chat == id) is .Some(k) { let _ = s.unsure.try_remove(k) }
-    }
+    // A message's echo, unless it is the shown chat's log coming.
+    if s.whole && (id != s.open || s.held) { take_echo(mut s.unsure, id, s.chats, rec) }
     let i = s.index(id) ?? {
         let c = Chat.new(id, "")
         c.apply_record(rec)
@@ -277,6 +282,11 @@ pub fn Session.receive(mut s: Session, line: str, now: i64) {
         s.chats[i].whole = was
     } else if rec.starts_with("shown\t") {
         s.chats[i].whole = true
+        if s.unsure.any(|u| u.doubt && u.chat == id) {
+            s.send_again(id, true)
+            // Opened only to say whether they arrived.
+            if id != s.open { s.outbox.push("close\t$id\n") }
+        }
         if id == s.open {
             s.held = true
             s.stale = .None
@@ -289,9 +299,7 @@ pub fn Session.receive(mut s: Session, line: str, now: i64) {
     } else if rec.starts_with("paged\t") {
         let p = decode_all(rec[6..rec.len()])
         let pre = std.mem.take(mut s.page_in.items)
-        let users = s.chats[i].prepend(move pre, if p.is_empty() { 0 } else { p[0].parse_u64() ?? 0 })
-        // Messages it already held are counted again with those before them, for the echo awaited.
-        for u in mut s.unsure { if u.chat == id { u.had += users } }
+        s.chats[i].prepend(move pre, if p.is_empty() { 0 } else { p[0].parse_u64() ?? 0 })
         if s.paging == id { s.paging = "" }
         if id == s.open { s.prepended = true }
     } else if rec.starts_with("title\t") {

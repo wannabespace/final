@@ -46,6 +46,9 @@ pub struct Item {
     when: i64 = 0,
     waited: str = "",
     went: i64 = 0,
+    /// A message sent while a turn ran or others waited (a `queued` record), which begins no turn
+    /// of its log's (`Chat.last_spot`).
+    mid: bool = false,
 }
 
 /// Freehand's meter: context, tokens with the cached share, cost and working time.
@@ -422,15 +425,12 @@ pub fn Chat.restart(s: Chat) -> Chat {
 }
 
 /// Puts `pre`, the earlier turns a page brought, before those chat `c` holds; `first` of its
-/// turns are still before them. Gives how many of the person's messages they hold, which the
-/// echo awaited counts again.
-pub fn Chat.prepend(mut c: Chat, move pre: Vec<Item>, first: u64) -> u64 {
+/// turns are still before them.
+pub fn Chat.prepend(mut c: Chat, move pre: Vec<Item>, first: u64) {
     c.earlier = first
-    if pre.is_empty() { return 0 }
-    let users = pre.count(|it| it.kind == Kind.User)
+    if pre.is_empty() { return }
     pre.append_move(std.mem.take(mut c.items))
     c.items = pre
-    users
 }
 
 /// Whether `part` is in what the chat's messages or replies say, ASCII case folded (the chat
@@ -546,14 +546,98 @@ pub fn Meter.add(mut m: Meter, o: Meter) {
     }
 }
 
-/// A `send` line handed to the server and not yet echoed back, and how many messages its chat
-/// showed before it.
-@derive(Eq, Show)
-pub struct Unsure { chat: str, line: str, had: u64 }
+/// Where a message stands in its chat's log: how many turns the person began up to it, and how many
+/// messages were queued in that turn up to it. The same however much of the log is held.
+@derive(Copy, Eq, Show)
+pub struct Spot { turn: u64 = 0, n: u64 = 0 }
 
-/// How many messages the chat shows: those sent and those queued.
-pub fn Chat.said(s: Chat) -> u64 {
-    s.queue.len() + s.items.count(|it| it.kind == Kind.User)
+priv fn Spot.next(s: Spot, mid: bool) -> Spot { if mid { Spot { turn: s.turn, n: s.n + 1 } } else { Spot { turn: s.turn + 1 } } }
+
+priv fn Spot.past(s: Spot, o: Spot) -> bool { s.turn > o.turn || (s.turn == o.turn && s.n > o.n) }
+
+/// A `send` line handed to the server and not yet echoed back: the lines handed over just before
+/// it that say what its chat is (its model, a bot's name), where its chat's last message stood
+/// then, and whether its link was lost since, so only the chat's log says if it arrived.
+@derive(Eq, Show)
+pub struct Unsure { chat: str, line: str, setup: Vec<str> = [], after: Spot = Spot {}, doubt: bool = false }
+
+/// The words of the message a `send` line carries.
+pub fn sent_words(line: str) -> str {
+    let f = fields(line.trim_end(), 4)
+    let parts = if f.len() == 4 { decode_all(f[3]) } else { [] }
+    if parts.is_empty() { "" } else { parts[0].clone() }
+}
+
+/// Whether `text`, as the log has a message, is the one `u` sent (a fork's first is led by the
+/// server's own words).
+priv fn Unsure.is(u: Unsure, text: str) -> bool {
+    let words = sent_words(u.line)
+    text == words || text.ends_with("\n\n$words")
+}
+
+/// Where the chat's last message stands, sent or queued.
+pub fn Chat.last_spot(s: Chat) -> Spot {
+    let at = Spot { turn: s.earlier }
+    for it in s.items { if it.kind == Kind.User { at = at.next(it.mid) } }
+    for q in s.queue { at = at.next(q.mid) }
+    at
+}
+
+/// Where `u`'s message stands in the chat, past `after`, if it is there.
+priv fn Chat.spot_of(s: Chat, u: Unsure, after: Spot) -> Option<Spot> {
+    let at = Spot { turn: s.earlier }
+    for it in s.items {
+        if it.kind != Kind.User { continue }
+        at = at.next(it.mid)
+        if at.past(after) && u.is(it.text) { return .Some(at) }
+    }
+    for q in s.queue {
+        at = at.next(q.mid)
+        if at.past(after) && u.is(q.text) { return .Some(at) }
+    }
+    .None
+}
+
+/// Notes the messages among `lines`, handed to a server now, as unsure until their echo.
+pub fn await_echoes(mut unsure: Vec<Unsure>, lines: Vec<str>, chats: Vec<Chat>) {
+    for i in 0..lines.len() {
+        if !lines[i].starts_with("send\t") { continue }
+        let id = fields(lines[i], 3)[1].clone()
+        let after = for ch in chats { if ch.id == id { break ch.last_spot() } } else { Spot {} }
+        let setup = [l.clone() for l in lines.slice(0, i) if ["bot", "folders", "pick", "account", "origin"].any(|v| l.starts_with("$v\t$id\t"))]
+        unsure.push(Unsure { chat: id, line: lines[i].clone(), setup, after })
+    }
+}
+
+/// Record `rec` came live to chat `id`, held among `chats` as it was before it: the oldest message handed over
+/// that it echoes got there, and those after it stand past it.
+pub fn take_echo(mut unsure: Vec<Unsure>, id: str, chats: Vec<Chat>, rec: str) {
+    let mid = rec.starts_with("queued\t")
+    if (!mid && !rec.starts_with("user\t")) || !unsure.any(|u| u.chat == id && !u.doubt) { return }
+    let parts = decode_all(fields(rec, 2)[1])
+    if parts.is_empty() { return }
+    if unsure.find_index(|u| u.chat == id && !u.doubt && u.is(parts[0])) is .Some(k) { let _ = unsure.try_remove(k) }
+    let at = for c in chats { if c.id == id { break c.last_spot() } } else { Spot {} }
+    for u in mut unsure { if u.chat == id && !u.doubt { u.after = at.next(mid) } }
+}
+
+/// The lines that go again of chat `id`'s messages a lost link left in doubt, now that its log is
+/// in among `chats` (or its server has no such chat, not `known`): those the log does not have past
+/// where they were sent. None of the chat's is in doubt after.
+pub fn settle_doubts(mut unsure: Vec<Unsure>, id: str, chats: Vec<Chat>, known: bool) -> Vec<str> {
+    let again: Vec<str> = []
+    let from = Spot {}
+    for u in unsure {
+        if u.chat != id || !u.doubt { continue }
+        let after = if from.past(u.after) { from } else { u.after }
+        let found: Option<Spot> = for c in chats { if known && c.id == id { break c.spot_of(u, after) } } else { .None }
+        if found is .Some(at) { from = at } else {
+            for l in u.setup { again.push(l.clone()) }
+            again.push(u.line.clone())
+        }
+    }
+    unsure.retain(|u| u.chat != id || !u.doubt)
+    again
 }
 
 /// Server side: queues `text` and the images at `paths` (read as base64 `pngs`) for Claude
@@ -754,7 +838,7 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
             s.cause = ""
         }
         "queued" => {
-            s.queue.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()) })
+            s.queue.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()), mid: true })
             s.busy = true
         }
         "fail" => s.fail(parts[0], if parts.len() > 1 { parts[1] } else { "" }),

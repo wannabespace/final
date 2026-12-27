@@ -1,0 +1,66 @@
+import Testing
+@testable import FinalKit
+
+private let row = "w-3\tlist\t\"/w\"\t\"Fix the login\"\t\"opus\"\t\"opus\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1\"\t\"1\"\t\"\"\t\"\"\t\"yes\"\t\"7\"\t\"\"\t\"\"\t\"2\"\t\"5000\"\t\"200000\"\t\"1200\"\t\"800\"\t\"9000\"\t\"4000\"\t\"3\"\t\"0.41\"\t\"yes\""
+
+/// A link that keeps what is written to it.
+private final class Wire: Exec, @unchecked Sendable {
+    let output = AsyncStream<Output> { _ in }
+    var wrote: [String] = []
+    func write(_ text: String) { wrote.append(text) }
+    func close() {}
+    /// The messages written since it was last asked.
+    func sent() -> [String] {
+        defer { wrote = [] }
+        return wrote.filter { $0.hasPrefix("send\t") }.map { decodeAll(fields($0.trimmingCharacters(in: .newlines), 4)[3])[0] }
+    }
+}
+
+@MainActor private func joined(_ p: Project) {
+    p.rejoin()
+    p.receive(row)
+    p.settle()
+}
+
+@MainActor private func log(_ p: Project, _ recs: [String]) {
+    for r in [record("open", "")] + recs + [record("shown", "")] { p.receive("w-3\t" + r) }
+}
+
+/// A message goes once: again only when its chat's log does not have it past where it was sent, the
+/// same words said before not being it (ties_tests.blood's cases).
+@MainActor @Test func aMessageTheLinkDroppedWithGoesOnce() {
+    for (arrived, others) in [(true, false), (true, true), (false, false), (false, true)] {
+        let p = Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w")
+        let wire = Wire()
+        p.channel = wire
+        p.state = .joined
+        joined(p)
+        p.show("w-3")
+        log(p, [record("user", "go")])
+        p.send("w-3", text: "go")
+        #expect(wire.sent() == ["go"])
+        joined(p)
+        p.send("w-3", text: "then")
+        #expect(wire.wrote.contains("open\tw-3\n") && wire.sent().isEmpty)
+        log(p, [record("user", "go")] + (others ? [record("queued", "from another window")] : []) + (arrived ? [record("queued", "go")] : []))
+        #expect(wire.sent() == (arrived ? ["then"] : ["go", "then"]))
+    }
+}
+
+/// One typed while the link was down is not in doubt: it goes once the rows and its chat's log are in.
+@MainActor @Test func aMessageTypedWhileTheLinkIsDownGoesOnce() {
+    let p = Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w")
+    let wire = Wire()
+    joined(p)
+    log(p, [record("user", "go")])
+    p.state = .connecting("Lost")
+    p.send("w-3", text: "go")
+    p.channel = wire
+    p.state = .joined
+    joined(p)
+    log(p, [record("user", "go")])
+    #expect(wire.sent() == ["go"])
+    joined(p)
+    log(p, [record("user", "go"), record("user", "go")])
+    #expect(wire.sent().isEmpty)
+}

@@ -32,11 +32,13 @@ public struct Item: Equatable, Sendable, Identifiable {
     public var until: Int64 = 0
     public var waited = ""
     public var went: Int64 = 0
+    /// A message sent while a turn ran or others waited (`queued`), which begins no turn of its log's.
+    public var mid = false
     /// Position in its chat, stable for the life of the chat (items are only appended).
     public var id = 0
 
-    public init(kind: Kind, text: String = "", detail: String = "", callID: String = "", done: Bool = false, images: [String] = []) {
-        self.kind = kind; self.text = text; self.detail = detail; self.callID = callID; self.done = done; self.images = images
+    public init(kind: Kind, text: String = "", detail: String = "", callID: String = "", done: Bool = false, images: [String] = [], mid: Bool = false) {
+        self.kind = kind; self.text = text; self.detail = detail; self.callID = callID; self.done = done; self.images = images; self.mid = mid
     }
 }
 
@@ -416,8 +418,11 @@ public struct Chat: Equatable, Sendable, Identifiable {
         return "Finished"
     }
 
-    /// How many messages it shows: those sent and those queued.
-    public var said: Int { queue.count + items.filter { $0.kind == .user }.count }
+    /// Its messages, sent and queued, each with where it stands (`Chat.last_spot`, `Chat.spot_of`).
+    var spots: [(spot: Spot, text: String)] {
+        var at = Spot(turn: earlier)
+        return (items.filter { $0.kind == .user } + queue).map { at = at.next($0.mid); return (at, $0.text) }
+    }
 
     /// The folder it started in: a worktree's repository (`start_of`), else its own.
     public var home: String { cwd.range(of: worktrees).map { String(cwd[..<$0.lowerBound]) } ?? cwd }
@@ -523,7 +528,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
             busy = true; waiting = true; echo = true; woke = ""
         case "queued":
-            queue.append(Item(kind: .user, text: first, images: Array(parts.dropFirst())))
+            queue.append(Item(kind: .user, text: first, images: Array(parts.dropFirst()), mid: true))
             busy = true
         case "fail": fail(first, parts.count > 1 ? parts[1] : "")
         case "held": takeHeld(parts)

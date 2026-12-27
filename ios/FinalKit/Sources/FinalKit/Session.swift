@@ -124,9 +124,27 @@ public final class Machine: Identifiable {
     }
 }
 
-/// A `send` line handed to the server and not yet echoed back, and how many messages its chat
-/// showed before it (lines.blood's `Unsure`).
-struct Unsure { var chat: String; var line: String; var had: Int }
+/// Where a message stands in its chat's log: how many turns the person began up to it, and how many
+/// messages were queued in that turn up to it (`Spot` in server/chat.blood).
+struct Spot: Comparable {
+    var turn = 0
+    var n = 0
+    func next(_ mid: Bool) -> Spot { mid ? Spot(turn: turn, n: n + 1) : Spot(turn: turn + 1) }
+    static func < (a: Spot, b: Spot) -> Bool { (a.turn, a.n) < (b.turn, b.n) }
+}
+
+/// A `send` line handed to the server and not yet echoed back: the lines just before it that say
+/// what its chat is, where its chat's last message stood then, and whether its link was lost since,
+/// so only the chat's log says if it arrived (`Unsure` in server/chat.blood).
+struct Unsure {
+    var chat: String, line: String, setup: [String] = [], after = Spot(), doubt = false
+    /// Whether `text`, as the log has a message, is the one it sent (a fork's first is led by the server's words).
+    func sent(_ text: String) -> Bool {
+        let f = fields(line.trimmingCharacters(in: .newlines), 4)
+        let words = f.count == 4 ? decodeAll(f[3]).first ?? "" : ""
+        return text == words || text.hasSuffix("\n\n" + words)
+    }
+}
 
 /// A chat of another folder on the machine, as its server tells of it (`brief` in
 /// server/server.blood): its id, folder, title, state (`working`, `unseen`, `failed`, `idle`)
@@ -192,8 +210,6 @@ public final class Project: Identifiable {
     @ObservationIgnored public var finished: ((Chat) -> Void)?
     @ObservationIgnored var outbox: [String] = []
     @ObservationIgnored var unsure: [Unsure] = []
-    /// Messages sent on the link before this one, not yet echoed: the replay says which arrived.
-    @ObservationIgnored var carried: [Unsure] = []
     @ObservationIgnored var replaying = false
     @ObservationIgnored var channel: (any Exec)?
     @ObservationIgnored var loop: Task<Void, Never>?
@@ -407,13 +423,24 @@ public final class Project: Identifiable {
     /// Writes what waits for the server, once it is joined.
     func flush() {
         guard state == .joined, let ch = channel, !outbox.isEmpty else { return }
-        let out = outbox
-        outbox = []
-        for line in out {
+        // A message, with what its chat is sent after it, waits while an earlier one is in doubt or
+        // the chat's log is not in, which says where it stands (`App.hand_over_to`).
+        var held = Set(unsure.filter(\.doubt).map(\.chat)), keep: [String] = [], out: [String] = []
+        for line in outbox {
+            let f = fields(line.trimmingCharacters(in: .newlines), 3)
+            let id = f.count > 1 ? f[1] : ""
+            if f[0] == "send", !held.contains(id), replaying || chat(id)?.whole == false {
+                held.insert(id)
+                if !replaying, wantsLog(id) { out.append("open\t\(id)\n") }
+            }
+            if held.contains(id), !["open", "page"].contains(f[0]) { keep.append(line) } else { out.append(line) }
+        }
+        outbox = keep
+        for (i, line) in out.enumerated() {
             if line.hasPrefix("send\t") {
                 let id = fields(line, 3)[1]
-                let had = unsure.filter { $0.chat == id }.count + (chat(id)?.said ?? 0)
-                unsure.append(Unsure(chat: id, line: line, had: had))
+                let setup = out[..<i].filter { l in ["bot", "folders", "pick"].contains { l.hasPrefix("\($0)\t\(id)\t") } }
+                unsure.append(Unsure(chat: id, line: line, setup: Array(setup), after: chat(id)?.spots.last?.spot ?? Spot()))
                 // The images it names go first, for a server that cannot read this device's files.
                 for path in decodeAll(fields(line, 4).last ?? "").dropFirst() {
                     if let data = FileManager.default.contents(atPath: path) {
@@ -427,8 +454,7 @@ public final class Project: Identifiable {
 
     /// Starts over on a new link, which replays every chat: what was not sent yet is kept.
     func rejoin() {
-        carried = unsure
-        unsure = []
+        for i in unsure.indices { unsure[i].doubt = true }
         for id in turns.keys { turns[id]?.after = nil }
         // New bots are this device's alone: the server's replay does not bring them back (`App.rejoin`).
         chats = chats.filter { $0.blank && $0.isBot }
@@ -442,16 +468,34 @@ public final class Project: Identifiable {
         askedFind = ""
     }
 
-    /// The server has replayed its chats: a message it shows no sign of getting goes again.
+    /// Whether chat `id`'s log is to be asked for: not when it is on its way (`App.want_log`).
+    private func wantsLog(_ id: String) -> Bool {
+        if askedOpen == id || opening.contains(id) { return false }
+        opening.insert(id)
+        return true
+    }
+
+    /// Chat `id`'s messages in doubt that its log does not have past where they were sent go again,
+    /// first (`settle_doubts`).
+    private func sendAgain(_ id: String) {
+        let spots = chat(id)?.spots ?? []
+        var again: [String] = [], from = Spot()
+        for u in unsure where u.chat == id && u.doubt {
+            if let s = spots.first(where: { $0.spot > max(from, u.after) && u.sent($0.text) }) { from = s.spot } else { again += u.setup + [u.line] }
+        }
+        unsure.removeAll { $0.chat == id && $0.doubt }
+        outbox = again + outbox
+    }
+
+    /// The server has replayed its chats: a message it shows no sign of getting goes again, once
+    /// its chat's log is in to say so (`shown`).
     func settle() {
         replaying = false
         ready = true
-        // Only what went on an earlier link: what was sent on this one is answered after the replay.
-        var again: [String] = []
-        for u in carried where (chat(u.chat)?.said ?? 0) <= u.had { again.append(u.line) }
-        carried = []
-        outbox = again + outbox
         ask()
+        for id in Set(unsure.filter(\.doubt).map(\.chat)) {
+            if chat(id)?.whole == false { if wantsLog(id) { outbox.append("open\t\(id)\n") } } else { sendAgain(id) }
+        }
         flush()
         caughtUp()
         if path == "*", !linkSaid, tracks {
@@ -561,7 +605,13 @@ public final class Project: Identifiable {
             }
             return
         }
-        if !replaying, f[1].hasPrefix("user\t") || f[1].hasPrefix("queued\t"), let k = unsure.firstIndex(where: { $0.chat == f[0] }) { unsure.remove(at: k) }
+        // A message's echo (`take_echo`): the oldest it repeats got there, those after it stand past it.
+        let mid = f[1].hasPrefix("queued\t")
+        if !replaying, !opening.contains(f[0]), mid || f[1].hasPrefix("user\t"), let text = decodeAll(fields(f[1], 2)[1]).first {
+            if let k = unsure.firstIndex(where: { $0.chat == f[0] && !$0.doubt && $0.sent(text) }) { unsure.remove(at: k) }
+            let at = (chat(f[0])?.spots.last?.spot ?? Spot()).next(mid)
+            for i in unsure.indices where unsure[i].chat == f[0] && !unsure[i].doubt { unsure[i].after = at }
+        }
         let now = Date()
         if let i = chats.firstIndex(where: { $0.id == f[0] }) {
             if paged(i, f[1]) { return }
@@ -616,13 +666,15 @@ public final class Project: Identifiable {
             let before = pageIn?.items ?? []
             pageIn = nil
             paging = ""
-            // Messages it already held are counted again with those before them, for the echo.
-            let users = before.filter { $0.kind == .user }.count
-            for u in unsure.indices where unsure[u].chat == id { unsure[u].had += users }
             chats[i].prepend(before, first: firstNumber(rest))
         case "shown":
             chats[i].whole = true
             opening.remove(id)
+            if unsure.contains(where: { $0.chat == id && $0.doubt }) {
+                sendAgain(id)
+                caughtUp()
+            }
+            flush()
         default:
             return false
         }

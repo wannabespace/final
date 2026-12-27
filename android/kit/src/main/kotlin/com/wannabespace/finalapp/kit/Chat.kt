@@ -35,6 +35,8 @@ data class Item(
     val until: Long = 0,
     val waited: String = "",
     val went: Long = 0,
+    /** A message sent while a turn ran or others waited ("queued"), which begins no turn of its log's. */
+    val mid: Boolean = false,
     /** Position in its chat, stable for the life of the chat (items are only appended). */
     val id: Int = 0,
 )
@@ -357,8 +359,12 @@ data class Chat(
             return "Finished"
         }
 
-    /** How many messages it shows: those sent and those queued. */
-    val said: Int get() = queue.size + items.count { it.kind == Kind.User }
+    /** Its messages, sent and queued, each with where it stands (Chat.last_spot, Chat.spot_of). */
+    internal val spots: List<Pair<Spot, String>>
+        get() {
+            var at = Spot(earlier)
+            return (items.filter { it.kind == Kind.User } + queue).map { at = at.next(it.mid); at to it.text }
+        }
 
     /** The folder it started in: a worktree's repository (start_of), else its own. */
     val home: String get() = cwd.substringBefore(WORKTREES)
@@ -451,7 +457,7 @@ data class Chat(
                 refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
             }
             "queued" -> {
-                queue = queue + Item(Kind.User, first, images = parts.drop(1))
+                queue = queue + Item(Kind.User, first, images = parts.drop(1), mid = true)
                 busy = true
             }
             "fail" -> fail(first, parts.getOrElse(1) { "" })
