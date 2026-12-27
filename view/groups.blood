@@ -16,20 +16,20 @@ priv fn strip(mut v: ui.View<Msg>, a: App, p: Pane, t: Theme) {
     let room = std.f32.max(0.0, p.w - lead - (if corner { H_CONTROL + SPACE_4 } else { 0.0 }))
     let shown = if n == 0 { 0 } else { std.num.min(g.active, n - 1) }
     let pk = a.parked_in(p.group)
-    let away: Option<u64> = if a.dragging is .Some(d) { if d.live && d.group == g.id { .Some(d.tab) } else { .None } } else { .None }
+    let held = if a.root.dock.dragging() is .Some(d) { d.key.clone() } else { "" }
     let tabs: Vec<Tab> = []
     let widths: Vec<f32> = []
     for i in 0..n {
         let tb = a.tab_of(g.tabs[i], if i == shown { p.ix } else { pk.ix })
         widths.push(tab_width(mut v, tb.title))
-        tabs.push(Tab { shown: i == shown, lit: p.focused, n: i + 1, of: n, away: away == .Some(i), focus: a.root.focus.at, ..tb })
+        tabs.push(Tab { shown: i == shown, lit: p.focused, n: i + 1, of: n, away: g.tabs[i] == held, focus: a.root.focus.at, ..tb })
     }
     let (_, full) = prim.tab_starts(widths, TAB_GAP)
-    let (x, most) = prim.strip_pan(widths, shown, room, a.strips.at("s${g.id}"), TAB_GAP)
+    let (x, most) = a.root.dock.strip(g.id, widths, shown, room)
     let gid = g.id
     v.row("header", ui.Box { w: if p.right { .Fill } else { .Fixed { pt: p.w } }, h: .Fixed { pt: p.head }, gap: SPACE_4, align: .Center, pad: ui.Insets { left: lead } }) { mut v =>
         if corner { button(mut v, "toggle", "sidebar.left", "Show sidebar", .Ghost, .Icon, .Some(Msg.ToggleSidebar), t) }
-        tab_strip(mut v, "strip", room, p.head, full, x, most, t, { dx, most => Msg.PanStrip { group: gid, dx, most } }) { mut v =>
+        tab_strip(mut v, "strip", room, p.head, full, x, most, t, { dx, most => Msg.Dock { e: prim.DockMsg.Pan { group: gid, dx, most } } }) { mut v =>
             for i in 0..n {
                 // A started chat's tab renames in place on a double click, as an editor's does.
                 let chat = a.chat_near(g.tabs[i], if i == shown { p.ix } else { pk.ix })
@@ -38,12 +38,14 @@ priv fn strip(mut v: ui.View<Msg>, a: App, p: Pane, t: Theme) {
                 let here = TitleAt.Tab { group: gid }
                 if named && a.renaming == .Some(ix) && a.rename_at == here {
                     tab_rename(mut v, i, tabs[i], widths[i], if a.chats[ix].bot.is_empty() { "Chat title" } else { "Agent name" }, a.rename_text, Msg.CloseTab { group: gid, tab: i }, Msg.RenameDone { keep: true }, Msg.RenameDone { keep: false }, t, { move text => Msg.RenameText { text } })
+                    prim.dock_tab(mut v, gid)
                     continue
                 }
                 tab(mut v, i, tabs[i], widths[i], Msg.PickTab { group: gid, tab: i }, Msg.CloseTab { group: gid, tab: i }, t)
                 // Left and Right, Home and End pick the tab beside it, the keyboard going with them.
                 for k in [ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Home, ui.KeyIn.End] { if prim.rove(k, i, n, true) is .Some(to) { v.on_key(k, ui.Mods {}, Msg.PickTab { group: gid, tab: to }) } }
-                v.on_drag({ e => .Some(Msg.TabDrag { group: gid, tab: i, kind: e.kind, x: e.x, y: e.y }) })
+                grip(mut v, a, g.tabs[i], tabs[i].title, chat is .Some(_) && a.leaves(ix), .Some(Msg.PickTab { group: gid, tab: i }))
+                prim.dock_tab(mut v, gid)
                 if named {
                     v.on_input({ move e =>
                         if e.kind is ui.InputKind.Down { clicks, .. } && clicks >= 2 { return ui.Reply.Send(Msg.Rename { ix, at: TitleAt.Tab { group: gid } }) }
@@ -52,10 +54,10 @@ priv fn strip(mut v: ui.View<Msg>, a: App, p: Pane, t: Theme) {
                 }
             }
         }
+        prim.dock_strip(mut v, gid)
     }
 }
 
-/// Group `g`'s strip of tabs: tab `i`'s box is `index(i)`.
 /// Whether the keyboard is on one of group `g`'s tabs.
 pub fn App.on_strip(a: App, g: u64) -> bool {
     let .Some(at) = a.tiles.at(g) else { return false }
@@ -63,66 +65,14 @@ pub fn App.on_strip(a: App, g: u64) -> bool {
     false
 }
 
+/// Group `g`'s strip of tabs: tab `i`'s box is `index(i)`.
 pub fn strip_id(g: u64) -> ui.Id { group_id(g).child("header").child("strip").child("tabs").child("at") }
 
 /// Group `g` in the main pane, and its card.
 pub fn group_id(g: u64) -> ui.Id { root_id().child("panes").child("main").child("g$g") }
 pub fn card_in(g: u64) -> ui.Id { group_id(g).child("card") }
 
-/// Divider `k` between two groups (`left` the main pane's left in the window): a hit box
-/// `SEAM_HIT` across over the gap, with the resize cursor (`seam_under`). Dragged, it follows the
-/// pointer, each group keeping `GROUP_MIN_W` by `GROUP_MIN_H`; a double click makes its split's
-/// parts the same size; focused (it is in the Tab order, after the groups), the arrow keys along
-/// its axis move it, by `SEAM_STEP`, with Shift by `SEAM_LEAP`.
-priv fn seam_view(mut v: ui.View<Msg>, a: App, k: u64, s: prim.Seam, xs: Vec<prim.Cross>, left: f32, t: Theme) {
-    let across = s.axis == prim.Axis.Down
-    let aim = Aim { on: true, at: k }
-    let look = a.seam_look(k, xs, a.focus_at == seam_id(k))
-    let (x, y, w, h) = if across { (s.x, s.y + std.f32.floor((s.h - SEAM_HIT) / 2.0), s.w, SEAM_HIT) } else { (s.x + std.f32.floor((s.w - SEAM_HIT) / 2.0), s.y, SEAM_HIT, s.h) }
-    v.col("s$k", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x - left, top: y } }) { mut v =>
-        seam(mut v, "seam", w, h, across, look, t)
-        seam_input(mut v, aim, !across, across)
-        v.describe(0u8, a.seam_name(k))
-    }
-}
-
-/// Crossing `c`, where dividers meet: a hit box `CROSS_HIT` square over the meeting, over the
-/// dividers' own. It draws nothing of its own: rested on, focused or held, the dividers it moves
-/// light. Dragged, it moves them all, each along its axis, so the centre of a grid of four resizes
-/// all four at once; a double click evens every split it touches; the four arrow keys move it.
-priv fn cross_view(mut v: ui.View<Msg>, a: App, c: u64, x: prim.Cross, left: f32) {
-    let aim = Aim { on: true, cross: true, at: c }
-    v.col("x$c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.floor(x.x - CROSS_HIT / 2.0) - left, top: std.f32.floor(x.y - CROSS_HIT / 2.0) } }) { mut v =>
-        v.rect("cross", ui.Box { w: .Fixed { pt: CROSS_HIT }, h: .Fixed { pt: CROSS_HIT } })
-        seam_input(mut v, aim, true, true)
-        v.describe(0u8, a.cross_name(c))
-    }
-}
-
-/// What a divider or a crossing takes: a drag, a double click, a click (which only makes it a stop
-/// in the Tab order) and the arrow keys along the axes it moves on.
-priv fn seam_input(mut v: ui.View<Msg>, aim: Aim, sideways: bool, upways: bool) {
-    v.on_click(Msg.SeamKey { aim, dx: 0.0, dy: 0.0 })
-    v.on_input({ move e =>
-        if e.kind is ui.InputKind.Down { clicks, .. } && clicks == 2 { return ui.Reply.Send(Msg.EvenSeam { aim }) }
-        ui.Reply.Pass
-    })
-    v.on_drag({ e => .Some(Msg.SeamDrag { aim, kind: e.kind, dx: e.x - e.start_x, dy: e.y - e.start_y }) })
-    for shift in [false, true] {
-        let step = if shift { SEAM_LEAP } else { SEAM_STEP }
-        let mods = ui.Mods { shift }
-        if sideways {
-            v.on_key(ui.KeyIn.Left, mods, Msg.SeamKey { aim, dx: 0.0 - step, dy: 0.0 })
-            v.on_key(ui.KeyIn.Right, mods, Msg.SeamKey { aim, dx: step, dy: 0.0 })
-        }
-        if upways {
-            v.on_key(ui.KeyIn.Up, mods, Msg.SeamKey { aim, dx: 0.0, dy: 0.0 - step })
-            v.on_key(ui.KeyIn.Down, mods, Msg.SeamKey { aim, dx: 0.0, dy: step })
-        }
-    }
-}
-
-/// Divider `k` and crossing `c` of the main pane, as `seam_view` and `cross_view` key them.
+/// Divider `k` and crossing `c` of the main pane, as `prim.seams` keys them.
 pub fn seam_id(k: u64) -> ui.Id { root_id().child("panes").child("main").child("s$k").child("seam") }
 pub fn cross_id(c: u64) -> ui.Id { root_id().child("panes").child("main").child("x$c").child("cross") }
 
@@ -140,7 +90,7 @@ priv fn focus_catch(mut v: ui.View<Msg>, a: App, p: Pane, left: f32) {
             let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
             match e.kind {
                 ui.InputKind.Down { button, .. } => ui.Reply.Send(if button is ui.Button.Left { Msg.Catch { group: g, x, y, push: prim.Push.Down } } else { Msg.FocusGroup { group: g } }),
-                ui.InputKind.Move => if held && std.f32.abs(x - x0) + std.f32.abs(y - y0) >= DRAG_AFTER { ui.Reply.Send(Msg.Catch { group: g, x, y, push: prim.Push.Move }) } else { ui.Reply.Pass },
+                ui.InputKind.Move => if held && prim.travelled(x - x0, y - y0) { ui.Reply.Send(Msg.Catch { group: g, x, y, push: prim.Push.Move }) } else { ui.Reply.Pass },
                 ui.InputKind.Up { .. } | ui.InputKind.Cancel => if held { ui.Reply.Send(Msg.Catch { group: g, x, y, push: prim.Push.Up }) } else { ui.Reply.Pass },
                 _ => ui.Reply.Pass,
             }
@@ -148,68 +98,16 @@ priv fn focus_catch(mut v: ui.View<Msg>, a: App, p: Pane, left: f32) {
     }
 }
 
-/// A tab being dragged: where it would land (the part of a group it would take, shaded, or the bar
-/// where it would go in a strip), and its ghost under the pointer.
-priv fn dragged(mut v: ui.View<Msg>, a: App, d: Drag, panes: Vec<Pane>, t: Theme) {
-    if d.over is .Some(tg) {
-        for p in panes {
-            if p.group != tg.group { continue }
-            if tg.at is .Some(_) {
-                drop_bar(mut v, "bar", tg.bar, p.y + std.f32.floor((p.head - TAB_H) / 2.0), TAB_H, t)
-            } else {
-                let (x, y, w, h) = prim.zone_box(tg.zone, p.x, p.y + p.head + p.bar, p.w, p.h)
-                drop_shade(mut v, "shade", ui.Rect.new(x, y, w, h), t)
-            }
-        }
-    }
-    tab_ghost(mut v, "ghost", d.title, d.x + SPACE_4, d.y + SPACE_4, t)
-}
+/// Makes the control closed last, or the one open before its first child, a handle on chat `key`,
+/// titled `title` as it is dragged: pressed and moved, it drags the chat (`App.docked`), out of the
+/// window too when it `leaves`; let go where it was, it is the click `click`.
+priv fn grip(mut v: ui.View<Msg>, a: App, key: str, title: str, leaves: bool, click: Option<Msg>) { prim.drags(mut v, a.root.dock, key, title, leaves, click, { move e => Msg.Dock { e } }) }
 
-/// Where a tab dragged from group `from` (0: a chat row) let go at `x`, `y` would land, from the
-/// frame just drawn: a place in a strip under it, or the zone of a card under it; none where it
-/// would change nothing (its group's only tab over that group) or a split would not fit.
-pub fn drop_target<Msg>(scene: ui.Scene<Msg>, a: App, from: u64, x: f32, y: f32) -> Option<Target> {
-    for g in a.tiles.groups {
-        if !a.tabbed() { break }
-        let .Some(head) = scene.rect_of(group_id(g.id).child("header")) else { continue }
-        if !(x >= head.x && x < head.x + head.w && y >= head.y && y < head.y + head.h) { continue }
-        let n = g.tabs.len()
-        let last: f32 = head.x + SPACE_4
-        for i in 0..n {
-            let .Some(r) = scene.rect_of(strip_id(g.id).index(i)) else { continue }
-            if x < r.x + r.w / 2.0 { return .Some(Target { group: g.id, at: .Some(i), bar: r.x - SPACE_1 }) }
-            last = r.x + r.w + SPACE_1
-        }
-        return .Some(Target { group: g.id, at: .Some(n), bar: std.f32.min(last, head.x + head.w - CELL * 2.0) })
-    }
-    for g in a.tiles.groups {
-        let .Some(r) = scene.rect_of(card_in(g.id)) else { continue }
-        if !(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) { continue }
-        let zone = prim.zone_in(x - r.x, y - r.y, r.w, r.h)
-        let alone = from == g.id && g.tabs.len() <= 1
-        if alone { return .None }
-        if zone == prim.Zone.Centre { return if from == g.id { .None } else { .Some(Target { group: g.id }) } }
-        if !a.tiles.can_split(g.id, zone) || !a.fits_drop(g.id, zone) { return .Some(Target { group: g.id }) }
-        return .Some(Target { group: g.id, zone })
-    }
-    .None
-}
-
-/// The divider or crossing under the pointer, or the one held.
-pub fn seam_under<Msg>(scene: ui.Scene<Msg>, a: App) -> Aim {
-    if a.tiles.groups.len() < 2 { return Aim {} }
-    if a.seam_held.on { return a.seam_held }
-    let hovered = scene.hovered()
-    let (seams, xs) = a.seam_layout()
-    for c in 0..xs.len() { if hovered == cross_id(c) { return Aim { on: true, cross: true, at: c } } }
-    for k in 0..seams.len() { if hovered == seam_id(k) { return Aim { on: true, at: k } } }
-    Aim {}
-}
-
-/// The cursor over `aim`: 1 side to side, 2 up and down, 3 both (a crossing), 0 none.
-pub fn seam_cursor_of(a: App, aim: Aim) -> u8 {
-    if !aim.on { return 0u8 }
-    if aim.cross { return 3u8 }
-    let (seams, _) = a.seam_layout()
-    if aim.at >= seams.len() { 0u8 } else if seams[aim.at].axis == prim.Axis.Across { 1u8 } else { 2u8 }
+/// A chat being dragged: the card it would have, or the bar where it would go in a strip, and its
+/// ghost. A bot's card is under its row as well.
+priv fn dragged(mut v: ui.View<Msg>, a: App, t: Theme) {
+    let .Some(d) = a.root.dock.dragging() else { return }
+    let head = (if a.root.dock.landing(a.tiles) is .Some(l) && l.y > 0.5 { STRIP_H } else { H_BAR }) + (if a.chat_ix(d.key) is .Some(ix) && a.bot_bar(ix) { STRIP_H } else { 0.0 })
+    let said = if d.out { "Open in New Window" } else if d.past && a.root.dock.landing(a.tiles) is .None { if a.chat_ix(d.key) is .Some(ix) && a.chats[ix].unstarted() { "Send it first to move it out" } else { "Already in its own window" } } else { "" }
+    dock_over(mut v, a.root, a.tiles, head, said, t, { move e => Msg.Dock { e } })
 }

@@ -13,6 +13,11 @@ dithered fades and shadows, gauges, bitmap marks), `motion.blood` how everything
 buttons, chips, fields, rows, alerts and notices, the asking card, tabs, the image viewer, the
 suspense boundary, marks and the focus ring, each generic over the app's message type.
 
+`dock.blood` is tabs and splits whole: `dock` draws the groups of a `prim.Tiles` layout with their
+tabs, cards and dividers, `dock_over` where what is dragged would land, its ghost, and the sheet that keeps the hover from what lies under it. An app that
+draws its own groups uses the parts: `tab`, `tab_strip`, `dock_lines`, `dock_over`. Anything outside
+them is made draggable with `prim.drags`.
+
 The base set, a file a family: `check.blood` (checkbox, switch, radio group), `panel.blood` (the
 pop-up panel, menu, select, tooltip), `dialog.blood` (dialog, confirmation), `form.blood` (a field
 with its label and error, progress, badge, empty state, rule), `toast.blood`, `list.blood` (a long

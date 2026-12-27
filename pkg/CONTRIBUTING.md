@@ -19,6 +19,8 @@ temporary folder, so it never writes here. Its header lists its seven steps. Whi
 - `examples/tasks` is an app on all of it, with its own copy of the kit in `examples/tasks/kit`.
   `check.sh` fails when that copy is not `kit/` in the example's namespace: after changing
   `kit/`, run `for f in kit/*.blood; do sed '1s/^namespace .*/namespace app/' "$f" > "examples/tasks/$f"; done`.
+- `examples/panes` is a small one on `prim.Dock` and the kit's `dock`, its copy of the kit made the same
+  way, in namespace `panes`.
 - `fonts/` holds the kit's fonts and their licence.
 
 ## Rules a change keeps

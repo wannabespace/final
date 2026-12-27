@@ -104,7 +104,6 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
     let changed = false
     // A title whose field has just taken the keyboard is selected whole, as ⌘A would.
     let select_name = false
-    let rest = false
     let walked: Option<ui.Id> = .None
     // What focus did this frame, told to `update`, and whether the window just went behind.
     let told: Option<prim.Turn> = .None
@@ -206,8 +205,14 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         // asked for until it has the keyboard, and the control the ring goes round.
         let was = (a.root.focus.key, a.ring)
         let quiet: Vec<ui.Id> = if focus_kind(lw.session.scene, a, focused) == prim.Kind.Quiet { [focused] } else { [] }
+        a.root.dock.yields = a.side_yields()
         let out = a.root.frame(mut lw.session.scene, prim.FrameIn { now, key: a.active, press, held, still: a.still, lit, own, quiet }, a.layers(), draft_id(a))
         if out.again { changed = true }
+        // A chat dragged that is gone is no longer.
+        if a.root.dock.dragging() is .Some(d) && a.chat_ix(d.key) is .None && a.tiles.find(d.key) is .None {
+            a.root.dock.cancel()
+            changed = true
+        }
         a.let_go()
         left = out.left
         let turn = out.turn
@@ -273,42 +278,29 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         } else { a.ime_at = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
         if keep_caret(mut lw.session.scene, mut a, typing) { changed = true }
         let over = a.grab_w is .Some(_) || (a.sidebar_open && lw.session.scene.hovered() == handle_id())
-        // A divider or a crossing between groups, under the pointer or held: which way it drags; it
-        // shows once the pointer has rested on it `SEAM_HOVER_MS`, at once while held.
-        let aim = seam_under(lw.session.scene, a)
-        let rested = std.perf.now_ns().to_i64()
-        if aim != a.seam_hover {
-            a.seam_hover = aim
-            a.seam_since = rested
-            rest = aim.on && !a.seam_held.on
-        }
-        let lit = if a.seam_held.on || (aim.on && rested - a.seam_since >= SEAM_HOVER_MS * 1000000) { aim } else { Aim {} }
-        if lit != a.seam_lit {
-            a.seam_lit = lit
-            changed = true
-        }
         // The title strip's own controls take their clicks; the rest of it drags the window.
         let head = group_id(a.tiles.focus).child("header")
         let holes: Vec<(f32, f32)> = []
         // While a title is renamed the whole strip is the window's, so a press there ends the edit
         // as one anywhere else does, rather than dragging the window under it.
         if a.renaming is .Some(_) { holes.push((0.0, 1.0e6)) }
-        else if !a.tabbed() { for k in ["bot", "face", "title", "timers", "kids"] { if lw.session.scene.rect_of(head.child(k)) is .Some(b) { holes.push((b.x, b.x + b.w)) } } }
+        else if !a.tabbed() { for k in ["bot", "face", "title", "status", "timers", "kids"] { if lw.session.scene.rect_of(head.child(k)) is .Some(b) { holes.push((b.x, b.x + b.w)) } } }
         if holes != a.holes {
             for k in 0..HOLES { if k < holes.len() { Menu.hole(k.to_i32(), holes[k].0, holes[k].1) } else { Menu.hole(k.to_i32(), 0.0, 0.0) } }
             a.holes = holes
         }
-        let seam = seam_cursor_of(a, aim)
+        // The resize arrows over a divider between groups, or while one is held.
+        let seam = a.root.dock.cursor()
         // The I-beam over text and fields, the hand over a link, the arrow over the rest.
-        let text = !over && seam == 0u8 && a.reads
-        let link = !over && seam == 0u8 && a.over_link
+        let text = !over && seam is .None && a.reads
+        let link = !over && seam is .None && a.over_link
         if over != a.resize_cursor || text != a.text_cursor || seam != a.seam_cursor || link != a.link_cursor {
             a.resize_cursor = over
             a.text_cursor = text
             a.seam_cursor = seam
             a.link_cursor = link
-            let _ = lw.sh.set_cursor(if over || seam == 1u8 { ui.PointerCursor.ResizeEW } else if seam == 2u8 { ui.PointerCursor.ResizeNS } else if text { ui.PointerCursor.Text } else if link { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default })
-            if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { cursor_line(if over || seam != 0u8 { "resize" } else if text { "text" } else if link { "link" } else { "arrow" }) }
+            let _ = lw.sh.set_cursor(if over { ui.PointerCursor.ResizeEW } else if seam is .Some(s) { s } else if text { ui.PointerCursor.Text } else if link { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default })
+            if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { cursor_line(if over || seam is .Some(_) { "resize" } else if text { "text" } else if link { "link" } else { "arrow" }) }
         }
         // A reply come whole in the chat in view is said to a screen reader, politely, as a web
         // page's live region would (`reply_said`), once, as its turn ends in a window in front.
@@ -323,16 +315,6 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         if heard.id != a.heard_id || heard.busy != a.heard_busy {
             a.heard_id = heard.id.clone()
             a.heard_busy = heard.busy
-        }
-        // A tab dragged: where it would land, from this frame.
-        if a.dragging.clone() is .Some(d) {
-            if d.live {
-                let over_now = drop_target(lw.session.scene, a, d.group, d.x, d.y)
-                if over_now != d.over {
-                    a.dragging = .Some(Drag { over: over_now, ..d })
-                    changed = true
-                }
-            }
         }
         // Sizes a divider gave the groups: the frame that lays them out has every followed
         // transcript on its end, so none shows short of it as it rewraps.
@@ -354,8 +336,6 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         a.drew_view = a.transcript
         r.restore_slot(ix, move lw)
     }
-    // The loop wakes when the pointer has rested on a divider long enough for it to show.
-    if rest { let _ = r.send(mut a, Win.Main, Msg.SeamRest, update) }
     if told is .Some(turn) { let _ = r.send(mut a, Win.Main, Msg.Focused { turn }, update) }
     // A window behind another app shows nothing under the pointer, as the pointer gone would.
     if left { let _ = r.with_window(Win.Main, |mut sh| { let _ = sh.post_event(ui.engine.EV_MOVE, 0, -16, -16) }) }
@@ -456,7 +436,8 @@ priv fn link_at(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) -> s
     let .Some(ix) = r.find_slot(Win.Main) else { return "" }
     a.probed = ""
     if move r.take_slot(ix) is .Some(lw) {
-        if lw.session.scene.pick(ui.authority.Lane.Control, x, y) is .Some(p) {
+        // Asking ends what the pointer holds: a drag goes on, and nothing under it is asked.
+        if lw.session.scene.drag_id().is_none() && lw.session.scene.pick(ui.authority.Lane.Control, x, y) is .Some(p) {
             lw.session.scene.dispatch_pick_with(mut a, p, { s, mut v => draw(Win.Main, s, mut v) }, { mut s, move msg, move c =>
                 if msg is Msg.Url { href } { s.probed = href.clone() }
                 if msg is Msg.OpenImage { path } { s.probed = "image\t${path}" }
@@ -745,6 +726,31 @@ pub const FIRST_WAIT: u64 = 150000000
 /// The longest the drafts wait to be written while typing goes on (ns).
 pub const DRAFTS_MOST: i64 = 5000000000
 
+/// The size of a window a chat was dragged out to.
+priv const TORN_W: f32 = 900.0
+priv const TORN_H: f32 = 700.0
+
+/// Prints those of the processes `$@` that still run (one ended and not waited for is a zombie).
+priv const LENT_SCRIPT: str = "for p; do case \"$$(ps -o stat= -p \"$$p\")\" in ''|Z*) ;; *) echo \"$$p\" ;; esac; done"
+
+/// Prints each window opened for one chat (`torn_args`) that still runs: its process and the chat.
+priv const TORN_SCRIPT: str = "ps -axo pid=,args= | sed -n 's/^ *\\([0-9]*\\) .* --torn \\([0-9][0-9-]*\\) .*/\\1 \\2/p'"
+
+/// The folder's tabs and groups as they were left, or for a window opened for one chat, that chat's
+/// tab, ready to type in.
+priv fn open_tabs(mut a: App, torn: Option<TornIn>) needs { std.sys.Env, std.sys.Fs } {
+    if torn is .Some(t) && t.place == a.cwd {
+        let one = prim.Tiles {}
+        one.show(t.chat, true)
+        a.take_layout([(t.place.clone(), one.text())])
+        a.root.focus.to(draft_id(a))
+        return
+    }
+    a.take_layout(parse_layouts(text_or_none(layouts_path())))
+    // Bots first: a window that would open on a new chat opens on a bot.
+    a.arrive(spread(a.now.to_u64() ^ a.made))
+}
+
 priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, Secret } {
     std.sys.Process.ignore_sigpipe()
     let l = Link {}
@@ -850,6 +856,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let kept = flow.Kept { dir: "${a.home}/.final" }
     a.storage.hidden = kept.read("storage")
     let was_active = a.active
+    let lent_active = a.active
     let working: u64 = 0
     let saved_tree = a.worktree
     let saved_open = a.sidebar_open
@@ -873,11 +880,18 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let zoned = std.time.wall_ns()
     let today = day_of(zoned, a.zone)
     let minute = zoned / 60000000000
+    // Opened for a chat dragged out of another window (`App.tear_out`), it is that chat's alone: its
+    // one tab, its draft and no other, and no layout of its own to keep.
+    let torn = read_torn(std.os.args())
+    let torn_put = false
     a.drafts = parse_drafts(text_or_none(drafts_path()))
+    if torn is .Some(t) { a.drafts.retain(|d| d.key == t.chat) }
     a.restore_new(a.current)
     let saved_drafts = drafts_text(a.drafts)
     // What the drafts were at the last look, and since when they wait to be written.
     let seen_drafts = saved_drafts.clone()
+    // The chats already in windows of their own, opened before this one was last closed.
+    if torn is .None { let _ = jobs.sh("torn", TORN_SCRIPT, [], "", 0) }
     // Whether the button was down at the last look (`App.mouse_down`).
     let was_held = false
     let drafts_since: i64 = 0
@@ -916,9 +930,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     }
     // The folder's tabs and groups as they were left, in the first frame.
     if l.answered {
-        a.take_layout(parse_layouts(text_or_none(layouts_path())))
-        // Bots first: a window that would open on a new chat opens on a bot.
-        a.arrive(spread(a.now.to_u64() ^ a.made))
+        open_tabs(mut a, torn)
     }
     let saved_layout = a.layout_text()
     a.launched(first)
@@ -944,6 +956,33 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
         if !menu { menu = Menu.install() == 1 }
         if !window { window = Menu.setup() == 1 }
+        if window && !torn_put && torn is .Some(t) {
+            let (lw, lh) = a.least_window()
+            torn_put = Menu.put(t.x, t.y, TORN_W, TORN_H, t.display, 4, lw, lh) == 1
+        }
+        if a.torn.clone() is .Some(t) {
+            a.torn = .None
+            saved_drafts = a.tear_out(t, saved_drafts)
+            r.invalidate(Win.Main)
+        }
+        // In front again, the chats of the windows closed meanwhile are this one's again.
+        if a.active && !lent_active && !a.lent.is_empty() { let _ = jobs.sh("lent", LENT_SCRIPT, ["${l.pid}" for l in a.lent], "", a.now) }
+        lent_active = a.active
+        if jobs.done("lent") is .Some((out, _)) {
+            a.take_back([l.trim().parse_u64() ?? 0 for l in out.lines()], text_or_none(drafts_path()))
+            r.invalidate(Win.Main)
+        }
+        if jobs.done("torn") is .Some((out, _)) {
+            for l in out.lines() {
+                let w = l.split(" ")
+                if w.len() == 2 { a.lend_draft(w[1], w[0].parse_u64() ?? 0) }
+            }
+            if !a.lent.is_empty() {
+                // Those windows' drafts, which this one leaves in the file.
+                saved_drafts = drafts_text(a.drafts)
+                r.invalidate(Win.Main)
+            }
+        }
         if window && !dropping { dropping = Menu.drops() == 1 }
         if dropping && take_drops(mut a) { r.invalidate(Win.Main) }
         if !tabular {
@@ -1044,8 +1083,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         // The tabs follow the chats (one gone, the open one moved); another folder opens as it was left.
         a.tidy_tabs()
         if l.answered && a.laid_for != a.cwd {
-            a.take_layout(parse_layouts(text_or_none(layouts_path())))
-            a.arrive(spread(a.now.to_u64() ^ a.made))
+            open_tabs(mut a, torn)
             saved_layout = a.layout_text()
             r.invalidate(Win.Main)
         }
@@ -1508,9 +1546,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             if own != saved_drafts {
                 if drafts_since == 0 { drafts_since = now }
                 if own == seen_drafts || now - drafts_since >= DRAFTS_MOST {
+                    let was = saved_drafts
                     saved_drafts = own.clone()
                     drafts_since = 0
-                    write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path())))
+                    write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path()), was))
                 }
             }
             seen_drafts = own
@@ -1519,7 +1558,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 if path.starts_with("${images_dir(a.home)}/") && !a.image_held(path, text_or_none(drafts_path())) { std.os.unlink_quiet(path) }
             }
             let laid = a.layout_text()
-            if a.laid_for == a.cwd && laid != saved_layout {
+            if torn is .None && a.laid_for == a.cwd && laid != saved_layout {
                 saved_layout = laid.clone()
                 write_quiet(layouts_path(), layouts_text(kept_layouts(parse_layouts(text_or_none(layouts_path())), a.cwd, laid)))
             }
@@ -1569,10 +1608,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     // The drafts typed since they were last written, and what was sent and never went.
     a.give_back()
     a.keep_drafts()
-    if drafts_text(a.drafts) != saved_drafts { write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path()))) }
+    if drafts_text(a.drafts) != saved_drafts { write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path()), saved_drafts)) }
     // The tabs, which name the drafts by their order.
     let left = a.layout_text()
-    if a.laid_for == a.cwd && left != saved_layout { write_quiet(layouts_path(), layouts_text(kept_layouts(parse_layouts(text_or_none(layouts_path())), a.cwd, left))) }
+    if torn is .None && a.laid_for == a.cwd && left != saved_layout { write_quiet(layouts_path(), layouts_text(kept_layouts(parse_layouts(text_or_none(layouts_path())), a.cwd, left))) }
     // What is left to send goes with a sender of its own.
     a.record(usage.Event { name: usage.Name.AppQuit, props: usage.Props { session_ms: .Some(((std.time.wall_ns() - a.usage.started) / 1000000).to_u64()) } })
     a.usage.flush(std.time.wall_ns())
@@ -1654,14 +1693,18 @@ pub fn main() -> u8 {
             let code = provide { std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } { tui_main(args.slice(1, args.len())) }
             return code
         }
-        if verb_main(args, true) is .Some(code) { return code }
+        let torn = read_torn(args) is .Some(_)
+        if !torn && verb_main(args, true) is .Some(code) { return code }
         // Anything else is a folder to open, or said to be wrong: in an agent's shell, always.
         let in_chat = !(std.sys.Env.var("FINAL_CHAT") ?? "").is_empty()
-        if launch_main(args, in_chat, !args.is_empty() && is_folder(args[0])) is .Some(code) { return code }
+        if !torn && launch_main(args, in_chat, !args.is_empty() && is_folder(args[0])) is .Some(code) { return code }
     }
     provide { ui.WindowHost, std.sys.Host, std.sys.FsSys, std.os.Libc, Menu, Secret } {
         let a = App.new(folder(), "${std.time.wall_ns()}")
-        if Menu.saved_w() >= 720.0 && Menu.saved_h() >= 480.0 {
+        if read_torn(std.os.args()) is .Some(_) {
+            a.opens_w = TORN_W
+            a.opens_h = TORN_H
+        } else if Menu.saved_w() >= 720.0 && Menu.saved_h() >= 480.0 {
             a.opens_w = Menu.saved_w()
             a.opens_h = Menu.saved_h()
         }

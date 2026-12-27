@@ -386,7 +386,22 @@ priv fn grid_app() -> App {
     let _ = t.split(b, prim.Zone.Bottom, "c4")
     t.focus = 1
     a.tiles = t
+    let (side, w, h) = a.main_box(a.window_w, a.window_h)
+    a.root.dock.at = prim.Area { x: side, w, h }
+    a.root.dock.window_w = a.window_w
+    a.root.dock.window_h = a.window_h
     a
+}
+
+/// What a divider sends: dragged, stepped by its keys, double clicked.
+priv fn App.seam_drag(mut a: App, aim: prim.Aim, step: prim.DragStep, dx: f32, dy: f32) { a.docked(prim.DockMsg.Seam { aim, step, dx, dy }) }
+priv fn App.seam_key(mut a: App, aim: prim.Aim, dx: f32, dy: f32) { a.docked(prim.DockMsg.Step { aim, dx, dy }) }
+priv fn App.even_seams(mut a: App, aim: prim.Aim) { a.docked(prim.DockMsg.Even { aim }) }
+
+/// The dividers and their crossings, as the window lays them out.
+priv fn App.seam_layout(a: App) -> (Vec<prim.Seam>, Vec<prim.Cross>) {
+    let (_, seams) = a.root.dock.layout(a.tiles, a.root.dock.at)
+    (seams, prim.crossings(seams, INSET))
 }
 
 /// Group `g`'s box in `a`'s layout now.
@@ -403,10 +418,10 @@ test "the crossing at the centre of a grid of four moves both ways at once, and 
     let o = a.tiles.order()
     let before = [box_of(a, g) for g in o]
     let shares = [n.shares.clone() for n in a.tiles.nodes]
-    let cross = Aim { on: true, cross: true, at: 0 }
-    a.seam_drag(cross, ui.DragKind.Start, 0.0, 0.0)
-    assert a.seam_held == cross && !a.grab_seams.is_empty()
-    a.seam_drag(cross, ui.DragKind.Move, 60.0, -40.0)
+    let cross = prim.Aim { on: true, cross: true, at: 0 }
+    a.seam_drag(cross, prim.DragStep.Start, 0.0, 0.0)
+    assert a.root.dock.held == cross && !a.root.dock.grab.is_empty()
+    a.seam_drag(cross, prim.DragStep.Move, 60.0, -40.0)
     // Taken in by the window loop before the frame that lays them out.
     assert a.take_sizes() && !a.take_sizes()
     let after = [box_of(a, g) for g in o]
@@ -416,17 +431,17 @@ test "the crossing at the centre of a grid of four moves both ways at once, and 
     assert std.f32.abs(after[1].h - before[1].h + 40.0) <= 1.0 && std.f32.abs(after[3].h - before[3].h - 40.0) <= 1.0
     // While held, Escape is the drag's: it puts every divider back.
     let esc = shortcuts(a).find(|s| s.key == ui.KeyIn.Escape) ?? { assert false; return }
-    assert esc.on && esc.msg == Msg.CancelDrag
+    assert esc.on && esc.msg == Msg.Dock { e: prim.DockMsg.Cancel }
     let cmds = ui.Cmds.new<Msg>()
-    update(mut a, Msg.CancelDrag, mut cmds)
+    update(mut a, Msg.Dock { e: prim.DockMsg.Cancel }, mut cmds)
     let _ = a.take_sizes()
-    assert [n.shares.clone() for n in a.tiles.nodes] == shares && a.grab_seams.is_empty() && !a.seam_held.on
+    assert [n.shares.clone() for n in a.tiles.nodes] == shares && a.root.dock.grab.is_empty() && !a.root.dock.held.on
     // The pointer still moving after Escape moves nothing.
-    a.seam_drag(cross, ui.DragKind.Move, 90.0, 90.0)
+    a.seam_drag(cross, prim.DragStep.Move, 90.0, 90.0)
     assert !a.take_sizes() && [n.shares.clone() for n in a.tiles.nodes] == shares
     // Dragged far, each group keeps its least.
-    a.seam_drag(cross, ui.DragKind.Start, 0.0, 0.0)
-    a.seam_drag(cross, ui.DragKind.End, 5000.0, 5000.0)
+    a.seam_drag(cross, prim.DragStep.Start, 0.0, 0.0)
+    a.seam_drag(cross, prim.DragStep.End, 5000.0, 5000.0)
     let _ = a.take_sizes()
     for g in o { let b = box_of(a, g); assert b.w >= GROUP_MIN_W - 1.0 && b.h >= GROUP_MIN_H + H_BAR - 1.0 }
     // A double click on the crossing evens both ways.
@@ -435,31 +450,37 @@ test "the crossing at the centre of a grid of four moves both ways at once, and 
     for n in a.tiles.nodes { for s in n.shares { assert n.shares.len() < 2 || std.f32.abs(s - 0.5) < 0.001 } }
 }
 
+/// The divider or crossing under the pointer, as the frame just drawn has it.
+priv fn under_pointer(mut scene: ui.Scene<Msg>, mut a: App) -> prim.Aim {
+    let _ = a.root.frame(mut scene, prim.FrameIn { now: 0 }, a.layers(), draft_id(a))
+    a.root.dock.over
+}
+
 test "a divider moves by its arrow keys, further with Shift, and reads its groups and where it stands" {
     let a = grid_app()
-    let (seams, _) = a.seam_layout()
+    let (seams, xs) = a.seam_layout()
     let k = seams.find_index(|s| s.axis == prim.Axis.Across) ?? { assert false; return }
-    assert a.seam_name(k) == "Divider between group 1 and 2, 50 percent"
-    assert a.cross_name(0) == "Crossing of dividers between groups 1, 2, 3 and 4, 50 percent across, 50 percent down"
+    assert a.tiles.seam_name(seams[k]) == "Divider between group 1 and 2, 50 percent"
+    assert a.tiles.cross_name([seams[m] for m in xs[0].seams]) == "Crossing of dividers between groups 1, 2, 3 and 4, 50 percent across, 50 percent down"
     let w0 = box_of(a, 1).w
-    a.seam_key(Aim { on: true, at: k }, SEAM_STEP, 0.0)
+    a.seam_key(prim.Aim { on: true, at: k }, prim.SEAM_STEP, 0.0)
     let _ = a.take_sizes()
-    assert std.f32.abs(box_of(a, 1).w - w0 - SEAM_STEP) <= 1.0 && a.grab_seams.is_empty()
-    a.seam_key(Aim { on: true, at: k }, 0.0 - SEAM_LEAP, 0.0)
+    assert std.f32.abs(box_of(a, 1).w - w0 - prim.SEAM_STEP) <= 1.0 && a.root.dock.grab.is_empty()
+    a.seam_key(prim.Aim { on: true, at: k }, 0.0 - prim.SEAM_LEAP, 0.0)
     let _ = a.take_sizes()
-    assert std.f32.abs(box_of(a, 1).w - w0 - SEAM_STEP + SEAM_LEAP) <= 1.0
+    assert std.f32.abs(box_of(a, 1).w - w0 - prim.SEAM_STEP + prim.SEAM_LEAP) <= 1.0
     // Drawn: each divider and the crossing has its hit box, wider than what it draws, and a name.
     let scene = drawn_in(a, 1400.0, 900.0)
     let c = scene.rect_of(cross_id(0)) ?? { assert false; return }
-    assert c.w == CROSS_HIT && c.h == CROSS_HIT
+    assert c.w == prim.CROSS_HIT && c.h == prim.CROSS_HIT
     let s = scene.rect_of(seam_id(k)) ?? { assert false; return }
-    assert s.w == SEAM_HIT && s.h > 200.0
+    assert s.w == prim.SEAM_HIT && s.h > 200.0
     assert scene.a11y.node(seam_id(k)) is .Some(_) && scene.a11y.node(cross_id(0)) is .Some(_)
     // Under the pointer each is what it is: a divider, the crossing over it where they meet.
     scene.input_with(mut a, ui.Input.Move { x: s.x + s.w / 2.0, y: s.y + 100.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
-    assert scene.hovered() == seam_id(k) && seam_under(scene, a) == Aim { on: true, at: k } && seam_cursor_of(a, seam_under(scene, a)) == 1u8
+    assert scene.hovered() == seam_id(k) && under_pointer(mut scene, mut a) == prim.Aim { on: true, at: k } && a.root.dock.cursor() == .Some(ui.PointerCursor.ResizeEW)
     scene.input_with(mut a, ui.Input.Move { x: c.x + c.w / 2.0, y: c.y + c.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
-    assert scene.hovered() == cross_id(0) && seam_under(scene, a) == Aim { on: true, cross: true, at: 0 }
+    assert scene.hovered() == cross_id(0) && under_pointer(mut scene, mut a) == prim.Aim { on: true, cross: true, at: 0 }
     // In the Tab order, after the groups: there, Shift and an arrow move it by `SEAM_LEAP`.
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let steps: u64 = 0
@@ -472,7 +493,7 @@ test "a divider moves by its arrow keys, further with Shift, and reads its group
     let w1 = box_of(a, 1).w
     scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Right, mods: ui.Mods { shift: true } }, |a, mut v| draw(Win.Main, a, mut v), on)
     let _ = a.take_sizes()
-    assert std.f32.abs(box_of(a, 1).w - w1 - SEAM_LEAP) <= 1.0
+    assert std.f32.abs(box_of(a, 1).w - w1 - prim.SEAM_LEAP) <= 1.0
 }
 
 test "a bot in a group keeps its row under the tabs; a list opened in one group does not follow the focus" {
@@ -527,4 +548,437 @@ test "on a focused tab Left and Right pick the tab beside it, Home and End the e
         focus_rests(mut sh, mut scene, mut a)
         assert a.tiles.focused().tabs[1] == a.tiles.shown() && scene.focused() == draft_id(a)
     }
+}
+
+/// A window's scene on `a`, the pointer at work in it as the window loop has it.
+priv struct Hand { scene: ui.Scene<Msg>, sh: ui.Window, now: i64 = 0 }
+
+/// Where what is dragged would land, and the bar of a strip.
+@derive(Copy, Eq)
+priv struct Target { group: u64, zone: prim.Zone = prim.Zone.Centre, at: Option<u64> = .None, bar: f32 = 0.0 }
+
+priv fn hand(mut a: App) -> Hand {
+    a.window_w = 1500.0
+    a.window_h = 900.0
+    let h = Hand { scene: drawn_in(a, 1500.0, 900.0), sh: ui.Window.headless(ui.tokens.Theme.Dark) }
+    h.rest(mut a)
+    h
+}
+
+/// The pointer put to one input, and the frames after it.
+priv fn Hand.do_it(mut h: Hand, mut a: App, e: ui.Input) {
+    h.scene.input_with(mut a, e, |a, mut v| draw(Win.Main, a, mut v), on)
+    h.rest(mut a)
+}
+
+/// The window drawn again on what `a` is now, and read back as its loop does.
+priv fn Hand.rest(mut h: Hand, mut a: App) {
+    h.scene.invalidate()
+    settle(mut h.scene, mut h.sh, a)
+    h.now += 16000000
+    a.root.dock.yields = a.side_yields()
+    if a.root.frame(mut h.scene, prim.FrameIn { now: h.now }, a.layers(), draft_id(a)).again {
+        h.scene.invalidate()
+        settle(mut h.scene, mut h.sh, a)
+    }
+}
+
+/// Presses in the middle of `at` and moves to `x`, `y`, held there: where it would land then.
+priv fn Hand.carry(mut h: Hand, mut a: App, at: ui.Rect, x: f32, y: f32) -> Option<Target> {
+    // Long after the press before, so it is no double click.
+    h.scene.now_ns += 2000000000
+    h.do_it(mut a, ui.Input.Down { x: at.x + std.f32.min(at.w / 2.0, 40.0), y: at.y + at.h / 2.0 })
+    h.do_it(mut a, ui.Input.Move { x: at.x + std.f32.min(at.w / 2.0, 40.0) + 6.0, y: at.y + at.h / 2.0 })
+    h.do_it(mut a, ui.Input.Move { x, y })
+    target_of(a)
+}
+
+priv fn target_of(a: App) -> Option<Target> {
+    let l = a.root.dock.landing(a.tiles)?
+    .Some(Target { group: l.group, zone: l.zone, at: l.at, bar: if l.at is .Some(_) { l.x } else { 0.0 } })
+}
+
+/// Lets go: "" when what was shaded is the card the chat has now and nothing of the drag is left,
+/// else what differs.
+priv fn Hand.let_go(mut h: Hand, mut a: App, x: f32, y: f32) -> str {
+    let .Some(d) = a.root.dock.dragging() else { return "nothing is dragged" }
+    let over = a.root.dock.landing(a.tiles)
+    let shade = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let shaded = over is .Some(l) && l.at is .None
+    if shaded {
+        shade = h.box(root_id().child("shade").child("shade"))
+        // Its box but the head its strip takes.
+        let told = if over is .Some(l) { ui.Rect.new(l.x, shade.y, l.w, l.y + l.h - shade.y) } else { shade }
+        if !close_to(shade, told) || shade.h < 100.0 { return "shaded ${corners_of(shade)}, not ${corners_of(told)}" }
+    }
+    h.do_it(mut a, ui.Input.Up { x, y })
+    if a.root.dock.drag is .Some(_) || h.scene.rect_of(root_id().child("ghost")) is .Some(_) || h.scene.rect_of(root_id().child("shade")) is .Some(_) { return "still dragged" }
+    if over is .None { return "" }
+    if a.tiles.shown() != d.key || a.chats[a.current].id != d.key { return "${a.tiles.shown()} shows, ${a.chats[a.current].id} is live" }
+    let card = h.box(card_in(a.tiles.focus))
+    if shaded && !close_to(card, shade) { return "the card is ${corners_of(card)}, not ${corners_of(shade)}" }
+    ""
+}
+
+priv fn corners_of(r: ui.Rect) -> str { "${r.x} ${r.y} ${r.w} ${r.h}" }
+
+priv fn close_to(a: ui.Rect, b: ui.Rect) -> bool { std.f32.abs(a.x - b.x) <= 1.0 && std.f32.abs(a.y - b.y) <= 1.0 && std.f32.abs(a.w - b.w) <= 1.0 && std.f32.abs(a.h - b.h) <= 1.0 }
+
+/// A point of group `g`'s card, `fx`, `fy` of the way across and down it.
+priv fn Hand.point(h: Hand, g: u64, fx: f32, fy: f32) -> (f32, f32) {
+    let r = h.scene.rect_of(card_in(g)) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    (r.x + r.w * fx, r.y + r.h * fy)
+}
+
+priv fn Hand.box(h: Hand, id: ui.Id) -> ui.Rect { h.scene.rect_of(id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+
+priv const EDGES: Vec<(prim.Zone, f32, f32)> = [(prim.Zone.Left, 0.05, 0.5), (prim.Zone.Right, 0.95, 0.5), (prim.Zone.Top, 0.5, 0.03), (prim.Zone.Bottom, 0.5, 0.97)]
+
+test "a chat's row dropped on a group's edge splits it there, in its middle joins it, exactly as shaded" {
+    for (zone, fx, fy) in EDGES {
+        let a = tabs_app()
+        let h = hand(mut a)
+        let (x, y) = h.point(1, fx, fy)
+        let row = h.box(chat_row_id(a, 2))
+        assert h.carry(mut a, row, x, y) == .Some(Target { group: 1, zone })
+        assert h.scene.rect_of(root_id().child("ghost")) is .Some(_) && a.tiles.groups.len() == 1
+        assert h.let_go(mut a, x, y) == ""
+        assert a.tiles.groups.len() == 2 && a.tiles.shown() == "c3" && a.tiles.find("c1") is .Some(_)
+    }
+    let a = tabs_app()
+    let h = hand(mut a)
+    let (x, y) = h.point(1, 0.5, 0.5)
+    let row = h.box(chat_row_id(a, 2))
+    assert h.carry(mut a, row, x, y) == .Some(Target { group: 1 })
+    assert h.let_go(mut a, x, y) == ""
+    assert a.tiles.groups.len() == 1 && a.tiles.groups[0].tabs == ["c1", "c3"]
+    // Over the sidebar it lands nowhere, and the press was no click either.
+    let row = h.box(chat_row_id(a, 3))
+    assert h.carry(mut a, row, row.x + 60.0, row.y + 80.0) is .None
+    assert h.let_go(mut a, row.x + 60.0, row.y + 80.0) == ""
+    assert a.tiles.groups[0].tabs == ["c1", "c3"] && a.chats[a.current].id == "c3"
+}
+
+test "a tab dropped on another group, on its own group's edge and in a strip moves there, never doubled" {
+    for (zone, fx, fy) in EDGES {
+        let a = tabs_app()
+        a.open_in(1, true)
+        let h = hand(mut a)
+        let (x, y) = h.point(1, fx, fy)
+        let tab = h.box(strip_id(1).index(0))
+        assert h.carry(mut a, tab, x, y) == .Some(Target { group: 1, zone })
+        assert h.let_go(mut a, x, y) == ""
+        assert a.tiles.groups.len() == 2 && a.tiles.shown() == "c1" && a.tiles.groups[0].tabs == ["c2"]
+    }
+    // Two groups: the left one's only tab over the right one's foot, then its middle.
+    let a = tabs_app()
+    a.open_in(1, true)
+    a.split_tab(1, 1, prim.Zone.Right)
+    let (g1, g2) = (a.tiles.order()[0], a.tiles.order()[1])
+    let h = hand(mut a)
+    let (x, y) = h.point(g2, 0.5, 0.97)
+    let tab = h.box(strip_id(g1).index(0))
+    assert h.carry(mut a, tab, x, y) == .Some(Target { group: g2, zone: prim.Zone.Bottom })
+    assert h.let_go(mut a, x, y) == ""
+    assert a.tiles.groups.len() == 2 && a.tiles.nodes[0].axis == prim.Axis.Down && a.tiles.shown() == "c1"
+    let made = a.tiles.focus
+    let (x, y) = h.point(g2, 0.5, 0.5)
+    let tab = h.box(strip_id(made).index(0))
+    assert h.carry(mut a, tab, x, y) == .Some(Target { group: g2 })
+    assert h.let_go(mut a, x, y) == ""
+    assert a.tiles.groups.len() == 1 && a.tiles.groups[0].tabs == ["c2", "c1"]
+}
+
+test "dropped in a strip, a chat goes where the bar stood, before or after its own place" {
+    let a = tabs_app()
+    a.open_in(1, true)
+    a.open_in(2, true)
+    let h = hand(mut a)
+    // The first tab before the third: between the second and it.
+    let y = h.box(strip_id(1).index(0)).y + 10.0
+    let x = h.box(strip_id(1).index(2)).x + 4.0
+    let tab = h.box(strip_id(1).index(0))
+    let over = h.carry(mut a, tab, x, y) ?? { assert false; return }
+    assert over.at == .Some(1) && over.bar < x
+    assert h.let_go(mut a, x, y) == ""
+    assert a.tiles.groups[0].tabs == ["c2", "c1", "c3"] && a.tiles.shown() == "c1"
+    // Its own place, and the one after it, are where it is.
+    let tab = h.box(strip_id(1).index(1))
+    assert h.carry(mut a, tab, tab.x + 2.0, y) is .None
+    assert h.let_go(mut a, tab.x + 2.0, y) == ""
+    let x = h.box(strip_id(1).index(2)).x + 4.0
+    assert h.carry(mut a, tab, x, y) is .None
+    assert h.let_go(mut a, x, y) == ""
+    assert a.tiles.groups[0].tabs == ["c2", "c1", "c3"]
+    // A row goes in at its bar; past the last tab, last.
+    let row = h.box(chat_row_id(a, 3))
+    let x = h.box(strip_id(1).index(0)).x + 4.0
+    let over = h.carry(mut a, row, x, y) ?? { assert false; return }
+    assert over.at == .Some(0)
+    assert h.let_go(mut a, x, y) == ""
+    assert a.tiles.groups[0].tabs == ["c4", "c2", "c1", "c3"]
+    let head = h.box(group_id(1).child("header"))
+    let tab = h.box(strip_id(1).index(0))
+    let over = h.carry(mut a, tab, head.x + head.w - 10.0, y) ?? { assert false; return }
+    assert over.at == .Some(3)
+    assert h.let_go(mut a, head.x + head.w - 10.0, y) == ""
+    assert a.tiles.groups[0].tabs == ["c2", "c1", "c3", "c4"]
+}
+
+test "the only chat shown is taken by its title, and has nowhere to go in its own group" {
+    let a = tabs_app()
+    let h = hand(mut a)
+    let title = h.box(group_id(1).child("header").child("title"))
+    for (_, fx, fy) in EDGES {
+        let (x, y) = h.point(1, fx, fy)
+        assert h.carry(mut a, title, x, y) is .None && a.root.dock.dragging() is .Some(_)
+        assert h.scene.rect_of(root_id().child("ghost")) is .Some(_) && h.scene.rect_of(root_id().child("shade")) is .None
+        assert h.let_go(mut a, x, y) == ""
+    }
+    assert a.tiles.groups.len() == 1 && a.renaming is .None
+    // Its row in the list has nowhere to go either; let go where it was pressed, the title is renamed.
+    let (x, y) = h.point(1, 0.95, 0.5)
+    let row = h.box(chat_row_id(a, 0))
+    assert h.carry(mut a, row, x, y) is .None
+    assert h.let_go(mut a, x, y) == ""
+    tap(mut h.scene, mut h.sh, mut a, title)
+    assert a.renaming == .Some(0) && a.rename_at == (TitleAt.Strip { group: 1 })
+}
+
+test "a press that does not travel is the click it was: a row opens, a tab shows, on the release" {
+    let a = tabs_app()
+    let h = hand(mut a)
+    let row = h.box(chat_row_id(a, 2))
+    let (x, y) = (row.x + 40.0, row.y + row.h / 2.0)
+    h.do_it(mut a, ui.Input.Down { x, y })
+    h.do_it(mut a, ui.Input.Move { x: x + 2.0, y: y + 1.0 })
+    assert a.chats[a.current].id == "c1" && h.scene.rect_of(root_id().child("ghost")) is .None
+    h.do_it(mut a, ui.Input.Up { x: x + 2.0, y: y + 1.0 })
+    assert a.chats[a.current].id == "c3" && a.root.dock.dragging() is .None && a.tiles.groups[0].tabs == ["c3"]
+    // A double click renames the row where it is read.
+    h.scene.now_ns += 2000000000
+    for _ in 0..2u64 {
+        h.do_it(mut a, ui.Input.Down { x, y })
+        h.do_it(mut a, ui.Input.Up { x, y })
+    }
+    assert a.renaming == .Some(2) && a.rename_at == TitleAt.Row && a.root.dock.dragging() is .None
+}
+
+test "Escape, a server come again and a chat that goes end a drag with nothing moved" {
+    let a = tabs_app()
+    let h = hand(mut a)
+    let (x, y) = h.point(1, 0.95, 0.5)
+    let row = h.box(chat_row_id(a, 2))
+    assert h.carry(mut a, row, x, y) is .Some(_)
+    h.do_it(mut a, ui.Input.Key { key: ui.KeyIn.Escape })
+    assert a.root.dock.dragging() is .None && h.scene.rect_of(root_id().child("ghost")) is .None && h.scene.rect_of(root_id().child("shade")) is .None
+    h.do_it(mut a, ui.Input.Move { x: x - 5.0, y })
+    h.do_it(mut a, ui.Input.Up { x, y })
+    assert a.tiles.groups.len() == 1 && a.root.dock.dragging() is .None && a.chats[a.current].id == "c1"
+    assert h.carry(mut a, row, x, y) is .Some(_)
+    a.rejoin()
+    assert a.root.dock.dragging() is .None
+    h.do_it(mut a, ui.Input.Up { x, y })
+    assert a.tiles.groups.len() == 1
+    // Gone meanwhile, it lands nowhere.
+    let b = tabs_app()
+    b.docked(prim.DockMsg.Drag { key: "zz", title: "", out: false, step: prim.DragStep.Start, x: 0.0, y: 0.0 })
+    b.docked(prim.DockMsg.Drag { key: "zz", title: "", out: false, step: prim.DragStep.Move, x: 50.0, y: 0.0 })
+    b.docked(prim.DockMsg.Drag { key: "zz", title: "", out: false, step: prim.DragStep.End, x: 50.0, y: 0.0 })
+    assert b.root.dock.drag is .None && b.tiles.groups[0].tabs == ["c1"]
+}
+
+test "a drag keeps its chat when the list reorders under it, and its row stays built out of sight" {
+    let a = tabs_app()
+    let h = hand(mut a)
+    let (x, y) = h.point(1, 0.95, 0.5)
+    let row = h.box(chat_row_id(a, 1))
+    assert h.carry(mut a, row, x, y) is .Some(_)
+    a.chats[3].active = a.now + 5000000000
+    a.chats[0].busy = true
+    a.threads.y = 4000.0
+    h.rest(mut a)
+    assert !h.scene.drag_id().is_none() && h.scene.rect_of(chat_row_id(a, 1)) is .Some(_)
+    // One before it in the window's chats goes, so its place there is another's.
+    a.threads.y = 0.0
+    h.rest(mut a)
+    a.drop_chats(["c1"])
+    a.tidy_tabs()
+    h.do_it(mut a, ui.Input.Move { x: x - 1.0, y })
+    assert a.root.dock.dragging() is .Some(d) && d.key == "c2"
+    h.do_it(mut a, ui.Input.Up { x: x - 1.0, y })
+    assert a.tiles.shown() == "c2" && a.root.dock.dragging() is .None
+}
+
+test "with no room for another group, an edge joins the group instead, and says so" {
+    let a = tabs_app()
+    a.split_with("c2", prim.Zone.Right)
+    a.split_with("c3", prim.Zone.Right)
+    let g = a.tiles.order()[0]
+    let h = hand(mut a)
+    let (x, y) = h.point(g, 0.05, 0.5)
+    let row = h.box(chat_row_id(a, 3))
+    assert h.carry(mut a, row, x, y) == .Some(Target { group: g })
+    assert h.let_go(mut a, x, y) == ""
+    assert a.tiles.groups.len() == 3 && a.tiles.groups[a.tiles.at(g) ?? 0].tabs == ["c1", "c4"]
+    // Its own group has nothing to join: nothing is shown and nothing happens.
+    let tab = h.box(strip_id(g).index(1))
+    assert h.carry(mut a, tab, x, y) is .None
+    assert h.let_go(mut a, x, y) == ""
+    assert a.tiles.groups.len() == 3
+    // One of the three alone in its group leaves room for itself.
+    let far = a.tiles.order()[2]
+    let tab = h.box(strip_id(far).index(0))
+    assert h.carry(mut a, tab, x, y) == .Some(Target { group: g, zone: prim.Zone.Left })
+    assert h.let_go(mut a, x, y) == ""
+    assert a.tiles.groups.len() == 3 && a.tiles.order()[0] == a.tiles.focus
+    // Where it stands already is nowhere to go, whatever the way there.
+    let a = tabs_app()
+    a.split_with("c2", prim.Zone.Right)
+    let (g1, g2) = (a.tiles.order()[0], a.tiles.order()[1])
+    assert a.landing_on("c2", g1, prim.Zone.Right) is .None && a.landing_on("c1", g2, prim.Zone.Left) is .None
+    assert a.landing_on("c2", g1, prim.Zone.Left) is .Some(_)
+}
+
+/// The layout with `key` dropped so, when that is another than this one.
+priv fn App.landing_on(a: App, key: str, onto: u64, zone: prim.Zone) -> Option<prim.Tiles> {
+    let t = a.root.dock.dropped(a.tiles, key, onto, zone, .None)?
+    if t.same(a.tiles) { .None } else { .Some(t) }
+}
+
+/// Chat `id` put in a group of its own at `side` of the focused one.
+priv fn App.split_with(mut a: App, id: str, side: prim.Zone) { if a.chat_ix(id) is .Some(ix) { a.drop_chat(ix, a.tiles.focus, side, .None) } }
+
+test "another machine's chat, a draft's row and a bot drag as any chat, their drafts and scroll their own" {
+    let a = tabs_app()
+    a.chats[1].cwd = "ssh://mini/srv/app"
+    a.chats[2].bot = "Pip"
+    a.chats[2].seed = 42
+    a.chats_shown = .Some(true)
+    a.chats[0].draft.set("to c1")
+    a.chats[4].draft.set("a new thought")
+    a.transcript.y = 120.0
+    a.transcript.follow = false
+    let h = hand(mut a)
+    for (ix, id, fx) in [(1u64, "c2", 0.95f32), (4u64, "new", 0.05f32), (2u64, "c3", 0.5f32)] {
+        let g = (a.tiles.find("c1") ?? (1, 0)).0
+        let (x, y) = h.point(g, fx, 0.5)
+        let row = h.box(chat_row_id(a, ix))
+        assert row.h > 0.0 && h.carry(mut a, row, x, y) is .Some(_)
+        assert h.let_go(mut a, x, y) == ""
+        assert a.tiles.shown() == id && a.tiles.groups.count(|g| g.tabs.contains(id)) == 1
+    }
+    assert a.chats[4].draft.text == "a new thought" && a.chats[0].draft.text == "to c1" && a.outbox.all(|l| !l.starts_with("send"))
+    // The bot joined c1's group; c1 shown again is where it was left.
+    let (g, i) = a.tiles.find("c1") ?? { assert false; return }
+    a.pick_tab(g, i)
+    assert a.transcript.to == .Some(120.0) && !a.transcript.follow
+}
+
+test "a chat held at the end of a strip that hides tabs scrolls it, past the tab it shows" {
+    let a = tabs_app()
+    for k in 5..15u64 {
+        let c = Chat.new("c$k", "/Users/x/proj")
+        c.items.push(Item { kind: .User, text: "a rather long question to fill a tab $k" })
+        a.chats.push(c)
+        a.open_in(a.chats.len() - 1, true)
+    }
+    a.pick_tab(1, 0)
+    let h = hand(mut a)
+    let strip = h.box(group_id(1).child("header").child("strip"))
+    let (x, y) = (strip.x + strip.w - 6.0, strip.y + strip.h / 2.0)
+    let tab = h.box(strip_id(1).index(0))
+    assert h.carry(mut a, tab, x, y) is .Some(_)
+    let was = h.box(strip_id(1).index(6)).x
+    assert a.root.dock.dragging() is .Some(d) && d.pan_in == 1
+    for _ in 0..200u64 { h.rest(mut a) }
+    let last = h.box(strip_id(1).index(a.tiles.groups[0].tabs.len() - 1))
+    assert h.box(strip_id(1).index(6)).x < was - 100.0 && last.x + last.w <= strip.x + strip.w + 1.0
+    // Its middle scrolls nothing.
+    h.do_it(mut a, ui.Input.Move { x: strip.x + strip.w / 2.0, y })
+    let was = h.box(strip_id(1).index(6)).x
+    for _ in 0..20u64 { h.rest(mut a) }
+    assert h.box(strip_id(1).index(6)).x == was
+    h.do_it(mut a, ui.Input.Up { x: strip.x + strip.w / 2.0, y })
+    assert a.root.dock.dragging() is .None
+}
+
+test "a chat let go well out of the window leaves it, with its draft, for one of its own; a slip past the edge splits" {
+    let a = tabs_app()
+    let h = hand(mut a)
+    let row = h.box(chat_row_id(a, 2))
+    // A slip past the right edge is that edge.
+    let over = h.carry(mut a, row, 1500.0 + prim.DRAG_OUT - 1.0, 900.0 / 2.0)
+    assert over is .Some(tg) && tg.zone == prim.Zone.Right
+    h.do_it(mut a, ui.Input.Key { key: ui.KeyIn.Escape })
+    h.do_it(mut a, ui.Input.Up { x: 0.0, y: 0.0 })
+    // Further out, it is out, and says so.
+    let _ = h.carry(mut a, row, 1500.0 + prim.DRAG_OUT + 40.0, 900.0 / 2.0)
+    assert a.root.dock.dragging() is .Some(d) && d.out
+    h.do_it(mut a, ui.Input.Up { x: 1500.0 + prim.DRAG_OUT + 40.0, y: 900.0 / 2.0 })
+    let key = a.chats[2].id.clone()
+    assert a.torn is .Some(t) && t.chat == key && t.x > 1500.0 && a.tiles.groups.len() == 1
+    // Its draft goes with it, and its tab; it is not taken out twice.
+    a.chats[2].draft.set("half a thought")
+    a.open_in(2, true)
+    a.lend(key, 7)
+    assert !a.chats[2].drafted() && a.tiles.find(key) is .None && !a.can_tear(key)
+    // That window closed, what it kept comes back; one still there keeps its own.
+    let kept = drafts_text([Kept { key: key.clone(), text: "half a thought, and more" }])
+    a.take_back([7], kept)
+    assert !a.chats[2].drafted()
+    a.take_back([], kept)
+    assert a.chats[2].draft.text == "half a thought, and more" && a.can_tear(key)
+    // A chat not started has nothing another window could open.
+    assert !a.can_tear(a.chats[a.blank_ix()].id)
+}
+
+test "a window's drafts file leaves another window's as they are, its new chats' too" {
+    let a = App.new("/w", "t")
+    a.chats[0].draft.set("mine")
+    a.keep_drafts()
+    let was = drafts_text(a.drafts)
+    let theirs = "new:/w\t\"theirs\"\t\"0\"\n9\t\"lent\"\t\"0\"\n"
+    a.chats[0].draft.set("mine, longer")
+    a.keep_drafts()
+    let now = [d.text.clone() for d in parse_drafts(a.drafts_file("$was$theirs", was))]
+    assert now == ["mine, longer", "theirs", "lent"]
+}
+
+test "a window opened beside one that has a chat leaves it that chat's draft, and takes it back once it is gone" {
+    let a = tabs_app()
+    let key = a.chats[1].id.clone()
+    let file = "$key\t\"half a thought\"\t\"0\"\n"
+    a.drafts = parse_drafts(file)
+    a.restore_draft(1)
+    a.lend_draft(key, 41)
+    assert a.chats[1].draft.text == "" && !a.drafts.any(|d| d.key == key) && !a.can_tear(key)
+    a.take_back([41], file)
+    assert a.chats[1].draft.text == ""
+    a.take_back([], file)
+    assert a.chats[1].draft.text == "half a thought" && a.lent.is_empty()
+}
+
+test "a window opened for one chat reads what it was opened with" {
+    let t = TornIn { chat: "12-3", x: -40.5, y: 300.0, display: 2, place: "/w x" }
+    assert read_torn(torn_args(t)) == .Some(t) && read_torn(["/w"]) is .None
+}
+
+test "a chat dragged by its row over every control of a group goes on" {
+    let a = tabs_app()
+    a.chats[0].items.push(Item { kind: Kind.User, text: "hello" })
+    a.chats[0].items.push(Item { kind: Kind.Assistant, text: "# A reply\n\nwith `code` and [link](https://x.y).\n\n```\ncode\n```\n", done: true })
+    let h = hand(mut a)
+    let over: u64 = 0
+    for n in [probe.node(h.scene, s.0) for s in probe.stops(h.scene)] {
+        let .Some(n) = n else { continue }
+        let b = tabs_app()
+        b.chats[0].items = a.chats[0].items.clone()
+        let g = hand(mut b)
+        let row = g.box(chat_row_id(b, 2))
+        let _ = g.carry(mut b, row, n.rect.x + n.rect.w / 2.0, n.rect.y + n.rect.h / 2.0)
+        assert b.root.dock.dragging() is .Some(_)
+        over += 1
+    }
+    assert over > 5
 }

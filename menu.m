@@ -502,7 +502,9 @@ int32_t final_window_setup(void) {
     }
     if (!win) return 0;
     set_icon();
-    [win setFrameAutosaveName:frame_name()];
+    // One opened for a chat dragged out of another (driven.blood's TORN) keeps no frame: where it is
+    // is not where the next window opens.
+    if (![NSProcessInfo.processInfo.arguments containsObject:@"--torn"]) [win setFrameAutosaveName:frame_name()];
     g_win = win;
     place_lights(win);
     for (NSNotificationName n in @[NSWindowDidResizeNotification, NSWindowDidEndLiveResizeNotification, NSWindowDidExitFullScreenNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeBackingPropertiesNotification]) {
@@ -1416,7 +1418,8 @@ float final_window_frame(int32_t part) {
 
 // Puts the window on display `display` (1 the main one, 0 the one it is on): with `how` 0 at x, y
 // (points from the top left of its usable area) and w by h; 1 its left half, 2 its right half, 3
-// all of it; never smaller than min_w by min_h, nor off the display. Out of full screen first. 0 when there is no such
+// all of it; 4 w by h with its title under the point x, y, on whichever display has that point;
+// never smaller than min_w by min_h, nor off the display. Out of full screen first. 0 when there is no such
 // display or no window.
 int32_t final_window_put(float x, float y, float w, float h, int32_t display, int32_t how, float min_w, float min_h) {
     NSWindow *win = main_window();
@@ -1426,6 +1429,12 @@ int32_t final_window_put(float x, float y, float w, float h, int32_t display, in
     if (win.styleMask & NSWindowStyleMaskFullScreen) [win toggleFullScreen:nil];
     if (win.isMiniaturized) [win deminiaturize:nil];
     NSRect v = s.visibleFrame;
+    if (how == 4) {
+        NSPoint p = NSMakePoint(v.origin.x + x, NSMaxY(v) - y);
+        for (NSScreen *o in screens) if (NSPointInRect(p, o.frame)) v = o.visibleFrame;
+        x = p.x - v.origin.x - w / 2;
+        y = NSMaxY(v) - p.y - 20;
+    }
     if (how == 1 || how == 2) { w = floor(v.size.width / 2); h = v.size.height; y = 0; x = how == 1 ? 0 : v.size.width - w; }
     if (how == 3) { x = 0; y = 0; w = v.size.width; h = v.size.height; }
     // At least its least size, at most the display's, and all of it on the display.

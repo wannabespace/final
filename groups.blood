@@ -54,35 +54,18 @@ pub struct Pane {
     bottom: bool = true,
 }
 
-/// A tab or a chat row being dragged: the tab (its group and place; group 0 for a chat row, its
-/// place in `chats` then `chat`), its title for the ghost, where it was pressed and where the
-/// pointer is now (window points), whether it has gone `DRAG_AFTER` from there (till then nothing
-/// moves), and where it would land.
+/// A chat dragged out of the window that opens in one of its own (`App.tear_out`): its id, and
+/// where the pointer let go of it.
 @derive(Eq, Show)
-pub struct Drag {
-    group: u64 = 0,
-    tab: u64 = 0,
-    chat: u64 = 0,
-    title: str = "",
-    x0: f32 = 0.0,
-    y0: f32 = 0.0,
-    x: f32 = 0.0,
-    y: f32 = 0.0,
-    live: bool = false,
-    over: Option<Target> = .None,
-}
+pub struct Torn { chat: str, x: f32, y: f32 }
 
-/// Where a dragged tab would land: group `group`, at `zone` of its card, or (`at`) at that place
-/// in its strip, its bar's left at `bar` (window points).
-@derive(Copy, Eq, Show)
-pub struct Target { group: u64, zone: prim.Zone = prim.Zone.Centre, at: Option<u64> = .None, bar: f32 = 0.0 }
-
-/// How far the pointer goes with a tab pressed before the tab moves.
-pub const DRAG_AFTER: f32 = 4.0
+/// A chat now in a window of its own, with its draft: that window's process.
+@derive(Eq, Show)
+pub struct Lent { chat: str, pid: u64 }
 
 /// A press on a group that did not have the focus (`focus_catch`), which gave it the focus and
 /// is held for what lies under it: where it went down (window points) and, once it lifts
-/// (`Push.Up`) or moves `DRAG_AFTER` (`Push.Move`, to `mx`, `my`), given again there by the
+/// (`Push.Up`) or moves `prim.DRAG_AFTER` (`Push.Move`, to `mx`, `my`), given again there by the
 /// window (`Push.Down` while it waits), the group drawn live.
 @derive(Copy, Eq, Show)
 pub struct Caught { group: u64 = 0, x: f32 = 0.0, y: f32 = 0.0, mx: f32 = 0.0, my: f32 = 0.0, push: prim.Push = prim.Push.Down }
@@ -148,7 +131,7 @@ pub fn App.visible(a: App) -> Vec<u64> {
 /// The groups as the window lays them out in a window `vw` by `vh`, in the order they read.
 pub fn App.panes(a: App, vw: f32, vh: f32) -> Vec<Pane> {
     let (side, w, h) = a.main_box(vw, vh)
-    let (tiles, _) = a.tiles.layout_least(side, 0.0, w, h, INSET, GROUP_MIN_W, GROUP_MIN_H + H_BAR)
+    let (tiles, _) = a.root.dock.layout(a.tiles, prim.Area { x: side, w, h })
     let tabbed = a.tabbed()
     let order = a.tiles.order()
     let out: Vec<Pane> = []
@@ -213,12 +196,9 @@ pub fn App.focused_pane(a: App, vw: f32, vh: f32) -> Pane {
 pub fn App.least_window(a: App) -> (f32, f32) {
     // One group keeps the window's own minimum.
     if a.tiles.groups.len() < 2 { return (WINDOW_MIN_W, WINDOW_MIN_H) }
-    let (across, down) = least_of(a.tiles)
+    let (across, down) = a.root.dock.least(a.tiles)
     (std.f32.max(WINDOW_MIN_W, across + SIDEBAR_MIN + INSET), std.f32.max(WINDOW_MIN_H, down + INSET))
 }
-
-/// The least layout `t` takes across and down, each group at least `GROUP_MIN_W` by `GROUP_MIN_H`.
-pub fn least_of(t: prim.Tiles) -> (f32, f32) { (t.least(0, prim.Axis.Across, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET), t.least(0, prim.Axis.Down, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET)) }
 
 /// The window's least size with one group.
 pub const WINDOW_MIN_W: f32 = 720.0
@@ -426,11 +406,15 @@ pub fn App.split(mut s: App, side: prim.Zone) {
 pub fn App.size_group(mut s: App, g: u64, axis: prim.Axis, share: f32) -> str {
     let t = s.tiles.clone()
     let .Some(n) = t.size(g, axis, share) else { return if axis == prim.Axis.Across { "group $g has no group beside it" } else { "group $g has no group above or below it" } }
-    let (seams, _) = s.seam_layout()
-    if s.window_w > 0.0 && seams.find(|m| m.node == n) is .Some(m) && !t.holds(n, m.size, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET) {
-        return "there is no room for that: each group keeps at least ${GROUP_MIN_W.to_i64()} by ${GROUP_MIN_H.to_i64()} points"
+    if s.window_w > 0.0 {
+        let (x, w, h) = s.main_box(s.window_w, s.window_h)
+        let d = s.root.dock
+        let (_, seams) = d.layout(s.tiles, prim.Area { x, w, h })
+        if seams.find(|m| m.node == n) is .Some(m) && !t.holds(n, m.size, d.least_w, d.least_h, d.gap) {
+            return "there is no room for that: each group keeps at least ${GROUP_MIN_W.to_i64()} by ${GROUP_MIN_H.to_i64()} points"
+        }
     }
-    s.sizes_due(t, [n])
+    s.sized = .Some(t)
     ""
 }
 
@@ -461,14 +445,12 @@ pub fn App.can_split(a: App, side: prim.Zone) -> bool {
 /// Whether a new group at `side` of group `g` leaves every group its least in the window as it
 /// is now (or the window could grow to it: it is not known yet).
 pub fn App.fits_drop(a: App, g: u64, side: prim.Zone) -> bool {
-    if a.window_w <= 0.0 { return true }
     let t = a.tiles.clone()
-    if t.split(g, side, "") is .None { return false }
-    let side_w = if a.sidebar_open { a.sidebar_at(a.window_w) } else { INSET }
-    let (across, down) = least_of(t)
-    // The screen's room is not known here: up to what a large display holds.
-    across + side_w + INSET <= std.f32.max(a.window_w, SCREEN_W) && down + INSET <= std.f32.max(a.window_h, SCREEN_H)
+    t.split(g, side, "") is .Some(_) && a.root.dock.fits(t)
 }
+
+/// How far the sidebar gives way to the groups (`sidebar_at`).
+pub fn App.side_yields(a: App) -> f32 { if a.sidebar_open { std.f32.max(0.0, a.sidebar_at(a.window_w) - SIDEBAR_MIN) } else { 0.0 } }
 
 /// What a split may grow the window to, past the size it is.
 pub const SCREEN_W: f32 = 1800.0
@@ -537,30 +519,28 @@ pub fn App.move_to_group(mut s: App, back: bool) {
     if g.tabs.len() > 1 && s.fits_drop(s.tiles.focus, prim.Zone.Right) { s.drop_tab(s.tiles.focus, i, s.tiles.focus, prim.Zone.Right) }
 }
 
-/// Chat `ix` (a row of the chat list) dropped on group `onto`: at `zone` (in its middle, a new
-/// tab there; at an edge, a new group), or at `at` in its strip.
+/// Chat `ix` dropped on group `onto` (`prim.Dock.dropped`): its group gets the focus, and it is as it
+/// was left, or as it shows now where a group shows it.
 pub fn App.drop_chat(mut s: App, ix: u64, onto: u64, zone: prim.Zone, at: Option<u64>) {
-    if ix >= s.chats.len() || s.tiles.at(onto) is .None { return }
-    let id = s.chats[ix].id.clone()
-    // Open already: its tab is what moves.
-    if s.tiles.find(id) is .Some((g, i)) {
-        if at is .Some(k) { return s.move_tab(g, i, onto, k) }
-        return s.drop_tab(g, i, onto, zone)
+    if ix < s.chats.len() { s.drop_key(s.chats[ix].id.clone(), onto, zone, at) }
+}
+
+priv fn App.drop_key(mut s: App, key: str, onto: u64, zone: prim.Zone, at: Option<u64>) {
+    if s.root.dock.dropped(s.tiles, key, onto, zone, at) is .Some(t) { s.land(key, onto, t) }
+}
+
+/// Chat `key` dropped on group `onto`, the layout now `t`.
+priv fn App.land(mut s: App, key: str, onto: u64, move t: prim.Tiles) {
+    if s.tiles.find(key) is .Some(_) {
+        s.park()
+        s.tiles = t
+        s.parked.retain(|p| s.tiles.at(p.group) is .Some(_))
+        return s.unpark_moved()
     }
     s.focus_group(onto)
-    if zone == prim.Zone.Centre || at is .Some(_) {
-        s.tiles.show(id, false)
-        if at is .Some(k) {
-            let (g, i) = s.tiles.find(id) ?? (onto, 0)
-            s.tiles.move_tab(g, i, onto, k)
-        }
-        return s.view_chat(ix)
-    }
-    if !s.fits_drop(s.tiles.focus, zone) { return }
-    s.park()
-    let .Some(made) = s.tiles.split(onto, zone, id) else { return }
-    s.tiles.focus = made
-    s.view_chat(ix)
+    if t.focus != onto { s.park() }
+    s.tiles = t
+    if s.chat_ix(key) is .Some(ix) { s.view_chat(ix) }
 }
 
 /// Keeps the tabs and the views right after anything moved under them: the focused group's tab
@@ -759,194 +739,71 @@ pub fn kept_layouts(list: Vec<(str, str)>, cwd: str, text: str) -> Vec<(str, str
 
 pub const LAYOUTS_KEPT: u64 = 64
 
-/// A divider or a crossing of dividers in the main pane's layout: `cross` a crossing (`at` its
-/// index in `crossings`), else a seam (`at` its index in the layout's seams); `on` false is none.
-@derive(Copy, Eq)
-pub struct Aim { on: bool = false, cross: bool = false, at: u64 = 0 }
+/// The window's root, its groups' sizes set: the gap between them, the least each keeps and the
+/// most a split may grow the window to.
+fn window_root() -> prim.Root { prim.Root { dock: prim.Dock { gap: INSET, least_w: GROUP_MIN_W, least_h: GROUP_MIN_H + H_BAR, tab_gap: TAB_GAP, room_w: SCREEN_W, room_h: SCREEN_H } } }
 
-/// A seam held by a drag: its split and part, the split's shares when it was taken, and its axis.
-pub struct Grab { node: u64, k: u64, from: Vec<f32>, axis: prim.Axis }
-
-/// How long the pointer rests on a divider before it shows (VS Code's sash hover delay).
-pub const SEAM_HOVER_MS: i64 = 300
-
-/// A crossing's hit box, wider than what it draws (a divider's is the kit's `SEAM_HIT`).
-pub const CROSS_HIT: f32 = 14.0
-
-/// A focused divider's step with an arrow key, and with Shift.
-pub const SEAM_STEP: f32 = 16.0
-pub const SEAM_LEAP: f32 = 80.0
-
-/// The main pane's seams and where they cross, as the window lays them out now.
-pub fn App.seam_layout(a: App) -> (Vec<prim.Seam>, Vec<prim.Cross>) {
-    let (side, w, h) = a.main_box(a.window_w, a.window_h)
-    let (_, seams) = a.tiles.layout_least(side, 0.0, w, h, INSET, GROUP_MIN_W, GROUP_MIN_H + H_BAR)
-    let xs = prim.crossings(seams, INSET)
-    (seams, xs)
-}
-
-/// The seams `aim` moves: the one, or every seam of the crossing.
-pub fn aimed(aim: Aim, seams: Vec<prim.Seam>, xs: Vec<prim.Cross>) -> Vec<u64> {
-    if !aim.on { return [] }
-    if aim.cross { return if aim.at < xs.len() { xs[aim.at].seams.clone() } else { [] } }
-    if aim.at < seams.len() { [aim.at] } else { [] }
-}
-
-/// A divider or a crossing dragged `dx`, `dy` points since it was pressed: each seam it moves
-/// follows the pointer along its axis, its two sides trading room, each group keeping its least.
-/// Cancelled (Escape), every split goes back to the shares it had when pressed.
-pub fn App.seam_drag(mut s: App, aim: Aim, kind: ui.DragKind, dx: f32, dy: f32) {
-    if kind == ui.DragKind.Start {
-        let (seams, xs) = s.seam_layout()
-        s.grab_seams = [Grab { node: seams[m].node, k: seams[m].k, from: s.shares_due(seams[m].node), axis: seams[m].axis } for m in aimed(aim, seams, xs)]
-        s.seam_held = if s.grab_seams.is_empty() { Aim {} } else { aim }
-        return
+/// What a drag, a divider or a strip of tabs did (`prim.Dock.on`). A chat goes where it was let go,
+/// or out of the window to one of its own. The groups' sizes a divider gave wait for `take_sizes`.
+pub fn App.docked(mut s: App, move e: prim.DockMsg) {
+    let t = s.sized.clone() ?? s.tiles.clone()
+    match s.root.dock.on(t, move e) {
+        prim.DockDid.Nothing => {},
+        // A chat gone meanwhile lands nowhere.
+        prim.DockDid.Moved { key, onto, tiles } => if s.chat_ix(key) is .Some(_) || s.tiles.find(key) is .Some(_) { s.land(key, onto, tiles) },
+        prim.DockDid.Laid { tiles } => s.sized = .Some(tiles),
+        prim.DockDid.Out { key, x, y } => s.torn = .Some(Torn { chat: key, x, y }),
     }
-    if s.grab_seams.is_empty() { return }
-    if kind == ui.DragKind.Cancel { return s.cancel_seams() }
-    let (seams, _) = s.seam_layout()
-    let t = s.tiles.clone()
-    for g in s.grab_seams.clone() {
-        let size = if seams.find(|m| m.node == g.node && m.k == g.k) is .Some(m) { m.size } else { 0.0 }
-        t.drag(g.node, g.k, g.from, if g.axis == prim.Axis.Across { dx } else { dy }, size, GROUP_MIN_W, GROUP_MIN_H + H_BAR, INSET)
-    }
-    s.sizes_due(t, [g.node for g in s.grab_seams])
-    if kind == ui.DragKind.End {
-        s.grab_seams = []
-        s.seam_held = Aim {}
-    }
-}
-
-/// The held dividers back where they were pressed.
-pub fn App.cancel_seams(mut s: App) {
-    if s.grab_seams.is_empty() { return }
-    let t = s.tiles.clone()
-    for g in s.grab_seams.clone() { if g.node < t.nodes.len() && t.nodes[g.node].shares.len() == g.from.len() { t.nodes[g.node].shares = g.from.clone() } }
-    s.sizes_due(t, [g.node for g in s.grab_seams])
-    s.grab_seams = []
-    s.seam_held = Aim {}
 }
 
 /// The groups' sizes a divider moved them to, taken in by the window loop before the frame that
 /// lays them out, which it lays out with each followed transcript on its end (`pin_end`): so no
 /// frame shows one rewrapped short of it. True when there were any.
 pub fn App.take_sizes(mut s: App) -> bool {
-    if s.tiles_due.is_empty() { return false }
-    for (n, shares) in s.tiles_due.clone() { if n < s.tiles.nodes.len() && s.tiles.nodes[n].shares.len() == shares.len() { s.tiles.nodes[n].shares = shares.clone() } }
-    s.tiles_due = []
+    let .Some(t) = s.sized.clone() else { return false }
+    s.sized = .None
+    if t.nodes.len() == s.tiles.nodes.len() { for n in 0..t.nodes.len() { if s.tiles.nodes[n].parts == t.nodes[n].parts { s.tiles.nodes[n].shares = t.nodes[n].shares.clone() } } }
     true
 }
 
-/// The shares of splits `nodes` in `t` (the layout with a divider moved), for `take_sizes`; a
-/// split asked again keeps the newest.
-priv fn App.sizes_due(mut s: App, t: prim.Tiles, nodes: Vec<u64>) {
-    for n in nodes {
-        if n >= t.nodes.len() { continue }
-        s.tiles_due.retain(|d| d.0 != n)
-        s.tiles_due.push((n, t.nodes[n].shares.clone()))
+/// Whether chat `key` can go to a window of its own: one the server has, not in one already. A
+/// chat not started is this window's alone.
+pub fn App.can_tear(a: App, key: str) -> bool { a.chat_ix(key) is .Some(ix) && a.leaves(ix) }
+
+pub fn App.leaves(a: App, ix: u64) -> bool { !a.chats[ix].unstarted() && !a.lent.any(|l| l.chat == a.chats[ix].id) }
+
+/// Chat `key` is window `pid`'s now: its draft, which that window has, and its tab leave this one.
+pub fn App.lend(mut s: App, key: str, pid: u64) {
+    s.lend_draft(key, pid)
+    if s.tiles.find(key) is .Some((g, i)) { s.close_tab(g, i) }
+}
+
+/// Its draft alone: as this window opens again beside that one, its rows in or not.
+pub fn App.lend_draft(mut s: App, key: str, pid: u64) {
+    if s.chat_ix(key) is .Some(ix) {
+        s.chats[ix].draft.set("")
+        s.chats[ix].pastes = []
+        s.chats[ix].images = []
+    }
+    s.drafts.retain(|d| d.key != key)
+    s.lent.push(Lent { chat: key.clone(), pid })
+}
+
+/// The windows still there are `pids`: a chat of one that is gone is this window's again, with the
+/// draft `file` (the drafts file) has of it, unless one was begun here meanwhile.
+pub fn App.take_back(mut s: App, pids: Vec<u64>, file: str) {
+    let back = s.lent.filter(|l| !pids.contains(l.pid))
+    if back.is_empty() { return }
+    s.lent.retain(|l| pids.contains(l.pid))
+    for d in parse_drafts(file) {
+        if !back.any(|l| l.chat == d.key) || s.drafts.any(|k| k.key == d.key) { continue }
+        s.drafts.push(d.clone())
+        if s.chat_ix(d.key) is .Some(ix) { s.restore_draft(ix) }
     }
 }
 
-/// Split `n`'s shares as they will be once `take_sizes` has run.
-priv fn App.shares_due(s: App, n: u64) -> Vec<f32> {
-    for d in s.tiles_due { if d.0 == n { return d.1.clone() } }
-    s.tiles.nodes[n].shares.clone()
-}
-
-/// A focused divider or crossing moved by an arrow key.
-pub fn App.seam_key(mut s: App, aim: Aim, dx: f32, dy: f32) {
-    if dx == 0.0 && dy == 0.0 { return }
-    s.seam_drag(aim, ui.DragKind.Start, 0.0, 0.0)
-    s.seam_drag(aim, ui.DragKind.End, dx, dy)
-}
-
-/// A double click on a divider: its split's parts the same size; on a crossing, each split's.
-pub fn App.even_seams(mut s: App, aim: Aim) {
-    let (seams, xs) = s.seam_layout()
-    let t = s.tiles.clone()
-    let nodes = [seams[m].node for m in aimed(aim, seams, xs)]
-    for n in nodes { t.even(n) }
-    s.sizes_due(t, nodes)
-}
-
-/// Whether seam `k` is held or lit: 2 held, 1 lit (rested on, focused, or of a crossing that is),
-/// 0 neither.
-pub fn App.seam_look(a: App, k: u64, xs: Vec<prim.Cross>, focused: bool) -> u8 {
-    let (seams, _) = a.seam_layout()
-    if k < seams.len() && a.grab_seams.find(|g| g.node == seams[k].node && g.k == seams[k].k) is .Some(_) { return 2u8 }
-    if focused || aimed(a.seam_lit, seams, xs).contains(k) { 1u8 } else { 0u8 }
-}
-
-/// The least group number (its place in reading order, from 1) under node `n`.
-priv fn App.first_number(a: App, n: u64) -> u64 {
-    let order = a.tiles.order()
-    let out: u64 = 0
-    for g in a.tiles.under(n) { let k = (order.find_index(|x| x == g) ?? 0) + 1; if out == 0 || k < out { out = k } }
-    out
-}
-
-/// Where seam `m` stands in its split, in percent of the split from its start.
-priv fn App.seam_percent(a: App, m: prim.Seam) -> u64 {
-    let sum: f32 = 0.0
-    let shares = a.tiles.nodes[m.node].shares
-    for i in 0..std.num.min(m.k + 1, shares.len()) { sum += shares[i] }
-    std.f32.floor(sum * 100.0 + 0.5).to_u64()
-}
-
-/// What a screen reader says of divider `k`: "Divider between group 1 and 2, 60 percent".
-pub fn App.seam_name(a: App, k: u64) -> str {
-    let (seams, _) = a.seam_layout()
-    if k >= seams.len() { return "" }
-    let m = seams[k]
-    let parts = a.tiles.nodes[m.node].parts
-    "Divider between group ${a.first_number(parts[m.k])} and ${a.first_number(parts[m.k + 1])}, ${a.seam_percent(m)} percent"
-}
-
-/// And of crossing `c`: "Crossing of dividers between groups 1, 2, 3 and 4, 50 percent across, 50
-/// percent down".
-pub fn App.cross_name(a: App, c: u64) -> str {
-    let (seams, xs) = a.seam_layout()
-    if c >= xs.len() { return "" }
-    let nums: Vec<u64> = []
-    let across = ""
-    let down = ""
-    for m in xs[c].seams {
-        let s = seams[m]
-        let parts = a.tiles.nodes[s.node].parts
-        for n in [a.first_number(parts[s.k]), a.first_number(parts[s.k + 1])] { if !nums.contains(n) { nums.push(n) } }
-        if s.axis == prim.Axis.Across && across.is_empty() { across = "${a.seam_percent(s)} percent across" }
-        if s.axis == prim.Axis.Down && down.is_empty() { down = "${a.seam_percent(s)} percent down" }
-    }
-    // Smallest first, as a list reads.
-    nums.sort()
-    let said = ""
-    for i in 0..nums.len() { said = if i == 0 { "${nums[i]}" } else if i + 1 == nums.len() { "${said} and ${nums[i]}" } else { "${said}, ${nums[i]}" } }
-    "Crossing of dividers between groups ${said}, ${across}, ${down}"
-}
-
-/// Tab `i` of group `g` dragged: pressed (`Start`), it waits; once the pointer has gone
-/// `DRAG_AFTER` it moves, its ghost under the pointer, and where it would land shows (`over`, which
-/// the window loop works out from the frame drawn); let go, it lands there. Let go before it
-/// moved, it was a click: the tab is shown.
-pub fn App.tab_drag(mut s: App, g: u64, i: u64, kind: ui.DragKind, x: f32, y: f32) {
-    if kind == ui.DragKind.Start {
-        let key = if s.tiles.at(g) is .Some(k) { if i < s.tiles.groups[k].tabs.len() { s.tiles.groups[k].tabs[i] } else { return } } else { return }
-        s.dragging = .Some(Drag { group: g, tab: i, title: s.tab_of(key, s.current).title, x0: x, y0: y, x, y })
-        return
-    }
-    let .Some(d) = s.dragging.clone() else { return }
-    if d.group != g || d.tab != i { return }
-    if kind == ui.DragKind.Move {
-        let live = d.live || std.f32.abs(x - d.x0) + std.f32.abs(y - d.y0) >= DRAG_AFTER
-        s.dragging = .Some(Drag { x, y, live, ..d })
-        return
-    }
-    s.dragging = .None
-    if kind == ui.DragKind.Cancel { return }
-    if !d.live { return s.pick_tab(g, i) }
-    let .Some(tg) = d.over else { return }
-    if tg.at is .Some(at) { s.move_tab(g, i, tg.group, at) } else { s.drop_tab(g, i, tg.group, tg.zone) }
-}
+/// Whether chat `id` is the one pressed or dragged: its row stays built, wherever its list goes.
+pub fn App.drags(a: App, id: str) -> bool { a.root.dock.drag is .Some(d) && d.key == id }
 
 /// What the frame log says of each group with a chat in it, the focused one first: its id, its
 /// chat and whether that chat shows (`transcript_shown`).

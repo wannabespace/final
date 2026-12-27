@@ -14,9 +14,10 @@ The first release.
 - `edit`: the editor's model.
 - `prim`: focus, layers, selection, scrolling, field presses, roving, placement and the rest of
   the behaviours, with `Root` as their one owner; `Sprung`, `SprungRect` and `Glide` for what an
-  app moves by hand.
+  app moves by hand. `Root.dock` is tabs and splits dragged about a window: `drags`, `seams`, and
+  `Dock.on` for what a drop did; its model names no `ui`.
 - `probe`: a headless page for any `ui.App`, readers of a frame, and the interaction model as
   one assertion.
 - `snap`: `page`, `fragment`, `page_pair`, `site` and `audit`.
 - The kit: the components listed in its README, in two themes, moving by `motion.blood`'s springs.
-- The umbrella package, the example app, and `check.sh` as the gate.
+- The umbrella package, the example apps, and `check.sh` as the gate.
