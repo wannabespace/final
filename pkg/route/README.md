@@ -95,7 +95,8 @@ test "the README's walk" {
   character, or a "." or ".." segment, written plainly or encoded. Nothing is resolved.
 - Empty segments and a trailing slash are ignored. Matching is case-sensitive.
 - A history keeps at most `HISTORY_CAP` (128) routes; past that it drops the oldest after
-  home. Home, the route it was made with, is never dropped, and `reset` goes there.
+  home. Home, the route it was made with, is never dropped, and `reset` goes there. `replace` at
+  home puts a route in its place, where Back then ends; home is still where `reset` goes.
 - `back`, `forward` and `replace` are not guarded. A redirect is guarded again, at most
   `REDIRECTS_MAX` (8) times.
 - Nested routes are a variant holding a child enum, its pattern ending in a rest that the
