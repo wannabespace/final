@@ -148,7 +148,10 @@ Each folder has a README: how it is used, the rules worth knowing and what is le
 - **Blood is young and so is this.** It is pinned to Blood 0.0.24 and tested on macOS on Apple
   silicon only. Any 0.x release of either may break an API. `rx`, `route`, `probe`, `snap` and
   `prim.Root` are new in this release; `flow`, `edit`, the rest of `prim` and part of the kit
-  were taken out of one application.
+  were taken out of one application. That application runs on `flow`, `edit`, `prim`, the older
+  part of the kit, `route.History` one entry deep and `rx.Stamp`. The rest (signals and memos,
+  paths and guards, `snap`, the root's tooltips and toasts, the kit's newer components) has been
+  used by its tests and the example only.
 - **Nothing runs on a write.** A stored closure cannot capture in Blood, so `rx` cannot keep
   subscribers. A memo or an effect runs when you call it, if something it read has changed;
   an app calls its derive function once after each update. [rx/README.md](rx/README.md).

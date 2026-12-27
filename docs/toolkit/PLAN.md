@@ -7,6 +7,18 @@ scratch folder they ran in does not last.
 
 Working name of the open-source project: **bloodkit** (see 3.1: it is taken, the owner must choose).
 
+**What came of it** (added after REVIEW.md; the rest is the plan as it was written). The packages,
+the kit's base set, the example app and the scripts are built and tested. Final stands on less of
+them than section 4 and part F say: `prim.Root.frame` owns its focus, scrolls, selection and caret;
+`route.History` holds its one open panel, never deeper than one; `rx.Stamp` makes the revisions of
+its memoised turns and nothing else of `rx` is in it; `flow`, `edit` and the older parts of `prim` and
+the kit it used before. It uses nothing of `snap`, `Resource.due`, `FrameOut.due` or `cursor`, the
+root's tooltips and toasts, `prim.root` or `prim.over` (why: `catcher` in view/lists.blood), nor of
+the kit's base set outside the gallery. AGENTS.md, Layers, keeps this list. Packages kept their
+short names (`rx`, not `bloodkit.rx`), and the kit is still `kit/`, which `pkg/split.sh` copies.
+Blood's own list was tried for the kit's `virtual_list` and not taken: kit/list.blood says why.
+The name and the `OWNER` in the addresses are the owner's to fill in.
+
 ## 1. What was found
 
 ### 1.1 What Blood 0.0.24 already gives (and so we do not build)
