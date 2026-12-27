@@ -92,59 +92,114 @@ test "removing where there is no file says so and makes none" {
 }
 
 test "the phones file keeps each phone" {
-    let list: Vec<Phone> = [Phone { id: "a", name: "Valerii's iPhone", line: phone_line(KEY), when: 5, machines: ["ssh://mini/", "ssh://box/"] }, Phone { id: "b", name: "x", line: "l" }]
+    let list: Vec<Phone> = [Phone { id: "a", name: "Valerii's iPhone", line: phone_line(KEY), when: 5, machines: ["", "ssh://mini/", "ssh://box/"] }, Phone { id: "b", name: "x", line: "l" }]
     assert parse_phones(phones_text(list)) == list
+    assert phones_text(list).contains("this-mac")
 }
 
-test "a run's answers: what each machine did, the phone's machines after it" {
+test "a phone let in on a machine, then taken out: what each answer leaves" {
     let a = App.new("/w", "s")
-    a.hosts = ["ssh://mini/", "ssh://nas/", "ssh://sandbox@orb/"]
-    // A phone that knocked, let in on the machines checked.
-    a.phones.pair.offer = "ssh-ed25519 $KEY phone"
-    a.phones.pair.name = "test phone"
-    a.phone_pick("ssh://sandbox@orb/")
-    assert a.phones.picked.is_empty()
-    a.phone_pick("ssh://mini/")
-    a.phone_pick("ssh://nas/")
+    a.hosts = ["ssh://mini", "ssh://nas"]
+    a.set_panel(Panel.Machines, true)
+    a.open_page("ssh://mini", MachinePage.Phone)
+    a.phones.pair = Pairing { door: "ssh://mini", offer: "ssh-ed25519 $KEY phone", name: "Anna's iPhone", line: "x", until: a.now + PAIR_LIMIT, ..test_pairing() }
+    a.phones.stage = PhoneStage.Offer
     a.pair_grant()
     assert a.phones.stage == PhoneStage.Busy
-    assert a.phones.asks == ["ssh://mini/", "ssh://nas/"]
-    let at = std.mem.take(mut a.phones.asks)
-    assert a.take_phone("final-key\t0\tadded", at)
-    assert a.take_phone("final-noise\t1\tPermission denied (publickey).", at)
-    a.phones_done()
-    assert a.phones.stage == PhoneStage.Said
-    assert a.phones.list.len() == 1
-    assert a.phones.list[0].name == "test phone"
-    assert a.phones.list[0].machines == ["ssh://mini/"]
-    assert a.phones.said[1].words == "Permission denied (publickey)."
-    assert phone_said_note(a.phones.said[0], false) == "Let in"
-    assert phone_said_note(a.phones.said[1], false) == "Not let in"
+    let on = ran(mut a)
+    assert on == ["ssh://mini"] && a.phones.job == PhoneJob.LetIn
+    assert a.take_phone("final-key\t0\tadded", on)
+    a.phones_done(on)
+    // Back on the machine's page, whose line says it; the phone is answered.
+    assert a.phones.stage == PhoneStage.Rest && a.hub == Hub { page: MachinePage.Machine, at: "ssh://mini" }
+    assert a.phones.list.len() == 1 && a.phones.list[0].name == "Anna's iPhone" && a.phones.list[0].machines == ["ssh://mini"]
+    assert hub_rows(a).any(|r| r.row.name == "Access given: Anna's iPhone")
+    assert ran(mut a) == ["ssh://mini"] && a.phones.job == PhoneJob.Grant
+    a.phones_done(["ssh://mini"])
+    assert a.phones.pair == Pairing {}
+    // Let in on another too, it is taken out of this one alone.
+    a.phones.list[0].machines.push("ssh://nas")
     a.phone_remove(a.phones.list[0].id)
-    assert a.phones.stage == PhoneStage.Sure
-    a.phone_sure()
-    let gone = std.mem.take(mut a.phones.asks)
-    assert gone == ["ssh://mini/"]
-    a.phones_done()
+    assert a.hub.page == MachinePage.Remove
+    a.phone_sure(false)
+    let gone = ran(mut a)
+    assert gone == ["ssh://mini"]
+    a.phones_done(gone)
+    assert a.phones.stage == PhoneStage.Said && a.hub.page == MachinePage.Remove
     assert a.phones.said[0].words == "mini did not answer in time, so what is there is not known: doing it again is safe."
-    assert a.phones.list.len() == 1
-    let _ = a.take_phone("final-key\t0\tremoved", gone)
-    a.phones.said[0].words = ""
-    a.phones_done()
+    assert a.phones.list[0].machines == ["ssh://mini", "ssh://nas"]
+    // Tried again, it goes; the other machine still lets it in.
+    a.phone_sure(false)
+    let again = ran(mut a)
+    assert a.take_phone("final-key\t0\tremoved", again)
+    a.phones_done(again)
+    assert a.phones.list[0].machines == ["ssh://nas"] && a.hub.page == MachinePage.Machine
+    // From all: the last of them gone, the phone is no more.
+    a.phones.list[0].machines.push("ssh://mini")
+    a.phone_remove(a.phones.list[0].id)
+    a.phone_sure(true)
+    let all = ran(mut a)
+    assert all.len() == 2
+    assert a.take_phone("final-noise\t1\tPermission denied (publickey).", all)
+    assert a.take_phone("final-key\t0\tremoved", all)
+    a.phones_done(all)
+    assert a.phones.said[1].words == "Permission denied (publickey)." && a.phones.list[0].machines == [all[1].clone()]
+    a.phone_sure(true)
+    assert ran(mut a) == [all[1].clone()]
+    assert a.take_phone("final-key\t0\tnone", [all[1].clone()])
+    a.phones_done([all[1].clone()])
     assert a.phones.list.is_empty()
 }
 
-test "how a phone reaches a machine, from its address and its ssh config" {
+/// The run asked for, begun as `sync_phones` begins it, with nothing run.
+priv fn ran(mut a: App) -> Vec<str> {
+    let at = std.mem.take(mut a.phones.asks)
+    a.phones.job = a.phones.want
+    if a.phones.job is PhoneJob.Pair | PhoneJob.LetIn | PhoneJob.Remove { a.phones.said = [PhoneSaid { place: m.clone() } for m in at] }
+    at
+}
+
+priv fn parse_ssh_g(out: str) -> SshFacts {
+    let g = SshFacts {}
+    for l in out.trim().lines() { let cut = l.find(" ") ?? continue; g.take(l[0..cut].clone(), l[cut + 1..l.len()].clone()) }
+    g
+}
+
+test "how a phone reaches a machine, or in one sentence why it cannot" {
     let none = SshFacts {}
-    assert phone_reach("ssh://sandbox@orb/", none) == ("OrbStack: only from this Mac", false)
-    assert phone_reach("ssh://pi@mini.tail1234.ts.net/", none).0 == "With Tailscale on the phone"
+    assert phone_reach("ssh://sandbox@orb/", none) == ("sandbox runs inside this Mac's OrbStack, so only this Mac reaches it. A phone can reach this Mac.", false)
+    assert phone_reach("boat://x1", none) == ("Only a computer signed in to Boat reaches this sandbox, so a phone cannot.", false)
+    assert phone_reach("ssh://pi@mini.tail1234.ts.net/", none) == ("With Tailscale on the phone", true)
     assert phone_reach("ssh://me@192.168.1.5:22/", none).0 == "On this network only"
     assert phone_reach("ssh://example.com/", none) == ("", true)
-    assert phone_reach("/Users/me", none) == ("", false)
+    assert phone_reach("", SshFacts { host: "mac.local" }) == ("On this network only", true)
+    assert !phone_reach("", SshFacts { host: "mac.local", closed: true }).1
     let g = parse_ssh_g("user pi\nhostname 100.101.102.103\nport 2222\nproxyjump none\n")
     assert g == SshFacts { host: "100.101.102.103", port: "2222", user: "pi" }
     assert phone_reach("ssh://mini/", g).0 == "With Tailscale on the phone"
-    assert phone_reach("ssh://api/", parse_ssh_g("hostname 10.0.0.5\nproxyjump bastion\n")) == ("Behind a jump host: not from a phone yet", false)
+    assert phone_reach("ssh://api/", parse_ssh_g("hostname 10.0.0.5\nproxyjump bastion\n")) == ("api is behind a jump host, which a phone cannot go through. A computer can.", false)
+}
+
+/// What `facts_script` says of this Mac with the stand-ins in `home`'s bin first on its PATH.
+priv fn here_facts(home: str) -> SshFacts needs { std.sys.Process } {
+    let a = App.new("/w", "s")
+    for l in ph_run("PATH=\"$$1/bin:$$PATH\"\n${facts_script("")}", [home.clone()]).lines() { let _ = a.take_phone(l, [""]) }
+    a.reach_of("")
+}
+
+test "this Mac's ways in: its user, its tailnet's name first while Tailscale runs, and Remote Login" {
+    provide { std.sys.Host } {
+        // Stand-ins, first on the script's PATH: nothing of this Mac's Tailscale or sshd is asked.
+        let h = ph_home()
+        let _ = ph_run("mkdir \"$$1/bin\" && cd \"$$1/bin\" && printf '#!/bin/sh\\nexit 1\\n' > nc && printf '#!/bin/sh\\necho studio\\n' > scutil && printf '#!/bin/sh\\ncat \"%s/ts\"\\n' \"$$1\" > tailscale && chmod +x nc scutil tailscale && printf '{\\n  \"BackendState\": \"Running\",\\n  \"Self\": {\\n    \"DNSName\": \"studio.tail1.ts.net.\",\\n  }\\n}\\n' > \"$$1/ts\"", [h.clone()])
+        let g = here_facts(h)
+        assert g.host == "studio.tail1.ts.net" && g.also == "studio.local" && g.closed && !g.user.is_empty()
+        let _ = ph_run("printf '{ \"BackendState\": \"Stopped\" }\\n' > \"$$1/ts\"; printf '#!/bin/sh\\nexit 0\\n' > \"$$1/bin/nc\"", [h.clone()])
+        let off = here_facts(h)
+        assert off.host == "studio.local" && off.also.is_empty() && !off.closed
+        // Another machine's: what its ssh config says, connecting nowhere.
+        assert facts_script("ssh://me@mini:2222").starts_with("ssh -G -- ")
+    }
 }
 
 /// A HOME made for a door, with a host key of its own (`FINAL_HOST_KEY` points the scripts at it).
@@ -216,7 +271,7 @@ test "a pairing on the door: its line, a knock, the answer, and the line gone" {
         let _ = ph_run("sleep 1", [])
         assert ph_cat("$h2/knock.out").contains("final-used")
         let grant = "final-machines 1\tMac\n"
-        assert door_in(h, q, grant, GRANT_SCRIPT).contains("final-granted\t0")
+        assert door_in(h, q, grant, GRANT_SCRIPT) == "final-gone\t${p.id}\n"
         let _ = ph_run("sleep 2", [])
         assert ph_cat("$h/knock.out") == "${grant}rc 0\n"
         assert ph_cat("$h/.ssh/authorized_keys") == "ssh-ed25519 $KEY2 mine\n"
@@ -279,14 +334,14 @@ test "what a knock brings is checked before it is used: the key strictly, the na
     assert a.take_phone("final-offer\t0\tEve\u{202e}s \u{7}phone\rline two with very many more words than any phone has\tssh-ed25519 $KEY x", door)
     assert a.phones.pair.name == "Eve s  phone line two with very many mor"
     assert a.phones.pair.name.len() <= PHONE_NAME_MAX
-    a.phones_done()
+    a.phones_done(door)
     assert a.phones.stage == PhoneStage.Offer
     // A key that is not one ed25519 line is dropped and the code waits on.
     for bad in ["ssh-rsa AAAAB3NzaC1yc2E x", "ssh-ed25519 $KEY x\nssh-ed25519 $KEY y", "ssh-ed25519 ${KEY}A x", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI!3DZ8FXgmO+2ws7waKMmK+g0xiXWQiyCNz/njEo9A/F", "restrict,command=\"sh\" ssh-ed25519 $KEY x"] {
         a.phones.stage = PhoneStage.Code
         a.phones.job = PhoneJob.Poll
         assert a.take_phone("final-offer\t0\tphone\t$bad", door)
-        a.phones_done()
+        a.phones_done(door)
         assert a.phones.stage == PhoneStage.Code && a.phones.pair.offer.is_empty()
     }
     // What is kept and written is rebuilt from the key alone.
@@ -301,31 +356,121 @@ test "a pairing's id is of its public key, not its seed" {
     assert std.enc.hex_str(std.crypto.sha256(public))[0..16] != std.enc.hex_str(std.crypto.sha256(seed))[0..16]
 }
 
-test "the sheet opens with the keyboard on Pair an iPhone, its one way to add a phone" {
-    let a = App.new("/Users/x/proj", "s")
-    let cmds = ui.Cmds.new<Msg>()
-    update(mut a, Msg.Phones, mut cmds)
-    let to = ui.Id.none()
-    cmds.drain({ move e => if move e is ui.Effect.Focus { key } { to = key } })
-    assert to == phones_add_id(a)
-    let (scene, _) = drawn_phones(a)
-    assert scene.rect_of(to) is .Some(_)
-    assert scene.rect_of(list_id(a, "phones").child("actions").child("byhand")) is .None
+test "a pairing starts itself on its page, is asked for once, and its line goes when the page does" {
+    provide { std.sys.Host } {
+        let a = App.new("/Users/x/proj", "s")
+        a.hosts = ["ssh://mini"]
+        a.now = 10000000000
+        assert !a.phone_next()
+        a.set_panel(Panel.Machines, true)
+        a.open_page("ssh://mini", MachinePage.Phone)
+        // First where it is reached, then the line on the machine itself, its own door.
+        assert a.phone_next() && a.phones.want == PhoneJob.Facts
+        let at = ran(mut a)
+        let _ = a.take_phone("final-g\t0\thostname\t192.168.1.7", at)
+        let _ = a.take_phone("final-g\t0\tport\t22", at)
+        a.phones_done(at)
+        assert a.phone_next() && a.phones.want == PhoneJob.Pair && a.phones.pair.door == "ssh://mini"
+        let door = ran(mut a)
+        assert a.take_phone("final-pair\t0\tline\trestrict x final-pair-1", door)
+        let _ = a.take_phone("final-pair\t0\tuser\tme", door)
+        let _ = a.take_phone("final-pair\t0\thost\tssh-ed25519 $KEY2", door)
+        a.phones_done(door)
+        assert a.phones.stage == PhoneStage.Code && a.phones.qr is .Some(_)
+        // A knock is looked for every two seconds, no sooner.
+        let _ = a.phone_next()
+        assert ran(mut a) == door && a.phones.job == PhoneJob.Poll
+        a.phones_done(door)
+        let _ = a.phone_next()
+        assert a.phones.asks.is_empty()
+        // Settings opens over it: nothing of the panel is left, and the line is taken out.
+        a.set_panel(Panel.Settings, true)
+        assert a.hub == Hub {} && a.phones.stage == PhoneStage.Rest
+        assert a.phone_next() && a.phones.want == PhoneJob.Cancel && a.phones.asks == door
+        let _ = ran(mut a)
+        a.phones_done(door)
+        assert a.phones.pair == Pairing {} && !a.phone_next()
+    }
 }
 
-priv fn drawn_phones(a: App) -> (ui.Scene<Msg>, u64) {
-    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
-    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    for _ in 0..2u64 { let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v)) }
-    (scene, 0)
+test "a code past its time says so and is taken out; Try Again makes another" {
+    provide { std.sys.Host } {
+        let a = App.new("/Users/x/proj", "s")
+        a.set_panel(Panel.Machines, true)
+        a.open_page("ssh://mini", MachinePage.Phone)
+        a.phones.facts = [("ssh://mini", SshFacts { host: "mini" })]
+        a.phones.pair = Pairing { line: "x", until: 5, ..test_pairing() }
+        a.phones.stage = PhoneStage.Code
+        a.now = 6
+        assert a.phone_next() && a.phones.stage == PhoneStage.Said && a.phones.said[0].words == "The code expired: nothing was let in."
+        assert a.phone_next() && a.phones.want == PhoneJob.Cancel
+        assert hub_rows(a)[1].row.name == "Try Again"
+    }
 }
 
-test "a pairing whose machines are still being picked ends with its sheet, whatever takes its place" {
-    let a = App.new("/Users/x/proj", "s")
-    a.toggle_phones()
-    a.phone_pair()
-    a.phones.stage = PhoneStage.Pair
-    // The Settings card opens over it: nothing draws on the sheet's clock any more.
-    a.set_panel(Panel.Settings, true)
-    assert !a.phones_open() && a.phones.stage == PhoneStage.Rest && a.phones.asks.is_empty()
+test "a code left by a window no longer running is taken out first, by its id alone" {
+    provide { std.sys.Host } {
+        let a = App.new("/Users/x/proj", "s")
+        a.phones.left = parse_codes(codes_text([Code { id: "0123456789abcdef", pid: 1, door: "" }, Code { id: "00000000000000aa", pid: 2, door: "ssh://mini" }]))
+        assert parse_codes("x\t1\tssh://mini\n0123456789abcde'\t1\t\nold").is_empty()
+        a.set_panel(Panel.Machines, true)
+        a.open_page("ssh://mini", MachinePage.Phone)
+        for (id, door) in [("00000000000000aa", "ssh://mini"), ("0123456789abcdef", "")] {
+            assert a.phone_next() && a.phones.want == PhoneJob.Cancel && a.phones.pair.id == id
+            assert ran(mut a) == [door.clone()]
+            a.phones_done([door.clone()])
+            assert a.phones.pair == Pairing {} && a.phones.stage == PhoneStage.Rest
+        }
+        // Then the page goes on to its own.
+        assert a.phone_next() && a.phones.want == PhoneJob.Facts
+    }
+}
+
+test "a code whose answer never came is taken out all the same, and its page still says why" {
+    provide { std.sys.Host } {
+        let a = App.new("/Users/x/proj", "s")
+        a.now = 10000000000
+        a.set_panel(Panel.Machines, true)
+        a.open_page("ssh://mini", MachinePage.Phone)
+        a.phones.facts = [("ssh://mini", SshFacts { host: "mini" })]
+        assert a.phone_next() && a.phones.want == PhoneJob.Pair
+        let id = a.phones.pair.id.clone()
+        a.phones_done(ran(mut a))
+        assert a.phones.stage == PhoneStage.Said && a.phones.pair.id == id
+        assert a.phone_next() && a.phones.want == PhoneJob.Cancel
+        a.phones_done(ran(mut a))
+        assert a.phones.stage == PhoneStage.Said && a.phones.pair == Pairing {} && !a.phone_next()
+    }
+}
+
+test "the page opened twice leaves one line, whatever the first one's answer was" {
+    provide { std.sys.Host } {
+        let h = door_home()
+        let mine = "restrict,expiry-time=\"29990101000000\",command=\"exit\" ssh-ed25519 $KEY final-pair-00000000000000bb"
+        let _ = ph_run("mkdir -m 700 \"$$1/.ssh\" && printf 'ssh-ed25519 %s mine\\n%s\\n' \"$$2\" \"$$3\" > \"$$1/.ssh/authorized_keys\"", [h.clone(), KEY2, mine.clone()])
+        let p = test_pairing()
+        // The same code asked for twice, as an answer lost and asked again.
+        for _ in 0..2u64 { let _ = door_in(h, p, "", PAIR_SCRIPT) }
+        let lines = ph_cat("$h/.ssh/authorized_keys").lines()
+        assert lines.len() == 3 && lines[2].ends_with("final-pair-${p.id}")
+        // Left and opened again: the first goes by its id alone, then the next one's comes.
+        assert door_in(h, Pairing { id: p.id.clone() }, "", CANCEL_SCRIPT) == "final-gone\t${p.id}\n"
+        let _ = door_in(h, Pairing { id: "fedcba9876543210", ..p.clone() }, "", PAIR_SCRIPT)
+        let next = ph_cat("$h/.ssh/authorized_keys").lines()
+        assert next.len() == 3 && next[0] == "ssh-ed25519 $KEY2 mine" && next[1] == mine && next[2].ends_with("final-pair-fedcba9876543210")
+        assert ph_mode("$h/.ssh/authorized_keys") == "644" || ph_mode("$h/.ssh/authorized_keys") == "600"
+    }
+}
+
+test "a machine no phone reaches is never asked for a code" {
+    provide { std.sys.Host } {
+        let a = App.new("/Users/x/proj", "s")
+        a.set_panel(Panel.Machines, true)
+        for (m, first) in [("ssh://dev@orb", "This Mac from a Phone…"), ("boat://x1", "From Another Computer…")] {
+            a.open_page(m, MachinePage.Phone)
+            a.phones.facts = [(m.clone(), SshFacts {})]
+            assert !a.phone_next() && a.phones.asks.is_empty() && a.phones.pair == Pairing {}
+            assert hub_rows(a)[1].row.name == first
+        }
+    }
 }

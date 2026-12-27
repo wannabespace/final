@@ -151,16 +151,16 @@ pub enum Msg {
     /// machine (again, after a failure), updates all that can be, asks a machine (one that bills
     /// or is stopped, at the person's word, or again), and asks them all again.
     Agents,
-    /// The Phones sheet (view/phones.blood): opens or closes it, checks a machine, asks to remove
-    /// a phone, removes it, goes back.
-    Phones,
-    PhonePick { place: str },
+    /// The Machines panel (connect.blood): opens or closes it, turns it to a machine's page, adds
+    /// a machine picked or typed there by name alone (`App.tie_to`), its folders never listed.
+    Machines,
+    MachinePage { place: str, page: MachinePage },
+    Join { place: str },
+    /// A phone's way in to the machine shown: asks to take it back, takes it (`all`: from every
+    /// machine it is let in on), shows the code for this Mac's other address, Add Phone, Not Mine.
     PhoneRemove { id: str },
-    PhoneSure,
-    PhoneBack,
-    /// Pairing: the machines to give, Show Code, Add iPhone, Not Mine.
-    PhonePair,
-    PhoneCode,
+    PhoneSure { all: bool },
+    PhoneAddress,
     PhoneGrant,
     PhoneDeny,
     AgentUpdate { place: str, agent: Agent },
@@ -295,11 +295,10 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     a.row_news = false
     let dropped = msg is Msg.Dock { e: prim.DockMsg.Drag { step: prim.DragStep.End, .. } } && a.root.dock.dragging() is .Some(d) && (d.out || a.root.dock.landing(a.tiles) is .Some(_))
     let c = a.current
-    // A panel opens over what opened it: from Settings' rows, over its gear, as the phones, which
-    // nothing else in the window opens, always do.
-    if !(a.phones_open() || a.agents_open() || a.choosing()) || msg is Msg.Phones {
-        a.at_gear = msg is Msg.Phones || (a.settings_open() && msg is Msg.Agents | Msg.Look { .. })
-        if a.at_gear && !a.phones_open() { a.sidebar_open = true }
+    // A panel opens over what opened it: the CLIs' from Settings' row, over its gear.
+    if !a.agents_open() {
+        a.at_gear = a.settings_open() && msg is Msg.Agents
+        if a.at_gear { a.sidebar_open = true }
     }
     // What it does is recorded (usage_events.blood), as the window is before it.
     let used = usage_of(a, msg)
@@ -320,10 +319,9 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     // A selection belongs to the chat it was made in.
     if msg is Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.NextUnseen | Msg.NewTab | Msg.OpenTab { .. } | Msg.PickTab { .. } | Msg.StepTab { .. } || dropped { a.root.sel.clear() }
-    // What is open stays through its own steps only (`Panel.keeps`, panels.blood). The Phones sheet
-    // closes by its own toggle, which takes a pairing left open back.
-    if a.phones_open() && !Panel.Phones.keeps(msg) { a.toggle_phones() }
+    // What is open stays through its own steps only (`Panel.keeps`, panels.blood).
     if !a.panels.now().keeps(msg) { let _ = a.panels.reset() }
+    if !a.machines_open() { a.leave_hub() }
     if !a.placing() {
         a.naming = false
         a.branching = false
@@ -331,7 +329,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     // A pick there is the bot's only while it is open for the bot (`Msg.Project` reads it first).
     if !a.choosing() && !(msg is Msg.Project { .. } | Msg.Browse) { a.for_bot = false }
     // Its machines' level goes with it (`Msg.Reload`, its Retry, reads which to list again).
-    if !a.choosing() && a.machines.open && !(msg is Msg.Reload) { a.leave_machines() }
+    if !a.lists_machines() && a.machines.open && !(msg is Msg.Reload) { a.leave_machines() }
     if !Panel.Settings.keeps(msg) { a.settings.sure = "" }
     let opens = msg is Msg.NewTab | Msg.OpenTab { .. } | Msg.PickTab { .. } | Msg.CloseTab { .. } | Msg.CloseOthers { .. } | Msg.StepTab { .. } | Msg.Split { .. } | Msg.SplitTab { .. } | Msg.FocusGroup { .. } | Msg.Catch { push: prim.Push.Down, .. } | Msg.MoveTab { .. } | Msg.DropTab { .. } | Msg.MoveToGroup { .. } || dropped
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.CloseModels || opens { a.peek = .None }
@@ -341,9 +339,9 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let mention = a.mention()
     let slash = a.slash()
     let typed = msg is Msg.Edit { .. } | Msg.Draft { .. } | Msg.Slash { .. }
-    // The project list opens at the Where chip; the machine list, asked for with it shut (⇧⌘O),
-    // opens there too, for the new chat (made from a started one) or the agent in view.
-    if (msg is Msg.Look { .. } | Msg.MakeFolder { .. }) && !a.choosing() {
+    // A machine's folders asked for with the project list shut open it, for the new chat (made from
+    // a started one) or the agent in view.
+    if (msg is Msg.Look { .. } | Msg.MakeFolder { .. }) && !a.lists_machines() {
         a.place_target()
         a.for_bot = !a.chats[a.current].bot.is_empty()
     }
@@ -628,12 +626,14 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // the one lit and Tab goes on to Remove.
             if a.tidy_open() && n > 0 { a.give(mut cmds, tidy_row_id(a.menu_ix)) }
             if a.settings_open() && n > 0 { a.give(mut cmds, settings_row_id(a.menu_ix)) }
+            if a.machines_open() && !a.machines.open && n > 0 { a.give(mut cmds, hub_home(a)) }
         }
         Msg.MenuTo { ix } => {
             let n = menu_len(a)
             if n > 0 { a.menu_ix = std.num.min(ix, n - 1) }
             a.reveal = true
             if a.tidy_open() && n > 0 { a.give(mut cmds, tidy_row_id(a.menu_ix)) }
+            if a.machines_open() && !a.machines.open && n > 0 { a.give(mut cmds, hub_home(a)) }
         }
         Msg.MenuTake => if menu_msg(a, a.menu_ix) is .Some(m) { cmds.send(m) },
         Msg.Place { path } => a.place(path),
@@ -683,6 +683,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.machines = Machines {}
             a.look = .None
             a.menu_ix = come_back_ix(a, from)
+            if a.machines_open() { a.give(mut cmds, hub_home(a)) }
         }
         Msg.Forget { place } => {
             a.projects = forget_machine(a.projects, place)
@@ -745,20 +746,35 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.toggle_agents()
             if a.agents_open() { a.give(mut cmds, agents_all_id(a)) }
         }
-        Msg.Phones => {
-            a.toggle_phones()
-            if a.phones_open() { a.give(mut cmds, phones_add_id(a)) }
+        Msg.Machines => {
+            a.set_panel(Panel.Machines, !a.machines_open())
+            a.menu_ix = 0
+            if a.machines_open() {
+                a.sidebar_open = true
+                a.give(mut cmds, hub_home(a))
+            }
         }
-        Msg.PhonePick { place } => a.phone_pick(place),
-        Msg.PhoneRemove { id } => a.phone_remove(id),
-        Msg.PhoneSure => a.phone_sure(),
-        Msg.PhoneBack => {
-            a.pair_cancel()
-            if a.phones.stage != PhoneStage.Busy { a.phones.stage = PhoneStage.Rest }
-            a.give(mut cmds, phones_add_id(a))
+        Msg.MachinePage { place, page } => {
+            a.set_panel(Panel.Machines, true)
+            a.sidebar_open = true
+            a.open_page(place, page)
+            a.give(mut cmds, hub_home(a))
         }
-        Msg.PhonePair => a.phone_pair(),
-        Msg.PhoneCode => a.phone_code(),
+        // Added by name alone: connected, and back on its row.
+        Msg.Join { place } => {
+            a.set_panel(Panel.Machines, true)
+            a.tie_to(place)
+            a.leave_machines()
+            a.hub = Hub { page: MachinePage.Machine, at: machine_of(place) }
+            a.open_page("", MachinePage.List)
+            a.give(mut cmds, hub_home(a))
+        }
+        Msg.PhoneRemove { id } => {
+            a.phone_remove(id)
+            a.give(mut cmds, hub_home(a))
+        }
+        Msg.PhoneSure { all } => a.phone_sure(all),
+        Msg.PhoneAddress => a.phone_code(true),
         Msg.PhoneGrant => a.pair_grant(),
         Msg.PhoneDeny => a.pair_deny(),
         Msg.AgentUpdate { place, agent } => a.queue_update(place, agent),
@@ -917,10 +933,10 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
-/// Turns the project list to the folders at a place on another machine, or with "" to the
-/// machines, ready to type over.
+/// Turns the project list to the folders at a place on another machine, or it or the Machines
+/// panel with "" to the machines there are to add, ready to type over.
 priv fn look_at(mut a: App, place: str, mut cmds: ui.Cmds<Msg>) {
-    a.set_panel(Panel.Where, true)
+    if !a.machines_open() { a.set_panel(Panel.Where, true) }
     // A machine's folders keep the provider it was found in, for Back.
     a.machines = Machines { open: true, at: place.clone(), busy: true, provider: if place.is_empty() { "" } else { a.machines.provider.clone() }, have: a.machines.have.clone() }
     a.menu_ix = a.machines.start()
