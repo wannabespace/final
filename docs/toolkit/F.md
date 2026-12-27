@@ -452,8 +452,9 @@ panels_tests.actual over it, and read the diff, which must show only the lines n
    at layout differs from the width `draw` used, as the live-resize path does.
 8. Closing the gallery (debug only) asks the draft for the keyboard; about one run in three the
    ask is given up after thirty frames and the keyboard is nowhere, so Tab starts from the
-   sidebar. The same `FOCUS_TRIES` path serves real asks. Not understood yet; the tour stops
-   comparing at `mark end` because of it. Worth an hour with FINAL_FRAMES once F is in.
+   sidebar. Found and fixed: `ui` gives a covered control no keyboard, and the ask began while
+   the gallery covered the draft, so its thirty frames ran out under it. No layer does this: each
+   has a home of its own. The tour still stops comparing at `mark end`.
 9. `where_at_chip` is set and read but the sidebar has no project row any more; it is always the
    chip. Remove it in a cleanup, not tonight.
 
