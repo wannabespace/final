@@ -4,7 +4,7 @@ namespace prim
 // Every source over every target, what is shown before a drop against what the drop does, each
 // way a drag ends, and the seams by pointer and by keys.
 
-priv enum Dm { Dock { e: DockMsg }, Open { key: str } }
+priv enum Dm { Dock { e: DockMsg }, Open { key: str }, Hit }
 
 /// The page: rows at the left, 100 wide; the groups in the rest, each with a strip 24 tall and tabs
 /// 60 wide, the last thing opened by a click, and what was dropped out of the window.
@@ -14,11 +14,32 @@ priv struct Dp {
     rows: Vec<str> = ["a", "b", "c", "d"],
     opened: str = "",
     out: str = "",
+    /// Its groups show controls of every kind, which count what reaches them.
+    full: bool = false,
+    hits: u64 = 0,
+}
+
+/// The controls of a group that is `full`, each over the group's width.
+priv const DP_KINDS: Vec<str> = ["button", "field", "surface", "slider", "scroll", "words"]
+
+priv fn dp_full(mut v: ui.View<Dm>) {
+    v.button("button", "Copy", Dm.Hit)
+    v.field("field", "Say", "typed", ui.FieldSpec {}, { move _t => Dm.Hit })
+    v.rect("surface", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 } })
+    v.on_input({ move e => if e.kind is ui.InputKind.Leave { ui.Reply.Pass } else { ui.Reply.Send(Dm.Hit) } })
+    v.rect("slider", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 } })
+    v.on_drag({ _e => .Some(Dm.Hit) })
+    v.scroll("scroll", ui.Box { w: .Fill, h: .Fixed { pt: 60.0 } }) { mut v =>
+        for i in 0..6u64 { v.button("line$i", "Line $i", Dm.Hit) }
+    }
+    v.text("words", "Words one reads", ui.StyleId.none())
+    reads(mut v)
+    link(mut v)
 }
 
 priv const DP_W: f32 = 700.0
 priv const DP_H: f32 = 420.0
-priv const DP_AT: ui.Rect = ui.Rect { x: 100.0, y: 0.0, w: 600.0, h: 420.0 }
+priv const DP_AT: Area = Area { x: 100.0, y: 0.0, w: 600.0, h: 420.0 }
 
 priv fn dp_draw(s: Dp, mut v: ui.View<Dm>) {
     let d = s.root.dock
@@ -56,17 +77,20 @@ priv fn dp_draw(s: Dp, mut v: ui.View<Dm>) {
                         }
                         dock_strip(mut v, b.group)
                     }
-                    v.rect("body", ui.Box { w: .Fixed { pt: b.w }, h: .Fixed { pt: b.h - 24.0 } })
+                    v.col("body", ui.Box { w: .Fixed { pt: b.w }, h: .Fixed { pt: b.h - 24.0 } }) { mut v => if s.full { dp_full(mut v) } }
                     dock_body(mut v, b.group)
                 }
             }
-            seams(mut v, s.root, s.t, DP_AT, { move e => Dm.Dock { e } })        }
+            seams(mut v, s.root, s.t, DP_AT, { move e => Dm.Dock { e } })
+        }
+        dock_sheet(mut v, d, { move e => Dm.Dock { e } })
     }
 }
 
 priv fn dp_heard(mut s: Dp, move msg: Dm, move cmds: ui.Cmds<Dm>) -> ui.Cmds<Dm> {
     match msg {
         Dm.Open { key } => s.opened = key,
+        Dm.Hit => s.hits += 1,
         Dm.Dock { e } => match s.root.dock.on(s.t, move e) {
             DockDid.Moved { tiles, .. } => s.t = tiles,
             DockDid.Laid { tiles } => s.t = tiles,
@@ -117,6 +141,8 @@ priv fn dp_tab(g: u64, key: str) -> ui.Id { dp_group(g).child("head").child("str
 priv fn Dh.carry(mut h: Dh, id: ui.Id, x: f32, y: f32) -> Option<Landing> {
     let r = h.box(id)
     h.w.now_ns += 2000000000
+    // A mouse comes over it first; a press out of nowhere is a finger's, which hovers over nothing.
+    h.put(.Move { x: r.x + 8.0, y: r.y + 8.0 })
     h.put(.Down { x: r.x + 8.0, y: r.y + 8.0 })
     h.put(.Move { x: r.x + 14.0, y: r.y + 8.0 })
     h.put(.Move { x, y })
@@ -218,6 +244,63 @@ test "dock: a press that does not travel is its click, on the release; one that 
     assert h.s.opened == "" && h.s.t.groups[0].tabs == ["a", "b"]
 }
 
+test "dock: one rule says what is a click and what a drag, whichever way it slips, and a flick with no move is a drag" {
+    for (dx, dy) in [(2.0f32, 2.0f32), (3.0, 1.0), (1.0, 3.0), (-2.0, -2.0), (3.9, 0.0), (4.0, 0.0), (0.0, 4.0), (3.0, 3.0), (300.0, 200.0)] {
+        for moved in [true, false] {
+            let h = dp_open([["a", "b"]])
+            for id in [dp_row("d"), dp_tab(1, "a")] {
+                h.s.t = Tiles { groups: [Group { id: 1, tabs: ["a", "b"], active: 1 }] }
+                h.s.opened = ""
+                h.frame(true)
+                let r = h.box(id)
+                let (x, y) = (r.x + 20.0, r.y + 8.0)
+                h.w.now_ns += 2000000000
+                h.put(.Down { x, y })
+                if moved { h.put(.Move { x: x + dx, y: y + dy }) }
+                let drag = travelled(dx, dy)
+                assert !moved || h.s.root.dock.busy() == drag
+                h.put(.Up { x: x + dx, y: y + dy })
+                let clicked = h.s.opened == "d" || (h.s.t.shown() == "a" && h.s.t.groups[0].tabs == ["a", "b"])
+                assert clicked == !drag && !h.s.root.dock.busy()
+                if dx == 300.0 { assert h.s.t.focused().tabs.len() == 3 || h.s.t.groups.len() == 2 || id == dp_tab(1, "a") }
+            }
+        }
+    }
+}
+
+test "dock: nothing under a drag takes it, the hover or a press, whatever the source and whatever it crosses" {
+    for from in [dp_row("d"), dp_tab(1, "a"), dp_group(1).child("head").child("title")] {
+        let h = dp_open([["a", "b"], ["c"]])
+        h.s.full = true
+        h.frame(true)
+        let g2 = h.s.t.order()[1]
+        let _ = h.carry(from, DP_AT.x + 300.0, 300.0)
+        let hits = h.s.hits
+        for g in [1u64, g2] {
+            for kind in DP_KINDS {
+                let r = h.box(dp_group(g).child("body").child(kind))
+                assert r.w > 0.0
+                h.put(.Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+                assert h.s.root.dock.dragging() is .Some(_)
+                assert h.w.hovered() == ui.key("page").child("sheet")
+                assert h.s.root.dock.landing(h.s.t) is .Some(_) || from != dp_row("d")
+            }
+        }
+        h.put(.Up { x: DP_AT.x + 450.0, y: 300.0 })
+        assert h.s.hits == hits && !h.s.root.dock.busy() && h.s.t.shown() != "c"
+    }
+}
+
+test "dock: where what lies beside the groups gives way to them, the preview is wider by as much" {
+    let h = dp_open([["a"], ["b"]])
+    h.s.root.dock.yields = 80.0
+    h.s.root.dock.least_w = 220.0
+    let (x, y) = h.point(1, 0.05, 0.5)
+    // Three of 220 and two gaps are 672, 72 more than there is.
+    let l = h.carry(dp_row("d"), x, y) ?? { assert false; return }
+    assert l.zone == Zone.Left && l.x == DP_AT.x - 72.0 && std.f32.abs(l.w - 220.0) <= 1.0
+}
+
 test "dock: Escape, the window behind, its source gone and the app calling it off end a drag with nothing moved" {
     for way in 0..4u64 {
         let h = dp_open([["a", "b"]])
@@ -303,9 +386,9 @@ test "dock: a slip past the window's edge is that edge; further out it is out, w
     // The title may not leave (`out` false).
     h.s.out = ""
     let _ = h.carry(dp_group(1).child("head").child("title"), DP_W + DRAG_OUT + 10.0, 200.0)
-    assert h.s.root.dock.dragging() is .Some(g) && !g.out
+    assert h.s.root.dock.dragging() is .Some(g) && !g.out && g.past && h.s.root.dock.landing(h.s.t) is .None
     h.put(.Up { x: DP_W + DRAG_OUT + 10.0, y: 200.0 })
-    assert h.s.out == ""
+    assert h.s.out == "" && h.s.t == was
 }
 
 /// Four groups in a square, all with room to give.
@@ -331,7 +414,7 @@ test "dock: a seam drags, evens out on a double click and goes back on Escape; a
     let (x, y) = (r.x + 4.0, 60.0f32)
     // Rested on, it lights after a moment, and the pointer says which way it goes.
     h.put(.Move { x, y })
-    assert h.s.root.dock.shape == .Some(ui.PointerCursor.ResizeEW) && !h.s.root.dock.lit.on
+    assert h.s.root.dock.cursor() == .Some(ui.PointerCursor.ResizeEW) && !h.s.root.dock.lit.on
     h.now += SEAM_HOVER
     h.frame(true)
     assert h.s.root.dock.lit == (Aim { on: true, at: k })

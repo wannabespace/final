@@ -14,7 +14,7 @@ The first release.
 - `edit`: the editor's model.
 - `prim`: focus, layers, selection, scrolling, field presses, roving, placement and the rest of
   the behaviours, with `Root` as their one owner. `Root.dock` is tabs and splits dragged about a
-  window: `drags`, `seams`, and `Dock.on` for what a drop did.
+  window: `drags`, `seams`, and `Dock.on` for what a drop did; its model names no `ui`.
 - `probe`: a headless page for any `ui.App`, readers of a frame, and the interaction model as
   one assertion.
 - `snap`: `page`, `fragment`, `page_pair`, `site` and `audit`.

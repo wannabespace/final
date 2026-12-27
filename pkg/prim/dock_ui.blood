@@ -1,0 +1,118 @@
+namespace prim
+
+// Docking over `ui`: `Dock`'s events and its reading of a frame (`dock.blood` is the model). The app
+// draws the groups and marks what they are (`dock_strip`, `dock_tab`, `dock_body`), makes what may
+// be dragged so (`drags`) and lays the seams over the groups (`seams`); `Root.frame` reads it back.
+
+/// What a mark says of its node, and its stamp: a group's strip, a tab in one and the body under
+/// it (the group's id), a seam and a crossing (its place among them).
+priv const DOCK_STRIP: u32 = 512u32
+priv const DOCK_TAB: u32 = 1024u32
+priv const DOCK_BODY: u32 = 2048u32
+priv const DOCK_SEAM: u32 = 4096u32
+priv const DOCK_CROSS: u32 = 8192u32
+
+/// The target node is group `id`'s strip, or its title where it shows no tabs: what is let go
+/// over it goes among its tabs, or joins the group.
+pub fn dock_strip<Msg>(mut v: ui.View<Msg>, id: u64) { mark(mut v, DOCK_STRIP, id.to_u32()) }
+
+/// The target node is a tab of group `id`: each of its tabs, in their order.
+pub fn dock_tab<Msg>(mut v: ui.View<Msg>, id: u64) { mark(mut v, DOCK_TAB, id.to_u32()) }
+
+/// The target node is what group `id` shows, under its strip.
+pub fn dock_body<Msg>(mut v: ui.View<Msg>, id: u64) { mark(mut v, DOCK_BODY, id.to_u32()) }
+
+/// A node's box, as the model has it.
+priv fn area_of(r: ui.Rect) -> Area { Area { x: r.x, y: r.y, w: r.w, h: r.h } }
+
+priv fn step_of(k: ui.DragKind) -> DragStep {
+    match k {
+        ui.DragKind.Start => DragStep.Start,
+        ui.DragKind.Move => DragStep.Move,
+        ui.DragKind.End => DragStep.End,
+        ui.DragKind.Cancel => DragStep.Cancel,
+    }
+}
+
+/// The marks of the last frame, given to `Dock.read` (`Root.frame` calls it).
+fn Dock.frame<Msg>(mut d: Dock, scene: ui.Scene<Msg>, now: i64, dt: f32) -> (bool, i64) {
+    let parts = [Part { kind: if bits & DOCK_STRIP != 0u32 { PartKind.Strip } else if bits & DOCK_TAB != 0u32 { PartKind.Tab } else { PartKind.Body }, group: stamp.to_u64(), at: area_of(at) } for (bits, stamp, at) in marked_parts(scene, DOCK_STRIP | DOCK_TAB | DOCK_BODY)]
+    let (bits, stamp) = marked(scene, scene.hovered())
+    let over = if bits & (DOCK_SEAM | DOCK_CROSS) != 0u32 { Aim { on: true, cross: bits & DOCK_CROSS != 0u32, at: stamp.to_u64() } } else { Aim {} }
+    let way: Option<Axis> = if !over.on { .None } else { match cursor_of(scene, scene.hovered()) { ui.PointerCursor.ResizeEW => .Some(Axis.Across), ui.PointerCursor.ResizeNS => .Some(Axis.Down), _ => .None } }
+    let vp = scene.vp()
+    d.read(DockFrame { parts, w: vp.w, h: vp.h, down: !scene.drag_id().is_none(), over, way, now, dt })
+}
+
+/// The pointer's shape over a seam, or while one is held; none elsewhere.
+pub fn Dock.cursor(d: Dock) -> Option<ui.PointerCursor> {
+    if !d.over.on { return .None }
+    .Some(if d.way is .Some(a) { if a == Axis.Across { ui.PointerCursor.ResizeEW } else { ui.PointerCursor.ResizeNS } } else { ui.PointerCursor.Default })
+}
+
+/// Makes the control closed last, or the one open before its first child, a source of drags:
+/// pressed and moved, it drags `key` (its tab's in the layout) under a ghost saying `title`, out of
+/// the window too when `out`. A press that does not travel is its click: `click` is sent on the
+/// release (the control's own `on_click` is still what a key does).
+@inline
+pub fn drags<Msg: std.Clone>(mut v: ui.View<Msg>, d: Dock, key: str, title: str, out: bool, click: Option<Msg>, wrap: |move DockMsg| -> Msg) {
+    // A drag's events are read by drawing again, so this is what is pressed as each one comes.
+    let still = if d.drag is .Some(g) { !g.live && !g.off } else { true }
+    let (what, said) = (key.clone(), title.clone())
+    v.on_drag({ e =>
+        if e.kind == ui.DragKind.End && still && !travelled(e.x - e.start_x, e.y - e.start_y) && click is .Some(m) { return .Some(m.clone()) }
+        .Some(wrap(DockMsg.Drag { key: what.clone(), title: said.clone(), out, step: step_of(e.kind), x: e.x, y: e.y }))
+    })
+}
+
+/// Lays a sheet over the window while something is dragged, so nothing under it takes the hover or
+/// shows a tip: called in the window's root after all it covers, and before the ghost. An app that asks
+/// what a click under the pointer would do by giving `ui` one must not while a button is down
+/// (`Scene.drag_id`): that ends the drag.
+pub fn dock_sheet<Msg>(mut v: ui.View<Msg>, d: Dock, wrap: |move DockMsg| -> Msg) {
+    if d.dragging() is .None { return }
+    v.rect("sheet", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: false }), w: .Fill, h: .Fill })
+    v.on_click(wrap(DockMsg.Cancel))
+    v.decorative()
+}
+
+/// The seams of `t` laid out in `at` that show now (lit, held or focused), for the app to draw just
+/// before `seams`, in the same container (`me`: its id). At rest none does.
+pub fn Root.seam_lines(r: Root, t: Tiles, at: Area, me: ui.Id) -> Vec<SeamBox> {
+    r.dock.seam_boxes(t, at).filter(|b| !b.aim.cross && (b.lit || b.held || r.focus.at == me.child("s${b.aim.at}").child("seam")))
+}
+
+/// The seams of `t` laid out in `at`, and over them the crossings where they meet, in a container
+/// whose top left is `at`'s, after the groups. Each is a hit box, seen by nobody (`seam_lines`),
+/// with the resize cursor, that drags, evens its split on a double click, is in the Tab order,
+/// takes the arrow keys (Shift further) and has a name for a screen reader.
+@inline
+pub fn seams<Msg: std.Clone>(mut v: ui.View<Msg>, r: Root, t: Tiles, at: Area, wrap: |move DockMsg| -> Msg) {
+    for b in r.dock.seam_boxes(t, at) {
+        let aim = b.aim
+        v.col(if aim.cross { "x${aim.at}" } else { "s${aim.at}" }, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: b.x, top: b.y } }) { mut v =>
+            v.rect(if aim.cross { "cross" } else { "seam" }, ui.Box { w: .Fixed { pt: b.w }, h: .Fixed { pt: b.h } })
+            // A click only makes it a stop of the Tab order.
+            v.on_click(wrap(DockMsg.Step { aim, dx: 0.0, dy: 0.0 }))
+            let even = wrap(DockMsg.Even { aim })
+            v.on_input({ move e =>
+                if e.kind is ui.InputKind.Down { clicks, .. } && clicks == 2 { return ui.Reply.Send(even.clone()) }
+                ui.Reply.Pass
+            })
+            seam_drag(mut v, aim, wrap)
+            for shift in [false, true] {
+                let step = if shift { SEAM_LEAP } else { SEAM_STEP }
+                for (key, axis, dx, dy) in [(ui.KeyIn.Left, Axis.Across, 0.0 - step, 0.0f32), (ui.KeyIn.Right, Axis.Across, step, 0.0f32), (ui.KeyIn.Up, Axis.Down, 0.0f32, 0.0 - step), (ui.KeyIn.Down, Axis.Down, 0.0f32, step)] {
+                    // Along its axis alone; a crossing goes both ways.
+                    if b.axis is .None || b.axis == .Some(axis) { v.on_key(key, ui.Mods { shift }, wrap(DockMsg.Step { aim, dx, dy })) }
+                }
+            }
+            quiet(mut v, if b.axis is .Some(a) { .Some(a == Axis.Across) } else { .None })
+            mark(mut v, if aim.cross { DOCK_CROSS } else { DOCK_SEAM }, aim.at.to_u32())
+            v.describe(0u8, b.name)
+        }
+    }
+}
+
+@inline
+priv fn seam_drag<Msg>(mut v: ui.View<Msg>, aim: Aim, wrap: |move DockMsg| -> Msg) { v.on_drag({ e => .Some(wrap(DockMsg.Seam { aim, step: step_of(e.kind), dx: e.x - e.start_x, dy: e.y - e.start_y })) }) }

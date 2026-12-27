@@ -14,7 +14,7 @@ buttons, chips, fields, rows, alerts and notices, the asking card, tabs, the ima
 suspense boundary, marks and the focus ring, each generic over the app's message type.
 
 `dock.blood` is tabs and splits whole: `dock` draws the groups of a `prim.Tiles` layout with their
-tabs, cards and dividers, `dock_over` where what is dragged would land and its ghost. An app that
+tabs, cards and dividers, `dock_over` where what is dragged would land, its ghost, and the sheet that keeps the hover from what lies under it. An app that
 draws its own groups uses the parts: `tab`, `tab_strip`, `dock_lines`, `dock_over`. Anything outside
 them is made draggable with `prim.drags`.
 

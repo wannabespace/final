@@ -87,7 +87,7 @@ pub fn update(mut a: App, move m: Msg, mut _c: ui.Cmds<Msg>) {
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
     let d = a.root.dock
-    let at = ui.Rect.new(120.0, 0.0, v.width() - 120.0, v.height())
+    let at = prim.Area { x: 120.0, w: v.width() - 120.0, h: v.height() }
     v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("list", ui.Box { w: .Fixed { pt: 120.0 } }) { mut v =>
             for key in ["one", "two", "three"] {
@@ -116,7 +116,9 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             }
             prim.seams(mut v, a.root, a.tiles, at, { move e => Msg.Dock { e } })
         }
-        // Where it would land: a box of the layout as it will be, or the gap in a strip.
+        // While something is dragged nothing under it lights; then where it would land: a box of the
+        // layout as it will be, or the gap in a strip.
+        prim.dock_sheet(mut v, d, { move e => Msg.Dock { e } })
         if d.landing(a.tiles) is .Some(l) {
             v.col("land", ui.Box { pad: ui.Insets { left: l.x, top: l.y } }) { mut v =>
                 v.rect("box", ui.Box { style: v.style(ui.Style { border: .Some(ui.Color.srgb(59u8, 130u8, 246u8, 1.0)), border_w: 2.0 }), w: .Fixed { pt: l.w }, h: .Fixed { pt: l.h } })
@@ -134,18 +136,26 @@ Its frame is `Root.frame`, as above, and nothing more. `a.tiles.text()` is the l
 
 | Call | What it is |
 | --- | --- |
-| `Dock { gap, least_w, least_h, tab_gap, room_w, room_h }` | the sizes, given once: the least a group is, and how large a split may make the window |
+| `Dock { gap, least_w, least_h, tab_gap, room_w, room_h, yields }` | the sizes, given once: the least a group is, how large a split may make the window, and how far what lies left of the groups gives way to them |
 | `drags(v, dock, key, title, out, click, wrap)` | the control just drawn drags `key`; a press that does not travel is `click` |
+| `dock_sheet(v, dock, wrap)` | drawn over everything but the ghost: while something is dragged, nothing under it takes the hover |
 | `dock_strip`, `dock_tab`, `dock_body` `(v, group)` | what the node just drawn is |
 | `seams(v, root, tiles, at, wrap)` | the dividers and their crossings: pointer, keys, cursor, double click, name |
 | `root.seam_lines(tiles, at, me)` | the dividers that show now, to draw |
 | `dock.on(tiles, msg)` | in `update`: `Moved`, `Laid`, `Out` or `Nothing` |
 | `dock.layout(tiles, at)`, `dock.strip(group, widths, shown, room)` | the groups' boxes; how far a strip is scrolled |
-| `dock.dragging()`, `dock.landing(tiles)` | what is under the pointer, and where it would land |
+| `dock.dragging()`, `dock.landing(tiles)` | what is under the pointer (`past`: beyond the window's edge; `out`: and may be let go there), and where it would land |
 | `dock.dropped(tiles, key, group, zone, at)`, `dock.fits(tiles)`, `dock.least(tiles)` | the same rules, for a command or a key |
 | `dock.busy()`, `dock.cancel()` | whether Escape is its own, and calling a drag off |
 
-A drop on another window of the app is not known to it. A seam held as the window goes behind
+`dock.blood`, `tiles.blood`, `strip.blood` and `pan.blood` name no `ui`: they are the model, for any
+platform. One other than `ui` gives `dock.read` a `DockFrame` (the boxes of its strips, tabs and
+bodies, the time, the seam under the pointer) after each frame, sends `dock.on` its pointer's steps
+(`DragStep`, a click being a press for which `travelled` is false) and draws `dock.seam_boxes`;
+`dock_ui.blood` is that for `ui`.
+
+While a button is down, ask `ui` nothing by giving it a press of your own (`Scene.dispatch_pick`):
+that ends the drag. A drop on another window of the app is not known to it. A seam held as the window goes behind
 another stays where it was dragged to.
 
 ## Limits

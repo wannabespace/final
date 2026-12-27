@@ -1,35 +1,21 @@
 namespace prim
 
 // Docking, as an editor's windows do: what a `Tiles` layout holds is dragged about it. Something
-// pressed (a tab, a row of a list, a title: `drags`) and carried over a group splits it at an edge,
-// joins it in its middle or goes into its strip of tabs where it is let go; the seams between the
-// groups drag and take the arrow keys (`seams`). The app keeps the layout, draws the groups and
-// marks what they are (`dock_strip`, `dock_tab`, `dock_body`); the root keeps the rest
-// (`Root.dock`), reads the marks back each frame, and answers in `update` what an event did
-// (`Dock.on`). What is dragged is a key, the same as its tab's in the layout.
-
-/// What a mark says of its node, and its stamp: a group's strip, a tab in one and the body under
-/// it (the group's id), a seam and a crossing (its place among them).
-priv const DOCK_STRIP: u32 = 512u32
-priv const DOCK_TAB: u32 = 1024u32
-priv const DOCK_BODY: u32 = 2048u32
-priv const DOCK_SEAM: u32 = 4096u32
-priv const DOCK_CROSS: u32 = 8192u32
-
-/// The target node is group `id`'s strip, or its title where it shows no tabs: what is let go
-/// over it goes among its tabs, or joins the group.
-pub fn dock_strip<Msg>(mut v: ui.View<Msg>, id: u64) { mark(mut v, DOCK_STRIP, id.to_u32()) }
-
-/// The target node is a tab of group `id`: each of its tabs, in their order.
-pub fn dock_tab<Msg>(mut v: ui.View<Msg>, id: u64) { mark(mut v, DOCK_TAB, id.to_u32()) }
-
-/// The target node is what group `id` shows, under its strip.
-pub fn dock_body<Msg>(mut v: ui.View<Msg>, id: u64) { mark(mut v, DOCK_BODY, id.to_u32()) }
+// pressed (a tab, a row of a list, a title) and carried over a group splits it at an edge, joins it
+// in its middle or goes into its strip of tabs where it is let go; the seams between the groups
+// drag and take the arrow keys. This is the model of it: numbers and keys, no `ui` (as `tiles`,
+// `strip` and `pan` are), so any platform can draw it. One that does gives it `Dock.read` after
+// each frame and `Dock.on` for each event; `dock_ui.blood` is that for `ui`, through `Root`. The app
+// keeps the layout. What is dragged is a key, the same as its tab's in the layout.
 
 /// How far the pointer goes with something pressed before it is a drag and no click; how far past
 /// the window's edge it is out of the window (nearer, it is at that edge).
 pub const DRAG_AFTER: f32 = 4.0
 pub const DRAG_OUT: f32 = 24.0
+
+/// Whether a press gone `dx`, `dy` is a drag: the one rule, so what is no click is a drag and what is
+/// no drag is a click.
+pub fn travelled(dx: f32, dy: f32) -> bool { dx * dx + dy * dy >= DRAG_AFTER * DRAG_AFTER }
 
 /// How long the pointer rests on a seam before it shows (VS Code's sash hover delay), and how far
 /// an arrow key moves one, alone and with Shift.
@@ -43,7 +29,8 @@ pub const CROSS_HIT: f32 = 14.0
 
 /// What the root remembers of docking, and the sizes the app gives it once, where it makes its
 /// `Root`: the gap between two groups, the least a group is with its strip, the gap between two
-/// tabs, and the size the app lets a split grow the window to (0: none).
+/// tabs, the size the app lets a split grow the window to (0: none), and how far what lies left of
+/// the groups gives way to them where they lack room (the app's to keep; 0: not at all).
 pub struct Dock {
     gap: f32 = 6.0,
     least_w: f32 = 240.0,
@@ -51,6 +38,7 @@ pub struct Dock {
     tab_gap: f32 = 2.0,
     room_w: f32 = 0.0,
     room_h: f32 = 0.0,
+    yields: f32 = 0.0,
     /// What is pressed or dragged.
     drag: Option<Drag> = .None,
     /// Seams held, each as it was when pressed; what was pressed, what the pointer is over since
@@ -60,23 +48,42 @@ pub struct Dock {
     over: Aim = Aim {},
     since: i64 = 0,
     lit: Aim = Aim {},
-    /// The pointer's shape over a seam, or while one is held.
-    shape: Option<ui.PointerCursor> = .None,
+    /// Which way the seam under the pointer, or held, goes; none for a crossing, which goes both.
+    way: Option<Axis> = .None,
     /// How far each group's strip is scrolled.
     pans: Pans = Pans {},
     /// The last frame's strips, tabs and bodies, the box they fill and the window.
     parts: Vec<Part> = [],
-    at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
-    window: ui.Size = ui.Size { w: 0.0, h: 0.0 },
+    at: Area = Area {},
+    window_w: f32 = 0.0,
+    window_h: f32 = 0.0,
 }
 
-/// A marked node of the last frame.
-@derive(Copy, Eq)
-pub struct Part { bits: u32, group: u64, at: ui.Rect }
+/// A box, in window points.
+@derive(Copy, Eq, Show)
+pub struct Area { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+/// What a box of the frame is: a group's strip of tabs (or its title, where it shows none), one of
+/// the tabs in it, or the body under it.
+@derive(Copy, Eq, Show)
+pub enum PartKind { Strip, Tab, Body }
+
+@derive(Copy, Eq, Show)
+pub struct Part { kind: PartKind, group: u64, at: Area }
+
+/// What `Dock.read` is given of a frame: its strips, tabs (each group's in their order) and
+/// bodies; the window's size; whether the button that pressed something is still down and what was
+/// pressed still there; the seam under the pointer and which way it goes; the clock in
+/// nanoseconds, and the seconds since the frame before.
+pub struct DockFrame { parts: Vec<Part>, w: f32, h: f32, down: bool, over: Aim = Aim {}, way: Option<Axis> = .None, now: i64, dt: f32 }
+
+/// Where a drag stands: pressed, moved, let go, or taken back by the system.
+@derive(Copy, Eq, Show)
+pub enum DragStep { Start, Move, End, Cancel }
 
 /// Something dragged: its key and title, where it was pressed and where the pointer is (window
 /// points), whether it has gone `DRAG_AFTER` (`live`: till then nothing shows), whether it is out
-/// of the window (only what may leave it), whether it was called off (Escape) with the button
+/// of the window (`past`), and may be let go there (`out`), whether it was called off (Escape) with the button
 /// still down, and the strip it scrolls, held at its end (0 none), and how far.
 @derive(Eq, Show)
 pub struct Drag {
@@ -88,6 +95,7 @@ pub struct Drag {
     y: f32 = 0.0,
     live: bool = false,
     out: bool = false,
+    past: bool = false,
     off: bool = false,
     pan_in: u64 = 0,
     pan: f32 = 0.0,
@@ -111,8 +119,8 @@ pub struct Landing { group: u64, zone: Zone, at: Option<u64>, x: f32, y: f32, w:
 /// hands it to `Dock.on`. `Pick` and `Close` are for a strip's tabs, `Cancel` for Escape.
 @derive(Eq, Show)
 pub enum DockMsg {
-    Drag { key: str, title: str, out: bool, kind: ui.DragKind, x: f32, y: f32 }
-    Seam { aim: Aim, kind: ui.DragKind, dx: f32, dy: f32 }
+    Drag { key: str, title: str, out: bool, step: DragStep, x: f32, y: f32 }
+    Seam { aim: Aim, step: DragStep, dx: f32, dy: f32 }
     Step { aim: Aim, dx: f32, dy: f32 }
     Even { aim: Aim }
     Pan { group: u64, dx: f32, most: f32 }
@@ -141,7 +149,7 @@ pub fn Dock.busy(d: Dock) -> bool { d.dragging() is .Some(_) || !d.grab.is_empty
 pub fn Dock.cancel(mut d: Dock) { if d.drag.clone() is .Some(g) { d.drag = .Some(Drag { off: true, ..g }) } }
 
 /// The groups' boxes and the seams of `t` laid out in `at`, each group keeping its least.
-pub fn Dock.layout(d: Dock, t: Tiles, at: ui.Rect) -> (Vec<Tile>, Vec<Seam>) { t.layout_least(at.x, at.y, at.w, at.h, d.gap, d.least_w, d.least_h) }
+pub fn Dock.layout(d: Dock, t: Tiles, at: Area) -> (Vec<Tile>, Vec<Seam>) { t.layout_least(at.x, at.y, at.w, at.h, d.gap, d.least_w, d.least_h) }
 
 /// The least `t` takes across and down.
 pub fn Dock.least(d: Dock, t: Tiles) -> (f32, f32) { (t.least(0, Axis.Across, d.least_w, d.least_h, d.gap), t.least(0, Axis.Down, d.least_w, d.least_h, d.gap)) }
@@ -149,9 +157,9 @@ pub fn Dock.least(d: Dock, t: Tiles) -> (f32, f32) { (t.least(0, Axis.Across, d.
 /// Whether `t` leaves every group its least in the window as it is, or could grow to be. True
 /// before the first frame, when the window's size is not known.
 pub fn Dock.fits(d: Dock, t: Tiles) -> bool {
-    if d.window.w <= 0.0 || d.at.w <= 0.0 { return true }
+    if d.window_w <= 0.0 || d.at.w <= 0.0 { return true }
     let (w, h) = d.least(t)
-    w + d.window.w - d.at.w <= std.f32.max(d.window.w, d.room_w) && h + d.window.h - d.at.h <= std.f32.max(d.window.h, d.room_h)
+    w + d.window_w - d.at.w - d.yields <= std.f32.max(d.window_w, d.room_w) && h + d.window_h - d.at.h <= std.f32.max(d.window_h, d.room_h)
 }
 
 /// `t` with `key` dropped on group `onto`, focused where it lands: at `zone` (in its middle, a tab
@@ -178,29 +186,36 @@ pub fn Dock.dropped(d: Dock, t: Tiles, key: str, onto: u64, zone: Zone, at: Opti
 /// it would change nothing. A split with no room joins the group instead.
 pub fn Dock.landing(d: Dock, t: Tiles) -> Option<Landing> {
     let g = d.dragging()?
-    if g.out { return .None }
+    if g.past { return .None }
     let (group, zone, at, bar) = d.under(t, g.key, g.x, g.y)?
     if at is .Some(_) { return .Some(Landing { group, zone, at, x: bar.x, y: bar.y, w: bar.w, h: bar.h, tiles: d.dropped(t, g.key, group, zone, at)? }) }
     for z in [zone, Zone.Centre] {
         let .Some(u) = d.dropped(t, g.key, group, z, .None) else { continue }
         if u.same(t) { return .None }
         // The layout as it will be, not a guess at it from the one there is.
-        let (tiles, _) = d.layout(u, d.at)
+        let (tiles, _) = d.layout(u, d.room(u))
         let b = tiles.find(|b| b.group == u.focus)?
         return .Some(Landing { group, zone: z, at: .None, x: b.x, y: b.y, w: b.w, h: b.h, tiles: u })
     }
     .None
 }
 
+/// The box the groups fill with `t` in it: the frame's, wider at the left by what `t` lacks and
+/// `yields` gives.
+priv fn Dock.room(d: Dock, t: Tiles) -> Area {
+    let more = std.f32.max(0.0, std.f32.min(d.yields, d.least(t).0 - d.at.w))
+    Area { x: d.at.x - more, w: d.at.w + more, ..d.at }
+}
+
 /// The group under a point, the zone of it, and over its tabs the place there and the gap it is in.
-priv fn Dock.under(d: Dock, t: Tiles, key: str, at_x: f32, at_y: f32) -> Option<(u64, Zone, Option<u64>, ui.Rect)> {
+priv fn Dock.under(d: Dock, t: Tiles, key: str, at_x: f32, at_y: f32) -> Option<(u64, Zone, Option<u64>, Area)> {
     // On or a little past the window's edge, it is the group there.
-    let x = if at_x >= d.at.x + d.at.w && d.at.x + d.at.w + d.gap >= d.window.w { d.at.x + d.at.w - 1.0 } else if at_x < d.at.x && d.at.x <= d.gap { d.at.x } else { at_x }
-    let y = if at_y >= d.at.y + d.at.h && d.at.y + d.at.h + d.gap >= d.window.h { d.at.y + d.at.h - 1.0 } else if at_y < d.at.y && d.at.y <= d.gap { d.at.y } else { at_y }
+    let x = if at_x >= d.at.x + d.at.w && d.at.x + d.at.w + d.gap >= d.window_w { d.at.x + d.at.w - 1.0 } else if at_x < d.at.x && d.at.x <= d.gap { d.at.x } else { at_x }
+    let y = if at_y >= d.at.y + d.at.h && d.at.y + d.at.h + d.gap >= d.window_h { d.at.y + d.at.h - 1.0 } else if at_y < d.at.y && d.at.y <= d.gap { d.at.y } else { at_y }
     for g in t.groups {
-        let none = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
-        let strip = d.part(DOCK_STRIP, g.id)?
-        let body = d.part(DOCK_BODY, g.id)?
+        let none = Area {}
+        let strip = d.part(PartKind.Strip, g.id)?
+        let body = d.part(PartKind.Body, g.id)?
         if !(x >= body.x && x < body.x + body.w && y >= strip.y && y < body.y + body.h) { continue }
         let tabs = d.tabs(g.id)
         if tabs.is_empty() || y >= strip.y + strip.h { return .Some((g.id, if y < body.y { Zone.Centre } else { zone_in(x - body.x, y - body.y, body.w, body.h) }, .None, none)) }
@@ -220,17 +235,17 @@ priv fn Dock.under(d: Dock, t: Tiles, key: str, at_x: f32, at_y: f32) -> Option<
             if at > i { at -= 1 }
         }
         bar = std.f32.min(std.f32.max(bar, strip.x), strip.x + strip.w - d.tab_gap)
-        return .Some((g.id, Zone.Centre, .Some(at), ui.Rect.new(bar, strip.y, d.tab_gap, strip.h)))
+        return .Some((g.id, Zone.Centre, .Some(at), Area { x: bar, y: strip.y, w: d.tab_gap, h: strip.h }))
     }
     .None
 }
 
-priv fn Dock.part(d: Dock, bits: u32, group: u64) -> Option<ui.Rect> {
-    for p in d.parts { if p.bits == bits && p.group == group { return .Some(p.at) } }
+priv fn Dock.part(d: Dock, kind: PartKind, group: u64) -> Option<Area> {
+    for p in d.parts { if p.kind == kind && p.group == group { return .Some(p.at) } }
     .None
 }
 
-priv fn Dock.tabs(d: Dock, group: u64) -> Vec<ui.Rect> { [p.at for p in d.parts if p.bits == DOCK_TAB && p.group == group] }
+priv fn Dock.tabs(d: Dock, group: u64) -> Vec<Area> { [p.at for p in d.parts if p.kind == PartKind.Tab && p.group == group] }
 
 /// How far group `id`'s strip, `room` wide over tabs `widths`, is scrolled, and how far it can go:
 /// where it was left, never past the tab it shows (`shown`) but while a drag at its end scrolls it.
@@ -243,30 +258,32 @@ pub fn Dock.strip(d: Dock, id: u64, widths: Vec<f32>, shown: u64, room: f32) -> 
 /// layout is the app's: it keeps the one answered.
 pub fn Dock.on(mut d: Dock, t: Tiles, move m: DockMsg) -> DockDid {
     match m {
-        DockMsg.Drag { key, title, out, kind, x, y } => {
-            if kind == ui.DragKind.Start {
+        DockMsg.Drag { key, title, out, step, x, y } => {
+            if step == DragStep.Start {
                 d.drag = .Some(Drag { key, title, x0: x, y0: y, x, y })
                 return DockDid.Nothing
             }
             let .Some(g) = d.drag.clone() else { return DockDid.Nothing }
-            if kind == ui.DragKind.Move {
-                let live = g.live || std.f32.abs(x - g.x0) + std.f32.abs(y - g.y0) >= DRAG_AFTER
-                let past = d.window.w > 0.0 && (x < -DRAG_OUT || y < -DRAG_OUT || x > d.window.w + DRAG_OUT || y > d.window.h + DRAG_OUT)
-                d.drag = .Some(Drag { x, y, live, out: live && out && past, ..g })
-                return DockDid.Nothing
+            // A release counts where it is as a move there would: a flick may give no move at all.
+            if step != DragStep.Cancel {
+                let live = g.live || travelled(x - g.x0, y - g.y0)
+                let past = d.window_w > 0.0 && (x < -DRAG_OUT || y < -DRAG_OUT || x > d.window_w + DRAG_OUT || y > d.window_h + DRAG_OUT)
+                g = Drag { x, y, live, past, out: live && out && past, ..g }
+                d.drag = .Some(g.clone())
             }
-            let to = if kind == ui.DragKind.End { d.landing(t) } else { Option<Landing>.None }
+            if step == DragStep.Move { return DockDid.Nothing }
+            let to = if step == DragStep.End { d.landing(t) } else { Option<Landing>.None }
             d.drag = .None
-            if kind != ui.DragKind.End || !g.live || g.off { return DockDid.Nothing }
+            if step != DragStep.End || !g.live || g.off { return DockDid.Nothing }
             if g.pan_in != 0 { d.pans.by("${g.pan_in}", g.pan - d.pans.at("${g.pan_in}"), g.pan) }
             if g.out { return DockDid.Out { key: g.key, x, y } }
             if to is .Some(l) { DockDid.Moved { key: g.key, onto: l.group, tiles: l.tiles } } else { DockDid.Nothing }
         }
-        DockMsg.Seam { aim, kind, dx, dy } => d.drag_seams(t, aim, kind, dx, dy),
+        DockMsg.Seam { aim, step, dx, dy } => d.drag_seams(t, aim, step, dx, dy),
         DockMsg.Step { aim, dx, dy } => {
             if dx == 0.0 && dy == 0.0 { return DockDid.Nothing }
-            let _ = d.drag_seams(t, aim, ui.DragKind.Start, 0.0, 0.0)
-            d.drag_seams(t, aim, ui.DragKind.End, dx, dy)
+            let _ = d.drag_seams(t, aim, DragStep.Start, 0.0, 0.0)
+            d.drag_seams(t, aim, DragStep.End, dx, dy)
         }
         DockMsg.Even { aim } => {
             let u = t.clone()
@@ -290,7 +307,7 @@ pub fn Dock.on(mut d: Dock, t: Tiles, move m: DockMsg) -> DockDid {
         }
         DockMsg.Cancel => {
             d.cancel()
-            d.drag_seams(t, Aim {}, ui.DragKind.Cancel, 0.0, 0.0)
+            d.drag_seams(t, Aim {}, DragStep.Cancel, 0.0, 0.0)
         }
     }
 }
@@ -298,9 +315,9 @@ pub fn Dock.on(mut d: Dock, t: Tiles, move m: DockMsg) -> DockDid {
 /// A seam or a crossing dragged `dx`, `dy` points since it was pressed: each seam it moves follows
 /// the pointer along its axis, its two sides trading room, each group keeping its least. Called
 /// off, every split goes back to the shares it had when pressed.
-priv fn Dock.drag_seams(mut d: Dock, t: Tiles, aim: Aim, kind: ui.DragKind, dx: f32, dy: f32) -> DockDid {
+priv fn Dock.drag_seams(mut d: Dock, t: Tiles, aim: Aim, step: DragStep, dx: f32, dy: f32) -> DockDid {
     let (_, seams) = d.layout(t, d.at)
-    if kind == ui.DragKind.Start {
+    if step == DragStep.Start {
         d.grab = [Grab { node: seams[m].node, k: seams[m].k, from: t.nodes[seams[m].node].shares.clone(), axis: seams[m].axis } for m in aim.seams(seams, d.gap)]
         d.held = if d.grab.is_empty() { Aim {} } else { aim }
         return DockDid.Nothing
@@ -308,14 +325,14 @@ priv fn Dock.drag_seams(mut d: Dock, t: Tiles, aim: Aim, kind: ui.DragKind, dx: 
     if d.grab.is_empty() { return DockDid.Nothing }
     let u = t.clone()
     for g in d.grab {
-        if kind == ui.DragKind.Cancel {
+        if step == DragStep.Cancel {
             if g.node < u.nodes.len() && u.nodes[g.node].shares.len() == g.from.len() { u.nodes[g.node].shares = g.from.clone() }
             continue
         }
         let size = if seams.find(|m| m.node == g.node && m.k == g.k) is .Some(m) { m.size } else { 0.0 }
         u.drag(g.node, g.k, g.from, if g.axis == Axis.Across { dx } else { dy }, size, d.least_w, d.least_h, d.gap)
     }
-    if kind == ui.DragKind.End || kind == ui.DragKind.Cancel {
+    if step == DragStep.End || step == DragStep.Cancel {
         d.grab = []
         d.held = Aim {}
     }
@@ -332,56 +349,53 @@ priv fn Aim.seams(a: Aim, seams: Vec<Seam>, gap: f32) -> Vec<u64> {
     if a.at < seams.len() { [a.at] } else { [] }
 }
 
-/// After each frame (`Root.frame` calls it): reads the marks back, ends a drag whose source left
-/// the window, scrolls the strip a drag is held at the end of, and lights the seam rested on.
-/// Whether the next frame draws something else, and in how long it would by the clock alone (0 never).
-fn Dock.frame<Msg>(mut d: Dock, scene: ui.Scene<Msg>, now: i64, dt: f32) -> (bool, i64) {
+/// After each frame, with what it drew: ends a drag whose source is gone, scrolls the strip a drag is
+/// held at the end of, and lights the seam rested on. Whether the next frame draws something else,
+/// and in how long it would by the clock alone (0 never).
+pub fn Dock.read(mut d: Dock, move f: DockFrame) -> (bool, i64) {
     let again = false
     let due: i64 = 0
-    let parts: Vec<Part> = []
     let (x0, y0, x1, y1) = (std.f32.MAX, std.f32.MAX, 0.0f32, 0.0f32)
-    for (bits, stamp, at) in marked_parts(scene, DOCK_STRIP | DOCK_TAB | DOCK_BODY) {
-        parts.push(Part { bits, group: stamp.to_u64(), at })
-        if bits == DOCK_TAB { continue }
-        x0 = std.f32.min(x0, at.x)
-        y0 = std.f32.min(y0, at.y)
-        x1 = std.f32.max(x1, at.x + at.w)
-        y1 = std.f32.max(y1, at.y + at.h)
+    for p in f.parts {
+        if p.kind == PartKind.Tab { continue }
+        x0 = std.f32.min(x0, p.at.x)
+        y0 = std.f32.min(y0, p.at.y)
+        x1 = std.f32.max(x1, p.at.x + p.at.w)
+        y1 = std.f32.max(y1, p.at.y + p.at.h)
     }
     let live = d.dragging() is .Some(_)
     // What the pointer is over moved under it: it lands elsewhere now.
-    if live && parts != d.parts { again = true }
-    d.parts = parts
-    d.at = if x1 > x0 { ui.Rect.new(x0, y0, x1 - x0, y1 - y0) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
-    d.window = scene.vp()
-    if d.drag is .Some(_) && scene.drag_id().is_none() {
+    if live && f.parts != d.parts { again = true }
+    d.parts = f.parts.clone()
+    d.at = if x1 > x0 { Area { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } } else { Area {} }
+    d.window_w = f.w
+    d.window_h = f.h
+    if d.drag is .Some(_) && !f.down {
         d.drag = .None
         if live { again = true }
     }
     // A seam that went while it was held (its group closed) holds nothing more.
-    if !d.grab.is_empty() && scene.drag_id().is_none() {
+    if !d.grab.is_empty() && !f.down {
         d.grab = []
         d.held = Aim {}
         again = true
     }
-    if d.dragging() is .Some(g) && d.edge(g.x, g.y, dt) is .Some((pan_in, pan)) {
+    if d.dragging() is .Some(g) && d.edge(g.x, g.y, f.dt) is .Some((pan_in, pan)) {
         d.drag = .Some(Drag { pan_in, pan, ..g })
         again = true
     }
-    let (bits, stamp) = marked(scene, scene.hovered())
-    let on = bits & (DOCK_SEAM | DOCK_CROSS) != 0u32
-    let aim = if d.held.on { d.held } else if on { Aim { on, cross: bits & DOCK_CROSS != 0u32, at: stamp.to_u64() } } else { Aim {} }
-    if !d.held.on { d.shape = if on { .Some(cursor_of(scene, scene.hovered())) } else { .None } }
+    let aim = if d.held.on { d.held } else { f.over }
+    if !d.held.on { d.way = f.way }
     if aim != d.over {
         d.over = aim
-        d.since = now
+        d.since = f.now
     }
-    let lit = if d.held.on || (aim.on && now - d.since >= SEAM_HOVER) { aim } else { Aim {} }
+    let lit = if d.held.on || (aim.on && f.now - d.since >= SEAM_HOVER) { aim } else { Aim {} }
     if lit != d.lit {
         d.lit = lit
         again = true
     }
-    if aim.on && lit != aim { due = SEAM_HOVER - (now - d.since) }
+    if aim.on && lit != aim { due = SEAM_HOVER - (f.now - d.since) }
     (again, due)
 }
 
@@ -390,7 +404,7 @@ fn Dock.frame<Msg>(mut d: Dock, scene: ui.Scene<Msg>, now: i64, dt: f32) -> (boo
 priv fn Dock.edge(d: Dock, x: f32, y: f32, dt: f32) -> Option<(u64, f32)> {
     for p in d.parts {
         let r = p.at
-        if p.bits != DOCK_STRIP || !(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) { continue }
+        if p.kind != PartKind.Strip || !(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) { continue }
         let tabs = d.tabs(p.group)
         if tabs.is_empty() { continue }
         let (first, last) = (tabs[0], tabs[tabs.len() - 1])
@@ -401,87 +415,30 @@ priv fn Dock.edge(d: Dock, x: f32, y: f32, dt: f32) -> Option<(u64, f32)> {
     .None
 }
 
-/// Makes the control closed last, or the one open before its first child, a source of drags:
-/// pressed and moved, it drags `key` (its tab's in the layout) under a ghost saying `title`, out of
-/// the window too when `out`. A press that does not travel is its click: `click` is sent on the
-/// release (the control's own `on_click` is still what a key does).
-@inline
-pub fn drags<Msg: std.Clone>(mut v: ui.View<Msg>, d: Dock, key: str, title: str, out: bool, click: Option<Msg>, wrap: |move DockMsg| -> Msg) {
-    // A drag's events are read by drawing again, so this is what is pressed as each one comes.
-    let still = if d.drag is .Some(g) { !g.live && !g.off } else { false }
-    let (what, said) = (key.clone(), title.clone())
-    v.on_drag({ e =>
-        if e.kind == ui.DragKind.End && still && click is .Some(m) { return .Some(m.clone()) }
-        .Some(wrap(DockMsg.Drag { key: what.clone(), title: said.clone(), out, kind: e.kind, x: e.x, y: e.y }))
-    })
-}
+/// A seam or a crossing as it is pressed: what a message names it by, its box from the top left of
+/// what the groups fill (wider across than the gap it lies in), the axis it moves along (none: both),
+/// whether it is lit (rested on, or its crossing is) or held, and what a screen reader calls it.
+@derive(Eq, Show)
+pub struct SeamBox { aim: Aim, x: f32, y: f32, w: f32, h: f32, axis: Option<Axis>, lit: bool, held: bool, name: str }
 
-/// A seam that shows: its hit box from the top left of what holds the groups, whether it runs
-/// across, and whether it is held; else it is rested on, focused, or of a crossing that is.
-@derive(Copy, Eq, Show)
-pub struct SeamLine { x: f32, y: f32, w: f32, h: f32, across: bool, held: bool }
-
-/// The seams of `t` laid out in `at` that show now, for the app to draw just before `seams`, in
-/// the same container (`me`: its id). At rest none does.
-pub fn Root.seam_lines(r: Root, t: Tiles, at: ui.Rect, me: ui.Id) -> Vec<SeamLine> {
-    let (_, list) = r.dock.layout(t, at)
-    let lit = r.dock.lit.seams(list, r.dock.gap)
-    let out: Vec<SeamLine> = []
+/// The seams of `t` laid out in `at`, then the crossings where they meet, which lie over them.
+pub fn Dock.seam_boxes(d: Dock, t: Tiles, at: Area) -> Vec<SeamBox> {
+    let (_, list) = d.layout(t, at)
+    let lit = d.lit.seams(list, d.gap)
+    let out: Vec<SeamBox> = []
     for k in 0..list.len() {
-        let held = r.dock.grab.any(|g| g.node == list[k].node && g.k == list[k].k)
-        if !held && !lit.contains(k) && r.focus.at != me.child("s$k").child("seam") { continue }
-        let b = list[k].hit()
-        out.push(SeamLine { x: b.x - at.x, y: b.y - at.y, w: b.w, h: b.h, across: list[k].axis == Axis.Down, held })
+        let m = list[k]
+        let down = m.axis == Axis.Down
+        let (x, y) = if down { (m.x, m.y + std.f32.floor((m.h - SEAM_HIT) / 2.0)) } else { (m.x + std.f32.floor((m.w - SEAM_HIT) / 2.0), m.y) }
+        out.push(SeamBox { aim: Aim { on: true, at: k }, x: x - at.x, y: y - at.y, w: if down { m.w } else { SEAM_HIT }, h: if down { SEAM_HIT } else { m.h }, axis: .Some(m.axis), lit: lit.contains(k), held: d.grab.any(|g| g.node == m.node && g.k == m.k), name: t.seam_name(m) })
+    }
+    let xs = crossings(list, d.gap)
+    for k in 0..xs.len() {
+        let aim = Aim { on: true, cross: true, at: k }
+        out.push(SeamBox { aim, x: std.f32.floor(xs[k].x - CROSS_HIT / 2.0) - at.x, y: std.f32.floor(xs[k].y - CROSS_HIT / 2.0) - at.y, w: CROSS_HIT, h: CROSS_HIT, axis: .None, lit: d.lit == aim, held: d.held == aim, name: t.cross_name([list[m] for m in xs[k].seams]) })
     }
     out
 }
-
-/// A seam's hit box, wider across than the gap it lies in.
-priv fn Seam.hit(s: Seam) -> ui.Rect {
-    if s.axis == Axis.Down { ui.Rect.new(s.x, s.y + std.f32.floor((s.h - SEAM_HIT) / 2.0), s.w, SEAM_HIT) } else { ui.Rect.new(s.x + std.f32.floor((s.w - SEAM_HIT) / 2.0), s.y, SEAM_HIT, s.h) }
-}
-
-/// The seams of `t` laid out in `at`, and over them the crossings where they meet, in a container
-/// whose top left is `at`'s, after the groups. Each is a hit box, seen by nobody (`seam_lines`),
-/// with the resize cursor, that drags, evens its split on a double click, is in the Tab order,
-/// takes the arrow keys (Shift further) and has a name for a screen reader.
-@inline
-pub fn seams<Msg: std.Clone>(mut v: ui.View<Msg>, r: Root, t: Tiles, at: ui.Rect, wrap: |move DockMsg| -> Msg) {
-    let (_, list) = r.dock.layout(t, at)
-    let xs = crossings(list, r.dock.gap)
-    for i in 0..list.len() + xs.len() {
-        // The crossings after the seams, so over them.
-        let cross = i >= list.len()
-        let k = if cross { i - list.len() } else { i }
-        let across = !cross && list[k].axis == Axis.Down
-        let b = if cross { ui.Rect.new(std.f32.floor(xs[k].x - CROSS_HIT / 2.0), std.f32.floor(xs[k].y - CROSS_HIT / 2.0), CROSS_HIT, CROSS_HIT) } else { list[k].hit() }
-        v.col(if cross { "x$k" } else { "s$k" }, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: b.x - at.x, top: b.y - at.y } }) { mut v =>
-            v.rect(if cross { "cross" } else { "seam" }, ui.Box { w: .Fixed { pt: b.w }, h: .Fixed { pt: b.h } })
-            let aim = Aim { on: true, cross, at: k }
-            // A click only makes it a stop of the Tab order.
-            v.on_click(wrap(DockMsg.Step { aim, dx: 0.0, dy: 0.0 }))
-            let even = wrap(DockMsg.Even { aim })
-            v.on_input({ move e =>
-                if e.kind is ui.InputKind.Down { clicks, .. } && clicks == 2 { return ui.Reply.Send(even.clone()) }
-                ui.Reply.Pass
-            })
-            seam_drag(mut v, aim, wrap)
-            for shift in [false, true] {
-                let step = if shift { SEAM_LEAP } else { SEAM_STEP }
-                for (key, dx, dy) in [(ui.KeyIn.Left, 0.0 - step, 0.0f32), (ui.KeyIn.Right, step, 0.0f32), (ui.KeyIn.Up, 0.0f32, 0.0 - step), (ui.KeyIn.Down, 0.0f32, step)] {
-                    // Along its axis alone; a crossing goes both ways.
-                    if cross || (dx == 0.0) == across { v.on_key(key, ui.Mods { shift }, wrap(DockMsg.Step { aim, dx, dy })) }
-                }
-            }
-            quiet(mut v, if cross { .None } else { .Some(!across) })
-            mark(mut v, if cross { DOCK_CROSS } else { DOCK_SEAM }, k.to_u32())
-            v.describe(0u8, if cross { t.cross_name([list[m] for m in xs[k].seams]) } else { t.seam_name(list[k]) })
-        }
-    }
-}
-
-@inline
-priv fn seam_drag<Msg>(mut v: ui.View<Msg>, aim: Aim, wrap: |move DockMsg| -> Msg) { v.on_drag({ e => .Some(wrap(DockMsg.Seam { aim, kind: e.kind, dx: e.x - e.start_x, dy: e.y - e.start_y })) }) }
 
 /// The least group number (its place in reading order, from 1) under node `n`.
 priv fn Tiles.first_number(t: Tiles, n: u64) -> u64 {
