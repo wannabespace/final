@@ -75,7 +75,9 @@ pub fn main() -> u8 {
   is not heard, and the memo still says it is fresh.
 - **A memo's result is a signal you cannot write.** `get` returns it; read it in the next memo's
   function with `.get(mut r)` and it is a dependency. Derive memos in the order they read each
-  other. Where a memo is only lent, `m.as_signal(r)` gives the same signal and traps if the memo
+  other: a result equal to the last then moves nothing that read it. A `get` nested inside
+  another memo's function works, but hands that one everything the inner one read, so it runs
+  for an equal result too. Where a memo is only lent, `m.as_signal(r)` gives the same signal and traps if the memo
   is out of date.
 - **A function that returns nothing cannot end on a value**: the last memo of a derive function
   is `let _ = d.label.get(mut r) { … }`.
