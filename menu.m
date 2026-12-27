@@ -699,8 +699,9 @@ void final_menu_post_key(const uint8_t *key, uint64_t len) {
 }
 
 // Debugging only: chooses the menu bar's item titled `title` (Edit ▸ Copy, Select All…) as a
-// click in the menu would: asked of the window's first responder whether it is on, then its action
-// sent there. 1 when it was on and done, 0 when off, -1 when there is no such item.
+// click in the menu would: asked of its target (an item with none: the first that takes its action
+// from the window's first responder up, else the app) whether it is on, then its action sent there.
+// 1 when it was on and done, 0 when off, -1 when there is no such item.
 int32_t final_menu_debug_item(const uint8_t *title, uint64_t len) {
     NSString *want = [[NSString alloc] initWithBytes:title length:(NSUInteger)len encoding:NSUTF8StringEncoding];
     NSWindow *w = main_window();
@@ -708,10 +709,13 @@ int32_t final_menu_debug_item(const uint8_t *title, uint64_t len) {
     for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
         for (NSMenuItem *item in top.submenu.itemArray) {
             if (![item.title isEqualToString:want] || !item.action) continue;
-            id to = item.target ?: w.firstResponder;
-            BOOL on = [to respondsToSelector:@selector(validateUserInterfaceItem:)] ? [(id<NSUserInterfaceValidations>)to validateUserInterfaceItem:item] : [to respondsToSelector:item.action];
-            if (!on) return 0;
-            return [to tryToPerform:item.action with:item] ? 1 : 0;
+            id to = item.target;
+            for (NSResponder *r = w.firstResponder; !to && r; r = r.nextResponder) if ([r respondsToSelector:item.action]) to = r;
+            if (!to) to = NSApp;
+            BOOL on = [to respondsToSelector:item.action];
+            if (on && [to respondsToSelector:@selector(validateMenuItem:)]) on = [(id<NSMenuItemValidation>)to validateMenuItem:item];
+            else if (on && [to respondsToSelector:@selector(validateUserInterfaceItem:)]) on = [(id<NSUserInterfaceValidations>)to validateUserInterfaceItem:item];
+            return on && [NSApp sendAction:item.action to:to from:item] ? 1 : 0;
         }
     }
     return -1;
