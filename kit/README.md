@@ -8,7 +8,7 @@ of it in another namespace and running the kit's tests there.
 `theme.blood` is the tokens: both themes' inks (`Theme.dark()`, `Theme.light()`), the type scale
 (`TEXT_*`), spacing (`SPACE_*`), heights (`H_*`) and the faces (`SANS`, `MONO`, …, and `FACES`, each
 face's font file). `pixel.blood` is the pixel style's primitives (the grid, the notched corner,
-dithered fades and shadows, gauges, bitmap marks), `motion.blood` the stepped beats and the spring,
+dithered fades and shadows, gauges, bitmap marks), `motion.blood` how everything moves (the springs, the stepped beats and the styles that carry them),
 `inline.blood` text in runs laid into lines. The rest is a file a family, its tests beside it:
 buttons, chips, fields, rows, alerts and notices, the asking card, tabs, the image viewer, the
 suspense boundary, marks and the focus ring, each generic over the app's message type.

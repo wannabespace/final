@@ -48,6 +48,16 @@ ringed: a divider), `prim.types(mut v, editor)` (an editor the app draws;
 `draw_editor` leaves it itself, as `select_input` leaves `reads`), `prim.anchor(mut v)`
 (a panel opens from here: `root.rect(id)`), `prim.tips(mut v, text)` (a tooltip).
 
+Whether a key or the pointer opened a layer is `root.opened_by_key(id)`, right from its first frame:
+a kit lets what the pointer opened come and shows what a key opened at once. `FrameIn.still`
+(Reduce Motion) is told to `ui`, which then puts every box at its place and keeps its fades.
+
+What moves by the app's own hand is a `prim.Sprung` (a number) or a `prim.SprungRect` (a box):
+`aim(to, now, spring)` turns it round from where it is with the speed it has, `at(now, spring)` is
+its value then, `moving(now)` says whether to draw again. They are closed forms of the time and know
+no `ui`, so a test reads them at any moment. `prim.Glide` says for how long siblings may glide after
+a change, where the same rows must not when they scroll.
+
 The parts stand alone too: `prim.Focus`, `prim.Selection`, `prim.Scrolls`, `prim.FieldPress`,
 `prim.rove`, `prim.place_at`, `prim.window`, `prim.Tiles`, the editor's layout and drawing.
 `Root` is those, called in the one order that is right.
