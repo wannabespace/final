@@ -1,0 +1,446 @@
+namespace probe
+
+// The web's interaction model, held over any view at once: every Tab stop of the page is walked
+// as a person with a keyboard and a pointer would walk it, and what `prim.Focus` makes of each
+// frame is compared with what a browser would do. A fault names the control, what was expected
+// and what happened.
+
+/// A rule of the interaction model.
+@derive(Copy, Eq, Show)
+pub enum Rule {
+    /// A control is one Tab stop: no stop shares its box with the stop before it.
+    OneStop,
+    /// Tab reaches every stop once, in the order drawn.
+    TabOrder,
+    /// What Tab reaches is ringed, but text one types in (a field, an editor) and a quiet surface.
+    TabRing,
+    /// A press rings nothing; nor does a key pressed after it, nor anything behind another app.
+    PressRing,
+    /// A press on a control acts and gives the keyboard back to where typing was, unringed; one
+    /// that puts it in text to type in, or in what it just opened, leaves it there.
+    GivesBack,
+    /// A press let go away from a control sends nothing.
+    LetGoAway,
+    /// Focus on a control that leaves the window is told as its blur, once.
+    Blur,
+    /// Nothing disabled is a Tab stop or takes a press.
+    Disabled,
+}
+
+/// A rule's name in a report.
+pub fn Rule.slug(r: Rule) -> str {
+    match r {
+        Rule.OneStop => "one-stop",
+        Rule.TabOrder => "tab-order",
+        Rule.TabRing => "tab-ring",
+        Rule.PressRing => "press-ring",
+        Rule.GivesBack => "gives-back",
+        Rule.LetGoAway => "let-go-away",
+        Rule.Blur => "blur",
+        Rule.Disabled => "disabled",
+    }
+}
+
+/// One place the view does not behave as the model says: the rule, the control (its role, name
+/// and box), what was expected and what happened.
+@derive(Eq, Show)
+pub struct Fault { rule: Rule, control: str, expected: str, got: str }
+
+/// The fault as one line: `press-ring: button "Save" at 12,40 80x24: expected no ring after a press; got a ring on button "Next" at 100,40 80x24`.
+pub fn Fault.text(f: Fault) -> str { "${f.rule.slug()}: ${f.control}: expected ${f.expected}; got ${f.got}" }
+
+/// What the walk needs to know of the view that the frame does not say.
+pub struct Model {
+    /// Where typing lives, which a press on a control gives the keyboard back to (the draft, a
+    /// search field). None: the first field among the stops; with no field, `GivesBack` is not held.
+    home: ui.Id = ui.Id.none(),
+    /// Stops that keep the keyboard for their own keys and are never ringed (`prim.Kind.Quiet`:
+    /// selectable text, a divider).
+    quiet: Vec<ui.Id> = [],
+    /// Surfaces a press-and-drag belongs to (a pan, a scrubber): a stop whose corner lies in the
+    /// box of one may send from a press let go away.
+    drags: Vec<ui.Id> = [],
+    /// Hold only the stops drawn inside this (an open layer's panel). None: the whole window.
+    within: ui.Id = ui.Id.none(),
+    /// Hold only these rules (a test a rule runs beside the others, and says which broke by its
+    /// name). Empty: all of them.
+    only: Vec<Rule> = [],
+}
+
+/// Whether the walk holds `r`.
+priv fn Model.holds(m: Model, r: Rule) -> bool { m.only.is_empty() || m.only.any(|o| o == r) }
+
+/// What a walk found: the faults (none when the view holds), and how much it walked, so a test
+/// can tell it did not walk nothing: the Tab stops, the controls pressed for `GivesBack`, the
+/// disabled controls tried, and the controls the walk could not hold, live but scrolled out of
+/// view or under a layer's catcher, which `ui` gives neither Tab nor a press: open the page taller,
+/// or walk the layer. (What a panel covers whole is not in the frame at all.)
+pub struct Walked { faults: Vec<Fault> = [], stops: u64 = 0, pressed: u64 = 0, disabled: u64 = 0, unreached: u64 = 0 }
+
+/// Every fault a line; empty when the view holds.
+pub fn Walked.report(w: Walked) -> str {
+    let out = ""
+    for f in w.faults {
+        out.push(f.text())
+        out.push("\n")
+    }
+    out
+}
+
+/// A view with nothing in it, drawn in the page's place to take every control out of the window.
+@derive(Copy)
+priv struct Blank {}
+
+impl<Msg> ui.App<Msg> for Blank {
+    fn draw(_b: Blank, mut v: ui.View<Msg>) { v.col("probe.blank", ui.Box {}) { mut _v => } }
+    fn on(mut _b: Blank, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+/// What the control with the keyboard is to the focus model.
+priv fn kind_here<S, Msg>(p: Page<S, Msg>, m: Model) -> prim.Kind {
+    let at = p.scene.focused()
+    if p.scene.field_route(at) is .Some(_) { return prim.Kind.Text }
+    if m.quiet.any(|q| q == at) { prim.Kind.Quiet } else { prim.Kind.Control }
+}
+
+/// The focus model's reading of the frame just drawn. The one place the walk meets `prim`:
+/// `prim.Root.frame` goes here once it exists.
+priv fn turn<S, Msg>(mut f: prim.Focus, mut p: Page<S, Msg>, m: Model, key: bool, home: ui.Id) -> prim.Turn {
+    let scopes: Vec<prim.Scope> = if home.is_none() { [] } else { [prim.Scope { home }] }
+    f.sync(p.scene, key, kind_here(p, m), scopes)
+}
+
+/// The focus model as a window has it when it opens.
+priv fn fresh() -> prim.Focus { prim.Focus {} }
+
+/// The stops the walk holds: all, or those inside `m.within`.
+priv fn held_stops<S, Msg>(p: Page<S, Msg>, m: Model) -> Vec<(ui.Id, ui.Rect)> {
+    let all = stops(p.scene)
+    if m.within.is_none() { return all }
+    let inside = subtree(p.scene, m.within)
+    all.filter(|s| inside.any(|i| i == s.0))
+}
+
+/// How many live controls a screen reader has here that are no Tab stop.
+priv fn unstopped<S, Msg>(p: Page<S, Msg>, m: Model) -> u64 {
+    let reached = stops(p.scene)
+    let inside = subtree(p.scene, m.within)
+    let n: u64 = 0
+    for role in CONTROLS {
+        for c in all(p.scene, role) {
+            if !c.disabled() && !reached.any(|s| s.0 == c.id) && (m.within.is_none() || inside.any(|i| i == c.id)) { n += 1 }
+        }
+    }
+    n
+}
+
+/// Where a press on the box is let go away: the window's corner farthest from it, 10 points in,
+/// or past the window's corner when the box reaches there.
+priv fn away<S, Msg>(p: Page<S, Msg>, r: ui.Rect) -> (f32, f32) {
+    let vp = p.scene.vp()
+    let x = if r.x + r.w / 2.0 < vp.w / 2.0 { vp.w - 10.0 } else { 10.0 }
+    let y = if r.y + r.h / 2.0 < vp.h / 2.0 { vp.h - 10.0 } else { 10.0 }
+    if r.contains(x, y) { (vp.w + 10.0, vp.h + 10.0) } else { (x, y) }
+}
+
+/// The state as it was before the walk, drawn again, when a control changed it.
+priv fn reset<S: ui.App<Msg> + std.Clone + std.Eq, Msg: std.Clone + std.Storable>(mut p: Page<S, Msg>, base: S) {
+    if p.app.state == base { return }
+    p.app.state = base.clone()
+    p.redraw()
+}
+
+priv fn fault<S, Msg>(mut out: Walked, p: Page<S, Msg>, rule: Rule, id: ui.Id, move expected: str, move got: str) {
+    out.faults.push(Fault { rule, control: describe(p.scene, id), expected, got })
+}
+
+/// "the ring on <control>", or "no ring".
+priv fn ring_text<S, Msg>(p: Page<S, Msg>, ring: ui.Id) -> str { if ring.is_none() { "no ring" } else { "the ring on ${describe(p.scene, ring)}" } }
+
+/// Whether the keyboard is on a control that was no stop before the press: what the press opened
+/// took it, and is held by a walk `within` it.
+priv fn on_opened<S, Msg>(p: Page<S, Msg>, before: Vec<(ui.Id, ui.Rect)>) -> bool {
+    let at = p.scene.focused()
+    !at.is_none() && !before.any(|s| s.0 == at)
+}
+
+/// OneStop: no stop shares its box with the stop before it.
+priv fn hold_one_stop<S, Msg>(mut out: Walked, p: Page<S, Msg>, all: Vec<(ui.Id, ui.Rect)>) {
+    for i in 1..all.len() {
+        if all[i].1 == all[i - 1].1 { fault(mut out, p, .OneStop, all[i].0, "a box of its own", "the box of the stop before it, ${describe(p.scene, all[i - 1].0)}") }
+    }
+}
+
+/// TabOrder and TabRing: from the keyboard on nothing, once round (inside a layer, from its
+/// first stop to its last). The stops are read again before each Tab, so a control that shows
+/// only while the keyboard is on its row is walked where it comes.
+priv fn hold_tab<S: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut out: Walked, mut p: Page<S, Msg>, m: Model, all: Vec<(ui.Id, ui.Rect)>) {
+    let none = ui.Id.none()
+    let f = fresh()
+    p.focus(none)
+    let _ = turn(mut f, mut p, m, true, none)
+    let seen: Vec<ui.Id> = []
+    let stuck = false
+    for _ in 0..all.len() * 2 + 2 {
+        let now = held_stops(p, m)
+        if now.is_empty() { break }
+        let at = p.scene.focused()
+        let ix = now.find_index(|s| s.0 == at)
+        // Inside a layer the walk ends on its last stop: Tab past it leaves the layer.
+        if !m.within.is_none() && ix is .Some(i) && i + 1 == now.len() { break }
+        let want = match ix { .Some(i) => now[(i + 1) % now.len()].0, .None => now[0].0 }
+        if seen.any(|s| s == want) { break }
+        if !m.within.is_none() && ix is .None { p.focus(want) } else { p.tab() }
+        let t = turn(mut f, mut p, m, true, none)
+        let got = p.scene.focused()
+        if got == at {
+            // Tab moved nothing: every stop after would say the same.
+            if m.holds(.TabOrder) { fault(mut out, p, .TabOrder, want, "Tab to reach it after ${describe(p.scene, at)}", "Tab moved nothing (the keyboard still on ${describe(p.scene, got)})") }
+            stuck = true
+            break
+        }
+        if got != want {
+            if m.holds(.TabOrder) { fault(mut out, p, .TabOrder, want, "Tab to reach it after ${describe(p.scene, at)}", "the keyboard on ${describe(p.scene, got)}") }
+            p.focus(want)
+            let _ = turn(mut f, mut p, m, true, none)
+        } else if m.holds(.TabRing) {
+            judge_tab(mut out, p, want, kind_here(p, m), t)
+        }
+        seen.push(want)
+    }
+    if stuck || !m.holds(.TabOrder) { return }
+    for s in all {
+        if !seen.any(|x| x == s.0) && p.scene.rect_of(s.0) is .Some(_) { fault(mut out, p, .TabOrder, s.0, "Tab to reach it once", "never reached") }
+    }
+}
+
+/// What Tab bringing the keyboard to `id` should have told: a move, and the ring on a control alone.
+priv fn judge_tab<S, Msg>(mut out: Walked, p: Page<S, Msg>, id: ui.Id, kind: prim.Kind, t: prim.Turn) {
+    let ring = if kind == prim.Kind.Control { id } else { ui.Id.none() }
+    if t.moved is .None { fault(mut out, p, .TabRing, id, "its focus told as a move", "no move") }
+    if t.ring != ring { fault(mut out, p, .TabRing, id, if ring.is_none() { "no ring (it is text or quiet)" } else { "the ring on it" }, ring_text(p, t.ring)) }
+}
+
+/// PressRing: a press rings nothing, nor a key after it, nor anything behind another app.
+priv fn hold_press_ring<S: ui.App<Msg> + std.Clone + std.Eq, Msg: std.Clone + std.Storable>(mut out: Walked, mut p: Page<S, Msg>, m: Model, all: Vec<(ui.Id, ui.Rect)>, base: S) {
+    let none = ui.Id.none()
+    for (id, _r) in all {
+        reset(mut p, base)
+        let .Some((x, y)) = reach(p.scene, id) else { continue }
+        let before = stops(p.scene)
+        let f = fresh()
+        // From the keyboard first, so the press is what takes the ring away.
+        p.focus(id)
+        let _ = turn(mut f, mut p, m, true, none)
+        p.click_at(x, y)
+        if on_opened(p, before) { continue }
+        // A button keeps the keyboard; a row or a chip takes the press and leaves it nowhere:
+        // either way nothing is ringed.
+        let t = turn(mut f, mut p, m, true, none)
+        if !t.ring.is_none() { fault(mut out, p, .PressRing, id, "no ring after a press on it", ring_text(p, t.ring)) }
+        // A key that moves the keyboard on (a composite's arrows) may ring where it lands; one
+        // that leaves it rings nothing.
+        p.key(.Right)
+        let t = turn(mut f, mut p, m, true, none)
+        if !t.ring.is_none() && t.moved is .None { fault(mut out, p, .PressRing, id, "no ring from a key pressed after a press on it", ring_text(p, t.ring)) }
+        // Behind another app, nothing is ringed either.
+        p.tab()
+        let _ = turn(mut f, mut p, m, true, none)
+        let t = turn(mut f, mut p, m, false, none)
+        if !t.ring.is_none() { fault(mut out, p, .PressRing, id, "no ring while the window is behind another app", ring_text(p, t.ring)) }
+    }
+}
+
+/// GivesBack: a press on a control gives the keyboard back to where typing was, unringed.
+priv fn hold_gives_back<S: ui.App<Msg> + std.Clone + std.Eq, Msg: std.Clone + std.Storable>(mut out: Walked, mut p: Page<S, Msg>, m: Model, all: Vec<(ui.Id, ui.Rect)>, base: S) {
+    // Which stops are text, and where typing lives: the home named, else the first field.
+    let text: Vec<bool> = []
+    let home = m.home
+    if !home.is_none() {
+        p.focus(home)
+        if p.scene.focused() != home {
+            fault(mut out, p, .GivesBack, home, "home to take the keyboard", "the keyboard on ${describe(p.scene, p.scene.focused())}")
+            return
+        }
+    }
+    for s in all {
+        p.focus(s.0)
+        let is_text = kind_here(p, m) == prim.Kind.Text
+        text.push(is_text)
+        if home.is_none() && is_text { home = s.0 }
+    }
+    if home.is_none() { return }
+    for i in 0..all.len() {
+        let id = all[i].0
+        // Text and a quiet surface keep the keyboard a press gave them.
+        if text[i] || id == home || m.quiet.any(|q| q == id) { continue }
+        reset(mut p, base)
+        let .Some((x, y)) = reach(p.scene, id) else { continue }
+        let before = stops(p.scene)
+        let f = fresh()
+        p.focus(home)
+        let _ = turn(mut f, mut p, m, true, home)
+        p.click_at(x, y)
+        let t = turn(mut f, mut p, m, true, home)
+        out.pressed += 1
+        // A press left the keyboard on a control, or nowhere: it is given back; one that took
+        // home out of the window (it closed what held it) has nowhere to give it back to.
+        if p.scene.focused() == home || p.scene.rect_of(home) is .None { continue }
+        // A press that puts the keyboard in other text (Rename, Reply) or in the layer it opened
+        // left it where it should be.
+        if (!p.scene.focused().is_none() && kind_here(p, m) == prim.Kind.Text) || on_opened(p, before) { continue }
+        if t.ask != home {
+            fault(mut out, p, .GivesBack, id, "the keyboard asked back to ${describe(p.scene, home)} after a press on it", "the keyboard left on ${describe(p.scene, p.scene.focused())}")
+            continue
+        }
+        p.focus(t.ask)
+        let back = turn(mut f, mut p, m, true, home)
+        if p.scene.focused() != home || !back.ring.is_none() || !back.ask.is_none() {
+            fault(mut out, p, .GivesBack, id, "the keyboard back on ${describe(p.scene, home)}, unringed", "the keyboard on ${describe(p.scene, p.scene.focused())}, ${ring_text(p, back.ring)}")
+        }
+    }
+}
+
+/// LetGoAway: a press on a control let go away from it sends nothing, but what the pointer sends
+/// on its way with nothing pressed (a row's hover).
+priv fn hold_let_go_away<S: ui.App<Msg> + std.Clone + std.Eq, Msg: std.Clone + std.Storable>(mut out: Walked, mut p: Page<S, Msg>, m: Model, all: Vec<(ui.Id, ui.Rect)>, base: S) {
+    let drags: Vec<ui.Rect> = []
+    for d in m.drags { if p.scene.rect_of(d) is .Some(b) { drags.push(b) } }
+    for (id, r) in all {
+        if drags.any(|d| d.contains(r.x + 1.0, r.y + 1.0)) { continue }
+        reset(mut p, base)
+        let .Some((x, y)) = reach(p.scene, id) else { continue }
+        let (ax, ay) = away(p, r)
+        p.move_to(x, y)
+        let before = p.app.sent.len()
+        p.move_to(ax, ay)
+        let hovered = p.app.sent.len() - before
+        reset(mut p, base)
+        p.move_to(x, y)
+        let before = p.app.sent.len()
+        p.give(.Down { x, y })
+        p.give(.Move { x: ax, y: ay })
+        p.give(.Up { x: ax, y: ay })
+        let n = p.app.sent.len() - before
+        if n > hovered { fault(mut out, p, .LetGoAway, id, "nothing sent by a press on it let go away from it", "${n - hovered} sent") }
+    }
+}
+
+/// Blur: focus on a control that leaves the window is told as its blur, once.
+priv fn hold_blur<S: ui.App<Msg> + std.Clone + std.Eq, Msg: std.Clone + std.Storable>(mut out: Walked, mut p: Page<S, Msg>, m: Model, all: Vec<(ui.Id, ui.Rect)>, base: S) {
+    let none = ui.Id.none()
+    for (id, _r) in all {
+        reset(mut p, base)
+        let f = fresh()
+        p.focus(id)
+        let _ = turn(mut f, mut p, m, true, none)
+        if p.scene.focused() != id {
+            fault(mut out, p, .Blur, id, "to take the keyboard when it is put there", "the keyboard on ${describe(p.scene, p.scene.focused())}")
+            continue
+        }
+        let name = describe(p.scene, id)
+        // Everything leaves: a view with nothing in it is drawn in the page's place.
+        p.scene.invalidate()
+        for _ in 0..WARM { let _ = p.scene.step(Blank {}, mut p.shell, ui.OutlineText {}) }
+        let gone = turn(mut f, mut p, m, true, none)
+        judge_blur(mut out, name, id, gone, turn(mut f, mut p, m, true, none))
+        p.redraw()
+    }
+}
+
+/// What a control gone with the keyboard should have told: its blur in the first frame without it
+/// (`gone`), and nothing in the one after (`after`).
+priv fn judge_blur(mut out: Walked, name: str, id: ui.Id, gone: prim.Turn, after: prim.Turn) {
+    if gone.moved != .Some(prim.Moved { from: id, to: ui.Id.none(), gone: true, came: prim.Came.Keys }) {
+        out.faults.push(Fault { rule: .Blur, control: name.clone(), expected: "its blur told as it left the window with the keyboard", got: if gone.moved is .None { "no move told" } else { "another move told" } })
+    }
+    if after.moved is .Some(_) { out.faults.push(Fault { rule: .Blur, control: name.clone(), expected: "its blur told once", got: "told again" }) }
+}
+
+/// Disabled: nothing disabled is a Tab stop or takes a press.
+priv fn hold_disabled<S: ui.App<Msg> + std.Clone + std.Eq, Msg: std.Clone + std.Storable>(mut out: Walked, mut p: Page<S, Msg>, m: Model, base: S) {
+    let off: Vec<(ui.Id, ui.Rect)> = []
+    let inside = subtree(p.scene, m.within)
+    for mk in p.scene.slab.v.decl.marks {
+        if (mk.flags & ui.DISABLED) == 0u8 { continue }
+        let u = mk.node.to_u64()
+        if u >= p.scene.slab.shown.id.len() || u >= p.scene.slab.shown.presented.len() { continue }
+        let id = p.scene.slab.shown.id[u]
+        if !m.within.is_none() && !inside.any(|i| i == id) { continue }
+        off.push((id, p.scene.slab.shown.presented[u]))
+    }
+    out.disabled = off.len()
+    for (id, r) in off {
+        reset(mut p, base)
+        let stop = stops(p.scene).any(|st| st.0 == id)
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+        // The pointer comes first: a tooltip on a disabled control may say why it is.
+        p.move_to(x, y)
+        let over = hit(p.scene, x, y)
+        let before = p.app.sent.len()
+        p.give(.Down { x, y })
+        p.give(.Up { x, y })
+        // Something live over it (a page of a card under the one asked, a layer's catcher) or the
+        // row it is in may take the press; it never does.
+        let own = if over.is_none() || over == id { p.app.sent.len() - before } else { 0 }
+        judge_disabled(mut out, p, id, stop, own)
+    }
+}
+
+/// What a disabled control should be after a press on it: no Tab stop, without the keyboard, and
+/// silent (`own` is how many messages the press sent with nothing live there to have sent them).
+priv fn judge_disabled<S, Msg>(mut out: Walked, p: Page<S, Msg>, id: ui.Id, stop: bool, own: u64) {
+    if stop { fault(mut out, p, .Disabled, id, "no Tab stop on a disabled control", "a Tab stop") }
+    if p.scene.focused() == id { fault(mut out, p, .Disabled, id, "a press on it to leave the keyboard where it was", "the keyboard on it") }
+    if own > 0 { fault(mut out, p, .Disabled, id, "nothing sent by a press on it", "${own} sent") }
+}
+
+/// Walks the page as the interaction model says a person may, and returns what did not hold.
+/// When a control changed the state, it is put back as it was and drawn again before the next is
+/// tried, so a control that acts (opens a list, removes a row) does not change what the next one
+/// is held to; the page is left with the state and the messages sent it had. What the scene keeps
+/// is not put back (where the keyboard is, a timer a control started): walk a page last, or one
+/// opened for it.
+pub fn Page.walk<S: ui.App<Msg> + std.Clone + std.Eq, Msg: std.Clone + std.Storable>(mut p: Page<S, Msg>, m: Model) -> Walked {
+    let out = Walked {}
+    let base = p.app.state.clone()
+    let sent = p.app.sent.len()
+    let all = held_stops(p, m)
+    out.stops = all.len()
+    out.unreached = all.filter(|s| reach(p.scene, s.0) is .None).len() + unstopped(p, m)
+    if !m.within.is_none() && p.scene.rect_of(m.within) is .None { fault(mut out, p, .TabOrder, m.within, "the layer to walk to be in the window", "nothing drawn there") }
+    if m.holds(.OneStop) { hold_one_stop(mut out, p, all) }
+    if m.holds(.TabOrder) || m.holds(.TabRing) { hold_tab(mut out, mut p, m, all) }
+    if m.holds(.PressRing) {
+        reset(mut p, base)
+        hold_press_ring(mut out, mut p, m, all, base)
+    }
+    if m.holds(.GivesBack) {
+        reset(mut p, base)
+        hold_gives_back(mut out, mut p, m, all, base)
+    }
+    if m.holds(.LetGoAway) {
+        reset(mut p, base)
+        hold_let_go_away(mut out, mut p, m, all, base)
+    }
+    if m.holds(.Blur) {
+        reset(mut p, base)
+        hold_blur(mut out, mut p, m, all, base)
+    }
+    if m.holds(.Disabled) {
+        reset(mut p, base)
+        hold_disabled(mut out, mut p, m, base)
+    }
+    reset(mut p, base)
+    p.app.sent.truncate(sent)
+    out
+}
+
+/// The faults of `walk`: empty when the view holds to the model.
+pub fn Page.model_faults<S: ui.App<Msg> + std.Clone + std.Eq, Msg: std.Clone + std.Storable>(mut p: Page<S, Msg>, m: Model) -> Vec<Fault> { p.walk(m).faults }
+
+/// Fails the test with every fault of `walk`, a line each.
+pub fn Page.assert_model<S: ui.App<Msg> + std.Clone + std.Eq, Msg: std.Clone + std.Storable>(mut p: Page<S, Msg>, m: Model) needs { std.test.Asserts } {
+    let w = p.walk(m)
+    if !w.faults.is_empty() { std.test.fail_msg("the interaction model does not hold:\n${w.report()}") }
+}

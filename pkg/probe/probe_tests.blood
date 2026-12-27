@@ -1,0 +1,271 @@
+namespace probe
+
+// The harness on one small app: a counter, a field, a switch, a timer and a list that scrolls.
+
+@derive(Eq, Show) priv enum Msg { Add, Name { text: str }, Late, Flip { on: bool } }
+priv struct Counter { n: u64 = 0, name: str = "", late: bool = false, on: bool = false }
+
+priv fn named(move text: str) -> Msg { Msg.Name { text } }
+priv fn flipped(on: bool) -> Msg { Msg.Flip { on } }
+
+priv fn counter(s: Counter, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 8.0 }) { mut v =>
+        v.text("n", "Count ${s.n}", ui.StyleId.none())
+        v.button("add", "Add", Msg.Add)
+        v.field("name", "Name", s.name, ui.FieldSpec {}, named)
+        v.toggle("on", "Loud", s.on, flipped)
+        if s.late { v.text("late", "Late", ui.StyleId.none()) }
+        v.scroll("list", ui.Box { h: .Fixed { pt: 60.0 } }) { mut v =>
+            for i in 0..40u64 { v.text("row${i}", "Row ${i}", ui.StyleId.none()) }
+        }
+    }
+}
+
+priv fn update(mut s: Counter, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        Msg.Add => {
+            s.n += 1
+            cmds.after(std.time.Duration { ns: 500000000 }, Msg.Late)
+        }
+        Msg.Name { text } => s.name = text
+        Msg.Late => s.late = true
+        Msg.Flip { on } => s.on = on
+    }
+}
+
+/// `update` as `Scene.input_with` takes it.
+priv fn counted(mut s: Counter, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut cmds)
+    move cmds
+}
+
+impl ui.App<Msg> for Counter {
+    fn draw(s: Counter, mut v: ui.View<Msg>) { counter(s, mut v) }
+    fn on(mut s: Counter, msg: Msg, mut cmds: ui.Cmds<Msg>) { update(mut s, msg.clone(), mut cmds) }
+}
+
+priv fn page() -> Page<Counter, Msg> { open(Counter {}, 320.0, 400.0) }
+
+test "1. a page opens warm: its words are read back in paint order" {
+    let p = page()
+    let words = texts(p.scene)
+    assert words[0] == "Count 0" && words[1] == "Add"
+    assert shows(p.scene, "Row 0") && !shows(p.scene, "Count")
+    assert shows_from(p.scene, "Row ") >= 3
+}
+
+test "2. a control is found by its role and name, and a miss says what is there" {
+    let p = page()
+    let add = find(p.scene, .Button, "Add") ?? { assert false; return }
+    assert add.text() == "button \"Add\" at 0,24 37x24"
+    assert find(p.scene, .Button, "Save") is .None
+    assert missing(p.scene, .Button, "Save") == "no button named \"Save\"; the frame has \"Add\""
+    assert missing(p.scene, .Dialog, "Save") == "no dialog named \"Save\": the frame has no dialog"
+    assert all(p.scene, .TextField).len() == 1 && all(p.scene, .Switch)[0].name == "Loud"
+    assert describe(p.scene, add.id) == add.text() && describe(p.scene, ui.Id.none()) == "nothing"
+}
+
+test "3. a click on a control sends its message once, and the page keeps what was sent" {
+    let p = page()
+    p.click_on(.Button, "Add")
+    assert p.app.state.n == 1 && p.app.sent == [Msg.Add]
+    assert shows(p.scene, "Count 1")
+    // A press let go away is no click.
+    let add = p.get(.Button, "Add")
+    p.drag(add.rect.x + 2.0, add.rect.y + 2.0, 300.0, 390.0)
+    assert p.app.state.n == 1
+    assert !p.click(ui.key("root").child("nowhere"))
+}
+
+test "4. time passes without waiting: a timer comes due only once its time has" {
+    let p = page()
+    p.click_on(.Button, "Add")
+    p.advance(400)
+    assert !shows(p.scene, "Late")
+    p.advance(200)
+    assert shows(p.scene, "Late") && p.app.sent == [Msg.Add, Msg.Late]
+    assert p.now_ns == 600000000
+    assert p.settle(1000)
+}
+
+test "5. text is typed into the field with the keyboard, and fill replaces what it holds" {
+    let p = page()
+    p.fill("Name", "Ada Ł")
+    assert p.app.state.name == "Ada Ł"
+    assert p.get(.TextField, "Name").value == "Ada Ł"
+    p.fill("Name", "Bo")
+    assert p.app.state.name == "Bo"
+    p.key(.Backspace)
+    assert p.app.state.name == "B"
+}
+
+test "6. Tab and Shift-Tab walk the stops in the order drawn, and wrap" {
+    let p = page()
+    let order = [s.0 for s in stops(p.scene)]
+    assert order.len() == 3
+    for want in order {
+        p.tab()
+        assert p.scene.focused() == want
+    }
+    p.tab()
+    assert p.scene.focused() == order[0]
+    p.back_tab()
+    assert p.scene.focused() == order[2]
+    assert describe(p.scene, p.scene.focused()) == "switch \"Loud\" at 0,98 44x24"
+}
+
+test "7. a key reaches the control with the keyboard: Space flips the switch" {
+    let p = page()
+    p.focus(p.get(.Switch, "Loud").id)
+    p.key(.Space)
+    assert p.app.state.on && p.get(.Switch, "Loud").checked()
+}
+
+test "8. a wheel scrolls the view under the pointer" {
+    let p = page()
+    let list = ui.key("root").child("list")
+    let r = p.scene.rect_of(list) ?? { assert false; return }
+    assert p.scene.scroll_of(list) == 0.0
+    p.wheel(r.x + 5.0, r.y + 5.0, 100.0)
+    assert p.scene.scroll_of(list) == 100.0
+    assert !shows(p.scene, "Row 0")
+}
+
+test "9. state changed by hand shows after redraw, and a message sent by hand is handled" {
+    let p = page()
+    p.app.state.n = 7
+    p.redraw()
+    assert shows(p.scene, "Count 7")
+    p.send(Msg.Add)
+    assert shows(p.scene, "Count 8") && p.app.sent == [Msg.Add]
+}
+
+test "10. hit says what a press at a point reaches" {
+    let p = page()
+    let add = p.get(.Button, "Add")
+    assert hit(p.scene, add.rect.x + 2.0, add.rect.y + 2.0) == add.id
+    assert hit(p.scene, 310.0, 390.0).is_none()
+}
+
+test "11. the frame is at hand for what is not wrapped: runs, quads, alpha" {
+    let p = page()
+    let fb = frame(p.scene)
+    assert fb.runs.len() == texts(p.scene).len() && fb.quads.len() > 0
+    assert alpha(p.scene, ui.key("root").child("add")) == 1.0
+    assert alpha(p.scene, ui.key("root").child("late")) == -1.0
+}
+
+test "12. contrast is WCAG's: 21 for black on white, 1 for a colour on itself" {
+    assert contrast(0x000000, 0xffffff) > 20.9 && contrast(0x000000, 0xffffff) < 21.1
+    assert contrast(0x336699, 0x336699) == 1.0
+    assert luminance(0xffffff) > 0.99
+}
+
+test "13. a test that keeps its own scene draws and feeds it with a closure and a named function" {
+    let s = Counter {}
+    let scene = drawn(s, 320.0, 400.0, WARM, |s, mut v| counter(s, mut v))
+    let shell = ui.Window.headless(ui.tokens.Theme.Dark)
+    let add = find(scene, .Button, "Add") ?? { assert false; return }
+    let (x, y) = (add.rect.x + 2.0, add.rect.y + 2.0)
+    for ev in [ui.Input.Move { x, y }, ui.Input.Down { x, y }, ui.Input.Up { x, y }] { given(mut scene, mut shell, mut s, ev, |s, mut v| counter(s, mut v), counted) }
+    assert s.n == 1 && shows(scene, "Count 1")
+    s.n = 5
+    scene.invalidate()
+    step(mut scene, mut shell, s, WARM, |s, mut v| counter(s, mut v))
+    assert shows(scene, "Count 5")
+}
+
+test "14. a window resized lays out again" {
+    let p = page()
+    p.resize(200.0, 400.0)
+    assert p.get(.TextField, "Name").rect.w == 200.0
+}
+
+test "42. a click goes where a press reaches the control, and what is out of view or covered is said so" {
+    let p = trap(.Fold)
+    let last = p.get(.Button, "Row 19")
+    assert reach(p.scene, last.id) is .None
+    assert unreachable(p.scene, last).starts_with("no press reaches button \"Row 19\" at ") && unreachable(p.scene, last).ends_with("it is out of view, or under something")
+    p.wheel(10.0, 60.0, 1000.0)
+    p.click_on(.Button, "Row 19")
+    assert p.app.sent == [Did.Press]
+    // Under a layer's catcher a control is still there to read, not to press.
+    let p = open(Sample {}, 320.0, 300.0)
+    p.click_on(.Button, "Open")
+    let alpha = p.get(.Button, "Alpha")
+    assert reach(p.scene, alpha.id) is .None && unreachable(p.scene, alpha).ends_with(" takes it there")
+    // Under a panel it is not there at all.
+    let p = trap(.Covers)
+    assert find(p.scene, .Button, "Under") is .None && find(p.scene, .Button, "Pick") is .Some(_)
+}
+
+test "43. a disabled button takes a click and does nothing; a text in a row passes it to the row" {
+    let p = trap(.OffInRow)
+    p.click_on(.Button, "Off")
+    assert !p.app.sent.any(|d| d == Did.Off)
+    let n = p.app.sent.len()
+    p.click_on(.Label, "Words")
+    assert p.app.sent.len() == n + 1
+}
+
+test "44. only what the frame shows is read back: not what is scrolled away, nor text with no ink" {
+    let p = trap(.Fold)
+    assert shows(p.scene, "Row 0") && !shows(p.scene, "Row 19")
+    p.wheel(10.0, 60.0, 1000.0)
+    assert !shows(p.scene, "Row 0") && shows(p.scene, "Row 19")
+    let scene = drawn(0u64, 200.0, 100.0, WARM, |_s, mut v: ui.View<Did>| {
+        v.col("root", ui.Box {}) { mut v =>
+            v.text("a", "Seen", ui.StyleId.none())
+            v.text("b", "Unseen", v.style(ui.Style { opacity: 0.0 }))
+        }
+    })
+    assert texts(scene) == ["Seen"]
+}
+
+/// A page that never rests: each beat asks for the next.
+@derive(Copy) priv struct Pulse { beats: u64 = 0 }
+@derive(Copy) priv enum Beat { Go }
+impl ui.App<Beat> for Pulse {
+    fn draw(s: Pulse, mut v: ui.View<Beat>) { v.button("go", "Beat ${s.beats}", Beat.Go) }
+    fn on(mut s: Pulse, _msg: Beat, mut cmds: ui.Cmds<Beat>) {
+        s.beats += 1
+        cmds.after(std.time.Duration { ns: 100000000 }, Beat.Go)
+    }
+}
+
+test "45. settle waits for the timers due and says when the page never rests" {
+    let p = page()
+    p.click_on(.Button, "Add")
+    assert p.settle(1000) && p.app.state.late
+    assert p.now_ns < 600000000
+    let p = open(Pulse {}, 200.0, 100.0)
+    assert p.settle(1000) && p.now_ns == 0
+    p.send(Beat.Go)
+    assert !p.settle(1000)
+    assert p.app.state.beats >= 10 && p.now_ns >= 1000000000 && p.now_ns < 1020000000
+}
+
+test "46. the first of two controls of one name is the one found, and all has both" {
+    let p = open(Twins {}, 200.0, 100.0)
+    assert all(p.scene, .Button).len() == 2
+    assert p.get(.Button, "Same").id == ui.key("root").child("one") && node(p.scene, ui.key("root").child("two")) is .Some(_)
+}
+
+@derive(Copy) priv struct Twins {}
+impl ui.App<Beat> for Twins {
+    fn draw(_s: Twins, mut v: ui.View<Beat>) {
+        v.col("root", ui.Box {}) { mut v =>
+            v.button("one", "Same", Beat.Go)
+            v.button("two", "Same", Beat.Go)
+        }
+    }
+    fn on(mut _s: Twins, _msg: Beat, mut _cmds: ui.Cmds<Beat>) {}
+}
+
+test "47. what is drawn in a node is its subtree, wherever the boxes lie" {
+    let p = page()
+    let list = ui.key("root").child("list")
+    let inside = subtree(p.scene, list)
+    assert inside[0] == list && inside.any(|i| i == list.child("row0")) && !inside.any(|i| i == ui.key("root").child("add"))
+    assert subtree(p.scene, ui.key("nowhere")).is_empty()
+}
