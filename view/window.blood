@@ -180,7 +180,7 @@ priv fn card_odd(p: Pane) -> f32 {
 }
 
 /// The main pane: its groups (one, as it opens), each its chat inset as a notched card under its
-/// strip (the title strip, or its tabs), the seams between them, and over a group that does not
+/// title strip, the seams between them, and over a group that does not
 /// have the focus what a click there does first: give it the focus.
 priv fn group_views(mut v: ui.View<Msg>, a: App, panes: Vec<Pane>, t: Theme) {
     let (left, mw, mh) = a.main_box(v.vp().w, v.vp().h, .Some(v.now_ns.to_i64()))
@@ -205,11 +205,10 @@ priv fn group_view(mut v: ui.View<Msg>, a: App, p: Pane, left: f32, t: Theme) {
     let card = v.style(ui.Style { bg: .Some(t.body), border: .Some(t.hairline), border_w: HAIRLINE, radius: NOTCH_RADIUS, clip_children: true })
     let s = a.chats[p.ix]
     v.col("g${p.group}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: p.x - left, top: p.y } }) { mut v =>
-        if p.tabs { strip(mut v, a, p, t) }
         // The focused group's names the chat opened at once, while that waits for its log.
         let named = if p.focused { Pane { ix: a.picked(), ..p } } else { p }
-        if !p.tabs || (p.bar > 0.0 && p.chat) { header(mut v, a, named, a.chats[named.ix], t) }
-        v.col("card", ui.Box { style: card, w: p.across(), h: if p.bottom { .Fill } else { .Fixed { pt: if p.cut is .Some((_, h)) { std.f32.max(0.0, h - p.bar) } else { p.h } } }, align: if p.cut is .Some(_) { .Start } else { .Center }, pad: ui.Insets { left: HAIRLINE, top: HAIRLINE, right: HAIRLINE + (if p.cut is .Some(_) { 0.0 } else { card_odd(p) }), bottom: HAIRLINE } }) { mut v =>
+        header(mut v, a, named, a.chats[named.ix], t)
+        v.col("card", ui.Box { style: card, w: p.across(), h: if p.bottom { .Fill } else { .Fixed { pt: if p.cut is .Some((_, h)) { h } else { p.h } } }, align: if p.cut is .Some(_) { .Start } else { .Center }, pad: ui.Insets { left: HAIRLINE, top: HAIRLINE, right: HAIRLINE + (if p.cut is .Some(_) { 0.0 } else { card_odd(p) }), bottom: HAIRLINE } }) { mut v =>
             notch_marks(mut v, t.surface, t.hairline)
             if p.chat { card_body(mut v, a, p, s, t) }
         }
@@ -381,71 +380,136 @@ pub const EMPTY_WORDS: f32 = 34.0 + 8.0 + 26.0
 pub const EMPTY_GAP: f32 = SPACE_12
 pub const EMPTY_MARGIN: f32 = SPACE_12
 
-/// The title strip over the chat card, the chat list open or closed: the chat's title and its
-/// status, after the button that opens the list beside the traffic lights while it is closed.
-priv fn header(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, t: Theme) {
-    // Its words are centred by their capitals (`TextTrim.Cap`), as the marks beside them are by
-    // their boxes, so all of them share the strip's middle line.
-    let title = v.style(ui.Style { font: ui.Font.sized(TEXT_MD, SANS_MEDIUM), color: .Some(t.fg), text_trim: .Cap })
-    let quiet = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), text_trim: .Cap })
-    let st = if s.status() == Status.Draft { Status.Idle } else { s.status() }
-    let marked = st != Status.Idle || a.beat("settle:${s.id}") is .Some(_)
-    // Closed, the button sits right after the lights. Under tabs, the row sits in the group's width
-    // and the tabs' strip holds the button.
-    let closed = pane.corner() && !pane.tabs
-    // A renamable title's words sit in its box: led by nothing, the box starts that much sooner.
-    let lead = HEADER_LEAD - (if s.unstarted() || !s.bot.is_empty() || !s.parent.is_empty() { 0.0 } else { TITLE_INSET })
-    if !pane.tabs { lead = pane.lead(lead) }
-    // The strip less its lead, the button and its gap, its end's padding and the status.
-    let room = pane.w - lead - (if !closed { 0.0 } else { 28.0 + 8.0 }) - 16.0 - (if marked { 12.0 + 8.0 } else { 0.0 })
-    // A bot shows its avatar first (a click draws a new one) and its state after its name; a
-    // chat a bot started, the bot it goes back to.
+/// What a title strip holds, measured: where it starts, a bot's state after its name (its
+/// agents at work are their button's to say; none where the title would get too little), the bot a chat goes back to, its schedules' and its agents'
+/// words, how much of the strip the state and the schedules button take, and the title's room.
+struct Head { lead: f32, words: str, words_w: f32, parent: Option<u64>, timers: str, timers_w: f32, kids: str, marked: bool, room: f32 }
+
+/// The least a strip leaves a title longer than that: when a bot's next schedule runs goes first, then its state
+/// in words (its mark stays), then what its agents do, their count left.
+const TITLE_LEAST: f32 = 88.0
+
+priv fn strip_head(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat) -> Head {
+    let small = ui.Font.sized(TEXT_SM, SANS)
     let bot = !s.bot.is_empty()
     let parent: Option<u64> = .None
     if !s.parent.is_empty() { for i in 0..a.chats.len() { if a.chats[i].id == s.parent && !a.chats[i].bot.is_empty() { parent = .Some(i) } } }
-    let words = if bot && !s.unstarted() { if s.hold is .Some(_) { a.held_words(s).0 } else { let (st, n) = a.bot_state(pane.ix); bot_words(st, n) } } else { "" }
-    let back = if parent is .Some(p) { a.chats[p].bot.clone() } else { "" }
+    let marked = shown_status(s) != Status.Idle || a.beat("settle:${s.id}") is .Some(_)
+    // Under the lights the button that opens the list comes first. A renamable title's words sit in
+    // its box: led by nothing, the box starts that much sooner.
+    let lead = p.lead(HEADER_LEAD - (if s.unstarted() || bot || parent is .Some(_) { 0.0 } else { TITLE_INSET })) + (if p.corner() { H_CONTROL + 8.0 } else { 0.0 })
+    let words = if !bot || s.unstarted() { "" } else if s.hold is .Some(_) { a.held_words(s).0 } else { let (st, n) = a.bot_state(p.ix); bot_words(st, if st == .Working { 0 } else { n }) }
+    let words_w = if words.is_empty() { 0.0 } else { v.measure_text(words, small) + 8.0 }
     let timers = if bot { timers_label(a, s) } else { "" }
-    let working = kids_label(a, s)
-    let room = room - (if timers.is_empty() { 0.0 } else { button_width(mut v, "clock", timers, .Sm) + 8.0 }) - (if working.is_empty() { 0.0 } else { button_width(mut v, KIDS_GLYPH, working, .Sm) + 8.0 }) - (if bot { 16.0 + 8.0 } else { 0.0 }) - (if words.is_empty() { 0.0 } else { v.measure_text(words, ui.Font.sized(TEXT_SM, SANS)) + 8.0 }) - (if back.is_empty() { 0.0 } else { v.measure_text(back, ui.Font.sized(TEXT_SM, SANS)) + 16.0 + 8.0 + 8.0 })
-    // Under tabs it is the group's `bar`, the strip of tabs holding `header`.
-    v.row(if pane.tabs { "bar" } else { "header" }, ui.Box { style: v.style(ui.Style { clip_children: pane.cut is .Some(_) }), w: pane.across(), h: .Fixed { pt: if pane.tabs { pane.bar } else { pane.head } }, gap: 8.0, align: .Center, pad: ui.Insets { left: lead, right: 16.0 } }) { mut v =>
-        if closed { button(mut v, "toggle", "sidebar.left", "Show sidebar", .Ghost, .Icon, .Some(Msg.ToggleSidebar), t) }
-        if parent is .Some(p) {
-            v.row("bot", ui.Box { style: v.style(ui.Style { pad: ui.Insets { left: 4.0, right: 6.0 }, ..chip_surface(t, true, false) }), w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center }) { mut v =>
-                v.on_click(Msg.Select { ix: p })
-                v.describe(0u8, "Back to ${back}")
-                mark_glyph(mut v, "back", "chevron.left", 10.0, 9.0, 1u8, t.muted, t.muted)
-                avatar(mut v, "face", a.chats[p].seed, 16.0, t)
-                v.text("name", back, quiet)
-            }
-        }
-        // A new bot's face is drawn again with a click; a started one's is who it is.
-        if bot && s.blank() {
-            v.stack("face", ui.Box { style: v.style(button_surface(t, .Ghost, .Icon, true)), w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
-                v.on_click(Msg.Shuffle { ix: pane.ix })
-                v.describe(0u8, "Draw a new avatar")
-                avatar(mut v, "avatar", s.seed, 16.0, t)
-            }
-        } else if bot { avatar(mut v, "face", s.seed, 16.0, t) }
-        // A started chat's title renames where it is, on a click (`title_edit`); a new one has none yet.
-        if s.unstarted() { v.text("title", prim.ellipsize(mut v, s.label(), ui.Font.sized(TEXT_MD, SANS_MEDIUM), room), title) }
-        else {
-            let at = TitleAt.Strip { group: pane.group }
-            let editing = a.renaming == .Some(pane.ix) && a.rename_at == at
-            title_edit(mut v, "title", if bot { "Agent name" } else { "Chat title" }, s.label(), a.rename_text, ui.Font.sized(TEXT_MD, SANS_MEDIUM), room, editing, Msg.Rename { ix: pane.ix, at }, Msg.RenameDone { keep: true }, Msg.RenameDone { keep: false }, t, { move text => Msg.RenameText { text } })
-        }
-        // The title and its mark are the chat's handle; the rest of the strip moves the window.
-        if a.renaming != .Some(pane.ix) || a.rename_at != (TitleAt.Strip { group: pane.group }) { grip(mut v, a, s.id, a.tab_of(s.id, pane.ix).title, a.leaves(pane.ix), if s.unstarted() { .None } else { .Some(Msg.Rename { ix: pane.ix, at: TitleAt.Strip { group: pane.group } }) }) }
-        if !words.is_empty() { v.text("state", words, quiet) }
-        timers_button(mut v, a, s, t)
-        kids_button(mut v, a, s, t)
-        if marked {
-            v.row("status", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v => status_mark(mut v, a, s, st, t) }
-            grip(mut v, a, s.id, a.tab_of(s.id, pane.ix).title, a.leaves(pane.ix), .None)
+    let kids = kids_label(a, p.ix)
+    let timers_w = if timers.is_empty() { 0.0 } else { button_width(mut v, "clock", timers, .Sm) + 8.0 }
+    let kids_w = if kids.is_empty() { 0.0 } else { button_width(mut v, KIDS_GLYPH, kids, .Sm) + 8.0 }
+    let back_w = if parent is .Some(b) { v.measure_text(a.chats[b].bot, small) + 16.0 + 8.0 + 8.0 } else { 0.0 }
+    let room = p.w - lead - (if p.split { SPACE_4 + CLOSE_W + 8.0 } else { 16.0 }) - (if marked { 12.0 + 8.0 } else { 0.0 }) - (if bot { 16.0 + 8.0 } else { 0.0 }) - words_w - timers_w - kids_w - back_w
+    let least = std.f32.min(TITLE_LEAST, std.f32.ceil(v.measure_text(s.label(), ui.Font.sized(TEXT_MD, SANS_MEDIUM))) + TITLE_INSET * 2.0)
+    if room < least && !timers.is_empty() {
+        timers = "${s.schedules.len()}"
+        let w = button_width(mut v, "clock", timers, .Sm) + 8.0
+        room += timers_w - w
+        timers_w = w
+    }
+    if room < least && !words.is_empty() {
+        room += words_w
+        words = ""
+        words_w = 0.0
+    }
+    if room < least && !kids.is_empty() {
+        kids = kids[0..kids.find(" ") ?? kids.len()].clone()
+        room += kids_w - button_width(mut v, KIDS_GLYPH, kids, .Sm) - 8.0
+    }
+    Head { lead, words, words_w, parent, timers, timers_w, kids, marked, room }
+}
+
+/// The status a title strip marks: a draft is none.
+priv fn shown_status(s: Chat) -> Status { if s.status() == Status.Draft { Status.Idle } else { s.status() } }
+
+/// The button that closes a group, at its strip's end.
+const CLOSE_W: f32 = H_ICON_SM
+
+/// A group's title strip, over its card: after the button that opens the chat list (in the window's
+/// corner while that is closed), its chat's face, title, state and status, and with more than one
+/// group the button that closes it. The title of a group without the focus is quiet, and a press on
+/// it gives the group the focus; the focused one's renames.
+priv fn header(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, t: Theme) {
+    let g = pane.group
+    // Its words are centred by their capitals (`TextTrim.Cap`), as the marks beside them are by
+    // their boxes, so all of them share the strip's middle line.
+    let title = v.style(ui.Style { font: ui.Font.sized(TEXT_MD, SANS_MEDIUM), color: .Some(if pane.focused { t.fg } else { t.muted }), text_trim: .Cap })
+    let quiet = v.style(ui.Style { font: ui.Font.sized(TEXT_SM, SANS), color: .Some(t.muted), text_trim: .Cap })
+    // A kept layout's chat of another machine, not come yet, has no title to say.
+    let coming = !pane.chat || (pane.focused && !a.awaited.is_empty())
+    let h = strip_head(mut v, a, pane, s)
+    let focuses: Option<Msg> = if pane.focused { .None } else { .Some(Msg.FocusGroup { group: g }) }
+    v.row("header", ui.Box { style: v.style(ui.Style { clip_children: pane.cut is .Some(_) }), w: pane.across(), h: .Fixed { pt: H_BAR }, gap: 8.0, align: .Center, pad: ui.Insets { left: if pane.corner() { pane.lead(0.0) } else if coming { pane.lead(HEADER_LEAD) } else { h.lead }, right: if pane.split { SPACE_4 } else { 16.0 } } }) { mut v =>
+        if pane.corner() { button(mut v, "toggle", "sidebar.left", "Show sidebar", .Ghost, .Icon, .Some(Msg.ToggleSidebar), t) }
+        if coming { v.text("title", "Connecting…", quiet) } else { head_words(mut v, a, pane, s, h, title, quiet, focuses, t) }
+        if pane.split {
+            v.spacer("gap", .Fill, .Fixed { pt: 0.0 })
+            button(mut v, "close", "xmark", "Close ${if coming { "group" } else { s.label() }}", .Ghost, .IconSm, .Some(Msg.CloseGroup { group: g }), t)
         }
     }
-    if !pane.tabs { prim.dock_strip(mut v, pane.group) }
+    prim.dock_strip(mut v, g)
+}
+
+/// What `header` says of its chat: the bot it goes back to, its face, its title, its state, a bot's
+/// buttons and its status.
+priv fn head_words(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, h: Head, title: ui.StyleId, quiet: ui.StyleId, focuses: Option<Msg>, t: Theme) {
+    let bot = !s.bot.is_empty()
+    if h.parent is .Some(p) {
+        let back = a.chats[p].bot.clone()
+        v.row("bot", ui.Box { style: v.style(ui.Style { pad: ui.Insets { left: 4.0, right: 6.0 }, ..chip_surface(t, true, false) }), w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center }) { mut v =>
+            v.on_click(pane.head_msg(HeadPress.Open { ix: p }))
+            v.describe(0u8, "Back to ${back}")
+            mark_glyph(mut v, "back", "chevron.left", 10.0, 9.0, 1u8, t.muted, t.muted)
+            avatar(mut v, "face", a.chats[p].seed, 16.0, t)
+            v.text("name", back, quiet)
+        }
+    }
+    // A new bot's face is drawn again with a click; a started one's is who it is.
+    if bot && s.blank() {
+        v.stack("face", ui.Box { style: v.style(button_surface(t, .Ghost, .Icon, true)), w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
+            v.on_click(Msg.Shuffle { ix: pane.ix })
+            v.describe(0u8, "Draw a new avatar")
+            avatar(mut v, "avatar", s.seed, 16.0, t)
+        }
+    } else if bot { avatar(mut v, "face", s.seed, 16.0, t) }
+    // A started chat's title renames where it is, on a click (`title_edit`); a new one has none yet.
+    let at = TitleAt.Strip { group: pane.group }
+    let editing = a.renaming == .Some(pane.ix) && a.rename_at == at
+    let rename = focuses.clone() ?? Msg.Rename { ix: pane.ix, at }
+    if s.unstarted() { v.text("title", prim.ellipsize(mut v, s.label(), ui.Font.sized(TEXT_MD, SANS_MEDIUM), h.room), title) }
+    else { title_edit(mut v, "title", if bot { "Agent name" } else { "Chat title" }, s.label(), if pane.focused { "Rename ${s.label()}" } else { "Go to ${s.label()}" }, a.rename_text, ui.Font.sized(TEXT_MD, SANS_MEDIUM), h.room, editing, rename.clone(), Msg.RenameDone { keep: true }, Msg.RenameDone { keep: false }, if pane.focused { t } else { Theme { fg: t.muted, ..t } }, { move text => Msg.RenameText { text } }) }
+    // The title and its mark are the chat's handle; the rest of the strip moves the window.
+    if !editing { grip(mut v, a, s.id, s.label(), a.leaves(pane.ix), if s.unstarted() { focuses.clone() } else { .Some(rename) }) }
+    if !h.words.is_empty() { v.text("state", h.words, quiet) }
+    timers_button(mut v, a, pane, h.timers, t)
+    kids_button(mut v, a, pane, h.kids, t)
+    if h.marked {
+        v.row("status", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v => status_mark(mut v, a, s, shown_status(s), t) }
+        grip(mut v, a, s.id, s.label(), a.leaves(pane.ix), focuses)
+    }
+}
+
+/// What a press on `what` in this group's strip sends: its message, for a group without the focus
+/// once that has it.
+fn Pane.head_msg(p: Pane, what: HeadPress) -> Msg { if p.focused { what.msg() } else { Msg.HeadPress { group: p.group, what } } }
+
+/// A control of a title strip that acts on the chat in view: a bot's agents and schedules, and the
+/// way back to the bot that started a chat.
+@derive(Copy, Eq, Show)
+pub enum HeadPress { Kids, Schedules, Open { ix: u64 } }
+
+pub fn HeadPress.msg(h: HeadPress) -> Msg {
+    match h {
+        HeadPress.Kids => Msg.ToggleKids,
+        HeadPress.Schedules => Msg.ToggleSchedules,
+        HeadPress.Open { ix } => Msg.Select { ix },
+    }
 }
 
 /// Where the chat's title starts in the strip with the chat list open, from the card's left edge.
@@ -545,22 +609,17 @@ pub fn handle_id() -> ui.Id { ui.key("root").child("resize").child("handle") }
 priv fn rename_id(a: App, ix: u64) -> ui.Id { chat_row_id(a, ix).child("line").child("title").child("field") }
 
 /// The field the title being renamed is edited in, where it is (`App.rename_at`): its row's (a
-/// chat's in the list, a bot's or what it started under the bots), its title strip's, its tab's.
+/// chat's in the list, a bot's or what it started under the bots), or its title strip's.
 pub fn rename_field_id(a: App) -> ui.Id {
     let .Some(ix) = a.renaming else { return ui.Id.none() }
     if ix >= a.chats.len() { return ui.Id.none() }
     match a.rename_at {
         TitleAt.Row => chat_row_id(a, ix).child("line").child("title").child("field"),
-        TitleAt.Strip { group } => group_id(group).child(if a.tabbed() { "bar" } else { "header" }).child("title").child("words").child("field"),
-        TitleAt.Tab { group } => {
-            let tabs = if a.tiles.at(group) is .Some(k) { a.tiles.groups[k].tabs.clone() } else { [] }
-            let id = a.chats[ix].id
-            if tabs.find_index(|x| x == id) is .Some(i) { a.tab_id(group, i).child("line").child("title").child("field") } else { ui.Id.none() }
-        },
+        TitleAt.Strip { group } => group_id(group).child("header").child("title").child("words").child("field"),
     }
 }
 
-/// The sidebar's row of the chat in view, where ⌃Tab enters the sidebar: the Chats section's for
+/// The sidebar's row of the chat in view, where F6 enters the sidebar: the Chats section's for
 /// a new chat (or one the list does not show), a bot's (or one it started) under the bots, else
 /// the chat list's.
 pub fn side_row_id(a: App) -> ui.Id {
@@ -598,10 +657,10 @@ pub fn tree_id(a: App) -> ui.Id { list_id(a, "places").child("name").child("box"
 priv fn place_id(a: App) -> ui.Id { projects_id(a).child("find").child("box").child("field") }
 /// The panel the machine list opens in: the project list's at the Where chip, or the Machines panel over the gear.
 pub fn projects_id(a: App) -> ui.Id { list_id(a, if a.machines_open() { "machines" } else { "projects" }) }
-/// The focused group's title strip: under its tabs, the row a bot's chat keeps of it.
 /// A list a bot's title strip opens, laid over its transcript (`card_body`).
 pub fn heads_id(a: App, key: str) -> ui.Id { card_id(a).child("heads").child(key).child("place").child("panel") }
-pub fn head_id(a: App) -> ui.Id { root_id().child("panes").child("main").child("g${a.tiles.focus}").child(if a.tabbed() { "bar" } else { "header" }) }
+/// The focused group's title strip.
+pub fn head_id(a: App) -> ui.Id { group_id(a.tiles.focus).child("header") }
 /// The panel of a list over the composer (`models`, `places`, `mentions`, `weights`).
 pub fn list_id(a: App, key: str) -> ui.Id {
     if key == "machines" || (a.at_gear && key == "agents") { return sidebar_id().child("body").child(key).child("place").child("panel") }

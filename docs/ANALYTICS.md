@@ -4,7 +4,7 @@ By the owner's decision, Final always sends its developer's PostHog project what
 
 ## The line
 
-**Sent**: the event's name from this catalogue; the agent kind and the model as the model list names it (one the app does not know is `other`); the reasoning level; token counts, cost where the agent gives one, context size, durations and the number of commands a turn ran; counts (chats, bots, tabs, groups, machines, folders); a machine's provider kind and whether a place is this Mac; the state of the interface as booleans and fixed values; the app's version and build, macOS's version, the CPU, the language's code and the window's size as a bucket; outcomes, a failure as a kind from a fixed list.
+**Sent**: the event's name from this catalogue; the agent kind and the model as the model list names it (one the app does not know is `other`); the reasoning level; token counts, cost where the agent gives one, context size, durations and the number of commands a turn ran; counts (chats, bots, groups, machines, folders); a machine's provider kind and whether a place is this Mac; the state of the interface as booleans and fixed values; the app's version and build, macOS's version, the CPU, the language's code and the window's size as a bucket; outcomes, a failure as a kind from a fixed list.
 
 **Never sent**, under any name: messages, prompts, replies, thinking, commands or their output, file contents, diffs, file, folder, repository, branch or worktree names and paths, chat titles, bot names, notes or instructions, machine and host names, user names, addresses, ssh details, command lines, the person's own / commands, search queries, an agent's or a tool's own error text, anything typed into a field. Every property is a number, a boolean, a value of a fixed list, or a `token` (a model id, a level, a version, a language: checked against what the app knows, else `other`, and never longer than 64 characters); `Props` in `usage.blood` cannot hold a free string, and a test proves it.
 
@@ -60,7 +60,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `file_kind` | `image`, `pdf`, `video`, `audio`, `web`, `table`, `text`, `model`, `doc`, `folder`, `other` |
 | `shown_as` | `picture`, `still`, `card`, `chip`, `row`, `table`, `text`, `missing` |
 | `fence` | `html`, `svg`, `csv`, `math` |
-| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `row`, `tidy`, `tidy_row`, `settings`, `key`, `sidebar`, `tab`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
+| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `row`, `tidy`, `tidy_row`, `settings`, `key`, `sidebar`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
 | `press` | `copy`, `quote`, `cut`, `paste`, `select_all`, `other` |
 | `path_act` | `open`, `reveal`, `open_with`, `copy_path` |
 | `key_fault` | `invalid`, `credit`, `rate`, `disabled` |
@@ -71,7 +71,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 
 | event | when | properties |
 |---|---|---|
-| `app_launch` | The window opens (once its server has answered). | first: bool, theme: enum, reduce_motion: bool, sidebar_open: bool, chats: u64, bots: u64, tabs: u64, groups: u64, machines: u64, list_group: enum, list_sort: enum, place: enum; and `$set` of the common properties on the person |
+| `app_launch` | The window opens (once its server has answered). | first: bool, theme: enum, reduce_motion: bool, sidebar_open: bool, chats: u64, bots: u64, groups: u64, machines: u64, list_group: enum, list_sort: enum, place: enum; and `$set` of the common properties on the person |
 | `app_update` | The window opens on a build other than the last launch's. | from_build: u64, from_version: token |
 | `app_activate` | Final comes to the front (after its first two seconds). | — |
 | `app_quit` | The window closes. | session_ms: u64 |
@@ -204,23 +204,17 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `bot_agent_back` | Cancel on that question. | — |
 | `bot_agent_change` | The bot moves to another agent, starting fresh on its model. | the chat props (after the move) |
 
-### Tabs
+### Groups
 
 | event | when | properties |
 |---|---|---|
-| `tab_new` | A new tab (⌘T). | — |
-| `tab_open` | A chat opens in a new tab. | — |
-| `tab_pick` | A tab is picked. | — |
-| `tab_close` | A tab is closed. | tabs: u64 |
-| `tab_close_others` | Close Others, or Close to the Right. | side: enum |
-| `tab_step` | The next or previous tab. | back: bool |
-| `tab_move` | A tab is moved in its strip. | — |
-| `tab_drop` | A dragged tab is dropped on a group's zone. | side: enum |
-| `tab_move_group` | A tab is moved to the next or previous group. | back: bool |
-| `tab_drag` | A chat dragged by its row, its tab or its title is let go; its side where it landed, `window` out of the window, none where it landed nowhere. | side: enum |
+| `chat_beside` | A chat opens to the side of the focused group (Open to the Side, a middle click). | — |
+| `chat_drag` | A chat dragged by its row or its title is let go; its side where it landed, `window` out of the window, none where it landed nowhere. | side: enum |
 | `drag_cancel` | A drag is cancelled (Escape). | — |
-| `group_split` | A group is split. | side: enum, groups: u64, by: enum |
+| `group_split` | A group is split. | side: enum, groups: u64 |
+| `group_close` | A group is closed, or the only one's chat (`groups` 1). | groups: u64 |
 | `group_focus` | A group is focused. | — |
+| `group_swap` | The focused group changes places with the next or the previous one. | back: bool |
 | `groups_even` | Group sizes are evened. | by: enum |
 | `group_resize` | A seam between groups is moved. | by: enum |
 
@@ -230,7 +224,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 |---|---|---|
 | `sidebar_toggle` | The sidebar is shown or hidden. | open: bool |
 | `sidebar_resize` | The sidebar's width is dragged. | — |
-| `focus_walk` | The keyboard moves between areas (F6, ⌃Tab). | step: enum |
+| `focus_walk` | The keyboard moves between areas (F6). | step: enum |
 | `composer_focus` | Go to Composer (⌘L). | — |
 | `page_scroll` | The transcript is paged. | step: enum |
 | `list_close` | An open list is closed. | — |

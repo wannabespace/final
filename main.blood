@@ -282,12 +282,15 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         if keep_caret(mut lw.session.scene, mut a, typing) { changed = true }
         let over = a.grab_w is .Some(_) || (a.sidebar_open && lw.session.scene.hovered() == handle_id())
         // The title strip's own controls take their clicks; the rest of it drags the window.
-        let head = group_id(a.tiles.focus).child("header")
         let holes: Vec<(f32, f32)> = []
         // While a title is renamed the whole strip is the window's, so a press there ends the edit
         // as one anywhere else does, rather than dragging the window under it.
         if a.renaming is .Some(_) { holes.push((0.0, 1.0e6)) }
-        else if !a.tabbed() { for k in ["bot", "face", "title", "status", "timers", "kids"] { if lw.session.scene.rect_of(head.child(k)) is .Some(b) { holes.push((b.x, b.x + b.w)) } } }
+        else {
+            for g in a.tiles.groups {
+                for k in ["bot", "face", "title", "status", "timers", "kids", "close"] { if lw.session.scene.rect_of(group_id(g.id).child("header").child(k)) is .Some(b) && b.y < HEADER_H { holes.push((b.x, b.x + b.w)) } }
+            }
+        }
         if holes != a.holes {
             for k in 0..HOLES { if k < holes.len() { Menu.hole(k.to_i32(), holes[k].0, holes[k].1) } else { Menu.hole(k.to_i32(), 0.0, 0.0) } }
             a.holes = holes
@@ -331,6 +334,16 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
                 if a.transcript.follow && !a.transcript.pinned { prim.pin_end(mut lw.session.scene, transcript_id(d.0, a.chats[a.current].id), mut a.transcript) }
                 if !mine { a.swap_view(d.0) }
             }
+        }
+        // A group made outside the runner's events (by a menu, by `final tab`) is not drawn yet: its
+        // first frame shows its chat on its end, or where it was left, as every one after it.
+        if a.landing > 0 && a.chats[a.current].whole && !a.transcript.pinned && !drawn.any(|d| d.0 == a.tiles.focus) {
+            let to = transcript_id(a.tiles.focus, a.chats[a.current].id)
+            if a.transcript.follow { prim.pin_end(mut lw.session.scene, to, mut a.transcript) } else if a.transcript.to is .Some(y) {
+                prim.pin_at(mut lw.session.scene, to, mut a.transcript, y)
+                a.landing = 0
+            }
+            changed = true
         }
         // Which chat each group showed in the frame laid out last (a draw that a newer one replaced
         // before it was laid out does not count), for what springs from where it was.
@@ -397,23 +410,17 @@ priv fn keep_lit(mut scene: ui.Scene<Msg>, id: ui.Id, ix: u64, own: ui.Id) -> bo
     scene.eph.scroll_of(id) != y
 }
 
-/// A middle click at `x`, `y` (window points): on a tab it closes it, on a chat's row in the list
-/// (an archived one's too) it opens that chat in a new tab (or shows it where it is open).
+/// A middle click at `x`, `y` (window points): on a group's title strip it closes the group, on a
+/// chat's row in the list (an archived one's too) it opens that chat to the side (or shows it where it is open).
 priv fn middle_click(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost } {
     let .Some(ix) = r.find_slot(Win.Main) else { return }
     let msg: Option<Msg> = .None
     if move r.take_slot(ix) is .Some(lw) {
-        if a.tabbed() {
-            for g in a.tiles.groups {
-                for i in 0..g.tabs.len() {
-                    if lw.session.scene.rect_of(a.tab_id(g.id, i)) is .Some(t) && t.contains(x, y) { msg = .Some(Msg.CloseTab { group: g.id, tab: i }) }
-                }
-            }
-        }
+        for g in a.tiles.groups { if a.tiles.groups.len() > 1 && lw.session.scene.rect_of(group_id(g.id).child("header")) is .Some(t) && t.contains(x, y) { msg = .Some(Msg.CloseGroup { group: g.id }) } }
         if msg is .None && a.sidebar_open && lw.session.scene.rect_of(threads_id()) is .Some(list) && list.contains(x, y) {
             for i in 0..a.chats.len() {
                 if !a.listed(i) && !(a.archive_open() && a.stored(i)) { continue }
-                if lw.session.scene.rect_of(threads_id().child(a.chats[i].id)) is .Some(row) && row.contains(x, y) { msg = .Some(Msg.OpenTab { ix: i }) }
+                if lw.session.scene.rect_of(threads_id().child(a.chats[i].id)) is .Some(row) && row.contains(x, y) { msg = .Some(Msg.OpenSide { ix: i }) }
             }
         }
         r.restore_slot(ix, move lw)
@@ -739,9 +746,9 @@ priv const LENT_SCRIPT: str = "for p; do case \"$$(ps -o stat= -p \"$$p\")\" in 
 /// Prints each window opened for one chat (`torn_args`) that still runs: its process and the chat.
 priv const TORN_SCRIPT: str = "ps -axo pid=,args= | sed -n 's/^ *\\([0-9]*\\) .* --torn \\([0-9][0-9-]*\\) .*/\\1 \\2/p'"
 
-/// The folder's tabs and groups as they were left, or for a window opened for one chat, that chat's
-/// tab, ready to type in.
-priv fn open_tabs(mut a: App, torn: Option<TornIn>) needs { std.sys.Env, std.sys.Fs } {
+/// The folder's groups as they were left, or for a window opened for one chat, that chat, ready to
+/// type in.
+priv fn open_layout(mut a: App, torn: Option<TornIn>) needs { std.sys.Env, std.sys.Fs } {
     if torn is .Some(t) && t.place == a.cwd {
         let one = prim.Tiles {}
         one.show(t.chat, true)
@@ -885,7 +892,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let today = day_of(zoned, a.zone)
     let minute = zoned / 60000000000
     // Opened for a chat dragged out of another window (`App.tear_out`), it is that chat's alone: its
-    // one tab, its draft and no other, and no layout of its own to keep.
+    // draft and no other, and no layout of its own to keep.
     let torn = read_torn(std.os.args())
     let torn_put = false
     a.drafts = parse_drafts(text_or_none(drafts_path()))
@@ -932,9 +939,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         let _ = exchange(mut l, mut far, mut a)
         if !l.answered { std.time.sleep(std.time.millis(2)) }
     }
-    // The folder's tabs and groups as they were left, in the first frame.
+    // The folder's groups as they were left, in the first frame.
     if l.answered {
-        open_tabs(mut a, torn)
+        open_layout(mut a, torn)
     }
     let saved_layout = a.layout_text()
     a.launched(first)
@@ -1084,10 +1091,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         // The paths of the chats about to be drawn, as their logs came in: links in their first frame.
         a.know_paths([g.1.clone() for g in a.frame_groups()])
         if closing { Menu.close() }
-        // The tabs follow the chats (one gone, the open one moved); another folder opens as it was left.
-        a.tidy_tabs()
+        // The groups follow the chats (one gone, the open one moved); another folder opens as it was left.
+        a.tidy_groups()
         if l.answered && a.laid_for != a.cwd {
-            open_tabs(mut a, torn)
+            open_layout(mut a, torn)
             saved_layout = a.layout_text()
             r.invalidate(Win.Main)
         }
@@ -1488,10 +1495,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         // The micro-interactions a change calls for, and a frame whenever one's step moves.
         if a.notice(now) { r.invalidate(Win.Main) }
         // The strip drags the window but for the sidebar's toggle, and has the lights on its middle.
-        // Over the groups' tabs it is theirs: only the sidebar's part drags.
         let side = a.sidebar_at(a.window_w)
-        let edge = if a.tabbed() { if a.sidebar_open { side } else { LIGHTS_W + 32.0 } } else { 100000.0 }
-        if a.sidebar_open { Menu.chrome(HEADER_H, side - 42.0, side - 6.0, edge) } else { Menu.chrome(HEADER_H, LIGHTS_W - 4.0, LIGHTS_W + 32.0, edge) }
+        if a.sidebar_open { Menu.chrome(HEADER_H, side - 42.0, side - 6.0) } else { Menu.chrome(HEADER_H, LIGHTS_W - 4.0, LIGHTS_W + 32.0) }
         let _ = kept.save("model", "${a.last_pick}\n")
         let _ = kept.save("models", "${std.text.join(a.recent, "\n")}\n")
         let _ = kept.save("list", "${a.arrangement()}\n")
@@ -1613,7 +1618,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     a.give_back()
     a.keep_drafts()
     if drafts_text(a.drafts) != saved_drafts { write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path()), saved_drafts)) }
-    // The tabs, which name the drafts by their order.
+    // The groups, which name the drafts by their order.
     let left = a.layout_text()
     if torn is .None && a.laid_for == a.cwd && left != saved_layout { write_quiet(layouts_path(), layouts_text(kept_layouts(parse_layouts(text_or_none(layouts_path())), a.cwd, left))) }
     // What is left to send goes with a sender of its own.
