@@ -12,18 +12,23 @@ pub fn draw(_w: u64, a: App, mut v: ui.View<Msg>) {
     // `prim.root` comes first in the window's stack; toasts, tooltips and the focus ring come last.
     let vp = ui.Rect.new(0.0, 0.0, v.width(), v.height())
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.body) }) }) { mut v =>
-        prim.root(mut v, a.root, layers(a))
-        v.col("page", ui.Box { w: .Fill, h: .Fill, gap: SPACE_4, pad: ui.Insets.all(SPACE_8) }) { mut v =>
-            v.row("bar", ui.Box { w: .Fill, gap: SPACE_2, align: .Center }) { mut v =>
+        prim.root(mut v, a.root, layers(a), { turn => Msg.Focused { turn } })
+        v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("bar", ui.Box { w: .Fill, gap: SPACE_2, align: .Center, pad: ui.Insets { left: SPACE_8, top: SPACE_8, right: SPACE_8 } }) { mut v =>
                 button(mut v, "tasks", "", "Tasks", .Ghost, .Sm, .Some(Msg.Go { to: HOME }), t)
                 button(mut v, "gallery", "", "Components", .Ghost, .Sm, .Some(Msg.Go { to: Screen.Gallery }), t)
                 v.spacer("gap", .Fill, .Hug)
                 button(mut v, "theme", "", if a.dark { "Light" } else { "Dark" }, .Outline, .Sm, .Some(Msg.Flip), t)
             }
-            match a.nav.now() {
-                Screen.List { show } => list_screen(mut v, a, show, t),
-                Screen.One { id } => one_screen(mut v, a, id, t),
-                Screen.Gallery => gallery_screen(mut v, t),
+            // A page a screen: going to another puts the keyboard on its title. The list filtered is
+            // the same screen, so a filter pressed keeps the keyboard.
+            let now = a.nav.now()
+            page(mut v, if now is Screen.List { .. } { "/" } else { route.Route.path(now) }, a.root.scrolls, t) { mut v =>
+                match now {
+                    Screen.List { show } => list_screen(mut v, a, show, t),
+                    Screen.One { id } => one_screen(mut v, a, id, t),
+                    Screen.Gallery => gallery_screen(mut v, t),
+                }
             }
         }
         toasts(mut v, "toasts", a.root.toasts, t, { id => Msg.Dismiss { id } })
@@ -36,19 +41,19 @@ priv fn words<M>(mut v: ui.View<M>, key: str, text: str, size: f32, ink: ui.Colo
     v.text(key, text, v.style(ui.Style { font: ui.Font.sized(size, SANS), color: .Some(ink) }))
 }
 
-/// The list: a field to add a task, the filter, and the tasks it shows.
+/// The list: its title, a field to add a task, the filter, and the tasks it shows.
 priv fn list_screen(mut v: ui.View<Msg>, a: App, show: Filter, t: Theme) {
-    let w = std.f32.min(v.width() - SPACE_8 * 2.0, 480.0)
+    title(mut v, "title", "Tasks", t)
     // Until the tasks are read: nothing for a moment, then bars, or why they could not be.
     let phase = a.loaded.phase(a.now)
     if phase != flow.Phase.Shown {
-        suspense(mut v, "wait", phase, w, 96.0, t.still, t) { mut v => words(mut v, "why", "The tasks could not be read: ${a.loaded.why()}", TEXT_SM, t.muted) }
+        suspense(mut v, "wait", phase, std.f32.min(v.width() - SPACE_8 * 2.0, PAGE_W), 96.0, t.still, t) { mut v => words(mut v, "why", "The tasks could not be read: ${a.loaded.why()}", TEXT_SM, t.muted) }
         return
     }
     let draft = a.src.draft.peek()
-    v.row("add", ui.Box { gap: SPACE_2, align: .End }) { mut v =>
-        v.col("field", ui.Box { w: .Fixed { pt: w - 80.0 } }) { mut v =>
-            text_field(mut v, "title", "", "What needs doing?", draft, .Outline, false, false, .None, t, { move s => Msg.Draft { text: s } }) { mut v =>
+    v.row("add", ui.Box { w: .Fill, gap: SPACE_2, align: .Center }) { mut v =>
+        v.col("field", ui.Box { w: .Fill }) { mut v =>
+            text_field(mut v, "title", "New task", "", "What needs doing?", draft, .Outline, false, .None, t, { move s => Msg.Draft { text: s } }) { mut v =>
                 v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.Add)
             }
         }
@@ -56,7 +61,7 @@ priv fn list_screen(mut v: ui.View<Msg>, a: App, show: Filter, t: Theme) {
     }
     v.row("filter", ui.Box { gap: SPACE_1, align: .Center }) { mut v =>
         for (name, f) in [("All", Filter.All), ("Open", Filter.Open), ("Done", Filter.Done)] {
-            button(mut v, name, "", name, if f == show { .Outline } else { .Ghost }, .Sm, .Some(Msg.Go { to: Screen.List { show: f } }), t)
+            button_in(mut v, name, "", name, .Ghost, .Sm, State { chosen: .Some(f == show) }, .Some(Msg.Go { to: Screen.List { show: f } }), t)
         }
         badge(mut v, "left", "${a.d.left.peek()} left", .Plain, t)
     }
@@ -65,14 +70,16 @@ priv fn list_screen(mut v: ui.View<Msg>, a: App, show: Filter, t: Theme) {
         return
     }
     // The rows are built again only when this number changes, so it names all they are drawn from.
-    let rev = rx.Stamp.new().revs(a.r, [a.d.shown.id(), a.src.tasks.id()]).bool(a.dark).f32(w).finish()
-    v.col_rev("rows", rev, ui.Box { gap: SPACE_1 }) { mut v =>
-        for id in a.d.shown.peek() {
-            let .Some(task) = a.task(id) else { continue }
-            v.row_at("task", id, ui.Box { w: .Fixed { pt: w }, gap: SPACE_2, align: .Center }) { mut v =>
-                checkbox(mut v, "done", task.title, if task.done { ui.kit.CheckState.Checked } else { ui.kit.CheckState.Unchecked }, .Some(Msg.Toggle { id }), t)
-                v.spacer("gap", .Fill, .Hug)
-                button_named(mut v, "open", "", "Open", "Open ${task.title}", .Ghost, .Sm, .Some(Msg.Go { to: Screen.One { id } }), t)
+    let rev = rx.Stamp.new().revs(a.r, [a.d.shown.id(), a.src.tasks.id()]).bool(a.dark).finish()
+    v.col_rev("rows", rev, ui.Box { w: .Fill }) { mut v =>
+        list(mut v, "tasks", "Tasks", t) { mut v =>
+            for id in a.d.shown.peek() {
+                let .Some(task) = a.task(id) else { continue }
+                item(mut v, id) { mut v =>
+                    checkbox(mut v, "done", task.title, if task.done { ui.kit.CheckState.Checked } else { ui.kit.CheckState.Unchecked }, .Some(Msg.Toggle { id }), t)
+                    v.spacer("gap", .Fill, .Hug)
+                    button_named(mut v, "open", "", "Open", "Open ${task.title}", .Ghost, .Sm, .Some(Msg.Go { to: Screen.One { id } }), t)
+                }
             }
         }
     }
@@ -81,7 +88,7 @@ priv fn list_screen(mut v: ui.View<Msg>, a: App, show: Filter, t: Theme) {
 /// One task, at its own address.
 priv fn one_screen(mut v: ui.View<Msg>, a: App, id: u64, t: Theme) {
     let .Some(task) = a.task(id) else { return }
-    words(mut v, "title", task.title, TEXT_H1, t.fg)
+    title(mut v, "title", task.title, t)
     v.row("state", ui.Box { gap: SPACE_2, align: .Center }) { mut v =>
         badge(mut v, "is", if task.done { "Done" } else { "Open" }, if task.done { .Done } else { .Plain }, t)
         switch(mut v, "flip", "Done", task.done, .Some(Msg.Toggle { id }), t)
