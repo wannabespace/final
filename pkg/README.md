@@ -12,11 +12,13 @@ primitives library and shadcn/ui, and want the same division of labour in Blood.
 ## An example
 
 Three of the packages with no window: screens as typed routes, a title derived from signals,
-and data that says when it is due to be fetched again. `check.sh` compiles this block and runs
-it; it exits 0 only if every line of its last paragraph holds.
+and data that says when it is due to be fetched again. To run it, make it `main.blood` in a new
+folder, beside the `package.blood` under [Install](#install), then `blood pkg lock` and
+`blood run`; it prints nothing and exits 0 only if every line of its last paragraph holds.
+`check.sh` does the same.
 
 ```blood
-namespace demo
+namespace myapp
 
 // A mail client's state with no window: its screens are typed routes, its title is derived from
 // signals, and its inbox says when it is due to be fetched again. The same code runs in a test.
@@ -89,6 +91,12 @@ The same pieces with a window, the kit's components and tests are in
 There is no registry: a Blood package is fetched from Git. One dependency, the umbrella, brings
 all seven packages, each under its own name (`rx.Signal`, `route.History`, ...).
 
+**Until the first release the address and the tag below are placeholders**: nothing is published
+there, and no command here fetches it. Until then point `bloodkit` at a clone on your own disk,
+at one of its commits: `source: .Git { url: "file:///path/to/bloodkit", rev: "<commit>", path: "all" }`.
+Blood fetches from a local path only when told to, so put `BLOOD_PKG_ALLOW_LOCAL=1` before each
+`blood` command.
+
 ```blood
 Package {
     name: "myapp"
@@ -106,23 +114,29 @@ Package {
 }
 ```
 
-Put that in `package.blood` in a new folder, then `blood pkg lock`. `entry` is the `main` you
-write in `main.blood`, in `namespace myapp`: [kit/README.md](kit/README.md) has one that opens a
-window, to paste. The two grants are Blood's rule, not a choice of this toolkit: a package
-that reaches the file system or starts processes through another package must be approved by
-the app that fetches it. `flow` reads and writes small files (`Kept`) and runs child processes
+Put that in `package.blood` in a new folder, then `blood pkg lock`, which needs the network the
+first time: it fetches this repository and Blood's own packages into Blood's cache. `blood build`
+leaves the program in the folder, under the package's name: put `/myapp` and `.blood/` in your
+`.gitignore`.
+
+`entry` is the `main` you write in `main.blood`, in `namespace myapp`:
+[kit/README.md](kit/README.md) has one that opens a window, to paste, and the example above is
+one with none. The two grants are Blood's rule, not a choice of this toolkit: a package that
+reaches the file system or starts processes through another package must be approved by the app
+that fetches it. `flow` reads and writes small files (`Kept`) and runs child processes
 (`Jobs`); `snap` writes pages (`site`). If a grant is missing, `blood pkg lock` prints the
 line to add. `ui` is a direct dependency because an app with a window needs it anyway; a
 package with no window of its own drops the `ui` and `ui.app` lines and adds
 `Grant { via: ["bloodkit", "ui"], allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }`.
-`check.sh` builds an app from this manifest and the kit's four steps, against a local repository.
+`check.sh` runs the example above from this manifest and then builds the kit's four steps on it,
+against a local repository.
 
 One package alone is its folder: `Dep { name: "rx", source: .Git { url: "...", tag: "v0.1.0", path: "rx" } }`,
 in a `package.blood` that pins `toolchain` too. Add `caps: [.Fs, .Process]` to `flow`'s line and `caps: [.Fs]` to `snap`'s, and keep the `ui`
 line for `prim`, `probe` and `snap`.
 
-The kit is not a package. Copy [kit/](kit) into your app, give its files your namespace, and
-own them; [kit/README.md](kit/README.md) has the four steps.
+The kit is not a package. Copy [kit/](kit) from a clone of this repository into your app, give its
+files your namespace, and own them; [kit/README.md](kit/README.md) has the four steps.
 
 ## The packages
 
@@ -185,7 +199,8 @@ sh check.sh
 
 locks, checks, tests and lints the packages standing alone; compiles every `blood` block of
 every README and runs the ones that are programs; checks and tests the example and has it write
-its pages; builds a consumer from the manifest above against a Git repository made of this tree;
+its pages; builds a consumer from the manifest above against a Git repository made of this tree, runs the
+first example in it, and starts an app from the tasks example as its README says;
 and renames the toolkit to another name and back. It needs Blood 0.0.24 (`workspace.blood` pins
 it), `git`, a POSIX shell and, the first time, the network, to fetch Blood's packages. [CONTRIBUTING.md](CONTRIBUTING.md) says how a change is made.
 

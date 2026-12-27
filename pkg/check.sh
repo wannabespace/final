@@ -8,9 +8,10 @@
 #   3. the packages lock, check, test and lint with no finding, standing alone;
 #   4. every blood block of every README compiles; one with a main and no window is run;
 #   5. the example app checks, its tests pass, and it writes its pages as static HTML;
-#   6. an app in another folder, made as the READMEs say (the root's manifest, the kit copied and
-#      its program as main.blood), fetches the umbrella from a Git repository made of this tree,
-#      names every package and builds;
+#   6. an app in another folder, made as the READMEs say (the root's manifest, with the root's
+#      example as main.blood; then the kit copied and its program there), fetches the umbrella from a
+#      Git repository made of this tree, runs, names every package and builds; and an app started
+#      from each example as its README says, without its gallery and pages, checks and tests;
 #   7. rename.sh gives a tree that passes this gate, and brings back the same bytes.
 #
 #   sh check.sh          everything
@@ -155,7 +156,7 @@ for e in "$tree"/examples/*/; do
 done
 
 # 6. A consumer in a folder of its own, with the README's manifest, fetching the umbrella from a
-# Git repository made of this tree. The package cache is a copy, so the person's own is not written.
+# Git repository made of this tree.
 say "6 a consumer of the umbrella"
 mkdir "$tree/repo" "$tree/app"
 packages=""
@@ -177,6 +178,13 @@ sed "s|source: \.Git { url: \"[^\"]*\", tag: \"[^\"]*\", path: \"all\" }|source:
 grep -q "file://$tree/repo" "$tree/app/package.blood" || die "the README's manifest has no .Git source for the umbrella to point at this tree"
 grep -q "toolchain: \"$toolchain\"" "$tree/app/package.blood" || die "the README's manifest does not pin Blood $toolchain"
 app=$(sed -n 's/^ *name: *"\([^"]*\)".*/\1/p' "$tree/app/package.blood" | head -1)
+# The package cache is a copy, so the person's own is not written.
+cache=${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}
+[ ! -d "$cache" ] || cp -R "$cache" "$tree/cache"
+export BLOOD_PKG_CACHE="$tree/cache" BLOOD_PKG_ALLOW_LOCAL=1
+# The root README's example, run as it says: main.blood beside that manifest.
+awk '/^```blood$/ { k++; on = k == 1; next } /^```$/ { on = 0 } on' "$here/README.md" > "$tree/app/main.blood"
+(cd "$tree/app" && blood pkg lock >/dev/null && blood run) || die "the README's example does not run as it says"
 # The kit README's steps: the kit in the app's namespace, motion after ui.app, its program.
 kit_into "$tree/app/kit" "$app"
 sed '/name: "ui\.app"/a\
@@ -201,15 +209,27 @@ test "one dependency brings every package, by its own name" {
 }
 EOF
 (
-    cache=${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}
-    [ ! -d "$cache" ] || cp -R "$cache" "$tree/cache"
-    export BLOOD_PKG_CACHE=$tree/cache BLOOD_PKG_ALLOW_LOCAL=1
     cd "$tree/app"
     blood pkg lock >/dev/null
     blood check
     blood test names_tests.blood
     blood build
 )
+# "Starting from it" in an example's README: its copy in the app's namespace, that manifest with
+# html more, and the commands of that section's last block, which take the gallery and the pages out.
+for e in "$here"/examples/*/; do
+    to=$tree/start-$(basename "$e")
+    mkdir "$to"
+    cp "$e"/*.blood "$to/"
+    kit_into "$to/kit" "$app"
+    for f in "$to"/*.blood; do sed "1s/^namespace .*/namespace $app/" "$f" > "$to/with" && mv "$to/with" "$f"; done
+    sed '/name: "motion"/a\
+        Dep { name: "html", source: .Blood }
+' "$tree/app/package.blood" > "$to/package.blood"
+    awk '/^## / { here = $0 == "## Starting from it" } /^```text$/ { if (here) { out = ""; on = 1; next } } /^```$/ { on = 0 } on { out = out $0 "\n" } END { printf "%s", out }' "$e/README.md" > "$tree/leaner"
+    grep -q '^rm ' "$tree/leaner" || die "${e}README.md does not say how to leave its gallery and pages out"
+    (cd "$to" && sh -e "$tree/leaner" && blood pkg lock >/dev/null && blood check && blood test) || die "an app started from $e as its README says does not check"
+done
 
 # 7. The rename: another name gives a tree that passes this gate, no trace of the old name is
 # left, and the old name brings back the same bytes.

@@ -33,8 +33,9 @@ only: its own label is what a screen reader hears.
 
 ## Starting an app on it
 
-1. Copy `kit/` into the app, and the `fonts` folder (Geist, under the OFL, with its `OFL.txt`)
-   beside it.
+1. From a clone of the toolkit's repository (they are in no package, so `blood pkg lock` brings
+   neither), copy `kit/` into the app, and the `fonts` folder (Geist, under the OFL, with its
+   `OFL.txt`) beside it. Both are at the repository's root.
 2. Write `package.blood` as the repository's README says under Install, with
    `Dep { name: "motion", source: .Blood }` after its `ui.app` line.
 3. Give its files the app's namespace, so its names are bare there:
