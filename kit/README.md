@@ -22,10 +22,10 @@ list that builds only the rows in view). Their state machines are Blood's own (`
 rings only for the keyboard, gives the keyboard back after a press, and every pop-up closes on
 Escape and on a press outside and returns the keyboard to what opened it.
 
-They move by themselves, from `motion.blood`'s springs: a menu the pointer opened fades in from its
-control and out again, one a key opened is there at once, a dialog dims the window as it comes,
-toasts make room for each other. None makes a press or a key wait, and `FrameIn { still: true }`
-(the system's Reduce Motion) leaves only the fades.
+They move by themselves, from `motion.blood`'s springs: a menu the pointer opened fades in as it
+rises from its control, one a key opened is there at once, a dialog dims the window under it, a
+toast pushes the others up. What goes, goes at once. None makes a press or a key wait, and
+`FrameIn { still: true }` (the system's Reduce Motion) leaves only the fades.
 
 When to use which: an error belongs beside what caused it (`labelled`'s error line, an `alert`);
 a toast is for something that happened elsewhere and needs no answer; a `confirm` only before
