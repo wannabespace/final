@@ -49,12 +49,13 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `pane` | `transcript`, `chats` |
 | `by` | `click`, `key`, `drag`, `list` |
 | `change` | `first`, `add`, `remove` |
-| `command` | `new`, `model`, `update`, `settings`, `stop`, `context`, `continue`, `fork`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
+| `command` | `new`, `model`, `update`, `settings`, `stop`, `context`, `compact`, `continue`, `fork`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
 | `noun` | `window`, `tab`, `group`, `other` |
 | `verb` | `focus`, `close`, `open`, `frame`, `move`, `width`, `height`, `other` |
 | `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev`, `page_prev`, `page_next`, `play`, `sort` |
 | `fork_kind` | `session`, `transcript` |
 | `fork_at` | `end`, `reply`, `message` |
+| `compact_why` | `line`, `asked`, `full`, `moved` |
 | `page` | `list`, `machine`, `phone`, `computer`, `remove` |
 | `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open`, `reload`, `network`, `browser`, `leave`, `play`, `seek` |
 | `file_kind` | `image`, `pdf`, `video`, `audio`, `web`, `table`, `text`, `model`, `doc`, `folder`, `other` |
@@ -124,6 +125,8 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `chat_fork` | A chat is forked: Fork or Fork From Here under a reply, Edit in New Chat beside a message, Fork Chat, /fork, their menus. | fork_kind: enum, fork_at: enum, the chat props (the chat forked) |
 | `chat_continue_agent` | Another agent's model is picked in a started chat's model list: a new chat on it in the same folder, the draft moved there. | the new chat's props |
 | `context_toggle` | What Fills the Context opens or closes. | open: bool |
+| `compact_asked` | Compact Now, in the meter's panel, the Chat menu, /compact. | the chat props |
+| `chat_compacted` | A chat's context is cut and its agent begins a new session, seen live. | compact_why: enum, handover: bool (the model wrote one), context_tokens: u64 (what it held), given_tokens: u64 (about what the new session was given), the chat props |
 
 ### Chats
 

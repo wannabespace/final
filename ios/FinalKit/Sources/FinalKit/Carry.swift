@@ -9,6 +9,9 @@ enum Carry: Sendable, Equatable { case none, cutting, cut, handing, closing, han
 /// The most bytes of a hand-over a new session is given.
 private let handoverMost = 40000
 
+/// The context a chat whose model holds `window` tokens is compacted at (`compact_line`).
+func compactLine(_ window: Int) -> Int { min(400_000, (window == 0 ? 200_000 : window) * 3 / 4) }
+
 extension Item {
     /// Whether it begins a turn: the person's message, one the server began, or a hand-over (`Item.opens`).
     public var opens: Bool { kind == .user || kind == .wake || (kind == .carry && mid) }

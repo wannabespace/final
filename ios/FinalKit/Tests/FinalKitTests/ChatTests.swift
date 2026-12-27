@@ -183,13 +183,12 @@ private func claude(_ json: String) -> String { "claude\t" + json }
 
 @Test func roomNote() {
     func m(_ c: Int) -> Meter { var m = Meter(); m.context = c; m.window = 1_000_000; return m }
-    #expect(m(53600).roomNote(who: "Claude", bot: false) == "53.6K of the 1M tokens Claude can hold at once.")
-    #expect(m(850000).roomNote(who: "Pip", bot: true) == "850K of the 1M tokens Pip can hold at once.\nIt is compacted by itself.")
-    #expect(m(970000).roomNote(who: "Claude", bot: false) == "970K of the 1M tokens Claude can hold at once.\nContinue in a new chat before a turn fails.")
-    #expect(m(1_000_000).roomNote(who: "Claude", bot: false) == "Claude cannot take in more here.\nContinue in a new chat to go on.")
+    #expect(m(53600).roomNote(who: "Claude") == "53.6K of the 1M tokens Claude can hold at once.")
+    #expect(m(200000).roomNote(who: "Codex") == "200K of the 1M tokens Codex can hold at once.\nIt is compacted at 400K.")
+    #expect(m(410000).roomNote(who: "Pip") == "410K of the 1M tokens Pip can hold at once.\nIt is compacted before its next turn.")
     #expect(m(1_200_000).percent == "100%" && m(50000).percent == "5%")
     var none = Meter(); none.context = 53600
-    #expect(none.roomNote(who: "Grok", bot: false) == "Grok does not say how much it can hold, so Final cannot tell how full this is.")
+    #expect(none.roomNote(who: "Grok") == "Grok does not say how much it can hold, so Final cannot tell how full this is.")
 }
 
 @Test func partWords() {

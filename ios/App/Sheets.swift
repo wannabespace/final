@@ -300,8 +300,8 @@ struct PlacePicker: View {
 /// The meter opened, as the Mac's panel, a person's four questions in their order: is there
 /// room (a sentence with the percent, one gauge, and the one sentence that says what the number
 /// is), what fills it (four parts, largest first, each its share in words), what it cost so far
-/// (sentences; a bot's own and its subagents' apart), and what to do: Continue in a New Chat, or
-/// with what it does under it; a bot has none, as its context is compacted.
+/// (sentences; a bot's own and its subagents' apart), and what to do, with what it does under it:
+/// Compact now, or on a server of an older build a chat's Continue in a New Chat.
 struct MeterSheet: View {
     let project: Project
     let id: String
@@ -312,7 +312,7 @@ struct MeterSheet: View {
         ScrollView {
             if let c = project.chat(id) {
                 let m = c.meter
-                let note = m.roomNote(who: c.isBot ? c.bot : Agent.of(c.pick).who, bot: c.isBot)
+                let note = m.roomNote(who: c.isBot ? c.bot : Agent.of(c.pick).who)
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(alignment: .firstTextBaseline) {
@@ -347,7 +347,14 @@ struct MeterSheet: View {
                         }
                         .accessibilityElement(children: .combine)
                     }
-                    if !c.isBot {
+                    if project.compacts {
+                        Separator()
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button("Compact now") { project.compact(id); dismiss() }
+                                .buttonStyle(.final(.primary)).disabled(!project.canCompact(id))
+                            Text("A new session that starts with a hand-over").font(Face.secondary).foregroundStyle(Ink.muted)
+                        }
+                    } else if !c.isBot {
                         Separator()
                         VStack(alignment: .leading, spacing: 6) {
                             Button("Continue in a New Chat") { carry(c.handoff(pathThere: c.cwd)) }

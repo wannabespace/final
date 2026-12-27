@@ -199,6 +199,8 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
 
     /** What the machine's server listed, else what the Mac starts with (startingModels). */
     var models: List<Model> by watched<List<Model>>(startingModels)
+    /** Whether its server compacts a chat when asked; one of an older build does not. */
+    var compacts by watched(false)
     var state: LinkState by watched<LinkState>(LinkState.Idle)
 
     /** Whether the server has replayed its chats since the link was made. */
@@ -418,7 +420,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                     val buf = LineBuffer()
                     read@ for (b in ch.output) for (l in buf.take(b)) {
                         if (joined) {
-                            if (l.startsWith("build\t")) settle() else receive(l)
+                            if (l.startsWith("build\t")) settle() else if (l.startsWith("can\t")) compacts = "compact" in l else receive(l)
                         } else if (l == Script.ATTACHED) {
                             joined = true
                             fails = 0
@@ -427,7 +429,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                             // Each chat's row (lazy), a chat's log as it opens and its last turns first
                             // (pages), what other folders have (news) and what the start did to the store
                             // (store); build is answered after.
-                            ch.write("lazy\npages\nhello\t$path\nnews\nstore\nkeys\nlimits\nbuild\t0\n")
+                            ch.write("lazy\npages\nhello\t$path\nnews\nstore\nkeys\nlimits\ncan\nbuild\t0\n")
                             flush()
                         } else if (l.startsWith(Script.NEED)) {
                             said = StringBuilder("Final is not on ${machine.name} (${l.removePrefix(Script.NEED)}): open a folder there once from Final on a Mac, which puts it there.")
@@ -766,6 +768,15 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         trackChat(Usage.Name.TurnStop, chats[i])
         say("stop\t$id")
     }
+
+    /** Whether chat [id] can be compacted now, because the person asks (App.can_compact). */
+    fun canCompact(id: String): Boolean {
+        val c = chat(id) ?: return false
+        return compacts && !c.busy && !c.archived && c.hold == null && c.meter.context > 0
+    }
+
+    /** Compact Now: the server asks the model for a hand-over and begins a new session with it. */
+    fun compact(id: String) { if (canCompact(id)) say("compact\t$id") }
 
     fun rename(id: String, name: String) {
         val t = name.trim()

@@ -11,7 +11,7 @@ package com.wannabespace.finalapp.kit
 data class SlashCommand(val name: String, val title: String, val symbol: String, val also: String = "", val place: Boolean = false, val takes: String = "")
 
 /** The commands the phone can do, in the Mac's order (view/slash.blood's commands), each one an action
- *  the phone has elsewhere. Left out: Update Agents (no agents' versions panel here), Search, Switch
+ *  the phone has elsewhere. Left out: Compact Now (the context sheet's button), Update Agents (no agents' versions panel here), Search, Switch
  *  Project, Open Folder and Add Machine (the screens behind the back button). */
 val slashCommands: List<SlashCommand> = listOf(
     SlashCommand("new", "New Chat", "square.and.pencil"),
@@ -113,7 +113,7 @@ fun readYours(text: String): Pair<List<Yours>, List<String>> {
 
 /** Every built-in name the Mac's list has, which the person's own may not take there either. */
 private val macCommandNames = setOf(
-    "new", "model", "update", "stop", "context", "continue", "rename", "attach", "search", "bot", "project", "folder", "machine", "branch", "worktree",
+    "new", "model", "update", "stop", "context", "compact", "continue", "rename", "attach", "search", "bot", "project", "folder", "machine", "branch", "worktree",
 )
 
 /** A row of the / list (SlashRow): a command (take its [name]), or one of the person's own. [text] is

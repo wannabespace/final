@@ -99,6 +99,19 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(p.matches(c, "token") && !p.matches(c, "nothing"))
 }
 
+@MainActor @Test func aChatAtRestIsCompactedWhereItsServerDoesIt() {
+    let p = project()
+    for l in ["c\tuser\t\"go\"", "c\tclaude\t" + #"{"type":"assistant","message":{"usage":{"context_tokens":3000},"content":[{"type":"text","text":"Done."}]}}"#] { p.receive(l) }
+    p.compacts = true
+    #expect(!p.canCompact("c"))
+    p.receive("c\tclaude\t" + #"{"type":"result","result":"Done."}"#)
+    #expect(p.canCompact("c"))
+    p.compact("c")
+    #expect(p.outbox.last == "compact\tc\n")
+    p.compacts = false
+    #expect(!p.canCompact("c"))
+}
+
 @MainActor @Test func theStoresNoteShowsTillClosed() {
     let p = project()
     p.receive(records("store", ["Moved 3 logs into the database."]))

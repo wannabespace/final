@@ -97,16 +97,13 @@ extension Meter {
         return context >= window ? "100%" : FinalKit.share(context, window)
     }
 
-    /// The one sentence under the gauge: the size against what `who` can hold at once and, from
-    /// 80%, what to do on a line of its own, or that a bot's is compacted by itself; with no window, that it cannot tell (`room_note`).
-    public func roomNote(who: String, bot: Bool) -> String {
+    /// The one sentence under the gauge: the size against what `who` can hold at once and, from half way
+    /// there, where Final compacts it, on a line of its own; with no window, that it cannot tell (`room_note`).
+    public func roomNote(who: String) -> String {
         guard window > 0 else { return "\(who) does not say how much it can hold, so Final cannot tell how full this is." }
-        let act = "Continue in a new chat"
-        let p = context * 100 / window
         let size = "\(count(context)) of the \(count(window)) tokens \(who) can hold at once."
-        if bot && p >= 80 { return "\(size)\nIt is compacted by itself." }
-        if p >= 100 { return "\(who) cannot take in more here.\n\(act) to go on." }
-        return p >= 95 ? "\(size)\n\(act) before a turn fails." : p >= 80 ? "\(size)\n\(act) soon." : size
+        let line = compactLine(window)
+        return context >= line ? "\(size)\nIt is compacted before its next turn." : context * 2 >= line ? "\(size)\nIt is compacted at \(count(line))." : size
     }
 
     /// What a screen reader hears for the closed meter: the sentence and the percent, then the

@@ -184,6 +184,8 @@ public final class Project: Identifiable {
     public var limits: [Limits] = []
     /// When the agents that list no models were last asked again (`askModels`).
     private var modelsAsked: Date?
+    /// Whether its server compacts a chat when asked; one of an older build does not.
+    public internal(set) var compacts = false
     public var state: LinkState = .idle
     /// Whether the server has replayed its chats since the link was made.
     public var ready = false
@@ -371,7 +373,7 @@ public final class Project: Identifiable {
                     buf += b
                     for l in takeLines(&buf) {
                         if joined {
-                            if l.hasPrefix("build\t") { settle() } else { receive(l) }
+                            if l.hasPrefix("build\t") { settle() } else if l.hasPrefix("can\t") { compacts = l.contains("compact") } else { receive(l) }
                         } else if l == Script.attached {
                             joined = true
                             fails = 0
@@ -380,7 +382,7 @@ public final class Project: Identifiable {
                             // Each chat's row (`lazy`), a chat's log as it opens and its last
                             // turns first (`pages`), what other folders have (`news`) and what
                             // the start did to the store (`store`); `build` is answered after.
-                            ch.write("lazy\npages\nhello\t\(path)\nnews\nstore\nkeys\nlimits\nbuild\t0\n")
+                            ch.write("lazy\npages\nhello\t\(path)\nnews\nstore\nkeys\nlimits\ncan\nbuild\t0\n")
                             flush()
                         } else if l.hasPrefix(Script.need) {
                             said = "Final is not on \(machine.name) (\(l.dropFirst(Script.need.count))): open a folder there once from Final on a Mac, which puts it there."
@@ -746,6 +748,15 @@ public final class Project: Identifiable {
         track(.turnStop, props(chats[i]))
         say("stop\t\(id)")
     }
+
+    /// Whether chat `id` can be compacted now, because the person asks (`App.can_compact`).
+    public func canCompact(_ id: String) -> Bool {
+        guard compacts, let c = chat(id) else { return false }
+        return !c.busy && !c.archived && c.hold == nil && c.meter.context > 0
+    }
+
+    /// Compact Now: the server asks the model for a hand-over and begins a new session with it.
+    public func compact(_ id: String) { if canCompact(id) { say("compact\t\(id)") } }
 
     public func rename(_ id: String, _ name: String) {
         let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
