@@ -312,3 +312,81 @@ test "a crash at any record of a compaction leaves a chat that is idle, cut once
         assert cuts > 3
     }
 }
+
+/// A command as Claude Code writes it, started and ended with `bytes` of output.
+priv fn calls(id: str, name: str = "make") -> str { "claude\t{\"type\":\"assistant\",\"message\":{\"id\":\"m-$id\",\"content\":[{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"Bash\",\"input\":{\"command\":\"$name\"}}]}}" }
+priv fn gives(id: str, bytes: u64) -> str { "claude\t{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$id\",\"content\":\"${"y".repeat(bytes)}\"}]}}" }
+
+test "a running turn is cut between two commands at its line, hands over and goes on in a new session" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = held_server(100000)
+        s.record(0, s.chats[0].ask("build it all", [], []))
+        s.chats[0].outbox.clear()
+        s.chats[0].unread = false
+        s.record(0, calls("a"))
+        s.record(0, calls("b", "sleep 9"))
+        s.record(0, says_at(155000))
+        s.record(0, gives("a", 10))
+        // One of two still runs: it is waited for, however long.
+        assert s.chats[0].carry == Carry.None
+        s.record(0, gives("b", 10))
+        assert s.chats[0].carry == Carry.Cutting && given_to(mut s).contains("interrupt")
+        s.record(0, ends_as("interrupted"))
+        assert s.chats[0].busy && s.chats[0].carry == Carry.Cut && !s.chats[0].unread
+        s.carry_on(0, [])
+        assert given_to(mut s).contains("Your turn was stopped between two commands for this; the new session goes on with it.")
+        hand_it(mut s, "Half built.")
+        let said = given_to(mut s)
+        assert s.chats[0].busy && !s.chats[0].unread && said.contains("Half built.") && said.contains("You ran: sleep 9") && said.contains("stopped between two commands: what it was doing is not done.") && said.contains("The person has written nothing since.")
+        // A reading right after leads to no other cut, whatever it is.
+        s.record(0, opens_as("s2"))
+        s.record(0, says_at(170000))
+        s.record(0, calls("c"))
+        s.record(0, gives("c", 10))
+        assert s.chats[0].carry == Carry.None
+        s.record(0, ends_as())
+        assert s.chats[0].unread && s.chats[0].items.count(|it| it.kind == Kind.Notice && it.text.starts_with("Stopped")) == 0
+    }
+}
+
+test "one endless result leaves no room for a hand-over, and the turn goes on with its last part" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = held_server(145000)
+        s.record(0, s.chats[0].ask("read the log", [], []))
+        s.chats[0].outbox.clear()
+        s.record(0, calls("a", "cat big.log"))
+        s.record(0, gives("a", 900000))
+        assert s.chats[0].carry == Carry.Cutting
+        s.chats[0].outbox.clear()
+        s.record(0, ends_as("interrupted"))
+        s.carry_on(0, ["- npm run dev"])
+        let said = given_to(mut s)
+        // Its own last output is cut to its ends; nothing asks the full session for more.
+        assert s.chats[0].busy && s.chats[0].carry == Carry.None && said.contains("You ran: cat big.log") && said.len() < 20000 && !said.contains("Your hand-over")
+    }
+}
+
+test "the person's Stop as a turn is cut is a stop, and nothing goes on" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        for late in [false, true] {
+            let s = held_server(100000)
+            s.record(0, s.chats[0].ask("build", [], []))
+            s.record(0, calls("a"))
+            s.record(0, says_at(155000))
+            s.record(0, calls("b"))
+            s.record(0, gives("a", 9))
+            s.record(0, gives("b", 9))
+            if !late { s.record(0, s.chats[0].interrupt()) }
+            s.record(0, ends_as("interrupted"))
+            if late {
+                s.carry_on(0, [])
+                s.record(0, s.chats[0].interrupt())
+                s.record(0, ends_as("interrupted"))
+            }
+            s.carry_on(0, [])
+            assert !s.chats[0].busy && s.chats[0].outbox.count(|l| l.contains("Going on") || l.contains("written nothing")) == 0
+            // Its next message, the person's, is told what was stopped.
+            if late { assert s.chats[0].message("now").contains("The person stopped the last turn: what it was doing is not done.") }
+        }
+    }
+}
