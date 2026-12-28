@@ -14,6 +14,11 @@
 - The CLIs panel updates Antigravity and Grok as it does the others and says when a newer one is out.
 - A machine that sleeps has Start in the CLIs panel, which starts it and then asks what it has. A
   provider's raw answer is never shown.
+- A connected machine's page says which CLIs are missing or signed out there, with Install and Sign In, and
+  which of this Mac's Claude accounts are not on it. When none is ready, a new chat there and the sidebar's
+  foot say so too, once.
+- Install shows the maker's own line, runs it on that machine once you say so, and reads the version again. It
+  works for Claude Code, Codex and Antigravity; for Grok it opens xAI's page.
 
 ## 0.1.3 (2026-12-28)
 
