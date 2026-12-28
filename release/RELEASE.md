@@ -86,7 +86,7 @@ install one, release the next, press Restart.
 
 ## What marrow lacks
 
-Found making Final with MarrowKit at f1f6154; each is a change to propose there, and what Final does
+Found making Final with MarrowKit; each is a change to propose there, and what Final does
 until then.
 
 - **A resource a hook makes.** marrow looks for `resources` before it runs the before-build hook, so in a
