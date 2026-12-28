@@ -57,6 +57,7 @@
   row and in its own right click.
 - A new chat's first message is no draft again at the next launch once it was sent.
 - With the @ or / list open the window rests, the keyboard in the message box.
+- A click in another app no longer closes the list or the panel open in Final.
 - What a click opened large gives the keyboard back to the message box as it closes, with no ring on the
   picture. An agent's menu says Copy Agent ID.
 
