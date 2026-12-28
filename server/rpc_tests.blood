@@ -3,9 +3,27 @@ namespace final
 // Lines trimmed from real transcripts of codex-cli 0.179.0 (app-server), agy 1.6.4 (acp) and
 // grok 2.0.25 (agent stdio), with ids and paths shortened.
 
-priv fn seen(out: Out) -> Vec<Event> {
+/// What a peer's lines say, but that a message was taken in (`queue_words`).
+priv fn seen(out: Out) -> Vec<Event> { [e.clone() for e in heard_in(out) if !(e is Event.Taken { .. })] }
+
+priv fn heard_in(out: Out) -> Vec<Event> {
     let all: Vec<Event> = []
     for l in out.lines { for e in parse(l) { all.push(e.clone()) } }
+    all
+}
+
+/// What a peer said of its messages: `taken`, `between` two steps, `back <k>`, `done`, and no more.
+priv fn queue_words(out: Out) -> Vec<str> {
+    let all: Vec<str> = []
+    for e in heard_in(out) {
+        match e {
+            Event.Taken { count } => all.push("taken $count"),
+            Event.Boundary => all.push("between"),
+            Event.Back { at } => all.push("back $at"),
+            Event.Done { .. } => all.push("done"),
+            _ => {}
+        }
+    }
     all
 }
 
@@ -21,6 +39,7 @@ priv fn codex_turn() -> Peer {
     let _ = p.read(CODEX_CONFIG, 1000)
     let _ = p.read(CODEX_THREAD, 1000)
     let _ = p.read(r#"{"id":10,"result":{"turn":{"id":"turn1","items":[],"status":"inProgress","error":null,"durationMs":null}}}"#, 1000)
+    let _ = p.read(codex_took(0, 0), 1000)
     p
 }
 
@@ -56,11 +75,23 @@ test "Codex's catalog loses code mode, apply_patch and the experimental tools" {
     assert codex_models(json) == r#"{"models":[{"slug":"a","shell_type":"unified_exec","experimental_supported_tools":[],"base_instructions":"say \"tool_mode\":\"x\", then"},{"slug":"b"}]}"#
 }
 
-test "Claude Code's lines pass through" {
+test "Claude Code waits between two steps until it was given what waits, and an interrupt names what it dropped" {
     let p = peer("/h", "/w", "c1", "", "opus")
-    assert p.start().is_empty()
-    assert p.send("x\n", 0).requests == ["x\n"]
-    assert p.read("y", 0).lines == ["y"]
+    assert p.start().len() == 1 && p.start()[0].contains("\"PostToolBatch\"")
+    assert p.send(interrupt_line(1), 0).requests == [interrupt_line(1)] && interrupt_line(1).contains("\"cancel_queued\":true")
+    assert p.read("y", 0).lines == ["y"] && p.answer().is_empty()
+    // A message goes as it is, under an id of its own.
+    let (one, two) = (p.send(user_line("hi", []), 1000).requests[0].clone(), p.send(user_line("hi", []), 1000).requests[0].clone())
+    assert one != two && one.starts_with("{\"type\":\"user\",\"uuid\":\"00000000-0001-4000-8000-") && one.contains("\"hi\"")
+    // A build that asks nothing between two steps is given what waits as a command ends.
+    let result = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#
+    assert queue_words(p.read(result, 0)) == ["between"]
+    let asked = p.read(r#"{"type":"control_request","request_id":"h1","request":{"subtype":"hook_callback","callback_id":"step","input":{}}}"#, 0)
+    assert queue_words(asked) == ["between"] && asked.requests.is_empty()
+    let go = p.answer()
+    assert go.len() == 1 && go[0].contains("\"request_id\":\"h1\"") && p.answer().is_empty()
+    assert queue_words(p.read(result, 0)).is_empty()
+    assert queue_words(p.read(r#"{"type":"control_response","response":{"subtype":"success","request_id":"i1","response":{"still_queued":[],"cancelled":["a","b"]}}}"#, 0)) == ["back 0", "back 0"]
 }
 
 test "a Codex chat opens a thread with Final's prompt and its MCP servers off" {
@@ -76,14 +107,14 @@ test "a Codex chat opens a thread with Final's prompt and its MCP servers off" {
     assert open.contains("\"method\":\"thread/start\"") && open.contains("\"mcp_servers\":{\"browse\":{\"enabled\":false},\"node_repl\":{\"enabled\":false}}")
     assert open.contains("\"approvalPolicy\":\"never\"") && open.contains("The working directory is /w.") && open.contains("\"model\":\"gpt-6.2-sol\"")
     let started = p.read(CODEX_THREAD, 1200)
-    assert seen(started) == [Event.Init { model: "codex:gpt-6.2-sol", session: "th1" }, Event.Taken { count: 1 }]
+    assert seen(started) == [Event.Init { model: "codex:gpt-6.2-sol", session: "th1" }]
     assert started.requests.len() == 1 && started.requests[0].contains("\"method\":\"turn/start\"") && started.requests[0].contains("\"url\":\"data:image/png;base64,QUJD\"") && started.requests[0].contains("\"text\":\"hi\"")
 }
 
 test "a Codex turn streams its reply and commands and ends with what it used" {
     let p = codex_turn()
     assert seen(p.read(r#"{"method":"item/started","params":{"item":{"type":"commandExecution","id":"exec-1","command":"/bin/zsh -lc 'echo hello'","cwd":"/w","status":"inProgress","commandActions":[{"type":"unknown","command":"echo hello"}],"aggregatedOutput":null,"exitCode":null,"durationMs":null},"threadId":"th1","turnId":"turn1"}}"#, 1100)) == [Event.ToolUse { id: "exec-1", description: "", command: "echo hello" }]
-    assert seen(p.read(r#"{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"exec-1","command":"/bin/zsh -lc 'echo hello'","cwd":"/w","status":"completed","aggregatedOutput":"hello\n","exitCode":0,"durationMs":3},"threadId":"th1","turnId":"turn1"}}"#, 1100)) == [Event.ToolResult { id: "exec-1", output: "hello\n", failed: false }, Event.ToolTime { id: "exec-1", ms: 3 }]
+    assert seen(p.read(r#"{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"exec-1","command":"/bin/zsh -lc 'echo hello'","cwd":"/w","status":"completed","aggregatedOutput":"hello\n","exitCode":0,"durationMs":3},"threadId":"th1","turnId":"turn1"}}"#, 1100)) == [Event.ToolResult { id: "exec-1", output: "hello\n", failed: false }, Event.Boundary, Event.ToolTime { id: "exec-1", ms: 3 }]
     assert seen(p.read(r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"th1","turnId":"turn1","tokenUsage":{"total":{"totalTokens":9786,"inputTokens":9661,"cachedInputTokens":4763,"outputTokens":125},"last":{"totalTokens":4915,"inputTokens":4895,"cachedInputTokens":4763,"outputTokens":20,"reasoningOutputTokens":0},"modelContextWindow":475000}}}"#, 1100)) == [Event.Context { tokens: 4915, window: 475000 }]
     assert seen(p.read(r#"{"method":"item/agentMessage/delta","params":{"threadId":"th1","turnId":"turn1","itemId":"msg_1","delta":"Hel"}}"#, 1100)) == [Event.TextStart, Event.TextDelta { text: "Hel" }]
     assert seen(p.read(r#"{"method":"item/agentMessage/delta","params":{"threadId":"th1","turnId":"turn1","itemId":"msg_1","delta":"lo"}}"#, 1100)) == [Event.TextDelta { text: "lo" }]
@@ -100,20 +131,50 @@ test "a Codex interrupt names the running turn" {
     assert done == [Event.Done { cost: -1.0, ms: 8083, tokens: 0, cached: 0, window: 0, failed: false, detail: "" }]
 }
 
-test "a message sent while a Codex turn runs is the next turn" {
+priv fn codex_done(status: str) -> str { "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"th1\",\"turn\":{\"id\":\"turn1\",\"items\":[],\"status\":\"$status\",\"error\":null,\"durationMs\":10}}}" }
+
+/// Codex's line saying it took in the message it was given with request `n`.
+priv fn codex_took(at: u64, n: u64) -> str { "{\"method\":\"item/started\",\"params\":{\"threadId\":\"th1\",\"turnId\":\"turn1\",\"item\":{\"type\":\"userMessage\",\"id\":\"u$n\",\"clientId\":\"final-$at-$n\",\"content\":[]}}}" }
+
+test "a message given into a Codex turn is taken once Codex says so, and is Final's again when the turn ends first" {
     let p = codex_turn()
-    assert p.send(user_line("next", []), 1500).requests.is_empty()
-    let done = p.read(r#"{"method":"turn/completed","params":{"threadId":"th1","turn":{"id":"turn1","items":[],"status":"completed","error":null,"durationMs":10}}}"#, 2000)
-    assert done.requests.len() == 1 && done.requests[0].contains("\"text\":\"next\"")
-    assert seen(done)[1] == Event.Taken { count: 1 }
+    let one = p.send(user_line("one", ["QUJD"]), 1500)
+    assert one.requests.len() == 1 && one.requests[0].contains("\"method\":\"turn/steer\"") && one.requests[0].contains("\"expectedTurnId\":\"turn1\"") && one.requests[0].contains("data:image/png;base64,QUJD") && one.lines.is_empty()
+    let n = p.given[0].id
+    let _ = p.send(user_line("two", []), 1500)
+    // Accepted is not taken.
+    assert p.read("{\"id\":$n,\"result\":{\"turnId\":\"turn1\"}}", 1500).lines.is_empty()
+    assert queue_words(p.read(codex_took(1500, n), 1600)) == ["taken 1"] && p.given.len() == 1
+    assert queue_words(p.read(codex_done("completed"), 2000)) == ["back 0", "done"] && p.given.is_empty() && !p.busy
+    // The next is a turn of its own.
+    let next = p.send(user_line("two", []), 2100)
+    assert next.requests[0].contains("\"method\":\"turn/start\"") && queue_words(next).is_empty()
+}
+
+test "a message Codex refuses to take into its turn is Final's again, the others staying given" {
+    let p = codex_turn()
+    for m in ["one", "two"] { let _ = p.send(user_line(m, []), 1500) }
+    let n = p.given[0].id
+    assert queue_words(p.read("{\"id\":$n,\"error\":{\"code\":-32600,\"message\":\"no active turn to steer\"}}", 1500)) == ["back 1"]
+    assert p.given.len() == 1 && p.given[0].id == n + 1
+    // One asked for before Codex named the turn is given into none, and a stop then waits for the name.
+    let q = peer("/h", "/w", "c1", "", "codex:gpt-6.2-sol")
+    let _ = q.send(user_line("hi", []), 1000)
+    let _ = q.read(CODEX_INIT, 1000)
+    let _ = q.read(CODEX_CONFIG, 1000)
+    let _ = q.read(CODEX_THREAD, 1000)
+    let early = q.send(user_line("one", []), 1000)
+    assert early.requests.is_empty() && queue_words(early) == ["back 0"]
+    assert q.send(interrupt_line(1), 1000).requests.is_empty()
+    let named = q.read(r#"{"id":10,"result":{"turn":{"id":"turn1","items":[],"status":"inProgress"}}}"#, 1000)
+    assert named.requests.len() == 1 && named.requests[0].contains("\"method\":\"turn/interrupt\"")
 }
 
 test "a model switch reaches Codex's next turn" {
     let p = codex_turn()
     assert p.send(model_line("codex:gpt-6.3-astra", 1), 1500).requests.is_empty()
-    let _ = p.send(user_line("next", []), 1500)
-    let done = p.read(r#"{"method":"turn/completed","params":{"threadId":"th1","turn":{"id":"turn1","items":[],"status":"completed","error":null,"durationMs":10}}}"#, 2000)
-    assert done.requests[0].contains("\"model\":\"gpt-6.3-astra\"")
+    let _ = p.read(codex_done("completed"), 2000)
+    assert p.send(user_line("next", []), 2100).requests[0].contains("\"model\":\"gpt-6.3-astra\"")
 }
 
 test "a Codex session fork opens with thread/fork of its origin's thread and goes on as the thread it answers" {
@@ -124,7 +185,7 @@ test "a Codex session fork opens with thread/fork of its origin's thread and goe
     // The fields thread/resume takes, as the protocol's ThreadForkParams has them (codex 0.179.0).
     assert cfg.requests[0].contains("\"method\":\"thread/fork\"") && cfg.requests[0].contains("\"threadId\":\"th0\"") && cfg.requests[0].contains("\"excludeTurns\":true") && cfg.requests[0].contains("\"sandbox\":\"danger-full-access\"")
     let started = p.read(CODEX_THREAD, 1200)
-    assert seen(started) == [Event.Init { model: "codex:gpt-6.2-sol", session: "th1" }, Event.Taken { count: 1 }]
+    assert seen(started) == [Event.Init { model: "codex:gpt-6.2-sol", session: "th1" }]
     // A thread it cannot find is lost, as a resume's is.
     let q = peer("/h", "/w", "f2", "", "codex:", "", "gone")
     let _ = q.send(user_line("hi", []), 1000)
@@ -169,7 +230,7 @@ test "an Antigravity chat opens a session, sets its model and level, then prompt
     let init = p.read(AGY_INIT, 1000)
     assert init.requests == ["{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}\n"]
     let open = p.read(AGY_SESSION, 1000)
-    assert seen(open) == [Event.Init { model: "agy:gemini-helium@low", session: "s1" }, Event.Taken { count: 1 }]
+    assert seen(open) == [Event.Init { model: "agy:gemini-helium@low", session: "s1" }]
     assert open.requests.len() == 3
     assert open.requests[0].contains("\"configId\":\"thought_level\",\"value\":\"low\"") && open.requests[1].contains("\"configId\":\"model\",\"value\":\"gemini-helium\"")
     assert open.requests[2].contains("\"method\":\"session/prompt\"") && open.requests[2].contains("\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"QUJD\"},{\"type\":\"text\",\"text\":\"look\"}]")
@@ -193,7 +254,7 @@ test "an Antigravity session fork opens with session/fork of its origin's sessio
     let _ = p.send(user_line("go on", []), 1000)
     let init = p.read(AGY_INIT, 1000)
     assert init.requests == ["{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/fork\",\"params\":{\"sessionId\":\"s0\",\"cwd\":\"/w\",\"mcpServers\":[]}}\n"]
-    assert seen(p.read(AGY_SESSION, 1000)) == [Event.Init { model: "agy:gemini-helium@low", session: "s1" }, Event.Taken { count: 1 }]
+    assert seen(p.read(AGY_SESSION, 1000)) == [Event.Init { model: "agy:gemini-helium@low", session: "s1" }]
     // A session it cannot find is lost, as a resume's is; Grok's fork never asks for one.
     let q = peer("/h", "/w", "f2", "", "agy:", "", "gone")
     let _ = q.send(user_line("hi", []), 1000)
@@ -208,7 +269,7 @@ test "an Antigravity turn streams thoughts, text and its command, and ends with 
     assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Checking."},"messageId":"step-1"}}}"#, 1100)) == [Event.ThinkStart, Event.ThinkDelta { text: "Checking." }]
     assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Red."},"messageId":"step-1"}}}"#, 1100)) == [Event.Thought { text: "Checking." }, Event.TextStart, Event.TextDelta { text: "Red." }]
     assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"run_command","args":{"CommandLine":"echo hello","WaitMsBeforeAsync":5000,"toolSummary":"Echo hello"},"status":"in_progress","kind":"execute","title":"echo hello","rawInput":{"CommandLine":"echo hello","WaitMsBeforeAsync":5000,"toolSummary":"Echo hello"}}}}"#, 1100)) == [Event.Text { text: "Red." }, Event.ToolUse { id: "call_1", description: "Echo hello", command: "echo hello" }]
-    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","name":"run_command","status":"completed","kind":"execute","title":"echo hello","rawOutput":{"output":"Command exited with code 0.\n\nCommand output:\nhello\r\n","exit_code":0},"content":[{"type":"content","content":{"type":"text","text":"Command exited with code 0.\n\nCommand output:\nhello\r\n"}}]}}}"#, 1100)) == [Event.ToolResult { id: "call_1", output: "hello\n", failed: false }]
+    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","name":"run_command","status":"completed","kind":"execute","title":"echo hello","rawOutput":{"output":"Command exited with code 0.\n\nCommand output:\nhello\r\n","exit_code":0},"content":[{"type":"content","content":{"type":"text","text":"Command exited with code 0.\n\nCommand output:\nhello\r\n"}}]}}}"#, 1100)) == [Event.ToolResult { id: "call_1", output: "hello\n", failed: false }, Event.Boundary]
     assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":5839,"size":1048576}}}"#, 1100)) == [Event.Context { tokens: 5839, window: 1048576 }]
     let done = p.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":5028,"outputTokens":71,"cachedReadTokens":740,"cachedWriteTokens":0,"thoughtTokens":30,"totalTokens":5839}},"id":12}"#, 4000)
     assert seen(done) == [Event.Done { cost: -1.0, ms: 3000, tokens: 5839, cached: 740, window: 1048576, failed: false, detail: "success", whole: true }]
@@ -251,6 +312,18 @@ test "an Antigravity stop cancels the session's turn" {
     assert done == [Event.Done { cost: -1.0, ms: 1200, tokens: 910, cached: 0, window: 0, failed: false, detail: "" }]
 }
 
+test "a message given into an Antigravity turn takes its request's place, which the earlier one's answer says" {
+    let p = agy_turn()
+    let old = p.asked
+    let one = p.send(user_line("one", []), 1500)
+    assert one.requests.len() == 1 && one.requests[0].contains("\"method\":\"session/prompt\"") && one.lines.is_empty()
+    let taken = p.read("{\"jsonrpc\":\"2.0\",\"id\":$old,\"result\":{\"stopReason\":\"end_turn\"}}", 1600)
+    // In its place is not read yet: that shows as the turn goes on.
+    assert queue_words(taken).is_empty() && p.busy && p.asked != old
+    // The turn ends with the last one's.
+    assert queue_words(p.read("{\"jsonrpc\":\"2.0\",\"id\":${p.asked},\"result\":{\"stopReason\":\"end_turn\"}}", 1700)) == ["taken 1", "taken 1", "done"] && !p.busy
+}
+
 test "a permission asked anyway is given, and other client methods are refused" {
     let p = agy_turn()
     let asked = p.read(r#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s1","options":[{"optionId":"no","kind":"reject_once"},{"optionId":"yes","kind":"allow_once"}],"toolCall":{}}}"#, 1100)
@@ -267,16 +340,51 @@ test "a Grok chat runs as Final's agent and ends with what it used" {
     let init = p.read(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"sessionCapabilities":{"list":{},"resume":{},"close":{}}},"_meta":{"agentVersion":"2.0.25"}}}"#, 1000)
     assert init.requests == ["{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[],\"_meta\":{\"agentProfile\":\"final-c1\",\"yoloMode\":true}}}\n"]
     let open = p.read(GROK_SESSION, 1000)
-    assert seen(open) == [Event.Init { model: "grok:grok-4.7", session: "g1" }, Event.Taken { count: 1 }]
+    assert seen(open) == [Event.Init { model: "grok:grok-4.7", session: "g1" }]
     assert open.requests.len() == 2 && open.requests[0].contains("\"configId\":\"model\",\"value\":\"grok-4.7\"")
     // A leading slash would run one of Grok's commands.
     assert open.requests[1].contains("\"prompt\":[{\"type\":\"text\",\"text\":\" /run echo hi\"}]")
     assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"run_terminal_command","rawInput":{"command":"echo hi","description":"Print hi"},"_meta":{"x.ai/tool":{"name":"run_terminal_command","kind":"execute"}}}}}"#, 1100)) == [Event.ToolUse { id: "call-1", description: "Print hi", command: "echo hi" }]
     assert p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"in_progress","rawOutput":{"type":"Bash","output":[104,105,10]}}}}"#, 1100).lines.is_empty()
-    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","kind":"execute","status":"completed","content":[{"type":"content","content":{"type":"text","text":"hi\n"}}],"rawOutput":{"type":"Bash","output":[104,105,10],"output_for_prompt":"hi\n","exit_code":0,"truncated":false}}}}"#, 1100)) == [Event.ToolResult { id: "call-1", output: "hi\n", failed: false }]
+    assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","kind":"execute","status":"completed","content":[{"type":"content","content":{"type":"text","text":"hi\n"}}],"rawOutput":{"type":"Bash","output":[104,105,10],"output_for_prompt":"hi\n","exit_code":0,"truncated":false}}}}"#, 1100)) == [Event.ToolResult { id: "call-1", output: "hi\n", failed: false }, Event.Boundary]
     assert seen(p.read(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It printed hi."}}}}"#, 1100)) == [Event.TextStart, Event.TextDelta { text: "It printed hi." }]
     let done = p.read(r#"{"jsonrpc":"2.0","id":11,"result":{"stopReason":"end_turn","_meta":{"sessionId":"g1","totalTokens":8035,"modelId":"grok-4.7","usage":{"inputTokens":15378,"outputTokens":385,"totalTokens":15763,"cachedReadTokens":10112,"cacheCreationTokens":0,"reasoningTokens":260,"modelCalls":2,"numTurns":2}}}}"#, 10000)
     assert seen(done) == [Event.Context { tokens: 8035, window: 256000 }, Event.Text { text: "It printed hi." }, Event.Done { cost: -1.0, ms: 9000, tokens: 15763, cached: 10112, window: 256000, failed: false, detail: "success", whole: true }]
+}
+
+/// Grok's word on the message it was given with request `n`.
+priv fn grok_says(at: u64, n: u64, state: str) -> str { "{\"jsonrpc\":\"2.0\",\"method\":\"_x.ai/session/steer_settled\",\"params\":{\"sessionId\":\"g1\",\"interjectionId\":\"final-$at-$n\",\"state\":\"$state\"}}" }
+
+test "a message given into a Grok turn is taken or Final's again as Grok says, before the turn's end is" {
+    let p = peer("/h", "/w", "c1", "", "grok:")
+    let _ = p.send(user_line("hi", []), 1000)
+    let _ = p.read(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#, 1000)
+    let _ = p.read(GROK_SESSION, 1000)
+    let one = p.send(user_line("one", ["QUJD"]), 1500)
+    assert one.requests.len() == 1 && one.requests[0].contains("\"method\":\"_x.ai/interject\"") && one.requests[0].contains("\"data\":\"QUJD\"")
+    let n = p.given[0].id
+    assert queue_words(p.read(grok_says(1500, n, "delivered"), 1600)) == ["taken 1", "taken 1"]
+    // One it had not taken in as the turn ended is withdrawn, and only then the turn has ended.
+    let _ = p.send(user_line("two", []), 1700)
+    let m = p.given[0].id
+    let end = p.read("{\"jsonrpc\":\"2.0\",\"id\":${p.asked},\"result\":{\"stopReason\":\"end_turn\"}}", 1800)
+    assert end.requests.len() == 1 && end.requests[0].contains("\"method\":\"_x.ai/interject/withdraw\"") && !queue_words(end).contains("done") && p.busy
+    assert queue_words(p.read(grok_says(1700, m, "cancelled"), 1900)) == ["back 0", "done"] && !p.busy
+}
+
+test "a message Grok runs itself after its turn is a turn of its own, and a stop withdraws it first" {
+    let p = peer("/h", "/w", "c1", "", "grok:")
+    let _ = p.send(user_line("hi", []), 1000)
+    let _ = p.read(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#, 1000)
+    let _ = p.read(GROK_SESSION, 1000)
+    let _ = p.send(user_line("one", []), 1500)
+    let n = p.given[0].id
+    let stop = p.send(interrupt_line(1), 1600)
+    assert stop.requests.len() == 2 && stop.requests[0].contains("interject/withdraw") && stop.requests[1].contains("session/cancel")
+    let _ = p.read("{\"jsonrpc\":\"2.0\",\"id\":${p.asked},\"result\":{\"stopReason\":\"cancelled\"}}", 1700)
+    assert queue_words(p.read(grok_says(1500, n, "queued_for_next_turn"), 1800)) == ["taken 1", "done", "taken 1"] && p.busy && p.own
+    let over = r#"{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"g1","update":{"sessionUpdate":"turn_completed"}}}"#
+    assert queue_words(p.read(over, 2000)) == ["done"] && !p.busy
 }
 
 test "a Grok turn its provider refuses ends with the reason" {
@@ -366,4 +474,15 @@ test "a Codex command its turn left running ends with the turn, as no failure" {
     s.apply(done[0].clone())
     s.apply(Event.ToolResult { id: "exec-9", output: "Exit code 143\nterminated", failed: true })
     assert s.items[1].done && !s.items[1].failed && s.items[1].exit == 0 && s.items[1].output == CUT_OFF
+}
+
+test "what begins a turn is taken in only at the turn's first sign, so an agent that dies before it leaves it in doubt" {
+    let p = peer("/h", "/w", "c1", "", "codex:gpt-6.2-sol")
+    let _ = p.send(user_line("hi", []), 1000)
+    for l in [CODEX_INIT, CODEX_CONFIG, CODEX_THREAD, r#"{"id":10,"result":{"turn":{"id":"turn1","items":[],"status":"inProgress"}}}"#] { assert queue_words(p.read(l, 1000)).is_empty() }
+    // Codex names it; one that did not would have said it with its first words.
+    assert queue_words(p.read(codex_took(0, 0), 1000)) == ["taken 1"] && p.owed == 0
+    let a = agy_turn()
+    let words = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Red."},"messageId":"step-1"}}}"#
+    assert a.owed == 1 && queue_words(a.read(words, 1100)) == ["taken 1"] && queue_words(a.read(words, 1100)).is_empty()
 }

@@ -42,7 +42,7 @@ struct Composer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let q = chat?.queue, !q.isEmpty { Queue(items: q, busy: chat?.busy ?? false, held: chat?.hold != nil, stopping: chat?.stopping ?? false) { project.interrupt(id) }.padding(.horizontal, 12).padding(.bottom, 6) }
+            if let c = chat, !c.queue.isEmpty { Queue(project: project, chat: c).padding(.horizontal, 12).padding(.bottom, 6) }
             if !centered { lists } else {
                 // A centred composer's lists open over what is above it, as the Mac's popovers
                 // do, so the composer stays where it is over the keyboard.
@@ -314,37 +314,60 @@ struct SendStop: View {
     }
 }
 
-/// Messages sent while the agent works, until it takes them in at its next step, as the Mac's
-/// queue card: "Next", then "Then", and Interrupt, which stops the turn so it reads them at once. "Not
-/// sent" once no turn runs (one failed or was stopped): they go with the next message.
+/// The chat's queue, as the Mac's card: the messages sent while the agent works, which go in between two of its
+/// steps. Each has Interrupt, which has it read now (Send, with no turn to stop), and in its menu Edit and
+/// Remove, until its CLI was given it. A server of an older build has Interrupt on the first alone.
 struct Queue: View {
-    var items: [Item]
-    var busy: Bool
-    var held: Bool
-    var stopping: Bool
-    var interrupt: () -> Void
+    var project: Project
+    var chat: Chat
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { k, it in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(!busy && !held ? "Not sent" : k == 0 ? "Next" : "Then").font(Face.micro.weight(.medium)).foregroundStyle(Ink.muted).frame(minWidth: 32, alignment: .leading)
-                    Text(it.text.isEmpty ? "Image" : it.text).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(2)
-                    Spacer(minLength: 4)
-                    if k == 0, busy {
-                        Button(stopping ? "Interrupting…" : "Interrupt", action: interrupt)
-                            .buttonStyle(.final(.outline, small: true)).disabled(stopping)
-                            .accessibilityHint("Stops the turn so these are read at once")
-                    }
-                }
-                .padding(.horizontal, 10).frame(minHeight: 36)
-                .land()
-            }
+        // As tall as its rows, scrolling past what leaves the transcript its room.
+        ViewThatFits(in: .vertical) {
+            rows
+            ScrollView { rows }.frame(height: 190)
         }
-        .padding(.vertical, 4)
+        .frame(maxHeight: 190)
+        .fixedSize(horizontal: false, vertical: true)
         .background(Notched().fill(Ink.input))
         .overlay(Notched().strokeBorder(Ink.hairline, lineWidth: CELL))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Queued messages")
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(chat.queue.enumerated()), id: \.offset) { k, it in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(chat.standsAs(k)).font(Face.micro.weight(.medium)).foregroundStyle(Ink.muted).frame(minWidth: 32, alignment: .leading)
+                    Text(it.text.isEmpty ? "Image" : asRead(it.text)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(2)
+                    Spacer(minLength: 4)
+                    act(k, it)
+                    if project.canUnqueue(chat.id, k) {
+                        Menu { edits(k) } label: { Image(systemName: "ellipsis").frame(width: 30, height: 30).contentShape(Rectangle()) }
+                            .foregroundStyle(Ink.muted).accessibilityLabel("More for this message")
+                    }
+                }
+                .padding(.horizontal, 10).frame(minHeight: 36)
+                .contextMenu { if project.canUnqueue(chat.id, k) { edits(k) } }
+                .land()
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private func act(_ k: Int, _ it: Item) -> some View {
+        let mine = project.canUnqueue(chat.id, k)
+        let asked = chat.stopping && (it.now || !project.nows)
+        if mine || (!project.nows && k == 0 && chat.busy) {
+            Button(asked ? "Interrupting…" : chat.busy ? "Interrupt" : "Send") { project.interrupt(chat.id, k) }
+                .buttonStyle(.final(.outline, small: true)).disabled(asked)
+                .accessibilityHint(chat.busy ? "Stops the step so this is read now" : "Sends this now")
+        }
+    }
+
+    @ViewBuilder private func edits(_ k: Int) -> some View {
+        Button("Edit", systemImage: "pencil") { project.unqueue(chat.id, k, edit: true) }
+        Button("Remove", systemImage: "xmark", role: .destructive) { project.unqueue(chat.id, k, edit: false) }
     }
 }
 

@@ -8,6 +8,13 @@ given and does goes to $HOME/log/<chat>, a JSON line each; a file $HOME/slow mak
 stops the server, and $HOME/mode says how it takes an interrupt when not as it should: "ignore" (nothing
 comes of it), "refuse" (it answers an error, where its protocol answers one), "fail" (the turn ends as
 failed), "die" (it exits) or "lose" (it exits, and has no such session after). A context past its window it refuses, as the makers do.
+
+Told to work in "small" steps, its outputs are short and its third takes a while, which an interrupt ends.
+A message it is given while a turn runs it reads between two commands, each CLI in its own way (seen of
+Claude Code 2.1.352, Codex 0.179.0, agy 1.6.4 and Grok 2.0.25 against a server that stood in for their
+makers): Claude Code asks its hook first and waits, and hands back what an interrupt finds unread; Codex
+takes `turn/steer`, says so once it reads it, and drops what its turn ends before; Antigravity answers the
+running prompt as the next takes its place; Grok takes `_x.ai/interject`, and runs what is left itself.
 """
 import json, os, queue, re, sys, threading, time
 
@@ -44,6 +51,12 @@ def dwell(s):
     time.sleep(s * (4 if os.path.exists(os.path.join(HOME, "slow")) else 1))
 
 
+def hold():
+    """Dwells between being given a message and reading it, where a test stops the server."""
+    if os.path.exists(os.path.join(HOME, "slow")):
+        time.sleep(2)
+
+
 class Session:
     def __init__(self, sid=None):
         self.id = sid or "%s-%d" % (NAME, time.time_ns())
@@ -67,6 +80,8 @@ class Agent:
     def __init__(self):
         self.stop, self.session = threading.Event(), None
         self.turns = queue.Queue()
+        # What it was given while a turn runs and has not read, and whether one runs.
+        self.given, self.running = [], False
         threading.Thread(target=self.work, daemon=True).start()
 
     def interrupted(self):
@@ -79,11 +94,32 @@ class Agent:
     def work(self):
         while True:
             text, about = self.turns.get()
+            self.about = about
             self.stop.clear()
+            if "mark" in text:
+                hold()
+            self.running = True
             self.begin(about)
             cut = self.turn(text)
             log("end", cut=cut)
-            self.end(cut, about)
+            self.running = False
+            self.end(cut, self.about)
+
+    def boundary(self):
+        """Between two commands: reads what it was given."""
+        time.sleep(0.25)
+        self.read_given()
+
+    def read_given(self):
+        if self.given:
+            hold()
+        while self.given:
+            text, key = self.given.pop(0)
+            log("got", session=self.session.id, note="", said=text, into=True)
+            self.took(key)
+
+    def took(self, key):
+        pass
 
     def turn(self, text):
         s = self.session
@@ -120,7 +156,7 @@ class Agent:
             dwell(0.3)
             return False
         if "work" in said:
-            first = "first part" in said
+            first, small = "first part" in said, "small" in said
             for k in range(1, STEPS + 1):
                 if k in s.done:
                     continue
@@ -133,14 +169,17 @@ class Agent:
                 tid = "call-%d" % time.time_ns()
                 self.tool(tid, "step-%d" % k)
                 log("ran", step=k)
+                if small and k == 3:
+                    self.stop.wait(4)
                 time.sleep(1.5 if mode() in ("ignore", "refuse") else 0.1)
                 log("ended", step=k)
                 s.done.append(k)
-                s.context += OUTPUT // 4
+                s.context += 100 if small else OUTPUT // 4
                 s.save()
-                self.result(tid, "step-%d\n" % k + "x" * OUTPUT)
+                self.result(tid, "step-%d\n" % k + "x" * (2000 if small else OUTPUT))
                 self.context(s.context)
-                time.sleep(0.25)
+                if not self.stop.is_set():
+                    self.boundary()
                 if s.context > WINDOW:
                     return "full"
                 if first and s.context >= WINDOW * 3 // 4:
@@ -153,6 +192,28 @@ class Agent:
 
 
 class Claude(Agent):
+    hook, asked = "", 0
+
+    def __init__(self):
+        self.go = threading.Event()
+        super().__init__()
+
+    def boundary(self):
+        # Its hook, which it waits for; then what came on its stdin is in the next request.
+        if self.hook:
+            self.asked += 1
+            self.go.clear()
+            say({"type": "control_request", "request_id": "hook-%d" % self.asked, "request": {"subtype": "hook_callback", "callback_id": self.hook, "input": {"hook_event_name": "PostToolBatch"}}})
+            self.go.wait(20)
+        while not self.turns.empty():
+            text, uid = self.turns.get()
+            self.given.append((text, uid))
+        super().read_given()
+        time.sleep(0.1)
+
+    def took(self, key):
+        say({"type": "user", "isReplay": True, "uuid": key, "message": {"role": "user", "content": [{"type": "text", "text": "x"}]}})
+
     def begin(self, about):
         say({"type": "user", "isReplay": True, "message": {"role": "user", "content": [{"type": "text", "text": "x"}]}})
         if not self.session:
@@ -186,16 +247,28 @@ class Claude(Agent):
              "model_usage_since_last_result": {"claude-haiku-4-5": {"inputTokens": 10, "outputTokens": 5, "cacheReadInputTokens": self.used, "cacheCreationInputTokens": 0, "contextWindow": WINDOW, "costUSD": 0.001}}})
 
     def read(self, o):
-        if o.get("type") == "control_request":
+        if o.get("type") == "control_response":
+            self.go.set()
+        elif o.get("type") == "control_request":
             sub = o["request"]["subtype"]
+            for on in o["request"].get("hooks", {}).get("PostToolBatch", []):
+                self.hook = on["hookCallbackIds"][0]
             if sub == "interrupt" and not self.interrupted():
                 say({"type": "control_response", "response": {"subtype": "error", "request_id": o["request_id"], "error": "Not now"}})
+                return
+            if sub == "interrupt" and o["request"].get("cancel_queued"):
+                dropped = []
+                while not self.turns.empty():
+                    dropped.append(self.turns.get()[1])
+                say({"type": "control_response", "response": {"subtype": "success", "request_id": o["request_id"], "response": {"still_queued": [], "cancelled": dropped}}})
                 return
             models = {"models": [{"value": "haiku", "resolvedModel": "claude-haiku-4-5", "description": "Haiku 4.5 · Stub"}]}
             say({"type": "control_response", "response": {"subtype": "success", "request_id": o["request_id"], "response": models if sub == "initialize" else {}}})
         elif o.get("type") == "user":
             c = o["message"]["content"]
-            self.turns.put((c if isinstance(c, str) else next(b["text"] for b in c if b["type"] == "text"), None))
+            text = c if isinstance(c, str) else next(b["text"] for b in c if b["type"] == "text")
+            log("given", said=text)
+            self.turns.put((text, o.get("uuid")))
 
 
 class Rpc(Agent):
@@ -210,9 +283,15 @@ class Rpc(Agent):
 
 
 class Codex(Rpc):
+    tid = ""
+
     def begin(self, about):
         self.tid = "turn-%d" % time.time_ns()
+        self.given = []
         self.answer(about, {"turn": {"id": self.tid}})
+
+    def took(self, key):
+        self.item("started", {"type": "userMessage", "id": "u-" + str(key), "clientId": key, "content": []})
 
     def item(self, state, item):
         self.note("item/" + state, {"threadId": self.session.id, "turnId": self.tid, "item": item})
@@ -249,7 +328,15 @@ class Codex(Rpc):
             self.session = Session(o["params"].get("threadId"))
             self.answer(o, {"thread": {"id": self.session.id}, "model": "gpt-5"})
         elif m == "turn/start":
+            log("given", said=o["params"]["input"][0]["text"])
             self.turns.put((o["params"]["input"][0]["text"], o))
+        elif m == "turn/steer":
+            if not self.running or o["params"]["expectedTurnId"] != self.tid:
+                self.refuse(o, "no active turn to steer")
+                return
+            log("given", said=o["params"]["input"][0]["text"])
+            self.given.append((o["params"]["input"][0]["text"], o["params"].get("clientUserMessageId")))
+            self.answer(o, {"turnId": self.tid})
         elif m == "turn/interrupt":
             if self.interrupted():
                 self.answer(o, {})
@@ -267,7 +354,15 @@ class Acp(Rpc):
         return {"currentModelId": m, "availableModels": [{"modelId": m, "name": m, "_meta": {"totalContextTokens": WINDOW}}]}
 
     def begin(self, about):
-        pass
+        # What a stopped turn had taken in and not read is in Antigravity's session.
+        self.read_given()
+
+    def settled(self, key, state):
+        self.note("_x.ai/session/steer_settled", {"sessionId": self.session.id, "interjectionId": key, "state": state})
+
+    def took(self, key):
+        if NAME == "grok":
+            self.settled(key, "delivered")
 
     def update(self, **u):
         self.note("session/update", {"sessionId": self.session.id, "update": u})
@@ -294,7 +389,18 @@ class Acp(Rpc):
         if cut == "full" or cut and mode() == "fail":
             self.refuse(about, "This model's maximum prompt length is %d tokens." % WINDOW if cut == "full" else "Cancelled")
             return
+        if NAME == "agy" and not cut:
+            self.read_given()
+        if not about:
+            self.note("_x.ai/session_notification", {"sessionId": self.session.id, "update": {"sessionUpdate": "turn_completed"}})
+            return
         self.answer(about, {"stopReason": "cancelled" if cut else "end_turn", **more})
+        if NAME == "grok":
+            time.sleep(0.2)
+            if self.given:
+                text, key = self.given.pop(0)
+                self.settled(key, "queued_for_next_turn")
+                self.turns.put((text, None))
 
     def read(self, o):
         m = o.get("method")
@@ -306,7 +412,25 @@ class Acp(Rpc):
             self.session = Session(o["params"].get("sessionId"))
             self.answer(o, {"sessionId": self.session.id, "models": self.models()})
         elif m == "session/prompt":
-            self.turns.put((o["params"]["prompt"][-1]["text"], o))
+            text = o["params"]["prompt"][-1]["text"]
+            log("given", said=text)
+            if self.running and NAME == "agy":
+                self.given.append((text, None))
+                old, self.about = self.about, o
+                self.answer(old, {"stopReason": "end_turn"})
+                return
+            self.turns.put((text, o))
+        elif m == "_x.ai/interject":
+            log("given", said=o["params"]["text"])
+            self.given.append((o["params"]["text"], o["params"]["interjectionId"]))
+            self.answer(o, {})
+        elif m == "_x.ai/interject/withdraw":
+            key = o["params"]["interjectionId"]
+            mine = [g for g in self.given if g[1] == key]
+            self.given = [g for g in self.given if g[1] != key]
+            self.answer(o, {"withdrawn": bool(mine)})
+            if mine:
+                self.settled(key, "cancelled")
         elif m == "session/cancel":
             self.interrupted()
         elif "id" in o:

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.4 (2026-12-28)
+
+- A message sent while an agent works goes in between two of its steps, with every agent: Codex, Antigravity
+  and Grok no longer keep it until the turn ends.
+- Every waiting message has Interrupt, which stops the running step and has that message read now, while the
+  others wait on in their order; it was the first alone, and all went at once.
+- Edit and Remove work on a waiting message while the agent works too, until the agent was given it. The
+  terminal has them as /now, /edit and /remove, and the phones have all three beside each message.
+- A message is sent once, whenever Final or an agent stops: one an agent was given and never said it read
+  says "Maybe not read" and waits for you to send it or remove it.
+- A chat's title is inside its card, at its top, so each group is one block with its name on it.
+- Every chat shown in a group has its row lit in the sidebar, the focused one's strongest, and keeps it
+  there with the Chats section folded.
+- A chat dragged over a group splits it from anywhere in its outer quarter, on the side that is nearest,
+  and takes its place in the middle. The title counts as part of the group.
+
 ## 0.1.3 (2026-12-28)
 
 - Every list, panel and set of choices is one Tab stop, and the arrows move in it: Tab goes from its
