@@ -1,0 +1,207 @@
+namespace final
+
+// Signing Claude Code in, here in Final: its own `claude auth login` (ACCOUNT_SIGN_IN) run as a
+// child of the window in a pseudo terminal, read off the frame loop, and shown as a page of the
+// mini settings. Claude Code opens the browser itself and waits for its answer on this Mac; the
+// address it prints is for a browser that did not open, and ends on a code it asks for. What it
+// prints is kept only as the address, whether it asks and its last words: its echo of the code is
+// dropped here. The code goes from a native sheet (menu.m) straight into that terminal.
+
+/// A sign-in as the settings show it: whose ("" Claude Code's own), its number, the row it was asked
+/// from, the address to open, whether it asks for a code, whether one is asked of the person now or
+/// was given, its last words, and whether it ended there (it failed, and they say why).
+pub struct SignIn { id: str, n: u64, from: u64 = 0, url: str = "", asks: bool = false, code: bool = false, sent: bool = false, said: str = "", ended: bool = false }
+
+/// The login running for sign-in `n`: its terminal, what it said, when its time is up and, once it
+/// was told to end, since when.
+pub struct Login { p: pty.Pty, n: u64, id: str, until: i64, heard: LoginHeard = LoginHeard {}, cut: i64 = 0 }
+
+/// What a login has printed so far; `over` is its line not ended yet.
+pub struct LoginHeard { over: std.bytes.Bytes = std.bytes.Bytes.new(), url: str = "", asks: bool = false, said: str = "" }
+
+/// How long a sign-in may take, and one told to end before it is killed, in ns.
+priv const LOGIN_TIME: i64 = 600000000000
+priv const LOGIN_END: i64 = 8000000000
+/// What it asks the code with.
+priv const LOGIN_ASKS: str = "Paste code here if prompted >"
+
+/// Whether `text` is an address Final opens for a sign-in: https, of Claude's own hosts.
+pub fn login_url(text: str) -> bool {
+    if !text.starts_with("https://") || !plain_bytes(text, |c| c > ' ' && c < 127u8) { return false }
+    let rest = text[8..text.len()].clone()
+    let host = rest[0..rest.find("/") ?? rest.len()].clone()
+    if !plain_bytes(host, |c| c == '.' || c == '-' || std.text.is_ascii_digit(c) || (c >= 'a' && c <= 'z')) { return false }
+    for h in ["claude.ai", "claude.com", "anthropic.com"] { if host == h || host.ends_with(".$h") { return true } }
+    false
+}
+
+priv fn plain_bytes(text: str, ok: |u8| -> bool) -> bool {
+    let bytes: [u8] = text
+    for b in bytes { if !ok(b) { return false } }
+    true
+}
+
+/// Takes in what the login printed: whole lines, and the question it stands on.
+pub fn LoginHeard.hear(mut h: LoginHeard, more: [u8]) {
+    h.over.push_bytes(more)
+    for raw in take_lines(mut h.over) { h.line(term_text(raw).0.trim()) }
+    if !h.asks && (std.text.from_utf8_slice(h.over.view_of()) ?? "").contains(LOGIN_ASKS) { h.asks = true }
+}
+
+priv fn LoginHeard.line(mut h: LoginHeard, line: str) {
+    // The question's line ends in what was typed, a code; words after it are the login's own.
+    let asked = line.starts_with(LOGIN_ASKS)
+    if asked { h.asks = true }
+    let said = if asked { line[LOGIN_ASKS.len()..line.len()].trim() } else { line.clone() }
+    if h.url.is_empty() && said.contains("https://") {
+        for word in said.split(" ") { if login_url(word) { h.url = word.clone() } }
+        return
+    }
+    // A code has no spaces, and words do.
+    if !said.contains(" ") || said.starts_with("Opening browser") || said.starts_with("If the browser didn") { return }
+    h.said = said
+}
+
+/// Starts signing in as account `id`, over whatever the settings showed.
+pub fn App.sign_in(mut a: App, id: str) {
+    if !a.settings_open() { a.toggle_settings() }
+    let from = if a.settings.signing is .Some(s) { s.from } else { a.menu_ix }
+    a.settings.leave()
+    a.settings.signs += 1
+    a.settings.signing = .Some(SignIn { id: id.clone(), n: a.settings.signs, from })
+    // On Cancel, the one row that can be taken before the address is known.
+    a.menu_ix = 3
+}
+
+/// Whether agent `g` signs in here, in the settings, for a chat at `cwd`: Claude Code on this Mac.
+/// The others' logins, and another machine's, are Terminal's.
+pub fn signs_in(g: Agent, cwd: str) -> bool { g == Agent.Claude && remote_of(cwd) is .None }
+
+/// The page's rows: what can be done while it waits, or once it failed.
+pub fn App.sign_in_rows(a: App, s: SignIn) -> Vec<SetRow> {
+    if s.ended {
+        return [
+            SetRow { name: "Try Again", symbol: "arrow.clockwise", msg: Msg.SignIn { id: s.id.clone() } },
+            SetRow { name: "Open in Terminal", symbol: "terminal", msg: Msg.Terminal { place: "", login: if s.id.is_empty() { Agent.Claude.login() } else { account_login(s.id) } } },
+            SetRow { name: "Back", symbol: "chevron.left", msg: Msg.KeyBack },
+        ]
+    }
+    let known = !s.url.is_empty()
+    [
+        SetRow { name: "Open Browser Again", symbol: "safari", live: known, msg: Msg.Url { href: s.url.clone() } },
+        SetRow { name: if just_copied(a, "sign-in") { "Copied" } else { "Copy Link" }, symbol: if just_copied(a, "sign-in") { "checkmark" } else { "doc.on.doc" }, live: known, msg: Msg.Copy { key: "sign-in", text: s.url.clone() } },
+        SetRow { name: "Enter Code…", symbol: "key", live: s.asks, msg: Msg.SignInCode },
+        SetRow { name: "Cancel", symbol: "xmark", msg: Msg.KeyBack },
+    ]
+}
+
+/// What the page says while it waits: the login's own words once a code was given.
+pub fn SignIn.words(s: SignIn) -> str {
+    if s.sent { return if s.said.is_empty() { "Finishing sign-in…" } else { s.said.clone() } }
+    if s.asks { "If it shows a code, enter it here." } else { "Claude Code opens it and waits for its answer." }
+}
+
+/// The page once the sign-in failed, with why; nothing when the person left it.
+priv fn App.sign_in_failed(mut a: App, n: u64, why: str) {
+    let s = a.settings.signing.clone() ?? return
+    if s.n != n || s.ended { return }
+    a.settings.signing = .Some(SignIn { ended: true, said: if why.is_empty() { "Claude Code ended before it was signed in." } else { why.clone() }, ..s })
+    a.menu_ix = 0
+}
+
+/// Account `id` signed in, `list` the sign-ins there are now. On an address there already is, the new
+/// one goes the way a removed account does and the one there is picked; else it is picked itself.
+pub fn App.signed_in(mut a: App, n: u64, id: str, list: Vec<Account>) -> bool {
+    let kept = kept_account(list, id)
+    let double = kept != id
+    if !id.is_empty() && (double || !list.any(|x| x.id == id)) { a.settings.forget = id.clone() }
+    if !id.is_empty() && !list.any(|x| x.id == id) {
+        a.sign_in_failed(n, "Claude Code did not say which account it signed in.")
+        return false
+    }
+    a.settings.signing = .None
+    if remote_of(a.cwd) is .None {
+        a.take_accounts([x.clone() for x in list if !double || x.id != id])
+        if !id.is_empty() { a.use_account(kept) }
+    }
+    if double { a.settings.said = "${(list.find(|x| x.id == kept) ?? Account {}).title()} is already one of your accounts, so it is the one picked." }
+    a.menu_ix = KEYED.len() + (a.accounts.find_index(|x| x.id == kept) ?? 0)
+    // Claude Code's models may be there now; its removed folder is said once it is gone.
+    if !double { a.outbox.push("accounts\n") }
+    a.outbox.push("models\t${a.chats[a.current].id}\tretry\n")
+    double
+}
+
+/// Keeps the sign-in the settings show running: starts it (once `ready`: no account is on its way
+/// out, whose folder it might take), reads it, ends it when the person left it or its time is up, and
+/// takes how it ended. `path` is the tools' PATH, `time` how long it may take. True when what shows changed.
+priv fn sync_login(mut a: App, mut on: Vec<Login>, ready: bool, home: str, path: str, time: i64) -> bool needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    let now = std.time.wall_ns()
+    let want = if a.settings.signing is .Some(s) && !s.ended { s.n } else { 0 }
+    if on.is_empty() {
+        if want == 0 || !ready { return false }
+        let id = (a.settings.signing ?? return false).id.clone()
+        // Wide, so no line of it wraps.
+        let p = try { pty.Pty.spawn("/bin/sh", ["-c", ACCOUNT_SIGN_IN, "sh", id.clone(), path.clone()], pty.SpawnOptions { cwd: home.clone(), env: .Overlay { set: [("HOME", home.clone())] }, size: pty.WinSize { rows: 50u16, cols: 2000u16 } })? } catch { std.sys.IoError { .. } => {
+            a.sign_in_failed(want, "Claude Code could not be started.")
+            return true
+        } }
+        on.push(Login { p: move p, n: want, id, until: now + time })
+        return true
+    }
+    let buf = std.bytes.Bytes.new()
+    let changed = false
+    let ended = on[0].p.try_wait()
+    for _ in 0..64u64 {
+        buf.clear()
+        let n = try { on[0].p.read_within(mut buf, std.time.millis(0))? } catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+        on[0].heard.hear(buf.view_of())
+        changed = true
+    }
+    if ended is .Some(status) {
+        let l = on.remove(0) ?? return changed
+        let Login { p, n, id, heard, cut, until } = move l
+        let _ = pty.Pty.close(move p)
+        let ok = status.is_success()
+        let known = ok && a.signed_in(n, id, accounts(home))
+        if !ok { a.sign_in_failed(n, heard.said) }
+        if cut == 0 || ok { a.record(usage.Event { name: usage.Name.AccountSignEnd, props: usage.Props { outcome: .Some(if ok { usage.Outcome.Ok } else { usage.Outcome.Failed }), known: if ok { .Some(known) } else { .None } } }) }
+        let _ = until
+        return true
+    }
+    if on[0].cut > 0 {
+        if now - on[0].cut > LOGIN_END { let _ = try { on[0].p.signal(pty.Signal.Kill)?; true } catch { std.sys.IoError { .. } => false } }
+        return changed
+    }
+    let late = now > on[0].until
+    if late || on[0].n != want {
+        if late { a.sign_in_failed(on[0].n, "Nobody finished signing in within ${LOGIN_TIME / 60000000000} minutes.") }
+        a.record(usage.Event { name: usage.Name.AccountSignEnd, props: usage.Props { outcome: .Some(if late { usage.Outcome.Stopped } else { usage.Outcome.Cancelled }) } })
+        on[0].cut = now
+        let _ = try { on[0].p.signal(pty.Signal.Hangup)?; true } catch { std.sys.IoError { .. } => false }
+        return true
+    }
+    if changed && a.settings.signing.clone() is .Some(s) { a.settings.signing = .Some(SignIn { url: on[0].heard.url.clone(), asks: on[0].heard.asks, said: on[0].heard.said.clone(), ..s }) }
+    changed
+}
+
+/// How long a sign-in may take: FINAL_SIGN_IN_LIMIT seconds in a test window.
+priv fn login_time() -> i64 needs { std.sys.Env } {
+    if (std.sys.Env.var("FINAL_DEBUG") ?? "") != "1" { return LOGIN_TIME }
+    (((std.sys.Env.var("FINAL_SIGN_IN_LIMIT") ?? "").parse_u64() ?? return LOGIN_TIME) * 1000000000).to_i64()
+}
+
+/// The code's sheet, for the login running: up when asked for, down once nobody waits for a code. The
+/// sheet writes what is typed into the login's terminal itself, so it is never here.
+priv fn sync_code(mut a: App, on: Vec<Login>) needs { std.sys.Host, Menu } {
+    let live = a.settings.signing is .Some(s) && !s.ended
+    if !live && a.settings.asking == "code" { Menu.key_drop() }
+    let s = a.settings.signing.clone() ?? return
+    if !live || !s.code || on.is_empty() || on[0].n != s.n { return }
+    a.settings.signing = .Some(SignIn { code: false, ..s })
+    let fd = if on[0].p.wait_handle() is .PosixFd(n) { n } else { return }
+    let shown = Menu.key_code(fd, std.bytes.of_str("Enter the Code").view_of(), std.bytes.of_str("Paste the code your browser shows. Final hands it to Claude Code and keeps it nowhere.").view_of(), std.bytes.of_str("Code").view_of(), std.bytes.of_str("Paste the code first.\nA code has no spaces or line breaks.").view_of())
+    if shown == -1 { opened("codeask") }
+    if shown == 1 { a.settings.asking = "code" }
+}

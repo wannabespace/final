@@ -1,0 +1,165 @@
+namespace final
+
+// Signing Claude Code in from the settings (signin.blood), against a stand-in `claude` that plays
+// its login in a scratch home: it never reaches the real one, its Keychain or a browser.
+
+priv const STAND_IN: str = "#!/bin/sh\necho \"$$*\" >> \"$$HOME/args\"\nd=$${CLAUDE_CONFIG_DIR:-$$HOME}\n[ \"$$2\" != logout ] || { echo \"$${CLAUDE_CONFIG_DIR##*/} $${HTTPS_PROXY:-asked}\" >> \"$$HOME/args\"; exit 0; }\nread -r mode who < \"$$HOME/mode\"\nenter() { printf '{\"oauthAccount\":{\"emailAddress\":\"%s\"}}' \"$$who\" > \"$$d/.claude.json\"; echo \"Login successful.\"; exit 0; }\necho \"Opening browser to sign in…\"\necho \"If the browser didn't open, visit:\"\nprintf '\\033]8;;https://claude.ai/oauth/authorize?z=1\\007\\033[36mhttps://claude.ai/oauth/authorize?z=1\\033[0m\\033]8;;\\007\\n'\nprintf 'Paste code here if prompted > '\ncase $$mode in\nok) enter;;\ncode) read -r code; echo \"That doesn't look like the full code.\"; printf 'Paste code here if prompted > '; read -r code; echo \"$$code\" > \"$$HOME/given\"; enter;;\nfail) echo \"Couldn't log in: No authorization code received\"; exit 1;;\ndie) kill -9 $$$$;;\nwait) exec sleep 600;;\nesac\n"
+
+/// A scratch home, its own sign-in one@example.com, whose `claude` plays `mode`.
+priv fn login_home(mode: str) -> str needs { std.sys.Process } {
+    let root = sh_run("cd -P -- \"$(mktemp -d)\" && pwd -P", []).trim()
+    assert root.starts_with("/")
+    assert sh_run("cd -- \"$$1\" && mkdir bin && printf %s \"$$2\" > bin/claude && chmod +x bin/claude && printf '%s\\n' \"$$3\" > mode && printf '{\"oauthAccount\":{\"emailAddress\":\"one@example.com\"}}' > .claude.json && echo made", [root.clone(), STAND_IN, mode.clone()]).contains("made")
+    root
+}
+
+priv fn home_said(home: str, script: str) -> str needs { std.sys.Process } { sh_run("cd -- \"$$1\" && { $script; } 2>/dev/null", [home.clone()]).trim() }
+
+/// The settings with the sign-in as account `id` begun.
+priv fn signing(id: str) -> App {
+    let a = App.new("/w", "s")
+    a.accounts = read_accounts(["", "one@example.com"])
+    a.settings_test(id)
+    a
+}
+
+priv fn App.settings_test(mut a: App, id: str) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, Msg.Settings, mut cmds)
+    update(mut a, Msg.SignIn { id: id.clone() }, mut cmds)
+}
+
+priv fn tell(mut a: App, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, move msg, mut cmds)
+}
+
+/// Runs the window's step until `done`, or ten seconds.
+priv fn login_until(mut a: App, mut on: Vec<Login>, home: str, time: i64, done: |App, u64| -> bool) -> bool needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    for _ in 0..1000u64 {
+        let _ = sync_login(mut a, mut on, true, home, "$home/bin:/usr/bin:/bin", time)
+        if done(a, on.len()) { return true }
+        std.time.sleep(std.time.millis(10))
+    }
+    false
+}
+
+priv fn login_close(move on: Vec<Login>, home: str) needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    Vec.drain_with(move on) { move l => { let Login { p, .. } = move l; let _ = pty.Pty.close(move p) } }
+    let _ = sh_run("rm -rf -- \"$1\"", [home.clone()])
+}
+
+/// What the sheet does with a code.
+priv fn login_types(mut on: Vec<Login>, text: str) needs { std.os.Libc, pty.PtySys } {
+    assert try { on[0].p.write_all(std.bytes.of_str(text).view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv const LONG: i64 = 60000000000
+
+test "an address is opened only when it is https and Claude's own" {
+    for x in ["https://claude.ai/oauth/authorize?a=b", "https://claude.com/cai", "https://platform.claude.com/x", "https://console.anthropic.com"] { assert login_url(x) }
+    for x in ["http://claude.ai/x", "https://claude.ai.evil.com/x", "https://evilclaude.ai/x", "https://claude.ai@evil.com/", "https://claude.ai:8443/x", "https://evil.com\\.claude.ai/", "https://evil.com?.claude.ai", "https://claude.ai/a b", "file:///etc/passwd", ""] { assert !login_url(x) }
+}
+
+test "what the login prints is its address, its question and its words, never the code" {
+    let h = LoginHeard {}
+    for part in ["Opening browser to sign in…\r\nIf the browser didn't open, visit:\r\n", "https://evil.com/x\r\nhttps://claude.ai/oauth/authorize?z", "=1\r\n\r\nPaste code here if ", "prompted > "] { h.hear(std.bytes.of_str(part).view_of()) }
+    assert h.url == "https://claude.ai/oauth/authorize?z=1" && h.asks && h.said.is_empty()
+    h.hear(std.bytes.of_str("abc123#state\r\n").view_of())
+    assert h.said.is_empty()
+    h.hear(std.bytes.of_str("Paste code here if prompted > Couldn't log in: No authorization code received\r\n").view_of())
+    assert h.said == "Couldn't log in: No authorization code received"
+}
+
+test "a sign-in ends on its account, picked; the page's steps come as they can be taken" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let home = login_home("code two@example.com")
+        let a = signing("2")
+        assert [r.name.clone() for r in a.settings_rows()] == ["Open Browser Again", "Copy Link", "Enter Code…", "Cancel"]
+        assert [r.live for r in a.settings_rows()] == [false, false, false, true] && a.menu_ix == 3
+        // Up passes what cannot be taken yet.
+        tell(mut a, Msg.MenuStep { up: true })
+        assert a.menu_ix == 3
+        let on: Vec<Login> = []
+        assert login_until(mut a, mut on, home, LONG) { a, _ => a.settings_rows()[2].live }
+        assert a.settings_rows()[0].msg == Msg.Url { href: "https://claude.ai/oauth/authorize?z=1" }
+        login_types(mut on, "half\n")
+        assert login_until(mut a, mut on, home, LONG) { a, _ => a.settings.signing is .Some(s) && s.said == "That doesn't look like the full code." }
+        login_types(mut on, "abc#def\n")
+        assert login_until(mut a, mut on, home, LONG) { _, n => n == 0 }
+        assert a.settings.signing is .None && a.settings.said.is_empty() && a.settings_open()
+        assert [x.name.clone() for x in a.accounts] == ["one@example.com", "two@example.com"] && a.account_of(a.current) == "2"
+        assert a.settings_rows()[a.menu_ix].name == "two@example.com" && a.outbox.contains("accounts\n")
+        // The code went to the login alone.
+        assert home_said(home, "cat given") == "abc#def" && home_said(home, "cat args") == "auth login"
+        assert home_said(home, "ls -A .final/accounts/claude/2 | tr '\\n' ' '") == ".claude.json projects"
+        login_close(move on, home)
+    }
+}
+
+test "an address there already is is not added twice: the one there is picked, the new one goes" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let home = login_home("ok ONE@Example.com")
+        let a = signing("2")
+        let on: Vec<Login> = []
+        assert login_until(mut a, mut on, home, LONG) { _, n => n == 0 }
+        assert a.settings.forget == "2" && a.accounts.len() == 1 && a.last_account == .Some("")
+        assert a.settings.said == "one@example.com is already one of your accounts, so it is the one picked."
+        assert a.settings_rows()[a.menu_ix].name == "one@example.com"
+        login_close(move on, home)
+    }
+}
+
+test "a sign-in that fails says why in Claude Code's words, and leaves no folder" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        for (mode, why) in [("fail", "Couldn't log in: No authorization code received"), ("die", "Claude Code ended before it was signed in.")] {
+            let home = login_home(mode)
+            let a = signing("2")
+            let on: Vec<Login> = []
+            assert login_until(mut a, mut on, home, LONG) { _, n => n == 0 }
+            assert (a.settings.signing.clone() ?? SignIn { id: "", n: 0 }).said == why
+            assert [r.name.clone() for r in a.settings_rows()] == ["Try Again", "Open in Terminal", "Back"]
+            assert a.settings_rows()[1].msg == Msg.Terminal { place: "", login: account_login("2") }
+            assert home_said(home, "ls -A .final/accounts/claude").is_empty()
+            // Escape is one step back, to the row it was asked from.
+            tell(mut a, a.layers()[0].close.clone())
+            assert a.settings_open() && a.settings.signing is .None && a.menu_ix == 0
+            login_close(move on, home)
+        }
+    }
+}
+
+test "silence, Cancel, a closed panel and a closed terminal end the login and its folder" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        for how in ["late", "cancel", "close", "quit"] {
+            let home = login_home("wait")
+            let a = signing("2")
+            let on: Vec<Login> = []
+            assert login_until(mut a, mut on, home, LONG) { a, _ => a.settings_rows()[0].live }
+            assert !home_said(home, "ls -A .final/accounts/claude").is_empty()
+            if how != "quit" {
+                if how == "late" { on[0].until = 0 }
+                if how == "cancel" { tell(mut a, Msg.KeyBack) }
+                if how == "close" { tell(mut a, Msg.CloseModels) }
+                assert login_until(mut a, mut on, home, LONG) { _, n => n == 0 }
+                assert (a.settings.signing is .Some(s) && s.ended && s.said == "Nobody finished signing in within 10 minutes.") == (how == "late")
+                assert a.settings_open() == (how != "close")
+            }
+            Vec.drain_with(move on) { move l => { let Login { p, .. } = move l; let _ = pty.Pty.close(move p) } }
+            assert home_said(home, "ls -A .final/accounts/claude").is_empty()
+            let _ = sh_run("rm -rf -- \"$1\"", [home])
+        }
+    }
+}
+
+test "Claude Code's own sign-in is made and changed where it is, and never removed" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let home = login_home("fail")
+        let a = signing("")
+        let on: Vec<Login> = []
+        assert login_until(mut a, mut on, home, LONG) { _, n => n == 0 }
+        assert a.settings_rows()[1].msg == Msg.Terminal { place: "", login: "claude auth login" } && a.settings.forget.is_empty()
+        assert home_said(home, "cat .claude.json").contains("one@example.com") && home_said(home, "ls -A").contains("mode")
+        login_close(move on, home)
+    }
+}

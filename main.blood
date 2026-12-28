@@ -491,6 +491,14 @@ priv fn key_answered(mut a: App) -> bool needs { std.sys.Host, Menu, Secret } {
     if k == 0 { return false }
     let cli = a.settings.asking.clone()
     a.settings.asking = ""
+    // The code's sheet: given, or put away.
+    if cli == "code" {
+        if k == 1 && a.settings.signing.clone() is .Some(s) {
+            a.settings.signing = .Some(SignIn { sent: true, ..s })
+            a.record(usage.event(usage.Name.AccountCode))
+        }
+        return true
+    }
     let g = agent_named(cli) ?? return true
     if k == 1 {
         let where = key_store(std.sys.Env.var("HOME") ?? "")
@@ -745,7 +753,7 @@ priv fn open_layout(mut a: App, torn: Option<TornIn>) needs { std.sys.Env, std.s
     a.arrive(spread(a.now.to_u64() ^ a.made))
 }
 
-priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, Secret } {
+priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, Secret, pty.PtySys } {
     std.sys.Process.ignore_sigpipe()
     let l = Link {}
     let far = Vec.new_linear<std.sys.IoChild>()
@@ -767,6 +775,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     // the picture's key); the @ list's files ("list", the folder), a usage send ("send") and the
     // makers' facts of their models ("facts", `final --facts-fetch`).
     let jobs = flow.Jobs.new()
+    // Claude Code's login, while the settings show one (signin.blood).
+    let logins: Vec<Login> = []
     // The agents' versions on the machines asked (`look_script`, all at once) and their updates
     // (`update_script`, every machine's at once), each for the places named.
     let vlook = Vec.new_linear<std.sys.PipeChild>()
@@ -1112,6 +1122,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             r.invalidate(Win.Main)
         }
         if !a.settings.asking.is_empty() && key_answered(mut a) { r.invalidate(Win.Main) }
+        let login_home = std.sys.Env.var("HOME") ?? ""
+        if sync_login(mut a, mut logins, a.settings.forget.is_empty() && !jobs.busy("account"), login_home, tools_path(login_home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin"), login_time()) { r.invalidate(Win.Main) }
+        sync_code(mut a, logins)
         if a.browsing_bot {
             a.browsing_bot = false
             let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
@@ -1176,7 +1189,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
         if !a.settings.forget.is_empty() {
             let home = std.sys.Env.var("HOME") ?? ""
-            if jobs.sh("account", ACCOUNT_FORGET, [a.settings.forget.clone(), tools_path(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin"), a.tidy.trash.clone()], "", a.now) { a.settings.forget = "" }
+            if jobs.sh("account", ACCOUNT_FORGET, [a.settings.forget.clone(), tools_path(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin"), a.tidy.trash.clone(), if lone_account(accounts(home), a.settings.forget) { "" } else { "here" }], "", a.now) { a.settings.forget = "" }
         }
         if jobs.done("account") is .Some(_) { a.outbox.push("accounts\n") }
         if a.terminal is .Some(place) { open_terminal(mut a, place) }
@@ -1623,6 +1636,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     Vec.drain_with(move far) { move p => p.abort() }
     end_ties(mut tie_links, move tie_kids)
     jobs.close()
+    Vec.drain_with(move logins) { move l => { let Login { p, .. } = move l; let _ = pty.Pty.close(move p) } }
     Vec.drain_with(move vlook) { move p => p.abort() }
     Vec.drain_with(move vups) { move p => p.abort() }
     Vec.drain_with(move phone_kid) { move p => p.abort() }
@@ -1701,7 +1715,7 @@ pub fn main() -> u8 {
         let in_chat = !(std.sys.Env.var("FINAL_CHAT") ?? "").is_empty()
         if !torn && launch_main(args, in_chat, !args.is_empty() && is_folder(args[0])) is .Some(code) { return code }
     }
-    provide { ui.WindowHost, std.sys.Host, std.sys.FsSys, std.os.Libc, Menu, Secret } {
+    provide { ui.WindowHost, std.sys.Host, std.sys.FsSys, std.os.Libc, Menu, Secret, pty.PtySys } {
         let a = App.new(folder(), "${std.time.wall_ns()}")
         if read_torn(std.os.args()) is .Some(_) {
             a.opens_w = TORN_W

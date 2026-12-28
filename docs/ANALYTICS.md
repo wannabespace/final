@@ -90,6 +90,9 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `key_remove_back` | Back from that confirmation. | — |
 | `key_removed` | The removal is confirmed. | agent: enum, place: enum |
 | `account_pick` | One of Claude Code's sign-ins is picked. | — |
+| `account_sign_in` | Signing Claude Code in starts in the settings (Add Claude Account…, Sign In…, Try Again). | — |
+| `account_code` | The code its login asks for is given (never the code). | — |
+| `account_sign_end` | That sign-in ended: signed in, failed, out of time (`stopped`) or left (`cancelled`). | outcome: enum, known: bool (its address was one of the accounts already) |
 | `account_remove_ask` | Taking a sign-in off this Mac is asked (its confirmation). | — |
 | `account_remove` | That removal is confirmed. | — |
 | `key_refused` | A turn that ran on an API key failed on it. | agent: enum, key_fault: enum, and the chat props |
