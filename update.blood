@@ -136,6 +136,9 @@ pub enum Msg {
     KeyRemove { cli: str },
     /// Claude Code's sign-in `id` for the chat in view and new ones; asks to take it off this Mac.
     AccountUse { id: str },
+    /// Signs Claude Code in as account `id` ("" its own), in the settings (signin.blood); asks for the code.
+    SignIn { id: str },
+    SignInCode,
     AccountRemove { id: str },
     KeyBack,
     KeySure,
@@ -248,6 +251,8 @@ pub enum Msg {
     LimitOn { pick: str },
     /// Dismisses the limits banner at the sidebar's foot until what it says changes.
     LimitDismiss,
+    /// The limits near or reached over that banner (view/limits.blood): opens or closes them.
+    Limits,
     /// Asks again for what a suspense boundary failed to get.
     Reload,
     /// The store's note was read: it goes, here and in every window that opens after.
@@ -326,7 +331,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if !a.choosing() && !(msg is Msg.Project { .. } | Msg.Browse) { a.for_bot = false }
     // Its machines' level goes with it (`Msg.Reload`, its Retry, reads which to list again).
     if !a.lists_machines() && a.machines.open && !(msg is Msg.Reload) { a.leave_machines() }
-    if !Panel.Settings.keeps(msg) { a.settings.sure = "" }
+    if !Panel.Settings.keeps(msg) { a.settings.leave() }
     let opens = msg is Msg.OpenSide { .. } | Msg.CloseGroup { .. } | Msg.Split { .. } | Msg.FocusGroup { .. } | Msg.HeadPress { .. } | Msg.Catch { push: prim.Push.Down, .. } | Msg.SwapGroup { .. } || dropped
     if msg is Msg.Send | Msg.Select { .. } | Msg.NewChat | Msg.Step { .. } | Msg.CloseModels || opens { a.peek = .None }
     // Stepping through what was sent starts over from any other chat, or once it is sent.
@@ -586,35 +591,46 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.StorageDismiss => {
             a.storage.hidden = hidden_lines(overs_of(a.storage.disks))
         }
+        Msg.Limits => {
+            a.toggle_limits()
+            if a.limits_open() { a.give(mut cmds, limits_row_id(0)) }
+        }
         Msg.Settings => {
             a.toggle_settings()
             if a.settings_open() { a.give(mut cmds, settings_row_id(0)) }
         }
-        // A key's row: the sheet that takes one, or with its Keychain locked, macOS's own question.
+        // The sheet that takes a key, or with its Keychain locked, macOS's own question: over whatever
+        // asked for it (a row of the settings, a failed turn's alert).
         Msg.KeyUse { cli } => if agent_named(cli) is .Some(g) {
-            if !a.settings_open() { a.toggle_settings() }
-            a.settings.sure = ""
+            a.settings.page = SetPage.Rows
             a.settings.job = if a.key_of(g).state == KeyState.Locked { "unlock $cli" } else { "ask $cli" }
         },
         // The confirmation opens on Cancel, so Enter twice never removes anything. It is the open
         // settings': asked for without them, there is nothing to show it in.
         Msg.KeyRemove { cli } => if a.settings_open() && agent_named(cli) is .Some(g) && a.key_of(g).state != KeyState.None {
-            a.settings.sure = cli.clone()
+            a.settings.page = SetPage.Key { cli }
             a.give(mut cmds, settings_back_id())
         },
         Msg.AccountUse { id } => a.use_account(id),
+        Msg.SignIn { id } => if id.is_empty() || account_id(id) {
+            a.sign_in(id)
+            a.give(mut cmds, settings_row_id(a.menu_ix))
+        },
+        Msg.SignInCode => if a.signing() is .Some(s) && s.asks && !s.ended { a.settings.page = SetPage.SignIn { s: SignIn { code: true, ..s } } },
         Msg.AccountRemove { id } => if a.settings_open() && account_id(id) {
-            a.settings.sure = "account $id"
+            a.settings.page = SetPage.Account { id }
             a.give(mut cmds, settings_back_id())
         },
         Msg.KeyBack => if a.settings_open() && !a.update_page() {
-            a.settings.sure = ""
+            if a.signing() is .Some(s) { a.menu_ix = s.from }
+            a.settings.leave()
             a.give(mut cmds, settings_row_id(a.menu_ix))
         }
         // Only what the confirmation shown asked is removed.
-        Msg.KeySure => if a.settings_open() && !a.settings.sure.is_empty() && !a.update_page() {
-            if a.sure_account() is .Some(x) { a.settings.forget = x.id.clone() } else { a.settings.job = "remove ${a.settings.sure}" }
-            a.settings.sure = ""
+        Msg.KeySure => if a.settings_open() && a.settings.page is SetPage.Key { .. } | SetPage.Account { .. } {
+            if a.settings.page is SetPage.Key { cli } { a.settings.job = "remove $cli" }
+            if a.sure_account() is .Some(x) { a.settings.forget = x.id.clone() }
+            a.settings.page = SetPage.Rows
             a.give(mut cmds, settings_row_id(a.menu_ix))
         }
         Msg.Updates => {
@@ -629,19 +645,24 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.MenuStep { up } => {
             let n = menu_len(a)
             if n > 0 { a.menu_ix = prim.round_step(a.menu_ix, n, up) }
+            // A step of a sign-in that cannot be taken yet is passed over; its Cancel always can.
+            if a.settings_open() && n > 0 { while menu_msg(a, a.menu_ix) is .None { a.menu_ix = prim.round_step(a.menu_ix, n, up) } }
             a.reveal = true
             // The worktrees' rows take the keyboard as the highlight moves, so Enter or Space checks
             // the one lit and Tab goes on to Remove.
             if a.tidy_open() && n > 0 { a.give(mut cmds, tidy_row_id(a.menu_ix)) }
             if a.settings_open() && n > 0 { a.give(mut cmds, settings_row_id(a.menu_ix)) }
+            if a.limits_open() && n > 0 { a.give(mut cmds, limits_row_id(a.menu_ix)) }
             if a.machines_open() && !a.machines.open && n > 0 { a.give(mut cmds, hub_home(a)) }
         }
         Msg.MenuTo { ix } => {
             let n = menu_len(a)
             if n > 0 { a.menu_ix = std.num.min(ix, n - 1) }
+            if a.settings_open() && n > 0 { while menu_msg(a, a.menu_ix) is .None { a.menu_ix = prim.round_step(a.menu_ix, n, false) } }
             a.reveal = true
             if a.tidy_open() && n > 0 { a.give(mut cmds, tidy_row_id(a.menu_ix)) }
             if a.settings_open() && n > 0 { a.give(mut cmds, settings_row_id(a.menu_ix)) }
+            if a.limits_open() && n > 0 { a.give(mut cmds, limits_row_id(a.menu_ix)) }
             if a.machines_open() && !a.machines.open && n > 0 { a.give(mut cmds, hub_home(a)) }
         }
         Msg.MenuTake => if menu_msg(a, a.menu_ix) is .Some(m) { cmds.send(m) },

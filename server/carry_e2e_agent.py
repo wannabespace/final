@@ -5,7 +5,9 @@ It speaks its CLI's own protocol on stdio and plays a model that knows only what
 commands it ran there, and those the note a session begins with tells it of. Told to work, it runs the
 first of STEPS commands it does not know to be done, each with a large output, until all are. What it is
 given and does goes to $HOME/log/<chat>, a JSON line each; a file $HOME/slow makes it dwell where a test
-stops the server.
+stops the server, and $HOME/mode says how it takes an interrupt when not as it should: "ignore" (nothing
+comes of it), "refuse" (it answers an error, where its protocol answers one), "fail" (the turn ends as
+failed), "die" (it exits) or "lose" (it exits, and has no such session after).
 """
 import json, os, queue, re, sys, threading, time
 
@@ -28,6 +30,14 @@ def log(what, **more):
 def say(o):
     sys.stdout.write(json.dumps(o) + "\n")
     sys.stdout.flush()
+
+
+def mode():
+    try:
+        with open(os.path.join(HOME, "mode")) as f:
+            return f.read()
+    except OSError:
+        return ""
 
 
 def dwell(s):
@@ -58,6 +68,13 @@ class Agent:
         self.stop, self.session = threading.Event(), None
         self.turns = queue.Queue()
         threading.Thread(target=self.work, daemon=True).start()
+
+    def interrupted(self):
+        """Takes an interrupt: true when it answers that it does."""
+        log("interrupt")
+        if mode() not in ("ignore", "refuse"):
+            self.stop.set()
+        return mode() != "refuse"
 
     def work(self):
         while True:
@@ -107,13 +124,15 @@ class Agent:
                 if k in s.done:
                     continue
                 if self.stop.is_set():
+                    if mode() in ("die", "lose"):
+                        os._exit(1)
                     # The CLI takes a moment to end a turn it interrupts.
                     dwell(0.3)
                     return True
                 tid = "call-%d" % time.time_ns()
                 self.tool(tid, "step-%d" % k)
                 log("ran", step=k)
-                time.sleep(0.1)
+                time.sleep(1.5 if mode() in ("ignore", "refuse") else 0.1)
                 log("ended", step=k)
                 s.done.append(k)
                 s.context += OUTPUT // 4
@@ -132,6 +151,9 @@ class Claude(Agent):
         say({"type": "user", "isReplay": True, "message": {"role": "user", "content": [{"type": "text", "text": "x"}]}})
         if not self.session:
             a = sys.argv
+            if mode() == "lose" and "--resume" in a:
+                say({"type": "result", "subtype": "error_during_execution", "is_error": True, "startup_failure_reason": "resume_target_not_found", "errors": ["No conversation found"]})
+                os._exit(1)
             self.session = Session(a[a.index("--resume") + 1] if "--resume" in a else None)
         say({"type": "system", "subtype": "init", "model": "claude-haiku-4-5", "session_id": self.session.id})
         self.used = 0
@@ -159,9 +181,9 @@ class Claude(Agent):
     def read(self, o):
         if o.get("type") == "control_request":
             sub = o["request"]["subtype"]
-            if sub == "interrupt":
-                log("interrupt")
-                self.stop.set()
+            if sub == "interrupt" and not self.interrupted():
+                say({"type": "control_response", "response": {"subtype": "error", "request_id": o["request_id"], "error": "Not now"}})
+                return
             models = {"models": [{"value": "haiku", "resolvedModel": "claude-haiku-4-5", "description": "Haiku 4.5 · Stub"}]}
             say({"type": "control_response", "response": {"subtype": "success", "request_id": o["request_id"], "response": models if sub == "initialize" else {}}})
         elif o.get("type") == "user":
@@ -172,6 +194,9 @@ class Claude(Agent):
 class Rpc(Agent):
     def answer(self, o, result):
         say({"jsonrpc": "2.0", "id": o["id"], "result": result})
+
+    def refuse(self, o, why):
+        say({"jsonrpc": "2.0", "id": o["id"], "error": {"code": -32603, "message": why}})
 
     def note(self, method, params):
         say({"jsonrpc": "2.0", "method": method, "params": params})
@@ -199,7 +224,8 @@ class Codex(Rpc):
         self.item("completed", {"type": "commandExecution", "id": tid, "status": "completed", "exitCode": 0, "aggregatedOutput": out, "durationMs": 150})
 
     def end(self, cut, about):
-        turn = {"id": self.tid, "status": "interrupted" if cut else "completed", "error": None, "durationMs": 1000}
+        failed = cut and mode() == "fail"
+        turn = {"id": self.tid, "status": "failed" if failed else "interrupted" if cut else "completed", "error": {"message": "Interrupted"} if failed else None, "durationMs": 1000}
         self.note("turn/completed", {"threadId": self.session.id, "turn": turn})
 
     def read(self, o):
@@ -210,15 +236,18 @@ class Codex(Rpc):
             self.answer(o, {"config": {}})
         elif m == "model/list":
             self.answer(o, {"data": [{"id": "gpt-5", "displayName": "GPT-5"}]})
+        elif m == "thread/resume" and mode() == "lose":
+            self.refuse(o, "no rollout found")
         elif m in ("thread/start", "thread/resume"):
             self.session = Session(o["params"].get("threadId"))
             self.answer(o, {"thread": {"id": self.session.id}, "model": "gpt-5"})
         elif m == "turn/start":
             self.turns.put((o["params"]["input"][0]["text"], o))
         elif m == "turn/interrupt":
-            log("interrupt")
-            self.stop.set()
-            self.answer(o, {})
+            if self.interrupted():
+                self.answer(o, {})
+            else:
+                self.refuse(o, "no active turn to interrupt")
         elif "id" in o:
             say({"jsonrpc": "2.0", "id": o["id"], "error": {"code": -32601, "message": "no " + str(m)}})
 
@@ -255,20 +284,24 @@ class Acp(Rpc):
     def end(self, cut, about):
         use = {"inputTokens": self.used, "outputTokens": 5, "cachedReadTokens": 0}
         more = {"_meta": {"totalTokens": self.used, "usage": use}} if NAME == "grok" else {"usage": use}
+        if cut and mode() == "fail":
+            self.refuse(about, "Cancelled")
+            return
         self.answer(about, {"stopReason": "cancelled" if cut else "end_turn", **more})
 
     def read(self, o):
         m = o.get("method")
         if m == "initialize":
             self.answer(o, {"protocolVersion": 1, "agentCapabilities": {}, "_meta": {"modelState": self.models()}})
+        elif m == "session/resume" and mode() == "lose":
+            self.refuse(o, "no such session")
         elif m in ("session/new", "session/resume"):
             self.session = Session(o["params"].get("sessionId"))
             self.answer(o, {"sessionId": self.session.id, "models": self.models()})
         elif m == "session/prompt":
             self.turns.put((o["params"]["prompt"][-1]["text"], o))
         elif m == "session/cancel":
-            log("interrupt")
-            self.stop.set()
+            self.interrupted()
         elif "id" in o:
             self.answer(o, {})
 

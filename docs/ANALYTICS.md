@@ -90,12 +90,15 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 
 | event | when | properties |
 |---|---|---|
-| `settings_toggle` | The mini settings at the sidebar's foot open or close (the gear, ⌘,, /settings, the model list's API Key row). | open: bool |
+| `settings_toggle` | The mini settings at the sidebar's foot open or close (the gear, ⌘,, /settings). | open: bool |
 | `key_set` | A CLI's API key is kept from the sheet. | agent: enum, place: enum, replaced: bool |
 | `key_remove_ask` | Removing a CLI's key is asked (its confirmation). | agent: enum |
 | `key_remove_back` | Back from that confirmation. | — |
 | `key_removed` | The removal is confirmed. | agent: enum, place: enum |
 | `account_pick` | One of Claude Code's sign-ins is picked. | — |
+| `account_sign_in` | Signing Claude Code in starts in the settings (Add Claude Account…, Sign In…, Try Again). | — |
+| `account_code` | The code its login asks for is given (never the code). | — |
+| `account_sign_end` | That sign-in ended: signed in, failed, out of time (`stopped`) or left (`cancelled`). | outcome: enum, known: bool (its address was one of the accounts already) |
 | `account_remove_ask` | Taking a sign-in off this Mac is asked (its confirmation). | — |
 | `account_remove` | That removal is confirmed. | — |
 | `key_refused` | A turn that ran on an API key failed on it. | agent: enum, key_fault: enum, and the chat props |
@@ -125,6 +128,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `limit_stop_wait` | Stop Waiting on a held chat. | the chat props |
 | `limit_continue` | Continue on another model or CLI from a chat stopped at its limit. | agent: enum (the CLI it goes on with), the chat props |
 | `limit_dismiss` | The limits banner at the sidebar's foot is dismissed. | (none) |
+| `limits_toggle` | The limits' popover over that banner opens or closes. | open: bool, count: u64 (CLIs and accounts near or at a limit) |
 | `turn_retry` | Retry after a failed turn. | the chat props |
 | `chat_continue` | Continue in a New Chat. | the chat props |
 | `chat_fork` | A chat is forked: Fork or Fork From Here under a reply, Edit in New Chat beside a message, Fork Chat, /fork, their menus. | fork_kind: enum, fork_at: enum, the chat props (the chat forked) |

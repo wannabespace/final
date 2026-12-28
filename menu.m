@@ -1586,6 +1586,8 @@ static NSTextField *g_key_said = nil;
 static NSArray *g_key_refusals = nil;
 static char g_key_where[1024], g_key_cli[64], g_key_label[160];
 static int32_t g_key_result = 0;
+// The login's terminal the sheet writes a code into (final_key_code), a descriptor of its own; -1 for a key's.
+static int g_key_fd = -1;
 static id g_key_sheet = nil;
 
 static void key_clear(uint8_t *p, size_t n) { volatile uint8_t *v = p; while (n--) *v++ = 0; }
@@ -1599,6 +1601,7 @@ static BOOL key_copy(char *to, size_t cap, const uint8_t *s, uint64_t len) {
 
 @interface FinalKeySheet : NSObject
 - (void)use:(id)sender;
+- (void)done;
 @end
 
 @implementation FinalKeySheet
@@ -1610,6 +1613,19 @@ static BOOL key_copy(char *to, size_t cap, const uint8_t *s, uint64_t len) {
     if (!buf) return;
     NSUInteger n = 0;
     [typed getBytes:buf maxLength:cap - 1 usedLength:&n encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, typed.length) remainingRange:NULL];
+    if (g_key_fd >= 0) {
+        // A code: into the login's terminal, whole, then Enter.
+        NSCharacterSet *bad = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+        NSUInteger why = n == 0 ? 0 : [typed rangeOfCharacterFromSet:bad].length || [typed rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].length ? 1 : 2;
+        buf[n] = '\r';
+        BOOL gone = why == 2 && write(g_key_fd, buf, n + 1) == (ssize_t)(n + 1);
+        key_clear(buf, cap);
+        free(buf);
+        if (gone) { [self done]; return; }
+        g_key_said.stringValue = why < 2 && why < g_key_refusals.count ? g_key_refusals[why] : @"Could not hand the code to Claude Code.";
+        [g_key_alert.window makeFirstResponder:g_key_field];
+        return;
+    }
     int32_t code = final_secret_check((const uint8_t *)g_key_cli, strlen(g_key_cli), buf, n);
     int32_t kept = -1;
     if (code == 0) {
@@ -1629,6 +1645,9 @@ static BOOL key_copy(char *to, size_t cap, const uint8_t *s, uint64_t len) {
         g_key_said.stringValue = kept == 2 ? @"Could not save the key: the Keychain refused it." : [NSString stringWithFormat:@"Could not save the key (error %d).", kept];
         return;
     }
+    [self done];
+}
+- (void)done {
     g_key_field.stringValue = @"";
     g_key_result = 1;
     NSWindow *sheet = g_key_alert.window;
@@ -1666,6 +1685,23 @@ static NSAlert *key_alert(NSString *title, NSString *body, NSString *hint, NSStr
     return alert;
 }
 
+// Shows the sheet's alert on the window; once it is down nothing of it is kept.
+static void key_show(NSWindow *w, NSAlert *alert) {
+    g_key_result = 0;
+    g_key_alert = alert;
+    [alert beginSheetModalForWindow:w completionHandler:^(NSModalResponse r) {
+        (void)r;
+        if (g_key_result == 0) g_key_result = 2;
+        g_key_field.stringValue = @"";
+        g_key_alert = nil;
+        g_key_field = nil;
+        g_key_said = nil;
+        if (g_key_fd >= 0) close(g_key_fd);
+        g_key_fd = -1;
+    }];
+    [alert.window makeFirstResponder:g_key_field];
+}
+
 // Shows the sheet on the window for a CLI: where its key is kept ("" the login Keychain), its
 // command, the Keychain item's label, the sheet's words, and what each refusal says (a line each:
 // empty, a space inside, then another maker's key, Anthropic, OpenAI, Google, xAI). 1 shown, 0 no
@@ -1678,18 +1714,33 @@ int32_t final_key_ask(const uint8_t *where, uint64_t wn, const uint8_t *cli, uin
         if (!key_copy(g_key_where, sizeof g_key_where, where, wn) || !key_copy(g_key_cli, sizeof g_key_cli, cli, cn) || !key_copy(g_key_label, sizeof g_key_label, label, ln)) return 0;
         key_monitor();
         g_key_refusals = [(utf8_string(refusals, rn) ?: @"") componentsSeparatedByString:@"\n"];
-        g_key_result = 0;
-        g_key_alert = key_alert(utf8_string(title, tn) ?: @"", utf8_string(body, bn) ?: @"", utf8_string(hint, hn) ?: @"", @"Use Key", @"Cancel");
-        [g_key_alert beginSheetModalForWindow:w completionHandler:^(NSModalResponse r) {
-            (void)r;
-            if (g_key_result == 0) g_key_result = 2;
-            g_key_field.stringValue = @"";
-            g_key_alert = nil;
-            g_key_field = nil;
-            g_key_said = nil;
-        }];
-        [g_key_alert.window makeFirstResponder:g_key_field];
+        key_show(w, key_alert(utf8_string(title, tn) ?: @"", utf8_string(body, bn) ?: @"", utf8_string(hint, hn) ?: @"", @"Use Key", @"Cancel"));
         return 1;
+    }
+}
+
+// The same sheet for the code a login asks for: what is typed goes into the terminal `fd` (through a
+// descriptor of the sheet's own, so one closed meanwhile is never another file's), then Enter.
+int32_t final_key_code(int32_t fd, const uint8_t *title, uint64_t tn, const uint8_t *body, uint64_t bn, const uint8_t *hint, uint64_t hn, const uint8_t *refusals, uint64_t rn) {
+    @autoreleasepool {
+        if (hidden()) return -1;
+        NSWindow *w = main_window();
+        if (!w || g_key_alert || w.attachedSheet) return 0;
+        int own = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        if (own < 0) return 0;
+        g_key_fd = own;
+        key_monitor();
+        g_key_refusals = [(utf8_string(refusals, rn) ?: @"") componentsSeparatedByString:@"\n"];
+        key_show(w, key_alert(utf8_string(title, tn) ?: @"", utf8_string(body, bn) ?: @"", utf8_string(hint, hn) ?: @"", @"Use Code", @"Cancel"));
+        return 1;
+    }
+}
+
+// Puts the sheet away as its Cancel does: the login that asked is over.
+void final_key_drop(void) {
+    @autoreleasepool {
+        NSWindow *sheet = g_key_alert.window;
+        if (sheet) [sheet.sheetParent endSheet:sheet returnCode:NSAlertSecondButtonReturn];
     }
 }
 

@@ -1,6 +1,26 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
+
+- Final compacts every chat's context itself, on every CLI, at 400K tokens or three quarters of a
+  smaller window, between two commands of a running turn too: the model writes a hand-over, a new
+  session begins with it and the last messages word for word, and the work goes on in the same chat.
+  Compact Now does it when asked. An agent moved to another CLI or folder hands over the same way.
+
+## 0.1.1 (2026-12-28)
+
+- Claude Code signs in inside Final, with no Terminal window: the settings say to finish in the browser,
+  open it again, copy its link, take the code it may show in a native sheet, and say why in Claude Code's
+  words when it fails. Another CLI, or another machine, still signs in in Terminal.
+- One address is one Claude account: signing in twice as the same one keeps the first and says so, and a
+  second sign-in there already is shows on its row, to remove.
+- The line about a CLI's limit opens what is left of each CLI near one, over it, with what can be done.
+- The sidebar's foot says the most pressing thing first: a disk nearly full, a limit reached, a new version,
+  a limit near, merged worktrees.
+- What a control opens stands against it, says so to VoiceOver, and closes at a second press. A failed
+  key's Replace Key… opens its sheet at once.
+
+## 0.1.0 (2026-12-28)
 
 The first release of Final, a native Mac chat client for CLI coding agents.
 
@@ -20,15 +40,9 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   is left shows where the maker tells it: Codex on a ChatGPT login, and Claude Code on a
   subscription, Grok and Antigravity read with their own usage commands, which start no turn; it
   says why where it is unknown.
-- Limits: a turn stopped at a usage limit says so plainly with its reset, waits rather than fails,
-  and goes on by itself in the same chat when the limit resets, with no window open and across a
-  restart, one chat at a time; Try Now, Stop Waiting, or continue now on another model or CLI. What
-  is left shows where the CLI tells it (Codex on a ChatGPT login, Claude Code near a limit), and
-  says why where it does not.
-- Final compacts every chat's context itself, on every CLI, at 400K tokens or three quarters of a
-  smaller window, between two commands of a running turn too: the model writes a hand-over, a new
-  session begins with it and the last messages word for word, and the work goes on in the same chat.
-  Compact Now does it when asked. A bot moved to another CLI or folder hands over the same way.
+- An agent's context is compacted by its CLI at 400K tokens, or sooner on a model that holds less:
+  it goes on in the same chat and searches its earlier turns (`final recall`) for what the summary
+  left out. Moved to another CLI or folder, it is told where its earlier turns are.
 - A quote from the Changes diff names its file and lines, and takes the lines whole with their marks.
 - Final updates itself: a new version is downloaded and proved quietly, a line at the sidebar's foot says
   it is ready, and a press restarts into it, with chats, groups and drafts as they were and turns going on
