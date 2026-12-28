@@ -410,7 +410,6 @@ priv fn beside_list(move a: App) -> App {
     a
 }
 
-/// The limits' banner at the sidebar's foot.
 /// The composer's row of chips.
 priv fn tools_id(a: App) -> ui.Id { bottom_id(a).child("composer").child("tools") }
 
@@ -459,25 +458,124 @@ priv fn settles(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut a: App) needs {
     }
 }
 
-/// What is wrong with how the panel open stands to trigger `id`, "" for nothing: against it (a gap
-/// over or under it at most, and across from some of it; a chip's lists stand over the whole composer
-/// it is in, so the draft is never covered), the trigger saying it is open.
+/// What is wrong with how the panel open stands to trigger `id`, "" for nothing: right against it (the
+/// popover's gap over or under the control itself, whatever lies between, and across from some of it),
+/// whole in the window, the trigger saying it is open.
 priv fn amiss(scene: ui.Scene<Msg>, a: App, id: ui.Id) -> str {
     let layers = a.layers()
     if layers.is_empty() { return "nothing opened" }
     let .Some(at) = scene.rect_of(id) else { return "the trigger is gone" }
     let .Some(r) = scene.rect_of(layers[layers.len() - 1].scope.root) else { return "the panel is not drawn" }
-    let tools = scene.rect_of(tools_id(a)) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
-    if tools.contains(at.x + 1.0, at.y + 1.0) && scene.rect_of(bottom_id(a).child("composer")) is .Some(c) { at = ui.Rect.new(at.x, c.y, at.w, c.h) }
-    let gap = if r.y + r.h <= at.y + 0.5 { at.y - r.y - r.h } else if r.y + 0.5 >= at.y + at.h { r.y - at.y - at.h } else { -1.0f32 }
-    if gap < 0.0 || gap > AGAINST || r.x > at.x + at.w || r.x + r.w < at.x { return "the panel at ${r.x},${r.y} ${r.w}x${r.h} is not against ${at.x},${at.y} ${at.w}x${at.h}" }
+    let gap = if r.y + r.h <= at.y + 0.5 { at.y - r.y - r.h } else { r.y - at.y - at.h }
+    if std.f32.abs(gap - POPOVER_GAP) > 0.6 || r.x > at.x + at.w || r.x + r.w < at.x { return "the panel at ${r.x},${r.y} ${r.w}x${r.h} is $gap off ${at.x},${at.y} ${at.w}x${at.h}" }
+    let window = scene.rect_of(ui.key("root")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    if r.y < 0.0 || r.x < 0.0 || r.x + r.w > window.w + 0.5 { return "the panel at ${r.x},${r.y} ${r.w}x${r.h} hangs off the window" }
     if !(probe.node(scene, id) is .Some(n) && (n.flags & ui.EXPANDED) != 0u8) { return "the trigger does not say it is open" }
     ""
 }
 
-/// The most a panel stands off its trigger: the popover's gap, with what of the title strip or the
-/// Chats row is past the control.
-priv const AGAINST: f32 = POPOVER_GAP + SPACE_6
+/// `a` with something over its composer's chips or in it: a state the lists they open are held in.
+priv fn staged(move a: App, state: str) -> App {
+    let c = a.current
+    match state {
+        "machine" => {
+            a.far = "bx is stopped."
+            a.far_failed = true
+        },
+        "gone" => a.tidy.gone.push(a.chats[c].cwd.clone()),
+        "limit" => {
+            a.now = 1800000000 * 1000000000
+            a.chats[c].apply_record("claude\t{\"type\":\"result\",\"is_error\":true,\"api_error_status\":429,\"result\":\"You've hit your session limit · resets 3:45pm\",\"until\":${a.now + 3600 * 1000000000}}")
+            a.chats[c].apply_record(held_record(Hold { until: a.now + 3600 * 1000000000, kind: "session", since: a.now, known: true }))
+        },
+        "attached" => {
+            for i in 0..9u64 { a.chats[c].images.push("/tmp/$i.mov") }
+            a.chats[c].pastes = ["one\ntwo", "three"]
+        },
+        "queue" => {
+            a.chats[c].busy = true
+            a.chats[c].queue = [Item { kind: .User, text: "then this" }, Item { kind: .User, text: "and that" }]
+        },
+        "asks" => {
+            a.chats[c].items.push(Item { kind: .Assistant, text: "Two ways.\n\nWhich one?\n\n- The first\n- The second" })
+        },
+        "tall" => { a.chats[c].draft.set("a line\nand another\n".repeat(20)) },
+        "paste" => {
+            a.chats[c].pastes = ["one\ntwo\nthree"]
+            a.peek = .Some(0)
+        },
+        "refused" => { a.refuse("A file over 32 MB cannot be sent to mini.") },
+        "narrow" => {
+            let (w, h) = a.least_window()
+            a.window_w = w
+            a.window_h = h
+        },
+        _ => {
+            a.show_in(c, false)
+            let g = a.tiles.focus
+            a.split(prim.Zone.Bottom)
+            a.focus_group(g)
+        },
+    }
+    a
+}
+
+/// What is wrong with how the panels `opens` (each its chip's key in the composer) stand in `a`, in each
+/// of `states`.
+priv fn astray(a: App, opens: Vec<(str, Panel)>, states: Vec<str>) -> str needs { ui.WindowHost } {
+    let wrong: Vec<str> = []
+    for state in states {
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let b = staged(a.clone(), state)
+        let scene = ui.Scene.new<Msg>(b.window_w, b.window_h)
+        settles(mut sh, mut scene, mut b)
+        for (key, panel) in opens {
+            let id = tools_id(b).child(key)
+            // A chip gives way in a composer with no room for it.
+            if scene.rect_of(id) is .None { continue }
+            b.set_panel(panel, true)
+            settles(mut sh, mut scene, mut b)
+            let why = amiss(scene, b, id)
+            if !why.is_empty() { wrong.push("$key, $state: $why") }
+        }
+    }
+    std.text.join(wrong, "\n")
+}
+
+test "what a chat's chips open is right against the chip, whatever stands over the composer or in it" {
+    provide { ui.WindowHost } { assert astray(beside_list(sample_app()), [("model", Panel.Models), ("meter", Panel.Weights)], ["machine", "gone", "limit", "attached", "queue", "asks", "tall", "paste", "refused", "narrow", "split"]) == "" }
+}
+
+test "the project list is right against the Where chip, whatever stands over the composer or in it" {
+    provide { ui.WindowHost } { assert astray(beside_list(repo_app()), [("where", Panel.Where)], ["machine", "tall"]) == "" }
+}
+
+test "the Line list is right against its chip, whatever stands over the composer or in it" {
+    provide { ui.WindowHost } { assert astray(beside_list(repo_app()), [("line", Panel.Places)], ["machine", "narrow"]) == "" }
+}
+
+test "a bot's folders are right against their chip, whatever stands over the composer or in it" {
+    provide { ui.WindowHost } { assert astray(beside_list(panel_stage(true)), [("where", Panel.Folders)], ["machine", "limit", "attached", "queue", "asks", "tall", "narrow", "split"]) == "" }
+}
+
+test "the @ and / lists are right against the composer they are typed in, over the cards that stand on it" {
+    provide { ui.WindowHost } {
+        let wrong: Vec<str> = []
+        for state in ["machine", "attached", "queue", "paste", "refused", "narrow", "split"] {
+            let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+            let a = staged(beside_list(sample_app()), state)
+            a.chats[a.current].draft.set("/")
+            let scene = ui.Scene.new<Msg>(a.window_w, a.window_h)
+            settles(mut sh, mut scene, mut a)
+            scene.input_with(mut a, .Focus { id: draft_id(a) }, |a, mut v| draw(Win.Main, a, mut v), on)
+            settles(mut sh, mut scene, mut a)
+            let box = scene.rect_of(bottom_id(a).child("composer")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+            let list = scene.rect_of(list_id(a, "commands")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+            if list.h < ROW_H || std.f32.abs(box.y - list.y - list.h - POPOVER_GAP) > 0.6 || list.y < 0.0 { wrong.push("$state: ${list.y} ${list.h} over ${box.y}") }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
 
 test "whatever a control opens stands against it, shows on it, closes at a second press and gives the keyboard back" {
     provide { ui.WindowHost } {
@@ -539,7 +637,7 @@ test "a pasted block's chip says its text is open over the composer, and closes 
         pressed_at(x, y, mut sh, mut scene, mut a)
         assert a.peek == .Some(0) && probe.node(scene, chip) is .Some(n) && (n.flags & ui.EXPANDED) != 0u8
         let (card, box) = (scene.rect_of(bottom_id(a).child("paste").child("card")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0), scene.rect_of(bottom_id(a).child("composer")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0))
-        assert card.h > 0.0 && box.y - card.y - card.h >= -0.5 && box.y - card.y - card.h <= AGAINST && card.x <= x && x <= card.x + card.w
+        assert card.h > 0.0 && box.y - card.y - card.h >= -0.5 && box.y - card.y - card.h <= SPACE_4 && card.x <= x && x <= card.x + card.w
         pressed_at(x, y, mut sh, mut scene, mut a)
         assert a.peek is .None && scene.focused() == draft_id(a)
     }
