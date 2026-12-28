@@ -1,5 +1,13 @@
 # Changelog
 
+## Next
+
+- Every list, panel and set of choices is one Tab stop, and the arrows move in it: Tab goes from its
+  button into a list, through it and out, which closes it. In the model list the arrows pick the reasoning
+  level once Tab is on it. A press outside a list closes it as it goes down and does what it does there.
+- The chat list's arrangement is a menu: letters find a row, a press can be held and let go on one, a
+  pick closes it, and Space turns one on and leaves it open.
+
 ## 0.1.2 (2026-12-28)
 
 - Final compacts every chat's context itself, on every CLI, once a turn ends past 400K tokens or three

@@ -89,6 +89,8 @@ pub enum Msg {
     ToggleChats,
     /// The chat list's grouping and order: opens or closes the list that picks them, and picks.
     Arrange,
+    /// What the arrangement's button and menu hear.
+    ArrangeMenu { e: prim.MenuMsg },
     GroupBy { by: GroupBy },
     SortBy { by: SortBy },
     /// Shows or hides a part of the rows' second line: 0 the model, 1 the time, 2 a worktree's.
@@ -241,7 +243,7 @@ pub enum Msg {
     Focus { id: ui.Id },
     /// What the window's focus did in a frame (`prim.Focus.sync`): where it moved, whose blur
     /// commits (`App.blurred`), and a focus asked for again. A fact, not an act: it closes nothing.
-    Focused { turn: prim.Turn },
+    Root { e: prim.RootMsg },
     Page { to: prim.Page },
     Retry,
     /// A chat waiting for its limit (`limits.blood`): goes on now, stops waiting, or goes on now
@@ -288,9 +290,8 @@ pub enum Msg {
 }
 
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if msg is Msg.Focused { turn } {
-        if turn.moved is .Some(m) { a.blurred(m.from) }
-        if !turn.ask.is_none() { cmds.focus(turn.ask) }
+    if msg is Msg.Root { e } {
+        if a.root.on(e.clone(), mut cmds) is prim.RootDid.Moved { moved } { a.blurred(moved.from) }
         return
     }
     // What the person does has the chat list's rows where they belong at once.
@@ -322,6 +323,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is Msg.NewChat | Msg.Select { .. } | Msg.Step { .. } | Msg.NextUnseen | Msg.OpenSide { .. } || dropped { a.root.sel.clear() }
     // What is open stays through its own steps only (`Panel.keeps`, panels.blood).
     if !a.panels.now().keeps(msg) { let _ = a.panels.reset() }
+    a.shut_menu()
     if !a.machines_open() { a.leave_hub() }
     if !a.placing() {
         a.naming = false
@@ -490,8 +492,13 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.ToggleChats => a.chats_shown = .Some(!a.chats_open()),
         Msg.Arrange => {
             a.set_panel(Panel.Arrange, !a.arranging())
-            // The highlight starts on the grouping picked.
-            a.menu_ix = match a.group_by { GroupBy.Date => 0, GroupBy.Model => 1, GroupBy.Place => 2, GroupBy.Nothing => 3 }
+            // Opened by its key, the highlight starts on the grouping picked.
+            if a.arranging() { let _ = a.order.on(prim.MenuMsg.Open { why: .Shortcut, from: arrange_button_id(), lit: .At { i: arrange_item(match a.group_by { GroupBy.Date => 0, GroupBy.Model => 1, GroupBy.Place => 2, GroupBy.Nothing => 3 }) } }, arrange_entries(a), mut a.root) }
+        }
+        Msg.ArrangeMenu { e } => {
+            let did = a.order.on(e.clone(), arrange_entries(a), mut a.root)
+            if a.order.open() != a.arranging() { a.set_panel(Panel.Arrange, a.order.open()) }
+            if did is prim.MenuDid.Took { at, .. } && arrange_row(at) is .Some(i) { cmds.send(arrange_msg(i)) }
         }
         Msg.GroupBy { by } => a.group_by = by,
         Msg.SortBy { by } => a.sort_by = by,
@@ -645,25 +652,14 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.MenuStep { up } => {
             let n = menu_len(a)
             if n > 0 { a.menu_ix = prim.round_step(a.menu_ix, n, up) }
-            // A step of a sign-in that cannot be taken yet is passed over; its Cancel always can.
-            if a.settings_open() && n > 0 { while menu_msg(a, a.menu_ix) is .None { a.menu_ix = prim.round_step(a.menu_ix, n, up) } }
-            a.reveal = true
-            // The worktrees' rows take the keyboard as the highlight moves, so Enter or Space checks
-            // the one lit and Tab goes on to Remove.
-            if a.tidy_open() && n > 0 { a.give(mut cmds, tidy_row_id(a.menu_ix)) }
-            if a.settings_open() && n > 0 { a.give(mut cmds, settings_row_id(a.menu_ix)) }
-            if a.limits_open() && n > 0 { a.give(mut cmds, limits_row_id(a.menu_ix)) }
-            if a.machines_open() && !a.machines.open && n > 0 { a.give(mut cmds, hub_home(a)) }
+            a.pass_dead(up)
+            a.keep_row(mut cmds)
         }
         Msg.MenuTo { ix } => {
             let n = menu_len(a)
             if n > 0 { a.menu_ix = std.num.min(ix, n - 1) }
-            if a.settings_open() && n > 0 { while menu_msg(a, a.menu_ix) is .None { a.menu_ix = prim.round_step(a.menu_ix, n, false) } }
-            a.reveal = true
-            if a.tidy_open() && n > 0 { a.give(mut cmds, tidy_row_id(a.menu_ix)) }
-            if a.settings_open() && n > 0 { a.give(mut cmds, settings_row_id(a.menu_ix)) }
-            if a.limits_open() && n > 0 { a.give(mut cmds, limits_row_id(a.menu_ix)) }
-            if a.machines_open() && !a.machines.open && n > 0 { a.give(mut cmds, hub_home(a)) }
+            a.pass_dead(n > 0 && ix >= n - 1)
+            a.keep_row(mut cmds)
         }
         Msg.MenuTake => if menu_msg(a, a.menu_ix) is .Some(m) { cmds.send(m) },
         Msg.Place { path } => a.place(path),
@@ -813,12 +809,12 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.FindModel { text } => a.find_model(text),
         Msg.ModelStep { up } => {
             a.step_models(up)
-            a.reveal = true
+            a.keep_row(mut cmds)
         }
         Msg.ModelLevel { back } => a.step_level(back),
         Msg.ModelAcross { back } => {
             a.step_tiles(back, true)
-            a.reveal = true
+            a.keep_row(mut cmds)
         }
         Msg.ModelStop { ix } => a.level_to(ix),
         Msg.ModelsAll => if a.picking() {
@@ -858,7 +854,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.Focus { id } => a.give(mut cmds, id),
         // Taken before anything else is closed or recorded, at the top.
-        Msg.Focused { .. } => (),
+        Msg.Root { .. } => (),
         Msg.Page { to } => a.page(to),
         Msg.Find => {
             a.sidebar_open = true

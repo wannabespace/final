@@ -229,8 +229,16 @@ priv fn turn(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
 
 /// A key as the Mac's window sends it (`mods`: ⌘ 1, ⇧ 2, ⌥ 4, ⌃ 8), and the frame after it.
 priv fn press_key(mut sh: ui.Window, mods: u32, code: i32, mut scene: ui.Scene<Msg>, mut a: App) needs { ui.WindowHost } {
+    if scene.rect_of(scene.focused()) is .Some(at) { a.held_in = region_at(scene, a, at) }
+    let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
     let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: 0 }, mut scene, mut a, |a, mut v| draw(Win.Main, a, mut v), turn)
     let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    // The arrows go about in an area as the window's loop takes them there.
+    if a.walk is .Some(w) {
+        a.walk = .None
+        let from = scene.focused()
+        if scene.rect_of(from) is .Some(at) && walk_to(scene, a, w, from, region_at(scene, a, at), draft_id(a), []) is .Some(to) { scene.input_with(mut a, .Focus { id: to }, |a, mut v| draw(Win.Main, a, mut v), turn) }
+    }
     focus_rests(mut sh, mut scene, mut a)
 }
 
@@ -238,18 +246,25 @@ priv fn press_key(mut sh: ui.Window, mods: u32, code: i32, mut scene: ui.Scene<M
 /// group's draft, then every layer's.
 pub fn App.scopes(a: App) -> Vec<prim.Scope> { prim.scopes_of(prim.Scope { home: draft_id(a) }, a.layers()) }
 
-/// What the window loop does once a frame is drawn: the focus model's turn (`prim.Focus`), told
-/// to `update`, and the keyboard taken where it asks, until it rests.
+/// What the window loop does once a frame is drawn: the root's frame (`prim.Root`), what it says told to
+/// `update`, and the keyboard taken where it asks, until it rests.
 priv fn focus_rests(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut a: App) needs { ui.WindowHost } {
-    for _ in 0..4u64 {
-        let t = a.root.focus.sync(scene, true, focus_kind(scene, a, scene.focused()), a.scopes())
-        if t.moved is .None && t.ask.is_none() { return }
+    for _ in 0..8u64 {
+        // Time goes on, as in the loop: a panel the pointer opened fades in, and has nothing to give the keyboard
+        // to in its first frame.
+        scene.input_with(mut a, .Tick { now_ns: scene.now_ns + 16000000 }, |a, mut v| draw(Win.Main, a, mut v), turn)
+        let f = scene.focused()
+        let quiet: Vec<ui.Id> = if focus_kind(scene, a, f) == prim.Kind.Quiet { [f] } else { [] }
+        let out = a.root.frame(mut scene, prim.FrameIn { now: 0, lit: true, quiet }, a.layers(), draft_id(a))
+        let lit = a.follow_lit(scene, out.turn)
+        let said = out.sends(a.layers(), root_msg)
         let cmds = ui.Cmds.new<Msg>()
-        update(mut a, Msg.Focused { turn: t }, mut cmds)
+        for m in said { update(mut a, m.clone(), mut cmds) }
         let to = ui.Id.none()
         while cmds.pop() is .Some(e) { if e is ui.Effect.Focus { key } { to = key } }
         if !to.is_none() { scene.input_with(mut a, .Focus { id: to }, |a, mut v| draw(Win.Main, a, mut v), turn) }
         let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+        if said.is_empty() && !lit && !out.again { return }
     }
 }
 
@@ -274,17 +289,19 @@ test "a session without the pointer: a chat by number, its model list, the sideb
         assert !a.sidebar_open
         press_key(mut sh, 1, 98, mut scene, mut a)
         assert a.sidebar_open
-        // ⌃⌘A archives the chat (a new one opens); Tab reaches the Archived section, Return opens
-        // it, Tab reaches the chat, and Return brings it back.
+        // ⌃⌘A archives the chat (a new one opens); Tab reaches the chats, one stop, Down goes to the
+        // Archived row under them, Return opens it, Down reaches the chat, and Return brings it back.
         press_key(mut sh, 9, 97, mut scene, mut a)
         assert a.chats[first].archived && a.current != first
-        let shelf = threads_id().child("shelf").child("archived")
+        let shelf = rows_id().child("shelf").child("archived")
         let row = chat_row_id(a, first)
-        for _ in 0..30u64 { if scene.focused() != shelf { press_key(mut sh, 0, ui.engine.HOST_KEY_TAB, mut scene, mut a) } }
+        let rows = [chat_row_id(a, i) for i in 0..a.chats.len()]
+        for _ in 0..30u64 { if !rows.contains(scene.focused()) { press_key(mut sh, 0, ui.engine.HOST_KEY_TAB, mut scene, mut a) } }
+        for _ in 0..30u64 { if scene.focused() != shelf { press_key(mut sh, 0, ui.engine.HOST_KEY_DOWN, mut scene, mut a) } }
         assert scene.focused() == shelf
         press_key(mut sh, 0, ui.engine.HOST_KEY_ENTER, mut scene, mut a)
         assert a.archive_open()
-        for _ in 0..30u64 { if scene.focused() != row { press_key(mut sh, 0, ui.engine.HOST_KEY_TAB, mut scene, mut a) } }
+        for _ in 0..30u64 { if scene.focused() != row { press_key(mut sh, 0, ui.engine.HOST_KEY_DOWN, mut scene, mut a) } }
         assert scene.focused() == row
         press_key(mut sh, 0, ui.engine.HOST_KEY_ENTER, mut scene, mut a)
         assert !a.chats[first].archived && a.current == first
@@ -301,6 +318,9 @@ test "a list opened by its key keeps Up and Down: they move its highlight, never
         for (key, mods) in [(107i32, 3u32), (112i32, 1u32), (100i32, 3u32)] {
             let a = keyed_app()
             a.repo = "/Users/x/proj"
+            a.born = true
+            a.branch = "main"
+            a.branches = ["main", "a"]
             a.projects = ["/Users/x/proj", "/Users/x/other"]
             let scene = ui.Scene.new<Msg>(1180.0, 860.0)
             for _ in 0..2u64 { let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v)) }
@@ -312,11 +332,11 @@ test "a list opened by its key keeps Up and Down: they move its highlight, never
             assert scene.focused() == draft_id(a)
             press_key(mut sh, mods, key, mut scene, mut a)
             assert a.arranging() || a.choosing() || a.placing()
-            let at = a.menu_ix
+            let at = (a.menu_ix, a.order.lit.clone())
             press_key(mut sh, 0, ui.engine.HOST_KEY_DOWN, mut scene, mut a)
-            assert (a.arranging() || a.choosing() || a.placing()) && a.menu_ix != at
+            assert (a.arranging() || a.choosing() || a.placing()) && (a.menu_ix, a.order.lit.clone()) != at
             press_key(mut sh, 0, ui.engine.HOST_KEY_UP, mut scene, mut a)
-            assert (a.arranging() || a.choosing() || a.placing()) && a.menu_ix == at
+            assert (a.arranging() || a.choosing() || a.placing()) && (a.menu_ix, a.order.lit.clone()) == at
             assert a.chats[a.current].draft.text.is_empty()
         }
     }

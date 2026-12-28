@@ -1,11 +1,8 @@
 #!/bin/sh
-# What the workflow of a Blood app does at the end of a run that MarrowKit Cloud started: it gives
-# the build's files, by GitHub's own word for the run and with no secret. docs/SERVICE.md, 1.3.
+# What the workflow's last job does in a run that MarrowKit Cloud started: it gives the build's files to the address
+# the run was started with, by GitHub's own word for the run and with no secret. A run nobody gave an address skips it.
 #
-#   permissions: { contents: read, id-token: write }
-#   if: ${{ inputs.upload != '' }}
-#   env: { UPLOAD: '${{ inputs.upload }}', BUILD: '${{ inputs.build }}' }
-#   run: sh give-files.sh dist
+#   UPLOAD=<the address> BUILD=<the id> sh give-files.sh <the folder of the files>
 #
 # It needs curl, jq and shasum, which GitHub's macOS and Linux machines have. No token is ever among
 # a program's words, where the list of processes would show it.
@@ -39,3 +36,4 @@ for file in *.zip *.dmg *.json *.json.sig SHA256SUMS.txt; do
 done
 jq -s '{files: .}' "$work/files" > "$work/all"
 quietly -H "@$work/build" --json "@$work/all" "$UPLOAD/v1/builds/$BUILD/complete"
+# marrow ci: 6836855360787660267

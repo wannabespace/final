@@ -22,7 +22,13 @@ files from `ship.blood`, which says what the app is. 0.1.0 (build 264) went out 
 
 ## The build
 
-`.github/workflows/build.yml` runs without the cloud too: `gh workflow run build.yml`, with `-f sign=true`
+`.github/workflows/build.yml` is `./marrow ci`'s, with its two scripts beside it (Blood's installer and the one that gives
+the files to the cloud); nothing in them is changed by hand. After MarrowKit moves, `./marrow launcher` and `./marrow ci`
+write them again. What is Final's own is in `ship.blood` (the icon as drawn by size, the Linux servers and the hook that
+builds them) and in two variables of the repository, neither needed: `MARROW_RUNNER`, a machine other than GitHub's
+`macos-26`, and `MARROW_UNSIGNED`, which releases a tag ad hoc.
+
+It runs without the cloud too: `gh workflow run build.yml`, with `-f sign=true`
 signed; its files are the run's artifact `mac-arm64`, its symbols `mac-arm64-symbols` (they symbolicate crash
 reports: keep them with the release). It needs the repository secret `KIT_TOKEN` (a fine-grained token,
 Contents: read on MarrowKit alone), and a signed run the five secrets its first lines name, in the environment
@@ -58,7 +64,7 @@ A Final.app signed with Developer ID reads its feed at `https://dl.marrowkit.com
 feed beside the files and signs it with the identity that signs the app: no other key, so the five secrets
 suffice. Whoever holds that certificate can sign an update; keep its `.p12` nowhere but the secret and a safe.
 The feed is signed for each share of a slow release too (`--rollout steps`), so the cloud changes the share
-with no key of ours. The job `give` runs only the cloud's own script (`release/give-files.sh`), which signs in
+with no key of ours. The job `give` runs only the cloud's own script (`.github/give-files.sh`), which signs in
 with the run's OpenID token and holds no secret.
 
 An update changes places with the app only if both are the same maker's: a new certificate has to be the same
@@ -68,31 +74,7 @@ events):
     blood build && node release/update_proof.mjs    # before a release: stand-ins, a feed on 127.0.0.1
     node release/update_proof.mjs live              # after one: the released 0.1.0 takes it from dl.marrowkit.com
 
-## What marrow lacks
+## Not used yet
 
-Found making Final with MarrowKit; each is a change to propose there, and what Final does
-until then.
-
-- **A resource a hook makes.** marrow looks for `resources` before it runs the before-build hook, so in a
-  fresh clone `servers/` would be refused. Here `release/bundle.sh` puts the servers in after the bundle is
-  laid out. Proposed: look for the files after that hook.
-- **An icon drawn by size.** `icon` is one PNG, scaled; Final's 16, 32 and 64 are drawn by hand.
-  `release/bundle.sh` puts `Final.icns` over marrow's. Proposed: `icon` takes an `.icns` too.
-- **Link-time optimization.** marrow's build has no way to say `--lto full`, so Final's is without it.
-  Proposed: a field for `blood build`'s `--lto`.
-- **`marrow ci` in an app that exists.** The workflow reads Blood's version from `package.blood` alone, though a
-  workspace pins it in `workspace.blood`, and runs `.github/install-blood.sh`, which only `marrow new` writes.
-  Changed by hand here. Proposed: read either, and have `ci` write the installer.
-- **A slow release and the cloud in `marrow ci`.** Its workflow releases without `--rollout steps`, so the cloud could
-  not change a release's share, and has no job that gives the files to the cloud. Both by hand here. Proposed: `ci`
-  writes both.
-- **Symbols on GitHub.** The run throws the dSYM away. Kept by hand here. Proposed: an artifact of its own.
-- **A machine new to the packages.** The workflow runs `./marrow` before anything fetched them, and blood runs nothing
-  without. `blood pkg fetch` comes first by hand here. Proposed: `ci` writes that step.
-- **The run's keychain.** `codesign` found no identity in the keychain made for the run until it was in the search list;
-  put there by hand here. Proposed: `ci` writes it.
-- **The runner's SDK.** `macos-15` links the SDK before the current look of windows; `macos-26` by hand here.
-- **A hook's compiler.** Hooks inherit `BLOOD_TOOLCHAIN_ACTIVE`, so a `blood` they start does not switch to the pinned
-  one; `headless/build.sh` unsets it. Proposed: unset it for hooks, as marrow does for its own builds.
-- **`doctor` and the keychain.** With no flag it lists the login keychain's signing identities. Proposed: only when
-  `--profile` or `--identity` asks.
+`ship.blood` can ask for link-time optimization (`lto`). Final's is without it: no release has been built and
+tried with it.

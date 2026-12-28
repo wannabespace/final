@@ -61,7 +61,7 @@ empty draft the messages sent before.
 ## Building from source
 
 Final is written in [Blood](https://github.com/anomalyco/blood). Install the toolchain with
-`sh install.sh`, then:
+`sh .github/install-blood.sh`, then:
 
 ```sh
 blood test && blood check && blood lint && blood build   # makes ./final
