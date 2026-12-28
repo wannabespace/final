@@ -30,6 +30,10 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   session begins with it and the last messages word for word, and the work goes on in the same chat.
   Compact Now does it when asked. A bot moved to another CLI or folder hands over the same way.
 - A quote from the Changes diff names its file and lines, and takes the lines whole with their marks.
+- Final updates itself: a new version is downloaded and proved quietly, a line at the sidebar's foot says
+  it is ready, and a press restarts into it, with chats, groups and drafts as they were and turns going on
+  in the server meanwhile. Check for Updates… is in the app's menu and the mini settings. A version that
+  does not start well is swapped back.
 - Final in a terminal: `final tui` opens this machine's chats in the terminal, live beside the
   window and the phone (type in one, watch the others), on the Mac and on Linux, over ssh too.
 - In the terminal, the chat list (Ctrl+K: those that need you first, then working, ended unseen and the

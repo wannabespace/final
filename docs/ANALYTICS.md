@@ -76,6 +76,11 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `app_update` | The window opens on a build other than the last launch's. | from_build: u64, from_version: token |
 | `app_activate` | Final comes to the front (after its first two seconds). | — |
 | `app_quit` | The window closes. | session_ms: u64 |
+| `update_check` | Check for Updates… is asked. | — |
+| `update_ready` | A new version of Final is downloaded, proved and ready. | — |
+| `update_restart` | It is taken with a restart. | count: u64 (chats working then) |
+| `update_dismiss` | The foot's line about it is dismissed. | — |
+| `update_back` | A version did not start well and the one before it is back. | — |
 | `events_drop` | Events were dropped because the queue or the spool was full. | count: u64 |
 | `storage_dismiss` | The disk warning (at the sidebar's foot) is dismissed. | count: u64 (disks nearly full) |
 
