@@ -1,0 +1,114 @@
+namespace final
+
+// A message its server has is a draft nowhere: whatever chat it began, whatever was kept of it while it was
+// typed or on its way, and however its window ended.
+
+/// A window with a started chat in view and nothing else, as after a click on a row: the empty chat it
+/// opened with is gone.
+priv fn window_at_work() -> App {
+    let a = App.new("/w", "s")
+    a.receive("c1\t${record("user", "earlier")}")
+    a.receive("c1\t${record("done", "")}")
+    a.select(a.chats.find_index(|c| c.id == "c1") ?? 0)
+    a.chats.retain(|c| c.id == "c1")
+    a.current = 0
+    a
+}
+
+/// Every way a chat begins.
+priv const BEGUN: [str; 10] = ["New Chat from a started chat", "New Chat beside another", "a new agent", "a split", "another folder", "another machine", "Codex", "Edit in New Chat", "a fork", "the chat there was"]
+
+/// What the person does in window `a` to have the composer of a chat begun that way in view.
+priv fn begin(mut a: App, way: str) {
+    if way == "New Chat beside another" {
+        a.new_chat()
+        a.chats[a.current].draft.set("another, not sent")
+        a.new_chat()
+    } else if way == "a new agent" { a.new_bot(7) }
+    else if way == "a split" { a.split(prim.Zone.Right) }
+    else if way == "another folder" {
+        a.new_chat()
+        a.chats[a.current].cwd = "/other"
+    } else if way == "another machine" {
+        a.ties = [Tie { machine: "ssh://mini" }]
+        a.tie_join("ssh://mini")
+        a.tie_line("ssh://mini", "build\t7")
+        a.new_chat()
+        a.chats[a.current].cwd = "ssh://mini/home/v/api"
+    } else if way == "Codex" {
+        a.new_chat()
+        a.chats[a.current].pick = "gpt-6-codex"
+    } else if way == "Edit in New Chat" || way == "a fork" {
+        a.chats[0].items.push(Item { kind: .Assistant, text: "Done." })
+        a.chats[0].items.push(Item { kind: .User, text: "and then" })
+        a.chats[0].items.push(Item { kind: .Assistant, text: "Done too." })
+        if way == "a fork" { a.fork(FORK_END) } else { a.edit_fork(a.chats[0].items.len() - 2) }
+    } else if way != "the chat there was" { a.new_chat() }
+}
+
+/// What the drafts file holds after `a` wrote it over `file`, which it wrote as `was`.
+priv fn wrote(mut a: App, mut was: str, mut file: str) {
+    a.keep_drafts()
+    file = a.drafts_file(file, was)
+    was = drafts_text(a.drafts)
+}
+
+/// Every draft window `a` or a file `f` has of words `text`.
+priv fn holds_draft(a: App, f: str, text: str) -> bool { a.chats.any(|c| c.draft.text.contains(text)) || parse_drafts(f).any(|d| d.text.contains(text)) }
+
+/// The window opened after: from `file`, with chat `id` of machine `m` there, its `log` as its server has it.
+priv fn opened_after(file: str, m: str, base: str, id: str, log: Vec<str>) -> App {
+    let b = App.new("/w", "t")
+    b.drafts = parse_drafts(file)
+    b.take_left()
+    b.restore_new(b.current)
+    if m.is_empty() { for r in log { b.receive("$id\t$r") } } else {
+        b.ties = [Tie { machine: m.clone() }]
+        b.tie_join(m)
+        for r in log { b.receive_chat(base, "$id\t$r") }
+    }
+    b.settle_all_left(m, [id.clone()])
+    b
+}
+
+test "a chat's first message, once its server has it, is no draft again, however the chat began and the window ended" {
+    let wrong: Vec<str> = []
+    for way in BEGUN {
+        let a = window_at_work()
+        begin(mut a, way)
+        let (was, file) = ("", "")
+        // Typed, and kept as typing rests.
+        a.chats[a.current].draft.set("the first words")
+        let c = a.current
+        let (id, base) = (a.chats[c].id.clone(), a.chats[c].cwd.clone())
+        let m = machine_of(base)
+        wrote(mut a, mut was, mut file)
+        if !holds_draft(App.new("/w", "x"), file, "the first words") { wrong.push("$way: not kept as it was typed") }
+        // What its server has of it once the message is there.
+        let log = [record("user", it.text) for it in a.chats[c].items if it.kind == Kind.User]
+        if !a.chats[c].bot.is_empty() { log.push(records("bot", [a.chats[c].bot.clone(), "${a.chats[c].seed}"])) }
+        log.push(record("user", "the first words"))
+        // Sent, and kept until its echo.
+        a.send()
+        let _ = a.hand_over_to(m)
+        wrote(mut a, mut was, mut file)
+        if !holds_draft(App.new("/w", "x"), file, "the first words") { wrong.push("$way: not kept until its echo") }
+        // Killed then, with the message there: its log takes it out of what was kept.
+        let k = opened_after(file, m, base, id, log)
+        k.keep_drafts()
+        if holds_draft(k, k.drafts_file(file, file), "the first words") { wrong.push("$way: a draft again after a kill before the echo") }
+        // Echoed: nothing of it is kept, killed now or quit.
+        if m.is_empty() { a.receive("$id\t${record("user", "the first words")}") } else { a.receive_chat(base, "$id\t${record("user", "the first words")}") }
+        wrote(mut a, mut was, mut file)
+        if holds_draft(a, file, "the first words") { wrong.push("$way: kept after its echo") }
+        let n = opened_after(file, m, base, id, log)
+        if holds_draft(n, file, "the first words") { wrong.push("$way: a draft again after a kill") }
+        a.give_back()
+        wrote(mut a, mut was, mut file)
+        let q = opened_after(file, m, base, id, log)
+        if holds_draft(q, file, "the first words") { wrong.push("$way: a draft again after a quit") }
+        // What another new chat held is there still.
+        if way == "New Chat beside another" && !holds_draft(q, file, "another, not sent") { wrong.push("$way: the other's draft is lost") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
