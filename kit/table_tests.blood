@@ -1,0 +1,122 @@
+namespace final
+
+// A table as an app has it: its rows the app's, sorted by the app as the table says.
+
+priv enum TabMsg { Row { m: prim.TableMsg }, Root { e: prim.RootMsg }, Next }
+
+priv struct TabApp { root: prim.Root = prim.Root {}, table: prim.Table = tab_of(), n: u64 = 200, w: f32 = 300.0, did: Vec<str> = [], rtl: bool = false, light: bool = false }
+
+priv fn tab_of() -> prim.Table { prim.Table.of(200, .Many) }
+priv fn tab_page() -> ui.Id { ui.key("root").child("page") }
+/// What is in column `k` of row `i`: a name, and a number that goes the other way.
+priv fn tab_cell(i: u64, k: u64) -> str { if k == 0 { "A bird whose name is number $i" } else { "${1000 - i}" } }
+
+impl ui.App<TabMsg> for TabApp {
+    fn draw(s: TabApp, mut v: ui.View<TabMsg>) {
+        let t = (if s.light { Theme.light() } else { Theme.dark() }).rooted(s.root)
+        let way = v.style(ui.Style { bg: .Some(t.body), direction: if s.rtl { .RightToLeft } else { .Inherit } })
+        v.stack("root", ui.Box { style: way, w: .Fill, h: .Fill }) { mut v =>
+            prim.root(mut v, s.root, [], { move e => TabMsg.Root { e } })
+            v.col("page", ui.Box { w: .Fill, h: .Fill, gap: SPACE_4, pad: ui.Insets.all(SPACE_8) }) { mut v =>
+                table(mut v, "birds", "Birds", [TableColumn { name: "Name", w: 160.0 }, TableColumn { name: "Seen", w: 60.0, right: true }], s.table, s.w, 200.0, s.root, t, { m => TabMsg.Row { m } }, { i => tab_cell(i, 0) }, { mut v, i, k, w => table_words(mut v, tab_cell(i, k), w, k > 0, t) })
+                button(mut v, "next", "", "Next", .Outline, .Default, .Some(TabMsg.Next), t)
+            }
+            if s.root.ring_at is .Some(at) { focus_ring(mut v, at, t) }
+        }
+    }
+    fn on(mut s: TabApp, m: TabMsg, mut c: ui.Cmds<TabMsg>) {
+        match m {
+            .Row { m } => match table_on(mut s.table, m, mut s.root, tab_page(), "birds") {
+                .Sort => s.table.show(if s.table.sort is .Some((k, down)) { prim.rows_by([tab_cell(i, k) for i in 0..s.n], down) } else { [i for i in 0..s.n] }),
+                .Open => s.did.push("open ${s.table.row() ?? 0}"),
+                .Pick | .Nothing => (),
+            },
+            .Root { e } => { let _ = s.root.on(e.clone(), mut c) }
+            .Next => s.did.push("next"),
+        }
+    }
+}
+
+priv fn tab_looped(mut p: probe.Page<TabApp, TabMsg>) {
+    for _ in 0..6u64 {
+        p.now_ns += 16000000
+        let out = p.app.state.root.frame(mut p.scene, prim.FrameIn { now: p.now_ns.to_i64() }, [], ui.Id.none())
+        for m in out.sends([], { move e => TabMsg.Root { e } }) { p.send(m.clone()) }
+        p.redraw()
+    }
+}
+
+priv fn tab_open(move s: TabApp) -> probe.Page<TabApp, TabMsg> {
+    let p = probe.open(move s, 332.0, 280.0)
+    tab_looped(mut p)
+    p
+}
+
+test "table: its rows are one stop after its columns, and the row gone to is ringed, said and in sight" {
+    let p = tab_open(TabApp {})
+    let rows = table_body(tab_page(), "birds")
+    p.tab()
+    p.tab()
+    p.tab()
+    tab_looped(mut p)
+    assert p.scene.focused() == rows
+    assert probe.describe(p.scene, rows).contains("Birds, A bird whose name is number 0, row 1 of 200")
+    let ring = p.app.state.root.ring_at ?? ui.Rect.zero()
+    assert ring.h <= SHEET_ROW_H && ring.w > 200.0
+    p.key(.End)
+    tab_looped(mut p)
+    assert p.app.state.table.picked == [199] && probe.describe(p.scene, rows).contains("row 200 of 200, chosen")
+    let (box, last) = (p.scene.rect_of(rows) ?? ui.Rect.zero(), p.scene.rect_of(table_list(tab_page(), "birds").index(199)) ?? ui.Rect.zero())
+    assert last.h > 0.0 && probe.within(last, box)
+    // Those far away are not built.
+    assert p.scene.rect_of(table_list(tab_page(), "birds").index(3)) is .None
+    p.key(.Enter)
+    assert p.app.state.did == ["open 199"]
+    p.chord(.Char { ch: 'a' }, ui.Mods { cmd: true })
+    assert p.app.state.table.picked.len() == 200
+    p.tab()
+    assert p.scene.focused() == p.get(.Button, "Next").id
+}
+
+test "table: a column's name sorts, says which way, and the keyboard stays with its row" {
+    let p = tab_open(TabApp {})
+    p.focus(table_body(tab_page(), "birds"))
+    p.key(.Down)
+    p.click(p.get(.Button, "Sort by Seen").id)
+    tab_looped(mut p)
+    assert probe.find(p.scene, .Button, "Sort by Seen, sorted up") is .Some(_)
+    assert p.app.state.table.order[0] == 199 && p.app.state.table.row() == .Some(1) && p.app.state.table.picked == [1]
+    p.click(p.get(.Button, "Sort by Seen, sorted up").id)
+    tab_looped(mut p)
+    assert p.app.state.table.order[0] == 0
+}
+
+test "table: a press picks the row under it, wherever it is scrolled to, and twice opens it" {
+    let p = tab_open(TabApp {})
+    let rows = table_body(tab_page(), "birds")
+    let box = p.scene.rect_of(rows) ?? ui.Rect.zero()
+    p.click_at(box.x + 40.0, box.y + SHEET_ROW_H * 2.5)
+    assert p.app.state.table.picked == [2]
+    p.wheel(box.x + 40.0, box.y + 40.0, SHEET_ROW_H * 10.0)
+    tab_looped(mut p)
+    p.advance(600)
+    let y = p.app.state.root.scrolls.of(table_list(tab_page(), "birds")).y
+    assert y != 0.0
+    p.click_at(box.x + 40.0, box.y + 10.0)
+    let at = ((y + 10.0) / SHEET_ROW_H).to_u64()
+    assert p.app.state.table.picked == [at]
+    p.click_at(box.x + 40.0, box.y + 10.0)
+    assert p.app.state.did == ["open $at"]
+}
+
+test "table: narrow, empty and from right to left it stays in its box" {
+    for rtl in [false, true] {
+        for w in [140.0f32, 300.0] {
+            for table in [tab_of(), prim.Table.of(0, .One)] {
+                let p = tab_open(TabApp { w, rtl, table: prim.Table { order: table.order.clone() } })
+                let box = p.scene.rect_of(tab_page().child("birds")) ?? ui.Rect.zero()
+                for k in 0..2u64 { assert p.scene.rect_of(tab_page().child("birds").child("top").child("head").index(k)) is .Some(r) && probe.within(r, box) }
+            }
+        }
+    }
+}
