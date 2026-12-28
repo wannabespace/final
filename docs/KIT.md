@@ -2,8 +2,8 @@
 
 How the two are tied (the packages by Git, `kit/` a copy with a lock, `kit.sh`) is AGENTS.md's MarrowKit
 section and `kit.sh`'s header. This is what of it a person feels in Final, what is still to take, and what was weighed
-and left. Read with MarrowKit's `docs/UI-SDK.md`. Final pins MarrowKit's `9253e9e`: UI SDK's steps 0 to 5, and
-the components.
+and left. Read with MarrowKit's `docs/UI-SDK.md`. Final stands on MarrowKit's `7a32b5d`: every scenario of UI SDK's,
+and the components.
 
 ## UI SDK's behaviour in Final
 
@@ -12,7 +12,7 @@ component. Here it is walked against what Final draws. Where the Mac and UI SDK 
 
 | Scenarios | In Final | |
 | --- | --- | --- |
-| `group-*`: one Tab stop, entered at the one chosen, arrows, Home and End inside, no ring for a press | **hold** in every list and panel, the @ and / lists, the sidebar's agents and its chats, a question card's choices, the model's reasoning levels and Claude's accounts, the title strip, the composer's row, a message's and a reply's actions | `place_tests`, `model_tests`. While a list hangs from a strip its buttons are a stop each (`strip_group`): `Root.regroup` puts a panel's stops inside the group of the button it hangs from, and Tab out of the panel would come back to that button, for MarrowKit to mend (after the group's last). The viewer's bar is the kit's and is not a group there yet. In the sidebar and the transcript Up and Down go on past the group to the rest of the area, as in a Mac's source list, and Home and End scroll |
+| `group-*`: one Tab stop, entered at the one chosen, arrows, Home and End inside, no ring for a press | **hold** in every list and panel, the @ and / lists, the sidebar's agents and its chats, a question card's choices, the model's reasoning levels and Claude's accounts, the title strip and the composer's row (Tab out of a list that hangs from one goes past it whole), a message's and a reply's actions | `place_tests`, `model_tests`. The viewer's bar too, where Left and Right go from button to button; from its paper, which it opens on, they step through the pictures. In the sidebar and the transcript Up and Down go on past the group to the rest of the area, as in a Mac's source list, and Home and End scroll |
 | `group-rtl` | no | Final is in English and is not mirrored |
 | `radio-arrow-picks`, `radio-enter-not` | **hold** in the segments. In the model tiles the arrows only light: a pick there can be a new chat on another CLI, so it is Enter's or a click's | `place_tests` |
 | `check-*` | Space **holds** in the arrangement; the worktrees' review checks a row by Enter or Space, as each row of that list does its one thing | `place_tests`, `tidy_tests` |
@@ -24,11 +24,11 @@ component. Here it is walked against what Final draws. Where the Mac and UI SDK 
 | `pop-tab-leaves` | **holds** in every list and panel | `place_tests` |
 | `menu-hover-lights`, `menu-still-pointer` | **hold** | `lit_tests` |
 | `layer-escape-top`, `layer-returns`, `layer-returns-pointer` | **hold**: opened by a key it gives the keyboard back to its control, by the pointer to the draft | `panels_tests`, `keys_tests` |
-| `layer-escape-field-first`, `find-*`, `combo-escape` | Escape closes the list with what was typed in it, and does not empty the field first; the count found is said once typing rests; Page keys go ten rows | `lit_tests`, `place_tests` |
+| `layer-escape-field-first`, `find-*`, `combo-escape` | Escape closes the list with what was typed in it, and does not empty the field first; letters are found under their accents, but in the @ list and in transcripts, which are searched as they are; the count found is said once typing rests; Page keys go ten rows | `lit_tests`, `place_tests` |
 | `dialog-*`, `alert-safe-first` | the image viewer, Final's one modal layer, keeps Tab inside, and a press on its paper closes it, as Quick Look; confirmations are pages of their panel, their way back lit first | `viewer_tests` |
 | `select-*`, `tip-*`, `toast-*`, `accordion-*`, `calendar-*` | Final draws none; its folds are buttons, on which arrows do not act | |
 | `place-*` | **hold** | `place_tests`: every list at the least window |
-| `slider-*` | **hold** in a sound's scrubber (`prim.Slider`) and in the dividers | `shown_tests`, `groups_tests` |
+| `slider-*` | **hold** in a sound's scrubber (`prim.Slider`) and in the dividers between groups; the sidebar's edge is the pointer's alone (`prim.Divider` would give it the keys) | `shown_tests`, `groups_tests` |
 | `table-*` | **hold** in a table open large, the kit's `table` | `place_tests`: Space closes the viewer, as for all it shows but what plays |
 | `list-shift-range`, `virtual-end` | no list of Final's chooses several; the chat list builds every row | |
 | `still` | **holds** | `view_tests` |
@@ -44,8 +44,8 @@ bar, the Open panel, the key's sheet, banners.
 | Final's | The kit's | Verdict |
 | --- | --- | --- |
 | image viewer, dock, fields, title edit, segments, tiles, rows, alerts, notices, the asking card, suspense, file chips, the table sheet | the same files | already the kit's; they follow by `pull` |
-| the find lists: Line, project and machines, model search, / and @ | `prim.Finder`, `command_dialog`, `combobox` | **no.** Weighed on the Line list first: its filter is one line over rows read afresh from the state each frame (`place_rows`), and its highlight is the one every list shares (`lit.blood`). A `Finder` would hold a second copy of the rows and of the highlight to keep in step, and beside its hits the rows that make something ("New branch “x”"), levels with a Back row, and rows still coming. What of it a person feels is taken without it: Page keys by ten, the count said. Left: accents folded, and the runs that answered in ink (`Row.found`), a change of look for the owner to ask for |
-| no tooltips | `tooltip`, `tip_layer` | **take**: an icon button names itself under a resting pointer, as on a Mac. Needs `FrameOut.due` to reach `set_idle_wait_ms` |
+| the find lists: Line, project and machines, model search, / and @ | `prim.Finder`, `command_dialog`, `combobox` | **no.** Weighed on the Line list first: its filter is one line over rows read afresh from the state each frame (`place_rows`), and its highlight is the one every list shares (`lit.blood`). A `Finder` would hold a second copy of the rows and of the highlight to keep in step, and beside its hits the rows that make something ("New branch “x”"), levels with a Back row, and rows still coming. What of it a person feels is taken without it: Page keys by ten, the count said. So are the accents (`finds`, over `prim.fold`). Left: the runs that answered in ink (`Row.found`), a change of look for the owner to ask for |
+| no tooltips | `tooltip`, `tip_layer` | **no**, by the owner's rule (the final-ui skill, The system): a control's name goes to the screen reader and its shortcut shows while ⌘ is held. The day it changes: `tip_layer` in `draw` and `tooltip` on the buttons that are a mark alone |
 | the transcript's Markdown (`lib/markdown.blood`, 703 lines) | `kit/markdown.blood` (936) | **no.** Final's comes a block at a time and fades from a byte (`fresh`), selects across replies (`prim.Selection` by tag), links paths it has checked, draws diffs, diagrams, formulas and shown files, leaves the question to the card, and is held by frame-fault and perf tests. The kit's would have to gain all of it first. Its names also collide with Final's, hence `out` |
 | a sound's row, its scrubber | `audio_bar` over `prim.Slider` | **the kit's** |
 | a table open large | `table` over `prim.Table` | **the kit's**; panning sideways and the order of cells that hold money or percents are Final's (`sort_cells`) |
@@ -75,18 +75,15 @@ Taken: `prim.Slider` in a sound's scrubber, `table` in a table open large, `prim
 Final draws nowhere is `out` in `kit/kit.lock` and not in the copy, so it costs no gallery row, no lint and no
 name (`avatar` and `sidebar` are Final's own); the day a view wants one, its `out` line goes and `sh kit.sh pull` brings it.
 
-### S5: the rest of `prim.root` (M, then S)
+### S5: the rest of `prim.root`
 
-`prim.root` is drawn and holds the layers. Still Final's own, and each can go by itself:
+`prim.root` is drawn, holds the layers and the groups, and says where text is read (`prim.cursor_of`: what is
+selected, a field and the draft mark themselves). Still Final's own:
 
-1. The ring: `focus_box`, `clip_of` in `keys.blood`. The asking card's ring, tight on its row, has to be sayable by a
-   mark first, else that part stays.
-2. The pointer's shape and `focus_kind`: views leave `prim.reads`, `link`, `quiet`, `types`; then the cursor lines of
-   `sync_views` in `main.blood` and `reads_at` in `context.blood` go.
-3. Tooltips: `FrameOut.due` into `set_idle_wait_ms` in `main.blood`, then `tooltip` on the buttons that are a mark alone.
-
-Proof: `model_tests`, `hover_tests`, `panels_tests` (its golden file), and `$HOME/.final/focus` of the same inject lines
-before and after.
+1. The ring: `focus_box`, `clip_of` in `keys.blood`. The root has no ring drawn round a control with room about it (a
+   message's words, a bare mark), nor one cut to its list, so nothing goes by turning.
+2. The hand over a link: a link in a reply is known by asking the frame what a click there opens (`link_at`), not by a node.
+   `focus_kind` stays with the press that gives a reply the keyboard (`pressed_bits`).
 
 ## Not worth doing
 
