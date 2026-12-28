@@ -178,9 +178,9 @@ sed "s|source: \.Git { url: \"[^\"]*\", tag: \"[^\"]*\", path: \"all\" }|source:
 grep -q "file://$tree/repo" "$tree/app/package.blood" || die "the README's manifest has no .Git source for the umbrella to point at this tree"
 grep -q "toolchain: \"$toolchain\"" "$tree/app/package.blood" || die "the README's manifest does not pin Blood $toolchain"
 app=$(sed -n 's/^ *name: *"\([^"]*\)".*/\1/p' "$tree/app/package.blood" | head -1)
-# The package cache is a copy, so the person's own is not written.
+# The package cache is a copy, so the person's own is not written. What another build is fetching just now stays there.
 cache=${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}
-[ ! -d "$cache" ] || cp -R "$cache" "$tree/cache"
+[ ! -d "$cache" ] || rsync -a --exclude='*.blood-tmp-*' "$cache/" "$tree/cache/"
 export BLOOD_PKG_CACHE="$tree/cache" BLOOD_PKG_ALLOW_LOCAL=1
 # The root README's example, run as it says: main.blood beside that manifest.
 awk '/^```blood$/ { k++; on = k == 1; next } /^```$/ { on = 0 } on' "$here/README.md" > "$tree/app/main.blood"
