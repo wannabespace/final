@@ -29,6 +29,10 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   it goes on in the same chat and searches its earlier turns (`final recall`) for what the summary
   left out. Moved to another CLI or folder, it is told where its earlier turns are.
 - A quote from the Changes diff names its file and lines, and takes the lines whole with their marks.
+- Final updates itself: a new version is downloaded and proved quietly, a line at the sidebar's foot says
+  it is ready, and a press restarts into it, with chats, groups and drafts as they were and turns going on
+  in the server meanwhile. Check for Updates… is in the app's menu and the mini settings. A version that
+  does not start well is swapped back.
 - Final in a terminal: `final tui` opens this machine's chats in the terminal, live beside the
   window and the phone (type in one, watch the others), on the Mac and on Linux, over ssh too.
 - In the terminal, the chat list (Ctrl+K: those that need you first, then working, ended unseen and the
@@ -73,4 +77,4 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   Arrows inside lists, Home and End to their ends, no list off the window, buttons shown
   only under the pointer shown for the keyboard too, Shift-click to extend a selection, the I-beam
   and the hand where a browser shows them, and a finished reply read out to VoiceOver.
-- Final.app for Apple silicon, built by `release/build.sh` into a zip and a DMG.
+- Final.app for Apple silicon, built by `./marrow release` into a zip and a DMG.

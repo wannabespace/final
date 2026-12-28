@@ -125,7 +125,9 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         let own = [transcript_id(d.0, d.1) for d in drawn]
         own.push(threads_id())
         place_shown(lw.session.scene, mut a)
-        a.ticking = prim.timed_in_view(lw.session.scene)
+        a.audio_seen = sees_sound(lw.session.scene, a.audio_seen)
+        // A window no one can see has no mark to move.
+        a.ticking = prim.timed_in_view(lw.session.scene) && Menu.show_cover(-1) == 0
         // A resize lays the window out again without drawing it, as do the frames of a live resize
         // (made while AppKit holds the loop, `draw` reading the size with `vp` so that they can be):
         // once it is over, the window draws at its new size.
@@ -282,15 +284,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         if keep_caret(mut lw.session.scene, mut a, typing) { changed = true }
         let over = a.grab_w is .Some(_) || (a.sidebar_open && lw.session.scene.hovered() == handle_id())
         // The title strip's own controls take their clicks; the rest of it drags the window.
-        let holes: Vec<(f32, f32)> = []
-        // While a title is renamed the whole strip is the window's, so a press there ends the edit
-        // as one anywhere else does, rather than dragging the window under it.
-        if a.renaming is .Some(_) { holes.push((0.0, 1.0e6)) }
-        else {
-            for g in a.tiles.groups {
-                for k in ["bot", "face", "title", "status", "timers", "kids", "close"] { if lw.session.scene.rect_of(group_id(g.id).child("header").child(k)) is .Some(b) && b.y < HEADER_H { holes.push((b.x, b.x + b.w)) } }
-            }
-        }
+        let holes = strip_holes(lw.session.scene, a)
         if holes != a.holes {
             for k in 0..HOLES { if k < holes.len() { Menu.hole(k.to_i32(), holes[k].0, holes[k].1) } else { Menu.hole(k.to_i32(), 0.0, 0.0) } }
             a.holes = holes
@@ -493,8 +487,8 @@ priv fn key_answered(mut a: App) -> bool needs { std.sys.Host, Menu, Secret } {
     a.settings.asking = ""
     // The code's sheet: given, or put away.
     if cli == "code" {
-        if k == 1 && a.settings.signing.clone() is .Some(s) {
-            a.settings.signing = .Some(SignIn { sent: true, ..s })
+        if k == 1 && a.signing() is .Some(s) {
+            a.settings.page = SetPage.SignIn { s: SignIn { sent: true, ..s } }
             a.record(usage.event(usage.Name.AccountCode))
         }
         return true
@@ -755,6 +749,13 @@ priv fn open_layout(mut a: App, torn: Option<TornIn>) needs { std.sys.Env, std.s
 
 priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, Secret, pty.PtySys } {
     std.sys.Process.ignore_sigpipe()
+    // Final's own updates (updates.blood), first: a new build that falls on its way here is swapped back.
+    let testing = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
+    let still_here = no_updates(read_torn(std.os.args()) is .Some(_), testing, about_mac(6))
+    let updates = Vec.new_linear<update.Updates>()
+    if still_here.is_empty() { updates.push(update.Updates.open(if testing { update.Settings { first: 1000000000, bare: true } } else { update.Settings {} }, std.sys.Clock.now().to_i64())) }
+    a.updates.version = about_mac(0)
+    let updates_said = ""
     let l = Link {}
     let far = Vec.new_linear<std.sys.IoChild>()
     // The window's ties to other machines (`ties.blood`): each one's link, the connections to
@@ -762,6 +763,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let tie_links: Vec<Link> = []
     let tie_kids = Vec.new_linear<std.sys.IoChild>()
     let tie_of: Vec<str> = []
+    // The locks this window holds on the machines whose copies it writes, and whose each is (`copy_files.blood`).
+    let copy_locks = Vec.new_linear<std.sys.Fs.Lock>()
+    let copy_of: Vec<str> = []
     let looking = Vec.new_linear<std.sys.PipeChild>()
     let heard = std.bytes.Bytes.new()
     // The scripts run off the frame loop to their end, a job each (`flow.Jobs`, tagged with what
@@ -894,6 +898,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     a.drafts = parse_drafts(text_or_none(drafts_path()))
     if torn is .Some(t) { a.drafts.retain(|d| d.key == t.chat) }
     a.restore_new(a.current)
+    // Other machines' chats as this Mac has them, until their servers say more.
+    load_copies(mut a)
     let saved_drafts = drafts_text(a.drafts)
     // What the drafts were at the last look, and since when they wait to be written.
     let seen_drafts = saved_drafts.clone()
@@ -1074,6 +1080,15 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
         if exchange(mut l, mut far, mut a) { r.invalidate(Win.Main) }
         if sync_ties(mut a, mut tie_links, mut tie_kids, mut tie_of) { r.invalidate(Win.Main) }
+        if sync_copies(mut a, mut copy_locks, mut copy_of) { r.invalidate(Win.Main) }
+        // The chat list's search in those copies, by this executable off the frame loop.
+        let finds = a.search.trim()
+        if !finds.is_empty() && finds != a.copy_hits_for && !jobs.busy("find") && a.copies.any(|c| c.rows.any(|x| x.full())) { let _ = start_find(mut jobs, finds) }
+        if jobs.done("find") is .Some((out, of)) {
+            a.copy_hits_for = of
+            a.copy_hits = out.lines()
+            r.invalidate(Win.Main)
+        }
         // A new chat's model follows what its machine says it can run.
         a.fit_picks()
         // Arrival that waited for every machine's rows decides once they are in.
@@ -1086,6 +1101,21 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         a.unarrive()
         // The paths of the chats about to be drawn, as their logs came in: links in their first frame.
         a.know_paths([g.1.clone() for g in a.frame_groups()])
+        if sync_updates(mut a, mut updates, still_here) { r.invalidate(Win.Main) }
+        // Debugging only: where updates stand, a line of `$HOME/.final/updates` as that changes.
+        if testing {
+            let foot = if a.update_ahead() { (a.update_foot() ?? ("", "", "")).0 } else { "" }
+            let line = "${a.updates.version}\t${me}\t${a.updates.state}\t${foot}\t${if a.update_page() { a.update_words() } else { "" }}"
+            if line != updates_said {
+                updates_said = line.clone()
+                write_quiet("${a.home}/.final/updates", "${text_or_none("${a.home}/.final/updates")}${line}\n")
+            }
+        }
+        if a.updates.go {
+            a.updates.go = false
+            // The new version takes this one's place once the window has closed, as the person closes it.
+            for i in 0..updates.len() { if updates[i].restart() { closing = true } }
+        }
         if closing { Menu.close() }
         // The groups follow the chats (one gone, the open one moved); another folder opens as it was left.
         a.tidy_groups()
@@ -1493,7 +1523,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if sync_phones(mut a, mut phone_kid, mut phone_out, mut phone_at) { r.invalidate(Win.Main) }
         // A chat at work moves only its marks: the window ticks while one shows, and otherwise
         // draws for what changes.
-        if ((a.working() && a.ticking) || a.agents_ticking() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.pictures.any(|p| p.wait.pending() || p.ticket > 0) || a.viewer_resting()) && now - ticked > 100000000 {
+        if ((a.working() && a.ticking) || a.agents_ticking() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.pictures.any(|p| p.coming()) || a.viewer_resting()) && now - ticked > 100000000 {
             ticked = now
             r.invalidate(Win.Main)
         }
@@ -1632,8 +1662,10 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     jobs.stop("send")
     if a.usage.on() && a.usage.sends { send_left() }
     if l.fd >= 0 { close_fd(l.fd) }
+    Vec.drain_with(move updates) { move u => u.close() }
     Vec.drain_with(move looking) { move p => p.abort() }
     Vec.drain_with(move far) { move p => p.abort() }
+    end_copies(a, move copy_locks)
     end_ties(mut tie_links, move tie_kids)
     jobs.close()
     Vec.drain_with(move logins) { move l => { let Login { p, .. } = move l; let _ = pty.Pty.close(move p) } }
@@ -1641,6 +1673,26 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     Vec.drain_with(move vups) { move p => p.abort() }
     Vec.drain_with(move phone_kid) { move p => p.abort() }
     drop_code(a)
+}
+
+/// Asks for an update when the person did and reads how it stands; whether the window has something else
+/// to say. A window that looks for none says why (`why`).
+priv fn sync_updates(mut a: App, mut updates: Vec<update.Updates>, why: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let now = std.sys.Clock.now().to_i64()
+    let asked = std.mem.take(mut a.updates.ask)
+    if a.updates.fake { return false }
+    if updates.is_empty() {
+        if asked { a.updates.state = update.State.Refused { why: why.clone() } }
+        return asked
+    }
+    if asked { updates[0].check(now) }
+    if !updates[0].tick(now) && !asked { return false }
+    let was = a.updates.state.clone()
+    a.updates.state = updates[0].state.clone()
+    if a.updates.state == was { return false }
+    if a.updates.state is update.State.Ready { .. } { a.record(usage.event(usage.Name.UpdateReady)) }
+    if a.updates.state is update.State.Back { .. } { a.record(usage.event(usage.Name.UpdateBack)) }
+    true
 }
 
 /// What usage events say of the app and this Mac (menu.m's `final_window_about`), "" for none.
@@ -1679,6 +1731,12 @@ priv fn start_facts(mut jobs: flow.Jobs) -> bool needs { std.sys.Host } {
     jobs.sh("facts", "exec \"$$1\" --facts-fetch </dev/null 2>/dev/null", [exe], "", 0)
 }
 
+/// Starts `final --copies-find` for `text` (job "find"); whether it started.
+priv fn start_find(mut jobs: flow.Jobs, text: str) -> bool needs { std.sys.Host } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return false }
+    jobs.sh("find", "exec \"$$1\" --copies-find \"$$2\" </dev/null 2>/dev/null", [exe, text.clone()], text, 0)
+}
+
 /// At quit: a sender of its own, which outlives the window, for what is left.
 priv fn send_left() needs { std.sys.Host } {
     let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return }
@@ -1697,6 +1755,8 @@ priv fn resources_dir() -> str needs { std.sys.Host } {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.FsSys, std.os.Libc } {
+        // An update's work is this program started again beside the window (`updates.blood`).
+        if update.asked() { return update.run() }
         let args = std.os.args()
         if !args.is_empty() && args[0] == "--serve" {
             provide { Vision, Secret } { serve() }
@@ -1704,6 +1764,10 @@ pub fn main() -> u8 {
         }
         if args.len() == 1 && args[0] == "--usage-send" { return usage.send_main() }
         if args.len() == 1 && args[0] == "--facts-fetch" { return facts_fetch_main() }
+        if args.len() == 2 && args[0] == "--copies-find" {
+            for id in copies_find(std.sys.Env.var("HOME") ?? "", args[1]) { let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("$id\n"))?; true } catch { std.sys.IoError { .. } => false } }
+            return 0
+        }
         // The terminal client, the one verb that takes the terminal itself.
         if !args.is_empty() && args[0] == "tui" {
             let code = provide { std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } { tui_main(args.slice(1, args.len())) }
