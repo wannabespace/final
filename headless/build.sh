@@ -19,7 +19,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 tree=$(mktemp -d)
 trap 'rm -rf "$tree"' EXIT
-mkdir -p "$tree/lib" "$tree/pkg/edit" "$root/servers"
+mkdir -p "$tree/lib" "$root/servers"
 cp "$root"/headless/*.blood "$root"/headless/vision.c "$root"/server/secret.c "$tree"
 for f in "$root"/server/*.blood; do
     case $f in *_tests.blood) ;; *) cp "$f" "$tree" ;; esac
@@ -27,9 +27,8 @@ done
 for f in "$root"/term/*.blood; do
     case $f in *_tests.blood) ;; *) cp "$f" "$tree" ;; esac
 done
-cp "$root"/pkg/edit/*.blood "$tree/pkg/edit"
 toolchain=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$root/workspace.blood")
-printf 'Workspace { members: [".", "pkg/edit"], toolchain: "%s" }\n' "$toolchain" > "$tree/workspace.blood"
+printf 'Workspace { members: ["."], toolchain: "%s" }\n' "$toolchain" > "$tree/workspace.blood"
 cp "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$root/lib/diff.blood" "$root/lib/commits.blood" "$root/lib/kinds.blood" "$root/lib/local_url.blood" "$tree/lib"
 if ! command -v ld.lld >/dev/null; then
     lld=$(find "$HOME/.rustup/toolchains" -path '*gcc-ld/ld.lld' 2>/dev/null | head -1)
