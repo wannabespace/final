@@ -14,13 +14,29 @@
 - A list opened from its button by a key gives the keyboard back to that button as it closes.
 - A sound is moved by the keyboard too: Tab to its scrubber, then the arrows, Page keys, Home and End.
 - A table open large has a lit row, by a press or the arrows, that stays its row as the table is sorted.
-
 - What is written is kept a fifth of a second after the last key, and a message its machine has not
   answered for is the chat's draft again however the window ended.
 - Retry after a failed turn runs that turn before the messages that waited behind it, which say "Not sent"
   while nothing runs.
-
 - A press made as the pointer arrives is never lost: about one in ten on a line of the transcript was.
+- Stepping through what a reply shows passes over a page and a local server, which run only on their own
+  press, and the arrows step on from a PDF or a video clicked in. A press on a large table's edge no longer
+  closes it. Close takes the keyboard as what is shown opens, without a grey fill.
+- A sound pauses as anything else plays or opens large, and on Escape once nothing nearer is open; each
+  sound keeps its own place.
+- A long reply answers a right click wherever it shows, a chat's row has its own menu whatever it is, and
+  the search field has Cut, Copy, Paste and Select All.
+- A list opened by a click gives the keyboard back to the message box as it closes, wherever the click fell.
+- The model list keeps two lines of tiles in a short window, brings the row lit clear of the list's fades,
+  and Escape clears what is typed before it closes. A default says the model it stands for, and a key the
+  maker refused says so there.
+- A limit's banner is never a sentence cut short, and Try Now tells the model that you asked.
+- A machine that says nothing is said not to answer after forty seconds, and a link that ends in silence
+  says so, with its message "Not sent".
+- Open to the Side works beside a new chat, and a reply's Fork says "From Here" as soon as the next message goes.
+- The settings check the Claude account picked, and change it, with a chat of another CLI in view too.
+- `final tui` keeps what is typed as it is typed, a new chat's too, so a terminal closed on it loses nothing.
+- `final read` says which machine keeps a chat that is not this one's.
 
 ## 0.1.2 (2026-12-28)
 

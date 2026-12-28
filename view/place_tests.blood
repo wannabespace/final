@@ -294,6 +294,15 @@ test "the tiles: names and versions, the arrows' way round them, a press that st
     assert a.picking() && a.chats[a.current].pick == "sonnet@high"
     update(mut a, Msg.ModelStop { ix: 0 }, mut cmds)
     assert a.picking() && a.chats[a.current].pick == "sonnet"
+    // Something typed is what Escape takes away first, the highlight on the chat's model again; the next
+    // one closes the list.
+    update(mut a, Msg.FindModel { text: "haiku" }, mut cmds)
+    let found = a.layers()
+    assert found[found.len() - 1].esc == Msg.FindModel { text: "" }
+    update(mut a, Msg.FindModel { text: "" }, mut cmds)
+    assert a.picking() && a.tiles_on() && a.model_rows()[a.model_ix].pick == "sonnet"
+    let bare = a.layers()
+    assert bare[bare.len() - 1].esc == Msg.CloseModels
     // Every model, its older ones behind their row, and Escape back to the tiles.
     update(mut a, Msg.ModelsAll, mut cmds)
     assert !a.tiles_on() && a.picking()
@@ -305,6 +314,89 @@ test "the tiles: names and versions, the arrows' way round them, a press that st
     assert !a.tiles_on() && a.model_rows().len() == 1
     update(mut a, Msg.EnterModel, mut cmds)
     assert !a.picking() && a.chats[a.current].pick == "opus-4"
+}
+
+test "in a short window the tiles keep room under the chat's model, which gives way first" {
+    for (w, h) in [(700.0f32, 500.0f32), (1180.0f32, 860.0f32)] {
+        let a = sample_app()
+        a.window_w = w
+        a.window_h = h
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut a, Msg.ToggleModels, mut cmds)
+        let rows = provide { ui.WindowHost } { box_at(a, w, h, list_id(a, "models").child("rows")) }
+        let need = ROW_H + (TILE_H + TILE_GAP) * 2.0
+        assert rows.h >= need || rows.h >= ROW_H * a.model_rows().filter(|r| r.kind == RowKind.Head).len().to_f64().to_f32()
+        assert rows.h >= ROW_H + TILE_H
+    }
+}
+
+test "the default's tile says the model it stands for, and a refused key says so in the list" {
+    let a = sample_app()
+    a.models = [Model { series: "", name: "Default", about: "Opus 5.5, what Claude Code is set to use" }, Model { series: "opus", name: "Opus 5.6", about: "" }]
+    a.pick_model("opus")
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, Msg.ToggleModels, mut cmds)
+    let rows = a.model_rows()
+    let def = rows.find(|r| r.kind == RowKind.Pick && r.pick.is_empty()) ?? { assert false; return }
+    assert def.about == "Opus 5.5" && !def.checked
+    a.fake_key("claude refused")
+    assert a.model_rows()[0].about == "Key refused"
+    a.toggle_all_models()
+    assert a.model_rows().any(|r| r.kind == RowKind.Note && r.name.starts_with("API key ••••") && r.name.ends_with(" · refused"))
+}
+
+test "a row is brought clear of the fade of an edge the list goes on past, and only of that one" {
+    let view = ui.Rect.new(0.0, 100.0, 300.0, 200.0)
+    let row: fn(f32) -> ui.Rect = { y => ui.Rect.new(0.0, y, 300.0, 30.0) }
+    // At rest in the middle; under the foot's fade; at the list's end, where there is none.
+    assert into_view(row(180.0), view, 50.0, 400.0) == 0.0
+    assert into_view(row(270.0), view, 50.0, 400.0) == FADE_H
+    assert into_view(row(270.0), view, 400.0, 400.0) == 0.0
+    // Under the top's fade; at the list's start.
+    assert into_view(row(100.0), view, 50.0, 400.0) == 0.0 - FADE_H
+    assert into_view(row(100.0), view, 0.0, 400.0) == 0.0
+}
+
+test "a list opened by a click that came whole in one frame is the pointer's: no ring, and the draft gets the keyboard back" {
+    let a = sample_app()
+    let scope = prim.Scope { root: ui.key("list"), home: ui.key("row") }
+    let old = prim.Scope { root: ui.key("under"), home: ui.key("row") }
+    a.root.focus.open = [prim.Opened { scope: old, opener: ui.key("chip"), keys: true }, prim.Opened { scope, opener: ui.key("chip"), keys: true }]
+    a.root.focus.ask = ui.key("row")
+    let moved: fn(prim.Came) -> prim.Turn = { came => prim.Turn { moved: .Some(prim.Moved { from: ui.key("chip"), to: ui.key("draft"), gone: false, came }) } }
+    a.by_hand(moved(prim.Came.Keys), [old.root])
+    assert a.root.focus.open[1].keys
+    a.by_hand(moved(prim.Came.Pointer), [old.root])
+    assert !a.root.focus.open[1].keys && a.root.focus.hand
+    // One open before that frame keeps how it came.
+    assert a.root.focus.open[0].keys
+}
+
+test "the banner of a limit says it whole in the narrowest sidebar, never a sentence cut" {
+    provide { ui.WindowHost } {
+        for said in ["claude five_hour:100:60:out", "claude five_hour:91:30", "codex five_hour:91:30", "antigravity five_hour:100:60:out", "antigravity week:85:3000"] {
+            for side in [200.0f32, 260.0f32, 440.0f32] {
+                let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+                let a = sample_app()
+                a.sidebar_open = true
+                a.sidebar_w = side
+                a.window_w = 1180.0
+                a.window_h = 860.0
+                a.fake_limits(said)
+                let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+                settles(mut sh, mut scene, mut a)
+                // Past its fade in.
+                scene.now_ns += 2000000000
+                settles(mut sh, mut scene, mut a)
+                assert a.foot() == Foot.Limits
+                let .Some(bar) = scene.rect_of(limits_button_id()) else { assert false; return }
+                assert bar.w > 0.0
+                let words = probe.texts(scene).filter(|s| s.contains("imit") || s.contains("left"))
+                assert !words.is_empty()
+                assert !words.any(|s| s.contains("…"))
+            }
+        }
+    }
 }
 
 /// One of the window's controls that opens something, in a window drawn at rest.
@@ -713,6 +805,11 @@ test "a table open large has the keyboard: Down lights a row, a press its row, s
         key_pressed(mut scene, mut sh, mut a, .End)
         assert large_rows(a).picked == [2]
         key_pressed(mut scene, mut sh, mut a, .Home)
+        // A press between the words of its head is on the table, not on the paper, which would close it.
+        if scene.rect_of(ui.key("root").child("viewer").child("table").child("card")) is .Some(c) {
+            for e in [ui.Input.Down { x: c.x + 6.0, y: c.y + 14.0 }, ui.Input.Up { x: c.x + 6.0, y: c.y + 14.0 }] { scene.input_with(mut a, e, |a, mut v| draw(Win.Main, a, mut v), on) }
+        } else { assert false }
+        assert a.viewer is .Some(w) && !w.closing && !w.grab
         let cmds = ui.Cmds.new<Msg>()
         update(mut a, Msg.Table { act: TableAct.Rows { m: .Sort { col: 1 } } }, mut cmds)
         settles(mut sh, mut scene, mut a)
