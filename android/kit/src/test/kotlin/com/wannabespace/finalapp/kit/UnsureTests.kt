@@ -64,4 +64,31 @@ class UnsureTests {
         log(p, record("user", "go"), record("user", "go"))
         expect(wire.sent().isEmpty())
     }
+
+    // Interrupt, Edit and Remove ask the server for the message by its place and its words; an older one only stops.
+    @Test fun aQueuedMessageIsAskedForByItsPlace() {
+        for (nows in listOf(true, false)) {
+            val p = Project(Machine(Remote.of("ssh://u@h")!!, Provider.Ssh), "/w")
+            val wire = Wire()
+            p.channel = wire
+            p.state = LinkState.Joined
+            p.nows = nows
+            joined(p)
+            p.show("w-3")
+            log(p, record("user", "go"), "took\t1", record("queued", "one"), record("queued", "two"))
+            wire.sent()
+            p.interrupt("w-3", 1)
+            expect((if (nows) records("now\tw-3\t1", listOf("two")) else "stop\tw-3") + "\n" in wire.wrote)
+            expect(p.canUnqueue("w-3", 0) == nows)
+            if (!nows) continue
+            var back = ""
+            p.gaveBack = { _, q -> back = q.text }
+            p.unqueue("w-3", 0, edit = true)
+            expect(back.isEmpty())
+            p.receive("w-3\t" + records("unqueued", listOf("0", "one")))
+            expect(back == "one" && p.chat("w-3")?.queue?.map { it.text } == listOf("two"))
+            p.receive("w-3\tgave\t1")
+            expect(!p.canUnqueue("w-3", 0))
+        }
+    }
 }

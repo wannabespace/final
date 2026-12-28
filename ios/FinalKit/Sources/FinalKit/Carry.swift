@@ -48,7 +48,7 @@ extension Chat {
         if whole, items.last?.kind == .assistant { carry = .none; return false }
         halt()
         busy = true
-        if queue.isEmpty || gone { carry = .cut }
+        carry = .cut
         return true
     }
 
@@ -100,6 +100,7 @@ extension Chat {
         row.done = true
         if row.mid { items.append(row) } else { push(row) }
         items += kept
+        doubtGiven()
         halt()
         session = ""
         meter.context = 0; meter.base = 0; meter.baseAt = 0
