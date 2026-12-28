@@ -236,7 +236,7 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
     LaunchedEffect(Unit) { if (centered) focus.requestFocus() }
 
     Column(Modifier.padding(horizontal = 8.dp).padding(bottom = if (centered) 0.dp else 6.dp), Arrangement.spacedBy(6.dp)) {
-        chat?.queue?.let { if (it.isNotEmpty()) Queue(it, chat.stopping) { project.interrupt(id) } }
+        chat?.queue?.let { if (it.isNotEmpty()) Queue(it, chat.busy, chat.hold != null, chat.stopping) { project.interrupt(id) } }
         val listed = files
         if (mention != null && listed != null) Mentions(listed, mention) { put(field.text.substringBeforeLast('@') + "@" + it + " ") }
         else if (slash != null && rows.isNotEmpty()) SlashList(rows, if (slash.name.isEmpty()) yoursNote(yours, machine.name) else "") { takeSlash(it, slash) }
@@ -350,15 +350,16 @@ private fun SendStop(stop: Boolean, enabled: Boolean, stopping: Boolean, waits: 
 }
 
 /** Messages sent while the agent works, until it takes them in at its next step: "Next", then "Then",
- *  and Interrupt, which stops the turn so it reads them at once. */
+ *  and Interrupt, which stops the turn so it reads them at once. "Not sent" once no turn runs (one failed
+ *  or was stopped): they go with the next message. */
 @Composable
-private fun Queue(items: List<Item>, stopping: Boolean, interrupt: () -> Unit) {
+private fun Queue(items: List<Item>, busy: Boolean, held: Boolean, stopping: Boolean, interrupt: () -> Unit) {
     Column(Modifier.fillMaxWidth().background(Ink.input, Notched()).border(1.dp, Ink.hairline, Notched()).padding(vertical = 4.dp)) {
         items.forEachIndexed { k, it ->
             Row(Modifier.padding(horizontal = 10.dp).heightIn(min = 36.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                Text(if (k == 0) "Next" else "Then", Modifier.widthIn(min = 32.dp), Ink.muted, style = Face.micro)
+                Text(if (!busy && !held) "Not sent" else if (k == 0) "Next" else "Then", Modifier.widthIn(min = 32.dp), Ink.muted, style = Face.micro)
                 Text(it.text.ifEmpty { "Image" }, Modifier.weight(1f), Ink.muted, maxLines = 2, overflow = TextOverflow.Ellipsis, style = Face.secondary)
-                if (k == 0) FinalButton(if (stopping) "Interrupting…" else "Interrupt", small = true, enabled = !stopping, hint = "Stop the turn so the agent reads these now", onClick = interrupt)
+                if (k == 0 && busy) FinalButton(if (stopping) "Interrupting…" else "Interrupt", small = true, enabled = !stopping, hint = "Stop the turn so the agent reads these now", onClick = interrupt)
             }
         }
     }

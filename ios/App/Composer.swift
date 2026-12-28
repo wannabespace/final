@@ -42,7 +42,7 @@ struct Composer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let q = chat?.queue, !q.isEmpty { Queue(items: q, stopping: chat?.stopping ?? false) { project.interrupt(id) }.padding(.horizontal, 12).padding(.bottom, 6) }
+            if let q = chat?.queue, !q.isEmpty { Queue(items: q, busy: chat?.busy ?? false, held: chat?.hold != nil, stopping: chat?.stopping ?? false) { project.interrupt(id) }.padding(.horizontal, 12).padding(.bottom, 6) }
             if !centered { lists } else {
                 // A centred composer's lists open over what is above it, as the Mac's popovers
                 // do, so the composer stays where it is over the keyboard.
@@ -315,19 +315,22 @@ struct SendStop: View {
 }
 
 /// Messages sent while the agent works, until it takes them in at its next step, as the Mac's
-/// queue card: "Next", then "Then", and Interrupt, which stops the turn so it reads them at once.
+/// queue card: "Next", then "Then", and Interrupt, which stops the turn so it reads them at once. "Not
+/// sent" once no turn runs (one failed or was stopped): they go with the next message.
 struct Queue: View {
     var items: [Item]
+    var busy: Bool
+    var held: Bool
     var stopping: Bool
     var interrupt: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { k, it in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(k == 0 ? "Next" : "Then").font(Face.micro.weight(.medium)).foregroundStyle(Ink.muted).frame(minWidth: 32, alignment: .leading)
+                    Text(!busy && !held ? "Not sent" : k == 0 ? "Next" : "Then").font(Face.micro.weight(.medium)).foregroundStyle(Ink.muted).frame(minWidth: 32, alignment: .leading)
                     Text(it.text.isEmpty ? "Image" : it.text).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(2)
                     Spacer(minLength: 4)
-                    if k == 0 {
+                    if k == 0, busy {
                         Button(stopping ? "Interrupting…" : "Interrupt", action: interrupt)
                             .buttonStyle(.final(.outline, small: true)).disabled(stopping)
                             .accessibilityHint("Stops the turn so these are read at once")
