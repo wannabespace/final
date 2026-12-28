@@ -73,6 +73,11 @@ pub fn App.rejoin(mut s: App) {
     s.chats_seen = 0
     let own = [id.clone() for id in s.opening if s.machine_of_chat(id) == machine_of(s.cwd)]
     s.opening.retain(|id| !own.contains(id))
+    let m = machine_of(s.cwd)
+    if !m.is_empty() {
+        s.as_last_seen(m)
+        s.open_held(m)
+    }
     s.found = false
     s.primed = false
     s.elsewhere.retain(|b| !same_machine(b.cwd, s.cwd))
@@ -96,7 +101,7 @@ pub fn App.hand_over_to(mut s: App, m: str) -> Vec<str> {
     for line in std.mem.take(mut s.outbox) {
         let id = line_chat(line)
         if s.machine_of_chat(id) != m { keep.push(line.clone()); continue }
-        if line.starts_with("send\t") && !held.contains(id) && s.chats.any(|c| c.id == id && !c.whole) {
+        if line.starts_with("send\t") && !held.contains(id) && s.chats.any(|c| c.id == id && !c.known()) {
             held.push(id.clone())
             if s.want_log(id) { out.push("open\t$id\n") }
         }
@@ -105,6 +110,7 @@ pub fn App.hand_over_to(mut s: App, m: str) -> Vec<str> {
     }
     s.outbox = keep
     await_echoes(mut s.unsure, out, s.chats)
+    s.note_pages(m, out)
     out
 }
 
@@ -155,6 +161,7 @@ pub fn App.sent_note(a: App, s: Chat) -> str {
 /// The link to machine `m` is lost: whether its chats still work is not known until their rows
 /// come again, so none says it does.
 pub fn App.unlink(mut s: App, m: str) {
+    s.as_last_seen(m)
     for i in 0..s.chats.len() {
         if machine_of(s.chats[i].cwd) != m { continue }
         s.chats[i].stopping = false
@@ -180,6 +187,8 @@ pub fn App.want(mut s: App, place: str) {
     let r = remote_of(place) ?? return
     let m = machine_of(place)
     if s.linked_to(m) && !s.owes(m) { return }
+    // One not set to stay connected is from here on.
+    if m != machine_of(s.cwd) && s.hosts.contains(m) && !s.linked.contains(m) { s.tie_to(place) }
     if !provider_of(r).start(r).is_empty() && !s.wakes.contains(m) { s.wakes.push(m.clone()) }
     if m == machine_of(s.cwd) { if s.far_failed { s.rejoining = true } }
     for k in 0..s.ties.len() { if s.ties[k].machine == m && s.ties[k].failed { s.ties[k].again = true } }
@@ -220,6 +229,7 @@ pub fn App.settle(mut s: App) {
     let gone = std.mem.take(mut s.stale)
     gone.retain(|id| !s.outbox.any(|l| line_chat(l) == id))
     s.drop_chats(gone)
+    s.stays_new(machine_of(s.cwd), gone)
 }
 
 /// Machine `m`'s server has replayed its chats on a new link: a message to one of them it shows
@@ -230,13 +240,13 @@ pub fn App.settle_for(mut s: App, m: str) {
     for u in s.unsure { if u.doubt && !ids.contains(u.chat) && s.machine_of_chat(u.chat) == m { ids.push(u.chat.clone()) } }
     for id in ids {
         let known = if m == machine_of(s.cwd) { !s.stale.contains(id) } else { s.ties.any(|t| t.machine == m && t.seen.contains(id)) }
-        if known && s.chats.any(|c| c.id == id && !c.whole) { if s.want_log(id) { s.outbox.push("open\t$id\n") } } else { s.send_again(id, known) }
+        if known && s.chats.any(|c| c.id == id && !c.known()) { if s.want_log(id) { s.outbox.push("open\t$id\n") } } else { s.send_again(id, known) }
     }
 }
 
 /// Chat `id`'s messages in doubt that its server, which has the chat when `known`, does not have
 /// go again, first.
-priv fn App.send_again(mut s: App, id: str, known: bool) {
+pub fn App.send_again(mut s: App, id: str, known: bool) {
     let again = settle_doubts(mut s.unsure, id, s.chats, known)
     again.append_move(std.mem.take(mut s.outbox))
     s.outbox = again
@@ -288,6 +298,9 @@ pub fn App.receive(mut s: App, line: str) {
 pub fn App.receive_chat(mut s: App, base: str, line: str) {
     let f = fields(line, 2)
     if f.len() < 2 { return }
+    if s.copy_line(base, f[0], f[1]) { return }
+    let of = machine_of(base)
+    if !of.is_empty() && !s.copy_heard.any(|h| h.0 == of && h.1 == f[0]) { s.copy_heard.push((of.clone(), f[0].clone())) }
     let shows = if s.chat_ix(f[0]) is .Some(i) { !s.chats[i].take_unsent().is_empty() } else { false }
     s.take_record(base, line, f)
     if !shows { return }
@@ -307,8 +320,10 @@ priv fn App.take_record(mut s: App, base: str, line: str, f: Vec<str>) {
         // Its first line on a new connection: it starts afresh from what the server has.
         if s.stale.find_index(|x| x == f[0]) is .Some(k) {
             let _ = s.stale.try_remove(k)
-            s.chats[i] = s.chats[i].restart()
+            // Another machine's shown as last seen stays till its log is in (`take_anew`).
+            if s.chats[i].copied == 0 || !s.chats[i].whole || !(f[1].starts_with("list\t") || f[1].starts_with("open\t")) { s.chats[i] = s.chats[i].restart() }
         }
+        if s.take_anew(base, i, f[1]) { return }
         // A chat folded again whose server still sends it (an older one, which has no
         // `close`): its log is asked for again, and what comes till then is left.
         if s.closed.contains(f[0]) && !f[1].starts_with("list\t") {
@@ -356,6 +371,7 @@ priv fn App.take_record(mut s: App, base: str, line: str, f: Vec<str>) {
             } else { s.landed_parked(i, true) }
             s.came_in(i)
         } else {
+            if f[1].starts_with("list\t") { s.chats[i].copied = 0 }
             let was = s.chats[i].before()
             s.chats[i].apply_record(f[1])
             s.usage_after(i, was, f[1], !replaying && !s.opening.contains(f[0]))
