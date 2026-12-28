@@ -16,6 +16,9 @@ extension Item {
     /// Whether it begins a turn: the person's message, one the server began, or a hand-over (`Item.opens`).
     public var opens: Bool { kind == .user || kind == .wake || (kind == .carry && mid) }
 
+    /// Whether it is a compaction: its row, or the notice of one that failed (`Item.compacts`).
+    public var compacts: Bool { kind == .carry || (kind == .notice && failed) }
+
     /// About how many tokens the new session was given of the old one (`Item.given`).
     var given: Int { (exit + (detail.isEmpty ? min(text.utf8.count, handoverMost) : 0)) / 4 }
 
@@ -57,7 +60,9 @@ extension Chat {
         let kept = items[(k + 1)...].filter { $0.kind != .assistant && $0.kind != .thinking }
         items.removeSubrange(k...)
         items += kept
-        push(Item(kind: .notice, text: "Not compacted: \(why)"))
+        var said = Item(kind: .notice, text: "Not compacted: \(why)")
+        said.failed = true
+        push(said)
         halt()
         busy = then == "next"
         waiting = busy

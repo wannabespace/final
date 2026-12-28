@@ -73,9 +73,15 @@ const val PICTURE_MOST = 33_554_432
 /** What Script.picture printed (Fetched). */
 sealed interface Fetched {
     data object Gone : Fetched
+    data class Dir(val items: Int) : Fetched
     data class Big(val bytes: Long) : Fetched
     class Bytes(val data: ByteArray) : Fetched {
         override fun equals(other: Any?): Boolean = other is Bytes && data.contentEquals(other.data)
+        override fun hashCode(): Int = data.contentHashCode()
+    }
+    /** The start of a file of [bytes] bytes, when only its head was asked. */
+    class Head(val bytes: Long, val data: ByteArray) : Fetched {
+        override fun equals(other: Any?): Boolean = other is Head && bytes == other.bytes && data.contentEquals(other.data)
         override fun hashCode(): Int = data.contentHashCode()
     }
     data class Failed(val why: String) : Fetched
@@ -90,8 +96,11 @@ fun readFetch(out: String): Fetched {
     val head = out.substringBefore('\n').trim()
     return when {
         head == "gone" -> Fetched.Gone
+        head.startsWith("dir\t") -> Fetched.Dir(head.drop(4).trim().toIntOrNull() ?: 0)
         head.startsWith("big\t") -> Fetched.Big(head.drop(4).trim().toLongOrNull() ?: 0)
-        head == "file" -> unbase64(out.substringAfter('\n', "").trim())?.let { Fetched.Bytes(it) } ?: Fetched.Failed("The copy that came was broken.")
+        head == "file" || head.startsWith("head\t") -> unbase64(out.substringAfter('\n', "").trim())?.let {
+            if (head == "file") Fetched.Bytes(it) else Fetched.Head(head.drop(5).trim().toLongOrNull() ?: 0, it)
+        } ?: Fetched.Failed("The copy that came was broken.")
         else -> Fetched.Failed(out.trim().substringBefore('\n').trim().ifEmpty { "The machine did not answer." })
     }
 }

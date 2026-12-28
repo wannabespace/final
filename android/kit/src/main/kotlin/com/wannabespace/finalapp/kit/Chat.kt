@@ -279,7 +279,9 @@ data class Chat(
     private val toldTo: Int
         get() {
             val k = items.indexOfLast { it.opens || it.kind == Kind.Carry }
-            return if (k >= 0 && items[k].kind == Kind.Carry) k else items.size
+            var n = if (k >= 0 && items[k].kind == Kind.Carry) k else items.size
+            while (n > 0 && items[n - 1].compacts) n -= 1
+            return n
         }
 
     /** How the transcript's last item ends it: "error", "stopped", or "" (Chat.end_mark). */
@@ -491,7 +493,7 @@ data class Chat(
         get() {
             for (i in items.indices.reversed()) {
                 if (items[i].kind == Kind.Error) return if (Stop.of(items[i].stop).waits) i else null
-                if (items[i].opens || items[i].kind == Kind.Carry) return null
+                if (items[i].opens || items[i].compacts) return null
             }
             return null
         }
@@ -549,7 +551,7 @@ data class Chat(
         if (!handing || k < 0) return
         val why = items[k].detail
         items = items.take(k) + items.drop(k + 1).filter { it.kind != Kind.Assistant && it.kind != Kind.Thinking }
-        push(Item(Kind.Notice, "Not compacted: $why"))
+        push(Item(Kind.Notice, "Not compacted: $why", failed = true))
         halt()
         busy = then == "next"
         waiting = busy

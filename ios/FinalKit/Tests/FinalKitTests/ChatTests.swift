@@ -139,6 +139,22 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     }
 }
 
+@Test func aHandOverThatFailedAtALimitHoldsNothingAndTellsNothingNew() {
+    var c = Chat(id: "b", cwd: "/w")
+    let limited = claude(#"{"type":"result","is_error":true,"result":"You've hit your session limit · resets 3:45pm"}"#)
+    for r in [record("user", "go"), limited] { c.apply(record: r) }
+    let n = c.count
+    #expect(c.limitItem != nil)
+    // Asked and failed twice: each says so, and the old limit holds nothing.
+    for _ in 0..<2 {
+        for r in [records("wake", ["Compacting", "handover", "asked"]), limited, record("uncut", "")] { c.apply(record: r) }
+        #expect(c.limitItem == nil && c.count == n && c.items.last?.text.hasPrefix("Not compacted: ") == true)
+    }
+    // A turn after it counts whole, and its own limit is its own.
+    for r in [record("user", "again"), limited] { c.apply(record: r) }
+    #expect(c.count == c.items.count && c.limitItem == c.items.count - 1)
+}
+
 @Test func aNoticeOfTheCLIsOwnCompactionHasItsIdAndALimitBeforeOneHoldsNothing() {
     var c = Chat(id: "b", cwd: "/w")
     for r in [record("user", "go"), claude(#"{"type":"system","subtype":"compact_boundary"}"#), claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}"#)] { c.apply(record: r) }

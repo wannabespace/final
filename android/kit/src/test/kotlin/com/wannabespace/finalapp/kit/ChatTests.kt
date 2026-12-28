@@ -141,6 +141,22 @@ class ChatTests {
         }
     }
 
+    @Test fun aHandOverThatFailedAtALimitHoldsNothingAndTellsNothingNew() {
+        val c = Chat("b", "/w")
+        val limited = claude("""{"type":"result","is_error":true,"result":"You've hit your session limit · resets 3:45pm"}""")
+        for (r in listOf(record("user", "go"), limited)) c.applyRecord(r)
+        val n = c.count
+        expect(c.limitItem != null)
+        // Asked and failed twice: each says so, and the old limit holds nothing.
+        repeat(2) {
+            for (r in listOf(records("wake", listOf("Compacting", "handover", "asked")), limited, record("uncut", ""))) c.applyRecord(r)
+            expect(c.limitItem == null && c.count == n && c.items.last().text.startsWith("Not compacted: "))
+        }
+        // A turn after it counts whole, and its own limit is its own.
+        for (r in listOf(record("user", "again"), limited)) c.applyRecord(r)
+        expect(c.count == c.items.size && c.limitItem == c.items.size - 1)
+    }
+
     @Test fun aTurnTheServerBeganKeepsTheQuestionAndALimitBeforeACompactionHoldsNothing() {
         val c = Chat("b", "/w")
         val done = claude("""{"type":"result","duration_ms":8000,"result":"ok"}""")

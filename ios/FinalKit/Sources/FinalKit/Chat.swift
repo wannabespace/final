@@ -310,8 +310,10 @@ public struct Chat: Equatable, Sendable, Identifiable {
 
     /// Where the last turn's own items end, a compaction after it apart (`Chat.told_to`).
     private var toldTo: Int {
-        guard let k = items.lastIndex(where: { $0.opens || $0.kind == .carry }), items[k].kind == .carry else { return items.count }
-        return k
+        var n = items.count
+        if let k = items.lastIndex(where: { $0.opens || $0.kind == .carry }), items[k].kind == .carry { n = k }
+        while n > 0, items[n - 1].compacts { n -= 1 }
+        return n
     }
 
     /// How the transcript's last item ends it: "error", "stopped", or "" (`Chat.end_mark`).

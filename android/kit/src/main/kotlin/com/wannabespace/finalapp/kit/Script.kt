@@ -75,15 +75,18 @@ object Script {
      *  of the rows in view, all in one call, so a row says Removed with no check of its own. */
     val goneAll = $$"""for d in "$@"; do [ -d "$d" ] || printf 'gone\t%s\n' "$d"; done; exit 0"""
 
-    /** Prints the file at path $1 (/~/ its home's): gone when there is none, big and its bytes when it
-     *  is over $2 bytes, else file and on the next line its bytes in base64 (PICTURE_SCRIPT in
-     *  pictures.blood, the same text). */
+    /** Prints the file at path $1 (/~/ its home's): dir and its items for a folder, gone when there is
+     *  none, head, its bytes and its first $3 of them when $3 is given and it is longer, big and its
+     *  bytes when it is over $2, else file; the bytes on the next line in base64 (PICTURE_SCRIPT in
+     *  shown.blood, the same text). */
     val picture = $$"""
         exec </dev/null 2>/dev/null
         f=$1
         case "$f" in "/~/"*) f=$HOME/${f#"/~/"} ;; esac
+        [ -d "$f" ] && { printf 'dir\t%s\n' "$(ls "$f" | wc -l | tr -d ' ')"; exit 0; }
         [ -f "$f" ] || { echo gone; exit 0; }
         n=$(wc -c < "$f" | tr -d ' ')
+        [ -n "$3" ] && [ "$n" -gt "$3" ] && { printf 'head\t%s\n' "$n"; head -c "$3" "$f" | base64 | tr -d '\n'; exit 0; }
         [ "$n" -le "$2" ] || { printf 'big\t%s\n' "$n"; exit 0; }
         echo file
         base64 < "$f" | tr -d '\n'

@@ -125,6 +125,8 @@ internal object Pictures {
         return when (val got = readFetch(out)) {
             Fetched.Gone -> Shown.Not(GONE)
             is Fetched.Big -> Shown.Not("Too large to show here (${sizeWords(got.bytes)})")
+            is Fetched.Dir -> Shown.Not("Folder · ${got.items} ${if (got.items == 1) "item" else "items"}")
+            is Fetched.Head -> Shown.Not("It is not a picture this phone can show.")
             is Fetched.Failed -> Shown.Not(got.why)
             is Fetched.Bytes -> {
                 cache.writeBytes(got.data)

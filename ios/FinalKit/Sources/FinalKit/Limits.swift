@@ -170,7 +170,7 @@ extension Chat {
     public var limitItem: Int? {
         for i in items.indices.reversed() {
             if items[i].kind == .error { return (Stop(rawValue: items[i].stop) ?? .other).waits ? i : nil }
-            if items[i].opens || items[i].kind == .carry { return nil }
+            if items[i].opens || items[i].compacts { return nil }
         }
         return nil
     }

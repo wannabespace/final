@@ -24,6 +24,8 @@ class PicturesTests {
     @Test fun whatThePictureScriptPrintsReads() {
         expect(readFetch("gone\n") == Fetched.Gone)
         expect(readFetch("big\t40000000\n") == Fetched.Big(40_000_000L))
+        expect(readFetch("dir\t14\n") == Fetched.Dir(14))
+        expect(readFetch("head\t900000\naGk=") == Fetched.Head(900_000L, "hi".toByteArray()))
         expect(readFetch("file\naGk=") == Fetched.Bytes("hi".toByteArray()))
         expect(readFetch("file\n!!") == Fetched.Failed("The copy that came was broken."))
         expect(readFetch("ssh: connect to host x port 22: Connection refused\nmore") == Fetched.Failed("ssh: connect to host x port 22: Connection refused"))
@@ -31,7 +33,7 @@ class PicturesTests {
     }
 
     @Test fun thePictureScriptIsTheMacs() {
-        // The same text as PICTURE_SCRIPT in pictures.blood, read from the Blood source.
+        // The same text as PICTURE_SCRIPT in shown.blood, read from the Blood source.
         val s = blood(File("../../shown.blood").readLines().first { it.startsWith("pub const PICTURE_SCRIPT: str = ") }.substringAfter(" = \"").dropLast(1))
         expect(s == Script.picture)
     }
