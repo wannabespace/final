@@ -13,6 +13,10 @@
   each, with Left and Right among their buttons.
 - A list opened from its button by a key gives the keyboard back to that button as it closes.
 - A sound is moved by the keyboard too: Tab to its scrubber, then the arrows, Page keys, Home and End.
+- In a picture open large Tab goes to its bar, one stop, where Left and Right go from button to button;
+  everywhere else they step through the pictures, as before.
+- A list's search finds letters under their accents: "resume" finds "résumé". A press on a scrollbar's
+  track pages, and the pointer is the I-beam over a command's output and a field not yet clicked.
 - A table open large has a lit row, by a press or the arrows, that stays its row as the table is sorted.
 
 ## 0.1.2 (2026-12-28)
