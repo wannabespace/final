@@ -1,6 +1,6 @@
 # Changelog
 
-## Next
+## 0.1.3 (2026-12-28)
 
 - Every list, panel and set of choices is one Tab stop, and the arrows move in it: Tab goes from its
   button into a list, through it and out, which closes it. In the model list the arrows pick the reasoning
