@@ -73,5 +73,6 @@ blood run -- ~/some/project                              # runs it on a folder
 
 ## License
 
-Final has no license chosen yet. The Geist fonts it carries are under the SIL Open Font License
+The code may be read and nothing more: all rights are reserved (`LICENSE`).
+The Geist fonts it carries are under the SIL Open Font License
 (`assets/fonts/OFL.txt`); `THIRD_PARTY_NOTICES.md` lists everything it bundles.
