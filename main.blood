@@ -125,6 +125,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
         let own = [transcript_id(d.0, d.1) for d in drawn]
         own.push(threads_id())
         place_shown(lw.session.scene, mut a)
+        sync_secret(lw.session.scene, mut a, a.face)
         a.audio_seen = sees_sound(lw.session.scene, a.audio_seen)
         // A window no one can see has no mark to move.
         a.ticking = prim.timed_in_view(lw.session.scene) && Menu.show_cover(-1) == 0
@@ -252,7 +253,7 @@ priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: 
             }
         }
         // ⌘ held alone shows what each control's keys are, and hides them once let go.
-        let hold = a.active && (a.held || Menu.held() >= HINT_AFTER)
+        let hold = a.active && !a.asks_secret() && (a.held || Menu.held() >= HINT_AFTER)
         let shown = if hold { hints(lw.session.scene, a) } else { [] }
         if hold != a.hinting || shown != a.hints {
             a.hinting = hold
@@ -462,28 +463,17 @@ priv fn local_time(at: i64, now: i64) -> str needs { std.sys.Clock } {
     exact_time(when, today.date)
 }
 
-/// Does a step of the mini settings with the Keychain (`App.settings.job`: "ask <cli>", "remove
-/// <cli>" or "unlock <cli>"). A key is never a value here: the sheet keeps it itself, and the
-/// server is told only that the keys changed, which it reads again.
-priv fn key_job(mut a: App, job: str) needs { std.sys.Host, Menu, Secret } {
+/// Does a step of the mini settings with the Keychain (`App.settings.job`: "remove <cli>" or
+/// "unlock <cli>"). A key is never a value here: the server is told only that the keys changed, which
+/// it reads again.
+priv fn key_job(mut a: App, job: str) needs { std.sys.Host, Secret } {
     let cut = job.find(" ") ?? return
     let verb = job[0..cut].clone()
     let cli = job[cut + 1..job.len()].clone()
-    let g = agent_named(cli) ?? return
-    let where = key_store(std.sys.Env.var("HOME") ?? "")
-    let b = std.bytes.of_str(where)
+    let _ = agent_named(cli) ?? return
+    let b = std.bytes.of_str(key_store(std.sys.Env.var("HOME") ?? ""))
     let c = std.bytes.of_str(cli)
-    if verb == "ask" {
-        let (title, body, hint) = key_sheet(g)
-        let refusals = std.text.join([key_refusal(g, k) for k in [1i32, 2, 10, 11, 12, 13]], "\n")
-        let shown = Menu.key_ask(b.view_of(), c.view_of(), std.bytes.of_str("Final: ${g.title()} API key").view_of(), std.bytes.of_str(title).view_of(), std.bytes.of_str(body).view_of(), std.bytes.of_str(hint).view_of(), std.bytes.of_str(refusals).view_of())
-        // A test window shows no sheet: it says it would have.
-        if shown == -1 { opened("keyask\t$cli") }
-        if shown == 1 {
-            a.settings.asking = cli.clone()
-            a.settings.had = a.key_of(g).state != KeyState.None
-        }
-    } else if verb == "remove" {
+    if verb == "remove" {
         if Secret.forget(b.view_of(), c.view_of()) == 0 { a.outbox.push("keys\tchanged\n") }
     } else if verb == "unlock" {
         let _ = Secret.unlock(b.view_of(), c.view_of())
@@ -491,29 +481,20 @@ priv fn key_job(mut a: App, job: str) needs { std.sys.Host, Menu, Secret } {
     }
 }
 
-/// What the API key sheet did, once it is down: a key kept is said to the server (which reads it
-/// again and ends that CLI's idle processes), and a build the Keychain does not trust yet with it
-/// has macOS ask once, now, while the person is there. Whether anything happened.
-priv fn key_answered(mut a: App) -> bool needs { std.sys.Host, Menu, Secret } {
-    let k = Menu.key_asked()
-    if k == 0 { return false }
-    let cli = a.settings.asking.clone()
-    a.settings.asking = ""
-    // The code's sheet: given, or put away.
-    if cli == "code" {
-        if k == 1 && a.signing() is .Some(s) {
-            a.settings.page = SetPage.SignIn { s: SignIn { sent: true, ..s } }
-            a.record(usage.event(usage.Name.AccountCode))
-        }
-        return true
-    }
-    let g = agent_named(cli) ?? return true
-    if k == 1 {
-        let where = key_store(std.sys.Env.var("HOME") ?? "")
-        if key_fact(where, g).state == KeyState.Locked { let _ = Secret.unlock(std.bytes.of_str(where).view_of(), std.bytes.of_str(cli).view_of()) }
-        a.record(usage.Event { name: usage.Name.KeySet, props: usage.Props { agent: .Some(agent_kind(g)), place: .Some(usage.Place.Mac), replaced: .Some(a.settings.had) } })
-        a.outbox.push("keys\tchanged\n")
-    }
+/// The API key the secret dialog was given, kept by its field itself (`Menu.key_use`). A key kept is
+/// said to the server (which reads it again and ends that CLI's idle processes), and a build the
+/// Keychain does not trust yet with it has macOS ask once, now, while the person is there. Whether
+/// anything happened.
+priv fn key_given(mut a: App) -> bool needs { std.sys.Host, Menu, Secret } {
+    if !a.secret.given { return false }
+    let g = agent_named(a.secret.of) ?? return false
+    let cli = a.secret.of.clone()
+    let had = a.secret.had
+    let where = key_store(std.sys.Env.var("HOME") ?? "")
+    if !a.secret_took(Menu.key_use(std.bytes.of_str(where).view_of(), std.bytes.of_str(cli).view_of(), std.bytes.of_str("Final: ${g.title()} API key").view_of())) { return true }
+    if key_fact(where, g).state == KeyState.Locked { let _ = Secret.unlock(std.bytes.of_str(where).view_of(), std.bytes.of_str(cli).view_of()) }
+    a.record(usage.Event { name: usage.Name.KeySet, props: usage.Props { agent: .Some(agent_kind(g)), place: .Some(usage.Place.Mac), replaced: .Some(had) } })
+    a.outbox.push("keys\tchanged\n")
     true
 }
 
@@ -1048,7 +1029,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             }
         }
         // Typing with no field to take it writes in the composer.
-        let home = if a.typing() || a.renaming is .Some(_) || a.list_open() || a.picking() { "" } else if a.held_in == Region.Transcript { " jkcf" } else { " " }
+        let home = if a.asks_secret() || a.typing() || a.renaming is .Some(_) || a.list_open() || a.picking() { "" } else if a.held_in == Region.Transcript { " jkcf" } else { " " }
         if home != homing {
             Menu.type_home(if home.is_empty() { 0 } else { 1 }, home)
             homing = home
@@ -1166,18 +1147,18 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             a.attaching = false
             if pick_files(mut a) { r.invalidate(Win.Main) }
         }
-        // The mini settings' Keychain steps, on the person's press (settings.blood): the API key
-        // sheet, a key removed, or macOS asked to trust this build with one; then what the sheet did.
+        // The mini settings' Keychain steps, on the person's press (settings.blood): a key removed, or
+        // macOS asked to trust this build with one; then a key the secret dialog was given.
         if !a.settings.job.is_empty() {
             let job = a.settings.job.clone()
             a.settings.job = ""
             key_job(mut a, job)
             r.invalidate(Win.Main)
         }
-        if !a.settings.asking.is_empty() && key_answered(mut a) { r.invalidate(Win.Main) }
+        if key_given(mut a) { r.invalidate(Win.Main) }
         let login_home = std.sys.Env.var("HOME") ?? ""
         if sync_login(mut a, mut logins, a.settings.forget.is_empty() && !jobs.busy("account"), login_home, tools_path(login_home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin"), login_time()) { r.invalidate(Win.Main) }
-        sync_code(mut a, logins)
+        if sync_code(mut a, logins) { r.invalidate(Win.Main) }
         if a.browsing_bot {
             a.browsing_bot = false
             let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
@@ -1823,6 +1804,7 @@ pub fn main() -> u8 {
         let bundled = "${resources_dir()}assets/fonts"
         let fonts = if (try { let _ = std.sys.Fs.lstat("$bundled/Geist-Regular.ttf")?; true } catch { std.sys.IoError { .. } => false }) { bundled } else { "assets/fonts" }
         for f in FACES { r.font(f.0, "$fonts/${f.1}") }
+        a.face = "$fonts/Geist-Regular.ttf"
         // The makers' logos, a letter each (assets/fonts/marks.py), in the kit's slot for an app's own marks.
         r.font(OWN, "$fonts/FinalMarks.ttf")
         run(mut r, mut a)
