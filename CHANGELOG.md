@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4
+
+- What a search finds is marked where it is: in the sidebar's agents and chats, archived ones too, in the
+  model list, the machine list, the Line list and the / and @ lists, and underlined in `final tui`'s chat and
+  model lists. A row found by what it does not show, as a chat by its transcript, has no mark.
+
 ## 0.1.3 (2026-12-28)
 
 - Every list, panel and set of choices is one Tab stop, and the arrows move in it: Tab goes from its

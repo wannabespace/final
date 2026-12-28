@@ -94,6 +94,7 @@ Final's kit, in the manner of shadcn/ui: **one definition per control, with its 
 - **Anatomy**: one line, `ROW_H` 30, notched into its panel's paper; `MENU_ROW_PAD` (10) at its sides; a 16 glyph and `ROW_GAP` (8); the name 13 `fg`; a muted 12 detail only where it says something the name does not, cut first; at its end the shortcut (`kbd`), a value (tabular), a gauge of its `share`, a status mark in a 22pt slot as a chat row's (`mark`, a `RowMark`: the spinner, the done dot, the failed mark, the stop square; nothing at None), a chevron or the check of what is chosen.
 - **Two lines**: `under` set, the row is `ROW_TALL_H` (44): the name, then `under` in muted 12 cut to the row, read by VoiceOver after the name. For a list whose rows need a second fact (the merged worktrees' review: branch, age, chats, whether Final made it); a box beside it is the glyph `square` or `checkmark.square.fill`.
 - **States**: lit the `grain` checkerboard (laid first), pressed `selected` only while lit (`lit_surface`: `ui` fills a focused control as pressed, and the keyboard may be on a row the pointer has moved the highlight from), a row that cannot be taken at half; no flat hover, since the pointer lights the row it moves to (`App.follow_lit`). A row outside its list's highlight (a level's Back over a field) is `loose`: flat `accent` under the pointer. The sidebar's chat and bot rows, which have no highlight, take the same `row_surface` with their own lines and hover `accent`.
+- **Found**: what a search found in a row's name or detail stands on `found`, a flat amber tint as tall as the line, square, under the letters, which do not move (`kit/matched.blood`: `Row.found`, `Row.detail_found`, `matched_cut` for a line of one's own). Always by the rule that found the row (`found_at`), so a row found by what it does not show has none; a match in the part cut away marks the "…"; a script whose letters join is not marked.
 - **Do not**: a destructive row in a list (Final throws nothing away from a list; archive is reversible); a separator between every row (`separator` and `section_label` group them).
 
 ### Card and alert
@@ -341,6 +342,7 @@ Two inks on three steps of neutral paper, solid one-cell borders, two inks for d
 | grain | the picked row's checkerboard, section rules | `#333333` | `#d3d3ce` |
 | shadow | the dithered shadow under what floats | `#000000` | `#c2c2bd` |
 | accent / selected | hover / pressed (fg tints, alpha in linear light) | fg 1.3% / 2.2% | fg 10.3% / 20% |
+| found | behind what a search found (opaque) | #453500 | #ffdf80 |
 | button / button_hover / button_press / button_fg | the send button | `#006eff` / `#3282ff` / `#0058cc` / `#eff6ff` | `#006eff` / `#0d63df` / `#0050b8` / `#eff6ff` |
 | destructive | failures | `#ff6467` | `#c8000a` |
 | done | finished unseen, added | `#00bc7d` | `#117a37` |
