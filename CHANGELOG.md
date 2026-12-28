@@ -42,6 +42,12 @@
 - The settings check the Claude account picked, and change it, with a chat of another CLI in view too.
 - `final tui` keeps what is typed as it is typed, a new chat's too, so a terminal closed on it loses nothing.
 - `final read` says which machine keeps a chat that is not this one's.
+- A queued message that says "Not sent" has Edit, which puts it back in the message box, and Remove, in its
+  row and in its own right click.
+- A new chat's first message is no draft again at the next launch once it was sent.
+- With the @ or / list open the window rests, the keyboard in the message box.
+- What a click opened large gives the keyboard back to the message box as it closes, with no ring on the
+  picture. An agent's menu says Copy Agent ID.
 
 ## 0.1.2 (2026-12-28)
 

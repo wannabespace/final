@@ -555,6 +555,11 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "queued":
             queue.append(Item(kind: .user, text: first, images: Array(parts.dropFirst()), mid: true))
             busy = true
+        case "unqueued":
+            // A message a turn left queued, taken back on the Mac: the one at its place, else the first of its words.
+            guard parts.count > 1 else { break }
+            let n = Int(first) ?? queue.count
+            if let k = queue.indices.contains(n) && queue[n].text == parts[1] ? n : queue.firstIndex(where: { $0.text == parts[1] }) { queue.remove(at: k) }
         case "fail": fail(first, parts.count > 1 ? parts[1] : "")
         case "held": takeHeld(parts)
         default: break

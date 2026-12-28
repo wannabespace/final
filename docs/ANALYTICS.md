@@ -61,7 +61,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `file_kind` | `image`, `pdf`, `video`, `audio`, `web`, `table`, `text`, `model`, `doc`, `folder`, `other` |
 | `shown_as` | `picture`, `still`, `card`, `chip`, `row`, `table`, `text`, `missing` |
 | `fence` | `html`, `svg`, `csv`, `math` |
-| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `row`, `tidy`, `tidy_row`, `settings`, `key`, `sidebar`, `search`, `strip`, `title`, `seam`, `message`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
+| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `row`, `tidy`, `tidy_row`, `settings`, `key`, `sidebar`, `search`, `strip`, `title`, `seam`, `message`, `queued`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
 | `press` | `copy`, `quote`, `cut`, `paste`, `select_all`, `other` |
 | `path_act` | `open`, `reveal`, `open_with`, `copy_path` |
 | `key_fault` | `invalid`, `credit`, `rate`, `disabled` |
@@ -130,6 +130,8 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `limit_dismiss` | The limits banner at the sidebar's foot is dismissed. | (none) |
 | `limits_toggle` | The limits' popover over that banner opens or closes. | open: bool, count: u64 (CLIs and accounts near or at a limit) |
 | `turn_retry` | Retry after a failed turn. | the chat props |
+| `queue_edit` | Edit on a queued message that was not sent: it is the draft again. | the chat props |
+| `queue_remove` | Remove on one. | the chat props |
 | `chat_continue` | Continue in a New Chat. | the chat props |
 | `chat_fork` | A chat is forked: Fork or Fork From Here under a reply, Edit in New Chat beside a message, Fork Chat, /fork, their menus. | fork_kind: enum, fork_at: enum, the chat props (the chat forked) |
 | `chat_continue_agent` | Another agent's model is picked in a started chat's model list: a new chat on it in the same folder, the draft moved there. | the new chat's props |

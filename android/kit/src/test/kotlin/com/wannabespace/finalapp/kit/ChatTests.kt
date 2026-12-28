@@ -200,6 +200,18 @@ class ChatTests {
         }
     }
 
+    @Test fun aMessageLeftQueuedIsTakenBack() {
+        val c = Chat("1", "/w")
+        c.applyRecord(records("user", listOf("first")))
+        for (text in listOf("same", "other", "same")) c.applyRecord(records("queued", listOf(text)))
+        c.applyRecord(records("fail", listOf("Claude Code stopped.", "boom")))
+        c.applyRecord(records("unqueued", listOf("2", "same")))
+        expect(c.queue.map { it.text } == listOf("same", "other"))
+        c.applyRecord(records("unqueued", listOf("7", "same")))
+        c.applyRecord(records("unqueued", listOf("0", "never")))
+        expect(c.queue.map { it.text } == listOf("other") && !c.busy)
+    }
+
     @Test fun queuedMessagesWaitForTheirEcho() {
         var c = Chat("1", "/w")
         c.applyRecord(records("user", listOf("first")))

@@ -1,0 +1,92 @@
+namespace final
+
+// What a queued message that was not sent offers over the composer: Edit, which makes it the draft again, and
+// Remove; by its buttons and by its own right click.
+
+/// A chat whose turn failed with two messages behind it, its server one that gives them back.
+priv fn left_app() -> App {
+    let a = beside_list(sample_app())
+    let id = a.chats[a.current].id.clone()
+    for r in [record("user", "go"), record("queued", "and the docs"), record("queued", "and the tests"), records("fail", ["The server restarted.", ""])] { a.receive("$id\t$r") }
+    let _ = a.heard_can("", "can\tcompact unqueue")
+    a.outbox.clear()
+    a
+}
+
+/// The words waiting in the chat in view.
+priv fn queue_of(a: App) -> Vec<str> { [q.text.clone() for q in a.chats[a.current].queue] }
+
+test "a queued message a failed turn left is given back by its server: Edit makes it the draft once it is out, Remove takes it for good" {
+    let a = left_app()
+    let id = a.chats[a.current].id.clone()
+    a.chats[a.current].draft.set("more")
+    a.unqueue(a.current, 1, true)
+    // Until the server says so it is where it was, and no draft.
+    assert a.outbox == ["${records("unqueue\t$id\t1", ["and the tests"])}\n"]
+    assert queue_of(a) == ["and the docs", "and the tests"] && a.chats[a.current].draft.text == "more"
+    a.receive("$id\t${records("unqueued", ["1", "and the tests"])}")
+    assert queue_of(a) == ["and the docs"] && a.chats[a.current].draft.text == "and the tests\n\nmore"
+    // Taken back in another window, or removed, it is no draft here.
+    a.unqueue(a.current, 0, false)
+    a.receive("$id\t${records("unqueued", ["0", "and the docs"])}")
+    assert queue_of(a).is_empty() && a.chats[a.current].draft.text == "and the tests\n\nmore"
+    // Not while a turn runs, nor from a server that does not know how.
+    let b = left_app()
+    b.chats[b.current].busy = true
+    assert !b.can_unqueue(b.current, 0)
+    b.chats[b.current].busy = false
+    b.unqueues = []
+    assert !b.can_unqueue(b.current, 0)
+}
+
+test "a queued message a machine out of reach has not echoed is taken back here, and goes nowhere after" {
+    let far = tied_on_mini()
+    far.chats[far.current].busy = true
+    for text in ["one", "two", "three"] { far.post(far.current, text, []) }
+    assert !far.can_unqueue(far.current, 0)
+    far.tie_lost("ssh://mini")
+    far.ties[0].failed = true
+    let a = far.clone()
+    a.show_unsent("m1")
+    let n = a.chats[a.current].queue.len()
+    assert n >= 2 && a.can_unqueue(a.current, n - 1)
+    a.unqueue(a.current, n - 1, true)
+    assert a.chats[a.current].draft.text == "three" && !a.outbox.any(|l| l.contains("\"three\""))
+    a.unqueue(a.current, n - 2, false)
+    assert a.chats[a.current].draft.text == "three" && !a.outbox.any(|l| l.contains("\"two\"")) && a.outbox.any(|l| l.contains("\"one\""))
+    // One handed over as the link died may have arrived: the chat's log then takes it out of the draft.
+    let b = tied_on_mini()
+    for text in ["first", "still there?"] { b.post(b.current, text, []) }
+    let _ = b.hand_over_to("ssh://mini")
+    b.tie_lost("ssh://mini")
+    b.ties[0].failed = true
+    b.show_unsent("m1")
+    assert b.unsure.len() == 2 && queue_of(b) == ["still there?"]
+    b.unqueue(b.current, 0, true)
+    assert b.unsure.len() == 1 && queue_of(b).is_empty() && b.chats[b.current].draft.text == "still there?" && b.left.len() == 1
+    tie_log(mut b, [record("user", "go"), record("user", "first"), record("queued", "still there?")])
+    b.settle_left("m1")
+    assert b.chats[b.current].draft.text.is_empty() && b.left.is_empty()
+}
+
+test "a message not sent has Edit and Remove in its row and in its own menu, and one waiting its turn has neither" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let a = left_app()
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        settles(mut sh, mut scene, mut a)
+        let row = bottom_id(a).child("queued").child("queue").index(1)
+        let .Some((x, y)) = probe.reach(scene, row.child("edit")) else { assert false; return }
+        assert probe.reach(scene, row.child("remove")) is .Some(_)
+        assert thing_at(scene, a, x, y) == Thing.Waiting { ix: 1 }
+        assert [(m.title.clone(), m.on) for m in acts(a, Thing.Waiting { ix: 1 })] == [("Edit", true), ("Copy Message", true), ("Remove", true)]
+        pressed_at(x, y, mut sh, mut scene, mut a)
+        assert a.outbox.any(|l| l.starts_with("unqueue\t")) && scene.focused() == draft_id(a)
+        let b = left_app()
+        b.chats[b.current].busy = true
+        let other = ui.Scene.new<Msg>(1180.0, 860.0)
+        settles(mut sh, mut other, mut b)
+        assert probe.reach(other, row.child("edit")) is .None && probe.reach(other, row.child("remove")) is .None
+        assert [m.on for m in acts(b, Thing.Waiting { ix: 1 })] == [false, true, false]
+    }
+}

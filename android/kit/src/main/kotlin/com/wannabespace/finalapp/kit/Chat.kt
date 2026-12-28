@@ -480,6 +480,12 @@ data class Chat(
                 queue = queue + Item(Kind.User, first, images = parts.drop(1), mid = true)
                 busy = true
             }
+            // A message a turn left queued, taken back on the Mac: the one at its place, else the first of its words.
+            "unqueued" -> parts.getOrNull(1)?.let { text ->
+                val n = first.toIntOrNull() ?: queue.size
+                val k = if (queue.getOrNull(n)?.text == text) n else queue.indexOfFirst { it.text == text }
+                if (k >= 0) queue = queue.filterIndexed { i, _ -> i != k }
+            }
             "fail" -> fail(first, parts.getOrElse(1) { "" })
             "held" -> takeHeld(parts)
             "carried" -> takeCarried(parts)

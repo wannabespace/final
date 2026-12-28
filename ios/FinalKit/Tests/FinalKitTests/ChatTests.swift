@@ -195,6 +195,18 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     }
 }
 
+@Test func aMessageLeftQueuedIsTakenBack() {
+    var c = Chat(id: "1", cwd: "/w")
+    c.apply(record: records("user", ["first"]))
+    for text in ["same", "other", "same"] { c.apply(record: records("queued", [text])) }
+    c.apply(record: records("fail", ["Claude Code stopped.", "boom"]))
+    c.apply(record: records("unqueued", ["2", "same"]))
+    #expect(c.queue.map(\.text) == ["same", "other"])
+    c.apply(record: records("unqueued", ["7", "same"]))
+    c.apply(record: records("unqueued", ["0", "never"]))
+    #expect(c.queue.map(\.text) == ["other"] && !c.busy)
+}
+
 @Test func queuedMessagesWaitForTheirEcho() {
     var c = Chat(id: "1", cwd: "/w")
     c.apply(record: records("user", ["first"]))
