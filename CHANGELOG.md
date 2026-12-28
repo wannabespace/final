@@ -8,6 +8,11 @@
 - The chat list's arrangement is a menu: letters find a row, a press can be held and let go on one, a
   pick closes it, and Space turns one on and leaves it open.
 
+- What is written is kept a fifth of a second after the last key, and a message its machine has not
+  answered for is the chat's draft again however the window ended.
+- Retry after a failed turn runs that turn before the messages that waited behind it, which say "Not sent"
+  while nothing runs.
+
 ## 0.1.2 (2026-12-28)
 
 - Final compacts every chat's context itself, on every CLI, once a turn ends past 400K tokens or three

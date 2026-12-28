@@ -36,29 +36,121 @@ pub fn App.draft_key(s: App, i: u64) -> str {
 }
 
 /// Notes every chat's draft in `drafts`: a written one replaces what was kept for it, an empty
-/// one drops it.
+/// one drops it. A message its server has not echoed is kept as `give_back` would leave it, so a window
+/// that dies any way has it as its chat's draft again.
 pub fn App.keep_drafts(mut s: App) {
+    let gone = [if s.chats[i].sending() { s.chats[i].take_unsent() } else { [] } for i in 0..s.chats.len()]
     // Every new chat of a window shares its key, so each one written is kept beside the others.
     let keys = [s.draft_key(i) for i in 0..s.chats.len()]
     s.drafts.retain(|d| !keys.contains(d.key))
     for i in 0..s.chats.len() {
         let c = s.chats[i]
-        if c.drafted() && !c.archived && !(c.blank() && !c.bot.is_empty()) { s.drafts.push(Kept { key: keys[i].clone(), text: c.draft.text.clone(), pastes: c.pastes.clone(), images: c.images.clone(), at: if c.blank() && c.cwd != s.drafts_for { c.cwd.clone() } else { "" } }) }
+        if (c.drafted() || !gone[i].is_empty()) && !c.archived && !(c.blank() && !c.bot.is_empty()) {
+            let (text, images) = c.with_back(gone[i])
+            s.drafts.push(Kept { key: keys[i].clone(), text, pastes: c.pastes.clone(), images, at: if c.blank() && c.cwd != s.drafts_for { c.cwd.clone() } else { "" } })
+        }
     }
+    s.keep_left()
+    let back = [s.chats[i].id.clone() for i in 0..s.chats.len() if !gone[i].is_empty()]
+    s.keep_new_bot(gone)
+    for id in back { s.show_unsent(id) }
+}
+
+/// Notes the new bot not made yet, as `keep_drafts` does a chat; `gone` is each chat's messages not echoed.
+priv fn App.keep_new_bot(mut s: App, gone: Vec<Vec<Item>>) {
     // A new bot not made yet is kept too, once it holds anything of the person's (words, a name of
     // their own or a folder picked); with none open (the window just
     // started, the server's chats not in yet) the one kept stays.
     let key = new_bot_key(s.cwd)
     let open = [i for i in 0..s.chats.len() if s.chats[i].blank() && !s.chats[i].bot.is_empty() && !s.chats[i].archived]
-    if open.is_empty() { return }
+    if open.is_empty() {
+        // Kept while its first task was on its way: it is made now, and no draft.
+        s.drafts.retain(|d| d.key != key || d.bot.len() < 2 || !s.chats.any(|c| !c.blank() && !c.bot.is_empty() && "${c.seed}" == d.bot[1]))
+        return
+    }
     s.drafts.retain(|d| d.key != key)
     for i in open {
         let c = s.chats[i]
-        if !c.drafted() && c.bot == sprite_name(c.seed) && c.cwd == s.cwd && c.folders.is_empty() && !s.gave_bot { continue }
+        if !c.drafted() && gone[i].is_empty() && c.bot == sprite_name(c.seed) && c.cwd == s.cwd && c.folders.is_empty() && !s.gave_bot { continue }
         let bot: Vec<str> = [c.bot.clone(), "${c.seed}", c.cwd.clone(), "", c.pick.clone()]
         for f in c.folders { bot.push(f.clone()) }
-        s.drafts.push(Kept { key: key.clone(), text: c.draft.text.clone(), bot })
+        s.drafts.push(Kept { key: key.clone(), text: c.with_back(gone[i]).0, bot })
     }
+}
+
+/// The chat's draft once `back`, messages its server has not echoed, are its draft again: ahead of what
+/// was written since, their pictures too.
+priv fn Chat.with_back(c: Chat, back: Vec<Item>) -> (str, Vec<str>) {
+    let words = [it.text.clone() for it in back if !it.text.is_empty()]
+    if !c.draft.text.is_empty() { words.push(c.draft.text.clone()) }
+    let images: Vec<str> = []
+    for it in back { images.append_cloned(it.images) }
+    images.append_cloned(c.images)
+    (std.text.join(words, "\n\n"), images)
+}
+
+/// Starts the drafts file's line of a message handed to a chat's server and not echoed as the file was
+/// written: its words are in a draft there, and the line says where the chat stood then (`Kept.pastes`:
+/// the turn, the place in it, the chat's folder), so that the chat's log can say it arrived after all.
+const LEFT: str = "left:"
+
+/// Notes those messages in `drafts`: this window's, and those a window before it left that no log has
+/// settled yet (`App.left`).
+priv fn App.keep_left(mut s: App) {
+    s.drafts.retain(|d| !d.key.starts_with(LEFT))
+    for d in s.left { s.drafts.push(d.clone()) }
+    for u in s.unsure {
+        let it = sent_item(u.line)
+        let cwd = if s.chat_ix(u.chat) is .Some(i) { s.chats[i].cwd.clone() } else { "" }
+        s.drafts.push(Kept { key: "$LEFT${u.chat}", text: it.text, pastes: ["${u.after.turn}", "${u.after.n}", cwd], images: it.images })
+    }
+}
+
+/// Takes what a window that died left unsure, as this one opens, out of the drafts read.
+pub fn App.take_left(mut s: App) {
+    s.left = s.drafts.filter(|d| d.key.starts_with(LEFT))
+    s.drafts.retain(|d| !d.key.starts_with(LEFT))
+}
+
+/// Machine `m`'s chats are in: those of its messages left unsure are settled by their chat's log, asked for
+/// when it is not here, and one whose chat the server has not (`have` names those it has) never arrived.
+pub fn App.settle_all_left(mut s: App, m: str, have: Vec<str>) {
+    let ids: Vec<str> = []
+    for d in s.left { if machine_of(d.pastes[2]) == m && !ids.contains(d.key) { ids.push(d.key.clone()) } }
+    for key in ids {
+        let id = key[LEFT.len()..key.len()].clone()
+        if !have.contains(id) { s.left.retain(|d| d.key != key); continue }
+        if s.chats.any(|c| c.id == id && c.known()) { s.settle_left(id) } else if s.want_log(id) { s.outbox.push("open\t$id\n") }
+    }
+}
+
+/// Chat `id`'s log is in: a message left unsure that it has past where it was sent did arrive, and comes out
+/// of the draft that held it, so it is not sent twice; one it has not stays the draft.
+pub fn App.settle_left(mut s: App, id: str) {
+    let c = s.chat_ix(id) ?? return
+    let from = Spot {}
+    for d in s.left.clone() {
+        if d.key != "$LEFT$id" { continue }
+        let after = Spot { turn: d.pastes[0].parse_u64() ?? 0, n: d.pastes[1].parse_u64() ?? 0 }
+        if from.past(after) { after = from }
+        let parts: Vec<str> = [d.text.clone()]
+        parts.append_cloned(d.images)
+        let at = s.chats[c].spot_of(Unsure { chat: id.clone(), line: records("send\t$id\t", parts) }, after) ?? continue
+        from = at
+        // In its chat's draft, or for a chat's first message in the new chat's that came back in its place.
+        for i in 0..s.chats.len() { if (i == c || s.chats[i].blank()) && s.chats[i].take_out(d) { break } }
+    }
+    s.left.retain(|d| d.key != "$LEFT$id")
+}
+
+/// Takes message `d` out of the head of the chat's draft, where it was given back; whether it was there.
+priv fn Chat.take_out(mut c: Chat, d: Kept) -> bool {
+    if d.images.any(|p| !c.images.contains(p)) || (d.text.is_empty() && d.images.is_empty()) { return false }
+    if !d.text.is_empty() {
+        if c.draft.text == d.text { c.draft.set("") } else if c.draft.text.starts_with("${d.text}\n\n") { c.draft.set(c.draft.text[d.text.len() + 2..c.draft.text.len()].clone()) } else { return false }
+    }
+    c.images.retain(|p| !d.images.contains(p))
+    true
 }
 
 /// The window closes: a message that has not reached its server is its chat's draft again, its
@@ -67,12 +159,8 @@ pub fn App.give_back(mut s: App) {
     for c in 0..s.chats.len() {
         let back = s.chats[c].take_unsent()
         if back.is_empty() { continue }
-        let words = [it.text.clone() for it in back if !it.text.is_empty()]
-        if !s.chats[c].draft.text.is_empty() { words.push(s.chats[c].draft.text.clone()) }
-        s.chats[c].draft.set(std.text.join(words, "\n\n"))
-        let images: Vec<str> = []
-        for it in back { images.append_cloned(it.images) }
-        images.append_cloned(s.chats[c].images)
+        let (text, images) = s.chats[c].with_back(back)
+        s.chats[c].draft.set(text)
         s.chats[c].images = images
     }
 }

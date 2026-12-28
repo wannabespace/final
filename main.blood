@@ -720,8 +720,12 @@ priv fn looks_dark(debug: bool) -> bool needs { std.sys.Env, Menu } {
 /// How long the window waits for the server's chats before its first frame, in nanoseconds.
 pub const FIRST_WAIT: u64 = 150000000
 
+/// How often the drafts are looked at (ns): one that rested since the last look is written, so words
+/// typed are kept a fifth of a second after the last key.
+pub const DRAFTS_LOOK: i64 = 100000000
+
 /// The longest the drafts wait to be written while typing goes on (ns).
-pub const DRAFTS_MOST: i64 = 5000000000
+pub const DRAFTS_MOST: i64 = 500000000
 
 /// The size of a window a chat was dragged out to.
 priv const TORN_W: f32 = 900.0
@@ -898,12 +902,17 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let torn_put = false
     a.drafts = parse_drafts(text_or_none(drafts_path()))
     if torn is .Some(t) { a.drafts.retain(|d| d.key == t.chat) }
+    // The drafts as this window last wrote them.
+    let saved_drafts = a.drafts.clone()
+    a.take_left()
     a.restore_new(a.current)
     // Other machines' chats as this Mac has them, until their servers say more.
     load_copies(mut a)
-    let saved_drafts = drafts_text(a.drafts)
-    // What the drafts were at the last look, and since when they wait to be written.
+    // What the drafts were at the last look and when that was, how many messages were on their way then,
+    // and since when they wait to be written.
     let seen_drafts = saved_drafts.clone()
+    let drafts_at: i64 = 0
+    let drafts_going: u64 = 0
     // The chats already in windows of their own, opened before this one was last closed.
     if torn is .None { let _ = jobs.sh("torn", TORN_SCRIPT, [], "", 0) }
     // Whether the button was down at the last look (`App.mouse_down`).
@@ -993,7 +1002,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             }
             if !a.lent.is_empty() {
                 // Those windows' drafts, which this one leaves in the file.
-                saved_drafts = drafts_text(a.drafts)
+                saved_drafts = a.drafts.clone()
                 r.invalidate(Win.Main)
             }
         }
@@ -1559,6 +1568,25 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             Menu.set_pref(PREF_SIDEBAR_W, saved_w)
             Menu.set_pref(PREF_SIDEBAR_CLOSED, if saved_open { 0.0 } else { 1.0 })
         }
+        // The drafts, written once typing rests, every `DRAFTS_MOST` while it goes on, and at once as a
+        // message goes or comes back echoed: whatever ends the window then has what the person wrote.
+        // Ordered, not fully synced, which takes tens of milliseconds the next key would wait for.
+        let going = a.unsure.len() + a.outbox.count(|x| x.starts_with("send\t"))
+        if now - drafts_at > DRAFTS_LOOK || going != drafts_going {
+            drafts_at = now
+            a.keep_drafts()
+            if a.drafts != saved_drafts {
+                if drafts_since == 0 { drafts_since = now }
+                if a.drafts == seen_drafts || going != drafts_going || now - drafts_since >= DRAFTS_MOST {
+                    let was = drafts_text(saved_drafts)
+                    saved_drafts = a.drafts.clone()
+                    drafts_since = 0
+                    write_ordered(drafts_path(), a.drafts_file(text_or_none(drafts_path()), was))
+                }
+            }
+            if a.drafts != seen_drafts { seen_drafts = a.drafts.clone() }
+            drafts_going = going
+        }
         if now - scanned > 1000000000 {
             scanned = now
             if !jobs.busy("procs") {
@@ -1583,21 +1611,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
                 a.outbox.push("accounts\n")
                 r.invalidate(Win.Main)
             }
-            // The drafts, written once typing rests a second, and every `DRAFTS_MOST` while it goes
-            // on, never as each key is typed: a write waits for the disk (a full sync, tens of
-            // milliseconds), which the next key would wait for too.
-            a.keep_drafts()
-            let own = drafts_text(a.drafts)
-            if own != saved_drafts {
-                if drafts_since == 0 { drafts_since = now }
-                if own == seen_drafts || now - drafts_since >= DRAFTS_MOST {
-                    let was = saved_drafts
-                    saved_drafts = own.clone()
-                    drafts_since = 0
-                    write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path()), was))
-                }
-            }
-            seen_drafts = own
             // An image taken out of a draft goes, when this window pasted it and no draft holds it.
             for path in std.mem.take(mut a.unattached) {
                 if path.starts_with("${images_dir(a.home)}/") && !a.image_held(path, text_or_none(drafts_path())) { std.os.unlink_quiet(path) }
@@ -1653,7 +1666,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     // The drafts typed since they were last written, and what was sent and never went.
     a.give_back()
     a.keep_drafts()
-    if drafts_text(a.drafts) != saved_drafts { write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path()), saved_drafts)) }
+    write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path()), drafts_text(saved_drafts)))
     // The groups, which name the drafts by their order.
     let left = a.layout_text()
     if torn is .None && a.laid_for == a.cwd && left != saved_layout { write_quiet(layouts_path(), layouts_text(kept_layouts(parse_layouts(text_or_none(layouts_path())), a.cwd, left))) }
