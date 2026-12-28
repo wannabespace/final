@@ -474,3 +474,10 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     for r in [records("now", ["2", "two"]), records("unqueued", ["1", "one"]), "gave\t1", "took\t1"] { c.apply(record: r) }
     #expect(c.spots.map(\.text) == ["go", "one", "two", "two"] && c.spots.map(\.spot) == [Spot(turn: 8), Spot(turn: 8, n: 1), Spot(turn: 8, n: 2), Spot(turn: 8, n: 3)])
 }
+
+@Test func aTurnThatFailsBeforeItBeganLeavesItsMessageToSend() {
+    var c = Chat(id: "1", cwd: "/w")
+    let failed = claude(#"{"type":"result","is_error":true,"result":"no such session"}"#)
+    for r in [record("user", "go"), "took\t1", record("queued", "one"), failed, "gave\t1", failed] { c.apply(record: r) }
+    #expect(!c.busy && c.standsAs(0) == "Not sent")
+}

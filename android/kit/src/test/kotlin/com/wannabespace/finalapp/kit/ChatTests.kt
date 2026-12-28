@@ -419,4 +419,11 @@ class ChatTests {
         for (r in listOf(records("now", listOf("2", "two")), records("unqueued", listOf("1", "one")), "gave\t1", "took\t1")) c.applyRecord(r)
         expect(c.spots == listOf(Spot(8) to "go", Spot(8, 1) to "one", Spot(8, 2) to "two", Spot(8, 3) to "two"))
     }
+
+    @Test fun aTurnThatFailsBeforeItBeganLeavesItsMessageToSend() {
+        val c = Chat("1", "/w")
+        val failed = "claude\t{\"type\":\"result\",\"is_error\":true,\"result\":\"no such session\"}"
+        for (r in listOf(record("user", "go"), "took\t1", record("queued", "one"), failed, "gave\t1", failed)) c.applyRecord(r)
+        expect(!c.busy && c.standsAs(0) == "Not sent")
+    }
 }

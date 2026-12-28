@@ -768,7 +768,10 @@ public struct Chat: Equatable, Sendable, Identifiable {
             let q = endsAsking()
             if !q.isEmpty || !woken { asksAs = q }
             // What waits goes on, but not after a turn that failed: that is the person's to send.
-            let goes = queue.contains { $0.lot == .given } || (queue.contains { $0.lot == .waits } && (stopping || !failed))
+            // One it failed before it began on was not taken in.
+            let unread = failed && rest && queue.contains { $0.lot == .given }
+            if unread { for i in queue.indices where queue[i].lot == .given { queue[i].lot = .waits } }
+            let goes = !unread && (queue.contains { $0.lot == .given } || (queue.contains { $0.lot == .waits } && (stopping || !failed)))
             halt()
             busy = goes
         case let .limit(status, kind, until, _):

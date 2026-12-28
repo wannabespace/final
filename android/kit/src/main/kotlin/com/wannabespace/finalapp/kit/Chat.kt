@@ -798,7 +798,10 @@ data class Chat(
             push(Item(Kind.Notice, "Worked for ${duration(ms)}"))
         }
         // What waits goes on, but not after a turn that failed: that is the person's to send.
-        val goes = queue.any { it.lot == Lot.Given } || (queue.any { it.lot == Lot.Waits } && (stopping || !e.failed))
+        // One it failed before it began on was not taken in.
+        val unread = e.failed && rest && queue.any { it.lot == Lot.Given }
+        if (unread) queue = queue.map { if (it.lot == Lot.Given) it.copy(lot = Lot.Waits) else it }
+        val goes = !unread && (queue.any { it.lot == Lot.Given } || (queue.any { it.lot == Lot.Waits } && (stopping || !e.failed)))
         halt()
         val q = endsAsking()
         if (q.isNotEmpty() || !woken) asksAs = q

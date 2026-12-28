@@ -443,6 +443,9 @@ pub struct Peer {
     code: str = "",
     status: u64 = 0,
     resets: i64 = 0,
+    /// The messages the turn goes on with whose echo is still owed: written, with nothing heard since that
+    /// shows the agent at work on them (`Peer.read`).
+    owed: u64 = 0,
 }
 
 /// A message given into a running turn: the request it went with, and the name it has there.
@@ -563,7 +566,16 @@ pub fn Peer.read(mut p: Peer, line: str, now: u64) -> Out {
         if !p.hooked && line.contains("\"tool_result\"") && line.starts_with("{\"type\":\"user\"") { out.lines.push(BOUNDARY_LINE.clone()) }
         return out
     }
+    let owed = p.owed
     let _ = try { p.take_in(mut out, line, now)?; true } catch { std.json.Bad { .. } => false }
+    // The turn's first sign: only now is what began it taken in, so one whose agent dies before it is in doubt.
+    owed = std.num.min(owed, p.owed)
+    if owed > 0 && !out.lines.is_empty() {
+        let said = std.mem.take(mut out.lines)
+        for _ in 0..owed { out.lines.push(ECHO_LINE.clone()) }
+        out.lines.append_move(move said)
+        p.owed -= owed
+    }
     out
 }
 
@@ -637,7 +649,7 @@ priv fn Peer.take_in(mut p: Peer, mut out: Out, line: str, now: u64) fails { std
             return
         }
         // Antigravity answers a turn's request as a message given into it takes its place: the turn goes on.
-        if p.agent == Agent.Antigravity && !p.given.is_empty() { return p.go_on(mut out) }
+        if p.agent == Agent.Antigravity && !p.given.is_empty() { return p.go_on() }
         // An ACP turn ends with its answer.
         let usage = r.opt_field("usage")?
         if p.agent == Agent.Grok {
@@ -753,15 +765,16 @@ priv fn Peer.end(mut p: Peer, mut out: Out, e: End, now: u64) {
     p.finish(mut out, e.failed, e.detail, e.ms, e.whole)
     if p.agent == Agent.Antigravity && !p.given.is_empty() {
         p.started = now
-        p.go_on(mut out)
+        p.go_on()
     }
 }
 
 /// The oldest message given is the running turn's own request from here on.
-priv fn Peer.go_on(mut p: Peer, mut out: Out) {
+priv fn Peer.go_on(mut p: Peer) {
     p.asked = p.given[0].id
     p.busy = true
-    p.took(mut out, 0)
+    p.owed += 1
+    let _ = p.given.try_remove(0)
 }
 
 /// Message `k` of those given is taken in (its echo).
@@ -948,7 +961,7 @@ priv fn Peer.begin(mut p: Peer, mut out: Out, text: str, images: Vec<str>, now: 
     p.input = 0
     p.cached = 0
     p.output = 0
-    out.lines.push(ECHO_LINE.clone())
+    p.owed += 1
     let body = p.parts(text, images)
     if p.agent == Agent.Codex {
         // A turn's effort holds for the turns after it, so the default is asked for as none.
@@ -1092,6 +1105,10 @@ priv fn Peer.codex_note(mut p: Peer, mut out: Out, method: str, params: std.json
             let id = item.str_or("id", "")?
             p.tools.push(id.clone())
             out.lines.push(tool_line(id, "", unwrap_shell(item.str_or("command", "")?)))
+        } else if item.str_or("type", "")? == "userMessage" && p.owed > 0 {
+            // The one that began the turn.
+            p.owed -= 1
+            out.lines.push(ECHO_LINE.clone())
         } else if item.str_or("type", "")? == "userMessage" && !p.given.is_empty() {
             // A message given into the turn is in the model's next request: under the name it went with, or,
             // from a Codex that does not say it, the oldest.
