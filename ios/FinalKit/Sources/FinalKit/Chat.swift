@@ -455,7 +455,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public mutating func apply(record line: String) {
         let was = busy
         applyOne(line)
-        if was && !busy && !line.hasPrefix("list\t"), !line.hasPrefix("carried\t") { unread = true }
+        if was && !busy && !line.hasPrefix("list\t"), !line.hasPrefix("carried\t"), !line.hasPrefix("uncut\t") { unread = true }
     }
 
     private mutating func applyOne(_ line: String) {
@@ -541,6 +541,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
             busy = true; waiting = true; echo = true; woke = ""
         case "carried": takeCarried(parts)
+        case "uncut": takeUncut(parts.first ?? "")
         case "wake", "user":
             // A wake is a turn the server started for a bot: chats it started ended.
             push(f[0] == "wake" ? Item(kind: .wake, text: first, detail: parts.count > 1 ? parts[1] : "") : Item(kind: .user, text: first, images: Array(parts.dropFirst())))
@@ -645,7 +646,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             }
             meter.context = tokens
         case let .compacted(tokens):
-            items.append(Item(kind: .notice, text: "Context compacted by \(agent.title)"))
+            push(Item(kind: .notice, text: "Context compacted by \(agent.title)"))
             if tokens > 0 { meter.context = tokens }
         case let .done(cost, ms, tokens, cached, window, failed, detail, whole):
             // A hand-over is no turn of the chat's (`Chat.apply`).
@@ -683,7 +684,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
             if status == "rejected" { refused = kind.isEmpty ? "five_hour" : kind; refusedUntil = until }
         case let .cause(code): cause = code
         case let .stopped(status, stop, until): stoppedStatus = status; stoppedStop = stop; stoppedUntil = until
-        case .lost: session = ""
+        case .lost:
+            session = ""
+            if handing, let k = items.lastIndex(where: { $0.kind == .carry }) { items[k].stop = "lost" }
         case let .taken(count): take(count)
         }
     }

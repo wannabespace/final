@@ -123,6 +123,43 @@ class ChatTests {
         expect(!c.busy && c.items.last().text == "Worked for 7s")
     }
 
+    @Test fun aHandOverThatFailedSaysSoAndOneThatPassesLeavesTheSession() {
+        val done = claude("""{"type":"result","duration_ms":8000,"result":"ok"}""")
+        val failed = claude("""{"type":"result","is_error":true,"result":"API Error: 529 Overloaded"}""")
+        val asks = claude("""{"type":"assistant","message":{"content":[{"type":"text","text":"It is ready. Should I deploy it?"}]}}""")
+        for ((last, then) in listOf("carried" to "", "uncut" to "", "uncut" to "next")) {
+            val c = Chat("b", "/w")
+            for (r in listOf(record("user", "go"), claude("""{"type":"system","subtype":"init","session_id":"s1","model":"m"}"""), asks, done, records("wake", listOf("Compacting", "handover", "line")))) c.applyRecord(r)
+            if (then == "next") c.applyRecord(records("queued", listOf("more")))
+            c.applyRecord(failed)
+            c.applyRecord("read\t")
+            c.applyRecord(if (last == "carried") records("carried", listOf("line", "9000", "204000", "", "172", "2", "1")) else record("uncut", then))
+            expect(c.busy == (then == "next") && !c.handing && !c.unread && c.asksAs == "Should I deploy it?")
+            if (last == "carried") expect(c.items.last().carryWords == "Compacted · 9K to about 43 tokens · no hand-over" && c.session == "")
+            else expect(c.session == "s1" && c.items.last().kind == Kind.Notice && c.items.last().text.startsWith("Not compacted: ") && c.items.none { it.kind == Kind.Carry })
+            expect(c.items.map { it.id }.toSet().size == c.items.size)
+        }
+    }
+
+    @Test fun aTurnTheServerBeganKeepsTheQuestionAndALimitBeforeACompactionHoldsNothing() {
+        val c = Chat("b", "/w")
+        val done = claude("""{"type":"result","duration_ms":8000,"result":"ok"}""")
+        for (r in listOf(record("user", "go"), claude("""{"type":"assistant","message":{"content":[{"type":"text","text":"It is ready. Should I deploy it?"}]}}"""), done)) c.applyRecord(r)
+        for (r in listOf(record("wake", "Ended: Look"), claude("""{"type":"assistant","message":{"content":[{"type":"text","text":"Noted."}]}}"""), done)) c.applyRecord(r)
+        expect(c.asksAs == "Should I deploy it?")
+        c.applyRecord(record("user", "again"))
+        expect(c.asksAs == "")
+        c.applyRecord(claude("""{"type":"result","is_error":true,"result":"You've hit your session limit · resets 3:45pm"}"""))
+        expect(c.limitItem != null && !c.full)
+        c.applyRecord(records("carried", listOf("moved", "9000", "204000", "", "172", "2", "1")))
+        expect(c.limitItem == null)
+        c.applyRecord(record("user", "again"))
+        c.applyRecord(claude("""{"type":"result","is_error":true,"result":"Prompt is too long"}"""))
+        expect(c.full)
+        c.applyRecord(records("carried", listOf("full", "9000", "204000", "go", "172", "2", "1")))
+        expect(!c.full && c.busy)
+    }
+
     @Test fun aFreshStartEmptiesTheSessionAndTheContext() {
         var c = Chat("b", "/w")
         c.applyRecord(record("user", "go"))

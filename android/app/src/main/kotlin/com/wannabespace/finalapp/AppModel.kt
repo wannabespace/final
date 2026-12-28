@@ -164,8 +164,15 @@ internal object AppModel {
 
     /** A project whose turns that end ring, its link started. */
     private fun linked(p: Project): Project {
-        p.finished = { chat ->
+        fun rings(chat: Chat) {
             if (!(active && projects.values.any { it.machine.id == p.machine.id && it.watching == chat.id })) Notify.ring(app, chat, p)
+        }
+        p.finished = { chat ->
+            // A full context's turn goes on in a new session, unless it stays as it is.
+            if (chat.full) scope.launch {
+                delay(5000)
+                p.chats.firstOrNull { it.id == chat.id }?.let { if (it.full) rings(it) }
+            } else rings(chat)
         }
         p.start()
         return p

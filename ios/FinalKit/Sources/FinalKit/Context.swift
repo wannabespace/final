@@ -103,7 +103,7 @@ extension Meter {
         guard window > 0 else { return "\(who) does not say how much it can hold, so Final cannot tell how full this is." }
         let size = "\(count(context)) of the \(count(window)) tokens \(who) can hold at once."
         let line = compactLine(window)
-        return context >= line ? "\(size)\nIt is compacted before its next turn." : context * 2 >= line ? "\(size)\nIt is compacted at \(count(line))." : size
+        return context >= line ? "\(size)\nIt is compacted before its next turn." : context * 2 >= line ? "\(size)\nIt is compacted once a turn ends past \(count(line))." : size
     }
 
     /// What a screen reader hears for the closed meter: the sentence and the percent, then the

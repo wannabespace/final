@@ -1,11 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (2026-12-28)
 
-- Final compacts every chat's context itself, on every CLI, at 400K tokens or three quarters of a
-  smaller window, between two commands of a running turn too: the model writes a hand-over, a new
-  session begins with it and the last messages word for word, and the work goes on in the same chat.
-  Compact Now does it when asked. An agent moved to another CLI or folder hands over the same way.
+- Final compacts every chat's context itself, on every CLI, once a turn ends past 400K tokens or three
+  quarters of a smaller window: the model writes a hand-over, a new session begins with it and the last
+  messages word for word, and the chat goes on where it was. A context its CLI refuses as full goes on by
+  itself the same way. One quiet line in the transcript says so and opens to what was kept.
+- Compact Now, in the meter's panel, the Chat menu and /compact, does it when asked. An agent moved to
+  another CLI or folder hands over the same way.
+- A hand-over that meets a limit, an overload or a sign-in leaves the chat in the session it had.
 
 ## 0.1.1 (2026-12-28)
 

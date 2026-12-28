@@ -107,7 +107,13 @@ final class AppModel {
     private func linked(_ p: Project) -> Project {
         p.finished = { [weak self, weak p] chat in
             guard let self, let p else { return }
-            self.finished(chat, in: p)
+            if !chat.full { return self.finished(chat, in: p) }
+            // A full context's turn goes on in a new session, unless it stays as it is.
+            Task { [weak self, weak p] in
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, let p, let now = p.chats.first(where: { $0.id == chat.id }), now.full else { return }
+                self.finished(now, in: p)
+            }
         }
         p.start()
         return p

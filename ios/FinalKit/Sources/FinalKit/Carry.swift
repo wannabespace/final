@@ -1,7 +1,7 @@
 import Foundation
 
-// Final's own compaction as the phone reads it (server/carry.blood): the `cut`, `wake … handover` and
-// `carried` records, and the row they are.
+// Final's own compaction as the phone reads it (server/carry.blood): the `cut`, `wake … handover`,
+// `carried` and `uncut` records, and the row they are.
 
 /// Where a compaction stands (`Carry`).
 enum Carry: Sendable, Equatable { case none, cutting, cut, handing, closing, handed }
@@ -17,12 +17,13 @@ extension Item {
     public var opens: Bool { kind == .user || kind == .wake || (kind == .carry && mid) }
 
     /// About how many tokens the new session was given of the old one (`Item.given`).
-    var given: Int { (exit + min(text.utf8.count, handoverMost)) / 4 }
+    var given: Int { (exit + (detail.isEmpty ? min(text.utf8.count, handoverMost) : 0)) / 4 }
 
     /// What a compaction's row says (`carry_words`).
     public var carryWords: String {
         if !done { return "Compacting…" }
         return (callID == "moved" ? "New session" : "Compacted") + (at > 0 ? " · \(count(at)) to about \(count(given)) tokens" : " · about \(count(given)) tokens kept")
+            + (text.isEmpty || !detail.isEmpty ? " · no hand-over" : "")
     }
 }
 
@@ -34,7 +35,7 @@ extension Chat {
     /// a turn, whose end says nothing.
     mutating func carryEnded(_ why: String, gone: Bool = false, whole: Bool = false) -> Bool {
         if handing {
-            if let k = items.lastIndex(where: { $0.kind == .carry }) { items[k].detail = stopping ? "Stopped" : why }
+            if let k = items.lastIndex(where: { $0.kind == .carry }) { items[k].detail = stopping ? "Stopped" : items[k].stop == "lost" ? "The session could not be loaded." : why }
             waiting = false
             carry = .handed
             return true
@@ -47,6 +48,24 @@ extension Chat {
         if queue.isEmpty || gone { carry = .cut }
         return true
     }
+
+    /// Takes an `uncut` record (`Chat.take_uncut`): the hand-over failed and the chat stays in its session,
+    /// which a notice says in the row's place.
+    mutating func takeUncut(_ then: String) {
+        guard handing, let k = items.lastIndex(where: { $0.kind == .carry }) else { return }
+        let why = items[k].detail
+        let kept = items[(k + 1)...].filter { $0.kind != .assistant && $0.kind != .thinking }
+        items.removeSubrange(k...)
+        items += kept
+        push(Item(kind: .notice, text: "Not compacted: \(why)"))
+        halt()
+        busy = then == "next"
+        waiting = busy
+    }
+
+    /// Whether its last turn was refused because its context is full: Final cuts its session and the turn
+    /// goes on, unless nothing is left to leave out, so its end is news only once it stays.
+    public var full: Bool { !busy && items.last?.kind == .error && items.last?.stop == Stop.full.rawValue }
 
     /// Takes a `carried` record (`Chat.take_carried`): the row keeps the hand-over, and a new session begins.
     mutating func takeCarried(_ p: [String]) {

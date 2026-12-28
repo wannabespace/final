@@ -57,7 +57,7 @@ pub fn Chat.in_carry(s: Chat, i: u64) -> bool {
 }
 
 /// About how many tokens the new session was given of the old one: the hand-over and the last part.
-pub fn Item.given(it: Item) -> u64 { (it.exit + std.num.min(it.text.len(), HANDOVER_MOST)) / 4 }
+pub fn Item.given(it: Item) -> u64 { (it.exit + if it.detail.is_empty() { std.num.min(it.text.len(), HANDOVER_MOST) } else { 0 }) / 4 }
 
 /// The compaction that began the session of start item `k`, whose row shows it: right before it, but
 /// for the commands its hand-over turn ran.
@@ -77,7 +77,7 @@ pub fn Chat.start_carry(s: Chat, k: u64) -> Option<u64> {
 pub fn carry_words(it: Item) -> str {
     if !it.done { return "Compacting…" }
     let to = count(it.given())
-    "${if it.id == "moved" { "New session" } else { "Compacted" }}${if it.at > 0 { " · ${count(it.at.to_u64())} to about $to tokens" } else { " · about $to tokens kept" }}"
+    "${if it.id == "moved" { "New session" } else { "Compacted" }}${if it.at > 0 { " · ${count(it.at.to_u64())} to about $to tokens" } else { " · about $to tokens kept" }}${if it.text.is_empty() || !it.detail.is_empty() { " · no hand-over" } else { "" }}"
 }
 
 /// How much of the chat's end the new session was given word for word: "The last 14 messages and 9 commands".
@@ -114,9 +114,13 @@ pub fn Chat.take_cut(mut s: Chat) { if s.handing() { s.carry = .Closing } else i
 /// not), its agent `gone` with it: true for such a turn, whose end says nothing. One that came to its own end
 /// (`whole`, on a reply) before the interrupt did ended as any turn does. Messages the agent
 /// still has queued run in the old session as its next turn, and the cut comes again.
-pub fn Chat.carry_ended(mut s: Chat, why: str, gone: bool = false, whole: bool = false) -> bool {
+pub fn Chat.carry_ended(mut s: Chat, why: str, gone: bool = false, whole: bool = false, stop: Stop = Stop.None) -> bool {
     if s.handing() {
-        if s.carry_at() is .Some(k) { s.items[k].detail = if s.stopping { "Stopped" } else { why.clone() } }
+        if s.carry_at() is .Some(k) {
+            let lost = s.items[k].stop == "lost"
+            s.items[k].detail = if s.stopping { "Stopped" } else if lost { "The session could not be loaded." } else { why.clone() }
+            s.items[k].stop = if s.stopping || lost { "" } else { stop.word() }
+        }
         s.waiting = false
         s.carry = .Handed
         return true
@@ -147,6 +151,7 @@ pub fn Chat.begin_anew(mut s: Chat, owes: Owes) {
     s.grown = 0
     s.owes = owes
     s.led = false
+    s.given = false
     s.renew = true
 }
 
@@ -208,6 +213,32 @@ pub fn Chat.take_carried(mut s: Chat, p: Vec<str>) {
     for rec in after.lines() { s.apply_record(rec) }
 }
 
+/// Whether the hand-over that just ended failed for a reason that passes (a limit, the maker's servers, a
+/// sign-in, what is paid): the session is as whole as before, so the chat stays in it. Not one that moves,
+/// whose session ends anyway, nor one whose turn was cut for it.
+priv fn Chat.stays(s: Chat) -> bool {
+    if s.carry != Carry.Handed || s.go { return false }
+    let .Some(k) = s.carry_at() else { return false }
+    s.items[k].id != "moved" && stop_named(s.items[k].stop) is Stop.Limit | Stop.Throttle | Stop.Overload | Stop.Auth | Stop.Credit | Stop.Spend
+}
+
+/// Takes an `uncut` record: the hand-over failed and the chat stays in its session (`Chat.stays`), which
+/// its transcript says in the row's place; with `next` the messages sent meanwhile go there.
+pub fn Chat.take_uncut(mut s: Chat, then: str) {
+    if !s.handing() { return }
+    let .Some(i) = s.carry_at() else { return }
+    let why = s.items[i].detail.clone()
+    let kept: Vec<Item> = []
+    for it in s.items.slice(i + 1, s.items.len()) { if it.kind != Kind.Assistant && it.kind != Kind.Thinking { kept.push(it.clone()) } }
+    s.items.truncate(i)
+    s.items.append_move(kept)
+    s.items.push(Item { kind: .Notice, text: "Not compacted: $why" })
+    s.halt()
+    s.uncut = true
+    s.busy = then == "next"
+    s.waiting = s.busy
+}
+
 /// Whether the next message has to say what came before: its session begins without it, and something
 /// did. A copy of a session still to be made holds it itself.
 pub fn Chat.owes_note(s: Chat) -> bool {
@@ -239,9 +270,9 @@ pub fn Chat.carried_note(s: Chat) -> str {
     let r = s.retold(most)
     let out = "[final] This session goes on from an earlier session of this conversation${if from > 0 { ", which held ${count(from.to_u64())} tokens" } else { "" }}."
     if s.handover() is .Some(k) {
-        out.push("\n\n${if last == .Some(k) { "Your hand-over, written at its end:" } else { "Your last hand-over, written earlier in it:" }}\n<handover>\n${ends_of(s.items[k].text, std.num.min(HANDOVER_MOST, most / 2))}\n</handover>")
+        out.push("\n\n${if last == .Some(k) { "Your hand-over, written at its end:" } else { "Your last hand-over, written earlier in it:" }}\n<handover>\n  ${inside(ends_of(s.items[k].text, std.num.min(HANDOVER_MOST, most / 2)))}\n</handover>")
     }
-    out.push("\n\nIts last part, word for word:\n<conversation>\n${r.text}\n</conversation>")
+    out.push("\n\nIts last part, word for word, the lines of an entry after its first set in:\n<conversation>\n${r.text}\n</conversation>")
     if r.cut { out.push("\n\nThe rest is in ${transcript_path("~", s.cwd, s.id)} (commands without their output), which `final recall` searches.") }
     if last is .Some(k) {
         let it = s.items[k]
@@ -250,6 +281,48 @@ pub fn Chat.carried_note(s: Chat) -> str {
         if !ended.is_empty() { out.push("\n\n$ended: what it was doing is not done.") }
     }
     out
+}
+
+/// `text` as it stands within a tag of the note, where nothing it holds can read as the note's own words:
+/// a tag that would close or open one is written out, and every line after the first is set in, so only
+/// the note itself begins a line at the edge.
+priv fn inside(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let out = ""
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == 13u8 {
+            // A carriage return ends a line too.
+            out.push(text[from..i])
+            if i + 1 >= b.len() || b[i + 1] != 10u8 { out.push("\n  ") }
+            from = i + 1
+        } else if b[i] == 10u8 {
+            out.push(text[from..i + 1])
+            out.push("  ")
+            from = i + 1
+        } else if b[i] == 60u8 && names_tag(text, i + 1) {
+            out.push(text[from..i])
+            out.push("&lt;")
+            from = i + 1
+        }
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// Whether what follows a `<` names a tag of the note, whatever its case and whatever stands before the
+/// name (a slash, spaces, a character no one sees).
+priv fn names_tag(text: str, at: u64) -> bool {
+    let b = std.bytes.of_str(text)
+    let j = at
+    while j < b.len() && j - at < 32 && !((b[j] | 32u8) >= 97u8 && (b[j] | 32u8) <= 122u8) { j += 1 }
+    for w in ["conversation", "handover"] {
+        let name = std.bytes.of_str(w)
+        let k: u64 = 0
+        while k < name.len() && j + k < b.len() && (b[j + k] | 32u8) == name[k] { k += 1 }
+        if k == name.len() { return true }
+    }
+    false
 }
 
 /// A chat's last part as text, whether anything was left out of it, and how many messages (the
@@ -275,11 +348,11 @@ pub fn Chat.retold(s: Chat, most: u64) -> Retold {
         let part = match it.kind {
             Kind.User => "Person: ${it.text}${std.text.join(["\n[image: $p]" for p in it.images], "")}",
             Kind.Assistant => if it.text.trim().is_empty() { continue } else { "You: ${it.text}" },
-            Kind.Wake => if it.detail == "carried" { continue } else { "Final: ${it.text}" },
+            Kind.Wake => if it.detail == "carried" { continue } else { "Final: ${it.text}${if it.output.is_empty() { "" } else { "\nTranscript: ${it.output}" }}" },
             Kind.Tool => {
                 let out = if size * 2 > most { "" } else { ends_of(it.output, COPY_OUTPUT) }
                 if out.len() < it.output.len() { r.cut = true }
-                "You ran: ${it.detail}${if !it.done { "\n(Its end was not seen here: whether it finished is not known.)" } else if out.is_empty() { "" } else { "\nOutput:\n$out" }}"
+                "You ran: ${it.detail}${if !it.done { "\n(Its end was not seen here: whether it finished is not known.)" } else if it.output.is_empty() { "" } else if out.is_empty() { "\n(It ended; its output is left out here.)" } else { "\nOutput:\n$out" }}"
             },
             Kind.Carry => if hand == .Some(k) || it.text.is_empty() || !it.detail.is_empty() { continue } else { "You handed over: ${it.text}" },
             // A crash can hide what the turn had just begun.
@@ -287,17 +360,20 @@ pub fn Chat.retold(s: Chat, most: u64) -> Retold {
             Kind.Notice => if it.text.starts_with("Stopped") { "Final: the person stopped this turn." } else { continue },
             _ => continue,
         }
-        if size + part.len() > most {
+        let safe = inside(part)
+        if size + safe.len() > most {
             r.cut = true
             if parts.is_empty() {
-                parts.push(ends_of(part, most))
+                // Setting its lines in may take it past the room again.
+                safe = inside(ends_of(part, most))
+                parts.push(if safe.len() <= most { safe } else { inside(ends_of(part, most / 3)) })
                 if it.kind == Kind.Tool { r.ran += 1 } else { r.said += 1 }
             }
             break
         }
-        size += part.len() + 2
+        size += safe.len() + 2
         if it.kind == Kind.Tool { r.ran += 1 } else if it.kind == Kind.User || it.kind == Kind.Assistant { r.said += 1 }
-        parts.push(part)
+        parts.push(safe)
     }
     parts.reverse()
     r.text = std.text.join(parts, "\n\n")
@@ -346,12 +422,12 @@ pub fn Server.over(s: Server, c: u64) -> bool {
 }
 
 /// Before chat `c`, idle, is given its next message: one past its line hands over first (`true`
-/// while it does, and what is sent then is the new session's), or with no room for that begins its new
+/// while it does, and what is sent then is the new session's), once if that failed and left it there, or with no room for that begins its new
 /// session with that message. One whose last turn failed goes on as it is: a hand-over would fail too.
 pub fn Server.begin(mut s: Server, c: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if s.chats[c].busy { return false }
     s.warm(c)
-    if s.chats[c].end_mark() == "error" || !s.over(c) { return false }
+    if s.chats[c].end_mark() == "error" || s.chats[c].uncut || !s.over(c) { return false }
     s.hand_over(c, "line")
     s.chats[c].busy
 }
@@ -401,7 +477,7 @@ pub fn Server.refused_full(mut s: Server, c: u64) -> bool {
 /// Compacts chat `c`, whose turn just ended at its line, at once, because the CLI's cache is warm
 /// then: true while it does. A subagent is compacted only as it is given more to do: its end is its agent's to hear.
 pub fn Server.compact_after(mut s: Server, c: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    if !s.chats[c].end_mark().is_empty() || !s.chats[c].parent.is_empty() || !s.over(c) { return false }
+    if !s.chats[c].end_mark().is_empty() || s.chats[c].uncut || !s.chats[c].parent.is_empty() || !s.over(c) { return false }
     s.hand_over(c, "line")
     s.chats[c].busy
 }
@@ -423,8 +499,20 @@ pub fn Server.carry_on(mut s: Server, c: u64, running: Vec<str>) needs { std.sys
             s.cut_over(c, "full", running)
         }
     } else if s.chats[c].carry == Carry.Cut { s.hand_over(c, "line") } else if s.chats[c].carry == Carry.Handed {
+        if s.chats[c].stays() { return s.stay(c) }
         s.cut_over(c, s.chats[c].carry_why(), running)
     }
+}
+
+/// Leaves chat `c` in its session after a hand-over that could not be written (`uncut`); what was sent
+/// meanwhile goes there.
+priv fn Server.stay(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.chats[c].outbox.clear()
+    let then = s.chats[c].after_cut()
+    s.record(c, record("uncut", then))
+    if then != "next" { return }
+    s.chats[c].spent = s.spent(c)
+    s.chats[c].send_queue()
 }
 
 /// Whether a command of the running turn has not ended.
@@ -438,14 +526,23 @@ pub fn Chat.running_tool(s: Chat) -> bool {
     false
 }
 
-/// A command of chat `c`'s running turn ended, and none runs: at its line the turn is cut, to go on in a new
-/// session, and a hand-over that fills what room is left ends there. Never while a command runs, which
+/// Whether a running turn is cut at its line, between two commands, to go on in a new session
+/// (`Server.cuts`). Off: such a turn runs to its end and is compacted then, and one that fills its window
+/// first goes on by `refused_full`. What turns it on: each of the four CLIs seen, in a real turn, to take an
+/// interrupt between two commands, end that turn, run nothing after it, and know in the same session what
+/// ran (Claude Code's `interrupt`, Codex's `turn/interrupt`, Antigravity's and Grok's `session/cancel`).
+/// To settle with it: a CLI whose interrupted turn says `success` and ends on a reply reads as one that came
+/// to its own end (`Chat.carry_ended`), and does not go on.
+pub const CUT_TURNS: bool = false
+
+/// A command of chat `c`'s running turn ended, and none runs: with `Server.cuts` a turn at its line is cut,
+/// to go on in a new session, and a hand-over that fills what room is left ends there. Never while a command runs, which
 /// adds nothing to the context until it ends.
 pub fn Server.at_boundary(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let ch = s.chats[c]
     if !ch.busy || ch.stopping || ch.running_tool() { return }
     let window = s.window_of(c)
-    if (ch.carry == Carry.None && s.over(c)) || (ch.carry == Carry.Handing && window > 0 && ch.holds() > window * 17 / 20) { s.cut_turn(c) }
+    if (s.cuts && ch.carry == Carry.None && s.over(c)) || (ch.carry == Carry.Handing && window > 0 && ch.holds() > window * 17 / 20) { s.cut_turn(c) }
 }
 
 /// Interrupts chat `c`'s running turn for Final (`cut`), as the person's Stop would, whose end then says nothing.
@@ -504,7 +601,7 @@ pub fn Server.settle(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std
     s.warm(c)
     if s.chats[c].handing() {
         if s.chats[c].carry != Carry.Handed { s.note(c, halted()) }
-        s.note(c, s.chats[c].cut_record(s.chats[c].carry_why(), s.chats[c].after_cut()))
+        s.note(c, if s.chats[c].stays() { record("uncut", s.chats[c].after_cut()) } else { s.chats[c].cut_record(s.chats[c].carry_why(), s.chats[c].after_cut()) })
     }
     if s.chats[c].busy { s.note(c, halted()) }
     s.persist(c)

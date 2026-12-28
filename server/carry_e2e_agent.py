@@ -7,7 +7,7 @@ first of STEPS commands it does not know to be done, each with a large output, u
 given and does goes to $HOME/log/<chat>, a JSON line each; a file $HOME/slow makes it dwell where a test
 stops the server, and $HOME/mode says how it takes an interrupt when not as it should: "ignore" (nothing
 comes of it), "refuse" (it answers an error, where its protocol answers one), "fail" (the turn ends as
-failed), "die" (it exits) or "lose" (it exits, and has no such session after).
+failed), "die" (it exits) or "lose" (it exits, and has no such session after). A context past its window it refuses, as the makers do.
 """
 import json, os, queue, re, sys, threading, time
 
@@ -92,14 +92,14 @@ class Agent:
             note, said = "", text
         log("got", session=s.id, note=note, said=said)
         # What a new session is told it did.
-        for m in re.finditer(r"You ran: step-(\d+)\nOutput:", note):
+        for m in re.finditer(r"You ran: step-(\d+)\n  (?:Output:|\(It ended)", note):
             s.done.append(int(m.group(1)))
         # One whose end the note says was not seen, or the one it says may be missing, it looks for before
         # it runs it again; more than one missing it was not told of.
         if note:
             with open(os.path.join(HOME, "log", CHAT)) as f:
                 ended = {int(x) for x in re.findall(r'"ended".*"step": (\d+)}', f.read())}
-            told = {int(x) for x in re.findall(r"You ran: step-(\d+)\n\(Its end was not seen", note)}
+            told = {int(x) for x in re.findall(r"You ran: step-(\d+)\n  \(Its end was not seen", note)}
             told_done = set(s.done) | {int(x) for m in re.findall(r"HANDOVER done: ([\d, ]*)\.", note) for x in m.split(",") if x.strip()}
             missing = ended - told_done - told
             s.done += ended & told
@@ -120,6 +120,7 @@ class Agent:
             dwell(0.3)
             return False
         if "work" in said:
+            first = "first part" in said
             for k in range(1, STEPS + 1):
                 if k in s.done:
                     continue
@@ -140,6 +141,11 @@ class Agent:
                 self.result(tid, "step-%d\n" % k + "x" * OUTPUT)
                 self.context(s.context)
                 time.sleep(0.25)
+                if s.context > WINDOW:
+                    return "full"
+                if first and s.context >= WINDOW * 3 // 4:
+                    self.text("The first part is done.")
+                    return False
             self.text("All steps done.")
         else:
             self.text("Heard: " + said[-60:])
@@ -175,7 +181,8 @@ class Claude(Agent):
         say({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": out, "is_error": False}]}})
 
     def end(self, cut, about):
-        say({"type": "result", "subtype": "error_during_execution" if cut else "success", "is_error": cut, "duration_ms": 1000, "total_cost_usd": 0.001,
+        why = {"result": "Prompt is too long"} if cut == "full" else {}
+        say({"type": "result", "subtype": "error_during_execution" if cut else "success", "is_error": bool(cut), **why, "duration_ms": 1000, "total_cost_usd": 0.001,
              "model_usage_since_last_result": {"claude-haiku-4-5": {"inputTokens": 10, "outputTokens": 5, "cacheReadInputTokens": self.used, "cacheCreationInputTokens": 0, "contextWindow": WINDOW, "costUSD": 0.001}}})
 
     def read(self, o):
@@ -224,8 +231,8 @@ class Codex(Rpc):
         self.item("completed", {"type": "commandExecution", "id": tid, "status": "completed", "exitCode": 0, "aggregatedOutput": out, "durationMs": 150})
 
     def end(self, cut, about):
-        failed = cut and mode() == "fail"
-        turn = {"id": self.tid, "status": "failed" if failed else "interrupted" if cut else "completed", "error": {"message": "Interrupted"} if failed else None, "durationMs": 1000}
+        why = {"message": "Codex ran out of room in the model's context window.", "codexErrorInfo": "contextWindowExceeded"} if cut == "full" else {"message": "Interrupted"} if cut and mode() == "fail" else None
+        turn = {"id": self.tid, "status": "failed" if why else "interrupted" if cut else "completed", "error": why, "durationMs": 1000}
         self.note("turn/completed", {"threadId": self.session.id, "turn": turn})
 
     def read(self, o):
@@ -284,8 +291,8 @@ class Acp(Rpc):
     def end(self, cut, about):
         use = {"inputTokens": self.used, "outputTokens": 5, "cachedReadTokens": 0}
         more = {"_meta": {"totalTokens": self.used, "usage": use}} if NAME == "grok" else {"usage": use}
-        if cut and mode() == "fail":
-            self.refuse(about, "Cancelled")
+        if cut == "full" or cut and mode() == "fail":
+            self.refuse(about, "This model's maximum prompt length is %d tokens." % WINDOW if cut == "full" else "Cancelled")
             return
         self.answer(about, {"stopReason": "cancelled" if cut else "end_turn", **more})
 

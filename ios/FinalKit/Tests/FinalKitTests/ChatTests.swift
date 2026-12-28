@@ -120,6 +120,40 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(!c.busy && c.items.last?.text == "Worked for 7s")
 }
 
+@Test func aHandOverThatFailedSaysSoAndOneThatPassesLeavesTheSession() {
+    let done = claude(#"{"type":"result","duration_ms":8000,"result":"ok"}"#)
+    let failed = claude(#"{"type":"result","is_error":true,"result":"API Error: 529 Overloaded"}"#)
+    let asks = claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"It is ready. Should I deploy it?"}]}}"#)
+    for (last, then) in [("carried", ""), ("uncut", ""), ("uncut", "next")] {
+        var c = Chat(id: "b", cwd: "/w")
+        for r in [record("user", "go"), claude(#"{"type":"system","subtype":"init","session_id":"s1","model":"m"}"#), asks, done, records("wake", ["Compacting", "handover", "line"])] { c.apply(record: r) }
+        if then == "next" { c.apply(record: records("queued", ["more"])) }
+        c.apply(record: failed)
+        c.apply(record: "read\t")
+        c.apply(record: last == "carried" ? records("carried", ["line", "9000", "204000", "", "172", "2", "1"]) : record("uncut", then))
+        #expect(c.busy == (then == "next") && !c.handing && !c.unread && c.asksAs == "Should I deploy it?")
+        if last == "carried" { #expect(c.items.last?.carryWords == "Compacted · 9K to about 43 tokens · no hand-over" && c.session.isEmpty) } else {
+            #expect(c.session == "s1" && c.items.last?.kind == .notice && c.items.last?.text.hasPrefix("Not compacted: ") == true && !c.items.contains { $0.kind == .carry })
+        }
+        #expect(Set(c.items.map(\.id)).count == c.items.count)
+    }
+}
+
+@Test func aNoticeOfTheCLIsOwnCompactionHasItsIdAndALimitBeforeOneHoldsNothing() {
+    var c = Chat(id: "b", cwd: "/w")
+    for r in [record("user", "go"), claude(#"{"type":"system","subtype":"compact_boundary"}"#), claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}"#)] { c.apply(record: r) }
+    #expect(c.items.map(\.id) == [0, 1, 2])
+    c.apply(record: claude(#"{"type":"result","is_error":true,"result":"You've hit your session limit · resets 3:45pm"}"#))
+    #expect(c.limitItem != nil && !c.full)
+    c.apply(record: records("carried", ["moved", "9000", "204000", "", "172", "2", "1"]))
+    #expect(c.limitItem == nil)
+    c.apply(record: record("user", "again"))
+    c.apply(record: claude(#"{"type":"result","is_error":true,"result":"Prompt is too long"}"#))
+    #expect(c.full)
+    c.apply(record: records("carried", ["full", "9000", "204000", "go", "172", "2", "1"]))
+    #expect(!c.full && c.busy)
+}
+
 @Test func aFreshStartEmptiesTheSessionAndTheContext() {
     var c = Chat(id: "b", cwd: "/w")
     c.apply(record: record("user", "go"))
@@ -206,7 +240,7 @@ private func claude(_ json: String) -> String { "claude\t" + json }
 @Test func roomNote() {
     func m(_ c: Int) -> Meter { var m = Meter(); m.context = c; m.window = 1_000_000; return m }
     #expect(m(53600).roomNote(who: "Claude") == "53.6K of the 1M tokens Claude can hold at once.")
-    #expect(m(200000).roomNote(who: "Codex") == "200K of the 1M tokens Codex can hold at once.\nIt is compacted at 400K.")
+    #expect(m(200000).roomNote(who: "Codex") == "200K of the 1M tokens Codex can hold at once.\nIt is compacted once a turn ends past 400K.")
     #expect(m(410000).roomNote(who: "Pip") == "410K of the 1M tokens Pip can hold at once.\nIt is compacted before its next turn.")
     #expect(m(1_200_000).percent == "100%" && m(50000).percent == "5%")
     var none = Meter(); none.context = 53600

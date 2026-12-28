@@ -392,7 +392,7 @@ data class Chat(
     fun applyRecord(line: String) {
         val was = busy
         applyOne(line)
-        if (was && !busy && !line.startsWith("list\t") && !line.startsWith("carried\t")) unread = true
+        if (was && !busy && !line.startsWith("list\t") && !line.startsWith("carried\t") && !line.startsWith("uncut\t")) unread = true
     }
 
     private fun applyOne(line: String) {
@@ -406,7 +406,7 @@ data class Chat(
             "stopped" -> {
                 if (carryEnded("", gone = true)) return
                 push(Item(Kind.Notice, "Stopped"))
-                asksAs = ""
+                if (!woken) asksAs = ""
                 return halt()
             }
             "took" -> return take(rest.toIntOrNull() ?: 1)
@@ -468,7 +468,8 @@ data class Chat(
                 val handover = f[0] == "wake" && parts.getOrNull(1) == "handover"
                 push(if (handover) Item(Kind.Carry, callID = parts.getOrElse(2) { "line" }, input = parts.getOrElse(3) { "" }, at = meter.context, mid = true)
                     else if (f[0] == "wake") Item(Kind.Wake, first, detail = parts.getOrElse(1) { "" }) else Item(Kind.User, first, images = parts.drop(1)))
-                if (handover) carry = Carry.Handing else asksAs = ""
+                // A turn the server starts keeps the question the person has not answered.
+                if (handover) carry = Carry.Handing else if (f[0] == "user") asksAs = ""
                 if (!handover && (f[0] == "user" || parts.getOrNull(1) != "carried")) beforeMs = 0
                 busy = true; waiting = true; echo = true; woke = ""
                 refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
@@ -480,16 +481,17 @@ data class Chat(
             "fail" -> fail(first, parts.getOrElse(1) { "" })
             "held" -> takeHeld(parts)
             "carried" -> takeCarried(parts)
+            "uncut" -> takeUncut(first)
         }
     }
 
     /** The alert of the limit it last stopped at (Chat.limit_item): its last error since its last
-     *  message or wake, when that waits. */
+     *  message, wake or compaction, when that waits. */
     val limitItem: Int?
         get() {
             for (i in items.indices.reversed()) {
                 if (items[i].kind == Kind.Error) return if (Stop.of(items[i].stop).waits) i else null
-                if (items[i].kind == Kind.User || items[i].kind == Kind.Wake) return null
+                if (items[i].opens || items[i].kind == Kind.Carry) return null
             }
             return null
         }
@@ -519,7 +521,7 @@ data class Chat(
     private fun carryEnded(why: String, gone: Boolean = false, whole: Boolean = false): Boolean {
         if (handing) {
             val k = items.indexOfLast { it.kind == Kind.Carry }
-            if (k >= 0) change(k) { it.copy(detail = if (stopping) "Stopped" else why) }
+            if (k >= 0) change(k) { it.copy(detail = if (stopping) "Stopped" else if (it.stop == "lost") "The session could not be loaded." else why) }
             waiting = false
             carry = Carry.Handed
             return true
@@ -531,6 +533,26 @@ data class Chat(
         busy = true
         if (queue.isEmpty() || gone) carry = Carry.Cut
         return true
+    }
+
+    /** Whether the running or last turn is one the server started (Chat.woken). */
+    val woken: Boolean get() = items.lastOrNull { it.kind == Kind.User || it.kind == Kind.Wake }?.kind == Kind.Wake
+
+    /** Whether its last turn was refused because its context is full: Final cuts its session and the turn
+     *  goes on, unless nothing is left to leave out, so its end is news only once it stays. */
+    val full: Boolean get() = !busy && items.lastOrNull()?.let { it.kind == Kind.Error && it.stop == Stop.Full.word } == true
+
+    /** Takes an "uncut" record (Chat.take_uncut): the hand-over failed and the chat stays in its session,
+     *  which a notice says in the row's place. */
+    private fun takeUncut(then: String) {
+        val k = items.indexOfLast { it.kind == Kind.Carry }
+        if (!handing || k < 0) return
+        val why = items[k].detail
+        items = items.take(k) + items.drop(k + 1).filter { it.kind != Kind.Assistant && it.kind != Kind.Thinking }
+        push(Item(Kind.Notice, "Not compacted: $why"))
+        halt()
+        busy = then == "next"
+        waiting = busy
     }
 
     /** Takes a "carried" record (Chat.take_carried): the row keeps the hand-over, and a new session begins. */
@@ -567,7 +589,7 @@ data class Chat(
     fun fail(title: String, detail: String) {
         if (handing && carryEnded(title, gone = true)) return
         push(Item(Kind.Error, title, detail))
-        asksAs = ""
+        if (!woken) asksAs = ""
         halt()
     }
 
@@ -646,7 +668,11 @@ data class Chat(
             is Event.Limit -> if (e.status == "rejected") { refused = e.kind.ifEmpty { "five_hour" }; refusedUntil = e.until }
             is Event.Cause -> cause = e.code
             is Event.Stopped -> { stoppedStatus = e.status; stoppedStop = e.stop; stoppedUntil = e.until }
-            Event.Lost -> session = ""
+            Event.Lost -> {
+                session = ""
+                val k = items.indexOfLast { it.kind == Kind.Carry }
+                if (handing && k >= 0) change(k) { it.copy(stop = "lost") }
+            }
             is Event.Taken -> take(e.count)
         }
     }
@@ -681,7 +707,8 @@ data class Chat(
             push(Item(Kind.Notice, "Worked for ${duration(ms)}"))
         }
         halt()
-        asksAs = endsAsking()
+        val q = endsAsking()
+        if (q.isNotEmpty() || !woken) asksAs = q
         busy = queue.isNotEmpty()
     }
 

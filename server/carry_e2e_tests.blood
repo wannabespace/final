@@ -3,7 +3,8 @@ namespace final
 // Final's compaction end to end: the server of the executable `FINAL_E2E_BIN` names, in a scratch HOME
 // whose four CLIs are stand-ins (carry_e2e_agent.py) that speak their real protocols and know only what
 // their session holds. A chat on each works through more than its context holds, is cut in the middle of
-// its turn, and the server is killed at each step. Without `FINAL_E2E_BIN` they are skipped; each takes
+// its turn (`FINAL_CUT=1`; as Final ships, between turns or as its CLI refuses it), and the server is
+// killed at each step. Without `FINAL_E2E_BIN` they are skipped; each takes
 // longer than a test's 30 seconds: `blood test server/carry_e2e_tests.blood --timeout=300`.
 
 /// Makes the scratch HOME `$1` with `$2` as every CLI.
@@ -13,12 +14,12 @@ priv const CARRY_E2E_SETUP: str = "set -eu\nH=$$1\nmkdir -p \"$$H/.local/bin\" \
 priv const CARRY_E2E_KILL: str = "for p in $$(pgrep -f -- --serve); do ps eww -o command= -p $$p | tr ' ' '\\n' | grep -qx \"HOME=$$1\" && kill -9 $$p; done; sleep 0.5; echo gone"
 
 /// A client of the scratch server.
-priv struct CarryPeer { fd: i32, s: Session, inbox: std.bytes.Bytes }
+priv struct CarryPeer { cuts: bool, fd: i32, s: Session, inbox: std.bytes.Bytes }
 
 /// Joins the scratch server again, started when none runs: true once its rows are in.
 priv fn carry_dial(bin: str, home: str, mut p: CarryPeer) -> bool needs { std.sys.Host, std.os.Libc } {
     let err = ""
-    let _ = run_tool("/usr/bin/env", ["-i", "HOME=$home", "PATH=$home/.local/bin:/usr/bin:/bin", "FINAL_DEBUG=1", bin.clone(), "window", "list"], home, mut err)
+    let _ = run_tool("/usr/bin/env", ["-i", "HOME=$home", "PATH=$home/.local/bin:/usr/bin:/bin", "FINAL_DEBUG=1", "FINAL_CUT=${if p.cuts { "1" } else { "" }}", bin.clone(), "window", "list"], home, mut err)
     let sock = try { std.os.unix_connect("$home/.final/server.sock")? } catch { std.os.Errno { .. } => return false }
     let _ = try { std.sys.Net.set_nonblocking(sock, true)?; true } catch { std.sys.IoError { .. } => false }
     if p.fd >= 0 {
@@ -122,23 +123,39 @@ priv fn carry_stubborn(home: str, mut p: CarryPeer, pick: str, mode: str) -> str
     if wrong.is_empty() { "" } else { "$pick, an interrupt taken as '$mode': $wrong\n" }
 }
 
+/// One chat's work on `pick` whose turns no one cuts: one that ends past its line hands over, and one its CLI
+/// refuses as full goes on by itself. What went wrong.
+priv fn carry_uncut(home: str, mut p: CarryPeer, pick: str) -> str needs { std.sys.Host, std.os.Libc } {
+    let id = "${std.time.wall_ns()}-1"
+    p.s.start(id, "$home/proj", pick)
+    p.s.send("please work on the first part")
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && s.unsent(s.open).is_empty() && !s.shown().busy && s.shown().items.any(|it| it.kind == Kind.Carry && it.done), 30)
+    let wrong = if p.s.shown().items.any(|it| it.kind == Kind.Carry && it.done && it.detail.is_empty() && !it.text.is_empty()) { "" } else { "The turn's end was not handed over. " }
+    p.s.send("now finish the work")
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && s.unsent(s.open).is_empty() && !s.shown().busy && s.shown().items.any(|it| it.text.contains("All steps done.")), 60)
+    wrong.push(carry_faults(home, p.s.shown(), ["please work on the first part", "now finish the work"], false, 2, false))
+    if !p.s.shown().items.any(|it| it.kind == Kind.Carry && it.id == "full") { wrong.push("Its context was never full. ") }
+    if !carry_log(home, id, "interrupt").is_empty() { wrong.push("It was interrupted. ") }
+    if wrong.is_empty() { "" } else { "$pick, its turns not cut: $wrong\n" }
+}
+
 /// `pick` cut and carried on, its server killed never, as the turn is interrupted, as the hand-over is
 /// asked for and as the turn goes on: what went wrong.
-priv fn carry_e2e(pick: str) -> str needs { std.sys.Host, std.os.Libc } {
+priv fn carry_e2e(pick: str, cuts: bool = true) -> str needs { std.sys.Host, std.os.Libc } {
     let bin = std.sys.Env.var("FINAL_E2E_BIN") ?? ""
     if bin.is_empty() { return "" }
     let err = ""
     let home = (run_tool("/bin/sh", ["-c", "cd -P -- \"$$(mktemp -d)\" && pwd -P"], "/", mut err) ?? "").trim()
     if !home.starts_with("/") { return "no scratch folder" }
     let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_SETUP, "sh", home.clone(), "server/carry_e2e_agent.py"], "", mut err)
-    let p = CarryPeer { fd: -1, s: Session {}, inbox: std.bytes.Bytes.new() }
+    let p = CarryPeer { cuts, fd: -1, s: Session {}, inbox: std.bytes.Bytes.new() }
     if !carry_dial(bin, home, mut p) { return "The server did not start in $home. $err" }
-    let wrong = ""
-    for (what, holding) in [("", ""), ("interrupt", ""), ("got", "Your context holds"), ("got", "This turn goes on")] {
+    let wrong = if cuts { "" } else { carry_uncut(home, mut p, pick) }
+    if cuts { for (what, holding) in [("", ""), ("interrupt", ""), ("got", "Your context holds"), ("got", "This turn goes on")] {
         if what == "interrupt" { let _ = try { std.sys.write_text("$home/slow", "")?; true } catch { std.sys.IoError { .. } => false } } else { let _ = try { std.sys.Fs.remove("$home/slow")?; true } catch { std.sys.IoError { .. } => false } }
         wrong.push(carry_run(bin, home, mut p, pick, what, holding))
-    }
-    for mode in ["ignore", "refuse", "fail", "die", "lose"] { wrong.push(carry_stubborn(home, mut p, pick, mode)) }
+    } }
+    if cuts { for mode in ["ignore", "refuse", "fail", "die", "lose"] { wrong.push(carry_stubborn(home, mut p, pick, mode)) } }
     close_fd(p.fd)
     let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_KILL, "sh", home.clone()], "/", mut err)
     // What went wrong is looked into there.
@@ -174,6 +191,15 @@ test "Antigravity is cut at its line, hands over and goes on: no command twice, 
 test "Grok is cut at its line, hands over and goes on: no command twice, no message lost, through a crash at each step and an interrupt not taken" {
     provide { std.sys.Host, std.os.Libc } {
         let wrong = carry_e2e("grok:grok-4")
+        if !wrong.is_empty() { std.sys.Stdio.eprintln(wrong) }
+        assert wrong.is_empty()
+    }
+}
+
+test "as Final ships, a turn past its line is handed over as it ends, and a full one goes on by itself, on each CLI" {
+    provide { std.sys.Host, std.os.Libc } {
+        let wrong = ""
+        for pick in ["haiku", "codex:gpt-5", "agy:gemini-pro", "grok:grok-4"] { wrong.push(carry_e2e(pick, false)) }
         if !wrong.is_empty() { std.sys.Stdio.eprintln(wrong) }
         assert wrong.is_empty()
     }

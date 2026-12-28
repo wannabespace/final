@@ -166,11 +166,11 @@ public func headLeft(_ l: Limits?, now: Int64) -> String {
 
 extension Chat {
     /// The alert of the limit it last stopped at (`Chat.limit_item`): its last error since its last
-    /// message or wake, when that waits.
+    /// message, wake or compaction, when that waits.
     public var limitItem: Int? {
         for i in items.indices.reversed() {
             if items[i].kind == .error { return (Stop(rawValue: items[i].stop) ?? .other).waits ? i : nil }
-            if items[i].kind == .user || items[i].kind == .wake { return nil }
+            if items[i].opens || items[i].kind == .carry { return nil }
         }
         return nil
     }

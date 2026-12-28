@@ -187,6 +187,11 @@ pub struct Chat {
     /// by a note of that (`Chat.owes_note`), and whether the running agent was sent it.
     owes: Owes = .Nothing,
     led: bool = false,
+    /// Whether the agent took that message in before it named its session, which holds it then.
+    given: bool = false,
+    /// Whether the hand-over asked last failed and left the chat in its session (`Chat.take_uncut`), until
+    /// a turn of it ends: nothing asks for another before.
+    uncut: bool = false,
     /// The bytes of messages and results the context took in since its last reading (`Chat.holds`).
     grown: u64 = 0,
     /// How long the running turn worked before Final cut it, in ms: its end says all of it.
@@ -740,12 +745,12 @@ pub fn log_text(cwd: str, log: Vec<str>) -> str {
 /// folders past the one its turns run in, all of them), `schedules` (a bot's
 /// schedules, all of them), `missed` (a schedule's run that did not happen: the server was
 /// not running), `started` (an agent session began: what it began with, `started.blood`), and
-/// `cut` and `carried` (Final's own compaction, `carry.blood`).
+/// `cut`, `carried` and `uncut` (Final's own compaction, `carry.blood`).
 pub fn Chat.apply_record(mut s: Chat, line: str) {
     let was = s.busy
     s.apply_one(line)
     // A turn's end is unseen until a window reads it; a compaction's is nothing to see.
-    if was && !s.busy && !line.starts_with("carried\t") { s.unread = true }
+    if was && !s.busy && !line.starts_with("carried\t") && !line.starts_with("uncut\t") { s.unread = true }
 }
 
 /// One record of `apply_record`, before what it does to `unread`; `read` (a window looked
@@ -850,7 +855,7 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
             } else {
                 // A turn the server started for the agent: chats it started ended (`Server.wake`), or it
                 // goes on with one it cut (`carried`).
-                s.items.push(Item { kind: .Wake, text: parts[0].clone(), detail: if parts.len() > 1 { parts[1].clone() } else { "" } })
+                s.items.push(Item { kind: .Wake, text: parts[0].clone(), detail: if parts.len() > 1 { parts[1].clone() } else { "" }, output: if parts.len() > 2 { parts[2].clone() } else { "" } })
                 if parts.len() < 2 || parts[1] != "carried" { s.before_ms = 0 }
             }
             s.busy = true
@@ -869,6 +874,7 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
         "fail" => s.fail(parts[0], if parts.len() > 1 { parts[1] } else { "" }),
         "held" => s.take_held(parts),
         "carried" => s.take_carried(parts),
+        "uncut" => s.take_uncut(parts[0]),
         _ => {}
     }
 }
@@ -1188,7 +1194,8 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             s.model = model
             s.session = session
             // A copy of a session holds what came before.
-            if !s.forks.is_empty() { s.owes = .Nothing }
+            if !s.forks.is_empty() || s.given { s.owes = .Nothing }
+            s.given = false
             s.forks = ""
             // A turn nobody sent: the agent woke for what ended, so it says why and runs as any turn.
             if !s.busy && !s.woke.is_empty() {
@@ -1290,10 +1297,11 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             if !failed && !s.stopping { s.owes = .Nothing }
             s.save = true
             if s.handing() && s.carry_at() is .Some(k) { s.items[k].output = "${count(tokens)} tokens${if cost > 0.0 { " · ${money(cost)}" } else { "" }} · ${duration(ms)}" }
-            if s.carry_ended(if !failed { "" } else { s.failure(detail, status, stop) }, false, whole) {
+            if s.carry_ended(if !failed { "" } else { s.failure(detail, status, stop) }, false, whole, if failed { s.why_stopped(detail, status, stop) } else { Stop.None }) {
                 if !s.handing() { s.before_ms += ms }
                 return
             }
+            s.uncut = false
             ms += s.before_ms
             s.before_ms = 0
             if s.stopping {
@@ -1321,7 +1329,10 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             s.session = ""
             if s.owes == Owes.Nothing { s.owes = .Copy }
             s.led = false
+            s.given = false
             s.forks = ""
+            // A hand-over asked for in it is of nothing: what is written in another session's place is not used.
+            if s.handing() && s.carry_at() is .Some(k) { s.items[k].stop = "lost" }
         }
         Event.Taken { count } => s.take(count),
     }
@@ -1343,6 +1354,8 @@ priv fn Chat.failure(s: Chat, detail: str, status: u64, stop: str) -> str {
 /// them in. The echo of a message sent to an idle chat is that message's, already shown.
 pub fn Chat.take(mut s: Chat, count: u64) {
     let n = count
+    // The message that said what came before is the session's now, whatever becomes of its turn.
+    if n > 0 && s.owes != Owes.Nothing && s.forks.is_empty() { if s.session.is_empty() { s.given = true } else { s.owes = .Nothing } }
     if s.echo && n > 0 {
         s.echo = false
         n -= 1
