@@ -353,7 +353,7 @@ int32_t final_window_typed(void) {
 // The window's chrome: its frame remembered across launches, and its title strip (the top
 // `g_strip` points, but for the traffic lights and the clickable parts) dragging the window
 // and zooming it on a double click, as a native title bar does.
-static float g_strip = 44.0f, g_a0 = 0, g_a1 = 0;
+static float g_strip = 44.0f, g_mid = 22.0f, g_lead = 18.0f, g_a0 = 0, g_a1 = 0;
 // More x ranges of the strip that stay clickable: the title strips' own controls.
 #define HOLES 24
 static float g_holes[HOLES][2];
@@ -369,8 +369,9 @@ static NSWindow *main_window(void) {
     return nil;
 }
 
-// The traffic lights on the strip's middle line: AppKit puts them on its own title bar's, a few
-// points higher, so their bar is made the strip's height and each is centred in it. AppKit lays
+// The traffic lights on the line `g_mid` points down, the title strips' middle one: AppKit puts
+// them on its own title bar's, higher, so their bar is made the strip's height and each is set on
+// it, the first `g_lead` points in, clear of a card's edge under them. AppKit lays
 // that bar out again as the window resizes, leaves full screen or changes key, so this runs then
 // too. In full screen the bar is AppKit's, and the lights stay where it puts them.
 static void place_lights(NSWindow *w) {
@@ -384,20 +385,21 @@ static void place_lights(NSWindow *w) {
         f.origin.y = w.frame.size.height - h;
         bar.frame = f;
     }
+    CGFloat dx = round(g_lead) - close.frame.origin.x;
     for (NSWindowButton k = NSWindowCloseButton; k <= NSWindowZoomButton; k++) {
         NSButton *b = [w standardWindowButton:k];
         if (!b) continue;
         NSView *row = b.superview;
         if (row.frame.size.height != h) row.frame = NSMakeRect(row.frame.origin.x, 0, row.frame.size.width, h);
-        CGFloat y = round((h - b.frame.size.height) / 2);
-        if (b.frame.origin.y != y) [b setFrameOrigin:NSMakePoint(b.frame.origin.x, y)];
+        CGFloat y = round(h - g_mid - b.frame.size.height / 2);
+        if (b.frame.origin.y != y || dx != 0) [b setFrameOrigin:NSMakePoint(b.frame.origin.x + dx, y)];
     }
 }
 
-// The strip's height, and an x range in it that stays clickable.
-void final_window_chrome(float h, float a0, float a1) {
-    bool moved = h != g_strip;
-    g_strip = h; g_a0 = a0; g_a1 = a1;
+// The strip's height, the line its lights stand on and where the first is, and an x range in it that stays clickable.
+void final_window_chrome(float h, float mid, float lead, float a0, float a1) {
+    bool moved = h != g_strip || mid != g_mid || lead != g_lead;
+    g_strip = h; g_mid = mid; g_lead = lead; g_a0 = a0; g_a1 = a1;
     if (moved && g_win) place_lights(g_win);
 }
 
