@@ -17,7 +17,7 @@ stale=
 if [ "${1:-}" = --stale ]; then stale=1; shift; fi
 tree=$(mktemp -d)
 trap 'rm -rf "$tree"' EXIT
-mkdir -p "$tree/lib" "$tree/pkg/edit" "$root/servers"
+mkdir -p "$tree/lib" "$root/servers"
 cp -p "$root"/headless/*.blood "$root"/headless/vision.c "$root"/server/secret.c "$tree"
 for f in "$root"/server/*.blood; do
     case $f in *_tests.blood) ;; *) cp -p "$f" "$tree" ;; esac
@@ -25,9 +25,8 @@ done
 for f in "$root"/term/*.blood; do
     case $f in *_tests.blood) ;; *) cp -p "$f" "$tree" ;; esac
 done
-cp -p "$root"/pkg/edit/*.blood "$tree/pkg/edit"
 toolchain=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$root/workspace.blood")
-printf 'Workspace { members: [".", "pkg/edit"], toolchain: "%s" }\n' "$toolchain" > "$tree/workspace.blood"
+printf 'Workspace { members: ["."], toolchain: "%s" }\n' "$toolchain" > "$tree/workspace.blood"
 cp -p "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$root/lib/diff.blood" "$root/lib/commits.blood" "$root/lib/kinds.blood" "$root/lib/local_url.blood" "$tree/lib"
 [ $# -gt 0 ] || set -- arm64 x86_64
 if [ -n "$stale" ]; then
@@ -70,6 +69,7 @@ if ! command -v ld.lld >/dev/null; then
 fi
 cd "$tree"
 blood pkg lock >/dev/null
+blood pkg fetch >/dev/null
 real=$(command -v ld.lld)
 for arch; do
     cpu=$arch

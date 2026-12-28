@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+- Claude Code signs in inside Final, with no Terminal window: the settings say to finish in the browser,
+  open it again, copy its link, take the code it may show in a native sheet, and say why in Claude Code's
+  words when it fails. Another CLI, or another machine, still signs in in Terminal.
+- One address is one Claude account: signing in twice as the same one keeps the first and says so, and a
+  second sign-in there already is shows on its row, to remove.
+- The line about a CLI's limit opens what is left of each CLI near one, over it, with what can be done.
+- The sidebar's foot says the most pressing thing first: a disk nearly full, a limit reached, a new version,
+  a limit near, merged worktrees.
+- What a control opens stands against it, says so to VoiceOver, and closes at a second press. A failed
+  key's Replace Key… opens its sheet at once.
+
 ## 0.1.0 (unreleased)
 
 The first release of Final, a native Mac chat client for CLI coding agents.
