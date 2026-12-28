@@ -7,6 +7,13 @@
   level once Tab is on it. A press outside a list closes it as it goes down and does what it does there.
 - The chat list's arrangement is a menu: letters find a row, a press can be held and let go on one, a
   pick closes it, and Space turns one on and leaves it open.
+- A list without a search field goes to a row by the letters it starts with, and Page Up and Page Down
+  go ten rows in every list. VoiceOver says how many rows a search found.
+- A chat's title strip, the composer's row of buttons and a message's or a reply's actions are one Tab stop
+  each, with Left and Right among their buttons.
+- A list opened from its button by a key gives the keyboard back to that button as it closes.
+- A sound is moved by the keyboard too: Tab to its scrubber, then the arrows, Page keys, Home and End.
+- A table open large has a lit row, by a press or the arrows, that stays its row as the table is sorted.
 
 ## 0.1.2 (2026-12-28)
 
