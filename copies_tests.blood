@@ -1,0 +1,366 @@
+namespace final
+
+/// A chat's log of `n` turns, a line of its kind before the first.
+priv fn turns_log(n: u64) -> Vec<str> {
+    let out: Vec<str> = [record("pick", "opus")]
+    for i in 0..n {
+        out.push(record("user", "ask $i"))
+        out.push("claude\t{\"type\":\"assistant\",\"message\":{\"id\":\"m$i\",\"content\":[{\"type\":\"text\",\"text\":\"reply $i\"}]}}")
+    }
+    out
+}
+
+/// What an older server answers line `ask` with for `recs`: whole turns, the last `PAGE_TURNS` before `to`.
+priv fn whole_turns(recs: Vec<str>, ask: str) -> (Vec<str>, Vec<str>) {
+    let p = decode_all(fields(ask.trim_end(), 2)[1])
+    let starts = turn_starts(recs)
+    let to = std.num.min(p[1].parse_u64() ?? 0, starts.len())
+    let first = if to > PAGE_TURNS { to - PAGE_TURNS } else { 0 }
+    let end = if to < starts.len() { starts[to] } else { recs.len() }
+    (["$first"], recs.slice(if first == 0 { 0 } else { starts[first] }, end))
+}
+
+/// The server's own answer to `ask`, for a chat whose log is `recs`.
+priv fn answered(mut s: Server, ask: str) -> (Vec<str>, Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+    s.clients[0].outbox.clear()
+    s.page(0, decode_all(fields(ask.trim_end(), 2)[1]))
+    let said: Vec<str> = []
+    let recs: Vec<str> = []
+    for l in (s.clients[0].outbox.to_str() ?? "").lines() {
+        let r = fields(l, 2)[1].clone()
+        if r.starts_with("before\t") { recs.push(r[7..r.len()].clone()) }
+        if r.starts_with("paged\t") { said = decode_all(r[6..r.len()]) }
+    }
+    (said, recs)
+}
+
+/// Chat `id` of machine `m`'s copy.
+priv fn App.copy_of(s: App, m: str, id: str) -> Option<Copied> {
+    let k = s.copies_at(m) ?? return .None
+    s.copies[k].rows.find(|r| r.id == id)
+}
+
+test "a copy is taken piece by piece and then only what is new, from a server that sends whole turns too" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        for exact in [true, false] {
+            for n in [0u64, 1, 29, 30, 31, 75] {
+                let s = Server {}
+                let ch = Chat.new("c", "/w")
+                s.chats.push(move ch)
+                s.logs.push(turns_log(n))
+                s.clients.push(Client { fd: -1, cwd: "/w" })
+                let c = Copied { id: "c", row: "" }
+                let text = ""
+                for grown in [n, n, n + 1, n + 40] {
+                    s.logs[0] = turns_log(grown)
+                    let rounds = 0u64
+                    while rounds < 20 {
+                        rounds += 1
+                        let ask = copy_ask(c)
+                        let (said, recs) = if exact { answered(mut s, ask) } else { whole_turns(s.logs[0], ask) }
+                        let p = piece_of(c, said, recs)
+                        assert !p.broken && p.at == text.len()
+                        text.push(p.text)
+                        c = p.after
+                        if p.end { break }
+                    }
+                    assert rounds < 20 && text == "${std.text.join(turns_log(grown), "\n")}\n" && c.sound(text) && c.asks == grown
+                }
+            }
+        }
+    }
+}
+
+test "only the records after the copy's last come again with it, and a log that is not the copy's is begun again" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = Server {}
+        s.chats.push(Chat.new("c", "/w"))
+        s.logs.push(turns_log(3))
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        let (said, recs) = answered(mut s, copy_ask(Copied { id: "c", row: "" }))
+        let c = piece_of(Copied { id: "c", row: "" }, said, recs).after
+        s.logs[0] = turns_log(4)
+        let (said2, recs2) = answered(mut s, copy_ask(c))
+        assert recs2.len() == 3 && piece_of(c, said2, recs2).text.lines().len() == 2
+        // Another log under that id: nothing of the copy stays.
+        s.logs[0] = [record("user", "other"), record("user", "more"), record("user", "third"), record("user", "last")]
+        let (said3, recs3) = answered(mut s, copy_ask(c))
+        let p = piece_of(c, said3, recs3)
+        assert p.broken && p.after.bytes == 0
+        // A shorter one too.
+        s.logs[0] = [record("user", "other")]
+        let (said4, recs4) = answered(mut s, copy_ask(c))
+        assert piece_of(c, said4, recs4).broken
+        // A large record does not stop a copy at itself.
+        let big = "x".repeat(PIECE_MOST + 10)
+        s.logs[0] = [record("user", big), record("user", big), record("user", "end")]
+        let k = Copied { id: "c", row: "" }
+        for _ in 0..5u64 {
+            let (sa, ra) = answered(mut s, copy_ask(k))
+            k = piece_of(k, sa, ra).after
+        }
+        assert k.asks == 3
+    }
+}
+
+priv fn row_of(id: str, path: str, busy: bool) -> str {
+    let c = Chat.new(id, path)
+    c.name = "Fix the login"
+    c.items.push(Item { kind: .User, text: "fix it" })
+    c.busy = busy
+    c.active = 5
+    list_record(c)
+}
+
+test "the rows read back as they were written, and a file cut off or another machine's reads as none" {
+    let c = Copies { machine: "ssh://mini", live_at: 77 }
+    let row = row_of("m1", "ssh://mini/w", false)
+    c.rows.push(Copied { id: "m1", row: row.clone(), now: 1, active: 5, key: 9, at: 4, asks: 2, recs: 3, bytes: 40, last: 8 })
+    c.rows.push(Copied { id: "m2", row, active: 6 })
+    let text = copies_text(c)
+    let back = read_copies(text, "ssh://mini")
+    assert back.live_at == 77 && back.rows.len() == 2 && back.rows[0].bytes == 40 && back.rows[0].last == 8 && back.rows[1].id == "m2"
+    assert read_copies(text, "ssh://box").rows.is_empty() && read_copies(text, "").machine == "ssh://mini"
+    for k in [text.len() - 1, text.len() - 6, text.len() / 2, 10u64, 0] { assert k == text.len() - 1 || read_copies(text[0..k], "ssh://mini").rows.is_empty() }
+}
+
+/// Machine `m` added, stopped, its chat m1 known from its copy as of `at`.
+priv fn off_app(m: str, busy: bool) -> App {
+    let a = App.new("/w", "s")
+    a.now = 1798200000000000000
+    a.hosts = [m.clone()]
+    a.linked = [m.clone()]
+    let row = row_of("m1", "$m/w", busy)
+    let c = Copies { machine: m.clone(), live_at: a.now - 60 }
+    c.rows.push(Copied { id: "m1", row, active: 5 })
+    a.take_copies(move c)
+    a.ties = [Tie { machine: m.clone(), note: "mini is stopped.", failed: true, asleep: true }]
+    a
+}
+
+/// The copy of `recs`, and its text.
+priv fn copied_log(a: App, m: str, recs: Vec<str>) -> (Copied, str) {
+    let c = a.copy_of(m, "m1") ?? Copied { id: "m1", row: "" }
+    let p = piece_of(c, ["0", "0", ""], recs)
+    (Copied { at: 1, ..p.after }, p.text)
+}
+
+test "a machine that cannot be reached has its chats from their copies: listed, not working, not counted, opened with their last turns and those before" {
+    let m = "boat://bx_1"
+    let a = off_app(m, true)
+    let i = a.chat_ix("m1") ?? 99
+    assert i < a.chats.len() && a.listed(i) && !a.chats[i].busy && a.chats[a.current].blank()
+    a.chats[i].unread = true
+    assert a.unseen() == 0
+    // No copy of its transcript: said, once it was looked for.
+    assert a.no_copy(a.chats[i]).is_empty()
+    a.copy_none.push("m1")
+    assert a.no_copy(a.chats[i]) == "This Mac has no copy of this chat yet. It shows once bx_1 is started."
+    a.copy_none = []
+    let (c, text) = copied_log(a, m, turns_log(75))
+    a.current = i
+    a.show_copy(i, c, text, a.now - 60)
+    assert a.chats[i].whole && a.chats[i].earlier == 45 && a.chats[i].items[0].text == "ask 45" && !a.chats[i].known()
+    assert a.no_copy(a.chats[i]).is_empty() && a.copy_age(a.chats[i]).starts_with("This chat is as it was at ")
+    a.page_copy(i, c, text, 45, false)
+    assert a.chats[i].earlier == 15 && a.chats[i].items[0].text == "ask 15"
+    a.page_copy(i, c, text, 15, true)
+    assert a.chats[i].earlier == 0 && a.chats[i].items.len() == 150
+    // Read, not changed: only its server could.
+    a.archive(i)
+    a.rename(i, TitleAt.Row)
+    a.fork(FORK_END)
+    assert !a.chats[i].archived && a.renaming is .None && a.current == i && a.outbox.all(|l| l.starts_with("open\t"))
+}
+
+test "the live log takes the copy's place under what is read, nothing of it going or coming" {
+    let m = "boat://bx_1"
+    let a = off_app(m, false)
+    let i = a.chat_ix("m1") ?? 99
+    let (c, text) = copied_log(a, m, turns_log(75))
+    a.current = i
+    a.show_copy(i, c, text, 1)
+    a.page_copy(i, c, text, 45, false)
+    a.chats[i].draft.set("typed meanwhile")
+    a.ties[0].failed = false
+    a.tie_join(m)
+    a.tie_line(m, "m1\t${row_of("m1", "/w", true)}")
+    // Its row: at work again, its transcript staying.
+    assert a.chats[i].busy && a.chats[i].items.len() == 120 && a.chats[i].copied > 0
+    a.tie_line(m, "build\t7")
+    assert a.hand_over_to(m).any(|l| l == "open\tm1\n")
+    a.tie_line(m, "m1\t${record("open", "")}")
+    let live = turns_log(77)
+    for r in live.slice(turn_starts(live)[47], live.len()) { a.tie_line(m, "m1\t$r") }
+    a.tie_line(m, "m1\t${record("earlier", "47")}")
+    assert a.chats[i].items.len() == 120
+    a.tie_line(m, "m1\t${row_of("m1", "/w", false)}")
+    a.tie_line(m, "m1\t${record("shown", "")}")
+    // Turns 15 to 76, once each, what was typed there still.
+    assert a.chats[i].known() && a.chats[i].earlier == 15 && a.chats[i].items.len() == 124
+    assert a.chats[i].items[0].text == "ask 15" && a.chats[i].items[123].text == "reply 76" && a.chats[i].draft.text == "typed meanwhile"
+    assert a.unseen() == 0 && a.met == [m.clone()]
+    // A log that does not go on from the copy shows alone.
+    a.tie_lost(m)
+    assert a.chats[i].copied == a.now
+    a.tie_join(m)
+    a.tie_line(m, "m1\t${record("open", "")}")
+    a.tie_line(m, "m1\t${record("user", "another log")}")
+    a.tie_line(m, "m1\t${record("shown", "")}")
+    assert a.chats[i].items.len() == 1 && a.chats[i].earlier == 0
+}
+
+test "a message sent over a copy waits for the live log, which alone says whether it arrived" {
+    let m = "boat://bx_1"
+    let a = off_app(m, false)
+    let i = a.chat_ix("m1") ?? 99
+    let (c, text) = copied_log(a, m, turns_log(2))
+    a.current = i
+    a.show_copy(i, c, text, 1)
+    a.post(i, "ask 1", [])
+    assert a.wakes == [m.clone()] && a.chats[i].items[a.chats[i].items.len() - 1].unsent
+    a.tie_join(m)
+    a.tie_line(m, "m1\t${row_of("m1", "/w", false)}")
+    a.tie_line(m, "build\t7")
+    // Its row is in, its log not: held.
+    assert !a.hand_over_to(m).any(|l| l.starts_with("send\t"))
+    a.tie_line(m, "m1\t${record("open", "")}")
+    for r in turns_log(2) { a.tie_line(m, "m1\t$r") }
+    a.tie_line(m, "m1\t${record("shown", "")}")
+    // The same words asked before are not this message.
+    assert a.hand_over_to(m).count(|l| l.starts_with("send\t")) == 1
+    // In doubt: the copy, which lacks it, settles nothing; the log, which has it, does.
+    a.tie_lost(m)
+    a.tie_join(m)
+    a.tie_line(m, "m1\t${row_of("m1", "/w", false)}")
+    a.tie_line(m, "build\t7")
+    assert !a.hand_over_to(m).any(|l| l.starts_with("send\t")) && a.unsure.len() == 1
+    a.tie_line(m, "m1\t${record("open", "")}")
+    for r in turns_log(2) { a.tie_line(m, "m1\t$r") }
+    a.tie_line(m, "m1\t${record("user", "ask 1")}")
+    a.tie_line(m, "m1\t${record("shown", "")}")
+    assert !a.hand_over_to(m).any(|l| l.starts_with("send\t")) && a.unsure.is_empty()
+}
+
+test "a message to a chat its machine no longer has goes, and makes it there" {
+    let m = "boat://bx_1"
+    let a = off_app(m, false)
+    let i = a.chat_ix("m1") ?? 99
+    let (c, text) = copied_log(a, m, turns_log(2))
+    a.show_copy(i, c, text, 1)
+    a.post(i, "hello", [])
+    a.tie_join(m)
+    a.tie_line(m, "build\t7")
+    assert a.hand_over_to(m).any(|l| l.starts_with("send\tm1\t"))
+}
+
+test "a machine not connected keeps its chats and says so, with Connect; a send connects it" {
+    let a = off_app("ssh://mini", false)
+    a.linked = []
+    a.ties = []
+    a.drop_untied()
+    let i = a.chat_ix("m1") ?? 99
+    assert i < a.chats.len()
+    let l = a.link_to(a.chats[i].cwd)
+    assert l.off && l.note == "mini is not connected." && link_acts(l, a.chats[i].cwd)[0].1 == "Connect"
+    a.copy_none.push("m1")
+    assert a.no_copy(a.chats[i]).ends_with("It shows once mini is connected.")
+    a.post(i, "hi", [])
+    assert a.linked == ["ssh://mini"]
+    // Forgotten, they go.
+    a.hosts = []
+    a.linked = []
+    a.outbox = []
+    a.show_unsent("m1")
+    a.drop_untied()
+    assert a.chat_ix("m1") is .None
+}
+
+test "copies are asked for one chat at a time, the last active first, and past their room the oldest go" {
+    let a = App.new("/w", "s")
+    a.now = 100 * COPY_AGAIN
+    let c = Copies { machine: "ssh://mini", mine: true }
+    for i in 0..4u64 { c.rows.push(Copied { id: "m$i", row: "r", now: 7, active: i.to_i64(), bytes: if i < 2 { 100 } else { 0 }, key: 7, at: if i < 2 { 1 } else { 0 } }) }
+    a.copies.push(move c)
+    assert a.copy_next(0, 1000) == .Some(3)
+    a.copies[0].rows[3].at = a.now
+    a.copies[0].rows[3].bytes = 100
+    assert a.copy_next(0, 1000) == .Some(2)
+    // Changed, and not looked at again at once while its server sends whole turns.
+    a.copies[0].rows[3].now = 8
+    assert a.copy_next(0, 1000) == .Some(3)
+    a.copies[0].turns_only = true
+    assert a.copy_next(0, 1000) == .Some(2)
+    // No room: m0 goes first, never the one just taken; one older than all kept is not asked for.
+    assert a.copies_over(250, "m3") == [(0, 0)] && a.copies_over(50, "m0") == [(0, 1), (0, 3)]
+    a.copies[0].rows[2].active = -1
+    assert a.copy_next(0, 300) is .None
+}
+
+priv fn rights(path: str) -> u16 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.mode & 511 } catch { std.sys.IoError { .. } => 0 } }
+
+test "the files: written whole, for their owner alone, read back as the window opens, and a broken one dropped" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        let m = "ssh://mini"
+        let a = off_app(m, false)
+        a.home = h.clone()
+        let row = a.copies[0].rows[0].row.clone()
+        a.met = [m.clone()]
+        a.ties = [Tie { machine: m.clone(), joined: true, whole: true, seen: ["m1"] }]
+        let locks = Vec.new_linear<std.sys.Fs.Lock>()
+        let of: Vec<str> = []
+        let _ = sync_copies(mut a, mut locks, mut of)
+        assert of == [m.clone()] && a.copies[0].asking == "m1"
+        let asks = a.hand_over_to(m)
+        assert asks.any(|l| l.starts_with("page\t"))
+        a.tie_line(m, "m1\t${record("page", "")}")
+        for r in turns_log(3) { a.tie_line(m, "m1\tbefore\t$r") }
+        a.tie_line(m, "m1\t${records("paged", ["0", "0", ""])}")
+        a.now += ROWS_EVERY * 2
+        let _ = sync_copies(mut a, mut locks, mut of)
+        // A second window reads, and does not write.
+        let b_locks = Vec.new_linear<std.sys.Fs.Lock>()
+        let b_of: Vec<str> = []
+        let b = App.new("/w", "t")
+        b.home = h.clone()
+        b.hosts = [m.clone()]
+        b.now = a.now
+        load_copies(mut b)
+        let i = b.chat_ix("m1") ?? 99
+        assert i < b.chats.len() && b.copies[0].rows[0].full() && b.copies[0].rows[0].row == row
+        b.current = i
+        assert serve_copies(mut b) && b.chats[i].items.len() == 6
+        b.linked = [m.clone()]
+        b.ties = [Tie { machine: m.clone(), whole: true, seen: ["m1"] }]
+        let _ = sync_copies(mut b, mut b_locks, mut b_of)
+        assert b_of.is_empty()
+        assert copies_find(h, "REPLY 2") == ["m1"] && copies_find(h, "m2").is_empty()
+        let dir = copy_dir(h, m)
+        assert rights("$dir/m1") == 384 && rights("$dir/rows") == 384 && rights(dir) == 448
+        end_copies(a, move locks)
+        end_copies(b, move b_locks)
+        // Cut off in the middle of a write past what the rows say: as it was. Changed within: none.
+        let log = std.sys.Fs.read_text("$dir/m1")?
+        std.sys.Fs.write("$dir/m1", std.bytes.of_str("${log}user\thalf a rec"))?
+        assert copies_find(h, "reply 2") == ["m1"]
+        for bad in [log[0..log.len() - 9].clone(), log.replace("reply 2", "reply 9")] {
+            std.sys.Fs.write("$dir/m1", std.bytes.of_str(bad))?
+            assert copies_find(h, "reply").is_empty()
+            b.chats[i].fold()
+            b.asked_also = []
+            assert serve_copies(mut b) && !b.chats[i].whole && b.copy_none == ["m1"]
+            b.copy_none = []
+        }
+        // Forgotten, its files go with it.
+        b.hosts = []
+        b.linked = []
+        b.ties = []
+        let none = Vec.new_linear<std.sys.Fs.Lock>()
+        let _ = sync_copies(mut b, mut none, mut b_of)
+        end_copies(b, move none)
+        assert !(std.sys.Fs.exists(dir)?) && b.chat_ix("m1") is .None
+    }
+}
