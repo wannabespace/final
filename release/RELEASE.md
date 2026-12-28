@@ -63,6 +63,27 @@ With a fresh HOME so your own chats are not touched (`open -n -a dist/Final.app 
 3. The cask: put the version and the DMG's SHA-256 in `release/final.rb` and submit it to a tap
    (your own, or homebrew/cask once the app is notarized and the repository is public).
 
+## Updates
+
+A Final.app signed with Developer ID reads its feed at `https://dl.marrowkit.com/d/wannabespace/final/`
+(`base_url` in `ship.blood`) and takes what is newer there (AGENTS.md, Updates). `marrow release` makes the
+feed beside the files and signs it with the identity that signs the app: no other key, so the five secrets
+suffice. Whoever holds that certificate can sign an update; keep its `.p12` nowhere but the secret and a safe.
+
+A build started from MarrowKit Cloud passes `upload`, and the workflow's last job, `give`, hands it the
+run's files (`release/give-files.sh`, the cloud's own script; it signs in with the run's OpenID token and
+holds no secret). The signed step makes the feed for each share of a slow release too (`--rollout steps`),
+so the cloud changes the share with no key of ours.
+
+An update changes places with the app only if both are the same maker's: a new certificate has to be the same
+team's (TJGVC434UQ). Before a release, on this Mac and with nothing of yours (a scratch HOME, a feed on
+127.0.0.1, a certificate made for it):
+
+    blood build && node release/update_proof.mjs
+
+What it cannot hold, since its stand-in is not notarized, is the first real update between two signed releases:
+install one, release the next, press Restart.
+
 ## What marrow lacks
 
 Found making Final with MarrowKit at f1f6154; each is a change to propose there, and what Final does
@@ -78,6 +99,9 @@ until then.
 - **`marrow ci` in an app that exists.** The workflow reads Blood's version from `package.blood` alone, though a
   workspace pins it in `workspace.blood`, and runs `.github/install-blood.sh`, which only `marrow new` writes.
   Changed by hand here. Proposed: read either, and have `ci` write the installer.
+- **A slow release and the cloud in `marrow ci`.** Its workflow releases without `--rollout steps`, so the cloud could
+  not change a release's share, and has no job that gives the files to the cloud. Both by hand here. Proposed: `ci`
+  writes both.
 - **Symbols on GitHub.** The run throws the dSYM away. Kept by hand here. Proposed: an artifact of its own.
 - **The runner's SDK.** `macos-15` links the SDK before the current look of windows; `macos-26` by hand here.
 - **A hook's compiler.** Hooks inherit `BLOOD_TOOLCHAIN_ACTIVE`, so a `blood` they start does not switch to the pinned

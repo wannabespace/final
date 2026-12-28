@@ -1019,6 +1019,7 @@ int64_t final_window_about(int32_t which, uint8_t *out, uint64_t cap) {
             NSString *l = NSLocale.preferredLanguages.firstObject;
             s = l ? [[l componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-_"]] firstObject].lowercaseString : nil;
         }
+        else if (which == 6) s = NSBundle.mainBundle.infoDictionary[@"MarrowUpdates"];
         if (![s isKindOfClass:NSString.class]) return 0;
         const char *u = s.UTF8String;
         uint64_t n = u ? strlen(u) : 0;
