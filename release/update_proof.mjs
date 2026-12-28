@@ -1,6 +1,7 @@
 // Final updating itself, from end to end, on this Mac and with nothing of its person's:
 //
 //   blood build && node release/update_proof.mjs [<the executable, ./final if none is named>]
+//   node release/update_proof.mjs live         the released 0.1.0 takes what the live feed has (below, "Live")
 //
 // A stand-in Final.app (that executable, with a made up id) in a scratch folder, with a scratch HOME, asks a feed on
 // 127.0.0.1. Its maker is a stand-in too: a certificate made here, in a keychain made here, named to codesign by its
@@ -10,14 +11,15 @@ import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { tmpdir } from "node:os"
+import { tmpdir, userInfo } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
+const live = process.argv[2] === "live"
 const program = resolve(process.argv[2] ?? join(root, "final"))
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "fp-")))
-const ID = "com.example.final-proof"
+const ID = live ? "com.wannabespace.final" : "com.example.final-proof"
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const ran = (words, env = process.env) => { const r = spawnSync(words[0], words.slice(1), { cwd: tmp, env, encoding: "utf8", maxBuffer: 1 << 28 }); return { code: r.status ?? 128, out: (r.stdout ?? "") + (r.stderr ?? "") } }
 const run = (words) => { const r = ran(words); if (r.code !== 0) throw new Error(words.join(" ") + "\n" + r.out); return r.out }
@@ -26,12 +28,22 @@ const read = (f) => { try { return readFileSync(f, "utf8") } catch { return "" }
 const pids = () => ran(["pgrep", "-f", tmp + "/"]).out.trim().split("\n").filter((p) => p && Number(p) !== process.pid)
 const keychain = join(tmp, "proof.keychain-db")
 const register = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+// macOS keeps an application's preferences with the account, whatever HOME says. A test window's only one is its frame,
+// under a name of its own (`frame_name` in menu.m) that no other window reads: it goes again as this ends.
+const FRAME = "NSWindow Frame FinalMainDebug"
+const framed = ran(["defaults", "read", ID, FRAME])
+function unframed() {
+  if (framed.code === 0) { ran(["defaults", "write", ID, FRAME, "-string", framed.out.trimEnd()]); return }
+  ran(["defaults", "delete", ID, FRAME])
+  if (!live) rmSync(join(userInfo().homedir, "Library/Preferences", ID + ".plist"), { force: true })
+}
 let ended = false
 function end() {
   if (ended) return
   ended = true
   for (const p of pids()) ran(["kill", "-9", p])
-  ran(["security", "delete-keychain", keychain])
+  unframed()
+  if (!live) ran(["security", "delete-keychain", keychain])
   // macOS notes an application that ran by itself.
   for (const p of new Set([...ran([register, "-dump"]).out.matchAll(/^path: +(.*) \(0x[0-9a-f]+\)$/gm)].map((m) => m[1]))) if (p.startsWith(tmp + "/")) ran([register, "-u", p])
   if (process.env.KEEP) console.log("kept: " + tmp); else rmSync(tmp, { recursive: true, force: true })
@@ -50,16 +62,18 @@ function holds(what, ok, said = "") {
 // ---- The makers
 
 const lists = run(["security", "list-keychains"])
-run(["security", "create-keychain", "-p", "proof", keychain])
-run(["security", "unlock-keychain", "-p", "proof", keychain])
-for (const who of ["Maker", "Other"]) {
-  writeFileSync(join(tmp, "cnf"), "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=Stand-in " + who + "\n[ext]\nbasicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n")
-  run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", "key", "-out", "crt", "-config", "cnf"])
-  run(["/usr/bin/openssl", "pkcs12", "-export", "-inkey", "key", "-in", "crt", "-out", "p12", "-passout", "pass:x"])
-  run(["security", "import", "p12", "-P", "x", "-f", "pkcs12", "-k", keychain, "-T", "/usr/bin/codesign"])
+if (!live) {
+  run(["security", "create-keychain", "-p", "proof", keychain])
+  run(["security", "unlock-keychain", "-p", "proof", keychain])
+  for (const who of ["Maker", "Other"]) {
+    writeFileSync(join(tmp, "cnf"), "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=Stand-in " + who + "\n[ext]\nbasicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n")
+    run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", "key", "-out", "crt", "-config", "cnf"])
+    run(["/usr/bin/openssl", "pkcs12", "-export", "-inkey", "key", "-in", "crt", "-out", "p12", "-passout", "pass:x"])
+    run(["security", "import", "p12", "-P", "x", "-f", "pkcs12", "-k", keychain, "-T", "/usr/bin/codesign"])
+  }
+  for (const f of ["key", "crt", "p12", "cnf"]) rmSync(join(tmp, f))
+  run(["security", "set-key-partition-list", "-S", "apple-tool:,apple:", "-k", "proof", keychain])
 }
-for (const f of ["key", "crt", "p12", "cnf"]) rmSync(join(tmp, f))
-run(["security", "set-key-partition-list", "-S", "apple-tool:,apple:", "-k", "proof", keychain])
 
 // ---- The feed
 
@@ -80,8 +94,10 @@ const base = "http://127.0.0.1:" + server.address().port + "/d/wannabespace/fina
 
 const sum = (b) => createHash("sha256").update(b).digest("hex")
 const sign = (path, who, id) => run(["codesign", "--force", "--options", "runtime", "--timestamp=none", "--keychain", keychain, "--sign", who === "ad hoc" ? "-" : "Stand-in " + who, "--identifier", id, path])
-writeFileSync(join(tmp, "falls.c"), "int main(void) { return 3; }\n")
-run(["clang", "-mmacosx-version-min=15.0", "-arch", "arm64", "-o", "falls", "falls.c"])
+if (!live) {
+  writeFileSync(join(tmp, "falls.c"), "int main(void) { return 3; }\n")
+  run(["clang", "-mmacosx-version-min=15.0", "-arch", "arm64", "-o", "falls", "falls.c"])
+}
 let made = 0
 /** An application of a build; falls: one that ends as it starts. Each is made a second or more after the one before, as real ones are, since a server is replaced by a window built after it. */
 async function build(number, version, { who = "Maker", falls = false } = {}) {
@@ -169,6 +185,77 @@ const buildOf = (m) => run(["plutil", "-extract", "CFBundleVersion", "raw", join
 const chat = (m, ...words) => ran([m.final, "read", ...words], m.env).out
 async function gone(m) { for (const p of [...windows(m), ...servers(m)]) ran(["kill", p]); await until("it closes", () => ran(["pgrep", "-f", m.dir + "/"]).out.trim() === "", m) }
 
+// ---- Live: a released Final takes the next one
+//
+// A window kept out of sight needs FINAL_DEBUG, and with that 0.1.0 asks only a feed on this Mac. So its window has the
+// chat and the draft and is closed as its close button closes it, and what it would start for the update is started here
+// instead, by the same words (`Updates.start` in the kit's update/updates.blood): its own program, its own feed, its own
+// proofs, its own swap. The version that comes has FINAL_UPDATES=live, by which its hidden window follows the live feed
+// as any window does, and says by itself that it started well; without that word in it (it is newer than 0.1.0) it would
+// be taken for one that did not. What this cannot hold is 0.1.0's own line at the foot and its press, which the
+// stand-ins hold.
+
+/** What m's program says when started for a role of the update, as its window starts it. */
+const role = (m, ...words) => new Promise((done) => {
+  const k = spawn(m.final, ["--marrow-update", ...words], { env: m.env, stdio: ["ignore", "pipe", "ignore"] })
+  let out = ""
+  k.stdout.on("data", (d) => { out += d })
+  k.on("close", () => done(out.split("\n").filter(Boolean).map((l) => JSON.parse(l))))
+})
+
+/** m's application, its window hidden, replaced by `next` with a chat and a draft in it. */
+async function takes(m, next) {
+  // Its turn ends before there is a window, so that no banner is asked for or shown.
+  const said = ran([m.final, "chat", "--in", join(m.home, "proj"), "Before the update"], m.env)
+  const id = /chat (\S+) \(/.exec(said.out)?.[1]
+  holds("a chat has its reply", said.code === 0 && id && said.out.includes("The reply that outlived the window."), said.out)
+  const was = buildOf(m)
+  open(m)
+  await until("its window opens, out of sight", () => last(m) !== "" && windows(m).length === 1, m)
+  await sleep(1500)
+  await inject(m, "new", "draft Words not sent yet")
+  await until("a draft is kept", () => read(join(m.home, ".final/drafts")).includes("Words not sent yet"), m)
+  const before = { window: windows(m)[0], server: servers(m)[0] }
+  const told = await role(m, "fetch", before.window, "", "asked")
+  holds("its updater finds " + next + ", downloads it and proves it", told.at(-1)?.what === "ready" && told.at(-1)?.version === next, JSON.stringify(told.at(-1)))
+  holds("until its person restarts it, it is what it was", buildOf(m) === was)
+  const swap = spawn(m.final, ["--marrow-update", "install", before.window, "", "program"], { env: m.env, stdio: "ignore", detached: true })
+  swap.unref()
+  const closed = ran([m.final, "window", "close", before.window], m.env)
+  holds("its window closes as its close button closes it", closed.code === 0, closed.out)
+  await until("it restarts into " + next, () => last(m).startsWith(next + "\t") && windows(m).length === 1 && windows(m)[0] !== before.window, m)
+  await until("which says it started well, so nothing of the old one is left", () => existsSync(m.up) && !readdirSync(m.up).some((f) => ["new", "trial", "journal", "well"].includes(f)), m)
+  await until("the server is the new version's", () => servers(m).length === 1 && servers(m)[0] !== before.server, m)
+  holds("the chat is there with its reply", chat(m, id).includes("The reply that outlived the window."), chat(m, id))
+  await until("the draft is in its window", () => ran([m.final, "window", "list", "--json"], m.env).out.includes("Words not sent yet"), m)
+  await inject(m, "updates")
+  await until("asked, it is the newest", () => last(m).includes("Final " + next + " is the newest version."), m)
+  holds("no banner was shown", !existsSync(join(m.home, ".final/notified")))
+}
+
+if (live) {
+  const FROM = { version: "0.1.0", sha256: "786924ab5298538e562f2e5dddd4466522068b1b94faab30e75c95e42e01e0dd" }
+  const at = "https://dl.marrowkit.com/d/wannabespace/final/"
+  const get = (words) => run(["/usr/bin/curl", "-q", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https", ...words])
+  const next = JSON.parse(get([at + "latest-mac-arm64.json"])).version
+  if (next === FROM.version) { console.error("proof: " + next + " is still the newest at " + at + ": release the next one first"); process.exit(2) }
+  console.log("From the released " + FROM.version + " to " + next + ", live")
+  get(["--output", "from.zip", at + "Final-" + FROM.version + "-arm64.zip"])
+  holds("the download is the " + FROM.version + " that was released", createHash("sha256").update(readFileSync(join(tmp, "from.zip"))).digest("hex") === FROM.sha256)
+  run(["ditto", "-x", "-k", "from.zip", "from"])
+  const m = mac({ app: join(tmp, "from/Final.app") })
+  m.env.FINAL_UPDATES = "live"
+  const accepted = () => { const r = ran(["spctl", "--assess", "--type", "execute", "-vv", m.app]); return { ok: r.code === 0 && r.out.includes("source=Notarized Developer ID") && r.out.includes("(TJGVC434UQ)"), out: r.out } }
+  holds("macOS accepts it: notarized, by TJGVC434UQ", accepted().ok, accepted().out)
+  await takes(m, next)
+  holds("macOS accepts what took its place", accepted().ok, accepted().out)
+  holds("its seal is whole", ran(["codesign", "--verify", "--deep", "--strict", m.app]).code === 0)
+  holds("and it is " + next, run(["plutil", "-extract", "CFBundleShortVersionString", "raw", join(m.app, "Contents/Info.plist")]).trim() === next)
+  await gone(m)
+  console.log("proof: the released Final updates itself: " + held + " facts hold")
+  process.exit(0)
+}
+
 const one = await build(1, "0.1.0")
 const two = await build(2, "0.1.1")
 const fallen = await build(3, "0.1.2", { falls: true })
@@ -210,6 +297,14 @@ console.log("From 0.1.0 to 0.1.1, with a chat at work")
   holds("and so are the words not sent", read(join(m.home, ".final/drafts")).includes("Words not sent yet"))
   await inject(m, "updates")
   await until("asked, it is the newest", () => last(m).includes("Final 0.1.1 is the newest version."), m)
+  await gone(m)
+}
+
+console.log("As the live proof takes it")
+{
+  serve(two)
+  const m = mac(one)
+  await takes(m, "0.1.1")
   await gone(m)
 }
 
@@ -260,6 +355,22 @@ for (const [what, says, spoil] of [
   await until("and says why it does not update itself", () => last(m).includes("signed for the Mac that made it"), m)
   holds("having asked the network nothing", asks.length === 0, JSON.stringify(asks))
   await gone(m)
+}
+{
+  const far = join(tmp, "far", "Final.app")
+  run(["ditto", one.app, far])
+  // An address no one answers at, and not of the kind a test window may ask.
+  run(["plutil", "-replace", "MarrowUpdates", "-string", "https://127.0.0.1:9/", join(far, "Contents/Info.plist")])
+  sign(far, "Maker", ID)
+  for (const [word, says] of [["", "A test window looks for no updates."], ["live", "could not be reached"]]) {
+    const m = mac({ app: far })
+    m.env.FINAL_UPDATES = word
+    open(m)
+    await until("a test window opens", () => last(m) !== "", m)
+    await inject(m, "updates")
+    await until(word ? "with FINAL_UPDATES=live it asks its bundle's address" : "it asks no feed but one on this Mac", () => last(m).includes(says), m)
+    await gone(m)
+  }
 }
 holds("the keychain search list is as it was", run(["security", "list-keychains"]) === lists)
 server.closeAllConnections()

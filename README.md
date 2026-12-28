@@ -17,16 +17,15 @@ meter, and decides everything else. No other tools, no plugins, no approval prom
 
 ## Install
 
-Download `Final-<version>.dmg` from the releases, open it and drag Final to Applications. Open it
-from Applications (not from the disk image), so it keeps one place on disk for the command line
-tool it links to `~/.local/bin/final`.
+Download [Final for Apple silicon](https://dl.marrowkit.com/d/wannabespace/final/latest/mac-arm64/dmg)
+(macOS 15 or later, notarized by Apple), open it and drag Final to Applications. Open it from
+Applications (not from the disk image), so it can update itself and keeps one place on disk for the
+command line tool it links to `~/.local/bin/final`.
 
-A build that is not notarized yet is stopped by Gatekeeper the first time: macOS says Apple could
-not verify Final is free of malware, with Done and Move to Trash. Click Done, open System Settings,
-Privacy & Security, click Open Anyway beside the line about Final, and confirm once.
-
-To update, download the new DMG and replace the app. Your chats and the models' memory stay in
-`~/.final`; a server still running a turn finishes it, and the new app replaces it once no turn runs.
+Final updates itself: once a new version is here and proved, a line at the sidebar's foot offers to
+restart into it, and Check for Updates… in the Final menu looks at once. Your chats and the models'
+memory stay in `~/.final`; a server still running a turn finishes it, and the new app replaces it once
+no turn runs.
 Deleting the app leaves `~/.final` as it is.
 
 ## Requirements
@@ -67,10 +66,10 @@ Final is written in [Blood](https://github.com/anomalyco/blood). Install the too
 ```sh
 blood test && blood check && blood lint && blood build   # makes ./final
 blood run -- ~/some/project                              # runs it on a folder
-./marrow release                                         # Final.app, its zip and DMG in dist/
+./marrow release                                         # Final.app, its zip and DMG in dist/, for this Mac
 ```
 
-`release/RELEASE.md` is the release checklist; `AGENTS.md` is how the project is built and why.
+`release/RELEASE.md` is how a version is released; `AGENTS.md` is how the project is built and why.
 
 ## License
 
