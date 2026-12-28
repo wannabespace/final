@@ -358,6 +358,7 @@ static float g_strip = 44.0f, g_a0 = 0, g_a1 = 0;
 #define HOLES 24
 static float g_holes[HOLES][2];
 static id g_monitor = nil;
+int32_t final_menu_press_ours(int32_t came, int32_t down);
 
 static NSWindow *g_win = nil;
 
@@ -528,6 +529,7 @@ int32_t final_window_setup(void) {
         [win makeKeyAndOrderFront:nil];
     }
     g_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
+        final_menu_press_ours(1, 1);
         NSWindow *w = e.window;
         if (e.modifierFlags & NSEventModifierFlagControl) return e;
         if (!w || !(w.styleMask & NSWindowStyleMaskTitled) || !in_strip(w, e)) return e;
@@ -626,9 +628,21 @@ int64_t final_menu_down_take(void) {
 // The press `final_menu_down_take` gave last: its click count, and 256 with Shift held.
 int32_t final_menu_down_kind(void) { return g_down_kind; }
 
-// 1 while the left mouse button is down.
+// Whether the left button, which is `down` or not, is held by a press of this app's: one that `came` to it and
+// has not been let go. AppKit says only whether it is down, for a press in any app on the Mac, and taken for
+// this window's that one would close what is open here.
+int32_t final_menu_press_ours(int32_t came, int32_t down) {
+    static bool ours = false;
+    ours = down && (ours || came);
+    return ours ? 1 : 0;
+}
+
+// 1 while the left mouse button is down on a press of this app's.
 static bool g_debug_held = false;
-int32_t final_menu_mouse_held(void) { return g_debug_held || ([NSEvent pressedMouseButtons] & 1) ? 1 : 0; }
+int32_t final_menu_mouse_held(void) {
+    int32_t ours = final_menu_press_ours(0, ([NSEvent pressedMouseButtons] & 1) ? 1 : 0);
+    return g_debug_held || ours ? 1 : 0;
+}
 
 // Debugging only (`menushow`): a right click at `x`, `y` (points from the content's top left) as
 // the window would take one, its menu closing by itself after `secs`, so it can be captured.
