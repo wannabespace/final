@@ -287,6 +287,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var hold: Hold?
     /// Where Final's own compaction of the chat stands (`Chat.carry`, server/carry.blood).
     var carry = Carry.none
+    /// How long the running turn worked before Final cut it, in ms (`Chat.before_ms`).
+    var beforeMs = 0
     var refused = ""
     var refusedUntil: Int64 = 0
     var cause = ""
@@ -544,6 +546,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             push(f[0] == "wake" ? Item(kind: .wake, text: first, detail: parts.count > 1 ? parts[1] : "") : Item(kind: .user, text: first, images: Array(parts.dropFirst())))
             // The person's message answers what the chat asked; a turn the server starts does not.
             if f[0] == "user" { asksAs = "" }
+            if f[0] == "user" || parts.count < 2 || parts[1] != "carried" { beforeMs = 0 }
             refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
             busy = true; waiting = true; echo = true; woke = ""
         case "queued":
@@ -652,7 +655,12 @@ public struct Chat: Equatable, Sendable, Identifiable {
             meter.tokens += tokens
             meter.cached += cached
             if window > 0 { meter.window = window }
-            if carryEnded(!failed ? "" : failure(detail), whole: whole) { return }
+            if carryEnded(!failed ? "" : failure(detail), whole: whole) {
+                if !handing { beforeMs += ms }
+                return
+            }
+            let ms = ms + beforeMs
+            beforeMs = 0
             if stopping {
                 push(Item(kind: .notice, text: ms < 1000 ? "Stopped" : "Stopped after \(duration(ms))"))
             } else if failed {

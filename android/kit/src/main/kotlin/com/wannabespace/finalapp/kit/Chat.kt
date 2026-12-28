@@ -196,6 +196,8 @@ data class Chat(
     var session: String = "",
     /** Where Final's own compaction of the chat stands (Chat.carry, server/carry.blood). */
     var carry: Carry = Carry.None,
+    /** How long the running turn worked before Final cut it, in ms (Chat.before_ms). */
+    var beforeMs: Long = 0,
     var meter: Meter = Meter(),
     var queue: List<Item> = emptyList(),
     var pick: String = "",
@@ -467,6 +469,7 @@ data class Chat(
                 push(if (handover) Item(Kind.Carry, callID = parts.getOrElse(2) { "line" }, input = parts.getOrElse(3) { "" }, at = meter.context, mid = true)
                     else if (f[0] == "wake") Item(Kind.Wake, first, detail = parts.getOrElse(1) { "" }) else Item(Kind.User, first, images = parts.drop(1)))
                 if (handover) carry = Carry.Handing else asksAs = ""
+                if (!handover && (f[0] == "user" || parts.getOrNull(1) != "carried")) beforeMs = 0
                 busy = true; waiting = true; echo = true; woke = ""
                 refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
             }
@@ -661,16 +664,21 @@ data class Chat(
             ms = meter.ms + e.ms, tokens = meter.tokens + e.tokens, cached = meter.cached + e.cached,
             window = if (e.window > 0) e.window else meter.window,
         )
-        if (carryEnded(if (e.failed) failure(e.detail) else "", whole = e.whole)) return
+        if (carryEnded(if (e.failed) failure(e.detail) else "", whole = e.whole)) {
+            if (!handing) beforeMs += e.ms
+            return
+        }
+        val ms = e.ms + beforeMs
+        beforeMs = 0
         if (stopping) {
-            push(Item(Kind.Notice, if (e.ms < 1000) "Stopped" else "Stopped after ${duration(e.ms)}"))
+            push(Item(Kind.Notice, if (ms < 1000) "Stopped" else "Stopped after ${duration(ms)}"))
         } else if (e.failed) {
             val last = items.lastOrNull()
             if (last != null && last.kind == Kind.Assistant && last.text.trim() == e.detail.trim()) items = items.dropLast(1)
             // Why it stopped, said plainly, as the server reads it (Chat.apply).
             push(Item(Kind.Error, failure(e.detail), e.detail, stop = whyStopped(e.detail).word, until = if (stoppedUntil > 0) stoppedUntil else refusedUntil))
         } else if (worked) {
-            push(Item(Kind.Notice, "Worked for ${duration(e.ms)}"))
+            push(Item(Kind.Notice, "Worked for ${duration(ms)}"))
         }
         halt()
         asksAs = endsAsking()

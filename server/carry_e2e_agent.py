@@ -77,6 +77,17 @@ class Agent:
         # What a new session is told it did.
         for m in re.finditer(r"You ran: step-(\d+)\nOutput:", note):
             s.done.append(int(m.group(1)))
+        # One whose end the note says was not seen, or the one it says may be missing, it looks for before
+        # it runs it again; more than one missing it was not told of.
+        if note:
+            with open(os.path.join(HOME, "log", CHAT)) as f:
+                ended = {int(x) for x in re.findall(r'"ended".*"step": (\d+)}', f.read())}
+            told = {int(x) for x in re.findall(r"You ran: step-(\d+)\n\(Its end was not seen", note)}
+            told_done = set(s.done) | {int(x) for m in re.findall(r"HANDOVER done: ([\d, ]*)\.", note) for x in m.split(",") if x.strip()}
+            missing = ended - told_done - told
+            s.done += ended & told
+            if len(missing) == 1 and "may be missing here" in note:
+                s.done += missing
         for m in re.finditer(r"HANDOVER done: ([\d, ]*)\.", note):
             s.done += [int(x) for x in m.group(1).split(",") if x.strip()]
         s.save()

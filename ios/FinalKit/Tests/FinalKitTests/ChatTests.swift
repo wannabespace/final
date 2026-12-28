@@ -107,6 +107,19 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.pick == "codex:gpt-5" && c.cwd == "/api" && !c.busy && c.items.last?.input == "")
 }
 
+@Test func aCutTurnSaysAllOfItsWorkAndOneThatEndedByItselfEnds() {
+    let ran = claude(#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","input":{"command":"make"}}]}}"#)
+    let said = claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"Built."}]}}"#)
+    let cut = claude(#"{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":5000}"#)
+    let done = claude(#"{"type":"result","subtype":"success","duration_ms":7000,"result":"Built."}"#)
+    var c = Chat(id: "b", cwd: "/w")
+    for r in [record("user", "go"), ran, record("cut", ""), cut, records("carried", ["line", "9000", "204000", "go", "172", "2", "1"]), records("wake", ["Going on", "carried"]), ran, said, done] { c.apply(record: r) }
+    #expect(!c.busy && c.items.last?.text == "Worked for 12s")
+    c = Chat(id: "b", cwd: "/w")
+    for r in [record("user", "go"), ran, record("cut", ""), said, done] { c.apply(record: r) }
+    #expect(!c.busy && c.items.last?.text == "Worked for 7s")
+}
+
 @Test func aFreshStartEmptiesTheSessionAndTheContext() {
     var c = Chat(id: "b", cwd: "/w")
     c.apply(record: record("user", "go"))

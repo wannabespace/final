@@ -110,6 +110,19 @@ class ChatTests {
         expect(c.pick == "codex:gpt-5" && c.cwd == "/api" && !c.busy && c.items.last().input == "")
     }
 
+    @Test fun aCutTurnSaysAllOfItsWorkAndOneThatEndedByItselfEnds() {
+        val ran = claude("""{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","input":{"command":"make"}}]}}""")
+        val said = claude("""{"type":"assistant","message":{"content":[{"type":"text","text":"Built."}]}}""")
+        val cut = claude("""{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":5000}""")
+        val done = claude("""{"type":"result","subtype":"success","duration_ms":7000,"result":"Built."}""")
+        var c = Chat("b", "/w")
+        for (r in listOf(record("user", "go"), ran, record("cut", ""), cut, records("carried", listOf("line", "9000", "204000", "go", "172", "2", "1")), records("wake", listOf("Going on", "carried")), ran, said, done)) c.applyRecord(r)
+        expect(!c.busy && c.items.last().text == "Worked for 12s")
+        c = Chat("b", "/w")
+        for (r in listOf(record("user", "go"), ran, record("cut", ""), said, done)) c.applyRecord(r)
+        expect(!c.busy && c.items.last().text == "Worked for 7s")
+    }
+
     @Test fun aFreshStartEmptiesTheSessionAndTheContext() {
         var c = Chat("b", "/w")
         c.applyRecord(record("user", "go"))

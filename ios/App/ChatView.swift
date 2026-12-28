@@ -264,7 +264,7 @@ struct ChatView: View {
     }
 
     /// Another agent's model in a started chat (`App.continue_on`, `App.move_bot`): a bot moves to it,
-    /// its server ending its session and telling it where its earlier turns are; a chat goes on in a
+    /// its old CLI writing the hand-over its new session begins with; a chat goes on in a
     /// new one in the same folder, the draft moved to it and nothing of this chat sent along.
     private func otherAgent(_ pick: String) {
         sheet = nil
