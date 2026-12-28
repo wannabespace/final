@@ -65,6 +65,21 @@ class LimitsTests {
         expect(c.hold == null)
     }
 
+    @Test fun aBotsPickOfAnotherAgentIsShownUntilItsNextTurnMovesIt() {
+        val p = MutableList(LIST_FIELDS + 4) { "" }
+        p[2] = "opus"
+        p[LIST_FIELDS + 3] = "codex:gpt-6"
+        val c = Chat("c", "")
+        c.applyRecord(records("list", p))
+        expect(c.chosen == "codex:gpt-6" && c.agent == Agent.Claude)
+        // The pick there is the move itself; one of its own agent again takes it back.
+        c.applyRecord(record("pick", "codex:gpt-6"))
+        expect(c.next == "" && c.agent == Agent.Codex)
+        c.applyRecord(record("next", "opus"))
+        c.applyRecord(record("next", ""))
+        expect(c.chosen == "codex:gpt-6")
+    }
+
     @Test fun whatIsLeftReadsAsTheMacSaysIt() {
         val l = Limits.of(listOf("codex", "", "near", "100", "", "", "five_hour", "91", "9000", "", "seven_day", "40", "99000", ""))
         expect(l?.agent == Agent.Codex && l.windows.size == 2)

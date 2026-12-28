@@ -214,9 +214,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `schedule_fire` | A schedule of a bot ran. | count: u64 |
 | `schedule_remove` | The person removes a schedule. | — |
 | `bot_far_open` | A bot of another machine is opened. | — |
-| `bot_agent_ask` | Another agent's model is picked in a started bot's model list, which asks before it moves. | agent: enum (the one it would move to) |
-| `bot_agent_back` | Cancel on that question. | — |
-| `bot_agent_change` | The bot moves to another agent, starting fresh on its model. | the chat props (after the move) |
+| `bot_agent_change` | Another agent's model is picked for a started bot, which its next turn moves to. | the chat props, the agent and model the ones picked |
 
 ### Groups
 

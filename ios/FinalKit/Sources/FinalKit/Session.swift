@@ -712,6 +712,8 @@ public final class Project: Identifiable {
                 outbox.append(records("pick\t\(id)\t\(place)", [pick]) + "\n")
             }
         }
+        // One picked on another agent goes again with the message (`App.send_in`).
+        else if let c = chat(id), !c.next.isEmpty { outbox.append(records("pick\t\(id)\t\(place)", [c.next]) + "\n") }
         if let c = chat(id) { sent(c, images: images.count) }
         outbox.append(records("send\t\(id)\t\(place)", [text] + images) + "\n")
         if let i = chats.firstIndex(where: { $0.id == id }) {
@@ -782,11 +784,14 @@ public final class Project: Identifiable {
         say((away ? "archive\t" : "unarchive\t") + id)
     }
 
-    /// Picks the model of a started chat: the next message sets it first.
+    /// Picks the model of a started chat: the next message sets it first. Another agent's is a bot's
+    /// next turn's (`App.set_pick`).
     public func pick(_ id: String, _ pick: String) {
-        guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].pick != pick else { return }
-        chats[i].pick = pick
-        track(.modelPick, props(chats[i]))
+        guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].next.isEmpty ? chats[i].pick != pick : chats[i].next != pick else { return }
+        if Agent.of(pick) != chats[i].agent { chats[i].next = pick } else { chats[i].next = ""; chats[i].pick = pick }
+        var c = chats[i]
+        c.pick = pick
+        track(.modelPick, props(c))
         say(records("pick\t\(id)\t\(chats[i].cwd)", [pick]))
     }
 
@@ -822,9 +827,9 @@ public final class Project: Identifiable {
         say("models\t\(id)" + (retry ? "\tretry" : ""))
     }
 
-    /// The models a chat may pick: once it has started, only its own agent's.
+    /// The models a chat may pick: once it has started, only its own agent's, but a bot any.
     public func choices(for chat: Chat?) -> [Model] {
-        guard let c = chat, !c.items.isEmpty else { return models }
+        guard let c = chat, !c.isBot, !c.items.isEmpty else { return models }
         return models.filter { $0.agent == c.agent }
     }
 }
