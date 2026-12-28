@@ -240,7 +240,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `composer_focus` | Go to Composer (⌘L). | — |
 | `page_scroll` | The transcript is paged. | step: enum |
 | `list_close` | An open list is closed. | — |
-| `scrollbar_drag` | A scrollbar drag ends. | pane: enum |
+| `scrollbar_drag` | A scrollbar drag, or a press on its track, ends. | pane: enum |
 | `reload` | Reload. | — |
 | `context_action` | An item of a context menu (a secondary click) is taken; what its messages do records too, with `via` `context_menu`. | surface: enum, action: the catalogue's name of what it did (none for a model taken, which records `model_pick`), press: enum |
 | `path_action` | An item of a path's own menu is taken (a secondary click on a path in the transcript, or a click on another machine's). | path_act: enum, far: bool |
