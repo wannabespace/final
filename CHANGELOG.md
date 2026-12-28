@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-28)
 
 The first release of Final, a native Mac chat client for CLI coding agents.
 
@@ -20,11 +20,6 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   is left shows where the maker tells it: Codex on a ChatGPT login, and Claude Code on a
   subscription, Grok and Antigravity read with their own usage commands, which start no turn; it
   says why where it is unknown.
-- Limits: a turn stopped at a usage limit says so plainly with its reset, waits rather than fails,
-  and goes on by itself in the same chat when the limit resets, with no window open and across a
-  restart, one chat at a time; Try Now, Stop Waiting, or continue now on another model or CLI. What
-  is left shows where the CLI tells it (Codex on a ChatGPT login, Claude Code near a limit), and
-  says why where it does not.
 - An agent's context is compacted by its CLI at 400K tokens, or sooner on a model that holds less:
   it goes on in the same chat and searches its earlier turns (`final recall`) for what the summary
   left out. Moved to another CLI or folder, it is told where its earlier turns are.
