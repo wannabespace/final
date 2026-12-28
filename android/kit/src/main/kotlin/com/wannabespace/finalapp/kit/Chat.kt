@@ -37,9 +37,17 @@ data class Item(
     val went: Long = 0,
     /** A message sent while a turn ran or others waited ("queued"), which begins no turn of its log's. */
     val mid: Boolean = false,
+    /** Where a message stands in its chat's log, and in the queue how it stands and whether it was asked for now. */
+    val spot: Spot = Spot(),
+    val lot: Lot = Lot.Waits,
+    val now: Boolean = false,
     /** Position in its chat, stable for the life of the chat (items are only appended). */
     val id: Int = 0,
 )
+
+/** How a message in the queue stands (Lot in server/chat.blood): it waits, Final's own; its CLI was given it and
+ *  has not said it took it in; or the CLI went before it said so. */
+enum class Lot { Waits, Given, Doubt }
 
 /** Freehand's meter: context, tokens with the cached share, cost and working time. */
 data class Meter(
@@ -199,7 +207,13 @@ data class Chat(
     /** How long the running turn worked before Final cut it, in ms (Chat.before_ms). */
     var beforeMs: Long = 0,
     var meter: Meter = Meter(),
+    /** The messages waiting, those given to the CLI first, then those asked for now (Chat.queue). */
     var queue: List<Item> = emptyList(),
+    /** Those taken back out of it, which did arrive, and where the log's last message stands. */
+    var gone: List<Item> = emptyList(),
+    var spot: Spot = Spot(),
+    /** Whether no turn runs: busy too while one that waits is about to start the next. */
+    var rest: Boolean = true,
     var pick: String = "",
     var archived: Boolean = false,
     /** When it was last active, by the server's clock. */
@@ -331,7 +345,7 @@ data class Chat(
     fun prepend(before: List<Item>, first: Int) {
         earlier = first
         val base = (items.firstOrNull()?.id ?: 0) - before.size
-        items = before.mapIndexed { j, it -> it.copy(id = base + j) } + items
+        items = before.mapIndexed { j, it -> it.copy(id = base + j, spot = it.spot.copy(turn = it.spot.turn + first)) } + items
     }
 
     /** A bot's folders, the first where its turns run (Chat.places in server/chat.blood). */
@@ -372,12 +386,47 @@ data class Chat(
             return "Finished"
         }
 
-    /** Its messages, sent and queued, each with where it stands (Chat.last_spot, Chat.spot_of). */
+    /** Its messages, sent, waiting or taken back, each with where it stands (Chat.spot_of). */
     internal val spots: List<Pair<Spot, String>>
-        get() {
-            var at = Spot(earlier)
-            return (items.filter { it.kind == Kind.User } + queue).map { at = at.next(it.mid); at to it.text }
-        }
+        get() = (items.filter { it.kind == Kind.User } + queue + gone).map { it.spot to it.text }.sortedBy { it.first }
+
+    /** The log held begins after [n] turns it does not hold: every place in it moves with that (Chat.begins_at). */
+    fun beginsAt(n: Int) {
+        val by = n - earlier
+        fun moved(it: Item) = if (it.kind == Kind.User) it.copy(spot = it.spot.copy(turn = it.spot.turn + by)) else it
+        earlier = n
+        spot = spot.copy(turn = spot.turn + by)
+        items = items.map(::moved)
+        queue = queue.map(::moved)
+        gone = gone.map(::moved)
+    }
+
+    /** A turn starts, with a message or a wake (Chat.begin_turn). */
+    private fun beginTurn() {
+        refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
+        busy = true; waiting = true; rest = false; woke = ""
+        queue = queue.map { it.copy(now = false) }
+    }
+
+    /** The queued message "<place> <text>" names: the one there, else the first of those words not given; -1 for none. */
+    private fun queuedAt(p: List<String>): Int {
+        if (p.size < 2) return -1
+        val n = p[0].toIntOrNull() ?: queue.size
+        return if (queue.getOrNull(n)?.text == p[1]) n else queue.indexOfFirst { it.text == p[1] && it.lot != Lot.Given }
+    }
+
+    /** Those given first, then those asked for now, each as they stood. */
+    private fun orderQueue() { queue = queue.sortedBy { if (it.lot == Lot.Given) 0 else if (it.now) 1 else 2 } }
+
+    /** The CLI is gone with what it had not said it took in. */
+    private fun doubtGiven() { queue = queue.map { if (it.lot == Lot.Given) it.copy(lot = Lot.Doubt) else it } }
+
+    /** How queued message [k] stands, in a word, as the Mac's row says it. */
+    fun standsAs(k: Int): String = when (queue[k].lot) {
+        Lot.Given -> "Going in"
+        Lot.Doubt -> "Maybe not read"
+        Lot.Waits -> if (!busy && hold == null) "Not sent" else if (queue.indexOfFirst { it.lot == Lot.Waits } == k) "Next" else "Then"
+    }
 
     /** The folder it started in: a worktree's repository (start_of), else its own. */
     val home: String get() = cwd.substringBefore(WORKTREES)
@@ -405,7 +454,27 @@ data class Chat(
             "claude" -> { for (e in parseEvents(rest)) applyEvent(e); return }
             "stop" -> { stopping = true; return }
             "cut" -> { carry = if (handing) Carry.Closing else if (busy) Carry.Cutting else carry; return }
+            "gave" -> {
+                var n = rest.toIntOrNull() ?: 1
+                queue = queue.map { if (n > 0 && it.lot == Lot.Waits) { n -= 1; it.copy(lot = Lot.Given) } else it }
+                orderQueue()
+                busy = true
+                return
+            }
+            "back" -> {
+                val last = queue.count { it.lot == Lot.Given }
+                val k = rest.toIntOrNull() ?: 0
+                if (k >= last) return
+                queue = queue.mapIndexed { i, it -> if (i == last - 1 - k) it.copy(lot = Lot.Waits) else it }
+                orderQueue()
+                if (this.rest && stopping) {
+                    halt()
+                    busy = queue.any { it.lot == Lot.Given || it.now }
+                }
+                return
+            }
             "stopped" -> {
+                doubtGiven()
                 if (carryEnded("", gone = true)) return
                 push(Item(Kind.Notice, "Stopped"))
                 if (!woken) asksAs = ""
@@ -468,23 +537,35 @@ data class Chat(
             "wake", "user" -> {
                 // A wake is a turn the server started for a bot: chats it started ended.
                 val handover = f[0] == "wake" && parts.getOrNull(1) == "handover"
+                if (f[0] == "user") spot = spot.next(false)
                 push(if (handover) Item(Kind.Carry, callID = parts.getOrElse(2) { "line" }, input = parts.getOrElse(3) { "" }, at = meter.context, mid = true)
-                    else if (f[0] == "wake") Item(Kind.Wake, first, detail = parts.getOrElse(1) { "" }) else Item(Kind.User, first, images = parts.drop(1)))
+                    else if (f[0] == "wake") Item(Kind.Wake, first, detail = parts.getOrElse(1) { "" }) else Item(Kind.User, first, images = parts.drop(1), spot = spot))
                 // A turn the server starts keeps the question the person has not answered.
                 if (handover) carry = Carry.Handing else if (f[0] == "user") asksAs = ""
                 if (!handover && (f[0] == "user" || parts.getOrNull(1) != "carried")) beforeMs = 0
-                busy = true; waiting = true; echo = true; woke = ""
-                refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
+                echo = true
+                beginTurn()
             }
             "queued" -> {
-                queue = queue + Item(Kind.User, first, images = parts.drop(1), mid = true)
+                spot = spot.next(true)
+                queue = queue + Item(Kind.User, first, images = parts.drop(1), mid = true, spot = spot)
                 busy = true
             }
-            // A message a turn left queued, taken back on the Mac: the one at its place, else the first of its words.
-            "unqueued" -> parts.getOrNull(1)?.let { text ->
-                val n = first.toIntOrNull() ?: queue.size
-                val k = if (queue.getOrNull(n)?.text == text) n else queue.indexOfFirst { it.text == text }
-                if (k >= 0) queue = queue.filterIndexed { i, _ -> i != k }
+            "unqueued" -> {
+                val k = queuedAt(parts)
+                if (k >= 0) {
+                    gone = gone + queue[k]
+                    queue = queue.filterIndexed { i, _ -> i != k }
+                }
+            }
+            "now" -> {
+                val k = queuedAt(parts)
+                if (k >= 0) {
+                    // Behind those asked for before it.
+                    val q = queue[k]
+                    queue = queue.filterIndexed { i, _ -> i != k } + q.copy(now = true, lot = if (q.lot == Lot.Doubt) Lot.Waits else q.lot)
+                    orderQueue()
+                }
             }
             "fail" -> fail(first, parts.getOrElse(1) { "" })
             "held" -> takeHeld(parts)
@@ -539,7 +620,7 @@ data class Chat(
         if (whole && items.lastOrNull()?.kind == Kind.Assistant) { carry = Carry.None; return false }
         halt()
         busy = true
-        if (queue.isEmpty() || gone) carry = Carry.Cut
+        carry = Carry.Cut
         return true
     }
 
@@ -585,6 +666,7 @@ data class Chat(
         row = row.copy(input = "", text = said.joinToString("\n\n"), callID = p[0], at = p[1].toLongOrNull() ?: 0, exit = p[4].toIntOrNull() ?: 0, done = true)
         if (row.mid) items = items + row else push(row)
         items = items + kept
+        doubtGiven()
         halt()
         session = ""
         meter = meter.copy(context = 0, base = 0, baseAt = 0)
@@ -595,6 +677,7 @@ data class Chat(
     }
 
     fun fail(title: String, detail: String) {
+        doubtGiven()
         if (handing && carryEnded(title, gone = true)) return
         push(Item(Kind.Error, title, detail))
         if (!woken) asksAs = ""
@@ -602,7 +685,7 @@ data class Chat(
     }
 
     private fun halt() {
-        busy = false; waiting = false; stopping = false; worked = false; echo = false; carry = Carry.None
+        busy = false; rest = true; waiting = false; stopping = false; worked = false; echo = false; carry = Carry.None
     }
 
     private fun stream(kind: Kind, text: String) {
@@ -626,7 +709,7 @@ data class Chat(
                 session = e.session
                 if (!busy && woke.isNotEmpty()) {
                     push(Item(Kind.Wake, woke))
-                    busy = true; waiting = true; woke = ""
+                    beginTurn()
                 }
             }
             Event.ThinkStart -> { waiting = false; push(Item(Kind.Thinking)) }
@@ -714,19 +797,28 @@ data class Chat(
         } else if (worked) {
             push(Item(Kind.Notice, "Worked for ${duration(ms)}"))
         }
+        // What waits goes on, but not after a turn that failed: that is the person's to send.
+        val goes = queue.any { it.lot == Lot.Given } || (queue.any { it.lot == Lot.Waits } && (stopping || !e.failed))
         halt()
         val q = endsAsking()
         if (q.isNotEmpty() || !woken) asksAs = q
-        busy = queue.isNotEmpty()
+        busy = goes
     }
 
-    /** Moves the [count] oldest queued messages into the transcript once the agent took them in. */
+    /** Moves the [count] oldest messages given into the transcript once the agent took them in (in a log from
+     *  before "gave", the oldest queued). */
     fun take(count: Int) {
         var n = count
         if (echo && n > 0) { echo = false; n -= 1 }
         repeat(minOf(n, queue.size)) {
-            push(queue[0])
-            queue = queue.drop(1)
+            val k = maxOf(0, queue.indexOfFirst { it.lot == Lot.Given })
+            push(queue[k].copy(lot = Lot.Waits, now = false))
+            queue = queue.filterIndexed { i, _ -> i != k }
+            if (rest) {
+                asksAs = ""
+                beforeMs = 0
+                beginTurn()
+            }
             busy = true
             waiting = true
         }

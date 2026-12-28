@@ -64,3 +64,30 @@ private final class Wire: Exec, @unchecked Sendable {
     log(p, [record("user", "go"), record("user", "go")])
     #expect(wire.sent().isEmpty)
 }
+
+/// Interrupt, Edit and Remove ask the server for the message by its place and its words; an older one only stops.
+@MainActor @Test func aQueuedMessageIsAskedForByItsPlace() {
+    for nows in [true, false] {
+        let p = Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w")
+        let wire = Wire()
+        p.channel = wire
+        p.state = .joined
+        p.nows = nows
+        joined(p)
+        p.show("w-3")
+        log(p, [record("user", "go"), "took\t1", record("queued", "one"), record("queued", "two")])
+        wire.wrote = []
+        p.interrupt("w-3", 1)
+        #expect(wire.wrote.map { $0.trimmingCharacters(in: .newlines) } == (nows ? [records("now\tw-3\t1", ["two"])] : ["stop\tw-3"]))
+        #expect(p.canUnqueue("w-3", 0) == nows)
+        guard nows else { continue }
+        var back = ""
+        p.gaveBack = { _, q in back = q.text }
+        p.unqueue("w-3", 0, edit: true)
+        #expect(back.isEmpty)
+        p.receive("w-3\t" + records("unqueued", ["0", "one"]))
+        #expect(back == "one" && p.chat("w-3")?.queue.map(\.text) == ["two"])
+        p.receive("w-3\tgave\t1")
+        #expect(!p.canUnqueue("w-3", 0))
+    }
+}

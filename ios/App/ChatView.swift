@@ -215,6 +215,15 @@ struct ChatView: View {
         }
         .onAppear {
             project.show(id)
+            // A queued message taken back to edit is the draft again, ahead of what is there.
+            project.gaveBack = { chat, q in
+                let key = project.address + "#" + chat
+                var d = Kept.draft(key)
+                d.text = d.text.isEmpty ? q.text : q.text + "\n\n" + d.text
+                d.images = q.images + d.images
+                Kept.setDraft(key, d)
+                handed += 1
+            }
             if let s = Debug.pendingSheet {
                 Debug.pendingSheet = nil
                 Task { try? await Task.sleep(for: .milliseconds(600)); sheet = ["models": .models, "place": .place, "meter": .meter][s] }
