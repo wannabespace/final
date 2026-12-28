@@ -25,7 +25,8 @@
 - A press made as the pointer arrives is never lost: about one in ten on a line of the transcript was.
 - Stepping through what a reply shows passes over a page and a local server, which run only on their own
   press, and the arrows step on from a PDF or a video clicked in. A press on a large table's edge no longer
-  closes it. Close takes the keyboard as what is shown opens, without a grey fill.
+  closes it. Tab in the viewer goes between what is shown and its bar, never to the window under it, with a
+  ring on the button that has the keyboard.
 - A sound pauses as anything else plays or opens large, and on Escape once nothing nearer is open; each
   sound keeps its own place.
 - A long reply answers a right click wherever it shows, a chat's row has its own menu whatever it is, and
