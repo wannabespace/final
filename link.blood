@@ -39,6 +39,8 @@ priv struct Link {
     /// link was made again for want of one (`owe`), which it is once until the message arrives.
     owed: i64 = 0,
     checked: bool = false,
+    /// When a connection being made must have said something more by, else its machine does not answer.
+    due: i64 = 0,
 }
 
 /// The builds of Final this app can put on another machine: Linux ones from `servers` in the
@@ -100,6 +102,7 @@ priv fn dial_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, tie: boo
     let cmd = std.sys.command("/usr/bin/env")
     for x in args { std.sys.arg(mut cmd, x) }
     std.sys.in_dir(mut cmd, home)
+    l.due = now + JOIN_WAIT + (if l.starting { START_LIMIT.to_i64() * 1000000000 } else { 0 })
     try { far.push(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch { std.sys.IoError { .. } => note = "The connection to ${r.name()} did not start." }
 }
 
@@ -134,6 +137,21 @@ priv fn owe(mut l: Link, line: str) needs { std.sys.Clock } {
 }
 
 pub const ECHO_WAIT: i64 = 3000000000
+
+/// How long a connection being made may say and take nothing: ssh gives up on a machine it cannot reach in
+/// ten seconds, and one it reached has its server started and answering in ten more.
+pub const JOIN_WAIT: i64 = 40000000000
+
+/// Whether a connection not `joined` yet has been silent too long at `now`: past `due`, `JOIN_WAIT` after
+/// its last sign.
+pub fn overdue(joined: bool, due: i64, now: i64) -> bool { !joined && due > 0 && now > due }
+
+/// What is said of machine `name` as its link ends, and whether that is a failure: one that `joined` is
+/// lost; one never made says why, with nothing `said` too.
+pub fn link_lost(joined: bool, said: str, name: str) -> (str, bool) {
+    if joined { return ("Lost $name, connecting again…", false) }
+    (if lasting(said) { trouble(said, name) } else { "${trouble(said, name)} Trying again…" }, true)
+}
 
 /// With FINAL_DEBUG, a host `$HOME/.final/fake-hosts` names (`<host>\t<command>` a line) is a
 /// stand-in machine on this Mac: that command stands for `ssh <host>`, given `words` (what ssh
@@ -257,6 +275,7 @@ priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: s
             std.sys.IoError { .. } => { alive = false; 0 }
         }
         if sent == 0 { break }
+        l.due = std.num.max(l.due, std.time.wall_ns() + JOIN_WAIT)
         l.outbox.consume(sent)
     }
     let before = l.inbox.len()
@@ -270,7 +289,14 @@ priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: s
     }
     let moved = l.inbox.len() != before
     // Anything it says is an answer; none in time, and it is dead whatever ssh thinks.
-    if moved { l.owed = 0 }
+    if moved {
+        l.owed = 0
+        l.due = std.num.max(l.due, std.time.wall_ns() + JOIN_WAIT)
+    }
+    if alive && overdue(l.joined, l.due, std.time.wall_ns()) {
+        alive = false
+        l.said.push("timed out\n")
+    }
     if l.joined && l.owed > 0 && std.time.wall_ns() > l.owed {
         alive = false
         l.checked = true
@@ -314,8 +340,9 @@ priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: s
             l.fails = 0
             l.retry = std.time.wall_ns() + 60000000000
         } else {
-            failed = !l.joined && !l.said.is_empty()
-            note = if !failed { "Lost ${r.name()}, connecting again…" } else if lasting(l.said) { trouble(l.said, r.name()) } else { "${trouble(l.said, r.name())} Trying again…" }
+            let (words, bad) = link_lost(l.joined, l.said, r.name())
+            note = words
+            failed = bad
             l.need = ""
             l.installed = false
             // A link that held is tried again at once; one that keeps failing less and less often,
