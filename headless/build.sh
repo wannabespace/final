@@ -69,6 +69,7 @@ if ! command -v ld.lld >/dev/null; then
 fi
 cd "$tree"
 blood pkg lock >/dev/null
+blood pkg fetch >/dev/null
 real=$(command -v ld.lld)
 for arch; do
     cpu=$arch
