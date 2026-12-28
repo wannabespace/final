@@ -660,9 +660,97 @@ test "a failed turn's message sent again goes ahead of what was queued behind it
             s.chats[0].outbox.clear()
             s.handle(0, records("send\tc1\t/w", [say.clone()]))
             let out = s.chats[0].outbox.clone()
-            assert out.len() == 2 && out[0].contains("\"$first\"") && !out[1].contains("\"$first\"")
+            assert out.len() == 1 && out[0].contains("\"$first\"")
             // Shown as the turn it is: in the transcript, with what waited still waiting.
             assert s.chats[0].queue.len() == (if say == "one" { 1 } else { 2 }) && s.chats[0].busy
         }
+    }
+}
+
+/// A server whose chat `c1` works on "go", with `waiting` in its queue, and a window.
+priv fn work_with(waiting: Vec<str>) -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
+    let s = Server {}
+    s.clients.push(Client { fd: -1 })
+    s.handle(0, records("send\tc1\t/w", ["go"]))
+    s.record(0, "took\t1")
+    for m in waiting { s.handle(0, records("send\tc1\t/w", [m.clone()])) }
+    s
+}
+
+/// The messages chat 0's CLI is to be given since it was last asked, and whether it is interrupted.
+priv fn to_cli(mut s: Server) -> Vec<str> {
+    let all: Vec<str> = []
+    for l in std.mem.take(mut s.chats[0].outbox) {
+        if l.contains("\"interrupt\"") { all.push("stop") }
+        for m in ["go", "one", "two", "three"] { if l.contains("\"$m\"") { all.push(m.clone()) } }
+    }
+    all
+}
+
+priv fn in_line(s: Server) -> Vec<str> { [q.text.clone() for q in s.chats[0].queue if q.lot == Lot.Waits] }
+
+test "what waits goes in between two steps together, else the first as the next turn" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = work_with(["one", "two"])
+        assert to_cli(mut s) == ["go"] && in_line(s) == ["one", "two"]
+        s.between(0)
+        assert to_cli(mut s) == ["one", "two"] && in_line(s).is_empty()
+        // One it did not take in is Final's again, and goes as the next turn.
+        s.record(0, "took\t1")
+        s.record(0, "back\t0")
+        s.record(0, done_json(10))
+        assert to_cli(mut s) == ["two"] && s.chats[0].busy && s.chats[0].queue.len() == 1
+        s.record(0, "took\t1")
+        assert [it.text.clone() for it in s.chats[0].items if it.kind == Kind.User] == ["go", "one", "two"] && s.chats[0].queue.is_empty()
+    }
+}
+
+test "Interrupt puts its own message in and leaves the others waiting in their order" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = work_with(["one", "two", "three"])
+        let _ = to_cli(mut s)
+        s.handle(0, records("now\tc1\t2", ["three"]))
+        assert to_cli(mut s) == ["stop"] && s.chats[0].stopping
+        // A second one, pressed at once, is behind it and stops nothing twice.
+        s.handle(0, records("now\tc1\t2", ["two"]))
+        assert to_cli(mut s).is_empty() && in_line(s) == ["three", "two", "one"]
+        // A step that ends meanwhile takes none in.
+        s.between(0)
+        assert to_cli(mut s).is_empty()
+        s.record(0, done_json(10))
+        assert to_cli(mut s) == ["three"] && in_line(s) == ["two", "one"]
+        s.record(0, "took\t1")
+        s.between(0)
+        assert to_cli(mut s) == ["two", "one"]
+    }
+}
+
+test "Interrupt after a turn that failed sends that message alone, and one never answered for is the person's to send" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = work_with(["one", "two"])
+        s.between(0)
+        let _ = to_cli(mut s)
+        s.record(0, halted())
+        // Its CLI died with both: neither goes by itself.
+        assert !s.chats[0].busy && s.chats[0].queue.all(|q| q.lot == Lot.Doubt) && to_cli(mut s).is_empty()
+        s.handle(0, records("now\tc1\t1", ["two"]))
+        assert to_cli(mut s) == ["two"] && s.chats[0].busy
+        s.record(0, "took\t1")
+        s.between(0)
+        assert to_cli(mut s).is_empty() && s.chats[0].queue.len() == 1 && s.chats[0].queue[0].lot == Lot.Doubt
+        s.handle(0, records("unqueue\tc1\t0", ["one"]))
+        assert s.chats[0].queue.is_empty()
+    }
+}
+
+test "a server that starts again on a queue holds what waited, and what was given is in doubt" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = work_with(["one", "two"])
+        s.record(0, "gave\t1")
+        let back = Chat.new("c1", "/w")
+        for rec in s.logs[0] { back.apply_record(rec) }
+        assert back.queue[0].lot == Lot.Given && back.queue[1].lot == Lot.Waits
+        back.apply_record("stopped\t")
+        assert !back.busy && back.queue[0].lot == Lot.Doubt && back.queue[1].lot == Lot.Waits && back.queue.len() == 2
     }
 }

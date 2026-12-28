@@ -130,7 +130,8 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `limit_dismiss` | The limits banner at the sidebar's foot is dismissed. | (none) |
 | `limits_toggle` | The limits' popover over that banner opens or closes. | open: bool, count: u64 (CLIs and accounts near or at a limit) |
 | `turn_retry` | Retry after a failed turn. | the chat props |
-| `queue_edit` | Edit on a queued message that was not sent: it is the draft again. | the chat props |
+| `queue_interrupt` | Interrupt (Send, with no turn running) on a queued message: it is read now. | the chat props |
+| `queue_edit` | Edit on a queued message that was not read: it is the draft again. | the chat props |
 | `queue_remove` | Remove on one. | the chat props |
 | `chat_continue` | Continue in a New Chat. | the chat props |
 | `chat_fork` | A chat is forked: Fork or Fork From Here under a reply, Edit in New Chat beside a message, Fork Chat, /fork, their menus. | fork_kind: enum, fork_at: enum, the chat props (the chat forked) |
