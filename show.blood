@@ -197,10 +197,25 @@ pub struct AudioNow {
     playing: bool = false,
 }
 
-/// What a sound's row asks: play or pause it, or move it to so many seconds, which the loop does
-/// (`sync_audio`), or its scrubber moved by a hand or a key, the row's bar in scope `under`.
+/// What a sound's row asks: play or pause it, pause it if it plays, or move it to so many seconds,
+/// which the loop does (`sync_audio`), or its scrubber moved by a hand or a key; the row's bar in
+/// scope `under`.
 @derive(Eq)
-pub enum AudioAct { Toggle, Seek { at: f32 }, Slide { m: prim.SliderMsg, under: ui.Id } }
+pub enum AudioAct { Toggle { under: ui.Id = ui.Id.none() }, Pause, Seek { at: f32 }, Slide { m: prim.SliderMsg, under: ui.Id } }
+
+/// The key of picture `p`'s own row.
+pub fn row_key(p: Picture) -> str { picture_key(p.chat, p.item, p.dest) }
+
+/// What pauses the sound that plays; none while none does.
+pub fn App.hushes(a: App) -> Option<(str, str, AudioAct)> { if a.audio.playing { .Some((a.audio.file.clone(), a.audio_row.clone(), AudioAct.Pause)) } else { .None } }
+pub fn App.hush(a: App) -> Option<Msg> { if a.hushes() is .Some((file, row, act)) { .Some(Msg.Audio { file, row, act }) } else { .None } }
+
+/// Whether the row of the sound that plays has the keyboard, on its button or its scrubber.
+pub fn App.on_sound(a: App) -> bool {
+    if !a.audio.playing || a.audio_under.is_none() { return false }
+    let bar = a.audio_under.child("audio")
+    a.focus_at == bar || a.focus_at == bar.child("play") || a.focus_at == audio_scrub(a.audio_under, "audio")
+}
 
 /// Reads `final_show_audio_state`'s line.
 pub fn read_audio(text: str) -> AudioNow {
@@ -224,29 +239,32 @@ pub fn audio_words(p: Picture, now: AudioNow) -> str {
 /// The seconds a sound's scrubber runs over: a step is one, a page ten.
 pub fn audio_scale(p: Picture, now: AudioNow) -> prim.Scale { prim.Scale { most: (if now.file == p.file && now.of > 0.0 { now.of } else { p.secs }).to_f64() } }
 
+/// Whether the player holds the sound of row `p`, for that row.
+pub fn App.plays_for(a: App, p: Picture) -> bool { a.audio.file == p.file && a.audio_row == row_key(p) }
+
 /// The player as the row of sound `p` shows it: where its scrubber is while a hand or a key has it,
-/// else where the player is, 0 for a sound it does not hold.
+/// else where the player is; none for a sound it does not hold, or holds for another row.
 pub fn App.audio_of(a: App, p: Picture) -> AudioNow {
-    let held = a.scrub == p.file && (a.slide_at.held is .Some(_) || a.slide_at.began is .Some(_))
-    if !held { return a.audio.clone() }
-    let mine = a.audio.file == p.file
+    let held = a.scrub == row_key(p) && (a.slide_at.held is .Some(_) || a.slide_at.began is .Some(_))
+    let mine = a.plays_for(p)
+    if !held { return if mine { a.audio.clone() } else { AudioNow {} } }
     AudioNow { file: p.file.clone(), at: a.slide_at.value().to_f32(), of: if mine { a.audio.of } else { p.secs }, playing: mine && a.audio.playing }
 }
 
 /// Where the scrubber of `p`'s row stands, for its row to draw and hear by.
 pub fn App.slider_of(a: App, p: Picture) -> prim.Slider {
-    let s = if a.scrub == p.file { a.slide_at.clone() } else { prim.Slider {} }
-    s.follow(if a.audio.file == p.file { a.audio.at.to_f64() } else { 0.0 })
+    let s = if a.scrub == row_key(p) { a.slide_at.clone() } else { prim.Slider {} }
+    s.follow(if a.plays_for(p) { a.audio.at.to_f64() } else { 0.0 })
     s
 }
 
-/// The scrubber of `file`'s row moved: the player goes there once it is let go.
-pub fn App.slide_audio(mut a: App, file: str, m: prim.SliderMsg, under: ui.Id) {
-    let .Some(p) = a.pictures.find(|p| p.file == file) else { return }
+/// The scrubber of row `row` moved: the player goes there once it is let go.
+pub fn App.slide_audio(mut a: App, row: str, m: prim.SliderMsg, under: ui.Id) {
+    let .Some(p) = a.pictures.find(|p| row_key(p) == row) else { return }
     a.slide_at = a.slider_of(p)
-    a.scrub = file.clone()
+    a.scrub = row.clone()
     a.scrub_at = audio_scrub(under, "audio")
-    if audio_on(mut a.slide_at, m, audio_scale(p, a.audio), mut a.root, under, "audio") == .Commit { a.audio_ask = .Some((file.clone(), AudioAct.Seek { at: a.slide_at.value().to_f32() })) }
+    if audio_on(mut a.slide_at, m, audio_scale(p, a.audio_of(p)), mut a.root, under, "audio") == .Commit { a.audio_ask = .Some((p.file.clone(), row.clone(), AudioAct.Seek { at: a.slide_at.value().to_f32() })) }
     a.pictures_gen += 1
 }
 
@@ -254,9 +272,17 @@ pub fn App.slide_audio(mut a: App, file: str, m: prim.SliderMsg, under: ui.Id) {
 /// when it moved by a quarter of a second, played, paused or took another file. True when it did.
 pub fn sync_audio(mut a: App) -> bool needs { Menu } {
     let asked = a.audio_ask is .Some(_)
-    if a.audio_ask is .Some((file, act)) {
+    if a.audio_ask is .Some((file, row, act)) {
+        let mine = a.audio.file == file && a.audio_row == row
+        a.audio_row = row.clone()
         match act {
-            AudioAct.Toggle => { let _ = Menu.show_audio(file, if a.audio.file == file && a.audio.playing { 2 } else { 1 }, 0.0) },
+            AudioAct.Toggle { under } => {
+                // Another row of the sound it holds plays it from the start, as any row does.
+                if a.audio.file == file && !mine { let _ = Menu.show_audio(file, 3, 0.0) }
+                let _ = Menu.show_audio(file, if mine && a.audio.playing { 2 } else { 1 }, 0.0)
+                a.audio_under = under
+            },
+            AudioAct.Pause => { let _ = Menu.show_audio(file, 2, 0.0) },
             AudioAct.Seek { at } => { let _ = Menu.show_audio(file, 3, at) },
             AudioAct.Slide { .. } => {},
         }
@@ -268,7 +294,7 @@ pub fn sync_audio(mut a: App) -> bool needs { Menu } {
     // Out of sight it rests, and goes on from there once some of its row shows again; its chat
     // archived or gone, it stops.
     if !asked {
-        let held = a.pictures.any(|p| p.file == a.audio.file && a.chats.any(|c| c.id == p.chat && !c.archived))
+        let held = a.pictures.any(|p| a.plays_for(p) && a.chats.any(|c| c.id == p.chat && !c.archived))
         let out = a.audio_seen == .Some(false)
         if !held { let _ = Menu.show_audio(a.audio.file, 0, 0.0) } else if out != a.audio_out { let _ = Menu.show_audio(a.audio.file, if out { 4 } else { 5 }, 0.0) }
         a.audio_out = out

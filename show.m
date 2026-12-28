@@ -341,14 +341,20 @@ static NSMutableDictionary<NSNumber *, NSView *> *g_show_boxes = nil;
 static NSMutableDictionary<NSNumber *, FinalShowPage *> *g_show_pages = nil;
 static NSView *show_box(int32_t slot) { return g_show_boxes ? g_show_boxes[@(slot)] : nil; }
 
-// Escape pressed in a hosted view, which has the keys once it is clicked: for the window to close it.
+// Escape pressed in a hosted view, which has the keys once it is clicked: for the window to close it (1);
+// or Left (2) or Right (3) in one that has no use for them itself, for the window to step.
 static int32_t g_show_escape = 0;
+static BOOL show_step(NSEvent *e) {
+    if ((e.keyCode != 123 && e.keyCode != 124) || (e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagShift | NSEventModifierFlagControl))) return NO;
+    g_show_escape = e.keyCode == 123 ? 2 : 3;
+    return YES;
+}
 
 // A PDF's view, where Escape is the window's, and its delegate, which opens none of its links.
 @interface FinalShowPDF : PDFView
 @end
 @implementation FinalShowPDF
-- (void)keyDown:(NSEvent *)e { if (e.keyCode == 53) g_show_escape = 1; else [super keyDown:e]; }
+- (void)keyDown:(NSEvent *)e { if (e.keyCode == 53) g_show_escape = 1; else if (!show_step(e)) [super keyDown:e]; }
 - (void)cancelOperation:(id)s { g_show_escape = 1; }
 @end
 
@@ -375,7 +381,7 @@ static int show_testing(void);
 @end
 @implementation FinalShowMoving
 - (BOOL)acceptsFirstResponder { return YES; }
-- (void)keyDown:(NSEvent *)e { if (e.keyCode == 53) g_show_escape = 1; else [super keyDown:e]; }
+- (void)keyDown:(NSEvent *)e { if (e.keyCode == 53) g_show_escape = 1; else if (!show_step(e)) [super keyDown:e]; }
 - (void)cancelOperation:(id)s { g_show_escape = 1; }
 @end
 
@@ -383,7 +389,7 @@ static int show_testing(void);
 @interface FinalShowLook : QLPreviewView
 @end
 @implementation FinalShowLook
-- (void)keyDown:(NSEvent *)e { if (e.keyCode == 53) g_show_escape = 1; else [super keyDown:e]; }
+- (void)keyDown:(NSEvent *)e { if (e.keyCode == 53) g_show_escape = 1; else if (!show_step(e)) [super keyDown:e]; }
 - (void)cancelOperation:(id)s { g_show_escape = 1; }
 @end
 
@@ -708,7 +714,7 @@ int32_t final_show_has_keys(void) {
     }
 }
 
-// 1 once after Escape was pressed in a hosted view.
+// 1 once after Escape was pressed in a hosted view, 2 after Left and 3 after Right.
 int32_t final_show_escaped(void) {
     int32_t e = g_show_escape;
     g_show_escape = 0;
