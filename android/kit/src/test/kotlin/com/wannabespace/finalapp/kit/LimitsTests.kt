@@ -44,6 +44,10 @@ class LimitsTests {
         expect(c.heldWords(Instant.ofEpochSecond(1_800_000_060 - 600)) == "Waiting for the limit · back in 10 min")
         c.applyRecord(records("held", listOf("0", "resumed", "1800000060000000000")))
         expect(c.hold == null && c.items[c.limitItem ?: 0].waited == "resumed")
+        // Try Now ends it as tried, before the reset.
+        c.applyRecord(records("held", listOf("1800000060000000000", "session", "", "0", "0", "1799990000000000000", "yes")))
+        c.applyRecord(records("held", listOf("0", "tried", "1799995000000000000")))
+        expect(c.hold == null && c.items[c.limitItem ?: 0].waited == "tried")
         // Out of credit keeps no wait, in plain words.
         c.applyRecord(records("user", listOf("again")))
         c.applyRecord(claude($$"""{"type":"result","is_error":true,"result":"Credit balance is too low"}"""))

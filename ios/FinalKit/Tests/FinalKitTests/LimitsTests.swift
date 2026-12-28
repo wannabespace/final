@@ -44,6 +44,10 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.heldWords(now: now) == "Waiting for the limit · back in 10 min")
     c.apply(record: records("held", ["0", "resumed", "1800000060000000000"]))
     #expect(c.hold == nil && c.items[c.limitItem ?? 0].waited == "resumed")
+    // Try Now ends it as tried, before the reset.
+    c.apply(record: records("held", ["1800000060000000000", "session", "", "0", "0", "1799990000000000000", "yes"]))
+    c.apply(record: records("held", ["0", "tried", "1799995000000000000"]))
+    #expect(c.hold == nil && c.items[c.limitItem ?? 0].waited == "tried")
     // Out of credit keeps no wait, in plain words.
     c.apply(record: records("user", ["again"]))
     c.apply(record: claude(#"{"type":"result","is_error":true,"result":"Credit balance is too low"}"#))

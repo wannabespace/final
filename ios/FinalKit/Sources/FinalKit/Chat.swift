@@ -27,7 +27,7 @@ public struct Item: Equatable, Sendable, Identifiable {
     public var at = 0
     public var images: [String] = []
     /// An error's stop (`Stop`'s word, "" before the server read one) and the reset it said (ns);
-    /// how its wait ended ("resumed", "stopped", "message", "switched") and when.
+    /// how its wait ended ("resumed", "tried", "stopped", "message", "switched") and when.
     public var stop = ""
     public var until: Int64 = 0
     public var waited = ""

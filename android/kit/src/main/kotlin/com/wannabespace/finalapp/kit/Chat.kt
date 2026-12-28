@@ -30,7 +30,7 @@ data class Item(
      *  result's, how long it ran, the same every time the log is read. */
     val at: Long = 0,
     /** An error's stop (Stop's word, "" before the server read one) and the reset it said (ns); how
-     *  its wait ended ("resumed", "stopped", "message", "switched") and when. */
+     *  its wait ended ("resumed", "tried", "stopped", "message", "switched") and when. */
     val stop: String = "",
     val until: Long = 0,
     val waited: String = "",
