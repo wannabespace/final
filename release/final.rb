@@ -2,9 +2,9 @@
 # dist/SHA256SUMS.txt for each release; homebrew/cask takes only notarized apps.
 cask "final" do
   version "0.1.0"
-  sha256 "<sha256 of Final-#{version}.dmg>"
+  sha256 "<sha256 of Final-#{version}-arm64.dmg>"
 
-  url "https://github.com/<owner>/final/releases/download/v#{version}/Final-#{version}.dmg"
+  url "https://github.com/<owner>/final/releases/download/v#{version}/Final-#{version}-arm64.dmg"
   name "Final"
   desc "Native chat client for coding CLIs"
   homepage "https://github.com/<owner>/final"

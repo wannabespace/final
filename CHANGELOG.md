@@ -73,4 +73,4 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   Arrows inside lists, Home and End to their ends, no list off the window, buttons shown
   only under the pointer shown for the keyboard too, Shift-click to extend a selection, the I-beam
   and the hand where a browser shows them, and a finished reply read out to VoiceOver.
-- Final.app for Apple silicon, built by `release/build.sh` into a zip and a DMG.
+- Final.app for Apple silicon, built by `./marrow release` into a zip and a DMG.
