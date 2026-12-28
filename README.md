@@ -45,8 +45,8 @@ while no window is there; Final puts itself there (Linux on arm64 or x86_64, or 
 
 `final tui` opens the chats of the machine you are on in the terminal, the same ones the window and
 the phone show, live in all of them: type in one and watch the others. `final tui --new` starts a
-chat, `--chat <id>` opens one, `--list` the chat list; on another machine, `ssh -t <machine> final tui`
-(on Linux, plain `final` in a terminal). Enter sends, Ctrl+C stops a turn, Ctrl+D leaves, Ctrl+K lists the
+chat, `--chat <id>` opens one, `--list` the chat list; on another machine, `ssh -t <machine> final tui`.
+Enter sends, Ctrl+C stops a turn, Ctrl+D leaves, Ctrl+K lists the
 chats with those that need you first, and / lists the commands: a new chat in any folder, the model,
 rename, archive, fork, attach a picture, show in the window. Replies read as Markdown with their
 diffs; a question with choices is answered with its number and Enter; Ctrl+O shows commands' output.

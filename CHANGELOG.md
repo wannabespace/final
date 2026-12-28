@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.4
+
+- `final` alone in a shell no longer opens a window: it prints its help. Open the app from the Dock, or a
+  folder with `final <folder>`. On Linux the terminal client is `final tui`.
+- The command's help is made anew: one screen of commands in groups, and each command's own page with
+  `final <command> --help` or `final help <command>`. A wrong command or option says one line, with the
+  nearest name.
+- A machine that is stopped fades its own chats and nothing else: this Mac's stay there and live, the
+  list never waits for it, and New Chat goes to a machine that can be reached.
+- The folder under the message box always names the folder and its machine. How the machine is stands in
+  the card over it, and a connection of a second shows nothing.
+- The CLIs panel updates Antigravity and Grok as it does the others and says when a newer one is out.
+- A machine that sleeps has Start in the CLIs panel, which starts it and then asks what it has. A
+  provider's raw answer is never shown.
+
 ## 0.1.3 (2026-12-28)
 
 - Every list, panel and set of choices is one Tab stop, and the arrows move in it: Tab goes from its

@@ -7,6 +7,7 @@
 #import <UserNotifications/UserNotifications.h>
 #import <objc/runtime.h>
 #include <crt_externs.h>
+#include <libproc.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -88,6 +89,24 @@ static id g_target = nil;
 @end
 
 // Adds the item above the app menu's Quit once the menu exists; 1 once it is there.
+// 1 when this process was started as the application rather than by a shell, which is what `final`
+// alone goes by: by the system (the Dock, Finder, `open`, a login item, an update's restart), when
+// launchd is its parent and named its service for this bundle, a name no shell's child has under
+// that parent; by Final itself (an update's work, which a test has start the program alone); or
+// by `blood run`.
+int32_t final_menu_as_app(void) {
+    pid_t up = getppid();
+    if (up == 1) {
+        NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
+        const char *service = getenv("XPC_SERVICE_NAME");
+        return bundle && service && [@(service) hasPrefix:[NSString stringWithFormat:@"application.%@.", bundle]];
+    }
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (proc_pidpath(up, path, sizeof path) <= 0) return 0;
+    NSString *by = @(path).lastPathComponent;
+    return [by isEqualToString:@"blood"] || [by isEqualToString:NSBundle.mainBundle.executablePath.stringByResolvingSymlinksInPath.lastPathComponent];
+}
+
 int32_t final_menu_install(void) {
     if (g_target) return 1;
     NSMenu *app = NSApp.mainMenu.itemArray.firstObject.submenu;
