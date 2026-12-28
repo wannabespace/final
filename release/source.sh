@@ -9,8 +9,7 @@ version=$(git -C "$root" show "$ref:package.blood" | sed -n 's/.*version: "\([^"
 find "$to" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 git -C "$root" archive "$ref" | tar -x -C "$to"
 cd "$to"
-rm -rf docs/toolkit .github/workflows .github/give-files.sh marrow release/source.sh
-find .agents/skills -mindepth 1 -maxdepth 1 ! -name final-ui -exec rm -rf {} +
+rm -rf .agents .claude docs/toolkit .github/workflows .github/give-files.sh marrow release/source.sh
 {
   printf '> This is the source of Final %s, to read. It is a copy without history, renewed with each version: issues and\n' "$version"
   printf '> pull requests are not taken here, and it does not build alone, since the packages it stands on are private.\n\n'
