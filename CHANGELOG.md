@@ -20,6 +20,8 @@
 - Retry after a failed turn runs that turn before the messages that waited behind it, which say "Not sent"
   while nothing runs.
 
+- A press made as the pointer arrives is never lost: about one in ten on a line of the transcript was.
+
 ## 0.1.2 (2026-12-28)
 
 - Final compacts every chat's context itself, on every CLI, once a turn ends past 400K tokens or three
