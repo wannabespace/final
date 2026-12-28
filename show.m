@@ -2,8 +2,9 @@
 // (final_show_probe), Quick Look's thumbnail of it off the main thread (final_show_thumb_start),
 // its icon, and the native view the viewer shows it large in (PDFKit's, or Quick Look's preview),
 // hosted in the window at a ui surface's placement and kept in step with it each frame.
-// Nothing here runs a file, loads from the network or plays a sound: a PDF's links do nothing,
-// Quick Look's previews do not start, and a page is never handed to Quick Look (lib/kinds.blood).
+// Nothing here runs a file, loads from the network or plays a sound before the person's press: a PDF's
+// links do nothing, and a page is never handed to Quick Look (lib/kinds.blood). What leaves is silent
+// at once and freed (show_drop_box), and what no one can see rests (show_away).
 // A page runs only in the web view the person's press opens (final_show_web), in the sandbox
 // show.blood describes: served from its folder by a scheme of Final's, the network cut by a rule
 // list and a Content-Security-Policy, no way out of it, nothing kept and nothing of Final reachable.
@@ -16,6 +17,8 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
 #import <AVKit/AVKit.h>
+#import <SceneKit/SceneKit.h>
+#import <ModelIO/ModelIO.h>
 #import <objc/message.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -162,10 +165,56 @@ static NSLock *g_thumbs_lock = nil;
 static NSMutableDictionary<NSNumber *, NSArray *> *g_thumbs = nil;
 static int64_t g_thumb_ticket = 0;
 
+// Whether a 3D model moves or sounds: its time runs on, or its package holds a sound (a usdz is a
+// zip that packs nothing, so its files' names read as they are).
+static BOOL show_plays(NSString *p) {
+    NSData *d = [NSData dataWithContentsOfFile:p options:NSDataReadingMappedIfSafe error:nil];
+    for (NSString *ext in @[@".m4a", @".mp3", @".wav"]) if ([p.pathExtension.lowercaseString isEqualToString:@"usdz"] && [d rangeOfData:[ext dataUsingEncoding:NSUTF8StringEncoding] options:NSDataSearchBackwards range:NSMakeRange(0, d.length)].location != NSNotFound) return YES;
+    MDLAsset *a = [[MDLAsset alloc] initWithURL:[NSURL fileURLWithPath:p]];
+    return a.endTime > a.startTime;
+}
+
+// A 3D model's still for one Quick Look has no thumbnail of (an OBJ, an STL): SceneKit's, whole in
+// frame from a little above and beside, with nothing behind it.
+static CGImageRef show_model_still(NSString *p, int32_t w_px, int32_t h_px) {
+    SCNScene *s = [SCNScene sceneWithURL:[NSURL fileURLWithPath:p] options:nil error:nil];
+    SCNVector3 lo, hi;
+    if (!s || ![s.rootNode getBoundingBoxMin:&lo max:&hi]) return NULL;
+    double r = sqrt(pow(hi.x - lo.x, 2) + pow(hi.y - lo.y, 2) + pow(hi.z - lo.z, 2)) / 2;
+    SCNVector3 mid = SCNVector3Make((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2);
+    if (!(r > 0)) return NULL;
+    SCNNode *eye = [SCNNode node];
+    eye.camera = [SCNCamera camera];
+    eye.camera.fieldOfView = 30;
+    eye.camera.zNear = r / 100;
+    eye.camera.zFar = r * 20;
+    double far = r / sin(15 * M_PI / 180);
+    eye.position = SCNVector3Make(mid.x + far * 0.5, mid.y + far * 0.35, mid.z + far * 0.79);
+    [eye lookAt:mid];
+    [s.rootNode addChildNode:eye];
+    s.background.contents = NSColor.clearColor;
+    SCNRenderer *rr = [SCNRenderer rendererWithDevice:nil options:nil];
+    rr.scene = s;
+    rr.pointOfView = eye;
+    rr.autoenablesDefaultLighting = YES;
+    NSImage *img = [rr snapshotAtTime:0 withSize:CGSizeMake(MAX(1, w_px), MAX(1, h_px)) antialiasingMode:SCNAntialiasingModeMultisampling4X];
+    return CGImageRetain([img CGImageForProposedRect:NULL context:nil hints:nil]);
+}
+
+// 1 when the model whose thumbnail was ticket's moves or sounds.
+static NSMutableSet<NSNumber *> *g_thumb_plays = nil;
+int32_t final_show_plays(int64_t ticket) {
+    [g_thumbs_lock lock];
+    int32_t on = [g_thumb_plays containsObject:@(ticket)] ? 1 : 0;
+    [g_thumb_plays removeObject:@(ticket)];
+    [g_thumbs_lock unlock];
+    return on;
+}
+
 // Asks Quick Look for the thumbnail of the file at path, at most w_px by h_px pixels, off the main
 // thread (Quick Look's generators run in their own sandboxed processes); gives its ticket.
-int64_t final_show_thumb_start(const uint8_t *path, uint64_t len, int32_t w_px, int32_t h_px) {
-    if (!g_thumbs_lock) { g_thumbs_lock = [NSLock new]; g_thumbs = [NSMutableDictionary dictionary]; }
+int64_t final_show_thumb_start(const uint8_t *path, uint64_t len, int32_t w_px, int32_t h_px, int32_t model) {
+    if (!g_thumbs_lock) { g_thumbs_lock = [NSLock new]; g_thumbs = [NSMutableDictionary dictionary]; g_thumb_plays = [NSMutableSet set]; }
     NSString *p = show_string(path, len);
     [g_thumbs_lock lock];
     int64_t ticket = ++g_thumb_ticket;
@@ -217,15 +266,19 @@ int64_t final_show_thumb_start(const uint8_t *path, uint64_t len, int32_t w_px, 
         @autoreleasepool {
             NSValue *buf = nil;
             int64_t code = -2;
-            CGImageRef cg = th && th.type == QLThumbnailRepresentationTypeThumbnail ? th.CGImage : NULL;
+            CGImageRef cg = th && th.type == QLThumbnailRepresentationTypeThumbnail ? CGImageRetain(th.CGImage) : NULL;
+            if (!cg && model == 1) cg = show_model_still(p, w_px, h_px);
+            BOOL plays = model == 1 && show_plays(p);
             if (cg) {
                 double iw = (double)CGImageGetWidth(cg), ih = (double)CGImageGetHeight(cg);
                 double k = MIN(1.0, MIN(MAX(1, w_px) / iw, MAX(1, h_px) / ih));
                 int64_t tw = MAX(1, (int64_t)lround(iw * k)), tx = MAX(1, (int64_t)lround(ih * k));
                 uint8_t *px = show_rgba(cg, tw, tx);
                 if (px) { buf = [NSValue valueWithPointer:px]; code = (tw << 16) | tx; }
+                CGImageRelease(cg);
             }
             [g_thumbs_lock lock];
+            if (plays) [g_thumb_plays addObject:@(ticket)];
             g_thumbs[@(ticket)] = buf ? @[@(code), buf] : @[@(code)];
             [g_thumbs_lock unlock];
         }
@@ -326,13 +379,6 @@ static int show_testing(void);
 - (void)cancelOperation:(id)s { g_show_escape = 1; }
 @end
 
-// What a slot's box plays stops with it.
-static void show_stop_media(NSView *box) {
-    NSView *v = box.subviews.firstObject;
-    if ([v isKindOfClass:AVPlayerView.class]) { [((AVPlayerView *)v).player pause]; ((AVPlayerView *)v).player = nil; }
-    if ([v isKindOfClass:NSImageView.class]) ((NSImageView *)v).animates = NO;
-}
-
 // Quick Look's preview: nothing starts before a press, and Escape is the window's.
 @interface FinalShowLook : QLPreviewView
 @end
@@ -340,6 +386,101 @@ static void show_stop_media(NSView *box) {
 - (void)keyDown:(NSEvent *)e { if (e.keyCode == 53) g_show_escape = 1; else [super keyDown:e]; }
 - (void)cancelOperation:(id)s { g_show_escape = 1; }
 @end
+
+// What a hosted view, or the audio player, was doing when it went to rest, to go on with after.
+static BOOL g_show_away = NO, g_show_was = NO;
+static NSURL *g_show_look = nil;
+static AVPlayer *g_audio = nil;
+static NSString *g_audio_path = nil;
+static BOOL g_audio_out = NO, g_audio_was = NO;
+static __weak NSView *g_show_last = nil;
+
+// A player rests, or goes on if it played when it went to rest.
+static void show_rest_player(AVPlayer *p, BOOL rest, BOOL *was) {
+    if (rest) { *was = p.rate != 0; [p pause]; } else if (*was) { *was = NO; [p play]; }
+}
+
+// A slot's box while no one can see the window: what it plays and draws stops, and goes on from
+// there once it is seen again. Quick Look's preview has no pause (a 3D model plays in a process of
+// its own), so it is let go and shown again from its start.
+static void show_rest_box(NSView *box, BOOL rest) {
+    NSView *v = box.subviews.firstObject;
+    if ([v isKindOfClass:AVPlayerView.class]) show_rest_player(((AVPlayerView *)v).player, rest, &g_show_was);
+    else if ([v isKindOfClass:NSImageView.class]) ((NSImageView *)v).animates = !rest;
+    else if ([v isKindOfClass:WKWebView.class]) { [(WKWebView *)v setAllMediaPlaybackSuspended:rest completionHandler:nil]; v.hidden = rest; }
+    else if ([v isKindOfClass:QLPreviewView.class]) ((QLPreviewView *)v).previewItem = rest ? nil : g_show_look;
+}
+
+// A slot's view let go: silent at once, and nothing of it left. Quick Look's preview has to be closed:
+// only taken out of the window, a model's music goes on in Quick Look's process.
+static void show_drop_box(int32_t slot) {
+    NSView *box = show_box(slot);
+    if (!box) return;
+    NSView *v = box.subviews.firstObject;
+    if ([v isKindOfClass:AVPlayerView.class]) {
+        [((AVPlayerView *)v).player pause];
+        [((AVPlayerView *)v).player replaceCurrentItemWithPlayerItem:nil];
+        ((AVPlayerView *)v).player = nil;
+    } else if ([v isKindOfClass:NSImageView.class]) ((NSImageView *)v).animates = NO;
+    else if ([v isKindOfClass:QLPreviewView.class]) { [(QLPreviewView *)v close]; g_show_look = nil; }
+    else if ([v isKindOfClass:WKWebView.class]) {
+        WKWebView *web = (WKWebView *)v;
+        [web stopLoading];
+        [web setAllMediaPlaybackSuspended:YES completionHandler:nil];
+        [web.configuration.userContentController removeAllScriptMessageHandlers];
+        web.navigationDelegate = nil;
+        web.UIDelegate = nil;
+    }
+    [v removeFromSuperview];
+    [box removeFromSuperview];
+    [g_show_pages removeObjectForKey:@(slot)];
+    [g_show_boxes removeObjectForKey:@(slot)];
+}
+
+static void show_audio_end(void) {
+    [g_audio pause];
+    [g_audio replaceCurrentItemWithPlayerItem:nil];
+    g_audio = nil;
+    g_audio_path = nil;
+    g_audio_out = g_audio_was = NO;
+}
+
+// The window seen by no one (hidden, covered whole, minimised, on another Space), or seen again.
+static void show_away(BOOL away) {
+    @autoreleasepool {
+        if (away == g_show_away) return;
+        g_show_away = away;
+        for (NSView *box in g_show_boxes.allValues) show_rest_box(box, away);
+        if (!g_audio_out) show_rest_player(g_audio, away, &g_audio_was);
+    }
+}
+
+// Watches the window from the first thing that can play in it: whether it is seen, and its end, with
+// which all it plays ends. A test window kept out of sight is seen by no one, so only
+// final_show_cover says it is covered.
+static void show_watch(NSWindow *w) {
+    static BOOL on = NO;
+    if (on || !w) return;
+    on = YES;
+    NSNotificationCenter *c = NSNotificationCenter.defaultCenter;
+    [c addObserverForName:NSWindowDidChangeOcclusionStateNotification object:w queue:nil usingBlock:^(NSNotification *n) {
+        if (!show_testing()) show_away((((NSWindow *)n.object).occlusionState & NSWindowOcclusionStateVisible) == 0);
+    }];
+    [c addObserverForName:NSWindowWillCloseNotification object:w queue:nil usingBlock:^(NSNotification *n) {
+        for (NSNumber *k in g_show_boxes.allKeys) show_drop_box(k.intValue);
+        show_audio_end();
+    }];
+}
+
+// Whether no one can see the window (as a test says it with to 1 or 0; -1 only asks).
+int32_t final_show_cover(int32_t to) {
+    @autoreleasepool {
+        if (to >= 0) show_away(to == 1);
+        if (g_show_away) return 1;
+        NSWindow *w = show_window();
+        return w && !show_testing() && (w.occlusionState & NSWindowOcclusionStateVisible) == 0 ? 1 : 0;
+    }
+}
 
 // Shows the file at path in slot slot: how 3 a PDF in PDFKit's view, 4 a video in AVKit's player
 // (paused; muted in a test window), 5 Quick Look's preview, 6 an animated picture playing, hidden
@@ -350,9 +491,9 @@ int32_t final_show_open(int32_t slot, int32_t how, const uint8_t *path, uint64_t
         NSString *p = show_string(path, len);
         if (!w || !p) return 0;
         if (!g_show_boxes) g_show_boxes = [NSMutableDictionary dictionary];
-        show_stop_media(show_box(slot));
-        [show_box(slot) removeFromSuperview];
-        [g_show_boxes removeObjectForKey:@(slot)];
+        show_drop_box(slot);
+        show_watch(w);
+        g_show_was = NO;
         NSURL *u = [NSURL fileURLWithPath:p];
         NSView *inner = nil;
         if (how == 3) {
@@ -394,6 +535,7 @@ int32_t final_show_open(int32_t slot, int32_t how, const uint8_t *path, uint64_t
             v.autostarts = NO;
             v.shouldCloseWithWindow = NO;
             v.previewItem = u;
+            g_show_look = u;
             inner = v;
         } else return 0;
         NSView *box = [[NSView alloc] initWithFrame:NSZeroRect];
@@ -404,6 +546,7 @@ int32_t final_show_open(int32_t slot, int32_t how, const uint8_t *path, uint64_t
         [box addSubview:inner];
         [w.contentView addSubview:box];
         g_show_boxes[@(slot)] = box;
+        g_show_last = box.subviews.firstObject;
         g_show_escape = 0;
         return 1;
     }
@@ -412,27 +555,31 @@ int32_t final_show_open(int32_t slot, int32_t how, const uint8_t *path, uint64_t
 // A PDF's page in slot slot, after stepping step pages (0 none): its number << 16 | its pages, 0
 // for a slot with no PDF.
 int32_t final_show_page(int32_t slot, int32_t step) {
-    PDFView *v = (PDFView *)show_box(slot).subviews.firstObject;
-    if (![v isKindOfClass:PDFView.class] || !v.document) return 0;
-    if (step > 0 && v.canGoToNextPage) [v goToNextPage:nil];
-    if (step < 0 && v.canGoToPreviousPage) [v goToPreviousPage:nil];
-    NSInteger n = v.currentPage ? [v.document indexForPage:v.currentPage] + 1 : 1;
-    return (int32_t)((MIN(n, 32767) << 16) | MIN(v.document.pageCount, 65535));
+    @autoreleasepool {
+        PDFView *v = (PDFView *)show_box(slot).subviews.firstObject;
+        if (![v isKindOfClass:PDFView.class] || !v.document) return 0;
+        if (step > 0 && v.canGoToNextPage) [v goToNextPage:nil];
+        if (step < 0 && v.canGoToPreviousPage) [v goToPreviousPage:nil];
+        NSInteger n = v.currentPage ? [v.document indexForPage:v.currentPage] + 1 : 1;
+        return (int32_t)((MIN(n, 32767) << 16) | MIN(v.document.pageCount, 65535));
+    }
 }
 
 // The video in slot slot played or paused (play 1 plays, 0 pauses, -1 toggles), and how it stands
 // in out: "at\tof\tplaying\n" in seconds; 0 bytes for a slot with no video.
 int64_t final_show_play(int32_t slot, int32_t play, uint8_t *out, uint64_t cap) {
-    AVPlayerView *v = (AVPlayerView *)show_box(slot).subviews.firstObject;
-    if (![v isKindOfClass:AVPlayerView.class] || !v.player) return 0;
-    AVPlayer *pl = v.player;
-    BOOL on = pl.rate != 0;
-    if (play == 1 || (play == -1 && !on)) {
-        if (pl.currentItem && CMTimeCompare(pl.currentTime, pl.currentItem.duration) >= 0) [pl seekToTime:kCMTimeZero];
-        [pl play];
-    } else if (play == 0 || (play == -1 && on)) [pl pause];
-    double at = CMTimeGetSeconds(pl.currentTime), of = pl.currentItem ? CMTimeGetSeconds(pl.currentItem.duration) : 0;
-    return show_put([NSString stringWithFormat:@"%.3f\t%.3f\t%d\n", isfinite(at) ? at : 0, isfinite(of) ? of : 0, pl.rate != 0 ? 1 : 0], out, cap);
+    @autoreleasepool {
+        AVPlayerView *v = (AVPlayerView *)show_box(slot).subviews.firstObject;
+        if (![v isKindOfClass:AVPlayerView.class] || !v.player) return 0;
+        AVPlayer *pl = v.player;
+        BOOL on = pl.rate != 0;
+        if (play == 1 || (play == -1 && !on)) {
+            if (pl.currentItem && CMTimeCompare(pl.currentTime, pl.currentItem.duration) >= 0) [pl seekToTime:kCMTimeZero];
+            [pl play];
+        } else if (play == 0 || (play == -1 && on)) [pl pause];
+        double at = CMTimeGetSeconds(pl.currentTime), of = pl.currentItem ? CMTimeGetSeconds(pl.currentItem.duration) : 0;
+        return show_put([NSString stringWithFormat:@"%.3f\t%.3f\t%d\n", isfinite(at) ? at : 0, isfinite(of) ? of : 0, pl.rate != 0 ? 1 : 0], out, cap);
+    }
 }
 
 // ---- A formula: math.tex's layout drawn with the font's own glyphs, by their ids ----
@@ -503,32 +650,32 @@ int64_t final_show_math(const uint8_t *font, uint64_t font_len, const uint8_t *l
 }
 
 // ---- The one audio player: a file's row plays it, with no view ----
-static AVPlayer *g_audio = nil;
-static NSString *g_audio_path = nil;
-
 // The audio player: what 1 plays path (from where it was, or from its start once it ended), 2
-// pauses, 3 seeks path to at seconds, 0 stops; muted in a test window. 1 when done.
+// pauses, 3 seeks path to at seconds, 0 stops, 4 rests as its row leaves the window's sight and 5
+// goes on as it is back, if it played then; muted in a test window. 1 when done.
 int32_t final_show_audio(const uint8_t *path, uint64_t len, int32_t what, float at) {
     @autoreleasepool {
-        if (what == 0) { [g_audio pause]; g_audio = nil; g_audio_path = nil; return 1; }
+        if (what == 0) { show_audio_end(); return 1; }
+        if (what == 4 || what == 5) {
+            if (!g_show_away) show_rest_player(g_audio, what == 4, &g_audio_was);
+            g_audio_out = what == 4;
+            return 1;
+        }
         NSString *p = show_string(path, len);
         if (!p) return 0;
-        if (what == 2) { if ([p isEqualToString:g_audio_path]) [g_audio pause]; return 1; }
+        if (what == 2) { if ([p isEqualToString:g_audio_path]) { [g_audio pause]; g_audio_was = NO; } return 1; }
         if (![p isEqualToString:g_audio_path]) {
-            [g_audio pause];
+            show_audio_end();
+            show_watch(show_window());
             g_audio = [AVPlayer playerWithURL:[NSURL fileURLWithPath:p]];
             g_audio.actionAtItemEnd = AVPlayerActionAtItemEndPause;
             g_audio.muted = show_testing() ? YES : NO;
             g_audio_path = p;
-            // A sound stops with its window: nothing plays from a window no longer there.
-            static id closing = nil;
-            if (!closing) closing = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
-                if (![n.object isKindOfClass:[NSPanel class]]) { [g_audio pause]; g_audio = nil; g_audio_path = nil; }
-            }];
         }
         if (what == 3) { [g_audio seekToTime:CMTimeMakeWithSeconds(MAX(0, at), 600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero]; return 1; }
         AVPlayerItem *it = g_audio.currentItem;
         if (it && CMTIME_IS_NUMERIC(it.duration) && CMTimeCompare(g_audio.currentTime, it.duration) >= 0) [g_audio seekToTime:kCMTimeZero];
+        g_audio_out = g_audio_was = NO;
         [g_audio play];
         return 1;
     }
@@ -536,10 +683,29 @@ int32_t final_show_audio(const uint8_t *path, uint64_t len, int32_t what, float 
 
 // How the audio player stands: "path\tat\tof\tplaying\n" (seconds), "" when it holds nothing.
 int64_t final_show_audio_state(uint8_t *out, uint64_t cap) {
-    if (!g_audio || !g_audio_path) return show_put(@"", out, cap);
-    double at = CMTimeGetSeconds(g_audio.currentTime);
-    double of = g_audio.currentItem ? CMTimeGetSeconds(g_audio.currentItem.duration) : 0;
-    return show_put([NSString stringWithFormat:@"%@\t%.3f\t%.3f\t%d\n", g_audio_path, isfinite(at) ? at : 0, isfinite(of) ? of : 0, g_audio.rate != 0 ? 1 : 0], out, cap);
+    @autoreleasepool {
+        if (!g_audio || !g_audio_path) return show_put(@"", out, cap);
+        double at = CMTimeGetSeconds(g_audio.currentTime);
+        double of = g_audio.currentItem ? CMTimeGetSeconds(g_audio.currentItem.duration) : 0;
+        return show_put([NSString stringWithFormat:@"%@\t%.3f\t%.3f\t%d\n", g_audio_path, isfinite(at) ? at : 0, isfinite(of) ? of : 0, g_audio.rate != 0 ? 1 : 0], out, cap);
+    }
+}
+
+// What of the hosted views is left, for a test: how many boxes there are, and whether the last view
+// opened is still held by anything.
+int32_t final_show_left(void) {
+    @autoreleasepool { return (int32_t)(g_show_boxes.count * 2) + (g_show_last ? 1 : 0); }
+}
+
+// 1 while a hosted view, or a view in it, has the keyboard.
+int32_t final_show_has_keys(void) {
+    @autoreleasepool {
+        for (NSView *box in g_show_boxes.allValues) {
+            NSResponder *r = box.window.firstResponder;
+            if (!box.hidden && [r isKindOfClass:NSView.class] && [(NSView *)r isDescendantOf:box]) return 1;
+        }
+        return 0;
+    }
 }
 
 // 1 once after Escape was pressed in a hosted view.
@@ -553,47 +719,41 @@ int32_t final_show_escaped(void) {
 // clip it is cut to (cx cy cw ch) and its corners' radius, or hides it. One CA transaction,
 // with no animation.
 void final_show_place(int32_t slot, float x, float y, float w, float h, float cx, float cy, float cw, float ch, float radius, int32_t hidden) {
-    NSView *box = show_box(slot);
-    NSView *win = box.superview;
-    NSView *inner = box.subviews.firstObject;
-    if (!box || !win || !inner) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    NSRect clip = NSIntersectionRect(NSMakeRect(x, y, w, h), NSMakeRect(cx, cy, cw, ch));
-    if (hidden || NSIsEmptyRect(clip)) box.hidden = YES;
-    else {
-        double H = win.bounds.size.height;
-        BOOL flipped = win.isFlipped;
-        box.frame = NSMakeRect(clip.origin.x, flipped ? clip.origin.y : H - clip.origin.y - clip.size.height, clip.size.width, clip.size.height);
-        // The view keeps its whole rect inside the box, which cuts it.
-        double ix = x - clip.origin.x, iy = y - clip.origin.y;
-        inner.frame = NSMakeRect(ix, flipped ? iy : clip.size.height - iy - h, w, h);
-        box.layer.cornerRadius = radius;
-        box.hidden = NO;
+    @autoreleasepool {
+        NSView *box = show_box(slot);
+        NSView *win = box.superview;
+        NSView *inner = box.subviews.firstObject;
+        if (!box || !win || !inner) return;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        NSRect clip = NSIntersectionRect(NSMakeRect(x, y, w, h), NSMakeRect(cx, cy, cw, ch));
+        if (hidden || NSIsEmptyRect(clip)) box.hidden = YES;
+        else {
+            double H = win.bounds.size.height;
+            BOOL flipped = win.isFlipped;
+            box.frame = NSMakeRect(clip.origin.x, flipped ? clip.origin.y : H - clip.origin.y - clip.size.height, clip.size.width, clip.size.height);
+            // The view keeps its whole rect inside the box, which cuts it.
+            double ix = x - clip.origin.x, iy = y - clip.origin.y;
+            inner.frame = NSMakeRect(ix, flipped ? iy : clip.size.height - iy - h, w, h);
+            box.layer.cornerRadius = radius;
+            box.hidden = NO;
+        }
+        [CATransaction commit];
     }
-    [CATransaction commit];
 }
 
 // Lets slot slot's view go; the keys go back to the window's own view if they were in it.
 void final_show_close(int32_t slot) {
-    NSView *box = show_box(slot);
-    if (!box) return;
-    NSWindow *w = box.window;
-    NSResponder *r = w.firstResponder;
-    BOOL inside = [r isKindOfClass:NSView.class] && [(NSView *)r isDescendantOf:box];
-    WKWebView *web = [box.subviews.firstObject isKindOfClass:WKWebView.class] ? (WKWebView *)box.subviews.firstObject : nil;
-    if (web) {
-        [web stopLoading];
-        [web.configuration.userContentController removeAllScriptMessageHandlers];
-        web.navigationDelegate = nil;
-        web.UIDelegate = nil;
-    }
-    show_stop_media(box);
-    [g_show_pages removeObjectForKey:@(slot)];
-    [box removeFromSuperview];
-    [g_show_boxes removeObjectForKey:@(slot)];
-    if (inside && w) {
-        for (NSView *v in w.contentView.subviews) if (v.acceptsFirstResponder) { [w makeFirstResponder:v]; break; }
+    @autoreleasepool {
+        NSView *box = show_box(slot);
+        if (!box) return;
+        NSWindow *w = box.window;
+        NSResponder *r = w.firstResponder;
+        BOOL inside = [r isKindOfClass:NSView.class] && [(NSView *)r isDescendantOf:box];
+        show_drop_box(slot);
+        if (inside && w) {
+            for (NSView *v in w.contentView.subviews) if (v.acceptsFirstResponder) { [w makeFirstResponder:v]; break; }
+        }
     }
 }
 
@@ -768,6 +928,7 @@ int32_t final_show_web(int32_t slot, const uint8_t *file, uint64_t file_len, con
         NSWindow *w = show_window();
         if (!w) return 0;
         final_show_close(slot);
+        show_watch(w);
         FinalShowPage *p = [FinalShowPage new];
         p.blocked = [NSMutableOrderedSet orderedSet];
         p.rules = show_string(rules, rules_len);
@@ -826,6 +987,7 @@ int32_t final_show_web(int32_t slot, const uint8_t *file, uint64_t file_len, con
         if (!g_show_boxes) g_show_boxes = [NSMutableDictionary dictionary];
         if (!g_show_pages) g_show_pages = [NSMutableDictionary dictionary];
         g_show_boxes[@(slot)] = box;
+        g_show_last = box.subviews.firstObject;
         g_show_pages[@(slot)] = p;
         g_show_escape = 0;
         show_web_load(slot);
@@ -836,20 +998,24 @@ int32_t final_show_web(int32_t slot, const uint8_t *file, uint64_t file_len, con
 // The slot's page as lines: loaded 0 or 1, failed and why, the hosts its policy blocked, the
 // address it last wanted to leave for; its length (copied when it fits), 0 with no page.
 int64_t final_show_web_state(int32_t slot, uint8_t *out, uint64_t cap) {
-    FinalShowPage *p = show_page_of(slot);
-    if (!p || !show_web_of(slot)) return 0;
-    NSString *s = [NSString stringWithFormat:@"loaded\t%d\nfailed\t%@\nblocked\t%@\nwants\t%@\nnet\t%d\n", p.loaded ? 1 : 0, p.failed ?: @"", [p.blocked.array componentsJoinedByString:@","], p.wants ?: @"", p.net ? 1 : 0];
-    return show_put(s, out, cap);
+    @autoreleasepool {
+        FinalShowPage *p = show_page_of(slot);
+        if (!p || !show_web_of(slot)) return 0;
+        NSString *s = [NSString stringWithFormat:@"loaded\t%d\nfailed\t%@\nblocked\t%@\nwants\t%@\nnet\t%d\n", p.loaded ? 1 : 0, p.failed ?: @"", [p.blocked.array componentsJoinedByString:@","], p.wants ?: @"", p.net ? 1 : 0];
+        return show_put(s, out, cap);
+    }
 }
 
 // Loads the slot's page again; with net 1 the person allowed the network: without its rules and
 // its policy from then on. 1 when there was a page.
 int32_t final_show_web_reload(int32_t slot, int32_t net) {
-    FinalShowPage *p = show_page_of(slot);
-    if (!p || !show_web_of(slot)) return 0;
-    if (net == 1) p.net = YES;
-    show_web_load(slot);
-    return 1;
+    @autoreleasepool {
+        FinalShowPage *p = show_page_of(slot);
+        if (!p || !show_web_of(slot)) return 0;
+        if (net == 1) p.net = YES;
+        show_web_load(slot);
+        return 1;
+    }
 }
 
 // Writes what the slot's page shows to a PNG at path (a test's check that it draws); 1 when asked.
@@ -869,16 +1035,18 @@ int32_t final_show_web_snap(int32_t slot, const uint8_t *path, uint64_t len) {
 
 // The slot's sandbox as it is set, a fact a line, for a test to check; its length, 0 with no page.
 int64_t final_show_web_facts(int32_t slot, uint8_t *out, uint64_t cap) {
-    WKWebView *v = show_web_of(slot);
-    FinalShowPage *p = show_page_of(slot);
-    if (!v || !p) return 0;
-    WKWebViewConfiguration *c = v.configuration;
-    int inspectable = 0;
-    if (@available(macOS 13.3, *)) inspectable = v.inspectable ? 1 : 0;
-    NSString *s = [NSString stringWithFormat:@"persistent\t%d\nwindows\t%d\nmedia_user\t%d\ngestures\t%d\nlink_preview\t%d\ndrags\t%lu\ninspectable\t%d\nnavigation\t%d\nui\t%d\nscheme\t%d\nstart\t%@\nroot\t%@\nonly\t%@\n",
-        c.websiteDataStore.isPersistent ? 1 : 0, c.preferences.javaScriptCanOpenWindowsAutomatically ? 1 : 0,
-        c.mediaTypesRequiringUserActionForPlayback == WKAudiovisualMediaTypeAll ? 1 : 0, v.allowsBackForwardNavigationGestures ? 1 : 0,
-        v.allowsLinkPreview ? 1 : 0, (unsigned long)v.registeredDraggedTypes.count, inspectable, v.navigationDelegate == p ? 1 : 0, v.UIDelegate == p ? 1 : 0,
-        [c urlSchemeHandlerForURLScheme:SHOW_SCHEME] == p ? 1 : 0, p.start.absoluteString, p.root ?: @"", p.only ?: @""];
-    return show_put(s, out, cap);
+    @autoreleasepool {
+        WKWebView *v = show_web_of(slot);
+        FinalShowPage *p = show_page_of(slot);
+        if (!v || !p) return 0;
+        WKWebViewConfiguration *c = v.configuration;
+        int inspectable = 0;
+        if (@available(macOS 13.3, *)) inspectable = v.inspectable ? 1 : 0;
+        NSString *s = [NSString stringWithFormat:@"persistent\t%d\nwindows\t%d\nmedia_user\t%d\ngestures\t%d\nlink_preview\t%d\ndrags\t%lu\ninspectable\t%d\nnavigation\t%d\nui\t%d\nscheme\t%d\nstart\t%@\nroot\t%@\nonly\t%@\n",
+            c.websiteDataStore.isPersistent ? 1 : 0, c.preferences.javaScriptCanOpenWindowsAutomatically ? 1 : 0,
+            c.mediaTypesRequiringUserActionForPlayback == WKAudiovisualMediaTypeAll ? 1 : 0, v.allowsBackForwardNavigationGestures ? 1 : 0,
+            v.allowsLinkPreview ? 1 : 0, (unsigned long)v.registeredDraggedTypes.count, inspectable, v.navigationDelegate == p ? 1 : 0, v.UIDelegate == p ? 1 : 0,
+            [c urlSchemeHandlerForURLScheme:SHOW_SCHEME] == p ? 1 : 0, p.start.absoluteString, p.root ?: @"", p.only ?: @""];
+        return show_put(s, out, cap);
+    }
 }

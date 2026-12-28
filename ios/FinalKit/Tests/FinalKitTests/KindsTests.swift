@@ -15,6 +15,7 @@ import Testing
     #expect(kindByExt("bench.csv") == .table)
     #expect(kindByExt("notes.md") == .text)
     #expect(kindByExt("cube.usdz") == .model)
+    #expect(kindByExt("scene.usda") == .model)
     #expect(kindByExt("deck.pptx") == .doc)
     #expect(kindByExt("build/App.dmg") == .other)
     #expect(kindByExt("Makefile") == nil)

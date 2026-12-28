@@ -1,0 +1,568 @@
+namespace final
+
+// Copies: what this Mac keeps of the chats of every machine added (and of the window's own, when it
+// is another), so a machine that is stopped, off or out of reach still has its chats listed, read
+// and searched here. The machine's own database is the only truth: a copy is only read, never sent
+// back nor merged, and gives way to what the machine says once its link holds.
+//
+// They are the window's own files, a folder a machine under `~/.final/copies` (0700, its files
+// 0600): `rows`, one line a chat (its `list` record, how far its copy goes and a stamp of what it
+// was taken at), written whole and renamed; and a file a chat, its records as its server has them,
+// a line each, which only grows. `rows` says how many of a file's bytes count, so a file cut off in
+// the middle of a write reads as what it was before, and one that does not end as `rows` says is
+// dropped. One window at a time writes a machine's (a lock beside `rows`, which goes with its process).
+//
+// A chat is copied with the `page` line the window already reads earlier turns with, from its first
+// turn on, one piece at a time and one chat at a time, on the link the window has anyway: nothing is
+// connected, woken or opened for it. After that only what is new is asked for (`page … from`,
+// `Server.page`); a server that does not know `from` answers with whole turns, which do as well.
+
+/// The most bytes of transcripts kept, all machines together: past it the chat last active longest
+/// ago lets its transcript go (its row stays), and none older is asked for.
+pub const COPIES_KEPT: u64 = 1000000000
+/// How often a chat at work is copied again (and any chat, from a server that sends whole turns), how
+/// long a piece asked for may take, and how often the rows are written while they change (wall ns).
+pub const COPY_AGAIN: i64 = 60000000000
+pub const COPY_WAIT: i64 = 30000000000
+pub const ROWS_EVERY: i64 = 2000000000
+/// How often rows that do not change are written again, for when they were last known true.
+pub const ROWS_TRUE: i64 = 300000000000
+
+/// One chat's copy: its row and how far its file goes.
+@derive(Eq, Show)
+pub struct Copied {
+    id: str,
+    /// Its `list` record, a stamp of it and when it was last active.
+    row: str,
+    now: u64 = 0,
+    active: i64 = 0,
+    /// The stamp of the row its transcript was last taken whole at, and when; 0 for none yet.
+    key: u64 = 0,
+    at: i64 = 0,
+    /// What its file holds: the messages of the person's in it, the records since the last of them
+    /// (all of them before the first), its bytes and the stamp of its last record.
+    asks: u64 = 0,
+    recs: u64 = 0,
+    bytes: u64 = 0,
+    last: u64 = 0,
+}
+
+/// Machine `machine`'s copies.
+pub struct Copies {
+    machine: str,
+    rows: Vec<Copied> = [],
+    /// When its rows were last known true (wall ns).
+    live_at: i64 = 0,
+    /// Whether they changed since they were written, and when they were.
+    changed: bool = false,
+    saved: i64 = 0,
+    /// Whether this window holds the lock, and so writes them.
+    mine: bool = false,
+    /// Whether every row was taken in since its link last came whole.
+    taken: bool = false,
+    /// The chat a piece was asked of ("" none), when, and what came of it.
+    asking: str = "",
+    asked: i64 = 0,
+    /// The stamp its row had when its copy was begun: what the copy is of, once whole.
+    asked_key: u64 = 0,
+    coming: bool = false,
+    got: Vec<str> = [],
+    /// Its server sends whole turns only, and it did not answer at all (an older one): not asked again.
+    turns_only: bool = false,
+    mute: bool = false,
+}
+
+/// What a piece adds to a chat's file: at `at`, `text`; the chat's copy after it, and whether
+/// that is the chat's end. `broken` when what came does not go on from the copy, which starts over.
+@derive(Eq, Show)
+pub struct CopyPiece { at: u64 = 0, text: str = "", after: Copied, end: bool = false, broken: bool = false }
+
+/// Whether the copy has a whole transcript, as of `at`.
+pub fn Copied.full(c: Copied) -> bool { c.at > 0 && c.bytes > 0 }
+
+/// The copy without its transcript.
+pub fn Copied.emptied(c: Copied) -> Copied { Copied { id: c.id.clone(), row: c.row.clone(), now: c.now, active: c.active } }
+
+priv fn stamp_of(text: str) -> u64 { std.hash.xxh64(std.bytes.of_str(text), 0) }
+
+/// The turn the copy ends in, as `page` counts them.
+priv fn Copied.turn(c: Copied) -> u64 { if c.asks > 0 { c.asks - 1 } else { 0 } }
+
+/// The line that asks for the piece after what `c` holds, its last record again first, so that
+/// the two are known to be one log.
+pub fn copy_ask(c: Copied) -> str {
+    let k = if c.recs > 0 { c.recs - 1 } else { 0 }
+    "${records("page", [c.id.clone(), "${c.turn() + PAGE_TURNS}", "from", "${c.turn()}", "$k"])}\n"
+}
+
+/// What the records `recs` a `page` brought add to `c`: `said` is its `paged` record's parts, the
+/// turn it starts in and, from a server that knows `from`, the record of it and whether more follow.
+pub fn piece_of(c: Copied, said: Vec<str>, recs: Vec<str>) -> CopyPiece {
+    let first = if said.is_empty() { 0 } else { said[0].parse_u64() ?? 0 }
+    let exact = said.len() >= 3
+    let after = c.clone()
+    let text = ""
+    // Where each record stands: how many messages up to it, and which record of the turn it is.
+    let (a, k) = (first, 0u64)
+    let held = c.bytes > 0
+    let met = !held
+    if exact && held { met = !recs.is_empty() && stamp_of(recs[0]) == c.last }
+    let from: u64 = if exact && held { 1 } else { 0 }
+    for i in from..recs.len() {
+        // One that does not read as a record is a log cut or garbled on the way.
+        if !recs[i].contains("\t") { return CopyPiece { after: c.emptied(), broken: true } }
+        let user = recs[i].starts_with("user\t")
+        if !exact && held {
+            if user && a > 0 { a += 1; k = 1 } else { if user { a = 1 }; k += 1 }
+            if !met && a == c.asks && k == c.recs { met = stamp_of(recs[i]) == c.last; if !met { break } else { continue } }
+            if !met { continue }
+        }
+        if user && after.asks > 0 { after.asks += 1; after.recs = 1 } else { if user { after.asks = 1 }; after.recs += 1 }
+        text.push(recs[i])
+        text.push("\n")
+        after.last = stamp_of(recs[i])
+    }
+    if !met { return CopyPiece { after: c.emptied(), broken: true } }
+    after.bytes = c.bytes + text.len()
+    // Whole turns fall short of what was asked for only at the end.
+    let end = if exact { said[2] != "more" } else { after.asks < c.turn() + PAGE_TURNS || text.is_empty() }
+    CopyPiece { at: c.bytes, text, after, end }
+}
+
+/// The `rows` file.
+pub fn copies_text(c: Copies) -> str {
+    let out = "${records("copies", ["1", c.machine.clone(), "${c.live_at}"])}\n"
+    for r in c.rows { out.push("${r.id}\t${r.active}\t${r.key}\t${r.at}\t${r.asks}\t${r.recs}\t${r.bytes}\t${r.last}\t${r.row}\n") }
+    out.push("end\t${c.rows.len()}\n")
+    out
+}
+
+/// Machine `m`'s copies ("" whichever's they are) as `text`, its `rows` file, has them: none when it is
+/// cut off, broken or another machine's.
+pub fn read_copies(text: str, m: str) -> Copies {
+    let out = Copies { machine: m.clone() }
+    let lines = text.lines()
+    if lines.len() < 2 { return out }
+    let head = fields(lines[0], 2)
+    let parts = if head.len() == 2 && head[0] == "copies" { decode_all(head[1]) } else { [] }
+    if parts.len() < 3 || parts[0] != "1" || (!m.is_empty() && parts[1] != m) || lines[lines.len() - 1] != "end\t${lines.len() - 2}" { return out }
+    for i in 1..lines.len() - 1 {
+        let f = fields(lines[i], 9)
+        if f.len() < 9 || !plain_id(f[0]) || !f[8].starts_with("list\t") { continue }
+        out.rows.push(Copied { id: f[0].clone(), row: f[8].clone(), now: stamp_of(f[8]), active: f[1].parse_i64() ?? 0, key: f[2].parse_u64() ?? 0, at: f[3].parse_i64() ?? 0, asks: f[4].parse_u64() ?? 0, recs: f[5].parse_u64() ?? 0, bytes: f[6].parse_u64() ?? 0, last: f[7].parse_u64() ?? 0 })
+    }
+    out.machine = parts[1].clone()
+    out.live_at = parts[2].parse_i64() ?? 0
+    out
+}
+
+/// Whether `text`, what a chat's file holds of the bytes that count, is what `c` says it is.
+pub fn Copied.sound(c: Copied, text: str) -> bool {
+    if text.is_empty() || text.len() != c.bytes || !text.ends_with("\n") { return false }
+    let body = text[0..text.len() - 1]
+    let from = try { body.rfind("\n")? + 1 } catch { std.NotFound { .. } => 0 }
+    stamp_of(body[from..body.len()]) == c.last
+}
+
+/// Where turn `n` starts in `text`, a transcript of `asks` turns: read from its end, where the
+/// turns shown first are. Turn 0 takes whatever came before the first message too.
+pub fn turn_begin(text: str, asks: u64, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    if n >= asks { return text.len() }
+    let end = text.len()
+    for _ in 0..asks - n {
+        end = text[0..end].rfind("\nuser\t") ?? return 0
+    }
+    end + 1
+}
+
+// ---- The window's state
+
+/// Where machine `m`'s copies are among `copies`.
+pub fn App.copies_at(s: App, m: str) -> Option<u64> { s.copies.find_index(|c| c.machine == m) }
+
+/// The machines whose chats are kept here: those added, and the window's own when it is another.
+pub fn App.copied_machines(s: App) -> Vec<str> {
+    let out = s.hosts.clone()
+    let here = machine_of(s.cwd)
+    if !here.is_empty() && !out.contains(here) { out.push(here) }
+    out
+}
+
+/// Whether chat `i` is on another machine whose link does not hold: what is known of it is what
+/// this window had or this Mac's copy has, and nothing can be done to it but reading.
+pub fn App.away(s: App, i: u64) -> bool {
+    let m = machine_of(s.chats[i].cwd)
+    !m.is_empty() && !s.linked_to(m)
+}
+
+/// Whether chat `c` can be forked now: its server makes the copy, from the log the window shows.
+pub fn App.can_fork(s: App, c: Chat) -> bool {
+    let m = machine_of(c.cwd)
+    c.copied == 0 && (m.is_empty() || s.linked_to(m))
+}
+pub fn App.forks_now(s: App, i: u64) -> bool { s.can_fork(s.chats[i]) }
+
+/// Machine `m`'s rows came whole: it is met, and those of `ids` it has none of, kept for a message on
+/// its way, are the window's own again, so that message goes and makes them there.
+pub fn App.stays_new(mut s: App, m: str, ids: Vec<str>) {
+    if !m.is_empty() && !s.met.contains(m) { s.met.push(m.clone()) }
+    for c in mut s.chats { if c.copied > 0 && ids.contains(c.id) { c.copied = 0; c.whole = true } }
+}
+
+/// Whether what the window holds of the chat is its server's own log, not a copy: only that says
+/// where a message stands.
+pub fn Chat.known(c: Chat) -> bool { c.whole && c.copied == 0 }
+
+/// The chats of machine `c.machine` as its copies have them, each a row as last seen, where the
+/// window has none of that id yet. None works: that is not known.
+pub fn App.take_copies(mut s: App, move c: Copies) {
+    let kept: Vec<Chat> = []
+    for r in c.rows {
+        if s.chats.any(|x| x.id == r.id) { continue }
+        let ch = Chat.new(r.id, "")
+        ch.apply_record(r.row)
+        if machine_of(ch.cwd) != c.machine { continue }
+        ch.busy = false
+        ch.copied = std.num.max(c.live_at, 1)
+        kept.push(move ch)
+    }
+    s.copies.retain(|x| x.machine != c.machine)
+    s.copies.push(move c)
+    if kept.is_empty() { return }
+    let n = kept.len()
+    let last = s.chats.len()
+    let at = if last > 0 && s.chats[last - 1].blank() { last - 1 } else { last }
+    let tail: Vec<Chat> = []
+    while s.chats.len() > at { tail.push(s.chats.pop() ?? break) }
+    s.chats.append_move(move kept)
+    while !tail.is_empty() { s.chats.push(tail.pop() ?? break) }
+    if s.current >= at { s.current += n }
+    for i in at..at + n { s.restore_as(i, s.chats[i].id.clone()) }
+}
+
+/// The link to machine `m` is lost, or not wanted: the transcripts the window holds of its chats are as last seen.
+pub fn App.as_last_seen(mut s: App, m: str) {
+    if m.is_empty() { return }
+    s.anew.retain(|c| machine_of(c.cwd) != m)
+    for c in mut s.chats { if machine_of(c.cwd) == m && c.whole && c.copied == 0 && !c.unstarted() { c.copied = std.num.max(s.now, 1) } }
+    if s.copies_at(m) is .Some(k) {
+        s.copies[k].taken = false
+        s.copies[k].asking = ""
+        s.copies[k].coming = false
+        s.copies[k].got = []
+        s.copies[k].mute = false
+        s.copies[k].turns_only = false
+    }
+    s.page_asks.retain(|p| p.0 != m)
+    if s.machine_of_chat(s.paging) == m { s.paging = "" }
+    let theirs = [c.id.clone() for c in s.chats if machine_of(c.cwd) == m]
+    s.outbox.retain(|l| !(l.starts_with("page\t") && theirs.contains(line_chat(l))))
+    let none = [id.clone() for id in s.copy_none if s.machine_of_chat(id) != m]
+    s.copy_none = none
+}
+
+/// A new link to machine `m`: the logs of the chats of it the window holds are asked for again,
+/// since its server sends what a chat records only to a link that opened it.
+pub fn App.open_held(mut s: App, m: str) {
+    let theirs = [c.id.clone() for c in s.chats if machine_of(c.cwd) == m]
+    s.outbox.retain(|l| !(l.starts_with("open\t") && theirs.contains(line_chat(l))))
+    for c in s.chats {
+        if machine_of(c.cwd) != m || !c.whole || !c.items.any(|it| !it.unsent) { continue }
+        s.outbox.push("open\t${c.id}\n")
+        s.asked_also.push(c.id.clone())
+    }
+}
+
+/// Shows chat `i` from its copy `text`, its last turns, as of `at`: the same records its server
+/// would send, then its row. Its log is still asked for, and takes the copy's place as it comes.
+pub fn App.show_copy(mut s: App, i: u64, c: Copied, text: str, at: i64) {
+    let id = s.chats[i].id.clone()
+    let unsent = !s.chats[i].take_unsent().is_empty()
+    let was = s.chats[i].clone()
+    let first = if c.asks > TAIL_TURNS { c.asks - TAIL_TURNS } else { 0 }
+    let ch = was.restart()
+    // What a bot keeps whole, wherever in its log it last said it.
+    if first > 0 && !was.bot.is_empty() {
+        for kind in ["schedules", "folders", "kept"] {
+            let from = text.rfind("\n$kind\t") ?? continue
+            let rest = text[from + 1..text.len()]
+            ch.apply_record(rest[0..(rest.find("\n") ?? rest.len())])
+        }
+    }
+    let start = turn_begin(text, c.asks, first)
+    for l in text[start..text.len()].lines() { ch.apply_record(l) }
+    ch.earlier = first
+    // Its states and its meter are its row's, which is as new or newer.
+    ch.take_row(list_record(was))
+    ch.cwd = was.cwd.clone()
+    if s.away(i) { ch.busy = false; ch.waiting = false }
+    ch.stopping = false
+    ch.whole = true
+    ch.copied = std.num.max(at, 1)
+    s.chats[i] = ch
+    if s.log_for == id { s.log_wait.got(move s.chats[i].items.len(), s.now) }
+    if s.asked_open != id && !s.asked_also.contains(id) && !s.opening.contains(id) {
+        s.asked_also.push(id.clone())
+        s.outbox.push("open\t$id\n")
+    }
+    if i == s.current {
+        s.landing = LANDING
+        s.land_end = s.transcript.follow
+    } else { s.landed_parked(i, true) }
+    s.hold(id)
+    if unsent { s.show_unsent(id) }
+}
+
+/// Turns of a transcript shown from its copy asked for as it scrolls up (`App.ask`): the page of
+/// chat `i` before turn `held` (`all`: every one before it), from its copy `text`.
+pub fn App.page_copy(mut s: App, i: u64, c: Copied, text: str, held: u64, all: bool) {
+    let first = if all || held <= PAGE_TURNS { 0 } else { held - PAGE_TURNS }
+    s.page_in = Chat.new(s.chats[i].id, s.chats[i].cwd)
+    for l in text[turn_begin(text, c.asks, first)..turn_begin(text, c.asks, held)].lines() { s.page_in.apply_record(l) }
+    s.prepend(i, first)
+}
+
+/// A line of the log of a chat shown from what the window had (`Chat.copied`): the log is gathered
+/// apart from its `open` on, and takes the chat's place whole at `shown`, so what is on screen never
+/// goes and comes again. False for a line that is none of this.
+pub fn App.take_anew(mut s: App, base: str, i: u64, rec: str) -> bool {
+    let id = s.chats[i].id.clone()
+    if rec.starts_with("open\t") {
+        if !s.chats[i].whole || s.chats[i].copied == 0 { return false }
+        let c = s.chats[i].restart()
+        c.schedules = s.chats[i].schedules.clone()
+        c.folders = s.chats[i].folders.clone()
+        c.kept_files = s.chats[i].kept_files
+        c.kept_bytes = s.chats[i].kept_bytes
+        s.anew.retain(|x| x.id != id)
+        s.anew.push(move c)
+        if !s.opening.contains(id) { s.opening.push(id) }
+        return true
+    }
+    let k = s.anew.find_index(|x| x.id == id) ?? {
+        // Its row on a new link: the transcript stays, as last seen, till its log is in.
+        if rec.starts_with("list\t") && s.chats[i].whole && s.chats[i].copied > 0 {
+            s.chats[i].take_row(rec)
+            s.chats[i].cwd = address(base, s.chats[i].cwd)
+            return true
+        }
+        return false
+    }
+    if rec.starts_with("earlier\t") { s.anew[k].earlier = first_number(rec[8..rec.len()]) }
+    else if rec.starts_with("list\t") { s.anew[k].take_row(rec) }
+    else if rec.starts_with("page\t") || rec.starts_with("before\t") || rec.starts_with("paged\t") { return false }
+    else if !rec.starts_with("shown\t") { s.anew[k].apply_record(rec) }
+    s.anew[k].cwd = address(base, s.anew[k].cwd)
+    if !rec.starts_with("shown\t") { return true }
+    let ch = s.anew.remove(k) ?? return true
+    // What only the window holds is as it is now, not as the log began to come.
+    let mine = s.chats[i].restart()
+    ch.draft = mine.draft
+    ch.images = mine.images
+    ch.pastes = mine.pastes
+    ch.jobs = mine.jobs
+    ch.groups = mine.groups
+    ch.since = mine.since
+    s.opening.retain(|x| x != id)
+    let same = s.chats[i].give_way(move ch)
+    s.chats[i].stamp(s.now)
+    if s.unsure.any(|u| u.doubt && u.chat == id) { s.send_again(id, true) }
+    if s.log_for == id { s.log_wait.got(move s.chats[i].items.len(), s.now) }
+    // What it brings was there already: nothing of it plays as news, and what is read stays put.
+    if i == s.current {
+        s.noticed.chat = ""
+        if s.transcript.follow { s.land_end = true } else if !same { s.landing = LANDING }
+    } else { s.landed_parked(i, !same) }
+    s.came_in(i)
+    true
+}
+
+/// Takes the `list` record `rec` as the chat's row, its transcript staying.
+pub fn Chat.take_row(mut c: Chat, rec: str) {
+    let items = std.mem.take(mut c.items)
+    let queue = std.mem.take(mut c.queue)
+    let whole = c.whole
+    // The record says whether its turn ended unseen, not the change to it.
+    c.busy = false
+    c.apply_record(rec)
+    c.items = items
+    c.queue = queue
+    c.whole = whole
+}
+
+/// The chat's own log `now` takes the place of what `c` showed: the turns `c` holds from before
+/// it stay above it, so nothing on screen moves, and what was opened stays open. False when the two
+/// do not go on from one another, and only the log shows.
+pub fn Chat.give_way(mut c: Chat, move now: Chat) -> bool {
+    let old = std.mem.replace(mut c, now)
+    c.whole = true
+    c.copied = 0
+    // Where the turn both hold first starts in each.
+    let from = std.num.max(old.earlier, c.earlier)
+    let (a, b) = (old.turn_ix(from), c.turn_ix(from))
+    if a is .None || b is .None { return false }
+    let (a, b) = (a ?? 0, b ?? 0)
+    if a < old.items.len() && b < c.items.len() && (old.items[a].kind != c.items[b].kind || old.items[a].text != c.items[b].text) { return false }
+    let same = std.num.min(old.items.len() - a, c.items.len() - b)
+    for k in 0..same { if c.items[b + k].kind == old.items[a + k].kind { c.items[b + k].open = old.items[a + k].open } }
+    let above: Vec<Item> = [it.clone() for it in old.items.slice(0, a)]
+    let rest = c.items.slice(b, c.items.len())
+    above.append_move(move rest)
+    c.items = above
+    c.earlier = old.earlier
+    true
+}
+
+/// Where turn `n` of the chat's log starts among the items it holds, none when it does not hold it.
+priv fn Chat.turn_ix(c: Chat, n: u64) -> Option<u64> {
+    if n < c.earlier { return .None }
+    // The first turn takes what comes before its message.
+    if n == c.earlier { return .Some(0) }
+    let at = c.earlier
+    let met = false
+    for i in 0..c.items.len() {
+        if c.items[i].kind != Kind.User || c.items[i].mid { continue }
+        if met { at += 1 }
+        met = true
+        // Where an agent session began stands before the message it began with.
+        if at == n { return .Some(if i > 0 && c.items[i - 1].kind == Kind.Start { i - 1 } else { i }) }
+    }
+    .None
+}
+
+/// A line of a `page` machine `base`'s server answers, when it was asked for a copy: taken here, never shown.
+pub fn App.copy_line(mut s: App, base: str, id: str, rec: str) -> bool {
+    if !rec.starts_with("page\t") && !rec.starts_with("before\t") && !rec.starts_with("paged\t") { return false }
+    let m = machine_of(base)
+    // Pages come in the order they were asked; one never answered (its chat gone) is passed over.
+    let k = s.page_asks.find_index(|p| p.0 == m && p.1 == id) ?? return false
+    let copy = s.page_asks[k].2
+    if rec.starts_with("paged\t") { let _ = s.page_asks.try_remove(k) }
+    if !copy { return false }
+    s.copied_lines += 1
+    let c = s.copies_at(m) ?? return true
+    if s.copies[c].asking != id { return true }
+    if rec.starts_with("page\t") {
+        s.copies[c].coming = true
+        s.copies[c].got = []
+    } else if rec.starts_with("before\t") { s.copies[c].got.push(rec[7..rec.len()].clone()) } else { s.pieces.push((m, id.clone(), decode_all(rec[6..rec.len()]))) }
+    s.copies[c].asked = s.now
+    true
+}
+
+/// Notes the `page` lines among `lines`, handed to machine `m`'s link now, and whose each is.
+pub fn App.note_pages(mut s: App, m: str, lines: Vec<str>) {
+    if m.is_empty() { return }
+    for l in lines {
+        if !l.starts_with("page\t") { continue }
+        let p = decode_all(fields(l.trim_end(), 2)[1])
+        if !p.is_empty() { s.page_asks.push((m.clone(), p[0].clone(), p.len() > 2 && p[2] == "from")) }
+    }
+}
+
+/// Takes machine `copies[k]`'s rows as its server has them now: every one once its link came whole
+/// (the chats it has no more go, and their ids are given back for their files), then those heard of since.
+pub fn App.take_rows(mut s: App, k: u64) -> Vec<str> {
+    let m = s.copies[k].machine.clone()
+    let heard = std.mem.take(mut s.copy_heard)
+    s.copy_heard = heard.filter(|h| h.0 != m)
+    let gone: Vec<str> = []
+    let all = !s.copies[k].taken
+    let ids: Vec<str> = []
+    if all {
+        s.copies[k].taken = true
+        for c in s.chats { if machine_of(c.cwd) == m && !c.unstarted() && !c.sending() { ids.push(c.id.clone()) } }
+        for r in s.copies[k].rows { if !ids.contains(r.id) && !s.chats.any(|c| c.id == r.id) { gone.push(r.id.clone()) } }
+        if !gone.is_empty() { s.copies[k].rows.retain(|r| !gone.contains(r.id)); s.copies[k].changed = true }
+    } else { for h in heard { if h.0 == m && !ids.contains(h.1) { ids.push(h.1.clone()) } } }
+    for id in ids {
+        let i = s.chat_ix(id) ?? continue
+        if s.chats[i].unstarted() || machine_of(s.chats[i].cwd) != m { continue }
+        let row = list_record(s.chats[i])
+        let now = stamp_of(row)
+        let r = s.copies[k].rows.find_index(|r| r.id == id) ?? {
+            s.copies[k].rows.push(Copied { id: id.clone(), row: "" })
+            s.copies[k].rows.len() - 1
+        }
+        if s.copies[k].rows[r].now == now && !s.copies[k].rows[r].row.is_empty() { continue }
+        s.copies[k].rows[r].row = row
+        s.copies[k].rows[r].now = now
+        s.copies[k].rows[r].active = s.chats[i].active
+        s.copies[k].changed = true
+    }
+    gone
+}
+
+/// The bytes of transcripts kept, all machines together.
+pub fn App.copied_bytes(s: App) -> u64 {
+    let n: u64 = 0
+    for c in s.copies { for r in c.rows { n += r.bytes } }
+    n
+}
+
+/// The chat of `copies[k]` to ask a piece of next: the one last active of those whose copy is not as
+/// its row is. One at work waits `COPY_AGAIN` between two, and one older than every transcript kept
+/// is left once there is no room (`COPIES_KEPT`).
+pub fn App.copy_next(s: App, k: u64, most: u64) -> Option<u64> {
+    let c = s.copies[k]
+    let oldest: i64 = std.i64.MAX
+    for o in s.copies { for r in o.rows { if r.bytes > 0 && r.active < oldest { oldest = r.active } } }
+    let full = s.copied_bytes() >= most / 10 * 9
+    let best: Option<u64> = .None
+    for i in 0..c.rows.len() {
+        let r = c.rows[i]
+        if r.at > 0 && r.key == r.now { continue }
+        if best is .Some(b) && c.rows[b].active >= r.active { continue }
+        if full && r.bytes == 0 && r.active < oldest { continue }
+        if r.at > 0 && s.now - r.at < COPY_AGAIN {
+            let busy = if s.chat_ix(r.id) is .Some(x) { s.chats[x].busy } else { false }
+            if c.turns_only || busy { continue }
+        }
+        best = .Some(i)
+    }
+    best
+}
+
+/// The transcripts to let go so that those kept are under `most`: the chats last active longest ago, never `but`.
+pub fn App.copies_over(s: App, most: u64, but: str) -> Vec<(u64, u64)> {
+    let total = s.copied_bytes()
+    let out: Vec<(u64, u64)> = []
+    while total > most {
+        let least: Option<(u64, u64)> = .None
+        for k in 0..s.copies.len() {
+            if !s.copies[k].mine { continue }
+            for i in 0..s.copies[k].rows.len() {
+                let r = s.copies[k].rows[i]
+                if r.bytes == 0 || r.id == but || out.contains((k, i)) { continue }
+                if least is .Some((a, b)) && s.copies[a].rows[b].active <= r.active { continue }
+                least = .Some((k, i))
+            }
+        }
+        let (k, i) = least ?? return out
+        total -= s.copies[k].rows[i].bytes
+        out.push((k, i))
+    }
+    out
+}
+
+// ---- What is said of it
+
+/// Why chat `s` shows no transcript: this Mac has no copy of it and its machine cannot be asked,
+/// with what brings it. "" while it may still come by itself.
+pub fn App.no_copy(a: App, s: Chat) -> str {
+    let m = machine_of(s.cwd)
+    if s.whole || s.unstarted() || m.is_empty() || a.linked_to(m) || !a.copy_none.contains(s.id) { return "" }
+    let l = a.link_to(s.cwd)
+    if !l.failed { return "" }
+    let name = machine_name(s.cwd)
+    "This Mac has no copy of this chat yet. It shows once $name ${if l.off { "is connected" } else if l.stopped { "is started" } else { "answers" }}."
+}
+
+/// How old what chat `s` shows is, for the card that says its machine cannot be reached: "" when
+/// it is the chat's own log.
+pub fn App.copy_age(a: App, s: Chat) -> str {
+    if !s.whole || s.copied == 0 || s.unstarted() { return "" }
+    let when = a.at_past(s.copied)
+    "This chat is as it was ${if when.contains(" at ") { when } else { "at $when" }}."
+}

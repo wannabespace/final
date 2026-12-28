@@ -67,7 +67,7 @@ Final is written in [Blood](https://github.com/anomalyco/blood). Install the too
 ```sh
 blood test && blood check && blood lint && blood build   # makes ./final
 blood run -- ~/some/project                              # runs it on a folder
-release/build.sh                                         # Final.app, its zip and DMG in dist/
+./marrow release                                         # Final.app, its zip and DMG in dist/
 ```
 
 `release/RELEASE.md` is the release checklist; `AGENTS.md` is how the project is built and why.

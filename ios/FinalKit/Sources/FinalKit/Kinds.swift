@@ -25,7 +25,7 @@ public func kindByExt(_ name: String) -> ShownKind? {
         (.web, ["html", "htm", "xhtml"]),
         (.table, ["csv", "tsv"]),
         (.text, ["md", "markdown", "txt", "log", "json", "jsonl", "yaml", "yml", "toml", "xml", "ini", "conf", "py", "js", "ts", "tsx", "jsx", "rs", "go", "c", "h", "m", "swift", "rb", "sh", "css", "sql", "blood", "java", "kt"]),
-        (.model, ["usdz", "obj", "stl", "dae", "ply"]),
+        (.model, ["usdz", "usd", "usda", "usdc", "reality", "obj", "stl", "dae", "ply"]),
         (.doc, ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "rtf", "rtfd", "odt", "ods", "odp", "epub", "ttf", "otf", "ttc", "sketch"]),
         (.other, ["zip", "gz", "tgz", "bz2", "xz", "tar", "7z", "rar", "dmg", "pkg", "iso", "app", "exe", "bin", "dylib", "so", "o", "a", "class", "jar", "wasm", "sqlite", "db", "webloc", "inetloc", "webarchive"]),
     ]

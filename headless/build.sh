@@ -2,34 +2,66 @@
 # Builds Final's server for Linux into servers/, where the app finds it to put on another machine
 # (server/remote.blood). It holds the server's files alone: ui's own C needs a Linux desktop to build.
 #
-#   headless/build.sh [arm64|x86_64]…      both without arguments
+#   headless/build.sh [--stale] [arm64|x86_64]…      both without arguments; --stale: only one that is
+#                                                    missing or older than a source of it
 #
 # Each is linked static against musl, so it runs on any Linux of that architecture (an old
-# glibc, Alpine). It needs ld.lld (brew install lld, or Rust's own) and a Linux tree of that
-# architecture holding musl's and gcc's files: by default the OrbStack machine
-# final-build-<arch>, whose files OrbStack shows at ~/OrbStack/<machine>. Once:
-#
-#   orb create --arch arm64 ubuntu:noble final-build-arm64
-#   orb create --arch amd64 ubuntu:noble final-build-amd64
-#   for a in arm64 amd64; do orb -m final-build-$a -u root sh -c 'apt-get update && apt-get install -y musl-dev libgcc-13-dev'; done
-#
-# MUSL_ROOT_<arch> names another such tree (any Linux of that architecture with musl's and gcc's
-# development files).
+# glibc, Alpine). It needs ld.lld (Rust's own, or brew install lld), zstd, and musl's and gcc's files
+# for that architecture: Ubuntu's own packages, fetched once into servers/.musl from Launchpad, which
+# keeps every version, and taken only with the SHA-256 written here. MUSL_ROOT_<arch> names a tree to
+# use in their place (any Linux of that architecture with musl's and gcc's development files).
 set -eu
+unset BLOOD_TOOLCHAIN_ACTIVE # started by ./marrow, blood would not switch to the pinned compiler
 root=$(cd "$(dirname "$0")/.." && pwd)
+stale=
+if [ "${1:-}" = --stale ]; then stale=1; shift; fi
 tree=$(mktemp -d)
 trap 'rm -rf "$tree"' EXIT
 mkdir -p "$tree/lib" "$root/servers"
-cp "$root"/headless/*.blood "$root"/headless/vision.c "$root"/server/secret.c "$tree"
+cp -p "$root"/headless/*.blood "$root"/headless/vision.c "$root"/server/secret.c "$tree"
 for f in "$root"/server/*.blood; do
-    case $f in *_tests.blood) ;; *) cp "$f" "$tree" ;; esac
+    case $f in *_tests.blood) ;; *) cp -p "$f" "$tree" ;; esac
 done
 for f in "$root"/term/*.blood; do
-    case $f in *_tests.blood) ;; *) cp "$f" "$tree" ;; esac
+    case $f in *_tests.blood) ;; *) cp -p "$f" "$tree" ;; esac
 done
 toolchain=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$root/workspace.blood")
 printf 'Workspace { members: ["."], toolchain: "%s" }\n' "$toolchain" > "$tree/workspace.blood"
-cp "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$root/lib/diff.blood" "$root/lib/commits.blood" "$root/lib/kinds.blood" "$root/lib/local_url.blood" "$tree/lib"
+cp -p "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$root/lib/diff.blood" "$root/lib/commits.blood" "$root/lib/kinds.blood" "$root/lib/local_url.blood" "$tree/lib"
+[ $# -gt 0 ] || set -- arm64 x86_64
+if [ -n "$stale" ]; then
+    for arch; do
+        shift
+        out=$root/servers/final-linux-$arch
+        [ -f "$out" ] && [ -z "$(find "$tree" "$root/headless/build.sh" "$root/workspace.blood" -type f ! -path "$tree/workspace.blood" -newer "$out")" ] || set -- "$@" "$arch"
+    done
+    [ $# -gt 0 ] || exit 0
+fi
+
+# deb FILE SHA256 FOLDER: Ubuntu's package FILE unpacked into FOLDER, refused unless it is that one.
+deb() {
+    curl -fsSL --proto =https --proto-redir =https --retry 3 -o "$tree/$1" "https://launchpad.net/ubuntu/+archive/primary/+files/$1"
+    echo "$2  $tree/$1" | shasum -a 256 -c - >/dev/null || { echo "headless/build.sh: $1 is not the file expected" >&2; exit 1; }
+    # No shared library, nor its papers: a static link takes none, and some are links to files of other packages.
+    tar -xOf "$tree/$1" data.tar.zst | zstd -dc | tar -xf - -C "$3" --exclude '*.so' --exclude ./usr/share
+}
+# musl ARCH: the folder with that architecture's files, fetched when it is not there.
+musl() {
+    [ ! -d "$root/servers/.musl/$1" ] || return 0
+    command -v zstd >/dev/null || { echo "headless/build.sh: no zstd (brew install zstd)" >&2; exit 1; }
+    mkdir -p "$tree/$1" "$root/servers/.musl"
+    case $1 in
+        arm64)
+            deb musl-dev_1.2.4-2_arm64.deb 56e4fa8e6fcd2825ca9e262e8807d2038d4a0e91274bd51fce1653b219f5ae92 "$tree/$1"
+            deb libgcc-13-dev_13.3.0-6ubuntu2~24.04.2_arm64.deb adca1bc1b7e050e438768a0d5c3c1ceee1823ae7d9ee2e1ec1ae98255a943eeb "$tree/$1" ;;
+        x86_64)
+            deb musl-dev_1.2.4-2_amd64.deb 4b451ecb6a0f8469883058cf22a807f3bd9cc16d115cc08b7efc35fe8eb44db2 "$tree/$1"
+            deb libgcc-13-dev_13.3.0-6ubuntu2~24.04.2_amd64.deb 577669ab6c521d0b874575d0a680b716cbc8bbdcd03840551c61fe249a4b7b4c "$tree/$1" ;;
+        *) echo "headless/build.sh: no $1 (arm64 or x86_64)" >&2; exit 1 ;;
+    esac
+    mv "$tree/$1" "$root/servers/.musl/$1"
+}
+
 if ! command -v ld.lld >/dev/null; then
     lld=$(find "$HOME/.rustup/toolchains" -path '*gcc-ld/ld.lld' 2>/dev/null | head -1)
     [ -n "$lld" ] || { echo "headless/build.sh: no ld.lld (brew install lld)" >&2; exit 1; }
@@ -37,17 +69,15 @@ if ! command -v ld.lld >/dev/null; then
 fi
 cd "$tree"
 blood pkg lock >/dev/null
-[ $# -gt 0 ] || set -- arm64 x86_64
 real=$(command -v ld.lld)
 for arch; do
     cpu=$arch
     [ "$arch" = arm64 ] && cpu=aarch64
-    orb=$arch
-    [ "$arch" = x86_64 ] && orb=amd64
-    sys=$(eval echo "\${MUSL_ROOT_$arch:-$HOME/OrbStack/final-build-$orb}")
+    sys=$(eval echo "\${MUSL_ROOT_$arch:-}")
+    [ -n "$sys" ] || { musl "$arch"; sys=$root/servers/.musl/$arch; }
     lib=$sys/usr/lib/$cpu-linux-musl
     gcc=$(ls -d "$sys/usr/lib/gcc/$cpu-linux-gnu/"* 2>/dev/null | tail -1)
-    [ -f "$lib/crt1.o" ] && [ -n "$gcc" ] || { echo "headless/build.sh: no musl tree for $arch at '$sys' (see the setup above)" >&2; exit 1; }
+    [ -f "$lib/crt1.o" ] && [ -n "$gcc" ] || { echo "headless/build.sh: no musl's and gcc's files for $arch in '$sys'" >&2; exit 1; }
     # ld.lld given the tree: its start files by path, its libraries on the search path.
     mkdir -p "$tree/ld-$arch"
     cat > "$tree/ld-$arch/ld.lld" <<EOF
