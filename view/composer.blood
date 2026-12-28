@@ -112,8 +112,8 @@ priv fn composer(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, l: prim.EditLayo
                 // with one fact, always in this order.
                 where_chip(mut v, a, p, s, bar.place, t)
                 if bar.lined { line_chip(mut v, a, p, s, bar.line, t) }
-                // A change mid-chat applies from the next message on.
-                chip_named(mut v, "model", agent_symbol(agent), bar.model, .Some(a.picking() && p.focused), "Model: ${a.model_name(p.ix)}", .Some(Msg.ToggleModels), if bar.model.is_empty() { .None } else { a.beat("model").map({ move b => b.0 }) }, t)
+                // A change mid-chat applies from the next message on. The CLIs' panel stands at it too.
+                chip_named(mut v, "model", agent_symbol(agent), bar.model, .Some((a.picking() || (a.agents_open() && !a.at_gear)) && p.focused), "Model: ${a.model_name(p.ix)}", .Some(Msg.ToggleModels), if bar.model.is_empty() { .None } else { a.beat("model").map({ move b => b.0 }) }, t)
                 v.row("gap", ui.Box { w: .Fill }) { mut _v => }
                 meter(mut v, a, s, bar, t)
                 // It turns into what it does next: Send into Stop as a message goes, and back.
@@ -282,7 +282,7 @@ priv fn meter(mut v: ui.View<Msg>, a: App, s: Chat, b: Bar, t: Theme) {
         notch_marks(mut v, t.input, ui.Color.clear())
         if live {
             v.on_click(Msg.ToggleContext)
-            v.describe(0u8, meter_said(s))
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, meter_said(s))
         }
         // A turn's totals rise into place as it ends, as an odometer's wheels turn.
         let rolling = a.beat("meter")
@@ -743,28 +743,7 @@ priv fn context_panel(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
             // What is left of its limits, under what fills it, in the scroll so a low window keeps
             // the panel inside it: each window as the parts are, a gauge of what is used under it.
             panel_rule(mut v, "left-rule", "Limits", col, t)
-            v.col("left", ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v =>
-                v.describe(0u8, "Limits: ${std.text.join([if l.name.is_empty() { l.words.clone() } else { "${l.name}, ${l.words}" } for l in left], ". ")}")
-                for i in 0..left.len() {
-                    let l = left[i].clone()
-                    if l.left < 0 {
-                        let laid = [x.text().trim_end() for x in lay(mut v, [Span { text: l.words.clone() }], Inks.plain_as(ui.StyleId.none(), TEXT_SM, SANS), col)]
-                        v.col_at("why", i, ui.Box { w: .Fill, pad: ui.Insets { bottom: PANEL_GAP } }) { mut v =>
-                            for k in 0..laid.len() { v.row_at("line", k, ui.Box { w: .Fill }) { mut v => v.text_box("text", laid[k], .Hug, .Fixed { pt: NOTICE_LINE }, ink(mut v, TEXT_SM, SANS, t.muted)) } }
-                        }
-                        continue
-                    }
-                    let tone = if l.left <= 0 { t.destructive } else if l.left <= 100 - NEAR { t.fg } else { t.muted }
-                    v.row_at("line", i, ui.Box { w: .Fill, h: .Fixed { pt: H_SM }, gap: ROW_GAP, align: .Center }) { mut v =>
-                        let words_w = v.measure_text(l.words, ui.Font.sized(TEXT_SM, SANS_TABULAR))
-                        v.text("name", prim.ellipsize(mut v, l.name, ui.Font.sized(TEXT_MD, SANS), col - words_w - ROW_GAP * 2.0), ink(mut v, TEXT_MD, SANS, t.fg))
-                        if l.fast { v.text("pace", "ahead of pace", ink(mut v, TEXT_SM, SANS, t.muted)) }
-                        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-                        v.text("words", l.words, ink(mut v, TEXT_SM, SANS_TABULAR, tone))
-                    }
-                    v.col_at("gauge", i, ui.Box { w: .Fill, pad: ui.Insets { top: SPACE_1, bottom: PANEL_GAP } }) { mut v => left_gauge(mut v, "bar", col, FIELD_CELL * 2.0, l.left.to_f64().to_f32() / 100.0, l.time.to_f64().to_f32() / 100.0, tone, t.grain, t.fg) }
-                }
-            }
+            limit_rows(mut v, "left", "Limits", left, col, t)
         }
         // What it cost, once a turn has ended: money and time, then the tokens in all.
         if !spent.is_empty() {
@@ -1005,8 +984,10 @@ priv fn attachments(mut v: ui.View<Msg>, a: App, s: Chat, room: f32, t: Theme) {
     // The chip keeps its fill while the pointer is on its x.
     let lit = v.style(ui.Style { pad: ui.Insets { left: SPACE_4, right: SPACE_2 }, inherit_hover: true, ..chip_surface(t, true, false) })
     let font = ui.Font.sized(TEXT_SM, SANS)
+    // One whose pasted text is up is in full ink, as a chip's word is while its list is open.
     let label = v.style(lit_ink(font, t.muted, t.fg))
     let glyph = v.style(lit_ink(ui.Font {}, t.muted, t.fg))
+    let (label_up, glyph_up) = (v.style(lit_ink(font, t.fg, t.fg)), v.style(lit_ink(ui.Font {}, t.fg, t.fg)))
     let pic = v.style(ui.Style {})
     // A thumbnail is clipped to the one corner.
     let frame = v.style(ui.Style { radius: NOTCH_RADIUS, clip_children: true })
@@ -1038,14 +1019,15 @@ priv fn attachments(mut v: ui.View<Msg>, a: App, s: Chat, room: f32, t: Theme) {
                     let ix = if paste { k - n } else { k }
                     // A file carried to another machine is a chip like an image's: its click removes it.
                     let file = paste && !carried_name(s.pastes[ix]).is_empty()
+                    let up = paste && !file && a.peek == .Some(ix) && s.id == a.chats[a.current].id
                     v.row_ix(k, ui.Box { style: chip, w: .Hug }) { mut v =>
                         v.row("lit", ui.Box { style: lit, w: .Hug, h: .Fixed { pt: H_CONTROL }, gap: SPACE_3, align: .Center }) { mut v =>
                             v.on_click(if file { Msg.Unpaste { ix } } else if paste { Msg.ShowPaste { ix } } else { Msg.Unattach { ix } })
-                            v.describe(0u8, if file { "Remove file" } else if paste { "Show pasted text ${ix + 1}" } else { "Remove image" })
-                            v.system_symbol_styled("kind", if file { "doc" } else if paste { "doc.plaintext" } else { "photo" }, 14.0, 12.0, 1u8, .StyleInk, glyph)
+                            v.describe(if up { ui.EXPANDED } else { 0u8 }, if file { "Remove file" } else if paste { "Show pasted text ${ix + 1}" } else { "Remove image" })
+                            v.system_symbol_styled("kind", if file { "doc" } else if paste { "doc.plaintext" } else { "photo" }, 14.0, 12.0, 1u8, .StyleInk, if up { glyph_up } else { glyph })
                             // To the whole point, so the x after it lands on one.
                             let word = if paste { paste_label(s.pastes, ix) } else { "Image ${ix + 1}" }
-                            v.text_box("label", word, .Fixed { pt: std.f32.ceil(v.measure_text(word, font)) }, .Hug, label)
+                            v.text_box("label", word, .Fixed { pt: std.f32.ceil(v.measure_text(word, font)) }, .Hug, if up { label_up } else { label })
                             v.row("x", ui.Box { style: unx, w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
                                 v.on_click(if paste { Msg.Unpaste { ix } } else { Msg.Unattach { ix } })
                                 v.describe(0u8, if file { "Remove file" } else if paste { "Remove pasted text" } else { "Remove image" })
