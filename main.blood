@@ -748,6 +748,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let tie_links: Vec<Link> = []
     let tie_kids = Vec.new_linear<std.sys.IoChild>()
     let tie_of: Vec<str> = []
+    // The locks this window holds on the machines whose copies it writes, and whose each is (`copy_files.blood`).
+    let copy_locks = Vec.new_linear<std.sys.Fs.Lock>()
+    let copy_of: Vec<str> = []
     let looking = Vec.new_linear<std.sys.PipeChild>()
     let heard = std.bytes.Bytes.new()
     // The scripts run off the frame loop to their end, a job each (`flow.Jobs`, tagged with what
@@ -878,6 +881,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     a.drafts = parse_drafts(text_or_none(drafts_path()))
     if torn is .Some(t) { a.drafts.retain(|d| d.key == t.chat) }
     a.restore_new(a.current)
+    // Other machines' chats as this Mac has them, until their servers say more.
+    load_copies(mut a)
     let saved_drafts = drafts_text(a.drafts)
     // What the drafts were at the last look, and since when they wait to be written.
     let seen_drafts = saved_drafts.clone()
@@ -1058,6 +1063,15 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
         if exchange(mut l, mut far, mut a) { r.invalidate(Win.Main) }
         if sync_ties(mut a, mut tie_links, mut tie_kids, mut tie_of) { r.invalidate(Win.Main) }
+        if sync_copies(mut a, mut copy_locks, mut copy_of) { r.invalidate(Win.Main) }
+        // The chat list's search in those copies, by this executable off the frame loop.
+        let finds = a.search.trim()
+        if !finds.is_empty() && finds != a.copy_hits_for && !jobs.busy("find") && a.copies.any(|c| c.rows.any(|x| x.full())) { let _ = start_find(mut jobs, finds) }
+        if jobs.done("find") is .Some((out, of)) {
+            a.copy_hits_for = of
+            a.copy_hits = out.lines()
+            r.invalidate(Win.Main)
+        }
         // A new chat's model follows what its machine says it can run.
         a.fit_picks()
         // Arrival that waited for every machine's rows decides once they are in.
@@ -1615,6 +1629,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     if l.fd >= 0 { close_fd(l.fd) }
     Vec.drain_with(move looking) { move p => p.abort() }
     Vec.drain_with(move far) { move p => p.abort() }
+    end_copies(a, move copy_locks)
     end_ties(mut tie_links, move tie_kids)
     jobs.close()
     Vec.drain_with(move vlook) { move p => p.abort() }
@@ -1659,6 +1674,12 @@ priv fn start_facts(mut jobs: flow.Jobs) -> bool needs { std.sys.Host } {
     jobs.sh("facts", "exec \"$$1\" --facts-fetch </dev/null 2>/dev/null", [exe], "", 0)
 }
 
+/// Starts `final --copies-find` for `text` (job "find"); whether it started.
+priv fn start_find(mut jobs: flow.Jobs, text: str) -> bool needs { std.sys.Host } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return false }
+    jobs.sh("find", "exec \"$$1\" --copies-find \"$$2\" </dev/null 2>/dev/null", [exe, text.clone()], text, 0)
+}
+
 /// At quit: a sender of its own, which outlives the window, for what is left.
 priv fn send_left() needs { std.sys.Host } {
     let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return }
@@ -1684,6 +1705,10 @@ pub fn main() -> u8 {
         }
         if args.len() == 1 && args[0] == "--usage-send" { return usage.send_main() }
         if args.len() == 1 && args[0] == "--facts-fetch" { return facts_fetch_main() }
+        if args.len() == 2 && args[0] == "--copies-find" {
+            for id in copies_find(std.sys.Env.var("HOME") ?? "", args[1]) { let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("$id\n"))?; true } catch { std.sys.IoError { .. } => false } }
+            return 0
+        }
         // The terminal client, the one verb that takes the terminal itself.
         if !args.is_empty() && args[0] == "tui" {
             let code = provide { std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } { tui_main(args.slice(1, args.len())) }

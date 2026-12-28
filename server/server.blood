@@ -682,6 +682,12 @@ pub fn Server.open(mut s: Server, k: u64, id: str) needs { std.sys.Env, std.sys.
         let from = if starts.len() > TAIL_TURNS { starts[starts.len() - TAIL_TURNS] } else { 0 }
         for rec in s.records_in(c, from, n) { s.clients[k].outbox.push_str("$id\t$rec\n") }
         if from > 0 {
+            // What a bot keeps whole, wherever in its log it last said it.
+            if !s.chats[c].bot.is_empty() {
+                s.clients[k].outbox.push_str("$id\t${schedules_record(s.chats[c].schedules)}\n")
+                s.clients[k].outbox.push_str("$id\t${folders_record(s.chats[c].folders)}\n")
+                s.clients[k].outbox.push_str("$id\t${records("kept", ["${s.chats[c].kept_files}", "${s.chats[c].kept_bytes}"])}\n")
+            }
             s.clients[k].outbox.push_str("$id\t${record("earlier", "${starts.len() - TAIL_TURNS}")}\n")
             s.clients[k].outbox.push_str("$id\t${list_record(s.chats[c])}\n")
         }
@@ -700,6 +706,7 @@ pub fn Server.page(mut s: Server, k: u64, parts: Vec<str>) needs { std.sys.Env, 
     let c = s.index(id) ?? return
     let held = parts[1].parse_u64() ?? return
     let (starts, n) = s.turns_of(c)
+    if parts.len() == 5 && parts[2] == "from" { return s.page_from(k, c, parts, starts, n) }
     let to = std.num.min(held, starts.len())
     let first = if parts.len() > 2 && parts[2] == "all" { 0 } else if to > PAGE_TURNS { to - PAGE_TURNS } else { 0 }
     // Turn 0 takes whatever came before the first message too.
@@ -709,6 +716,36 @@ pub fn Server.page(mut s: Server, k: u64, parts: Vec<str>) needs { std.sys.Env, 
     for rec in s.records_in(c, from, end) { s.clients[k].outbox.push_str("$id\tbefore\t$rec\n") }
     s.clients[k].outbox.push_str("$id\t${record("paged", "$first")}\n")
 }
+
+/// The records a window that keeps a copy of chat `c` does not have (`page <id> <to> from <turn>
+/// <record>`): from that record of that turn on, up to turn `to`, and at most about `PIECE_MOST` bytes, so
+/// a long chat never holds up what else its link carries. `paged` says where they start and whether
+/// more follow; a server that does not know `from` answers the same line with whole turns.
+priv fn Server.page_from(mut s: Server, k: u64, c: u64, parts: Vec<str>, starts: Vec<u64>, n: u64) needs { std.sys.Env, std.sys.Fs } {
+    let id = s.chats[c].id.clone()
+    let to = std.num.min(parts[1].parse_u64() ?? 0, starts.len())
+    let turn = parts[3].parse_u64() ?? 0
+    let base = if turn == 0 { 0 } else if turn < starts.len() { starts[turn] } else { n }
+    let at = std.num.min(base + (parts[4].parse_u64() ?? 0), n)
+    let end = if to < starts.len() { starts[to] } else { n }
+    s.clients[k].outbox.push_str("$id\t${record("page", "")}\n")
+    // Two at least: the first may be the one the window has, asked for again to match.
+    let (sent, k_sent) = (0u64, 0u64)
+    while at < end && (sent < PIECE_MOST || k_sent < 2) {
+        // A few at a time: a folded chat's are read from the store, and a record may be large.
+        for rec in s.records_in(c, at, std.num.min(at + 32, end)) {
+            if sent >= PIECE_MOST && k_sent >= 2 { break }
+            s.clients[k].outbox.push_str("$id\tbefore\t$rec\n")
+            sent += rec.len()
+            k_sent += 1
+            at += 1
+        }
+        if k_sent == 0 { break }
+    }
+    s.clients[k].outbox.push_str("$id\t${records("paged", ["$turn", parts[4].clone(), if at < n && k_sent > 0 { "more" } else { "" }])}\n")
+}
+
+pub const PIECE_MOST: u64 = 1000000
 
 /// Where each turn starts among a chat's records: at each message the person sent.
 pub fn turn_starts(recs: [str]) -> Vec<u64> { [i for i in 0..recs.len() if recs[i].starts_with("user\t")] }
