@@ -1,0 +1,184 @@
+namespace final
+
+// What is open rests: a list, a panel, a popover, the viewer, opened by the pointer or by a key and then
+// left alone, moves neither the keyboard nor anything drawn. Each is opened in a window run as its loop
+// runs it (`loop_frame`), let settle, and then held to a second of frames that change nothing.
+
+/// How many of the loop's frames a thing open is watched for, at 16 ms each.
+priv const RESTS: u64 = 60
+
+/// What of the window's last frame could show a change: the keyboard, what is lit and each box drawn with its words.
+priv fn drawn_as(mut sh: ui.Window, mut scene: ui.Scene<Msg>, a: App) -> str needs { ui.WindowHost } {
+    scene.invalidate()
+    let out = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    "$out"
+}
+
+/// What does not rest of the window as it is, "" for nothing: a frame that asks for another, a keyboard that
+/// moved, a layer that came or went, a frame drawn otherwise.
+priv fn restless(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut a: App) -> str needs { ui.WindowHost } {
+    // Past every fade.
+    scene.now_ns += 2000000000
+    settles(mut sh, mut scene, mut a)
+    let (at, open, was) = (scene.focused(), [l.scope.root for l in a.layers()], drawn_as(mut sh, mut scene, a))
+    for i in 0..RESTS {
+        let still = loop_frame(mut sh, mut scene, mut a)
+        if scene.focused() != at { return "frame $i moves the keyboard" }
+        if [l.scope.root for l in a.layers()] != open { return "frame $i opens or closes something" }
+        if !still { return "frame $i asks for another" }
+    }
+    if drawn_as(mut sh, mut scene, a) != was { return "it is drawn otherwise after a second" }
+    ""
+}
+
+test "whatever a control opens rests, opened by a press or by a key" {
+    provide { ui.WindowHost } {
+        let wrong: Vec<str> = []
+        for tr in triggers() {
+            for by_key in [false, true] {
+                let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+                let a = tr.a.clone()
+                let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+                settles(mut sh, mut scene, mut a)
+                if by_key {
+                    scene.input_with(mut a, .Focus { id: tr.id }, |a, mut v| draw(Win.Main, a, mut v), on)
+                    settles(mut sh, mut scene, mut a)
+                    key_pressed(mut scene, mut sh, mut a, .Enter)
+                } else {
+                    let .Some((x, y)) = probe.reach(scene, tr.id) else { wrong.push("${tr.name}: not in reach"); continue }
+                    pressed_at(x, y, mut sh, mut scene, mut a)
+                }
+                if !a.shows(tr.panel) { wrong.push("${tr.name}: not opened"); continue }
+                let why = restless(mut sh, mut scene, mut a)
+                if !why.is_empty() { wrong.push("${tr.name}, ${if by_key { "by a key" } else { "by a press" }}: $why") }
+                // And with the pointer over its first row, which it lights.
+                if a.lit_list() is .Some(l) && !l.rows.is_empty() && probe.reach(scene, l.rows[l.rows.len() - 1]) is .Some((x, y)) {
+                    scene.input_with(mut a, .Move { x, y }, |a, mut v| draw(Win.Main, a, mut v), on)
+                    let why = restless(mut sh, mut scene, mut a)
+                    if !why.is_empty() { wrong.push("${tr.name}, the pointer on a row: $why") }
+                }
+            }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
+
+/// A thing open that no control in sight opens alone: the messages that lead to it, one after another.
+priv struct Opens { name: str, a: App, msgs: Vec<Msg> }
+
+/// Every level, page and list that is a step past what a control opens, or that a key alone does.
+priv fn ways() -> Vec<Opens> {
+    let out: Vec<Opens> = []
+    let a = beside_list(sample_app())
+    for g in KEYED { a.fake_key("${g.command()} set") }
+    a.hosts = ["ssh://mini", "ssh://box"]
+    let r = beside_list(repo_app())
+    r.hosts = ["ssh://mini", "ssh://box"]
+    out.push(Opens { name: "every model", a: a.clone(), msgs: [Msg.ToggleModels, Msg.ModelsAll] })
+    out.push(Opens { name: "models found", a: a.clone(), msgs: [Msg.ToggleModels, Msg.FindModel { text: "o" }] })
+    out.push(Opens { name: "models, none found", a: a.clone(), msgs: [Msg.ToggleModels, Msg.FindModel { text: "zzzz" }] })
+    out.push(Opens { name: "Line list found", a: r.clone(), msgs: [Msg.TogglePlaces, Msg.FindPlace { text: "a" }] })
+    out.push(Opens { name: "new worktree", a: r.clone(), msgs: [Msg.TogglePlaces, Msg.NewTree] })
+    out.push(Opens { name: "new branch", a: r.clone(), msgs: [Msg.TogglePlaces, Msg.NewBranch] })
+    out.push(Opens { name: "machines to add", a: r.clone(), msgs: [Msg.ToggleWhere, Msg.Provider { key: "" }] })
+    out.push(Opens { name: "a key's removal", a: a.clone(), msgs: [Msg.Settings, Msg.KeyRemove { cli: "claude" }] })
+    out.push(Opens { name: "a sign-in", a: a.clone(), msgs: [Msg.Settings, Msg.SignIn { id: "2" }] })
+    out.push(Opens { name: "updates", a: a.clone(), msgs: [Msg.Settings, Msg.Updates] })
+    out.push(Opens { name: "CLIs", a: a.clone(), msgs: [Msg.Agents] })
+    out.push(Opens { name: "CLIs from the settings", a: a.clone(), msgs: [Msg.Settings, Msg.Agents] })
+    out.push(Opens { name: "machines", a: a.clone(), msgs: [Msg.Machines] })
+    for page in [MachinePage.Machine, MachinePage.Phone, MachinePage.Computer, MachinePage.Remove] {
+        out.push(Opens { name: "machine's page $page", a: a.clone(), msgs: [Msg.Machines, Msg.MachinePage { place: "ssh://mini", page }] })
+    }
+    out
+}
+
+test "every level of a list and every page of a panel rests" {
+    provide { ui.WindowHost } {
+        let wrong: Vec<str> = []
+        for w in ways() {
+            let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+            let a = w.a.clone()
+            let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+            settles(mut sh, mut scene, mut a)
+            scene.input_with(mut a, .Focus { id: draft_id(a) }, |a, mut v| draw(Win.Main, a, mut v), on)
+            for m in w.msgs {
+                let cmds = ui.Cmds.new<Msg>()
+                update(mut a, m.clone(), mut cmds)
+                settles(mut sh, mut scene, mut a)
+            }
+            if !a.list_open() { wrong.push("${w.name}: not opened"); continue }
+            let why = restless(mut sh, mut scene, mut a)
+            if !why.is_empty() { wrong.push("${w.name}: $why") }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
+
+test "the @ and / lists rest under the draft, which keeps the keyboard, and a press held on a row takes it" {
+    provide { ui.WindowHost } {
+        for typed in ["/", "@a"] {
+            let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+            let a = beside_list(sample_app())
+            a.files = ["a.txt", "src/", "src/app.blood"]
+            let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+            settles(mut sh, mut scene, mut a)
+            scene.input_with(mut a, .Focus { id: draft_id(a) }, |a, mut v| draw(Win.Main, a, mut v), on)
+            settles(mut sh, mut scene, mut a)
+            for c: u32 in std.text.chars(typed) {
+                host(mut sh, ui.engine.EV_TEXT, 0, 0, c.to_i32(), mut scene, mut a)
+            }
+            settles(mut sh, mut scene, mut a)
+            assert a.layers().len() == 1 && scene.focused() == draft_id(a)
+            assert restless(mut sh, mut scene, mut a) == ""
+            key_pressed(mut scene, mut sh, mut a, .Down)
+            assert a.mention_ix == 1 && scene.focused() == draft_id(a) && restless(mut sh, mut scene, mut a) == ""
+            // The pointer lights a row and leaves the keyboard; the button held on it leaves the list there.
+            let l = a.lit_list() ?? { assert false; return }
+            let .Some((x, y)) = probe.reach(scene, l.rows[0]) else { assert false; return }
+            for by in [40.0f32, 0.0] {
+                scene.input_with(mut a, .Move { x: x + by, y }, |a, mut v| draw(Win.Main, a, mut v), on)
+                settles(mut sh, mut scene, mut a)
+            }
+            assert a.mention_ix == 0 && scene.focused() == draft_id(a)
+            scene.input_with(mut a, .Down { x, y }, |a, mut v| draw(Win.Main, a, mut v), on)
+            for _ in 0..12u64 {
+                let _ = loop_frame(mut sh, mut scene, mut a)
+                assert a.layers().len() == 1 && scene.rect_of(l.rows[0]) is .Some(_)
+            }
+            scene.input_with(mut a, .Up { x, y }, |a, mut v| draw(Win.Main, a, mut v), on)
+            settles(mut sh, mut scene, mut a)
+            assert a.chats[a.current].draft.text != typed && scene.focused() == draft_id(a)
+        }
+    }
+}
+
+test "the viewer rests over a picture, a file in a native view and a table, its keyboard on what it shows" {
+    provide { ui.WindowHost } {
+        for (path, native, how, table) in [("/p/a.png", 0u32, 0i32, false), ("/p/a.pdf", 7u32, 1i32, false), ("/p/a.mp4", 7u32, 4i32, false), ("/p/b.csv", 0u32, 0i32, true)] {
+            for came in [prim.Came.Keys, prim.Came.Pointer] {
+                let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+                let a = beside_list(sample_app())
+                if table { a.pictures = [Picture { file: path.clone(), kind: .Table, form: .Table, chat: "c", item: 0, dest: "b.csv", at: path.clone() }] }
+                let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+                settles(mut sh, mut scene, mut a)
+                a.root.focus.came = came
+                let cmds = ui.Cmds.new<Msg>()
+                update(mut a, Msg.OpenImage { path: path.clone(), from: ui.Id.none(), all: [] }, mut cmds)
+                let w = a.viewer ?? { assert false; return }
+                w.made = path.clone()
+                w.view.native = native
+                if table { w.table = .Some(table_view_of(path.clone(), read_sheet(std.bytes.of_str("name,n\nb,10\na,9\n").view_of(), false, TABLE_ROWS_MOST, false))) }
+                a.viewer = .Some(w)
+                a.show_how = how
+                settles(mut sh, mut scene, mut a)
+                assert scene.focused() == (if table { viewer_table_home() } else { viewer_id() })
+                assert restless(mut sh, mut scene, mut a) == ""
+                update(mut a, Msg.Viewer { act: ViewerAct.Close }, mut cmds)
+                a.viewer = .None
+                settles(mut sh, mut scene, mut a)
+                assert scene.focused() == draft_id(a) && restless(mut sh, mut scene, mut a) == ""
+            }
+        }
+    }
+}
