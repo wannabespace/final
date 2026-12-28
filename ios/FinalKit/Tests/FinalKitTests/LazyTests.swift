@@ -92,11 +92,16 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     p.search("token")
     p.search("token")
     #expect(p.outbox.filter { $0 == record("find", "token") + "\n" }.count == 1)
+    p.receive(records("lines", ["token", "w-3", "…the Token expired"]))
     p.receive(records("found", ["token", "w-3"]))
+    #expect(p.foundIn(p.chats[0], "token") == "…the Token expired" && p.foundIn(p.chats[0], "login").isEmpty && p.foundIn(p.chats[0], "toke").isEmpty)
     #expect(p.matches(p.chats[0], "token") && p.matches(p.chats[0], "LOGIN"))
     var c = Chat(id: "h", cwd: "/w")
     c.apply(record: records("user", ["About the Token"]))
     #expect(p.matches(c, "token") && !p.matches(c, "nothing"))
+    c.apply(record: records("user", ["Then the **Другий** `one`"]))
+    c.name = "Named"
+    #expect(p.foundIn(c, "другий") == "Then the Другий one" && p.foundIn(c, "named").isEmpty)
 }
 
 @MainActor @Test func aChatAtRestIsCompactedWhereItsServerDoesIt() {
@@ -155,5 +160,9 @@ private func claude(_ json: String) -> String { "claude\t" + json }
 @Test func aWakeIsActivity() {
     #expect(lively(records("wake", ["Scheduled: x"])))
     #expect(containsFolded("Héllo World", "WORLD") && !containsFolded("ab", "abc"))
+    #expect(containsFolded("Виправ Збірку", "збірку") && containsFolded("Résumé", "resume") && containsFolded("Re\u{301}sume\u{301}", "RÉSUMÉ") && containsFolded("Ёлка", "елка") && !containsFolded("йод", "иод"))
+    let far = foundLine("The words before it go on for a good while and then the needle, " + String(repeating: "and more ", count: 40), Wanted("needle"))
+    #expect(far.hasPrefix("…") && far.hasSuffix("…") && far.count <= 122 && far.contains("needle"))
+    #expect(foundLine("one\n- a **Needle** in `hay`\ntwo", Wanted("needle")) == "a Needle in hay" && foundLine("see **bold** here", Wanted("**bold")) == "see **bold** here")
     #expect(firstNumber(#""12""#) == 12 && firstNumber("x") == 0)
 }

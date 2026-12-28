@@ -95,7 +95,9 @@ class LazyTests {
         p.search("token")
         p.search("token")
         expect(p.outbox.filter { it == record("find", "token") + "\n" }.size == 1)
+        p.receive(records("lines", listOf("token", "w-3", "…the Token expired")))
         p.receive(records("found", listOf("token", "w-3")))
+        expect(p.foundIn(p.chats[0], "token") == "…the Token expired" && p.foundIn(p.chats[0], "login").isEmpty() && p.foundIn(p.chats[0], "toke").isEmpty())
         expect(p.matches(p.chats[0], "token") && p.matches(p.chats[0], "LOGIN"))
         var c = Chat("h", "/w")
         c.applyRecord(records("user", listOf("About the Token")))
@@ -144,6 +146,10 @@ class LazyTests {
     @Test fun aWakeIsActivity() {
         expect(lively(records("wake", listOf("Scheduled: x"))))
         expect(containsFolded("Héllo World", "WORLD") && !containsFolded("ab", "abc"))
+        expect(containsFolded("Виправ Збірку", "збірку") && containsFolded("Résumé", "resume") && containsFolded("Re\u0301sume\u0301", "RÉSUMÉ") && containsFolded("Ёлка", "елка") && !containsFolded("йод", "иод"))
+        val far = foundLine("The words before it go on for a good while and then the needle, " + "and more ".repeat(40), Wanted("needle"))
+        expect(far.startsWith("…") && far.endsWith("…") && far.length <= 122 && far.contains("needle"))
+        expect(foundLine("one\n- a **Needle** in `hay`\ntwo", Wanted("needle")) == "a Needle in hay" && foundLine("see **bold** here", Wanted("**bold")) == "see **bold** here")
         expect(firstNumber($$""""12"""") == 12 && firstNumber("x") == 0)
     }
 }

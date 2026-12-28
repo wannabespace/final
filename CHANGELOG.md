@@ -12,7 +12,12 @@
   says "Maybe not read" and waits for you to send it or remove it.
 - What a search finds is marked where it is: in the sidebar's agents and chats, archived ones too, in the
   model list, the machine list, the Line list and the / and @ lists, and underlined in `final tui`'s chat and
-  model lists. A row found by what it does not show, as a chat by its transcript, has no mark.
+  model lists.
+- A chat found by what was said in it shows the line that says it under its title, marked, on the phones too,
+  and for chats of other machines that are off.
+- Searching what was said ignores case in every script, and accents, as titles do: "дев" finds "Дев".
+- A selection goes on from one message or reply into the next, through open thoughts and commands, and Copy
+  and Quote take all of it.
 
 ## 0.1.3 (2026-12-28)
 
