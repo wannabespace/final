@@ -310,7 +310,28 @@ priv fn words_cut<Msg>(mut v: ui.View<Msg>, l: Line, k: Inks, first: bool, last:
 /// and opening on a click (`open` gives the message), struck-out text with a line through it. The part `cut` covers is painted in `mark` behind the
 /// text; returns that part's text, lines joined as they were written.
 pub fn flow_lines<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: Inks, cut: prim.Cut, mark: ui.Color, open: |str| -> Msg) -> str {
-    flow_lines_in(mut v, key, lines, k, [], cut, mark, open, NO_FRESH)
+    flow_lines_in(mut v, key, lines, k, [], cut, mark, open, NO_FRESH, false)
+}
+
+/// `flow_lines` in `tints`, heard by a screen reader as one text, `said`, in place of a piece for
+/// each look and line; a link in it is a control of its own. Its lines are under `key`, "text".
+pub fn flow_said<Msg>(mut v: ui.View<Msg>, key: str, said: str, heading: bool, lines: Vec<Line>, k: Inks, tints: Vec<ui.StyleId>, cut: prim.Cut, mark: ui.Color, open: |str| -> Msg) {
+    v.stack(key, ui.Box { w: .Hug }) { mut v =>
+        // `ui` has no name for a column of text: a text with no words of its own, as large as the
+        // lines, says them all.
+        v.text_box("said", "", .Fill, .Fill, k.plain) // line box: it draws nothing
+        v.describe(0u8, said)
+        if heading { v.describe_heading() }
+        let _ = flow_lines_in(mut v, "text", lines, k, tints, cut, mark, open, NO_FRESH, true)
+    }
+}
+
+/// What of line `li` the part `cut`, which reaches it, covers: byte offsets and their x.
+priv fn line_cut<Msg>(mut v: ui.View<Msg>, line: Line, k: Inks, cut: prim.Cut, li: u64) -> (u64, f32, u64, f32) {
+    let (b0, x0) = if li == cut.from_line { line_stop(mut v, line, k, cut.from_x) } else { (0u64, 0.0f32) }
+    let (b1, x1) = if li == cut.to_line { line_stop(mut v, line, k, cut.to_x) } else { (line.text().len(), line_width(mut v, line, k)) }
+    // A double click's selection takes whole words at its ends.
+    if cut.words { words_cut(mut v, line, k, li == cut.from_line, li == cut.to_line, b0, x0, b1, x1) } else { (b0, x0, b1, x1) }
 }
 
 /// The style a piece is drawn in: its tint's, else `base`.
@@ -322,8 +343,9 @@ priv fn tint_or(p: Piece, tints: Vec<ui.StyleId>, base: ui.StyleId) -> ui.StyleI
 pub const NO_FRESH: u64 = 18446744073709551615
 
 /// `flow_lines`, with the runs whose `tint` is set drawn in that one of `tints`, and the text from
-/// byte `fresh` of the runs on in boxes of its own that fade in as they first show.
-priv fn flow_lines_in<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: Inks, tints: Vec<ui.StyleId>, cut: prim.Cut, mark: ui.Color, open: |str| -> Msg, fresh: u64) -> str {
+/// byte `fresh` of the runs on in boxes of its own that fade in as they first show. `told`: its
+/// words are said by another node (`flow_said`), so only its links are left to a screen reader.
+priv fn flow_lines_in<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: Inks, tints: Vec<ui.StyleId>, cut: prim.Cut, mark: ui.Color, open: |str| -> Msg, fresh: u64, told: bool) -> str {
     let picked = ""
     let clip = v.style(ui.Style { clip_children: true })
     let fading = fresh != NO_FRESH
@@ -337,10 +359,7 @@ priv fn flow_lines_in<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: I
             if li > 0 && line.hard { base += 1 }
             // What of this line is selected, as byte offsets and x.
             let lit = cut.on && li >= cut.from_line && li <= cut.to_line
-            let (b0, x0) = if lit && li == cut.from_line { line_stop(mut v, line, k, cut.from_x) } else { (0u64, 0.0f32) }
-            let (b1, x1) = if !lit { (0u64, 0.0f32) } else if li == cut.to_line { line_stop(mut v, line, k, cut.to_x) } else { (line.text().len(), line_width(mut v, line, k)) }
-            // A double click's selection takes whole words at its ends.
-            let (b0, x0, b1, x1) = if lit && cut.words { words_cut(mut v, line, k, li == cut.from_line, li == cut.to_line, b0, x0, b1, x1) } else { (b0, x0, b1, x1) }
+            let (b0, x0, b1, x1) = if lit { line_cut(mut v, line, k, cut, li) } else { (0u64, 0.0f32, 0u64, 0.0f32) }
             if lit {
                 if li > cut.from_line && line.hard { picked.push("\n") }
                 if b1 > b0 { picked.push(line.text()[b0..b1]) }
@@ -351,7 +370,10 @@ priv fn flow_lines_in<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: I
                 if shade {
                     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x0, y: 0.0, w: x1 - x0, h: 1000.0 }, fill: mark, pin_y: .Center })
                 }
-                if line.pieces.is_empty() { v.text("blank", " ", k.plain) } // line box: Markdown, set line by line
+                if line.pieces.is_empty() {
+                    v.text("blank", " ", k.plain) // line box: Markdown, set line by line
+                    if told { v.decorative() }
+                }
                 let n = line.pieces.len()
                 let at = base
                 for pi in 0..n {
@@ -367,7 +389,9 @@ priv fn flow_lines_in<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: I
                                 v.stack_ix(pi, ui.Box { w: .Hug }) { mut v =>
                                     v.on_click(open(p.href))
                                     v.describe(0u8, text)
+                                    prim.link(mut v)
                                     v.row("pill", ui.Box { style: k.pill, w: .Hug, align: .Center }) { mut v => v.text("t", text, k.code) } // line box: Markdown, set line by line
+                                    v.decorative()
                                     if !k.under.is_none() { rule_at(mut v, k.under, .End) }
                                 }
                             }
@@ -380,8 +404,11 @@ priv fn flow_lines_in<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: I
                                 if !p.href.is_empty() {
                                     v.on_click(open(p.href))
                                     v.describe(0u8, text)
+                                    prim.link(mut v)
                                 }
                                 v.text("t", text, tint_or(p, tints, if link { k.link } else { k.plain })) // line box: Markdown, set line by line
+                                // The link says its words itself.
+                                if !p.href.is_empty() { v.decorative() }
                                 if !rule.is_none() { rule_at(mut v, rule, if link { .End } else { .Center }) }
                             }
                         }
@@ -399,6 +426,7 @@ priv fn flow_lines_in<Msg>(mut v: ui.View<Msg>, key: str, lines: Vec<Line>, k: I
                             }
                         }
                     }
+                    if told && p.href.is_empty() { v.decorative() }
                     at += p.text.len()
                 }
             }
@@ -490,7 +518,7 @@ pub fn flow<Msg>(mut v: ui.View<Msg>, key: str, runs: Vec<Span>, k: Inks, w: f32
 /// `flow`, with each run whose `tint` is set drawn in that one of `tints` (a terminal's colours).
 pub fn flow_tinted<Msg>(mut v: ui.View<Msg>, key: str, runs: Vec<Span>, k: Inks, tints: Vec<ui.StyleId>, w: f32, cut: prim.Cut, mark: ui.Color, open: |str| -> Msg) -> str {
     let lines = lay(mut v, runs, k, w)
-    flow_lines_in(mut v, key, lines, k, tints, cut, mark, open, NO_FRESH)
+    flow_lines_in(mut v, key, lines, k, tints, cut, mark, open, NO_FRESH, false)
 }
 
 /// `flow` for text still coming in: what is there from byte `fresh` of the runs on (a sentence
@@ -498,5 +526,5 @@ pub fn flow_tinted<Msg>(mut v: ui.View<Msg>, key: str, runs: Vec<Span>, k: Inks,
 /// line with, while what came before stays as it was; at 0 all of it does. `NO_FRESH` is `flow`.
 pub fn flow_fading<Msg>(mut v: ui.View<Msg>, key: str, runs: Vec<Span>, k: Inks, w: f32, cut: prim.Cut, mark: ui.Color, open: |str| -> Msg, fresh: u64) -> str {
     let lines = lay(mut v, runs, k, w)
-    flow_lines_in(mut v, key, lines, k, [], cut, mark, open, fresh)
+    flow_lines_in(mut v, key, lines, k, [], cut, mark, open, fresh, false)
 }

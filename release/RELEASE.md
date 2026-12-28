@@ -9,7 +9,7 @@ files from `ship.blood`, which says what the app is. 0.1.0 (build 264) went out 
 
 1. Raise `version` in `package.blood` (the one place it is written; a version goes out once; the build
    number is the count of commits). Head its section in `CHANGELOG.md` with it and the day.
-2. The gate: `blood check && blood test && blood lint && blood build && sh pkg/check.sh && sh headless/build.sh`.
+2. The gate: `blood check && blood test && blood lint && blood build && sh kit.sh check && sh headless/build.sh`.
 3. Push `main`.
 4. On Final's page in the cloud: Build, with Sign and notarize on. It starts `.github/workflows/build.yml`,
    whose last job gives the files back.
@@ -70,7 +70,7 @@ events):
 
 ## What marrow lacks
 
-Found making Final with MarrowKit at f1f6154; each is a change to propose there, and what Final does
+Found making Final with MarrowKit; each is a change to propose there, and what Final does
 until then.
 
 - **A resource a hook makes.** marrow looks for `resources` before it runs the before-build hook, so in a
