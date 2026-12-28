@@ -280,7 +280,6 @@ static NSMutableArray *g_typed = nil;
 static id g_key_monitor = nil;
 // The secret dialog's field while it is up (final_key_open, below), and what a key does to it.
 static NSView *g_key_box = nil;
-static NSEvent *key_event(NSEvent *e);
 
 // Whether a hosted view (a page) has the keyboard (show.m).
 int32_t final_show_has_keys(void);
@@ -292,8 +291,8 @@ static void key_monitor(void) {
     g_key_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e) {
         NSEventModifierFlags all = NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl;
         NSEventModifierFlags m = e.modifierFlags & all;
-        // While the secret dialog is up its field has the keys first.
-        if (g_key_box && e.window == g_key_box.window) return key_event(e);
+        // While the secret dialog is up its field has the keys (`key_next`), and ⌘ held shows no hints.
+        if (g_key_box && e.window == g_key_box.window) { g_cmd_at = 0; g_cmd_used = true; return e; }
         if (e.type == NSEventTypeFlagsChanged) {
             if (m == NSEventModifierFlagCommand) {
                 if (g_cmd_at == 0 && !g_cmd_used && NSEvent.pressedMouseButtons == 0) g_cmd_at = CFAbsoluteTimeGetCurrent();
@@ -1605,8 +1604,11 @@ static BOOL key_copy(char *to, size_t cap, const uint8_t *s, uint64_t len) {
 
 // Whether the field has the keyboard, and what types in it then.
 static BOOL key_has(void) { return g_key_field && g_key_field.currentEditor != nil; }
+// AppKit selects all of a field that takes the keyboard, and the next letter would replace it.
 static void key_take(void) {
-    if (!key_has()) [g_key_box.window makeFirstResponder:g_key_field];
+    if (key_has()) return;
+    [g_key_box.window makeFirstResponder:g_key_field];
+    g_key_field.currentEditor.selectedRange = NSMakeRange(g_key_field.stringValue.length, 0);
 }
 
 // An event of the window while the field is up: those that move about the dialog (Tab, Escape, ⌘.,
@@ -1614,7 +1616,6 @@ static void key_take(void) {
 // ⌘A do what they do in the field, and any other key is typed there, whatever has the keyboard, so
 // none reaches the window. A press in the field is the field's.
 static NSEvent *key_event(NSEvent *e) {
-    if (e.type == NSEventTypeFlagsChanged) { g_cmd_at = 0; g_cmd_used = true; return e; }
     if (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeRightMouseDown) {
         if (g_key_box.hidden || !NSPointInRect([g_key_box convertPoint:e.locationInWindow fromView:nil], g_key_box.bounds)) return e;
         g_key_pressed = YES;
@@ -1640,6 +1641,17 @@ static NSEvent *key_event(NSEvent *e) {
     return nil;
 }
 
+// Every event as the app takes it from its queue, before anything else reads it: while the field is up
+// those of its window go through `key_event` first. (`ui` reads the keys of a window under a scrim
+// itself, so no event monitor hears them.)
+typedef NSEvent *(*NextImp)(id, SEL, NSEventMask, NSDate *, NSRunLoopMode, BOOL);
+static NextImp g_next = NULL;
+static NSEvent *key_next(id app, SEL sel, NSEventMask mask, NSDate *until, NSRunLoopMode mode, BOOL take) {
+    NSEvent *e = g_next(app, sel, mask, until, mode, take);
+    while (take && e && g_key_box && e.window == g_key_box.window && !key_event(e)) e = g_next(app, sel, mask, NSDate.distantPast, mode, take);
+    return e;
+}
+
 // Puts the field up, hidden until it is placed: its font (a file, a size), what a screen reader calls
 // it and what it shows while empty. 1 when it did.
 int32_t final_key_open(const uint8_t *font, uint64_t fn, float size, const uint8_t *name, uint64_t nn, const uint8_t *hint, uint64_t hn) {
@@ -1647,6 +1659,7 @@ int32_t final_key_open(const uint8_t *font, uint64_t fn, float size, const uint8
         NSWindow *w = main_window();
         if (!w || g_key_box) return 0;
         key_monitor();
+        if (!g_next) g_next = (NextImp)method_setImplementation(class_getInstanceMethod(NSApplication.class, @selector(nextEventMatchingMask:untilDate:inMode:dequeue:)), (IMP)key_next);
         NSFont *face = nil;
         NSString *file = utf8_string(font, fn);
         if (file) {
@@ -1716,8 +1729,6 @@ int32_t final_key_focus(int32_t on, uint32_t caret) {
         if (on && !key_has()) {
             key_take();
             NSText *ed = g_key_field.currentEditor;
-            // The caret after what is there: taking the keyboard selects it all.
-            ed.selectedRange = NSMakeRange(g_key_field.stringValue.length, 0);
             if ([ed isKindOfClass:NSTextView.class]) ((NSTextView *)ed).insertionPointColor = [NSColor colorWithSRGBRed:((caret >> 16) & 255) / 255.0 green:((caret >> 8) & 255) / 255.0 blue:(caret & 255) / 255.0 alpha:1.0];
         } else if (!on && key_has()) {
             for (NSView *v in w.contentView.subviews) if (v != g_key_box && v.acceptsFirstResponder) { [w makeFirstResponder:v]; break; }
