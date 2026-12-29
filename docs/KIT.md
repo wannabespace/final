@@ -57,7 +57,7 @@ bar, the Open panel, banners.
 | no dates to pick, no long field but the composer | `calendar`, `date_picker`, `textarea`, `slider` | nothing to turn |
 | context menus | `context_menu` | **no.** NSMenu is the Mac's |
 | confirmations as a page of their popover | `dialog`, `confirm` | **no** |
-| the key's and the sign-in code's dialog | `dialog` | the kit's (`own` until MarrowKit takes its scrim drawn in bands, `SCRIM_BAND`: a `ui` canvas keeps 256 strokes, so a scrim over a tall window stopped short) |
+| the key's and the sign-in code's dialog | `dialog` | the kit's |
 | banners (the system's), "Copied" in its button | `toasts` | **no.** Final has no toast, on purpose |
 | the composer | `edit`, `prim`'s editor view; `textarea` | **no**: it is those packages already |
 | checkbox, switch, menu, select, progress, badge, page, virtual list | in the copy, in the gallery | nothing to turn; they are held by `model_tests` and wait for a use |
