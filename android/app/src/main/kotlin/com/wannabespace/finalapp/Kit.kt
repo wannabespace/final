@@ -319,9 +319,9 @@ internal fun Ask(title: String, text: String, act: String, close: () -> Unit, de
 
 /** Renames a chat or a bot. */
 @Composable
-internal fun RenameDialog(title: String, close: () -> Unit, rename: (String) -> Unit) {
+internal fun RenameDialog(title: String, agent: Boolean, close: () -> Unit, rename: (String) -> Unit) {
     var text by remember { mutableStateOf(title) }
-    Ask("Rename Chat", "", "Rename", close, body = {
+    Ask(if (agent) "Rename Agent" else "Rename Chat", "", "Rename", close, body = {
         Card { Field(text, { text = it }, "Title", Modifier.padding(12.dp)) }
     }) { rename(text) }
 }

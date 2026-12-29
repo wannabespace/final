@@ -12,7 +12,7 @@ fun folderName(path: String): String = parts(path, '/').lastOrNull() ?: path
 fun botOpening(bot: Chat, machine: String, notes: String): String {
     val name = bot.bot.trim().ifEmpty { spriteName(bot.seed) }
     val kept = if (notes.isBlank()) "" else ", starting with your instructions"
-    return "I'm $name, and I work in ${folderName(bot.cwd)} on $machine. Give me a task and I'll start agents on it and come back with what they did; I can also run it on a schedule. I keep notes in my own folder$kept."
+    return "I'm $name, working in ${folderName(bot.cwd)} on $machine. Give me a task; when it calls for it, I can start subagents and run things on a schedule. I keep notes in my own folder$kept."
 }
 
 /** A bot's state at a glance (bots.blood's bot_state). */
@@ -50,7 +50,7 @@ val Chat.kidLast: String
 
 /** A bot's state in words, as its row and header say it. */
 fun botWords(st: BotState, working: Int): String {
-    val agents = if (working == 1) "1 agent" else "$working agents"
+    val agents = if (working == 1) "1 subagent" else "$working subagents"
     return when (st) {
         BotState.New -> "New"
         BotState.Working -> if (working > 0) "Working · $agents" else "Working"
@@ -77,7 +77,7 @@ fun Project.under(bot: String): List<Chat> = kids(bot).filter { it.busy || (it.u
 fun Project.kidsLabel(bot: String): String {
     val all = kids(bot)
     val n = all.count { it.busy }
-    return if (n > 0) "$n working" else if (all.isEmpty()) "" else if (all.size == 1) "1 agent" else "${all.size} agents"
+    return if (n > 0) "$n working" else if (all.isEmpty()) "" else if (all.size == 1) "1 subagent" else "${all.size} subagents"
 }
 
 /** Whether what bot [id] started is in more than one project (App.kids_spread). */

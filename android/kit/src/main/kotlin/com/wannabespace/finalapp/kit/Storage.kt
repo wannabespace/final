@@ -27,11 +27,11 @@ fun heldName(key: String): String = when (key) {
     "db" -> "Chats"
     "backup" -> "Backups"
     "chats" -> "Markdown copies"
-    "bots" -> "Bots' folders"
+    "bots" -> "Agents' folders"
     "images" -> "Pasted images"
     "pictures" -> "Picture copies"
     "logs" -> "Server log"
-    "agents" -> "Agents' folders"
+    "agents" -> "CLIs' folders"
     else -> key
 }
 
@@ -41,11 +41,11 @@ fun heldAbout(key: String): String = when (key) {
     "db" -> "Every chat you have"
     "backup" -> "Copies of the chats"
     "chats" -> "The chats as text"
-    "bots" -> "What bots keep"
+    "bots" -> "What agents keep"
     "images" -> "Sent in messages"
     "pictures" -> "Made again, nothing lost"
     "logs" -> "Not needed, nothing lost"
-    "agents" -> "The agents' sessions"
+    "agents" -> "The CLIs' sessions"
     else -> ""
 }
 

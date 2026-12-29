@@ -217,7 +217,7 @@ internal fun ChatScreen(project: Project, id: String) {
     fun command(r: SlashRow) {
         when (r.name) {
             "new" -> make(false)
-            "bot" -> make(true)
+            "agent" -> make(true)
             "continue" -> if (c != null) carry(c.handoff(c.cwd), if (gone) c.home else null)
             "rename" -> renaming = c != null
         }
@@ -302,7 +302,7 @@ internal fun ChatScreen(project: Project, id: String) {
         Opened.Folders -> FoldersSheet(project, id, done)
         Opened.Timers -> Schedules(project, id, done)
     }
-    if (renaming && c != null) RenameDialog(c.title, { renaming = false }) { project.rename(id, it) }
+    if (renaming && c != null) RenameDialog(c.title, c.isBot, { renaming = false }) { project.rename(id, it) }
     tapped?.let { (path, line) ->
         val p = if (line > 0) "$path:$line" else path
         AlertDialog(
@@ -427,7 +427,7 @@ private fun PieceView(piece: Piece, chat: Chat, project: Project, says: Says) {
                 Kind.Error -> ErrorCard(i, chat, project, i.id == chat.items.lastOrNull()?.id)
                 Kind.Wake -> Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Mark("bell")
-                    Text(i.text.ifEmpty { "The agent started this turn itself" }, color = Ink.muted, style = Face.secondary)
+                    Text(i.text.ifEmpty { "Final started this turn" }, color = Ink.muted, style = Face.secondary)
                 }
                 Kind.Carry -> Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Mark("arrow.uturn.forward")

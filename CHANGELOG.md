@@ -181,7 +181,7 @@ The first release of Final, a native Mac chat client for CLI coding agents.
 - News from the other folders: the project list marks what works or ended unseen there, the
   project row shows a dot, the Dock badge counts every folder, and ⌘J opens the next unseen chat.
 - Banners: a turn that ends while Final is behind another app shows macOS's banner with how it
-  ended; a click opens the chat. None for the chats a bot started, or for a bot still waiting on them.
+  ended; a click opens the chat. None for the chats an agent started, or for an agent still waiting on them.
 - Limits: a turn stopped at a usage limit says so plainly with its reset, waits rather than fails,
   and goes on by itself in the same chat when the limit resets, with no window open and across a
   restart, one chat at a time; Try Now, Stop Waiting, or continue now on another model or CLI. What
@@ -206,7 +206,7 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   Enter, Ctrl+O for commands' output, the commits a turn made, /fork, /attach, /show and /transcript,
   and no colour with NO_COLOR.
 - `final help` says that `final chat --id` reaches any chat from any shell: a cron job or a hook
-  can wake a bot.
+  can wake an agent.
 - An agent controls what it starts: `final spawn` alone lists its subagents with what each does
   now, `final send` gives one a message and `final stop` stops one with what it started, each
   shown in both transcripts; a subagent that ends asking is told as a question, and the person's
