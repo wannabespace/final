@@ -26,7 +26,7 @@ is changed by hand. It packs the app unsigned (`./marrow pack`) and sends it by 
 secret. What is Final's own is in `ship.blood`: the Linux servers and the hook that builds them. `.github/install-blood.sh`
 is the gate's.
 
-On a Mac, `./marrow release` makes the same in `dist/`, signed ad hoc for that Mac. It is signed with the hardened runtime and no entitlements. The
+On a Mac, `./marrow build` makes the same in `dist/`, signed ad hoc for that Mac. It is signed with the hardened runtime and no entitlements. The
 Linux servers are built first when a source of theirs is newer (`headless/build.sh`, which fetches musl's and
 gcc's files once, by their SHA-256); they lie in Resources, unsigned and sealed by the bundle's signature. Check
 a notarized one:
@@ -51,7 +51,7 @@ With a fresh HOME so your own chats are not touched (`open -n -a Final.app --env
 ## Updates
 
 A Final.app signed with Developer ID reads its feed at `https://dl.marrowkit.com/d/wannabespace/final/`
-(`base_url` in `ship.blood`) and takes what is newer there (AGENTS.md, Updates). `marrow release` makes the
+(`base_url` in `ship.blood`) and takes what is newer there (AGENTS.md, Updates). `marrow build` makes the
 feed, and the cloud signs it with the identity that signs the app: no other key. Whoever holds that certificate can sign
 an update; keep its `.p12` nowhere but the cloud and a safe. The feed is signed for each share of a slow release too.
 

@@ -82,7 +82,7 @@ Final is written in [Blood](https://github.com/anomalyco/blood). Install the too
 ```sh
 blood test && blood check && blood lint && blood build   # makes ./final
 blood run -- ~/some/project                              # runs it on a folder
-./marrow release                                         # Final.app, its zip and DMG in dist/, for this Mac
+./marrow build                                           # Final.app, its zip and DMG in dist/, for this Mac
 ```
 
 `release/RELEASE.md` is how a version is released; `AGENTS.md` is how the project is built and why.
