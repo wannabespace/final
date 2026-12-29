@@ -269,7 +269,10 @@ pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.s
     if s.kin(c, was, rec) { return }
     // Between two turns, what waits goes on: Final's to start, whatever its CLI. A turn cut off with its CLI
     // on a stop ends as one that stopped.
-    if s.chats[c].goes_on() || (rec == "stopped\t" && was && s.chats[c].rest && s.chats[c].carry == Carry.None && s.chats[c].waits()) { return s.hand(c, false) }
+    if s.chats[c].goes_on() || (rec == "stopped\t" && was && s.chats[c].rest && s.chats[c].carry == Carry.None && s.chats[c].waits()) {
+        // Where it moves is said first (`cut_over`), which then hands it on.
+        return if s.chats[c].shifting { } else { s.hand(c, false) }
+    }
     if rec.starts_with("claude\t") && rec.contains("\"tool_result\"") { s.at_boundary(c) }
     // A turn that ended: the chat that started this one hears of it, at once when it is idle, else
     // when its own turn ends; and this one of the chats it started that ended meanwhile. One held at
@@ -513,14 +516,17 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         let parts = decode_all(f[3])
         if parts.is_empty() { return }
         let c = s.find(f[1], f[2])
-        if parts[0] == s.chats[c].pick { return }
-        // A session does not move between agents: a started bot goes to another one in a new session
-        // (`cut_over`), while it is idle; a started chat stays on its own.
-        if !s.chats[c].unstarted() && agent_of(parts[0]) != s.chats[c].agent() {
-            if s.chats[c].bot.is_empty() || s.chats[c].busy { return }
-            s.move_to(c, record("pick", parts[0]))
+        // A session does not move between CLIs: a started bot's pick of another one is kept, and its
+        // next turn moves it (`take_next`); a started chat stays on its own. One picked while it moves
+        // waits for the turn after.
+        let moves = s.chats[c].handing() && s.chats[c].carry_why() == "moved"
+        if !s.chats[c].unstarted() && (moves || agent_of(parts[0]) != s.chats[c].agent()) {
+            if !s.chats[c].bot.is_empty() && parts[0] != s.chats[c].next { s.record(c, record("next", parts[0])) }
             return
         }
+        // Back on its own CLI, nothing was moved and nothing is.
+        if !s.chats[c].next.is_empty() { s.record(c, record("next", "")) }
+        if parts[0] == s.chats[c].pick { return }
         // A started chat keeps its process: the next message sets the model first.
         if !s.chats[c].unstarted() { s.chats[c].switched = true }
         s.record(c, record("pick", parts[0]))
@@ -667,10 +673,31 @@ pub fn Server.say_to(mut s: Server, c: u64, text: str, paths: Vec<str> = [], png
     s.record(c, rec)
 }
 
+/// A model of another CLI was picked for chat `c`, between two turns with a message waiting: it moves there
+/// first (`take_next`), and that message is the new session's. True while it does, or once it went that way.
+priv fn Server.moves_first(mut s: Server, c: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.chats[c].next.is_empty() || !s.chats[c].waits() { return false }
+    let busy = s.chats[c].busy
+    s.chats[c].busy = false
+    s.goes_first(c)
+    let moving = s.take_next(c)
+    // A turn that begins forgets what was asked for now, the hand-over's too.
+    if s.chats[c].handing() { s.goes_first(c) }
+    if !moving { s.chats[c].busy = busy }
+    moving
+}
+
+/// Has the first message that waits in chat `c` go on after a cut, as one asked for now does.
+priv fn Server.goes_first(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let k = s.chats[c].queue.find_index(|q| q.lot == Lot.Waits && !q.unsent) ?? return
+    if !s.chats[c].queue[k].now { s.record(c, records("now", ["$k", s.chats[c].queue[k].text.clone()])) }
+}
+
 /// Hands chat `c`'s CLI what waits, all of it into the running turn or the first alone as the next turn: the one
 /// way out of the queue, for every CLI.
 pub fn Server.hand(mut s: Server, c: u64, all: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if s.chats[c].rest && s.chats[c].given_some() { return }
+    if s.chats[c].rest && s.moves_first(c) { return }
     s.chats[c].spent = s.spent(c)
     let rec = s.chats[c].give(all)
     s.record(c, rec)

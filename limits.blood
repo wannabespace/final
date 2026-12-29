@@ -83,7 +83,7 @@ pub fn App.limit_lines(s: App, a: Agent, m: str, via: str = "") -> Vec<LimitLine
     live.sort_by_key({ w => if w.out { -1000 } else { -w.used } })
     let out: Vec<LimitLine> = []
     for w in live {
-        if out.len() >= 3 { break }
+        if out.len() >= LIMIT_LINES { break }
         let left = if w.out { 0 } else { std.num.max(100 - w.used, 0) }
         let span = window_span(w.name)
         let time: i64 = if span == 0 || w.resets == 0 { -1 } else { std.num.min((w.resets - s.now) * 100 / span, 100) }
@@ -164,7 +164,7 @@ pub fn App.ways_on(s: App, i: u64) -> Vec<GoOn> {
 /// Goes on now from the chat in view, stopped at its limit, on `pick`: another model of its CLI is
 /// picked and the chat goes on at once; a chat goes on in a new chat on another CLI, its message
 /// sent there at once when the cut turn did nothing, else left as the draft with where the work so
-/// far is; a bot moves to that CLI after its one question. Its hold ends, its alert the record.
+/// far is; a bot goes on where it is, on any CLI. Its hold ends, its alert the record.
 pub fn App.limit_on(mut s: App, pick: str) {
     let old = s.current
     let ch = s.chats[old].clone()
@@ -173,18 +173,10 @@ pub fn App.limit_on(mut s: App, pick: str) {
         s.outbox.push("resume\t${ch.id}\n")
         return
     }
-    if agent_of(pick) == ch.agent() {
+    if agent_of(pick) == ch.agent() || !ch.bot.is_empty() {
         s.pick_model(pick)
-        s.outbox.push("${records("pick\t${ch.id}\t${ch.cwd}", [pick.clone()])}\n")
-        s.outbox.push("resume\t${ch.id}\n")
-        return
-    }
-    if !ch.bot.is_empty() {
-        // A bot asks first, in the model list, as moving it does there.
-        s.set_panel(Panel.Models, true)
-        s.moving = pick.clone()
-        s.model_find = ""
-        s.model_ix = s.model_rows().find_index(|r| r.kind == RowKind.Sure) ?? 0
+        // One that no longer waits goes on as Retry would have it.
+        if ch.hold is .Some(_) { s.outbox.push("resume\t${ch.id}\n") } else { s.retry() }
         return
     }
     if ch.hold is .Some(_) { s.outbox.push("unhold\t${ch.id}\tswitched\n") }
@@ -220,24 +212,48 @@ pub fn App.limits_near(s: App) -> Vec<Limits> {
     out
 }
 
-/// What the limits' popover can do, a row each: for the chat in view held at its limit here, the ways
-/// it can go on now (`ways_on`, as its alert offers), then the model list, which says what is left
-/// of every CLI.
-pub fn App.limit_acts(s: App) -> Vec<SetRow> {
-    let c = s.current
-    let out: Vec<SetRow> = []
-    if s.chats[c].hold is .Some(_) && remote_of(s.chats[c].cwd) is .None {
-        for w in s.ways_on(c) { out.push(SetRow { name: w.label.clone(), symbol: agent_symbol(if w.pick.starts_with(ACCOUNT_WAY) { s.chats[c].agent() } else { agent_of(w.pick) }), msg: Msg.LimitOn { pick: w.pick.clone() } }) }
+/// A CLI's sign-in in the limits' popover: whose, its words, and how many lines of windows it has the
+/// room of, whatever is read of it while the popover is open.
+@derive(Eq, Show)
+pub struct LimitOf { agent: Agent, via: str, who: str, lines: Vec<LimitLine>, room: u64 }
+
+/// The most windows a sign-in's limits show, and the room one not read yet is given.
+pub const LIMIT_LINES: u64 = 3
+
+/// What the limits' popover shows: every sign-in of every CLI that runs on this Mac, in the CLIs' own
+/// order. Who is there never hangs on what was read of them, so opened again it shows the same; one
+/// whose reading is still coming has its place, and says so.
+pub fn App.limits_all(s: App) -> Vec<LimitOf> {
+    let m = machine_of(s.cwd)
+    let out: Vec<LimitOf> = []
+    let own: Vec<Account> = [Account { id: "" }]
+    for a in AGENTS {
+        let several = a == Agent.Claude && s.accounts.len() > 1
+        if !several && s.cannot_run(a, m) { continue }
+        for i in 0..(if several { s.accounts.len() } else { 1 }) {
+            let x = if several { s.accounts[i] } else { own[0] }
+            let l = s.limits_of(a, m, x.id) ?? Limits { agent: a }
+            let lines = s.limit_lines(a, m, x.id)
+            let coming = l.why.is_empty() && lines.len() == 1 && lines[0].name.is_empty()
+            if coming { lines = [LimitLine { name: "", words: "Reading what is left…", left: -1 }] }
+            let room = if coming { LIMIT_LINES } else { lines.filter(|w| !w.name.is_empty()).len() }
+            for (key, had) in s.limits_room { if key == "${a.command()}${x.id}" { room = std.num.max(room, had) } }
+            out.push(LimitOf { agent: a, via: x.id.clone(), who: if several { "${a.title()} · ${x.title()}" } else { a.title() }, lines, room })
+        }
     }
-    out.push(SetRow { name: "Choose Model…", symbol: "list.bullet", keys: "⌘/", msg: Msg.ToggleModels })
     out
 }
 
-/// Opens or closes the limits' popover over its banner; open, it shows the sidebar it stands in.
+/// Opens or closes the limits' popover over its banner; open, it shows the sidebar it stands in, has
+/// each sign-in keep the room it opens with, and what is left is read again where that is due.
 pub fn App.toggle_limits(mut a: App) {
     a.set_panel(Panel.Limits, !a.limits_open())
     a.menu_ix = 0
-    if a.limits_open() { a.sidebar_open = true }
+    a.limits_room = []
+    if !a.limits_open() { return }
+    a.sidebar_open = true
+    a.limits_room = [("${l.agent.command()}${l.via}", l.room) for l in a.limits_all()]
+    a.outbox.push("limits\n")
 }
 
 /// What the sidebar's foot says of the limits on this Mac, only at or near one: the tightest of

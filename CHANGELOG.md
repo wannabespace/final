@@ -27,6 +27,13 @@
   foot say so too, once.
 - Install shows the maker's own line, runs it on that machine once you say so, and reads the version again. It
   works for Claude Code, Codex and Antigravity; for Grok it opens xAI's page.
+- An agent's model just changes: pick any, of any CLI, at any time, with no question, and its next message
+  runs on it. What has to move moves by itself then.
+- An API key and a sign-in code are asked for in Final's own dialog.
+- A list opened from the message box stands right on its button, whatever card is over the box.
+- A click on a file attached to a message opens it; only its x, or Backspace, takes it out.
+- The limits' panel shows every account from the start, says which are still being read, and no longer
+  offers a model.
 
 ## 0.1.3 (2026-12-28)
 

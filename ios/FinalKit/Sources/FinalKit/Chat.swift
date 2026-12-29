@@ -243,6 +243,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// Whether no turn runs: busy too while one that waits is about to start the next.
     var rest = true
     public var pick = ""
+    /// The model of another agent picked for a bot, which its next turn moves to (`next` record), "" for none.
+    public var next = ""
     public var archived = false
     /// When it was last active, by the server's clock.
     public var active: Date?
@@ -370,6 +372,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             let h = p[listFields + 1].split(separator: " ", omittingEmptySubsequences: false).map(String.init)
             if let until = Int64(h[0]), until > 0 { hold = Hold(until: until, kind: h.count > 1 ? h[1] : "", known: h.count > 2 && h[2] == "yes") }
         }
+        next = p.count > listFields + 3 ? p[listFields + 3] : ""
         items = []
         queue = []
         whole = false
@@ -406,6 +409,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
     }
 
     public var agent: Agent { Agent.of(pick) }
+
+    /// The model the chat shows as its own (`Chat.chosen`): the one picked, though a turn has yet to move it there.
+    public var chosen: String { !next.isEmpty ? next : pick.isEmpty ? model : pick }
 
     /// Whether it has nothing yet: a new chat (`Chat.blank`).
     public var blank: Bool { count == 0 && queue.isEmpty && !busy }
@@ -578,7 +584,10 @@ public struct Chat: Equatable, Sendable, Identifiable {
         let parts = decodeAll(f[1])
         guard let first = parts.first else { return }
         switch f[0] {
-        case "pick": pick = first
+        case "pick":
+            pick = first
+            if next == pick { next = "" }
+        case "next": next = first == pick ? "" : first
         case "place": cwd = first
         case "archive":
             archived = first != "no"

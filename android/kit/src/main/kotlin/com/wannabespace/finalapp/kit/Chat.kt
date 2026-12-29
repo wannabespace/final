@@ -215,6 +215,8 @@ data class Chat(
     /** Whether no turn runs: busy too while one that waits is about to start the next. */
     var rest: Boolean = true,
     var pick: String = "",
+    /** The model of another agent picked for a bot, which its next turn moves to ("next" record), "" for none. */
+    var next: String = "",
     var archived: Boolean = false,
     /** When it was last active, by the server's clock. */
     var active: Instant? = null,
@@ -331,6 +333,7 @@ data class Chat(
         val h = p.getOrElse(LIST_FIELDS + 1) { "" }.split(" ")
         val until = h[0].toLongOrNull() ?: 0L
         hold = if (until > 0) Hold(until, h.getOrElse(1) { "" }, h.getOrElse(2) { "" } == "yes") else null
+        next = p.getOrElse(LIST_FIELDS + 3) { "" }
         items = emptyList()
         queue = emptyList()
         whole = false
@@ -352,6 +355,9 @@ data class Chat(
     val places: List<String> get() = (listOf(cwd) + folders).distinct()
 
     val agent: Agent get() = Agent.of(pick)
+
+    /** The model the chat shows as its own (Chat.chosen): the one picked, though a turn has yet to move it there. */
+    val chosen: String get() = next.ifEmpty { pick.ifEmpty { model } }
 
     /** Whether it has nothing yet: a new chat (Chat.blank). */
     val blank: Boolean get() = count == 0 && queue.isEmpty() && !busy
@@ -507,7 +513,11 @@ data class Chat(
         val parts = decodeAll(rest)
         val first = parts.firstOrNull() ?: return
         when (f[0]) {
-            "pick" -> pick = first
+            "pick" -> {
+                pick = first
+                if (next == pick) next = ""
+            }
+            "next" -> next = if (first == pick) "" else first
             "origin" -> {
                 origin = first
                 originTitle = parts.getOrElse(1) { "" }

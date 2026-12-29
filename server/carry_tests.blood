@@ -152,6 +152,9 @@ priv fn held_server(tokens: u64) -> Server needs { std.sys.Env, std.sys.Fs, std.
     s
 }
 
+/// The messages chat `ch` has for its CLI, its lines about the model left out.
+priv fn messages(ch: Chat) -> Vec<str> { ch.outbox.filter(|l| l.starts_with("{\"type\":\"user\"")) }
+
 /// What the agent of chat 0 would be given since it was last asked.
 priv fn given_to(mut s: Server) -> str {
     let out = std.text.join(s.chats[0].outbox, "")
@@ -213,10 +216,14 @@ test "a bot moves to another CLI or folder once the old one wrote its hand-over,
         for folder in [false, true] {
             let s = held_server(20000)
             s.clients.push(Client { fd: -1, cwd: "/w" })
-            if folder { assert s.set_folders("b", ["/api", "/w"]) == "" } else { s.handle(0, "pick\tb\t/w\t\"codex:gpt-5\"") }
+            if folder { assert s.set_folders("b", ["/api", "/w"]) == "" } else {
+                s.handle(0, "pick\tb\t/w\t\"codex:gpt-5\"")
+                assert !s.chats[0].busy && s.chats[0].outbox.is_empty() && s.chats[0].chosen() == "codex:gpt-5"
+                s.handle(0, "send\tb\t/w\t\"and the docs\"")
+            }
             // It is asked where it is, on the CLI it runs on.
             assert s.chats[0].busy && s.chats[0].cwd == "/w" && s.chats[0].agent() == Agent.Claude && given_to(mut s).contains("Your context holds 20K")
-            s.record(0, s.chats[0].ask("and the docs", [], []))
+            if folder { s.record(0, s.chats[0].ask("and the docs", [], [])) }
             // The server dies here: started again, the bot has moved, without a hand-over.
             let died = Server {}
             died.chats.push(Chat.new("b", "/w"))
@@ -225,10 +232,11 @@ test "a bot moves to another CLI or folder once the old one wrote its hand-over,
             hand_it(mut s, "The login is fixed.")
             let ch = s.chats[0]
             assert (if folder { ch.cwd == "/api" && ch.folders == ["/w"] } else { ch.agent() == Agent.Codex }) && ch.busy && ch.session.is_empty() && ch.renew
-            assert ch.outbox.len() == 1 && ch.outbox[0].contains("The login is fixed.") && ch.outbox[0].contains("and the docs") && carry_words(ch.items[ch.carry_at() ?? 0]).starts_with("New session · 152K")
+            let told = messages(ch)
+            assert told.len() == 1 && told[0].contains("The login is fixed.") && told[0].contains("and the docs") && carry_words(ch.items[ch.carry_at() ?? 0]).starts_with("New session · 152K")
             died.settle(0)
             let back = died.chats[0]
-            assert back.cwd == ch.cwd && back.pick == ch.pick && back.session.is_empty() && !back.busy && back.queue.len() == 1
+            assert back.cwd == ch.cwd && back.pick == ch.pick && back.next.is_empty() && ch.next.is_empty() && back.session.is_empty() && !back.busy && back.queue.len() == 1
             // Read again from its records, it is the same.
             let again = Chat.new("b", "/w")
             for l in s.logs[0] { again.apply_record(l) }
@@ -241,7 +249,106 @@ test "a bot moves to another CLI or folder once the old one wrote its hand-over,
         s.record(0, ends_as("signed out"))
         s.chats[0].outbox.clear()
         s.handle(0, "pick\tb\t/w\t\"codex:gpt-5\"")
-        assert !s.chats[0].busy && s.chats[0].agent() == Agent.Codex && s.chats[0].outbox.is_empty()
+        assert !s.chats[0].busy && s.chats[0].agent() == Agent.Claude && s.chats[0].outbox.is_empty()
+        s.handle(0, "send\tb\t/w\t\"again\"")
+        assert s.chats[0].agent() == Agent.Codex && s.chats[0].busy && !s.chats[0].handing() && given_to(mut s).contains("again")
+    }
+}
+
+/// Chat `b` read again from its server's records, as one that died is.
+priv fn read_again(s: Server) -> Chat {
+    let c = Chat.new("b", "/w")
+    for l in s.logs[0] { c.apply_record(l) }
+    c
+}
+
+test "a bot's pick of another CLI costs nothing until its next turn: undone it leaves no mark, and a crash before that turn keeps it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = held_server(20000)
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        let session = s.chats[0].session.clone()
+        let was = s.chats[0].pick.clone()
+        let kept = s.chats[0].items.len()
+        s.handle(0, "pick\tb\t/w\t\"codex:gpt-5\"")
+        assert read_again(s).next == "codex:gpt-5" && read_again(s).session == session
+        // Its row says so too, to a window that has only that.
+        let row = Chat.new("b", "/w")
+        row.apply_record(list_record(s.chats[0]))
+        assert row.next == "codex:gpt-5" && row.chosen() == "codex:gpt-5" && row.pick == was && row.hold is .None
+        // Changed again and back: nothing asked, nothing said, the same session goes on.
+        s.handle(0, "pick\tb\t/w\t\"grok:grok-4.7\"")
+        s.handle(0, records("pick\tb\t/w", [was.clone()]))
+        assert s.chats[0].next.is_empty() && read_again(s).next.is_empty() && s.chats[0].items.len() == kept && s.chats[0].session == session
+        s.handle(0, "send\tb\t/w\t\"go on\"")
+        assert s.chats[0].busy && !s.chats[0].handing() && s.chats[0].session == session && s.chats[0].agent() == Agent.Claude
+        // Picked while it works, it holds from the turn after.
+        s.handle(0, "pick\tb\t/w\t\"codex:gpt-5\"")
+        assert s.chats[0].agent() == Agent.Claude && s.chats[0].busy
+        s.record(0, says_at(20000))
+        s.record(0, ends_as())
+        assert !s.chats[0].busy && s.chats[0].session == session
+        // A turn the server begins moves it as well.
+        s.chats[0].outbox.clear()
+        s.chats[0].due.push(Schedule { when: "0 9 * * *", task: "Check the build" })
+        s.wake(0)
+        assert s.chats[0].handing()
+        // Another picked while it moves goes on from there.
+        s.handle(0, "pick\tb\t/w\t\"grok:grok-4.7\"")
+        s.chats[0].outbox.clear()
+        assert s.chats[0].next == "grok:grok-4.7"
+        hand_it(mut s, "The login is fixed.")
+        // Its turn has not begun yet, so what was picked last is what runs it.
+        assert s.chats[0].agent() == Agent.Grok && s.chats[0].next.is_empty() && s.chats[0].busy && given_to(mut s).contains("Check the build")
+        assert read_again(s).pick == "grok:grok-4.7" && read_again(s).next.is_empty()
+    }
+}
+
+test "a message that waits as a bot's turn ends goes to the CLI picked meanwhile, once, after the old one's hand-over or without one" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        for holds in [20000u64, 180000] {
+            for now in [false, true] {
+                let s = held_server(20000)
+                s.clients.push(Client { fd: -1, cwd: "/w" })
+                s.handle(0, "send\tb\t/w\t\"go on\"")
+                s.handle(0, "send\tb\t/w\t\"and the docs\"")
+                s.handle(0, "send\tb\t/w\t\"and the tests\"")
+                s.handle(0, "pick\tb\t/w\t\"codex:gpt-5\"")
+                assert s.chats[0].busy && s.chats[0].agent() == Agent.Claude && s.chats[0].queue.len() == 2
+                s.record(0, "took\t1")
+                s.chats[0].outbox.clear()
+                if now { s.handle(0, records("now\tb\t1", ["and the tests"])) }
+                s.record(0, says_at(holds))
+                s.record(0, ends_as())
+                if holds == 20000 {
+                    assert s.chats[0].handing() && s.chats[0].agent() == Agent.Claude && s.chats[0].queue.len() == 2
+                    let asked = given_to(mut s)
+                    assert !asked.contains("and the docs") && !asked.contains("and the tests")
+                    hand_it(mut s, "The login is fixed.")
+                }
+                let ch = s.chats[0]
+                assert ch.busy && !ch.handing() && ch.agent() == Agent.Codex && ch.next.is_empty() && !ch.shifting
+                let first = if now { "and the tests" } else { "and the docs" }
+                let told = messages(ch)
+                assert told.len() == 1 && told[0].contains(first)
+                assert ch.queue.count(|q| q.lot == Lot.Given) == 1 && ch.queue[0].text == first && ch.queue.len() == 2
+            }
+        }
+    }
+}
+
+test "a bot held at its limit goes on at once on the CLI picked for it, asking the old one nothing" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = held_server(20000)
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        s.record(0, s.chats[0].ask("more", [], []))
+        s.record(0, ends_as("You've hit your session limit · resets 3:45pm"))
+        assert s.chats[0].hold is .Some(_)
+        s.chats[0].outbox.clear()
+        s.handle(0, "pick\tb\t/w\t\"codex:gpt-5\"")
+        assert s.chats[0].hold is .Some(_)
+        s.handle(0, "resume\tb")
+        assert s.chats[0].agent() == Agent.Codex && s.chats[0].busy && !s.chats[0].handing() && s.chats[0].hold is .None
+        assert given_to(mut s).contains("A usage limit stopped your last turn") && s.going.is_empty()
     }
 }
 
@@ -378,6 +485,7 @@ test "a hand-over that fails for what passes leaves the chat in its session, ask
         let s = held_server(20000)
         s.clients.push(Client { fd: -1, cwd: "/w" })
         s.handle(0, "pick\tb\t/w\t\"codex:gpt-5\"")
+        s.handle(0, "send\tb\t/w\t\"go on\"")
         s.record(0, ends_as("API Error: 529 Overloaded"))
         s.carry_on(0, [])
         assert s.chats[0].agent() == Agent.Codex && s.chats[0].session.is_empty()

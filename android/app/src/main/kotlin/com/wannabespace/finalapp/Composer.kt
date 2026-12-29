@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.wannabespace.finalapp.kit.Agent
+import com.wannabespace.finalapp.kit.Chat
 import com.wannabespace.finalapp.kit.Item
 import com.wannabespace.finalapp.kit.Kept
 import com.wannabespace.finalapp.kit.LinkState
@@ -129,7 +130,7 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
     var shot by rememberSaveable { mutableStateOf<String?>(null) }
     val focus = remember { FocusRequester() }
 
-    val said = chat?.let { it.pick.ifEmpty { it.model } } ?: ""
+    val said = chat?.let { it.chosen } ?: ""
     val last = Kept.lastModel
     val pick = said.ifEmpty { AppModel.picks[key] } ?: if (last.isNotEmpty() && (project.models.isEmpty() || project.models.any { it.series == splitLevel(last).first })) last else project.models.firstOrNull()?.series ?: ""
     val place = chat?.cwd ?: AppModel.places[key] ?: project.path

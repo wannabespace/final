@@ -171,7 +171,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `viewer_action` | The viewer is zoomed, fitted, shown at actual size, stepped to the next or previous file or a PDF's next or previous page, a video in it played or paused with Space, a table in it sorted by a column, or closed (its pointer's pans and wheel aside, and a table's sideways scroll). | viewer_act: enum |
 | `picture_action` | A file a reply shows, or the viewer's, is attached to the draft, copied, shown in Finder, fetched again, its path copied, or opened in its app; a page in the viewer is reloaded, given the network (for that page, until the window quits), opened in the browser, or the address it wanted to leave for is opened in the browser; a sound a reply shows is played or paused, or moved along, in its row. | picture_act: enum |
 | `file_shown` | A file a reply names as a Markdown image is first shown, once the window knows how: its kind, how it shows (a picture, a still, a card of Quick Look's thumbnail, a chip, a sound's row, a table's first rows, a text's first lines; `missing` when it is not there), its size, and whether it is on another machine. Never its name or path. | file_kind: enum, shown_as: enum, bytes: u64, far: bool |
-| `file_open` | A file named in the transcript is opened. | — |
+| `file_open` | A file named in the transcript, or carried by the draft, is opened. | — |
 | `link_open` | A link is opened. | — |
 | `job_kill` | A command left running is stopped. | — |
 | `diagram_source` | A diagram in a reply shows its source, or its drawing again. | open: bool (the source shown) |
@@ -215,9 +215,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `schedule_fire` | A schedule of a bot ran. | count: u64 |
 | `schedule_remove` | The person removes a schedule. | — |
 | `bot_far_open` | A bot of another machine is opened. | — |
-| `bot_agent_ask` | Another agent's model is picked in a started bot's model list, which asks before it moves. | agent: enum (the one it would move to) |
-| `bot_agent_back` | Cancel on that question. | — |
-| `bot_agent_change` | The bot moves to another agent, starting fresh on its model. | the chat props (after the move) |
+| `bot_agent_change` | Another agent's model is picked for a started bot, which its next turn moves to. | the chat props, the agent and model the ones picked |
 
 ### Groups
 

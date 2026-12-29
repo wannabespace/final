@@ -9,5 +9,5 @@ extension Project {
     }
 
     /// A chat's model as the list names it: its pick, else the model it ran on.
-    func label(_ c: Chat) -> String { label(c.pick.isEmpty ? c.model : c.pick) }
+    func label(_ c: Chat) -> String { label(c.chosen) }
 }

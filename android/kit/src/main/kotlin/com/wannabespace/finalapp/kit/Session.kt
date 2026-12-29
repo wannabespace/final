@@ -763,6 +763,8 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                 outbox = outbox + (records("pick\t$id\t$place", listOf(pick)) + "\n")
             }
         }
+        // One picked on another agent goes again with the message (App.send_in).
+        else if (c.next.isNotEmpty()) outbox = outbox + (records("pick\t$id\t$place", listOf(c.next)) + "\n")
         sent(chats[i], images.size)
         outbox = outbox + (records("send\t$id\t$place", listOf(text) + images) + "\n")
         change(i) {
@@ -840,12 +842,14 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         say((if (away) "archive\t" else "unarchive\t") + id)
     }
 
-    /** Picks the model of a started chat: the next message sets it first. */
+    /** Picks the model of a started chat: the next message sets it first. Another agent's is a bot's
+     *  next turn's (App.set_pick). */
     fun pick(id: String, pick: String) {
         val i = index(id)
-        if (i < 0 || chats[i].pick == pick) return
-        change(i) { this.pick = pick }
-        trackChat(Usage.Name.ModelPick, chats[i])
+        if (i < 0 || chats[i].next.ifEmpty { chats[i].pick } == pick) return
+        val c = chats[i]
+        change(i) { if (Agent.of(pick) != agent) next = pick else { next = ""; this.pick = pick } }
+        trackChat(Usage.Name.ModelPick, c.copy(pick = pick))
         say(records("pick\t$id\t${chats[i].cwd}", listOf(pick)))
     }
 
@@ -858,6 +862,6 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         say("read\t$id")
     }
 
-    /** The models a chat may pick: once it has started, only its own agent's. */
-    fun choices(chat: Chat?): List<Model> = if (chat == null || chat.items.isEmpty()) models else models.filter { it.agent == chat.agent }
+    /** The models a chat may pick: once it has started, only its own agent's, but a bot any. */
+    fun choices(chat: Chat?): List<Model> = if (chat == null || chat.isBot || chat.items.isEmpty()) models else models.filter { it.agent == chat.agent }
 }

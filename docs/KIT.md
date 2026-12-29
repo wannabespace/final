@@ -25,7 +25,7 @@ component. Here it is walked against what Final draws. Where the Mac and UI SDK 
 | `menu-hover-lights`, `menu-still-pointer` | **hold** | `lit_tests` |
 | `layer-escape-top`, `layer-returns`, `layer-returns-pointer` | **hold**: opened by a key it gives the keyboard back to its control, by the pointer to the draft | `panels_tests`, `keys_tests` |
 | `layer-escape-field-first`, `find-*`, `combo-escape` | Escape closes the list with what was typed in it, and does not empty the field first; letters are found under their accents, but in the @ list and in transcripts, which are searched as they are; the count found is said once typing rests; Page keys go ten rows | `lit_tests`, `place_tests` |
-| `dialog-*`, `alert-safe-first` | the image viewer, Final's one modal layer, keeps Tab inside, and a press on its paper closes it, as Quick Look; confirmations are pages of their panel, their way back lit first | `viewer_tests` |
+| `dialog-*`, `alert-safe-first` | the image viewer keeps Tab inside, and a press on its paper closes it, as Quick Look; confirmations are pages of their panel, their way back lit first | `viewer_tests` |
 | `select-*`, `tip-*`, `toast-*`, `accordion-*`, `calendar-*` | Final draws none; its folds are buttons, on which arrows do not act | |
 | `place-*` | **hold** | `place_tests`: every list at the least window |
 | `slider-*` | **hold** in a sound's scrubber (`prim.Slider`) and in the dividers between groups; the sidebar's edge is the pointer's alone (`prim.Divider` would give it the keys) | `shown_tests`, `groups_tests` |
@@ -39,7 +39,7 @@ What a person should feel: the keyboard of UI-SDK.md inside every control, and a
 section 2 is the contract and Final keeps each exception there: a press leaves no focus on a button, a
 modal is not closed by a stray click, disabled rows are skipped, text is edited by the system's keys.
 Beyond it Final stays native where the Mac has the thing: context menus (`menu.m`, NSMenu), the menu
-bar, the Open panel, the key's sheet, banners.
+bar, the Open panel, banners.
 
 | Final's | The kit's | Verdict |
 | --- | --- | --- |
@@ -56,7 +56,8 @@ bar, the Open panel, the key's sheet, banners.
 | the machines' levels | `breadcrumb` | **no**: a level of a narrow list says Back and the one place it goes to |
 | no dates to pick, no long field but the composer | `calendar`, `date_picker`, `textarea`, `slider` | nothing to turn |
 | context menus | `context_menu` | **no.** NSMenu is the Mac's |
-| confirmations as a page of their popover, the key's native sheet | `dialog`, `confirm` | **no** |
+| confirmations as a page of their popover | `dialog`, `confirm` | **no** |
+| the key's and the sign-in code's dialog | `dialog` | the kit's (`own` until MarrowKit takes its scrim drawn in bands, `SCRIM_BAND`: a `ui` canvas keeps 256 strokes, so a scrim over a tall window stopped short) |
 | banners (the system's), "Copied" in its button | `toasts` | **no.** Final has no toast, on purpose |
 | the composer | `edit`, `prim`'s editor view; `textarea` | **no**: it is those packages already |
 | checkbox, switch, menu, select, progress, badge, page, virtual list | in the copy, in the gallery | nothing to turn; they are held by `model_tests` and wait for a use |

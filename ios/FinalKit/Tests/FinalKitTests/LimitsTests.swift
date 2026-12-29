@@ -65,6 +65,21 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.hold == nil)
 }
 
+@Test func aBotsPickOfAnotherAgentIsShownUntilItsNextTurnMovesIt() {
+    var p = Array(repeating: "", count: listFields + 4)
+    p[2] = "opus"
+    p[listFields + 3] = "codex:gpt-6"
+    var c = Chat(id: "c", cwd: "")
+    c.takeList(p)
+    #expect(c.chosen == "codex:gpt-6" && c.agent == .claude)
+    // The pick there is the move itself; one of its own agent again takes it back.
+    c.apply(record: record("pick", "codex:gpt-6"))
+    #expect(c.next == "" && c.agent == .codex)
+    c.apply(record: record("next", "opus"))
+    c.apply(record: record("next", ""))
+    #expect(c.chosen == "codex:gpt-6")
+}
+
 @Test func whatIsLeftReadsAsTheMacSaysIt() {
     let parts = decodeAll(records("limits", ["codex", "", "near", "100", "", "", "five_hour", "91", "9000", "", "seven_day", "40", "99000", ""]).dropFirst(7))
     let l = Limits(parts: parts)

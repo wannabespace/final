@@ -358,7 +358,7 @@ internal fun Project.label(pick: String): String {
 }
 
 /** A chat's model as the list names it: its pick, else the model it ran on. */
-internal fun Project.label(c: Chat): String = label(c.pick.ifEmpty { c.model })
+internal fun Project.label(c: Chat): String = label(c.chosen)
 
 private var drawn = 0uL
 

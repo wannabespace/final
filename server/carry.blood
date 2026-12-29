@@ -429,6 +429,7 @@ pub fn Server.over(s: Server, c: u64) -> bool {
 pub fn Server.begin(mut s: Server, c: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if s.chats[c].busy { return false }
     s.warm(c)
+    if s.take_next(c) { return true }
     if s.chats[c].end_mark() == "error" || s.chats[c].uncut || !s.over(c) { return false }
     s.hand_over(c, "line")
     s.chats[c].busy
@@ -443,12 +444,37 @@ pub fn Server.compact(mut s: Server, id: str) needs { std.sys.Env, std.sys.Fs, s
     s.hand_over(c, "asked")
 }
 
+/// Takes the model picked for idle chat `c` while it was on another CLI (`Chat.next`), now that a turn of
+/// it begins: true while the old CLI writes its hand-over, and what is sent then is the new session's.
+pub fn Server.take_next(mut s: Server, c: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let next = s.chats[c].next.clone()
+    if next.is_empty() || s.chats[c].busy { return false }
+    if agent_of(next) == s.chats[c].agent() { s.arrive(c, record("pick", next)) } else { s.move_to(c, record("pick", next)) }
+    s.chats[c].busy
+}
+
+/// Keeps the records of where chat `c` moved, a line each; its CLI is told of a model there before the
+/// next message.
+priv fn Server.arrive(mut s: Server, c: u64, recs: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    for rec in recs.lines() {
+        if rec.starts_with("pick\t") { s.chats[c].switched = true }
+        s.record(c, rec)
+    }
+}
+
 /// Moves idle bot `c` to another CLI or folder, as `after` (records, a line each) says, in a new session:
 /// the old CLI is asked for a hand-over first, where it still can be. One waiting for its limit, or whose
 /// last turn failed, goes with its last part alone.
 pub fn Server.move_to(mut s: Server, c: u64, after: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     s.warm(c)
-    if s.chats[c].hold is .None && s.chats[c].end_mark() != "error" && !s.chats[c].session.is_empty() && s.chats[c].holds() > 0 { s.hand_over(c, "moved", after) } else { s.cut_over(c, "moved", [], after) }
+    // Compacted already, with no turn since: that new session begins there.
+    if s.chats[c].owes == Owes.Cut && s.chats[c].session.is_empty() {
+        return s.arrive(c, after)
+    }
+    // A CLI at its limit writes none either.
+    let now = std.time.wall_ns()
+    let out = s.out_until(s.chats[c].limit_key(), now) > now
+    if !out && s.chats[c].hold is .None && s.chats[c].end_mark() != "error" && !s.chats[c].session.is_empty() && s.chats[c].holds() > 0 { s.hand_over(c, "moved", after) } else { s.cut_over(c, "moved", [], after) }
 }
 
 /// Starts chat `c`'s hand-over turn, the last of its session. With no room for one (17/20 of the
@@ -560,11 +586,16 @@ pub fn Server.cut_over(mut s: Server, c: u64, why: str, running: Vec<str> = [], 
     s.chats[c].outbox.clear()
     let then = s.chats[c].after_cut()
     let to = if s.chats[c].handing() && s.chats[c].carry_at() is .Some(k) { s.chats[c].items[k].input.clone() } else { after.clone() }
+    s.chats[c].shifting = !to.is_empty()
     s.record(c, s.chats[c].cut_record(why, then, running))
     // Said on their own too, for a window that does not read them in the hand-over's record.
-    for rec in to.lines() {
-        if rec.starts_with("pick\t") { s.chats[c].switched = true }
-        s.record(c, rec)
+    s.arrive(c, to)
+    if s.chats[c].shifting {
+        s.chats[c].shifting = false
+        if s.chats[c].goes_on() { return s.hand(c, false) }
+        // What it had to tell waited for this, unless the person stopped it.
+        let stopped = if s.chats[c].carry_at() is .Some(k) { s.chats[c].items[k].detail == "Stopped" } else { false }
+        if !s.chats[c].busy && then.is_empty() && !stopped { s.wake(c) }
     }
     // A message that waited goes on in its place (`Server.record`).
     if then != "go" || s.chats[c].given_some() { return }

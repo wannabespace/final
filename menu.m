@@ -3,6 +3,7 @@
 // dropped files), the clipboard's images and text, thumbnails, preferences, and banners.
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UserNotifications/UserNotifications.h>
 #import <objc/runtime.h>
@@ -296,8 +297,8 @@ static bool g_home = false;
 static NSString *g_keep = @"";
 static NSMutableArray *g_typed = nil;
 static id g_key_monitor = nil;
-// The API key sheet while it is up (final_key_ask, below).
-static NSAlert *g_key_alert;
+// The secret dialog's field while it is up (final_key_open, below), and what a key does to it.
+static NSView *g_key_box = nil;
 
 // Whether a hosted view (a page) has the keyboard (show.m).
 int32_t final_show_has_keys(void);
@@ -309,16 +310,8 @@ static void key_monitor(void) {
     g_key_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e) {
         NSEventModifierFlags all = NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl;
         NSEventModifierFlags m = e.modifierFlags & all;
-        // The API key sheet's keys are its own: never kept for the composer, and ⌘V, ⌘A, ⌘X,
-        // ⌘C and ⌘Z go to its field, never to the window's own bindings.
-        if (g_key_alert && e.window == g_key_alert.window) {
-            if (e.type == NSEventTypeKeyDown && m == NSEventModifierFlagCommand && e.charactersIgnoringModifiers.length == 1) {
-                unichar c = [e.charactersIgnoringModifiers.lowercaseString characterAtIndex:0];
-                SEL act = c == 'v' ? @selector(paste:) : c == 'a' ? @selector(selectAll:) : c == 'x' ? @selector(cut:) : c == 'c' ? @selector(copy:) : c == 'z' ? @selector(undo:) : NULL;
-                if (act) { [NSApp sendAction:act to:nil from:nil]; return nil; }
-            }
-            return e;
-        }
+        // While the secret dialog is up its field has the keys (`key_next`), and ⌘ held shows no hints.
+        if (g_key_box && e.window == g_key_box.window) { g_cmd_at = 0; g_cmd_used = true; return e; }
         if (e.type == NSEventTypeFlagsChanged) {
             if (m == NSEventModifierFlagCommand) {
                 if (g_cmd_at == 0 && !g_cmd_used && NSEvent.pressedMouseButtons == 0) g_cmd_at = CFAbsoluteTimeGetCurrent();
@@ -1604,24 +1597,20 @@ void final_window_close(void) {
 }
 
 
-// The API key sheet (settings.blood, view/settings.blood): a native sheet on the window whose
-// field is an NSSecureTextField, so a key typed or pasted is never Final's text (not the editor, a
-// draft, an undo, a frame log or an inject line) and never crosses into Blood. Use Key checks it
-// (final_secret_check) and keeps the sheet up saying what is wrong, else keeps it where keys are
-// kept (final_secret_put_with, the Keychain allowed to ask, in front of the person), clears the
-// bytes it copied and ends. What it did is polled (final_key_asked).
+// The secret dialog's field (secret.blood, view/secret.blood). The dialog is the window's own, but
+// what is typed in it (an API key, a sign-in's code) is only ever in an NSSecureTextField laid over
+// the room the dialog keeps for it: never Final's text (not the editor, a draft, an undo, a frame log
+// or an inject line), and it never crosses into Blood. final_key_use checks a key (final_secret_check)
+// and keeps it where keys are kept (final_secret_put_with, the Keychain allowed to ask, in front of
+// the person); final_key_send writes a code into the login's terminal. Both clear the bytes they
+// copied and answer a number, which the dialog says in words.
 int32_t final_secret_check(const uint8_t *cli, size_t cn, const uint8_t *key, size_t n);
 int32_t final_secret_put_with(const char *where, const char *cli, const char *label, const uint8_t *key, size_t n);
 void final_secret_asking(int32_t on);
 
 static NSSecureTextField *g_key_field = nil;
-static NSTextField *g_key_said = nil;
-static NSArray *g_key_refusals = nil;
-static char g_key_where[1024], g_key_cli[64], g_key_label[160];
-static int32_t g_key_result = 0;
-// The login's terminal the sheet writes a code into (final_key_code), a descriptor of its own; -1 for a key's.
-static int g_key_fd = -1;
-static id g_key_sheet = nil;
+// A press in the field, for the window to move its own focus there (final_key_pressed).
+static BOOL g_key_pressed = NO;
 
 static void key_clear(uint8_t *p, size_t n) { volatile uint8_t *v = p; while (n--) *v++ = 0; }
 
@@ -1632,155 +1621,205 @@ static BOOL key_copy(char *to, size_t cap, const uint8_t *s, uint64_t len) {
     return YES;
 }
 
-@interface FinalKeySheet : NSObject
-- (void)use:(id)sender;
-- (void)done;
-@end
+// Whether the field has the keyboard, and what types in it then.
+static BOOL key_has(void) { return g_key_field && g_key_field.currentEditor != nil; }
+// AppKit selects all of a field that takes the keyboard, and the next letter would replace it.
+static void key_take(void) {
+    if (key_has()) return;
+    [g_key_box.window makeFirstResponder:g_key_field];
+    g_key_field.currentEditor.selectedRange = NSMakeRange(g_key_field.stringValue.length, 0);
+}
 
-@implementation FinalKeySheet
-- (void)use:(id)sender {
-    (void)sender;
+// An event of the window while the field is up: those that move about the dialog (Tab, Escape, ⌘.,
+// Enter, and on a button Space and the arrows) and the app's own ⌘Q, ⌘H and ⌘M go on to it; ⌘V and
+// ⌘A do what they do in the field, and any other key is typed there, whatever has the keyboard, so
+// none reaches the window. A press in the field is the field's.
+static NSEvent *key_event(NSEvent *e) {
+    if (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeRightMouseDown) {
+        if (g_key_box.hidden || !NSPointInRect([g_key_box convertPoint:e.locationInWindow fromView:nil], g_key_box.bounds)) return e;
+        g_key_pressed = YES;
+        key_take();
+        if (e.type == NSEventTypeLeftMouseDown) [g_key_field.currentEditor mouseDown:e]; else [g_key_field.currentEditor rightMouseDown:e];
+        return nil;
+    }
+    if (e.type != NSEventTypeKeyDown) return e;
+    unsigned short k = e.keyCode;
+    NSString *plain = e.charactersIgnoringModifiers.lowercaseString;
+    unichar c = plain.length ? [plain characterAtIndex:0] : 0;
+    if (k == 48 || k == 53 || k == 36 || k == 76) return e;
+    BOOL cmd = (e.modifierFlags & NSEventModifierFlagCommand) != 0;
+    if (cmd && (c == '.' || c == 'q' || c == 'h' || c == 'm')) return e;
+    if (!key_has() && !cmd && (k == 49 || (k >= 123 && k <= 126))) return e;
+    if (cmd && c == 'v') { key_take(); [g_key_field.currentEditor paste:nil]; g_key_pressed = YES; return nil; }
+    if (cmd && c == 'a') { key_take(); [g_key_field.currentEditor selectAll:nil]; g_key_pressed = YES; return nil; }
+    // ⌘ with an arrow or Backspace moves and deletes in the field; with anything else it is nothing here.
+    if (cmd && k != 51 && !(k >= 123 && k <= 126)) return nil;
+    key_take();
+    g_key_pressed = YES;
+    [g_key_field.currentEditor keyDown:e];
+    return nil;
+}
+
+// Every event as the app takes it from its queue, before anything else reads it: while the field is up
+// those of its window go through `key_event` first. (`ui` reads the keys of a window under a scrim
+// itself, so no event monitor hears them.)
+typedef NSEvent *(*NextImp)(id, SEL, NSEventMask, NSDate *, NSRunLoopMode, BOOL);
+static NextImp g_next = NULL;
+static NSEvent *key_next(id app, SEL sel, NSEventMask mask, NSDate *until, NSRunLoopMode mode, BOOL take) {
+    NSEvent *e = g_next(app, sel, mask, until, mode, take);
+    while (take && e && g_key_box && e.window == g_key_box.window && !key_event(e)) e = g_next(app, sel, mask, NSDate.distantPast, mode, take);
+    return e;
+}
+
+// Puts the field up, hidden until it is placed: its font (a file, a size), what a screen reader calls
+// it and what it shows while empty. 1 when it did.
+int32_t final_key_open(const uint8_t *font, uint64_t fn, float size, const uint8_t *name, uint64_t nn, const uint8_t *hint, uint64_t hn) {
+    @autoreleasepool {
+        NSWindow *w = main_window();
+        if (!w || g_key_box) return 0;
+        key_monitor();
+        if (!g_next) g_next = (NextImp)method_setImplementation(class_getInstanceMethod(NSApplication.class, @selector(nextEventMatchingMask:untilDate:inMode:dequeue:)), (IMP)key_next);
+        NSFont *face = nil;
+        NSString *file = utf8_string(font, fn);
+        if (file) {
+            NSArray *all = CFBridgingRelease(CTFontManagerCreateFontDescriptorsFromURL((__bridge CFURLRef)[NSURL fileURLWithPath:file]));
+            if (all.count) face = CFBridgingRelease(CTFontCreateWithFontDescriptor((__bridge CTFontDescriptorRef)all.firstObject, size, NULL));
+        }
+        NSSecureTextField *f = [[NSSecureTextField alloc] initWithFrame:NSZeroRect];
+        f.font = face ?: [NSFont systemFontOfSize:size];
+        f.bordered = NO;
+        f.bezeled = NO;
+        f.drawsBackground = NO;
+        f.focusRingType = NSFocusRingTypeNone;
+        f.usesSingleLineMode = YES;
+        f.cell.scrollable = YES;
+        f.automaticTextCompletionEnabled = NO;
+        f.accessibilityLabel = utf8_string(name, nn);
+        f.placeholderString = utf8_string(hint, hn);
+        NSView *box = [[NSView alloc] initWithFrame:NSZeroRect];
+        box.wantsLayer = YES;
+        box.layer.masksToBounds = YES;
+        // Over `ui`'s own overlay layer, which draws the dialog and which `ui` keeps the last of the views.
+        box.layer.zPosition = 1;
+        // Between two frames (AppKit holds the loop in a live resize) it stays in the middle, as the dialog does.
+        box.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
+        box.hidden = YES;
+        [box addSubview:f];
+        [w.contentView addSubview:box];
+        g_key_box = box;
+        g_key_field = f;
+        g_key_pressed = NO;
+        return 1;
+    }
+}
+
+// The field's room in the window (points from its top left) and its inks as sRGB bytes 0xRRGGBB: the
+// words', the empty field's and the caret's. The first time it fades in with the dialog, unless still.
+void final_key_place(float x, float y, float w, float h, uint32_t fg, uint32_t muted, uint32_t caret, int32_t still) {
+    @autoreleasepool {
+        NSView *root = g_key_box.superview;
+        if (!root) return;
+        NSColor *(^ink)(uint32_t) = ^(uint32_t c) { return [NSColor colorWithSRGBRed:((c >> 16) & 255) / 255.0 green:((c >> 8) & 255) / 255.0 blue:(c & 255) / 255.0 alpha:1.0]; };
+        CGFloat line = ceil(g_key_field.cell.cellSize.height);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        g_key_box.frame = NSMakeRect(x, root.isFlipped ? y : root.bounds.size.height - y - h, w, h);
+        // The cell sets its words 2 points in; the field's own start at its edge.
+        g_key_field.frame = NSMakeRect(-2, floor((h - line) / 2), w + 4, line);
+        g_key_field.textColor = ink(fg);
+        g_key_field.placeholderAttributedString = [[NSAttributedString alloc] initWithString:g_key_field.placeholderString ?: g_key_field.placeholderAttributedString.string ?: @"" attributes:@{ NSForegroundColorAttributeName: ink(muted), NSFontAttributeName: g_key_field.font }];
+        [CATransaction commit];
+        NSText *ed = g_key_field.currentEditor;
+        if ([ed isKindOfClass:NSTextView.class]) ((NSTextView *)ed).insertionPointColor = ink(caret);
+        if (!g_key_box.hidden) return;
+        g_key_box.hidden = NO;
+        if (still) return;
+        g_key_box.alphaValue = 0;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) { c.duration = 0.12; g_key_box.animator.alphaValue = 1; }];
+    }
+}
+
+// Gives the field the keyboard (1) or the window (0) as the dialog's own focus moves; whether the
+// field has it.
+int32_t final_key_focus(int32_t on, uint32_t caret) {
+    @autoreleasepool {
+        NSWindow *w = g_key_box.window;
+        if (!w || g_key_box.hidden) return 0;
+        if (on && !key_has()) {
+            key_take();
+            NSText *ed = g_key_field.currentEditor;
+            if ([ed isKindOfClass:NSTextView.class]) ((NSTextView *)ed).insertionPointColor = [NSColor colorWithSRGBRed:((caret >> 16) & 255) / 255.0 green:((caret >> 8) & 255) / 255.0 blue:(caret & 255) / 255.0 alpha:1.0];
+        } else if (!on && key_has()) {
+            for (NSView *v in w.contentView.subviews) if (v != g_key_box && v.acceptsFirstResponder) { [w makeFirstResponder:v]; break; }
+        }
+        return key_has() ? 1 : 0;
+    }
+}
+
+// Whether the person pressed or typed in the field since asked, so the dialog's focus goes there.
+int32_t final_key_pressed(void) { BOOL p = g_key_pressed; g_key_pressed = NO; return p ? 1 : 0; }
+
+// The field emptied and gone, the keyboard the window's again.
+void final_key_close(void) {
+    @autoreleasepool {
+        if (!g_key_box) return;
+        final_key_focus(0, 0);
+        [g_key_field abortEditing];
+        g_key_field.stringValue = @"";
+        [g_key_box removeFromSuperview];
+        g_key_field = nil;
+        g_key_box = nil;
+        g_key_pressed = NO;
+    }
+}
+
+// What the field holds, its ends trimmed, in bytes of the caller's to clear (key_clear) and free, with
+// one to spare after them.
+static uint8_t *key_bytes(NSUInteger *n, NSUInteger *cap) {
     NSString *typed = [g_key_field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSUInteger cap = [typed maximumLengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
-    uint8_t *buf = calloc(cap, 1);
-    if (!buf) return;
-    NSUInteger n = 0;
-    [typed getBytes:buf maxLength:cap - 1 usedLength:&n encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, typed.length) remainingRange:NULL];
-    if (g_key_fd >= 0) {
-        // A code: into the login's terminal, whole, then Enter.
-        NSCharacterSet *bad = NSCharacterSet.whitespaceAndNewlineCharacterSet;
-        NSUInteger why = n == 0 ? 0 : [typed rangeOfCharacterFromSet:bad].length || [typed rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].length ? 1 : 2;
-        buf[n] = '\r';
-        BOOL gone = why == 2 && write(g_key_fd, buf, n + 1) == (ssize_t)(n + 1);
+    *cap = [typed maximumLengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+    uint8_t *buf = calloc(*cap, 1);
+    *n = 0;
+    if (buf) [typed getBytes:buf maxLength:*cap - 1 usedLength:n encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, typed.length) remainingRange:NULL];
+    return buf;
+}
+
+// Keeps the key typed for a CLI: 0 kept, 1 to 13 what final_secret_check found wrong, 20 the Keychain
+// refused it, 21 it could not be kept.
+int32_t final_key_use(const uint8_t *where, uint64_t wn, const uint8_t *cli, uint64_t cn, const uint8_t *label, uint64_t ln) {
+    @autoreleasepool {
+        char w[1024], c[64], l[160];
+        if (!g_key_field || !key_copy(w, sizeof w, where, wn) || !key_copy(c, sizeof c, cli, cn) || !key_copy(l, sizeof l, label, ln)) return 21;
+        NSUInteger n = 0, cap = 0;
+        uint8_t *buf = key_bytes(&n, &cap);
+        if (!buf) return 21;
+        int32_t code = final_secret_check((const uint8_t *)c, strlen(c), buf, n);
+        if (code == 0) {
+            final_secret_asking(1);
+            int32_t kept = final_secret_put_with(w, c, l, buf, n);
+            final_secret_asking(0);
+            code = kept == 0 ? 0 : kept == 2 ? 20 : 21;
+        }
         key_clear(buf, cap);
         free(buf);
-        if (gone) { [self done]; return; }
-        g_key_said.stringValue = why < 2 && why < g_key_refusals.count ? g_key_refusals[why] : @"Could not hand the code to Claude Code.";
-        [g_key_alert.window makeFirstResponder:g_key_field];
-        return;
+        return code;
     }
-    int32_t code = final_secret_check((const uint8_t *)g_key_cli, strlen(g_key_cli), buf, n);
-    int32_t kept = -1;
-    if (code == 0) {
-        final_secret_asking(1);
-        kept = final_secret_put_with(g_key_where, g_key_cli, g_key_label, buf, n);
-        final_secret_asking(0);
-    }
-    key_clear(buf, cap);
-    free(buf);
-    if (code != 0) {
-        NSUInteger at = code >= 10 ? (NSUInteger)(code - 10 + 2) : (NSUInteger)(code - 1);
-        g_key_said.stringValue = at < g_key_refusals.count ? g_key_refusals[at] : @"";
-        [g_key_alert.window makeFirstResponder:g_key_field];
-        return;
-    }
-    if (kept != 0) {
-        g_key_said.stringValue = kept == 2 ? @"Could not save the key: the Keychain refused it." : [NSString stringWithFormat:@"Could not save the key (error %d).", kept];
-        return;
-    }
-    [self done];
-}
-- (void)done {
-    g_key_field.stringValue = @"";
-    g_key_result = 1;
-    NSWindow *sheet = g_key_alert.window;
-    [sheet.sheetParent endSheet:sheet returnCode:NSAlertFirstButtonReturn];
-}
-@end
-
-// The sheet's alert, its field and its line for what is wrong, not shown.
-static NSAlert *key_alert(NSString *title, NSString *body, NSString *hint, NSString *use, NSString *cancel) {
-    NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = title;
-    alert.informativeText = body;
-    NSButton *ok = [alert addButtonWithTitle:use];
-    [alert addButtonWithTitle:cancel];
-    // The field, then room for a refusal of two lines under it, so a long one is never cut.
-    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 62)];
-    NSSecureTextField *field = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 38, 300, 24)];
-    field.placeholderString = hint;
-    field.usesSingleLineMode = YES;
-    field.cell.scrollable = YES;
-    NSTextField *said = [NSTextField wrappingLabelWithString:@""];
-    said.frame = NSMakeRect(0, 0, 300, 34);
-    said.selectable = NO;
-    said.textColor = NSColor.systemRedColor;
-    said.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
-    [box addSubview:field];
-    [box addSubview:said];
-    alert.accessoryView = box;
-    alert.window.initialFirstResponder = field;
-    if (!g_key_sheet) g_key_sheet = [[FinalKeySheet alloc] init];
-    ok.target = g_key_sheet;
-    ok.action = @selector(use:);
-    g_key_field = field;
-    g_key_said = said;
-    return alert;
 }
 
-// Shows the sheet's alert on the window; once it is down nothing of it is kept.
-static void key_show(NSWindow *w, NSAlert *alert) {
-    g_key_result = 0;
-    g_key_alert = alert;
-    [alert beginSheetModalForWindow:w completionHandler:^(NSModalResponse r) {
-        (void)r;
-        if (g_key_result == 0) g_key_result = 2;
-        g_key_field.stringValue = @"";
-        g_key_alert = nil;
-        g_key_field = nil;
-        g_key_said = nil;
-        if (g_key_fd >= 0) close(g_key_fd);
-        g_key_fd = -1;
-    }];
-    [alert.window makeFirstResponder:g_key_field];
-}
-
-// Shows the sheet on the window for a CLI: where its key is kept ("" the login Keychain), its
-// command, the Keychain item's label, the sheet's words, and what each refusal says (a line each:
-// empty, a space inside, then another maker's key, Anthropic, OpenAI, Google, xAI). 1 shown, 0 no
-// window or one is up, -1 a test window (FINAL_HIDE), which shows none.
-int32_t final_key_ask(const uint8_t *where, uint64_t wn, const uint8_t *cli, uint64_t cn, const uint8_t *label, uint64_t ln, const uint8_t *title, uint64_t tn, const uint8_t *body, uint64_t bn, const uint8_t *hint, uint64_t hn, const uint8_t *refusals, uint64_t rn) {
+// Writes the code typed into the login's terminal fd, whole, then Enter: 0 written, 1 none typed, 2 a
+// space inside it, 21 it could not be written.
+int32_t final_key_send(int32_t fd) {
     @autoreleasepool {
-        if (hidden()) return -1;
-        NSWindow *w = main_window();
-        if (!w || g_key_alert || w.attachedSheet) return 0;
-        if (!key_copy(g_key_where, sizeof g_key_where, where, wn) || !key_copy(g_key_cli, sizeof g_key_cli, cli, cn) || !key_copy(g_key_label, sizeof g_key_label, label, ln)) return 0;
-        key_monitor();
-        g_key_refusals = [(utf8_string(refusals, rn) ?: @"") componentsSeparatedByString:@"\n"];
-        key_show(w, key_alert(utf8_string(title, tn) ?: @"", utf8_string(body, bn) ?: @"", utf8_string(hint, hn) ?: @"", @"Use Key", @"Cancel"));
-        return 1;
+        if (!g_key_field) return 21;
+        NSUInteger n = 0, cap = 0;
+        uint8_t *buf = key_bytes(&n, &cap);
+        if (!buf) return 21;
+        int32_t code = n == 0 ? 1 : 0;
+        for (NSUInteger i = 0; i < n; i++) if (buf[i] <= ' ' || buf[i] == 127) code = 2;
+        buf[n] = '\r';
+        if (code == 0 && write(fd, buf, n + 1) != (ssize_t)(n + 1)) code = 21;
+        key_clear(buf, cap);
+        free(buf);
+        return code;
     }
-}
-
-// The same sheet for the code a login asks for: what is typed goes into the terminal `fd` (through a
-// descriptor of the sheet's own, so one closed meanwhile is never another file's), then Enter.
-int32_t final_key_code(int32_t fd, const uint8_t *title, uint64_t tn, const uint8_t *body, uint64_t bn, const uint8_t *hint, uint64_t hn, const uint8_t *refusals, uint64_t rn) {
-    @autoreleasepool {
-        if (hidden()) return -1;
-        NSWindow *w = main_window();
-        if (!w || g_key_alert || w.attachedSheet) return 0;
-        int own = fcntl(fd, F_DUPFD_CLOEXEC, 0);
-        if (own < 0) return 0;
-        g_key_fd = own;
-        key_monitor();
-        g_key_refusals = [(utf8_string(refusals, rn) ?: @"") componentsSeparatedByString:@"\n"];
-        key_show(w, key_alert(utf8_string(title, tn) ?: @"", utf8_string(body, bn) ?: @"", utf8_string(hint, hn) ?: @"", @"Use Code", @"Cancel"));
-        return 1;
-    }
-}
-
-// Puts the sheet away as its Cancel does: the login that asked is over.
-void final_key_drop(void) {
-    @autoreleasepool {
-        NSWindow *sheet = g_key_alert.window;
-        if (sheet) [sheet.sheetParent endSheet:sheet returnCode:NSAlertSecondButtonReturn];
-    }
-}
-
-// What the sheet did since the last call: 1 a key kept, 2 cancelled, 0 nothing yet.
-int32_t final_key_asked(void) {
-    if (g_key_alert) return 0;
-    int32_t r = g_key_result;
-    g_key_result = 0;
-    return r;
 }

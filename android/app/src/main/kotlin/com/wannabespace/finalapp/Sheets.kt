@@ -59,13 +59,13 @@ import com.wannabespace.finalapp.kit.splitLevel
 private val under = PaddingValues(bottom = 24.dp)
 
 /** The model list: recent picks, then each agent's models in its own group (only the chat's agent once
- *  it has started), each model with its reasoning levels. */
+ *  it has started, but a bot's every one), each model with its reasoning levels. */
 @Composable
 internal fun ModelPicker(project: Project, id: String, done: () -> Unit) {
     var find by remember { mutableStateOf("") }
     var older by remember { mutableStateOf(false) }
     val chat = project.chat(id)
-    val current = if (chat != null) chat.pick.ifEmpty { chat.model } else AppModel.picks[project.address + "#" + id] ?: Kept.lastModel
+    val current = if (chat != null) chat.chosen else AppModel.picks[project.address + "#" + id] ?: Kept.lastModel
     val choices = project.choices(chat)
     val f = find.trim().lowercase()
     val shown = choices.filter { m -> listOf(m.name, m.series, m.agent.title).any { f in it.lowercase() } }
