@@ -2,6 +2,14 @@
 
 ## 0.1.5 (2026-12-29)
 
+MCP servers
+
+- Settings has MCP Servers…: add a server by its address or its command, sign in to it in the browser, see how
+  each stands and remove it. Its sign-in and keys are kept in the Keychain.
+- Every agent reaches them with a command in its shell, `final mcp`, so none of their tools fill its context. An
+  agent lists servers and calls them; only you add one, sign in or remove it.
+- `final mcp` works in your terminal too, and on other machines, which have their own servers.
+
 What you used
 
 - Usage… in the settings at the sidebar's foot says what every chat of this Mac used in the last 7 or 30 days: the

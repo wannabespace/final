@@ -41,6 +41,22 @@ A folder on another machine opens like a local one: an SSH host, a Tailscale dev
 machine or a Boat sandbox. That machine runs its own Final server, which keeps its chats and goes on
 while no window is there; Final puts itself there (Linux on arm64 or x86_64, or another Mac) when needed.
 
+## MCP servers
+
+Settings ▸ MCP Servers… or `final mcp add` adds an MCP server, by address or as a command. Every agent then
+reaches it from its shell, with no tool of its own added to its context:
+
+```sh
+final mcp add docs https://docs.example.com/mcp   # signs in in the browser when it asks: final mcp login docs
+final mcp add tickets --env TICKETS_KEY -- tickets-mcp
+final mcp                                         # how each stands
+final mcp tools docs search                       # one tool, whole
+final mcp call docs search query="rate limits"
+```
+
+Sign-ins and values are kept in the Keychain (on Linux in files only you can read). An agent can list servers
+and call them; adding, signing in and removing are yours.
+
 ## In a terminal
 
 `final tui` opens the chats of the machine you are on in the terminal, the same ones the window and
