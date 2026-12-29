@@ -1,6 +1,6 @@
 # final.marrowkit.com
 
-The website of Final: three static pages (`index.html`, `support.html`, `privacy.html`), one stylesheet and one small script. No build, no dependency, no request to another host.
+The website of Final: three static pages (`index.html`, `support.html`, `privacy.html`), one stylesheet and two small scripts. No build and no dependency. The one request to another host is `count.js`’s: a page view or a press of a download button, to PostHog in the EU, with no cookie and nothing kept on the device. The policy’s "This website" says what it sends; change the two together.
 
 - **Preview.** `npx serve site` from the repository's root, or any static server that answers `/support` with `support.html`.
 - **Publish.** Vercel serves this folder (project `final`, headers in `vercel.json`). `final.wannabespace.com`, its address before, leads here: the App Store links to `/privacy` and `/support`: their addresses stay, and the policy's words change only on purpose.
