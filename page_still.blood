@@ -1,0 +1,196 @@
+namespace final
+
+// A page a reply shows (an HTML file on this Mac's disk), drawn once into its still: run unseen in the
+// viewer's own sandbox and tighter (`final_show_still_start` in show.m), pictured once it stands still,
+// and let go with its process. The picture is kept among the pictures' copies by what the file is, so a
+// file unchanged is never run again, and the transcript holds that picture alone. Only a page in a chat
+// some group shows, near the sight, with the transcript at rest and the window seen, is run, one at a
+// time. A local server's address, and a file on another machine, are never run but on a press.
+
+/// Where a page's still is: none to draw (a chip, another kind, or one drawn), wanted once it is near the
+/// sight, being drawn, or nothing could be drawn of it.
+@derive(Copy, Eq, Show)
+pub enum Shot { None, Wanted, Taking, Failed }
+
+/// A page waiting for the transcript to rest: its picture's place in the list, where it stood last, since
+/// when it has stood there, and since when it waits.
+@derive(Copy)
+pub struct PageWait { k: u64, y: f32, rests: i64, waits: i64 }
+
+/// The view a page is laid out in, in its own points, one and a half times what it is drawn at in the
+/// column: a desktop window's width, and its top. Its still's room is that and its outline.
+pub const PAGE_VIEW_W: f32 = 1053.0
+pub const PAGE_VIEW_H: f32 = 597.0
+pub const PAGE_ROOM_W: f32 = 704.0
+pub const PAGE_ROOM_H: f32 = 400.0
+
+/// The first of the surfaces that say where a page with no still stands, one a picture.
+pub const PAGE_SLOT: u32 = 1000
+
+/// How far past the sight's edge a page is near it, how long its place rests before it is run, and the
+/// longest it waits for that (a reply that streams over it).
+pub const PAGE_NEAR: f32 = 200.0
+pub const PAGE_REST: i64 = 250000000
+pub const PAGE_WAIT_MOST: i64 = 2000000000
+
+/// A page's still within `w` by `h`: at its own shape, on whole points.
+pub fn page_room(w: f32, h: f32) -> (f32, f32) {
+    let k = std.f32.min(1.0, std.f32.min(w / PAGE_ROOM_W, h / PAGE_ROOM_H))
+    (std.f32.floor(PAGE_ROOM_W * k + 0.01), std.f32.floor(PAGE_ROOM_H * k + 0.01))
+}
+
+/// The pixels a still is drawn at: its room inside its outline, on a Retina screen.
+pub fn page_pixels() -> (i32, i32) { (((PAGE_ROOM_W - 2.0) * 2.0).to_i32(), ((PAGE_ROOM_H - 2.0) * 2.0).to_i32()) }
+
+/// What a still is kept by: its file's path, size and time of change, and the shape it is drawn at.
+pub fn page_key(file: str, bytes: u64, changed: i64) -> str { "page-${std.hash.xxh64(std.bytes.of_str("$file\t$bytes\t$changed\t${PAGE_VIEW_W}x${PAGE_VIEW_H}"), 0)}" }
+
+/// Where the still of `key` is kept: for every theme, for one, and the mark of a page with none.
+pub fn page_kept(home: str, key: str, dark: bool) -> (str, str, str) {
+    let base = "${pictures_dir(home)}/$key"
+    ("$base.png", "$base-${if dark { "dark" } else { "light" }}.png", "$base.none")
+}
+
+/// The title a page gives itself (`html`, its text or its start), on one line; "" when it gives none.
+pub fn page_title(html: str) -> str {
+    let low = html.lower()
+    // Lowered letters of some scripts are of other lengths: then it is read as it is written.
+    let text = if low.len() == html.len() { low } else { html.clone() }
+    let at = text.find("<title") ?? return ""
+    let open = text[at..text.len()].find(">") ?? return ""
+    let from = at + open + 1
+    let len = text[from..text.len()].find("</title") ?? return ""
+    let raw = html[from..from + len].clone().replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+    let words = raw.split_whitespace()
+    let one = std.text.join(words, " ")
+    if one.len() > 120 { "${one[0..one.floor_char_boundary(120)]}…" } else { one }
+}
+
+/// What a screen reader hears of a page's still.
+pub fn page_said(p: Picture) -> str { "Page: ${if p.title.is_empty() { shown_name(p) } else { p.title }}, picture" }
+
+/// Sets how page `p`, a file of this Mac's disk just probed, shows: the still kept of it, one to draw
+/// once it is near the sight, or its chip when it is too large or was found to have none.
+priv fn page_look(mut r: ui.app.Runner<Win, Msg>, mut p: Picture, home: str, dark: bool) needs { ui.WindowHost, std.sys.Fs, Menu } {
+    if p.kind != .Web || p.local || !p.note.is_empty() || p.bytes == 0 || p.bytes > PICTURE_MOST { return }
+    let .Some(key) = page_key_now(p.file) else { return }
+    let (any, themed, none) = page_kept(home, key, dark)
+    if std.sys.Fs.exists(none) ?? false { return }
+    p.form = .Still
+    p.w = PAGE_ROOM_W
+    p.h = PAGE_ROOM_H
+    // One that cannot be read here has no title, and its run says the rest.
+    if p.title.is_empty() && p.bytes <= SHOW_WEB_MOST { p.title = try { page_title(std.text.from_utf8_lossy(std.sys.Fs.read(p.file)?)) } catch { std.sys.IoError { .. } => p.title.clone() } }
+    p.shot = if take_kept(mut r, mut p, any, themed, dark) { .None } else { .Wanted }
+}
+
+/// The key of the file at `path` as it is now.
+priv fn page_key_now(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        .Some(page_key(path, st.len, st.modified.ns))
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Draws page `p` from its still kept at `any` or `themed`; false when neither is there.
+priv fn take_kept(mut r: ui.app.Runner<Win, Msg>, mut p: Picture, any: str, themed: str, dark: bool) -> bool needs { ui.WindowHost, std.sys.Fs, Menu } {
+    let all = std.sys.Fs.exists(any) ?? false
+    if !all && !(std.sys.Fs.exists(themed) ?? false) { return false }
+    let (w, h) = page_pixels()
+    let id = ui.ImageId.none()
+    provide { std.mem.Arena } {
+        let px: [u8] = std.slice.new<u8>((w * h * 4).to_u64(), 0)
+        if Menu.show_still_kept(if all { any } else { themed }, w, h, mut px) == 1 { let _ = r.with_window(Win.Main, { mut sh => id = sh.upload_image(px, w.to_u64(), h.to_u64()) }) }
+    }
+    if id == ui.ImageId.none() { return false }
+    p.id = id
+    p.themed = if all { .None } else { .Some(dark) }
+    true
+}
+
+/// The pages with no still the frame just drawn has within `PAGE_NEAR` of its sight, the nearest to its
+/// top first: each one's place among the pictures, and where it stands.
+pub fn pages_near<M>(scene: ui.Scene<M>) -> Vec<(u64, f32)> {
+    let out: Vec<(u64, f32)> = []
+    let vp = scene.vp()
+    for s in scene.surfaces() {
+        if s.slot_id < PAGE_SLOT { continue }
+        let c = if s.clip.w > 0.0 && s.clip.h > 0.0 { s.clip } else { s.rect }
+        let near = s.rect.y < std.f32.min(vp.h, c.y + c.h) + PAGE_NEAR && std.f32.max(0.0, c.y) - PAGE_NEAR < s.rect.y + s.rect.h && s.rect.x < vp.w && 0.0 < s.rect.x + s.rect.w
+        if near { out.push(((s.slot_id - PAGE_SLOT).to_u64(), s.rect.y)) }
+    }
+    out.sort_by_key(|x| std.f32.floor(x.1).to_i32())
+    out
+}
+
+/// What waits, given the pages near the sight: the first of them, its place at rest since when; true
+/// beside it once it is to be run now.
+pub fn page_due(near: Vec<(u64, f32)>, was: Option<PageWait>, now: i64) -> (Option<PageWait>, bool) {
+    if near.is_empty() { return (.None, false) }
+    let (k, y) = near[0]
+    let w = PageWait { k, y, rests: now, waits: now }
+    if was is .Some(b) && b.k == k { w = PageWait { k, y, rests: if std.f32.abs(b.y - y) < 0.5 { b.rests } else { now }, waits: b.waits } }
+    let due = now - w.rests >= PAGE_REST || now - w.waits >= PAGE_WAIT_MOST
+    (.Some(w), due)
+}
+
+/// Each loop: a page whose still follows the theme is looked for in the one just turned to, and the page
+/// that waits near the sight is run once it rests, unless one runs, the viewer is open or no one sees the
+/// window. True when what a page shows changed.
+priv fn sync_pages(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64) -> bool needs { ui.WindowHost, std.sys.Fs, Menu } {
+    let moved = false
+    for k in 0..a.pictures.len() {
+        if a.pictures[k].themed is .Some(d) && d != a.dark && a.pictures[k].shot == .None {
+            let p = a.pictures[k].clone()
+            p.themed = .None
+            let again = p.id
+            page_look(mut r, mut p, a.home, a.dark)
+            if p.form != .Still { p.form = .Still }
+            if p.id == ui.ImageId.none() { p.id = again }
+            a.pictures[k] = p
+            moved = true
+        }
+    }
+    let near = a.pages_near.filter(|x| x.0 < a.pictures.len() && a.pictures[x.0].shot == .Wanted)
+    let free = a.viewer is .None && !a.pictures.any(|p| p.shot == .Taking) && (near.is_empty() || Menu.show_cover(-1) == 0)
+    let (wait, due) = page_due(if free { near } else { [] }, a.page_wait, now)
+    if !due { a.page_wait = wait } else {
+        let n = near[0].0
+        a.page_wait = .None
+        let p = a.pictures[n].clone()
+        let cwd = if a.chat_ix(p.chat) is .Some(c) { a.chats[c].cwd.clone() } else { "" }
+        let (root, only) = web_root(p.file, cwd, a.home)
+        let _ = try { std.sys.Fs.make_dir_all(pictures_dir(a.home))?; true } catch { std.sys.IoError { .. } => false }
+        // What the file is now, not when its reply was first looked at; another reply may have had it drawn.
+        let (any, themed, none) = page_kept(a.home, page_key_now(p.file) ?? "gone", a.dark)
+        if take_kept(mut r, mut p, any, themed, a.dark) {
+            p.shot = .None
+            a.record(shown_event(p))
+        } else {
+            p.themed = .Some(a.dark)
+            p.ticket = Menu.show_still_start(p.file, root, if only { 1 } else { 0 }, web_rules(web_allow(.None)), WEB_CSP, PAGE_VIEW_W.to_i32(), PAGE_VIEW_H.to_i32(), page_pixels().0, page_pixels().1, if a.dark { 1 } else { 0 }, any, themed, if p.id == ui.ImageId.none() { none } else { "" })
+            p.shot = if p.ticket > 0 { .Taking } else { .Failed }
+        }
+        a.pictures[n] = p
+        a.pictures_gen += 1
+        return true
+    }
+    if moved { a.pictures_gen += 1 }
+    moved
+}
+
+/// Takes in how page `k`'s still came: its picture (`code` over 0), none to be had (-2), or let go as no one
+/// saw the window (-3), when it waits to be near the sight again; before the picture itself is taken in.
+priv fn page_took(mut a: App, k: u64, code: i64) needs { std.sys.Fs } {
+    if code == -3 {
+        a.pictures[k].shot = .Wanted
+        return
+    }
+    let first = a.pictures[k].id == ui.ImageId.none()
+    a.pictures[k].shot = if code > 0 { .None } else { .Failed }
+    let dark = a.pictures[k].themed ?? a.dark
+    let (_, themed, _) = page_kept(a.home, page_key_now(a.pictures[k].file) ?? "gone", dark)
+    a.pictures[k].themed = if code > 0 && (std.sys.Fs.exists(themed) ?? false) { .Some(dark) } else { .None }
+    if first { a.record(shown_event(a.pictures[k])) }
+    if code > 0 { prune_pictures(a.home) }
+}

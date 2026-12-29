@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.5 (2026-12-29)
+
+What a reply shows
+
+- An HTML file a reply shows is a picture of the page, in the chat, in place of a chip. Final runs the page
+  once, unseen, with no network, sound or dialogs and only the files of its folder, takes the picture and
+  closes it. A click opens the page itself, as before.
+- A page that draws nothing, never finishes or takes too much memory stays a chip with Run page.
+- No page, in the viewer either, can make peer connections or speak before you press something in it.
+
 ## 0.1.4 (2026-12-29)
 
 Talking to an agent
