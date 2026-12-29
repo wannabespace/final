@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.wannabespace.finalapp.kit.Agent
+import com.wannabespace.finalapp.kit.Chat
 import com.wannabespace.finalapp.kit.Item
 import com.wannabespace.finalapp.kit.Kept
 import com.wannabespace.finalapp.kit.LinkState
