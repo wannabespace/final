@@ -39,7 +39,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | property | values |
 |---|---|
 | `outcome` | `ok`, `failed`, `stopped`, `cancelled` |
-| `failure` | `signed_out`, `rate_limited` (a throttle), `usage_limit`, `no_credit`, `spend_limit`, `overloaded`, `context_full`, `session_lost`, `agent_missing`, `network`, `refused`, `timeout`, `other` |
+| `failure` | `signed_out`, `rate_limited` (a throttle), `usage_limit`, `no_credit`, `spend_limit`, `overloaded`, `context_full`, `session_lost`, `agent_missing`, `network`, `refused`, `timeout`, `server_end` (cut off as Final's server or the computer went, and not gone on from), `other` |
 | `theme` | `light`, `dark` |
 | `list_group` | `date`, `model`, `place`, `nothing` |
 | `list_sort` | `active`, `created` |
@@ -126,7 +126,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | event | when | properties |
 |---|---|---|
 | `message_send` | A message is sent (Enter, ⌘Enter). | first: bool, queued: bool, interrupt: bool, images: u64, pastes: u64, the chat props |
-| `turn_start` | A turn is seen to start live (a message, a bot woken by what it started). | wake: bool, asked: bool (with a wake: one that started it ended on a question), the chat props |
+| `turn_start` | A turn is seen to start live (a message, a bot woken by what it started). | wake: bool, asked: bool (with a wake: one that started it ended on a question), resumed: bool (with a wake: it goes on by itself after Final's server or the computer restarted), the chat props |
 | `session_start` | An agent session is seen to start live for a chat (its `started` record): what it began with, as counts. | resumed: bool, tools: u64, servers: u64, skills: u64, files: u64, plugins: u64, commands: u64, final_tokens: u64 (Final's runtime description at four bytes a token), the chat props |
 | `turn_end` | A turn is seen to end live: how it ended and what it took. | outcome: enum, failure: enum, tokens: u64, input_tokens: u64, output_tokens: u64, cached_tokens: u64, cost_usd: f64, context_tokens: u64, context_window: u64, duration_ms: u64, tools: u64, asks: bool (it ended asking the person something), the chat props |
 | `turn_stop` | Stop is asked of a working chat. | the chat props |

@@ -806,6 +806,17 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         say("stop\t$id")
     }
 
+    /** After a turn that failed (App.retry): one the server's end cut goes on, a message its agent may not
+     *  have read is that one, and else the last is sent again. */
+    fun again(id: String) {
+        val c = chat(id) ?: return
+        if (c.busy) return
+        if (c.items.lastOrNull()?.stop == Stop.Cut.word) return say("resume\t$id")
+        val k = c.queue.indexOfFirst { it.lot == Lot.Doubt }
+        if (nows && k >= 0) return interrupt(id, k)
+        send(id, c.sentBack(1) ?: return)
+    }
+
     /** Whether queued message [k] of chat [id] is still Final's to put in at once or give back (App.can_unqueue). */
     fun canUnqueue(id: String, k: Int): Boolean =
         nows && state == LinkState.Joined && chat(id)?.queue?.getOrNull(k)?.let { it.lot != Lot.Given } == true

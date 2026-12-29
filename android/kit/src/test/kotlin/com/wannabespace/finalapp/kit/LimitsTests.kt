@@ -32,6 +32,17 @@ class LimitsTests {
         expect(stopHead(Agent.Codex, Stop.Throttle, "") == "OpenAI is limiting requests for now.")
     }
 
+    @Test fun aTurnTheServersEndCutGoesOnOrSaysWhyNot() {
+        val c = Chat("c", "/w")
+        for (r in listOf(records("user", listOf("hi")), records("queued", listOf("and the docs")), "gave\t1")) c.applyRecord(r)
+        // It goes on: the turn it was is over, what was handed over is in doubt, and a turn runs.
+        c.applyRecord(records("wake", listOf("Went on after a restart", "restart", "", "")))
+        expect(c.busy && c.items.last().kind == Kind.Wake && c.items.last().text == "Went on after a restart" && c.queue.first().lot == Lot.Doubt)
+        // It does not: why, and Continue.
+        c.applyRecord(records("fail", listOf("This turn was cut off 3 times.", "", "cut", "5", "0")))
+        expect(!c.busy && c.items.last().stop == Stop.Cut.word && c.items.last().text == "This turn was cut off 3 times.")
+    }
+
     @Test fun aTurnAtItsLimitSaysSoAndIsHeld() {
         val c = Chat("c", "/w")
         c.applyRecord(records("user", listOf("hi")))

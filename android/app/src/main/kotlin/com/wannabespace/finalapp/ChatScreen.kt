@@ -590,8 +590,7 @@ private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean) {
             SelectionContainer { Text(run, color = Ink.fg, style = Face.command) }
             CopyButton(run, if (out) "Copy the Sign-In Command" else "Copy the Install Line")
         }
-        val again = if (last) chat.sentBack(1) else null
-        if (again != null) FinalButton("Retry", small = true) { project.send(chat.id, again) }
+        if (last && chat.sentBack(1) != null) FinalButton(if (item.stop == Stop.Cut.word) "Continue" else "Retry", small = true) { project.again(chat.id) }
         if (run.isEmpty()) CopyButton(item.text + "\n" + item.detail, "Copy the Error")
     }
 }
