@@ -2,6 +2,12 @@
 
 ## 0.1.5 (2026-12-29)
 
+What you used
+
+- Usage… in the settings at the sidebar's foot says what every chat of this Mac used in the last 7 or 30 days: the
+  tokens in all, a bar a day, and each model with its turns, tokens and, for Claude Code, cost. The limits and the
+  meter's panel lead there too. It is read from your own chats and sent nowhere.
+
 What a reply shows
 
 - An HTML file a reply shows is a picture of the page, in the chat, in place of a chip. Final runs the page
@@ -14,6 +20,11 @@ Finding what was said
 
 - `final recall`, which a model searches all chats with, shows the place in a long reply that says what was asked, not
   the reply's start.
+
+A project's own instructions
+
+- Every model is told where a project keeps its instructions for agents, `AGENTS.md` and `CLAUDE.md`. Nothing of them
+  is loaded for it: it reads them when it needs them.
 
 Anonymous usage
 

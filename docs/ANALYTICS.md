@@ -137,6 +137,8 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `limit_continue` | Continue on another model or CLI from a chat stopped at its limit. | agent: enum (the CLI it goes on with), the chat props |
 | `limit_dismiss` | The limits banner at the sidebar's foot is dismissed. | (none) |
 | `limits_toggle` | The limits' popover over that banner opens or closes. | open: bool, count: u64 (CLIs and accounts near or at a limit) |
+| `spent_toggle` | The usage page of the mini settings opens or closes. Nothing it says is sent. | open: bool |
+| `spent_days` | It shows the other span of days. | count: u64 (7 or 30) |
 | `turn_retry` | Retry after a failed turn. | the chat props |
 | `queue_interrupt` | Interrupt (Send, with no turn running) on a queued message: it is read now. | the chat props |
 | `queue_edit` | Edit on a queued message that was not read: it is the draft again. | the chat props |
