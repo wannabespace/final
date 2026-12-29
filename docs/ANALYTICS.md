@@ -1,6 +1,6 @@
 # Analytics
 
-A released Final.app sends its developer's PostHog project what people do in it and how much, until the person turns it off: Share Anonymous Usage in the mini settings (the gear, ⌘,), which says in a line what it is. What is sent never includes what was said or where. This file is the catalogue: every event the app can send, when, and what it carries, for building dashboards. `usage.blood` holds the same list (`Name`), and `usage_tests.blood` fails when the two differ.
+A released Final.app sends its developer's PostHog project what people do in it and how much. By the owner's decision it always does: the window has no switch for it. The privacy policy (`site/privacy.html`) says so. What is sent never includes what was said or where. This file is the catalogue: every event the app can send, when, and what it carries, for building dashboards. `usage.blood` holds the same list (`Name`), and `usage_tests.blood` fails when the two differ.
 
 ## The line
 
@@ -10,7 +10,7 @@ A released Final.app sends its developer's PostHog project what people do in it 
 
 **Who**: a random id (UUID v4) made on the first launch and kept in `~/.final/usage/id`, the same across launches; nothing else: no name, email, hardware or serial id. Every event sets `$geoip_disable`, so PostHog adds no location. PostHog still sees the connection's IP address as any web request does; to keep none, turn on discarding client IP data in the project's settings (Settings › Project › General).
 
-**When it is silent**: turned off in Settings, for every window of that Mac (`~/.final/usage/off`): what waited to be sent and the id are deleted, nothing says that it was turned off, and on again is a new id. Built and run from the source (no app's version), or with no key or host in `posthog.blood`, nothing is recorded or sent and Settings has no such row. With `FINAL_DEBUG=1` (test windows and agents' harnesses) nothing reaches PostHog: events are written to `$HOME/.final/analytics`, and sent only to a listener on this Mac (`FINAL_USAGE_KEY` with `FINAL_USAGE_HOST=http://127.0.0.1:<port>`). 
+**When it is silent**: built and run from the source (no app's version), or with no key or host in `posthog.blood`, nothing is recorded or sent. With `FINAL_DEBUG=1` (test windows and agents' harnesses) nothing reaches PostHog: events are written to `$HOME/.final/analytics`, and sent only to a listener on this Mac (`FINAL_USAGE_KEY` with `FINAL_USAGE_HOST=http://127.0.0.1:<port>`). 
 
 ## How it goes
 

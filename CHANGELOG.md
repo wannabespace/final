@@ -18,7 +18,7 @@ Finding what was said
 Anonymous usage
 
 - Final now tells us which features are used and how much each turn used: never what you write, a name, a path
-  or a title. Settings has Share Anonymous Usage, which turns it off and deletes what was not sent yet.
+  or a title. The privacy policy says what.
 
 ## 0.1.4 (2026-12-29)
 
