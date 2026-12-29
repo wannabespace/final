@@ -48,13 +48,6 @@ import Testing
     #expect(kindOf("assets", head: [], uti: "public.folder", folder: true) == .folder)
 }
 
-@Test func anotherMachinesFileIsFetchedWithinItsKindsLimit() {
-    #expect(farMost(.video) == 67_108_864 && farMost(.web) == 4_194_304 && farMost(.pdf) == pictureMost)
-    #expect(readInline(.table) && readInline(.text) && !readInline(.pdf))
-    #expect(pictureArgs("/w/b.csv", .table) == ["/w/b.csv", "262144", "262144"])
-    #expect(pictureArgs("/w/d.mp4", .video) == ["/w/d.mp4", "67108864"])
-}
-
 @Test func theLineUnderAFileSaysItsKindPagesOrItemsAndSize() {
     #expect(shownDetail(.pdf, what: "PDF document", bytes: 340000, pages: 12) == "PDF · 12 pages · 332 KB")
     #expect(shownDetail(.other, what: "Disk Image", bytes: 50_331_648) == "Disk Image · 48.0 MB")
@@ -181,4 +174,10 @@ private func headOf(_ s: String, _ most: Int, head: Bool = false) -> TextHead { 
 
 @Test func tabsAsFourSpacesCarriageReturnsDropped() {
     #expect(headOf("\tx\r\ny\r\n", 5).lines == ["    x", "y"])
+}
+
+@Test func aUtf16TextReadsByItsMarkAndAZeroByteIsNoText() {
+    let u = "one\nпривіт\n"
+    for d in [u.data(using: .utf16)!, Data([0xfe, 0xff]) + u.data(using: .utf16BigEndian)!] { #expect(textHead(d, most: 5, head: false).lines == ["one", "привіт"]) }
+    #expect(isText(Data("all: build\n".utf8)) && isText(u.data(using: .utf16)!) && !isText(Data([1, 0, 2])) && !isText(Data()))
 }

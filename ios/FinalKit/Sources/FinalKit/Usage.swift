@@ -67,7 +67,7 @@ public final class Usage {
     /// The phone's catalogue: names the Mac's has (usage.blood's `Name`), for the same acts.
     enum Name: String, Encodable, CaseIterable {
         case appLaunch = "app_launch", appActivate = "app_activate"
-        case machineAdd = "machine_add", machineForget = "machine_forget", machineLink = "machine_link", projectOpen = "project_open"
+        case machineAdd = "machine_add", machineForget = "machine_forget", machineLink = "machine_link", projectOpen = "project_open", fileOpen = "file_open"
         case chatNew = "chat_new", chatOpen = "chat_open", chatArchive = "chat_archive", chatUnarchive = "chat_unarchive", chatRename = "chat_rename"
         case messageSend = "message_send", turnStop = "turn_stop", turnEnd = "turn_end", modelPick = "model_pick", answerPick = "answer_pick"
         case queueInterrupt = "queue_interrupt", queueEdit = "queue_edit", queueRemove = "queue_remove"
@@ -111,6 +111,7 @@ public final class Usage {
         var index: Int?
         var count: Int?
         var question: Int?
+        var kind: ShownKind?
         var theme: Theme?
         var reduceMotion: Bool?
     }
@@ -231,6 +232,9 @@ public final class Usage {
     public func machineAdd(_ p: Provider) { if on { record(.machineAdd, Props(place: Self.place(p), machines: Kept.machines.count)) } }
     public func machineForget(_ p: Provider) { record(.machineForget, Props(place: Self.place(p))) }
     public func projectOpen(_ p: Provider) { record(.projectOpen, Props(place: Self.place(p))) }
+
+    /// A file a reply shows, or names, was asked for: whether this phone shows it, never its name.
+    public func fileOpen(_ k: ShownKind, shown: Bool) { record(.fileOpen, Props(outcome: shown ? .ok : .failed, kind: k)) }
 
     static func place(_ p: Provider) -> Place { p == .tailscale ? .tailscale : .ssh }
 

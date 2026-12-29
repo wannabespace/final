@@ -552,6 +552,11 @@ data class Chat(
                 // A wake is a turn the server started for a bot: chats it started ended.
                 val handover = f[0] == "wake" && parts.getOrNull(1) == "handover"
                 if (f[0] == "user") spot = spot.next(false)
+                // A turn the server's end cut goes on: what was cut is over.
+                if (f[0] == "wake" && parts.getOrNull(1) == "restart") {
+                    doubtGiven()
+                    halt()
+                }
                 push(if (handover) Item(Kind.Carry, callID = parts.getOrElse(2) { "line" }, input = parts.getOrElse(3) { "" }, at = meter.context, mid = true)
                     else if (f[0] == "wake") Item(Kind.Wake, first, detail = parts.getOrElse(1) { "" }) else Item(Kind.User, first, images = parts.drop(1), spot = spot))
                 // A turn the server starts keeps the question the person has not answered.
@@ -581,7 +586,12 @@ data class Chat(
                     orderQueue()
                 }
             }
-            "fail" -> fail(first, parts.getOrElse(1) { "" })
+            "fail" -> {
+                fail(first, parts.getOrElse(1) { "" })
+                // The server's end cut it, and it did not go on by itself.
+                val last = items.lastOrNull()
+                if (parts.size > 4 && last?.kind == Kind.Error) items = items.dropLast(1) + last.copy(stop = parts[2])
+            }
             "held" -> takeHeld(parts)
             "carried" -> takeCarried(parts)
             "uncut" -> takeUncut(first)

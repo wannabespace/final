@@ -1,94 +1,195 @@
 import SwiftUI
 import UIKit
+import ImageIO
+import WebKit
 import CryptoKit
 import FinalKit
 
-/// A picture to show: a file on this phone (machine nil), or one on a machine, read over its
-/// connection's second channel with Script.picture.
+/// A picture to show: a file on this phone (machine nil), or one on a machine. `of` is the reply that
+/// shows it: a file written again under its name is looked at again for a later one.
 struct PictureRef: Hashable, Identifiable {
     var machine: Machine?
     var path: String
     var alt = ""
-    var id: String { (machine?.id ?? "") + "\u{0}" + path }
+    var of = ""
+    /// Its path as a person writes it: `~/`, which the scripts are given as `/~/`.
+    var said: String { path.hasPrefix("/~/") ? String(path.dropFirst()) : path }
+    var place: String { (machine?.id ?? "") + "\u{0}" + path }
+    var id: String { of + "\u{0}" + place }
     static func == (a: PictureRef, b: PictureRef) -> Bool { a.id == b.id }
     func hash(into h: inout Hasher) { h.combine(id) }
 }
 
+/// A picture read: as large as a phone can use it, and the file it is of, which plays when it moves.
+struct Pictured {
+    var image: UIImage
+    var url: URL
+    var moves = false
+}
+
 /// What a picture is while it comes: coming, here, or why not, in the words the Mac uses.
 enum PictureState {
-    case loading, image(UIImage), gone, big(Int), failed(String)
+    case loading, image(Pictured), gone, shut, big(Int), other(URL), failed(String)
     var why: String? {
         switch self {
-        case .gone: "Not there any more"
+        case .gone: goneWords
+        case .shut: shutWords
         case let .big(n): "Too large to show here (\(sizeWords(n)))"
+        case .other: "It is not a picture this iPhone can show."
         case let .failed(w): w
+        default: nil
+        }
+    }
+    /// What came, to share.
+    var url: URL? {
+        switch self {
+        case let .image(p): p.url
+        case let .other(u): u
         default: nil
         }
     }
 }
 
+/// The files brought from machines (FinalKit's Copies.swift): each in a folder of its own named by its
+/// place, its size and when it last changed, so one written again is brought again, under its own name.
+enum Copies {
+    private static func key(_ r: PictureRef) -> String { SHA256.hash(data: Data(r.place.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined() }
+
+    static func url(_ r: PictureRef, _ bytes: Int, _ stamp: Int) -> URL {
+        Kept.copies.appendingPathComponent("\(key(r))-\(bytes)-\(stamp)", isDirectory: true).appendingPathComponent((r.path as NSString).lastPathComponent)
+    }
+
+    static func has(_ u: URL) -> Bool { FileManager.default.fileExists(atPath: u.path) }
+
+    /// The copy brought last, for a machine that does not answer.
+    static func last(_ r: PictureRef) -> URL? {
+        let k = key(r), all = (try? FileManager.default.contentsOfDirectory(at: Kept.copies, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let mine = all.filter { $0.lastPathComponent.hasPrefix(k) }.map { ($0.appendingPathComponent((r.path as NSString).lastPathComponent), (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
+        return mine.filter { has($0.0) }.max { $0.1 < $1.1 }?.0
+    }
+
+    /// Used again: it is the newest, so it goes last.
+    static func touch(_ u: URL) { try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: u.deletingLastPathComponent().path) }
+
+    static func prune(_ kept: URL) {
+        let dir = Kept.copies, name = kept.deletingLastPathComponent().lastPathComponent
+        Task.detached(priority: .background) { pruneCopies(dir, but: name) }
+    }
+
+    /// Why a fetch failed, in words: nothing here tries again by itself.
+    @MainActor static func why(_ e: Error, _ m: Machine) -> String { (e as? CopyFailure)?.words ?? trouble(String(describing: e), m.name).replacingOccurrences(of: "; trying again", with: "") }
+}
+
+/// The side of the largest picture held: a phone shows no more of it, and a whole one of 12000 a side
+/// is 400 MB.
+private let pictureSide = 4096
+
+/// Reads a picture off the main thread as every kind the phone knows, turned as its camera says.
+private func readPicture(_ url: URL) async -> Pictured? {
+    await Task.detached(priority: .userInitiated) { () -> Pictured? in
+        guard let s = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let p = CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any]
+        let side = max(p?[kCGImagePropertyPixelWidth] as? Int ?? 0, p?[kCGImagePropertyPixelHeight] as? Int ?? 0)
+        let how: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: min(side > 0 ? side : pictureSide, pictureSide)]
+        guard let i = CGImageSourceCreateThumbnailAtIndex(s, 0, how as CFDictionary) else { return nil }
+        return Pictured(image: UIImage(cgImage: i), url: url, moves: CGImageSourceGetCount(s) > 1 && !["public.tiff", "public.heic"].contains(CGImageSourceGetType(s) as String? ?? ""))
+    }.value
+}
+
+/// An SVG drawn as an image of a page of its own, where none of its scripts run and nothing it names loads.
+@MainActor private func drawSVG(_ url: URL) async -> Pictured? {
+    guard let d = try? Data(contentsOf: url), String(decoding: d.prefix(4096), as: UTF8.self).contains("<svg") else { return nil }
+    let c = WKWebViewConfiguration()
+    c.websiteDataStore = .nonPersistent()
+    c.defaultWebpagePreferences.allowsContentJavaScript = false
+    let v = WKWebView(frame: CGRect(x: 0, y: 0, width: 1024, height: 1024), configuration: c)
+    v.isOpaque = false
+    v.backgroundColor = .clear
+    v.loadHTMLString("<!doctype html><meta name='viewport' content='width=device-width'><body style='margin:0;background:transparent'><img style='display:block;width:100%' src='data:image/svg+xml;base64,\(d.base64EncodedString())'>", baseURL: nil)
+    for _ in 0..<50 {
+        try? await Task.sleep(for: .milliseconds(100))
+        let i = "document.images[0]"
+        guard let h = try? await v.evaluateJavaScript("\(i) && \(i).complete ? (\(i).naturalWidth ? \(i).getBoundingClientRect().height : -1) : 0") as? Double, h != 0 else { continue }
+        guard h > 0 else { return nil }
+        let all = WKSnapshotConfiguration()
+        all.rect = CGRect(x: 0, y: 0, width: 1024, height: min(h, 4096))
+        v.frame.size.height = all.rect.height
+        guard let shot = try? await v.takeSnapshot(configuration: all), let cg = shot.cgImage else { return nil }
+        return Pictured(image: UIImage(cgImage: cg), url: url)
+    }
+    return nil
+}
+
 /// Fetches pictures once and keeps them: in memory while the app runs (the 48 used last), on
-/// disk across launches (under `picturesKept` together, the oldest going, as the Mac keeps its
-/// copies).
+/// disk across launches (`Copies`).
 @MainActor final class Pictures {
     static let shared = Pictures()
-    private var held = Recent<UIImage>(most: 48)
+    private var held = Recent<Pictured>(most: 48)
 
     func load(_ r: PictureRef) async -> PictureState {
         if let i = held.get(r.id) { return .image(i) }
-        if r.machine == nil || FileManager.default.fileExists(atPath: r.path) {
-            guard let i = UIImage(contentsOfFile: r.path) else { return .gone }
-            held.put(r.id, i)
-            return .image(i)
+        let s = await fetch(r)
+        if case let .image(p) = s { held.put(r.id, p) }
+        return s
+    }
+
+    private func fetch(_ r: PictureRef) async -> PictureState {
+        guard let m = r.machine, !r.path.hasPrefix(Kept.images.path) else {
+            let u = URL(fileURLWithPath: r.path)
+            return Copies.has(u) ? await read(u) : .gone
         }
-        let cache = Kept.images.appendingPathComponent(SHA256.hash(data: Data(r.id.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined() + ".img")
-        if let i = UIImage(contentsOfFile: cache.path) {
-            // Used again: it is the newest, so it goes last.
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: cache.path)
-            held.put(r.id, i)
-            return .image(i)
+        do {
+            let there = try await m.look(r.path)
+            switch there {
+            case .gone: return .gone
+            case .shut: return .shut
+            case let .folder(n): return .failed(shownDetail(.folder, bytes: 0, items: n))
+            case let .file(n, stamp):
+                if n > pictureMost { return .big(n) }
+                let u = Copies.url(r, n, stamp)
+                if Copies.has(u) { Copies.touch(u) } else { try await m.copy(r.path, there, to: u); Copies.prune(u) }
+                return await read(u)
+            }
+        } catch {
+            if let u = Copies.last(r) { return await read(u) }
+            return .failed(Copies.why(error, m))
         }
-        guard let m = r.machine else { return .gone }
-        let out: String
-        do { out = try await m.run(Script.picture, [r.path, "\(pictureMost)"]) } catch { return .failed(trouble(String(describing: error), m.name)) }
-        switch readFetch(out) {
-        case .gone: return .gone
-        case let .dir(n): return .failed(shownDetail(.folder, bytes: 0, items: n))
-        case .head: return .failed("It is not a picture this iPhone can show.")
-        case let .big(n): return .big(n)
-        case let .failed(w): return .failed(w)
-        case let .bytes(d):
-            guard let i = UIImage(data: d) else { return .failed("It is not a picture this iPhone can show.") }
-            try? d.write(to: cache)
-            let dir = Kept.images
-            Task.detached(priority: .background) { prunePictures(dir) }
-            held.put(r.id, i)
-            return .image(i)
-        }
+    }
+
+    private func read(_ u: URL) async -> PictureState {
+        if let p = await readPicture(u) { return .image(p) }
+        if let p = await drawSVG(u) { return .image(p) }
+        return .other(u)
     }
 }
 
 extension EnvironmentValues {
     /// The reply's pictures, so the viewer swipes between them, for its Markdown's image blocks.
     @Entry var pictures: [PictureRef] = []
-    /// The machine and folder a reply's picture paths are read from.
-    @Entry var pictureBase: (machine: Machine?, cwd: String)? = nil
+    /// The machine and folder a reply's picture paths are read from, and the reply.
+    @Entry var pictureBase: (machine: Machine?, cwd: String, of: String)? = nil
 }
 
 /// One picture, wherever it is: drawn as it fits (fill for a thumbnail), a dither while it comes,
-/// why not when it cannot be; a tap opens the viewer on it among its message's pictures.
+/// why not when it cannot be; a tap opens the viewer on it among its message's pictures, or offers
+/// what can still be done with it.
 struct Picture: View {
     let ref: PictureRef
     var all: [PictureRef] = []
     var fill = false
     @State private var state = PictureState.loading
     @State private var open = false
+    @State private var ways = false
 
     var body: some View {
         ZStack {
             switch state {
-            case let .image(i):
-                Image(uiImage: i).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
+            case let .image(p):
+                Image(uiImage: p.image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
+                    .overlay(alignment: .bottomTrailing) {
+                        // It plays once opened, as on the Mac.
+                        if p.moves { Image(systemName: "play.fill").font(.system(size: 11)).foregroundStyle(Ink.fg).frame(width: 28, height: 28).background(Circle().fill(Ink.input)).padding(8) }
+                    }
             case .loading:
                 DitherBox(level: 0.25, ink: Ink.grain)
             default:
@@ -104,12 +205,16 @@ struct Picture: View {
         }
         .clipped()
         .contentShape(Rectangle())
-        .onTapGesture { if case .image = state { open = true } }
-        .task(id: ref.id) { state = await Pictures.shared.load(ref) }
+        .onTapGesture {
+            if case .image = state { open = true } else if state.why != nil { ways = true } else { return }
+            Usage.shared.fileOpen(.image, shown: open)
+        }
+        .task(id: ref.id) { await load() }
+        .ways($ways, ref, why: state.why ?? "", url: state.url, again: { if case .failed = state { { Task { state = .loading; await load() } } } else { nil } }())
         #if DEBUG
         .onChange(of: Debug.Inject.shared.count) {
             // `openpicture <alt>`: as a tap on the picture of that alt text.
-            if Debug.Inject.shared.line == "openpicture " + ref.alt, case .image = state { open = true }
+            if Debug.Inject.shared.line == "openpicture " + ref.alt { if case .image = state { open = true } else { ways = true } }
         }
         #endif
         .fullScreenCover(isPresented: $open) {
@@ -120,6 +225,13 @@ struct Picture: View {
         .accessibilityLabel(ref.alt.isEmpty ? "Picture" : ref.alt)
         .accessibilityHint(state.why ?? "Opens it full screen")
         .accessibilityAddTraits(.isImage)
+    }
+
+    private func load() async {
+        state = await Pictures.shared.load(ref)
+        #if DEBUG
+        if case let .image(p) = state { Debug.shown(ref.path, "picture \(Int(p.image.size.width))x\(Int(p.image.size.height))\(p.moves ? " moves" : "")") } else { Debug.shown(ref.path, state.why ?? "loading") }
+        #endif
     }
 }
 
@@ -133,13 +245,13 @@ struct PictureBlock: View {
     var body: some View {
         let named = pics.compactMap { p -> PictureRef? in
             let at = pictureAt(p.dest, cwd: base?.cwd ?? "")
-            return at.isEmpty ? nil : PictureRef(machine: base?.machine, path: at, alt: p.alt)
+            return at.isEmpty ? nil : PictureRef(machine: base?.machine, path: at, alt: p.alt, of: base?.of ?? "")
         }
-        // A picture as itself (or one whose name says nothing, read as one as before); any other
-        // file by its kind (Shown.swift).
-        let refs = named.filter { kindByExt($0.path).map { $0 == .image } ?? true }
-        let files = named.filter { !(kindByExt($0.path).map { $0 == .image } ?? true) }
-        let all = set.isEmpty ? refs : set.filter { kindByExt($0.path).map { $0 == .image } ?? true }
+        // A picture as itself; any other file by its kind (Shown.swift), one whose name says none by
+        // its first bytes.
+        let refs = named.filter { kindByExt($0.path) == .image }
+        let files = named.filter { kindByExt($0.path) != .image }
+        let all = set.filter { kindByExt($0.path) == .image }
         if refs.count == 1 {
             Picture(ref: refs[0], all: all).frame(maxWidth: .infinity, maxHeight: 400, alignment: .leading).clipShape(Notched())
         } else if !refs.isEmpty {
@@ -149,10 +261,18 @@ struct PictureBlock: View {
                 }
             }
         }
-        ForEach(files) { r in ShownFile(ref: r, kind: kindByExt(r.path) ?? .other) }
+        ForEach(files) { ShownFile(ref: $0) }
         ForEach(pics.filter { pictureAt($0.dest, cwd: base?.cwd ?? "").isEmpty }, id: \.self) { p in
             if let l = localAddress(p.dest) { LocalChip(address: l) } else { Text(inline("[\(p.alt.isEmpty ? "image" : p.alt)](\(p.dest))")) }
         }
+    }
+}
+
+/// The file of a path the person asked to open: a picture, else its card, fetched and opened at once.
+struct PathFile: View {
+    let ref: PictureRef
+    var body: some View {
+        if kindByExt(ref.path) == .image { Picture(ref: ref).frame(maxWidth: .infinity).clipShape(Notched()) } else { ShownFile(ref: ref, now: true) }
     }
 }
 
@@ -188,6 +308,9 @@ struct PictureViewer: View {
             .padding(.leading, 16).padding(.top, 8)
             .opacity(drop == 0 ? 1 : 0)
             .accessibilityLabel("Close")
+            ShareCopy { await Pictures.shared.load(refs[page]).url }
+                .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 16).padding(.top, 8)
+                .opacity(drop == 0 ? 1 : 0)
             if refs.count > 1 {
                 Text("\(page + 1) of \(refs.count)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.fg)
                     .padding(.horizontal, 12).frame(height: 32)
@@ -209,7 +332,7 @@ struct ZoomedPicture: View {
     var body: some View {
         Group {
             switch state {
-            case let .image(i): Zoom(image: i, zoomed: $zoomed)
+            case let .image(p): Zoom(picture: p, zoomed: $zoomed)
             case .loading: ProgressView().tint(.white)
             default: Text(state.why ?? "").font(Face.line).foregroundStyle(.white.opacity(0.8)).padding()
             }
@@ -221,7 +344,7 @@ struct ZoomedPicture: View {
 }
 
 private struct Zoom: UIViewRepresentable {
-    let image: UIImage
+    let picture: Pictured
     @Binding var zoomed: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(zoomed: $zoomed) }
@@ -230,16 +353,23 @@ private struct Zoom: UIViewRepresentable {
         let s = UIScrollView()
         s.delegate = context.coordinator
         s.minimumZoomScale = 1
-        s.maximumZoomScale = max(8, max(image.size.width, image.size.height) / 200)
+        s.maximumZoomScale = max(8, max(picture.image.size.width, picture.image.size.height) / 200)
         s.showsVerticalScrollIndicator = false
         s.showsHorizontalScrollIndicator = false
         s.contentInsetAdjustmentBehavior = .never
         s.backgroundColor = .clear
-        let v = UIImageView(image: image)
+        let v = UIImageView(image: picture.image)
         v.contentMode = .scaleAspectFit
         v.isUserInteractionEnabled = true
         s.addSubview(v)
         context.coordinator.view = v
+        // What is clear shows the app's paper, as on the Mac: black ink on the viewer's black is nothing.
+        if ![.none, .noneSkipLast, .noneSkipFirst].contains(picture.image.cgImage?.alphaInfo ?? .none) { v.backgroundColor = UIColor(Ink.body) }
+        if picture.moves {
+            CGAnimateImageAtURLWithBlock(picture.url as CFURL, nil) { [weak v] _, frame, stop in
+                MainActor.assumeIsolated { if let v { v.image = UIImage(cgImage: frame) } else { stop.pointee = true } }
+            }
+        }
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.twice(_:)))
         tap.numberOfTapsRequired = 2
         s.addGestureRecognizer(tap)

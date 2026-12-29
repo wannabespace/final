@@ -172,6 +172,8 @@ struct ChatView: View {
             if l.hasPrefix("quote ") { say(.quote(String(l.dropFirst(6)))) }
             if l == "tool", let t = chat?.items.last(where: { $0.kind == .tool }) { sheet = .tool(t) }
             if l.hasPrefix("tappath ") { tapped = (String(l.dropFirst(8)), 0) }
+            // `openpath <path>`: Open in that tap's list.
+            if l.hasPrefix("openpath ") { bring(String(l.dropFirst(9))) }
             if l.hasPrefix("again ") { say(.again(String(l.dropFirst(6)))) }
             if l.hasPrefix("selecttext ") { say(.select(String(l.dropFirst(11)).replacingOccurrences(of: "\\n", with: "\n"))) }
             if l.hasPrefix("where ") { sheet = nil; model.move(project, id, to: project.machine.remote.at(String(l.dropFirst(6)))) }
@@ -241,8 +243,15 @@ struct ChatView: View {
 
     @State private var renaming = false
     @State private var rename = ""
-    /// A path tapped in a reply, with its line: Copy Path or Quote.
+    /// A path tapped in a reply, with its line: Open, Copy Path or Quote.
     @State private var tapped: (String, Int)?
+    /// The file of a path tapped, opened as one a reply shows.
+    @State private var shown: PictureRef?
+
+    private func bring(_ path: String) {
+        tapped = nil
+        shown = PictureRef(machine: project.machine, path: pictureAt(path, cwd: ""), of: "\(Date().timeIntervalSince1970)")
+    }
 
     /// Continue in a New Chat: a new chat in this one's place, its draft the hand-over.
     private func carry(_ text: String, in place: String? = nil) {
@@ -431,7 +440,7 @@ struct ChatView: View {
                 phase = p
                 if p == .idle && old != .animating { atEnd = endSeen }
             }
-            // A path in a reply is on the chat's machine, which the phone cannot open: a tap offers its words.
+            // A path in a reply is on the chat's machine: a tap offers to bring it, and its words.
             .environment(\.openURL, OpenURLAction { url in
                 guard let p = linkedPath(url) else { return .systemAction }
                 tapped = p
@@ -439,14 +448,19 @@ struct ChatView: View {
             })
             .confirmationDialog(tapped.map { $0.1 > 0 ? "\($0.0):\($0.1)" : $0.0 } ?? "", isPresented: Binding(get: { tapped != nil }, set: { if !$0 { tapped = nil } }), titleVisibility: .visible) {
                 if let (p, l) = tapped {
+                    if kindByExt(p) != nil { Button("Open") { bring(p) } }
                     Button("Copy Path") { UIPasteboard.general.string = l > 0 ? "\(p):\(l)" : p }
                     Button("Quote") { toDraft(l > 0 ? "\(p):\(l)" : p, quoted: true) }
                 }
             } message: { Text("A file on \(project.machine.name)") }
+            .sheet(item: $shown) { r in
+                ScrollView { PathFile(ref: r).padding(16).padding(.top, 8) }.presentationDetents([.medium, .large]).presentationBackground(Ink.surface)
+            }
             // A chat that was only a row starts again at its end once its log is in: a short one
-            // would otherwise keep the offset of the placeholder it replaced.
+            // would otherwise keep the offset of the placeholder it replaced, or the lazy stack's guess
+            // of a taller row's height (a message with pictures), its last rows under the composer.
             .id(c.whole)
-            .onChange(of: c.whole) { Task { try? await Task.sleep(for: .milliseconds(150)); atEnd = true } }
+            .onChange(of: c.whole) { Task { try? await Task.sleep(for: .milliseconds(150)); atEnd = true; settle(reader) } }
             #if DEBUG
             .onChange(of: Debug.Inject.shared.count) {
                 let l = Debug.Inject.shared.line
@@ -635,10 +649,10 @@ struct PieceView: View {
                 Button("Quote", systemImage: "text.quote") { say(.quote(i.text)) }
                 Button("Select Text…", systemImage: "selection.pin.in.out") { say(.select(i.text)) }
             }
-            .environment(\.pictureBase, (project.machine, chat.cwd))
+            .environment(\.pictureBase, (project.machine, chat.cwd, "\(chat.id)#\(i.id)"))
             .environment(\.pictures, namedPictures(i.text).compactMap { p in
                 let at = pictureAt(p.dest, cwd: chat.cwd)
-                return at.isEmpty ? nil : PictureRef(machine: project.machine, path: at, alt: p.alt)
+                return at.isEmpty ? nil : PictureRef(machine: project.machine, path: at, alt: p.alt, of: "\(chat.id)#\(i.id)")
             })
     }
 }
@@ -917,8 +931,8 @@ struct ErrorCard: View {
                 Text(run).font(Face.command).foregroundStyle(Ink.fg).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 CopyButton(text: run, label: out ? "Copy the Sign-In Command" : "Copy the Install Line")
             }
-            if last, let text = chat.sentBack(1) {
-                Button("Retry") { project.send(chat.id, text: text) }.buttonStyle(.final(.outline, small: true))
+            if last, chat.sentBack(1) != nil {
+                Button(item.stop == Stop.cut.rawValue ? "Continue" : "Retry") { project.again(chat.id) }.buttonStyle(.final(.outline, small: true))
             }
             if run.isEmpty { CopyButton(text: item.text + "\n" + item.detail, label: "Copy the Error") }
         }

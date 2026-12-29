@@ -115,7 +115,7 @@ internal object Demo {
             records("bot", listOf("Miso", "42")),
             record("pick", "claude-opus-4-5"),
             record("user", "Get the release ready: the CI login test, dark mode in settings, and a preview deploy."),
-            claude("""{"type":"assistant","message":{"content":[{"type":"text","text":"I split it into three agents: the login test, dark mode, and the preview deploy, plus four small chores. I'll check each as it ends."}]}}"""),
+            claude("""{"type":"assistant","message":{"content":[{"type":"text","text":"I split it into three subagents: the login test, dark mode, and the preview deploy, plus four small chores. I'll check each as it ends."}]}}"""),
             done,
             record("wake", "Ended: Why does the login test fail on CI"),
             claude("""{"type":"assistant","message":{"content":[{"type":"text","text":"The login fix is in: expiry now uses `setUTCHours`, and all 12 tests pass in UTC. The preview deploy failed because Claude Code is signed out on that machine; it needs you to sign in there. Dark mode is still working."}]}}"""),

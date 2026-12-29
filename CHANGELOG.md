@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+Files on the phones
+
+- iPhone and Android: a card says a file's size before you tap it, then how far it is, with Cancel. A fetch that was
+  cut off goes on from where it stopped, a file opened again is not fetched again, and there is no size limit but the
+  phone's room.
+- iPhone: a video or a sound is heard with the ringer off, large videos and WebM play, and one the phone cannot play
+  says so, with Share, in place of a black player.
+- Android shows a reply's videos, sounds, tables, texts and folders, where it said "It is not a picture this phone
+  can show", and opens a PDF or a document in the phone's app for it.
+- GIF and animated WebP move once opened, and SVG shows. A very large picture shows whole.
+- Share in every viewer saves a file to Photos or Files or hands it on. Tap a path in a reply to Open it.
+
 ## 0.1.5 (2026-12-29)
 
 MCP servers
@@ -9,6 +23,15 @@ MCP servers
 - Every agent reaches them with a command in its shell, `final mcp`, so none of their tools fill its context. An
   agent lists servers and calls them; only you add one, sign in or remove it.
 - `final mcp` works in your terminal too, and on other machines, which have their own servers.
+
+After a restart
+
+- A chat that was at work when the Mac restarted, or when Final's server ended, goes on by itself, where it was.
+  It is told what happened, and its transcript says "Went on after a restart".
+- Final's server starts as you log in, with no window. macOS says so once, and Login Items in System Settings
+  turns it off. Nothing runs before you log in.
+- A turn cut again and again with nothing done, or more than a day ago, waits for you with Continue. A message its
+  CLI may not have read is never sent twice: Final says so, and Retry sends it.
 
 What you used
 
@@ -167,7 +190,7 @@ The first release of Final, a native Mac chat client for CLI coding agents.
 - News from the other folders: the project list marks what works or ended unseen there, the
   project row shows a dot, the Dock badge counts every folder, and ⌘J opens the next unseen chat.
 - Banners: a turn that ends while Final is behind another app shows macOS's banner with how it
-  ended; a click opens the chat. None for the chats a bot started, or for a bot still waiting on them.
+  ended; a click opens the chat. None for the chats an agent started, or for an agent still waiting on them.
 - Limits: a turn stopped at a usage limit says so plainly with its reset, waits rather than fails,
   and goes on by itself in the same chat when the limit resets, with no window open and across a
   restart, one chat at a time; Try Now, Stop Waiting, or continue now on another model or CLI. What
@@ -192,7 +215,7 @@ The first release of Final, a native Mac chat client for CLI coding agents.
   Enter, Ctrl+O for commands' output, the commits a turn made, /fork, /attach, /show and /transcript,
   and no colour with NO_COLOR.
 - `final help` says that `final chat --id` reaches any chat from any shell: a cron job or a hook
-  can wake a bot.
+  can wake an agent.
 - An agent controls what it starts: `final spawn` alone lists its subagents with what each does
   now, `final send` gives one a message and `final stop` stops one with what it started, each
   shown in both transcripts; a subagent that ends asking is told as a question, and the person's

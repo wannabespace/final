@@ -31,8 +31,11 @@ object KeyStore {
 object Kept {
     lateinit var shelf: Shelf
 
-    /** Where pasted and picked images wait before they are sent, and those fetched from a machine. */
+    /** Where pasted and picked images wait before they are sent. */
     lateinit var images: File
+
+    /** Where files brought from machines are kept, a folder each (Copies.kt). */
+    lateinit var copies: File
 
     data class Machine(val address: String, val provider: Provider, val projects: List<String> = emptyList()) {
         val remote: Remote get() = Remote.of(address) ?: Remote(address)

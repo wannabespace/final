@@ -308,7 +308,7 @@ class ChatTests {
         b.applyRecord("claude\t" + $$"""{"type":"result","subtype":"success","duration_ms":1000}""")
         b.applyRecord(record("wake", "One file ended"))
         expect(b.busy && b.items.lastOrNull()?.kind == Kind.Wake && b.items.lastOrNull()?.text == "One file ended")
-        expect(botWords(BotState.Waiting, 2) == "Waiting on 2 agents" && botWords(BotState.Working, 1) == "Working · 1 agent")
+        expect(botWords(BotState.Waiting, 2) == "Waiting on 2 subagents" && botWords(BotState.Working, 1) == "Working · 1 subagent")
     }
 
     // A new bot is made with its first message, as the Mac's window makes it: the bot line with its

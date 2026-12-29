@@ -28,6 +28,11 @@ memory stay in `~/.final`; a server still running a turn finishes it, and the ne
 no turn runs.
 Deleting the app leaves `~/.final` as it is.
 
+A chat that was at work when the Mac restarted, or when Final's server ended, goes on by itself. Final's server
+starts as you log in, with no window (System Settings ▸ Login Items turns that off; then it goes on once you open
+Final). Nothing runs before you log in, so with FileVault a Mac that restarted alone waits at its login. Another
+machine's chats go on once Final reaches it again. Stop is the way to stop a chat.
+
 ## Requirements
 
 - macOS 15 or later on Apple silicon. Intel Macs are not supported.

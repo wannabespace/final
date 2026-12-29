@@ -1,0 +1,378 @@
+namespace final
+
+// Turns the server's end cut: the computer restarted, or the server crashed or was killed. As it starts
+// again each goes on by itself (`Server.recover`, `Server.go_on`): a new turn in the chat's session whose message is what
+// happened, as facts. One that may cost the person twice waits for them instead (`Chat.fail` with
+// `Stop.Cut`, Continue): cut again and again with nothing done, or more than a day ago; and one
+// whose message its CLI may or may not have read is theirs to send again.
+
+/// How many times in a row a turn goes on with nothing new done since, and in all.
+pub const RESTARTS_IDLE: u64 = 2
+pub const RESTARTS_MOST: u64 = 5
+/// How long ago a turn may have been cut and still go on by itself, and how long after one the next goes, in ns.
+pub const RESTART_AGE: i64 = 86400000000000
+pub const RESTART_GAP: i64 = 3000000000
+/// How often a server with a turn at work notes that it runs (`alive_path`), in ns.
+pub const ALIVE_EVERY: i64 = 60000000000
+
+/// What the transcript says of a turn that went on.
+pub const WENT_ON: str = "Went on after a restart"
+
+/// When a server here last ran with a turn at work, wall ns: the turns it left were cut then.
+pub fn alive_path(home: str) -> str { "$home/.final/alive" }
+
+/// The agents a server runs, a line each: the pid, which is its group's, and when it started, in seconds.
+pub fn agents_path(home: str) -> str { "$home/.final/agents" }
+
+/// What command `exe` printed, `.None` when it did not run.
+priv fn printed(exe: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(exe)
+    for x in args { std.sys.arg(mut cmd, x) }
+    try { .Some(std.text.from_utf8_lossy(std.sys.run_bytes(cmd, 0)?.stdout)) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// When this computer started, wall ns, 0 not known: macOS's own word, or Linux's, where a container started
+/// when its first process did. With `FINAL_DEBUG=1`, `FINAL_BOOT` says it, in seconds.
+pub fn boot_time() -> i64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" && std.sys.Env.var("FINAL_BOOT") is .Some(b) { return (b.parse_i64() ?? 0) * 1000000000 }
+    let stat = std.sys.Fs.read_text("/proc/stat") ?? ""
+    let secs = if stat.is_empty() { boot_of(printed("/usr/sbin/sysctl", ["-n", "kern.boottime"]) ?? "") } else { boot_of_proc(stat, std.sys.Fs.read_text("/proc/1/stat") ?? "") }
+    secs * 1000000000
+}
+
+/// The seconds of `{ sec = 1766900000, usec = 12 } Sun Dec 28…` (macOS's `kern.boottime`).
+pub fn boot_of(text: str) -> i64 {
+    let at = text.find("sec = ") ?? return 0
+    let rest = text[at + 6..text.len()]
+    rest[0..rest.find(",") ?? rest.len()].trim().parse_i64() ?? 0
+}
+
+/// Linux's: `/proc/stat`'s `btime`, and how long after it process 1 started (its 22nd field, in hundredths).
+pub fn boot_of_proc(stat: str, first: str) -> i64 {
+    let line = stat.lines().find(|l| l.starts_with("btime ")) ?? return 0
+    let f = first[(first.rfind(")") ?? 0)..first.len()].split_whitespace()
+    (line[6..line.len()].trim().parse_i64() ?? 0) + (if f.len() > 20 { f[20].parse_i64() ?? 0 } else { 0 }) / 100
+}
+
+/// Of the agents a server noted (`agents_path`), those that outlived it, by `ps -axo pid=,pgid=,etime=` at `now`
+/// (seconds): the same pid, its own group's, started when noted.
+pub fn outlived(noted: str, ps: str, now: i64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for line in noted.lines() {
+        let f = line.split(" ")
+        if f.len() < 2 { continue }
+        let pid = f[0].parse_u64() ?? continue
+        let since = f[1].parse_i64() ?? continue
+        for row in ps.lines() {
+            let r = row.trim().split_whitespace()
+            if r.len() < 3 || r[0] != f[0] || r[1] != f[0] || pid < 2 { continue }
+            let off = now - etime(r[2]).to_i64() - since
+            if off >= -3 && off <= 3 { out.push(pid) }
+        }
+    }
+    out
+}
+
+/// Ends the groups it is given, by force after two seconds.
+priv const END_GROUPS: str = "for g; do kill -TERM -- \"-$$g\" 2>/dev/null; done; for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do n=; for g; do kill -0 -- \"-$$g\" 2>/dev/null && n=1; done; [ -z \"$$n\" ] && exit 0; sleep 0.1; done; for g; do kill -KILL -- \"-$$g\" 2>/dev/null; done; exit 0"
+
+/// Ends the agents a server that crashed left at work, before their chats go on: two would work in one
+/// session. The commands they ran are not theirs to end (`running_in`).
+pub fn end_outlived(home: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let noted = std.sys.Fs.read_text(agents_path(home)) ?? return
+    let left = outlived(noted, printed("/bin/ps", ["-axo", "pid=,pgid=,etime="]) ?? "", std.time.wall_ns() / 1000000000)
+    if left.is_empty() { return }
+    let args: Vec<str> = ["-c", END_GROUPS, "sh"]
+    for g in left { args.push("$g") }
+    let _ = printed("/bin/sh", args)
+}
+
+/// From `ps -axo pid=,pgid=,etime=,command=`, what still runs of the commands whose groups are `groups`, one
+/// a group: what its shell started, else the shell.
+pub fn running_in(ps: str, groups: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in groups {
+        let said = ""
+        for line in ps.lines() {
+            let f = line.trim().split_whitespace()
+            if f.len() < 4 || (f[1].parse_u64() ?? 0) != g { continue }
+            let leads = (f[0].parse_u64() ?? 0) == g
+            if said.is_empty() || !leads { said = short(after_fields(line, 3)) }
+            if !leads { break }
+        }
+        if !said.is_empty() { out.push("- ${ends_of(said, 300).replace("\n", " ")}") }
+    }
+    out
+}
+
+/// Notes what of their commands still runs in the chats that go on: known of Claude Code's alone, whose run through `MARK`.
+pub fn Server.see_running(mut s: Server, home: str) needs { std.sys.Process, std.sys.Fs } {
+    s.running = []
+    for id in s.resuming {
+        let ours = groups(std.sys.Fs.read_text(procs_path(home, id)) ?? continue)
+        if !ours.is_empty() { s.running.push((id.clone(), running_in(printed("/bin/ps", ["-axo", "pid=,pgid=,etime=,command="]) ?? "", ours))) }
+    }
+}
+
+/// `t` on the machine's clock: the time alone on the day of `now`.
+priv fn clock_at(t: i64, now: i64) -> str needs { std.sys.Clock } {
+    let day = std.time.format_civil(local_at(t), "%F")
+    let time = std.time.format_civil(local_at(t), "%H:%M")
+    if day == std.time.format_civil(local_at(now), "%F") { time } else { "$day $time" }
+}
+
+/// What a turn that goes on is told: when it was cut and by what (`boot`, when the computer started again, 0 for
+/// the server's own end), and what became of its commands (`running`, those known to run on; `known`,
+/// whether any other would be).
+pub fn cut_fact(cut: i64, boot: i64, now: i64, running: Vec<str>, known: bool) -> str needs { std.sys.Clock } {
+    if boot > 0 { return "Your last turn was cut off at about ${clock_at(cut, now)}: the computer restarted (it was up again at ${clock_at(boot, now)}; now ${clock_at(now, now)}). Commands that were running then were ended; the last one may have run in part." }
+    let out = "Your last turn was cut off at about ${clock_at(cut, now)}: Final's server ended (now ${clock_at(now, now)}). A command that was running then may have run in part${if known { "" } else { ", or still run" }}."
+    if !running.is_empty() { out.push("\n\nCommands of yours still running:\n${std.text.join(running, "\n")}") }
+    out
+}
+
+/// How many times in a row the turn went on after a restart up to now: since it last did anything (a
+/// command ended, a reply), and since it began.
+pub fn Chat.restarts(s: Chat) -> (u64, u64) {
+    let (idle, all, worked) = (0u64, 0u64, false)
+    let i = s.items.len()
+    while i > 0 {
+        i -= 1
+        let it = s.items[i]
+        if (it.kind == Kind.Tool && it.done) || (it.kind == Kind.Assistant && !it.text.trim().is_empty()) { worked = true }
+        if !it.opens() { continue }
+        if it.kind != Kind.Wake || it.detail != "restart" { break }
+        all += 1
+        if !worked { idle += 1 }
+    }
+    (idle, all)
+}
+
+/// The item that began the turn now running, before any restart it went on after.
+priv fn Chat.began_by(s: Chat) -> Option<u64> {
+    let i = s.items.len()
+    while i > 0 {
+        i -= 1
+        if s.items[i].opens() && !(s.items[i].kind == Kind.Wake && s.items[i].detail == "restart") { return .Some(i) }
+    }
+    .None
+}
+
+/// Why the message its turn began with is the person's to send again ("" when it is not), said after what
+/// ended it: its CLI was given it in a session that may hold it and never said it read it, or read it in a session
+/// Final never heard the name of.
+priv fn Chat.unsure(s: Chat) -> str {
+    let maybe = "before ${s.agent().title()} said it read your message. It may not have been read."
+    if s.rest { return if s.given_some() { maybe } else { "" } }
+    if s.did_work() || s.echo == s.session.is_empty() || s.owes_note() { return "" }
+    // The newest that opens the turn: the person's, or a restart that carried theirs again.
+    let i = s.items.len()
+    while i > 0 {
+        i -= 1
+        if !s.items[i].opens() { continue }
+        if s.items[i].kind != Kind.User && s.items[i].input != "message" { return "" }
+        return if s.echo { maybe } else { "as ${s.agent().title()} began on your message. It may have done some of it." }
+    }
+    ""
+}
+
+/// Whether the chat's session was just cut and the turn it cut goes on in a new one (`Server.cut_over`), which
+/// has not begun.
+priv fn Chat.goes_anew(s: Chat) -> bool {
+    let .Some(k) = s.carry_at() else { return false }
+    s.busy && s.rest && s.carry == Carry.None && s.items[k].done && s.items[k].stop == "go" && !s.items.slice(k + 1, s.items.len()).any(|it| it.opens())
+}
+
+/// Whether its agent stopped the turn (`Server.stop_for`), whose end then tells no one.
+priv fn Chat.stopped_for(s: Chat) -> bool {
+    let i = s.items.len()
+    while i > 0 {
+        i -= 1
+        if s.items[i].opens() { return false }
+        if s.items[i].kind == Kind.Notice && s.items[i].detail == "by" { return true }
+    }
+    false
+}
+
+/// When chat `c`'s turn was cut (wall ns): when a server last ran with one at work, or the chat last did anything.
+priv fn Server.cut_time(s: Server, c: u64) -> i64 { std.num.max(s.alive, s.chats[c].active) }
+
+/// As the server starts: every chat it left at work goes on (`tick_restart`), the one cut longest ago
+/// first, or says why not. What ended while an agent worked is its to hear again, which only the server that went knew.
+pub fn Server.recover(mut s: Server, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let ended: Vec<u64> = []
+    let on: Vec<u64> = []
+    for c in 0..s.chats.len() {
+        if s.chats[c].hold is .Some(_) { s.hears_again(c) }
+        if !s.chats[c].busy { continue }
+        if s.settle(c, now) { on.push(c) } else { ended.push(c) }
+    }
+    on.sort_by_key({ c => s.chats[c].active })
+    for c in on { s.hears_again(c) }
+    s.resuming = [s.chats[c].id.clone() for c in on]
+    let first: Vec<str> = []
+    for c in ended {
+        if s.chats[c].stopped_for() { continue }
+        let p = s.index(s.chats[c].parent) ?? continue
+        if !s.chats[p].told.contains(s.chats[c].id) { s.chats[p].told.push(s.chats[c].id.clone()) }
+        // An idle one is woken for it, before the others go on.
+        if !s.chats[p].busy && !s.resuming.contains(s.chats[p].id) { first.push(s.chats[p].id.clone()) }
+    }
+    first.append_cloned(s.resuming)
+    s.resuming = first
+}
+
+/// What came for chat `c` while its turn ran or its limit held it, kept by no record until its next turn: the
+/// chats it started that ended since that turn began, and the schedules that came due.
+priv fn Server.hears_again(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs } {
+    let id = s.chats[c].id.clone()
+    let kids = [k for k in 0..s.chats.len() if s.chats[k].parent == id && !s.chats[k].busy && s.chats[k].hold is .None && !s.chats[k].unstarted()]
+    if kids.is_empty() && s.chats[c].bot.is_empty() { return }
+    s.warm(c)
+    let log = s.logs[c].clone()
+    let from = log.len()
+    while from > 0 && !log[from - 1].starts_with("user\t") && !log[from - 1].starts_with("wake\t") { from -= 1 }
+    let at = log.slice(from, log.len()).find(|r| r.starts_with("at\t")) ?? return
+    let began = at[3..at.len()].parse_i64() ?? return
+    kids.sort_by_key({ k => s.chats[k].active })
+    for k in kids {
+        if s.chats[k].active < began { continue }
+        s.warm(k)
+        if !s.chats[k].stopped_for() { s.chats[c].told.push(s.chats[k].id.clone()) }
+    }
+    for x in s.chats[c].schedules { if x.last > began { s.chats[c].due.push(x.clone()) } }
+    // One that runs once left the list as it came due.
+    let until = s.cut_time(c)
+    let had: Vec<Schedule> = []
+    for i in 0..log.len() {
+        if !log[i].starts_with("schedules\t") { continue }
+        let list = parse_schedules(decode_all(fields(log[i], 2)[1]))
+        if i >= from { for x in had { if x.once() && x.next >= began && x.next <= until && !list.any(|y| y.when == x.when && y.task == x.task) { s.chats[c].due.push(x.clone()) } } }
+        had = list
+    }
+}
+
+/// As the server starts on chat `c`, left at work: whether it goes on. One a crash left within a compaction is
+/// cut there first (the hand-over turn is never asked twice). One the person had stopped or put away is
+/// stopped, though a message that waits goes on after a stop; and one that waits for the person says why.
+pub fn Server.settle(mut s: Server, c: u64, now: i64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.warm(c)
+    defer { s.persist(c) }
+    if s.chats[c].handing() {
+        if s.chats[c].carry != Carry.Handed { s.note(c, halted()) }
+        s.note(c, if s.chats[c].stays() { record("uncut", s.chats[c].after_cut()) } else { s.chats[c].cut_record(s.chats[c].carry_why(), s.chats[c].after_cut()) })
+        if !s.chats[c].busy { return false }
+    }
+    if s.chats[c].archived || s.chats[c].stopping {
+        s.note(c, "stopped\t")
+        return !s.chats[c].archived && s.chats[c].waits()
+    }
+    let cut = s.cut_time(c)
+    let boot = if s.boot > cut { s.boot } else { 0 }
+    let (idle, all) = s.chats[c].restarts()
+    let unsure = s.chats[c].unsure()
+    let why = if !unsure.is_empty() {
+        "${if boot > 0 { "The computer restarted" } else { "Final's server ended" }} $unsure"
+    } else if now - cut > RESTART_AGE {
+        "This turn was cut off on ${clock_at(cut, now)}, more than a day ago, so it did not go on by itself."
+    } else if idle >= RESTARTS_IDLE || all >= RESTARTS_MOST {
+        "This turn was cut off ${all + 1} times${if idle >= RESTARTS_IDLE { ", the last ${idle + 1} with nothing new done" } else { "" }}, so it did not go on by itself."
+    } else { "" }
+    if why.is_empty() { return true }
+    s.note(c, if !unsure.is_empty() { record("fail", why) } else { records("fail", [why, "", Stop.Cut.word(), "$cut", "$boot"]) })
+    false
+}
+
+/// Applies a record as the server starts, with no window to tell.
+priv fn Server.note(mut s: Server, c: u64, rec: str) {
+    s.chats[c].apply_record(rec)
+    s.logs[c].push(rec.clone())
+}
+
+/// Goes on with the chats the server's end cut, one each `RESTART_GAP`; one that only has something to tell or to
+/// hand on is no turn cut, and goes at once.
+pub fn Server.tick_restart(mut s: Server, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    while !s.resuming.is_empty() {
+        let id = s.resuming[0].clone()
+        let cut = if s.index(id) is .Some(c) { s.chats[c].busy } else { false }
+        if cut && now - s.resumed_at < RESTART_GAP { return }
+        s.resuming.retain(|r| r != id)
+        let c = s.index(id) ?? continue
+        s.warm(c)
+        if cut {
+            s.resumed_at = now
+            s.go_on(c, now, s.cut_time(c), s.boot)
+        } else if s.chats[c].waits() && !s.chats[c].archived && s.chats[c].hold is .None { s.hand(c, false) } else { s.wake(c) }
+    }
+}
+
+/// Goes on with chat `c`'s turn, `cut` then with `boot` when the computer started again (0, or before it, when only the
+/// server ended): what waits between two turns is handed on, a turn cut for a compaction goes on in its new
+/// session, one with no session sends the person's message again, and any other is told what happened (`cut_fact`)
+/// with what it may not have read of what the server itself told it. `asked` as the person pressed Continue.
+pub fn Server.go_on(mut s: Server, c: u64, now: i64, cut: i64, boot: i64, asked: bool = false) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.warm(c)
+    s.chats[c].outbox.clear()
+    let anew = s.chats[c].goes_anew()
+    if !anew && s.chats[c].goes_on() { return s.hand(c, false) }
+    let id = s.chats[c].id.clone()
+    let ch = s.chats[c]
+    let lead = GO_ON.clone()
+    let images: Vec<str> = []
+    let mark = ""
+    if !anew {
+        let by = if ch.began_by() is .Some(k) { ch.items[k].clone() } else { Item { kind: .Notice } }
+        if by.kind == Kind.User && ch.session.is_empty() && !ch.owes_note() {
+            lead = by.text.clone()
+            images = by.images.clone()
+            mark = "message"
+        } else {
+            let ran = s.running.find(|r| r.0 == id)
+            let after = if boot > cut { boot } else { 0 }
+            lead = cut_fact(cut, after, now, if after > 0 || ran is .None { [] } else { (ran ?? ("", [])).1 }, ch.agent() == Agent.Claude)
+            if ch.echo && !ch.did_work() { lead.push(s.unread_by(c)) }
+        }
+    }
+    s.wake_with(c, lead, if asked { "Continued" } else { WENT_ON }, if asked { "" } else { "restart" }, images, mark)
+    s.chats[c].began = now
+}
+
+/// What the server told chat `c` since it last did anything, for a turn that may not have read it: the chats
+/// that ended, by their transcripts, and the schedules, whole.
+priv fn Server.unread_by(s: Server, c: u64) -> str {
+    let (words, out, seen): (str, str, Vec<str>) = ("", "", [])
+    let i = s.chats[c].items.len()
+    while i > 0 {
+        i -= 1
+        let it = s.chats[c].items[i]
+        if it.kind == Kind.User || it.kind == Kind.Tool || it.kind == Kind.Assistant || it.kind == Kind.Carry { break }
+        if it.kind != Kind.Wake { continue }
+        words.push("${it.text}\n")
+        if !it.output.is_empty() { out.push("\n${it.text}\nTranscript: ${it.output}") }
+    }
+    i = if words.contains("cheduled: ") { s.logs[c].len() } else { 0 }
+    while i > 0 {
+        i -= 1
+        if !s.logs[c][i].starts_with("schedules\t") { continue }
+        for x in parse_schedules(decode_all(fields(s.logs[c][i], 2)[1])) {
+            if x.line().is_empty() || !words.contains(x.line()) || seen.contains(x.task) { continue }
+            seen.push(x.task.clone())
+            out.push("\n${scheduled_note(Schedule { missed: 0, ..x.clone() })}")
+        }
+    }
+    if out.is_empty() { "" } else { "\n\nThat turn began with this, which you may not have read:$out" }
+}
+
+/// Stops chat `c`'s running turn, as the person asked or its agent did. One still to go on after a restart has no CLI to
+/// interrupt: it ends here.
+pub fn Server.stop_turn(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let id = s.chats[c].id.clone()
+    if s.chats[c].busy && s.resuming.contains(id) {
+        s.resuming.retain(|r| r != id)
+        s.record(c, "stop\t")
+        s.record(c, "stopped\t")
+        return
+    }
+    let rec = s.chats[c].interrupt()
+    s.record(c, rec)
+}

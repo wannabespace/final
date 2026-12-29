@@ -182,6 +182,16 @@ enum Debug {
         var count = 0
     }
 
+    /// What a shown file's card or its player says, a line of `Documents/shown` as it changes.
+    @MainActor static func shown(_ path: String, _ words: String) {
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("shown")
+        let line = "\((path as NSString).lastPathComponent)\t\(words)\n"
+        if line == lastShown { return }
+        lastShown = line
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() } else { try? line.write(to: url, atomically: true, encoding: .utf8) }
+    }
+    private static var lastShown = ""
+
     @MainActor static func poll(_ model: AppModel) async {
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("inject")
         // What was there before this launch is not for it.
