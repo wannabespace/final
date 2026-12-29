@@ -495,7 +495,8 @@ private struct SheetPage: View {
     @State private var sort: (col: Int, down: Bool)?
 
     var body: some View {
-        let widths = sheetWidths(sheet.head, Array(sheet.rows.prefix(200)), cols: sheet.cols).map { CGFloat($0) }
+        // With room for the sorted column's mark.
+        let widths = sheetWidths(sheet.head.map { $0 + "  " }, sheet.rows, cols: sheet.cols).map { CGFloat($0) }
         let right = (0..<sheet.cols).map { numericCol(Array(sheet.rows.prefix(200)), $0) }
         let order = sort.map { sortedRows(sheet.rows, $0.col, down: $0.down) } ?? Array(sheet.rows.indices)
         ScrollView([.horizontal, .vertical]) {

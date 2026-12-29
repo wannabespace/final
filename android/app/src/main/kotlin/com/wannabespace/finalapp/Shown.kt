@@ -8,7 +8,10 @@ import android.media.MediaExtractor
 import android.media.MediaPlayer
 import android.os.StatFs
 import android.util.Log
+import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.webkit.MimeTypeMap
+import android.widget.FrameLayout
 import android.widget.VideoView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -371,7 +374,8 @@ internal fun Ways(ref: PictureRef, why: String, file: File?, again: (() -> Unit)
  *  that takes a file; whether any did. */
 internal fun Context.handOn(f: File, share: Boolean = false): Boolean {
     val uri = FileProvider.getUriForFile(this, "$packageName.files", f)
-    val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: if (kindByExt(f.name) == ShownKind.Text) "text/plain" else "application/octet-stream"
+    // A source is a text to every app that shows one; text/x-python is to none.
+    val type = if (kindByExt(f.name) == ShownKind.Text) "text/plain" else MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
     fun go(i: Intent) = try { startActivity(i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)); true } catch (e: ActivityNotFoundException) { false }
     val sent = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri).apply { clipData = ClipData.newRawUri(f.name, uri) }
     val opened = !share && go(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type))
@@ -400,7 +404,8 @@ private fun Viewer(title: String, file: File?, close: () -> Unit, content: @Comp
 private fun TablePage(t: Table) {
     var sort by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
     val first = remember(t) { t.rows.take(200) }
-    val widths = remember(t) { sheetWidths(t.head, first, t.cols) }
+    // With room for the sorted column's mark.
+    val widths = remember(t) { sheetWidths(t.head.map { "$it  " }, t.rows, t.cols) }
     val right = remember(t) { widths.indices.map { numericCol(first, it) } }
     val order = remember(t, sort) { sort?.let { sortedRows(t.rows, it.first, it.second) } ?: t.rows.indices.toList() }
     val head = t.head.mapIndexed { k, h -> if (sort?.first == k) h + if (sort!!.second) " ↓" else " ↑" else h }
@@ -436,14 +441,17 @@ private fun Player(f: File, video: Boolean) {
     DisposableEffect(Unit) { onDispose { view?.stopPlayback() } }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth().background(if (video) Color.Black else Ink.body), Alignment.Center) {
+            // In a frame, where it is as large as its shape allows, small or not.
             AndroidView({ c ->
-                VideoView(c).apply {
-                    setOnPreparedListener { of = duration; seekTo(1) }
-                    setOnErrorListener { _, _, _ -> said(f.path, "player failed"); true }
-                    setVideoPath(f.path)
-                    view = this
+                FrameLayout(c).apply {
+                    addView(VideoView(c).apply {
+                        setOnPreparedListener { of = duration; seekTo(1) }
+                        setOnErrorListener { _, _, _ -> said(f.path, "player failed"); true }
+                        setVideoPath(f.path)
+                        view = this
+                    }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
                 }
-            })
+            }, Modifier.fillMaxSize())
             if (!video) Mark("waveform", side = 96.dp)
         }
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
