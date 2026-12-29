@@ -33,7 +33,7 @@ signed; its files are the run's artifact `mac-arm64`, its symbols `mac-arm64-sym
 reports: keep them with the release). A signed run needs the five secrets its first lines name, in the environment
 `release`. A tag `v*` makes a signed draft release on GitHub, which updates nobody.
 
-On a Mac, `./marrow release` makes the same in `dist/`, signed ad hoc for that Mac It is signed with the hardened runtime and no entitlements. The
+On a Mac, `./marrow release` makes the same in `dist/`, signed ad hoc for that Mac. It is signed with the hardened runtime and no entitlements. The
 Linux servers are built first when a source of theirs is newer (`headless/build.sh`, which fetches musl's and
 gcc's files once, by their SHA-256); they lie in Resources, unsigned and sealed by the bundle's signature. Check
 a notarized one:
