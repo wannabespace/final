@@ -319,3 +319,41 @@ test "the queue is bounded, and what it dropped is counted" {
     for _ in 0..usage.PENDING_MAX + 5 { a.record(usage.event(usage.Name.ChatNew)) }
     assert a.usage.pending.len() == usage.PENDING_MAX && a.usage.dropped == 5
 }
+
+/// What the machine whose home is `home` says to the window that goes by `id`.
+priv fn told_there(home: str, id: str) -> str needs { std.sys.Host } {
+    let err = ""
+    run_tool("/usr/bin/env", ["HOME=$home", "/bin/sh", "-c", "$STORAGE_SCRIPT${usage.SAME_USER}", "final", id.clone()], "", mut err) ?? ""
+}
+
+test "two Macs of one person, one tied to the other, go by one id, whichever asks" {
+    let (low, high) = ("0b8f2c1e-1111-4111-8111-111111111111", "e1a2b3c4-2222-4222-8222-222222222222")
+    provide { std.sys.Host } {
+        for (mine, theirs) in [(low.clone(), high.clone()), (high.clone(), low.clone())] {
+            let tmp = std.r#test.TempDir.new()?
+            defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+            let h = tmp.path()
+            for (at, id) in [("mac", mine.clone()), ("other", theirs.clone())] {
+                std.sys.Fs.make_dir_all("$h/$at/.final/usage")?
+                std.sys.Fs.write_atomic("$h/$at/.final/usage/id", std.bytes.of_str("$id\n").view_of())?
+            }
+            std.sys.Fs.make_dir_all("$h/server/.final")?
+            let out = told_there("$h/other", mine)
+            assert out.contains("disk\t") && out.contains("user\t$theirs\n")
+            assert std.sys.Fs.read_text("$h/other/.final/usage/id")?.trim() == low
+            // A server no window ran on is given none.
+            assert !told_there("$h/server", mine).contains("user\t") && !std.sys.Fs.exists("$h/server/.final/usage/id")?
+            provide { std.sys.Env.Test } {
+                std.sys.Env.Test.set("HOME", "$h/mac")
+                std.sys.Env.Test.set("FINAL_DEBUG", "1")
+                let s = usage.State {}
+                s.begin(true, usage.Common {}, 1)
+                s.meet("user\tnot an id\nuser\t000000000000000000000000000000000/..\n")
+                assert s.id == mine
+                s.meet(out)
+                assert s.id == low
+            }
+            assert std.sys.Fs.read_text("$h/mac/.final/usage/id")?.trim() == low
+        }
+    }
+}
