@@ -13,7 +13,7 @@ https://github.com/microsoft/FreeHand
 Freehand's rule: **give the model a shell, its own memory and a meter, and let it decide everything else.**
 
 - One tool: a shell (`Bash` in Claude Code). No other built-in tools, MCP servers, skills, plugins, hooks or slash commands. What an agent cannot turn off is noted beside its switches in `server/rpc.blood`. The composer's / list (`view/slash.blood`) is not an agent's slash command: each of its commands is a window action the person could reach otherwise (a row of `keys.blood`'s shortcuts), and the person's own (`~/.final/commands`, which the window reads and the server never does) only put ordinary text in the draft to read, edit and send; nothing reaches the model that the person did not send.
-- A short system prompt (~200 words) that only describes the runtime. No rules, workflows or reminders.
+- A short system prompt (~200 words) that only describes the runtime. No rules, workflows or reminders. A project's own instructions are not loaded (each CLI's loading of them is off, below): the description says as a fact that they are in AGENTS.md or CLAUDE.md files, and reading them is the model's.
 - Automatic compaction is Final's, never an agent's (Compaction, below): one line, one mechanism and one sentence in the runtime description for every CLI, each CLI's own switched off or set out of reach. The model writes what goes on; Final carries the rest word for word and summarises nothing.
 - A meter: after every turn the model and the user see context size, tokens (with the cached share), cost (where the agent gives one) and elapsed time.
 - No approval prompts inside the loop. The user draws the safety boundary outside (container or VM), not with dialogs.
