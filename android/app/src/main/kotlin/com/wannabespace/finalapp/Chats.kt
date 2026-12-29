@@ -69,7 +69,7 @@ internal fun ChatsScreen(project: Project) {
     fun open(id: String) { AppModel.path.add(Route.OnChat(project.address, id)) }
     fun newBot() = open(project.newBot(freshSeed()))
     fun row(c: Chat, scope: LazyListScope, under: Boolean = false) = scope.item((if (under) "under " else "") + c.id) {
-        ChatRow(c, project.label(c), a, rowPlace(c, a, many, null, c.cwd in machine.gone), project.needsYou(c), Modifier.padding(start = if (under) 34.dp else 0.dp), chatChoices(project, c) { renaming = c }) {
+        ChatRow(c, project.label(c), a, rowPlace(c, a, many, null, c.cwd in machine.gone), project.needsYou(c), Modifier.padding(start = if (under) 34.dp else 0.dp), chatChoices(project, c) { renaming = c }, project.foundIn(c, find)) {
             if (c.archived) project.unarchive(c.id)
             open(c.id)
         }
@@ -131,9 +131,10 @@ private fun chatChoices(p: Project, c: Chat, rename: () -> Unit): List<Choice> =
 
 /** One chat in the list, two lines (the Mac's chat_row): the title with its status slot at the end, then
  *  what the arrangement shows of the model, the time and the place it is from ([place], "" when the row
- *  does not say it). [needsYou]: its last turn ended asking the person, unseen, which the time says. */
+ *  does not say it). [needsYou]: its last turn ended asking the person, unseen, which the time says.
+ *  [found]: the line a search found it in, in place of the second (Project.foundIn). */
 @Composable
-internal fun ChatRow(chat: Chat, model: String, a: Arranged, place: String, needsYou: Boolean, modifier: Modifier = Modifier, held: List<Choice> = emptyList(), open: () -> Unit) {
+internal fun ChatRow(chat: Chat, model: String, a: Arranged, place: String, needsYou: Boolean, modifier: Modifier = Modifier, held: List<Choice> = emptyList(), found: String = "", open: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     // No model inside a model's own group (row_meta).
     val showsModel = a.showModel && a.group != Arranged.Group.Model
@@ -146,7 +147,8 @@ internal fun ChatRow(chat: Chat, model: String, a: Arranged, place: String, need
                 Text(chat.title, Modifier.weight(1f), Ink.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.row)
                 Status(chat)
             }
-            if (showsModel || a.showTime || place.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (found.isNotEmpty()) Text(found, color = Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondary)
+            else if (showsModel || a.showTime || place.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (showsModel) {
                     Mark(chat.agent.symbol)
                     Text(model, Modifier.weight(1f, fill = false), Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondary)
@@ -244,7 +246,7 @@ internal fun EverywhereScreen() {
                 if (name.isNotEmpty()) item("label $name") { SectionLabel(name, Modifier.padding(horizontal = Space.inset).padding(top = 8.dp)) }
                 items(chats, { it.machine + "#" + it.id }) { c ->
                     val p = hosts.getValue(c.machine)
-                    ChatRow(c, p.label(c), a, rowPlace(c, a, many, on(c), c.cwd in p.machine.gone), p.needsYou(c)) { AppModel.open(p.machine.remote.at(c.home), c.id) }
+                    ChatRow(c, p.label(c), a, rowPlace(c, a, many, on(c), c.cwd in p.machine.gone), p.needsYou(c), found = p.foundIn(c, find)) { AppModel.open(p.machine.remote.at(c.home), c.id) }
                 }
             }
             if (all.isEmpty() && links.all { it.state == LinkState.Joined }) item {

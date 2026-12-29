@@ -15,6 +15,8 @@ priv struct Client {
     /// Set by `pages`: a window that opens a long chat on its last turns (`earlier`, how many
     /// are before them) and asks for those before as it scrolls up to them (`page`).
     pages: bool = false,
+    /// Set by `lines`: a window that shows the line its search found a chat in (`find`).
+    lines: bool = false,
     /// Set by `keys`: a window that hears how each CLI's API key stands here (`keys_record`).
     keys: bool = false,
     /// The `keys` record it heard last; "" when it is owed one.
@@ -592,10 +594,23 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         if s.index(f[1]) is .Some(c) { s.clients[k].outbox.push_str(list_line(s.chats[c])) }
     } else if f[0] == "page" && f.len() > 1 {
         s.page(k, decode_all(fields(line, 2)[1]))
+    } else if f[0] == "lines" && f.len() == 1 {
+        // Its searches are answered with the line each chat was found in too (`find`).
+        s.clients[k].lines = true
     } else if f[0] == "find" && f.len() == 2 {
         let parts = decode_all(f[1])
         if parts.is_empty() { return }
-        s.clients[k].outbox.push_str("${records("found", s.find_text(s.clients[k].cwd, parts[0]))}\n")
+        let hits = s.find_text(s.clients[k].cwd, parts[0])
+        // The line each was found in, before `found` says which, to a window that asks for it: an
+        // older one would read more of `found` as chats.
+        if s.clients[k].lines {
+            let lines: Vec<str> = [parts[0].clone()]
+            for (id, line) in hits { if !line.is_empty() { lines.push(id.clone()); lines.push(line.clone()) } }
+            s.clients[k].outbox.push_str("${records("lines", lines)}\n")
+        }
+        let ids: Vec<str> = [parts[0].clone()]
+        for (id, _) in hits { ids.push(id.clone()) }
+        s.clients[k].outbox.push_str("${records("found", ids)}\n")
     } else if f[0] == "window" && f.len() >= 3 {
         // A window's report of itself (`final window`, `drive.blood`): its id, then JSON.
         s.clients[k].window = f[1].parse_u64() ?? 0
@@ -824,21 +839,26 @@ pub fn turn_starts(recs: [str]) -> Vec<u64> { [i for i in 0..recs.len() if recs[
 pub const TAIL_TURNS: u64 = 30
 pub const PAGE_TURNS: u64 = 30
 
-/// The `found` record's parts for what the chat list's search typed in a window on `cwd`: the
-/// text, then each of its chats whose title, messages or replies hold it. A folded chat's records
-/// are read in only when their bytes hold the text at all.
-pub fn Server.find_text(mut s: Server, cwd: str, text: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let out: Vec<str> = [text.clone()]
-    let part = text.trim()
-    if part.is_empty() { return out }
+/// What the chat list's search typed in a window on `cwd` finds: each of its chats whose title,
+/// messages or replies hold it, with the line of a chat found by those alone. A folded chat's
+/// records are read in only when their bytes hold the text at all.
+pub fn Server.find_text(mut s: Server, cwd: str, text: str) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    let q = wanted(text)
+    if q.is_empty() { return out }
+    let raw_q = wanted(raw_part(text))
     for c in 0..s.chats.len() {
         if !s.shown(c, cwd) { continue }
         let (id, cwd_of) = (s.chats[c].id.clone(), s.chats[c].cwd.clone())
-        let hit = if contains_folded(s.chats[c].title(), part) { true } else if s.chats[c].whole { s.chats[c].says(part) } else {
-            let raw = log_text(cwd_of, s.stored(c, 0, ALL_RECORDS))
-            if !contains_folded(raw, part) { false } else if Chat.read_log(id, raw) is .Some((back, _)) { back.says(part) } else { false }
+        if !(q.within(s.chats[c].title(), 0) is .None) {
+            out.push((id, ""))
+            continue
         }
-        if hit { out.push(id) }
+        let line = if s.chats[c].whole { s.chats[c].said(q) } else {
+            let raw = log_text(cwd_of, s.stored(c, 0, ALL_RECORDS))
+            if !raw_q.is_empty() && raw_q.within(raw, 0) is .None { "" } else if Chat.read_log(id, raw) is .Some((back, _)) { back.said(q) } else { "" }
+        }
+        if !line.is_empty() { out.push((id, line)) }
     }
     out
 }

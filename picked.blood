@@ -1,0 +1,160 @@
+namespace final
+
+// What a selection in the transcript holds, and what of it is copied. Every text of the chat that
+// can be selected is a group of its own (`text_group`), named by its chat and item rather than by
+// the box it is drawn in, which changes as its turn settles. They read on from one to the next
+// (`prim.Selection.along`), so a drag goes from a message through an open thought and a command's
+// card into the reply under them, and Copy and Quote take each one's text from the chat itself
+// (`App.taken`), those out of sight too: a long chat builds only the turns near the view.
+
+/// The group item `i`'s text of chat `chat` is selected as.
+pub fn text_group(chat: str, i: u64) -> ui.Id { ui.Id.none().child("said").child(chat).index(i) }
+
+/// The items of `s` whose text shows and can be selected, in reading order: a folded run, a folded
+/// thought or card has none.
+pub fn texts_shown(s: Chat) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n = s.items.len()
+    let i: u64 = 0
+    while i < n {
+        let it = s.items[i]
+        if it.kind is Kind.Tool | Kind.Thinking {
+            let j = run_end(s, i, n)
+            if !s.in_carry(i) && section_of(run_steps(s, i, j), run_live(s, j), s.group_open(i)) != Section.Folded {
+                for k in i..j { if if s.items[k].kind == Kind.Tool { card_texts(s, k) is .Some(_) } else { !thought_text(s.items[k], s.busy).is_empty() } { out.push(k) } }
+            }
+            i = std.num.max(j, i + 1)
+            continue
+        }
+        let said = match it.kind {
+            Kind.User | Kind.Error => !it.text.trim().is_empty(),
+            Kind.Assistant => !it.text.trim().is_empty() && !s.in_carry(i),
+            Kind.Carry => it.open && it.done && !it.text.trim().is_empty(),
+            _ => false,
+        }
+        if said { out.push(i) }
+        i += 1
+    }
+    out
+}
+
+/// Tells the selection which texts read on from one to the next in the chat in view, while there is
+/// one or one begins. True when that let it go: a text one of its ends was in no longer shows.
+pub fn App.read_on(mut a: App) -> bool {
+    if a.root.sel.group.is_none() { return false }
+    let s = a.chats[a.current]
+    let groups = [text_group(s.id, i) for i in texts_shown(s)]
+    a.root.sel.along(groups)
+    a.root.sel.group.is_none()
+}
+
+/// Whether the selection's ends are in items `from..to` of `s`, or the press that drags it: the
+/// turn that holds one stays drawn, and hears the pointer.
+pub fn App.grips(a: App, s: Chat, from: u64, to: u64) -> bool {
+    if a.root.sel.group.is_none() { return false }
+    for k in from..to {
+        let g = text_group(s.id, k)
+        if g == a.root.sel.group || g == a.root.sel.grip { return true }
+    }
+    false
+}
+
+/// What is selected as it reads, each text a paragraph apart; nothing until the frame that finds
+/// where an end just moved falls.
+pub fn App.selected_text(a: App) -> str {
+    let s = a.chats[a.current]
+    let groups = a.root.sel.groups()
+    let out = ""
+    if groups.is_empty() { return out }
+    for i in 0..s.items.len() {
+        let g = text_group(s.id, i)
+        if !groups.contains(g) { continue }
+        let p = a.root.sel.span(g)
+        if !p.known { return "" }
+        let got = a.taken(s, i, p)
+        if got.is_empty() { continue }
+        if !out.is_empty() { out.push("\n\n") }
+        out.push(got)
+    }
+    out
+}
+
+/// What span `p` holds of item `i`'s text, by the very texts its view draws.
+priv fn App.taken(a: App, s: Chat, i: u64, p: prim.Span) -> str {
+    let it = s.items[i]
+    match it.kind {
+        Kind.User => p.text(0, message_text(it).0),
+        Kind.Assistant => markdown_taken(a.reply_parts(s, i).0, p),
+        Kind.Carry => markdown_taken(a.link_parts(s.cwd, parse_markdown(it.text)), p),
+        Kind.Thinking => p.text(0, a.thought_shown(s, i)),
+        Kind.Tool => if card_texts(s, i) is .Some((command, output)) { lines_taken([command, output], p) } else { "" },
+        Kind.Error => {
+            let last4 = a.keyed_last4(s)
+            let waits = stop_named(it.stop).waits()
+            lines_taken([if waits { it.text.clone() } else { failure_title(s, it, last4) }, if waits && it.detail.trim() == it.text { "" } else { alert_text(it.detail, it.open) }], p)
+        }
+        _ => "",
+    }
+}
+
+/// An alert's raw words as they show: past its fold only the first lines (`alert_detail`).
+priv fn alert_text(detail: str, open: bool) -> str { if alert_folds(detail) && !open { std.text.join(detail.trim().lines().slice(0, ALERT_DETAIL_SHOWN), "\n") } else { detail.trim() } }
+
+/// What `p` holds of texts drawn one under the other.
+priv fn lines_taken(texts: Vec<str>, p: prim.Span) -> str {
+    let out: Vec<str> = []
+    for n in 0..texts.len() {
+        let x = p.text(n, texts[n])
+        if !x.is_empty() { out.push(move x) }
+    }
+    std.text.join(out, "\n")
+}
+
+/// A message's words as its bubble shows them, and how many lines they are when it folds (else 0).
+pub fn message_text(it: Item) -> (str, u64) {
+    // A message from the chat's agent reads without the head its text carries for the model and
+    // older windows (`said_from`); a file carried to another machine as its own name (`as_read`).
+    let words = if said_from(it.text) is .Some((_, rest)) { as_read(rest) } else { as_read(it.text) }
+    let lines = words.lines()
+    if lines.len() <= LONG_MESSAGE { return (words, 0) }
+    (if it.open { words } else { std.text.join(lines.slice(0, LONG_MESSAGE - 2), "\n") }, lines.len())
+}
+
+/// A thought's words: the last paragraph of one being written, all of an open one's, none of a
+/// folded one's.
+priv fn thought_text(it: Item, busy: bool) -> str {
+    let text = plain(it.text).trim()
+    if busy && !it.done { last_paragraph(text) } else if it.open { text } else { "" }
+}
+
+/// Thought `i`'s words as they show, to where the stream was let go (`App.streamed_at`).
+priv fn App.thought_shown(a: App, s: Chat, i: u64) -> str {
+    let it = s.items[i].clone()
+    let (cut, _) = a.streamed_at(s, i)
+    if cut < it.text.len() { it.text = it.text[0..it.text.floor_char_boundary(cut)].clone() }
+    thought_text(it, s.busy)
+}
+
+/// What call `i`'s card shows: its command after a prompt, and its output, none when that is too
+/// long to select in (`FLOW_MAX`); no card, nothing.
+priv fn card_texts(s: Chat, i: u64) -> Option<(str, str)> {
+    let it = s.items[i]
+    let command = call_command(it)
+    if !(it.open || !it.done || (s.busy && i + 1 == s.items.len())) || command.trim().is_empty() { return .None }
+    let output = call_output(it)
+    .Some((call_line(it, command), if output.len() > FLOW_MAX { "" } else { output }))
+}
+
+/// A call's command: one still being written a whole line at a time.
+pub fn call_command(it: Item) -> str { if it.detail.is_empty() { whole_lines(partial_field(it.input, "command"), field_closed(it.input, "command")) } else { it.detail.clone() } }
+
+/// The command's line in its card.
+pub fn call_line(it: Item, command: str) -> str { "$ ${if it.open { command.clone() } else { command_preview(command) }}" }
+
+/// A call's output in its card: whole once opened, else its last `OUTPUT_TAIL` lines, a running
+/// one's a whole line at a time.
+pub fn call_output(it: Item) -> str {
+    let output = if it.done { it.output.trim() } else { whole_lines(it.output, false).trim() }
+    let lines = output.lines()
+    if !it.open && lines.len() > OUTPUT_TAIL { std.text.join(lines.slice(lines.len() - OUTPUT_TAIL, lines.len()), "\n") } else { output }
+}

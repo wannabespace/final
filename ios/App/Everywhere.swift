@@ -125,7 +125,7 @@ struct EverywhereView: View {
         Button {
             model.open(project: l.project.machine.remote.at(l.chat.home), chat: l.chat.id)
         } label: {
-            ChatRow(chat: l.chat, model: l.project.label(l.chat), arranged: Arrangement(arranged), place: rowPlace(l.chat, Arrangement(arranged), many: many, machine: named(l, all), gone: l.project.machine.gone.contains(l.chat.cwd)), needsYou: l.project.needsYou(l.chat))
+            ChatRow(chat: l.chat, model: l.project.label(l.chat), arranged: Arrangement(arranged), place: rowPlace(l.chat, Arrangement(arranged), many: many, machine: named(l, all), gone: l.project.machine.gone.contains(l.chat.cwd)), needsYou: l.project.needsYou(l.chat), found: l.project.foundIn(l.chat, find))
         }
         .buttonStyle(RowStyle())
         .listRowBackground(Ink.surface)

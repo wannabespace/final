@@ -30,13 +30,6 @@ public func lively(_ rec: String) -> Bool {
 /// How many parts a `list` record has (server/chat.blood's `LIST_FIELDS`).
 public let listFields = 26
 
-/// Whether `text` holds `part`, ignoring ASCII case; other bytes compare as they are
-/// (server/chat.blood's `contains_folded`).
-public func containsFolded(_ text: String, _ part: String) -> Bool {
-    func fold(_ s: String) -> [UInt8] { s.utf8.map { $0 >= 65 && $0 <= 90 ? $0 + 32 : $0 } }
-    return fold(text).contains(fold(part))
-}
-
 /// The number a record's one JSON string holds, as `earlier` and `paged` send it (`first_number`).
 public func firstNumber(_ rest: String) -> Int { Int(decodeAll(rest).first ?? "") ?? 0 }
 

@@ -31,13 +31,6 @@ fun lively(rec: String): Boolean = listOf("user\t", "wake\t", "queued\t", "claud
 /** How many parts a "list" record has (server/chat.blood's LIST_FIELDS). */
 const val LIST_FIELDS = 26
 
-/** Whether [text] holds [part], ignoring ASCII case; other characters compare as they are
- *  (server/chat.blood's contains_folded). */
-fun containsFolded(text: String, part: String): Boolean {
-    fun fold(s: String) = String(CharArray(s.length) { if (s[it] in 'A'..'Z') s[it] + 32 else s[it] })
-    return fold(text).contains(fold(part))
-}
-
 /** The number a record's one JSON string holds, as "earlier" and "paged" send it (first_number). */
 fun firstNumber(rest: String): Int = decodeAll(rest).firstOrNull()?.toIntOrNull() ?: 0
 

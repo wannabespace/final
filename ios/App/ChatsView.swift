@@ -99,7 +99,7 @@ struct ChatsView: View {
     }
 
     @ViewBuilder private func row(_ c: Chat, indent: CGFloat = 0) -> some View {
-        NavigationLink(value: Route.chat(project.address, c.id)) { ChatRow(chat: c, model: project.label(c), arranged: Arrangement(arranged), place: rowPlace(c, Arrangement(arranged), many: manyStarts(project.listed), machine: nil, gone: project.machine.gone.contains(c.cwd)), needsYou: project.needsYou(c)) }
+        NavigationLink(value: Route.chat(project.address, c.id)) { ChatRow(chat: c, model: project.label(c), arranged: Arrangement(arranged), place: rowPlace(c, Arrangement(arranged), many: manyStarts(project.listed), machine: nil, gone: project.machine.gone.contains(c.cwd)), needsYou: project.needsYou(c), found: project.foundIn(c, find)) }
             .listRowBackground(Ink.surface)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: Space.column + indent, bottom: 0, trailing: Space.column))
@@ -203,10 +203,12 @@ struct ChatRow: View {
     /// Its last turn ended asking the person, unseen (`Project.needsYou`): the time says so, as
     /// the Mac's row does, with how long ago after it.
     var needsYou = false
+    /// The line a search found it in, in place of its second line (`Project.foundIn`).
+    var found = ""
 
     /// What its second line shows: no model inside a model's own group (`row_meta`).
     private var showsModel: Bool { arranged.showModel && arranged.group != .model }
-    private var showsLine: Bool { showsModel || arranged.showTime || !place.isEmpty }
+    private var showsLine: Bool { !found.isEmpty || showsModel || arranged.showTime || !place.isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -215,7 +217,9 @@ struct ChatRow: View {
                 Spacer(minLength: 8)
                 Status(chat: chat).frame(width: 22, alignment: .trailing)
             }
-            if showsLine {
+            if !found.isEmpty {
+                Text(found).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
+            } else if showsLine {
                 TimelineView(.periodic(from: .now, by: chat.busy ? 1 : 30)) { t in
                     HStack(spacing: 6) {
                         if showsModel {

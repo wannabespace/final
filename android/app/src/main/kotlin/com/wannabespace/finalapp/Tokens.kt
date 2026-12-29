@@ -34,6 +34,7 @@ internal class Inks(
     val link: Color,
     val pill: Color,
     val selection: Color,
+    val found: Color,
     val ansi: List<Color>,
     val hues: List<Color>,
 )
@@ -68,6 +69,7 @@ internal val darkInks = Inks(
     link = Color(0xFFEDEDED),
     pill = Color(0x1CFAFAFA),
     selection = Color(0x5D006EFF),
+    found = Color(0xFF453500),
     ansi = listOf(Color(0xFF8F8F8F), Color(0xFFFF6467), Color(0xFF00BC7D), Color(0xFFE5B23E), Color(0xFF5AB4FF), Color(0xFFC28CFF), Color(0xFF3CC8D8), Color(0xFFD4D4D4), Color(0xFFA8A8A8), Color(0xFFFF8F91), Color(0xFF4CDB9C), Color(0xFFF6D36B), Color(0xFF8CCAFF), Color(0xFFDCB3FF), Color(0xFF7FDFEA), Color(0xFFFFFFFF)),
     hues = listOf(Color(0xFFFF7A6B), Color(0xFFF2B23E), Color(0xFF9CCF5A), Color(0xFF3CCF9E), Color(0xFF5AB4FF), Color(0xFFAB8CFF), Color(0xFFF47AB8), Color(0xFFD7B48C)),
 )
@@ -102,6 +104,7 @@ internal val lightInks = Inks(
     link = Color(0xFF141414),
     pill = Color(0x1A121212),
     selection = Color(0x3B006EFF),
+    found = Color(0xFFFFDF80),
     ansi = listOf(Color(0xFF141414), Color(0xFFC8000A), Color(0xFF117A37), Color(0xFF8A5A00), Color(0xFF1B5FC2), Color(0xFF8436B8), Color(0xFF0B6A78), Color(0xFF5C5C59), Color(0xFF4A4A47), Color(0xFFA30008), Color(0xFF0B6A2E), Color(0xFF6F4800), Color(0xFF154EA0), Color(0xFF6C2A98), Color(0xFF075866), Color(0xFF3D3D3A)),
     hues = listOf(Color(0xFFC8372B), Color(0xFF9A6410), Color(0xFF4D7F16), Color(0xFF0B7D5C), Color(0xFF1B6FC2), Color(0xFF6C4FD6), Color(0xFFBD2F7E), Color(0xFF85622F)),
 )
