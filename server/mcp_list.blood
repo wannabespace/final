@@ -1,0 +1,161 @@
+namespace final
+
+// The MCP servers the person added: ~/.final/mcp.json, a file only they can read, with no secret in
+// it. A server's values and its sign-in are kept where API keys are (secret.blood), under a name that
+// holds its address or command too, so an entry changed in the file gets nothing that was given for
+// what it said before. The model is told their names (`prompt`); reaching one is `mcp/`'s, which is
+// `final mcp` alone: no agent has them as tools, and nothing here opens a connection.
+
+/// One server: at `url`, or run as `command`; the names of the variables it is run with and of the
+/// headers it is sent, whose values are secrets; an OAuth client id the person was given for it; and
+/// whether it answered as MCP before 2026-07-28 last, which is then tried first.
+@derive(Eq, Show, std.Json)
+pub struct McpServer {
+    name: str,
+    url: str = "",
+    command: Vec<str> = [],
+    env: Vec<str> = [],
+    headers: Vec<str> = [],
+    client: str = "",
+    legacy: bool = false,
+}
+
+@derive(std.Json)
+priv struct McpFile { servers: Vec<McpServer> = [] }
+
+pub fn mcp_path(home: str) -> str { "$home/.final/mcp.json" }
+
+/// The longest name, and words a server cannot be called, which are `final mcp`'s own.
+priv const MCP_NAME_MAX: u64 = 32
+priv const MCP_WORDS: [str; 8] = ["add", "tools", "call", "login", "logout", "remove", "help", "list"]
+
+/// What is wrong with `name` for a server beside `list`; "" nothing.
+pub fn mcp_name_wrong(name: str, list: Vec<McpServer>) -> str {
+    if name.is_empty() { return "A server needs a name." }
+    let bytes: [u8] = name
+    for b in bytes { if !(std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'z') || b == '-') { return "A name is small letters, digits and dashes." } }
+    if name.starts_with("-") || name.len() > MCP_NAME_MAX { return "A name begins with a letter or a digit and has at most $MCP_NAME_MAX." }
+    for w in MCP_WORDS { if name == w { return "$name is a word of final mcp's own." } }
+    if list.any(|s| s.name == name) { "There is a server $name already." } else { "" }
+}
+
+/// Whether `host` (a URL's) is this machine itself.
+pub fn loopback(host: str) -> bool {
+    host == "localhost" || host == "[::1]" || (try { std.sys.Ipv4Addr.parse(host)?.octets()[0] == 127u8 } catch { std.Malformed { .. } => false })
+}
+
+/// What is wrong with `text` as a server's address; "" nothing: https, or http on this machine itself.
+pub fn mcp_url_wrong(text: str) -> str {
+    let u = try { std.url.parse(text)? } catch { std.Malformed { .. } => return "That is no address." }
+    if u.host.is_empty() || (u.scheme != "https" && u.scheme != "http") { return "An address begins with https://." }
+    if u.scheme == "http" && !loopback(u.host) { return "An address begins with https://; http:// is only for this machine." }
+    if !u.userinfo.is_empty() { return "Leave the name and password out of the address." }
+    if u.fragment is .Some(_) { "Leave the # and what follows it out of the address." } else { "" }
+}
+
+/// Whether `name` can name a variable (`header` false) or a header.
+pub fn mcp_value_name(name: str, header: bool) -> bool {
+    let bytes: [u8] = name
+    if bytes.is_empty() || bytes.len() > 64 || std.text.is_ascii_digit(bytes[0]) { return false }
+    for b in bytes { if !(std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == (if header { '-' } else { '_' })) { return false } }
+    true
+}
+
+/// The servers in the file's `text`; `.None` when it does not read.
+pub fn read_mcp(text: str) -> Option<Vec<McpServer>> {
+    if text.trim().is_empty() { return .Some([]) }
+    try { .Some(std.json.decode<McpFile>(text)?.servers) } catch { std.json.Bad { .. } => .None }
+}
+
+/// The person's servers in the order they were added; `.None` when the file is there and does not read.
+pub fn mcp_servers(home: str) -> Option<Vec<McpServer>> needs { std.sys.Fs } { read_mcp(std.sys.Fs.read_text(mcp_path(home)) ?? "") }
+
+/// The names a chat's agent is told of as it starts.
+pub fn mcp_names(home: str) -> Vec<str> needs { std.sys.Fs } { [s.name.clone() for s in mcp_servers(home) ?? []] }
+
+/// Writes the file as `change` makes its list, under its lock and whole by a rename, readable by the
+/// person alone: "" when it did, else why not. A file that does not read is left as it is.
+priv fn mcp_change(home: str, change: |Vec<McpServer>| -> Vec<McpServer>) -> str needs { std.sys.Fs } {
+    let path = mcp_path(home)
+    try {
+        std.sys.Fs.make_dir_all("$home/.final")?
+        let lock = std.sys.Fs.lock_path(path)?
+        defer { lock.release() }
+        let .Some(list) = mcp_servers(home) else { return "$path does not read: put it right, or move it away" }
+        let next = McpFile { servers: change(list) }
+        let f = std.sys.AtomicFile.create(path, 384u32)?
+        let wrote = try { f.write_all(std.bytes.of_str("${std.json.encode(next)}\n"))?; true } catch { std.sys.IoError { .. } => false }
+        if wrote { f.commit()? } else { f.abort() }
+        if wrote { "" } else { "$path could not be written" }
+    } catch { std.sys.IoError { .. } => "$path could not be written" }
+}
+
+/// Adds server `s`, or puts it in place of the one of its name: "" when it did, else why not.
+pub fn mcp_keep(home: str, s: McpServer) -> str needs { std.sys.Fs } {
+    mcp_change(home, |list| {
+        let out = list.clone()
+        if out.find_index(|x| x.name == s.name) is .Some(i) { out[i] = s.clone() } else { out.push(s.clone()) }
+        out
+    })
+}
+
+/// Takes server `s` out of the file, and with it what was kept for it: "" when it did, else why not.
+pub fn mcp_drop(home: str, s: McpServer) -> str needs { std.sys.Fs, std.sys.Env, Secret } {
+    let why = mcp_change(home, |list| [x.clone() for x in list if x.name != s.name])
+    if why.is_empty() { mcp_forget(key_store(home), s) }
+    why
+}
+
+// ---- What is kept for a server
+
+/// The name a server's value `what` is kept under ("" its sign-in): its own, and twelve letters that
+/// stand for its address or its command.
+pub fn mcp_account(s: McpServer, what: str) -> str {
+    let target = if s.url.is_empty() { std.text.join(s.command, "\0") } else { s.url.clone() }
+    let hash = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(target).view_of()), std.enc.Base64.UrlNoPad)
+    "mcp.${s.name}.${hash[0..12]}${if what.is_empty() { "" } else { ".$what" }}"
+}
+
+/// The most a value or a sign-in may hold (`secret.c`'s KEY_MAX).
+priv const MCP_SECRET_MAX: u64 = 32768
+
+/// A value kept for a server: none, one, or one the Keychain does not give (locked, or this build not
+/// trusted with it yet).
+pub enum McpValue { None, Locked, Some { text: str } }
+
+pub fn mcp_value(store: str, s: McpServer, what: str) -> McpValue needs { Secret } {
+    let buf = std.bytes.Bytes.zeroed(MCP_SECRET_MAX)
+    let n = Secret.get(std.bytes.of_str(store).view_of(), std.bytes.of_str(mcp_account(s, what)).view_of(), mut buf.slice_mut(0, MCP_SECRET_MAX))
+    if n <= 0 { return if n == 0 { McpValue.None } else { McpValue.Locked } }
+    let out = std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()])
+    let wipe = buf.slice_mut(0, n.to_u64())
+    for i in 0..wipe.len() { wipe[i] = 0u8 }
+    McpValue.Some { text: out }
+}
+
+/// Keeps `text` for server `s`: whether it was kept.
+pub fn mcp_keep_value(store: str, s: McpServer, what: str, text: str) -> bool needs { Secret } {
+    Secret.put(std.bytes.of_str(store).view_of(), std.bytes.of_str(mcp_account(s, what)).view_of(), std.bytes.of_str(text).view_of()) == 0
+}
+
+/// Forgets everything kept for server `s`: its sign-in and its values.
+pub fn mcp_forget(store: str, s: McpServer) needs { Secret } {
+    let kept: Vec<str> = [""]
+    kept.append_cloned(s.values())
+    for what in kept { let _ = Secret.forget(std.bytes.of_str(store).view_of(), std.bytes.of_str(mcp_account(s, what)).view_of()) }
+}
+
+/// The names of the secrets server `s` takes: its variables, or its headers.
+pub fn McpServer.values(s: McpServer) -> Vec<str> { if s.url.is_empty() { s.env.clone() } else { s.headers.clone() } }
+
+/// The first of them that has no value yet; "" when none lacks one.
+pub fn mcp_lacks(store: str, s: McpServer) -> str needs { Secret } {
+    for w in s.values() { if mcp_value(store, s, w) is McpValue.None { return w.clone() } }
+    ""
+}
+
+/// How a server reads to the person: its address without what follows a ?, or its command.
+pub fn McpServer.target(s: McpServer) -> str {
+    if s.url.is_empty() { return std.text.join(s.command, " ") }
+    s.url[0..s.url.find("?") ?? s.url.len()].clone()
+}

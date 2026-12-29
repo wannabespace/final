@@ -18,7 +18,11 @@
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #endif
 
-#define KEY_MAX 4096
+// The most a key may be, and the most anything kept here may: an MCP server's sign-in holds two tokens.
+#define CLI_KEY_MAX 4096
+#define KEY_MAX 32768
+// The longest name: an MCP server's value has the server's and its own in it.
+#define NAME_MAX_ 160
 #define PATH_MAX_ 4096
 
 // A key's bytes, cleared so the compiler cannot drop the clearing.
@@ -34,9 +38,17 @@ static int copy_str(char *out, size_t cap, const uint8_t *s, size_t n) {
     return 1;
 }
 
-// A CLI's name is its command: lower-case letters and digits, so it is a safe file name and account.
+// Whether a name is one of an MCP server's (server/mcp_list.blood) and no CLI's.
+static int is_mcp(const char *cli) { return strncmp(cli, "mcp.", 4) == 0; }
+
+// A CLI's name is its command: lower-case letters and digits, so it is a safe file name and account; an
+// MCP server's has its value's name in it too.
 static int cli_ok(const char *cli) {
     if (!cli[0]) return 0;
+    if (is_mcp(cli)) {
+        for (const char *p = cli; *p; p++) if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' || *p == '.')) return 0;
+        return 1;
+    }
     for (const char *p = cli; *p; p++) if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9'))) return 0;
     return 1;
 }
@@ -250,7 +262,7 @@ static void last4_of(const char *buf, size_t n, char *out) {
 // How a CLI's key stands: 0 none, 1 set, 2 there but refused, below 0 an error; its last four
 // characters into out (at least 8 bytes, NUL-ended), "" when they cannot be read.
 int64_t final_secret_state(const uint8_t *where, size_t wn, const uint8_t *cli, size_t cn, uint8_t *out, size_t on) {
-    char w[PATH_MAX_], c[64], buf[KEY_MAX];
+    char w[PATH_MAX_], c[NAME_MAX_], buf[KEY_MAX];
     if (on < 8 || !copy_str(w, sizeof w, where, wn) || !copy_str(c, sizeof c, cli, cn) || !cli_ok(c)) return -EINVAL;
     memset(out, 0, 8);
     size_t len = 0;
@@ -280,7 +292,7 @@ static int g_had = 0, g_set = 0;
 // Puts a CLI's key in this process's environment as the variable named, for the one launch about
 // to start: 1 when it did, 0 when there is none to put (or it cannot be read), below 0 an error.
 int32_t final_secret_export(const uint8_t *where, size_t wn, const uint8_t *cli, size_t cn, const uint8_t *var, size_t vn) {
-    char w[PATH_MAX_], c[64], buf[KEY_MAX + 1];
+    char w[PATH_MAX_], c[NAME_MAX_], buf[KEY_MAX + 1];
     if (g_set || !copy_str(w, sizeof w, where, wn) || !copy_str(c, sizeof c, cli, cn) || !copy_str(g_var, sizeof g_var, var, vn) || !g_var[0]) return -EINVAL;
     size_t len = 0;
     int r = load(w, c, buf, KEY_MAX, &len);
@@ -310,7 +322,7 @@ void final_secret_unexport(void) {
 // Copies a CLI's key into out for the one line that carries it (Codex's sign-in): its length,
 // 0 when there is none, below 0 an error. The caller clears out after.
 int64_t final_secret_get(const uint8_t *where, size_t wn, const uint8_t *cli, size_t cn, uint8_t *out, size_t on) {
-    char w[PATH_MAX_], c[64], buf[KEY_MAX];
+    char w[PATH_MAX_], c[NAME_MAX_], buf[KEY_MAX];
     if (!copy_str(w, sizeof w, where, wn) || !copy_str(c, sizeof c, cli, cn)) return -EINVAL;
     size_t len = 0;
     int r = load(w, c, buf, sizeof buf, &len);
@@ -324,11 +336,12 @@ int64_t final_secret_get(const uint8_t *where, size_t wn, const uint8_t *cli, si
 // Keeps a key for a CLI (already checked: final_secret_check) under a label the Keychain shows:
 // 0 kept, 2 the Keychain refused, another number its error.
 int32_t final_secret_put_with(const char *where, const char *cli, const char *label, const uint8_t *key, size_t n) {
-    if (!cli_ok(cli) || n == 0 || n >= KEY_MAX) return -EINVAL;
+    if (!cli_ok(cli) || n == 0 || n >= (is_mcp(cli) ? KEY_MAX : CLI_KEY_MAX)) return -EINVAL;
 #ifdef __APPLE__
     if (is_keychain(where)) {
-        char l4[8];
-        last4_of((const char *)key, n, l4);
+        char l4[8] = {0};
+        // Nothing of an MCP server's is shown, so nothing of it is in the open.
+        if (!is_mcp(cli)) last4_of((const char *)key, n, l4);
         return kc_put(where, cli, label, key, n, l4);
     }
 #else
@@ -339,14 +352,14 @@ int32_t final_secret_put_with(const char *where, const char *cli, const char *la
 }
 
 int32_t final_secret_put(const uint8_t *where, size_t wn, const uint8_t *cli, size_t cn, const uint8_t *key, size_t kn) {
-    char w[PATH_MAX_], c[64];
+    char w[PATH_MAX_], c[NAME_MAX_];
     if (!copy_str(w, sizeof w, where, wn) || !copy_str(c, sizeof c, cli, cn)) return -EINVAL;
-    return final_secret_put_with(w, c, "Final: API key", key, kn);
+    return final_secret_put_with(w, c, is_mcp(c) ? "Final: MCP server" : "Final: API key", key, kn);
 }
 
 // Forgets a CLI's key on this machine: 0 done (or none was there), 2 refused, else an error.
 int32_t final_secret_drop(const uint8_t *where, size_t wn, const uint8_t *cli, size_t cn) {
-    char w[PATH_MAX_], c[64];
+    char w[PATH_MAX_], c[NAME_MAX_];
     if (!copy_str(w, sizeof w, where, wn) || !copy_str(c, sizeof c, cli, cn) || !cli_ok(c)) return -EINVAL;
 #ifdef __APPLE__
     if (is_keychain(w)) return kc_drop(w, c);
@@ -368,7 +381,7 @@ void final_secret_asking(int32_t on) {
 
 // Reads a CLI's key with the Keychain allowed to ask the person: 0 read, 1 none, 2 still refused.
 int32_t final_secret_unlock(const uint8_t *where, size_t wn, const uint8_t *cli, size_t cn) {
-    char w[PATH_MAX_], c[64], buf[KEY_MAX];
+    char w[PATH_MAX_], c[NAME_MAX_], buf[KEY_MAX];
     if (!copy_str(w, sizeof w, where, wn) || !copy_str(c, sizeof c, cli, cn)) return -EINVAL;
     size_t len = 0;
     final_secret_asking(1);
@@ -380,10 +393,13 @@ int32_t final_secret_unlock(const uint8_t *where, size_t wn, const uint8_t *cli,
 
 // What is wrong with a key typed for a CLI, before it is kept: 0 nothing, 1 empty, 2 spaces or
 // line breaks inside it, 10 + a maker (0 Anthropic, 1 OpenAI, 2 Google, 3 xAI) when it looks like
-// that maker's key and the CLI is another's. The key is given with its ends trimmed.
+// that maker's key and the CLI is another's. The key is given with its ends trimmed. An MCP server's
+// value may hold spaces ("Bearer …").
 int32_t final_secret_check(const uint8_t *cli, size_t cn, const uint8_t *key, size_t n) {
+    int mcp = cn > 4 && memcmp(cli, "mcp.", 4) == 0;
     if (n == 0) return 1;
-    for (size_t i = 0; i < n; i++) if (key[i] <= ' ' || key[i] == 127) return 2;
+    for (size_t i = 0; i < n; i++) if (key[i] < ' ' || key[i] == 127 || (key[i] == ' ' && !mcp)) return 2;
+    if (mcp) return 0;
     int maker = -1;
     if (n >= 7 && memcmp(key, "sk-ant-", 7) == 0) maker = 0;
     else if (n >= 4 && memcmp(key, "AIza", 4) == 0) maker = 2;

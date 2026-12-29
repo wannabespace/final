@@ -1,0 +1,329 @@
+namespace final
+
+// A server reached: its process on stdio, or its address over HTTP, asked one thing after another in
+// the form of the protocol it speaks. What it is given that is secret goes in its process's own
+// environment, or in headers curl reads on its stdin.
+
+/// A server being asked: where its secrets are kept, by when it has to have answered, the form it
+/// speaks (`now`) with the version of one of before and its session, its process and what that wrote,
+/// the headers with the person's values, its sign-in, and the last request's number.
+pub struct McpLink {
+    s: McpServer,
+    home: str,
+    store: str,
+    until: i64,
+    now: bool = true,
+    version: str = "",
+    session: str = "",
+    child: Vec<std.sys.PipeChild> = [],
+    heard: std.bytes.Bytes = std.bytes.Bytes.new(),
+    headers: Vec<(str, str)> = [],
+    env: Vec<str> = [],
+    token: Option<McpToken> = .None,
+    n: u64 = 0,
+}
+
+/// How long a server on stdio is given to answer the protocol as it is now before it is also asked as
+/// one of before, and one told to end before it is killed, in ns.
+priv const MCP_PROBE: i64 = 5000000000
+priv const MCP_END: i64 = 1000000000
+/// The most pages of tools a server is asked for.
+priv const MCP_PAGES: u64 = 100
+
+/// A server and the values it needs, read from where they are kept.
+pub fn mcp_link(home: str, s: McpServer, until: i64) -> McpLink needs { std.sys.Env, Secret } fails { McpFail } {
+    let store = key_store(home)
+    let env: Vec<str> = []
+    let headers: Vec<(str, str)> = []
+    for w in s.values() {
+        let text = match mcp_value(store, s, w) {
+            McpValue.Some { text } => text,
+            McpValue.None => fail McpFail { why: .Lacks, text: w.clone() },
+            McpValue.Locked => fail McpFail { why: .Locked, text: w.clone() },
+        }
+        if s.url.is_empty() { env.push("$w=$text") } else {
+            // A token alone is what an Authorization header most often takes.
+            headers.push((w.clone(), if std.text.ascii_lower_str(w) == "authorization" && !text.contains(" ") { "Bearer $text" } else { text }))
+        }
+    }
+    let token: Option<McpToken> = if s.url.is_empty() { .None } else { mcp_token(store, s)? }
+    McpLink { s: s.clone(), home: home.clone(), store, until, env, headers, token }
+}
+
+/// Asks `method`; the answer's result.
+pub fn McpLink.ask(mut l: McpLink, method: str, params: Vec<(str, std.json.Value)>, extra: Vec<(str, str)> = []) -> std.json.Value needs { std.sys.Host, Secret } fails { McpFail } {
+    l.n += 1
+    let r = if l.s.url.is_empty() { l.ask_process(method, params)? } else { l.ask_address(method, params, extra)? }
+    // What the server would ask of the person or a model, no one here can answer.
+    if jstr(r, "resultType") == "input_required" { fail McpFail { why: .Refused, text: "it asks a question back, which final mcp cannot answer" } }
+    r
+}
+
+/// Reaches the server and says which form it speaks, by what it does with a first request; the tools
+/// it lists, all of them, but for one of before asked only to `call` (`.None`: they were not needed).
+pub fn McpLink.open(mut l: McpLink, tools: bool) -> Option<Vec<McpTool>> needs { std.sys.Host, Secret } fails { McpFail } {
+    if l.s.url.is_empty() {
+        l.start()?
+        if tools { return .Some(l.tools()?) }
+        return .None
+    }
+    // Over HTTP the first request is one that is needed anyway.
+    let first = !l.s.legacy
+    for now in [first, !first] {
+        l.now = now
+        let got = try {
+            if !now { l.hello()? }
+            if tools || now { McpGot.Tools { list: l.tools()? } } else { McpGot.Open }
+        } catch { e => McpGot.Fail { e } }
+        match got {
+            McpGot.Tools { list } => return .Some(list),
+            McpGot.Open => return .None,
+            McpGot.Fail { e } => {
+                // Refused in one form it may speak the other; anything else is so in both.
+                if e.why != McpWhy.Refused || (now != first) { fail e }
+                if now && !e.speaks.is_empty() && !e.speaks.any(|v| mcp_before(v)) { fail McpFail { text: "it speaks MCP ${std.text.join(e.speaks, ", ")}, and Final $MCP_NOW and before", ..e } }
+            },
+        }
+    }
+    .None
+}
+
+priv enum McpGot { Tools { list: Vec<McpTool> }, Open, Fail { e: McpFail } }
+
+priv fn mcp_before(v: str) -> bool {
+    for b in MCP_BEFORE { if b == v { return true } }
+    false
+}
+
+/// `initialize`, for a server of before.
+priv fn McpLink.hello(mut l: McpLink) needs { std.sys.Host, Secret } fails { McpFail } {
+    l.version = ""
+    l.session = ""
+    l.greeted(l.ask("initialize", mcp_hello())?)?
+}
+
+priv fn McpLink.greeted(mut l: McpLink, r: std.json.Value) needs { std.sys.Host, Secret } fails { McpFail } {
+    let v = jstr(r, "protocolVersion")
+    if !mcp_before(v) { fail McpFail { why: .Refused, text: if v.is_empty() { "it does not speak MCP" } else { "it speaks MCP $v, which Final does not" } } }
+    l.version = v
+    let said = mcp_notice("notifications/initialized")
+    if l.s.url.is_empty() { l.write(said)? } else { let _ = l.post(said, "notifications/initialized", [], 0)? }
+}
+
+/// Every tool the server lists, page after page.
+pub fn McpLink.tools(mut l: McpLink) -> Vec<McpTool> needs { std.sys.Host, Secret } fails { McpFail } {
+    let out: Vec<McpTool> = []
+    let cursor = ""
+    for _ in 0..MCP_PAGES {
+        let r = l.ask("tools/list", if cursor.is_empty() { [] } else { [("cursor", jtext(cursor))] })?
+        out.append_move(mcp_tools_in(r))
+        let next = jstr(r, "nextCursor")
+        if next.is_empty() || next == cursor { break }
+        cursor = next
+    }
+    // Over HTTP a tool whose headers cannot be said right is not to be used.
+    if !l.s.url.is_empty() && l.now { out = [t.clone() for t in out if mcp_param_headers(t.schema, jobject([])) is .Some(_)] }
+    out
+}
+
+/// Calls tool `name`; `schema` is what the server says it takes, when that is known.
+pub fn McpLink.call(mut l: McpLink, name: str, args: std.json.Value, schema: std.json.Value) -> std.json.Value needs { std.sys.Host, Secret } fails { McpFail } {
+    let extra = if !l.s.url.is_empty() && l.now { mcp_param_headers(schema, args) ?? [] } else { [] }
+    l.ask("tools/call", [("name", jtext(name)), ("arguments", args.clone())], extra)?
+}
+
+/// Lets the server go: a session ended, a process given a moment to end by itself.
+pub fn mcp_close(move l: McpLink) needs { std.sys.Host, Secret } {
+    if !l.session.is_empty() {
+        let until = std.time.wall_ns() + 5000000000
+        let _ = try { let _ = http_ask(HttpAsk { url: l.s.url.clone(), method: "DELETE", headers: l.said_headers("", []), at: [] }, 0, until)?; true } catch { McpFail { .. } => false }
+    }
+    let McpLink { child, .. } = move l
+    for c in move child {
+        c.close_stdin()
+        let end = std.time.wall_ns() + MCP_END
+        let rest = std.bytes.Bytes.new()
+        loop {
+            let left = end - std.time.wall_ns()
+            if left <= 0 { break }
+            let n = try { c.read_within(mut rest, left.to_u64())? } catch { std.sys.IoError { .. } => 0u64 }
+            if n == 0 { break }
+        }
+        c.abort()
+    }
+}
+
+// ---- A process
+
+/// What a server's process has in its environment beside its own values: who and where the person is,
+/// and nothing of the shell that asked, a chat's or an agent's.
+priv const MCP_ENV: [str; 9] = ["HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK"]
+
+/// Starts the server's process, in the home folder: in a project's, `npx` and its like would run what
+/// the project brings by that name. Then finds the form it speaks.
+priv fn McpLink.start(mut l: McpLink) needs { std.sys.Host, Secret } fails { McpFail } {
+    l.now = !l.s.legacy
+    l.run()?
+    if l.now {
+        l.n += 1
+        let id = l.n
+        try {
+            l.write(mcp_request(id, "server/discover", [], true))?
+            let _ = l.hear(id, std.num.min(l.until, std.time.wall_ns() + MCP_PROBE))?
+            return
+        } catch { e => {
+            if !e.speaks.is_empty() && !e.speaks.any(|v| mcp_before(v)) { fail McpFail { text: "it speaks MCP ${std.text.join(e.speaks, ", ")}, and Final $MCP_NOW and before", ..e } }
+            // One that takes nothing before `initialize` may have ended.
+            if e.why == McpWhy.Gone { l.end(); l.run()? }
+        } }
+        l.now = false
+    }
+    l.hello()?
+}
+
+priv fn McpLink.run(mut l: McpLink) needs { std.sys.Host } fails { McpFail } {
+    let cmd = std.sys.command("/usr/bin/env")
+    for x in l.s.command { std.sys.arg(mut cmd, x) }
+    std.sys.in_dir(mut cmd, l.home)
+    let env: Vec<str> = ["PATH=${agent_path(l.home)}"]
+    for k in MCP_ENV { if std.sys.Env.var(k) is .Some(v) { env.push("$k=$v") } }
+    env.append_cloned(l.env)
+    cmd.env = .Some(env)
+    l.heard.clear()
+    l.child.push(try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => fail McpFail { why: .Gone, text: "it could not be started" } })
+}
+
+priv fn McpLink.end(mut l: McpLink) needs { std.sys.Host } {
+    loop {
+        let c = l.child.remove(0) ?? break
+        c.abort()
+    }
+}
+
+priv fn McpLink.write(mut l: McpLink, line: str) needs { std.sys.Host } fails { McpFail } {
+    let sent = try { l.child[0].write_all(std.bytes.of_str("$line\n"))?; true } catch { std.sys.IoError { .. } => false }
+    if !sent { fail l.gone() }
+}
+
+/// The process ended: its last words.
+priv fn McpLink.gone(mut l: McpLink) -> McpFail needs { std.sys.Host } {
+    let b = std.bytes.Bytes.new()
+    let _ = try { while l.child[0].read_stderr_some(mut b)? > 0 && b.len() < 65536 {}; true } catch { std.sys.IoError { .. } => false }
+    let said = [x.trim().clone() for x in term_text(std.text.from_utf8_lossy(b.view_of())).0.lines() if !x.trim().is_empty()]
+    let last = if said.is_empty() { "" } else { said[said.len() - 1].clone() }
+    McpFail { why: .Gone, text: if last.is_empty() { "it ended" } else { "it ended: ${last[0..last.floor_char_boundary(std.num.min(300u64, last.len()))]}" } }
+}
+
+/// Reads the process until the answer to request `id`, no longer than `until`.
+priv fn McpLink.hear(mut l: McpLink, id: u64, until: i64) -> std.json.Value needs { std.sys.Host } fails { McpFail } {
+    loop {
+        for line in take_lines(mut l.heard) {
+            match mcp_heard(line, id) {
+                McpHeard.Answer { result } => return result,
+                McpHeard.Failed { fail: e } => fail e,
+                McpHeard.Asked { id: asked, method } => l.write(mcp_reply(asked, method))?,
+                McpHeard.Nothing => {},
+            }
+        }
+        let left = until - std.time.wall_ns()
+        if left <= 0 { fail McpFail { why: .Silent, text: "it did not answer in time" } }
+        if l.heard.len() > 67108864 { fail McpFail { why: .Refused, text: "its answer is over 64 MB" } }
+        let n = try { l.child[0].read_within(mut l.heard, left.to_u64())? } catch {
+            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => continue,
+            std.sys.IoError { .. } => 0u64,
+        }
+        if n == 0 { fail l.gone() }
+    }
+}
+
+priv fn McpLink.ask_process(mut l: McpLink, method: str, params: Vec<(str, std.json.Value)>) -> std.json.Value needs { std.sys.Host } fails { McpFail } {
+    let id = l.n
+    l.write(mcp_request(id, method, params, l.now))?
+    let until = l.until
+    try { l.hear(id, until)? } catch { e => {
+        if e.why == McpWhy.Silent { let _ = try { l.write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":$id}}")?; true } catch { McpFail { .. } => false } }
+        fail e
+    } }
+}
+
+// ---- An address
+
+/// The headers request `method` goes with.
+priv fn McpLink.said_headers(l: McpLink, method: str, extra: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("Accept", "application/json, text/event-stream"), ("Content-Type", "application/json")]
+    if l.now {
+        out.push(("MCP-Protocol-Version", MCP_NOW))
+        out.push(("Mcp-Method", method.clone()))
+    } else {
+        if !l.version.is_empty() { out.push(("MCP-Protocol-Version", l.version.clone())) }
+        if !l.session.is_empty() { out.push(("MCP-Session-Id", l.session.clone())) }
+    }
+    out.append_cloned(extra)
+    out.append_cloned(l.headers)
+    if l.token is .Some(t) { if !l.headers.any(|h| std.text.ascii_lower_str(h.0) == "authorization") { out.push(("Authorization", "Bearer ${t.access}")) } }
+    out
+}
+
+/// Posts message `body`; signed in again once when the server no longer takes the token.
+priv fn McpLink.post(mut l: McpLink, body: str, method: str, extra: Vec<(str, str)>, id: u64) -> HttpSaid needs { std.sys.Host, Secret } fails { McpFail } {
+    if l.token is .Some(t) { if t.over(std.time.wall_ns() / 1000000000) { l.renew()? } }
+    let said = http_ask(HttpAsk { url: l.s.url.clone(), method: "POST", headers: l.said_headers(method, extra), body: body.clone() }, id, l.until)?
+    if said.status == 401 && l.token is .Some(_) {
+        l.renew()?
+        said = http_ask(HttpAsk { url: l.s.url.clone(), method: "POST", headers: l.said_headers(method, extra), body: body.clone() }, id, l.until)?
+    }
+    let asks = said.header("www-authenticate")
+    if said.status == 401 { fail McpFail { why: .SignedOut, text: "it wants a sign-in", http: 401, asks } }
+    if said.status == 403 && asks.contains("insufficient_scope") {
+        mcp_wants(l.store, l.s, l.token, challenge(asks, "scope"))
+        fail McpFail { why: .Rights, text: "its sign-in does not reach that", http: 403, asks }
+    }
+    said
+}
+
+/// A token in place of the one that ended.
+priv fn McpLink.renew(mut l: McpLink) needs { std.sys.Host, Secret } fails { McpFail } {
+    let had = l.token ?? return
+    l.token = .Some(mcp_renew(l.home, l.store, l.s, had, l.until)?)
+}
+
+priv fn McpLink.ask_address(mut l: McpLink, method: str, params: Vec<(str, std.json.Value)>, extra: Vec<(str, str)>) -> std.json.Value needs { std.sys.Host, Secret } fails { McpFail } {
+    let id = l.n
+    let headers = extra.clone()
+    if l.now && method == "tools/call" { if params.find(|p| p.0 == "name") is .Some((_, std.json.Value.Str { value })) { headers.push(("Mcp-Name", mcp_header_text(value))) } }
+    let body = mcp_request(id, method, params, l.now)
+    let said = l.post(body, method, headers, id)?
+    if said.status == 404 && !l.session.is_empty() && method != "initialize" {
+        // The session ended there: another, once.
+        l.hello()?
+        said = l.post(body, method, headers, id)?
+    }
+    if method == "initialize" { l.session = said.header("mcp-session-id") }
+    let texts: Vec<str> = if said.events.is_empty() { [said.body.clone()] } else { said.events.clone() }
+    // A server of before may end a stream early and go on in another, which is asked for.
+    let last = said.last.clone()
+    let wait = said.wait
+    while !l.now && said.status == 200 && !last.is_empty() && !texts.any(|t| !(mcp_heard(t, id) is McpHeard.Nothing | McpHeard.Asked { .. })) {
+        if std.time.wall_ns() > l.until { break }
+        std.time.sleep(std.time.millis(std.num.min(if wait == 0 { 1000u64 } else { wait }, 30000).to_i64()))
+        let more = l.said_headers("", [])
+        more.push(("Last-Event-ID", last.clone()))
+        let next = http_ask(HttpAsk { url: l.s.url.clone(), headers: more }, id, l.until)?
+        if next.status != 200 { break }
+        if !next.last.is_empty() { last = next.last.clone() }
+        texts = next.events.clone()
+    }
+    for t in texts {
+        match mcp_heard(t, id) {
+            McpHeard.Answer { result } => return result,
+            McpHeard.Failed { fail: e } => fail McpFail { http: said.status, ..e },
+            _ => {},
+        }
+    }
+    fail McpFail { why: .Refused, http: said.status, text: match said.status {
+        n if n >= 200 && n < 300 => "it did not answer as MCP does",
+        n if n >= 300 && n < 400 => "it has moved${if said.header("location").is_empty() { "" } else { " to ${said.header("location").split("?")[0]}" }}: add that address",
+        404 | 405 => "nothing speaks MCP at that address (HTTP ${said.status})",
+        _ => "it answered HTTP ${said.status}",
+    } }
+}

@@ -1,0 +1,174 @@
+namespace final
+
+// One HTTP request at a time, through the system's `curl`: Blood's own TLS is not audited yet, so
+// nothing with a token goes through it. What curl is to do, its address, its headers with what they
+// hold and its body, goes on its stdin (`-K -`) and never in its arguments, which every process on
+// the machine can read; `-q` keeps the person's ~/.curlrc out of it, and it follows no redirect.
+
+/// A request: its extra headers (never the ones curl writes itself), its body ("" none), and the
+/// addresses its host may be reached at (`mcp_guard`; none, wherever it is).
+pub struct HttpAsk { url: str, method: str = "GET", headers: Vec<(str, str)> = [], body: str = "", at: Vec<str> = [] }
+
+/// What came back: the status, the headers with small names, and the body; of an event stream, the
+/// events' data, what the stream's last id was and how long it asks to wait.
+pub struct HttpSaid { status: u64 = 0, headers: Vec<(str, str)> = [], body: str = "", events: Vec<str> = [], last: str = "", wait: u64 = 0 }
+
+pub fn HttpSaid.header(s: HttpSaid, name: str) -> str { (s.headers.find(|h| h.0 == name) ?? ("", "")).1 }
+
+/// The most an answer may be.
+priv const HTTP_MOST: u64 = 67108864
+
+/// `text` in a curl config's quotes.
+priv fn curl_quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\"" }
+
+/// What curl reads on its stdin for request `q`, which may take `secs`; `.None` when a header holds a
+/// line break, which would begin another.
+pub fn curl_config(q: HttpAsk, secs: u64) -> Option<str> {
+    let u = try { std.url.parse(q.url)? } catch { std.Malformed { .. } => return .None }
+    let out = "url = ${curl_quoted(q.url)}\nrequest = ${curl_quoted(q.method)}\nproto = \"${if u.scheme == "http" { "=http" } else { "=https" }}\"\nsilent\nshow-error\nno-buffer\ninclude\nsuppress-connect-headers\ngloboff\nmax-time = $secs\nconnect-timeout = 20\nuser-agent = \"Final\"\n"
+    for (name, value) in q.headers {
+        if "$name$value".contains("\n") || "$name$value".contains("\r") { return .None }
+        out.push("header = ${curl_quoted("$name: $value")}\n")
+    }
+    if !q.body.is_empty() { out.push("header = \"Expect:\"\ndata-raw = ${curl_quoted(q.body)}\n") }
+    let port = u.port ?? (if u.scheme == "http" { 80u16 } else { 443u16 })
+    if !q.at.is_empty() { out.push("resolve = ${curl_quoted("${u.host}:$port:${std.text.join(q.at, ",")}")}\n") }
+    .Some(out)
+}
+
+/// What curl wrote so far, read: its head once it is whole, then the body or the stream's events.
+struct HttpRead { raw: std.bytes.Bytes = std.bytes.Bytes.new(), said: HttpSaid = HttpSaid {}, head: bool = false, stream: bool = false, events: McpStream = McpStream {} }
+
+priv fn HttpRead.take(mut r: HttpRead) {
+    while !r.head {
+        let text = std.text.from_utf8_lossy(r.raw.view_of())
+        let at = text.find("\r\n\r\n") ?? return
+        // Lossy text is as long as its bytes only while they are plain, as a head's are.
+        let head = text[0..at].clone()
+        r.raw.consume(at + 4)
+        let lines = head.split("\r\n")
+        let first = lines[0].split(" ")
+        r.said.status = if first.len() > 1 { first[1].parse_u64() ?? 0 } else { 0 }
+        r.said.headers = []
+        for k in 1..lines.len() {
+            let l = lines[k].clone()
+            let c = l.find(":") ?? continue
+            let value = l[c + 1..l.len()].clone()
+            r.said.headers.push((std.text.ascii_lower_str(l[0..c].clone()), value.trim().clone()))
+        }
+        // An answer before the answer (100, 103) has a head alone.
+        r.head = r.said.status >= 200
+        r.stream = r.head && r.said.header("content-type").starts_with("text/event-stream")
+    }
+    if r.stream {
+        let more = std.mem.replace(mut r.raw, std.bytes.Bytes.new())
+        r.said.events.append_move(r.events.take(more.view_of()))
+        r.said.last = r.events.id.clone()
+        r.said.wait = r.events.wait
+    }
+}
+
+/// Asks `q` and reads the answer whole; of an event stream, only until the answer to request `id` has
+/// come. It ends by `until` (the clock's ns).
+pub fn http_ask(q: HttpAsk, id: u64, until: i64) -> HttpSaid needs { std.sys.Host } fails { McpFail } {
+    let left = (until - std.time.wall_ns()) / 1000000000
+    if left < 1 { fail McpFail { why: .Silent, text: "it took too long" } }
+    let config = curl_config(q, left.to_u64()) ?? fail McpFail { why: .Refused, text: "a header may hold no line break" }
+    let cmd = std.sys.command(if std.os.target() is .Linux { "curl" } else { "/usr/bin/curl" })
+    for x in ["-q", "-K", "-"] { std.sys.arg(mut cmd, x) }
+    let child = try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => fail McpFail { why: .Gone, text: "curl is not installed on this machine" } }
+    let r = HttpRead {}
+    let over = false
+    let _ = try {
+        child.write_all(std.bytes.of_str(config))?
+        child.close_stdin()
+        loop {
+            let now = std.time.wall_ns()
+            // curl keeps the time itself; this is for one that does not end.
+            if now > until + 2000000000 { break }
+            if child.read_within(mut r.raw, (until + 2000000000 - now).to_u64())? == 0 { break }
+            r.take()
+            if r.stream { if r.said.events.any(|e| !(mcp_heard(e, id) is McpHeard.Nothing | McpHeard.Asked { .. })) { break } }
+            if r.raw.len() > HTTP_MOST { over = true; break }
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if r.said.status < 200 {
+        let why = std.bytes.Bytes.new()
+        let _ = try { child.read_stderr_some(mut why)?; true } catch { std.sys.IoError { .. } => false }
+        child.abort()
+        fail curl_fail(std.text.from_utf8_lossy(why.view_of()))
+    }
+    child.abort()
+    if over { fail McpFail { why: .Refused, text: "its answer is over ${HTTP_MOST / 1048576} MB" } }
+    if !r.stream { r.said.body = std.text.from_utf8_lossy(r.raw.view_of()) }
+    r.said
+}
+
+/// Why curl got nothing, from what it said.
+pub fn curl_fail(said: str) -> McpFail {
+    let l = said.trim().lines()
+    let line = if l.is_empty() { "" } else { l[l.len() - 1].clone() }
+    if line.starts_with("curl: (28)") { return McpFail { why: .Silent, text: "it did not answer in time" } }
+    let text = match line.split(")")[0].clone() {
+        "curl: (6" => "there is no such host",
+        "curl: (7" => "nothing answers there",
+        "curl: (60" => "its certificate is not one this machine trusts",
+        _ => if line.is_empty() { "it did not answer" } else { line[(line.find(") ") ?? 0) + (if line.contains(") ") { 2 } else { 0 })..line.len()].clone() },
+    }
+    McpFail { why: .Gone, text }
+}
+
+// ---- Where a server may send Final
+
+/// Whether address `text` is one of a network of someone's own rather than the internet's: this
+/// machine, a private or a shared range, a link's own, one for documents or many.
+pub fn private_address(text: str) -> bool {
+    let ip = try { std.sys.IpAddr.parse(text)? } catch { std.Malformed { .. } => return true }
+    match ip {
+        std.sys.IpAddr.V4(a) => private_v4(a.octets()),
+        std.sys.IpAddr.V6(a) => {
+            let o = a.octets()
+            // An IPv4 address in an IPv6 one (mapped, NAT64, 6to4) is what it holds.
+            let zero = true
+            for i in 0..10u64 { if o[i] != 0u8 { zero = false } }
+            if zero && ((o[10] == 255u8 && o[11] == 255u8) || (o[10] == 0u8 && o[11] == 0u8)) { return private_v4([o[12], o[13], o[14], o[15]]) }
+            if o[0] == 0u8 && o[1] == 100u8 && o[2] == 255u8 && o[3] == 155u8 { return private_v4([o[12], o[13], o[14], o[15]]) }
+            if o[0] == 32u8 && o[1] == 2u8 { return private_v4([o[2], o[3], o[4], o[5]]) }
+            // What is the internet's is 2000::/3, but for its documents' range.
+            (o[0] & 224u8) != 32u8 || (o[0] == 32u8 && o[1] == 1u8 && o[2] == 13u8 && o[3] == 184u8)
+        },
+    }
+}
+
+priv fn private_v4(o: [u8; 4]) -> bool {
+    let a = o[0]
+    let b = o[1]
+    a == 0u8 || a == 10u8 || a == 127u8 || a >= 224u8 || (a == 100u8 && b >= 64u8 && b < 128u8) || (a == 169u8 && b == 254u8) || (a == 172u8 && b >= 16u8 && b < 32u8)
+        || (a == 192u8 && (b == 168u8 || (b == 0u8 && (o[2] == 0u8 || o[2] == 2u8)))) || (a == 198u8 && (b == 18u8 || b == 19u8 || (b == 51u8 && o[2] == 100u8))) || (a == 203u8 && b == 0u8 && o[2] == 113u8)
+}
+
+/// The addresses of `url`'s host.
+priv fn addresses(url: str) -> Vec<str> needs { std.sys.Dns } {
+    let u = try { std.url.parse(url)? } catch { std.Malformed { .. } => return [] }
+    if u.host.starts_with("[") && u.host.ends_with("]") { return [u.host[1..u.host.len() - 1].clone()] }
+    try { std.sys.Dns.resolve(u.host)? } catch { _ => [] }
+}
+
+/// Whether a server at `url` is one on the internet: it has an address there.
+pub fn on_internet(url: str) -> bool needs { std.sys.Dns } { addresses(url).any(|a| !private_address(a)) }
+
+/// Whether an address a server gave (its sign-in's) may be asked: https, or http on this machine for a
+/// server on it too, and for a server on the internet (`public`) none in a network of someone's own.
+/// The addresses its host has, which curl is held to, so it is not looked up as another in between.
+pub fn mcp_guard(url: str, server: str, public: bool) -> Vec<str> needs { std.sys.Dns } fails { McpFail } {
+    let wrong = mcp_url_wrong(url)
+    if !wrong.is_empty() { fail McpFail { why: .Refused, text: "it names $url for its sign-in, which is no https address" } }
+    let host = try { std.url.parse(url)?.host.clone() } catch { std.Malformed { .. } => "" }
+    let own = try { loopback(std.url.parse(server)?.host) } catch { std.Malformed { .. } => false }
+    if loopback(host) && !own { fail McpFail { why: .Refused, text: "it sends its sign-in to this machine ($host)" } }
+    let at = addresses(url)
+    if at.is_empty() { fail McpFail { why: .Gone, text: "there is no such host as $host, which it names for its sign-in" } }
+    if public && at.any(|a| private_address(a)) { fail McpFail { why: .Refused, text: "it sends its sign-in into a private network ($host)" } }
+    at
+}

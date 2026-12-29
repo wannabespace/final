@@ -1791,7 +1791,7 @@ static uint8_t *key_bytes(NSUInteger *n, NSUInteger *cap) {
 // refused it, 21 it could not be kept.
 int32_t final_key_use(const uint8_t *where, uint64_t wn, const uint8_t *cli, uint64_t cn, const uint8_t *label, uint64_t ln) {
     @autoreleasepool {
-        char w[1024], c[64], l[160];
+        char w[1024], c[160], l[160];
         if (!g_key_field || !key_copy(w, sizeof w, where, wn) || !key_copy(c, sizeof c, cli, cn) || !key_copy(l, sizeof l, label, ln)) return 21;
         NSUInteger n = 0, cap = 0;
         uint8_t *buf = key_bytes(&n, &cap);

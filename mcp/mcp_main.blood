@@ -1,0 +1,479 @@
+namespace final
+
+// `final mcp`: the MCP servers the person added, listed, asked what they do and called, from any shell.
+// A model has its shell and no tool more; this is a command it runs there. Who may be reached is the
+// person's to say, so in a chat's shell a server is listed and called and nothing else.
+
+/// Why a chat's shell adds, removes and signs in to nothing.
+pub const MCP_REFUSED: str = "is the person's to do: in Final's settings, MCP Servers…, or in a terminal of their own"
+
+/// How long a server has to answer a call, and anything else, in seconds, unless --timeout says.
+priv const MCP_CALL_TIME: u64 = 120
+priv const MCP_TIME: u64 = 60
+/// How long a sign-in waits for the browser, in ns.
+priv const MCP_SIGN_TIME: i64 = 600000000000
+/// The most the files calls gave may take in ~/.final/mcp; past it the oldest go.
+priv const MCP_FILES: u64 = 268435456
+
+/// How a server stands, as `final mcp --json` says it: ready (with its tools), signedout, lacks (a
+/// value: `why` names it), locked (the Keychain) or failed (`why`).
+@derive(Eq, Show, std.Json)
+pub struct McpState { name: str, state: str, tools: u64 = 0, why: str = "" }
+
+/// What `final mcp …` was given: its words, and the options among them.
+@derive(Eq, Show)
+pub struct McpCall { words: Vec<str> = [], command: Vec<str> = [], env: Vec<str> = [], headers: Vec<str> = [], client: str = "", secs: u64 = 0, json: bool = false, help: bool = false, wrong: str = "", odd: str = "" }
+
+pub fn mcp_call(args: Vec<str>) -> McpCall {
+    let c = McpCall {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--" {
+            c.command = args.slice(i, args.len())
+            break
+        }
+        if a == "--help" || a == "-h" { c.help = true; continue }
+        if a == "--json" { c.json = true; continue }
+        if ["--env", "--header", "--client", "--timeout"].any(|o| a == o) {
+            if i >= args.len() { c.wrong = "$a takes a value"; break }
+            let v = args[i].clone()
+            i += 1
+            match a {
+                "--env" | "--header" => {
+                    if !mcp_value_name(v, a == "--header") { c.wrong = if v.contains("=") || v.contains(":") { "$a takes a name alone: its value is asked for, or read from stdin" } else { "$a takes a name of letters and digits" } }
+                    if a == "--env" { c.env.push(v) } else { c.headers.push(v) }
+                },
+                "--client" => c.client = v,
+                _ => {
+                    c.secs = v.parse_u64() ?? 0
+                    if c.secs == 0 || c.secs > 86400 { c.wrong = "--timeout takes seconds" }
+                },
+            }
+            continue
+        }
+        // "-" alone is stdin.
+        if a.starts_with("-") && a.len() > 1 { c.odd = a; c.wrong = "there is no option ${c.odd}"; continue }
+        c.words.push(a)
+    }
+    c
+}
+
+/// `final mcp …`.
+pub fn mcp_main(args: Vec<str>) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc, Secret } {
+    std.sys.Process.ignore_sigpipe()
+    let c = mcp_call(args)
+    let verb = if c.words.is_empty() { "" } else { c.words[0].clone() }
+    let known = ["add", "tools", "call", "login", "logout", "remove"].any(|v| v == verb)
+    if c.help || verb == "help" { return help_main(if known { ["mcp", verb] } else { ["mcp"] }) }
+    let page = if known { "mcp $verb" } else { "mcp" }
+    if !c.wrong.is_empty() { return wrong(page, c.wrong, c.odd) }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let in_chat = !(std.sys.Env.var("FINAL_CHAT") ?? "").is_empty()
+    if in_chat && known && verb != "tools" && verb != "call" { return failed("mcp $verb $MCP_REFUSED") }
+    let .Some(list) = mcp_servers(home) else { return failed("${mcp_path(home)} does not read") }
+    if verb.is_empty() { return mcp_list_main(home, list, c, in_chat) }
+    let words = c.words.slice(1, c.words.len())
+    if verb == "add" { return mcp_add_main(home, list, words, c) }
+    // `final mcp <server>` is that server alone.
+    let named = if known { if words.is_empty() { "" } else { words[0].clone() } } else { verb.clone() }
+    if named.is_empty() { return wrong(page, "$page takes a server", "") }
+    let s = list.find(|x| x.name == named) ?? {
+        if !known { return wrong("mcp", "mcp has no command or server $named", named) }
+        let near = nearest(named, [x.name.clone() for x in list])
+        return failed("there is no MCP server $named${if near.is_empty() { "" } else { "; did you mean $near?" }}")
+    }
+    let until = std.time.wall_ns() + (if c.secs > 0 { c.secs } else if verb == "call" { MCP_CALL_TIME } else { MCP_TIME }).to_i64() * 1000000000
+    match verb {
+        "tools" => mcp_tools_main(home, s, words, until),
+        "call" => mcp_call_main(home, s, words, until),
+        "login" => mcp_login_main(home, s, c.json, until),
+        "logout" => {
+            mcp_forget(key_store(home), s)
+            say("${s.name} is signed out.\n")
+            0
+        },
+        "remove" => {
+            let why = mcp_drop(home, s)
+            if !why.is_empty() { return failed(why) }
+            say("${s.name} is removed.\n")
+            0
+        },
+        _ => {
+            if !words.is_empty() { return wrong("mcp", "mcp <server> takes nothing more", "") }
+            let st = mcp_look(home, s, until)
+            say(if c.json { "${std.json.encode(st)}\n" } else { mcp_table([s], [st]) })
+            0
+        },
+    }
+}
+
+// ---- How they stand
+
+/// Asks server `s` how it stands; what form of the protocol it speaks is kept for the next time.
+pub fn mcp_look(home: str, s: McpServer, until: i64) -> McpState needs { std.sys.Host, Secret } {
+    let l = try { mcp_link(home, s, until)? } catch { e => return mcp_state(s.name, e) }
+    let st = try {
+        let tools = l.open(true)? ?? []
+        McpState { name: s.name.clone(), state: "ready", tools: tools.len() }
+    } catch { e => mcp_state(s.name, e) }
+    let now = l.now
+    mcp_close(move l)
+    if st.state == "ready" && now == s.legacy { if (mcp_servers(home) ?? []).contains(s) { let _ = mcp_keep(home, McpServer { legacy: !now, ..s.clone() }) } }
+    st
+}
+
+priv fn mcp_state(name: str, e: McpFail) -> McpState {
+    let state = match e.why { McpWhy.SignedOut | McpWhy.Rights => "signedout", McpWhy.Lacks => "lacks", McpWhy.Locked => "locked", _ => "failed" }
+    let why = if state == "failed" || state == "lacks" { e.text.clone() } else { "" }
+    McpState { name: name.clone(), state, why }
+}
+
+/// How a server stands, in a few words.
+pub fn McpState.words(st: McpState) -> str {
+    match st.state {
+        "ready" => "ready, ${st.tools} ${if st.tools == 1 { "tool" } else { "tools" }}",
+        "signedout" => "signed out",
+        "lacks" => "needs ${st.why}",
+        "locked" => "Keychain is locked",
+        _ => st.why.clone(),
+    }
+}
+
+/// The servers a line each: name, how it stands, its address or command.
+priv fn mcp_table(list: Vec<McpServer>, states: Vec<McpState>) -> str {
+    let a: u64 = 0
+    let b: u64 = 0
+    for st in states {
+        a = std.num.max(a, st.name.char_count())
+        b = std.num.max(b, st.words().char_count())
+    }
+    let out = ""
+    for i in 0..states.len() {
+        let st = states[i].clone()
+        let w = st.words()
+        out.push("${st.name}${" ".repeat(a - st.name.char_count() + 2)}$w${" ".repeat(b - w.char_count() + 2)}${list[i].target()}\n")
+    }
+    out
+}
+
+/// `final mcp`: every server asked at once, each by a process of its own.
+priv fn mcp_list_main(home: str, list: Vec<McpServer>, c: McpCall, in_chat: bool) -> u8 needs { std.sys.Host, Secret } {
+    if list.is_empty() {
+        say(if c.json { "" } else if in_chat { "No MCP servers. Adding one $MCP_REFUSED.\n" } else { "No MCP servers. `final mcp add <name> <https url>` adds one, or `final mcp add <name> -- <command>`.\n" })
+        return 0
+    }
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return failed("this executable has no path") }
+    let secs = if c.secs > 0 { c.secs } else { MCP_TIME }
+    let asked: Vec<std.sys.PipeChild> = []
+    for s in list {
+        let cmd = std.sys.command(exe)
+        for x in ["mcp", s.name.clone(), "--json", "--timeout", "$secs"] { std.sys.arg(mut cmd, x) }
+        try {
+            let child = std.sys.spawn_stdin(cmd)?
+            child.close_stdin()
+            asked.push(move child)
+        } catch { std.sys.IoError { .. } => {
+            for p in move asked { p.abort() }
+            return failed("a server could not be asked")
+        } }
+    }
+    let states: Vec<McpState> = []
+    for p in move asked {
+        let said = std.bytes.Bytes.new()
+        let _ = try { while p.read_within(mut said, (secs + 10) * 1000000000)? > 0 {}; true } catch { std.sys.IoError { .. } => false }
+        p.abort()
+        let name = list[states.len()].name.clone()
+        states.push(try { std.json.decode<McpState>(std.text.from_utf8_lossy(said.view_of()))? } catch { std.json.Bad { .. } => McpState { name, state: "failed", why: "it did not answer in time" } })
+    }
+    if c.json { for st in states { say("${std.json.encode(st)}\n") } } else { say(mcp_table(list, states)) }
+    0
+}
+
+// ---- Adding one
+
+priv fn mcp_add_main(home: str, list: Vec<McpServer>, words: Vec<str>, c: McpCall) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc, Secret } {
+    if words.is_empty() { return wrong("mcp add", "mcp add takes a name, then an address or -- and a command", "") }
+    let (s, why) = mcp_new(words[0], if words.len() > 1 { words[1] } else { "" }, c)
+    let bad = if words.len() > 2 { "a command goes after --" } else if why.is_empty() { mcp_name_wrong(s.name, list) } else { why }
+    if !bad.is_empty() { return failed(lower_first(bad)) }
+    let given = mcp_ask_values(s)
+    let store = key_store(home)
+    for (name, text) in given { if !mcp_keep_value(store, s, name, text) { return failed("the Keychain did not keep $name") } }
+    let no = mcp_keep(home, s)
+    if !no.is_empty() { return failed(no) }
+    let st = mcp_look(home, s, std.time.wall_ns() + (if c.secs > 0 { c.secs } else { MCP_TIME }).to_i64() * 1000000000)
+    say("${s.name} is added: ${st.words()}.${if st.state == "signedout" || st.state == "lacks" { " `final mcp login ${s.name}` signs in." } else { "" }}\n")
+    0
+}
+
+/// The server a call of `add` describes, and what is wrong with it.
+pub fn mcp_new(name: str, url: str, c: McpCall) -> (McpServer, str) {
+    let s = McpServer { name: name.clone(), url: url.clone(), command: c.command.clone(), env: c.env.clone(), headers: c.headers.clone(), client: c.client.clone() }
+    let why = if url.is_empty() == c.command.is_empty() { "A server is an address, or -- and a command." }
+        else if !url.is_empty() && !c.env.is_empty() { "An address takes --header; --env is a command's." }
+        else if url.is_empty() && (!c.headers.is_empty() || !c.client.is_empty()) { "A command takes --env; --header and --client are an address's." }
+        else if url.is_empty() { if c.command[0].contains("=") { "A command's variables are named with --env." } else { "" } }
+        else { mcp_url_wrong(url) }
+    (s, why)
+}
+
+/// `text` with a small first letter and no full stop, as what follows "final: " reads.
+priv fn lower_first(text: str) -> str { "${std.text.ascii_lower_str(text[0..text.floor_char_boundary(1)].clone())}${text[text.floor_char_boundary(1)..text.len() - (if text.ends_with(".") { 1 } else { 0 })]}" }
+
+/// Asks for each value server `s` takes: on a terminal, which does not show what is typed; else a line
+/// of stdin each, in the order they were named. One left empty is not given.
+priv fn mcp_ask_values(s: McpServer) -> Vec<(str, str)> needs { std.sys.Host } {
+    let out: Vec<(str, str)> = []
+    if s.values().is_empty() { return out }
+    if std.sys.Stdio.is_tty(0) {
+        for w in s.values() {
+            let text = ask_hidden("$w for ${s.name}: ")
+            if !text.is_empty() { out.push((w.clone(), text)) }
+        }
+        return out
+    }
+    let lines = (std.text.from_utf8_lossy(try { std.sys.Stdio.read_all_bytes(16777216)? } catch { std.sys.IoError { .. } => return out })).lines()
+    let names = s.values()
+    for i in 0..names.len() { if i < lines.len() && !lines[i].trim().is_empty() { out.push((names[i].clone(), lines[i].trim().clone())) } }
+    out
+}
+
+/// A line typed on the terminal and not shown there; the terminal is as it was after, Ctrl+C too.
+priv const ASK_HIDDEN: str = "was=$$(stty -g </dev/tty) || exit 1\ntrap 'stty \"$$was\" </dev/tty; echo >/dev/tty' EXIT\ntrap 'exit 130' INT TERM HUP\nprintf '%s' \"$$1\" >/dev/tty\nstty -echo </dev/tty\nIFS= read -r x </dev/tty\nprintf '%s' \"$$x\"\n"
+
+priv fn ask_hidden(words: str) -> str needs { std.sys.Host } {
+    let cmd = std.sys.command("/bin/sh")
+    for x in ["-c", ASK_HIDDEN, "sh", words.clone()] { std.sys.arg(mut cmd, x) }
+    let out = try { std.sys.run_bytes(cmd, 65536)? } catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8_lossy(out.stdout).trim().clone()
+}
+
+// ---- Asking one
+
+/// Says what went wrong with server `s`: exit status 1.
+priv fn mcp_failed(s: McpServer, e: McpFail) -> u8 needs { std.sys.Stdio } { failed(mcp_fail_words(s.name, e)) }
+
+pub fn mcp_fail_words(name: str, e: McpFail) -> str {
+    let person = "the person signs in, in Final's settings, MCP Servers…, or with `final mcp login $name` in a terminal of their own"
+    match e.why {
+        McpWhy.SignedOut => "$name is signed out: $person",
+        McpWhy.Rights => "the sign-in of $name does not reach that; to give it more, $person",
+        McpWhy.Lacks => "$name needs a value for ${e.text}: the person gives it, in Final's settings, MCP Servers…, or with `final mcp login $name` in a terminal of their own",
+        McpWhy.Locked => "the Keychain does not give what $name needs: open Final's settings, MCP Servers…, and choose it there",
+        _ => "$name: ${e.text}",
+    }
+}
+
+priv fn mcp_tools_main(home: str, s: McpServer, words: Vec<str>, until: i64) -> u8 needs { std.sys.Host, Secret } {
+    if words.len() > 2 { return wrong("mcp tools", "mcp tools takes a server and one tool", "") }
+    let l = try { mcp_link(home, s, until)? } catch { e => return mcp_failed(s, e) }
+    let got = try { McpGot.Tools { list: l.open(true)? ?? [] } } catch { e => McpGot.Fail { e } }
+    mcp_close(move l)
+    let tools = match got { McpGot.Tools { list } => list, McpGot.Fail { e } => return mcp_failed(s, e), McpGot.Open => [] }
+    if words.len() == 2 {
+        let t = tools.find(|t| t.name == words[1]) ?? return no_tool(s, words[1], tools)
+        say(t.page())
+        return 0
+    }
+    let wide: u64 = 0
+    for t in tools { wide = std.num.max(wide, std.num.min(t.name.char_count(), 32)) }
+    for t in tools {
+        let gap = if t.name.char_count() < wide { wide - t.name.char_count() } else { 0 }
+        say(if t.line().is_empty() { "${t.name}\n" } else { "${t.name}${" ".repeat(gap + 2)}${t.line()}\n" })
+    }
+    if tools.is_empty() { say("${s.name} has no tools.\n") }
+    0
+}
+
+priv fn no_tool(s: McpServer, name: str, tools: Vec<McpTool>) -> u8 needs { std.sys.Stdio } {
+    let near = nearest(name, [t.name.clone() for t in tools])
+    failed("${s.name} has no tool $name${if near.is_empty() { "" } else { "; did you mean $near?" }} See `final mcp tools ${s.name}`")
+}
+
+priv enum McpDone { Gave { result: std.json.Value }, Fail { e: McpFail }, NoTool { tools: Vec<McpTool> }, Bad { why: str } }
+
+priv fn mcp_call_main(home: str, s: McpServer, words: Vec<str>, until: i64) -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc, Secret } {
+    if words.len() < 2 { return wrong("mcp call", "mcp call takes a server and a tool", "") }
+    let name = words[1].clone()
+    let given = words.slice(2, words.len())
+    if given.len() == 1 && given[0] == "-" {
+        let text = std.text.from_utf8_lossy(try { std.sys.Stdio.read_all_bytes(16777216)? } catch { std.sys.IoError { .. } => return failed("stdin could not be read") })
+        given = if text.trim().is_empty() { [] } else { [text] }
+        if !given.is_empty() && !given[0].trim_start().starts_with("{") { return wrong("mcp call", "stdin is no JSON object", "") }
+    }
+    // Words are read as the tool's schema has them; a JSON object says its own kinds.
+    let worded = !given.is_empty() && !given[0].trim_start().starts_with("{")
+    if !worded { let (_, why) = mcp_arguments(given, std.json.Value.Null); if !why.is_empty() { return wrong("mcp call", why, "") } }
+    let l = try { mcp_link(home, s, until)? } catch { e => return mcp_failed(s, e) }
+    let done = try {
+        let tools = l.open(worded)?
+        let found: Option<McpTool> = if tools is .Some(all) { all.find(|t| t.name == name) } else { .None }
+        if tools is .Some(all) && found is .None { McpDone.NoTool { tools: all } } else {
+            let schema = if found is .Some(t) { t.schema.clone() } else { std.json.Value.Null }
+            let (args, why) = mcp_arguments(given, schema)
+            if why.is_empty() { McpDone.Gave { result: l.call(name, args, schema)? } } else { McpDone.Bad { why } }
+        }
+    } catch { e => McpDone.Fail { e } }
+    mcp_close(move l)
+    match done {
+        McpDone.Fail { e } => mcp_failed(s, e),
+        McpDone.NoTool { tools } => no_tool(s, name, tools),
+        McpDone.Bad { why } => wrong("mcp call", why, ""),
+        McpDone.Gave { result } => {
+            let out = ""
+            for p in mcp_pieces(result) {
+                let text = match p { McpPiece.Words { text } => text, McpPiece.File { kind, data } => mcp_file(home, s.name, name, kind, data) }
+                out.push(if text.is_empty() || text.ends_with("\n") { text } else { "$text\n" })
+            }
+            if jget(result, "isError") != .Some(std.json.Value.Bool { value: true }) {
+                say(out)
+                return 0
+            }
+            std.sys.Stdio.eprintln(if out.trim().is_empty() { "final: ${s.name}: $name failed" } else { out.trim_end().clone() })
+            1
+        },
+    }
+}
+
+/// Writes a file a call gave under ~/.final/mcp, readable by the person alone: its path. The oldest there
+/// go once they are over `MCP_FILES` together.
+priv fn mcp_file(home: str, server: str, tool: str, kind: str, data: str) -> str needs { std.sys.Host } {
+    let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), std.enc.Base64.Standard)? } catch { std.Malformed { .. } => return "(a file of kind $kind that does not read)" }
+    let dir = "$home/.final/mcp"
+    let plain = "$server-$tool"
+    let name: [u8] = plain
+    let safe: Vec<u8> = []
+    for b in name[0..std.num.min(name.len(), 72)] { safe.push(if std.text.is_ascii_alnum(b) { b } else { '-' }) }
+    let path = "$dir/${std.text.from_utf8_lossy(safe)}-${std.time.wall_ns()}.${mcp_ending(kind)}"
+    let wrote = try {
+        std.sys.Fs.make_dir_all(dir)?
+        let f = std.sys.AtomicFile.create(path, 384u32)?
+        let ok = try { f.write_all(bytes)?; true } catch { std.sys.IoError { .. } => false }
+        if ok { f.commit()? } else { f.abort() }
+        ok
+    } catch { std.sys.IoError { .. } => false }
+    if !wrote { return "(a file of kind $kind that could not be written to $dir)" }
+    let _ = try {
+        let all: Vec<(i64, u64, str)> = []
+        for e in std.sys.Fs.list(dir)? {
+            let st = std.sys.Fs.stat("$dir/${e.name}")?
+            all.push((0 - st.modified.ns, st.len, e.name.clone()))
+        }
+        all.sort_by_key(|x| x.0)
+        let sum: u64 = 0
+        for x in all {
+            sum += x.1
+            if sum > MCP_FILES && "$dir/${x.2}" != path { std.sys.Fs.remove("$dir/${x.2}")? }
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    path
+}
+
+// ---- Signing in
+
+/// `final mcp login`: the values it takes, or a sign-in in the browser. With `json` the address to open
+/// is a line of its own, then how the server stands, for the window that opens it.
+priv fn mcp_login_main(home: str, s: McpServer, json: bool, until: i64) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc, Secret } {
+    let store = key_store(home)
+    if !s.values().is_empty() && !json {
+        for (name, text) in mcp_ask_values(s) { if !mcp_keep_value(store, s, name, text) { return failed("the Keychain did not keep $name") } }
+    }
+    let had: Option<McpToken> = try { if s.url.is_empty() { .None } else { mcp_token(store, s)? } } catch { e => return mcp_failed(s, e) }
+    // Asked without its sign-in, it says where one is had.
+    let l = try { mcp_link(home, s, until)? } catch { e => return mcp_failed(s, e) }
+    l.token = .None
+    let asks = try { let _ = l.open(true)?; "" } catch { e => {
+        if e.why != McpWhy.SignedOut {
+            mcp_close(move l)
+            return mcp_failed(s, e)
+        }
+        "?${e.asks}"
+    } }
+    mcp_close(move l)
+    if !asks.is_empty() {
+        if s.headers.any(|h| std.text.ascii_lower_str(h) == "authorization") { return failed("${s.name} did not take its Authorization value") }
+        let wants = if had is .Some(t) { t.wants.clone() } else { "" }
+        try { mcp_sign_in(store, s, asks[1..asks.len()].clone(), wants, json)? } catch { e => return mcp_failed(s, McpFail { why: if e.why == McpWhy.Locked { .Locked } else { .Refused }, ..e }) }
+    }
+    let st = mcp_look(home, s, std.time.wall_ns() + MCP_TIME.to_i64() * 1000000000)
+    if json { say("${std.json.encode(st)}\n") } else { say("${s.name}: ${st.words()}.\n") }
+    if st.state == "ready" { 0 } else { 1 }
+}
+
+/// What the browser shows once it came back.
+priv const CAME_BACK: str = "<!doctype html><meta charset=utf-8><title>Final</title><body style=\"font:16px system-ui;margin:4em auto;max-width:30em\">"
+
+/// Has the person sign in to server `s` in their browser and keeps what it gives: the browser comes back
+/// to a port of 127.0.0.1 this process listens on, or, where the browser is another machine's, the person
+/// pastes the address it came back to.
+priv fn mcp_sign_in(store: str, s: McpServer, asks: str, wants: str, json: bool) needs { std.sys.Host, std.os.Libc, Secret } fails { McpFail } {
+    let until = std.time.wall_ns() + MCP_SIGN_TIME
+    let listen = try { std.sys.Net.listen(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0u16 }, std.sys.ListenOptions {})? } catch { std.sys.IoError { .. } => fail McpFail { why: .Gone, text: "no port of this machine could be listened on" } }
+    defer { std.sys.Net.close_quiet(move listen) }
+    let port = try { std.sys.Net.set_nonblocking(listen, true)?; std.sys.Net.local_port(listen)? } catch { std.sys.IoError { .. } => fail McpFail { why: .Gone, text: "no port of this machine could be listened on" } }
+    let on = sign_on(s, asks, wants, "http://127.0.0.1:$port/callback", std.time.wall_ns() + MCP_TIME.to_i64() * 1000000000)?
+    if json { say("${on.open}\n") } else {
+        let shown = open_browser(on.open)
+        std.sys.Stdio.eprintln("Sign in to ${s.name} in your browser:\n\n${on.open}\n${if shown { "" } else { "\nIt comes back to an address at 127.0.0.1. If that does not open there, paste it here.\n" }}")
+    }
+    let typed = std.bytes.Bytes.new()
+    let reads = !json
+    loop {
+        if std.time.wall_ns() > until { fail McpFail { why: .Silent, text: "nobody signed in within ${MCP_SIGN_TIME / 60000000000} minutes" } }
+        let came = try { browser_back(std.sys.Net.accept_nonblocking(listen)?, on) } catch { std.sys.IoError { .. } => CameBack.NotOurs }
+        if reads && came == CameBack.NotOurs {
+            let n = try { std.sys.read_fd_within(0, "stdin", mut typed, 100000000, true)? } catch { std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => 1u64, std.sys.IoError { .. } => 0u64 }
+            if n == 0 { reads = false }
+            for line in take_lines(mut typed) {
+                if line.trim().is_empty() { continue }
+                came = came_back(on, line.trim())
+                if came == CameBack.NotOurs { std.sys.Stdio.eprintln("That is not where this sign-in came back to.") } else { break }
+            }
+        } else if came == CameBack.NotOurs { std.time.sleep(std.time.millis(100)) }
+        match came {
+            CameBack.Code { code } => return signed_on(store, s, on, code, std.time.wall_ns() + MCP_TIME.to_i64() * 1000000000)?,
+            CameBack.Refused { why } => fail McpFail { why: .Refused, text: why },
+            CameBack.NotOurs => {},
+        }
+    }
+}
+
+/// Reads one browser's request on `conn` and answers it with a page: what it brings to sign-in `on`.
+priv fn browser_back(move conn: std.os.Fd, on: SignOn) -> CameBack needs { std.sys.Host } {
+    defer { std.sys.Net.close_quiet(move conn) }
+    let got = std.bytes.Bytes.new()
+    let end = std.time.wall_ns() + 2000000000
+    while !std.text.from_utf8_lossy(got.view_of()).contains("\r\n\r\n") {
+        if std.time.wall_ns() > end || got.len() > 65536 { return CameBack.NotOurs }
+        let n = try { std.sys.Net.recv_upto(conn, mut got, 16384)? } catch { std.sys.IoError { .. } => {
+            std.time.sleep(std.time.millis(10))
+            continue
+        } }
+        if n == 0 { return CameBack.NotOurs }
+    }
+    let first = std.text.from_utf8_lossy(got.view_of()).split("\r\n")[0].split(" ")
+    let came = if first.len() == 3 && first[0] == "GET" && first[1].starts_with("/callback?") { came_back(on, first[1]) } else { CameBack.NotOurs }
+    let (status, words) = match came {
+        CameBack.Code { .. } => ("200 OK", "Final has its answer. You can close this page."),
+        CameBack.Refused { .. } => ("200 OK", "Final was not signed in. You can close this page."),
+        CameBack.NotOurs => ("400 Bad Request", "This is no answer to a sign-in Final asked for."),
+    }
+    let page = "$CAME_BACK<p>$words"
+    let _ = try { std.sys.Net.send(conn, std.bytes.of_str("HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${page.len()}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n$page"))?; true } catch { std.sys.IoError { .. } => false }
+    came
+}
+
+/// Opens `url` in the person's browser, where this shell has one: whether it did.
+priv fn open_browser(url: str) -> bool needs { std.sys.Host } {
+    let linux = std.os.target() is .Linux
+    let screen = !linux || !(std.sys.Env.var("DISPLAY") ?? "").is_empty() || !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty()
+    if !std.sys.Stdio.is_tty(1) || !screen || !(std.sys.Env.var("SSH_CONNECTION") ?? "").is_empty() || (std.sys.Env.var("FINAL_OPEN") ?? "") == "none" { return false }
+    let cmd = std.sys.command(if linux { "xdg-open" } else { "/usr/bin/open" })
+    std.sys.arg(mut cmd, url)
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Null
+    try { let _ = std.sys.Process.run(cmd)?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+}

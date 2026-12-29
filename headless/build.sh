@@ -25,6 +25,9 @@ done
 for f in "$root"/term/*.blood; do
     case $f in *_tests.blood) ;; *) cp -p "$f" "$tree" ;; esac
 done
+for f in "$root"/mcp/*.blood; do
+    case $f in *_tests.blood) ;; *) cp -p "$f" "$tree" ;; esac
+done
 toolchain=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$root/workspace.blood")
 printf 'Workspace { members: ["."], toolchain: "%s" }\n' "$toolchain" > "$tree/workspace.blood"
 cp -p "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/folded.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$root/lib/diff.blood" "$root/lib/commits.blood" "$root/lib/kinds.blood" "$root/lib/local_url.blood" "$tree/lib"

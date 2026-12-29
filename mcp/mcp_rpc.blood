@@ -1,0 +1,268 @@
+namespace final
+
+// MCP's messages, with nothing that opens a connection: requests and answers as JSON-RPC, the pieces
+// of an event stream, a tool as its server lists it, the arguments of a call and what a call gave.
+// Two forms of the protocol are spoken: 2026-07-28, where every request says all of itself, and the
+// ones before it, which begin with `initialize`.
+
+/// The protocol's version as it is now, and those before it that are understood, the newest first.
+pub const MCP_NOW: str = "2026-07-28"
+pub const MCP_BEFORE: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+
+/// Why a server gave nothing: it wants a sign-in, or more rights than the one there is; it lacks a
+/// value; the Keychain keeps what it needs; it took too long; it could not be reached or went away; or
+/// it answered with an error.
+@derive(Copy, Eq, Show)
+pub enum McpWhy { SignedOut, Rights, Lacks, Locked, Silent, Gone, Refused }
+
+/// What went wrong, in words for the person: with the JSON-RPC error's number (0 none), the HTTP
+/// status (0 none), the versions a server says it speaks and what its answer asked of a sign-in
+/// (`WWW-Authenticate`).
+@derive(Eq, Show)
+pub struct McpFail { why: McpWhy, text: str, rpc: i64 = 0, http: u64 = 0, speaks: Vec<str> = [], asks: str = "" }
+
+/// The member `key` of object `v`; `.None` when it has none, or `v` is no object.
+pub fn jget(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    let r = try { v.get(key)? } catch { _ => return .None }
+    if r is std.json.Value.Null { .None } else { .Some(r) }
+}
+
+pub fn jstr(v: std.json.Value, key: str) -> str { if jget(v, key) is .Some(std.json.Value.Str { value }) { value } else { "" } }
+
+pub fn jlist(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    if jget(v, key) is .Some(std.json.Value.List { items }) { [items[i].clone() for i in 0..items.len()] } else { [] }
+}
+
+pub fn jstrs(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in jlist(v, key) { if x is std.json.Value.Str { value } { out.push(value.clone()) } }
+    out
+}
+
+/// The members of object `v`, in their order.
+pub fn jmembers(v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    if v is std.json.Value.Object { keys, values } { [(keys[i].clone(), values[i].clone()) for i in 0..keys.len()] } else { [] }
+}
+
+pub fn jtext(v: str) -> std.json.Value { std.json.Value.Str { value: v.clone() } }
+
+pub fn jwords(v: Vec<str>) -> std.json.Value { jread(std.json.encode(v)) ?? std.json.Value.Null }
+
+pub fn jread(text: str) -> Option<std.json.Value> { try { .Some(std.json.decode<std.json.Value>(text)?) } catch { std.json.Bad { .. } => .None } }
+
+pub fn jobject(members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for (k, v) in members { o.push(k, v) }
+    std.json.ObjectBuilder.finish(move o)
+}
+
+/// Who asks, as every request or `initialize` says it.
+priv fn mcp_client() -> std.json.Value { jobject([("name", jtext("final")), ("version", jtext("1"))]) }
+
+/// Request `id` for `method`. In the protocol as it is now (`now`) it carries the version, who asks and
+/// that nothing is offered back.
+pub fn mcp_request(id: u64, method: str, params: Vec<(str, std.json.Value)>, now: bool) -> str {
+    let all = params.clone()
+    if now {
+        all.push(("_meta", jobject([
+            ("io.modelcontextprotocol/protocolVersion", jtext(MCP_NOW)),
+            ("io.modelcontextprotocol/clientInfo", mcp_client()),
+            ("io.modelcontextprotocol/clientCapabilities", jobject([])),
+        ])))
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${std.json.encode(method)},\"params\":${jobject(all)}}"
+}
+
+pub fn mcp_notice(method: str) -> str { "{\"jsonrpc\":\"2.0\",\"method\":${std.json.encode(method)}}" }
+
+/// What `initialize` says, for a server of before.
+pub fn mcp_hello() -> Vec<(str, std.json.Value)> {
+    [("protocolVersion", jtext(MCP_BEFORE[0])), ("capabilities", jobject([])), ("clientInfo", mcp_client())]
+}
+
+/// What line `text` of a server is to request `id`: its answer, an error, a request of the server's own
+/// that wants one (its id and method), or nothing of use.
+pub enum McpHeard { Answer { result: std.json.Value }, Failed { fail: McpFail }, Asked { id: std.json.Value, method: str }, Nothing }
+
+pub fn mcp_heard(text: str, id: u64) -> McpHeard {
+    let v = jread(text) ?? return McpHeard.Nothing
+    let its = jget(v, "id")
+    let method = jstr(v, "method")
+    if !method.is_empty() { return if its is .Some(x) { McpHeard.Asked { id: x, method } } else { McpHeard.Nothing } }
+    if jget(v, "error") is .Some(e) {
+        // An error may come with no id, when the request itself did not read.
+        if its is .Some(x) && "$x" != "$id" { return McpHeard.Nothing }
+        let said = jstr(e, "message")
+        let code = if jget(e, "code") is .Some(c) { "$c".parse_i64() ?? 0 } else { 0 }
+        let speaks = if jget(e, "data") is .Some(d) { jstrs(d, "supported") } else { [] }
+        return McpHeard.Failed { fail: McpFail { why: .Refused, text: if said.is_empty() { "error $code" } else { said }, rpc: code, speaks } }
+    }
+    let .Some(result) = jget(v, "result") else { return McpHeard.Nothing }
+    if its is .Some(x) && "$x" == "$id" { McpHeard.Answer { result } } else { McpHeard.Nothing }
+}
+
+/// The answer to a server's own request: a ping is answered, all else is not something Final does.
+pub fn mcp_reply(id: std.json.Value, method: str) -> str {
+    if method == "ping" { return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Not offered\"}}"
+}
+
+// ---- An event stream
+
+/// An event stream read so far: the line not ended yet, the event being put together, the id of the
+/// last one, and how long the server asks to wait before asking again, in ms.
+pub struct McpStream { over: std.bytes.Bytes = std.bytes.Bytes.new(), data: str = "", had: bool = false, id: str = "", wait: u64 = 0 }
+
+/// The data of each event that ends in what the stream gave now.
+pub fn McpStream.take(mut s: McpStream, more: [u8]) -> Vec<str> {
+    s.over.push_bytes(more)
+    let out: Vec<str> = []
+    for raw in take_lines(mut s.over) {
+        let line = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw }
+        if line.is_empty() {
+            if s.had && !s.data.is_empty() { out.push(s.data.clone()) }
+            s.data = ""
+            s.had = false
+            continue
+        }
+        let at = line.find(":") ?? line.len()
+        let value = if at < line.len() { line[at + 1..line.len()].clone() } else { "" }
+        if value.starts_with(" ") { value = value[1..value.len()].clone() }
+        match line[0..at].clone() {
+            "data" => {
+                if s.had { s.data.push("\n") }
+                s.data.push(value)
+                s.had = true
+            },
+            "id" => s.id = value,
+            "retry" => s.wait = value.parse_u64() ?? 0,
+            _ => {},
+        }
+    }
+    out
+}
+
+// ---- Tools
+
+/// A tool as its server lists it.
+@derive(Eq)
+pub struct McpTool { name: str, about: str = "", schema: std.json.Value = std.json.Value.Null }
+
+pub fn mcp_tools_in(result: std.json.Value) -> Vec<McpTool> {
+    [McpTool { name: jstr(t, "name"), about: jstr(t, "description"), schema: jget(t, "inputSchema") ?? std.json.Value.Null } for t in jlist(result, "tools") if !jstr(t, "name").is_empty()]
+}
+
+/// The first line of what tool `t` is for.
+pub fn McpTool.line(t: McpTool) -> str {
+    let l = t.about.trim().lines()
+    if l.is_empty() { "" } else { l[0].trim() }
+}
+
+/// A tool whole: its name, all its server says of it, and what it takes.
+pub fn McpTool.page(t: McpTool) -> str {
+    let schema = "${t.schema}"
+    let pretty = try { std.json.format_pretty(schema)? } catch { std.json.Bad { .. } => schema.clone() }
+    "${t.name}\n${if t.about.trim().is_empty() { "" } else { "\n${t.about.trim()}\n" }}\nInput schema:\n${pretty.trim_end()}\n"
+}
+
+/// The arguments of a call as they were typed: a JSON object, or `key=value` words, each value read as
+/// the tool's `schema` says its key is (a string as it is; else as JSON, and as a string when it is
+/// none). Why they do not read, when they do not.
+pub fn mcp_arguments(words: Vec<str>, schema: std.json.Value) -> (std.json.Value, str) {
+    if words.is_empty() { return (jobject([]), "") }
+    if words[0].trim_start().starts_with("{") {
+        if words.len() > 1 { return (jobject([]), "the arguments are one JSON object, in quotes, or key=value words") }
+        let v = jread(words[0]) ?? return (jobject([]), "the arguments are no JSON")
+        return (v, "")
+    }
+    let out: Vec<(str, std.json.Value)> = []
+    for w in words {
+        let at = w.find("=") ?? return (jobject([]), "$w is neither a JSON object nor key=value")
+        if at == 0 { return (jobject([]), "$w names no key") }
+        let key = w[0..at].clone()
+        let text = w[at + 1..w.len()].clone()
+        let kind = if jget(schema, "properties") is .Some(p) { if jget(p, key) is .Some(k) { jstr(k, "type") } else { "" } } else { "" }
+        out.push((key, if kind == "string" { jtext(text) } else { jread(text) ?? jtext(text) }))
+    }
+    (jobject(out), "")
+}
+
+// ---- Headers a tool's arguments go in (`x-mcp-header`, HTTP since 2026-07-28)
+
+/// The headers tool schema `schema` wants arguments `args` said in too; `.None` when it marks one in a
+/// way the protocol does not allow, and the tool is not to be used.
+pub fn mcp_param_headers(schema: std.json.Value, args: std.json.Value) -> Option<Vec<(str, str)>> {
+    let out: Vec<(str, str)> = []
+    let seen: Vec<str> = []
+    if mcp_marked(schema, .Some(args.clone()), mut out, mut seen) { .Some(out) } else { .None }
+}
+
+priv fn mcp_marked(schema: std.json.Value, args: Option<std.json.Value>, mut out: Vec<(str, str)>, mut seen: Vec<str>) -> bool {
+    let props = jget(schema, "properties") ?? return true
+    for (key, p) in jmembers(props) {
+        let given: Option<std.json.Value> = if args is .Some(a) { jget(a, key) } else { .None }
+        if jget(p, "x-mcp-header") is .Some(mark) {
+            let name = if mark is std.json.Value.Str { value } { value } else { return false }
+            let low = std.text.ascii_lower_str(name)
+            if !mcp_value_name(name, true) || seen.contains(low) || !["string", "integer", "boolean"].any(|k| jstr(p, "type") == k) { return false }
+            seen.push(low)
+            if given is .Some(g) { out.push(("Mcp-Param-$name", mcp_header_text(if g is std.json.Value.Str { value } { value } else { "$g" }))) }
+        }
+        if !mcp_marked(p, given, mut out, mut seen) { return false }
+    }
+    true
+}
+
+/// `text` as a header carries it: as it is when it is plain ASCII, else in Base64 with the marks that
+/// say so.
+pub fn mcp_header_text(text: str) -> str {
+    let bytes: [u8] = text
+    let plain = !text.starts_with(" ") && !text.ends_with(" ") && !(text.starts_with("=?base64?") && text.ends_with("?="))
+    for b in bytes { if (b < ' ' && b != 9u8) || b > 126u8 { plain = false } }
+    if plain && !text.starts_with("\t") && !text.ends_with("\t") { text.clone() } else { "=?base64?${std.enc.base64_str(bytes, std.enc.Base64.Standard)}?=" }
+}
+
+// ---- What a call gave
+
+/// A piece of what a call gave: words, or a file of a kind (its bytes in Base64).
+@derive(Eq, Show)
+pub enum McpPiece { Words { text: str }, File { kind: str, data: str } }
+
+/// What a call gave, in its order: each text as it is, each picture, sound or other file, each link as
+/// its name and address; then its structured content as JSON, unless a text says the same.
+pub fn mcp_pieces(result: std.json.Value) -> Vec<McpPiece> {
+    let out: Vec<McpPiece> = []
+    let whole = jget(result, "structuredContent")
+    let told = false
+    for c in jlist(result, "content") {
+        match jstr(c, "type") {
+            "text" => {
+                let text = jstr(c, "text")
+                if whole is .Some(w) && !told { if jread(text) is .Some(v) && v == w { told = true } }
+                out.push(McpPiece.Words { text })
+            },
+            "image" | "audio" => out.push(McpPiece.File { kind: jstr(c, "mimeType"), data: jstr(c, "data") }),
+            "resource_link" => {
+                let name = jstr(c, "name")
+                out.push(McpPiece.Words { text: if name.is_empty() { jstr(c, "uri") } else { "$name: ${jstr(c, "uri")}" } })
+            },
+            "resource" => if jget(c, "resource") is .Some(r) {
+                out.push(if jget(r, "blob") is .Some(_) { McpPiece.File { kind: jstr(r, "mimeType"), data: jstr(r, "blob") } } else { McpPiece.Words { text: jstr(r, "text") } })
+            },
+            _ => out.push(McpPiece.Words { text: "$c" }),
+        }
+    }
+    if whole is .Some(w) && !told { out.push(McpPiece.Words { text: try { std.json.format_pretty("$w")?.trim_end().clone() } catch { std.json.Bad { .. } => "$w" } }) }
+    out
+}
+
+/// The ending of a file of kind `kind`.
+pub fn mcp_ending(kind: str) -> str {
+    let k = std.text.ascii_lower_str(kind.split(";")[0].trim())
+    match k {
+        "image/png" => "png", "image/jpeg" => "jpg", "image/gif" => "gif", "image/webp" => "webp", "image/svg+xml" => "svg",
+        "audio/wav" | "audio/x-wav" => "wav", "audio/mpeg" => "mp3", "audio/ogg" => "ogg",
+        "application/pdf" => "pdf", "application/json" => "json", "text/csv" => "csv", "text/html" => "html",
+        _ => if k.starts_with("text/") { "txt" } else { "bin" },
+    }
+}
