@@ -10,6 +10,11 @@ What a reply shows
 - A page that draws nothing, never finishes or takes too much memory stays a chip with Run page.
 - No page, in the viewer either, can make peer connections or speak before you press something in it.
 
+Finding what was said
+
+- `final recall`, which a model searches all chats with, shows the place in a long reply that says what was asked, not
+  the reply's start.
+
 Anonymous usage
 
 - Final now tells us which features are used and how much each turn used: never what you write, a name, a path
