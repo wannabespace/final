@@ -1020,6 +1020,14 @@ static NSString *const SHOW_CUT_STILL = @"for (const n of ['speechSynthesis', 'S
 // The one web view a page runs in, seen or not, in its sandbox.
 static FinalShowWeb *show_web_make(FinalShowPage *p, Class kind, NSRect frame) {
     WKWebViewConfiguration *c = [WKWebViewConfiguration new];
+    // One pool for every page: though WebKit says the choice does nothing now, one anew holds the main
+    // thread for some 40 ms more. Each page keeps a store and a process of its own all the same.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    static WKProcessPool *pool = nil;
+    if (!pool) pool = [WKProcessPool new];
+    c.processPool = pool;
+#pragma clang diagnostic pop
     c.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
     c.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;
     c.preferences.javaScriptCanOpenWindowsAutomatically = NO;
@@ -1173,7 +1181,7 @@ static const uint64_t STILL_MEMORY = 1024ull * 1024 * 1024;
 @end
 static FinalShowStill *g_still = nil;
 // What the last ones did, for a test: how many ran, the last's code, the milliseconds it held the main
-// thread as it began and took in all, and the megabytes the web's processes grew by at most.
+// thread as it was made and loaded, those it took in all, and the megabytes the web's processes grew by at most.
 static int g_still_ran = 0;
 static int64_t g_still_code = 0;
 static double g_still_held = 0, g_still_took = 0, g_still_peak = 0;
@@ -1390,8 +1398,10 @@ int64_t final_show_still_start(const uint8_t *file, uint64_t file_len, const uin
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!g_still || g_still.ticket != ticket) return;
                 if (!list) { g_still.none = nil; show_still_end(-2); return; }
+                double t = show_secs();
                 [v.configuration.userContentController addContentRuleList:list];
                 [v loadRequest:[NSURLRequest requestWithURL:p.start]];
+                g_still_held += (show_secs() - t) * 1000;
             });
         }];
         g_still_held = (show_secs() - t0) * 1000;
@@ -1417,7 +1427,7 @@ int32_t final_show_still_kept(const uint8_t *path, uint64_t len, int32_t w, int3
 }
 
 // What the last still did, as one line for a test: how many ran, whether one runs, the last's code, the
-// milliseconds it held the main thread as it began and took in all, and the megabytes it grew to.
+// milliseconds it held the main thread as it was made and loaded, those it took in all, and the megabytes it grew to.
 int64_t final_show_still_state(uint8_t *out, uint64_t cap) {
     @autoreleasepool {
         return show_put([NSString stringWithFormat:@"ran\t%d\nnow\t%d\ncode\t%lld\nheld\t%.1f\ntook\t%.0f\npeak\t%.0f\n", g_still_ran, g_still ? 1 : 0, g_still_code, g_still_held, g_still_took, g_still_peak], out, cap);
