@@ -1,0 +1,140 @@
+# One proof, started by hand: MarrowKit's example app Tasks, made for macOS on Linux, signed with the Developer ID of the
+# environment "release", judged by Apple's notary and stapled. The app and its disk image stay with this run for three days and
+# go nowhere else: nothing is released, and nothing of this repository is built. Delete this file once it has run.
+#
+# Two machines, so that no secret of "release" is ever where something is compiled:
+#   build   compiles. It has no environment. Its one secret, KIT_TOKEN, reads the private repository in two checkouts, which do not keep it.
+#   sign    compiles nothing and installs nothing: it runs the program "build" made of marrow, and rcodesign, which marrow fetches
+#           and holds to a SHA-256. Its five secrets become files of mode 600, with the shell, base64
+#           and openssl alone, and leave the environment before marrow and rcodesign run.
+name: tasks on linux
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: tasks-on-linux
+env:
+  # MarrowKit's branch mac-on-linux, and the branch that holds the parts of a macOS program made on a Mac, each by its commit.
+  KIT: e0dae475add43b89334b919525ebcc16da068655
+  PARTS: 7a70b6353a79b426850d4bff27a2fbd16c997847
+jobs:
+  build:
+    name: Tasks, compiled on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: wannabespace/marrowkit
+          ref: ${{ env.KIT }}
+          path: kit
+          token: ${{ secrets.KIT_TOKEN }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: wannabespace/marrowkit
+          ref: ${{ env.PARTS }}
+          path: parts
+          token: ${{ secrets.KIT_TOKEN }}
+          persist-credentials: false
+      # Ubuntu's own packages, which apt holds to Ubuntu's signature.
+      - name: clang and its linker
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang lld llvm imagemagick
+      - name: Blood 0.0.25, by its SHA-256
+        run: |
+          curl -fsSL --proto =https --retry 3 -o "$RUNNER_TEMP/blood.tar.gz" https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz
+          echo "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84  $RUNNER_TEMP/blood.tar.gz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Build
+        working-directory: kit/examples/tasks
+        env:
+          MARROW_PARTS: ${{ github.workspace }}/parts/macos-parts.tar.gz
+        run: |
+          blood pkg fetch
+          /usr/bin/time -v ./marrow build --for macos --build-number "$GITHUB_RUN_NUMBER"
+          # What the other machine runs: ship.blood with marrow, as one program.
+          blood build tasks.ship.main -o "$RUNNER_TEMP/ship"
+      # A tar, since an artifact alone forgets which files may be run.
+      - name: What the other machine is given
+        run: |
+          mkdir "$RUNNER_TEMP/given"
+          cp "$RUNNER_TEMP/ship" "$RUNNER_TEMP/given/ship"
+          cp -r kit/examples/tasks "$RUNNER_TEMP/given/tasks"
+          rm -rf "$RUNNER_TEMP/given/tasks/dist/.marrow"
+          tar -czf "$RUNNER_TEMP/given.tar.gz" -C "$RUNNER_TEMP/given" ship tasks
+          sha256sum "$RUNNER_TEMP/given.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: ${{ runner.temp }}/given.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: Signed, notarized and stapled on Linux
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: ${{ runner.temp }}
+      - run: tar -xzf "$RUNNER_TEMP/given.tar.gz" -C "$RUNNER_TEMP"
+      - name: Sign, submit, wait and staple
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          keys="$RUNNER_TEMP/keys"
+          trap 'rm -rf "$keys" "$RUNNER_TEMP/tasks/dist/.marrow"' EXIT
+          for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD NOTARY_KEY_P8 NOTARY_KEY_ID NOTARY_ISSUER; do
+            [ -n "${!name}" ] || { echo "the environment \"release\" has no secret $name" >&2; exit 1; }
+          done
+          # In a shell of its own, so that only these files are for their owner alone. printf is the shell's own: what it is
+          # given is in no list of processes.
+          (
+            umask 077
+            mkdir "$keys"
+            printf '%s' "$MACOS_CERTIFICATE_PASSWORD" > "$keys/password"
+            printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$keys/given.p12"
+            # rcodesign reads the older of a .p12's two ways of being encrypted, whichever this one has.
+            openssl pkcs12 -legacy -in "$keys/given.p12" -passin "file:$keys/password" -nodes -out "$keys/open.pem"
+            openssl pkcs12 -export -legacy -in "$keys/open.pem" -out "$keys/maker.p12" -passout "file:$keys/password"
+            rm "$keys/given.p12" "$keys/open.pem"
+            # The three parts of a notary key in the one file rcodesign reads: the .p8 without its first and last line.
+            {
+              printf '{"issuer_id":"%s","key_id":"%s","private_key":"' "$NOTARY_ISSUER" "$NOTARY_KEY_ID"
+              printf '%s' "$NOTARY_KEY_P8" | base64 --decode | grep -v -e '-----' | tr -d '\r\n'
+              printf '"}\n'
+            } > "$keys/notary.json"
+          )
+          unset MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD NOTARY_KEY_P8 NOTARY_KEY_ID NOTARY_ISSUER
+          cd "$RUNNER_TEMP/tasks"
+          with="--for macos --build-number $GITHUB_RUN_NUMBER --identity $keys/maker.p12 --password-file $keys/password"
+          ../ship sign $with
+          ../ship notarize $with --profile "$keys/notary.json"
+          ../ship package $with --profile "$keys/notary.json"
+      - name: Any key a stopped run left
+        if: ${{ always() }}
+        run: rm -rf "$RUNNER_TEMP/keys" "$RUNNER_TEMP/tasks/dist/.marrow"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tasks-made-on-linux
+          path: |
+            ${{ runner.temp }}/tasks/dist/*.zip
+            ${{ runner.temp }}/tasks/dist/*.dmg
+            ${{ runner.temp }}/tasks/dist/*.json
+            ${{ runner.temp }}/tasks/dist/*.json.sig
+            ${{ runner.temp }}/tasks/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 3
