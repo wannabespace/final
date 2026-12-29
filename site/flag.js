@@ -1,6 +1,6 @@
 // The flag behind the window waves as the page opens, then rests on the frame that flag.png holds.
 // Nothing else on the site needs a script: without this one, or under Reduce Motion, flag.png is there alone.
-const CELL = 4, W = 720, H = 300, SQUARE = 26, REST = 40, LASTS = 4600
+const CELL = 4, W = 720, H = 300, SQUARE = 26, REST = 40, LASTS = 14000
 const BAYER = [0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
   3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21]
 const ramp = (v) => Math.min(1, Math.max(0, v))
@@ -33,9 +33,9 @@ if (box?.clientWidth && !matchMedia("(prefers-reduced-motion: reduce)").matches)
   let from = 0, last = -1
   const step = (now) => {
     from ||= now
-    const p = Math.min(1, (now - from) / LASTS), k = Math.floor((now - from) / 66)
+    const p = Math.min(1, (now - from) / LASTS), k = Math.floor((now - from) / 50)
     if (p === 1) return box.classList.remove("waving"), canvas.remove()
-    if (k !== last) flag(ctx, REST - 7 * (1 - p) ** 2.2, ink), last = k
+    if (k !== last) flag(ctx, REST - 7 * (1 - p) ** 1.6, ink), last = k
     if (!canvas.isConnected) box.append(canvas), box.classList.add("waving")
     requestAnimationFrame(step)
   }
