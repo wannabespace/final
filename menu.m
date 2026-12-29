@@ -93,14 +93,15 @@ static id g_target = nil;
 // 1 when this process was started as the application rather than by a shell, which is what `final`
 // alone goes by: by the system (the Dock, Finder, `open`, a login item, an update's restart), when
 // launchd is its parent and named its service for this bundle, a name no shell's child has under
-// that parent; by Final itself (an update's work, which a test has start the program alone); or
-// by `blood run`.
+// that parent; by Final itself (an update's work, which a test has start the program alone, in a
+// session of its own, and which may be gone by now: launchd is then its parent too); or by `blood run`.
 int32_t final_menu_as_app(void) {
     pid_t up = getppid();
     if (up == 1) {
         NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
         const char *service = getenv("XPC_SERVICE_NAME");
-        return bundle && service && [@(service) hasPrefix:[NSString stringWithFormat:@"application.%@.", bundle]];
+        if (!bundle) return 0;
+        return getsid(0) == getpid() || (service && [@(service) hasPrefix:[NSString stringWithFormat:@"application.%@.", bundle]]);
     }
     char path[PROC_PIDPATHINFO_MAXSIZE];
     if (proc_pidpath(up, path, sizeof path) <= 0) return 0;
