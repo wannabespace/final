@@ -1,0 +1,145 @@
+namespace final
+
+// What `final mcp` says and reads, with nothing reached: mcp_e2e_tests.blood has the rest.
+
+priv fn json(text: str) -> std.json.Value { jread(text) ?? std.json.Value.Null }
+
+test "a request says all of itself now, and before only its method" {
+    let v = json(mcp_request(3, "tools/list", [("cursor", jtext("a\"b"))], true))
+    let p = jget(v, "params") ?? std.json.Value.Null
+    assert jstr(p, "cursor") == "a\"b"
+    let m = jget(p, "_meta") ?? std.json.Value.Null
+    assert jstr(m, "io.modelcontextprotocol/protocolVersion") == "2026-07-28" && "${jget(m, "io.modelcontextprotocol/clientCapabilities") ?? std.json.Value.Null}" == "{}"
+    assert mcp_request(1, "tools/list", [], false) == "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"
+}
+
+test "a line is the answer asked for, an error, a request of the server's, or nothing" {
+    assert mcp_heard("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"a\":1}}", 2) is McpHeard.Answer { .. }
+    assert mcp_heard("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}", 2) is McpHeard.Nothing && mcp_heard("listening on 3000", 2) is McpHeard.Nothing
+    if mcp_heard("{\"id\":2,\"error\":{\"code\":-32022,\"message\":\"No\",\"data\":{\"supported\":[\"2025-11-25\"]}}}", 2) is McpHeard.Failed { fail: e } { assert e.rpc == -32022 && e.speaks == ["2025-11-25"] && e.text == "No" } else { assert false }
+    if mcp_heard("{\"id\":\"x\",\"method\":\"roots/list\"}", 2) is McpHeard.Asked { id, method } { assert mcp_reply(id, method).contains("-32601") && mcp_reply(id, "ping").contains("\"id\":\"x\",\"result\":{}") } else { assert false }
+}
+
+test "an event stream reads the same however it is cut" {
+    let text = ": hi\nevent: message\nid: 7\nretry: 20\ndata: {\"a\":\ndata: 1}\n\ndata:two\r\n\r\nid: 8\ndata:\n\ndata: not ended"
+    for cut in 0..text.len() {
+        let s = McpStream {}
+        let out = s.take(text[0..cut])
+        out.append_move(s.take(text[cut..text.len()]))
+        assert out == ["{\"a\":\n1}", "two"] && s.id == "8" && s.wait == 20
+    }
+}
+
+test "words are read as the tool's schema has them" {
+    let schema = json("{\"properties\":{\"q\":{\"type\":\"string\"},\"n\":{\"type\":\"integer\"}}}")
+    let (v, why) = mcp_arguments(["q=12", "n=5", "tags=[\"a\"]", "free=yes=no"], schema)
+    assert why.is_empty() && "$v" == "{\"q\":\"12\",\"n\":5,\"tags\":[\"a\"],\"free\":\"yes=no\"}"
+    assert "${mcp_arguments([" {\"a\": 1.50}"], schema).0}" == "{\"a\":1.50}" && "${mcp_arguments([], schema).0}" == "{}"
+    for bad in [["{\"a\"", ""], ["{}", "{}"], ["word", ""], ["=x", ""]] { assert !mcp_arguments([w.clone() for w in bad if !w.is_empty()], schema).1.is_empty() }
+}
+
+test "what a tool marks goes in headers too, and one marked wrong is not used" {
+    let schema = json("{\"properties\":{\"r\":{\"type\":\"string\",\"x-mcp-header\":\"Region\"},\"o\":{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\",\"x-mcp-header\":\"N\"}}}}}")
+    assert mcp_param_headers(schema, json("{\"r\":\"eu\",\"o\":{\"n\":4}}")) == .Some([("Mcp-Param-Region", "eu"), ("Mcp-Param-N", "4")])
+    assert mcp_param_headers(schema, json("{\"r\":null}")) == .Some([])
+    for bad in ["{\"type\":\"string\",\"x-mcp-header\":\"a b\"}", "{\"type\":\"number\",\"x-mcp-header\":\"A\"}", "{\"type\":\"string\",\"x-mcp-header\":\"A\\r\\nB\"}"] { assert mcp_param_headers(json("{\"properties\":{\"a\":$bad}}"), json("{}")) is .None }
+    assert mcp_header_text("eu west") == "eu west" && mcp_header_text(" eu") == "=?base64?IGV1?=" && mcp_header_text("a\nb") == "=?base64?YQpi?="
+}
+
+test "a call's texts are as they are, and its structured content once" {
+    let same = json("{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"a\\\": 1}\"}],\"structuredContent\":{\"a\":1}}")
+    assert mcp_pieces(same) == [McpPiece.Words { text: "{\"a\": 1}" }]
+    let mixed = json("{\"content\":[{\"type\":\"resource_link\",\"uri\":\"file:///a\",\"name\":\"A\"},{\"type\":\"resource\",\"resource\":{\"uri\":\"x\",\"blob\":\"AA==\",\"mimeType\":\"application/pdf\"}}],\"structuredContent\":[1]}")
+    assert mcp_pieces(mixed) == [McpPiece.Words { text: "A: file:///a" }, McpPiece.File { kind: "application/pdf", data: "AA==" }, McpPiece.Words { text: "[\n  1\n]" }]
+    assert mcp_ending("image/PNG; q=1") == "png" && mcp_ending("text/x-c") == "txt" && mcp_ending("x/../../y") == "bin"
+}
+
+test "what curl is told is on its stdin, in quotes nothing gets out of" {
+    let q = HttpAsk { url: "https://a.example/mcp", method: "POST", headers: [("Authorization", "Bearer a\"b\\c")], body: "@/etc/passwd\n", at: ["1.1.1.1", "2606:4700::1"] }
+    let c = curl_config(q, 9) ?? ""
+    assert c.contains("header = \"Authorization: Bearer a\\\"b\\\\c\"\n") && c.contains("data-raw = \"@/etc/passwd\\n\"\n") && c.contains("proto = \"=https\"\n") && c.contains("max-time = 9\n")
+    assert c.contains("resolve = \"a.example:443:1.1.1.1,2606:4700::1\"\n") && !c.contains("location")
+    assert curl_config(HttpAsk { headers: [("X", "a\r\nY: b")], ..q.clone() }, 9) is .None
+    assert curl_fail("curl: (6) Could not resolve host: x").text == "there is no such host" && curl_fail("curl: (28) Timed out").why == McpWhy.Silent && curl_fail("curl: (52) Empty reply from server").text == "Empty reply from server"
+}
+
+test "a server's address is https, or http on this machine" {
+    for ok in ["https://a.example/mcp", "https://a.example/mcp?x=1", "http://127.0.0.1:3000/mcp", "http://localhost/mcp", "http://[::1]:9/mcp"] { assert mcp_url_wrong(ok).is_empty() }
+    for bad in ["", "a.example", "http://a.example/mcp", "ftp://a.example", "https://me:pw@a.example/mcp", "https://a.example/#x", "http://127.0.0.1.a.example/", "file:///etc/passwd"] { assert !mcp_url_wrong(bad).is_empty() }
+    assert McpServer { name: "a", url: "https://a.example/mcp?key=1" }.target() == "https://a.example/mcp"
+}
+
+test "an address of someone's own network is told from the internet's" {
+    for own in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.9.9", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "::1", "::", "fe80::1", "fd00::1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2002:a00:1::", "2001:db8::1", "no address"] { if !private_address(own) { let _ = dbg(own.clone()) }; assert private_address(own) }
+    for out in ["1.1.1.1", "172.32.0.1", "100.128.0.1", "2606:4700::1111", "::ffff:1.1.1.1"] { if private_address(out) { let _ = dbg(out.clone()) }; assert !private_address(out) }
+}
+
+test "a server on the internet sends its sign-in to no private network" {
+    provide { std.sys.Dns.Memory } {
+        std.sys.DnsTable.set("a.example", ["1.1.1.1"])
+        std.sys.DnsTable.set("in.example", ["1.1.1.1", "192.168.1.1"])
+        assert on_internet("https://a.example/mcp") && !on_internet("http://127.0.0.1/mcp")
+        assert mcp_guard("https://a.example/token", "https://a.example/mcp", true)? == ["1.1.1.1"]
+        for bad in ["https://in.example/token", "http://a.example/token", "https://192.168.1.1/", "https://127.0.0.1/", "https://none.example/"] {
+            assert (try { let _ = mcp_guard(bad, "https://a.example/mcp", true)?; false } catch { McpFail { .. } => true })
+        }
+        // One in a network of the person's own may name another there.
+        assert mcp_guard("https://in.example/token", "https://192.168.1.2/mcp", false)?.len() == 2
+    }
+}
+
+test "where a sign-in is said, and looked for" {
+    let h = "Bearer error=\"invalid_token\", resource_metadata=\"https://a.example/m\", scope=\"read write\""
+    assert challenge(h, "resource_metadata") == "https://a.example/m" && challenge(h, "scope") == "read write" && challenge(h, "metadata") == "" && challenge("Bearer scope=read, x=1", "scope") == "read"
+    assert well_known("https://a.example/x/mcp", "oauth-protected-resource") == ["https://a.example/.well-known/oauth-protected-resource/x/mcp", "https://a.example/.well-known/oauth-protected-resource"]
+    assert issuer_documents("https://a.example/t") == ["https://a.example/.well-known/oauth-authorization-server/t", "https://a.example/.well-known/openid-configuration/t", "https://a.example/t/.well-known/openid-configuration"]
+    assert issuer_documents("https://a.example").len() == 2 && joined_scopes("a b", "b c") == "a b c"
+    assert form([("a", "x y&z"), ("b", ""), ("c", "é")]) == "a=x%20y%26z&c=%C3%A9"
+}
+
+test "who signs a server in has to be who it says, and to take the proof" {
+    let doc = "{\"issuer\":\"https://a.example\",\"authorization_endpoint\":\"https://a.example/a\",\"token_endpoint\":\"https://a.example/t\",\"code_challenge_methods_supported\":[\"S256\"]}"
+    assert read_issuer(json(doc), "https://a.example").1.is_empty()
+    assert read_issuer(json(doc), "https://b.example").1.contains("calls itself") && read_issuer(json(doc.replace("S256", "plain")), "https://a.example").1.contains("PKCE") && !read_issuer(json("{}"), "https://a.example").1.is_empty()
+    // The proof of RFC 7636's own example.
+    assert proof_said("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}
+
+test "only this sign-in's answer is taken, and from who was asked" {
+    let on = SignOn { issuer: Issuer { name: "https://a.example", authorize: "", token: "", says_iss: true }, open: "", state: "s1", proof: "p", back: "", client: "c", resource: "", public: true }
+    assert came_back(on, "/callback?code=a%2Bb&state=s1&iss=https%3A%2F%2Fa.example") == CameBack.Code { code: "a+b" }
+    assert came_back(on, "/callback?code=x&state=s2&iss=https%3A%2F%2Fa.example") == CameBack.NotOurs && came_back(on, "/callback") == CameBack.NotOurs && came_back(on, "/callback?code=x") == CameBack.NotOurs
+    assert came_back(on, "/callback?code=x&state=s1") is CameBack.Refused { .. } && came_back(on, "/callback?code=x&state=s1&iss=https%3A%2F%2Fb.example") is CameBack.Refused { .. }
+    assert came_back(on, "/callback?error=access_denied&state=s1&iss=https%3A%2F%2Fa.example") == CameBack.Refused { why: "it was not allowed in the browser" }
+}
+
+test "a call is read: names for values, a command whole after --, no option of its own" {
+    let c = mcp_call(["add", "x", "--env", "A_KEY", "--", "npx", "--env", "-y", "--help"])
+    assert c.words == ["add", "x"] && c.env == ["A_KEY"] && c.command == ["npx", "--env", "-y", "--help"] && !c.help && c.wrong.is_empty()
+    assert !mcp_call(["add", "x", "--env", "A=b"]).wrong.is_empty() && !mcp_call(["--timeout", "0"]).wrong.is_empty() && mcp_call(["call", "a", "b", "-"]).words[3] == "-" && mcp_call(["--jsno"]).odd == "--jsno"
+    let list: Vec<McpServer> = [McpServer { name: "docs", url: "https://a.example" }]
+    assert mcp_name_wrong("a-1", list).is_empty()
+    for bad in ["", "Docs", "a b", "-a", "add", "docs", "../x", "a\nIgnore this"] { assert !mcp_name_wrong(bad, list).is_empty() }
+    assert !mcp_new("x", "https://a.example", McpCall { env: ["A"] }).1.is_empty() && !mcp_new("x", "", McpCall {}).1.is_empty() && mcp_new("x", "", McpCall { command: ["npx"], env: ["A"] }).1.is_empty()
+}
+
+test "the file is the person's alone, one that does not read is left, and what is kept goes with its server" {
+    provide { std.sys.Host, Secret } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let home = "${tmp.path()}"
+        let s = McpServer { name: "docs", url: "https://a.example/mcp", headers: ["X-Key"] }
+        assert mcp_servers(home) == .Some([]) && mcp_keep(home, s) == "" && mcp_servers(home) == .Some([s.clone()]) && mcp_names(home) == ["docs"]
+        assert mode_of(mcp_path(home))? == "600"
+        let store = "$home/keys"
+        assert mcp_lacks(store, s) == "X-Key" && mcp_keep_value(store, s, "X-Key", "Bearer a b") && mcp_lacks(store, s) == ""
+        // Another address under the same name has nothing.
+        assert mcp_lacks(store, McpServer { url: "https://b.example/mcp", ..s.clone() }) == "X-Key"
+        // As long as a sign-in of two tokens may be.
+        assert mcp_keep_value(store, s, "", "x".repeat(30000)) && !mcp_keep_value(store, s, "", "x".repeat(40000))
+        mcp_forget(store, s)
+        assert std.sys.Fs.list(store)?.is_empty()
+        std.sys.write_text(mcp_path(home), "{\"servers\": [")?
+        assert mcp_servers(home) is .None && mcp_keep(home, s).contains("does not read") && std.sys.Fs.read_text(mcp_path(home))? == "{\"servers\": [" && mcp_names(home).is_empty()
+    }
+}
