@@ -931,8 +931,8 @@ struct ErrorCard: View {
                 Text(run).font(Face.command).foregroundStyle(Ink.fg).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 CopyButton(text: run, label: out ? "Copy the Sign-In Command" : "Copy the Install Line")
             }
-            if last, let text = chat.sentBack(1) {
-                Button("Retry") { project.send(chat.id, text: text) }.buttonStyle(.final(.outline, small: true))
+            if last, chat.sentBack(1) != nil {
+                Button(item.stop == Stop.cut.rawValue ? "Continue" : "Retry") { project.again(chat.id) }.buttonStyle(.final(.outline, small: true))
             }
             if run.isEmpty { CopyButton(text: item.text + "\n" + item.detail, label: "Copy the Error") }
         }

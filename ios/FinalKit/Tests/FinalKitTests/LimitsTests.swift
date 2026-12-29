@@ -31,6 +31,17 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(stopHead(.codex, .throttle, "") == "OpenAI is limiting requests for now.")
 }
 
+@Test func aTurnTheServersEndCutGoesOnOrSaysWhyNot() {
+    var c = Chat(id: "c", cwd: "/w")
+    for r in [records("user", ["hi"]), records("queued", ["and the docs"]), "gave\t1"] { c.apply(record: r) }
+    // It goes on: the turn it was is over, what was handed over is in doubt, and a turn runs.
+    c.apply(record: records("wake", ["Went on after a restart", "restart", "", ""]))
+    #expect(c.busy && c.items.last?.kind == .wake && c.items.last?.text == "Went on after a restart" && c.queue.first?.lot == .doubt)
+    // It does not: why, and Continue.
+    c.apply(record: records("fail", ["This turn was cut off 3 times.", "", "cut", "5", "0"]))
+    #expect(!c.busy && c.items.last?.stop == Stop.cut.rawValue && c.items.last?.text == "This turn was cut off 3 times.")
+}
+
 @Test func aTurnAtItsLimitSaysSoAndIsHeld() {
     var c = Chat(id: "c", cwd: "/w")
     c.apply(record: records("user", ["hi"]))

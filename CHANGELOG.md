@@ -24,6 +24,15 @@ MCP servers
   agent lists servers and calls them; only you add one, sign in or remove it.
 - `final mcp` works in your terminal too, and on other machines, which have their own servers.
 
+After a restart
+
+- A chat that was at work when the Mac restarted, or when Final's server ended, goes on by itself, where it was.
+  It is told what happened, and its transcript says "Went on after a restart".
+- Final's server starts as you log in, with no window. macOS says so once, and Login Items in System Settings
+  turns it off. Nothing runs before you log in.
+- A turn cut again and again with nothing done, or more than a day ago, waits for you with Continue. A message its
+  CLI may not have read is never sent twice: Final says so, and Retry sends it.
+
 What you used
 
 - Usage… in the settings at the sidebar's foot says what every chat of this Mac used in the last 7 or 30 days: the

@@ -4,11 +4,14 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
+#import <Security/Security.h>
+#import <ServiceManagement/ServiceManagement.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UserNotifications/UserNotifications.h>
 #import <objc/runtime.h>
 #include <crt_externs.h>
 #include <libproc.h>
+#include <pwd.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1081,6 +1084,43 @@ int64_t final_window_about(int32_t which, uint8_t *out, uint64_t cap) {
         if (n > cap) n = cap;
         if (n > 0) memcpy(out, u, n);
         return (int64_t)n;
+    }
+}
+
+// The login item (login.blood): the agent of this bundle, for a copy that is installed, signed by a team, and
+// run in the person's own home.
+static SMAppService *login_item(void) API_AVAILABLE(macos(13.0)) {
+    return [SMAppService agentServiceWithPlistName:@"com.wannabespace.final.login.plist"];
+}
+
+static bool login_ours(void) {
+    NSString *path = NSBundle.mainBundle.bundlePath;
+    if (![path hasSuffix:@".app"] || [path hasPrefix:@"/Volumes/"] || [path containsString:@"/AppTranslocation/"]) return false;
+    const char *home = getenv("HOME");
+    struct passwd *me = getpwuid(getuid());
+    if (!home || !me || strcmp(home, me->pw_dir) != 0 || getenv("FINAL_DEBUG")) return false;
+    SecCodeRef code = NULL;
+    SecStaticCodeRef still = NULL;
+    CFDictionaryRef info = NULL;
+    bool team = false;
+    if (SecCodeCopySelf(kSecCSDefaultFlags, &code) == errSecSuccess && SecCodeCopyStaticCode(code, kSecCSDefaultFlags, &still) == errSecSuccess && SecCodeCopySigningInformation(still, kSecCSSigningInformation, &info) == errSecSuccess) team = CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier) != NULL;
+    if (info) CFRelease(info);
+    if (still) CFRelease(still);
+    if (code) CFRelease(code);
+    return team;
+}
+
+int32_t final_login_state(void) {
+    @autoreleasepool {
+        if (@available(macOS 13.0, *)) return login_ours() ? (int32_t)login_item().status : -1;
+        return -1;
+    }
+}
+
+int32_t final_login_register(void) {
+    @autoreleasepool {
+        if (@available(macOS 13.0, *)) return login_ours() && [login_item() registerAndReturnError:nil] ? 1 : 0;
+        return 0;
     }
 }
 

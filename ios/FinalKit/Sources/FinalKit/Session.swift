@@ -792,6 +792,15 @@ public final class Project: Identifiable {
         say("stop\t\(id)")
     }
 
+    /// After a turn that failed (`App.retry`): one the server's end cut goes on, a message its agent may not
+    /// have read is that one, and else the last is sent again.
+    public func again(_ id: String) {
+        guard let c = chat(id), !c.busy else { return }
+        if c.items.last?.stop == Stop.cut.rawValue { return say("resume\t\(id)") }
+        if nows, let k = c.queue.firstIndex(where: { $0.lot == .doubt }) { return interrupt(id, k) }
+        if let text = c.sentBack(1) { send(id, text: text) }
+    }
+
     /// Whether queued message `k` of chat `id` is still Final's to put in at once or give back (`App.can_unqueue`).
     public func canUnqueue(_ id: String, _ k: Int) -> Bool {
         guard nows, state == .joined, let c = chat(id), c.queue.indices.contains(k) else { return false }

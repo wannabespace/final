@@ -115,6 +115,14 @@ pub struct Server {
     relimit: bool = false,
     /// When they were last read so (wall ns).
     limited_at: i64 = 0,
+    /// When this computer started and when a server last ran with a turn at work (wall ns, 0 not known), as this
+    /// one starts; the chats that one's end cut, still to go on (`restart.blood`), when one last did, and
+    /// which of their commands run on.
+    boot: i64 = 0,
+    alive: i64 = 0,
+    resuming: Vec<str> = [],
+    resumed_at: i64 = 0,
+    running: Vec<(str, Vec<str>)> = [],
     /// When each CLI's usage command last ran (`probes.blood`), in `AGENTS`' order, wall ns.
     probed: Vec<i64> = [],
     /// The CLIs whose usage command showed a model was asked, never run again by this server.
@@ -256,8 +264,9 @@ pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.s
     if lively(rec) && (!rec.starts_with("claude\t") || s.chats[c].save) { s.logs[c].push("at\t${s.chats[c].active}") }
     // Streamed lines are saved with the turn's end; everything else at once, and what says that a new
     // session has begun and holds what came before, so a crash goes on in it, or that a command began,
-    // so no later session is ignorant of one a crash hid.
-    let began = rec.contains("\"tool_use\"") && !rec.contains("\"stream_event\"")
+    // so no later session is ignorant of one a crash hid, or ended, so a turn that goes on is known to have
+    // done something.
+    let began = (rec.contains("\"tool_use\"") || rec.contains("\"tool_result\"")) && !rec.contains("\"stream_event\"")
     if !rec.starts_with("claude\t") || began || s.chats[c].save || s.chats[c].session != session || s.chats[c].owes != owes { s.persist(c) }
     s.tell(c, "${s.chats[c].id}\t$rec\n")
     // The name the title model gave the first message, for a window that has no title model
@@ -358,8 +367,6 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
     // What a chat keeps whole past its row (a bot's schedules, say), its records left unread.
     for (id, rec) in standing { if s.index(id) is .Some(c) { s.chats[c].apply_record(rec) } }
     for c in 0..s.chats.len() {
-        // A turn the store leaves running ended with the server that ran it.
-        if s.chats[c].busy { s.settle(c) }
         if !kept && s.chats[c].unread {
             s.warm(c)
             let rec = record("read", "")
@@ -369,6 +376,8 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
         }
     }
     if !kept { s.keep_state(READ_KEPT, "yes") }
+    // A turn the store leaves running was cut with the server that ran it.
+    s.recover(std.time.wall_ns())
     // What windows on other folders hear of each from the start.
     s.briefs = [s.brief(c).0.clone() for c in 0..s.chats.len()]
     // Nothing is open yet: each chat keeps what its row needs, its records left in the store.
@@ -548,8 +557,7 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         s.clients[k].outbox.push_str("${accounts_record(list)}\n")
     } else if f[0] == "archive" && f.len() == 2 {
         let c = s.find(f[1], "")
-        let rec = s.chats[c].interrupt()
-        s.record(c, rec)
+        s.stop_turn(c)
         s.record(c, record("archive", "yes"))
     } else if f[0] == "unarchive" && f.len() == 2 {
         let c = s.find(f[1], "")
@@ -649,8 +657,7 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         let c = s.find(f[1], "")
         // Stop on a chat held at its limit is Stop waiting.
         if s.unhold(c, "stopped") { return }
-        let rec = s.chats[c].interrupt()
-        s.record(c, rec)
+        s.stop_turn(c)
     } else if (f[0] == "unqueue" || f[0] == "now") && f.len() == 4 {
         // A message of the queue taken back, or wanted now: one its CLI was given is no longer Final's.
         let c = s.index(f[1]) ?? return
@@ -738,8 +745,7 @@ priv fn Server.now(mut s: Server, c: u64, parts: Vec<str>) needs { std.sys.Env, 
     s.record(c, records("now", parts))
     if !s.chats[c].busy { return s.hand(c, false) }
     if s.chats[c].rest || s.chats[c].carry != Carry.None { return }
-    let rec = s.chats[c].interrupt()
-    s.record(c, rec)
+    s.stop_turn(c)
 }
 
 /// A window looked at chat `c`: an end of a turn unseen there is seen (a `read` record), in every

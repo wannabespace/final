@@ -7,7 +7,9 @@ first of STEPS commands it does not know to be done, each with a large output, u
 given and does goes to $HOME/log/<chat>, a JSON line each; a file $HOME/slow makes it dwell where a test
 stops the server, and $HOME/mode says how it takes an interrupt when not as it should: "ignore" (nothing
 comes of it), "refuse" (it answers an error, where its protocol answers one), "fail" (the turn ends as
-failed), "die" (it exits) or "lose" (it exits, and has no such session after). A context past its window it refuses, as the makers do.
+failed), "die" (it exits) or "lose" (it exits, and has no such session after). A context past its window
+it refuses, as the makers do. "hang" (it reads a message and does nothing), "linger" (it works on once its
+server is gone) and "limit" (its turns fail at a usage limit) are server/restart_e2e_tests.blood's.
 
 Told to work in "small" steps, its outputs are short and its third takes a while, which an interrupt ends.
 A message it is given while a turn runs it reads between two commands, each CLI in its own way (seen of
@@ -25,6 +27,7 @@ STEPS, WINDOW = 12, 200000
 # What a session holds from the start, in tokens, and how many bytes of a command's output reach it: each
 # comes to its line with room left for a hand-over.
 BEGINS, OUTPUT = {"codex": (120000, 40000), "grok": (10000, 120000)}.get(NAME, (60000, 120000))
+LIMIT = "You've hit your session limit. Resets in 2s"
 lock = threading.Lock()
 
 
@@ -35,8 +38,12 @@ def log(what, **more):
 
 
 def say(o):
-    sys.stdout.write(json.dumps(o) + "\n")
-    sys.stdout.flush()
+    try:
+        sys.stdout.write(json.dumps(o) + "\n")
+        sys.stdout.flush()
+    except OSError:
+        if mode() != "linger":
+            raise
 
 
 def mode():
@@ -60,10 +67,10 @@ def hold():
 class Session:
     def __init__(self, sid=None):
         self.id = sid or "%s-%d" % (NAME, time.time_ns())
-        self.done, self.context = [], BEGINS
+        self.done, self.context, self.small = [], BEGINS, False
         if sid:
             with open(self.path()) as f:
-                self.done, self.context = json.load(f)
+                self.done, self.context, self.small = json.load(f)
         self.save()
 
     def path(self):
@@ -71,7 +78,7 @@ class Session:
 
     def save(self):
         with open(self.path(), "w") as f:
-            json.dump([self.done, self.context], f)
+            json.dump([self.done, self.context, self.small], f)
 
 
 class Agent:
@@ -121,6 +128,9 @@ class Agent:
     def took(self, key):
         pass
 
+    def think(self):
+        """A sign of the turn, for the CLI that gave none yet."""
+
     def turn(self, text):
         s = self.session
         note, _, said = text.partition("The next message:\n\n")
@@ -145,6 +155,14 @@ class Agent:
             s.done += [int(x) for x in m.group(1).split(",") if x.strip()]
         s.save()
         self.context(s.context)
+        s.small = s.small or "small" in said
+        s.save()
+        if mode() == "hang":
+            self.think()
+        while mode() == "hang":
+            time.sleep(0.1)
+        if mode() == "limit":
+            return "limit"
         if "[final] Your context holds" in said:
             dwell(0.4)
             if self.stop.is_set():
@@ -155,8 +173,9 @@ class Agent:
             self.context(s.context)
             dwell(0.3)
             return False
-        if "work" in said:
-            first, small = "first part" in said, "small" in said
+        # Told its turn was cut off or held back, it goes on with the work its session holds.
+        if "work" in said or "cut off" in said or "usage limit" in said:
+            first, small = "first part" in said, s.small
             for k in range(1, STEPS + 1):
                 if k in s.done:
                     continue
@@ -242,7 +261,7 @@ class Claude(Agent):
         say({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": out, "is_error": False}]}})
 
     def end(self, cut, about):
-        why = {"result": "Prompt is too long"} if cut == "full" else {}
+        why = {"result": "Prompt is too long"} if cut == "full" else {"result": LIMIT} if cut == "limit" else {}
         say({"type": "result", "subtype": "error_during_execution" if cut else "success", "is_error": bool(cut), **why, "duration_ms": 1000, "total_cost_usd": 0.001,
              "model_usage_since_last_result": {"claude-haiku-4-5": {"inputTokens": 10, "outputTokens": 5, "cacheReadInputTokens": self.used, "cacheCreationInputTokens": 0, "contextWindow": WINDOW, "costUSD": 0.001}}})
 
@@ -310,7 +329,7 @@ class Codex(Rpc):
         self.item("completed", {"type": "commandExecution", "id": tid, "status": "completed", "exitCode": 0, "aggregatedOutput": out, "durationMs": 150})
 
     def end(self, cut, about):
-        why = {"message": "Codex ran out of room in the model's context window.", "codexErrorInfo": "contextWindowExceeded"} if cut == "full" else {"message": "Interrupted"} if cut and mode() == "fail" else None
+        why = {"message": "Codex ran out of room in the model's context window.", "codexErrorInfo": "contextWindowExceeded"} if cut == "full" else {"message": LIMIT, "codexErrorInfo": "usageLimitExceeded"} if cut == "limit" else {"message": "Interrupted"} if cut and mode() == "fail" else None
         turn = {"id": self.tid, "status": "failed" if why else "interrupted" if cut else "completed", "error": why, "durationMs": 1000}
         self.note("turn/completed", {"threadId": self.session.id, "turn": turn})
 
@@ -376,6 +395,9 @@ class Acp(Rpc):
     def text(self, t):
         self.update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": t})
 
+    def think(self):
+        self.update(sessionUpdate="agent_thought_chunk", content={"type": "text", "text": "Hm. "})
+
     def tool(self, tid, command):
         given = {"command": command} if NAME == "grok" else {"CommandLine": command}
         self.update(sessionUpdate="tool_call", toolCallId=tid, title=command, status="in_progress", rawInput=given)
@@ -386,6 +408,9 @@ class Acp(Rpc):
     def end(self, cut, about):
         use = {"inputTokens": self.used, "outputTokens": 5, "cachedReadTokens": 0}
         more = {"_meta": {"totalTokens": self.used, "usage": use}} if NAME == "grok" else {"usage": use}
+        if cut == "limit":
+            self.refuse(about, LIMIT)
+            return
         if cut == "full" or cut and mode() == "fail":
             self.refuse(about, "This model's maximum prompt length is %d tokens." % WINDOW if cut == "full" else "Cancelled")
             return
@@ -446,4 +471,6 @@ agent = {"claude": Claude, "codex": Codex, "agy": Acp, "grok": Acp}[NAME]()
 for line in sys.stdin:
     agent.read(json.loads(line))
 # Its server is gone, and so is it, whatever its turn does.
+while mode() == "linger":
+    time.sleep(0.1)
 os._exit(0)

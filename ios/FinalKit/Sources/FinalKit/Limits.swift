@@ -7,7 +7,7 @@ import Foundation
 /// Why a turn stopped (`Stop`): a usage limit, a throttle, no credit, a spend cap, an overload, a
 /// sign-out, a full context, or anything else. Only a limit and a throttle wait and go on by themselves.
 public enum Stop: String, Sendable, CaseIterable {
-    case none = "", limit, throttle, credit, spend, overload, auth, full, other
+    case none = "", limit, throttle, credit, spend, overload, auth, full, cut, other
     public var waits: Bool { self == .limit || self == .throttle }
 }
 
