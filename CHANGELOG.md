@@ -2,6 +2,12 @@
 
 ## 0.1.5 (2026-12-29)
 
+What you used
+
+- Usage… in the settings at the sidebar's foot says what every chat of this Mac used in the last 7 or 30 days: the
+  tokens in all, a bar a day, and each model with its turns, tokens and, for Claude Code, cost. The limits and the
+  meter's panel lead there too. It is read from your own chats and sent nowhere.
+
 What a reply shows
 
 - An HTML file a reply shows is a picture of the page, in the chat, in place of a chip. Final runs the page

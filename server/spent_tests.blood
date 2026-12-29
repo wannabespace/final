@@ -1,0 +1,74 @@
+namespace final
+
+const DAY: i64 = 86400000000000
+
+/// A result line of a turn: each model's tokens in, cached, out, and its cost (below 0: the CLI gives none).
+priv fn turn_line(used: [(str, u64, u64, u64, f64)]) -> str {
+    let models = std.text.join([{
+        let cost = if u.4 < 0.0 { "" } else { ",\"costUSD\":${u.4}" }
+        "\"${u.0}\":{\"inputTokens\":${u.1},\"cacheReadInputTokens\":${u.2},\"cacheCreationInputTokens\":0,\"outputTokens\":${u.3}$cost,\"contextWindow\":200000}"
+    } for u in used], ",")
+    let total = if used.any(|u| u.4 >= 0.0) { ",\"total_cost_usd\":9.5" } else { "" }
+    "claude\t{\"type\":\"result\",\"is_error\":false,\"duration_ms\":10$total,\"model_usage_since_last_result\":{$models}}"
+}
+
+priv fn used_row(rows: Vec<Spent>, d: u64, m: str) -> Spent { rows.find(|r| r.day == d && r.model == m) ?? Spent { model: "" } }
+
+priv fn moment(d: i64, s: i64) -> str { "at\t${d * DAY + s}" }
+
+priv fn keep_chat(mut db: Sql, id: str, archived: bool, recs: Vec<str>) needs { std.sys.Fs } fails { SqlError } { store_write(mut db, Chat { id: id.clone(), cwd: "/w", archived, active: 1002 * DAY }, 0, recs)? }
+
+test "what was used is read from each turn's end: by day, CLI and model, a fork's copied turns and a hand-over's turn not counted" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        std.sys.Fs.make_dir_all("$h/.final")?
+        let db = store_at(h)?
+        defer { db.close() }
+        let days = [1000 * DAY, 1001 * DAY, 1002 * DAY]
+        let opus = turn_line([("claude-opus-5-6", 100, 800, 100, 0.5), ("claude-haiku-5-5", 10, 0, 5, 0.01)])
+        // A turn before the first day, one on its first moment, one a day later, one that reached no model, one undated.
+        keep_chat(mut db, "w-0", false, [records("pick", ["opus"]), records("user", ["a"]), moment(999, 5), opus.clone(), moment(1000, -1), records("user", ["b"]), opus.clone(), moment(1000, 0), opus.clone(), moment(1001, 7), "claude\t{\"type\":\"result\",\"is_error\":true}", moment(1001, 8), opus.clone()])?
+        // An agent's that moved from Codex to Claude Code, its hand-over between them.
+        let codex = turn_line([("gpt-6.3-astra", 1000, 500, 0, -1.0)])
+        keep_chat(mut db, "w-1", false, [records("bot", ["Pip", "4"]), records("pick", ["codex:gpt-6.3-astra@high"]), codex.clone(), moment(1002, 1), records("wake", ["Compacting", "handover"]), codex.clone(), moment(1002, 2), record("carried", "x"), records("pick", ["opus"]), opus.clone(), moment(1002, 3)])?
+        // Its subagent's, archived, and a fork of the first chat, whose copied turns are the first's.
+        keep_chat(mut db, "w-2", true, [record("parent", "w-1"), records("pick", ["codex:gpt-6.3-astra"]), codex.clone(), moment(1002, 4)])?
+        keep_chat(mut db, "w-3", false, [records("pick", ["opus"]), opus.clone(), moment(1001, 7), record("origin", "w-0"), codex.clone(), moment(1002, 5)])?
+        let got = store_spent(mut db, days)?
+        assert used_row(got, 0, "claude-opus-5-6") == Spent { day: 0, model: "claude-opus-5-6", turns: 1, tokens: 1000, cached: 800, cost: 0.5, priced: true }
+        // A turn two models worked in is one turn, the one's that did most of it.
+        assert used_row(got, 0, "claude-haiku-5-5").turns == 0 && used_row(got, 0, "claude-haiku-5-5").tokens == 15
+        assert used_row(got, 1, "claude-opus-5-6").turns == 1
+        assert used_row(got, 2, "gpt-6.3-astra").turns == 2 && used_row(got, 2, "gpt-6.3-astra").tokens == 4500 && !used_row(got, 2, "gpt-6.3-astra").priced && used_row(got, 2, "gpt-6.3-astra").agent == Agent.Codex
+        assert used_row(got, 2, "claude-opus-5-6").turns == 1 && used_row(got, 2, "claude-opus-5-6").agent == Agent.Claude
+        // The fork's own turn is Claude Code's by its pick, whatever it is called.
+        assert got.find(|r| r.model == "gpt-6.3-astra" && r.agent == Agent.Claude) is .Some(f) && f.turns == 1 && f.tokens == 1500
+        assert got.len() == 8
+        assert store_spent(mut db, [])?.is_empty()
+        // And the window reads what the server says of them.
+        assert read_spent(decode_all(fields(spent_record(got), 2)[1])) == .Some(got.clone())
+        assert read_spent(["failed"]) is .None && read_spent([]) == .Some([])
+    }
+}
+
+test "the days asked about are moments in order, and not many" {
+    assert read_days(["1", "5"]) == [1, 5] && read_days(["5", "1"]).is_empty() && read_days(["x"]).is_empty() && read_days(["$k" for k in 0..SPENT_DAYS + 1]).is_empty()
+    assert day_in([10, 20], 9) is .None && day_in([10, 20], 10) == .Some(0) && day_in([10, 20], 99) == .Some(1)
+}
+
+test "only a window that asked what was used is told, once, and what is no such question is not one" {
+    provide { std.sys.Host, Vision } {
+        let s = Server {}
+        s.clients = [Client { fd: -1 }, Client { fd: -1 }, Client { fd: -1 }]
+        s.handle(0, "spent\t1\t2")
+        s.handle(1, "spent\t1\t2")
+        s.handle(2, "spent\tlast week")
+        assert s.clients[0].spends == "1\t2" && s.clients[2].spends.is_empty()
+        s.say_spent("1\t2", record("spent", "failed"))
+        s.say_spent("1\t2", record("spent", "failed"))
+        for k in 0..2 { assert (s.clients[k].outbox.to_str() ?? "") == "${record("spent", "failed")}\n" }
+        assert s.clients[2].outbox.is_empty()
+    }
+}
