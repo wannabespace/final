@@ -5,9 +5,10 @@
 // Nothing here runs a file, loads from the network or plays a sound before the person's press: a PDF's
 // links do nothing, and a page is never handed to Quick Look (lib/kinds.blood). What leaves is silent
 // at once and freed (show_drop_box), and what no one can see rests (show_away).
-// A page runs only in the web view the person's press opens (final_show_web), in the sandbox
-// show.blood describes: served from its folder by a scheme of Final's, the network cut by a rule
-// list and a Content-Security-Policy, no way out of it, nothing kept and nothing of Final reachable.
+// A page runs in a web view the person's press opens (final_show_web), and for a few seconds unseen
+// to be drawn once into its still (final_show_still_start), in the one sandbox show.blood describes:
+// served from its folder by a scheme of Final's, the network cut by a rule list and a
+// Content-Security-Policy, no way out of it, nothing kept and nothing of Final reachable.
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <PDFKit/PDFKit.h>
@@ -20,10 +21,16 @@
 #import <SceneKit/SceneKit.h>
 #import <ModelIO/ModelIO.h>
 #import <objc/message.h>
+#include <fcntl.h>
+#include <libproc.h>
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static NSString *show_string(const uint8_t *s, uint64_t len) {
     return [[NSString alloc] initWithBytes:s length:(NSUInteger)len encoding:NSUTF8StringEncoding];
@@ -287,7 +294,7 @@ int64_t final_show_thumb_start(const uint8_t *path, uint64_t len, int32_t w_px, 
 }
 
 // Thumbnail ticket's state: 0 while Quick Look works, -1 for a ticket it does not have, -2 for
-// none; else w << 16 | h, its pixels copied into out and let go when cap holds them.
+// none, -3 for a page let go before it was drawn; else w << 16 | h, its pixels copied into out and let go when cap holds them.
 int64_t final_show_thumb_ready(int64_t ticket, uint8_t *out, uint64_t cap) {
     if (!g_thumbs_lock) return -1;
     [g_thumbs_lock lock];
@@ -298,7 +305,7 @@ int64_t final_show_thumb_ready(int64_t ticket, uint8_t *out, uint64_t cap) {
         memcpy(out, px, (size_t)((code >> 16) * (code & 65535) * 4));
         free(px);
         [g_thumbs removeObjectForKey:@(ticket)];
-    } else if (code == -2 && out) [g_thumbs removeObjectForKey:@(ticket)];
+    } else if (code < -1 && out) [g_thumbs removeObjectForKey:@(ticket)];
     [g_thumbs_lock unlock];
     return code;
 }
@@ -443,6 +450,8 @@ static void show_drop_box(int32_t slot) {
     [g_show_boxes removeObjectForKey:@(slot)];
 }
 
+static void show_still_end(int64_t code);
+
 static void show_audio_end(void) {
     [g_audio pause];
     [g_audio replaceCurrentItemWithPlayerItem:nil];
@@ -456,6 +465,7 @@ static void show_away(BOOL away) {
     @autoreleasepool {
         if (away == g_show_away) return;
         g_show_away = away;
+        if (away) show_still_end(-3);
         for (NSView *box in g_show_boxes.allValues) show_rest_box(box, away);
         if (!g_audio_out) show_rest_player(g_audio, away, &g_audio_was);
     }
@@ -474,6 +484,7 @@ static void show_watch(NSWindow *w) {
     }];
     [c addObserverForName:NSWindowWillCloseNotification object:w queue:nil usingBlock:^(NSNotification *n) {
         for (NSNumber *k in g_show_boxes.allKeys) show_drop_box(k.intValue);
+        show_still_end(-3);
         show_audio_end();
     }];
 }
@@ -698,9 +709,10 @@ int64_t final_show_audio_state(uint8_t *out, uint64_t cap) {
 }
 
 // What of the hosted views is left, for a test: how many boxes there are, and whether the last view
-// opened is still held by anything.
+// opened, or the page last drawn into a still, is still held by anything.
+static __weak NSView *g_still_last = nil;
 int32_t final_show_left(void) {
-    @autoreleasepool { return (int32_t)(g_show_boxes.count * 2) + (g_show_last ? 1 : 0); }
+    @autoreleasepool { return (int32_t)(g_show_boxes.count * 2) + (g_show_last ? 1 : 0) + (g_still_last ? 1 : 0); }
 }
 
 // 1 while a hosted view, or a view in it, has the keyboard.
@@ -763,12 +775,14 @@ void final_show_close(int32_t slot) {
     }
 }
 
-// ---- A page, run on the person's press (show.blood's sandbox) ----
+// ---- A page, run (show.blood's sandbox) ----
 
 // What a page's slot knows: where its files may come from (root, and only that file when only is
 // set), the origin it may load (a file's own scheme, or a local server's), whether the person
 // allowed the network, the rules and the policy that cut it, and what it did: loaded, failed, the
-// hosts its policy blocked, the last address it wanted to leave for.
+// hosts its policy blocked, the last address it wanted to leave for. One run unseen for its still
+// (still) goes nowhere at all, tells when it is loaded or gone (told), and says whether what it was
+// served speaks of the theme (follows).
 @interface FinalShowPage : NSObject <WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property (copy) NSString *root;
 @property (copy) NSString *only;
@@ -781,6 +795,11 @@ void final_show_close(int32_t slot) {
 @property (copy) NSString *failed;
 @property (strong) NSMutableOrderedSet<NSString *> *blocked;
 @property (copy) NSString *wants;
+@property BOOL still;
+@property BOOL follows;
+@property int asked;
+@property (copy) void (^told)(BOOL loaded);
+@property (strong) NSMutableSet *tasks;
 @end
 
 static NSString *const SHOW_SCHEME = @"final-show";
@@ -791,40 +810,71 @@ static NSString *show_origin(NSURL *u) {
     return [NSString stringWithFormat:@"%@://%@:%@", u.scheme.lowercaseString, u.host.lowercaseString ?: @"", u.port ?: @""];
 }
 
+// How many files a page drawn unseen is served.
+static const int STILL_FILES = 500;
+
+// The file rel of a page's folder root (that file alone when only is set), read whole, and its type;
+// nil for anything else. What is opened is what is checked, whatever is put in its place meanwhile: a
+// plain file inside the folder, not past 64 MB.
+static NSData *show_read(NSString *root, NSString *only, NSString *rel, NSString **type) {
+    if (rel.length < 2 || !root.length) return nil;
+    int fd = open([root stringByAppendingPathComponent:[rel substringFromIndex:1]].fileSystemRepresentation, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return nil;
+    NSMutableData *data = nil;
+    char real[PATH_MAX];
+    struct stat st;
+    if (fcntl(fd, F_GETPATH, real) == 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size <= 64ll * 1024 * 1024) {
+        NSString *rp = [NSString stringWithUTF8String:real];
+        if (only.length ? [rp isEqualToString:only] : [rp hasPrefix:[root stringByAppendingString:@"/"]]) {
+            data = [NSMutableData dataWithLength:(NSUInteger)st.st_size];
+            size_t got = 0;
+            ssize_t n;
+            while (got < data.length && (n = read(fd, (char *)data.mutableBytes + got, data.length - got)) > 0) got += (size_t)n;
+            data.length = got;
+            *type = [UTType typeWithFilenameExtension:rp.pathExtension].preferredMIMEType ?: @"application/octet-stream";
+        }
+    }
+    close(fd);
+    return data;
+}
+
 @implementation FinalShowPage
 - (void)want:(NSURL *)u {
     NSString *s = u.absoluteString;
     if (([u.scheme isEqualToString:@"http"] || [u.scheme isEqualToString:@"https"]) && s.length) self.wants = s;
 }
-// A file of the page's root, served with the page's policy; anything outside it is not there.
+// A file of the page's root, served with the page's policy; anything outside it is not there. It is
+// read off the main thread, one at a time, so a large one never holds the window's frames.
 - (void)webView:(WKWebView *)wv startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    static dispatch_queue_t reads = nil;
+    if (!reads) reads = dispatch_queue_create("final.show.files", DISPATCH_QUEUE_SERIAL);
+    if (!self.tasks) self.tasks = [NSMutableSet set];
+    [self.tasks addObject:task];
     NSURL *u = task.request.URL;
-    NSData *data = nil;
-    NSString *type = @"text/plain";
-    NSString *rel = [u.host isEqualToString:@"page"] ? u.path : nil;
-    if (rel.length > 1 && self.root.length) {
-        NSString *joined = [self.root stringByAppendingPathComponent:[rel substringFromIndex:1]];
-        char real[PATH_MAX];
-        if (realpath(joined.fileSystemRepresentation, real)) {
-            NSString *rp = [NSString stringWithUTF8String:real];
-            BOOL inside = self.only.length ? [rp isEqualToString:self.only] : [rp hasPrefix:[self.root stringByAppendingString:@"/"]];
-            NSDictionary *at = inside ? [NSFileManager.defaultManager attributesOfItemAtPath:rp error:nil] : nil;
-            if ([at.fileType isEqualToString:NSFileTypeRegular] && at.fileSize <= 64ull * 1024 * 1024) {
-                data = [NSData dataWithContentsOfFile:rp];
-                UTType *t = [UTType typeWithFilenameExtension:rp.pathExtension];
-                if (t.preferredMIMEType) type = t.preferredMIMEType;
-                else type = @"application/octet-stream";
-            }
+    NSString *rel = [u.host isEqualToString:@"page"] ? u.path : nil, *root = self.root, *only = self.only;
+    // A page drawn unseen is no server's client: past so many files it is told there are no more.
+    if (self.still && ++self.asked > STILL_FILES) rel = nil;
+    __weak FinalShowPage *me = self;
+    dispatch_async(reads, ^{
+        @autoreleasepool {
+            NSString *type = nil;
+            NSData *data = me ? show_read(root, only, rel, &type) : nil;
+            BOOL follows = data && [data rangeOfData:[@"color-scheme" dataUsingEncoding:NSUTF8StringEncoding] options:0 range:NSMakeRange(0, data.length)].location != NSNotFound;
+            dispatch_async(dispatch_get_main_queue(), ^{ if (follows) me.follows = YES; [me serve:task with:data type:type]; });
         }
-    }
+    });
+}
+- (void)serve:(id<WKURLSchemeTask>)task with:(NSData *)data type:(NSString *)type {
+    if (![self.tasks containsObject:task]) return;
+    [self.tasks removeObject:task];
     NSMutableDictionary *h = [@{ @"Content-Type": data ? type : @"text/plain", @"Cache-Control": @"no-store" } mutableCopy];
     if (!self.net) h[@"Content-Security-Policy"] = self.csp;
-    NSHTTPURLResponse *r = [[NSHTTPURLResponse alloc] initWithURL:u statusCode:data ? 200 : 404 HTTPVersion:@"HTTP/1.1" headerFields:h];
+    NSHTTPURLResponse *r = [[NSHTTPURLResponse alloc] initWithURL:task.request.URL statusCode:data ? 200 : 404 HTTPVersion:@"HTTP/1.1" headerFields:h];
     [task didReceiveResponse:r];
     [task didReceiveData:data ?: [@"Not here." dataUsingEncoding:NSUTF8StringEncoding]];
     [task didFinish];
 }
-- (void)webView:(WKWebView *)wv stopURLSchemeTask:(id<WKURLSchemeTask>)task {}
+- (void)webView:(WKWebView *)wv stopURLSchemeTask:(id<WKURLSchemeTask>)task { [self.tasks removeObject:task]; }
 // Only the first load, a move within the page and its own origin: the rest is cancelled, and an
 // address of the web is kept for the bar to offer, by the person's press, in their browser.
 - (void)webView:(WKWebView *)wv decidePolicyForNavigationAction:(WKNavigationAction *)na decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
@@ -833,6 +883,12 @@ static NSString *show_origin(NSURL *u) {
     BOOL main = na.targetFrame.isMainFrame;
     if (!na.targetFrame) { [self want:u]; decide(WKNavigationActionPolicyCancel); return; }
     if (main && !self.first) { self.first = YES; decide(WKNavigationActionPolicyAllow); return; }
+    // Unseen, a page stays the page it is: only a move to a place in it.
+    if (main && self.still) {
+        BOOL within = u.fragment && na.navigationType != WKNavigationTypeReload && [[u.absoluteString componentsSeparatedByString:@"#"].firstObject isEqualToString:[self.start.absoluteString componentsSeparatedByString:@"#"].firstObject];
+        decide(within ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+        return;
+    }
     BOOL own = [show_origin(u) isEqualToString:show_origin(self.start)];
     BOOL blank = [u.scheme isEqualToString:@"about"];
     if (own || (blank && !main)) { decide(WKNavigationActionPolicyAllow); return; }
@@ -845,15 +901,16 @@ static NSString *show_origin(NSURL *u) {
 }
 - (void)webView:(WKWebView *)wv navigationAction:(WKNavigationAction *)na didBecomeDownload:(WKDownload *)d { [d cancel:nil]; }
 - (void)webView:(WKWebView *)wv navigationResponse:(WKNavigationResponse *)nr didBecomeDownload:(WKDownload *)d { [d cancel:nil]; }
-- (void)webView:(WKWebView *)wv didFinishNavigation:(WKNavigation *)n { self.loaded = YES; self.failed = nil; wv.hidden = NO; }
+- (void)webView:(WKWebView *)wv didFinishNavigation:(WKNavigation *)n { self.loaded = YES; self.failed = nil; wv.hidden = NO; if (self.told) self.told(YES); }
 // A page that could not be read leaves the viewer's paper showing, and its line says why.
 - (void)webView:(WKWebView *)wv didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
     if (e.code == NSURLErrorCancelled) return;
+    if (self.told) { self.told(NO); return; }
     wv.hidden = YES;
     self.failed = [self.start.scheme isEqualToString:SHOW_SCHEME] ? @"The page could not be read." : [NSString stringWithFormat:@"Nothing is answering at %@%@", self.start.host ?: @"", self.start.port ? [NSString stringWithFormat:@":%@", self.start.port] : @""];
 }
-- (void)webView:(WKWebView *)wv didFailNavigation:(WKNavigation *)n withError:(NSError *)e { if (e.code != NSURLErrorCancelled) self.failed = @"The page stopped loading."; }
-- (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv { self.failed = @"The page stopped."; }
+- (void)webView:(WKWebView *)wv didFailNavigation:(WKNavigation *)n withError:(NSError *)e { if (e.code == NSURLErrorCancelled) return; self.failed = @"The page stopped loading."; if (self.told) self.told(NO); }
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv { self.failed = @"The page stopped."; if (self.told) self.told(NO); }
 // No popups, no panels, no camera, microphone or place.
 - (WKWebView *)webView:(WKWebView *)wv createWebViewWithConfiguration:(WKWebViewConfiguration *)c forNavigationAction:(WKNavigationAction *)na windowFeatures:(WKWindowFeatures *)f { [self want:na.request.URL]; return nil; }
 - (void)webView:(WKWebView *)wv runJavaScriptAlertPanelWithMessage:(NSString *)m initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(void))done { done(); }
@@ -926,6 +983,67 @@ static int show_testing(void) {
     return d && h && strcmp(d, "1") == 0 && strcmp(h, "1") == 0;
 }
 
+// What a page is run with: the file f served from the folder r (that file alone when only), or the
+// local address u, its rules and policy; nil when it is neither.
+static FinalShowPage *show_page_make(NSString *f, NSString *r, BOOL only, NSString *u, NSString *rules, NSString *csp) {
+    FinalShowPage *p = [FinalShowPage new];
+    p.blocked = [NSMutableOrderedSet orderedSet];
+    p.rules = rules;
+    p.csp = csp;
+    if (f.length) {
+        char real[PATH_MAX];
+        if (!realpath(r.fileSystemRepresentation, real)) return nil;
+        p.root = [NSString stringWithUTF8String:real];
+        if (!realpath(f.fileSystemRepresentation, real)) return nil;
+        NSString *rf = [NSString stringWithUTF8String:real];
+        if (only) p.only = rf;
+        if (![rf hasPrefix:[p.root stringByAppendingString:@"/"]]) return nil;
+        NSString *rel = [rf substringFromIndex:p.root.length + 1];
+        NSString *path = [rel stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
+        p.start = [NSURL URLWithString:[NSString stringWithFormat:@"%@://page/%@", SHOW_SCHEME, path]];
+    } else {
+        p.start = [NSURL URLWithString:u];
+        if (!([p.start.scheme isEqualToString:@"http"] || [p.start.scheme isEqualToString:@"https"])) return nil;
+    }
+    return p.start && p.rules && p.csp ? p : nil;
+}
+
+// What neither WebKit's switches nor the page's policy cut, taken out of every frame before a script
+// of the page runs, for good: peer connections, which would reach the network past both, and speech,
+// which would sound with no press.
+static NSString *const SHOW_CUT = @"for (const n of ['RTCPeerConnection', 'webkitRTCPeerConnection']) try { Object.defineProperty(window, n, { value: undefined, writable: false, configurable: false }) } catch (e) {}"
+    "try { const p = SpeechSynthesis.prototype, speak = p.speak; Object.defineProperty(p, 'speak', { value: function (u) { if (navigator.userActivation.hasBeenActive) speak.call(this, u) }, writable: false, configurable: false }) } catch (e) {}";
+// And of a page no one sees: speech whole, and what asks something of a person.
+static NSString *const SHOW_CUT_STILL = @"for (const n of ['speechSynthesis', 'SpeechSynthesisUtterance']) try { Object.defineProperty(window, n, { value: undefined, writable: false, configurable: false }) } catch (e) {}"
+    "for (const [n, r] of [['alert', undefined], ['confirm', false], ['prompt', null], ['print', undefined], ['open', null]]) try { Object.defineProperty(window, n, { value: function () { return r }, writable: false, configurable: false }) } catch (e) {}";
+
+// The one web view a page runs in, seen or not, in its sandbox.
+static FinalShowWeb *show_web_make(FinalShowPage *p, Class kind, NSRect frame) {
+    WKWebViewConfiguration *c = [WKWebViewConfiguration new];
+    c.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+    c.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;
+    c.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+    c.suppressesIncrementalRendering = NO;
+    if (p.root.length) [c setURLSchemeHandler:p forURLScheme:SHOW_SCHEME];
+    NSString *cut = p.still ? [SHOW_CUT stringByAppendingString:SHOW_CUT_STILL] : SHOW_CUT;
+    [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:cut injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
+    FinalShowWeb *v = [[kind alloc] initWithFrame:frame configuration:c];
+    v.navigationDelegate = p;
+    v.UIDelegate = p;
+    v.allowsBackForwardNavigationGestures = NO;
+    v.allowsLinkPreview = NO;
+    [v unregisterDraggedTypes];
+    // A test window kept out of sight (FINAL_DEBUG with FINAL_HIDE) is occluded, where WebKit
+    // holds a page back; only there is it told to go on as if it were seen.
+    // The private selector is put together and looked up only there, so nothing else of the
+    // build names it (a Mac App Store build strips this block).
+    if (show_testing()) {
+        SEL occl = NSSelectorFromString([@[@"_setWindow", @"Occlusion", @"DetectionEnabled:"] componentsJoinedByString:@""]);
+        if ([v respondsToSelector:occl]) ((void (*)(id, SEL, BOOL))objc_msgSend)(v, occl, NO);
+    }
+    return v;
+}
+
 // Runs a page in slot slot, hidden until it is placed: the file at file served from root (that file
 // alone when only is 1), or the local address url; rules and csp cut the network unless net is
 // 1; inspect lets Web Inspector in (FINAL_DEBUG). 1 when made.
@@ -935,54 +1053,17 @@ int32_t final_show_web(int32_t slot, const uint8_t *file, uint64_t file_len, con
         if (!w) return 0;
         final_show_close(slot);
         show_watch(w);
-        FinalShowPage *p = [FinalShowPage new];
-        p.blocked = [NSMutableOrderedSet orderedSet];
-        p.rules = show_string(rules, rules_len);
-        p.csp = show_string(csp, csp_len);
+        FinalShowPage *p = show_page_make(show_string(file, file_len), show_string(root, root_len), only == 1, show_string(url, url_len), show_string(rules, rules_len), show_string(csp, csp_len));
+        if (!p) return 0;
         p.net = net == 1;
-        NSString *f = show_string(file, file_len), *r = show_string(root, root_len), *u = show_string(url, url_len);
-        if (f.length) {
-            char real[PATH_MAX];
-            if (!realpath(r.fileSystemRepresentation, real)) return 0;
-            p.root = [NSString stringWithUTF8String:real];
-            if (!realpath(f.fileSystemRepresentation, real)) return 0;
-            NSString *rf = [NSString stringWithUTF8String:real];
-            if (only == 1) p.only = rf;
-            if (![rf hasPrefix:[p.root stringByAppendingString:@"/"]]) return 0;
-            NSString *rel = [rf substringFromIndex:p.root.length + 1];
-            NSString *path = [rel stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
-            p.start = [NSURL URLWithString:[NSString stringWithFormat:@"%@://page/%@", SHOW_SCHEME, path]];
-        } else {
-            p.start = [NSURL URLWithString:u];
-            if (!([p.start.scheme isEqualToString:@"http"] || [p.start.scheme isEqualToString:@"https"])) return 0;
-        }
-        if (!p.start || !p.rules || !p.csp) return 0;
-        WKWebViewConfiguration *c = [WKWebViewConfiguration new];
-        c.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
-        c.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;
-        c.preferences.javaScriptCanOpenWindowsAutomatically = NO;
-        c.suppressesIncrementalRendering = NO;
-        if (f.length) [c setURLSchemeHandler:p forURLScheme:SHOW_SCHEME];
+        FinalShowWeb *v = show_web_make(p, FinalShowWeb.class, NSZeroRect);
+        WKUserContentController *uc = v.configuration.userContentController;
         WKContentWorld *world = [WKContentWorld worldWithName:@"final-show"];
         NSString *js = @"document.addEventListener('securitypolicyviolation', function (e) { try { window.webkit.messageHandlers.blocked.postMessage(String(e.blockedURI)); } catch (x) {} }, true);";
-        [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:js injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:world]];
-        [c.userContentController addScriptMessageHandler:p contentWorld:world name:@"blocked"];
-        FinalShowWeb *v = [[FinalShowWeb alloc] initWithFrame:NSZeroRect configuration:c];
-        v.navigationDelegate = p;
-        v.UIDelegate = p;
-        v.allowsBackForwardNavigationGestures = NO;
-        v.allowsLinkPreview = NO;
+        [uc addUserScript:[[WKUserScript alloc] initWithSource:js injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:world]];
+        [uc addScriptMessageHandler:p contentWorld:world name:@"blocked"];
         v.allowsMagnification = YES;
-        [v unregisterDraggedTypes];
         if (@available(macOS 13.3, *)) v.inspectable = inspect == 1;
-        // A test window kept out of sight (FINAL_DEBUG with FINAL_HIDE) is occluded, where WebKit
-        // holds a page back; only there is it told to go on as if it were seen.
-        // The private selector is put together and looked up only there, so nothing else of the
-        // build names it (a Mac App Store build strips this block).
-        if (show_testing()) {
-            SEL occl = NSSelectorFromString([@[@"_setWindow", @"Occlusion", @"DetectionEnabled:"] componentsJoinedByString:@""]);
-            if ([v respondsToSelector:occl]) ((void (*)(id, SEL, BOOL))objc_msgSend)(v, occl, NO);
-        }
         NSView *box = [[NSView alloc] initWithFrame:NSZeroRect];
         box.wantsLayer = YES;
         box.layer.masksToBounds = YES;
@@ -1054,5 +1135,291 @@ int64_t final_show_web_facts(int32_t slot, uint8_t *out, uint64_t cap) {
             v.allowsLinkPreview ? 1 : 0, (unsigned long)v.registeredDraggedTypes.count, inspectable, v.navigationDelegate == p ? 1 : 0, v.UIDelegate == p ? 1 : 0,
             [c urlSchemeHandlerForURLScheme:SHOW_SCHEME] == p ? 1 : 0, p.start.absoluteString, p.root ?: @"", p.only ?: @""];
         return show_put(s, out, cap);
+    }
+}
+
+// ---- A page's still: run unseen, drawn once, let go ----
+
+// A page moving still, or with nothing drawn yet, is looked at again every STILL_LOOK seconds until
+// STILL_MOVING since its start, when it is taken as it is; STILL_MOST, and STILL_MEMORY more than the
+// web's processes held before, end it.
+static const double STILL_LOOK = 0.15, STILL_MOVING = 3.0, STILL_MOST = 5.0;
+static const uint64_t STILL_MEMORY = 1024ull * 1024 * 1024;
+
+// The view of a page no one sees: out of the pointer's, the keyboard's and VoiceOver's reach.
+@interface FinalShowUnseen : FinalShowWeb
+@end
+@implementation FinalShowUnseen
+- (BOOL)acceptsFirstResponder { return NO; }
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (BOOL)isAccessibilityElement { return NO; }
+- (NSArray *)accessibilityChildren { return @[]; }
+@end
+
+// The one on its way: its ticket (a thumbnail's), view and page, the pixels it is drawn at, where it is
+// kept (any theme, this theme, or that it has none) and what its file was as it began.
+@interface FinalShowStill : NSObject
+@property int64_t ticket;
+@property (strong) FinalShowUnseen *view;
+@property (strong) FinalShowPage *page;
+@property int w, h;
+@property (copy) NSString *file, *any, *themed, *none;
+@property struct stat was;
+@property double began, over;
+@property (strong) NSData *last;
+@property (strong) dispatch_source_t watch;
+@end
+@implementation FinalShowStill
+@end
+static FinalShowStill *g_still = nil;
+// What the last ones did, for a test: how many ran, the last's code, the milliseconds it held the main
+// thread as it began and took in all, and the megabytes the web's processes grew by at most.
+static int g_still_ran = 0;
+static int64_t g_still_code = 0;
+static double g_still_held = 0, g_still_took = 0, g_still_peak = 0;
+
+static double show_secs(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1e9; }
+
+// How much memory each process that runs web content holds. Which of them is this page's no public
+// call says, so any that grows too far ends the page (its view let go): nothing is ever killed by its id.
+static NSDictionary<NSNumber *, NSNumber *> *show_web_memory(void) {
+    static pid_t pids[16384];
+    int n = proc_listpids(PROC_ALL_PIDS, 0, pids, sizeof pids) / (int)sizeof(pid_t);
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    for (int i = 0; i < n; i++) {
+        char name[2 * MAXCOMLEN + 1] = {0};
+        if (pids[i] <= 0 || proc_name(pids[i], name, sizeof name) <= 0 || strcmp(name, "com.apple.WebKit.WebContent") != 0) continue;
+        struct rusage_info_v2 r;
+        if (proc_pid_rusage(pids[i], RUSAGE_INFO_V2, (rusage_info_t *)&r) == 0) d[@(pids[i])] = @(r.ri_phys_footprint);
+    }
+    return d;
+}
+
+static BOOL show_same_file(NSString *p, struct stat was) {
+    struct stat st;
+    return stat(p.fileSystemRepresentation, &st) == 0 && st.st_size == was.st_size && st.st_mtimespec.tv_sec == was.st_mtimespec.tv_sec && st.st_mtimespec.tv_nsec == was.st_mtimespec.tv_nsec && st.st_ino == was.st_ino;
+}
+
+static void show_ticket_put(int64_t ticket, NSArray *what) {
+    [g_thumbs_lock lock];
+    g_thumbs[@(ticket)] = what;
+    [g_thumbs_lock unlock];
+}
+
+// Lets the page go, whose process ends with its view however busy it is. code 0 leaves its ticket to
+// what draws it; -2 says it has no still (noted, while its file is what it was, so that it is not run
+// again), -3 that it was only let go.
+static void show_still_end(int64_t code) {
+    @autoreleasepool {
+        FinalShowStill *s = g_still;
+        if (!s) return;
+        g_still = nil;
+        g_still_code = code;
+        g_still_took = (show_secs() - s.began) * 1000;
+        dispatch_source_cancel(s.watch);
+        s.page.told = nil;
+        WKWebView *v = s.view;
+        s.view = nil;
+        [v stopLoading];
+        [v setAllMediaPlaybackSuspended:YES completionHandler:nil];
+        [v.configuration.userContentController removeAllUserScripts];
+        [v.configuration.userContentController removeAllContentRuleLists];
+        v.navigationDelegate = nil;
+        v.UIDelegate = nil;
+        [v removeFromSuperview];
+        if (code == -2 && s.none.length && show_same_file(s.file, s.was)) [NSFileManager.defaultManager createFileAtPath:s.none contents:nil attributes:nil];
+        if (code != 0) show_ticket_put(s.ticket, @[@(code)]);
+    }
+}
+
+// Whether every pixel of an RGBA picture is the first's: a page with nothing drawn.
+static BOOL show_blank(const uint8_t *px, size_t bytes) { return bytes < 8 || memcmp(px, px + 4, bytes - 4) == 0; }
+
+// Premultiplied RGBA as ui takes a picture, whose colours are whole whatever shows through them.
+static void show_straight(uint8_t *px, size_t bytes) {
+    for (size_t i = 0; i < bytes; i += 4) {
+        int a = px[i + 3];
+        if (a > 0 && a < 255) for (int c = 0; c < 3; c++) px[i + c] = (uint8_t)MIN(255, px[i + c] * 255 / a);
+    }
+}
+
+// The page's last picture, off the main thread: its pixels, its foot faded where the page goes on below
+// (more), kept as a PNG, then its ticket's.
+static void show_still_draw(FinalShowStill *s, CGImageRef cg, BOOL more) {
+    int w = s.w, h = s.h;
+    int64_t ticket = s.ticket;
+    NSString *to = s.page.follows ? s.themed : s.any, *file = s.file;
+    struct stat was = s.was;
+    CGImageRetain(cg);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            uint8_t *px = show_rgba(cg, w, h);
+            CGImageRelease(cg);
+            if (!px) { show_ticket_put(ticket, @[@-2]); return; }
+            int fade = more ? h / 8 : 0;
+            for (int y = h - fade; y < h; y++) {
+                int k = (h - 1 - y) * 256 / fade;
+                for (int x = 0; x < w * 4; x++) px[(size_t)y * w * 4 + x] = (uint8_t)(px[(size_t)y * w * 4 + x] * k / 256);
+            }
+            // Kept only as what the file still is: one written over meanwhile is drawn anew the next time.
+            if (to.length && show_same_file(file, was)) {
+                CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+                CGContextRef ctx = CGBitmapContextCreate(px, (size_t)w, (size_t)h, 8, (size_t)w * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+                CGColorSpaceRelease(cs);
+                CGImageRef made = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+                if (made) [[[[NSBitmapImageRep alloc] initWithCGImage:made] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:to atomically:YES];
+                CGImageRelease(made);
+                CGContextRelease(ctx);
+            }
+            show_straight(px, (size_t)w * h * 4);
+            show_ticket_put(ticket, @[@(((int64_t)w << 16) | h), [NSValue valueWithPointer:px]]);
+        }
+    });
+}
+
+// Looks at the page as it is, small: the same as the look before with something drawn, or out of
+// time, it is taken whole; else looked at again.
+static void show_still_look(int64_t ticket) {
+    FinalShowStill *s = g_still;
+    if (!s || s.ticket != ticket) return;
+    double scale = MAX(1, s.view.window.backingScaleFactor);
+    WKSnapshotConfiguration *small = [WKSnapshotConfiguration new];
+    small.snapshotWidth = @(s.w / 8 / scale);
+    [s.view takeSnapshotWithConfiguration:small completionHandler:^(NSImage *img, NSError *e) {
+        FinalShowStill *s = g_still;
+        if (!s || s.ticket != ticket) return;
+        CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+        int w = s.w / 8, h = s.h / 8;
+        uint8_t *px = cg ? show_rgba(cg, w, h) : NULL;
+        NSData *now = px ? [NSData dataWithBytesNoCopy:px length:(NSUInteger)(w * h * 4) freeWhenDone:YES] : nil;
+        BOOL blank = !now || show_blank(now.bytes, now.length), quiet = !blank && [now isEqualToData:s.last], late = show_secs() >= s.over;
+        s.last = now;
+        if (!quiet && !late) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(STILL_LOOK * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ show_still_look(ticket); });
+            return;
+        }
+        if (blank) { show_still_end(-2); return; }
+        [s.view callAsyncJavaScript:@"const d = document.scrollingElement || document.documentElement; return d ? d.scrollHeight - innerHeight : 0" arguments:nil inFrame:nil inContentWorld:[WKContentWorld worldWithName:@"final-show"] completionHandler:^(id left, NSError *e) {
+            FinalShowStill *s = g_still;
+            if (!s || s.ticket != ticket) return;
+            BOOL more = [left isKindOfClass:NSNumber.class] && [left doubleValue] > 8;
+            WKSnapshotConfiguration *whole = [WKSnapshotConfiguration new];
+            whole.snapshotWidth = @(s.w / scale);
+            [s.view takeSnapshotWithConfiguration:whole completionHandler:^(NSImage *img, NSError *e) {
+                FinalShowStill *s = g_still;
+                if (!s || s.ticket != ticket) return;
+                CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+                if (!cg) { show_still_end(-2); return; }
+                show_still_draw(s, cg, more);
+                show_still_end(0);
+            }];
+        }];
+    }];
+}
+
+// Runs the page at file unseen to draw its still, w by h pixels of a view css_w by css_h points, as
+// final_show_web would run it (root, only, rules, csp) and with less: in the window, where WebKit draws,
+// but out of its bounds, and only while someone can see that window, which WebKit asks too. dark is the
+// theme it is told; any, themed and none are where the still is kept, for every theme or, when what the
+// page is served speaks of one, for this, and the mark of a page with none. One at a time: gives its
+// thumbnail ticket, 0 when it cannot run now.
+int64_t final_show_still_start(const uint8_t *file, uint64_t file_len, const uint8_t *root, uint64_t root_len, int32_t only, const uint8_t *rules, uint64_t rules_len, const uint8_t *csp, uint64_t csp_len, int32_t css_w, int32_t css_h, int32_t w, int32_t h, int32_t dark, const uint8_t *any, uint64_t any_len, const uint8_t *themed, uint64_t themed_len, const uint8_t *none, uint64_t none_len) {
+    @autoreleasepool {
+        NSWindow *win = show_window();
+        if (g_still || !win || final_show_cover(-1) == 1) return 0;
+        double t0 = show_secs();
+        show_watch(win);
+        FinalShowPage *p = show_page_make(show_string(file, file_len), show_string(root, root_len), only == 1, nil, show_string(rules, rules_len), show_string(csp, csp_len));
+        FinalShowStill *s = [FinalShowStill new];
+        s.file = show_string(file, file_len);
+        struct stat st;
+        if (!p || stat(s.file.fileSystemRepresentation, &st) != 0) return 0;
+        p.still = YES;
+        s.was = st;
+        s.page = p;
+        s.w = w;
+        s.h = h;
+        s.any = show_string(any, any_len);
+        s.themed = show_string(themed, themed_len);
+        s.none = show_string(none, none_len);
+        s.began = t0;
+        s.over = t0 + STILL_MOVING;
+        if (!g_thumbs_lock) { g_thumbs_lock = [NSLock new]; g_thumbs = [NSMutableDictionary dictionary]; g_thumb_plays = [NSMutableSet set]; }
+        [g_thumbs_lock lock];
+        int64_t ticket = s.ticket = ++g_thumb_ticket;
+        [g_thumbs_lock unlock];
+        s.view = (FinalShowUnseen *)show_web_make(p, FinalShowUnseen.class, NSMakeRect(-css_w - 4000, -css_h - 4000, css_w, css_h));
+        s.view.appearance = [NSAppearance appearanceNamed:dark == 1 ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        [win.contentView addSubview:s.view positioned:NSWindowBelow relativeTo:nil];
+        g_still_last = s.view;
+        g_still = s;
+        g_still_ran++;
+        g_still_peak = 0;
+        p.told = ^(BOOL loaded) {
+            FinalShowStill *s = g_still;
+            if (!s || s.ticket != ticket) return;
+            // Its delegate's own call ends before the view goes.
+            if (!loaded) { dispatch_async(dispatch_get_main_queue(), ^{ if (g_still.ticket == ticket) show_still_end(-2); }); return; }
+            NSString *js = @"await document.fonts.ready; await new Promise(function (r) { requestAnimationFrame(function () { requestAnimationFrame(r) }) })";
+            [s.view callAsyncJavaScript:js arguments:nil inFrame:nil inContentWorld:[WKContentWorld worldWithName:@"final-show"] completionHandler:^(id r, NSError *e) { show_still_look(ticket); }];
+        };
+        // Its time and its memory, looked at off the main thread.
+        __block NSDictionary *was = nil;
+        s.watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        dispatch_source_set_timer(s.watch, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(s.watch, ^{
+            @autoreleasepool {
+                NSDictionary<NSNumber *, NSNumber *> *now = show_web_memory();
+                if (!was) was = now;
+                uint64_t most = 0;
+                for (NSNumber *k in now) {
+                    uint64_t b = now[k].unsignedLongLongValue, a = [was[k] unsignedLongLongValue];
+                    if (b > a) most = MAX(most, b - a);
+                }
+                BOOL out = most > STILL_MEMORY || show_secs() - t0 > STILL_MOST;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!g_still || g_still.ticket != ticket) return;
+                    g_still_peak = MAX(g_still_peak, most / 1048576.0);
+                    if (out) show_still_end(-2);
+                });
+            }
+        });
+        dispatch_resume(s.watch);
+        __weak WKWebView *v = s.view;
+        [show_rule_store() compileContentRuleListForIdentifier:@"final-show-still" encodedContentRuleList:p.rules completionHandler:^(WKContentRuleList *list, NSError *e) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!g_still || g_still.ticket != ticket) return;
+                if (!list) { g_still.none = nil; show_still_end(-2); return; }
+                [v.configuration.userContentController addContentRuleList:list];
+                [v loadRequest:[NSURLRequest requestWithURL:p.start]];
+            });
+        }];
+        g_still_held = (show_secs() - t0) * 1000;
+        return ticket;
+    }
+}
+
+// A page's kept still, w by h pixels, into out as ui takes it; 1 when it was read.
+int32_t final_show_still_kept(const uint8_t *path, uint64_t len, int32_t w, int32_t h, uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        uint64_t bytes = (uint64_t)w * (uint64_t)h * 4;
+        CGImageSourceRef src = cap >= bytes ? CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:show_string(path, len)], NULL) : NULL;
+        CGImageRef cg = src ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
+        if (src) CFRelease(src);
+        uint8_t *px = cg ? show_rgba(cg, w, h) : NULL;
+        CGImageRelease(cg);
+        if (!px) return 0;
+        show_straight(px, bytes);
+        memcpy(out, px, bytes);
+        free(px);
+        return 1;
+    }
+}
+
+// What the last still did, as one line for a test: how many ran, whether one runs, the last's code, the
+// milliseconds it held the main thread as it began and took in all, and the megabytes it grew to.
+int64_t final_show_still_state(uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        return show_put([NSString stringWithFormat:@"ran\t%d\nnow\t%d\ncode\t%lld\nheld\t%.1f\ntook\t%.0f\npeak\t%.0f\n", g_still_ran, g_still ? 1 : 0, g_still_code, g_still_held, g_still_took, g_still_peak], out, cap);
     }
 }
