@@ -27,6 +27,9 @@ priv struct Proc {
     /// (`started`, after the agent's first line).
     resumed: bool = false,
     told: bool = false,
+    /// The MCP servers its runtime description names: those there were as it started. One added since
+    /// is told with the chat's next process, so a running one keeps its context and its cache.
+    mcp: Vec<str> = [],
 }
 
 /// How long a stopped turn may take to give its result before its Claude Code is killed.
@@ -39,7 +42,7 @@ priv const IDLE_WAIT: i64 = 600000000000
 /// only answers for its model list. Another agent than Claude Code first gets the files it reads.
 /// With a key kept for its CLI (`keyed`), Claude Code finds it in its environment for this one
 /// launch (`Secret.lend`, taken back as soon as it has started) and Codex signs in with it.
-priv fn spawn(chat: str, cwd: str, session: str, pick: str, bot: str = "", forks: str = "", keyed: bool = false, account: str = "") -> std.sys.PipeChild needs { std.sys.Process, std.sys.Env, std.sys.Fs, Secret } fails { std.sys.IoError } {
+priv fn spawn(chat: str, cwd: str, session: str, pick: str, bot: str = "", forks: str = "", keyed: bool = false, account: str = "", mcp: Vec<str> = []) -> std.sys.PipeChild needs { std.sys.Process, std.sys.Env, std.sys.Fs, Secret } fails { std.sys.IoError } {
     let cmd = std.sys.command("/usr/bin/env")
     let home = std.sys.Env.var("HOME") ?? ""
     let a = agent_of(pick)
@@ -49,9 +52,9 @@ priv fn spawn(chat: str, cwd: str, session: str, pick: str, bot: str = "", forks
     if a == Agent.Claude {
         let as_who = account_env(home, account)
         if !as_who.is_empty() { std.sys.arg(mut cmd, as_who) }
-        for x in claude_args(home, cwd, if session.is_empty() { forks } else { session }, pick, chat, bot, session.is_empty() && !forks.is_empty(), keyed) { std.sys.arg(mut cmd, x) }
+        for x in claude_args(home, cwd, if session.is_empty() { forks } else { session }, pick, chat, bot, session.is_empty() && !forks.is_empty(), keyed, mcp) { std.sys.arg(mut cmd, x) }
     } else {
-        for f in rpc_files(a, home, cwd, chat, bot) {
+        for f in rpc_files(a, home, cwd, chat, bot, mcp) {
             std.sys.Fs.make_dir_all(std.path.parent(f.path) ?? home)?
             std.sys.write_text(f.path, f.text)?
         }
@@ -152,10 +155,11 @@ priv fn step(mut procs: Vec<Proc>, mut s: Server) needs { std.sys.Process, std.s
             // A key is the CLI's own sign-in's: another account is started as itself.
             let account = if agent == Agent.Claude { s.chats[c].account.clone() } else { "" }
             let keyed = agent.keyable() && account.is_empty() && has_key(key_store(home), agent)
-            let peer = peer(home, s.chats[c].cwd, s.chats[c].id, s.chats[c].session, s.chats[c].pick, s.chats[c].bot, s.chats[c].forks, keyed)
+            let mcp = mcp_names(home)
+            let peer = peer(home, s.chats[c].cwd, s.chats[c].id, s.chats[c].session, s.chats[c].pick, s.chats[c].bot, s.chats[c].forks, keyed, mcp)
             // A session fork's first start carries its origin's context, as a resume does.
             let carried = !s.chats[c].session.is_empty() || !s.chats[c].forks.is_empty()
-            procs.push(Proc { chat: c, child: spawn(s.chats[c].id, s.chats[c].cwd, s.chats[c].session, s.chats[c].pick, s.chats[c].bot, s.chats[c].forks, keyed, account)?, account, pending: std.bytes.Bytes.new(), peer, bot: s.chats[c].bot.clone(), resumed: carried, key_gen: s.key_gen })
+            procs.push(Proc { chat: c, child: spawn(s.chats[c].id, s.chats[c].cwd, s.chats[c].session, s.chats[c].pick, s.chats[c].bot, s.chats[c].forks, keyed, account, mcp)?, account, mcp, pending: std.bytes.Bytes.new(), peer, bot: s.chats[c].bot.clone(), resumed: carried, key_gen: s.key_gen })
         } catch {
             std.sys.IoError { .. } => {
                 s.chats[c].outbox.clear()
@@ -214,7 +218,7 @@ priv fn step(mut procs: Vec<Proc>, mut s: Server) needs { std.sys.Process, std.s
                 procs[i].told = true
                 let home = std.sys.Env.var("HOME") ?? ""
                 let a = procs[i].peer.agent
-                s.record(c, started_record(a, line, prompt(s.chats[c].cwd, home, a.tool(), procs[i].bot, s.chats[c].id), procs[i].resumed))
+                s.record(c, started_record(a, line, prompt(s.chats[c].cwd, home, a.tool(), procs[i].bot, s.chats[c].id, procs[i].mcp), procs[i].resumed))
             }
         }
         if !exited {
