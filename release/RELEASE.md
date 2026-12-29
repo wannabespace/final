@@ -1,9 +1,8 @@
 # Releasing Final
 
-Final is built, signed and notarized on GitHub, started from [MarrowKit Cloud](https://cloud.marrowkit.com),
-which then gives it to people: a DMG and a zip of Final.app for Apple silicon, and the signed feed by which
-copies update themselves. `./marrow` ([MarrowKit](https://github.com/wannabespace/marrowkit)'s) makes the
-files from `ship.blood`, which says what the app is. 0.1.0 (build 264) went out this way.
+GitHub compiles Final, on this repository's own minutes, and [MarrowKit Cloud](https://cloud.marrowkit.com) signs it,
+has Apple notarize it and gives it to people: a DMG and a zip of Final.app for Apple silicon, and the signed feed by which
+copies update themselves. The certificate is in the cloud and nowhere here. `ship.blood` says what the app is.
 
 ## A release
 
@@ -11,8 +10,8 @@ files from `ship.blood`, which says what the app is. 0.1.0 (build 264) went out 
    number is the count of commits). Head its section in `CHANGELOG.md` with it and the day.
 2. The gate: `blood check && blood test && blood lint && blood build && sh kit.sh check && sh headless/build.sh`.
 3. Push `main`.
-4. On Final's page in the cloud: Build, with Sign and notarize on. It starts `.github/workflows/build.yml`,
-   whose last job gives the files back.
+4. Run `.github/workflows/marrowkit.yml` (Actions, marrowkit, Run workflow), which Final's page in the cloud links to. The
+   first run of a repository is asked about on that page: is it yours?
 5. On the build's page: Release, to everybody or to a few. Copies of Final find it within six hours, or at
    Check for Updates…. First downloads: `https://dl.marrowkit.com/d/wannabespace/final/latest/mac-arm64/dmg`.
    Taking a release back is on the same page; copies that have it keep it until a newer one.
@@ -22,16 +21,10 @@ files from `ship.blood`, which says what the app is. 0.1.0 (build 264) went out 
 
 ## The build
 
-`.github/workflows/build.yml` is `./marrow ci`'s, with its two scripts beside it (Blood's installer and the one that gives
-the files to the cloud); nothing in them is changed by hand. After MarrowKit moves, `./marrow launcher` and `./marrow ci`
-write them again. What is Final's own is in `ship.blood` (the icon as drawn by size, the Linux servers and the hook that
-builds them) and in two variables of the repository, neither needed: `MARROW_RUNNER`, a machine other than GitHub's
-`macos-26`, and `MARROW_UNSIGNED`, which releases a tag ad hoc.
-
-It runs without the cloud too: `gh workflow run build.yml`, with `-f sign=true`
-signed; its files are the run's artifact `mac-arm64`, its symbols `mac-arm64-symbols` (they symbolicate crash
-reports: keep them with the release). A signed run needs the five secrets its first lines name, in the environment
-`release`. A tag `v*` makes a signed draft release on GitHub, which updates nobody.
+`.github/workflows/marrowkit.yml` is the cloud's: Final's page there writes it (Set up, Add to GitHub), and nothing in it
+is changed by hand. It packs the app unsigned (`./marrow pack`) and sends it by GitHub's own word for the run, with no
+secret. What is Final's own is in `ship.blood`: the Linux servers and the hook that builds them. `.github/install-blood.sh`
+is the gate's.
 
 On a Mac, `./marrow release` makes the same in `dist/`, signed ad hoc for that Mac. It is signed with the hardened runtime and no entitlements. The
 Linux servers are built first when a source of theirs is newer (`headless/build.sh`, which fetches musl's and
@@ -59,11 +52,8 @@ With a fresh HOME so your own chats are not touched (`open -n -a Final.app --env
 
 A Final.app signed with Developer ID reads its feed at `https://dl.marrowkit.com/d/wannabespace/final/`
 (`base_url` in `ship.blood`) and takes what is newer there (AGENTS.md, Updates). `marrow release` makes the
-feed beside the files and signs it with the identity that signs the app: no other key, so the five secrets
-suffice. Whoever holds that certificate can sign an update; keep its `.p12` nowhere but the secret and a safe.
-The feed is signed for each share of a slow release too (`--rollout steps`), so the cloud changes the share
-with no key of ours. The job `give` runs only the cloud's own script (`.github/give-files.sh`), which signs in
-with the run's OpenID token and holds no secret.
+feed, and the cloud signs it with the identity that signs the app: no other key. Whoever holds that certificate can sign
+an update; keep its `.p12` nowhere but the cloud and a safe. The feed is signed for each share of a slow release too.
 
 An update changes places with the app only if both are the same maker's: a new certificate has to be the same
 team's (TJGVC434UQ). Two proofs, on this Mac and with nothing of yours (a scratch HOME, hidden windows, no usage
