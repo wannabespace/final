@@ -15,6 +15,11 @@ Finding what was said
 - `final recall`, which a model searches all chats with, shows the place in a long reply that says what was asked, not
   the reply's start.
 
+A project's own instructions
+
+- Every model is told where a project keeps its instructions for agents, `AGENTS.md` and `CLAUDE.md`. Nothing of them
+  is loaded for it: it reads them when it needs them.
+
 Anonymous usage
 
 - Final now tells us which features are used and how much each turn used: never what you write, a name, a path
