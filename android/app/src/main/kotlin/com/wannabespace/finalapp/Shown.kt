@@ -340,7 +340,7 @@ private fun TableCard(s: State.Rows, name: String, detail: String, tap: () -> Un
 @Composable
 private fun Cells(cells: List<String>, widths: List<Double>, right: List<Boolean>, head: Boolean = false, tap: ((Int) -> Unit)? = null) = Row {
     for (k in widths.indices) Text(
-        cells[k], Modifier.then(if (tap != null) Modifier.clickable { tap(k) } else Modifier).padding(horizontal = 10.dp, vertical = if (tap != null) 12.dp else 6.dp).width(widths[k].dp),
+        cells[k], Modifier.then(if (tap != null) Modifier.clickable { tap(k) } else Modifier).padding(horizontal = 10.dp, vertical = if (tap != null) 12.dp else 6.dp).width((widths[k] + 8).dp),
         if (head) Ink.muted else Ink.fg, textAlign = if (right[k]) TextAlign.End else TextAlign.Start, maxLines = 1, overflow = TextOverflow.Ellipsis, style = if (head) Face.lineStrong else Face.line,
     )
 }
@@ -413,7 +413,7 @@ private fun TablePage(t: Table) {
         stickyHeader { Box(Modifier.background(Ink.body)) { Cells(head, widths, right, head = true) { k -> sort = sort.let { if (it?.first != k) k to false else if (!it.second) k to true else null } } } }
         items(order) { i ->
             Cells(t.rows[i], widths, right)
-            HorizontalDivider(Modifier.width(widths.sumOf { it + 20 }.dp), color = Ink.hairline)
+            HorizontalDivider(Modifier.width(widths.sumOf { it + 28 }.dp), color = Ink.hairline)
         }
     }
 }
