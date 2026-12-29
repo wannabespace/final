@@ -207,6 +207,9 @@ public final class Project: Identifiable {
     /// (`found`): the chats' ids.
     public var hitsFor = ""
     public var hits: [String] = []
+    /// The line each was found in, for the search `linesFor` (`lines`); an older server sends none.
+    public var linesFor = ""
+    public var hitLines: [String: String] = [:]
     /// The chat whose log was asked for (`open`), those whose log is coming in, the chat whose
     /// earlier turns were asked for (`page`) and them as they come, and the search last asked.
     @ObservationIgnored var askedOpen = ""
@@ -545,7 +548,15 @@ public final class Project: Identifiable {
     public func matches(_ c: Chat, _ find: String) -> Bool {
         let f = find.trimmingCharacters(in: .whitespaces)
         if f.isEmpty || containsFolded(c.title, f) { return true }
-        return c.whole && c.earlier == 0 ? c.says(f) : hitsFor == f && hits.contains(c.id)
+        return c.whole && c.earlier == 0 ? c.says(Wanted(f)) : hitsFor == f && hits.contains(c.id)
+    }
+
+    /// The line chat `c` was found in, for its row to show in place of its second line, when `find`
+    /// finds it by what was said in it and not by its title (`App.found_in`); "" otherwise.
+    public func foundIn(_ c: Chat, _ find: String) -> String {
+        let f = find.trimmingCharacters(in: .whitespaces)
+        if f.isEmpty || containsFolded(c.title, f) { return "" }
+        return c.whole && c.earlier == 0 ? c.said(Wanted(f)) : linesFor == f ? hitLines[c.id] ?? "" : ""
     }
 
     /// The search typed: the server is asked what its transcripts hold (`find`) when some chat
@@ -555,6 +566,8 @@ public final class Project: Identifiable {
         guard f != askedFind else { return }
         askedFind = f
         if !f.isEmpty && chats.contains(where: { !$0.whole || $0.earlier > 0 }) {
+            // A line of its own, which an older server passes over.
+            say("lines")
             say(record("find", f))
         }
     }
@@ -594,6 +607,14 @@ public final class Project: Identifiable {
         if f[1] == "scheduled" { refused[f[0]] = nil; return }
         if f[1].hasPrefix("refused\t") {
             refused[f[0]] = decodeAll(String(f[1].dropFirst(8))).first ?? ""
+            return
+        }
+        if f[0] == "lines" {
+            let parts = decodeAll(f[1])
+            guard let first = parts.first else { return }
+            linesFor = first
+            hitLines = [:]
+            for k in stride(from: 1, to: parts.count - 1, by: 2) { hitLines[parts[k]] = parts[k + 1] }
             return
         }
         if f[0] == "found" {

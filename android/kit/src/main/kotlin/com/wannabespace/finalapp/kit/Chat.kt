@@ -309,7 +309,11 @@ data class Chat(
         }
 
     /** Whether its user or assistant text holds [part], ASCII case folded (Chat.says). */
-    fun says(part: String): Boolean = items.any { (it.kind == Kind.User || it.kind == Kind.Assistant) && containsFolded(it.text, part) }
+    fun says(q: Wanted): Boolean = items.any { (it.kind == Kind.User || it.kind == Kind.Assistant) && q.within(it.text) != null }
+
+    /** The line of its newest message or reply that says [q] (Chat.said), "" when none does. */
+    fun said(q: Wanted): String =
+        items.lastOrNull { (it.kind == Kind.User || it.kind == Kind.Assistant) && q.within(it.text) != null }?.let { foundLine(it.text, q) } ?: ""
 
     /** Takes a "list" record's parts (Chat.take_list): the chat as its row shows it, its transcript
      *  not here. */

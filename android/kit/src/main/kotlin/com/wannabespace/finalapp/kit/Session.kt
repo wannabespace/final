@@ -239,6 +239,10 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     private var hitsFor = ""
     private var hits: List<String> by watched<List<String>>(emptyList())
 
+    /** The line each was found in, for the search [linesFor] ("lines"); an older server sends none. */
+    private var linesFor = ""
+    private var hitLines: Map<String, String> by watched<Map<String, String>>(emptyMap())
+
     /** What a new bot's person wrote for its notes, until its first message makes it. */
     var botNotes: Map<String, String> by watched<Map<String, String>>(emptyMap())
 
@@ -600,7 +604,15 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     fun matches(c: Chat, find: String): Boolean {
         val f = find.trim()
         if (f.isEmpty() || containsFolded(c.title, f)) return true
-        return if (c.whole && c.earlier == 0) c.says(f) else hitsFor == f && c.id in hits
+        return if (c.whole && c.earlier == 0) c.says(Wanted(f)) else hitsFor == f && c.id in hits
+    }
+
+    /** The line chat [c] was found in, for its row to show in place of its second line, when [find] finds
+     *  it by what was said in it and not by its title (App.found_in); "" otherwise. */
+    fun foundIn(c: Chat, find: String): String {
+        val f = find.trim()
+        if (f.isEmpty() || containsFolded(c.title, f)) return ""
+        return if (c.whole && c.earlier == 0) c.said(Wanted(f)) else if (linesFor == f) hitLines[c.id] ?: "" else ""
     }
 
     /** The search typed: the server is asked what its transcripts hold ("find") when some chat here is
@@ -609,7 +621,11 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         val f = find.trim()
         if (f == askedFind) return
         askedFind = f
-        if (f.isNotEmpty() && chats.any { !it.whole || it.earlier > 0 }) say(record("find", f))
+        if (f.isNotEmpty() && chats.any { !it.whole || it.earlier > 0 }) {
+            // A line of its own, which an older server passes over.
+            say("lines")
+            say(record("find", f))
+        }
     }
 
     /** The store's note was read: no window shows it again ("store\tseen"). */
@@ -632,6 +648,12 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
             // The server's answer to an edit: "<id>\tscheduled", or "<id>\trefused\t<why>".
             rec == "scheduled" -> refused = refused - id
             rec.startsWith("refused\t") -> refused = refused + (id to (decodeAll(rec.drop(8)).firstOrNull() ?: ""))
+            id == "lines" -> decodeAll(rec).let {
+                if (it.isNotEmpty()) {
+                    linesFor = it[0]
+                    hitLines = it.drop(1).chunked(2).filter { p -> p.size == 2 }.associate { p -> p[0] to p[1] }
+                }
+            }
             id == "found" -> decodeAll(rec).let {
                 if (it.isNotEmpty()) {
                     hitsFor = it[0]

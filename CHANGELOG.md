@@ -1,39 +1,46 @@
 # Changelog
 
-## 0.1.4 (2026-12-28)
+## 0.1.4 (2026-12-29)
 
-- A message sent while an agent works goes in between two of its steps, with every agent: Codex, Antigravity
-  and Grok no longer keep it until the turn ends.
-- Every waiting message has Interrupt, which stops the running step and has that message read now, while the
-  others wait on in their order; it was the first alone, and all went at once.
-- Edit and Remove work on a waiting message while the agent works too, until the agent was given it. The
-  terminal has them as /now, /edit and /remove, and the phones have all three beside each message.
-- A message is sent once, whenever Final or an agent stops: one an agent was given and never said it read
-  says "Maybe not read" and waits for you to send it or remove it.
-- `final` alone in a shell no longer opens a window: it prints its help. Open the app from the Dock, or a
-  folder with `final <folder>`. On Linux the terminal client is `final tui`.
-- The command's help is made anew: one screen of commands in groups, and each command's own page with
-  `final <command> --help` or `final help <command>`. A wrong command or option says one line, with the
-  nearest name.
-- A machine that is stopped fades its own chats and nothing else: this Mac's stay there and live, the
-  list never waits for it, and New Chat goes to a machine that can be reached.
-- The folder under the message box always names the folder and its machine. How the machine is stands in
-  the card over it, and a connection of a second shows nothing.
-- The CLIs panel updates Antigravity and Grok as it does the others and says when a newer one is out.
-- A machine that sleeps has Start in the CLIs panel, which starts it and then asks what it has. A
-  provider's raw answer is never shown.
-- A connected machine's page says which CLIs are missing or signed out there, with Install and Sign In, and
-  which of this Mac's Claude accounts are not on it. When none is ready, a new chat there and the sidebar's
-  foot say so too, once.
-- Install shows the maker's own line, runs it on that machine once you say so, and reads the version again. It
-  works for Claude Code, Codex and Antigravity; for Grok it opens xAI's page.
-- An agent's model just changes: pick any, of any CLI, at any time, with no question, and its next message
-  runs on it. What has to move moves by itself then.
+Talking to an agent
+
+- A message sent while an agent works goes in between two of its steps, with every CLI. Codex, Antigravity
+  and Grok used to keep it until the turn ended.
+- Each waiting message has Interrupt, Edit and Remove. Interrupt stops the running step and has that message
+  read now; the others keep their order. The terminal has /now, /edit and /remove, and the phones have all
+  three.
+- A message is sent once, even if Final or a CLI stops. One that may not have been read says "Maybe not read"
+  and waits for you.
+- An agent's model just changes, to any model of any CLI, with no question. Its next turn runs on it.
+- A click on a file attached to a message opens it. Only its x, or Backspace, takes it out.
+
+Chats and groups
+
+- A chat's title is inside its card, and every chat on screen has its row lit in the sidebar.
+- A chat dragged to the outer quarter of a group splits it on that side; in the middle it takes its place.
+- Search marks what it found, in the sidebar and in every list, and shows the line of a chat that says it.
+  It ignores case and accents in every script.
+- A selection goes on from one message or reply into the next, and Copy and Quote take all of it.
+
+Machines and CLIs
+
+- A stopped machine fades its own chats and nothing else, and New Chat goes to one that can be reached.
+- A machine's page says which CLIs are missing or signed out there, with Install and Sign In.
+- The CLIs panel updates Antigravity and Grok too, says when a newer one is out, starts a machine that
+  sleeps, and installs Claude Code, Codex and Antigravity once you say so.
+
+Lists and dialogs
+
+- A list stands right on the button that opened it, whatever card is over the message box.
 - An API key and a sign-in code are asked for in Final's own dialog.
-- A list opened from the message box stands right on its button, whatever card is over the box.
-- A click on a file attached to a message opens it; only its x, or Backspace, takes it out.
-- The limits' panel shows every account from the start, says which are still being read, and no longer
-  offers a model.
+- The limits' panel shows every account from the start and says which are still being read.
+
+The command
+
+- `final` alone prints its help and opens no window: use the Dock, or `final <folder>`. On Linux the terminal
+  client is `final tui`.
+- The help is one screen of commands in groups, each with its own page (`final help <command>`), and a wrong
+  word is answered with the nearest right one.
 
 ## 0.1.3 (2026-12-28)
 

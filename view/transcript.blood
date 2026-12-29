@@ -61,6 +61,20 @@ priv fn final_reply(s: Chat, i: u64) -> bool {
     true
 }
 
+/// What reply `i` shows: its blocks, the question it ends on with answers to pick from as one card
+/// (`App.asking`), whether every block has come, and the first block still coming in
+/// (`App.revealed`), each fading in; the card and the footer under them come once all have.
+pub fn App.reply_parts(a: App, s: Chat, i: u64) -> (Vec<Part>, Option<Ask<Msg>>, bool, u64) {
+    let all = a.link_parts(s.cwd, parse_markdown(reply_text(s, i)))
+    let (shown, fresh) = a.revealed(s, i, all.len())
+    let whole = shown >= all.len()
+    // One coming in is past every block once they all rest.
+    let from = if fresh >= all.len() { NO_FRESH } else { fresh }
+    // Its card is live while the chat waits on it, its record once the chat went on.
+    if whole && final_reply(s, i) && !(s.busy && i + 1 == s.items.len()) && a.asking(s, i, all) is .Some((prose, ask)) { return (prose, .Some(ask), true, from) }
+    (all.slice(0, shown), .None, whole, from)
+}
+
 /// Whether item `i` takes part in a run of tool calls: a tool, a reasoning block, or an empty
 /// reply between two.
 priv fn in_run(s: Chat, i: u64) -> bool {
@@ -84,9 +98,14 @@ priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
         for p in a.picks { h = h.u64(p.len()) }
         if a.beat("steps") is .Some((st, way)) { h = h.u64(st + 1).str(way) }
     }
-    if !a.root.sel.group.is_none() && a.root.sel.tag >= from && a.root.sel.tag < to {
-        // Behind another app it greys (`App.active`, the theme's `selected`).
-        h = h.u64(a.root.sel.group.bits).u64(a.root.sel.stamp()).bool(a.root.sel.dragging).bool(a.root.sel.focused).bool(a.active)
+    if !a.root.sel.group.is_none() {
+        // What the selection holds of each of its texts, wherever it began; behind another app it
+        // greys (`App.active`, the theme's `selected`).
+        for k in from..to {
+            let p = a.root.sel.span(text_group(s.id, k))
+            if p.on { h = h.u64(p.stamp).bool(a.active) }
+        }
+        if a.grips(s, from, to) { h = h.bool(a.root.sel.dragging).bool(a.root.sel.empty()).u64(a.root.sel.grip.bits) }
     }
     // A fork's first line, and whether its origin is here to open.
     if from == 0 { h = h.str(s.origin_title).str(s.origin_kind).bool(a.origin_of(s) is .Some(_)) }
@@ -163,7 +182,7 @@ priv fn transcript(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
     let gap: f32 = -1.0
     for k in 0..ts.len() {
         let (i, j) = ts[k]
-        let held = !a.root.sel.group.is_none() && a.root.sel.tag >= i && a.root.sel.tag < j
+        let held = a.grips(s, i, j)
         let how = if held || k >= full_from { prim.Shown.Full } else { prim.shown(top, hs[k], known[k], y, view, view) }
         if how == prim.Shown.Gap {
             if gap < 0.0 {
@@ -334,10 +353,8 @@ priv fn one_item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Th
             // A message from the chat's agent (`final send`) reads under its name, without the head
             // its text carries for the model and older windows (`said_from`).
             let from = said_from(it.text)
-            // A file carried to another machine reads as its own name (`as_read`).
-            let words = if from is .Some((_, rest)) { as_read(rest) } else { as_read(it.text) }
-            let lines = words.lines()
-            let long = lines.len() > LONG_MESSAGE
+            let (shown, folds) = message_text(it)
+            let long = folds > 0
             let fold = if long { ButtonSize.Sm.metrics().pad } else { 0.0 }
             let bubble = v.style(ui.Style {
                 bg: .Some(t.bubble),
@@ -414,69 +431,57 @@ priv fn one_item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Th
                             }
                         }
                         if !it.text.is_empty() {
-                            let shown = if long && !it.open { std.text.join(lines.slice(0, LONG_MESSAGE - 2), "\n") } else { words.clone() }
-                            let picked = flow(mut v, "text", [Span { text: shown }], Inks.plain_as(text, TEXT_BODY, SANS), widest - BUBBLE_PAD_X * 2.0, a.root.sel.cut(g, 0), t.selection, url_msg)
-                            if a.root.sel.focused && a.root.sel.group == g && !picked.is_empty() {
-                                prim.copy_key(mut v, Msg.Copy { key: "", text: picked.clone() })
-                                prim.quote_key(mut v, Msg.Quote { text: picked })
-                            }
+                            let _ = flow(mut v, "text", [Span { text: shown }], Inks.plain_as(text, TEXT_BODY, SANS), widest - BUBBLE_PAD_X * 2.0, a.root.sel.cut(text_group(s.id, i), 0), t.selection, url_msg)
                         }
                     }
                     // Its mark lines up with the message's words: the bubble gives the button's
                     // padding to the words beside it.
-                    if long { fold_button(mut v, "more", lines.len(), it.open, Msg.Toggle { ix: i }, t) }
+                    if long { fold_button(mut v, "more", folds, it.open, Msg.Toggle { ix: i }, t) }
                 }
-                prim.select_input(mut v, a.root.sel, g, g, i, [g.child("words").child("text")], press)
+                prim.select_input(mut v, a.root.sel, text_group(s.id, i), g, i, press)
                 whole_keys(mut v, a, g, Msg.Copy { key: "u$i", text: it.text.clone() })
                 if editable { fork_key(mut v, a, g, Msg.EditFork { at: i }) }
-                all_keys(mut v, a, g, g, i, [g.child("words").child("text")])
+                all_keys(mut v, a, text_group(s.id, i), g, i)
             }
         }
         Kind.Assistant => {
             if it.text.trim().is_empty() || s.in_carry(i) { return }
             let streaming = s.busy && i == s.items.len() - 1
             let g = v.scope_id().index(i)
-            let all = a.link_parts(s.cwd, parse_markdown(reply_text(s, i)))
-            // Its blocks show as each is whole, those coming in fading in (`App.revealed`); the card
-            // and the footer under them come once all have.
-            let (shown, fresh) = a.revealed(s, i, all.len())
-            let whole = shown >= all.len()
-            // A question it ends on with answers to pick from is one card (`App.asking`), after the
-            // reply's prose: live while the chat waits on it, its record once the chat went on.
-            let asked: Option<(Vec<Part>, Ask<Msg>)> = if streaming || !final_reply(s, i) || !whole { .None } else { a.asking(s, i, all) }
-            let parts = if asked is .Some((prose, _)) { prose.clone() } else { all.slice(0, shown) }
+            let (parts, asked, whole, fresh) = a.reply_parts(s, i)
+            let settled = fresh == NO_FRESH
             // Nothing whole yet: the working line under it says it is being written.
             if parts.is_empty() && asked is .None { return }
             // A reply that comes in whole fades in as one box: `ui` fades nothing under a new box.
             v.col_ix(i, ui.Box { style: if fresh == 0 { appear(mut v) } else { ui.StyleId.none() }, w: .Fill, gap: 6.0 }) { mut v =>
                 let w = text_width(pane)
-                markdown(mut v, parts, t, w, a.root.sel, i, press, { j, text => copy_msg("c$i-$j", j, text) }, { j => just_copied(a, "c$i-$j") }, url_msg, a.pans, pan_msg, keyed_id(a), { mut v, j, room => if is_math(parts[j]) { math_block(mut v, a, parts[j], "x$i-$j", room, copy_msg("c$i-$j", j, parts[j].text), just_copied(a, "c$i-$j"), t) } else { pictures(mut v, a, s, i, parts[j].pics, room, t) } }, fresh)
+                markdown(mut v, parts, t, w, a.root.sel, text_group(s.id, i), i, press, { j, text => Msg.Copy { key: "c$i-$j", text: text.clone() } }, { j => just_copied(a, "c$i-$j") }, url_msg, a.pans, pan_msg, keyed_id(a), { mut v, j, room => if is_math(parts[j]) { math_block(mut v, a, parts[j], "x$i-$j", room, Msg.Copy { key: "c$i-$j", text: parts[j].text.clone() }, just_copied(a, "c$i-$j"), t) } else { pictures(mut v, a, s, i, parts[j].pics, room, t) } }, fresh)
                 // A local address its prose names: a chip each at its end, which loads it on a press.
                 if whole { local_chips(mut v, a, s, i, w, t) }
-                if move asked is .Some((_, ask)) {
+                if move asked is .Some(ask) {
                     if !parts.is_empty() { v.row("ask-gap", ui.Box { w: .Fill, h: .Fixed { pt: SPACE_3 } }) { mut _v => } }
                     let answers = a.answers_at(s, i)
                     let cw = ask_width(mut v, ask.pages, w)
                     // Its choices are one Tab stop; Up and Down go from one to the next.
                     v.col("asked", ui.Box { w: .Hug }) { mut v =>
                         prim.group(mut v, .Some(.Down))
-                        ask_card(mut v, "ask", move ask, cw, t, { _k, n => Msg.Answer { text: answers[n].clone() } }, fresh < all.len())
+                        ask_card(mut v, "ask", move ask, cw, t, { _k, n => Msg.Answer { text: answers[n].clone() } }, !settled)
                     }
                 }
                 // The turn's footer sits under its answer only: the replies on the way keep no room for it,
                 // but while the turn runs its newest whole one has its Copy.
-                if !streaming && whole && final_reply(s, i) { footer(mut v, a, s, i, "a$i", it.text, turn_note(s, i), fresh < all.len(), t) }
-                else if whole && newest_whole(s) == .Some(i) { footer(mut v, a, s, i, "a$i", it.text, "", fresh < all.len(), t) }
+                if !streaming && whole && final_reply(s, i) { footer(mut v, a, s, i, "a$i", it.text, turn_note(s, i), !settled, t) }
+                else if whole && newest_whole(s) == .Some(i) { footer(mut v, a, s, i, "a$i", it.text, "", !settled, t) }
             }
             // Takes presses over the reply to select its text, and tracks the pointer over it, so
             // its actions show.
-            prim.select_input(mut v, a.root.sel, g, g, i, leaf_ids(g, parts), press)
+            prim.select_input(mut v, a.root.sel, text_group(s.id, i), g, i, press)
             whole_keys(mut v, a, g, Msg.Copy { key: "a$i", text: it.text.clone() })
             if s.forks_at(i) && a.can_fork(s) { fork_key(mut v, a, g, Msg.Fork { at: i }) }
-            all_keys(mut v, a, g, g, i, leaf_ids(g, parts))
+            all_keys(mut v, a, text_group(s.id, i), g, i)
         }
-        Kind.Tool => tool(mut v, a, s.cwd, it, i, s.busy && i == s.items.len() - 1, text_width(pane), t),
-        Kind.Thinking => thinking(mut v, it, i, s.busy && !it.done, a.streamed_at(s, i), text_width(pane), a.root.sel, t),
+        Kind.Tool => tool(mut v, a, s.cwd, it, i, text_group(s.id, i), s.busy && i == s.items.len() - 1, text_width(pane), t),
+        Kind.Thinking => thinking(mut v, it, i, s.busy && !it.done, a.streamed_at(s, i), text_width(pane), a.root.sel, text_group(s.id, i), t),
         Kind.Notice => {
             if noted(it) { return noted_row(mut v, a, it, i, text_width(pane), t) }
             // How the turn ended ("Worked for 2m 14s"): its final reply's footer says it, else a
@@ -506,19 +511,14 @@ priv fn one_item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Th
             // An inline alert: the plain cause, the raw text in muted mono (folded when long), and
             // Retry when it ends the chat. Its cause and raw text select as a reply does.
             let box = v.scope_id().index(i).child("alert")
-            let g = box.child("body")
+            let g = text_group(s.id, i)
             let room = alert_room(text_width(pane))
-            let picked = ""
             v.col_ix(i, ui.Box { w: .Fill }) { mut v =>
                 alert(mut v, "alert", .Destructive, t) { mut v =>
                     let last4 = a.keyed_last4(s)
-                    picked = alert_title(mut v, "title", failure_title(s, it, last4), room, a.root.sel.cut(g, 0), t, url_msg)
+                    let _ = alert_title(mut v, "title", failure_title(s, it, last4), room, a.root.sel.cut(g, 0), t, url_msg)
                     if !it.detail.trim().is_empty() {
-                        let got = alert_detail(mut v, "detail", it.detail, room, a.root.sel.cut(g, 1), it.open, t, url_msg)
-                        if !got.is_empty() {
-                            if !picked.is_empty() { picked.push("\n") }
-                            picked.push(got)
-                        }
+                        let _ = alert_detail(mut v, "detail", it.detail, room, a.root.sel.cut(g, 1), it.open, t, url_msg)
                     }
                     let ends = i == s.items.len() - 1 && !s.busy
                     if ends || alert_folds(it.detail) {
@@ -538,17 +538,11 @@ priv fn one_item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Th
                         }
                     }
                 }
-                prim.select_input(mut v, a.root.sel, g, box, i, [g.child("title"), g.child("detail")], press)
-                all_keys(mut v, a, g, box, i, [g.child("title"), g.child("detail")])
+                prim.select_input(mut v, a.root.sel, g, box, i, press)
+                all_keys(mut v, a, g, box, i)
             }
-            selection_keys(mut v, a.root.sel, g, picked)
         }
     }
-}
-
-/// What `markdown` asks for its block `j`: a copy, or the selection's quote.
-priv fn copy_msg(key: str, j: u64, text: str) -> Msg {
-    if j == QUOTE_SELECTION { Msg.Quote { text: text.clone() } } else { Msg.Copy { key: key.clone(), text: text.clone() } }
 }
 
 /// Reply `i`'s image block (its `pics`) in chat `s`, `w` wide: each picture of it the window holds, in rows
@@ -669,7 +663,7 @@ priv fn reply_files(a: App, chat: str, item: u64) -> Vec<str> {
 priv fn pic_msg(act: PictureAct, pic: Picture) -> Msg { Msg.Picture { act, chat: pic.chat.clone(), item: pic.item, dest: pic.dest.clone() } }
 
 /// The message for a press over the transcript's text.
-priv fn press(p: prim.Press) -> Msg { Msg.Press { p: p.clone() } }
+priv fn press(p: prim.Press) -> Msg { Msg.Press { p } }
 
 priv fn url_msg(href: str) -> Msg { Msg.Url { href: href.clone() } }
 
@@ -799,7 +793,7 @@ priv fn text_width(p: Pane) -> f32 {
 /// closed it is one quiet line ("Thought" and its first line) that a click opens. A block with
 /// no text shows nothing. One being written shows to `cut`, a sentence at a time, the newest
 /// (from `fresh`) fading in (`App.streamed_at`).
-priv fn thinking(mut v: ui.View<Msg>, it: Item, i: u64, live: bool, stream: (u64, u64), width: f32, sel: prim.Selection, t: Theme) {
+priv fn thinking(mut v: ui.View<Msg>, it: Item, i: u64, live: bool, stream: (u64, u64), width: f32, sel: prim.Selection, group: ui.Id, t: Theme) {
     let (cut, fresh) = stream
     let raw = if cut < it.text.len() { it.text[0..it.text.floor_char_boundary(cut)].clone() } else { it.text.clone() }
     let text = plain(raw).trim()
@@ -824,14 +818,12 @@ priv fn thinking(mut v: ui.View<Msg>, it: Item, i: u64, live: bool, stream: (u64
             let shown = if live { last_paragraph(text) } else { text }
             // Selectable as a reply is: the row takes the presses over it.
             let g = v.scope_id().child("text")
-            let picked = ""
             v.row("text", ui.Box { style: if live { ui.StyleId.none() } else { appear(mut v) }, w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
                 v.rect("rail", ui.Box { style: rail, w: .Fixed { pt: 1.0 }, h: .Fill })
                 let from = if live { fresh_in(raw, shown, fresh) } else { NO_FRESH }
-                picked = flow_fading(mut v, "body", [Span { text: shown }], Inks.plain_as(body, TEXT_MD, SANS), width - 17.0, sel.cut(g, 0), t.selection, url_msg, from)
+                let _ = flow_fading(mut v, "body", [Span { text: shown }], Inks.plain_as(body, TEXT_MD, SANS), width - 17.0, sel.cut(group, 0), t.selection, url_msg, from)
             }
-            prim.select_input(mut v, sel, g, g, i, [g.child("body")], press)
-            selection_keys(mut v, sel, g, picked)
+            prim.select_input(mut v, sel, group, g, i, press)
         }
     }
 }
@@ -845,10 +837,10 @@ priv fn whole_keys(mut v: ui.View<Msg>, a: App, owner: ui.Id, move msg: Msg) {
     if a.pressed_bits != owner.bits { prim.copy_key(mut v, move msg) }
 }
 
-/// ⌘A on a block the keyboard is on (`owner`): selects all of its text, `group`'s `leaves`.
-priv fn all_keys(mut v: ui.View<Msg>, a: App, group: ui.Id, owner: ui.Id, tag: u64, leaves: Vec<ui.Id>) {
+/// ⌘A on a block the keyboard is on (`owner`): selects all of its text, `group`'s.
+priv fn all_keys(mut v: ui.View<Msg>, a: App, group: ui.Id, owner: ui.Id, tag: u64) {
     if a.focus_bits != owner.bits { return }
-    prim.all_key(mut v, Msg.Press { p: prim.Press { push: prim.Push.All, x: 0.0, y: 0.0, group, owner, tag, leaves: leaves.clone() } })
+    prim.all_key(mut v, Msg.Press { p: prim.Press { push: prim.Push.All, x: 0.0, y: 0.0, group, owner, tag } })
 }
 
 /// The control the keyboard is on as a code block's C and ⌘C read it: none for a block a press
@@ -920,13 +912,6 @@ priv fn edit_width(mut v: ui.View<Msg>) -> f32 { std.f32.ceil(button_width(mut v
 /// The room Copy takes in an action row: its button with the wider of its words.
 priv fn copy_width(mut v: ui.View<Msg>) -> f32 { std.f32.ceil(button_width(mut v, "doc.on.doc", "Copied", .Sm)) }
 
-/// ⌘C and ⇧⌘C for what is selected in `group`, while it holds the keyboard.
-priv fn selection_keys(mut v: ui.View<Msg>, sel: prim.Selection, group: ui.Id, picked: str) {
-    if !sel.focused || sel.group != group || picked.is_empty() { return }
-    prim.copy_key(mut v, Msg.Copy { key: "", text: picked.clone() })
-    prim.quote_key(mut v, Msg.Quote { text: picked.clone() })
-}
-
 /// A summary's text without Markdown's bold marks.
 pub fn plain(text: str) -> str { text.replace("**", "") }
 
@@ -955,7 +940,7 @@ pub fn tool_note(it: Item, now: i64) -> str {
 /// A tool call is one quiet line ("Ran …"); a click opens the command and its output below it,
 /// selectable, the output with a copy button. While the model writes the command, it streams
 /// into the card; while it runs, the line counts its time.
-priv fn tool(mut v: ui.View<Msg>, a: App, cwd: str, it: Item, i: u64, fresh: bool, width: f32, t: Theme) {
+priv fn tool(mut v: ui.View<Msg>, a: App, cwd: str, it: Item, i: u64, g: ui.Id, fresh: bool, width: f32, t: Theme) {
     let now = a.now
     let line = v.style(ui.Style {})
     let verb = ink(mut v, TEXT_MD, SANS, if it.failed { t.destructive } else { t.muted })
@@ -965,7 +950,7 @@ priv fn tool(mut v: ui.View<Msg>, a: App, cwd: str, it: Item, i: u64, fresh: boo
     let faint = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
     let writing = it.detail.is_empty()
     // A call being written shows its command a whole line at a time and its words once whole.
-    let command = if writing { whole_lines(partial_field(it.input, "command"), field_closed(it.input, "command")) } else { it.detail.clone() }
+    let command = call_command(it)
     let about = if !it.text.trim().is_empty() { it.text.trim() } else if writing && field_closed(it.input, "description") { partial_field(it.input, "description").trim() } else { "" }
     // The model's words for the call in the sans face; without them the command itself, in mono.
     let said = !about.is_empty()
@@ -997,30 +982,22 @@ priv fn tool(mut v: ui.View<Msg>, a: App, cwd: str, it: Item, i: u64, fresh: boo
             if !note.is_empty() { v.text("count", note, faint) }
         }
         if shown_card {
-            let shown = if lines.is_empty() { "" } else {
-                let from = if !it.open && lines.len() > OUTPUT_TAIL { lines.len() - OUTPUT_TAIL } else { 0 }
-                if from > 0 { std.text.join(lines.slice(from, lines.len()), "\n") } else { output.trim() }
-            }
+            let shown = call_output(it)
             // The command and its output select as a reply does; a very long output stays one
             // plain block, for laying out every word of it each frame would cost too much.
-            let g = v.scope_id().child("card")
+            let owner = v.scope_id().child("card")
             let room = width - 24.0 - HAIRLINE * 2.0
-            let picked = ""
             // Opened by a click it fades in, dropping from its line; streamed in, it does not.
             v.stack("card", ui.Box { style: if it.open { appear(mut v) } else { ui.StyleId.none() }, w: .Fill }) { mut v =>
                 v.col("body", ui.Box { style: card, w: .Fill, gap: 8.0 }) { mut v =>
-                    picked = flow(mut v, "command", [Span { text: "$ ${if it.open { command.clone() } else { command_preview(command) }}" }], Inks.plain_as(code, TEXT_SM, MONO), room, a.root.sel.cut(g, 0), t.selection, url_msg)
+                    let _ = flow(mut v, "command", [Span { text: call_line(it, command) }], Inks.plain_as(code, TEXT_SM, MONO), room, a.root.sel.cut(g, 0), t.selection, url_msg)
                     if shown.len() > FLOW_MAX { v.text_box("output", shown, .Fill, .Hug, out) }
                     else if !shown.is_empty() {
                         // The paths in it that exist are links, in the output's face.
                         // In the colours the command wrote it in, from where `shown` starts in it.
                         let lead = output.len() - output.trim_start().len()
                         let (runs, tints) = term_runs(mut v, shown, lead + output.trim().len() - shown.len(), it.tints, t.muted, t)
-                        let got = flow_tinted(mut v, "output", link_paths(runs, { p => a.path_link(cwd, p) }), linked_inks(mut v, out, TEXT_SM, MONO, t), tints, room, a.root.sel.cut(g, 1), t.selection, url_msg)
-                        if !got.is_empty() {
-                            if !picked.is_empty() { picked.push("\n") }
-                            picked.push(got)
-                        }
+                        let _ = flow_tinted(mut v, "output", link_paths(runs, { p => a.path_link(cwd, p) }), linked_inks(mut v, out, TEXT_SM, MONO, t), tints, room, a.root.sel.cut(g, 1), t.selection, url_msg)
                     }
                 }
                 if it.open && it.done && !lines.is_empty() {
@@ -1032,10 +1009,9 @@ priv fn tool(mut v: ui.View<Msg>, a: App, cwd: str, it: Item, i: u64, fresh: boo
                 }
             }
             // Takes presses over the card, which also tracks the pointer, so its copy button shows.
-            prim.select_input(mut v, a.root.sel, g, g, i, [g.child("body").child("command"), g.child("body").child("output")], press)
-            selection_keys(mut v, a.root.sel, g, picked)
-            whole_keys(mut v, a, g, Msg.Copy { key: "o$i", text: it.output.trim() })
-            all_keys(mut v, a, g, g, i, [g.child("body").child("command"), g.child("body").child("output")])
+            prim.select_input(mut v, a.root.sel, g, owner, i, press)
+            whole_keys(mut v, a, owner, Msg.Copy { key: "o$i", text: it.output.trim() })
+            all_keys(mut v, a, g, owner, i)
         }
     }
 }
@@ -1116,23 +1092,18 @@ pub const OUTPUT_TAIL: u64 = 6
 /// Stop waiting while it waits, Retry once it does not, and Continue on another model or CLI.
 priv fn limit_alert(mut v: ui.View<Msg>, a: App, s: Chat, it: Item, i: u64, pane: Pane, t: Theme) {
     let box = v.scope_id().index(i).child("alert")
-    let g = box.child("body")
+    let g = text_group(s.id, i)
     let room = alert_room(text_width(pane))
-    let picked = ""
     let ends = i + 1 == s.items.len() && !s.busy
     let held = ends && s.hold is .Some(_)
     let now = a.limit_now(s, it, held)
     v.col_ix(i, ui.Box { w: .Fill }) { mut v =>
         alert(mut v, "alert", .Default, t) { mut v =>
-            picked = alert_title(mut v, "title", it.text, room, a.root.sel.cut(g, 0), t, url_msg)
+            let _ = alert_title(mut v, "title", it.text, room, a.root.sel.cut(g, 0), t, url_msg)
             if !now.is_empty() { v.col("now", ui.Box { w: .Fill, pad: ui.Insets { top: SPACE_1 } }) { mut v => v.text("text", now, ink(mut v, TEXT_MD, SANS, t.muted)) } }
             if !it.detail.trim().is_empty() && it.detail.trim() != it.text {
                 v.col("raw", ui.Box { w: .Fill, pad: ui.Insets { top: SPACE_2 } }) { mut v =>
-                    let got = alert_detail(mut v, "detail", it.detail, room, a.root.sel.cut(g, 1), it.open, t, url_msg)
-                    if !got.is_empty() {
-                        if !picked.is_empty() { picked.push("\n") }
-                        picked.push(got)
-                    }
+                    let _ = alert_detail(mut v, "detail", it.detail, room, a.root.sel.cut(g, 1), it.open, t, url_msg)
                 }
             }
             if ends {
@@ -1149,8 +1120,7 @@ priv fn limit_alert(mut v: ui.View<Msg>, a: App, s: Chat, it: Item, i: u64, pane
                 }
             }
         }
-        prim.select_input(mut v, a.root.sel, g, box, i, [g.child("title"), g.child("detail")], press)
-        all_keys(mut v, a, g, box, i, [g.child("title"), g.child("detail")])
+        prim.select_input(mut v, a.root.sel, g, box, i, press)
+        all_keys(mut v, a, g, box, i)
     }
-    selection_keys(mut v, a.root.sel, g, picked)
 }

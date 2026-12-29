@@ -341,9 +341,12 @@ public struct Chat: Equatable, Sendable, Identifiable {
         return ""
     }
 
-    /// Whether its user or assistant text holds `part`, ASCII case folded (`Chat.says`).
-    public func says(_ part: String) -> Bool {
-        items.contains { ($0.kind == .user || $0.kind == .assistant) && containsFolded($0.text, part) }
+    /// Whether its messages or replies say `q` (`Chat.says`).
+    public func says(_ q: Wanted) -> Bool { items.contains { ($0.kind == .user || $0.kind == .assistant) && q.within($0.text) != nil } }
+
+    /// The line of its newest message or reply that says `q` (`Chat.said`), "" when none does.
+    public func said(_ q: Wanted) -> String {
+        items.last { ($0.kind == .user || $0.kind == .assistant) && q.within($0.text) != nil }.map { foundLine($0.text, q) } ?? ""
     }
 
     /// Takes a `list` record's parts (`Chat.take_list`): the chat as its row shows it, its
