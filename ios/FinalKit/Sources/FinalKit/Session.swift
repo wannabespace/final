@@ -81,6 +81,15 @@ public final class Machine: Identifiable {
     /// Answers scripts without a link (the demo).
     public var canned: ((String) -> String)?
 
+    /// Files fetched at once from here (`ask` in Copies.swift): sshd opens ten channels on one
+    /// connection as it ships, and the links and the other scripts take some of them.
+    static let fetchesMost = 4
+    @ObservationIgnored private var fetches = 0
+    @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func turn() async { if fetches < Self.fetchesMost { fetches += 1 } else { await withCheckedContinuation { waiting.append($0) } } }
+    func over() { if waiting.isEmpty { fetches -= 1 } else { waiting.removeFirst().resume() } }
+
     /// Runs `script` there with `args` and gives what it printed.
     public func run(_ script: String, _ args: [String] = []) async throws -> String {
         if let canned { return canned(script) }

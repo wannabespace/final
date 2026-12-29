@@ -19,7 +19,7 @@ Without a server, sample chats: `adb shell am start -a android.intent.action.VIE
 ## What is where
 
 - `kit/` is the logic, plain Kotlin with no Android in it: the twin of `ios/FinalKit`, file for file, with its tests and their expected values. A change to the server's lines, `server/chat.blood`'s records or the scripts needs its twin here too. `Inline.kt` alone has no twin: it reads inline Markdown, which Foundation does for the iPhone.
-- `app/` is the views (Jetpack Compose, one activity): `Pixel`, `Marks`, `Kit` and `Motion` are the look, `AppModel` the state and navigation, a file for each screen, `Device` the key and the small stores, `Notify` being away.
+- `app/` is the views (Jetpack Compose, one activity): `Pixel`, `Marks`, `Kit` and `Motion` are the look, `AppModel` the state and navigation, a file for each screen, `Pictures` and `Shown` the files a reply shows, `Device` the key and the small stores, `Notify` being away.
 - `gen.swift` writes `Tokens.kt`, the colours and marks in `res` and `version.properties` from `kit/theme.blood`, `kit/pixel.blood`, `kit/motion.blood`, `package.blood` and `posthog.blood` (where usage goes; its key is empty, so nothing is asked or sent: `docs/ANALYTICS.md`, Phones). A debug build sends usage only to a listener on the phone itself, by the launch extras `usagekey` and `usagehost`. Never edit those by hand.
 
 The app's id is `com.wannabespace.finalapp`: `final` is a keyword in Kotlin and Java, so it cannot be part of a package.

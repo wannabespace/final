@@ -23,6 +23,15 @@ public struct Sheet: Equatable, Sendable {
     public init() {}
 }
 
+/// Whether `data`, a file's start, reads as text: some of it, and no zero byte but UTF-16's.
+public func isText(_ data: Data) -> Bool { !data.isEmpty && !plainText(data).contains(0) }
+
+/// `data` as UTF-8: UTF-16 with its byte order mark read, anything else as it is.
+func plainText(_ data: Data) -> Data {
+    guard data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff]) else { return data }
+    return String(data: data.prefix(data.count & ~1), encoding: .utf16).map { Data($0.utf8) } ?? data
+}
+
 /// Whether file `name` is read with tabs: a .tsv, or one whose first line has tabs and no comma
 /// (tab_separated).
 public func tabSeparated(_ name: String, _ data: Data) -> Bool {
@@ -41,7 +50,7 @@ public func tabSeparated(_ name: String, _ data: Data) -> Bool {
 /// header and at most `most` rows; a `head` is the start of a longer file, what follows its last
 /// line break left out and the rows past those held not counted (read_sheet).
 public func readSheet(_ data: Data, tab: Bool, most: Int, head: Bool) -> Sheet {
-    var bytes = [UInt8](data)
+    var bytes = [UInt8](plainText(data))
     if head { bytes = Array(bytes[..<((bytes.lastIndex(of: 10)).map { $0 + 1 } ?? 0)]) }
     if bytes.starts(with: [0xef, 0xbb, 0xbf]) { bytes.removeFirst(3) }
     var s = Sheet()
@@ -186,7 +195,7 @@ public struct TextHead: Equatable, Sendable {
 /// `data`'s first `most` lines; a `head` is the start of a longer file, its cut last line left
 /// out (text_head).
 public func textHead(_ data: Data, most: Int, head: Bool) -> TextHead {
-    var all = String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
+    var all = String(decoding: plainText(data), as: UTF8.self).components(separatedBy: "\n")
     // A last line with no break after it is cut where the head ends, unless the file ends there.
     if head && all.count > 1 { all.removeLast() }
     if !head, let last = all.last, last.isEmpty { all.removeLast() }

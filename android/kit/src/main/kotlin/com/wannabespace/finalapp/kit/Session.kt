@@ -15,6 +15,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -75,6 +76,10 @@ class Machine(remote: Remote, val provider: Provider) : Watched() {
      *  all those asked at once in one call (Script.goneAll). */
     var gone: Set<String> by watched<Set<String>>(emptySet())
         private set
+
+    /** Files fetched at once from here ([ask] in Copies.kt): sshd opens ten channels on one connection as
+     *  it ships, and the links and the other scripts take some of them. */
+    internal val fetches = Semaphore(4)
 
     /** Answers scripts without a link (the demo). */
     var canned: ((String) -> String)? = null

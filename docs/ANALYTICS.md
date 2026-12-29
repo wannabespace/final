@@ -349,6 +349,7 @@ The chat props are `agent`, `model`, `model_ran`, `level`, `place` (`ssh`, `tail
 | `machine_forget` | A machine is forgotten. | place: enum |
 | `machine_link` | A machine's link of its every chat comes whole, once a launch. | place: enum, machines: u64 |
 | `project_open` | A folder is opened, once a launch. | place: enum |
+| `file_open` | A tap on a file a reply shows, once it is here or could not be shown; never its name. | kind: enum (image, pdf, video, audio, web, table, text, model, doc, folder, other), outcome: enum (ok, failed) |
 | `chat_new` | A new chat comes on screen. | — |
 | `chat_open` | A chat comes on screen, also on coming back to it. | bot: bool, archived: bool, place: enum |
 | `chat_archive` | A chat is archived. | bot: bool |

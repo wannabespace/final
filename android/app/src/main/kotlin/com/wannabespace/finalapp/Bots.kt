@@ -169,14 +169,6 @@ internal fun FoldersSheet(project: Project, id: String, done: () -> Unit) {
     }
 }
 
-/** A size as the window says it (size_words in bots.blood): "812 bytes", "4 KB", "1.2 MB". */
-internal fun sizeWords(b: Long): String {
-    if (b < 1024) return if (b == 1L) "1 byte" else "$b bytes"
-    if (b < 1024 * 1024) return "${(b + 512) / 1024} KB"
-    val tenths = (b * 10 + 512 * 1024) / (1024 * 1024)
-    return "${tenths / 10}.${tenths % 10} MB"
-}
-
 /** A bot's schedules: each one's task, how often in words where that is plain, and when next. The bot
  *  adds them (final schedule); a button removes one, and a refusal says the server's words. */
 @Composable

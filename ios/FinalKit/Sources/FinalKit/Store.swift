@@ -111,9 +111,13 @@ public enum Kept {
     }
 
 
-    /// Where pasted and picked images wait before they are sent, and those fetched from a machine.
-    public static var images: URL {
-        let u = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("images", isDirectory: true)
+    /// Where pasted and picked images wait before they are sent.
+    public static var images: URL { folder("images") }
+    /// Where files brought from machines are kept, a folder each (Copies.swift).
+    public static var copies: URL { folder("copies") }
+
+    private static func folder(_ name: String) -> URL {
+        let u = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent(name, isDirectory: true)
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
         return u
     }

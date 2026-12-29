@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+Files on the phones
+
+- iPhone and Android: a card says a file's size before you tap it, then how far it is, with Cancel. A fetch that was
+  cut off goes on from where it stopped, a file opened again is not fetched again, and there is no size limit but the
+  phone's room.
+- iPhone: a video or a sound is heard with the ringer off, large videos and WebM play, and one the phone cannot play
+  says so, with Share, in place of a black player.
+- Android shows a reply's videos, sounds, tables, texts and folders, where it said "It is not a picture this phone
+  can show", and opens a PDF or a document in the phone's app for it.
+- GIF and animated WebP move once opened, and SVG shows. A very large picture shows whole.
+- Share in every viewer saves a file to Photos or Files or hands it on. Tap a path in a reply to Open it.
+
 ## 0.1.5 (2026-12-29)
 
 MCP servers

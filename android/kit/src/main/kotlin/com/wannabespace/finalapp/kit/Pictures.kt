@@ -1,13 +1,13 @@
 package com.wannabespace.finalapp.kit
 
-import java.io.File
-import java.time.Instant
 import java.util.Base64
 
 /** A picture a reply names (Pic in lib/markdown.blood): where its Markdown points and its alt text. */
 data class Pic(val dest: String, val alt: String = "")
 
-private const val ONE = "!\\[([^\\]]*)\\]\\(\\s*<?([^)\\s>]+)>?(?:\\s+\"[^\"]*\")?\\s*\\)"
+/** An image: its alt text, and where it points, in angle brackets (which hold spaces) or bare (whose
+ *  round brackets pair up). */
+private const val ONE = "!\\[([^\\]]*)\\]\\(\\s*(?:<([^<>\n]+)>|([^<()\\s](?:[^()\\s]|\\([^()\\s]*\\))*))(?:\\s+\"[^\"]*\")?\\s*\\)"
 private val onePicture = Regex(ONE)
 private val allPictures = Regex("^\\s*(?:$ONE\\s*)+$")
 
@@ -15,7 +15,7 @@ private val allPictures = Regex("^\\s*(?:$ONE\\s*)+$")
  *  lib/markdown.blood makes it an Image block (pictured); null for any other paragraph. */
 fun picturesOnly(text: String): List<Pic>? {
     if ("![" !in text || !allPictures.matches(text)) return null
-    return onePicture.findAll(text).map { Pic(it.groupValues[2], it.groupValues[1]) }.toList()
+    return onePicture.findAll(text).map { Pic(it.groupValues[2].ifEmpty { it.groupValues[3] }, it.groupValues[1]) }.toList()
 }
 
 /** The pictures reply [text] names as image blocks, quotes' and lists' too (named_pictures). */
@@ -42,7 +42,7 @@ fun namesFile(dest: String): Boolean {
 }
 
 /** The path on the chat's machine of the file [dest] names for a chat working in [cwd] (~ there as /~,
- *  for Script.picture to read), or "" for what names no file (picture_at: the phone's chats are all
+ *  for Script.file to read), or "" for what names no file (picture_at: the phone's chats are all
  *  another machine's). */
 fun pictureAt(dest: String, cwd: String): String {
     if (!namesFile(dest)) return ""
@@ -70,60 +70,8 @@ fun unescapeURL(s: String): String {
 /** The largest picture shown (PICTURE_MOST). */
 const val PICTURE_MOST = 33_554_432
 
-/** What Script.picture printed (Fetched). */
-sealed interface Fetched {
-    data object Gone : Fetched
-    data class Dir(val items: Int) : Fetched
-    data class Big(val bytes: Long) : Fetched
-    class Bytes(val data: ByteArray) : Fetched {
-        override fun equals(other: Any?): Boolean = other is Bytes && data.contentEquals(other.data)
-        override fun hashCode(): Int = data.contentHashCode()
-    }
-    /** The start of a file of [bytes] bytes, when only its head was asked. */
-    class Head(val bytes: Long, val data: ByteArray) : Fetched {
-        override fun equals(other: Any?): Boolean = other is Head && bytes == other.bytes && data.contentEquals(other.data)
-        override fun hashCode(): Int = data.contentHashCode()
-    }
-    data class Failed(val why: String) : Fetched
-}
-
 /** Base64's bytes, or null when [s] is not whole Base64. */
 internal fun unbase64(s: String): ByteArray? = runCatching { Base64.getDecoder().decode(s) }.getOrNull()
-
-/** Reads what Script.picture printed; anything else (ssh's own words, a broken copy) is a failure in
- *  its first line's words (read_fetch). */
-fun readFetch(out: String): Fetched {
-    val head = out.substringBefore('\n').trim()
-    return when {
-        head == "gone" -> Fetched.Gone
-        head.startsWith("dir\t") -> Fetched.Dir(head.drop(4).trim().toIntOrNull() ?: 0)
-        head.startsWith("big\t") -> Fetched.Big(head.drop(4).trim().toLongOrNull() ?: 0)
-        head == "file" || head.startsWith("head\t") -> unbase64(out.substringAfter('\n', "").trim())?.let {
-            if (head == "file") Fetched.Bytes(it) else Fetched.Head(head.drop(5).trim().toLongOrNull() ?: 0, it)
-        } ?: Fetched.Failed("The copy that came was broken.")
-        else -> Fetched.Failed(out.trim().substringBefore('\n').trim().ifEmpty { "The machine did not answer." })
-    }
-}
-
-/** What the copies fetched from machines keep together at most (PICTURES_KEPT). */
-const val PICTURES_KEPT = 268_435_456L
-
-/** A kept copy: its name, size and time. */
-data class Copy(val name: String, val size: Long, val time: Instant)
-
-/** The kept copies that go so the rest keep at most [most] bytes together, the oldest first
- *  (pictures_to_drop in pictures.blood). */
-fun picturesToDrop(files: List<Copy>, most: Long): List<String> {
-    var total = files.sumOf { it.size }
-    return files.sortedBy { it.time }.takeWhile { f -> (total > most).also { total -= f.size } }.map { it.name }
-}
-
-/** Keeps the copies fetched from machines in [dir] (.img files: what waits there to be sent is never
- *  touched) under [most] bytes together, the oldest going (prune_pictures). */
-fun prunePictures(dir: File, most: Long = PICTURES_KEPT) {
-    val files = dir.listFiles { f -> f.name.endsWith(".img") } ?: return
-    picturesToDrop(files.map { Copy(it.name, it.length(), Instant.ofEpochMilli(it.lastModified())) }, most).forEach { File(dir, it).delete() }
-}
 
 /** What is held in memory, at most [most] of them, the one used longest ago going first. */
 class Recent<V>(private val most: Int) {
@@ -142,4 +90,14 @@ class Recent<V>(private val most: Int) {
             if (held.size > most) held.remove(held.keys.first())
         }
     }
+}
+
+/** An SVG's width and height as its root says them (its viewBox, else both of its lengths), 1 by 1 when it
+ *  says neither: only their shape is used. */
+fun svgSize(text: String): Pair<Double, Double> {
+    val root = Regex("<svg\\b[^>]*>").find(text)?.value ?: return 1.0 to 1.0
+    fun said(name: String) = Regex("\\s$name\\s*=\\s*[\"']([^\"']*)").find(root)?.groupValues?.get(1)?.trim().orEmpty()
+    val box = said("viewBox").split(Regex("[\\s,]+")).mapNotNull { it.toDoubleOrNull() }
+    val (w, h) = if (box.size == 4) box[2] to box[3] else (Regex("^[0-9.]+(?=(px)?$)").let { r -> r.find(said("width"))?.value?.toDoubleOrNull() to r.find(said("height"))?.value?.toDoubleOrNull() }).let { (it.first ?: 1.0) to (it.second ?: 1.0) }
+    return if (w > 0 && h > 0) w to h else 1.0 to 1.0
 }
