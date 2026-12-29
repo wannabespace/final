@@ -1,6 +1,6 @@
 # Analytics
 
-By the owner's decision, Final always sends its developer's PostHog project what people do in it and how much, and says nothing of it in the window: there is no notice, no switch and no setting. What is sent never includes what was said or where. This file is the catalogue: every event the app can send, when, and what it carries, for building dashboards. `usage.blood` holds the same list (`Name`), and `usage_tests.blood` fails when the two differ.
+A released Final.app sends its developer's PostHog project what people do in it and how much, until the person turns it off: Share Anonymous Usage in the mini settings (the gear, ⌘,), which says in a line what it is. What is sent never includes what was said or where. This file is the catalogue: every event the app can send, when, and what it carries, for building dashboards. `usage.blood` holds the same list (`Name`), and `usage_tests.blood` fails when the two differ.
 
 ## The line
 
@@ -10,7 +10,7 @@ By the owner's decision, Final always sends its developer's PostHog project what
 
 **Who**: a random id (UUID v4) made on the first launch and kept in `~/.final/usage/id`, the same across launches; nothing else: no name, email, hardware or serial id. Every event sets `$geoip_disable`, so PostHog adds no location. PostHog still sees the connection's IP address as any web request does; to keep none, turn on discarding client IP data in the project's settings (Settings › Project › General).
 
-**When it is silent**: with no project key or host in `posthog.blood` (the repository's state), nothing is recorded or sent. With `FINAL_DEBUG=1` (test windows and agents' harnesses) nothing reaches PostHog: events are written to `$HOME/.final/analytics`, and sent only to a listener on this Mac (`FINAL_USAGE_KEY` with `FINAL_USAGE_HOST=http://127.0.0.1:<port>`). Nothing else turns it off.
+**When it is silent**: turned off in Settings, for every window of that Mac (`~/.final/usage/off`): what waited to be sent and the id are deleted, nothing says that it was turned off, and on again is a new id. Built and run from the source (no app's version), or with no key or host in `posthog.blood`, nothing is recorded or sent and Settings has no such row. With `FINAL_DEBUG=1` (test windows and agents' harnesses) nothing reaches PostHog: events are written to `$HOME/.final/analytics`, and sent only to a listener on this Mac (`FINAL_USAGE_KEY` with `FINAL_USAGE_HOST=http://127.0.0.1:<port>`). 
 
 ## How it goes
 
@@ -319,7 +319,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 
 ## Phones
 
-The iPhone and Android apps send a few of the events above to the same project, from the phone itself, with the same line: never a message, a reply, a title, a name, a path, a host, a user, an error's text, a search or anything typed. `ios/FinalKit/Sources/FinalKit/Usage.swift` and its twin `android/kit/…/Usage.kt` are the code, with tests on the same cases; each one's `Props` holds only numbers, booleans, values of enums and a `Token` only that file makes. The key and host are `posthog.blood`'s: `ios/gen.swift` and `android/gen.swift` write them into the generated `Tokens.swift` and `Tokens.kt`, so run both after changing either.
+The iPhone and Android apps send a few of the events above to the same project, from the phone itself, with the same line: never a message, a reply, a title, a name, a path, a host, a user, an error's text, a search or anything typed. `ios/FinalKit/Sources/FinalKit/Usage.swift` and its twin `android/kit/…/Usage.kt` are the code, with tests on the same cases; each one's `Props` holds only numbers, booleans, values of enums and a `Token` only that file makes. The key and host are `posthog.blood`'s `PHONE_KEY` and `HOST`: `ios/gen.swift` and `android/gen.swift` write them into the generated `Tokens.swift` and `Tokens.kt`, so run both after changing either.
 
 **Consent**, unlike the Mac: Apple's App Review Guideline 5.1.1(ii) asks for it even for anonymous usage data. Nothing is recorded, queued or sent, and no id is made, before the person says Share. They are asked once, after the first launch's animation (Share how you use Final?, with Share and Don't Share alike; closing the sheet is Don't Share), and Share usage at the foot of Machines gives or takes it back at any time: off empties the queue and deletes the id, and on again makes a new one. With no key or host nothing is recorded and nobody is asked; only the Privacy Policy link is there.
 
@@ -359,7 +359,7 @@ A turn sent from the phone while the Mac's window is open is counted by both, ea
 
 ### Switching the phones on
 
-The code ships switched off: with `KEY` empty the phones collect nothing, and what the stores are told says so. The release that sets `KEY` (then `swift ios/gen.swift` and `swift android/gen.swift`) changes these with it, and no earlier one does:
+The code ships switched off: with `PHONE_KEY` empty the phones collect nothing, and what the stores are told says so. The release that sets `PHONE_KEY` to `KEY`'s (then `swift ios/gen.swift` and `swift android/gen.swift`) changes these with it, and no earlier one does:
 
 1. **The privacy manifest**, `ios/App/PrivacyInfo.xcprivacy`: the empty `NSPrivacyCollectedDataTypes` becomes
 

@@ -90,8 +90,8 @@ for g in matches(#"pub const (STEP|HOLD|ROOM_NS|GROW_NS|[A-Z]+_STEPS): (?:i64|u6
     else { out += "    const val \(camel(name.replacingOccurrences(of: "_NS", with: "").lowercased()))Ms = \(value / 1_000_000)L\n" }
 }
 out += "}\n\n/** The developer's PostHog project (posthog.blood): nothing is recorded or sent while either is empty. */\ninternal object Posthog {\n"
-for name in ["KEY", "HOST"] {
-    guard let v = matches("pub const \(name): str = \"([^\"]*)\"", read("posthog.blood")).first?[0] else { fatalError("no \(name) in posthog.blood") }
+for (name, from) in [("KEY", "PHONE_KEY"), ("HOST", "HOST")] {
+    guard let v = matches("pub const \(from): str = \"([^\"]*)\"", read("posthog.blood")).first?[0] else { fatalError("no \(from) in posthog.blood") }
     out += "    const val \(name) = \"\(v)\"\n"
 }
 out += "}\n"

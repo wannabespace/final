@@ -236,7 +236,6 @@ test "nothing is recorded or sent with no project key, and FINAL_DEBUG never rea
     assert usage.why("", "https://us.i.posthog.com") == usage.Why.NoKey
     assert usage.why("phc_x", "") == usage.Why.NoKey
     assert usage.why("phc_x", "https://us.i.posthog.com") == usage.Why.On
-    // The repository holds no key: as it is, a build records and sends nothing.
     assert usage.why(usage.KEY, usage.HOST) == (if usage.KEY.is_empty() || usage.HOST.is_empty() { usage.Why.NoKey } else { usage.Why.On })
     // FINAL_DEBUG: only a listener on this Mac, never the developer's project.
     assert usage.place_of(true, "phc_x", "https://us.i.posthog.com") == ("phc_x", "")
@@ -246,9 +245,24 @@ test "nothing is recorded or sent with no project key, and FINAL_DEBUG never rea
     assert usage.place_of(false, "phc_x", "http://127.0.0.1:47811") == (usage.KEY, usage.HOST)
     // A test window writes its events to its own file with no key at all, and sends none.
     provide { std.sys.Host } {
-        let s = usage.State {}
-        s.begin(true, usage.Common {}, 1)
-        assert s.on() && !s.sends
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", h)
+            std.sys.Env.Test.set("FINAL_DEBUG", "1")
+            let s = usage.State {}
+            s.begin(true, usage.Common {}, 1)
+            assert s.on() && !s.sends
+            std.sys.Env.Test.set("FINAL_DEBUG", "")
+            // One run from its source sends nothing and offers no switch; an app of a release does.
+            let bare = usage.State {}
+            bare.begin(false, usage.Common {}, 1)
+            assert !bare.on() && !bare.offered() && !bare.sends
+            let app = usage.State {}
+            app.begin(false, usage.Common { version: usage.version("0.1.5") }, 1)
+            assert app.on() && app.offered() && app.sends
+        }
     }
     let a = recording()
     a.usage.why = usage.Why.NoKey
@@ -304,4 +318,41 @@ test "the queue is bounded, and what it dropped is counted" {
     let a = recording()
     for _ in 0..usage.PENDING_MAX + 5 { a.record(usage.event(usage.Name.ChatNew)) }
     assert a.usage.pending.len() == usage.PENDING_MAX && a.usage.dropped == 5
+}
+
+test "turned off, nothing is recorded, kept or sent, here or in another window, and on again is a new id" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", h)
+            let c = usage.Common { version: usage.version("0.1.5") }
+            let a = usage.State {}
+            a.begin(false, c, 1)
+            let b = usage.State {}
+            b.begin(false, c, 1)
+            assert a.id.len() == 36 && a.id == b.id
+            a.record(usage.event(usage.Name.ChatNew), 2)
+            a.flush(3)
+            assert a.spooled && std.sys.Fs.exists("$h/.final/usage/spool")?
+            a.record(usage.event(usage.Name.ChatNew), 4)
+            b.record(usage.event(usage.Name.ChatNew), 4)
+            a.share(false, 5)
+            assert !a.on() && a.offered() && a.pending.is_empty() && !a.due(6)
+            assert !std.sys.Fs.exists("$h/.final/usage/spool")? && !std.sys.Fs.exists("$h/.final/usage/id")?
+            a.record(usage.event(usage.Name.ChatNew), 6)
+            assert a.pending.is_empty()
+            // The other window finds it off before it hands on what it has.
+            b.flush(6)
+            assert !b.on() && b.pending.is_empty() && !std.sys.Fs.exists("$h/.final/usage/spool")?
+            // One opened after is off from its start.
+            let later = usage.State {}
+            later.begin(false, c, 7)
+            assert !later.on() && later.offered() && !std.sys.Fs.exists("$h/.final/usage/id")?
+            let was = a.id.clone()
+            a.share(true, 8)
+            assert a.on() && a.id.len() == 36 && a.id != was
+        }
+    }
 }

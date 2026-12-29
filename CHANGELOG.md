@@ -10,6 +10,11 @@ What a reply shows
 - A page that draws nothing, never finishes or takes too much memory stays a chip with Run page.
 - No page, in the viewer either, can make peer connections or speak before you press something in it.
 
+Anonymous usage
+
+- Final now tells us which features are used and how much each turn used: never what you write, a name, a path
+  or a title. Settings has Share Anonymous Usage, which turns it off and deletes what was not sent yet.
+
 ## 0.1.4 (2026-12-29)
 
 Talking to an agent
