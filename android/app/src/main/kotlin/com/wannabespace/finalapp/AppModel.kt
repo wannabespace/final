@@ -27,6 +27,7 @@ import com.wannabespace.finalapp.kit.Provider
 import com.wannabespace.finalapp.kit.Remote
 import com.wannabespace.finalapp.kit.STORAGE_EVERY
 import com.wannabespace.finalapp.kit.Script
+import com.wannabespace.finalapp.kit.ShownKind
 import com.wannabespace.finalapp.kit.Usage
 import com.wannabespace.finalapp.kit.isBot
 import com.wannabespace.finalapp.kit.levelLabel
@@ -62,7 +63,8 @@ internal data class News(val count: Int, val state: Int)
  *  machine's server), and being away (notifications). It lives on the main thread, as long as the
  *  process: the screens', and the background check's when Android starts the app for one. */
 internal object AppModel {
-    private lateinit var app: Application
+    lateinit var app: Application
+        private set
     private val prefs: SharedPreferences get() = app.getSharedPreferences("final", Context.MODE_PRIVATE)
 
     var kept: List<Kept.Machine> by mutableStateOf(emptyList())
@@ -107,7 +109,7 @@ internal object AppModel {
     private val dark: Boolean get() = app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     private val still: Boolean get() = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
 
-    private val debuggable: Boolean get() = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    val debuggable: Boolean get() = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     /** Where events go: posthog.blood's project; a debug build only to a listener on this device that its
      *  launch extras name (usagekey, usagehost), so none reaches the project. */
@@ -220,6 +222,8 @@ internal object AppModel {
             if (d.whole) disks[m.id] = d else if (out == null || d.said) measured.remove(m.id) else disks.remove(m.id)
         }
     }
+
+    fun fileOpen(k: ShownKind, shown: Boolean) = usage.fileOpen(k, shown)
 
     fun forget(address: String) {
         if (address != Demo.ADDRESS) kept.firstOrNull { it.address == address }?.let { usage.machineForget(it.provider) }

@@ -34,7 +34,7 @@ class BotListTests {
         expect(!p.kidsSpread("b"))
         p.interrupt("k2"); p.receive("k2\t" + record("stopped", ""))
         p.interrupt("k5"); p.receive("k5\t" + record("stopped", ""))
-        expect(p.kidsLabel("b") == "5 agents")
+        expect(p.kidsLabel("b") == "5 subagents")
         expect(Project(p.machine, "/w").kidsLabel("b") == "")
     }
 
@@ -80,10 +80,10 @@ class BotListTests {
         var b = Chat("n", "/Users/me/final")
         b.seed = 42uL
         b.bot = "Juno"
-        expect(botOpening(b, "mini", "") == "I'm Juno, and I work in final on mini. Give me a task and I'll start agents on it and come back with what they did; I can also run it on a schedule. I keep notes in my own folder.")
+        expect(botOpening(b, "mini", "") == "I'm Juno, working in final on mini. Give me a task; when it calls for it, I can start subagents and run things on a schedule. I keep notes in my own folder.")
         expect(botOpening(b, "mini", " Be brief ").endsWith("I keep notes in my own folder, starting with your instructions."))
         b.bot = "  "
-        expect(botOpening(b, "mini", "").startsWith("I'm ${spriteName(42uL)}, and"))
+        expect(botOpening(b, "mini", "").startsWith("I'm ${spriteName(42uL)}, working in"))
         b.folders = listOf("/a", "/b")
         expect(b.foldersLabel == "final +2")
     }

@@ -6,7 +6,7 @@ object Script {
     /** What final --attach prints once it is joined to the server. */
     const val ATTACHED = "final-attached"
     const val NEED = "final-need "
-    private const val MARK = "final-out"
+    internal const val MARK = "final-out"
 
     /** Joins the server, or says Final is not there (the phone cannot put it there: the Mac app does,
      *  the first time it opens a folder on that machine). A Mac's Final is the app, linked at
@@ -75,21 +75,18 @@ object Script {
      *  of the rows in view, all in one call, so a row says Removed with no check of its own. */
     val goneAll = $$"""for d in "$@"; do [ -d "$d" ] || printf 'gone\t%s\n' "$d"; done; exit 0"""
 
-    /** Prints the file at path $1 (/~/ its home's): dir and its items for a folder, gone when there is
-     *  none, head, its bytes and its first $3 of them when $3 is given and it is longer, big and its
-     *  bytes when it is over $2, else file; the bytes on the next line in base64 (PICTURE_SCRIPT in
-     *  shown.blood, the same text). */
-    val picture = $$"""
+    /** Says what is at path $1 (/~/ its home's), and with $2 then sends a file's bytes from the $2nd on
+     *  (1 its first), or with $3 too only its first $3 (Copies.swift, the same text). */
+    val file = $$"""
         exec </dev/null 2>/dev/null
         f=$1
         case "$f" in "/~/"*) f=$HOME/${f#"/~/"} ;; esac
         [ -d "$f" ] && { printf 'dir\t%s\n' "$(ls "$f" | wc -l | tr -d ' ')"; exit 0; }
         [ -f "$f" ] || { echo gone; exit 0; }
-        n=$(wc -c < "$f" | tr -d ' ')
-        [ -n "$3" ] && [ "$n" -gt "$3" ] && { printf 'head\t%s\n' "$n"; head -c "$3" "$f" | base64 | tr -d '\n'; exit 0; }
-        [ "$n" -le "$2" ] || { printf 'big\t%s\n' "$n"; exit 0; }
-        echo file
-        base64 < "$f" | tr -d '\n'
+        [ -r "$f" ] || { echo shut; exit 0; }
+        printf 'file\t%s\t%s\n' "$(wc -c < "$f" | tr -d ' ')" "$(stat -c %Y "$f" || stat -f %m "$f")"
+        [ -n "$2" ] || exit 0
+        if [ -n "$3" ]; then head -c "$3" "$f"; elif [ "$2" -gt 1 ]; then tail -c "+$2" "$f"; else cat "$f"; fi
     """.trimIndent() + "\n"
 
     /** The person's own commands: the machine's ~/.final/commands, which the Mac window reads there

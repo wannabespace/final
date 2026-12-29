@@ -81,6 +81,15 @@ public final class Machine: Identifiable {
     /// Answers scripts without a link (the demo).
     public var canned: ((String) -> String)?
 
+    /// Files fetched at once from here (`ask` in Copies.swift): sshd opens ten channels on one
+    /// connection as it ships, and the links and the other scripts take some of them.
+    static let fetchesMost = 4
+    @ObservationIgnored private var fetches = 0
+    @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func turn() async { if fetches < Self.fetchesMost { fetches += 1 } else { await withCheckedContinuation { waiting.append($0) } } }
+    func over() { if waiting.isEmpty { fetches -= 1 } else { waiting.removeFirst().resume() } }
+
     /// Runs `script` there with `args` and gives what it printed.
     public func run(_ script: String, _ args: [String] = []) async throws -> String {
         if let canned { return canned(script) }
@@ -781,6 +790,15 @@ public final class Project: Identifiable {
         chats[i].stopping = true
         track(.turnStop, props(chats[i]))
         say("stop\t\(id)")
+    }
+
+    /// After a turn that failed (`App.retry`): one the server's end cut goes on, a message its agent may not
+    /// have read is that one, and else the last is sent again.
+    public func again(_ id: String) {
+        guard let c = chat(id), !c.busy else { return }
+        if c.items.last?.stop == Stop.cut.rawValue { return say("resume\t\(id)") }
+        if nows, let k = c.queue.firstIndex(where: { $0.lot == .doubt }) { return interrupt(id, k) }
+        if let text = c.sentBack(1) { send(id, text: text) }
     }
 
     /// Whether queued message `k` of chat `id` is still Final's to put in at once or give back (`App.can_unqueue`).

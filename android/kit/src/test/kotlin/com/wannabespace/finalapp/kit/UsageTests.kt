@@ -211,8 +211,8 @@ class UsageTests {
     @Test fun noPropertyCanHoldFreeTextAndTheDocHasEveryEvent() {
         val src = source("android/kit/src/main/kotlin/com/wannabespace/finalapp/kit/Usage.kt")
         val types = src.substringAfter("data class Props(").substringBefore("\n    )").lines().filter { ": " in it }.map { it.substringAfter(": ").substringBefore(" =") }
-        expect(types.size == 28)
-        for (t in types) expect(t in listOf("Int?", "Long?", "Double?", "Boolean?", "Token?", "AgentKind?", "Place?", "Outcome?", "Failure?", "Theme?"), t)
+        expect(types.size == 29)
+        for (t in types) expect(t in listOf("Int?", "Long?", "Double?", "Boolean?", "Token?", "AgentKind?", "Place?", "Outcome?", "Failure?", "Theme?", "ShownKind?"), t)
         expect("class Token private constructor(" in src)
         val rows = source("docs/ANALYTICS.md").substringAfter("\n## Phones\n").substringBefore("\n## ").lines().filter { it.startsWith("| `") }.map { it.split('`')[1] }.toSet()
         expect(rows == Usage.Name.entries.map(Usage::wire).toSet())

@@ -631,6 +631,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "wake", "user":
             // A wake is a turn the server started for a bot: chats it started ended.
             if f[0] == "user" { spot = spot.next(false) }
+            // A turn the server's end cut goes on: what was cut is over.
+            if f[0] == "wake", parts.count > 1, parts[1] == "restart" { doubtGiven(); halt() }
             push(f[0] == "wake" ? Item(kind: .wake, text: first, detail: parts.count > 1 ? parts[1] : "") : Item(kind: .user, text: first, images: Array(parts.dropFirst())))
             // The person's message answers what the chat asked; a turn the server starts does not.
             if f[0] == "user" { asksAs = ""; items[items.count - 1].spot = spot }
@@ -653,7 +655,10 @@ public struct Chat: Equatable, Sendable, Identifiable {
             // Behind those asked for before it.
             queue.append(q)
             orderQueue()
-        case "fail": fail(first, parts.count > 1 ? parts[1] : "")
+        case "fail":
+            fail(first, parts.count > 1 ? parts[1] : "")
+            // The server's end cut it, and it did not go on by itself.
+            if parts.count > 4, let n = items.indices.last, items[n].kind == .error { items[n].stop = parts[2] }
         case "held": takeHeld(parts)
         default: break
         }

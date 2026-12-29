@@ -1,0 +1,282 @@
+namespace final
+
+priv const HOUR: i64 = 3600000000000
+
+/// A server as it starts again on what `s` left, the last one having run until `alive`, on a computer started at `boot`.
+priv fn dies(s: Server, alive: i64, boot: i64 = 0) -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let out = Server { alive, boot }
+    for c in 0..s.chats.len() {
+        let .Some((ch, kept)) = Chat.read_log(s.chats[c].id, log_text(s.chats[c].cwd, s.logs[c])) else { assert false; return out }
+        ch.whole = true
+        ch.active = s.chats[c].active
+        out.chats.push(ch)
+        out.logs.push(kept)
+    }
+    out.recover(std.time.wall_ns())
+    out
+}
+
+/// What each chat's CLI is given as the server goes on with all of them, in the order they go: (the chat, the message).
+priv fn goes(mut s: Server) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Clock.TestControl } {
+    let out: Vec<(str, str)> = []
+    for _ in 0..12u64 {
+        s.tick_restart(std.time.wall_ns())
+        for c in 0..s.chats.len() {
+            for m in messages(s.chats[c]) { out.push((s.chats[c].id.clone(), m.clone())) }
+            s.chats[c].outbox.clear()
+        }
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+    }
+    out
+}
+
+/// A server whose chat `b` works on "build it" in session s1, which its CLI has read, two days after the clock began.
+priv fn left_at_work() -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Clock.TestControl } {
+    std.sys.Clock.Test.advance(std.time.seconds(172800))
+    let s = held_server(20000)
+    s.record(0, s.chats[0].ask("build it", [], []))
+    s.record(0, "took\t1")
+    s.record(0, opens_as("s1"))
+    s
+}
+
+/// The last failure of chat `c`.
+priv fn alert_of(s: Server, c: u64 = 0) -> Item { s.chats[c].items[s.chats[c].items.len() - 1].clone() }
+
+test "a turn the server's end cut goes on in its session, told what happened, whatever cut it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = left_at_work()
+        s.record(0, calls("a"))
+        s.record(0, gives("a", 10))
+        s.record(0, calls("b", "sleep 9"))
+        let cut = s.chats[0].active
+        std.sys.Clock.Test.advance(std.time.seconds(540))
+        // The computer restarted: its commands went with it.
+        let back = dies(s, cut, cut + 120000000000)
+        assert back.chats[0].busy && back.chats[0].session == "s1" && back.resuming == ["b"]
+        let said = goes(mut back)
+        assert said.len() == 1 && said[0].1.contains("Your last turn was cut off at about 00:00: the computer restarted (it was up again at 00:02; now 00:09). Commands that were running then were ended; the last one may have run in part.")
+        let it = back.chats[0].items[back.chats[0].items.len() - 1]
+        assert it.kind == Kind.Wake && it.text == WENT_ON && it.detail == "restart" && back.chats[0].busy
+        // What was cut is no longer said to run, and the chat reads the same from its records.
+        assert !back.chats[0].items.any(|i| i.kind == Kind.Error) && read_again(back).items == back.chats[0].items
+        // The server alone ended: a command may have gone on.
+        let again = dies(s, cut, cut - HOUR)
+        again.running = [("b", ["- npm run dev"])]
+        let told = goes(mut again)
+        assert told.len() == 1 && told[0].1.contains("Final's server ended (now ") && told[0].1.contains("may have run in part.") && told[0].1.contains("Commands of yours still running") && told[0].1.contains("- npm run dev")
+        assert cut_fact(cut, 0, cut, [], false).ends_with("may have run in part, or still run.")
+        // The clock's own day is said when it is another.
+        assert cut_fact(cut, 0, cut + 30 * HOUR, [], true).contains("at about 1970-01-03 00:00: Final's server ended (now 06:00)")
+    }
+}
+
+test "a turn goes on twice with nothing new done, five times in all, and no more: then it waits for Continue" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        for works in [false, true] {
+            let s = left_at_work()
+            let on = 0u64
+            for k in 0..9u64 {
+                s = dies(s, std.time.wall_ns())
+                if goes(mut s).is_empty() { break }
+                on += 1
+                s.record(0, "took\t1")
+                if works {
+                    s.record(0, calls("c$k"))
+                    s.record(0, gives("c$k", 9))
+                }
+            }
+            assert on == (if works { RESTARTS_MOST } else { RESTARTS_IDLE })
+            let a = alert_of(s)
+            assert !s.chats[0].busy && a.kind == Kind.Error && a.stop == Stop.Cut.word() && a.when > 0
+            assert a.text == (if works { "This turn was cut off 6 times, so it did not go on by itself." } else { "This turn was cut off 3 times, the last 3 with nothing new done, so it did not go on by itself." })
+            // A server that starts again leaves it so, and the person's Continue goes on.
+            s = dies(s, std.time.wall_ns())
+            assert goes(mut s).is_empty()
+            s.clients.push(Client { fd: -1, cwd: "/w" })
+            s.handle(0, "resume\tb")
+            let said = goes(mut s)
+            assert said.len() == 1 && said[0].1.contains("Your last turn was cut off") && s.chats[0].busy && alert_of(s).text == "Continued"
+            // And may go on by itself again.
+            s.record(0, "took\t1")
+            s = dies(s, std.time.wall_ns())
+            assert goes(mut s).len() == 1
+        }
+    }
+}
+
+test "a turn cut more than a day ago, stopped, failed or put away does not go on" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = left_at_work()
+        let cut = std.time.wall_ns()
+        std.sys.Clock.Test.advance(std.time.seconds(86401))
+        let old = dies(s, cut)
+        assert !old.chats[0].busy && goes(mut old).is_empty() && alert_of(old).stop == Stop.Cut.word() && alert_of(old).text.contains("more than a day ago")
+        // One the last server ran until lately was at work until then, however long it said nothing.
+        assert dies(s, std.time.wall_ns()).chats[0].busy
+        for last in [["stop\t"], [record("archive", "yes")], [ends_as("API Error: 529 Overloaded")], [ends_as()]] {
+            let t = left_at_work()
+            t.chats[0].outbox.clear()
+            for r in last { t.record(0, r) }
+            t = dies(t, std.time.wall_ns())
+            assert !t.chats[0].busy
+            assert goes(mut t).is_empty()
+            assert !t.chats[0].items.any(|i| i.kind == Kind.Wake)
+        }
+        // Stopped with a message that waits, that message goes, as after any Stop.
+        let w = left_at_work()
+        w.record(0, w.chats[0].ask("and the docs", [], []))
+        w.record(0, "stop\t")
+        w = dies(w, std.time.wall_ns())
+        let said = goes(mut w)
+        assert said.len() == 1 && said[0].1.contains("and the docs") && !said[0].1.contains("cut off")
+    }
+}
+
+test "a message is sent again only when no CLI can have read it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        std.sys.Clock.Test.advance(std.time.seconds(172800))
+        // The first of a chat, with no session yet: nothing holds it.
+        let n = Server {}
+        n.chats.push(Chat.new("b", "/w"))
+        n.logs.push([])
+        n.record(0, n.chats[0].ask("fix the login", [], []))
+        n = dies(n, std.time.wall_ns())
+        let said = goes(mut n)
+        assert said.len() == 1 && said[0].1.contains("\"fix the login\"") && !said[0].1.contains("cut off") && n.chats[0].items.count(|i| i.kind == Kind.User) == 1
+        // Cut again before a word, it goes once more.
+        n = dies(n, std.time.wall_ns())
+        assert goes(mut n).len() == 1
+        // Read in a session that server never heard of, it may be half done.
+        n.record(0, "took\t1")
+        n = dies(n, std.time.wall_ns())
+        assert !n.chats[0].busy && goes(mut n).is_empty() && alert_of(n).text == "Final's server ended as Claude Code began on your message. It may have done some of it."
+        // In a session that may hold it, only the person knows.
+        let s = held_server(20000)
+        s.record(0, s.chats[0].ask("build it", [], []))
+        let d = dies(s, std.time.wall_ns())
+        assert !d.chats[0].busy && goes(mut d).is_empty() && alert_of(d).kind == Kind.Error && alert_of(d).stop != Stop.Cut.word() && alert_of(d).text.contains("It may not have been read.")
+        // Read, the turn goes on, and what waited waits; one given to it is in doubt and not sent.
+        s.record(0, "took\t1")
+        for m in ["one", "two"] { s.record(0, s.chats[0].ask(m, [], [])) }
+        s.record(0, "gave\t1")
+        let q = dies(s, std.time.wall_ns())
+        let on = goes(mut q)
+        assert on.len() == 1 && on[0].1.contains("cut off") && !on[0].1.contains("one")
+        assert q.chats[0].queue.len() == 2 && q.chats[0].queue[0].lot == Lot.Doubt && q.chats[0].queue[1].lot != Lot.Doubt
+    }
+}
+
+test "several go on a few seconds apart, the oldest first" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = left_at_work()
+        for id in ["x", "y"] {
+            std.sys.Clock.Test.advance(std.time.seconds(5))
+            s.start_kid(id, "/w", "", "", "look")
+            s.record(s.chats.len() - 1, "took\t1")
+            s.record(s.chats.len() - 1, opens_as("s-$id"))
+        }
+        // The first did something last.
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        s.record(0, calls("a"))
+        s = dies(s, std.time.wall_ns())
+        assert s.resuming == ["x", "y", "b"]
+        let t0 = std.time.wall_ns()
+        s.tick_restart(t0)
+        s.tick_restart(t0 + RESTART_GAP - 1)
+        assert [messages(c).len() for c in s.chats] == [0, 1, 0]
+        s.tick_restart(t0 + RESTART_GAP)
+        assert [messages(c).len() for c in s.chats] == [0, 1, 1]
+        // One stopped before its turn came ends there, with no CLI.
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        s.handle(0, "stop\tb")
+        assert !s.chats[0].busy && s.resuming.is_empty() && s.chats[0].outbox.is_empty() && alert_of(s).kind != Kind.Error
+    }
+}
+
+test "a bot and its children each go on once, and what ended before is told once" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        // `b` works; `k1` ended while it did, `k2` works, `k3` was stopped by it.
+        let s = left_at_work()
+        for id in ["k1", "k2", "k3"] {
+            std.sys.Clock.Test.advance(std.time.seconds(5))
+            s.start_kid(id, "/w", "b", "", "look at $id")
+            let k = s.chats.len() - 1
+            s.record(k, "took\t1")
+            s.record(k, opens_as("s-$id"))
+        }
+        s.record(1, says_at(9000, "Found it."))
+        s.record(1, ends_as())
+        let why = ""
+        assert !s.halt("b", "k3", mut why).is_empty()
+        s.record(3, ends_as("interrupted"))
+        assert s.chats[0].told == ["k1"]
+        s = dies(s, std.time.wall_ns())
+        assert s.chats[0].told == ["k1"]
+        let said = goes(mut s)
+        assert said.len() == 2 && said.count(|m| m.0 == "b") == 1 && said.count(|m| m.0 == "k2") == 1
+        let b = said[said.find_index(|m| m.0 == "b") ?? 0].1
+        assert b.contains("cut off") && b.contains("Found it.") && !b.contains("k3") && s.chats[0].told.is_empty()
+        // The bot at rest is woken as its child ends, not as it goes on.
+        let r = held_server(20000)
+        r.start_kid("k", "/w", "b", "", "look")
+        r.record(1, "took\t1")
+        r.record(1, opens_as("s-k"))
+        r = dies(r, std.time.wall_ns())
+        assert [m.0.clone() for m in goes(mut r)] == ["k"]
+        r.record(1, says_at(9000, "Seen."))
+        r.record(1, ends_as())
+        assert messages(r.chats[0]).len() == 1 && messages(r.chats[0])[0].contains("Seen.")
+        // One that does not go on has ended for it.
+        let o = held_server(20000)
+        o.start_kid("k", "/w", "b", "", "look")
+        o.record(1, "took\t1")
+        o.record(1, opens_as("s-k"))
+        let cut = std.time.wall_ns()
+        std.sys.Clock.Test.advance(std.time.seconds(90000))
+        o = dies(o, cut)
+        let woke = goes(mut o)
+        assert woke.len() == 1 && woke[0].0 == "b" && woke[0].1.contains("ended: failed")
+    }
+}
+
+test "a schedule that came due while its bot worked is told after a restart, and one a cut turn began with again" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = left_at_work()
+        let at = std.time.wall_ns() + 5000000000
+        s.record(0, schedules_record([Schedule { when: "at 1970-01-03 00:00", task: "check the mail\nand answer", next: at }, Schedule { when: "0 * * * *", task: "count", next: at }]))
+        std.sys.Clock.Test.advance(std.time.seconds(6))
+        s.tick(std.time.wall_ns())
+        assert s.chats[0].due.len() == 2 && s.chats[0].schedules.len() == 1
+        s = dies(s, std.time.wall_ns())
+        assert s.chats[0].due.len() == 2
+        let said = goes(mut s)
+        assert said.len() == 1 && said[0].1.contains("and answer") && said[0].1.contains("count")
+        // Cut before the CLI said a word, and again: that turn's tasks are said again each time.
+        for _ in 0..1u64 {
+            s = dies(s, std.time.wall_ns())
+            assert s.chats[0].due.is_empty()
+            let more = goes(mut s)
+            assert more.len() == 1 && more[0].1.contains("and answer") && more[0].1.contains("count")
+        }
+        // A turn a schedule began, cut twice before a word.
+        let w = held_server(20000)
+        w.chats[0].due.push(Schedule { when: "at 1970-01-03 00:00", task: "check the mail\nand answer" })
+        w.record(0, schedules_record([Schedule { when: "at 1970-01-03 00:00", task: "check the mail\nand answer", next: 1 }]))
+        w.wake(0)
+        for _ in 0..RESTARTS_IDLE {
+            w = dies(w, std.time.wall_ns())
+            let again = goes(mut w)
+            assert again.len() == 1 && again[0].1.contains("and answer")
+        }
+    }
+}
+
+test "when this computer started is read on a Mac and on Linux, and an agent that outlived its server by its pid and its start" {
+    assert boot_of("{ sec = 1766900000, usec = 12 } Sun Dec 28 05:33:20 2025") == 1766900000 && boot_of("") == 0
+    assert boot_of_proc("cpu 1 2\nbtime 1766900000\n", "1 (sys (temd)) S 0 1 1 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 4500 9 9") == 1766900045 && boot_of_proc("", "") == 0
+    let ps = "  501   501 01:00\n  502   501 01:00\n  700   700    00:05\n  900   901 01:00\n"
+    assert outlived("501 940\n502 940\n700 940\n900 940\n1 940\n", ps, 1000) == [501]
+    let run = "  10 10 01:00 /bin/zsh -c npm run dev\n  11 10 01:00 node server.js\n  20 20 01:00 /bin/sleep 9\n  30 31 01:00 other\n"
+    assert running_in(run, [10, 20, 99]) == ["- node server.js", "- sleep 9"]
+}

@@ -19,9 +19,9 @@ val slashCommands: List<SlashCommand> = listOf(
     SlashCommand("stop", "Stop", "stop.fill"),
     SlashCommand("context", "What Fills the Context", "chart.bar"),
     SlashCommand("continue", "Continue in a New Chat", "arrow.uturn.forward"),
-    SlashCommand("rename", "Rename Chat", "pencil", also = "Rename Bot", takes = "A new title, or Enter to edit it"),
+    SlashCommand("rename", "Rename Chat", "pencil", also = "Rename Agent", takes = "A new title, or Enter to edit it"),
     SlashCommand("attach", "Attach Photos…", "paperclip"),
-    SlashCommand("bot", "New Bot", "person.crop.circle"),
+    SlashCommand("agent", "New Agent", "person.crop.circle"),
     SlashCommand("worktree", "Branch or Worktree…", "arrow.triangle.branch", place = true),
 )
 
@@ -113,7 +113,7 @@ fun readYours(text: String): Pair<List<Yours>, List<String>> {
 
 /** Every built-in name the Mac's list has, which the person's own may not take there either. */
 private val macCommandNames = setOf(
-    "new", "model", "update", "stop", "context", "compact", "continue", "rename", "attach", "search", "bot", "project", "folder", "machine", "branch", "worktree",
+    "new", "model", "update", "stop", "context", "compact", "continue", "rename", "attach", "search", "agent", "project", "folder", "machine", "branch", "worktree",
 )
 
 /** A row of the / list (SlashRow): a command (take its [name]), or one of the person's own. [text] is
