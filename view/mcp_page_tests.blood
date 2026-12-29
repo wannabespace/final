@@ -1,0 +1,162 @@
+namespace final
+
+// The MCP servers' pages of the settings (mcp.blood), by the keyboard alone, and the loop that asks
+// the servers, over the stand-in of mcp/mcp_e2e_server.py.
+
+priv fn some_servers() -> Vec<McpServer> {
+    [McpServer { name: "docs", url: "https://docs.example.com/mcp" }, McpServer { name: "files", command: ["npx", "-y", "files-mcp"], env: ["API_KEY"] }, McpServer { name: "key", url: "https://key.example.com/mcp", headers: ["Authorization"] }]
+}
+
+/// The window with the page open and what each server said.
+priv fn servers_up(mut sh: ui.Window, mut scene: ui.Scene<Msg>) -> App needs { ui.WindowHost } {
+    let a = beside_list(sample_app())
+    a.settings.fake = true
+    a.settings.mcp.list = some_servers()
+    a.settings.mcp.states = [McpState { name: "docs", state: "signedout" }, McpState { name: "files", state: "lacks", why: "API_KEY" }, McpState { name: "key", state: "ready", tools: 1 }]
+    settles(mut sh, mut scene, mut a)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, Msg.Settings, mut cmds)
+    settles(mut sh, mut scene, mut a)
+    a.menu_ix = a.settings_rows().find_index(|r| r.name == "MCP Servers…") ?? 0
+    a.give(settings_row_id(a.menu_ix))
+    settles(mut sh, mut scene, mut a)
+    a
+}
+
+test "the page opens, lists and closes by the keyboard, Escape a step at a time" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        let a = servers_up(mut sh, mut scene)
+        let from = a.menu_ix
+        key_pressed(mut scene, mut sh, mut a, .Enter)
+        assert a.settings.page is SetPage.Mcp && a.settings.mcp.read && scene.focused() == settings_row_id(0)
+        let said = probe.texts(scene)
+        for s in ["MCP Servers", "docs", "https://docs.example.com/mcp", "Signed out", "Needs a value", "1 tool", "Add MCP Server…"] { assert said.contains(s) }
+        // A command is asked how it stands again, one signed out is signed in to.
+        key_pressed(mut scene, mut sh, mut a, .Down)
+        key_pressed(mut scene, mut sh, mut a, .Down)
+        key_pressed(mut scene, mut sh, mut a, .Enter)
+        assert a.settings.mcp.ask == ["key"] && probe.texts(scene).contains("Checking…")
+        key_pressed(mut scene, mut sh, mut a, .Home)
+        key_pressed(mut scene, mut sh, mut a, .Enter)
+        assert a.mcp_signing() is .Some(s) && s.name == "docs" && scene.focused() == settings_row_id(2)
+        key_pressed(mut scene, mut sh, mut a, .Escape)
+        assert a.settings.page is SetPage.Mcp && a.menu_ix == 0 && scene.focused() == settings_row_id(0)
+        // Removing asks, on Cancel; Escape goes back to the row.
+        key_pressed(mut scene, mut sh, mut a, .Backspace)
+        assert a.settings.page is SetPage.McpSure { .. } && scene.focused() == settings_back_id()
+        key_pressed(mut scene, mut sh, mut a, .Escape)
+        assert a.settings.page is SetPage.Mcp && a.settings.mcp.drop.is_empty() && scene.focused() == settings_row_id(0)
+        key_pressed(mut scene, mut sh, mut a, .Escape)
+        assert a.settings.page is SetPage.Rows && a.menu_ix == from && scene.focused() == settings_row_id(from)
+        key_pressed(mut scene, mut sh, mut a, .Escape)
+        assert !a.settings_open()
+    }
+}
+
+test "a server that lacks a value has it asked for in the secret dialog, by the name it is kept under" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        let a = servers_up(mut sh, mut scene)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut a, Msg.Mcp, mut cmds)
+        settles(mut sh, mut scene, mut a)
+        key_pressed(mut scene, mut sh, mut a, .Down)
+        key_pressed(mut scene, mut sh, mut a, .Enter)
+        assert a.secret.of == mcp_account(some_servers()[1], "API_KEY") && probe.texts(scene).contains("API_KEY for files") && scene.focused() == secret_field_id()
+        let card = scene.rect_of(secret_id())
+        for k in [1i32, 2, 20, 21] {
+            a.secret.wrong = k
+            settles(mut sh, mut scene, mut a)
+            assert scene.rect_of(secret_id()) == card
+        }
+        key_pressed(mut scene, mut sh, mut a, .Escape)
+        assert !a.asks_secret() && a.settings.page is SetPage.Mcp && scene.focused() == settings_row_id(1)
+        // Once it stands there with another missing, that one is asked for; left, nothing asks again.
+        a.settings.mcp.fill = "files"
+        a.mcp_stands(McpState { name: "files", state: "lacks", why: "OTHER" })
+        assert mcp_secret(a.secret.of) == .Some(("files", "OTHER"))
+        a.secret = SecretAsk {}
+        a.settings.mcp.fill = ""
+        a.mcp_stands(McpState { name: "files", state: "lacks", why: "OTHER" })
+        assert !a.asks_secret()
+    }
+}
+
+test "the form takes a name and an address by the keyboard, and says what is wrong under them" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        let a = servers_up(mut sh, mut scene)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut a, Msg.Mcp, mut cmds)
+        update(mut a, Msg.McpNew, mut cmds)
+        settles(mut sh, mut scene, mut a)
+        assert scene.focused() == mcp_name_id()
+        // The keys typed are the field's.
+        key_pressed(mut scene, mut sh, mut a, .Enter)
+        assert a.settings.mcp.wrong == "A server needs a name." && scene.focused() == mcp_name_id() && probe.texts(scene).contains("A server needs a name.")
+        update(mut a, Msg.McpName { text: "wiki" }, mut cmds)
+        settles(mut sh, mut scene, mut a)
+        key_pressed(mut scene, mut sh, mut a, .Tab)
+        assert scene.focused() == mcp_to_id()
+        update(mut a, Msg.McpTo { text: "http://wiki.example.com" }, mut cmds)
+        settles(mut sh, mut scene, mut a)
+        key_pressed(mut scene, mut sh, mut a, .Enter)
+        assert a.settings.mcp.wrong.contains("https://") && scene.focused() == mcp_to_id() && a.settings.mcp.keep is .None
+        update(mut a, Msg.McpTo { text: "https://wiki.example.com/mcp" }, mut cmds)
+        assert a.settings.mcp.wrong.is_empty()
+        settles(mut sh, mut scene, mut a)
+        key_pressed(mut scene, mut sh, mut a, .Enter)
+        assert a.settings.mcp.keep == .Some(McpServer { name: "wiki", url: "https://wiki.example.com/mcp" })
+        key_pressed(mut scene, mut sh, mut a, .Escape)
+        assert a.settings.page is SetPage.Mcp && a.settings_rows()[a.menu_ix].name == "Add MCP Server…"
+    }
+}
+
+test "a command is read as a shell reads its words, a variable before it by name alone" {
+    assert command_words("npx -y \"a b\" 'c\\d' e\\ f ~/n x~ \"\"", "/h") == .Some(["npx", "-y", "a b", "c\\d", "e f", "/h/n", "x~", ""])
+    assert command_words("a 'b", "/h") is .None && command_words("a \\", "/h") is .None && command_words("  ", "/h") == .Some([])
+    assert mcp_typed("x", "API_KEY= TOKEN= npx a=b", [], "/h") == (McpServer { name: "x", command: ["npx", "a=b"], env: ["API_KEY", "TOKEN"] }, "")
+    assert mcp_typed("x", "API_KEY=abc npx", [], "/h").1.contains("asked for after") && mcp_typed("x", "API_KEY=", [], "/h").1.contains("command") && !mcp_typed("x", "", [], "/h").1.is_empty()
+    // What is wrong never repeats a value typed by mistake.
+    assert !mcp_typed("x", "API_KEY=abc npx", [], "/h").1.contains("abc")
+    assert mcp_opens("https://a.example/authorize?x=1") && mcp_opens("http://127.0.0.1:9/a") && !mcp_opens("http://a.example/") && !mcp_opens("file:///x") && !mcp_opens("javascript:alert(1)") && !mcp_opens("https://a.example/ x")
+}
+
+priv fn loop_until(mut a: App, mut jobs: flow.Jobs, mut on: Vec<McpSigning>, home: str, done: |App| -> bool) -> bool needs { std.sys.Host, Secret } {
+    for _ in 0..600u64 {
+        let _ = sync_mcp(mut a, mut jobs, mut on, home)
+        if done(a) { return true }
+        std.time.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "the loop keeps a server, forgets one with what was kept for it, and leaves a file that does not read" {
+    provide { std.sys.Host, Secret } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let home = "${tmp.path()}"
+        let a = App.new("/w", "s")
+        let jobs = flow.Jobs.new()
+        let on: Vec<McpSigning> = []
+        let cmds = ui.Cmds.new<Msg>()
+        for m in [Msg.Settings, Msg.Mcp, Msg.McpNew, Msg.McpName { text: "one" }, Msg.McpTo { text: "KEY= /bin/cat" }, Msg.McpAdd] { update(mut a, m.clone(), mut cmds) }
+        let _ = sync_mcp(mut a, mut jobs, mut on, home)
+        assert a.settings.page is SetPage.Mcp && a.settings.mcp.of("one") is .Some(s) && mcp_servers(home) == .Some([s.clone()]) && a.settings.mcp.busy("one")
+        let s = a.settings.mcp.of("one") ?? McpServer { name: "" }
+        assert mcp_keep_value("$home/.final/keys", s, "KEY", "v") && (std.sys.Fs.list("$home/.final/keys") ?? []).len() == 1
+        for m in [Msg.McpRemove { name: "one" }, Msg.KeySure] { update(mut a, m.clone(), mut cmds) }
+        assert a.settings.mcp.drop == "one" && loop_until(mut a, mut jobs, mut on, home) { a => a.settings.mcp.list.is_empty() }
+        assert mcp_servers(home) == .Some([])
+        let _ = try { std.sys.write_text(mcp_path(home), "not json")?; true } catch { std.sys.IoError { .. } => false }
+        for m in [Msg.McpNew, Msg.McpName { text: "two" }, Msg.McpTo { text: "/bin/cat" }, Msg.McpAdd] { update(mut a, m.clone(), mut cmds) }
+        let _ = sync_mcp(mut a, mut jobs, mut on, home)
+        assert a.settings.page is SetPage.McpAdd && a.settings.mcp.wrong.contains("does not read") && (std.sys.Fs.read_text(mcp_path(home)) ?? "") == "not json"
+        jobs.close()
+        for p in move on { let McpSigning { child, .. } = move p; child.abort() }
+    }
+}
