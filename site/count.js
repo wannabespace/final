@@ -1,7 +1,7 @@
 // Counts what is opened and which download is pressed, in our PostHog project (EU). Nothing is kept on the visitor's
 // device: the id is made anew each time a page opens and is gone with it. No location, no address's query but the
 // campaign's, and of where one came from only the host. Silent off the real site, and for who asks not to be tracked.
-const KEY = "phc_pjcwL6LTpEnXw4sZq6ixn78fAA9tRgcpmtY7o3qE7JxP"
+const KEY = "phc_yndhVn3ZCqSSs8PszypF5XtQToxveZuoc3pJ7ogQDwqp"
 const id = "final-site-" + Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("")
 const quiet = location.hostname !== "final.marrowkit.com" || navigator.globalPrivacyControl || navigator.doNotTrack === "1"
 
