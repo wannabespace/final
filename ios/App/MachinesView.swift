@@ -78,7 +78,7 @@ struct MachinesView: View {
                     .frame(minHeight: 44)
                     .accessibilityHint(ShareUsage.what)
             }
-            Link(destination: URL(string: "https://final.wannabespace.com/privacy")!) {
+            Link(destination: URL(string: "https://final.marrowkit.com/privacy")!) {
                 HStack {
                     Text("Privacy Policy").font(Face.row).foregroundStyle(Ink.fg)
                     Spacer()

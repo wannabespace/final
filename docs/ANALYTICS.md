@@ -410,7 +410,7 @@ The code ships switched off: with `KEY` empty the phones collect nothing, and wh
 
 2. **The App Store privacy label** (App Store Connect, App Privacy): from Data Not Collected to three types, each with purpose Analytics, not used for tracking and not linked to the user: Usage Data, Product Interaction (which features are used); Usage Data, Other Usage Data (what a turn used); Identifiers, Device ID (the random id of the install). Not linked holds only while no event carries an account, a name or an address: switch on Discard client IP data in the PostHog project first, since every request shows it the phone's IP address.
 3. **Google Play's Data safety form**: collects data, yes; shares it, no (PostHog processes it for the developer); encrypted in transit, yes. App activity, App interactions and Other actions, and Device or other IDs: collected, optional, for Analytics.
-4. **The privacy page**, https://final.wannabespace.com/privacy: what is sent and never sent, that it is asked first and how to stop, the random id, and PostHog (EU) as the processor.
+4. **The privacy page**, https://final.marrowkit.com/privacy: what is sent and never sent, that it is asked first and how to stop, the random id, and PostHog (EU) as the processor.
 5. **The review notes**, `ios/TestFlight.md` and the stores' own: "It collects no data and has no analytics or accounts" becomes "It has no accounts. Once, it asks whether to share anonymous usage (which features are used and how much each turn used, never what is written, names or paths); nothing is collected before Share, and Share usage at the foot of Machines stops it."
 
 ## Not events

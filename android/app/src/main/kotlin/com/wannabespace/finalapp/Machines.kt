@@ -106,7 +106,7 @@ private fun Privacy() {
     }
     ListRow("Privacy Policy", Modifier.tap(label = "Open in the browser") {
         // A phone with no browser has nowhere to show it.
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://final.wannabespace.com/privacy"))) }
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://final.marrowkit.com/privacy"))) }
     }) { Mark("chevron.right") }
 }
 
