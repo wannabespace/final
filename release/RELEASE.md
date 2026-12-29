@@ -26,7 +26,9 @@ is changed by hand. It packs the app unsigned (`./marrow pack`) and sends it by 
 secret. What is Final's own is in `ship.blood`: the Linux servers and the hook that builds them. `.github/install-blood.sh`
 is the gate's.
 
-On a Mac, `./marrow release` makes the same in `dist/`, signed ad hoc for that Mac. It is signed with the hardened runtime and no entitlements. The
+On a Mac, `./marrow release` makes the same in `dist/`, signed ad hoc for that Mac. It is signed with the hardened runtime and one entitlement, the
+microphone's, which the app and `final-dictation` in it have for dictation (`dictation/build.sh`, which needs
+`cargo` and fetches tinyasr's sources from GitHub at one commit). The
 Linux servers are built first when a source of theirs is newer (`headless/build.sh`, which fetches musl's and
 gcc's files once, by their SHA-256); they lie in Resources, unsigned and sealed by the bundle's signature. Check
 a notarized one:

@@ -1,0 +1,36 @@
+#!/bin/sh
+# Builds final-dictation (helper.m over tinyasr) into servers/, where ship.blood takes it from.
+#
+#   dictation/build.sh [--stale]      --stale: only when it is missing or older than a source of it
+#
+# It needs Rust (any since 1.85; tinyasr has no dependencies) and git. Final itself needs neither: a
+# Final with no helper beside it has no microphone. tinyasr is one commit of it, which git checks as
+# it comes, its sources without its models.
+set -eu
+TINYASR=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=$root/servers/final-dictation
+if [ "${1:-}" = --stale ] && [ -f "$out" ] && [ -z "$(find "$root/dictation" -type f -newer "$out")" ]; then exit 0; fi
+cargo=$(command -v cargo || find "$HOME/.cargo/bin" "$HOME/.rustup/toolchains" -name cargo 2>/dev/null | head -1)
+[ -n "$cargo" ] || { echo "dictation/build.sh: no cargo (https://rustup.rs)" >&2; exit 1; }
+PATH=$(dirname "$cargo"):$PATH
+src=$root/servers/.tinyasr/$TINYASR
+if [ ! -f "$src/include/tinyasr.h" ]; then
+    rm -rf "$src" && mkdir -p "$src"
+    git -C "$src" init -q
+    git -C "$src" remote add origin https://github.com/dkaraush/tinyasr.git
+    git -C "$src" config core.sparseCheckout true
+    printf '/src/\n/include/\n/Cargo.toml\n/LICENSE\n' > "$src/.git/info/sparse-checkout"
+    git -C "$src" fetch -q --depth 1 --filter=blob:none origin "$TINYASR"
+    git -C "$src" checkout -q FETCH_HEAD
+fi
+# The oldest macOS Final opens on.
+MACOSX_DEPLOYMENT_TARGET=15.0
+export MACOSX_DEPLOYMENT_TARGET
+CARGO_TARGET_DIR=$src/target cargo build --quiet --release --features c-api --manifest-path "$src/Cargo.toml"
+clang -O2 -fobjc-arc -Wall -Werror -arch arm64 -I "$src/include" -o "$out" "$root/dictation/helper.m" "$src/target/release/libtinyasr.a" \
+    -framework Foundation -framework AVFoundation
+# 23 MB of archives, which Blood would read with the package.
+rm -rf "$src/target"
+strip -x "$out"
+codesign --force --sign - "$out" 2>/dev/null

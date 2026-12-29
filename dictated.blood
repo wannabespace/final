@@ -1,0 +1,256 @@
+namespace final
+
+// Dictated words in a draft the person may be editing at the same time (dictation.blood hears them).
+// The words go in where the caret was at the first of them and grow from there; only the sentence
+// being spoken still changes, and only while the person leaves it alone. What they typed or changed
+// is never written over: once they touch the open sentence it is theirs, and what is said next goes
+// after it. Everything heard between two edits of theirs is one step of the draft's undo.
+// Once the dictation has ended it is heard again whole, with all its sound around each word, and the
+// better words take the place of the first, unless the person changed anything (`settle`).
+
+/// How a language joins its words: `tight` with no space between them (Japanese), `nouns` with
+/// capitals inside a sentence too (German), so a first letter's is not undone.
+@derive(Copy, Eq, Show)
+pub struct Joins { tight: bool = false, nouns: bool = false }
+
+/// One dictation into one draft, from the microphone's opening to its end.
+pub struct Dictated {
+    joins: Joins = Joins {},
+    /// The draft and its revision as this left them, so an edit since is seen (`moved`).
+    text: str = "",
+    rev: u64 = 0,
+    /// Whether any word is in the draft yet: until then the caret says where they go.
+    begun: bool = false,
+    /// Whether the person changed the draft since.
+    touched: bool = false,
+    /// The step of undo being written: where it begins, how much of the draft it took the place of,
+    /// and the words of it that no longer change.
+    at: u64 = 0,
+    took: u64 = 0,
+    said: str = "",
+    /// What of the draft it wrote (`at` to `to`), and where in that the open sentence begins.
+    to: u64 = 0,
+    open: u64 = 0,
+    /// Whether the step is the last thing in the draft's history, to be taken back and written anew.
+    live: bool = false,
+    /// How many words the open sentence had when last heard, and how many of them the person took.
+    heard: u64 = 0,
+    skip: u64 = 0,
+    /// Whether the step begins inside a sentence the person took, so its first letter is as heard.
+    inside: bool = false,
+}
+
+/// What the person did to a text between two looks at it, as one replacement: where, how many bytes
+/// of the old went and how many came. The least that explains it, on whole characters.
+pub fn change_of(old: str, new: str) -> (u64, u64, u64) {
+    let least = if old.len() < new.len() { old.len() } else { new.len() }
+    let a: u64 = 0
+    while a < least && old.byte(a) == new.byte(a) { a += 1 }
+    while a > 0 && !(old.is_char_boundary(a) && new.is_char_boundary(a)) { a -= 1 }
+    let b: u64 = 0
+    while b < least - a && old.byte(old.len() - b - 1) == new.byte(new.len() - b - 1) { b += 1 }
+    while b > 0 && !(old.is_char_boundary(old.len() - b) && new.is_char_boundary(new.len() - b)) { b -= 1 }
+    (a, old.len() - a - b, new.len() - a - b)
+}
+
+/// The draft changed under the words since they were last written: the step ends, and the next
+/// begins at the open sentence, or after it when the person touched it or typed right behind it.
+priv fn Dictated.moved(mut d: Dictated, text: str) {
+    let (at, gone, came) = change_of(d.text, text)
+    let (from, to) = (d.open, d.to)
+    if at >= to && !(at == to && gone == 0) {
+        // After the words: they stand where they stood.
+        d.at = from
+        d.took = to - from
+    } else if at + gone <= from && !(at == from && from == to) {
+        d.at = from - gone + came
+        d.took = to - from
+    } else {
+        // In the open sentence, or at its end: it is the person's now.
+        let end = if to > at + gone { to - gone + came } else { at + came }
+        d.at = end
+        d.took = 0
+        d.skip = d.heard
+    }
+    d.to = d.at + d.took
+    d.inside = d.skip > 0
+    d.said = ""
+    d.live = false
+    d.touched = true
+}
+
+/// Puts what was just heard in the draft: `done`, words that no longer change, once each, and
+/// `open`, the sentence being spoken as it reads now, in place of the open one before. The caret and
+/// the selection stay on what they were on; a caret at the words' end goes with it.
+pub fn Dictated.hear(mut d: Dictated, mut e: edit.Editor, done: str, open: str) {
+    if d.begun && e.doc.rev() != d.rev { d.moved(e.text) }
+    let sure = plain_end(done)
+    let more = plain_end(open)
+    d.heard = d.units(more)
+    if d.skip > 0 {
+        let n = d.units(sure)
+        sure = d.after_units(sure, d.skip)
+        // Once the sentence the person took is over, the next is heard whole.
+        d.skip = if n >= d.skip || (n > 0 && more.is_empty()) { 0 } else { d.skip - n }
+        more = d.after_units(more, d.skip)
+        if d.skip == 0 && d.said.is_empty() && sure.is_empty() { d.inside = false }
+    }
+    if !d.begun {
+        if sure.is_empty() && more.is_empty() { return }
+        let (a, b) = e.span()
+        d.at = a
+        d.took = b - a
+        d.to = b
+        d.begun = true
+        // A caret goes with the words from the first of them.
+        e.sel = ui.doc.Selection { anchor: b, caret: b }
+    }
+    d.said = d.joined(d.said, sure)
+    let (was, sel, end) = (e.text.clone(), e.sel, d.to)
+    // The step is taken back and written anew, so however often its words change it is one.
+    if d.live {
+        if e.doc.apply(e.doc.rev(), ui.doc.Edit.Undo) is .Some(u) { e.landed(u) } else { d.took = d.to - d.at }
+    }
+    let (from, upto) = (d.at, d.at + d.took)
+    let (put, open_at) = d.fitted(e.text[0..from].clone(), more, e.text[upto..e.text.len()].clone())
+    d.live = e.text[from..upto] != put
+    if d.live { e.replace(from, upto, put) }
+    d.to = from + put.len()
+    d.open = from + open_at
+    d.text = e.text.clone()
+    d.rev = e.doc.rev()
+    let c = change_of(was, e.text)
+    e.sel = ui.doc.Selection { anchor: caret_after(sel.anchor, c, end, d.to), caret: caret_after(sel.caret, c, end, d.to) }
+}
+
+/// The whole dictation heard a second time, once it has ended, in place of what was written as it was
+/// spoken and in the same step: only while the draft is as the words left it.
+pub fn Dictated.settle(mut d: Dictated, mut e: edit.Editor, whole: str) {
+    if !d.live || d.touched || e.doc.rev() != d.rev || whole.is_empty() { return }
+    d.said = ""
+    d.hear(mut e, whole, "")
+}
+
+/// Where a caret at `p` stands after the change `c` (`change_of`): on what it was on, or with the
+/// words' end, from `was` to `now`.
+priv fn caret_after(p: u64, c: (u64, u64, u64), was: u64, now: u64) -> u64 {
+    if p == was { return now }
+    if p <= c.0 { return p }
+    if p >= c.0 + c.1 { return p - c.1 + c.2 }
+    // Inside words that changed: before them.
+    c.0
+}
+
+/// The words of the step (`said`, then `more`) as they stand between `before` and `after`: a space
+/// where a word would touch another, a small first letter inside a sentence, no full stop where the
+/// sentence goes on after them; and where in them `more` begins.
+priv fn Dictated.fitted(d: Dictated, before: str, more: str, after: str) -> (str, u64) {
+    let body = d.joined(d.said, more)
+    if body.is_empty() { return ("", 0) }
+    let last = last_char(before)
+    // Nothing between a word and an opening bracket or quote, a line's start or a space.
+    let out = if d.joins.tight || last == 0u32 || spaces(last) || opens_to(last) { "" } else { " " }
+    let lead = out.len()
+    let head = last_char(before.trim_end())
+    let starts = head == 0u32 || ends_sentence(head) || before[before.trim_end_view().len()..before.len()].contains("\n")
+    if !starts && !d.inside && !d.joins.nouns { body = small_first(body) }
+    let next = first_char(after)
+    let goes_on = first_char(after.trim_start())
+    if !after.starts_with("\n") && (lower_letter(goes_on) || closes(goes_on) || ends_sentence(goes_on)) { body = no_stop(body) }
+    let at = if more.is_empty() || more.len() > body.len() { lead + body.len() } else if d.said.is_empty() { lead } else { lead + d.joined(d.said, "").len() + if d.joins.tight { 0 } else { 1 } }
+    out.push(body)
+    if !d.joins.tight && word_char(next) { out.push(" ") }
+    let upto = if at < out.len() { at } else { out.len() }
+    (out, upto)
+}
+
+/// `a` and then `b`, apart as the language has them.
+priv fn Dictated.joined(d: Dictated, a: str, b: str) -> str {
+    if a.is_empty() || b.is_empty() || d.joins.tight { "$a$b" } else { "$a $b" }
+}
+
+/// How many words `text` has, or characters where words are not apart.
+priv fn Dictated.units(d: Dictated, text: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        i = d.unit_end(text, i)
+        n += 1
+    }
+    n
+}
+
+/// `text` without its first `n` words.
+priv fn Dictated.after_units(d: Dictated, text: str, n: u64) -> str {
+    let i: u64 = 0
+    for _ in 0..n {
+        if i >= text.len() { break }
+        i = d.unit_end(text, i)
+    }
+    text[i..text.len()].clone()
+}
+
+/// Where the word at `i` ends, past the space after it.
+priv fn Dictated.unit_end(d: Dictated, text: str, i: u64) -> u64 {
+    if d.joins.tight { return i + std.text.decode_char(text, i).len }
+    if std.text.find_byte_from(text, i, |b| b == ' ') is .Some(j) { j + 1 } else { text.len() }
+}
+
+/// `text` without the dots the model leaves on a sentence it takes for unfinished: in a prompt a
+/// pause to think is no "...".
+priv fn plain_end(text: str) -> str {
+    let t = text.trim()
+    if t.ends_with("...") { t[0..t.len() - 3].clone() } else { t }
+}
+
+/// `text` with a small first letter, unless its first word is written in capitals or is the English "I".
+priv fn small_first(text: str) -> str {
+    let d = std.text.decode_char(text, 0)
+    let next = first_char(text[d.len..text.len()].clone())
+    let one = !word_char(next)
+    if (one && d.c == 'I') || (!one && !lower_letter(next)) { return text.clone() }
+    let out = text[0..d.len].lower()
+    out.push(text[d.len..text.len()])
+    out
+}
+
+/// `text` without the one full stop it ends with.
+priv fn no_stop(text: str) -> str {
+    for stop in [".", "\u{3002}", "\u{964}"] { if text.ends_with(stop) { return text[0..text.len() - stop.len()].clone() } }
+    text.clone()
+}
+
+priv fn first_char(text: str) -> u32 {
+    if text.is_empty() { return 0 }
+    std.text.decode_char(text, 0).c
+}
+
+priv fn last_char(text: str) -> u32 {
+    if text.is_empty() { return 0 }
+    let i = text.len() - 1
+    while !text.is_char_boundary(i) { i -= 1 }
+    std.text.decode_char(text, i).c
+}
+
+priv fn spaces(c: u32) -> bool { c == ' ' || c == '\n' || c == '\t' || c == 0xA0u32 }
+
+/// An opening bracket or quote, or a mark that joins what follows to it.
+priv fn opens_to(c: u32) -> bool { c == '(' || c == '[' || c == '{' || c == '"' || c == '`' || c == '/' || c == '@' || c == '#' || c == 0xABu32 || c == 0x201Cu32 || c == 0x201Eu32 }
+
+/// A mark that stands right after a word.
+priv fn closes(c: u32) -> bool { c == ',' || c == ';' || c == ':' || c == ')' || c == ']' || c == '}' }
+
+priv fn ends_sentence(c: u32) -> bool { c == '.' || c == '!' || c == '?' || c == 0x2026u32 || c == 0x3002u32 || c == 0xFF01u32 || c == 0xFF1Fu32 || c == 0x964u32 || c == 0x61Fu32 || c == 0x6D4u32 || c == 0x589u32 || c == 0x17D4u32 || c == 0x1362u32 }
+
+/// A letter or a digit of any script: what is not a mark, a space or a symbol of Latin's own blocks.
+priv fn word_char(c: u32) -> bool {
+    if c < 0x80u32 { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+    c >= 0xC0u32 && !(c >= 0x2000u32 && c < 0x2C00u32) && !(c >= 0x3000u32 && c < 0x3040u32) && !(c >= 0xFF00u32 && c < 0xFF10u32) && !ends_sentence(c)
+}
+
+/// A small letter, in a script that has two cases.
+priv fn lower_letter(c: u32) -> bool {
+    if !word_char(c) { return false }
+    let s = std.text.from_scalar(c)
+    s.upper() != s
+}
