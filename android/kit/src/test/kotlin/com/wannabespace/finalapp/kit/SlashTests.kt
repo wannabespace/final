@@ -31,7 +31,7 @@ class SlashTests {
         expect(ranked[0].name == "model" && ranked[0].section == "")
         expect(slashRows(SlashAt(at = 0, name = "zzz"), idle, yours = listOf()).isEmpty())
         expect(slashFit("worktree", "Branch or Worktree", "br") == 1)
-        expect(slashFit("continue", "Continue in a New Chat", "cnt") == 2)
+        expect(slashFit("continue-new", "Continue in a New Chat", "cnt") == 2)
     }
 
     @Test fun slashOnAsTheShortcutsAre() {
@@ -39,12 +39,12 @@ class SlashTests {
         c.items = listOf(Item(Kind.User, "hi"))
         c.busy = true
         val busy = slashOn(c)
-        for (n in listOf("stop", "rename", "continue", "context")) { expect(busy[n] != null) }
+        for (n in listOf("stop", "rename", "continue-new", "context")) { expect(busy[n] != null) }
         expect(busy["worktree"] == null)
         c.busy = false
         c.bot = "Ada"
         val bot = slashOn(c)
-        expect(bot["continue"] == null && bot["stop"] == null && bot["rename"] == "Rename Agent")
+        expect(bot["continue-new"] == null && bot["stop"] == null && bot["rename"] == "Rename Agent")
     }
 
     @Test fun slashWordsNameAModel() {

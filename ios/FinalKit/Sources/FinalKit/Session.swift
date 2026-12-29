@@ -197,6 +197,8 @@ public final class Project: Identifiable {
     public internal(set) var compacts = false
     /// Whether it keeps the queue itself: any message that waits is put in at once, or given back, when asked.
     public internal(set) var nows = false
+    /// And whether it goes on with a turn the person stopped.
+    public internal(set) var continues = false
     /// The message asked back into the draft (`edit`), till its server gives it.
     @ObservationIgnored var taking: (chat: String, text: String)?
     /// Called with a chat and the message taken back out of its queue for its draft.
@@ -391,7 +393,7 @@ public final class Project: Identifiable {
                     buf += b
                     for l in takeLines(&buf) {
                         if joined {
-                            if l.hasPrefix("build\t") { settle() } else if l.hasPrefix("can\t") { compacts = l.contains("compact"); nows = l.split(whereSeparator: { $0 == " " || $0 == "\t" }).contains("now") } else { receive(l) }
+                            if l.hasPrefix("build\t") { settle() } else if l.hasPrefix("can\t") { can(l) } else { receive(l) }
                         } else if l == Script.attached {
                             joined = true
                             fails = 0
@@ -790,6 +792,26 @@ public final class Project: Identifiable {
         chats[i].stopping = true
         track(.turnStop, props(chats[i]))
         say("stop\t\(id)")
+    }
+
+    /// What its server says it does that one of an older build does not (`App.heard_can`).
+    func can(_ line: String) {
+        let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        compacts = words.contains("compact"); nows = words.contains("now"); continues = words.contains("continue")
+    }
+
+    /// Whether chat `id` can go on with the turn the person stopped (`App.can_resume`).
+    public func canResume(_ id: String) -> Bool {
+        guard continues, state == .joined, let c = chat(id) else { return false }
+        return c.paused > 0 && !machine.gone.contains(c.cwd)
+    }
+
+    /// Continue: its server goes on with that turn. Not within half a second of its end: that tap was Stop's,
+    /// which stood in the same place.
+    public func resume(_ id: String) {
+        guard canResume(id), let c = chat(id), c.rested.map({ Date().timeIntervalSince($0) >= 0.5 }) ?? true else { return }
+        track(.turnContinue, props(c))
+        say("resume\t\(id)")
     }
 
     /// After a turn that failed (`App.retry`): one the server's end cut goes on, a message its agent may not

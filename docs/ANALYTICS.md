@@ -49,7 +49,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `pane` | `transcript`, `chats` |
 | `by` | `click`, `key`, `drag`, `list` |
 | `change` | `first`, `add`, `remove` |
-| `command` | `new`, `model`, `update`, `settings`, `stop`, `context`, `compact`, `continue`, `fork`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
+| `command` | `new`, `model`, `update`, `settings`, `stop`, `context`, `compact`, `continue`, `continue_new`, `fork`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
 | `noun` | `window`, `tab`, `group`, `other` |
 | `verb` | `focus`, `close`, `open`, `frame`, `move`, `width`, `height`, `other` |
 | `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev`, `page_prev`, `page_next`, `play`, `sort` |
@@ -130,6 +130,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `session_start` | An agent session is seen to start live for a chat (its `started` record): what it began with, as counts. | resumed: bool, tools: u64, servers: u64, skills: u64, files: u64, plugins: u64, commands: u64, final_tokens: u64 (Final's runtime description at four bytes a token), the chat props |
 | `turn_end` | A turn is seen to end live: how it ended and what it took. | outcome: enum, failure: enum, tokens: u64, input_tokens: u64, output_tokens: u64, cached_tokens: u64, cost_usd: f64, context_tokens: u64, context_window: u64, duration_ms: u64, tools: u64, asks: bool (it ended asking the person something), the chat props |
 | `turn_stop` | Stop is asked of a working chat. | the chat props |
+| `turn_continue` | Continue on a chat whose turn the person stopped. | the chat props |
 | `limit_held` | A chat is seen held at a usage limit or a throttle, waiting to go on by itself. | wake: bool (its reset is known), count: u64 (minutes until it goes on), the chat props |
 | `limit_resume` | A held chat goes on by itself as its limit resets. | the chat props |
 | `limit_try_now` | Try Now on a held chat. | the chat props |
@@ -357,6 +358,7 @@ The chat props are `agent`, `model`, `model_ran`, `level`, `place` (`ssh`, `tail
 | `chat_rename` | A chat or a bot is renamed (never the title). | outcome: enum (ok) |
 | `message_send` | A message is sent. | first: bool, queued: bool, images: u64, the chat props |
 | `turn_stop` | Stop is asked of a working chat. | the chat props |
+| `turn_continue` | Continue on a chat whose turn the person stopped. | the chat props |
 | `queue_interrupt` | Interrupt (Send, with no turn running) on a queued message: it is read now. | the chat props |
 | `queue_edit` | Edit on a queued message that was not read: it is the draft again. | the chat props |
 | `queue_remove` | Remove on one. | the chat props |

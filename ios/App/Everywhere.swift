@@ -128,6 +128,9 @@ struct EverywhereView: View {
             ChatRow(chat: l.chat, model: l.project.label(l.chat), arranged: Arrangement(arranged), place: rowPlace(l.chat, Arrangement(arranged), many: many, machine: named(l, all), gone: l.project.machine.gone.contains(l.chat.cwd)), needsYou: l.project.needsYou(l.chat), found: l.project.foundIn(l.chat, find))
         }
         .buttonStyle(RowStyle())
+        .swipeActions(edge: .leading) {
+            if l.project.canResume(l.chat.id) { Button("Continue", systemImage: "play.fill") { l.project.resume(l.chat.id) }.tint(Ink.button) }
+        }
         .listRowBackground(Ink.surface)
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))

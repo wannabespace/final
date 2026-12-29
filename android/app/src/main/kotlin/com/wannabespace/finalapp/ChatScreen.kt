@@ -218,7 +218,7 @@ internal fun ChatScreen(project: Project, id: String) {
         when (r.name) {
             "new" -> make(false)
             "agent" -> make(true)
-            "continue" -> if (c != null) carry(c.handoff(c.cwd), if (gone) c.home else null)
+            "continue-new" -> if (c != null) carry(c.handoff(c.cwd), if (gone) c.home else null)
             "rename" -> renaming = c != null
         }
     }
@@ -423,7 +423,11 @@ private fun PieceView(piece: Piece, chat: Chat, project: Project, says: Says) {
                     if (a != null && a.first == i.id) AskView(a.second, project::answered) { project.send(chat.id, it) } else Reply(i, i.text, chat, says)
                 }
                 Kind.Thinking -> ThoughtLine(i)
-                Kind.Notice -> Text(i.text, Modifier.fillMaxWidth(), Ink.muted, textAlign = TextAlign.Center, style = Face.secondary)
+                // The turn the person stopped goes on from its line.
+                Kind.Notice -> if (chat.pausedAt?.id == i.id && project.canResume(chat.id)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+                    Text(i.text, color = Ink.muted, style = Face.secondary)
+                    FinalButton("Continue", small = true) { project.resume(chat.id) }
+                } else Text(i.text, Modifier.fillMaxWidth(), Ink.muted, textAlign = TextAlign.Center, style = Face.secondary)
                 Kind.Error -> ErrorCard(i, chat, project, i.id == chat.items.lastOrNull()?.id)
                 Kind.Wake -> Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Mark("bell")

@@ -32,6 +32,8 @@ public struct Item: Equatable, Sendable, Identifiable {
     public var until: Int64 = 0
     public var waited = ""
     public var went: Int64 = 0
+    /// A stopped turn's notice: when the person stopped it (ns), 0 when they did not (`Chat.pausedAt`).
+    public var when: Int64 = 0
     /// A message sent while a turn ran or others waited (`queued`), which begins no turn of its log's.
     public var mid = false
     /// Where a message stands in its chat's log, and in the queue how it stands and whether it was asked for now.
@@ -253,6 +255,12 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var busy = false
     public var waiting = false
     public var stopping = false
+    /// When the person asked to stop the running turn (`stop` record, ns), 0 while none did.
+    var halted: Int64 = 0
+    /// And when its `list` record says they stopped the last one, for a chat not opened.
+    var pausedAs: Int64 = 0
+    /// This device's: when a turn of it was last seen to end.
+    var rested: Date?
     public var worked = false
     public var woke = ""
     public var echo = false
@@ -376,6 +384,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             if let until = Int64(h[0]), until > 0 { hold = Hold(until: until, kind: h.count > 1 ? h[1] : "", known: h.count > 2 && h[2] == "yes") }
         }
         next = p.count > listFields + 3 ? p[listFields + 3] : ""
+        pausedAs = p.count > listFields + 4 ? Int64(p[listFields + 4]) ?? 0 : 0
         items = []
         queue = []
         whole = false
@@ -521,6 +530,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public mutating func apply(record line: String) {
         let was = busy
         applyOne(line)
+        if was && !busy { rested = Date() }
         if was && !busy && !line.hasPrefix("list\t"), !line.hasPrefix("carried\t"), !line.hasPrefix("uncut\t") { unread = true }
     }
 
@@ -531,7 +541,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "claude":
             for e in parseEvents(f[1]) { apply(e) }
             return
-        case "stop": stopping = true; return
+        case "stop": stopping = true; halted = Int64(f[1]) ?? 0; return
         case "cut": carry = handing ? .closing : busy ? .cutting : carry; return
         case "gave":
             var n = Int(f[1]) ?? 1
@@ -552,7 +562,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "stopped":
             doubtGiven()
             if carryEnded("", gone: true) { return }
-            push(Item(kind: .notice, text: "Stopped"))
+            stopped("Stopped")
             if !woken { asksAs = "" }
             halt()
             return
@@ -606,6 +616,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
             originKind = parts.count > 2 ? parts[2] : "transcript"
             // A copy begins an agent session of its own, and what the origin used is not its use.
             if !items.isEmpty {
+                // Nor is the origin's stopped turn its to go on with.
+                for i in items.indices { items[i].when = 0 }
                 session = ""
                 name = ""
                 var m = Meter()
@@ -673,7 +685,31 @@ public struct Chat: Equatable, Sendable, Identifiable {
     }
 
     mutating func halt() {
-        busy = false; rest = true; waiting = false; stopping = false; worked = false; echo = false; carry = .none
+        busy = false; rest = true; waiting = false; stopping = false; halted = 0; worked = false; echo = false; carry = .none
+    }
+
+    private mutating func stopped(_ text: String) {
+        var it = Item(kind: .notice, text: text)
+        it.when = halted
+        push(it)
+    }
+
+    /// The notice of the turn the person stopped, while nothing began after it: that turn can go on
+    /// (`Chat.paused_at`).
+    public var pausedAt: Int? {
+        if busy || archived || hold != nil { return nil }
+        for (i, it) in items.enumerated().reversed() where it.kind != .carry {
+            if it.kind != .notice { return nil }
+            if it.when > 0 { return i }
+            if it.detail.isEmpty && it.text.hasPrefix("Stopped") { return nil }
+        }
+        return nil
+    }
+
+    /// When the person stopped its last turn (ns), 0 when there is none to go on with (`Chat.paused`).
+    public var paused: Int64 {
+        guard whole else { return busy || archived || hold != nil ? 0 : pausedAs }
+        return pausedAt.map { items[$0].when } ?? 0
     }
 
     private mutating func stream(_ kind: Kind, _ text: String) {
@@ -769,7 +805,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             let ms = ms + beforeMs
             beforeMs = 0
             if stopping {
-                push(Item(kind: .notice, text: ms < 1000 ? "Stopped" : "Stopped after \(duration(ms))"))
+                stopped(ms < 1000 ? "Stopped" : "Stopped after \(duration(ms))")
             } else if failed {
                 if let last = items.last, last.kind == .assistant, last.text.trimmingCharacters(in: .whitespacesAndNewlines) == detail.trimmingCharacters(in: .whitespacesAndNewlines) { items.removeLast() }
                 // Why it stopped, said plainly, as the server reads it (`Chat.apply`).

@@ -426,4 +426,27 @@ class ChatTests {
         for (r in listOf(record("user", "go"), "took\t1", record("queued", "one"), failed, "gave\t1", failed)) c.applyRecord(r)
         expect(!c.busy && c.standsAs(0) == "Not sent")
     }
+
+    @Test fun aTurnThePersonStoppedCanGoOn() {
+        val end = "claude\t{\"type\":\"result\",\"duration_ms\":134000}"
+        fun stopped(stop: String, vararg then: String) = Chat("1", "/w").also { c -> for (r in listOf(records("user", listOf("build it")), "took\t1", stop, end) + then) c.applyRecord(r) }
+        val c = stopped("stop\t1700000000000000000")
+        expect(c.paused == 1700000000000000000 && c.pausedAt == c.items.last() && c.items.last().text == "Stopped after 2m 14s")
+        // Not one its agent stopped, nor once something began or was said to be over.
+        expect(stopped("stop\t").paused == 0L)
+        expect(stopped("stop\t17", records("user", listOf("never mind"))).paused == 0L)
+        expect(stopped("stop\t17", records("user", listOf("never mind")), end).paused == 0L)
+        expect(stopped("stop\t17", records("wake", listOf("Continued", "continued"))).paused == 0L)
+        expect(stopped("stop\t17", records("archive", listOf("yes"))).paused == 0L)
+        expect(stopped("stop\t17", records("origin", listOf("2", "Its title"))).paused == 0L)
+        // What it did to others after is no turn.
+        expect(stopped("stop\t17", records("noted", listOf("stop", "3", "Stop sent: One"))).paused == 17L)
+        // A row says it, past what an older server's says.
+        val parts = listOf("/w", "", "", "", "", "0", "", "", "0", "0", "", "", "yes", "2", "stopped", "Stopped", "1", "0", "0", "0", "0", "0", "0", "0", "0", "")
+        val row = Chat("1", "/w")
+        row.applyRecord(records("list", parts + listOf("", "", "", "", "17")))
+        expect(row.paused == 17L)
+        row.applyRecord(records("list", parts))
+        expect(row.paused == 0L)
+    }
 }

@@ -24,8 +24,9 @@ public let slashCommands: [SlashCommand] = [
     SlashCommand(name: "new", title: "New Chat", symbol: "square.and.pencil"),
     SlashCommand(name: "model", title: "Choose Model…", symbol: "cpu", takes: "A model's name and level, or Enter for the list"),
     SlashCommand(name: "stop", title: "Stop", symbol: "stop.fill"),
+    SlashCommand(name: "continue", title: "Continue", symbol: "play.fill"),
     SlashCommand(name: "context", title: "What Fills the Context", symbol: "chart.bar"),
-    SlashCommand(name: "continue", title: "Continue in a New Chat", symbol: "arrow.uturn.forward"),
+    SlashCommand(name: "continue-new", title: "Continue in a New Chat", symbol: "arrow.uturn.forward"),
     SlashCommand(name: "fork", title: "Fork Chat", symbol: "arrow.triangle.branch"),
     SlashCommand(name: "rename", title: "Rename Chat", also: "Rename Agent", symbol: "pencil", takes: "A new title, or Enter to edit it"),
     SlashCommand(name: "attach", title: "Attach Photos…", symbol: "paperclip"),
@@ -34,17 +35,19 @@ public let slashCommands: [SlashCommand] = [
 ]
 
 /// The commands that can be done now in chat `c` (nil: one not made yet), each with the title it
-/// has now, as each shortcut's `on` says on the Mac (keys.blood): Stop while it works; Context,
-/// Rename and Continue once it has started (a bot never Continue),
+/// has now, as each shortcut's `on` says on the Mac (keys.blood): Stop while it works;
+/// Continue once the person stopped it (`resumes`: `Project.canResume`); Context, Rename and Continue in a New Chat
+/// once it has started (a bot never that),
 /// and Fork once it has a whole reply;
 /// where it works only before its first message.
-public func slashOn(_ c: Chat?) -> [String: String] {
+public func slashOn(_ c: Chat?, resumes: Bool = false) -> [String: String] {
     let started = !(c?.blank ?? true), bot = c?.isBot ?? false, busy = c?.busy == true
     var names: Set = ["new", "model", "attach", "agent"]
     if busy { names.insert("stop") }
+    if resumes { names.insert("continue") }
     if started {
         names.formUnion(["context", "rename"])
-        if !bot { names.insert("continue") }
+        if !bot { names.insert("continue-new") }
         if c?.lastReply != nil { names.insert("fork") }
     } else if !bot {
         names.insert("worktree")
@@ -139,7 +142,7 @@ public func readYours(_ text: String) -> ([Yours], [String]) {
 }
 
 /// Every built-in name the Mac's list has, which the person's own may not take there either.
-let macCommandNames: Set<String> = ["new", "model", "update", "stop", "context", "compact", "continue", "fork", "rename", "attach", "search", "agent", "project", "folder", "machine", "branch", "worktree"]
+let macCommandNames: Set<String> = ["new", "model", "update", "stop", "context", "compact", "continue", "continue-new", "fork", "rename", "attach", "search", "agent", "project", "folder", "machine", "branch", "worktree"]
 
 /// Where the person's own commands are: the machine's `~/.final/commands`, which the Mac window
 /// reads there too (the server never does).

@@ -210,6 +210,9 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     /** Whether it keeps the queue itself: any message that waits is put in at once, or given back, when asked. */
     var nows by watched(false)
 
+    /** And whether it goes on with a turn the person stopped. */
+    var continues by watched(false)
+
     /** The chat and the message asked back into the draft, till its server gives it; called with them then. */
     private var taking: Pair<String, String>? = null
     var gaveBack: ((String, Item) -> Unit)? = null
@@ -436,7 +439,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                     val buf = LineBuffer()
                     read@ for (b in ch.output) for (l in buf.take(b)) {
                         if (joined) {
-                            if (l.startsWith("build\t")) settle() else if (l.startsWith("can\t")) { compacts = "compact" in l; nows = "now" in l.split(' ', '\t') } else receive(l)
+                            if (l.startsWith("build\t")) settle() else if (l.startsWith("can\t")) can(l) else receive(l)
                         } else if (l == Script.ATTACHED) {
                             joined = true
                             fails = 0
@@ -809,6 +812,27 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         change(i) { stopping = true }
         trackChat(Usage.Name.TurnStop, chats[i])
         say("stop\t$id")
+    }
+
+    /** What its server says it does that one of an older build does not (App.heard_can). */
+    internal fun can(line: String) {
+        val words = line.split(' ', '\t')
+        compacts = "compact" in words; nows = "now" in words; continues = "continue" in words
+    }
+
+    /** Whether chat [id] can go on with the turn the person stopped (App.can_resume). */
+    fun canResume(id: String): Boolean {
+        val c = chat(id) ?: return false
+        return continues && state == LinkState.Joined && c.paused > 0 && c.cwd !in machine.gone
+    }
+
+    /** Continue: its server goes on with that turn. Not within half a second of its end: that tap was Stop's,
+     *  which stood in the same place. */
+    fun resume(id: String) {
+        val c = chat(id) ?: return
+        if (!canResume(id) || c.rested?.let { it.plusMillis(500).isAfter(Instant.now()) } == true) return
+        trackChat(Usage.Name.TurnContinue, c)
+        say("resume\t$id")
     }
 
     /** After a turn that failed (App.retry): one the server's end cut goes on, a message its agent may not

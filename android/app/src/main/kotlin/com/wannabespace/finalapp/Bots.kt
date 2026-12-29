@@ -75,7 +75,7 @@ internal fun BotRow(bot: Chat, project: Project, rename: () -> Unit, open: () ->
                 }
             }
         }
-        Menu(menu, { menu = false }, listOf(Choice("Rename", "pencil", act = rename), Choice("Archive", "archivebox") { project.archive(bot.id) }))
+        Menu(menu, { menu = false }, listOfNotNull(if (project.canResume(bot.id)) Choice("Continue", "play.fill") { project.resume(bot.id) } else null, Choice("Rename", "pencil", act = rename), Choice("Archive", "archivebox") { project.archive(bot.id) }))
     }
 }
 

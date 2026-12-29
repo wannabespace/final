@@ -173,8 +173,8 @@ class Agent:
             self.context(s.context)
             dwell(0.3)
             return False
-        # Told its turn was cut off or held back, it goes on with the work its session holds.
-        if "work" in said or "cut off" in said or "usage limit" in said:
+        # Told its turn was cut off, stopped or held back, it goes on with the work its session holds.
+        if "work" in said or "cut off" in said or "usage limit" in said or "The person stopped" in said:
             first, small = "first part" in said, s.small
             for k in range(1, STEPS + 1):
                 if k in s.done:

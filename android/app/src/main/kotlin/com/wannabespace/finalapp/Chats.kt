@@ -124,7 +124,8 @@ internal fun ChatsScreen(project: Project) {
 }
 
 /** What a chat's row offers held. */
-private fun chatChoices(p: Project, c: Chat, rename: () -> Unit): List<Choice> = listOf(
+private fun chatChoices(p: Project, c: Chat, rename: () -> Unit): List<Choice> = listOfNotNull(
+    if (p.canResume(c.id)) Choice("Continue", "play.fill") { p.resume(c.id) } else null,
     Choice("Rename", "pencil", act = rename),
     if (c.archived) Choice("Unarchive", "arrow.uturn.backward") { p.unarchive(c.id) } else Choice("Archive", "archivebox") { p.archive(c.id) },
 )
@@ -190,7 +191,7 @@ private fun exact(at: Instant): String {
  *  chat that stops working settles through a dithered morph. */
 @Composable
 internal fun Status(chat: Chat) {
-    val state = if (chat.busy) 0 else if (chat.failed) 2 else if (chat.unread) 1 else 3
+    val state = if (chat.busy) 0 else if (chat.failed) 2 else if (chat.paused > 0) 4 else if (chat.unread) 1 else 3
     Box(Modifier.size(22.dp, 16.dp), Alignment.CenterEnd) {
         Stepped(state, Beat.morphSteps) { step, before ->
             if (step != null && before == 0 && state != 0) {
@@ -199,6 +200,7 @@ internal fun Status(chat: Chat) {
                 0 -> Spinner()
                 1 -> DoneDot()
                 2 -> FailedMark()
+                4 -> Bitmap(Glyph.stop, Ink.muted, 1.5f)
             }
         }
     }

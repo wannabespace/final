@@ -69,7 +69,7 @@ class Usage(private val shelf: Shelf, private val file: File, private val scope:
         AppLaunch, AppActivate,
         MachineAdd, MachineForget, MachineLink, ProjectOpen, FileOpen,
         ChatNew, ChatOpen, ChatArchive, ChatUnarchive, ChatRename,
-        MessageSend, TurnStop, TurnEnd, ModelPick, AnswerPick, QueueInterrupt, QueueEdit, QueueRemove,
+        MessageSend, TurnStop, TurnContinue, TurnEnd, ModelPick, AnswerPick, QueueInterrupt, QueueEdit, QueueRemove,
         BotNew, BotCreate,
     }
 

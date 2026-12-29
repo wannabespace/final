@@ -35,6 +35,8 @@ data class Item(
     val until: Long = 0,
     val waited: String = "",
     val went: Long = 0,
+    /** A stopped turn's notice: when the person stopped it (ns), 0 when they did not (Chat.pausedAt). */
+    val `when`: Long = 0,
     /** A message sent while a turn ran or others waited ("queued"), which begins no turn of its log's. */
     val mid: Boolean = false,
     /** Where a message stands in its chat's log, and in the queue how it stands and whether it was asked for now. */
@@ -225,6 +227,12 @@ data class Chat(
     var busy: Boolean = false,
     var waiting: Boolean = false,
     var stopping: Boolean = false,
+    /** When the person asked to stop the running turn ("stop" record, ns), 0 while none did; and when its
+     *  "list" record says they stopped the last one, for a chat not opened. */
+    var halted: Long = 0,
+    var pausedAs: Long = 0,
+    /** This device's: when a turn of it was last seen to end. */
+    var rested: Instant? = null,
     var worked: Boolean = false,
     var woke: String = "",
     var echo: Boolean = false,
@@ -338,6 +346,7 @@ data class Chat(
         val until = h[0].toLongOrNull() ?: 0L
         hold = if (until > 0) Hold(until, h.getOrElse(1) { "" }, h.getOrElse(2) { "" } == "yes") else null
         next = p.getOrElse(LIST_FIELDS + 3) { "" }
+        pausedAs = p.getOrElse(LIST_FIELDS + 4) { "" }.toLongOrNull() ?: 0L
         items = emptyList()
         queue = emptyList()
         whole = false
@@ -453,6 +462,7 @@ data class Chat(
     fun applyRecord(line: String) {
         val was = busy
         applyOne(line)
+        if (was && !busy) rested = Instant.now()
         if (was && !busy && !line.startsWith("list\t") && !line.startsWith("carried\t") && !line.startsWith("uncut\t")) unread = true
     }
 
@@ -462,7 +472,7 @@ data class Chat(
         val rest = f[1]
         when (f[0]) {
             "claude" -> { for (e in parseEvents(rest)) applyEvent(e); return }
-            "stop" -> { stopping = true; return }
+            "stop" -> { stopping = true; halted = rest.toLongOrNull() ?: 0L; return }
             "cut" -> { carry = if (handing) Carry.Closing else if (busy) Carry.Cutting else carry; return }
             "gave" -> {
                 var n = rest.toIntOrNull() ?: 1
@@ -486,7 +496,7 @@ data class Chat(
             "stopped" -> {
                 doubtGiven()
                 if (carryEnded("", gone = true)) return
-                push(Item(Kind.Notice, "Stopped"))
+                push(Item(Kind.Notice, "Stopped", `when` = halted))
                 if (!woken) asksAs = ""
                 return halt()
             }
@@ -528,6 +538,8 @@ data class Chat(
                 originKind = parts.getOrElse(2) { "transcript" }
                 // A copy begins an agent session of its own, and what the origin used is not its use.
                 if (items.isNotEmpty()) {
+                    // Nor is the origin's stopped turn its to go on with.
+                    items = items.map { if (it.`when` > 0) it.copy(`when` = 0) else it }
                     session = ""
                     name = ""
                     meter = Meter(context = if (originKind == "session") meter.context else 0, window = meter.window)
@@ -709,8 +721,25 @@ data class Chat(
     }
 
     private fun halt() {
-        busy = false; rest = true; waiting = false; stopping = false; worked = false; echo = false; carry = Carry.None
+        busy = false; rest = true; waiting = false; stopping = false; halted = 0; worked = false; echo = false; carry = Carry.None
     }
+
+    /** The notice of the turn the person stopped, while nothing began after it: that turn can go on
+     *  (Chat.paused_at). */
+    val pausedAt: Item?
+        get() {
+            if (busy || archived || hold != null) return null
+            for (it in items.asReversed()) {
+                if (it.kind == Kind.Carry) continue
+                if (it.kind != Kind.Notice) return null
+                if (it.`when` > 0) return it
+                if (it.detail.isEmpty() && it.stopped) return null
+            }
+            return null
+        }
+
+    /** When the person stopped its last turn (ns), 0 when there is none to go on with (Chat.paused). */
+    val paused: Long get() = if (whole) pausedAt?.`when` ?: 0L else if (busy || archived || hold != null) 0L else pausedAs
 
     private fun stream(kind: Kind, text: String) {
         waiting = false
@@ -812,7 +841,7 @@ data class Chat(
         val ms = e.ms + beforeMs
         beforeMs = 0
         if (stopping) {
-            push(Item(Kind.Notice, if (ms < 1000) "Stopped" else "Stopped after ${duration(ms)}"))
+            push(Item(Kind.Notice, if (ms < 1000) "Stopped" else "Stopped after ${duration(ms)}", `when` = halted))
         } else if (e.failed) {
             val last = items.lastOrNull()
             if (last != null && last.kind == Kind.Assistant && last.text.trim() == e.detail.trim()) items = items.dropLast(1)

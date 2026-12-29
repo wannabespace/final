@@ -1,0 +1,180 @@
+namespace final
+
+/// A server whose chat `b` works on "build it" in session s1 as a command of it runs, with a window on it.
+priv fn at_command() -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Clock.TestControl } {
+    let s = left_at_work()
+    s.record(0, calls("a"))
+    s.clients.push(Client { fd: -1, cwd: "/w" })
+    s.chats[0].outbox.clear()
+    s
+}
+
+/// The person's Stop of chat `c` at this moment, whose turn then ends.
+priv fn halts(mut s: Server, c: u64 = 0) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
+    s.handle(0, "stop\t${s.chats[c].id}")
+    s.record(c, ends_as())
+    s.chats[c].outbox.clear()
+}
+
+test "a turn the person stopped goes on in its session once they ask, told when they stopped it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = at_command()
+        let at = std.time.wall_ns()
+        halts(mut s)
+        assert !s.chats[0].busy && s.chats[0].paused() == at && s.logs[0].any(|r| r == "stop\t$at")
+        // It outlasts the server, and nothing goes on by itself.
+        std.sys.Clock.Test.advance(std.time.seconds(3600))
+        s = dies(s, std.time.wall_ns())
+        assert goes(mut s).is_empty() && s.chats[0].paused() == at
+        // A row alone says so too.
+        let row = Chat.new("b", "/w")
+        row.apply_record(list_record(s.chats[0]))
+        row.whole = false
+        assert row.paused() == at
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        s.handle(0, "resume\tb")
+        // A second press finds it at work.
+        s.handle(0, "resume\tb")
+        let said = messages(s.chats[0])
+        assert said.len() == 1 && said[0].contains("The person stopped your last turn at about 00:00 and now asks you to go on with it (now 01:00). The command it was at may have run in part.") && !said[0].contains("build it")
+        assert s.chats[0].busy && s.chats[0].paused() == 0 && s.chats[0].session == "s1" && alert_of(s).text == "Continued"
+        assert read_again(s).items == s.chats[0].items
+        // Stopped again, it goes on again.
+        s.record(0, "took\t1")
+        halts(mut s)
+        s.handle(0, "resume\tb")
+        assert messages(s.chats[0]).len() == 1
+    }
+}
+
+test "only a turn the person stopped, with nothing since, can be continued" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        // It ended well, it failed, or a log from before says no more than that it was stopped.
+        for last in [ends_as(), ends_as("API Error: 529 Overloaded"), "stop\t\n${ends_as()}", "stop\t\nstopped\t"] {
+            let s = at_command()
+            for r in last.lines() { s.record(0, r) }
+            assert !s.chats[0].busy && s.chats[0].paused() == 0
+            s.handle(0, "resume\tb")
+            assert messages(s.chats[0]).is_empty()
+        }
+        // A message that waited began the next turn.
+        let w = at_command()
+        w.record(0, w.chats[0].ask("and the docs", [], []))
+        w.handle(0, "stop\tb")
+        w.record(0, ends_as())
+        assert w.chats[0].busy && w.chats[0].paused() == 0
+        // The person said something else since, or put it away.
+        let m = at_command()
+        halts(mut m)
+        m.record(0, m.chats[0].ask("never mind", [], []))
+        m.record(0, ends_as())
+        assert m.chats[0].paused() == 0
+        let z = at_command()
+        halts(mut z)
+        z.record(0, record("archive", "yes"))
+        assert z.chats[0].paused() == 0
+        // A fork of it is a chat of its own.
+        let f = at_command()
+        halts(mut f)
+        f.record(0, records("origin", ["x", "Its title"]))
+        assert f.chats[0].paused() == 0
+    }
+}
+
+test "stopped with no session its message goes again, and one its CLI may have read is only told of" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        std.sys.Clock.Test.advance(std.time.seconds(172800))
+        let n = Server {}
+        n.chats.push(Chat.new("b", "/w"))
+        n.logs.push([])
+        n.clients.push(Client { fd: -1, cwd: "/w" })
+        n.record(0, n.chats[0].ask("fix the login", [], []))
+        n.handle(0, "stop\tb")
+        n.record(0, "stopped\t")
+        n.chats[0].outbox.clear()
+        assert n.chats[0].paused() > 0
+        n.handle(0, "resume\tb")
+        let said = messages(n.chats[0])
+        assert said.len() == 1 && said[0].contains("fix the login") && !said[0].contains("The person stopped") && n.chats[0].items.count(|i| i.kind == Kind.User) == 1
+        // In a session, and never said to be read: told, as what it may not have read.
+        let d = held_server(20000)
+        d.clients.push(Client { fd: -1, cwd: "/w" })
+        d.record(0, d.chats[0].ask("build it", [], []))
+        d.handle(0, "stop\tb")
+        d.record(0, "stopped\t")
+        d.chats[0].outbox.clear()
+        d.handle(0, "resume\tb")
+        let told = messages(d.chats[0])
+        assert told.len() == 1 && told[0].contains("The person stopped your last turn") && told[0].contains("which you may not have read:\\n\\nbuild it")
+    }
+}
+
+test "it goes on with the model picked since, of another CLI in a new session after a hand-over" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = at_command()
+        halts(mut s)
+        s.handle(0, "pick\tb\t/w\t\"codex:gpt-5\"")
+        assert s.chats[0].paused() > 0 && s.chats[0].next == "codex:gpt-5"
+        s.handle(0, "resume\tb")
+        assert s.chats[0].busy && s.chats[0].handing() && s.chats[0].paused() == 0
+        assert given_to(mut s).contains("The person stopped your turn and now asks you to go on with it")
+        hand_it(mut s, "Half built.")
+        assert s.chats[0].agent() == Agent.Codex && s.chats[0].busy
+        let said = messages(s.chats[0])
+        assert said.len() == 1 && said[0].contains("Half built.") && said[0].contains("This turn goes on with the work.")
+    }
+}
+
+test "Continue of an agent goes on with what that Stop stopped with it, each once, and nothing else" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        std.sys.Clock.Test.advance(std.time.seconds(172800))
+        let s = busy_bot(["One", "Two", "Three", "Four"])
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        for c in 0..5u64 { s.record(c, "took\t1"); s.record(c, opens_as("s$c")) }
+        // One ended by itself, one was stopped by its agent, one by the person before.
+        s.record(1, ends_as())
+        let why = ""
+        let _ = s.halt("b", "k1", mut why)
+        s.record(2, ends_as())
+        // It heard of the first, and works on.
+        s.record(0, ends_as())
+        s.record(0, "took\t1")
+        assert s.chats[0].busy
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        s.handle(0, "stop\tb")
+        for c in 0..5u64 { s.chats[c].outbox.clear() }
+        assert s.chats[3].stopping && s.chats[4].stopping
+        // The agent is at rest, one of them is not yet: all wait for it.
+        s.record(0, ends_as())
+        s.record(3, ends_as())
+        assert s.chats[0].paused() > 0 && s.chats[2].paused() == 0
+        s.handle(0, "resume\tb")
+        s.handle(0, "resume\tb")
+        assert !s.chats[0].busy && s.plays == ["b"] && s.chats.all(|c| messages(c).is_empty())
+        s.record(4, ends_as())
+        s.tick_plays(std.time.wall_ns())
+        s.tick_plays(std.time.wall_ns())
+        assert s.plays.is_empty() && [messages(s.chats[c]).len() for c in 0..5u64] == [1, 0, 0, 1, 1]
+        assert messages(s.chats[0])[0].contains("The 2 subagents stopped with it go on too.")
+        // Their ends reach their agent as ever.
+        s.record(3, "took\t1")
+        s.record(3, ends_as())
+        assert s.chats[0].told == ["k2"]
+    }
+}
+
+test "a subagent continued alone tells its agent of its end, and what it started goes with it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        std.sys.Clock.Test.advance(std.time.seconds(172800))
+        let s = busy_bot(["One"])
+        s.clients.push(Client { fd: -1, cwd: "/w" })
+        for c in 0..2u64 { s.record(c, "took\t1"); s.record(c, opens_as("s$c")) }
+        s.handle(0, "stop\tb")
+        for c in 0..2u64 { s.record(c, ends_as()); s.chats[c].outbox.clear() }
+        s.handle(0, "resume\tk0")
+        assert !s.chats[0].busy && messages(s.chats[1]).len() == 1 && s.chats[0].paused() > 0
+        s.record(1, "took\t1")
+        s.record(1, ends_as())
+        assert s.chats[0].busy && s.chats[0].paused() == 0 && messages(s.chats[0]).len() == 1
+    }
+}

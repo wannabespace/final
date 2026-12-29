@@ -40,7 +40,8 @@ pub struct Item {
     /// would have left (`term_text`).
     tints: Vec<Tint> = [],
     /// An error's: why its turn stopped (a `Stop` word, "" for one that does not say) and when its
-    /// limit resets (wall ns, 0 unknown); for one that waits (`limits.blood`), since when it waited,
+    /// limit resets (wall ns, 0 unknown); a stopped turn's notice: when the person stopped it, 0 when they did
+    /// not, and `unread` while its CLI had not said it read what it began with; for one that waits (`limits.blood`), since when it waited,
     /// how its wait ended ("" while it waits or never did: `resumed`, `tried` (Try Now),
     /// `stopped`, `message`, `switched`) and when.
     stop: str = "",
@@ -241,6 +242,9 @@ pub struct Chat {
     /// From sending until the first text or tool call.
     waiting: bool = false,
     stopping: bool = false,
+    /// When the person asked to stop the running turn (wall ns, `stop` record), 0 while none did: not when
+    /// its agent did.
+    halted: i64 = 0,
     /// The server's: a fresh start was recorded, so the agent it has running ends (`step`).
     renew: bool = false,
     /// Server side: its session was cut and where it goes on is not written yet, so no turn starts.
@@ -284,6 +288,8 @@ pub struct Chat {
     ended_as: str = "",
     /// And the question its last turn ended asking the person (`Chat.question`).
     asks_as: str = "",
+    /// And when the person stopped its last turn (`Chat.paused`).
+    paused_as: i64 = 0,
     /// Waiting for a usage limit to reset (`held` record, `limits.blood`), which its server goes on from.
     hold: Option<Hold> = .None,
     /// What the running turn heard of its limits: a rate limit event that refused it (its type) and
@@ -321,6 +327,34 @@ pub fn Chat.end_mark(s: Chat) -> str {
     if s.items[n - 1].kind == Kind.Error { return "error" }
     if s.items[n - 1].kind == Kind.Notice && s.items[n - 1].text.starts_with("Stopped") { return "stopped" }
     ""
+}
+
+/// The notice of the turn the person stopped, while nothing began after it: that turn can go on (`Server.play`).
+/// Compactions and what its agent did to others may stand after it.
+pub fn Chat.paused_at(s: Chat) -> Option<u64> {
+    if s.busy || s.archived || s.hold is .Some(_) { return .None }
+    let i = s.items.len()
+    while i > 0 {
+        i -= 1
+        let it = s.items[i]
+        if it.kind == Kind.Carry { continue }
+        if it.kind != Kind.Notice { return .None }
+        if it.when > 0 { return .Some(i) }
+        if !noted(it) && it.text.starts_with("Stopped") { return .None }
+    }
+    .None
+}
+
+/// When the person stopped the chat's last turn (wall ns), which can go on; 0 when there is none such.
+pub fn Chat.paused(s: Chat) -> i64 {
+    if !s.whole { return if s.busy || s.archived || s.hold is .Some(_) { 0 } else { s.paused_as } }
+    if s.paused_at() is .Some(i) { s.items[i].when } else { 0 }
+}
+
+/// The turn just stopped ends (`text`): with when the person stopped it, if they did, and whether its CLI had
+/// not said it read what it began with.
+priv fn Chat.stopped(mut s: Chat, move text: str) {
+    s.items.push(Item { kind: .Notice, text, when: s.halted, waited: if s.halted > 0 && s.echo { "unread" } else { "" } })
 }
 
 /// How the last turn ended, as a banner says it: the reply's first line, cut at `BANNER_MAX`;
@@ -398,6 +432,7 @@ pub fn Chat.fold(mut s: Chat) {
     s.size = s.count()
     s.ends = s.end_mark()
     s.ended_as = s.ended()
+    s.paused_as = s.paused()
     if s.name.is_empty() && s.asked { s.name = s.title() }
     s.items.clear()
     s.whole = false
@@ -431,9 +466,10 @@ pub fn list_record(s: Chat) -> str {
     // A hold, which an older window passes over: when it goes on, the limit, whether that time is known.
     // Held at its limit, when it goes on, which limit and whether its reset is known; nothing
     // while it is not, so a row is what it was before limits were read.
-    if s.hold is .Some(h) { parts.push("${h.until} ${h.kind} ${yes(h.known)}") } else if !s.account.is_empty() || !s.next.is_empty() { parts.push("") }
-    if !s.account.is_empty() || !s.next.is_empty() { parts.push(s.account.clone()) }
-    if !s.next.is_empty() { parts.push(s.next.clone()) }
+    // Then its account, the model picked for its next turn, and when the person stopped its last one.
+    let more: Vec<str> = [if s.hold is .Some(h) { "${h.until} ${h.kind} ${yes(h.known)}" } else { "" }, s.account.clone(), s.next.clone(), if s.paused() > 0 { "${s.paused()}" } else { "" }]
+    while !more.is_empty() && more[more.len() - 1].is_empty() { more.truncate(more.len() - 1) }
+    parts.append_move(more)
     records("list", parts)
 }
 
@@ -465,6 +501,7 @@ priv fn Chat.take_list(mut s: Chat, p: Vec<str>) {
     s.hold = .None
     s.account = if p.len() > LIST_FIELDS + 2 { p[LIST_FIELDS + 2].clone() } else { "" }
     s.next = if p.len() > LIST_FIELDS + 3 { p[LIST_FIELDS + 3].clone() } else { "" }
+    s.paused_as = if p.len() > LIST_FIELDS + 4 { p[LIST_FIELDS + 4].parse_i64() ?? 0 } else { 0 }
     if p.len() > LIST_FIELDS + 1 {
         let h = p[LIST_FIELDS + 1].split(" ")
         if h.len() >= 2 && (h[0].parse_i64() ?? 0) > 0 { s.hold = .Some(Hold { until: h[0].parse_i64() ?? 0, kind: h[1].clone(), known: h.len() > 2 && h[2] == "yes" }) }
@@ -695,7 +732,7 @@ pub fn Chat.ask(mut s: Chat, text: str, paths: Vec<str>, pngs: Vec<str>) -> str 
 }
 
 /// Server side: writes a message for the chat's CLI, its model switched first when that waited.
-priv fn Chat.say(mut s: Chat, text: str, pngs: Vec<str>) {
+pub fn Chat.say(mut s: Chat, text: str, pngs: Vec<str>) {
     if s.switched {
         s.switched = false
         s.requests += 1
@@ -749,14 +786,17 @@ priv fn Chat.order_queue(mut s: Chat) {
 /// The CLI is gone with what it had not said it took in: whether it did is not known.
 pub fn Chat.doubt_given(mut s: Chat) { for q in mut s.queue { if q.lot == Lot.Given { q.lot = .Doubt } } }
 
-/// Server side: queues an interrupt for the running turn and gives its record, or "" when
-/// there is nothing to stop.
-pub fn Chat.interrupt(mut s: Chat) -> str {
+/// Server side: queues an interrupt for the running turn and gives its record, `at` when the person asked for
+/// it (0, its agent did), or "" when there is nothing to stop.
+pub fn Chat.interrupt(mut s: Chat, at: i64 = 0) -> str {
     if !s.busy || s.stopping { return "" }
     s.requests += 1
     s.outbox.push(interrupt_line(s.requests))
-    "stop\t"
+    stop_record(at)
 }
+
+/// The `stop` record: an interrupt was sent, and when the person asked for it, "" when they did not.
+pub fn stop_record(at: i64) -> str { if at > 0 { "stop\t$at" } else { "stop\t" } }
 
 /// One entry of a chat's log: a kind, a tab, then a JSON string.
 pub fn record(kind: str, text: str) -> str { "$kind\t${std.json.encode(text)}" }
@@ -817,7 +857,7 @@ pub fn log_text(cwd: str, log: Vec<str>) -> str {
 /// `queued` (one sent while a turn runs), `unqueued` (one taken back out of the queue), `now` (one of the
 /// queue the person wants read at once), `gave` (how many of it the CLI was given), `back` (one of those
 /// the CLI did not take, from the last), `took` (how many it took in), `claude` (a line of Claude Code's stream), `stop` (an interrupt
-/// was sent), `stopped` (the turn was cut off with its Claude Code), `fail` (Claude Code
+/// was sent, and when the person asked for it), `stopped` (the turn was cut off with its Claude Code), `fail` (Claude Code
 /// is gone: a title, then any cause), `read` (a window looked at it since its turn ended) and
 /// `fresh` (a bot's fresh start: a new agent session at its next message), `folders` (a bot's
 /// folders past the one its turns run in, all of them), `schedules` (a bot's
@@ -841,13 +881,16 @@ priv fn Chat.apply_one(mut s: Chat, line: str) {
             s.measure_start(f[1])
             for e in move parse(f[1]) { s.apply(move e) }
         }
-        "stop" => s.stopping = true,
+        "stop" => {
+            s.stopping = true
+            s.halted = f[1].parse_i64() ?? 0
+        }
         "cut" => s.take_cut(),
         "stopped" => {
             // The turn Final interrupted, or its own, ended with its agent.
             s.doubt_given()
             if s.carry_ended("", true) { return }
-            s.items.push(Item { kind: .Notice, text: "Stopped" })
+            s.stopped("Stopped")
             if !s.woken() { s.asks_as = "" }
             s.halt()
         }
@@ -942,6 +985,8 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
                 s.session = ""
                 if s.owes == Owes.Nothing { s.owes = .Copy }
                 s.led = false
+                // Nor is the origin's stopped turn its to go on with.
+                for it in mut s.items { if it.kind == Kind.Notice { it.when = 0 } }
                 s.name = ""
                 s.meter = Meter { context: if s.origin_kind == "session" { s.meter.context } else { 0 }, window: s.meter.window }
             }
@@ -1334,6 +1379,7 @@ pub fn Chat.halt(mut s: Chat) {
     s.rest = true
     s.waiting = false
     s.stopping = false
+    s.halted = 0
     s.worked = false
     s.echo = false
     s.led = false
@@ -1458,7 +1504,7 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             ms += s.before_ms
             s.before_ms = 0
             if s.stopping {
-                s.items.push(Item { kind: .Notice, text: if ms < 1000 { "Stopped" } else { "Stopped after ${duration(ms)}" } })
+                s.stopped(if ms < 1000 { "Stopped" } else { "Stopped after ${duration(ms)}" })
             } else if failed {
                 // Claude Code says its error as a reply too: once is enough.
                 let n = s.items.len()

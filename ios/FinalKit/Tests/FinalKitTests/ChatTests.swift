@@ -481,3 +481,30 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     for r in [record("user", "go"), "took\t1", record("queued", "one"), failed, "gave\t1", failed] { c.apply(record: r) }
     #expect(!c.busy && c.standsAs(0) == "Not sent")
 }
+
+@Test func aTurnThePersonStoppedCanGoOn() {
+    let end = "claude\t{\"type\":\"result\",\"duration_ms\":134000}"
+    func stopped(_ stop: String, then: [String] = []) -> Chat {
+        var c = Chat(id: "1", cwd: "/w")
+        for r in [records("user", ["build it"]), "took\t1", stop, end] + then { c.apply(record: r) }
+        return c
+    }
+    let c = stopped("stop\t1700000000000000000")
+    #expect(c.paused == 1700000000000000000 && c.pausedAt == c.items.count - 1 && c.items.last?.text == "Stopped after 2m 14s")
+    // Not one its agent stopped, nor once something began or was said to be over.
+    #expect(stopped("stop\t").paused == 0)
+    #expect(stopped("stop\t17", then: [records("user", ["never mind"])]).paused == 0)
+    #expect(stopped("stop\t17", then: [records("user", ["never mind"]), end]).paused == 0)
+    #expect(stopped("stop\t17", then: [records("wake", ["Continued", "continued"])]).paused == 0)
+    #expect(stopped("stop\t17", then: [records("archive", ["yes"])]).paused == 0)
+    #expect(stopped("stop\t17", then: [records("origin", ["2", "Its title"])]).paused == 0)
+    // What it did to others after is no turn.
+    #expect(stopped("stop\t17", then: [records("noted", ["stop", "3", "Stop sent: One"])]).paused == 17)
+    // A row says it, past what an older server's says.
+    var row = Chat(id: "1", cwd: "/w")
+    let parts = ["/w", "", "", "", "", "0", "", "", "0", "0", "", "", "yes", "2", "stopped", "Stopped", "1", "0", "0", "0", "0", "0", "0", "0", "0", ""]
+    row.apply(record: records("list", parts + ["", "", "", "", "17"]))
+    #expect(row.paused == 17)
+    row.apply(record: records("list", parts))
+    #expect(row.paused == 0)
+}

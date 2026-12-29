@@ -338,7 +338,7 @@ struct ChatView: View {
         guard let c = chat else { if r.name == "new" || r.name == "agent" { open(r.name) }; return }
         switch r.name {
         case "new", "agent": open(r.name)
-        case "continue": carry(c.handoff(pathThere: c.cwd), in: gone ? c.home : nil)
+        case "continue-new": carry(c.handoff(pathThere: c.cwd), in: gone ? c.home : nil)
         case "fork": if let after = c.fork() { fork(after, "") }
         case "rename": rename = c.title; renaming = true
         default: break
@@ -621,7 +621,14 @@ struct PieceView: View {
         case let .part(i, _, text, shown): reply(i, text, shown)
         case let .thought(i): ThoughtLine(item: i)
         case let .run(items): RunView(items: items, open: open, folds: !(chat.busy && items.last?.id == chat.items.last?.id))
-        case let .notice(i): Text(i.text).font(Face.secondary).foregroundStyle(Ink.muted).frame(maxWidth: .infinity, alignment: .center)
+        case let .notice(i):
+            // The turn the person stopped goes on from its line.
+            let resumes = chat.pausedAt.map { chat.items[$0].id == i.id } ?? false && project.canResume(chat.id)
+            HStack(spacing: 8) {
+                Text(i.text).font(Face.secondary).foregroundStyle(Ink.muted)
+                if resumes { Button("Continue") { project.resume(chat.id) }.buttonStyle(.final(.outline, small: true)) }
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
         case let .error(i): ErrorCard(item: i, chat: chat, project: project, last: i.id == chat.items.last?.id)
         case let .wake(i):
             HStack(spacing: 8) {

@@ -148,12 +148,15 @@ pub fn Chat.restarts(s: Chat) -> (u64, u64) {
     (idle, all)
 }
 
-/// The item that began the turn now running, before any restart it went on after.
+/// Whether item `it` began a turn that only went on with the one before: after a restart, or by the person's Continue.
+priv fn went_on(it: Item) -> bool { it.kind == Kind.Wake && (it.detail == "restart" || it.detail == "continued") }
+
+/// The item that began the chat's last turn, before any restart or stop it went on after.
 priv fn Chat.began_by(s: Chat) -> Option<u64> {
     let i = s.items.len()
     while i > 0 {
         i -= 1
-        if s.items[i].opens() && !(s.items[i].kind == Kind.Wake && s.items[i].detail == "restart") { return .Some(i) }
+        if s.items[i].opens() && !went_on(s.items[i]) { return .Some(i) }
     }
     .None
 }
@@ -309,8 +312,9 @@ pub fn Server.tick_restart(mut s: Server, now: i64) needs { std.sys.Env, std.sys
 /// Goes on with chat `c`'s turn, `cut` then with `boot` when the computer started again (0, or before it, when only the
 /// server ended): what waits between two turns is handed on, a turn cut for a compaction goes on in its new
 /// session, one with no session sends the person's message again, and any other is told what happened (`cut_fact`)
-/// with what it may not have read of what the server itself told it. `asked` as the person pressed Continue.
-pub fn Server.go_on(mut s: Server, c: u64, now: i64, cut: i64, boot: i64, asked: bool = false) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+/// with what it may not have read of what the server itself told it. `asked` as the person pressed Continue; `halt`
+/// is what one they had stopped is told instead of what cut it (`halt_fact`).
+pub fn Server.go_on(mut s: Server, c: u64, now: i64, cut: i64, boot: i64, asked: bool = false, halt: str = "") needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     s.warm(c)
     s.chats[c].outbox.clear()
     let anew = s.chats[c].goes_anew()
@@ -329,12 +333,87 @@ pub fn Server.go_on(mut s: Server, c: u64, now: i64, cut: i64, boot: i64, asked:
         } else {
             let ran = s.running.find(|r| r.0 == id)
             let after = if boot > cut { boot } else { 0 }
-            lead = cut_fact(cut, after, now, if after > 0 || ran is .None { [] } else { (ran ?? ("", [])).1 }, ch.agent() == Agent.Claude)
-            if ch.echo && !ch.did_work() { lead.push(s.unread_by(c)) }
+            lead = if !halt.is_empty() { halt.clone() } else { cut_fact(cut, after, now, if after > 0 || ran is .None { [] } else { (ran ?? ("", [])).1 }, ch.agent() == Agent.Claude) }
+            let unread = if ch.paused_at() is .Some(k) { ch.items[k].waited == "unread" } else { ch.echo }
+            if unread && !ch.did_work() {
+                // The person's own words are told as what the turn began with, not sent again: it may have read them.
+                if by.kind == Kind.User && !halt.is_empty() {
+                    lead.push("\n\n$UNREAD\n\n${by.text}")
+                    images = by.images.clone()
+                } else { lead.push(s.unread_by(c)) }
+            }
         }
     }
-    s.wake_with(c, lead, if asked { "Continued" } else { WENT_ON }, if asked { "" } else { "restart" }, images, mark)
+    s.wake_with(c, lead, if asked { "Continued" } else { WENT_ON }, if asked { "continued" } else { "restart" }, images, mark)
     s.chats[c].began = now
+}
+
+/// What leads what a turn began with, when its CLI never said it read it.
+priv const UNREAD: str = "That turn began with this, which you may not have read:"
+
+/// What a turn the person stopped and continues is told: when, and that its command may have run in part; `kids`, how
+/// many subagents, stopped with it, go on too.
+pub fn halt_fact(at: i64, now: i64, kids: u64) -> str needs { std.sys.Clock } {
+    "The person stopped your last turn at about ${clock_at(at, now)} and now asks you to go on with it (now ${clock_at(now, now)}). The command it was at may have run in part.${if kids == 0 { "" } else if kids == 1 { " The subagent stopped with it goes on too." } else { " The $kids subagents stopped with it go on too." }}"
+}
+
+/// The chats chat `c` started that the person's Stop of it at `at` stopped too, and theirs, those deepest first:
+/// each while it can still go on, or is still being stopped.
+priv fn Server.stopped_with(mut s: Server, c: u64, at: i64) -> Vec<u64> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<u64> = []
+    for k in 0..s.chats.len() {
+        // One quiet since before it was not stopped by it.
+        if s.chats[k].parent != s.chats[c].id || s.chats[k].archived || (s.chats[k].active < at && !s.chats[k].busy) { continue }
+        s.warm(k)
+        if (s.chats[k].stopping && s.chats[k].halted == at) || s.chats[k].paused() == at || s.chats[k].unheld_at() == at {
+            out.append_move(s.stopped_with(k, at))
+            out.push(k)
+        }
+    }
+    out
+}
+
+/// When the person's Stop ended the chat's wait for its limit, with nothing since; 0 when none did.
+priv fn Chat.unheld_at(s: Chat) -> i64 {
+    if s.busy || s.hold is .Some(_) { return 0 }
+    if s.limit_item() is .Some(k) { if s.items[k].waited == "stopped" { s.items[k].went } else { 0 } } else { 0 }
+}
+
+/// Continue: chat `c`, whose last turn the person stopped, goes on, with what that Stop stopped of what it
+/// started. One of them still being stopped is waited for (`tick_plays`), so all of them go or none do.
+pub fn Server.play(mut s: Server, c: u64, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let id = s.chats[c].id.clone()
+    let at = s.chats[c].paused()
+    let kids = s.stopped_with(c, at)
+    s.plays.retain(|p| p != id)
+    if kids.any(|k| s.chats[k].stopping) {
+        s.plays.push(id)
+        s.timed = true
+        return
+    }
+    // The chat itself last: a server that goes in between leaves it to continue with the rest.
+    let under = [(k, kids.count(|x| s.chats[x].parent == s.chats[k].id)) for k in kids]
+    for (k, n) in under { s.play_one(k, now, n) }
+    s.play_one(c, now, kids.count(|k| s.chats[k].parent == id))
+}
+
+/// Starts the turn that goes on in chat `c`, `kids` of what it started going on too. One picked on another CLI, or
+/// past its line, hands over first and goes on in its new session.
+priv fn Server.play_one(mut s: Server, c: u64, now: i64, kids: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let at = s.chats[c].paused()
+    s.chats[c].go = true
+    if s.begin(c) { return }
+    s.chats[c].go = false
+    if at > 0 { s.go_on(c, now, at, 0, true, halt_fact(at, now, kids)) } else if s.chats[c].limit_item() is .Some(k) { s.after_limit(c, s.chats[c].items[k].when, now, true, true) }
+}
+
+/// Goes on with the chats the person continued while something their Stop reached had not ended yet.
+pub fn Server.tick_plays(mut s: Server, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    for id in s.plays.clone() {
+        let c = s.index(id) ?? continue
+        s.warm(c)
+        if s.chats[c].paused() > 0 { s.play(c, now) } else { s.plays.retain(|p| p != id) }
+    }
 }
 
 /// What the server told chat `c` since it last did anything, for a turn that may not have read it: the chats
@@ -360,19 +439,19 @@ priv fn Server.unread_by(s: Server, c: u64) -> str {
             out.push("\n${scheduled_note(Schedule { missed: 0, ..x.clone() })}")
         }
     }
-    if out.is_empty() { "" } else { "\n\nThat turn began with this, which you may not have read:$out" }
+    if out.is_empty() { "" } else { "\n\n$UNREAD$out" }
 }
 
-/// Stops chat `c`'s running turn, as the person asked or its agent did. One still to go on after a restart has no CLI to
+/// Stops chat `c`'s running turn, as the person asked `at` that moment, or its agent did (0). One still to go on after a restart has no CLI to
 /// interrupt: it ends here.
-pub fn Server.stop_turn(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn Server.stop_turn(mut s: Server, c: u64, at: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let id = s.chats[c].id.clone()
     if s.chats[c].busy && s.resuming.contains(id) {
         s.resuming.retain(|r| r != id)
-        s.record(c, "stop\t")
+        s.record(c, stop_record(at))
         s.record(c, "stopped\t")
         return
     }
-    let rec = s.chats[c].interrupt()
+    let rec = s.chats[c].interrupt(at)
     s.record(c, rec)
 }

@@ -40,6 +40,9 @@ struct Composer: View {
     var defaultPick: String { project.defaultModel }
     var canSend: Bool { !gone && (!draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.images.isEmpty) }
 
+    /// Nothing is written, and the person stopped it: its button goes on with it.
+    var resumes: Bool { !canSend && !busy && project.canResume(id) }
+
     var body: some View {
         VStack(spacing: 0) {
             if let c = chat, !c.queue.isEmpty { Queue(project: project, chat: c).padding(.horizontal, 12).padding(.bottom, 6) }
@@ -86,7 +89,7 @@ struct Composer: View {
                         .buttonStyle(QuietButtonStyle())
                         .accessibilityLabel(c.meter.said(busy: c.busy))
                     }
-                    SendStop(stop: busy && !canSend, enabled: canSend || busy, stopping: chat?.stopping ?? false, waits: busy) { act() }
+                    SendStop(stop: busy && !canSend, enabled: canSend || busy || resumes, resume: resumes, stopping: chat?.stopping ?? false, waits: busy) { act() }
                 }
                 .padding(.horizontal, 4).padding(.bottom, 4)
             }
@@ -143,7 +146,7 @@ struct Composer: View {
     private var slash: SlashAt? { slashAt(draft.text) }
 
     private func slashRows(for t: SlashAt) -> [SlashRow] {
-        FinalKit.slashRows(t, on: slashOn(chat), yours: yours?.0 ?? []) { modelByWords($0, models: project.choices(for: chat), only: nil) }
+        FinalKit.slashRows(t, on: slashOn(chat, resumes: project.canResume(id)), yours: yours?.0 ?? []) { modelByWords($0, models: project.choices(for: chat), only: nil) }
     }
 
     /// The quiet line under the whole list: where the person's own go, or what was left out.
@@ -166,6 +169,7 @@ struct Composer: View {
         case "model": sheet = .models
         case "rename" where !arg.isEmpty: project.rename(id, arg)
         case "stop": project.interrupt(id)
+        case "continue": project.resume(id)
         case "context": sheet = .meter
         case "worktree": sheet = .place
         case "attach": picking = true
@@ -225,6 +229,7 @@ struct Composer: View {
 
     private func act() {
         if busy && !canSend { project.interrupt(id); return }
+        if resumes { project.resume(id); return }
         guard canSend else { return }
         let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let images = draft.images
@@ -292,24 +297,27 @@ struct Composer: View {
 struct SendStop: View {
     var stop: Bool
     var enabled: Bool
+    /// The person stopped it, and nothing is written: it goes on.
+    var resume = false
     var stopping: Bool
     /// The agent works: what is sent waits for its next step.
     var waits = false
     var act: () -> Void
     var body: some View {
         Button(action: act) {
-            Stepped(value: stop, steps: Motion.morphSteps) { step, _ in
+            if resume { Image(systemName: "play.fill").font(.system(size: 14)).foregroundStyle(Ink.buttonFg).frame(width: 36, height: 36).background(Notched().fill(Ink.button)) }
+            else { Stepped(value: stop, steps: Motion.morphSteps) { step, _ in
                 Group {
                     if let step { Morph(from: stop ? Glyph.up : Glyph.stop, to: stop ? Glyph.stop : Glyph.up, p: morphAt(step), ink: Ink.buttonFg) }
                     else { BitmapView(bits: stop ? Glyph.stop : Glyph.up, ink: Ink.buttonFg, scale: 2, level: stopping ? 0.5 : 1) }
                 }
                 .frame(width: 36, height: 36)
                 .background(Notched().fill(enabled ? Ink.button : Ink.faint))
-            }
+            } }
         }
         .buttonStyle(PressDown())
         .disabled(!enabled)
-        .accessibilityLabel(stop ? "Stop" : waits ? "Send at the next step" : "Send")
+        .accessibilityLabel(stop ? "Stop" : resume ? "Continue" : waits ? "Send at the next step" : "Send")
         .sensoryFeedback(.impact(weight: .light), trigger: stop)
     }
 }

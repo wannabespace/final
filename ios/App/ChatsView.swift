@@ -111,9 +111,11 @@ struct ChatsView: View {
                 }
             }
             .swipeActions(edge: .leading) {
+                if project.canResume(c.id) { Button("Continue", systemImage: "play.fill") { project.resume(c.id) }.tint(Ink.button) }
                 Button("Rename", systemImage: "pencil") { title = c.title; renaming = c }.tint(Ink.button)
             }
             .contextMenu {
+                if project.canResume(c.id) { Button("Continue", systemImage: "play.fill") { project.resume(c.id) } }
                 Button("Rename", systemImage: "pencil") { title = c.title; renaming = c }
                 if c.archived { Button("Unarchive", systemImage: "arrow.uturn.backward") { project.unarchive(c.id) } }
                 else { Button("Archive", systemImage: "archivebox") { project.archive(c.id) } }
@@ -140,9 +142,11 @@ struct ChatsView: View {
                         Button("Archive", systemImage: "archivebox") { withAnimation(Motion.room) { project.archive(b.id) } }.tint(Ink.muted)
                     }
                     .swipeActions(edge: .leading) {
+                        if project.canResume(b.id) { Button("Continue", systemImage: "play.fill") { project.resume(b.id) }.tint(Ink.button) }
                         Button("Rename", systemImage: "pencil") { title = b.title; renaming = b }.tint(Ink.button)
                     }
                     .contextMenu {
+                        if project.canResume(b.id) { Button("Continue", systemImage: "play.fill") { project.resume(b.id) } }
                         Button("Rename", systemImage: "pencil") { title = b.title; renaming = b }
                         Button("New Avatar", systemImage: "shuffle") { project.shuffle(b.id, freshSeed()) }
                         Button("Archive", systemImage: "archivebox") { project.archive(b.id) }
@@ -262,18 +266,19 @@ func exact(_ d: Date) -> String {
     return f.string(from: d)
 }
 
-/// A chat's status slot: the spinner while it works, the done dot finished unseen, the failed
+/// A chat's status slot: the spinner while it works, the stop square once the person stopped it, the done dot finished unseen, the failed
 /// mark, else how long ago. A chat that stops working settles through a dithered morph.
 struct Status: View {
     var chat: Chat
     var body: some View {
-        let state = chat.busy ? 0 : chat.failed ? 2 : chat.unread ? 1 : 3
+        let state = chat.busy ? 0 : chat.failed ? 2 : chat.unread && chat.paused == 0 ? 1 : 3
         Stepped(value: state, steps: Motion.morphSteps) { step, before in
             Group {
                 if let step, before == 0, state != 0 {
                     Morph(from: Glyph.ring, to: state == 2 ? Glyph.failed : state == 1 ? Glyph.dot : Glyph.check, p: morphAt(step), ink: state == 2 ? Ink.destructive : state == 1 ? Ink.done : Ink.muted, scale: 1)
                 } else if chat.busy { Spinner() }
                 else if chat.failed { FailedMark() }
+                else if chat.paused > 0 { BitmapView(bits: Glyph.stop, ink: Ink.muted, scale: 1.5).accessibilityLabel("Stopped") }
                 else if chat.unread { DoneDot() }
             }
         }

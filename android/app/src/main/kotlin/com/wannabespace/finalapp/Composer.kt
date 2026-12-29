@@ -135,6 +135,8 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
     val pick = said.ifEmpty { AppModel.picks[key] } ?: if (last.isNotEmpty() && (project.models.isEmpty() || project.models.any { it.series == splitLevel(last).first })) last else project.models.firstOrNull()?.series ?: ""
     val place = chat?.cwd ?: AppModel.places[key] ?: project.path
     val canSend = !gone && !making && (field.text.isNotBlank() || draft.images.isNotEmpty())
+    // Nothing is written, and the person stopped it: its button goes on with it.
+    val resumes = !canSend && !busy && project.canResume(id)
     val who = Agent.of(pick).who
     val hint = when {
         making -> "Making a worktree…"
@@ -163,6 +165,7 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
 
     fun act() {
         if (busy && !canSend) return project.interrupt(id)
+        if (resumes) return project.resume(id)
         if (!canSend) return
         val text = field.text.trim()
         val images = draft.images
@@ -204,7 +207,7 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
 
     // The / and @ lists.
     val slash = slashAt(field.text)
-    val rows = if (slash == null) emptyList() else slashRows(slash, slashOn(chat), yours?.first ?: emptyList()) { modelByWords(it, project.choices(chat), null) }
+    val rows = if (slash == null) emptyList() else slashRows(slash, slashOn(chat, project.canResume(id)), yours?.first ?: emptyList()) { modelByWords(it, project.choices(chat), null) }
     val mention = mentionIn(field.text)
     /** Takes a row as the Mac does: the command leaves the draft and the rest stays; the person's own
      *  puts its text where it was typed; words after /model pick that model and after /rename give the
@@ -216,6 +219,7 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
             "model" -> if (r.pick.isNotEmpty()) AppModel.choose(r.pick, id, project) else open(Opened.Models)
             "rename" -> if (arg.isNotEmpty()) project.rename(id, arg) else command(r)
             "stop" -> project.interrupt(id)
+            "continue" -> project.resume(id)
             "context" -> open(Opened.Meter)
             "worktree" -> open(Opened.Place)
             "attach" -> pickImages()
@@ -293,7 +297,7 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
                     if (scan.changes.isNotEmpty()) Changes(scan, Modifier.weight(1f, fill = false))
                 }
                 if (chat != null && chat.meter.context > 0) MeterChip(chat.meter) { open(Opened.Meter) }
-                SendStop(busy && !canSend, canSend || busy, chat?.stopping == true, busy, ::act)
+                SendStop(busy && !canSend, canSend || busy || resumes, resumes, chat?.stopping == true, busy, ::act)
             }
         }
     }
@@ -345,9 +349,9 @@ private fun mentionIn(text: String): String? {
 
 /** Send, or stop while the agent works: the arrow and the square morph through the dither. */
 @Composable
-private fun SendStop(stop: Boolean, enabled: Boolean, stopping: Boolean, waits: Boolean, act: () -> Unit) {
+private fun SendStop(stop: Boolean, enabled: Boolean, resume: Boolean, stopping: Boolean, waits: Boolean, act: () -> Unit) {
     val feel = LocalHapticFeedback.current
-    val said = if (stop) "Stop" else if (waits) "Send at the next step" else "Send"
+    val said = if (stop) "Stop" else if (resume) "Continue" else if (waits) "Send at the next step" else "Send"
     Box(
         Modifier.semantics { contentDescription = said }.tap(enabled, fill = if (enabled) Ink.button else Ink.faint, held = Ink.buttonPress) {
             feel.performHapticFeedback(HapticFeedbackType.ContextClick)
@@ -355,7 +359,8 @@ private fun SendStop(stop: Boolean, enabled: Boolean, stopping: Boolean, waits: 
         }.size(44.dp),
         Alignment.Center,
     ) {
-        Stepped(stop, Beat.morphSteps) { step, _ ->
+        if (resume) Mark("play.fill", Ink.buttonFg, 1.25f)
+        else Stepped(stop, Beat.morphSteps) { step, _ ->
             val to = if (stop) Glyph.stop else Glyph.up
             if (step != null) Morph(if (stop) Glyph.up else Glyph.stop, to, morphAt(step), Ink.buttonFg) else Bitmap(to, Ink.buttonFg, 2f, if (stopping) 0.5 else 1.0)
         }
