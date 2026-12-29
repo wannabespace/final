@@ -130,7 +130,8 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `limit_dismiss` | The limits banner at the sidebar's foot is dismissed. | (none) |
 | `limits_toggle` | The limits' popover over that banner opens or closes. | open: bool, count: u64 (CLIs and accounts near or at a limit) |
 | `turn_retry` | Retry after a failed turn. | the chat props |
-| `queue_edit` | Edit on a queued message that was not sent: it is the draft again. | the chat props |
+| `queue_interrupt` | Interrupt (Send, with no turn running) on a queued message: it is read now. | the chat props |
+| `queue_edit` | Edit on a queued message that was not read: it is the draft again. | the chat props |
 | `queue_remove` | Remove on one. | the chat props |
 | `chat_continue` | Continue in a New Chat. | the chat props |
 | `chat_fork` | A chat is forked: Fork or Fork From Here under a reply, Edit in New Chat beside a message, Fork Chat, /fork, their menus. | fork_kind: enum, fork_at: enum, the chat props (the chat forked) |
@@ -204,7 +205,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `bot_agents_toggle` | A bot's Subagents list opens or closes. | open: bool, count: u64 |
 | `bot_agent_start` | A chat a bot started is seen live. | count: u64 (working at once), the chat props |
 | `bot_agent_stop` | The person stops a chat a bot started. | — |
-| `bot_agent_message` | A bot gives a chat it started a message (`final send`), seen live in its transcript. | queued: bool (it was working, so it reads it once its turn ends), the chat props |
+| `bot_agent_message` | A bot gives a chat it started a message (`final send`), seen live in its transcript. | queued: bool (it was working, so it reads it at its next step), the chat props |
 | `bot_agent_halt` | A bot stops chats it started (`final stop`), seen live in its transcript. | count: u64 (stopped by that call), the chat props |
 | `bot_folders_toggle` | A bot's folders open or close (a new bot's: the project list that picks its one folder). | open: bool, folders: u64 |
 | `bot_folder_change` | A bot's folder is set, added or removed. | change: enum |
@@ -341,6 +342,9 @@ The chat props are `agent`, `model`, `model_ran`, `level`, `place` (`ssh`, `tail
 | `chat_rename` | A chat or a bot is renamed (never the title). | outcome: enum (ok) |
 | `message_send` | A message is sent. | first: bool, queued: bool, images: u64, the chat props |
 | `turn_stop` | Stop is asked of a working chat. | the chat props |
+| `queue_interrupt` | Interrupt (Send, with no turn running) on a queued message: it is read now. | the chat props |
+| `queue_edit` | Edit on a queued message that was not read: it is the draft again. | the chat props |
+| `queue_remove` | Remove on one. | the chat props |
 | `turn_end` | A turn a message of this phone began ends, counted once, by the link it was sent on; one that ended while the phone was away is counted as it links again, and lost if the app was closed. | outcome: enum, failure: enum, tokens: u64, cached_tokens: u64, cost_usd: f64, context_tokens: u64, context_window: u64, duration_ms: u64, tools: u64 (when the transcript was held throughout), asks: bool, the chat props |
 | `model_pick` | A chat's model or level is picked. | the chat props |
 | `answer_pick` | A choice a reply offers is taken; never its words. | index: u64 (from 0), count: u64, question: u64 (from 0) |

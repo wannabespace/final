@@ -152,6 +152,9 @@ priv fn held_server(tokens: u64) -> Server needs { std.sys.Env, std.sys.Fs, std.
     s
 }
 
+/// The messages chat `ch` has for its CLI, its lines about the model left out.
+priv fn messages(ch: Chat) -> Vec<str> { ch.outbox.filter(|l| l.starts_with("{\"type\":\"user\"")) }
+
 /// What the agent of chat 0 would be given since it was last asked.
 priv fn given_to(mut s: Server) -> str {
     let out = std.text.join(s.chats[0].outbox, "")
@@ -159,25 +162,24 @@ priv fn given_to(mut s: Server) -> str {
     out
 }
 
-test "a message left queued is taken back once, only while nothing runs that would take it" {
+test "a message that waits is taken back once, while a turn runs too, and none its CLI was given" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
         let s = held_server(20000)
         s.clients.push(Client { fd: -1, cwd: "/w" })
-        s.record(0, records("queued", ["and the docs"]))
-        s.handle(0, records("unqueue\tb\t0", ["and the docs"]))
-        assert s.chats[0].busy && s.chats[0].queue.len() == 1
-        s.record(0, records("fail", ["Claude Code stopped.", "boom"]))
+        s.record(0, records("user", ["go"]))
+        for m in ["and the docs", "and the tests"] { s.handle(0, records("send\tb\t/w", [m.clone()])) }
+        assert given_to(mut s).is_empty() && s.chats[0].queue.len() == 2
         // Not by other words, nor a place there is none at.
-        s.handle(0, records("unqueue\tb\t0", ["and the tests"]))
-        s.handle(0, records("unqueue\tb\t3", ["and the docs"]))
-        assert s.chats[0].queue.len() == 1
+        s.handle(0, records("unqueue\tb\t0", ["and the rest"]))
+        s.handle(0, records("unqueue\tb\t3", ["and the rest"]))
+        assert s.chats[0].queue.len() == 2
         for _ in 0..2u64 { s.handle(0, records("unqueue\tb\t0", ["and the docs"])) }
-        assert s.chats[0].queue.is_empty() && s.logs[0].count(|r| r.starts_with("unqueued\t")) == 1
-        // The next message goes alone.
-        let _ = given_to(mut s)
-        s.handle(0, records("send\tb\t/w", ["go on"]))
-        let said = given_to(mut s)
-        assert said.contains("go on") && !said.contains("and the docs")
+        assert [q.text.clone() for q in s.chats[0].queue] == ["and the tests"] && s.logs[0].count(|r| r.starts_with("unqueued\t")) == 1
+        s.between(0)
+        assert given_to(mut s).contains("and the tests") && s.chats[0].queue[0].lot == Lot.Given
+        s.handle(0, records("unqueue\tb\t0", ["and the tests"]))
+        s.handle(0, records("now\tb\t0", ["and the tests"]))
+        assert s.chats[0].queue.len() == 1 && !s.chats[0].stopping
     }
 }
 
@@ -187,7 +189,7 @@ test "a plain chat is compacted as a bot is, and any at rest when the person ask
         s.chats[0].bot = ""
         s.clients.push(Client { fd: -1, cwd: "/w" })
         s.handle(0, "can")
-        assert (s.clients[0].outbox.to_str() ?? "") == "can\tcompact unqueue\n"
+        assert (s.clients[0].outbox.to_str() ?? "") == "can\tcompact unqueue now\n"
         s.handle(0, "compact\tb")
         assert given_to(mut s).contains("Your context holds 20K of 200K tokens.") && s.chats[0].carry_why() == "asked"
         // Asked again while it goes on, nothing more.
@@ -230,7 +232,8 @@ test "a bot moves to another CLI or folder once the old one wrote its hand-over,
             hand_it(mut s, "The login is fixed.")
             let ch = s.chats[0]
             assert (if folder { ch.cwd == "/api" && ch.folders == ["/w"] } else { ch.agent() == Agent.Codex }) && ch.busy && ch.session.is_empty() && ch.renew
-            assert ch.outbox.len() == 1 && ch.outbox[0].contains("The login is fixed.") && ch.outbox[0].contains("and the docs") && carry_words(ch.items[ch.carry_at() ?? 0]).starts_with("New session · 152K")
+            let told = messages(ch)
+            assert told.len() == 1 && told[0].contains("The login is fixed.") && told[0].contains("and the docs") && carry_words(ch.items[ch.carry_at() ?? 0]).starts_with("New session · 152K")
             died.settle(0)
             let back = died.chats[0]
             assert back.cwd == ch.cwd && back.pick == ch.pick && back.next.is_empty() && ch.next.is_empty() && back.session.is_empty() && !back.busy && back.queue.len() == 1
@@ -300,6 +303,39 @@ test "a bot's pick of another CLI costs nothing until its next turn: undone it l
     }
 }
 
+test "a message that waits as a bot's turn ends goes to the CLI picked meanwhile, once, after the old one's hand-over or without one" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        for holds in [20000u64, 180000] {
+            for now in [false, true] {
+                let s = held_server(20000)
+                s.clients.push(Client { fd: -1, cwd: "/w" })
+                s.handle(0, "send\tb\t/w\t\"go on\"")
+                s.handle(0, "send\tb\t/w\t\"and the docs\"")
+                s.handle(0, "send\tb\t/w\t\"and the tests\"")
+                s.handle(0, "pick\tb\t/w\t\"codex:gpt-5\"")
+                assert s.chats[0].busy && s.chats[0].agent() == Agent.Claude && s.chats[0].queue.len() == 2
+                s.record(0, "took\t1")
+                s.chats[0].outbox.clear()
+                if now { s.handle(0, records("now\tb\t1", ["and the tests"])) }
+                s.record(0, says_at(holds))
+                s.record(0, ends_as())
+                if holds == 20000 {
+                    assert s.chats[0].handing() && s.chats[0].agent() == Agent.Claude && s.chats[0].queue.len() == 2
+                    let asked = given_to(mut s)
+                    assert !asked.contains("and the docs") && !asked.contains("and the tests")
+                    hand_it(mut s, "The login is fixed.")
+                }
+                let ch = s.chats[0]
+                assert ch.busy && !ch.handing() && ch.agent() == Agent.Codex && ch.next.is_empty() && !ch.shifting
+                let first = if now { "and the tests" } else { "and the docs" }
+                let told = messages(ch)
+                assert told.len() == 1 && told[0].contains(first)
+                assert ch.queue.count(|q| q.lot == Lot.Given) == 1 && ch.queue[0].text == first && ch.queue.len() == 2
+            }
+        }
+    }
+}
+
 test "a bot held at its limit goes on at once on the CLI picked for it, asking the old one nothing" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
         let s = held_server(20000)
@@ -355,9 +391,15 @@ test "what is sent while a chat hands over goes to its new session, once and in 
         for m in ["one", "two"] { s.record(0, s.chats[0].ask(m, [], [])) }
         assert s.chats[0].outbox.is_empty() && s.chats[0].queue.len() == 2
         hand_it(mut s, "Done so far.")
-        assert s.chats[0].busy && s.chats[0].outbox.len() == 2 && s.chats[0].outbox[0].contains("The next message:\\n\\none") && s.chats[0].outbox[1].contains("two") && !s.chats[0].outbox[1].contains("Done so far.")
-        // The CLI takes both in: neither is sent again.
-        s.record(0, "took\t2")
+        assert s.chats[0].busy && s.chats[0].outbox.len() == 1 && s.chats[0].outbox[0].contains("The next message:\\n\\none")
+        s.chats[0].outbox.clear()
+        s.record(0, "took\t1")
+        // The other goes in at that turn's first step, and neither is sent again.
+        s.between(0)
+        assert s.chats[0].outbox.len() == 1 && s.chats[0].outbox[0].contains("two") && !s.chats[0].outbox[0].contains("Done so far.")
+        s.record(0, "took\t1")
+        s.between(0)
+        assert s.chats[0].outbox.len() == 1
         assert s.chats[0].queue.is_empty() && s.chats[0].items.count(|it| it.kind == Kind.User) == 3
     }
 }

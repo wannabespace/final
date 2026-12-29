@@ -31,12 +31,50 @@ pub fn Chat.sent_back(s: Chat, k: u64) -> Option<str> {
 }
 
 /// Whether queued message `i` of chat `c` can be taken back, to edit or for good: one its machine has not echoed
-/// while it cannot be reached, or one a failed turn left there, which its server gives back.
+/// while it cannot be reached, or one that waits there, until its CLI was given it. A server of an older build
+/// gives back only what a failed turn left.
 pub fn App.can_unqueue(s: App, c: u64, i: u64) -> bool {
     let ch = s.chats[c]
     if i >= ch.queue.len() { return false }
     if ch.queue[i].unsent { return s.link_to(ch.cwd).failed }
-    ch.left_queued() && !s.away(c) && s.unqueues.contains(machine_of(ch.cwd))
+    if s.away(c) || ch.queue[i].lot == Lot.Given { return false }
+    s.nows.contains(machine_of(ch.cwd)) || (ch.left_queued() && s.unqueues.contains(machine_of(ch.cwd)))
+}
+
+/// Whether queued message `i` of chat `c` can be put in at once: any that waits, on a server of this build; on an
+/// older one the first of those a turn will read, whose turn is stopped for it.
+pub fn App.can_interrupt(s: App, c: u64, i: u64) -> bool {
+    let ch = s.chats[c]
+    if i >= ch.queue.len() || ch.queue[i].unsent || ch.queue[i].now || ch.queue[i].lot == Lot.Given || s.away(c) { return false }
+    s.nows.contains(machine_of(ch.cwd)) || (i == 0 && ch.busy && !ch.stopping)
+}
+
+/// Puts queued message `i` of chat `c` in at once: the running step is stopped for it, and the others wait on.
+pub fn App.interrupt(mut s: App, c: u64, i: u64) {
+    if !s.can_interrupt(c, i) { return }
+    if !s.nows.contains(machine_of(s.chats[c].cwd)) { return s.stop() }
+    s.outbox.push("${records("now\t${s.chats[c].id}\t$i", [s.chats[c].queue[i].text.clone()])}\n")
+}
+
+/// Sends the draft of the chat in view and, while a turn runs, has it read at once; with none written, the first
+/// message that waits, else the turn stops.
+pub fn App.send_now(mut s: App) {
+    let c = s.current
+    let (busy, sent) = (s.chats[c].busy, s.outbox.len())
+    s.send()
+    if !busy { return }
+    let m = machine_of(s.chats[c].cwd)
+    if !s.nows.contains(m) { return s.stop() }
+    let id = s.chats[c].id.clone()
+    for k in sent..s.outbox.len() {
+        if !s.outbox[k].starts_with("send\t$id\t") { continue }
+        let words = decode_all(fields(s.outbox[k].trim_end(), 4)[3])
+        // Behind its message on the same link; its server knows it by its words.
+        s.outbox.push("${records("now\t$id\t${s.chats[c].queue.len()}", [words[0].clone()])}\n")
+        return
+    }
+    let first = [i for i in 0..s.chats[c].queue.len() if s.can_interrupt(c, i)]
+    if first.is_empty() { s.stop() } else { s.interrupt(c, first[0]) }
 }
 
 /// Takes queued message `i` of chat `c` back: into its draft, ahead of what is there, with `edit`, else for good.

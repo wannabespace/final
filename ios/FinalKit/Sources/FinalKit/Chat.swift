@@ -34,6 +34,10 @@ public struct Item: Equatable, Sendable, Identifiable {
     public var went: Int64 = 0
     /// A message sent while a turn ran or others waited (`queued`), which begins no turn of its log's.
     public var mid = false
+    /// Where a message stands in its chat's log, and in the queue how it stands and whether it was asked for now.
+    var spot = Spot()
+    public var lot = Lot.waits
+    public var now = false
     /// Position in its chat, stable for the life of the chat (items are only appended).
     public var id = 0
 
@@ -41,6 +45,10 @@ public struct Item: Equatable, Sendable, Identifiable {
         self.kind = kind; self.text = text; self.detail = detail; self.callID = callID; self.done = done; self.images = images; self.mid = mid
     }
 }
+
+/// How a message in the queue stands (`Lot` in server/chat.blood): it waits, Final's own; its CLI was given it and
+/// has not said it took it in; or the CLI went before it said so.
+public enum Lot: Sendable { case waits, given, doubt }
 
 /// Freehand's meter: context, tokens with the cached share, cost and working time.
 public struct Meter: Equatable, Sendable {
@@ -227,7 +235,13 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var model = ""
     public var session = ""
     public var meter = Meter()
+    /// The messages waiting, those given to the CLI first, then those asked for now (`Chat.queue`).
     public var queue: [Item] = []
+    /// Those taken back out of it, which did arrive, and where the log's last message stands.
+    var gone: [Item] = []
+    var spot = Spot()
+    /// Whether no turn runs: busy too while one that waits is about to start the next.
+    var rest = true
     public var pick = ""
     /// The model of another agent picked for a bot, which its next turn moves to (`next` record), "" for none.
     public var next = ""
@@ -383,7 +397,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         guard !before.isEmpty else { return }
         let base = (items.first?.id ?? 0) - before.count
         var out = before
-        for j in out.indices { out[j].id = base + j }
+        for j in out.indices { out[j].id = base + j; out[j].spot.turn += first }
         items = out + items
     }
 
@@ -436,10 +450,51 @@ public struct Chat: Equatable, Sendable, Identifiable {
         return "Finished"
     }
 
-    /// Its messages, sent and queued, each with where it stands (`Chat.last_spot`, `Chat.spot_of`).
+    /// Its messages, sent, waiting or taken back, each with where it stands (`Chat.spot_of`).
     var spots: [(spot: Spot, text: String)] {
-        var at = Spot(turn: earlier)
-        return (items.filter { $0.kind == .user } + queue).map { at = at.next($0.mid); return (at, $0.text) }
+        (items.filter { $0.kind == .user } + queue + gone).map { ($0.spot, $0.text) }.sorted { $0.0 < $1.0 }
+    }
+
+    /// The log held begins after `n` turns it does not hold: every place in it moves with that (`Chat.begins_at`).
+    mutating func begins(at n: Int) {
+        let by = n - earlier
+        earlier = n
+        spot.turn += by
+        for i in items.indices where items[i].kind == .user { items[i].spot.turn += by }
+        for i in queue.indices { queue[i].spot.turn += by }
+        for i in gone.indices { gone[i].spot.turn += by }
+    }
+
+    /// A turn starts, with a message or a wake (`Chat.begin_turn`).
+    private mutating func beginTurn() {
+        refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
+        busy = true; waiting = true; rest = false; woke = ""
+        for i in queue.indices { queue[i].now = false }
+    }
+
+    /// The queued message `<place> <text>` names: the one there, else the first of those words not given.
+    private func queued(at p: [String]) -> Int? {
+        guard p.count > 1 else { return nil }
+        let n = Int(p[0]) ?? queue.count
+        return queue.indices.contains(n) && queue[n].text == p[1] ? n : queue.firstIndex { $0.text == p[1] && $0.lot != .given }
+    }
+
+    /// Those given first, then those asked for now, each as they stood.
+    private mutating func orderQueue() {
+        func rank(_ q: Item) -> Int { q.lot == .given ? 0 : q.now ? 1 : 2 }
+        queue = (0..<3).flatMap { r in queue.filter { rank($0) == r } }
+    }
+
+    /// The CLI is gone with what it had not said it took in.
+    mutating func doubtGiven() { for i in queue.indices where queue[i].lot == .given { queue[i].lot = .doubt } }
+
+    /// How queued message `k` stands, in a word, as the Mac's row says it.
+    public func standsAs(_ k: Int) -> String {
+        switch queue[k].lot {
+        case .given: "Going in"
+        case .doubt: "Maybe not read"
+        case .waits: !busy && hold == nil ? "Not sent" : queue.firstIndex { $0.lot == .waits } == k ? "Next" : "Then"
+        }
     }
 
     /// The folder it started in: a worktree's repository (`start_of`), else its own.
@@ -475,7 +530,24 @@ public struct Chat: Equatable, Sendable, Identifiable {
             return
         case "stop": stopping = true; return
         case "cut": carry = handing ? .closing : busy ? .cutting : carry; return
+        case "gave":
+            var n = Int(f[1]) ?? 1
+            for i in queue.indices where n > 0 && queue[i].lot == .waits { queue[i].lot = .given; n -= 1 }
+            orderQueue()
+            busy = true
+            return
+        case "back":
+            let last = queue.filter { $0.lot == .given }.count, k = Int(f[1]) ?? 0
+            guard k < last else { return }
+            queue[last - 1 - k].lot = .waits
+            orderQueue()
+            if rest && stopping {
+                halt()
+                busy = queue.contains { $0.lot == .given || $0.now }
+            }
+            return
         case "stopped":
+            doubtGiven()
             if carryEnded("", gone: true) { return }
             push(Item(kind: .notice, text: "Stopped"))
             if !woken { asksAs = "" }
@@ -549,26 +621,35 @@ public struct Chat: Equatable, Sendable, Identifiable {
             it.input = parts.count > 3 ? parts[3] : ""
             push(it)
             carry = .handing
-            refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
-            busy = true; waiting = true; echo = true; woke = ""
+            echo = true
+            beginTurn()
         case "carried": takeCarried(parts)
         case "uncut": takeUncut(parts.first ?? "")
         case "wake", "user":
             // A wake is a turn the server started for a bot: chats it started ended.
+            if f[0] == "user" { spot = spot.next(false) }
             push(f[0] == "wake" ? Item(kind: .wake, text: first, detail: parts.count > 1 ? parts[1] : "") : Item(kind: .user, text: first, images: Array(parts.dropFirst())))
             // The person's message answers what the chat asked; a turn the server starts does not.
-            if f[0] == "user" { asksAs = "" }
+            if f[0] == "user" { asksAs = ""; items[items.count - 1].spot = spot }
             if f[0] == "user" || parts.count < 2 || parts[1] != "carried" { beforeMs = 0 }
-            refused = ""; refusedUntil = 0; cause = ""; stoppedStatus = 0; stoppedStop = ""; stoppedUntil = 0
-            busy = true; waiting = true; echo = true; woke = ""
+            echo = true
+            beginTurn()
         case "queued":
-            queue.append(Item(kind: .user, text: first, images: Array(parts.dropFirst()), mid: true))
+            spot = spot.next(true)
+            var it = Item(kind: .user, text: first, images: Array(parts.dropFirst()), mid: true)
+            it.spot = spot
+            queue.append(it)
             busy = true
         case "unqueued":
-            // A message a turn left queued, taken back on the Mac: the one at its place, else the first of its words.
-            guard parts.count > 1 else { break }
-            let n = Int(first) ?? queue.count
-            if let k = queue.indices.contains(n) && queue[n].text == parts[1] ? n : queue.firstIndex(where: { $0.text == parts[1] }) { queue.remove(at: k) }
+            if let k = queued(at: parts) { gone.append(queue.remove(at: k)) }
+        case "now":
+            guard let k = queued(at: parts) else { break }
+            var q = queue.remove(at: k)
+            q.now = true
+            if q.lot == .doubt { q.lot = .waits }
+            // Behind those asked for before it.
+            queue.append(q)
+            orderQueue()
         case "fail": fail(first, parts.count > 1 ? parts[1] : "")
         case "held": takeHeld(parts)
         default: break
@@ -576,6 +657,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     }
 
     public mutating func fail(_ title: String, _ detail: String) {
+        doubtGiven()
         if handing, carryEnded(title, gone: true) { return }
         push(Item(kind: .error, text: title, detail: detail))
         if !woken { asksAs = "" }
@@ -583,7 +665,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     }
 
     mutating func halt() {
-        busy = false; waiting = false; stopping = false; worked = false; echo = false; carry = .none
+        busy = false; rest = true; waiting = false; stopping = false; worked = false; echo = false; carry = .none
     }
 
     private mutating func stream(_ kind: Kind, _ text: String) {
@@ -608,7 +690,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             self.session = session
             if !busy && !woke.isEmpty {
                 push(Item(kind: .wake, text: woke))
-                busy = true; waiting = true; woke = ""
+                beginTurn()
             }
         case .thinkStart:
             waiting = false
@@ -694,8 +776,13 @@ public struct Chat: Equatable, Sendable, Identifiable {
             // A turn the server started keeps the question the person has not answered, unless it asks another.
             let q = endsAsking()
             if !q.isEmpty || !woken { asksAs = q }
-            busy = !queue.isEmpty
-            waiting = false; stopping = false; worked = false; echo = false; carry = .none
+            // What waits goes on, but not after a turn that failed: that is the person's to send.
+            // One it failed before it began on was not taken in.
+            let unread = failed && rest && queue.contains { $0.lot == .given }
+            if unread { for i in queue.indices where queue[i].lot == .given { queue[i].lot = .waits } }
+            let goes = !unread && (queue.contains { $0.lot == .given } || (queue.contains { $0.lot == .waits } && (stopping || !failed)))
+            halt()
+            busy = goes
         case let .limit(status, kind, until, _):
             if status == "rejected" { refused = kind.isEmpty ? "five_hour" : kind; refusedUntil = until }
         case let .cause(code): cause = code
@@ -716,13 +803,22 @@ public struct Chat: Equatable, Sendable, Identifiable {
         return head.isEmpty ? "The turn ended with an error." : head
     }
 
-    /// Moves the `count` oldest queued messages into the transcript once the agent took them in.
+    /// Moves the `count` oldest messages given into the transcript once the agent took them in (in a log from
+    /// before `gave`, the oldest queued).
     public mutating func take(_ count: Int) {
         var n = count
         if echo && n > 0 { echo = false; n -= 1 }
         for _ in 0..<n {
             guard !queue.isEmpty else { return }
-            push(queue.removeFirst())
+            var it = queue.remove(at: queue.firstIndex { $0.lot == .given } ?? 0)
+            it.lot = .waits
+            it.now = false
+            push(it)
+            if rest {
+                asksAs = ""
+                beforeMs = 0
+                beginTurn()
+            }
             busy = true
             waiting = true
         }

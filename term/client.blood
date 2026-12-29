@@ -64,7 +64,12 @@ pub struct TermClient {
     images: Vec<str> = [],
     check_attach: str = "",
     print_path: bool = false,
+    /// The message asked back with /edit, till its server gives it (`took_back`).
+    taking: Option<Taking> = .None,
 }
+
+/// A queued message asked back into chat `chat`'s draft, and how many were taken out of that queue before.
+priv struct Taking { chat: str, text: str, images: Vec<str>, gone: u64 }
 
 /// How long typing in the chat list rests before the server is asked what transcripts hold it,
 /// and how near the top, in rows, a transcript scrolled up asks for the turns before.
@@ -363,6 +368,7 @@ pub fn TermClient.run(mut c: TermClient, name: str, words: str, now: i64) {
             c.say("Archived: /archive brings it back", now)
         }
     }
+    else if name == "now" || name == "edit" || name == "remove" { c.queue_act(name, words, now) }
     else if name == "stop" { if ch.busy { c.act(TermAct.Interrupt, now) } else { c.say("Nothing is running", now) } }
     else if name == "help" { c.open_list(TermList.Help, now) }
     else if name == "quit" { c.quit = true }
@@ -385,6 +391,42 @@ pub fn TermClient.run(mut c: TermClient, name: str, words: str, now: i64) {
             c.say("Its transcript's path prints as you leave", now)
         }
     }
+}
+
+/// Acts on the message of the shown chat's queue numbered `words`, the first Final still holds without one.
+priv fn TermClient.queue_act(mut c: TermClient, name: str, words: str, now: i64) {
+    let ch = c.s.shown()
+    let none = ch.queue.len()
+    let named = words.parse_u64() ?? 0
+    let n = if words.is_empty() { ch.queue.find_index(|q| q.lot != Lot.Given) ?? none } else if named == 0 { none } else { named - 1 }
+    if n >= none { return c.say(if words.is_empty() { "No message waits" } else { "No message $words waits" }, now) }
+    if ch.queue[n].lot == Lot.Given { return c.say("The agent has that one already", now) }
+    if !c.s.nows { return c.say("The server is an older Final, which cannot", now) }
+    if !c.s.queue_act(if name == "now" { "now" } else { "unqueue" }, n) { return c.say("The chat is still opening", now) }
+    // Out of the queue only once the server says so (`took_back`).
+    if name == "edit" { c.taking = .Some(Taking { chat: ch.id.clone(), text: ch.queue[n].text.clone(), images: ch.queue[n].images.clone(), gone: ch.gone.len() }) }
+}
+
+/// A message asked back with /edit is its chat's draft once it is out of the queue, ahead of what is there.
+priv fn TermClient.took_back(mut c: TermClient) {
+    let t = c.taking.clone() ?? return
+    let i = c.s.index(t.chat) ?? return
+    let ch = c.s.chats[i].clone()
+    if ch.gone.slice(std.num.min(t.gone, ch.gone.len()), ch.gone.len()).any(|q| q.text == t.text) {
+        c.taking = .None
+        let here = t.chat == c.s.open
+        let more = if here { c.draft.text.clone() } else { draft_of(c.drafts, t.chat) }
+        let text = if more.is_empty() { t.text.clone() } else { "${t.text}\n\n$more" }
+        if !here {
+            c.drafts.retain(|d| d.0 != t.chat)
+            c.drafts.push((t.chat.clone(), text))
+            return
+        }
+        c.draft.set(text)
+        let images = t.images.clone()
+        images.append_move(std.mem.take(mut c.images))
+        c.images = images
+    } else if !ch.queue.any(|q| q.text == t.text && q.lot != Lot.Given) { c.taking = .None }
 }
 
 /// Takes row `r` of the list shown.
@@ -553,6 +595,7 @@ pub fn TermClient.tick(mut c: TermClient, now: i64, focused: bool) {
         c.s.said = ""
         c.say(said, now)
     }
+    c.took_back()
     let ch = c.s.shown()
     if ch.busy { if c.since == 0 { c.since = now } } else { c.since = 0 }
     let key = "${ch.id}:${ch.meter.turns}:${ch.count()}"

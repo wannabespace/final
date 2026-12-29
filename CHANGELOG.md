@@ -1,7 +1,15 @@
 # Changelog
 
-## 0.1.4
+## 0.1.4 (2026-12-28)
 
+- A message sent while an agent works goes in between two of its steps, with every agent: Codex, Antigravity
+  and Grok no longer keep it until the turn ends.
+- Every waiting message has Interrupt, which stops the running step and has that message read now, while the
+  others wait on in their order; it was the first alone, and all went at once.
+- Edit and Remove work on a waiting message while the agent works too, until the agent was given it. The
+  terminal has them as /now, /edit and /remove, and the phones have all three beside each message.
+- A message is sent once, whenever Final or an agent stops: one an agent was given and never said it read
+  says "Maybe not read" and waits for you to send it or remove it.
 - An agent's model just changes: pick any, of any CLI, at any time, with no question, and its next message
   runs on it. What has to move moves by itself then.
 - An API key and a sign-in code are asked for in Final's own dialog.

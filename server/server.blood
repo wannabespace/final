@@ -267,6 +267,12 @@ pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.s
     s.tell_news(c)
     s.tell_list(c)
     if s.kin(c, was, rec) { return }
+    // Between two turns, what waits goes on: Final's to start, whatever its CLI. A turn cut off with its CLI
+    // on a stop ends as one that stopped.
+    if s.chats[c].goes_on() || (rec == "stopped\t" && was && s.chats[c].rest && s.chats[c].carry == Carry.None && s.chats[c].waits()) {
+        // Where it moves is said first (`cut_over`), which then hands it on.
+        return if s.chats[c].shifting { } else { s.hand(c, false) }
+    }
     if rec.starts_with("claude\t") && rec.contains("\"tool_result\"") { s.at_boundary(c) }
     // A turn that ended: the chat that started this one hears of it, at once when it is idle, else
     // when its own turn ends; and this one of the chats it started that ended meanwhile. One held at
@@ -383,7 +389,7 @@ pub const READ_KEPT: str = "read-kept"
 const NAMES_CHAT: [str; 12] = ["compact", "send", "spawn", "bot", "fork", "origin", "pick", "account", "archive", "unarchive", "rename", "stop"]
 
 /// Handles one line from window `k`: `build <id>`, `can`, `hello <cwd>`, `send <id> <cwd> <json text>
-/// <json image path>…`, `follow <id>`, `stop <id>`, `unqueue <id> <place> <json text>`, `quit`, or from a window on another machine
+/// <json image path>…`, `follow <id>`, `stop <id>`, `unqueue <id> <place> <json text>`, `now <id> <place> <json text>`, `quit`, or from a window on another machine
 /// `image <name> <base64>` before the message that brings it; `rename <id> <json title>` and
 /// `unarchive <id>` from the chat list; `origin <id> <cwd> <json origin> <json title> <json kind>` from a window before a fork's first message; `read <id>` from a window showing a chat whose turn ended
 /// unseen, and `news` after `hello` from one that takes `brief` lines; `bot <id> <cwd> <json name> <json seed>` from
@@ -405,7 +411,7 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         s.clients[k].outbox.push_str("build\t${s.build}\n")
     } else if f[0] == "can" {
         // What it does that one of an older build, which answers nothing, does not.
-        s.clients[k].outbox.push_str("can\tcompact unqueue\n")
+        s.clients[k].outbox.push_str("can\tcompact unqueue now\n")
     } else if f[0] == "hello" && f.len() == 2 {
         s.hello(k, f[1])
     } else if f[0] == "send" && f.len() == 4 {
@@ -424,20 +430,9 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         let first = !s.chats[c].items.any(|it| it.kind == Kind.User)
         // The person's own message goes now, whatever is known of the limit: it ends a hold.
         let _ = s.unhold(c, "message")
-        let _ = s.begin(c)
-        // Messages a turn that failed or was cut off left queued go first, but behind that turn's own
-        // message sent again (Retry).
         let said = if s.chats[c].fork_note.is_empty() { parts[0].clone() } else { "${s.chats[c].fork_note}\n\n${parts[0]}" }
         s.chats[c].fork_note = ""
-        let (idle, again) = (!s.chats[c].busy, s.chats[c].again(said, paths))
-        s.chats[c].spent = s.spent(c)
-        if idle && !again {
-            s.chats[c].send_queue()
-            s.chats[c].spent = s.spent(c)
-        }
-        let rec = s.chats[c].ask(said, paths, pngs)
-        if again { s.chats[c].send_queue() }
-        s.record(c, rec)
+        s.say_to(c, said, paths, pngs)
         // A first message with images is named from what they show as well, once Vision has
         // read them (`name_chats`).
         if first && !paths.is_empty() { s.naming.push(Naming { chat: c, text: parts[0].clone(), paths }) }
@@ -639,13 +634,17 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         if s.unhold(c, "stopped") { return }
         let rec = s.chats[c].interrupt()
         s.record(c, rec)
-    } else if f[0] == "unqueue" && f.len() == 4 {
-        // A message a turn left queued, taken back: only while it is there and nothing would take it.
-        let (c, n) = (s.index(f[1]) ?? return, f[2].parse_u64() ?? return)
+    } else if (f[0] == "unqueue" || f[0] == "now") && f.len() == 4 {
+        // A message of the queue taken back, or wanted now: one its CLI was given is no longer Final's.
+        let c = s.index(f[1]) ?? return
         s.warm(c)
-        let parts = decode_all(f[3])
-        if parts.is_empty() || !s.chats[c].left_queued() || n >= s.chats[c].queue.len() || s.chats[c].queue[n].text != parts[0] { return }
-        s.record(c, records("unqueued", ["$n", parts[0].clone()]))
+        let words = decode_all(f[3])
+        if words.is_empty() { return }
+        let parts: Vec<str> = [f[2].clone(), words[0].clone()]
+        let n = s.chats[c].queued_at(parts) ?? return
+        if s.chats[c].queue[n].lot == Lot.Given { return }
+        parts[0] = "$n"
+        if f[0] == "unqueue" { s.record(c, records("unqueued", parts)) } else { s.now(c, parts) }
     } else if f[0] == "compact" && f.len() == 2 {
         s.compact(f[1])
     } else if f[0] == "resume" && f.len() == 2 {
@@ -661,6 +660,65 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         s.clients[k].outbox.push_str(s.limits_text(std.time.wall_ns()))
         s.relimit = true
     }
+}
+
+/// Gives chat `c` a message the person or its agent sent: it waits in the queue while a turn runs or others
+/// wait before it, whose first then goes; else it starts a turn. A failed turn's own, sent again (Retry), goes
+/// ahead of them.
+pub fn Server.say_to(mut s: Server, c: u64, text: str, paths: Vec<str> = [], pngs: Vec<str> = []) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.warm(c)
+    let _ = s.begin(c)
+    s.chats[c].spent = s.spent(c)
+    let rec = s.chats[c].ask(text, paths, pngs)
+    s.record(c, rec)
+}
+
+/// A model of another CLI was picked for chat `c`, between two turns with a message waiting: it moves there
+/// first (`take_next`), and that message is the new session's. True while it does, or once it went that way.
+priv fn Server.moves_first(mut s: Server, c: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.chats[c].next.is_empty() || !s.chats[c].waits() { return false }
+    let busy = s.chats[c].busy
+    s.chats[c].busy = false
+    s.goes_first(c)
+    let moving = s.take_next(c)
+    // A turn that begins forgets what was asked for now, the hand-over's too.
+    if s.chats[c].handing() { s.goes_first(c) }
+    if !moving { s.chats[c].busy = busy }
+    moving
+}
+
+/// Has the first message that waits in chat `c` go on after a cut, as one asked for now does.
+priv fn Server.goes_first(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let k = s.chats[c].queue.find_index(|q| q.lot == Lot.Waits && !q.unsent) ?? return
+    if !s.chats[c].queue[k].now { s.record(c, records("now", ["$k", s.chats[c].queue[k].text.clone()])) }
+}
+
+/// Hands chat `c`'s CLI what waits, all of it into the running turn or the first alone as the next turn: the one
+/// way out of the queue, for every CLI.
+pub fn Server.hand(mut s: Server, c: u64, all: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.chats[c].rest && s.chats[c].given_some() { return }
+    if s.chats[c].rest && s.moves_first(c) { return }
+    s.chats[c].spent = s.spent(c)
+    let rec = s.chats[c].give(all)
+    s.record(c, rec)
+}
+
+/// Chat `c`'s turn stands between two steps: what waits goes in, in its order.
+pub fn Server.between(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let ch = s.chats[c]
+    if ch.busy && !ch.rest && !ch.stopping && ch.carry == Carry.None { s.hand(c, true) }
+}
+
+/// Interrupt: the person wants the message `parts` names (its place, its words) read now. It is the first of those
+/// that wait, behind any asked for so before it, and the running turn stops for it; the others wait on. At
+/// rest it starts a turn; while Final compacts the chat it is the new session's first.
+priv fn Server.now(mut s: Server, c: u64, parts: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let _ = s.unhold(c, "message")
+    s.record(c, records("now", parts))
+    if !s.chats[c].busy { return s.hand(c, false) }
+    if s.chats[c].rest || s.chats[c].carry != Carry.None { return }
+    let rec = s.chats[c].interrupt()
+    s.record(c, rec)
 }
 
 /// A window looked at chat `c`: an end of a turn unseen there is seen (a `read` record), in every
