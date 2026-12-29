@@ -186,6 +186,12 @@ public final class Project: Identifiable {
     private var modelsAsked: Date?
     /// Whether its server compacts a chat when asked; one of an older build does not.
     public internal(set) var compacts = false
+    /// Whether it keeps the queue itself: any message that waits is put in at once, or given back, when asked.
+    public internal(set) var nows = false
+    /// The message asked back into the draft (`edit`), till its server gives it.
+    @ObservationIgnored var taking: (chat: String, text: String)?
+    /// Called with a chat and the message taken back out of its queue for its draft.
+    @ObservationIgnored public var gaveBack: ((String, Item) -> Void)?
     public var state: LinkState = .idle
     /// Whether the server has replayed its chats since the link was made.
     public var ready = false
@@ -373,7 +379,7 @@ public final class Project: Identifiable {
                     buf += b
                     for l in takeLines(&buf) {
                         if joined {
-                            if l.hasPrefix("build\t") { settle() } else if l.hasPrefix("can\t") { compacts = l.contains("compact") } else { receive(l) }
+                            if l.hasPrefix("build\t") { settle() } else if l.hasPrefix("can\t") { compacts = l.contains("compact"); nows = l.split(whereSeparator: { $0 == " " || $0 == "\t" }).contains("now") } else { receive(l) }
                         } else if l == Script.attached {
                             joined = true
                             fails = 0
@@ -442,7 +448,7 @@ public final class Project: Identifiable {
             if line.hasPrefix("send\t") {
                 let id = fields(line, 3)[1]
                 let setup = out[..<i].filter { l in ["bot", "folders", "pick"].contains { l.hasPrefix("\($0)\t\(id)\t") } }
-                unsure.append(Unsure(chat: id, line: line, setup: Array(setup), after: chat(id)?.spots.last?.spot ?? Spot()))
+                unsure.append(Unsure(chat: id, line: line, setup: Array(setup), after: chat(id)?.spot ?? Spot()))
                 // The images it names go first, for a server that cannot read this device's files.
                 for path in decodeAll(fields(line, 4).last ?? "").dropFirst() {
                     if let data = FileManager.default.contents(atPath: path) {
@@ -611,14 +617,19 @@ public final class Project: Identifiable {
         let mid = f[1].hasPrefix("queued\t")
         if !replaying, !opening.contains(f[0]), mid || f[1].hasPrefix("user\t"), let text = decodeAll(fields(f[1], 2)[1]).first {
             if let k = unsure.firstIndex(where: { $0.chat == f[0] && !$0.doubt && $0.sent(text) }) { unsure.remove(at: k) }
-            let at = (chat(f[0])?.spots.last?.spot ?? Spot()).next(mid)
+            let at = (chat(f[0])?.spot ?? Spot()).next(mid)
             for i in unsure.indices where unsure[i].chat == f[0] && !unsure[i].doubt { unsure[i].after = at }
         }
         let now = Date()
         if let i = chats.firstIndex(where: { $0.id == f[0] }) {
             if paged(i, f[1]) { return }
             let was = chats[i].busy
+            let gone = chats[i].gone.count
             chats[i].apply(record: f[1])
+            if chats[i].gone.count > gone, let t = taking, t.chat == f[0], let q = chats[i].gone.last, q.text == t.text {
+                taking = nil
+                gaveBack?(f[0], q)
+            }
             // A log being replayed or opened says when it was active with its `at` line
             // (`App.receive_chat` in lines.blood); what a working agent streams is not activity.
             let quiet = replaying || opening.contains(f[0])
@@ -653,7 +664,7 @@ public final class Project: Identifiable {
             opening.insert(id)
             turns[id]?.after = nil
         case "earlier":
-            chats[i].earlier = firstNumber(rest)
+            chats[i].begins(at: firstNumber(rest))
         case "list" where opening.contains(id):
             // The chat as a whole after its last turns: its meter and states, keeping them.
             let (items, queue) = (chats[i].items, chats[i].queue)
@@ -747,6 +758,29 @@ public final class Project: Identifiable {
         chats[i].stopping = true
         track(.turnStop, props(chats[i]))
         say("stop\t\(id)")
+    }
+
+    /// Whether queued message `k` of chat `id` is still Final's to put in at once or give back (`App.can_unqueue`).
+    public func canUnqueue(_ id: String, _ k: Int) -> Bool {
+        guard nows, state == .joined, let c = chat(id), c.queue.indices.contains(k) else { return false }
+        return c.queue[k].lot != .given
+    }
+
+    /// Interrupt beside queued message `k`: it is read now, the running step stopped for it, and the others wait on.
+    /// A server of an older build stops the turn, which reads the first.
+    public func interrupt(_ id: String, _ k: Int) {
+        guard nows else { return interrupt(id) }
+        guard canUnqueue(id, k), let c = chat(id), !c.queue[k].now else { return }
+        track(.queueInterrupt, props(c))
+        say(records("now\t\(id)\t\(k)", [c.queue[k].text]))
+    }
+
+    /// Takes queued message `k` back, into the draft with `edit`, else for good.
+    public func unqueue(_ id: String, _ k: Int, edit: Bool) {
+        guard canUnqueue(id, k), let c = chat(id) else { return }
+        track(edit ? .queueEdit : .queueRemove, props(c))
+        taking = edit ? (id, c.queue[k].text) : nil
+        say(records("unqueue\t\(id)\t\(k)", [c.queue[k].text]))
     }
 
     /// Whether chat `id` can be compacted now, because the person asks (`App.can_compact`).

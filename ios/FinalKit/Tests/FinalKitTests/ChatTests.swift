@@ -432,3 +432,52 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     c.apply(record: records("user", ["~/.final/images/1798-2-spec.pdf"]))
     #expect(c.title == "spec.pdf")
 }
+
+/// The queue's records, as server/chat_tests.blood and server_tests.blood have them.
+@Test func theQueueIsWhatTheServerSaysOfIt() {
+    var c = Chat(id: "1", cwd: "/w")
+    for r in [record("user", "go"), "took\t1"] + ["one", "two", "three"].map({ record("queued", $0) }) { c.apply(record: r) }
+    #expect((0..<3).map(c.standsAs) == ["Next", "Then", "Then"])
+    // Asked for now, it goes first; a second one is behind it.
+    c.apply(record: records("now", ["2", "three"]))
+    c.apply(record: "stop\t")
+    c.apply(record: records("now", ["2", "two"]))
+    #expect(c.queue.map(\.text) == ["three", "two", "one"])
+    c.apply(record: claude(#"{"type":"result","is_error":true,"result":"interrupted"}"#))
+    #expect(c.busy && c.items.last?.text.hasPrefix("Stopped") == true)
+    c.apply(record: "gave\t1")
+    #expect(c.standsAs(0) == "Going in" && c.standsAs(1) == "Next")
+    c.apply(record: "took\t1")
+    #expect(c.items.last?.text == "three" && c.queue.map(\.text) == ["two", "one"] && c.queue.allSatisfy { !$0.now })
+    // Given together; the CLI gives one back.
+    c.apply(record: "gave\t2")
+    c.apply(record: "back\t0")
+    #expect(c.queue.map(\.lot) == [.given, .waits] && c.queue[1].text == "one")
+    // It went before it said it read the other: only the person knows whether that goes again.
+    c.apply(record: records("fail", ["Codex stopped.", ""]))
+    #expect(!c.busy && c.standsAs(0) == "Maybe not read" && c.standsAs(1) == "Not sent")
+}
+
+@Test func aTurnThatFailsLeavesTheQueueAndOneThatEndsGoesOn() {
+    for failed in [false, true] {
+        var c = Chat(id: "1", cwd: "/w")
+        for r in [record("user", "go"), "took\t1", record("queued", "one")] { c.apply(record: r) }
+        c.apply(record: claude(#"{"type":"result","is_error":\#(failed),"result":"boom"}"#))
+        #expect(c.busy == !failed && c.queue.count == 1)
+    }
+}
+
+@Test func aMessagesPlaceIsItsOwnWhateverBecameOfTheQueue() {
+    var c = Chat(id: "1", cwd: "/w")
+    for r in [record("user", "go")] + ["one", "two", "two"].map({ record("queued", $0) }) { c.apply(record: r) }
+    c.begins(at: 7)
+    for r in [records("now", ["2", "two"]), records("unqueued", ["1", "one"]), "gave\t1", "took\t1"] { c.apply(record: r) }
+    #expect(c.spots.map(\.text) == ["go", "one", "two", "two"] && c.spots.map(\.spot) == [Spot(turn: 8), Spot(turn: 8, n: 1), Spot(turn: 8, n: 2), Spot(turn: 8, n: 3)])
+}
+
+@Test func aTurnThatFailsBeforeItBeganLeavesItsMessageToSend() {
+    var c = Chat(id: "1", cwd: "/w")
+    let failed = claude(#"{"type":"result","is_error":true,"result":"no such session"}"#)
+    for r in [record("user", "go"), "took\t1", record("queued", "one"), failed, "gave\t1", failed] { c.apply(record: r) }
+    #expect(!c.busy && c.standsAs(0) == "Not sent")
+}

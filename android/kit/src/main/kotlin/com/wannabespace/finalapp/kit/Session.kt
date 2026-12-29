@@ -164,7 +164,7 @@ class Machine(remote: Remote, val provider: Provider) : Watched() {
 
 /** Where a message stands in its chat's log: how many turns the person began up to it, and how many
  *  messages were queued in that turn up to it (Spot in server/chat.blood). */
-internal data class Spot(val turn: Int = 0, val n: Int = 0) : Comparable<Spot> {
+data class Spot(val turn: Int = 0, val n: Int = 0) : Comparable<Spot> {
     fun next(mid: Boolean) = if (mid) copy(n = n + 1) else Spot(turn + 1)
     override fun compareTo(other: Spot) = compareValuesBy(this, other, { it.turn }, { it.n })
 }
@@ -201,6 +201,13 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     var models: List<Model> by watched<List<Model>>(startingModels)
     /** Whether its server compacts a chat when asked; one of an older build does not. */
     var compacts by watched(false)
+
+    /** Whether it keeps the queue itself: any message that waits is put in at once, or given back, when asked. */
+    var nows by watched(false)
+
+    /** The chat and the message asked back into the draft, till its server gives it; called with them then. */
+    private var taking: Pair<String, String>? = null
+    var gaveBack: ((String, Item) -> Unit)? = null
     var state: LinkState by watched<LinkState>(LinkState.Idle)
 
     /** Whether the server has replayed its chats since the link was made. */
@@ -420,7 +427,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                     val buf = LineBuffer()
                     read@ for (b in ch.output) for (l in buf.take(b)) {
                         if (joined) {
-                            if (l.startsWith("build\t")) settle() else if (l.startsWith("can\t")) compacts = "compact" in l else receive(l)
+                            if (l.startsWith("build\t")) settle() else if (l.startsWith("can\t")) { compacts = "compact" in l; nows = "now" in l.split(' ', '\t') } else receive(l)
                         } else if (l == Script.ATTACHED) {
                             joined = true
                             fails = 0
@@ -489,7 +496,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
             if (line.startsWith("send\t")) {
                 val f = fields(line.removeSuffix("\n"), 4)
                 val setup = out.take(i).filter { l -> listOf("bot", "folders", "pick").any { l.startsWith("$it\t${f[1]}\t") } }
-                unsure = unsure + Unsure(f[1], line, setup, chat(f[1])?.spots?.lastOrNull()?.first ?: Spot())
+                unsure = unsure + Unsure(f[1], line, setup, chat(f[1])?.spot ?: Spot())
                 // The images it names go first, for a server that cannot read this device's files.
                 for (path in decodeAll(f[3]).drop(1)) {
                     val data = runCatching { File(path).readBytes() }.getOrNull() ?: continue
@@ -648,7 +655,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         if (!replaying && id !in opening && (mid || rec.startsWith("user\t"))) {
             val text = decodeAll(fields(rec, 2)[1]).firstOrNull()
             val k = if (text == null) -1 else unsure.indexOfFirst { it.chat == id && !it.doubt && it.sent(text) }
-            val at = (chat(id)?.spots?.lastOrNull()?.first ?: Spot()).next(mid)
+            val at = (chat(id)?.spot ?: Spot()).next(mid)
             unsure = unsure.filterIndexed { j, _ -> j != k }.map { if (it.chat == id && !it.doubt) it.copy(after = at) else it }
         }
         val now = Instant.now()
@@ -662,6 +669,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         }
         if (paged(i, rec)) return
         val was = chats[i].busy
+        val gone = chats[i].gone.size
         // A log being replayed or opened says when it was active with its "at" line (App.lively_in); what
         // a working agent streams is not activity.
         val quiet = replaying || id in opening
@@ -672,6 +680,11 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                 active = now
             }
             stamp(now)
+        }
+        val back = chats[i].gone.lastOrNull()
+        if (chats[i].gone.size > gone && back != null && taking == id to back.text) {
+            taking = null
+            gaveBack?.invoke(id, back)
         }
         if (!quiet) {
             if (rec.startsWith("user\t") || rec.startsWith("queued\t")) heard(id)
@@ -692,7 +705,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                 opening = opening + id
                 replayed(id)
             }
-            "earlier" -> change(i) { earlier = firstNumber(rest) }
+            "earlier" -> change(i) { beginsAt(firstNumber(rest)) }
             "list" -> {
                 if (id !in opening) return false
                 // The chat as a whole after its last turns: its meter and states, keeping them.
@@ -767,6 +780,29 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         change(i) { stopping = true }
         trackChat(Usage.Name.TurnStop, chats[i])
         say("stop\t$id")
+    }
+
+    /** Whether queued message [k] of chat [id] is still Final's to put in at once or give back (App.can_unqueue). */
+    fun canUnqueue(id: String, k: Int): Boolean =
+        nows && state == LinkState.Joined && chat(id)?.queue?.getOrNull(k)?.let { it.lot != Lot.Given } == true
+
+    /** Interrupt beside queued message [k]: it is read now, the running step stopped for it, and the others wait
+     *  on. A server of an older build stops the turn, which reads the first. */
+    fun interrupt(id: String, k: Int) {
+        if (!nows) return interrupt(id)
+        val c = chat(id) ?: return
+        if (!canUnqueue(id, k) || c.queue[k].now) return
+        trackChat(Usage.Name.QueueInterrupt, c)
+        say(records("now\t$id\t$k", listOf(c.queue[k].text)))
+    }
+
+    /** Takes queued message [k] back, into the draft with [edit], else for good. */
+    fun unqueue(id: String, k: Int, edit: Boolean) {
+        val c = chat(id) ?: return
+        if (!canUnqueue(id, k)) return
+        trackChat(if (edit) Usage.Name.QueueEdit else Usage.Name.QueueRemove, c)
+        taking = if (edit) id to c.queue[k].text else null
+        say(records("unqueue\t$id\t$k", listOf(c.queue[k].text)))
     }
 
     /** Whether chat [id] can be compacted now, because the person asks (App.can_compact). */

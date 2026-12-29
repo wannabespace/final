@@ -75,11 +75,11 @@ test "a message not sent has Edit and Remove in its row and in its own menu, and
         let a = left_app()
         let scene = ui.Scene.new<Msg>(1180.0, 860.0)
         settles(mut sh, mut scene, mut a)
-        let row = bottom_id(a).child("queued").child("queue").index(1)
+        let row = waiting_id(a, 1)
         let .Some((x, y)) = probe.reach(scene, row.child("edit")) else { assert false; return }
         assert probe.reach(scene, row.child("remove")) is .Some(_)
         assert thing_at(scene, a, x, y) == Thing.Waiting { ix: 1 }
-        assert [(m.title.clone(), m.on) for m in acts(a, Thing.Waiting { ix: 1 })] == [("Edit", true), ("Copy Message", true), ("Remove", true)]
+        assert [(m.title.clone(), m.on) for m in acts(a, Thing.Waiting { ix: 1 })] == [("Send", false), ("Edit", true), ("Copy Message", true), ("Remove", true)]
         pressed_at(x, y, mut sh, mut scene, mut a)
         assert a.outbox.any(|l| l.starts_with("unqueue\t")) && scene.focused() == draft_id(a)
         let b = left_app()
@@ -87,7 +87,7 @@ test "a message not sent has Edit and Remove in its row and in its own menu, and
         let other = ui.Scene.new<Msg>(1180.0, 860.0)
         settles(mut sh, mut other, mut b)
         assert probe.reach(other, row.child("edit")) is .None && probe.reach(other, row.child("remove")) is .None
-        assert [m.on for m in acts(b, Thing.Waiting { ix: 1 })] == [false, true, false]
+        assert [m.on for m in acts(b, Thing.Waiting { ix: 1 })] == [false, false, true, false]
     }
 }
 
@@ -99,5 +99,88 @@ test "a turn that died with its server leaves no empty screen under its failure,
         a.floor = Floor { chat: id.clone(), w: 700.0, h: 900.0, held: true }
         for r in [record("open", ""), record("user", "go"), if ends { records("fail", ["The server restarted.", ""]) } else { "read\t" }, record("shown", "")] { a.receive("$id\t$r") }
         assert a.floor.at(a.chats[a.current], 700.0) == (if ends { 0.0 } else { 900.0 })
+    }
+}
+
+/// A chat at work with these messages in its queue, its server one that keeps the queue itself.
+priv fn queueing_app(waiting: Vec<str>) -> App {
+    let a = beside_list(sample_app())
+    let id = a.chats[a.current].id.clone()
+    a.receive("$id\t${record("user", "go")}")
+    a.receive("$id\ttook\t1")
+    for m in waiting { a.receive("$id\t${record("queued", m)}") }
+    let _ = a.heard_can("", "can\tcompact unqueue now")
+    a.outbox.clear()
+    a
+}
+
+test "Interrupt asks for its own message, and an older server's stops the turn for the first alone" {
+    let a = queueing_app(["one", "two"])
+    let id = a.chats[a.current].id.clone()
+    a.interrupt(a.current, 1)
+    assert a.outbox == ["${records("now\t$id\t1", ["two"])}\n"] && !a.chats[a.current].stopping
+    a.receive("$id\t${records("now", ["1", "two"])}")
+    a.receive("$id\tstop\t")
+    // Asked for once, it goes first; the other can still be asked for behind it.
+    assert queue_of(a) == ["two", "one"] && !a.can_interrupt(a.current, 0) && a.can_interrupt(a.current, 1)
+    // Given to its CLI, there is nothing left to ask.
+    a.receive("$id\tgave\t1")
+    assert !a.can_interrupt(a.current, 0) && !a.can_unqueue(a.current, 0) && a.can_unqueue(a.current, 1)
+    let b = queueing_app(["one", "two"])
+    b.nows = []
+    assert b.can_interrupt(b.current, 0) && !b.can_interrupt(b.current, 1) && !b.can_unqueue(b.current, 0)
+    b.interrupt(b.current, 0)
+    assert b.outbox == ["stop\t$id\n"]
+}
+
+test "Send Now has the draft read now, behind its own message on the link; with none written, the first that waits" {
+    let a = queueing_app(["one", "two"])
+    let id = a.chats[a.current].id.clone()
+    a.chats[a.current].draft.set("this first")
+    a.send_now()
+    let sent = [l.clone() for l in a.outbox if l.starts_with("send\t") || l.starts_with("now\t") || l.starts_with("stop\t")]
+    assert sent.len() == 2 && sent[0].starts_with("send\t$id\t") && sent[1].starts_with("now\t$id\t") && sent[1].contains("\"this first\"")
+    let b = queueing_app(["one", "two"])
+    b.send_now()
+    assert b.outbox == ["${records("now\t$id\t0", ["one"])}\n"]
+    // Nothing waits: it stops the turn.
+    let c = queueing_app([])
+    c.send_now()
+    assert c.outbox == ["stop\t$id\n"]
+}
+
+test "each waiting message has its three buttons, one stop a row, at any width; one its CLI was given has none" {
+    provide { ui.WindowHost } {
+        for w in [1180.0f32, 760.0] {
+            let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+            let a = queueing_app(["one", "a message long enough that its words are cut before its buttons ".repeat(4)])
+            let id = a.chats[a.current].id.clone()
+            let scene = ui.Scene.new<Msg>(w, 860.0)
+            settles(mut sh, mut scene, mut a)
+            for i in 0..2u64 { for b in ["interrupt", "edit", "remove"] {
+                let .Some((x, _)) = probe.reach(scene, waiting_id(a, i).child(b)) else { assert false; return }
+                assert x > 0.0 && x < w
+            } }
+            let .Some((x, y)) = probe.reach(scene, waiting_id(a, 1).child("interrupt")) else { assert false; return }
+            pressed_at(x, y, mut sh, mut scene, mut a)
+            assert a.outbox.any(|l| l.starts_with("now\t$id\t1\t"))
+            a.receive("$id\tgave\t1")
+            settles(mut sh, mut scene, mut a)
+            for b in ["interrupt", "edit", "remove"] { assert probe.reach(scene, waiting_id(a, 0).child(b)) is .None }
+        }
+    }
+}
+
+test "a long queue scrolls in its card and leaves the transcript its room" {
+    provide { ui.WindowHost } {
+        let tall: Vec<f32> = []
+        for n in [5u64, 30] {
+            let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+            let a = queueing_app(["message $i" for i in 0..n])
+            let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+            settles(mut sh, mut scene, mut a)
+            tall.push((scene.rect_of(bottom_id(a).child("queued")) ?? { assert false; return }).h)
+        }
+        assert tall[0] == tall[1] && tall[0] < 200.0
     }
 }

@@ -378,4 +378,52 @@ class ChatTests {
         c.applyRecord("kept\t\"3\"\t\"4300\"")
         expect(c.keptFiles == 3 && c.keptBytes == 4300L && old.keptFiles == 0)
     }
+
+    // The queue's records, as server/chat_tests.blood and server_tests.blood have them.
+    @Test fun theQueueIsWhatTheServerSaysOfIt() {
+        val c = Chat("1", "/w")
+        for (r in listOf(record("user", "go"), "took\t1") + listOf("one", "two", "three").map { record("queued", it) }) c.applyRecord(r)
+        expect((0..2).map(c::standsAs) == listOf("Next", "Then", "Then"))
+        // Asked for now, it goes first; a second one is behind it.
+        c.applyRecord(records("now", listOf("2", "three")))
+        c.applyRecord("stop\t")
+        c.applyRecord(records("now", listOf("2", "two")))
+        expect(c.queue.map { it.text } == listOf("three", "two", "one"))
+        c.applyRecord("claude\t{\"type\":\"result\",\"is_error\":true,\"result\":\"interrupted\"}")
+        expect(c.busy && c.items.last().text.startsWith("Stopped"))
+        c.applyRecord("gave\t1")
+        expect(c.standsAs(0) == "Going in" && c.standsAs(1) == "Next")
+        c.applyRecord("took\t1")
+        expect(c.items.last().text == "three" && c.queue.map { it.text } == listOf("two", "one") && c.queue.none { it.now })
+        // Given together; the CLI gives one back.
+        c.applyRecord("gave\t2")
+        c.applyRecord("back\t0")
+        expect(c.queue.map { it.lot } == listOf(Lot.Given, Lot.Waits) && c.queue[1].text == "one")
+        // It went before it said it read the other: only the person knows whether that goes again.
+        c.applyRecord(records("fail", listOf("Codex stopped.", "")))
+        expect(!c.busy && c.standsAs(0) == "Maybe not read" && c.standsAs(1) == "Not sent")
+    }
+
+    @Test fun aTurnThatFailsLeavesTheQueueAndOneThatEndsGoesOn() {
+        for (failed in listOf(false, true)) {
+            val c = Chat("1", "/w")
+            for (r in listOf(record("user", "go"), "took\t1", record("queued", "one"), "claude\t{\"type\":\"result\",\"is_error\":$failed,\"result\":\"boom\"}")) c.applyRecord(r)
+            expect(c.busy == !failed && c.queue.size == 1)
+        }
+    }
+
+    @Test fun aMessagesPlaceIsItsOwnWhateverBecameOfTheQueue() {
+        val c = Chat("1", "/w")
+        for (r in listOf(record("user", "go")) + listOf("one", "two", "two").map { record("queued", it) }) c.applyRecord(r)
+        c.beginsAt(7)
+        for (r in listOf(records("now", listOf("2", "two")), records("unqueued", listOf("1", "one")), "gave\t1", "took\t1")) c.applyRecord(r)
+        expect(c.spots == listOf(Spot(8) to "go", Spot(8, 1) to "one", Spot(8, 2) to "two", Spot(8, 3) to "two"))
+    }
+
+    @Test fun aTurnThatFailsBeforeItBeganLeavesItsMessageToSend() {
+        val c = Chat("1", "/w")
+        val failed = "claude\t{\"type\":\"result\",\"is_error\":true,\"result\":\"no such session\"}"
+        for (r in listOf(record("user", "go"), "took\t1", record("queued", "one"), failed, "gave\t1", failed)) c.applyRecord(r)
+        expect(!c.busy && c.standsAs(0) == "Not sent")
+    }
 }

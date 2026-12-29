@@ -49,11 +49,22 @@ pub struct Item {
     waited: str = "",
     went: i64 = 0,
     /// A message sent while a turn ran or others waited (a `queued` record), which begins no turn
-    /// of its log's (`Chat.last_spot`).
+    /// of its log's (`Spot`).
     mid: bool = false,
+    /// A message's place in its chat's log, and for one in the queue how it stands there and whether the
+    /// person asked for it now (Interrupt).
+    spot: Spot = Spot {},
+    lot: Lot = .Waits,
+    now: bool = false,
     /// Window side: a message its server has not echoed yet, shown where it will stand (`App.show_unsent`).
     unsent: bool = false,
 }
+
+/// How a message in the queue stands: it waits, Final's own till it is handed over; its CLI was given it
+/// and has not said it took it in (`gave`); or the CLI went before it said so, and only the person knows
+/// whether it is to go again.
+@derive(Copy, Eq, Show)
+pub enum Lot { Waits, Given, Doubt }
 
 /// Freehand's meter: context, tokens with the cached share, cost and working time.
 @derive(Copy, Eq, Show)
@@ -136,9 +147,16 @@ pub struct Chat {
     images: Vec<str> = [],
     /// Long text pasted into the draft, sent after it as a block.
     pastes: Vec<str> = [],
-    /// Messages sent while a turn runs that Claude Code has not taken in yet. It adds them at
-    /// its next step (after a tool call), or runs them as the next turn.
+    /// The messages waiting, Final's own queue and the only one: a CLI is given them between two steps
+    /// of its turn, or the first of them as its next turn (`Server.hand`), and one it took in is the
+    /// transcript's (`take`). Those given come first, then those the person asked for now.
     queue: Vec<Item> = [],
+    /// Those taken back out of it (`unqueued`), which did arrive (`Chat.spot_of`).
+    gone: Vec<Item> = [],
+    /// Where the log's last message stands (`Spot`).
+    spot: Spot = Spot {},
+    /// Whether no turn runs: `busy` too while one that waits is about to start the next.
+    rest: bool = true,
     /// What its commands left running (`procs.blood`), as the window last saw.
     jobs: Vec<Job> = [],
     /// The model Claude Code runs with (`--model`, or `set_model` once the chat has started,
@@ -468,6 +486,7 @@ pub fn Chat.restart(s: Chat) -> Chat {
 pub fn Chat.prepend(mut c: Chat, move pre: Vec<Item>, first: u64) {
     c.earlier = first
     if pre.is_empty() { return }
+    for it in mut pre { it.spot.turn += first }
     pre.append_move(std.mem.take(mut c.items))
     c.items = pre
 }
@@ -532,7 +551,8 @@ pub fn Meter.add(mut m: Meter, o: Meter) {
 }
 
 /// Where a message stands in its chat's log: how many turns the person began up to it, and how many
-/// messages were queued in that turn up to it. The same however much of the log is held.
+/// messages were queued since, up to it. Its place for good, whatever becomes of the queue, and the same
+/// however much of the log is held.
 @derive(Copy, Eq, Show)
 pub struct Spot { turn: u64 = 0, n: u64 = 0 }
 
@@ -578,28 +598,31 @@ priv fn Unsure.is(u: Unsure, text: str) -> bool {
     text == words || text.ends_with("\n\n$words")
 }
 
-/// Where the chat's last message stands, sent or queued.
-pub fn Chat.last_spot(s: Chat) -> Spot {
-    let at = Spot { turn: s.earlier }
-    for it in s.items { if it.kind == Kind.User && !it.unsent { at = at.next(it.mid) } }
-    for q in s.queue { if !q.unsent { at = at.next(q.mid) } }
-    at
+/// The log held begins after `n` turns it does not hold, said before its records come or after: every place in
+/// it moves with that.
+pub fn Chat.begins_at(mut s: Chat, n: u64) {
+    let was = s.earlier
+    s.earlier = n
+    s.spot.turn = s.spot.turn + n - was
+    for it in mut s.items { if it.kind == Kind.User && !it.unsent { it.spot.turn = it.spot.turn + n - was } }
+    for q in mut s.queue { if !q.unsent { q.spot.turn = q.spot.turn + n - was } }
+    for q in mut s.gone { q.spot.turn = q.spot.turn + n - was }
 }
 
-/// Where `u`'s message stands in the chat, past `after`, if it is there.
+/// Where `u`'s message stands in the chat's log, past `after`, if it arrived: sent, waiting, or taken back since.
 pub fn Chat.spot_of(s: Chat, u: Unsure, after: Spot) -> Option<Spot> {
-    let at = Spot { turn: s.earlier }
-    for it in s.items {
-        if it.kind != Kind.User || it.unsent { continue }
-        at = at.next(it.mid)
-        if at.past(after) && u.is(it.text) { return .Some(at) }
+    u.first_in(s.items, after, u.first_in(s.queue, after, u.first_in(s.gone, after, .None)))
+}
+
+/// The first place past `after` that a message of `list` with `u`'s words has, if before `found`.
+priv fn Unsure.first_in(u: Unsure, list: Vec<Item>, after: Spot, found: Option<Spot>) -> Option<Spot> {
+    let at = found
+    for it in list {
+        if it.kind != Kind.User || it.unsent || !it.spot.past(after) || !u.is(it.text) { continue }
+        if at is .Some(f) && !f.past(it.spot) { continue }
+        at = .Some(it.spot)
     }
-    for q in s.queue {
-        if q.unsent { continue }
-        at = at.next(q.mid)
-        if at.past(after) && u.is(q.text) { return .Some(at) }
-    }
-    .None
+    at
 }
 
 /// Notes the messages among `lines`, handed to a server now, as unsure until their echo.
@@ -607,7 +630,7 @@ pub fn await_echoes(mut unsure: Vec<Unsure>, lines: Vec<str>, chats: Vec<Chat>) 
     for i in 0..lines.len() {
         if !lines[i].starts_with("send\t") { continue }
         let id = fields(lines[i], 3)[1].clone()
-        let after = for ch in chats { if ch.id == id { break ch.last_spot() } } else { Spot {} }
+        let after = for ch in chats { if ch.id == id { break ch.spot } } else { Spot {} }
         let setup = [l.clone() for l in lines.slice(0, i) if ["bot", "folders", "pick", "account", "origin"].any(|v| l.starts_with("$v\t$id\t"))]
         unsure.push(Unsure { chat: id, line: lines[i].clone(), setup, after })
     }
@@ -621,7 +644,7 @@ pub fn take_echo(mut unsure: Vec<Unsure>, id: str, chats: Vec<Chat>, rec: str) {
     let parts = decode_all(fields(rec, 2)[1])
     if parts.is_empty() { return }
     if unsure.find_index(|u| u.chat == id && !u.doubt && u.is(parts[0])) is .Some(k) { let _ = unsure.try_remove(k) }
-    let at = for c in chats { if c.id == id { break c.last_spot() } } else { Spot {} }
+    let at = for c in chats { if c.id == id { break c.spot } } else { Spot {} }
     for u in mut unsure { if u.chat == id && !u.doubt { u.after = at.next(mid) } }
 }
 
@@ -644,24 +667,27 @@ pub fn settle_doubts(mut unsure: Vec<Unsure>, id: str, chats: Vec<Chat>, known: 
     again
 }
 
-/// Server side: queues `text` and the images at `paths` (read as base64 `pngs`) for Claude
-/// Code and gives the record that shows them: `queued` while a turn runs or messages a stopped
-/// turn left wait before it, else `user`. A failed turn's message sent again (`again`) is that turn's, ahead
-/// of what waited behind it.
+/// Server side: takes `text` with the images at `paths` (read as base64 `pngs`) and gives the record that
+/// keeps it: `queued` while a turn runs or others wait before it, which gives the CLI nothing
+/// (`Server.hand`); else `user`, and it starts a turn. A failed turn's message sent again (`again`) is that
+/// turn's, ahead of what waited behind it.
 pub fn Chat.ask(mut s: Chat, text: str, paths: Vec<str>, pngs: Vec<str>) -> str {
+    let parts: Vec<str> = [text.clone()]
+    for p in paths { parts.push(p.clone()) }
+    if s.busy || (s.waits() && !s.again(text, paths)) { return records("queued", parts) }
+    s.say(text, pngs)
+    records("user", parts)
+}
+
+/// Server side: writes a message for the chat's CLI, its model switched first when that waited.
+priv fn Chat.say(mut s: Chat, text: str, pngs: Vec<str>) {
     if s.switched {
         s.switched = false
         s.requests += 1
         s.outbox.push(model_line(s.pick, s.requests))
     }
-    // While Final compacts the chat its messages wait for the new session (`Server.carry_on`).
-    if !s.handing() {
-        let said = s.message(text)
-        s.outbox.push(user_line(said, pngs))
-    }
-    let parts: Vec<str> = [text.clone()]
-    for p in paths { parts.push(p.clone()) }
-    records(if s.busy || (!s.queue.is_empty() && !s.again(text, paths)) { "queued" } else { "user" }, parts)
+    let said = s.message(text)
+    s.outbox.push(user_line(said, pngs))
 }
 
 /// Whether `text` with the images at `paths` is the message of the turn that just failed, sent again
@@ -676,14 +702,37 @@ pub fn Chat.again(s: Chat, text: str, paths: Vec<str>) -> bool {
     false
 }
 
-/// Server side: sends the queued messages (left by a turn that failed or was cut off, or sent while
-/// Final compacted the chat) to its agent, ahead of any other.
-pub fn Chat.send_queue(mut s: Chat) needs { std.sys.Fs } {
+/// Whether a message waits in the queue, not given to the CLI.
+pub fn Chat.waits(s: Chat) -> bool { s.queue.any(|q| q.lot == Lot.Waits && !q.unsent) }
+
+/// Whether the CLI was given a message it has not said it took in.
+pub fn Chat.given_some(s: Chat) -> bool { s.queue.any(|q| q.lot == Lot.Given) }
+
+/// Whether the chat, between two turns, goes on with a message that waits.
+pub fn Chat.goes_on(s: Chat) -> bool { s.busy && s.rest && s.carry == Carry.None && s.waits() && !s.given_some() }
+
+/// Server side: writes what waits for the CLI, all of it or the first alone, and gives the record that
+/// says so, kept before a byte of it is written (`pump`): whatever dies then, none goes twice unasked.
+pub fn Chat.give(mut s: Chat, all: bool) -> str needs { std.sys.Fs } {
+    let n: u64 = 0
     for q in s.queue.clone() {
-        let said = s.message(q.text)
-        s.outbox.push(user_line(said, read_pngs(q.images)))
+        if q.lot != Lot.Waits { continue }
+        s.say(q.text, read_pngs(q.images))
+        n += 1
+        if !all { break }
     }
+    if n == 0 { "" } else { "gave\t$n" }
 }
+
+/// Puts those given first, then those asked for now, each as they stood.
+priv fn Chat.order_queue(mut s: Chat) {
+    let out: Vec<Item> = []
+    for rank in 0..3u64 { for q in s.queue { if (if q.lot == Lot.Given { 0u64 } else if q.now { 1u64 } else { 2u64 }) == rank { out.push(q.clone()) } } }
+    s.queue = out
+}
+
+/// The CLI is gone with what it had not said it took in: whether it did is not known.
+pub fn Chat.doubt_given(mut s: Chat) { for q in mut s.queue { if q.lot == Lot.Given { q.lot = .Doubt } } }
 
 /// Server side: queues an interrupt for the running turn and gives its record, or "" when
 /// there is nothing to stop.
@@ -750,8 +799,9 @@ pub fn log_text(cwd: str, log: Vec<str>) -> str {
 /// Applies one entry of the chat's log. The server and every window replay the same log, so
 /// they agree on the chat: `user` (a message), `wake` (a turn the server began for chats this one
 /// started that ended), `bot` (its name and avatar seed), `parent` (the chat that started it),
-/// `queued` (one sent while a turn runs), `unqueued` (one left in the queue taken back), `took`
-/// (Claude Code took one in), `claude` (a line of Claude Code's stream), `stop` (an interrupt
+/// `queued` (one sent while a turn runs), `unqueued` (one taken back out of the queue), `now` (one of the
+/// queue the person wants read at once), `gave` (how many of it the CLI was given), `back` (one of those
+/// the CLI did not take, from the last), `took` (how many it took in), `claude` (a line of Claude Code's stream), `stop` (an interrupt
 /// was sent), `stopped` (the turn was cut off with its Claude Code), `fail` (Claude Code
 /// is gone: a title, then any cause), `read` (a window looked at it since its turn ended) and
 /// `fresh` (a bot's fresh start: a new agent session at its next message), `folders` (a bot's
@@ -780,6 +830,7 @@ priv fn Chat.apply_one(mut s: Chat, line: str) {
         "cut" => s.take_cut(),
         "stopped" => {
             // The turn Final interrupted, or its own, ended with its agent.
+            s.doubt_given()
             if s.carry_ended("", true) { return }
             s.items.push(Item { kind: .Notice, text: "Stopped" })
             if !s.woken() { s.asks_as = "" }
@@ -793,6 +844,29 @@ priv fn Chat.apply_one(mut s: Chat, line: str) {
         "read" => s.unread = false,
         // Older logs give no count: one message.
         "took" => s.take(f[1].parse_u64() ?? 1),
+        "gave" => {
+            let n = f[1].parse_u64() ?? 1
+            for q in mut s.queue {
+                if n == 0 { break }
+                if q.lot != Lot.Waits { continue }
+                q.lot = .Given
+                n -= 1
+            }
+            s.order_queue()
+            s.busy = true
+        }
+        "back" => {
+            let last = s.queue.count(|q| q.lot == Lot.Given)
+            let k = f[1].parse_u64() ?? 0
+            if k >= last { return }
+            s.queue[last - 1 - k].lot = .Waits
+            s.order_queue()
+            // Given to start a turn that then never began.
+            if s.rest && s.stopping {
+                s.halt()
+                s.busy = s.given_some() || s.queue.any(|q| q.now)
+            }
+        }
         "at" => {
             s.active = f[1].parse_i64() ?? s.active
             if s.started == 0 { s.started = s.active }
@@ -856,14 +930,15 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
             if kind == "user" {
                 // A fork is named for what it came from (`Chat.title`), not by its hand-over.
                 if s.name.is_empty() && s.origin.is_empty() && !s.items.any(|it| it.kind == Kind.User) { s.name = name_of(parts[0]) }
-                s.items.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()) })
+                s.spot = s.spot.next(false)
+                s.items.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()), spot: s.spot })
                 // The person's message answers what the chat asked; a turn the server starts does not.
                 s.asks_as = ""
                 s.took_in(parts[0], parts.len() - 1)
                 s.before_ms = 0
             } else if parts.len() > 1 && parts[1] == "handover" {
                 // The turn that ends a session Final compacts, asking for a hand-over.
-                s.items.push(Item { kind: .Carry, text: "", id: if parts.len() > 2 { parts[2].clone() } else { "line" }, at: s.holds().to_i64(), when: s.queue.len().to_i64(), input: if parts.len() > 3 { parts[3].clone() } else { "" }, mid: true })
+                s.items.push(Item { kind: .Carry, text: "", id: if parts.len() > 2 { parts[2].clone() } else { "line" }, at: s.holds().to_i64(), spot: s.spot, input: if parts.len() > 3 { parts[3].clone() } else { "" }, mid: true })
                 s.carry = .Handing
             } else {
                 // A turn the server started for the agent: chats it started ended (`Server.wake`), or it
@@ -871,20 +946,24 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
                 s.items.push(Item { kind: .Wake, text: parts[0].clone(), detail: if parts.len() > 1 { parts[1].clone() } else { "" }, output: if parts.len() > 2 { parts[2].clone() } else { "" } })
                 if parts.len() < 2 || parts[1] != "carried" { s.before_ms = 0 }
             }
-            s.busy = true
-            s.waiting = true
             s.echo = true
-            s.woke = ""
-            s.refused = ""
-            s.refused_until = 0
-            s.cause = ""
+            s.begin_turn()
         }
         "queued" => {
-            s.queue.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()), mid: true })
+            s.spot = s.spot.next(true)
+            s.queue.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()), mid: true, spot: s.spot })
             s.took_in(parts[0], parts.len() - 1)
             s.busy = true
         }
-        "unqueued" => s.unqueue(parts),
+        "unqueued" => if s.queued_at(parts) is .Some(k) { s.gone.push(s.queue.remove(k) ?? return) },
+        "now" => if s.queued_at(parts) is .Some(k) {
+            s.queue[k].now = true
+            if s.queue[k].lot == Lot.Doubt { s.queue[k].lot = .Waits }
+            // Behind those asked for before it.
+            let q = s.queue.remove(k) ?? return
+            s.queue.push(q)
+            s.order_queue()
+        },
         "fail" => s.fail(parts[0], if parts.len() > 1 { parts[1] } else { "" }),
         "held" => s.take_held(parts),
         "carried" => s.take_carried(parts),
@@ -893,18 +972,30 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
     }
 }
 
-/// Takes a queued message back (`unqueued <place> <text>`): the one at that place, else, where the queue is held from
-/// a later turn on, the first of those words.
-priv fn Chat.unqueue(mut s: Chat, parts: Vec<str>) {
-    if parts.len() < 2 { return }
+/// The queued message `<place> <text>` names: the one at that place, else the first of those words
+/// the CLI was not given.
+pub fn Chat.queued_at(s: Chat, parts: Vec<str>) -> Option<u64> {
+    if parts.len() < 2 { return .None }
     let n = parts[0].parse_u64() ?? s.queue.len()
-    let k = if n < s.queue.len() && s.queue[n].text == parts[1] { n } else { s.queue.find_index(|q| q.text == parts[1]) ?? return }
-    let _ = s.queue.try_remove(k)
+    if n < s.queue.len() && s.queue[n].text == parts[1] { .Some(n) } else { s.queue.find_index(|q| q.text == parts[1] && q.lot != Lot.Given) }
 }
 
-/// Whether the messages queued in the chat only wait for the next one sent: a turn that failed or was cut off
+/// Whether the messages queued in the chat only wait for the person: a turn that failed or was cut off
 /// left them, and nothing runs, or waits to go on, that would take them.
 pub fn Chat.left_queued(s: Chat) -> bool { !s.queue.is_empty() && !s.busy && s.hold is .None && !s.sending() }
+
+/// A turn starts, with a message or a wake.
+priv fn Chat.begin_turn(mut s: Chat) {
+    s.busy = true
+    s.waiting = true
+    s.rest = false
+    s.woke = ""
+    s.refused = ""
+    s.refused_until = 0
+    s.cause = ""
+    // Asked for now, and next in turn from here on.
+    for q in mut s.queue { q.now = false }
+}
 
 /// Whether a record is the chat doing something (a message, a reply, an end), as the chat
 /// list's time since it was last active counts.
@@ -1194,16 +1285,17 @@ pub fn Chat.stamp(mut s: Chat, now: i64) {
 }
 
 pub fn Chat.fail(mut s: Chat, title: str, detail: str) {
+    s.doubt_given()
     if s.handing() && s.carry_ended(title, true) { return }
     s.items.push(Item { kind: .Error, text: title.clone(), detail: detail.clone() })
     if !s.woken() { s.asks_as = "" }
     s.halt()
 }
 
-/// Ends the running turn without its result. Messages still queued stay in view; Claude Code
-/// never took them in, so they go again ahead of the next message.
+/// Ends the running turn without its result. The messages that wait stay in the queue.
 pub fn Chat.halt(mut s: Chat) {
     s.busy = false
+    s.rest = true
     s.waiting = false
     s.stopping = false
     s.worked = false
@@ -1227,9 +1319,7 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             // A turn nobody sent: the agent woke for what ended, so it says why and runs as any turn.
             if !s.busy && !s.woke.is_empty() {
                 s.items.push(Item { kind: .Wake, text: s.woke.clone() })
-                s.busy = true
-                s.waiting = true
-                s.woke = ""
+                s.begin_turn()
             }
         }
         Event.ThinkStart => {
@@ -1347,9 +1437,14 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             // person has not answered, unless it asks another.
             let q = s.asking()
             if !q.is_empty() || !s.woken() { s.asks_as = q }
+            // What waits goes on as the next turn, but not after one that failed: it would fail too, and
+            // each is the person's to send. One the CLI still holds is its to say, unless it failed before it
+            // began on it (a session lost, a sign-in refused): it took nothing in.
+            let unread = failed && s.rest && s.given_some()
+            if unread { for q in mut s.queue { if q.lot == Lot.Given { q.lot = .Waits } } }
+            let goes = !unread && (s.given_some() || (s.waits() && (s.stopping || !failed)))
             s.halt()
-            // A message Claude Code has not taken in yet runs as the next turn.
-            s.busy = !s.queue.is_empty()
+            s.busy = goes
         }
         // A session to resume or fork that is gone: the next start opens a new one.
         Event.Lost => {
@@ -1362,6 +1457,8 @@ pub fn Chat.apply(mut s: Chat, move e: Event) {
             if s.handing() && s.carry_at() is .Some(k) { s.items[k].stop = "lost" }
         }
         Event.Taken { count } => s.take(count),
+        // The server's (`step`): no record holds one.
+        Event.Boundary | Event.Back { .. } => {}
     }
 }
 
@@ -1377,8 +1474,8 @@ priv fn Chat.failure(s: Chat, detail: str, status: u64, stop: str) -> str {
     if head.is_empty() { "The turn ended with an error." } else { head }
 }
 
-/// Moves the `count` oldest queued messages into the transcript once Claude Code has taken
-/// them in. The echo of a message sent to an idle chat is that message's, already shown.
+/// Moves the `count` oldest messages given into the transcript once the CLI has taken
+/// them in (in a log from before `gave`, the oldest queued). The echo of a message sent to an idle chat is that message's, already shown.
 pub fn Chat.take(mut s: Chat, count: u64) {
     let n = count
     // The message that said what came before is the session's now, whatever becomes of its turn.
@@ -1389,8 +1486,15 @@ pub fn Chat.take(mut s: Chat, count: u64) {
     }
     for _ in 0..n {
         if s.queue.is_empty() { return }
-        let it = s.queue.remove(0) ?? return
+        let it = s.queue.remove(s.queue.find_index(|q| q.lot == Lot.Given) ?? 0) ?? return
+        it.lot = .Waits
+        it.now = false
         s.items.push(move it)
+        if s.rest {
+            s.asks_as = ""
+            s.before_ms = 0
+            s.begin_turn()
+        }
         s.busy = true
         s.waiting = true
     }

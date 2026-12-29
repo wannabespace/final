@@ -234,9 +234,21 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
         if (project.state == LinkState.Joined && !busy && chat != null) scan = try { scanChanges(machine.run(Script.scan, listOf(place))) } catch (e: SSHFailure) { Scan() }
     }
     LaunchedEffect(Unit) { if (centered) focus.requestFocus() }
+    // A queued message taken back to edit is the draft again, ahead of what is there.
+    LaunchedEffect(project) {
+        project.gaveBack = { of, q ->
+            val at = project.address + "#" + of
+            val d = if (of == id) draft.copy(text = field.text) else Kept.draft(at)
+            val whole = d.copy(text = if (d.text.isEmpty()) q.text else q.text + "\n\n" + d.text, images = q.images + d.images)
+            if (of == id) {
+                keep(whole)
+                field = TextFieldValue(whole.text, TextRange(whole.text.length))
+            } else Kept.setDraft(at, whole)
+        }
+    }
 
     Column(Modifier.padding(horizontal = 8.dp).padding(bottom = if (centered) 0.dp else 6.dp), Arrangement.spacedBy(6.dp)) {
-        chat?.queue?.let { if (it.isNotEmpty()) Queue(it, chat.busy, chat.hold != null, chat.stopping) { project.interrupt(id) } }
+        if (chat != null && chat.queue.isNotEmpty()) Queue(project, chat)
         val listed = files
         if (mention != null && listed != null) Mentions(listed, mention) { put(field.text.substringBeforeLast('@') + "@" + it + " ") }
         else if (slash != null && rows.isNotEmpty()) SlashList(rows, if (slash.name.isEmpty()) yoursNote(yours, machine.name) else "") { takeSlash(it, slash) }
@@ -349,17 +361,26 @@ private fun SendStop(stop: Boolean, enabled: Boolean, stopping: Boolean, waits: 
     }
 }
 
-/** Messages sent while the agent works, until it takes them in at its next step: "Next", then "Then",
- *  and Interrupt, which stops the turn so it reads them at once. "Not sent" once no turn runs (one failed
- *  or was stopped): they go with the next message. */
+/** The chat's queue, as the Mac's card: the messages sent while the agent works, which go in between two of its
+ *  steps. Each has Interrupt, which has it read now (Send, with no turn to stop), Edit and Remove, until its CLI
+ *  was given it. A server of an older build has Interrupt on the first alone. */
 @Composable
-private fun Queue(items: List<Item>, busy: Boolean, held: Boolean, stopping: Boolean, interrupt: () -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Ink.input, Notched()).border(1.dp, Ink.hairline, Notched()).padding(vertical = 4.dp)) {
-        items.forEachIndexed { k, it ->
+private fun Queue(project: Project, chat: Chat) {
+    // As tall as its rows, scrolling past what leaves the transcript its room.
+    Column(Modifier.fillMaxWidth().heightIn(max = 190.dp).background(Ink.input, Notched()).border(1.dp, Ink.hairline, Notched()).verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+        chat.queue.forEachIndexed { k, it ->
+            val mine = project.canUnqueue(chat.id, k)
+            val asked = chat.stopping && (it.now || !project.nows)
             Row(Modifier.padding(horizontal = 10.dp).heightIn(min = 36.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                Text(if (!busy && !held) "Not sent" else if (k == 0) "Next" else "Then", Modifier.widthIn(min = 32.dp), Ink.muted, style = Face.micro)
+                Text(chat.standsAs(k), Modifier.widthIn(min = 32.dp), Ink.muted, style = Face.micro)
                 Text(it.text.ifEmpty { "Image" }, Modifier.weight(1f), Ink.muted, maxLines = 2, overflow = TextOverflow.Ellipsis, style = Face.secondary)
-                if (k == 0 && busy) FinalButton(if (stopping) "Interrupting…" else "Interrupt", small = true, enabled = !stopping, hint = "Stop the turn so the agent reads these now", onClick = interrupt)
+                if (mine || (!project.nows && k == 0 && chat.busy)) {
+                    FinalButton(if (asked) "Interrupting…" else if (chat.busy) "Interrupt" else "Send", small = true, enabled = !asked, hint = if (chat.busy) "Stop the step so this is read now" else "Send this now") { project.interrupt(chat.id, k) }
+                }
+                if (mine) {
+                    FinalButton("Edit", small = true, hint = "Take this back to the draft") { project.unqueue(chat.id, k, edit = true) }
+                    FinalButton("Remove", small = true, hint = "Take this out of the queue") { project.unqueue(chat.id, k, edit = false) }
+                }
             }
         }
     }
