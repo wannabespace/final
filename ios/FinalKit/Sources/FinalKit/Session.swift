@@ -759,8 +759,6 @@ public final class Project: Identifiable {
                 outbox.append(records("pick\t\(id)\t\(place)", [pick]) + "\n")
             }
         }
-        // One picked on another agent goes again with the message (`App.send_in`).
-        else if let c = chat(id), !c.next.isEmpty { outbox.append(records("pick\t\(id)\t\(place)", [c.next]) + "\n") }
         if let c = chat(id) { sent(c, images: images.count) }
         outbox.append(records("send\t\(id)\t\(place)", [text] + images) + "\n")
         if let i = chats.firstIndex(where: { $0.id == id }) {

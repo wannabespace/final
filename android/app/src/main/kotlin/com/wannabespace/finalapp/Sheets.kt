@@ -174,8 +174,7 @@ internal fun PlacePicker(project: Project, id: String, done: () -> Unit) {
     browsing?.let { m -> FolderBrowser(m, { browsing = null }) { go(m.remote.at(it)) } }
 }
 
-/** The meter opened: how full the context is, what fills it, the heaviest items, and Compact now,
- *  or on a server of an older build a chat's Continue in a new chat. */
+/** The meter opened: how full the context is, what fills it, the heaviest items, and Compact now. */
 @Composable
 internal fun MeterSheet(project: Project, id: String, done: () -> Unit) {
     val c = project.chat(id) ?: return

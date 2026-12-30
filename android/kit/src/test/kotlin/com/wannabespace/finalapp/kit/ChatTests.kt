@@ -301,17 +301,16 @@ class ChatTests {
     }
 
     // A new bot is made with its first message, as the Mac's window makes it: the bot line with its
-    // name, seed and notes, then its model, then the message.
+    // name and seed, then its model, then the message.
     @Test fun newBotLines() {
         val p = Project(Machine(Remote.of("ssh://u@h")!!, Provider.Ssh), "/w")
         val id = p.newBot(42uL)
         expect(p.chat(id)?.bot == "Miso" && p.plain(p.chat(id)!!) == false)
         p.shuffle(id, 0uL)
         expect(p.chat(id)?.bot == "Rumi" && p.chat(id)?.seed == 0uL)
-        p.botNotes = p.botNotes + (id to "Keep it short")
         p.send(id, "make two files", pick = "claude-opus-4-5")
         expect(p.outbox == listOf(
-            records("bot\t${id}\t/w", listOf("Rumi", "0", "Keep it short")) + "\n",
+            records("bot\t${id}\t/w", listOf("Rumi", "0")) + "\n",
             records("pick\t${id}\t/w", listOf("claude-opus-4-5")) + "\n",
             records("send\t${id}\t/w", listOf("make two files")) + "\n",
         ))
@@ -334,10 +333,6 @@ class ChatTests {
         expect(c.schedules.isEmpty() && c.timersLabel("2026-12-25") == "")
         c.applyRecord(records("missed", listOf("Check the deploy queue (2 runs)")))
         expect(c.items.lastOrNull()?.kind == Kind.Notice && c.items.lastOrNull()?.text == "Missed: Check the deploy queue (2 runs)")
-        // A chat of an older server has none, and reads the same.
-        var old = Chat("1-2", "/w")
-        old.applyRecord(records("bot", listOf("Pip", "3")))
-        expect(old.schedules.isEmpty())
     }
 
     @Test fun aCronIsSaidInWordsWherePlain() {
@@ -357,15 +352,12 @@ class ChatTests {
         c.applyRecord(records("place", listOf("/api")))
         c.applyRecord("folders\t\"/w\"\t\"/web\"")
         expect(c.cwd == "/api" && c.places == listOf("/api", "/w", "/web"))
-        // Down to one, the record is empty; a chat of an older server has its one.
+        // Down to one, the record is empty.
         c.applyRecord("folders\t")
         expect(c.places == listOf("/api"))
-        var old = Chat("1-2", "/w")
-        old.applyRecord(records("bot", listOf("Pip", "3")))
-        expect(old.folders.isEmpty() && old.places == listOf("/w"))
         // What it keeps in its own folder, as its server counts it.
         c.applyRecord("kept\t\"3\"\t\"4300\"")
-        expect(c.keptFiles == 3 && c.keptBytes == 4300L && old.keptFiles == 0)
+        expect(c.keptFiles == 3 && c.keptBytes == 4300L)
     }
 
     // The queue's records, as server/chats/chat_tests.blood and server/server_tests.blood have them.

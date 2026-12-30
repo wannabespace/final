@@ -248,12 +248,9 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     private var hitsFor = ""
     private var hits: List<String> by watched<List<String>>(emptyList())
 
-    /** The line each was found in, for the search [linesFor] ("lines"); an older server sends none. */
+    /** The line each was found in, for the search [linesFor] ("lines"). */
     private var linesFor = ""
     private var hitLines: Map<String, String> by watched<Map<String, String>>(emptyMap())
-
-    /** What a new bot's person wrote for its notes, until its first message makes it. */
-    var botNotes: Map<String, String> by watched<Map<String, String>>(emptyMap())
 
     /** Why the server refused the last edit of a chat's ("refused", in its own words), till the next. */
     var refused: Map<String, String> by watched<Map<String, String>>(emptyMap())
@@ -781,11 +778,10 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         val i = index(id)
         val c = chats[i]
         if (c.blank) {
-            // A new bot is made first, with its standing instructions for its notes.
+            // A new bot is made first.
             if (c.isBot) {
                 val name = c.bot.trim().ifEmpty { spriteName(c.seed) }
-                outbox = outbox + (records("bot\t$id\t$place", listOf(name, "${c.seed}", (botNotes[id] ?: "").trim())) + "\n")
-                botNotes = botNotes - id
+                outbox = outbox + (records("bot\t$id\t$place", listOf(name, "${c.seed}")) + "\n")
                 // Its folders past the first, as the Mac sends them once it is made.
                 if (c.folders.isNotEmpty()) outbox = outbox + (records("folders\t$id", c.places) + "\n")
             }
@@ -794,8 +790,6 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                 outbox = outbox + (records("pick\t$id\t$place", listOf(pick)) + "\n")
             }
         }
-        // One picked on another agent goes again with the message (App.send_in).
-        else if (c.next.isNotEmpty()) outbox = outbox + (records("pick\t$id\t$place", listOf(c.next)) + "\n")
         sent(chats[i], images.size)
         outbox = outbox + (records("send\t$id\t$place", listOf(text) + images) + "\n")
         change(i) {

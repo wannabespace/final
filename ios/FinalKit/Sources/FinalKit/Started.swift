@@ -26,7 +26,7 @@ public struct Started: Codable, Equatable, Sendable {
 
     public init() {}
 
-    /// Every field may be missing (an older or newer server): it keeps its default.
+    /// A field left out keeps its default.
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         func get<T: Decodable>(_ k: CodingKeys, _ v: T) -> T { (try? c.decodeIfPresent(T.self, forKey: k)) ?? v }

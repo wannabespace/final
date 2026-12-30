@@ -369,7 +369,7 @@ private fun SendStop(stop: Boolean, enabled: Boolean, resume: Boolean, stopping:
 
 /** The chat's queue, as the Mac's card: the messages sent while the agent works, which go in between two of its
  *  steps. Each has Interrupt, which has it read now (Send, with no turn to stop), Edit and Remove, until its CLI
- *  was given it. A server of an older build has Interrupt on the first alone. */
+ *  was given it. */
 @Composable
 private fun Queue(project: Project, chat: Chat) {
     // As tall as its rows, scrolling past what leaves the transcript its room.
