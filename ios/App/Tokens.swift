@@ -95,7 +95,6 @@ enum Scale {
     static let space6: CGFloat = 12.0
     static let space8: CGFloat = 16.0
     static let space12: CGFloat = 24.0
-    static let hIconSm: CGFloat = 22.0
     static let hSm: CGFloat = 24.0
     static let hControl: CGFloat = 28.0
     static let hRow: CGFloat = 30.0
