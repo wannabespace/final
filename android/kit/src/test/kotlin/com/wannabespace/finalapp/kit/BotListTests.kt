@@ -80,10 +80,9 @@ class BotListTests {
         var b = Chat("n", "/Users/me/final")
         b.seed = 42uL
         b.bot = "Juno"
-        expect(botOpening(b, "mini", "") == "I'm Juno, working in final on mini. Give me a task; when it calls for it, I can start subagents and run things on a schedule. I keep notes in my own folder.")
-        expect(botOpening(b, "mini", " Be brief ").endsWith("I keep notes in my own folder, starting with your instructions."))
+        expect(botOpening(b, "mini") == "I'm Juno, working in final on mini. Give me a task; when it calls for it, I can start subagents and run things on a schedule. I keep notes in my own folder.")
         b.bot = "  "
-        expect(botOpening(b, "mini", "").startsWith("I'm ${spriteName(42uL)}, working in"))
+        expect(botOpening(b, "mini").startsWith("I'm ${spriteName(42uL)}, working in"))
         b.folders = listOf("/a", "/b")
         expect(b.foldersLabel == "final +2")
     }

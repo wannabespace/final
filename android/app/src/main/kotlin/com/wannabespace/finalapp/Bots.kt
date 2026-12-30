@@ -220,7 +220,7 @@ internal fun BotSheet(project: Project, bot: Chat) {
         // the answer.
         Row(Modifier.padding(top = 12.dp).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp)) {
             Avatar(bot.seed, 24.dp)
-            Text(botOpening(bot, project.machine.name, notes), color = Ink.fg, style = Face.reply)
+            Text(botOpening(bot, project.machine.name), color = Ink.fg, style = Face.reply)
         }
     }
     if (folders) FoldersSheet(project, bot.id) { folders = false }
