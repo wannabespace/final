@@ -28,7 +28,7 @@ is the gate's.
 
 On a Mac, `./marrow build` makes the same in `dist/`, signed ad hoc for that Mac. It is signed with the hardened runtime and one entitlement, the
 microphone's, which the app and `final-dictation` in it have for dictation (`dictation/build.sh`, which needs
-`cargo` and fetches tinyasr's sources from GitHub at one commit). The
+`cargo` 1.85 or newer and fetches tinyasr's sources from GitHub at one commit; without one the build stops and says so). The
 Linux servers are built first when a source of theirs is newer (`headless/build.sh`, which fetches musl's and
 gcc's files once, by their SHA-256); they lie in Resources, unsigned and sealed by the bundle's signature. Check
 a notarized one:
@@ -47,6 +47,8 @@ With a fresh HOME so your own chats are not touched (`open -n -a Final.app --env
 - quit during a turn, open again: the turn finished and the chat is there;
 - the first message sent asks for permission to show banners; with Final behind another app a
   turn's end shows one (the chat's title and the reply's first line), and a click on it opens that chat;
+- ⌘D asks for a language and downloads its model; pressed again, macOS asks for the microphone by Final's name, and
+  what is said comes into the draft; Escape stops it and macOS's orange dot goes out;
 - the menu bar ends with Help, whose search field finds the window's commands ("model" lists Choose Model…);
 - About Final shows the version.
 
