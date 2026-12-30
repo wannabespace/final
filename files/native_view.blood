@@ -1,0 +1,317 @@
+namespace final
+
+// The native view a file shows in large (`native_view.m`): PDFKit's for a PDF, Quick Look's preview for
+// anything else it previews (paused: nothing plays before the person presses play), and a page (an
+// HTML file, a local server's address) run in a web view on the person's press, in the sandbox
+// below; hosted in the window at the viewer's `ui` surface and put where the frame just committed
+// that surface, each frame it moves. One at a time, the viewer's; inline, every shown file is a
+// still or a chip `ui` draws; a page on this Mac's disk is run once in the same sandbox, unseen, to be
+// drawn into its still (page_still.blood).
+
+/// The viewer's native view's slot, and the surface a sound's row marks its place with, which
+/// holds no view.
+pub const SHOW_SLOT: u32 = 1
+pub const AUDIO_SLOT: u32 = 2
+
+/// How the viewer shows `file`: 3 in PDFKit's view, 4 in AVKit's player (a video), 5 in Quick
+/// Look's, 6 as an animated picture playing, 7 as a page run in the web view, 0 as an image of its
+/// own (a still picture, or anything that is no shown file a native view takes: a folder, a sound,
+/// the rest).
+pub fn native_how(a: App, file: str) -> i32 {
+    if file.is_empty() { return 0 }
+    let .Some(p) = a.pictures.find(|p| p.file == file && p.note.is_empty()) else { return 0 }
+    if p.kind == .Image && p.form == .Picture { return if p.pages > 1 { 6 } else { 0 } }
+    if p.kind == .Pdf { return 3 }
+    if p.kind == .Video { return 4 }
+    if p.kind == .Web { return 7 }
+    if opens_large(p.kind) { 5 } else { 0 }
+}
+
+/// The scheme a page's files are served by (`final-show://page/<its path in its root>`), never
+/// `file://`, so a page reads the files beside it and nothing else.
+pub const WEB_SCHEME: str = "final-show"
+
+/// The policy a file's page is served with until the person allows the network: its own files,
+/// what it makes itself (data and blob addresses, its inline scripts and styles), and nothing else.
+pub const WEB_CSP: str = "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'self'; base-uri 'self'"
+
+/// WebKit's rule list for a page: every load blocked, then the addresses matching each of `allow`
+/// (patterns of WebKit's own) let through: a file's page its scheme's, a local server's its origin's.
+pub fn web_rules(allow: Vec<str>) -> str {
+    let out = "[{\"trigger\":{\"url-filter\":\".*\"},\"action\":{\"type\":\"block\"}}"
+    for a in allow { out.push(",{\"trigger\":{\"url-filter\":\"${json_text(a)}\"},\"action\":{\"type\":\"ignore-previous-rules\"}}") }
+    out.push("]")
+    out
+}
+
+/// What a page may load: a file's page its own scheme; a local server its own origin, over http or
+/// https and its sockets, and no other port or host.
+pub fn web_allow(addr: Option<LocalAddress>) -> Vec<str> {
+    let .Some(l) = addr else { return ["^${WEB_SCHEME}://"] }
+    let host = "${rule_escape(l.name())}"
+    let ws = if l.scheme == "https" { "wss" } else { "ws" }
+    ["^${l.scheme}://${host}[/?#]", "^${l.scheme}://${host}$", "^${ws}://${host}[/?#]"]
+}
+
+/// A local address's host and port with the marks of WebKit's patterns they can hold escaped.
+priv fn rule_escape(s: str) -> str { s.replace(".", "\\.").replace("[", "\\[").replace("]", "\\]") }
+
+/// `s` as the inside of a JSON string.
+priv fn json_text(s: str) -> str { s.replace("\\", "\\\\").replace("\"", "\\\"") }
+
+/// The folder a file's page is served from, and whether it is that file alone: the file's folder
+/// when it is in the chat's folder `cwd` (not the home folder) or a temporary folder, else the file
+/// alone (a page elsewhere, or a copy from another machine). The home folder is never a root.
+pub fn web_root(file: str, cwd: str, home: str) -> (str, bool) {
+    let cut = file.rfind("/") ?? 0
+    let dir = if cut == 0 { "/" } else { file[0..cut].clone() }
+    let bases: Vec<str> = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
+    if !cwd.is_empty() && cwd != home && cwd != "/" { bases.push(cwd.clone()) }
+    let inside = bases.any(|b| dir == b || dir.starts_with("${b}/"))
+    (dir.clone(), !inside || dir == home || dir == "/")
+}
+
+/// What a page in the viewer did (`final_show_web_state`): loaded, why it failed, the hosts its
+/// policy blocked, the address it last wanted to leave for, and whether the network is allowed.
+@derive(Eq, Show)
+pub struct WebSeen {
+    loaded: bool = false,
+    failed: str = "",
+    blocked: Vec<str> = [],
+    wants: str = "",
+    net: bool = false,
+}
+
+/// Reads `final_show_web_state`'s lines.
+pub fn read_web(text: str) -> WebSeen {
+    let s = WebSeen {}
+    for line in text.lines() {
+        let tab = line.find("\t") ?? continue
+        let (k, v) = (line[0..tab].clone(), line[tab + 1..line.len()].trim())
+        if k == "loaded" { s.loaded = v == "1" }
+        if k == "failed" { s.failed = v.clone() }
+        if k == "blocked" { s.blocked = v.split(",").filter(|h| !h.is_empty()) }
+        if k == "wants" { s.wants = v.clone() }
+        if k == "net" { s.net = v == "1" }
+    }
+    s
+}
+
+/// What the viewer's line says of a page after its name: why it failed, else what its policy
+/// blocked, else where it wanted to go, else nothing.
+pub fn web_words(s: WebSeen) -> str {
+    if !s.failed.is_empty() { return s.failed.clone() }
+    if !s.blocked.is_empty() { return "Blocked: ${std.text.join(s.blocked, ", ")}" }
+    if !s.wants.is_empty() {
+        let bare = if s.wants.starts_with("https://") { s.wants[8..s.wants.len()].clone() } else if s.wants.starts_with("http://") { s.wants[7..s.wants.len()].clone() } else { s.wants.clone() }
+        return "Wants to open ${if bare.len() > 48 { "${bare[0..bare.floor_char_boundary(48)]}…" } else { bare }}"
+    }
+    ""
+}
+
+/// The page in the viewer's slot, as it is now.
+pub fn web_seen() -> WebSeen needs { Menu } {
+    let text = ""
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(4096, 0)
+        let n = Menu.show_web_state(SHOW_SLOT.to_i32(), mut out)
+        if n > 0 && n <= 4096 { text = std.text.from_utf8_lossy(out[0..n.to_u64()]) }
+    }
+    read_web(text)
+}
+
+/// Runs page `p` (its file on this Mac `file`, or its local address) in the viewer's slot, with
+/// the network cut unless the person allowed it for this page (`App.web_net`). True when made.
+priv fn run_page(a: App, p: Picture, file: str) -> bool needs { Menu, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let inspect = if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { 1 } else { 0 }
+    let net = if a.web_net.contains(picture_key(p.chat, p.item, p.dest)) { 1 } else { 0 }
+    let slot = SHOW_SLOT.to_i32()
+    if p.local {
+        let l = local_address(p.dest) ?? return false
+        return Menu.show_web(slot, "", "", 0, l.url(), web_rules(web_allow(.Some(l))), WEB_CSP, net, inspect) == 1
+    }
+    let cwd = if a.chat_ix(p.chat) is .Some(c) { a.chats[c].cwd.clone() } else { "" }
+    let (root, only) = web_root(file, cwd, home)
+    // A copy from another machine is served alone: the files beside it are that machine's.
+    let alone = only || remote_of(p.at) is .Some(_)
+    Menu.show_web(slot, file, root, if alone { 1 } else { 0 }, "", web_rules(web_allow(.None)), WEB_CSP, net, inspect) == 1
+}
+
+/// What the viewer draws for shown file `file` (`n` of `of`), opened in its native view:
+/// its name and line as its caption, a PDF's pages.
+pub fn native_viewing(mut a: App, file: str, n: u64, of: u64) -> Viewing needs { Menu, std.sys.Env } {
+    let how = native_how(a, file)
+    let p = a.pictures.find(|p| p.file == file) ?? Picture { chat: "", item: 0, dest: file.clone(), at: file.clone() }
+    let caption = "${shown_name(p)} · ${shown_line(p)}"
+    let made = if how == 7 { run_page(a, p, file) } else { Menu.show_open(SHOW_SLOT.to_i32(), how, file) == 1 }
+    a.show_how = how
+    if !made {
+        close_native(mut a)
+        return Viewing { caption, note: "This file could not be shown.", n, of }
+    }
+    a.show_file = file.clone()
+    a.show_at = []
+    Viewing { native: SHOW_SLOT, caption, n, of, page: 1, pages: if how == 3 { p.pages } else { 0 } }
+}
+
+/// Lets the viewer's native view go.
+pub fn close_native(mut a: App) needs { Menu } {
+    if a.show_file.is_empty() { return }
+    Menu.show_close(SHOW_SLOT.to_i32())
+    a.show_file = ""
+    a.show_at = []
+    a.show_how = 0
+}
+
+/// Puts the viewer's native view where the frame just committed its surface; hidden while the frame
+/// has none. Only when that changed.
+pub fn place_shown<M>(scene: ui.Scene<M>, mut a: App) needs { Menu } {
+    if a.show_file.is_empty() { return }
+    let at: Vec<f32> = if scene.surface(SHOW_SLOT) is .Some(s) {
+        let c = if s.clip.w > 0.0 && s.clip.h > 0.0 { s.clip } else { s.rect }
+        [s.rect.x, s.rect.y, s.rect.w, s.rect.h, c.x, c.y, c.w, c.h, s.radii.tl, if s.visible { 0.0 } else { 1.0 }]
+    } else { [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+    if at == a.show_at { return }
+    a.show_at = at.clone()
+    Menu.show_place(SHOW_SLOT.to_i32(), at[0], at[1], at[2], at[3], at[4], at[5], at[6], at[7], at[8], if at[9] > 0.0 { 1 } else { 0 })
+}
+
+/// Whether the frame just drawn shows any part of the row of the sound the player holds: `was` until
+/// one has. A row scrolled wholly out, or whose chat no group shows, is out of sight.
+pub fn sees_sound<M>(scene: ui.Scene<M>, was: Option<bool>) -> Option<bool> {
+    for s in scene.surfaces() {
+        if s.slot_id != AUDIO_SLOT || !s.visible { continue }
+        let c = if s.clip.w > 0.0 && s.clip.h > 0.0 { s.clip } else { s.rect }
+        if s.rect.y < c.y + c.h && c.y < s.rect.y + s.rect.h && s.rect.x < c.x + c.w && c.x < s.rect.x + s.rect.w { return .Some(true) }
+    }
+    if was is .Some(_) { .Some(false) } else { .None }
+}
+
+/// How the one audio player stands (`final_show_audio_state`): the file it holds, where it is and
+/// how long that is, in seconds, and whether it plays.
+@derive(Eq, Show)
+pub struct AudioNow {
+    file: str = "",
+    at: f32 = 0.0,
+    of: f32 = 0.0,
+    playing: bool = false,
+}
+
+/// What a sound's row asks: play or pause it, pause it if it plays, or move it to so many seconds,
+/// which the loop does (`sync_audio`), or its scrubber moved by a hand or a key; the row's bar in
+/// scope `under`.
+@derive(Eq)
+pub enum AudioAct { Toggle { under: ui.Id = ui.Id.none() }, Pause, Seek { at: f32 }, Slide { m: prim.SliderMsg, under: ui.Id } }
+
+/// The key of picture `p`'s own row.
+pub fn row_key(p: Picture) -> str { picture_key(p.chat, p.item, p.dest) }
+
+/// What pauses the sound that plays; none while none does.
+pub fn App.hushes(a: App) -> Option<(str, str, AudioAct)> { if a.audio.playing { .Some((a.audio.file.clone(), a.audio_row.clone(), AudioAct.Pause)) } else { .None } }
+pub fn App.hush(a: App) -> Option<Msg> { if a.hushes() is .Some((file, row, act)) { .Some(Msg.Audio { file, row, act }) } else { .None } }
+
+/// Whether the row of the sound that plays has the keyboard, on its button or its scrubber.
+pub fn App.on_sound(a: App) -> bool {
+    if !a.audio.playing || a.audio_under.is_none() { return false }
+    let bar = a.audio_under.child("audio")
+    a.focus_at == bar || a.focus_at == bar.child("play") || a.focus_at == audio_scrub(a.audio_under, "audio")
+}
+
+/// Reads `final_show_audio_state`'s line.
+pub fn read_audio(text: str) -> AudioNow {
+    let f = text.trim().split("\t")
+    if f.len() < 4 { return AudioNow {} }
+    AudioNow { file: f[0].clone(), at: secs_of(f[1]), of: secs_of(f[2]), playing: f[3] == "1" }
+}
+
+/// What a sound's row says of its time: where it is of how long while the player holds it, else
+/// how long it is (and its size), as its line does.
+pub fn audio_words(p: Picture, now: AudioNow) -> str {
+    let mine = now.file == p.file && !p.file.is_empty()
+    let of = if mine && now.of > 0.0 { now.of } else { p.secs }
+    if mine { return "${clock_words(now.at)} / ${clock_words(of)}" }
+    let parts: Vec<str> = []
+    if of > 0.0 { parts.push(clock_words(of)) }
+    parts.push(size_words(p.bytes))
+    std.text.join(parts, " · ")
+}
+
+/// The seconds a sound's scrubber runs over: a step is one, a page ten.
+pub fn audio_scale(p: Picture, now: AudioNow) -> prim.Steps { prim.Steps { least: 0.0, most: (if now.file == p.file && now.of > 0.0 { now.of } else { p.secs }).to_f64() } }
+
+/// Whether the player holds the sound of row `p`, for that row.
+pub fn App.plays_for(a: App, p: Picture) -> bool { a.audio.file == p.file && a.audio_row == row_key(p) }
+
+/// The player as the row of sound `p` shows it: where its scrubber is while a hand or a key has it,
+/// else where the player is; none for a sound it does not hold, or holds for another row.
+pub fn App.audio_of(a: App, p: Picture) -> AudioNow {
+    let held = a.scrub == row_key(p) && (a.slide_at.held is .Some(_) || a.slide_at.began is .Some(_))
+    let mine = a.plays_for(p)
+    if !held { return if mine { a.audio.clone() } else { AudioNow {} } }
+    AudioNow { file: p.file.clone(), at: a.slide_at.value().to_f32(), of: if mine { a.audio.of } else { p.secs }, playing: mine && a.audio.playing }
+}
+
+/// Where the scrubber of `p`'s row stands, for its row to draw and hear by.
+pub fn App.slider_of(a: App, p: Picture) -> prim.Slider {
+    let s = if a.scrub == row_key(p) { a.slide_at.clone() } else { prim.Slider {} }
+    s.follow(if a.plays_for(p) { a.audio.at.to_f64() } else { 0.0 })
+    s
+}
+
+/// The scrubber of row `row` moved: the player goes there once it is let go.
+pub fn App.slide_audio(mut a: App, row: str, m: prim.SliderMsg, under: ui.Id) {
+    let .Some(p) = a.pictures.find(|p| row_key(p) == row) else { return }
+    a.slide_at = a.slider_of(p)
+    a.scrub = row.clone()
+    a.scrub_at = audio_scrub(under, "audio")
+    if audio_on(mut a.slide_at, m, audio_scale(p, a.audio_of(p)), mut a.root, under, "audio") == .Commit { a.audio_ask = .Some((p.file.clone(), row.clone(), AudioAct.Seek { at: a.slide_at.value().to_f32() })) }
+    a.pictures_gen += 1
+}
+
+/// The audio player's state each loop: what a row asked done, then how it stands, which redraws
+/// when it moved by a quarter of a second, played, paused or took another file. True when it did.
+pub fn sync_audio(mut a: App) -> bool needs { Menu } {
+    let asked = a.audio_ask is .Some(_)
+    if a.audio_ask is .Some((file, row, act)) {
+        let mine = a.audio.file == file && a.audio_row == row
+        a.audio_row = row.clone()
+        match act {
+            AudioAct.Toggle { under } => {
+                // Another row of the sound it holds plays it from the start, as any row does.
+                if a.audio.file == file && !mine { let _ = Menu.show_audio(file, 3, 0.0) }
+                let _ = Menu.show_audio(file, if mine && a.audio.playing { 2 } else { 1 }, 0.0)
+                a.audio_under = under
+            },
+            AudioAct.Pause => { let _ = Menu.show_audio(file, 2, 0.0) },
+            AudioAct.Seek { at } => { let _ = Menu.show_audio(file, 3, at) },
+            AudioAct.Slide { .. } => {},
+        }
+        a.audio_ask = .None
+        a.audio_seen = .None
+        a.audio_out = false
+    }
+    if a.audio.file.is_empty() && !asked { return false }
+    // Out of sight it rests, and goes on from there once some of its row shows again; its chat
+    // archived or gone, it stops.
+    if !asked {
+        let held = a.pictures.any(|p| a.plays_for(p) && a.chats.any(|c| c.id == p.chat && !c.archived))
+        let out = a.audio_seen == .Some(false)
+        if !held { let _ = Menu.show_audio(a.audio.file, 0, 0.0) } else if out != a.audio_out { let _ = Menu.show_audio(a.audio.file, if out { 4 } else { 5 }, 0.0) }
+        a.audio_out = out
+    }
+    let text = ""
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(4096, 0)
+        let n = Menu.show_audio_state(mut out)
+        if n > 0 && n <= 4096 { text = std.text.from_utf8_lossy(out[0..n.to_u64()]) }
+    }
+    let now = read_audio(text)
+    let moved = now.file != a.audio.file || now.playing != a.audio.playing || std.f32.floor(now.at * 4.0) != std.f32.floor(a.audio.at * 4.0) || now.of != a.audio.of
+    if moved {
+        a.audio = now
+        // The transcript draws its rows from its memo until what its pictures show changes.
+        a.pictures_gen += 1
+    }
+    moved
+}

@@ -1,6 +1,6 @@
 import Foundation
 
-/// A process a command left running (server/agents/procs.blood's `Job`).
+/// A process a command left running (server/agents/running_commands.blood's `Job`).
 public struct Job: Equatable, Sendable, Identifiable {
     public var pid: Int
     public var group: Int

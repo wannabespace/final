@@ -19,7 +19,7 @@ public enum Agent: String, CaseIterable, Sendable {
     /// Who the composer's hint names ("Ask Claude…").
     public var who: String { self == .claude ? "Claude" : title }
 
-    /// The agent's own sign-in, run in a terminal on the machine (server/agents/rpc.blood's `Agent.login`).
+    /// The agent's own sign-in, run in a terminal on the machine (server/agents/codex_antigravity_grok.blood's `Agent.login`).
     public var login: String {
         switch self {
         case .claude: "claude auth login"

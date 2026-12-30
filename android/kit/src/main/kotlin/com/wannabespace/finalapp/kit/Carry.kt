@@ -1,6 +1,6 @@
 package com.wannabespace.finalapp.kit
 
-// Final's own compaction as the phone reads it (server/chats/carry.blood): the "cut", "wake … handover",
+// Final's own compaction as the phone reads it (server/chats/compaction.blood): the "cut", "wake … handover",
 // "carried" and "uncut" records, and the row they are.
 
 /** Where a compaction stands (Carry). */

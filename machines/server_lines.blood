@@ -1,0 +1,440 @@
+namespace final
+
+/// The chat an outbox line names, "" for none: the id after its verb (`page`'s first part).
+pub fn line_chat(line: str) -> str {
+    let f = fields(line.trim_end(), 3)
+    if f.len() < 2 || f[0] == "find" || f[0] == "store" || f[0] == "limits" || f[0] == "spent" { return "" }
+    if f[0] == "page" { let p = decode_all(fields(line.trim_end(), 2)[1]); return if p.is_empty() { "" } else { p[0].clone() } }
+    f[1].clone()
+}
+
+/// Whether machine `m`'s server is still replaying its chats on a new link: the window's own,
+/// or a tie's until its rows are whole.
+pub fn App.replaying_at(s: App, m: str) -> bool {
+    if m == machine_of(s.cwd) { return s.replaying }
+    if s.tie(m) is .Some(t) { !t.whole } else { false }
+}
+
+/// A record's first part as a number (0 when it is none).
+priv fn first_number(text: str) -> u64 {
+    let p = decode_all(text)
+    if p.is_empty() { 0 } else { p[0].parse_u64() ?? 0 }
+}
+
+/// How near its top, in points, a transcript scrolled up asks for the turns before it.
+pub const PAGE_AHEAD: f32 = 2000.0
+
+/// Puts the earlier turns gathered (`page_in`) before those chat `i` holds; `first` of its
+/// turns are still before them. Scrolled up, the transcript is held where it was: its offset
+/// grows by what they add above it as `transcript` reckons them (each turn not drawn yet at the
+/// stand-in height), applied with the frame that lays them out (`sync_views`).
+pub fn App.prepend(mut s: App, i: u64, first: u64) {
+    let pre = std.mem.take(mut s.page_in.items)
+    s.paging = ""
+    let k = pre.len()
+    let id = s.chats[i].id.clone()
+    let before = turns(s.chats[i]).len()
+    s.chats[i].prepend(move pre, first)
+    if k == 0 { return }
+    let z = s.sizes_of(id)
+    let guess = z.stand_in(TURN_GUESS)
+    z.shift(k)
+    s.keep_sizes(z)
+    if i != s.current { return s.prepend_parked(id, (turns(s.chats[i]).len() - before).to_f32() * (guess + TURN_GAP)) }
+    s.shifted = true
+    s.root.sel.clear()
+    if s.to_top {
+        s.to_top = false
+        s.transcript = prim.Scrolled { follow: false, to: .Some(0.0) }
+        return
+    }
+    if !s.transcript.follow { s.prepended += (turns(s.chats[i]).len() - before).to_f32() * (guess + TURN_GAP) }
+}
+
+/// Starts over on a new connection to the server, which replays its chats: as with a tie's
+/// (`tie_join`), every chat stays where it is, in its group and with its draft, until its row comes
+/// (`stale`), so nothing typed meanwhile goes to another; new chats and new bots are the window's
+/// alone. What was not sent yet is kept.
+pub fn App.rejoin(mut s: App) {
+    s.root.dock.cancel()
+    s.keep_drafts()
+    s.doubt(machine_of(s.cwd))
+    s.stale = [c.id.clone() for c in s.chats if same_machine(c.cwd, s.cwd) && !c.blank()]
+    s.told = ""
+    s.replaying = true
+    s.list_wait.ask(s.now)
+    s.asked_open = ""
+    s.asked_also.clear()
+    s.ahead = ""
+    if s.machine_of_chat(s.paging) == machine_of(s.cwd) { s.paging = "" }
+    s.whole_held.clear()
+    s.closed.clear()
+    s.asked_find = ""
+    s.chats_seen = 0
+    let own = [id.clone() for id in s.opening if s.machine_of_chat(id) == machine_of(s.cwd)]
+    s.opening.retain(|id| !own.contains(id))
+    let m = machine_of(s.cwd)
+    if !m.is_empty() {
+        s.as_last_seen(m)
+        s.open_held(m)
+    }
+    s.found = false
+    s.primed = false
+    s.elsewhere.retain(|b| !same_machine(b.cwd, s.cwd))
+    // One clicked whose log was on its way opens now: its log is asked for again.
+    if std.mem.take(mut s.coming) is .Some((id, beside, _)) { if s.chat_ix(id) is .Some(i) { s.show_in(i, beside) } }
+}
+
+/// The outbox's lines for the window's own link to send: the messages among them wait for
+/// their echo.
+pub fn App.hand_over(mut s: App) -> Vec<str> { s.hand_over_to(machine_of(s.cwd)) }
+
+/// The outbox's lines for the link to machine `m` (the window's own, or a tie's) to send: those
+/// whose chat is on it, a line that names none going by the window's own. The others wait, as a
+/// message does, with what its chat is sent after it, while an earlier one of the chat is in doubt
+/// or the chat's log is not in, which is what says where the message stands (`Unsure.after`).
+pub fn App.hand_over_to(mut s: App, m: str) -> Vec<str> {
+    s.ask()
+    let out: Vec<str> = [x.1.clone() for x in s.asks_at if x.0 == m]
+    s.asks_at.retain(|x| x.0 != m)
+    let keep: Vec<str> = []
+    let held: Vec<str> = [u.chat.clone() for u in s.unsure if u.doubt]
+    for line in std.mem.take(mut s.outbox) {
+        let id = line_chat(line)
+        if s.machine_of_chat(id) != m { keep.push(line.clone()); continue }
+        if line.starts_with("send\t") && !held.contains(id) && s.chats.any(|c| c.id == id && !c.known()) {
+            held.push(id.clone())
+            if s.want_log(id) { out.push("open\t$id\n") }
+        }
+        let log = line.starts_with("open\t") || line.starts_with("close\t") || line.starts_with("page\t")
+        if !log && held.contains(id) { keep.push(line.clone()) } else { out.push(line.clone()) }
+    }
+    s.outbox = keep
+    await_echoes(mut s.unsure, out, s.chats)
+    s.note_pages(m, out)
+    out
+}
+
+/// Whether chat `id`'s log is to be asked for (`open`): not when it is on its way.
+pub fn App.want_log(mut s: App, id: str) -> bool {
+    if s.asked_open == id || s.asked_also.contains(id) || s.opening.contains(id) { return false }
+    s.asked_also.push(id.clone())
+    true
+}
+
+/// The link to machine `m` was made again: whether what went on the last one and was not echoed
+/// arrived is in doubt.
+pub fn App.doubt(mut s: App, m: str) {
+    let theirs = [u.chat.clone() for u in s.unsure if s.machine_of_chat(u.chat) == m]
+    for u in mut s.unsure { if theirs.contains(u.chat) { u.doubt = true } }
+}
+
+/// Whether the link to machine `m` holds, as far as the window knows: joined, its chats in.
+pub fn App.linked_to(s: App, m: str) -> bool {
+    if m == machine_of(s.cwd) { s.far.is_empty() && !s.replaying } else { s.ties.any(|t| t.machine == m && t.whole) }
+}
+
+/// Shows chat `id`'s messages that its server has not echoed, handed to a link or not yet, where
+/// they will stand: the first as the transcript's last while the chat is idle, the others (every one
+/// while it works) after what is queued. The echo takes the same place, so nothing moves as it comes.
+pub fn App.show_unsent(mut s: App, id: str) {
+    let c = s.chat_ix(id) ?? return
+    let _ = s.chats[c].take_unsent()
+    let lines = [u.line.clone() for u in s.unsure if u.chat == id]
+    for l in s.outbox { if l.starts_with("send\t$id\t") { lines.push(l.clone()) } }
+    for i in 0..lines.len() {
+        if i == 0 && !s.chats[c].busy && s.chats[c].queue.is_empty() { s.chats[c].items.push(sent_item(lines[i])) } else { s.chats[c].queue.push(sent_item(lines[i])) }
+    }
+}
+
+/// How long a message waits for its echo before it says so.
+pub const SENDING_QUIET: i64 = 1000000000
+
+/// Whether chat `id`'s last message went so lately that nothing is said of it yet.
+pub fn App.just_sent(s: App, id: str) -> bool { s.beats.step_at("sending:$id", s.now) is .Some(_) }
+
+/// What chat `s`'s messages not echoed yet say of themselves: "" at first, then that they are on
+/// their way, or that they have not gone while its machine cannot be reached.
+pub fn App.sent_note(a: App, s: Chat) -> str {
+    if a.link_to(s.cwd).failed { "Not sent" } else if a.just_sent(s.id) { "" } else { "Sending…" }
+}
+
+/// The link to machine `m` is lost: whether its chats still work is not known until their rows
+/// come again, so none says it does.
+pub fn App.unlink(mut s: App, m: str) {
+    // Another machine's replay cut off is over: only a new link brings the rest.
+    if !m.is_empty() && m == machine_of(s.cwd) { s.replaying = false }
+    s.as_last_seen(m)
+    for i in 0..s.chats.len() {
+        if machine_of(s.chats[i].cwd) != m { continue }
+        s.chats[i].stopping = false
+        if !s.chats[i].busy { continue }
+        s.chats[i].busy = false
+        s.chats[i].waiting = false
+        // It did not end: nothing settles and nothing is said to a screen reader.
+        let id = s.chats[i].id.clone()
+        s.noticed.working.retain(|x| x != id)
+        if s.heard_id == id { s.heard_busy = false }
+    }
+}
+
+/// Whether a message to a chat of machine `m` has not been echoed yet.
+pub fn App.owes(s: App, m: str) -> bool {
+    s.unsure.any(|u| s.machine_of_chat(u.chat) == m) || s.outbox.any(|l| l.starts_with("send\t") && s.machine_of_chat(line_chat(l)) == m)
+}
+
+/// The person wants the machine `place` is on now (a message sent, Start): a link that failed is
+/// made again at once, and a stopped machine its provider can start is started, once
+/// (`wakes`, taken by the link). Nothing else starts one.
+pub fn App.want(mut s: App, place: str) {
+    let r = remote_of(place) ?? return
+    let m = machine_of(place)
+    if s.linked_to(m) && !s.owes(m) { return }
+    // One not set to stay connected is from here on.
+    if m != machine_of(s.cwd) && s.hosts.contains(m) && !s.linked.contains(m) { s.tie_to(place) }
+    if !provider_of(r).start(r).is_empty() && !s.wakes.contains(m) { s.wakes.push(m.clone()) }
+    if m == machine_of(s.cwd) { if s.far_failed { s.rejoining = true } }
+    for k in 0..s.ties.len() { if s.ties[k].machine == m && s.ties[k].failed { s.ties[k].again = true } }
+}
+
+/// What the window needs from a server that sends `list` lines: the log of the chat it shows,
+/// once, and what the chat list's search finds in the transcripts it does not hold.
+pub fn App.ask(mut s: App) {
+    let c = s.current
+    if !s.chats[c].whole && s.asked_open != s.chats[c].id {
+        s.asked_open = s.chats[c].id.clone()
+        s.outbox.push("open\t${s.chats[c].id}\n")
+        s.log_for = s.chats[c].id.clone()
+        s.log_wait.ask(s.now)
+    }
+    s.ask_parked()
+    s.ask_ahead()
+    // Turns before those it holds, as it nears them (or all, for its top).
+    let ch = s.chats[c]
+    if ch.whole && ch.earlier > 0 && s.paging.is_empty() && (s.to_top || (!s.transcript.follow && s.transcript.w != 0.0 && s.transcript.y < PAGE_AHEAD)) {
+        s.paging = ch.id.clone()
+        s.outbox.push("${records("page", if s.to_top { [ch.id.clone(), "${ch.earlier}", "all"] } else { [ch.id.clone(), "${ch.earlier}"] })}\n")
+    }
+    let find = s.search.trim()
+    if find != s.asked_find {
+        s.asked_find = find.clone()
+        if !find.is_empty() && s.chats.any(|ch| !ch.whole || ch.earlier > 0) {
+            // An older server passes over the first.
+            s.outbox.push("lines\n")
+            s.outbox.push("${record("find", find)}\n")
+        }
+    }
+}
+
+/// The server has replayed its chats on a new connection: a message it shows no sign of getting
+/// goes again, ahead of what was not sent yet.
+pub fn App.settle(mut s: App) {
+    s.replaying = false
+    s.list_wait.resolve(move s.chats.len(), s.now)
+    s.settle_for(machine_of(s.cwd))
+    // The chats the server has no more go; one whose first message goes again stays.
+    let gone = std.mem.take(mut s.stale)
+    gone.retain(|id| !s.outbox.any(|l| line_chat(l) == id))
+    s.drop_chats(gone)
+    s.stays_new(machine_of(s.cwd), gone)
+}
+
+/// Machine `m`'s server has replayed its chats on a new link: a message to one of them it shows
+/// no sign of getting goes again, once the chat's log is in to say so (`shown`) when its server
+/// sends rows first.
+pub fn App.settle_for(mut s: App, m: str) {
+    let ids: Vec<str> = []
+    for u in s.unsure { if u.doubt && !ids.contains(u.chat) && s.machine_of_chat(u.chat) == m { ids.push(u.chat.clone()) } }
+    for id in ids {
+        let known = if m == machine_of(s.cwd) { !s.stale.contains(id) } else { s.ties.any(|t| t.machine == m && t.seen.contains(id)) }
+        if known && s.chats.any(|c| c.id == id && !c.known()) { if s.want_log(id) { s.outbox.push("open\t$id\n") } } else { s.send_again(id, known) }
+    }
+    let have = if m == machine_of(s.cwd) { [c.id.clone() for c in s.chats if !s.stale.contains(c.id)] } else { let seen: Vec<str> = []; for t in s.ties { if t.machine == m { seen.append_cloned(t.seen) } }; seen }
+    s.settle_all_left(m, have)
+}
+
+/// Chat `id`'s messages in doubt that its server, which has the chat when `known`, does not have
+/// go again, first.
+pub fn App.send_again(mut s: App, id: str, known: bool) {
+    let again = settle_doubts(mut s.unsure, id, s.chats, known)
+    again.append_move(std.mem.take(mut s.outbox))
+    s.outbox = again
+    s.show_unsent(id)
+}
+
+/// Applies one line from the server: a chat id, a tab, then a record. A chat the window has
+/// not seen goes before a trailing empty one, so the empty one stays newest.
+pub fn App.receive(mut s: App, line: str) {
+    let f = fields(line, 2)
+    if f.len() < 2 { return }
+    match f[0] {
+        // Not a chat: a chat of another folder, or the mark that the state is whole (`news`).
+        "brief" => {
+            let parts = decode_all(f[1])
+            if parts == ["*"] { s.found = true }
+            if parts.len() >= 5 { s.take_brief_at(s.cwd.clone(), parts) }
+        }
+        "drive" => s.drives.push(line.clone()),
+        "store" => {
+            let parts = decode_all(f[1])
+            if !parts.is_empty() { s.store_note = parts[0].clone() }
+        }
+        // How this Mac's CLIs' API keys stand (never a key: their states and last fours).
+        "keys" => s.take_keys(decode_all(f[1])),
+        "accounts" => {
+            let list = read_accounts(decode_all(f[1]))
+            if remote_of(s.cwd) is .None { s.take_accounts(list) } else { s.far_accounts = list }
+            s.lacks_heard(machine_of(s.cwd))
+        }
+        "lines" => {
+            let parts = decode_all(f[1])
+            if !parts.is_empty() {
+                s.lines_for = parts[0].clone()
+                s.hit_lines = hit_pairs(parts)
+            }
+        }
+        "found" => {
+            let parts = decode_all(f[1])
+            if !parts.is_empty() {
+                s.hits_for = parts[0].clone()
+                s.hits = parts.slice(1, parts.len())
+            }
+        }
+        "models" => {
+            let parts = decode_all(f[1])
+            let list = read_models(parts)
+            if !list.is_empty() { s.models = list }
+            s.agent_states = read_listing(parts)
+            s.lacks_heard(machine_of(s.cwd))
+        }
+        // What is left of a CLI's limits here (`models/limits.blood`).
+        // What this Mac's chats used (`settings/spending.blood`), asked of this Mac's server alone.
+        "spent" => s.take_spent(decode_all(f[1])),
+        "limits" => take_limits_line(mut s.limits, decode_all(f[1])),
+        _ => s.receive_chat(s.cwd.clone(), line),
+    }
+}
+
+/// Applies a line of a chat from the server of the machine `base` is on (the window's own, or a
+/// tie's): its folder is an address on that machine. What the chat shows of messages not echoed yet
+/// is put after what the line brought.
+pub fn App.receive_chat(mut s: App, base: str, line: str) {
+    let f = fields(line, 2)
+    if f.len() < 2 { return }
+    if s.copy_line(base, f[0], f[1]) { return }
+    let of = machine_of(base)
+    if !of.is_empty() && !s.copy_heard.any(|h| h.0 == of && h.1 == f[0]) { s.copy_heard.push((of.clone(), f[0].clone())) }
+    let shows = if s.chat_ix(f[0]) is .Some(i) { !s.chats[i].take_unsent().is_empty() } else { false }
+    s.take_record(base, line, f)
+    if !shows { return }
+    s.show_unsent(f[0])
+    // The message arrived: what wanted its machine up wants it no more.
+    let m = machine_of(base)
+    if !s.owes(m) { s.wakes.retain(|x| x != m) }
+}
+
+priv fn App.take_record(mut s: App, base: str, line: str, f: Vec<str>) {
+    if s.hearing { s.heard.push("${if s.chat_ix(f[0]) == .Some(s.current) { "*" } else { "" }}${f[1].split("\t")[0]}") }
+    let replaying = s.replaying_at(machine_of(base))
+    if !replaying { s.row_news = true }
+    // A message's echo, once the replay is in and not the chat's log coming.
+    if !replaying && !s.opening.contains(f[0]) { take_echo(mut s.unsure, f[0], s.chats, f[1]) }
+    if s.chat_ix(f[0]) is .Some(i) {
+        // Its first line on a new connection: it starts afresh from what the server has.
+        if s.stale.find_index(|x| x == f[0]) is .Some(k) {
+            let _ = s.stale.try_remove(k)
+            // Another machine's shown as last seen stays till its log is in (`take_anew`).
+            if s.chats[i].copied == 0 || !s.chats[i].whole || !(f[1].starts_with("list\t") || f[1].starts_with("open\t")) { s.chats[i] = s.chats[i].restart() }
+        }
+        if s.take_anew(base, i, f[1]) { return }
+        // A chat folded again whose server still sends it (an older one, which has no
+        // `close`): its log is asked for again, and what comes till then is left.
+        if s.closed.contains(f[0]) && !f[1].starts_with("list\t") {
+            s.closed.retain(|x| x != f[0])
+            if !s.opening.contains(f[0]) && !s.asked_also.contains(f[0]) {
+                s.asked_also.push(f[0].clone())
+                s.outbox.push("open\t${f[0]}\n")
+            }
+        } else if f[1].starts_with("open\t") {
+            // The log of a chat it opens: the chat starts afresh from it, and is whole at its end.
+            let (size, asked) = (s.chats[i].size, s.chats[i].asked)
+            s.chats[i] = s.chats[i].restart()
+            // Whole only at `shown`: till then its transcript is not drawn half in, nor
+            // the chat taken for an empty one.
+            s.chats[i].whole = false
+            s.chats[i].size = size
+            s.chats[i].asked = asked
+            if !s.opening.contains(f[0]) { s.opening.push(f[0].clone()) }
+        } else if f[1].starts_with("earlier\t") {
+            // A window that pages: how many turns are before those sent, then the chat as a
+            // whole, which keeps them.
+            s.chats[i].begins_at(first_number(f[1][8..f[1].len()]))
+        } else if f[1].starts_with("list\t") && s.opening.contains(f[0]) {
+            let items = std.mem.take(mut s.chats[i].items)
+            let queue = std.mem.take(mut s.chats[i].queue)
+            s.chats[i].apply_record(f[1])
+            s.chats[i].items = items
+            s.chats[i].queue = queue
+        } else if f[1].starts_with("page\t") {
+            // Earlier turns asked for: gathered apart, then put before those it holds.
+            s.page_in = Chat.new(f[0], s.chats[i].cwd)
+        } else if f[1].starts_with("before\t") {
+            s.page_in.apply_record(f[1][7..f[1].len()])
+        } else if f[1].starts_with("paged\t") {
+            s.prepend(i, first_number(f[1][6..f[1].len()]))
+        } else if f[1].starts_with("shown\t") {
+            s.chats[i].whole = true
+            s.opening.retain(|id| id != f[0])
+            if s.unsure.any(|u| u.doubt && u.chat == f[0]) { s.send_again(f[0], true) }
+            if !s.left.is_empty() { s.settle_left(f[0]) }
+            if s.log_for == s.chats[i].id { s.log_wait.resolve(move s.chats[i].items.len(), s.now) }
+            // Its transcript is in: it lands again, so its first frame shows it as it rests.
+            if i == s.current {
+                s.landing = LANDING
+                // What a turn that died with its server had drawn is gone: its room goes too.
+                if !s.chats[i].busy && s.floor.chat == s.chats[i].id { s.floor = Floor {} }
+                s.land_end = s.transcript.follow
+            } else { s.landed_parked(i, true) }
+            s.came_in(i)
+        } else {
+            if f[1].starts_with("list\t") { s.chats[i].copied = 0 }
+            let was = s.chats[i].before()
+            let busy = s.chats[i].busy
+            s.chats[i].apply_record(f[1])
+            if busy && !s.chats[i].busy { s.halted = .Some((f[0].clone(), s.now)) }
+            if !s.taking.is_none() { s.took_back(i, f[1]) }
+            s.usage_after(i, was, f[1], !replaying && !s.opening.contains(f[0]))
+            // Followed, what it adds shows on its end in the frame that first lays it out.
+            if i == s.current && s.transcript.follow { s.land_end = true } else if i != s.current { s.landed_parked(i, false) }
+            // Active now on a message, a failure, a stop or a turn's end, but not on the lines a
+            // turn streams, so two chats at work keep their places in the list until one ends;
+            // nor while its log is replayed, which says when it was active with its `at` line. A
+            // chat started here starts with its first.
+            if lively(f[1]) && !(f[1].starts_with("claude\t") && s.chats[i].busy) && !s.replaying_at(machine_of(s.chats[i].cwd)) && !s.opening.contains(f[0]) {
+                if s.chats[i].started == 0 { s.chats[i].started = s.now }
+                s.chats[i].active = s.now
+            }
+            s.chats[i].cwd = address(base, s.chats[i].cwd)
+            s.chats[i].stamp(s.now)
+        }
+        return
+    }
+    let at = s.chats.len()
+    if at > 0 && s.chats[at - 1].blank() { at -= 1 }
+    let c = Chat.new(f[0], base)
+    c.apply_record(f[1])
+    if lively(f[1]) && !replaying { c.active = s.now }
+    if lively(f[1]) && !replaying && c.started == 0 { c.started = s.now }
+    c.cwd = address(base, c.cwd)
+    let back = !s.back.is_empty() && c.id == s.back && same_machine(base, s.cwd)
+    try { s.chats.insert(at, move c)? } catch { std.NotFound {} => return }
+    if s.current >= at { s.current += 1 }
+    // By its id: its first record may come before any message.
+    let id = s.chats[at].id.clone()
+    s.usage_after(at, Before {}, f[1], !replaying)
+    s.restore_as(at, id)
+    if back {
+        s.back = ""
+        s.current = at
+    }
+}

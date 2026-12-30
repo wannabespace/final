@@ -267,7 +267,7 @@ public struct AskPage: Equatable, Sendable {
     public var picked: Int? = nil
 }
 
-/// The card a reply ends on (`App.asking` in chat/answers.blood): the reply's Markdown left as prose
+/// The card a reply ends on (`App.asking` in chat/questions.blood): the reply's Markdown left as prose
 /// above it (without the choices' lists and the question's sentence, which the card says), its
 /// pages, and how it stands.
 public struct Asking: Equatable, Sendable {
@@ -312,7 +312,7 @@ private func proseWithout(_ text: String, _ q: String) -> String {
 }
 
 /// Paragraph `p` (its Markdown) without the question `q` it ends on, as the card's head says it
-/// (`without_question` in chat/answers.blood): nil when nothing is left of it; as it is when it does not
+/// (`without_question` in chat/questions.blood): nil when nothing is left of it; as it is when it does not
 /// end on those words. A mark the question opened inside the paragraph goes with it.
 public func withoutQuestion(_ p: String, _ q: String) -> String? {
     let t = p.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -404,7 +404,7 @@ extension Chat {
         return true
     }
 
-    /// The card reply `i` ends on (`App.asking` in chat/answers.blood), for a turn's final reply that
+    /// The card reply `i` ends on (`App.asking` in chat/questions.blood), for a turn's final reply that
     /// asks with answers to pick from: live while the chat waits on it (`asking`), kept while it
     /// waits and cannot be answered yet, settled once the chat went on, with what the person's
     /// next message picked (`chosen`, `picksOf`), read from the transcript and never kept.
@@ -421,7 +421,7 @@ extension Chat {
     }
 
     /// The choice of item `i`'s question that the person's next message answered with, word for
-    /// word (`chosen_of` in chat/answers.blood): none when another reply of its turn came between;
+    /// word (`chosen_of` in chat/questions.blood): none when another reply of its turn came between;
     /// turns the server started between are no answer and hide none.
     public func chosen(_ i: Int) -> Int? {
         guard i >= 0, i < items.count else { return nil }

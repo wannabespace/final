@@ -25,7 +25,7 @@ public func failureTitle(_ it: Item, agent: Agent, machine: String, last4: Strin
 
 extension Agent {
     /// The line its maker gives to install it, for the person to run there (`Agent.install` in
-    /// machines/versions.blood); "" where Final knows none.
+    /// machines/cli_versions.blood); "" where Final knows none.
     public var install: String {
         switch self {
         case .claude: "curl -fsSL https://claude.ai/install.sh | bash"
@@ -62,7 +62,7 @@ extension Chat {
     public var inWorktree: Bool { cwd.contains(worktrees) }
 }
 
-/// Why a turn run on an API key failed, from its words (`key_why` in server/agents/secret.blood).
+/// Why a turn run on an API key failed, from its words (`key_why` in server/agents/api_keys.blood).
 public enum KeyWhy: Sendable { case invalid, credit, rate, disabled, other }
 
 public func keyWhy(_ text: String) -> KeyWhy {
@@ -75,7 +75,7 @@ public func keyWhy(_ text: String) -> KeyWhy {
 }
 
 /// A failed turn's plain cause when its CLI ran on an API key ending `last4` ("" for none) and its
-/// words say the key was the trouble; "" otherwise (`key_trouble` in server/agents/secret.blood).
+/// words say the key was the trouble; "" otherwise (`key_trouble` in server/agents/api_keys.blood).
 public func keyTrouble(_ a: Agent, last4: String, text: String) -> String {
     if last4.isEmpty { return "" }
     switch keyWhy(text) {
@@ -88,7 +88,7 @@ public func keyTrouble(_ a: Agent, last4: String, text: String) -> String {
 }
 
 /// The last four of each CLI's API key a `keys` record says is set (`read_keys` in
-/// server/agents/secret.blood), by its command: never a key, only how it stands.
+/// server/agents/api_keys.blood), by its command: never a key, only how it stands.
 public func parseKeys(_ rest: String) -> [String: String] {
     let p = decodeAll(rest)
     var out: [String: String] = [:]

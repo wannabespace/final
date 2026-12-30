@@ -1,8 +1,8 @@
 package com.wannabespace.finalapp.kit
 
 /** The agents a chat runs on. A pick's prefix names its agent ("codex:gpt-6.3"); none is Claude Code's.
- *  [login] is the agent's own sign-in, run in a terminal on the machine (server/agents/rpc.blood's
- *  Agent.login); [install] the line its maker gives to install it (machines/versions.blood), "" where Final
+ *  [login] is the agent's own sign-in, run in a terminal on the machine (server/agents/codex_antigravity_grok.blood's
+ *  Agent.login); [install] the line its maker gives to install it (machines/cli_versions.blood), "" where Final
  *  knows none; [symbol] the bitmap the Mac draws for it. */
 enum class Agent(val prefix: String, val title: String, val login: String, val install: String, val symbol: String) {
     Claude("", "Claude Code", "claude auth login", "curl -fsSL https://claude.ai/install.sh | bash", "logo.claude"),

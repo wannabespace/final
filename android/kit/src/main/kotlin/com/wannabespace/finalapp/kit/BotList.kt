@@ -3,7 +3,7 @@ package com.wannabespace.finalapp.kit
 // What the window's bots/bots.blood and bots/bots_view.blood say of a bot and the chats it started, for the
 // phone's bot screens.
 
-/** A folder's last name (worktrees/folder.blood's folder_name). */
+/** A folder's last name (worktrees/folder_scripts.blood's folder_name). */
 fun folderName(path: String): String = parts(path, '/').lastOrNull() ?: path
 
 /** What a new bot says first, before any task (bots/bots_view.blood's opening): who it is, where it works,
@@ -20,7 +20,7 @@ enum class BotState { New, Idle, Working, Waiting, NeedsYou, Failed }
 
 val Chat.isBot: Boolean get() = bot.isNotEmpty()
 
-/** A started chat's state (cli/agent.blood's kid_state): working, done, failed, stopped, or new. */
+/** A started chat's state (cli/commands.blood's kid_state): working, done, failed, stopped, or new. */
 val Chat.kidState: String
     get() = when {
         busy -> "working"

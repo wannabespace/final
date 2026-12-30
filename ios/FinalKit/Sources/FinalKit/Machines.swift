@@ -200,10 +200,10 @@ public enum Script {
 
     /// The folders the server has chats in, the latest active first, as each log's first line:
     /// what `final projects` prints of the server's database (`projects_main` in
-    /// `cli/agent.blood`), or, on a machine whose chats are still logs, their first lines.
+    /// `cli/commands.blood`), or, on a machine whose chats are still logs, their first lines.
     public static let projects = #"f="$HOME/.local/bin/final"; if [ -x "$f" ] && "$f" projects 2>/dev/null; then exit 0; fi; cd "$HOME/.final/logs" 2>/dev/null || exit 0; ls -t | while IFS= read -r f; do case "$f" in *.log) head -n 1 "$f"; printf '\n' ;; esac; done"#
 
-    /// The files of `$1` for the @ list (worktrees/folder.blood's `LIST_SCRIPT`).
+    /// The files of `$1` for the @ list (worktrees/folder_scripts.blood's `LIST_SCRIPT`).
     public static let files = #"cd "$1" || exit 0; if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard; else find . -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null; fi | head -20000"#
 
     /// The folder's branch, what is uncommitted (files, lines added, lines removed: `changesNote`),

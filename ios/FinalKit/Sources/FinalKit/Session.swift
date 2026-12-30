@@ -663,7 +663,7 @@ public final class Project: Identifiable {
                 gaveBack?(f[0], q)
             }
             // A log being replayed or opened says when it was active with its `at` line
-            // (`App.receive_chat` in machines/lines.blood); what a working agent streams is not activity.
+            // (`App.receive_chat` in machines/server_lines.blood); what a working agent streams is not activity.
             let quiet = replaying || opening.contains(f[0])
             if lively(f[1]) && !(f[1].hasPrefix("claude\t") && chats[i].busy) && !quiet {
                 if chats[i].started == nil { chats[i].started = now }

@@ -304,7 +304,7 @@ static id g_key_monitor = nil;
 // The secret dialog's field while it is up (final_key_open, below), and what a key does to it.
 static NSView *g_key_box = nil;
 
-// Whether a hosted view (a page) has the keyboard (files/show.m).
+// Whether a hosted view (a page) has the keyboard (files/native_view.m).
 int32_t final_show_has_keys(void);
 
 static void key_monitor(void) {
@@ -524,7 +524,7 @@ int32_t final_window_setup(void) {
     }
     if (!win) return 0;
     set_icon();
-    // One opened for a chat dragged out of another (driven.blood's TORN) keeps no frame: where it is
+    // One opened for a chat dragged out of another (shell_commands.blood's TORN) keeps no frame: where it is
     // is not where the next window opens.
     if (![NSProcessInfo.processInfo.arguments containsObject:@"--torn"]) [win setFrameAutosaveName:frame_name()];
     g_win = win;
@@ -677,7 +677,7 @@ void final_menu_debug_click(double x, double y, double secs) {
 // Shows a context menu at the last right click: `items` are its lines (UTF-8, `len` bytes), "-" a
 // separator, else a title and after it, apart by tabs, an SF Symbol's name, "off" for an item that
 // cannot be done now, its key equivalent (as the menu bar's), its modifiers (⌘ 1, ⇧ 2, ⌥ 4, ⌃ 8)
-// and "1" for a check (`menu_lines` in context.blood). Gives the line picked, or -1 when the menu
+// and "1" for a check (`menu_lines` in context_menu.blood). Gives the line picked, or -1 when the menu
 // closed without a pick.
 int32_t final_menu_context_show(const uint8_t *items, uint64_t len) {
     NSEvent *e = g_click;
@@ -1089,7 +1089,7 @@ int64_t final_window_about(int32_t which, uint8_t *out, uint64_t cap) {
     }
 }
 
-// The login item (login.blood): the agent of this bundle, for a copy that is installed, signed by a team, and
+// The login item (login_item.blood): the agent of this bundle, for a copy that is installed, signed by a team, and
 // run in the person's own home.
 static SMAppService *login_item(void) API_AVAILABLE(macos(13.0)) {
     return [SMAppService agentServiceWithPlistName:@"com.wannabespace.final.login.plist"];
@@ -1560,7 +1560,7 @@ void final_window_grow(float w, float h) {
     [win setFrame:want display:YES animate:NO];
 }
 
-// For `final window` (driven.blood): the window's frame, its top left from the top left of its
+// For `final window` (shell_commands.blood): the window's frame, its top left from the top left of its
 // display's usable area (under the menu bar, beside the Dock) and its size, in points, and its
 // display (1 the main one); `part` 0 to 4 for x, y, width, height and display.
 // The window's frame as last read, which only AppKit's word that it moved, resized, changed
@@ -1642,7 +1642,7 @@ void final_window_close(void) {
 }
 
 
-// The secret dialog's field (settings/secret.blood, settings/secret_view.blood). The dialog is the window's own, but
+// The secret dialog's field (settings/secret_dialog.blood, settings/secret_dialog_view.blood). The dialog is the window's own, but
 // what is typed in it (an API key, a sign-in's code) is only ever in an NSSecureTextField laid over
 // the room the dialog keeps for it: never Final's text (not the editor, a draft, an undo, a frame log
 // or an inject line), and it never crosses into Blood. final_key_use checks a key (final_secret_check)

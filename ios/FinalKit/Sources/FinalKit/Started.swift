@@ -1,6 +1,6 @@
 import Foundation
 
-/// What an agent session began with: the server's `started` record (server/chats/started.blood's
+/// What an agent session began with: the server's `started` record (server/chats/session_start.blood's
 /// `Started`), one JSON object. The phone keeps each one its chat's log holds (`Chat.starts`); it
 /// draws none of it yet.
 public struct Started: Codable, Equatable, Sendable {

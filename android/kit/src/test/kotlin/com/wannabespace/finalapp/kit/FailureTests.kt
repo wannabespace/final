@@ -14,7 +14,7 @@ class FailureTests {
         expect(Agent.Codex.install == "npm install -g @openai/codex" && Agent.Grok.install.isEmpty())
     }
 
-    // server/agents/secret.blood's key_trouble cases and server/agents/secret.blood's keys record.
+    // server/agents/api_keys.blood's key_trouble cases and server/agents/api_keys.blood's keys record.
     @Test fun whatAFailedTurnOnAnAPIKeySays() {
         val bad = Item(Kind.Error, "Claude Code failed", detail = "Invalid API key · Fix external API key")
         expect(failureTitle(bad, agent = Agent.Claude, machine = "mini", last4 = "a1b2") == "Anthropic refused the API key ending a1b2. Replace it in Settings.")

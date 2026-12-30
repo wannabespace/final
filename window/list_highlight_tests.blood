@@ -1,0 +1,243 @@
+namespace final
+
+// One highlight in every list and panel (list_highlight.blood): the pointer moves it as Up and Down do, only by
+// a move of its own, and Enter takes the row it left lit.
+
+/// One frame of the window: drawn, then the highlight read as `sync_views` reads it.
+priv fn lit_frame(mut scene: ui.Scene<Msg>, mut sh: ui.Window, mut a: App) -> bool {
+    scene.invalidate()
+    let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    a.follow_lit(scene, prim.FocusUpdate {})
+}
+
+priv fn point_at(mut scene: ui.Scene<Msg>, mut sh: ui.Window, mut a: App, x: f32, y: f32) -> bool {
+    scene.input_with(mut a, ui.Input.Move { x, y }, |a, mut v| draw(Win.Main, a, mut v), on)
+    lit_frame(mut scene, mut sh, mut a)
+}
+
+/// The window on `a`, its pointer resting on the title strip.
+priv fn lit_scene(mut sh: ui.Window, mut a: App) -> ui.Scene<Msg> {
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    for x in [600.0f32, 601.0] { let _ = point_at(mut scene, mut sh, mut a, x, 3.0) }
+    let _ = lit_frame(mut scene, mut sh, mut a)
+    // The window has scrolled to the row it opened on (`keep_lit`).
+    a.reveal = false
+    scene
+}
+
+/// How many rows of the list open in `a` the pointer lights as it goes down them, each checked: the
+/// row it is on where it can be taken, else the one lit before; its own button keeps it lit; nothing
+/// scrolls and the keyboard is asked nowhere.
+priv fn lit_by_pointer(mut a: App) -> u64 {
+    let sh = ui.Window.headless(.Dark)
+    let scene = lit_scene(mut sh, mut a)
+    let n = (a.lit_list() ?? { assert false; return 0 }).rows.len()
+    let count: u64 = 0
+    for i in 0..n {
+        let l = a.lit_list() ?? { assert false; return 0 }
+        let r = scene.rect_of(l.rows[i]) ?? continue
+        let view = scene.rect_of(l.view) ?? { assert false; return 0 }
+        let (x, y) = (r.x + 20.0, r.y + r.h / 2.0)
+        if !view.contains(x, y) && !(a.picking() && l.rows[i] != l.view.index(i)) { continue }
+        let (was, ask) = (l.ix, a.root.focus.ask)
+        let moved = point_at(mut scene, mut sh, mut a, x, y)
+        let now = (a.lit_list() ?? { assert false; return 0 }).ix
+        assert now == (if a.lights(i) { i } else { was }) && moved == (now != was)
+        assert !a.reveal && a.root.focus.ask == ask
+        // Still, it changes nothing, so nothing is drawn again.
+        assert !lit_frame(mut scene, mut sh, mut a)
+        if !a.lights(i) { continue }
+        count += 1
+        let aside = l.rows[i].child("line").child("aside").child("button").child("button")
+        if scene.rect_of(aside) is .Some(b) {
+            let _ = point_at(mut scene, mut sh, mut a, b.x + b.w / 2.0, b.y + b.h / 2.0)
+            assert (a.lit_list() ?? { assert false; return 0 }).ix == i
+        }
+    }
+    // Off the list it stays where it was.
+    let last = (a.lit_list() ?? { assert false; return 0 }).ix
+    let _ = point_at(mut scene, mut sh, mut a, 700.0, 4.0)
+    assert (a.lit_list() ?? { assert false; return 0 }).ix == last
+    count
+}
+
+test "the pointer lights the rows of every list and panel, one at a time, and only those that can be taken" {
+    let a = repo_app()
+    a.sidebar_open = true
+    a.set_panel(Panel.Places, true)
+    assert lit_by_pointer(mut a) == a.place_rows().len()
+    // Its naming level: the branches it can start from.
+    a.naming = true
+    assert lit_by_pointer(mut a) == a.base_rows().len()
+    // The branches held while an agent works there take nothing.
+    let held = repo_app()
+    held.chats[0].items.push(Item { kind: .User, text: "go" })
+    held.chats[0].busy = true
+    held.set_panel(Panel.Places, true)
+    let live = held.place_rows().filter(|r| r.live).len()
+    assert live < held.place_rows().len() && lit_by_pointer(mut held) == live
+    // The project list, the machines in it and a machine's own button.
+    let p = App.new("/Users/me/app", "s")
+    p.projects = ["/Users/me/app", "/Users/me/api"]
+    p.hosts = ["ssh://box", "ssh://mini"]
+    p.set_panel(Panel.Where, true)
+    assert lit_by_pointer(mut p) == menu_len(p)
+    p.machines = Machines { open: true, have: ["ssh", "boat"], sites: [Site { place: "ssh://box", name: "box" }] }
+    assert lit_by_pointer(mut p) == menu_len(p)
+    // The Machines panel, its pages, and the settings.
+    for page in [MachinePage.List, MachinePage.Machine, MachinePage.Computer] {
+        let m = App.new("/w", "s")
+        m.sidebar_open = true
+        m.hosts = ["ssh://mini", "ssh://box"]
+        hub_sample(mut m, "ssh://mini", page, PhoneStage.Rest)
+        assert lit_by_pointer(mut m) >= 2
+    }
+    let s = App.new("/w", "s")
+    s.sidebar_open = true
+    s.toggle_settings()
+    assert lit_by_pointer(mut s) == menu_len(s)
+    s.settings.mcp.list = [McpServer { name: "docs", url: "https://a.example/mcp" }, McpServer { name: "files", command: ["npx"] }]
+    s.mcp_open("")
+    assert lit_by_pointer(mut s) == 4 && menu_len(s) == 4
+    // The worktrees' review, the CLIs.
+    let c = sample_app()
+    c.sidebar_open = true
+    c.fake_tidy("4")
+    c.set_panel(Panel.Tidy, true)
+    assert lit_by_pointer(mut c) == menu_len(c)
+    c.fake_agents("behind")
+    c.set_panel(Panel.Agents, true)
+    assert lit_by_pointer(mut c) >= 1
+    // A bot's agents, schedules (taken by their own button alone) and folders.
+    let k = kids_view()
+    k.set_panel(Panel.Kids, true)
+    assert lit_by_pointer(mut k) == 3
+    let t = timed_app(3)
+    t.set_panel(Panel.Schedules, true)
+    assert lit_by_pointer(mut t) == 3
+    let b = sample_app()
+    b.chats[1].bot = "Pip"
+    b.chats[1].folders = ["/Users/x/api", "/Users/x/web"]
+    b.set_panel(Panel.Folders, true)
+    assert lit_by_pointer(mut b) == 4
+    // The @ and / lists, over the draft.
+    let d = App.new("/Users/x/proj", "s")
+    d.composing = true
+    d.files = file_list("src/main.rs\nsrc/map.rs\nREADME.md\n")
+    d.chats[0].draft.set("look at @ma")
+    assert lit_by_pointer(mut d) == 2
+    let h = slash_app("/")
+    assert lit_by_pointer(mut h) >= 6
+}
+
+test "the model list's tiles and rows are lit by the pointer, never a label, a note or one that cannot be taken" {
+    for all in [false, true] {
+        let a = sample_app()
+        a.toggle_models()
+        a.model_tiled = true
+        if all { a.toggle_all_models() }
+        assert a.tiles_on() != all
+        assert lit_by_pointer(mut a) >= 2
+        let rows = a.model_rows()
+        for i in 0..rows.len() { if !rows[i].kind.takes() { assert !a.lights(i) } }
+    }
+}
+
+test "a list opened, scrolled by a key or narrowed under a still pointer keeps its highlight, which the next move takes" {
+    let sh = ui.Window.headless(.Dark)
+    let a = repo_app()
+    for i in 0..60u64 { a.branches.push("branch-$i") }
+    // The pointer rests where a row will be, then the list opens.
+    let probe = repo_app()
+    probe.branches = a.branches.clone()
+    probe.set_panel(Panel.Places, true)
+    let first = lit_scene(mut sh, mut probe)
+    let rows = (probe.lit_list() ?? { assert false; return }).rows
+    let r = first.rect_of(rows[3]) ?? { assert false; return }
+    let scene = lit_scene(mut sh, mut a)
+    let _ = point_at(mut scene, mut sh, mut a, r.x + 30.0, r.y + 9.0)
+    a.set_panel(Panel.Places, true)
+    a.menu_ix = 0
+    for _ in 0..3u64 { assert !lit_frame(mut scene, mut sh, mut a) }
+    assert a.menu_ix == 0
+    // Down goes on from there; the list scrolled under the pointer (as `keep_lit` does) steals nothing.
+    act(mut a, Msg.MenuStep { up: false })
+    let list = (a.lit_list() ?? { assert false; return }).view
+    let range = scene.scroll_range_for(list.bits) ?? { assert false; return }
+    let _ = scene.eph.scroll_by(list, 90.0, range.most, scene.now_ns)
+    for _ in 0..3u64 { assert !lit_frame(mut scene, mut sh, mut a) }
+    assert a.menu_ix == 1
+    // Typing narrows it under the pointer: the first row found is lit, as it was.
+    act(mut a, Msg.FindPlace { text: "branch" })
+    let found = a.menu_ix
+    for _ in 0..3u64 { assert !lit_frame(mut scene, mut sh, mut a) }
+    assert a.menu_ix == found
+    // One point of a move takes it, and Down goes on from there.
+    assert point_at(mut scene, mut sh, mut a, r.x + 31.0, r.y + 9.0) && a.menu_ix != found
+    let at = a.menu_ix
+    act(mut a, Msg.MenuStep { up: false })
+    assert a.menu_ix == at + 1
+    // A press held (a scroller dragged) lights nothing on its way.
+    assert !a.lights(menu_len(a))
+}
+
+test "a row lit by the pointer is the one Enter and Space take, the keyboard staying where it was with no ring" {
+    let sh = ui.Window.headless(.Dark)
+    provide { ui.WindowHost } {
+        let a = sample_app()
+        a.sidebar_open = true
+        a.fake_tidy("4")
+        let scene = lit_scene(mut sh, mut a)
+        act(mut a, Msg.Tidy)
+        for _ in 0..3u64 {
+            let _ = lit_frame(mut scene, mut sh, mut a)
+            focus_rests(mut sh, mut scene, mut a)
+        }
+        assert scene.focused() == tidy_row_id(0) && !a.left_lit(scene.focused())
+        let r = scene.rect_of(tidy_row_id(2)) ?? { assert false; return }
+        assert point_at(mut scene, mut sh, mut a, r.x + 20.0, r.y + 10.0)
+        focus_rests(mut sh, mut scene, mut a)
+        assert a.menu_ix == 2 && scene.focused() == tidy_row_id(0) && a.left_lit(scene.focused())
+        let _ = lit_frame(mut scene, mut sh, mut a)
+        let path = a.spares()[2].path.clone()
+        for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
+            let was = a.tidy.picked.contains(path)
+            scene.input_with(mut a, .Key { key }, |a, mut v| draw(Win.Main, a, mut v), on)
+            // Enter's step sends the row's own message, which the window takes next.
+            if a.tidy.picked.contains(path) == was { act(mut a, menu_msg(a, a.menu_ix) ?? { assert false; return }) }
+            assert a.tidy.picked.contains(path) != was
+        }
+        // Down goes on from the row lit, the keyboard with it.
+        scene.input_with(mut a, .Key { key: .Down }, |a, mut v| draw(Win.Main, a, mut v), on)
+        let _ = lit_frame(mut scene, mut sh, mut a)
+        focus_rests(mut sh, mut scene, mut a)
+        assert a.menu_ix == 3 && scene.focused() == tidy_row_id(3) && !a.left_lit(scene.focused())
+        // Tab's row is the one lit too.
+        assert a.follow_lit(scene, prim.FocusUpdate { moved: .Some(prim.FocusMove { from: tidy_row_id(3), to: tidy_row_id(1), gone: false, source: prim.FocusSource.Keys }) }) && a.menu_ix == 1 && a.reveal
+    }
+}
+
+test "what typing in a list's field finds is told to a screen reader once the typing rests" {
+    let sh = ui.Window.headless(.Dark)
+    provide { ui.WindowHost } {
+        let a = repo_app()
+        for i in 0..3u64 { a.branches.push("found-$i") }
+        a.set_panel(Panel.Places, true)
+        let scene = lit_scene(mut sh, mut a)
+        let told: Vec<str> = []
+        for (text, at) in [("fo", 0i64), ("found", 100), ("", 1000), ("found-1", 2000), ("nowhere", 3000)] {
+            act(mut a, Msg.FindPlace { text: text.clone() })
+            for wait in [0i64, 90, 600] {
+                if at == 0 && wait == 600 { continue }
+                let out = a.root.frame(mut scene, prim.FrameIn { now: (at + wait + 1) * 1000000, lit: true }, a.layers(), draft_id(a))
+                for s in out.announcements { told.push(s.text.clone()) }
+            }
+        }
+        assert told == ["3 results", "1 result", "No results"]
+    }
+}
+
+test "a list's field finds letters under their accents and in any case" {
+    assert finds("feature/résumé", "RESUME") && finds("Évora", "e") && finds("Виправ Збірку", "збірку") && finds("main", "")
+    assert !finds("main", "mian")
+}

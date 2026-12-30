@@ -1,6 +1,6 @@
 import Foundation
 
-/// A message an agent sent a chat it started (server/bots/kids.blood's `from_parent`), read back as
+/// A message an agent sent a chat it started (server/bots/subagents.blood's `from_parent`), read back as
 /// `said_from` does: the agent's name ("" a chat that is none) and the words.
 public func saidFrom(_ text: String) -> (name: String, text: String)? {
     let head = "[final] From "

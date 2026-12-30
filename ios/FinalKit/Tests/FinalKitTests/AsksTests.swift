@@ -137,7 +137,7 @@ import Testing
     #expect(picksOf(qs, "1. Which database should I use: MySQL\n2. How should users sign in: Sessions").isEmpty)
 }
 
-// chat/answers.blood's `App.asking` (tests/view_tests.blood's asking cases): what goes in the card and
+// chat/questions.blood's `App.asking` (tests/view_tests.blood's asking cases): what goes in the card and
 // what stays as prose above it, the question's sentence never in both.
 @Test func whatTheTranscriptShowsOfAQuestion() {
     let a = askingOf("I looked at both.\n\nWhich approach do you prefer?\n\n1. Rewrite the module\n2. Patch it")!
@@ -164,7 +164,7 @@ import Testing
     #expect(askingOf("The migration is ready. **Shall I run it now or later?**\n\n1. Now\n2. Later")!.prose == "The migration is ready.")
 }
 
-// chat/answers.blood's `without_question`: a paragraph loses the question it ends on.
+// chat/questions.blood's `without_question`: a paragraph loses the question it ends on.
 @Test func aParagraphLosesTheQuestionItEndsOn() {
     #expect(withoutQuestion("I looked at both. Which one?", "Which one?") == "I looked at both.")
     #expect(withoutQuestion("Which one?", "Which one?") == nil)
@@ -189,7 +189,7 @@ import Testing
     #expect(d.asksAs == "" && d.asking == nil)
 }
 
-// chat/answers.blood's `App.asking` and `chosen_of` (tests/view_tests.blood's answered-question cases):
+// chat/questions.blood's `App.asking` and `chosen_of` (tests/view_tests.blood's answered-question cases):
 // a card is live while the chat waits on it, then its record, its pick read from the transcript.
 @Test func anAnsweredQuestionIsReadBackFromTheTranscript() {
     func chat(_ reply: String, _ said: String?, then: String? = nil) -> Chat {

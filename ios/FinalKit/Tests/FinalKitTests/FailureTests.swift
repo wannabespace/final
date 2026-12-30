@@ -48,7 +48,7 @@ import Testing
     #expect(c.carried(Kept.Draft()).isEmpty)
 }
 
-// server/agents/secret.blood's key_trouble cases and server/agents/secret.blood's keys record.
+// server/agents/api_keys.blood's key_trouble cases and server/agents/api_keys.blood's keys record.
 @Test func whatAFailedTurnOnAnAPIKeySays() {
     let bad = Item(kind: .error, text: "Claude Code failed", detail: "Invalid API key · Fix external API key")
     #expect(failureTitle(bad, agent: .claude, machine: "mini", last4: "a1b2") == "Anthropic refused the API key ending a1b2. Replace it in Settings.")

@@ -1,0 +1,1335 @@
+namespace final
+
+// The agents a chat runs on besides Claude Code. Claude Code keeps its own stream-json path
+// (claude.blood). Codex speaks its app-server protocol; Antigravity and Grok speak the Agent
+// Client Protocol (ACP). Both are JSON-RPC lines on stdio. A Peer turns what they write into
+// Claude Code's stream-json lines and what the chat writes into their requests, so the chat,
+// its log and the window read every agent the same way.
+
+/// The CLI agent a chat runs on.
+@derive(Copy, Eq, Show)
+pub enum Agent { Claude, Codex, Antigravity, Grok }
+
+/// The agent a model pick runs on. Its prefix names it ("codex:gpt-6.3-astra"); a pick with
+/// none is Claude Code's.
+pub fn agent_of(pick: str) -> Agent {
+    for a in [Agent.Codex, Agent.Antigravity, Agent.Grok] { if pick.starts_with(a.prefix()) { return a } }
+    Agent.Claude
+}
+
+/// What an agent is, one table: what a pick of it starts with, its name as the person reads it,
+/// the command that signs it in from a terminal (one with no browser of its own too), its command
+/// on PATH, and its shell as `prompt` tells it, each sentence ending where the prompt goes on.
+priv fn Agent.facts(a: Agent) -> [str; 5] {
+    match a {
+        Agent.Claude => ["", "Claude Code", "claude auth login", "claude", CLAUDE_TOOL],
+        Agent.Codex => ["codex:", "Codex", "codex login --device-auth", "codex", "Tools: exec_command runs a shell command, and write_stdin writes to or reads from one still running;"],
+        Agent.Antigravity => ["agy:", "Antigravity", "agy login", "agy", "Tool: run_command, a shell;"],
+        Agent.Grok => ["grok:", "Grok", "grok login", "grok", "Tools: Shell runs a command, and AwaitShell waits for one still running;"],
+    }
+}
+
+pub fn Agent.prefix(a: Agent) -> str { a.facts()[0].clone() }
+
+pub fn Agent.title(a: Agent) -> str { a.facts()[1].clone() }
+
+pub fn Agent.login(a: Agent) -> str { a.facts()[2].clone() }
+
+pub fn Agent.command(a: Agent) -> str { a.facts()[3].clone() }
+
+pub fn Agent.tool(a: Agent) -> str { a.facts()[4].clone() }
+
+/// Whether the agent starts a session on a copy of another's (a session fork): Claude Code
+/// (`--fork-session`), Codex (`thread/fork`) and Antigravity (`session/fork`, which its
+/// `initialize` advertises). Grok's advertises none, so its forks read the transcript.
+pub fn Agent.forks(a: Agent) -> bool { a != Agent.Grok }
+
+/// A pick's model without its agent's prefix; "" is the agent's default.
+priv fn model_of(pick: str) -> str {
+    let p = agent_of(pick).prefix()
+    pick[p.len()..pick.len()].clone()
+}
+
+/// Final's own folder for an agent's files: ~/.final, and for the others a folder there named
+/// as their command is.
+pub fn rpc_dir(home: str, a: Agent) -> str { if a == Agent.Claude { "$home/.final" } else { "$home/.final/${a.command()}" } }
+
+/// The agent definition a chat runs as (Antigravity and Grok): one a chat, since it holds the
+/// prompt, which names the chat's folder.
+priv fn rpc_profile(chat: str) -> str { if chat.is_empty() { "final" } else { "final-$chat" } }
+
+/// Where agent definition `name` is written (`rpc_files`), "" for an agent that reads none. It is
+/// read as the agent starts and written again before every start, so it goes when its agent does
+/// and as the server starts (`drop_profiles`): kept, one a chat would only gather.
+pub fn profile_path(a: Agent, home: str, name: str) -> str {
+    match a {
+        Agent.Antigravity => "${rpc_dir(home, a)}/config/agents/$name.md",
+        Agent.Grok => "${rpc_dir(home, a)}/agents/$name.md",
+        _ => "",
+    }
+}
+
+/// Removes every chat's agent definition (`final-<chat>.md`) Final wrote for Antigravity and Grok.
+pub fn drop_profiles(home: str) needs { std.sys.Fs } {
+    for a in [Agent.Antigravity, Agent.Grok] {
+        let dir = std.path.parent(profile_path(a, home, "x")) ?? continue
+        let names = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => continue }
+        for e in names {
+            if e.name.starts_with("final-") && e.name.ends_with(".md") { let _ = try { std.sys.Fs.remove("$dir/${e.name}")?; true } catch { std.sys.IoError { .. } => false } }
+        }
+    }
+}
+
+/// The file Codex reads its model catalog from: `codex debug models` through `codex_models`.
+pub fn codex_catalog_path(home: str) -> str { "${rpc_dir(home, Agent.Codex)}/models.json" }
+
+/// `/usr/bin/env`'s arguments for an agent: the environment and flags that leave the model one
+/// shell and switch off, for this launch only, what the agent can switch off. Nothing of the
+/// agent's own config is read or written: what has to be a file lives in Final's folder
+/// (`rpc_files`, `codex_catalog_path`), written before the launch.
+pub fn rpc_args(a: Agent, home: str, chat: str, keyed: bool = false) -> Vec<str> {
+    let out: Vec<str> = []
+    if a == Agent.Codex {
+        out.push("codex")
+        out.push("app-server")
+        for c in [
+            // Collaboration (subagent) tools and the multi-agent instructions.
+            "agents.enabled=false",
+            // AGENTS.md and the other project docs.
+            "project_doc_max_bytes=0",
+            // Developer instructions a person's config.toml sets.
+            "developer_instructions=\"\"",
+            "include_permissions_instructions=false",
+            "include_environment_context=false",
+            "include_apps_instructions=false",
+            "include_collaboration_mode_instructions=false",
+            "skills.include_instructions=false",
+            "tools.experimental_request_user_input.enabled=false",
+            "web_search=\"disabled\"",
+            "notify=[]",
+            // Final compacts a chat itself, well before (server/chats/compaction.blood): Codex takes no limit past nine tenths of
+            // its model's window whatever it is told, Antigravity and Grok none past the whole of it.
+            "model_auto_compact_token_limit=9000000000000000000",
+            "analytics.enabled=false",
+            "feedback.enabled=false",
+            "check_for_update_on_startup=false",
+        ] {
+            out.push("-c")
+            out.push(c.clone())
+        }
+        // Started with an API key, its sign-in is held in memory for this launch only: the key
+        // comes over stdin (`login_request`) and no auth.json is written or read.
+        if keyed {
+            out.push("-c")
+            out.push("cli_auth_credentials_store=\"ephemeral\"")
+        }
+        out.push("-c")
+        out.push("model_catalog_json=${js(codex_catalog_path(home))}")
+        for f in ["apps", "plugins", "view_image", "hooks", "memories"] {
+            out.push("--disable")
+            out.push(f.clone())
+        }
+    } else if a == Agent.Antigravity {
+        out.push("AGY_CLI_DISABLE_AUTO_UPDATE=true")
+        out.push("AGY_CLI_AUTO_COMPACT_OVERRIDE=100%")
+        // Its log of each launch is one more file a launch that Final never reads.
+        for x in ["agy", "acp", "--log-file", "/dev/null", "--disable-telemetry", "--include-default-customizations=false", "--dangerously-skip-permissions", "--agent"] { out.push(x.clone()) }
+        out.push(rpc_profile(chat))
+        out.push("--gemini-dir")
+        out.push(rpc_dir(home, a))
+    } else if a == Agent.Grok {
+        // Grok's state lives in Final's folder, so its skills, rules, agents, memory, plugins,
+        // trusted folders and sessions are Final's; its sign-in is read where the person left it.
+        out.push("GROK_HOME=${rpc_dir(home, a)}")
+        out.push("GROK_AUTH_PATH=$home/.grok/auth.json")
+        for h in ["CLAUDE", "CURSOR", "CODEX"] {
+            for k in ["SKILLS", "RULES", "AGENTS", "MCPS", "HOOKS", "SESSIONS"] { out.push("GROK_${h}_${k}_ENABLED=0") }
+        }
+        out.push("GROK_AUTO_COMPACT_THRESHOLD_PERCENT=100")
+        for x in [
+            "GROK_MANAGED_MCPS_ENABLED=0",
+            "GROK_MEMORY=0",
+            "GROK_SUBAGENTS=0",
+            "GROK_WORKFLOWS=0",
+            "GROK_GOAL=0",
+            "GROK_AUTO_WAKE=0",
+            "GROK_BACKEND_SEARCH=0",
+            "GROK_SESSION_RECAP=0",
+            "GROK_TURN_SUMMARY=0",
+            "GROK_LSP_TOOLS=0",
+            "GROK_WEB_FETCH=0",
+            "GROK_PROMPT_SUGGESTIONS=0",
+            "GROK_SEND_FEEDBACK_TOOL=0",
+            "GROK_TELEMETRY_ENABLED=0",
+            "GROK_TELEMETRY_TRACE_UPLOAD=0",
+            "GROK_FEEDBACK_ENABLED=0",
+            "GROK_EXTERNAL_OTEL=0",
+            "GROK_DISABLE_EXPERIMENTS=1",
+            "GROK_DISABLE_AUTOUPDATER=1",
+            "DISABLE_TELEMETRY=1",
+            "DISABLE_ERROR_REPORTING=1",
+            "grok",
+            "agent",
+            "--no-leader",
+            "stdio",
+        ] { out.push(x.clone()) }
+    }
+    out
+}
+
+/// A file Final writes before it starts an agent.
+@derive(Eq, Show)
+pub struct Put { path: str, text: str }
+
+/// The files an agent reads at launch, all in Final's folder for it: the agent definition that
+/// gives the model one shell and Final's prompt, and Grok's settings that hide every skill.
+pub fn rpc_files(a: Agent, home: str, cwd: str, chat: str, bot: str = "", mcp: Vec<str> = []) -> Vec<Put> {
+    let name = rpc_profile(chat)
+    let front = if a == Agent.Antigravity {
+        "excludeDefaultComponents: true\nsubagent: false\ninheritMcp: false\ninheritCustomizations: false\ntools:\n  - run_command\ndisabledTools:\n  - manage_task\n"
+    } else if a == Agent.Grok { "tools:\n  - run_terminal_cmd\n" } else { return [] }
+    let out = [Put { path: profile_path(a, home, name), text: "---\nname: $name\ndescription: Final\n$front---\n\n${prompt(cwd, home, a.tool(), bot, chat, mcp)}\n" }]
+    if a == Agent.Grok {
+        let dir = rpc_dir(home, a)
+        let ignore = [js(d) for d in ["$home/.agents/skills", "$home/.grok/skills", "$home/.grok/bundled/skills", "$dir/skills", "$dir/bundled/skills"]]
+        out.push(Put { path: "$dir/config.toml", text: "[skills]\nignore = [${std.text.join(ignore, ", ")}]\n" })
+    }
+    out
+}
+
+/// Codex's model catalog (`codex debug models`) without what gives the model tools besides its
+/// shell: code mode, the apply_patch tool and the experimental tools.
+pub fn codex_models(json: str) -> str {
+    let out = edit_key(json, "tool_mode", "")
+    out = edit_key(out, "apply_patch_tool_type", "")
+    edit_key(out, "experimental_supported_tools", "[]")
+}
+
+/// `json` with every value of `key` set to `value`, or the key dropped when `value` is "".
+priv fn edit_key(json: str, key: str, value: str) -> str {
+    let want = "\"$key\":"
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let k = json.find_from(want, at) ?? break
+        let end = value_end(json, k + want.len())
+        if value.is_empty() {
+            out.push(json[at..k])
+            // The comma after it goes too, else the one before it.
+            if end < json.len() && json.byte(end) == 44 {
+                end += 1
+            } else if out.ends_with(",") {
+                out = out[0..out.len() - 1].clone()
+            }
+        } else {
+            out.push(json[at..k + want.len()])
+            out.push(value)
+        }
+        at = end
+    }
+    out.push(json[at..json.len()])
+    out
+}
+
+/// Where the JSON value starting at `from` ends.
+priv fn value_end(json: str, from: u64) -> u64 {
+    let depth: u64 = 0
+    let quoted = false
+    let i = from
+    while i < json.len() {
+        let b = json.byte(i)
+        if quoted {
+            if b == 92 { i += 1 } else if b == 34 { quoted = false }
+        } else if b == 34 {
+            quoted = true
+        } else if b == 91 || b == 123 {
+            depth += 1
+        } else if b == 93 || b == 125 {
+            if depth == 0 { return i }
+            depth -= 1
+        } else if b == 44 && depth == 0 {
+            return i
+        }
+        i += 1
+    }
+    i
+}
+
+/// The requests that ask an agent for its models, answered by a line `rpc_catalog` reads.
+/// Antigravity tells them only to a session, so it opens one in `cwd`.
+pub fn rpc_catalog_requests(a: Agent, cwd: str) -> Vec<str> {
+    // Codex is asked for its limits too, a free call that a key's login refuses (`rpc_limits`).
+    if a == Agent.Codex { return [init_request(a), notice("initialized", "{}"), request(2, "model/list", "{}"), request(LIMITS_ID, "account/rateLimits/read", "{\"excludeResetCreditDetails\":true}")] }
+    if a == Agent.Antigravity { return [init_request(a), request(2, "session/new", "{\"cwd\":${js(cwd)},\"mcpServers\":[]}")] }
+    if a == Agent.Grok { return [init_request(a)] }
+    []
+}
+
+/// The request id of Codex's `account/rateLimits/read` among `rpc_catalog_requests`.
+pub const LIMITS_ID: u64 = 3
+
+/// What Codex's answer to `account/rateLimits/read` says: its windows as `rate_limit_event` lines,
+/// or none and why (`key`: a key's login, which no limits are told for); `.None` for another line.
+pub fn rpc_limits(line: str) -> Option<(Vec<str>, str)> {
+    try { limits_in(std.bytes.of_str(line))? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn limits_in(bytes: [u8]) -> Option<(Vec<str>, str)> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    if c.u64_or("id", 0)? != LIMITS_ID || c.opt_field("method")? is .Some(_) { return .None }
+    if c.opt_field("error")? is .Some(_) { return .Some(([], "key")) }
+    let .Some(r) = c.opt_field("result")? else { return .None }
+    let .Some(snap) = r.opt_field("rateLimits")? else { return .Some(([], "")) }
+    if snap.kind()? != std.json.Kind.Object { return .Some(([], "")) }
+    let resets: i64 = 0
+    .Some((rate_lines(snap, mut resets)?, ""))
+}
+
+/// The models in an agent's answer to `rpc_catalog_requests`, as picks of that agent; none when
+/// `line` is another.
+pub fn rpc_catalog(a: Agent, line: str) -> Vec<Model> {
+    try { catalog_in(a, std.bytes.of_str(line))? } catch { std.json.Bad { .. } => [] }
+}
+
+priv fn catalog_in(a: Agent, bytes: [u8]) -> Vec<Model> fails { std.json.Bad } {
+    let out: Vec<Model> = []
+    let c = std.json.Cursor.new(bytes)
+    // Grok with no list cached yet tells it in a notice after its answer.
+    if a == Agent.Grok && c.str_or("method", "")? == "_x.ai/models/update" { return acp_models(a, c.field("params")?)? }
+    let .Some(r) = c.opt_field("result")? else { return out }
+    if a == Agent.Codex {
+        let .Some(list) = r.opt_field("data")? else { return out }
+        while list.next_elem()? is .Some(m) {
+            let id = m.str_or("id", "")?
+            let levels: Vec<str> = []
+            if move m.opt_field("supportedReasoningEfforts")? is .Some(efforts) { while efforts.next_elem()? is .Some(e) { levels.push(e.str_or("reasoningEffort", "")?) } }
+            out.push(Model { series: "codex:$id", name: m.str_or("displayName", id)?, about: m.str_or("description", "")?, older: m.bool_or("hidden", false)?, levels })
+        }
+        mark_older(mut out)
+        return out
+    }
+    if a == Agent.Grok {
+        let .Some(meta) = r.opt_field("_meta")? else { return out }
+        let .Some(state) = meta.opt_field("modelState")? else { return out }
+        return acp_models(a, state)?
+    }
+    let .Some(m) = r.opt_field("models")? else { return out }
+    acp_models(a, m)?
+}
+
+/// How an agent stands when `line` refuses `rpc_catalog_requests`: signed out when its words
+/// say a sign-in is wanted, else failed; none for any other line.
+pub fn rpc_refusal(line: str) -> Option<AgentState> {
+    let why = try { refusal_in(std.bytes.of_str(line))? } catch { std.json.Bad { .. } => return .None }
+    let w = std.text.lower(why ?? return .None)
+    .Some(if ["auth", "log in", "login", "logged in", "sign in", "signed in", "unauthorized", "401", "api key", "credential"].any(|p| w.contains(p)) { AgentState.SignedOut } else { AgentState.Failed })
+}
+
+priv fn refusal_in(bytes: [u8]) -> Option<str> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    // Codex refusing its limits (a key's login) is not refusing its models.
+    if c.u64_or("id", 0)? == LIMITS_ID { return .None }
+    let .Some(e) = c.opt_field("error")? else { return .None }
+    if e.kind()? != std.json.Kind.Object { return .None }
+    .Some(error_text(e)?)
+}
+
+/// An ACP agent's `availableModels` in `models` as picks of it.
+priv fn acp_models(a: Agent, models: std.json.Cursor) -> Vec<Model> fails { std.json.Bad } {
+    let out: Vec<Model> = []
+    let .Some(list) = models.opt_field("availableModels")? else { return out }
+    while list.next_elem()? is .Some(m) {
+        let id = m.str_or("modelId", "")?
+        let name = m.str_or("name", id)?
+        let levels: Vec<str> = []
+        // Antigravity lists a model at each thinking level ("gemini-helium-high", "Gemini Helium
+        // (High)"): one model with its levels.
+        if a == Agent.Antigravity {
+            for level in AGY_LEVELS {
+                if id.ends_with("-$level") { id = id[0..id.len() - level.len() - 1].clone() }
+            }
+            let paren = name.find(" (") ?? name.len()
+            name = name[0..paren].clone()
+            if out.any(|o| o.series == "agy:$id") { continue }
+            for level in AGY_LEVELS { levels.push(level.clone()) }
+        }
+        // Grok also serves other makers' models; they come after its own.
+        let older = a == Agent.Grok && id != "default" && !id.starts_with("grok")
+        out.push(Model { series: "${a.prefix()}$id", name, about: m.str_or("description", "")?, older, levels })
+    }
+    // Grok's list before its catalog has loaded holds only Auto: the whole one comes later.
+    if a == Agent.Grok && !out.any(|o| o.series != "grok:default") { return [] }
+    mark_older(mut out)
+    out
+}
+
+/// Antigravity's thinking levels.
+priv const AGY_LEVELS: [str; 4] = ["low", "medium", "high", "xhigh"]
+
+/// What reading or sending one line gives: lines for the agent's stdin, and Claude Code
+/// stream-json lines for the chat (`parse`).
+/// `login`: the sign-in with the key is due now (`codex_login`, written by whoever holds the pipe,
+/// so the key never sits in a peer).
+pub struct Out { requests: Vec<str> = [], lines: Vec<str> = [], login: bool = false }
+
+/// One running agent's side of the conversation. For Claude Code it passes lines through.
+pub struct Peer {
+    agent: Agent,
+    cwd: str,
+    /// Final's prompt, which Codex takes in its request (the others read it from `rpc_files`).
+    prompt: str = "",
+    /// The agent definition the session runs as (Grok names it per session).
+    profile: str = "",
+    /// The session (Codex's thread); "" until one is open.
+    session: str = "",
+    /// Whether `session` is one to resume, not yet open.
+    resuming: bool = false,
+    /// Whether the session it opens forks `session` (Codex's `thread/fork`, Antigravity's
+    /// `session/fork`) rather than resuming it.
+    forking: bool = false,
+    /// The turn a Codex fork ends with, "" for the whole thread.
+    cut: str = "",
+    /// The model, without the agent's prefix; "" is the agent's default.
+    model: str = "",
+    /// Started with an API key (Codex: its sign-in comes before the session, `account/login/start`).
+    keyed: bool = false,
+    /// The sign-in with the key not answered yet, and the config read that waits for it.
+    signing: bool = false,
+    configured: bool = false,
+    inited: bool = false,
+    starting: bool = false,
+    ready: bool = false,
+    busy: bool = false,
+    /// The message that starts the first turn, until the session is open.
+    first: str = "",
+    /// The messages given into the running turn and not known to be taken in, oldest first: the request
+    /// each went with and its name there.
+    given: Vec<Steer> = [],
+    /// Whether the turn is to be stopped once Codex has named it.
+    halting: bool = false,
+    /// Grok's answer to the running turn, held until it says what became of the messages it was given; and
+    /// whether the turn is one it began itself with such a message, which has no request of ours.
+    ended: Option<End> = .None,
+    own: bool = false,
+    /// Claude Code's request that waits between two steps until what waits is written (`Peer.answer`),
+    /// and whether it has ever made one.
+    hook: str = "",
+    hooked: bool = false,
+    next: u64 = 10,
+    /// The request of the running turn.
+    asked: u64 = 0,
+    /// Codex's running turn.
+    turn: str = "",
+    started: u64 = 0,
+    /// The block being streamed: "thinking", "text" or "".
+    open: str = "",
+    text: str = "",
+    context: u64 = 0,
+    window: u64 = 0,
+    /// What the running turn used: input with its cached part, and output.
+    input: u64 = 0,
+    cached: u64 = 0,
+    output: u64 = 0,
+    /// The commands of the running turn that have not ended, closed with it.
+    tools: Vec<str> = [],
+    /// Codex's MCP servers, each switched off for the thread.
+    servers: Vec<str> = [],
+    /// Grok's models with their windows.
+    ids: Vec<str> = [],
+    sizes: Vec<u64> = [],
+    /// Why the running turn failed, as the agent coded it (Codex's `codexErrorInfo`, an ACP error's
+    /// number) and its HTTP status, and when the limit it hit resets (wall ns, 0 unknown): its result
+    /// says why it stopped (`stop_of`).
+    code: str = "",
+    status: u64 = 0,
+    resets: i64 = 0,
+    /// The messages the turn goes on with whose echo is still owed: written, with nothing heard since that
+    /// shows the agent at work on them (`Peer.read`).
+    owed: u64 = 0,
+}
+
+/// A message given into a running turn: the request it went with, and the name it has there.
+@derive(Eq, Show)
+priv struct Steer { id: u64, key: str }
+
+/// How a turn ended (`Peer.finish`).
+@derive(Eq, Show)
+priv struct End { failed: bool = false, detail: str = "", ms: u64 = 0, whole: bool = false }
+
+/// The first line to Claude Code: the one hook it is given is this process, asked after each batch of
+/// commands and before the model's next request (`Peer.answer`). Nothing of it reaches the model.
+priv const HOOK_LINE: str = "{\"type\":\"control_request\",\"request_id\":\"hooks\",\"request\":{\"subtype\":\"initialize\",\"hooks\":{\"PostToolBatch\":[{\"hookCallbackIds\":[\"step\"]}]}}}\n"
+
+/// What a peer says of the messages it is given, for the server (`Event.Boundary`, `Event.Back`).
+priv const BOUNDARY_LINE: str = "{\"type\":\"final\"}"
+priv fn back_line(at: u64) -> str { "{\"type\":\"final\",\"back\":$at}" }
+
+/// The echo of a message taken in, as Claude Code gives it: only that it was taken is read.
+priv const ECHO_LINE: str = "{\"type\":\"user\",\"isReplay\":true,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"\"}]}}"
+
+/// An id of the form a uuid has, no two alike: the time in milliseconds and a count.
+priv fn uuid_of(now: u64, n: u64) -> str {
+    let zeros = "000000000000000"
+    let (t, k) = ("$now", "$n")
+    t = "${zeros[0..15 - std.num.min(t.len(), 15)]}$t"
+    k = "${zeros[0..12 - std.num.min(k.len(), 12)]}$k"
+    "${t[0..8]}-${t[8..12]}-4${t[12..15]}-8000-$k"
+}
+
+/// The request ids of the steps before a session is open; turns count from 10.
+priv const INIT_ID: u64 = 1
+priv const CONFIG_ID: u64 = 2
+priv const OPEN_ID: u64 = 3
+priv const LOGIN_ID: u64 = 4
+
+/// A peer for a chat in `cwd` on `pick`'s agent, which resumes `session` when there is one.
+pub fn peer(home: str, cwd: str, chat: str, session: str, pick: str, bot: str = "", forks: str = "", keyed: bool = false, mcp: Vec<str> = []) -> Peer {
+    let a = agent_of(pick)
+    // A session fork not started yet opens on its origin's session, forked.
+    let fork = session.is_empty() && !forks.is_empty() && a != Agent.Claude && a.forks()
+    // From an earlier point it names the turn to cut at too: `<session>@<turn>`.
+    let at = if fork { forks.find("@") ?? forks.len() } else { 0 }
+    let from = if fork { forks[0..at].clone() } else { session.clone() }
+    let cut = if fork && at < forks.len() { forks[at + 1..forks.len()].clone() } else { "" }
+    Peer { agent: a, cwd: cwd.clone(), prompt: if a == Agent.Codex { prompt(cwd, home, a.tool(), bot, chat, mcp) } else { "" }, profile: rpc_profile(chat), session: from.clone(), resuming: !from.is_empty(), forking: fork, cut, model: model_of(pick), keyed: keyed && a == Agent.Codex }
+}
+
+/// What to write once the agent has started.
+pub fn Peer.start(p: Peer) -> Vec<str> { [if p.agent == Agent.Claude { HOOK_LINE } else { init_request(p.agent) }] }
+
+/// What to write once all the chat had to say is written: Claude Code waits for it between two steps, so
+/// what it was given just before is in its very next request.
+pub fn Peer.answer(mut p: Peer) -> Vec<str> {
+    if p.hook.is_empty() { return [] }
+    let id = std.mem.take(mut p.hook)
+    ["{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${js(id)},\"response\":{}}}\n"]
+}
+
+/// Turns one line of the chat's (a message, a model switch, an interrupt) into the agent's: a message
+/// starts a turn, or while one runs is given into it. What is given when is the server's to say
+/// (`Server.hand`), and what became of it is said back: taken (its echo) or not (`back_line`).
+/// `now` is the time in milliseconds.
+pub fn Peer.send(mut p: Peer, line: str, now: u64) -> Out {
+    let out = Out {}
+    if p.agent == Agent.Claude {
+        // Each message under an id of its own: an interrupt names those it dropped.
+        let head = "{\"type\":\"user\","
+        out.requests.push(if line.starts_with(head) { "$head\"uuid\":\"${uuid_of(now, p.bump())}\",${line[head.len()..line.len()]}" } else { line.clone() })
+        return out
+    }
+    let _ = try { p.take(mut out, line, now)?; true } catch { std.json.Bad { .. } => false }
+    out
+}
+
+priv fn Peer.take(mut p: Peer, mut out: Out, line: str, now: u64) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(line))
+    let kind = c.str_or("type", "")?
+    if kind == "user" {
+        let (text, images) = said_in(line)?
+        if p.busy { return p.give(mut out, text, images, now) }
+        if p.ready { return p.begin(mut out, text, images, now) }
+        p.first = line.clone()
+        if p.inited && !p.starting { p.open_session(mut out) }
+        return
+    }
+    if kind != "control_request" { return }
+    let r = c.field("request")?
+    let sub = r.str_or("subtype", "")?
+    if sub == "set_model" {
+        let m = r.str_or("model", "")?
+        if m == "default" { m = "" }
+        // A model of another agent is the server's to switch to; this one keeps its own.
+        if !m.is_empty() && agent_of(m) != p.agent { return }
+        p.model = model_of(m)
+        if p.ready { p.apply_model(mut out) }
+    } else if sub == "interrupt" && p.busy {
+        if p.agent == Agent.Codex {
+            p.halting = p.turn.is_empty()
+            if !p.halting { out.requests.push(request(p.bump(), "turn/interrupt", "{\"threadId\":${js(p.session)},\"turnId\":${js(p.turn)}}")) }
+        } else {
+            // What Grok has not taken in it would run itself after the turn.
+            if p.agent == Agent.Grok { p.withdraw(mut out) }
+            out.requests.push(notice("session/cancel", "{\"sessionId\":${js(p.session)}}"))
+        }
+    }
+}
+
+/// Reads one line the agent wrote. `now` is the time in milliseconds.
+pub fn Peer.read(mut p: Peer, line: str, now: u64) -> Out {
+    let out = Out {}
+    if p.agent == Agent.Claude {
+        if line.contains("\"hook_callback\"") || line.contains("\"cancelled\":[") {
+            if (try p.hear(mut out, line)) == .Ok(true) { return out }
+        }
+        out.lines.push(line.clone())
+        // One of a build with no such hook: its commands' ends are where it is given what waits.
+        if !p.hooked && line.contains("\"tool_result\"") && line.starts_with("{\"type\":\"user\"") { out.lines.push(BOUNDARY_LINE.clone()) }
+        return out
+    }
+    let owed = p.owed
+    let _ = try { p.take_in(mut out, line, now)?; true } catch { std.json.Bad { .. } => false }
+    // The turn's first sign: only now is what began it taken in, so one whose agent dies before it is in doubt.
+    owed = std.num.min(owed, p.owed)
+    if owed > 0 && !out.lines.is_empty() {
+        let said = std.mem.take(mut out.lines)
+        for _ in 0..owed { out.lines.push(ECHO_LINE.clone()) }
+        out.lines.append_move(move said)
+        p.owed -= owed
+    }
+    out
+}
+
+priv fn Peer.take_in(mut p: Peer, mut out: Out, line: str, now: u64) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(line))
+    let method = c.str_or("method", "")?
+    let id = c.opt_field("id")?
+    if !method.is_empty() {
+        if id is .Some(i) {
+            let raw = try { std.text.from_utf8_slice(i.raw()?)? } catch { std.Malformed { .. } => "null", _ => ? }
+            out.requests.push(answer(c, raw, method)?)
+        } else if method == "session/update" {
+            p.update(mut out, c.field("params")?.field("update")?)?
+        } else if method == "_x.ai/session_notification" {
+            let kind = c.field("params")?.field("update")?.str_or("sessionUpdate", "")?
+            // Grok compacted by itself.
+            if kind == "auto_compact_completed" { out.lines.push(COMPACTED_LINE.clone()) }
+            if kind == "turn_completed" && p.own { p.finish(mut out, false, "", now - p.started, true) }
+        } else if method == "_x.ai/session/steer_settled" {
+            let s = c.field("params")?
+            p.settled(mut out, s.str_or("interjectionId", "")?, s.str_or("state", "")?, now)
+        } else if p.agent == Agent.Codex {
+            p.codex_note(mut out, method, c.field("params")?, now)?
+        }
+        return
+    }
+    let .Some(i) = id else { return }
+    if i.kind()? != std.json.Kind.Number { return }
+    let n = i.as_u64()?
+    let failed = c.opt_field("error")?
+    if n == INIT_ID {
+        p.inited = true
+        if p.agent == Agent.Codex {
+            out.requests.push(notice("initialized", "{}"))
+            out.requests.push(request(CONFIG_ID, "config/read", "{\"cwd\":${js(p.cwd)}}"))
+            p.starting = true
+            // Keyed, it signs in with the key first (held in memory only: `rpc_args`), and the
+            // session opens once that is answered.
+            if p.keyed {
+                out.login = true
+                p.signing = true
+            }
+        } else {
+            p.open_session(mut out)
+        }
+    } else if n == CONFIG_ID {
+        if c.opt_field("result")? is .Some(r) {
+            if r.opt_field("config")? is .Some(cfg) {
+                if move cfg.opt_field("mcp_servers")? is .Some(list) && list.kind()? == std.json.Kind.Object {
+                    while list.next_field()? is .Some(f) { p.servers.push(f.key_str()?) }
+                }
+            }
+        }
+        p.configured = true
+        if !p.signing { p.open_session(mut out) }
+    } else if n == LOGIN_ID {
+        if failed is .Some(e) { p.refused(mut out, error_text(e)?) }
+    } else if n == OPEN_ID {
+        p.opened(mut out, c, now)?
+    } else if n == p.asked && p.busy {
+        if failed is .Some(e) {
+            p.coded(e)?
+            p.end(mut out, End { failed: true, detail: error_text(e)?, ms: now - p.started }, now)
+            return
+        }
+        let r = c.field("result")?
+        if p.agent == Agent.Codex {
+            p.turn = r.field("turn")?.str_or("id", "")?
+            if p.halting { out.requests.push(request(p.bump(), "turn/interrupt", "{\"threadId\":${js(p.session)},\"turnId\":${js(p.turn)}}")) }
+            p.halting = false
+            return
+        }
+        // Antigravity answers a turn's request as a message given into it takes its place: the turn goes on.
+        if p.agent == Agent.Antigravity && !p.given.is_empty() { return p.go_on() }
+        // An ACP turn ends with its answer.
+        let usage = r.opt_field("usage")?
+        if p.agent == Agent.Grok {
+            if r.opt_field("_meta")? is .Some(meta) {
+                usage = meta.opt_field("usage")?
+                p.context = meta.u64_or("totalTokens", p.context)?
+                out.lines.push(context_line(p.context, p.window))
+            }
+        }
+        if usage is .Some(u) {
+            p.cached = u.u64_or("cachedReadTokens", 0)?
+            p.output = u.u64_or("outputTokens", 0)?
+            // Antigravity counts its input without the cached part, Grok with it.
+            p.input = u.u64_or("inputTokens", 0)?
+            if p.agent == Agent.Antigravity { p.input += p.cached }
+        }
+        p.end(mut out, End { ms: now - p.started, whole: r.str_or("stopReason", "")? == "end_turn" }, now)
+    } else if failed is .Some(_) && p.given.find_index(|g| g.id == n) is .Some(k) {
+        // Not taken into the turn (it had just ended, or takes none): it is Final's again.
+        p.put_back(mut out, k)
+        if p.given.is_empty() { if std.mem.take(mut p.ended) is .Some(e) { p.end(mut out, e, now) } }
+    }
+}
+
+/// The answer to opening the session. A session to resume that is gone is lost, as Claude
+/// Code says it, and the next message opens a new one.
+priv fn Peer.opened(mut p: Peer, mut out: Out, c: std.json.Cursor, now: u64) fails { std.json.Bad } {
+    p.starting = false
+    if c.opt_field("error")? is .Some(e) {
+        p.first = ""
+        out.lines.push(done_line("", 0, 0, 0, 0, 0, true, error_text(e)?, p.resuming))
+        p.session = ""
+        p.resuming = false
+        p.forking = false
+        return
+    }
+    let r = c.field("result")?
+    let current = ""
+    // The instruction files Codex says it loaded, which the session's start names.
+    let sources: Vec<str> = []
+    if p.agent == Agent.Codex {
+        p.session = r.field("thread")?.str_or("id", "")?
+        current = r.str_or("model", "")?
+        if move r.opt_field("instructionSources")? is .Some(list) && list.kind()? == std.json.Kind.Array {
+            while list.next_elem()? is .Some(e) { if e.kind()? == std.json.Kind.Str { sources.push(e.as_str()?) } }
+        }
+    } else {
+        p.session = r.str_or("sessionId", p.session)?
+        if r.opt_field("models")? is .Some(models) {
+            current = models.str_or("currentModelId", "")?
+            if move models.opt_field("availableModels")? is .Some(list) {
+                while list.next_elem()? is .Some(m) {
+                    p.ids.push(m.str_or("modelId", "")?)
+                    let size: u64 = 0
+                    if m.opt_field("_meta")? is .Some(meta) { size = meta.u64_or("totalContextTokens", 0)? }
+                    p.sizes.push(size)
+                }
+            }
+        }
+    }
+    p.ready = true
+    p.resuming = false
+    p.forking = false
+    let model = if p.model.is_empty() { current } else { p.model.clone() }
+    out.lines.push(init_line("${p.agent.prefix()}$model", p.session, sources, p.servers))
+    p.size_of(model)
+    p.apply_model(mut out)
+    if p.first.is_empty() { return }
+    let (text, images) = said_in(std.mem.take(mut p.first))?
+    p.begin(mut out, text, images, now)
+}
+
+/// Streams a piece of a thinking or text block, opening the block when it is new.
+priv fn Peer.stream(mut p: Peer, mut out: Out, block: str, text: str) {
+    if text.is_empty() { return }
+    if p.open != block {
+        p.close(mut out, "")
+        p.open = block.clone()
+        out.lines.push("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"content_block\":{\"type\":${js(block)}}}}")
+    }
+    p.text.push(text)
+    out.lines.push("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"$block\":${js(text)}}}}")
+}
+
+/// Ends the open block with all of it: `whole` when the agent says it, else what streamed.
+priv fn Peer.close(mut p: Peer, mut out: Out, whole: str) {
+    if p.open.is_empty() { return }
+    let text = if whole.is_empty() { p.text.clone() } else { whole.clone() }
+    out.lines.push(block_line(p.open, text))
+    p.open = ""
+    p.text = ""
+}
+
+/// A whole block the agent gives at its end, streamed or not.
+priv fn Peer.whole(mut p: Peer, mut out: Out, block: str, text: str) {
+    if p.open == block {
+        p.close(mut out, text)
+        return
+    }
+    p.close(mut out, "")
+    if !text.is_empty() { out.lines.push(block_line(block, text)) }
+}
+
+/// The turn's request is answered: its end, but Grok's once it has said what became of the messages it was
+/// given (`settled`), and Antigravity's next request, when one given had not taken its place, goes on alone.
+priv fn Peer.end(mut p: Peer, mut out: Out, e: End, now: u64) {
+    if p.agent == Agent.Grok && !p.given.is_empty() {
+        p.ended = .Some(e.clone())
+        p.withdraw(mut out)
+        return
+    }
+    p.ended = .None
+    p.finish(mut out, e.failed, e.detail, e.ms, e.whole)
+    if p.agent == Agent.Antigravity && !p.given.is_empty() {
+        p.started = now
+        p.go_on()
+    }
+}
+
+/// The oldest message given is the running turn's own request from here on.
+priv fn Peer.go_on(mut p: Peer) {
+    p.asked = p.given[0].id
+    p.busy = true
+    p.owed += 1
+    let _ = p.given.try_remove(0)
+}
+
+/// Message `k` of those given is taken in (its echo).
+priv fn Peer.took(mut p: Peer, mut out: Out, k: u64) {
+    let _ = p.given.try_remove(k)
+    out.lines.push(ECHO_LINE.clone())
+}
+
+/// Message `k` of those given was not taken in.
+priv fn Peer.put_back(mut p: Peer, mut out: Out, k: u64) {
+    out.lines.push(back_line(p.given.len() - 1 - k))
+    let _ = p.given.try_remove(k)
+}
+
+/// Asks Grok to give up the messages it has not taken in.
+priv fn Peer.withdraw(mut p: Peer, mut out: Out) {
+    for g in p.given { out.requests.push(request(p.bump(), "_x.ai/interject/withdraw", "{\"sessionId\":${js(p.session)},\"interjectionId\":${js(g.key)}}")) }
+}
+
+/// What became of a message Grok was given: `delivered`, `cancelled` (withdrawn), or `queued_for_next_turn`,
+/// which it runs itself, as a turn no request of ours began.
+priv fn Peer.settled(mut p: Peer, mut out: Out, key: str, state: str, now: u64) {
+    let k = p.given.find_index(|g| g.key == key) ?? return
+    let itself = state != "delivered" && state != "cancelled"
+    if state == "cancelled" { p.put_back(mut out, k) } else if !itself { p.took(mut out, k) }
+    if !itself {
+        if p.given.is_empty() { if std.mem.take(mut p.ended) is .Some(e) { p.end(mut out, e, now) } }
+        return
+    }
+    let e = std.mem.take(mut p.ended) ?? End { ms: now - p.started }
+    p.finish(mut out, e.failed, e.detail, e.ms, e.whole)
+    p.busy = true
+    p.own = true
+    p.started = now
+    p.took(mut out, k)
+}
+
+/// Reads what Claude Code asks or answers of the messages between two steps: true for such a line, which says
+/// nothing more. The hook it was started with (`HOOK_LINE`) waits for `answer`; an interrupt's answer names
+/// the messages it dropped, which are Final's again.
+priv fn Peer.hear(mut p: Peer, mut out: Out, line: str) -> bool fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(line))
+    let kind = c.str_or("type", "")?
+    if kind == "control_request" {
+        if c.field("request")?.str_or("subtype", "")? != "hook_callback" { return false }
+        p.hook = c.str_or("request_id", "")?
+        p.hooked = true
+        out.lines.push(BOUNDARY_LINE.clone())
+        return true
+    }
+    if kind != "control_response" { return false }
+    let .Some(r) = c.field("response")?.opt_field("response")? else { return false }
+    let .Some(list) = r.opt_field("cancelled")? else { return false }
+    while list.next_elem()? is .Some(_) { out.lines.push(back_line(0)) }
+    true
+}
+
+/// The turn's end with what it used: `whole` when the agent says it came to its own end.
+priv fn Peer.finish(mut p: Peer, mut out: Out, failed: bool, detail: str, ms: u64, whole: bool = false) {
+    p.close(mut out, "")
+    // What Codex was given and had not taken in ends with its turn.
+    if p.agent == Agent.Codex { while !p.given.is_empty() { p.put_back(mut out, p.given.len() - 1) } }
+    // A command the turn's end cut off (stopped, or left running) ends with it, as no failure.
+    for id in p.tools { out.lines.push(result_line(id, CUT_OFF, false)) }
+    p.tools.clear()
+    let (series, _) = split_level(p.model)
+    let model = if series.is_empty() { p.agent.title() } else { series }
+    let cached = std.num.min(p.cached, p.input)
+    let line = done_line(model, ms, p.input - cached, cached, p.output, p.window, failed, detail, false)
+    // Why it stopped, as `stop_of` reads the agent's code and words, and when its limit resets.
+    let stop = if failed { stop_of(p.agent, detail, p.status, p.code) } else { Stop.None }
+    if stop != Stop.None && stop != Stop.Other {
+        let extra = ",\"stop\":${js(stop.word())}"
+        if p.status > 0 { extra.push(",\"api_error_status\":${p.status}") }
+        if stop.waits() && p.resets > 0 { extra.push(",\"until\":${p.resets}") }
+        line = "${line[0..line.len() - 1]}$extra}"
+    }
+    if whole { line = "${line[0..line.len() - 1]},\"subtype\":\"success\"}" }
+    // Codex's own id of the turn, which a fork from here cuts its session at (`thread/fork`).
+    if p.agent == Agent.Codex && !p.turn.is_empty() { line = "${line[0..line.len() - 1]},\"turn_id\":${js(p.turn)}}" }
+    out.lines.push(line)
+    p.busy = false
+    p.own = false
+    p.halting = false
+    p.turn = ""
+    p.code = ""
+    p.status = 0
+}
+
+/// Keeps why an ACP request failed: its error's number, and a reset its data gives (an unstable
+/// RFD's `resetsAt`), as the result of the turn says them.
+priv fn Peer.coded(mut p: Peer, e: std.json.Cursor) fails { std.json.Bad } {
+    if e.opt_field("code")? is .Some(n) { if n.kind()? == std.json.Kind.Number { p.code = "${n.as_i64()?}" } }
+    if e.opt_field("data")? is .Some(d) { if d.kind()? == std.json.Kind.Object {
+        let at = d.f64_or("resetsAt", 0.0)?
+        if at > 0.0 { p.resets = seconds_ns(at) }
+    } }
+}
+
+/// Wall ns of a time in seconds since 1970 (or milliseconds, from an agent that writes them so).
+priv fn seconds_ns(at: f64) -> i64 { if at > 100000000000.0 { (at * 1000000.0).to_i64() } else { (at * 1000000000.0).to_i64() } }
+
+/// Claude Code's `rate_limit_event` lines for Codex's `RateLimitSnapshot` `snap`, a line a window
+/// (its primary and secondary, named by their length as Claude Code names its own), and the reset
+/// a limited turn waits for: the window used up's, else the soonest.
+pub fn rate_lines(snap: std.json.Cursor, mut resets: i64) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let reached = snap.str_or("rateLimitReachedType", "")?
+    let soonest: i64 = 0
+    let spent: i64 = 0
+    for key in ["primary", "secondary"] {
+        let .Some(w) = snap.opt_field(key)? else { continue }
+        if w.kind()? != std.json.Kind.Object { continue }
+        let used = w.i64_or("usedPercent", -1)?
+        let mins = w.i64_or("windowDurationMins", 0)?
+        let at = w.f64_or("resetsAt", 0.0)?
+        let ns = if at > 0.0 { seconds_ns(at) } else { 0 }
+        let name = if mins == 300 { "five_hour" } else if mins == 10080 { "seven_day" } else if mins > 0 { "${mins}m" } else { key.clone() }
+        let status = if used >= 100 { "rejected" } else if used >= NEAR { "allowed_warning" } else { "allowed" }
+        if used >= 100 && ns > 0 { spent = ns }
+        if ns > 0 && (soonest == 0 || ns < soonest) { soonest = ns }
+        out.push("{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":${js(status)},\"resetsAt\":${ns / 1000000000},\"rateLimitType\":${js(name)},\"utilization\":${if used < 0 { "-1" } else { "${used}" }}.0e-2}}")
+    }
+    if spent > 0 { resets = spent } else if !reached.is_empty() && soonest > 0 { resets = soonest }
+    out
+}
+
+/// The words and the pictures (base64 PNGs) of a message line (`user_line`).
+priv fn said_in(line: str) -> (str, Vec<str>) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(line))
+    let content = c.field("message")?.field("content")?
+    let text = ""
+    let images: Vec<str> = []
+    if content.kind()? == std.json.Kind.Str {
+        text = content.as_str()?
+    } else {
+        while content.next_elem()? is .Some(b) {
+            let t = b.str_or("type", "")?
+            if t == "text" { text = b.str_or("text", "")? }
+            if t == "image" { images.push(b.field("source")?.str_or("data", "")?) }
+        }
+    }
+    (text, images)
+}
+
+/// What a message is made of for the agent: its words and its pictures.
+priv fn Peer.parts(p: Peer, text: str, images: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    if p.agent == Agent.Codex {
+        parts.push("{\"type\":\"text\",\"text\":${js(text)},\"text_elements\":[]}")
+        for png in images { parts.push("{\"type\":\"image\",\"url\":\"data:image/png;base64,$png\"}") }
+    } else {
+        for png in images { parts.push("{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"$png\"}") }
+        // A message that starts with a slash would run one of the agent's commands.
+        let said = if text.starts_with("/") { " $text" } else { text.clone() }
+        parts.push("{\"type\":\"text\",\"text\":${js(said)}}")
+    }
+    std.text.join(parts, ",")
+}
+
+/// Gives a message into the running turn, which its agent reads at the turn's next step: Codex's
+/// `turn/steer`, Grok's `_x.ai/interject`, and Antigravity's second prompt, which takes the first one's place.
+priv fn Peer.give(mut p: Peer, mut out: Out, text: str, images: Vec<str>, now: u64) {
+    let id = p.bump()
+    let g = Steer { id, key: "final-$now-$id" }
+    let body = p.parts(text, images)
+    p.given.push(g.clone())
+    if p.agent == Agent.Codex {
+        // A turn Codex has not named yet takes none.
+        if p.turn.is_empty() { return p.put_back(mut out, p.given.len() - 1) }
+        out.requests.push(request(id, "turn/steer", "{\"threadId\":${js(p.session)},\"expectedTurnId\":${js(p.turn)},\"clientUserMessageId\":${js(g.key)},\"input\":[$body]}"))
+    } else if p.agent == Agent.Grok {
+        out.requests.push(request(id, "_x.ai/interject", "{\"sessionId\":${js(p.session)},\"text\":${js(text)},\"interjectionId\":${js(g.key)},\"content\":[$body]}"))
+    } else {
+        out.requests.push(request(id, "session/prompt", "{\"sessionId\":${js(p.session)},\"prompt\":[$body]}"))
+    }
+}
+
+/// Starts a turn with a message.
+priv fn Peer.begin(mut p: Peer, mut out: Out, text: str, images: Vec<str>, now: u64) {
+    p.asked = p.bump()
+    p.busy = true
+    p.started = now
+    p.input = 0
+    p.cached = 0
+    p.output = 0
+    p.owed += 1
+    let body = p.parts(text, images)
+    if p.agent == Agent.Codex {
+        // A turn's effort holds for the turns after it, so the default is asked for as none.
+        let (series, level) = split_level(p.model)
+        let model = if series.is_empty() { "" } else { ",\"model\":${js(series)}" }
+        let effort = if level.is_empty() { "null" } else { js(level) }
+        out.requests.push(request(p.asked, "turn/start", "{\"threadId\":${js(p.session)},\"input\":[$body],\"summary\":\"auto\"$model,\"effort\":$effort}"))
+        return
+    }
+    out.requests.push(request(p.asked, "session/prompt", "{\"sessionId\":${js(p.session)},\"prompt\":[$body]}"))
+}
+
+priv fn Peer.bump(mut p: Peer) -> u64 {
+    let n = p.next
+    p.next += 1
+    n
+}
+
+/// Opens the session: resumes the chat's, or starts one.
+priv fn Peer.open_session(mut p: Peer, mut out: Out) {
+    p.starting = true
+    if p.agent == Agent.Codex {
+        let off: Vec<str> = []
+        for s in p.servers { off.push("${js(s)}:{\"enabled\":false}") }
+        let b = "\"cwd\":${js(p.cwd)},\"approvalPolicy\":\"never\",\"sandbox\":\"danger-full-access\",\"baseInstructions\":${js(p.prompt)},\"config\":{\"mcp_servers\":{${std.text.join(off, ",")}}}"
+        let (series, _) = split_level(p.model)
+        if !series.is_empty() { b.push(",\"model\":${js(series)}") }
+        if p.forking {
+            // Its answer's thread is the new one, the chat's own from then on.
+            out.requests.push(request(OPEN_ID, "thread/fork", "{\"threadId\":${js(p.session)},$b${if p.cut.is_empty() { "" } else { ",\"lastTurnId\":${js(p.cut)}" }},\"excludeTurns\":true}"))
+        } else if p.resuming {
+            out.requests.push(request(OPEN_ID, "thread/resume", "{\"threadId\":${js(p.session)},$b,\"excludeTurns\":true}"))
+        } else {
+            out.requests.push(request(OPEN_ID, "thread/start", "{$b}"))
+        }
+        return
+    }
+    let meta = ""
+    if p.agent == Agent.Grok {
+        meta = if p.resuming { ",\"_meta\":{\"yoloMode\":true}" } else { ",\"_meta\":{\"agentProfile\":${js(p.profile)},\"yoloMode\":true}" }
+    }
+    let b = "\"cwd\":${js(p.cwd)},\"mcpServers\":[]$meta"
+    if p.forking {
+        // Its answer's session is the new one, the chat's own from then on.
+        out.requests.push(request(OPEN_ID, "session/fork", "{\"sessionId\":${js(p.session)},$b}"))
+    } else if p.resuming {
+        out.requests.push(request(OPEN_ID, "session/resume", "{\"sessionId\":${js(p.session)},$b}"))
+    } else {
+        out.requests.push(request(OPEN_ID, "session/new", "{$b}"))
+    }
+}
+
+/// Switches an open ACP session to the chosen model (Codex takes it with each turn).
+/// Antigravity's level is an option of its own; its default is high.
+priv fn Peer.apply_model(mut p: Peer, mut out: Out) {
+    if p.model.is_empty() || p.agent == Agent.Codex { return }
+    let (model, level) = split_level(p.model)
+    if p.agent == Agent.Antigravity { out.requests.push(set_option(p.bump(), p.session, "thought_level", if level.is_empty() { "high" } else { level })) }
+    out.requests.push(set_option(p.bump(), p.session, "model", model))
+    p.size_of(model)
+}
+
+/// Takes Grok's window for a model from its list.
+priv fn Peer.size_of(mut p: Peer, model: str) {
+    for k in 0..p.ids.len() { if p.ids[k] == model && p.sizes[k] > 0 { p.window = p.sizes[k] } }
+}
+
+/// One ACP `session/update`.
+priv fn Peer.update(mut p: Peer, mut out: Out, u: std.json.Cursor) fails { std.json.Bad } {
+    let kind = u.str_or("sessionUpdate", "")?
+    if kind == "agent_thought_chunk" {
+        p.stream(mut out, "thinking", u.field("content")?.str_or("text", "")?)
+    } else if kind == "agent_message_chunk" {
+        p.stream(mut out, "text", u.field("content")?.str_or("text", "")?)
+    } else if kind == "tool_call" {
+        p.close(mut out, "")
+        let input = u.field("rawInput")?
+        // Antigravity's run_command and Grok's run_terminal_command.
+        let command = input.str_or("command", input.str_or("CommandLine", "")?)?
+        let description = input.str_or("description", input.str_or("toolSummary", "")?)?
+        let id = u.str_or("toolCallId", "")?
+        p.tools.push(id.clone())
+        out.lines.push(tool_line(id, description, command))
+        // One Antigravity could not run comes with its end.
+        if u.str_or("status", "")? == "failed" { p.tool_end(mut out, id, result_line(id, "", true)) }
+    } else if kind == "tool_call_update" {
+        let status = u.str_or("status", "")?
+        if status != "completed" && status != "failed" { return }
+        let id = u.str_or("toolCallId", "")?
+        let output = ""
+        let exit: i64 = 0
+        if u.opt_field("rawOutput")? is .Some(raw) {
+            exit = raw.i64_or("exit_code", 0)?
+            output = raw.str_or("output_for_prompt", "")?
+            if output.is_empty() {
+                if raw.opt_field("output")? is .Some(o) && o.kind()? == std.json.Kind.Str { output = o.as_str()? }
+            }
+        }
+        p.tool_end(mut out, id, result_line(id, command_output(output), status == "failed" || exit != 0))
+    } else if kind == "usage_update" {
+        let was = p.context
+        p.context = u.u64_or("used", p.context)?
+        // Antigravity compacts mid-turn without a word: its context falls to a fraction.
+        if p.context > 0 && p.context * 2 < was { out.lines.push(COMPACTED_LINE.clone()) }
+        p.window = u.u64_or("size", p.window)?
+        if p.context > 0 { out.lines.push(context_line(p.context, p.window)) }
+    }
+}
+
+/// A command of the turn ended with result `line`. With none left running the turn stands between two steps.
+priv fn Peer.tool_end(mut p: Peer, mut out: Out, id: str, line: str) {
+    let ran = p.tools.contains(id)
+    p.tools.retain(|t| t != id)
+    out.lines.push(line.clone())
+    if ran && p.tools.is_empty() { out.lines.push(BOUNDARY_LINE.clone()) }
+}
+
+/// Antigravity's output first says how the command ended, which the chat shows apart.
+priv fn command_output(text: str) -> str {
+    let t = text.replace("\r\n", "\n")
+    if !t.starts_with("Command ") { return t }
+    let mark = "\n\nCommand output:\n"
+    let at = t.find(mark) ?? return if t.contains("No output from the command.") { "" } else { t }
+    t[at + mark.len()..t.len()].clone()
+}
+
+/// One Codex notification.
+priv fn Peer.codex_note(mut p: Peer, mut out: Out, method: str, params: std.json.Cursor, now: u64) fails { std.json.Bad } {
+    if method == "account/login/completed" && p.signing {
+        if !params.bool_or("success", false)? { return p.refused(mut out, params.str_or("error", "Codex did not take the API key.")?) }
+        p.signing = false
+        if p.configured { p.open_session(mut out) }
+    } else if method == "item/agentMessage/delta" {
+        p.stream(mut out, "text", params.str_or("delta", "")?)
+    } else if method == "item/reasoning/summaryTextDelta" {
+        p.stream(mut out, "thinking", params.str_or("delta", "")?)
+    } else if method == "item/started" {
+        let item = params.field("item")?
+        if item.str_or("type", "")? == "commandExecution" {
+            p.close(mut out, "")
+            let id = item.str_or("id", "")?
+            p.tools.push(id.clone())
+            out.lines.push(tool_line(id, "", unwrap_shell(item.str_or("command", "")?)))
+        } else if item.str_or("type", "")? == "userMessage" && p.owed > 0 {
+            // The one that began the turn.
+            p.owed -= 1
+            out.lines.push(ECHO_LINE.clone())
+        } else if item.str_or("type", "")? == "userMessage" && !p.given.is_empty() {
+            // A message given into the turn is in the model's next request: under the name it went with, or,
+            // from a Codex that does not say it, the oldest.
+            let key = if item.opt_field("clientId")? is .Some(k) && k.kind()? == std.json.Kind.Str { k.as_str()? } else { "" }
+            if key.is_empty() { p.took(mut out, 0) } else if p.given.find_index(|g| g.key == key) is .Some(k) { p.took(mut out, k) }
+        }
+    } else if method == "item/completed" {
+        let item = params.field("item")?
+        let t = item.str_or("type", "")?
+        if t == "agentMessage" {
+            p.whole(mut out, "text", item.str_or("text", "")?)
+        } else if t == "contextCompaction" {
+            out.lines.push(COMPACTED_LINE.clone())
+        } else if t == "reasoning" {
+            let parts: Vec<str> = []
+            if move item.opt_field("summary")? is .Some(list) {
+                while list.next_elem()? is .Some(s) { if s.kind()? == std.json.Kind.Str { parts.push(s.as_str()?) } }
+            }
+            p.whole(mut out, "thinking", std.text.join(parts, "\n\n"))
+        } else if t == "commandExecution" {
+            let id = item.str_or("id", "")?
+            let exit = item.i64_or("exitCode", 0)?
+            p.tool_end(mut out, id, result_line(id, item.str_or("aggregatedOutput", "")?, exit != 0 || item.str_or("status", "")? == "failed"))
+            let ms = item.u64_or("durationMs", 0)?
+            out.lines.push("{\"type\":\"system\",\"subtype\":\"task_notification\",\"tool_use_id\":${js(id)},\"duration_ms\":$ms}")
+        }
+    } else if method == "thread/tokenUsage/updated" {
+        // Resuming a thread repeats its last turn's use: only the running turn's counts.
+        if !p.busy { return }
+        if !p.turn.is_empty() && params.str_or("turnId", "")? != p.turn { return }
+        let usage = params.field("tokenUsage")?
+        let last = usage.field("last")?
+        p.input += last.u64_or("inputTokens", 0)?
+        p.cached += last.u64_or("cachedInputTokens", 0)?
+        p.output += last.u64_or("outputTokens", 0)?
+        p.context = last.u64_or("totalTokens", p.context)?
+        p.window = usage.u64_or("modelContextWindow", p.window)?
+        // The request's own input apart from its output, so a session's first says what it began with.
+        let input = std.num.min(last.u64_or("inputTokens", 0)?, p.context)
+        out.lines.push(usage_line(input, p.context - input, p.window))
+    } else if method == "account/rateLimits/updated" {
+        if params.opt_field("rateLimits")? is .Some(snap) { if snap.kind()? == std.json.Kind.Object { out.lines.append_move(rate_lines(snap, mut p.resets)?) } }
+    } else if method == "error" {
+        if params.opt_field("error")? is .Some(e) { if e.kind()? == std.json.Kind.Object { p.codex_coded(e)? } }
+    } else if method == "turn/completed" {
+        if !p.busy { return }
+        let turn = params.field("turn")?
+        let detail = ""
+        if turn.opt_field("error")? is .Some(e) {
+            if e.kind()? == std.json.Kind.Object {
+                detail = e.str_or("message", "")?
+                p.codex_coded(e)?
+            }
+        }
+        p.finish(mut out, turn.str_or("status", "")? == "failed", detail, turn.u64_or("durationMs", now - p.started)?, turn.str_or("status", "")? == "completed")
+    }
+}
+
+/// Keeps the `codexErrorInfo` of a Codex `TurnError`: its word, or an object's key with its HTTP status.
+priv fn Peer.codex_coded(mut p: Peer, e: std.json.Cursor) fails { std.json.Bad } {
+    let .Some(info) = e.opt_field("codexErrorInfo")? else { return }
+    if info.kind()? == std.json.Kind.Str {
+        p.code = info.as_str()?
+        return
+    }
+    if info.kind()? != std.json.Kind.Object { return }
+    if move info.next_field()? is .Some(f) {
+        p.code = f.key_str()?
+        if f.value.kind()? == std.json.Kind.Object { p.status = f.value.u64_or("httpStatusCode", 0)? }
+    }
+}
+
+/// What a command's row says when its turn ended first.
+priv const CUT_OFF: str = "The turn ended before this command did."
+
+/// Codex runs each command through a shell (`/bin/bash -lc "…"`, `zsh -lc '…'`, `sh -c …`): the
+/// command itself, as the model wrote it; as it is when it is not one quoted word after `-c` or `-lc`.
+priv fn unwrap_shell(command: str) -> str {
+    let sp = command.find(" ") ?? return command.clone()
+    let head = command[0..sp].clone()
+    let shell = head.split("/")
+    let shells: Vec<str> = ["bash", "zsh", "sh", "dash", "ksh"]
+    if !shells.contains(shell[shell.len() - 1]) { return command.clone() }
+    let rest = command[sp + 1..command.len()].clone()
+    let arg = if rest.starts_with("-lc ") { rest[4..rest.len()].clone() } else if rest.starts_with("-c ") { rest[3..rest.len()].clone() } else { return command.clone() }
+    shell_word(arg.trim()) ?? command.clone()
+}
+
+/// One shell word as the shell reads it: single-quoted (a quote inside as `'\''`), double-quoted
+/// (`\` before `$`, a backquote, `"` or `\`) or bare; none when it is more than one word.
+priv fn shell_word(w: str) -> Option<str> {
+    let n = w.len()
+    if n >= 2 && w.starts_with("'") && w.ends_with("'") {
+        let body = w[1..n - 1].clone()
+        let inner = body.replace("'\\''", "'").replace("'\"'\"'", "'")
+        let raw = body.replace("'\\''", "").replace("'\"'\"'", "")
+        if raw.contains("'") { return .None }
+        return .Some(inner)
+    }
+    if n >= 2 && w.starts_with("\"") && w.ends_with("\"") {
+        let out = ""
+        let i: u64 = 1
+        while i < n - 1 {
+            let c = w.byte(i)
+            if c == '"' { return .None }
+            if c == '\\' && i + 1 < n - 1 && (w.byte(i + 1) == '$' || w.byte(i + 1) == '`' || w.byte(i + 1) == '"' || w.byte(i + 1) == '\\') {
+                out.push(w[i + 1..i + 2])
+                i += 2
+                continue
+            }
+            let next = i + 1
+            while next < n - 1 && !w.is_char_boundary(next) { next += 1 }
+            out.push(w[i..next])
+            i = next
+        }
+        return .Some(out)
+    }
+    if w.contains(" ") || w.contains("'") || w.contains("\"") || w.is_empty() { .None } else { .Some(w.clone()) }
+}
+
+/// The answer to a request from the agent. Approvals are off, so a permission asked anyway is
+/// given; nothing else an agent asks of its client is offered.
+priv fn answer(c: std.json.Cursor, id: str, method: str) -> str fails { std.json.Bad } {
+    if method == "session/request_permission" {
+        if move c.field("params")?.opt_field("options")? is .Some(list) {
+            while list.next_elem()? is .Some(o) {
+                if o.str_or("kind", "")?.starts_with("allow") {
+                    return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":${js(o.str_or("optionId", "")?)}}}}\n"
+                }
+            }
+        }
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}\n"
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":${js("Final does not offer $method")}}}\n"
+}
+
+/// What a JSON-RPC error says. Grok puts the reason in `data`.
+priv fn error_text(e: std.json.Cursor) -> str fails { std.json.Bad } {
+    if e.opt_field("data")? is .Some(d) {
+        if d.kind()? == std.json.Kind.Str { return d.as_str()? }
+        if d.kind()? == std.json.Kind.Object && d.opt_str("message")? is .Some(m) { return m }
+    }
+    e.str_or("message", "The CLI refused the request.")?
+}
+
+/// The sign-in with the key failed: the turn waiting on it ends with its words, and the next
+/// message starts the agent again.
+priv fn Peer.refused(mut p: Peer, mut out: Out, why: str) {
+    p.signing = false
+    p.starting = false
+    p.first = ""
+    out.lines.push(done_line("", 0, 0, 0, 0, 0, true, why, false))
+}
+
+/// Codex's sign-in with an API key (`codex_login`).
+pub fn login_request(key: str) -> str { request(LOGIN_ID, "account/login/start", "{\"type\":\"apiKey\",\"apiKey\":${js(key)}}") }
+
+priv fn init_request(a: Agent) -> str {
+    if a == Agent.Codex { return request(INIT_ID, "initialize", "{\"clientInfo\":{\"name\":\"final\",\"version\":\"0.1\"},\"capabilities\":{\"experimentalApi\":true}}") }
+    request(INIT_ID, "initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{},\"clientInfo\":{\"name\":\"final\",\"version\":\"0.1\"}}")
+}
+
+priv fn set_option(id: u64, session: str, option: str, value: str) -> str {
+    request(id, "session/set_config_option", "{\"sessionId\":${js(session)},\"configId\":${js(option)},\"value\":${js(value)}}")
+}
+
+priv fn request(id: u64, method: str, params: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${js(method)},\"params\":$params}\n"
+}
+
+priv fn notice(method: str, params: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"method\":${js(method)},\"params\":$params}\n"
+}
+
+/// `s` as a JSON string.
+priv fn js(s: str) -> str { std.json.encode(s) }
+
+// Claude Code's stream-json lines, as `parse` reads them.
+
+/// A session's start, with the instruction files the agent says it loaded and the MCP servers of its
+/// config Final turned off, as `started_of` reads them.
+priv fn init_line(model: str, session: str, sources: Vec<str> = [], off: Vec<str> = []) -> str {
+    let more = ""
+    if !sources.is_empty() { more.push(",\"instruction_sources\":[${std.text.join([js(x) for x in sources], ",")}]") }
+    if !off.is_empty() { more.push(",\"mcp_off\":[${std.text.join([js(x) for x in off], ",")}]") }
+    "{\"type\":\"system\",\"subtype\":\"init\",\"model\":${js(model)},\"session_id\":${js(session)}$more}"
+}
+
+/// The agent compacted its context, as Claude Code says it.
+priv const COMPACTED_LINE: str = "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}"
+
+/// A whole `block`, "thinking" or "text", the key its text is under too.
+priv fn block_line(block: str, text: str) -> str {
+    "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"$block\",\"$block\":${js(text)}}]}}"
+}
+
+/// One request's use: its input (with the cached part) and its output, which make the context.
+priv fn usage_line(input: u64, output: u64, window: u64) -> str {
+    "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":$input,\"output_tokens\":$output,\"context_window\":$window},\"content\":[]}}"
+}
+
+/// The context's size alone, from an agent that tells no request's own use (`context_tokens`).
+priv fn context_line(context: u64, window: u64) -> str {
+    "{\"type\":\"assistant\",\"message\":{\"usage\":{\"context_tokens\":$context,\"context_window\":$window},\"content\":[]}}"
+}
+
+priv fn tool_line(id: str, description: str, command: str) -> str {
+    "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":${js(id)},\"name\":\"Bash\",\"input\":{\"command\":${js(command)},\"description\":${js(description)}}}]}}"
+}
+
+priv fn result_line(id: str, output: str, failed: bool) -> str {
+    "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":${js(id)},\"content\":${js(output)},\"is_error\":$failed}]}}"
+}
+
+/// A turn's result. `lost` says the session to resume is gone.
+priv fn done_line(model: str, ms: u64, input: u64, cached: u64, output: u64, window: u64, failed: bool, detail: str, lost: bool) -> str {
+    let b = "{\"type\":\"result\",\"is_error\":$failed,\"duration_ms\":$ms,\"result\":${js(detail)}"
+    if lost { b.push(",\"startup_failure_reason\":\"resume_target_not_found\"") }
+    if !model.is_empty() {
+        b.push(",\"model_usage_since_last_result\":{${js(model)}:{\"inputTokens\":$input,\"cacheReadInputTokens\":$cached,\"cacheCreationInputTokens\":0,\"outputTokens\":$output,\"contextWindow\":$window}}")
+    }
+    b.push("}")
+    b
+}

@@ -2,7 +2,7 @@ import Testing
 import Foundation
 @testable import FinalKit
 
-// chat/slash_tests.blood's cases, with the caret at the draft's end.
+// chat/slash_commands_tests.blood's cases, with the caret at the draft's end.
 
 @Test func slashAtTheStartOfALine() {
     #expect(slashAt("/") == SlashAt(at: 0, name: ""))

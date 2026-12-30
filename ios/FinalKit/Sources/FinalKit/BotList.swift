@@ -3,7 +3,7 @@ import Foundation
 // What the window's bots/bots.blood and bots/bots_view.blood say of a bot and the chats it started, for
 // the phone's bot screens.
 
-/// A folder's last name (worktrees/folder.blood's `folder_name`).
+/// A folder's last name (worktrees/folder_scripts.blood's `folder_name`).
 public func folderName(_ path: String) -> String { path.split(separator: "/").last.map(String.init) ?? path }
 
 /// What a new bot says first, before any task (bots/bots_view.blood's `opening`): who it is, where it
@@ -15,7 +15,7 @@ public func botOpening(_ bot: Chat, machine: String) -> String {
     return "I'm \(name), working in \(folderName(bot.cwd)) on \(machine). Give me a task; when it calls for it, I can start subagents and run things on a schedule. I keep notes in my own folder."
 }
 
-// MARK: Bots (bots/bots.blood's `bot_state`, cli/agent.blood's `kid_state` and `kid_last`)
+// MARK: Bots (bots/bots.blood's `bot_state`, cli/commands.blood's `kid_state` and `kid_last`)
 
 /// A bot's state at a glance.
 public enum BotState: Sendable, Equatable { case new, idle, working, waiting, needsYou, failed }

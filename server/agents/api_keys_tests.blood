@@ -1,0 +1,139 @@
+namespace final
+
+// The key store (api_keys.c) on its file form in a scratch folder, the launch that lends a key to
+// Claude Code and keeps it from its commands, and Codex's sign-in. Every key here is made up.
+
+priv fn raw(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+priv fn mode_of(path: str) -> str needs { std.sys.Host } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/stat")
+    for x in (if std.os.target() is .Linux { ["-c", "%a"] } else { ["-f", "%Lp"] }) { std.sys.arg(mut cmd, x) }
+    std.sys.arg(mut cmd, path)
+    std.text.from_utf8_lossy(std.sys.run_bytes(cmd, 0)?.stdout).trim()
+}
+
+priv fn chmod_to(mode: str, path: str) needs { std.sys.Host } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/chmod")
+    std.sys.arg(mut cmd, mode)
+    std.sys.arg(mut cmd, path)
+    let _ = std.sys.run_bytes(cmd, 0)?
+}
+
+test "a key is kept in a folder only its user reads, says its last four, and is forgotten" {
+    provide { std.sys.Host, Secret } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let w = "${tmp.path()}/keys"
+        assert key_fact(w, Agent.Claude) == KeyFact { agent: Agent.Claude }
+        assert Secret.put(raw(w).view_of(), raw("claude").view_of(), raw("sk-ant-FAKE-0000").view_of()) == 0
+        assert mode_of(w)? == "700" && mode_of("$w/claude")? == "600"
+        assert key_fact(w, Agent.Claude) == KeyFact { agent: Agent.Claude, state: KeyState.Set, last4: "0000" }
+        assert has_key(w, Agent.Claude) && !has_key(w, Agent.Codex)
+        // Replaced, it says the new one's.
+        assert Secret.put(raw(w).view_of(), raw("claude").view_of(), raw("sk-ant-FAKE-1234").view_of()) == 0
+        assert key_fact(w, Agent.Claude).last4 == "1234"
+        // A file another user could read is not read at all.
+        chmod_to("644", "$w/claude")?
+        assert key_fact(w, Agent.Claude).state == KeyState.None
+        assert Secret.forget(raw(w).view_of(), raw("claude").view_of()) == 0
+        assert key_fact(w, Agent.Claude).state == KeyState.None && !(std.sys.Fs.exists("$w/claude")?)
+        // A CLI that takes no key from Final is never asked.
+        assert key_fact(w, Agent.Grok) == KeyFact { agent: Agent.Grok }
+    }
+}
+
+test "Codex's sign-in carries the key in one line, and none without one" {
+    provide { std.sys.Host, Secret } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let w = "${tmp.path()}/keys"
+        assert codex_login(w) == ""
+        assert Secret.put(raw(w).view_of(), raw("codex").view_of(), raw("sk-FAKE-0000").view_of()) == 0
+        assert codex_login(w) == "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"account/login/start\",\"params\":{\"type\":\"apiKey\",\"apiKey\":\"sk-FAKE-0000\"}}\n"
+    }
+}
+
+test "a key typed is refused when empty, spaced or another maker's" {
+    provide { Secret } {
+        assert Secret.check(raw("claude").view_of(), raw("").view_of()) == 1
+        assert Secret.check(raw("claude").view_of(), raw("sk-ant FAKE").view_of()) == 2
+        assert Secret.check(raw("claude").view_of(), raw("sk-ant-FAKE\n0000").view_of()) == 2
+        assert Secret.check(raw("codex").view_of(), raw("sk-ant-FAKE-0000").view_of()) == 10
+        assert Secret.check(raw("claude").view_of(), raw("sk-proj-FAKE-0000").view_of()) == 11
+        assert Secret.check(raw("claude").view_of(), raw("sk-ant-FAKE-0000").view_of()) == 0
+        assert Secret.check(raw("codex").view_of(), raw("sk-proj-FAKE-0000").view_of()) == 0
+        // A key of no known form is the maker's to judge.
+        assert Secret.check(raw("codex").view_of(), raw("FAKE-0000").view_of()) == 0
+    }
+}
+
+test "the keys record says how each stands and its last four, and reads back" {
+    let facts: Vec<KeyFact> = [KeyFact { agent: Agent.Claude, state: KeyState.Set, last4: "a1b2" }, KeyFact { agent: Agent.Codex, state: KeyState.Locked, last4: "" }]
+    let rec = keys_record(facts)
+    assert rec == "keys\t\"claude\"\t\"set\"\t\"a1b2\"\t\"codex\"\t\"locked\"\t\"\""
+    assert read_keys(["claude", "set", "a1b2", "codex", "locked", "", "nobody", "set", "x"]) == facts
+    assert read_keys([]).is_empty()
+}
+
+test "a launch with no key is what it was, and one with a key adds only its mark" {
+    let plain = claude_args("/h", "/w", "s1", "opus", "c1", "")
+    let keyed = claude_args("/h", "/w", "s1", "opus", "c1", "", false, true)
+    assert keyed[0] == "FINAL_KEYED=1" && keyed.slice(1, keyed.len()) == plain && !plain.contains("FINAL_KEYED=1")
+    assert !std.text.join(keyed, " ").contains("ANTHROPIC_API_KEY")
+    let c = rpc_args(Agent.Codex, "/h", "c1")
+    let ck = rpc_args(Agent.Codex, "/h", "c1", true)
+    assert ck.len() == c.len() + 2 && ck.contains("cli_auth_credentials_store=\"ephemeral\"") && !c.contains("cli_auth_credentials_store=\"ephemeral\"")
+}
+
+test "a keyed Codex signs in before its thread opens, and a refusal ends the turn with its words" {
+    let p = peer("/h", "/w", "c1", "", "codex:gpt-6.2-sol", "", "", true)
+    let _ = p.send(user_line("hi", []), 1000)
+    let init = p.read(r#"{"id":1,"result":{"userAgent":"final/0.179.0"}}"#, 1000)
+    assert init.login && !init.requests.any(|r| r.contains("apiKey"))
+    let config = p.read(r#"{"id":2,"result":{"config":{}}}"#, 1000)
+    assert !config.requests.any(|r| r.contains("thread/start"))
+    let _ = p.read(r#"{"id":4,"result":{"type":"apiKey"}}"#, 1000)
+    let done = p.read(r#"{"method":"account/login/completed","params":{"loginId":null,"success":true,"error":null}}"#, 1000)
+    assert done.requests.any(|r| r.contains("thread/start"))
+    // Without a key nothing waits.
+    let q = peer("/h", "/w", "c1", "", "codex:gpt-6.2-sol")
+    let _ = q.send(user_line("hi", []), 1000)
+    assert !q.read(r#"{"id":1,"result":{}}"#, 1000).login
+    assert q.read(r#"{"id":2,"result":{"config":{}}}"#, 1000).requests.any(|r| r.contains("thread/start"))
+    // Refused, the turn ends failed with Codex's words, and no thread opens.
+    let n = peer("/h", "/w", "c1", "", "codex:gpt-6.2-sol", "", "", true)
+    let _ = n.send(user_line("hi", []), 1000)
+    let _ = n.read(r#"{"id":1,"result":{}}"#, 1000)
+    let _ = n.read(r#"{"id":2,"result":{"config":{}}}"#, 1000)
+    let no = n.read(r#"{"method":"account/login/completed","params":{"loginId":null,"success":false,"error":"Incorrect API key provided"}}"#, 1000)
+    assert !no.requests.any(|r| r.contains("thread/start")) && std.text.join(no.lines, "").contains("Incorrect API key provided")
+}
+
+test "Claude Code is started with the key in its environment, and its commands never see it" {
+    provide { std.sys.Host, Secret } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        std.sys.Fs.make_dir_all("$h/.local/bin")?
+        std.sys.Fs.make_dir_all("$h/.final/procs")?
+        std.sys.write_text(mark_path(h), MARK)?
+        // A stand-in Claude Code: whether it has the key, and whether a command it runs has.
+        std.sys.write_text("$h/.local/bin/claude", "#!/bin/sh\nprintf 'seen:%s shell:%s\\n' \"$${ANTHROPIC_API_KEY:+yes}\" \"$$(\"$$CLAUDE_CODE_SHELL_PREFIX\" 'printf %s \"$${ANTHROPIC_API_KEY:+yes}$${FINAL_KEYED:+mark}\"')\"\n")?
+        chmod_to("755", mark_path(h))?
+        chmod_to("755", "$h/.local/bin/claude")?
+        let env = std.sys.EnvPatch.new().set("HOME", h)?.set("FINAL_DEBUG", "1")?.unset("FINAL_KEYCHAIN")
+        provide { std.sys.Env.Overlay(env) } {
+            let w = key_store(h)
+            assert w == "$h/.final/keys"
+            let before = std.sys.Env.var("ANTHROPIC_API_KEY")
+            let had = if before is .Some(_) { "yes" } else { "" }
+            assert Secret.put(raw(w).view_of(), raw("claude").view_of(), raw("sk-ant-FAKE-0000").view_of()) == 0
+            let out = spawn("c1", h, "", "opus", "", "", true)?.close()?
+            assert out.stdout.trim() == "seen:yes shell:"
+            // Taken back as soon as it started.
+            assert std.sys.Env.var("ANTHROPIC_API_KEY") == before
+            let plain = spawn("c1", h, "", "opus", "", "", false)?.close()?
+            assert plain.stdout.trim() == "seen:$had shell:$had"
+        }
+    }
+}

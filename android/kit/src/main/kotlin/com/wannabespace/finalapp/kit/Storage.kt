@@ -1,6 +1,6 @@
 package com.wannabespace.finalapp.kit
 
-// What Final keeps on a machine and how full its disk is, the phone's own read (the Mac's sidebar/storage.blood
+// What Final keeps on a machine and how full its disk is, the phone's own read (the Mac's sidebar/disk_space.blood
 // now reads only the disk, for its warning). The phone runs the same read-only script (Script.storage) over a machine's second channel when its screen
 // opens and at most every STORAGE_EVERY, and only says: it clears nothing.
 

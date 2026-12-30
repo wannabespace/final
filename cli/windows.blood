@@ -1,0 +1,614 @@
+namespace final
+
+// The verbs of the one `final` command that drive Final's windows from a shell: a person's, a
+// script's or a chat's own. The command asks this machine's server (`windows`, `drive`), which keeps
+// what each window last said of itself (`window`) and passes a command on to the one it names;
+// that window does it with the actions it already has (`window/shell_commands.blood`) and answers (`drove`).
+// Nothing here sends a message to a model, stops a turn or deletes a chat.
+
+/// A chat a group shows, as its window reports it (its tab): its id, title and state (`kid_state`),
+/// whether it is shown (a window of an older build has tabs that are not), and where the chat starts: its folder on this machine, and the address the
+/// window has it by (another machine's, when the window is on this Mac).
+@derive(std.Json, Eq, Show)
+pub struct TabShow { chat: str, title: str = "", state: str = "", shown: bool = false, folder: str = "", address: str = "" }
+
+/// A group as its window reports it: its id, whether it has the focus, its box in the main pane
+/// as fractions of it, and its chat (one; an older build's window may have several).
+@derive(std.Json, Eq, Show)
+pub struct GroupShow { id: u64, focused: bool = false, x: f32 = 0.0, y: f32 = 0.0, w: f32 = 1.0, h: f32 = 1.0, tabs: Vec<TabShow> = [] }
+
+/// A window as it reports itself: its id (its process's), whether it is in front and when it last was (wall nanoseconds), its
+/// display (1 the main one) and frame there (points from the usable area's top left), and its
+/// groups as they read. `front` and `here` are the command's: the one in front last, and the one
+/// showing the caller's chat.
+@derive(std.Json, Eq, Show)
+pub struct WinShow {
+    id: u64,
+    active: bool = false,
+    seen: i64 = 0,
+    display: u64 = 1,
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+    w: f32 = 0.0,
+    h: f32 = 0.0,
+    groups: Vec<GroupShow> = [],
+    front: bool = false,
+    here: bool = false,
+}
+
+/// What `window list --json` prints.
+@derive(std.Json, Eq, Show)
+pub struct Listing { windows: Vec<WinShow> = [] }
+
+/// One of the verbs, as read from the command line (`drive_call`) and, its targets resolved, as the
+/// window is sent it: what (`noun`, `verb`), on which window, group and chat, where a chat goes
+/// (`side` of its group; `at`, a place in a strip of tabs, only for a window of an older build), a group's share, a window's frame or
+/// placement (`place`: left, right or fill) and display (0 its own), a folder to open, and `bad`,
+/// what was wrong with it.
+@derive(std.Json, Eq, Show)
+pub struct Drive {
+    noun: str = "",
+    verb: str = "",
+    window: str = "",
+    group: str = "",
+    chat: str = "",
+    side: str = "",
+    at: u64 = 0,
+    share: f32 = 0.0,
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+    w: f32 = 0.0,
+    h: f32 = 0.0,
+    display: u64 = 0,
+    place: str = "",
+    folder: str = "",
+    json: bool = false,
+    bad: str = "",
+}
+
+/// Whether `final <word>` is one of these verbs.
+pub fn drive_verb(word: str) -> bool { word == "window" || word == "tab" || word == "group" || word == "read" || word == "whoami" }
+
+/// Whether `s` can be a chat's id (`plain_id`) or `here`.
+priv fn chat_word(s: str) -> bool { s == "here" || plain_id(s) }
+
+/// The command `final <noun> <args…>` asks, its words checked (`bad` says what was wrong).
+priv fn drive_call(noun: str, args: Vec<str>) -> Drive {
+    let d = Drive { noun: noun.clone() }
+    let words: Vec<str> = []
+    let opts: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--json" {
+            d.json = true
+            opts.push(a)
+            i += 1
+            continue
+        }
+        if a == "--window" || a == "--group" || a == "--split" || a == "--at" || a == "--display" || a == "--chat" {
+            if i + 1 >= args.len() {
+                d.bad = "$a takes a value"
+                return d
+            }
+            let v = args[i + 1].clone()
+            if a == "--window" { d.window = v } else if a == "--chat" { d.chat = v } else if a == "--group" { d.group = v } else if a == "--split" { d.side = v } else if a == "--at" {
+                d.at = if digits(v) { v.parse_u64() ?? 0 } else { 0 }
+                if d.at == 0 { d.bad = "--at takes a place from 1" }
+            } else {
+                d.display = if digits(v) { v.parse_u64() ?? 0 } else { 0 }
+                if d.display == 0 { d.bad = "--display takes a display's number from 1" }
+            }
+            opts.push(a)
+            i += 2
+            continue
+        }
+        if a.starts_with("--") {
+            d.bad = "there is no option $a"
+            return d
+        }
+        words.push(a)
+        i += 1
+    }
+    if !d.bad.is_empty() { return d }
+    // `read` and `whoami` are verbs of their own.
+    if noun == "read" || noun == "whoami" {
+        d.verb = noun.clone()
+        if noun == "whoami" {
+            if !words.is_empty() { d.bad = "whoami takes no words" }
+        } else if words.len() == 1 { d.chat = words[0].clone() } else { d.bad = "read takes one chat" }
+        return checked(d, opts, ["--json"])
+    }
+    if words.is_empty() {
+        d.bad = "$noun takes a command"
+        return d
+    }
+    d.verb = words[0].clone()
+    let rest = words.slice(1, words.len())
+    if noun == "window" { return window_call(d, rest, opts) }
+    if noun == "tab" {
+        if d.verb != "open" && d.verb != "move" && d.verb != "focus" && d.verb != "close" {
+            d.bad = "tab has no command ${d.verb}"
+            return d
+        }
+        if rest.len() != 1 {
+            d.bad = "tab ${d.verb} takes one chat"
+            return d
+        }
+        d.chat = rest[0].clone()
+        if !d.side.is_empty() && d.side != "right" && d.side != "down" && d.side != "left" && d.side != "up" { d.bad = "--split takes right, down, left or up" }
+        if d.verb == "move" && d.group.is_empty() && d.side.is_empty() { d.bad = "tab move takes --group or --split" }
+        let takes: Vec<str> = if d.verb == "open" || d.verb == "move" { ["--window", "--group", "--split", "--at"] } else { ["--window"] }
+        return checked(d, opts, takes)
+    }
+    if noun == "group" {
+        if d.verb == "focus" || d.verb == "close" {
+            if rest.len() != 1 { d.bad = "group ${d.verb} takes one group" } else { d.group = rest[0].clone() }
+            return checked(d, opts, ["--window"])
+        }
+        if d.verb == "width" || d.verb == "height" {
+            if rest.len() != 2 {
+                d.bad = "group ${d.verb} takes a group and a fraction"
+                return d
+            }
+            d.group = rest[0].clone()
+            d.share = try { std.num.parse_f32(rest[1])? } catch { std.Malformed { .. } => 0.0 }
+            if !(d.share > 0.0 && d.share < 1.0) { d.bad = "a group's share is a fraction between 0 and 1, as 0.5" }
+            return checked(d, opts, ["--window"])
+        }
+        d.bad = "group has no command ${d.verb}"
+        return d
+    }
+    d.bad = "there is no command $noun"
+    d
+}
+
+/// The rest of `final window <verb> <rest…>`, read into `d`.
+priv fn window_call(d: Drive, rest: Vec<str>, opts: Vec<str>) -> Drive {
+    let c = d.clone()
+    if c.verb == "list" {
+        if !rest.is_empty() { c.bad = "window list takes no words" }
+        return checked(c, opts, ["--json"])
+    }
+    if c.verb == "open" {
+        if rest.len() > 1 { c.bad = "window open takes one folder" } else if rest.len() == 1 { c.folder = rest[0].clone() }
+        return checked(c, opts, ["--chat"])
+    }
+    if c.verb == "focus" || c.verb == "close" {
+        if rest.len() > 1 { c.bad = "window ${c.verb} takes one window" } else if rest.len() == 1 { c.window = rest[0].clone() }
+        return checked(c, opts, [])
+    }
+    if c.verb != "frame" {
+        c.bad = "window has no command ${c.verb}"
+        return c
+    }
+    let wrong = "window frame takes <x> <y> <width> <height>, or left, right or fill"
+    // A window first, when there is one more word than the frame needs.
+    let named = rest.len() == 1 || rest.len() == 2
+    let n: u64 = if named { 1 } else { 4 }
+    if rest.len() != n && rest.len() != n + 1 {
+        c.bad = wrong
+        return c
+    }
+    let at = rest.len() - n
+    if at == 1 { c.window = rest[0].clone() }
+    if named {
+        c.place = rest[at].clone()
+        if c.place != "left" && c.place != "right" && c.place != "fill" { c.bad = wrong }
+        return checked(c, opts, ["--display"])
+    }
+    let nums: Vec<f32> = []
+    for k in at..rest.len() {
+        let v = try { std.num.parse_f32(rest[k])? } catch { std.Malformed { .. } => 1000000.0 }
+        if !(v > -100000.0 && v < 100000.0) {
+            c.bad = "${rest[k]} is not a number of points"
+            return c
+        }
+        nums.push(v)
+    }
+    c.x = nums[0]
+    c.y = nums[1]
+    c.w = nums[2]
+    c.h = nums[3]
+    if c.w <= 0.0 || c.h <= 0.0 { c.bad = "a window's width and height are more than 0" }
+    checked(c, opts, ["--display"])
+}
+
+/// `d`, said to be wrong when it was given an option its verb does not take, or a target that is
+/// no id or name.
+priv fn checked(d: Drive, opts: Vec<str>, takes: Vec<str>) -> Drive {
+    let c = d.clone()
+    if !c.bad.is_empty() { return c }
+    for o in opts {
+        if !takes.contains(o) {
+            c.bad = "${d.noun} ${d.verb} does not take $o"
+            return c
+        }
+    }
+    if !c.window.is_empty() && c.window != "front" && c.window != "here" && !digits(c.window) { c.bad = "${c.window} is no window: an id, front or here" }
+    if !c.group.is_empty() && c.group != "focused" && c.group != "here" && !digits(c.group) { c.bad = "${c.group} is no group: an id, focused or here" }
+    if !c.chat.is_empty() && !chat_word(c.chat) { c.bad = "${c.chat} is no chat: an id or here" }
+    c
+}
+
+/// Marks in `wins` the one in front last (in front now, else the one most lately, else the
+/// newest) and the one showing chat `me` (where its group shows it, else where it is behind another tab, of an older build;
+/// the front one first).
+pub fn mark_windows(mut wins: Vec<WinShow>, me: str) {
+    if wins.is_empty() { return }
+    let f: u64 = 0
+    for k in 1..wins.len() {
+        let a = wins[k]
+        let b = wins[f]
+        if (a.active && !b.active) || (a.active == b.active && (a.seen > b.seen || (a.seen == b.seen && a.id > b.id))) { f = k }
+    }
+    wins[f].front = true
+    if me.is_empty() { return }
+    let best: u64 = 0
+    let at: Option<u64> = .None
+    for k in 0..wins.len() {
+        let has = if wins[k].groups.any(|g| g.tabs.any(|t| t.chat == me && t.shown)) { 4u64 } else if wins[k].groups.any(|g| g.tabs.any(|t| t.chat == me)) { 2u64 } else { 0u64 }
+        let score = if has > 0 && wins[k].front { has + 1 } else { has }
+        if score > best {
+            best = score
+            at = .Some(k)
+        }
+    }
+    if at is .Some(k) { wins[k].here = true }
+}
+
+/// The window `target` names among `wins` (marked): an id, `front`, `here` or "" (here where
+/// that is, else front); `.None`, and why in `why`, when none is.
+pub fn pick_window(wins: Vec<WinShow>, target: str, me: str, mut why: str) -> Option<u64> {
+    if wins.is_empty() {
+        why = "no window of Final is on this machine's server"
+        return .None
+    }
+    if target == "here" || target.is_empty() {
+        if wins.find_index(|w| w.here) is .Some(k) { return .Some(k) }
+        if target == "here" {
+            why = if me.is_empty() { "here is the window of this shell's chat, and this shell is no chat's (FINAL_CHAT is not set)" } else { "no window shows chat $me" }
+            return .None
+        }
+    }
+    if target == "front" || target.is_empty() { return wins.find_index(|w| w.front) }
+    let id = target.parse_u64() ?? 0
+    if wins.find_index(|w| w.id == id) is .Some(k) { return .Some(k) }
+    why = "there is no window $target (window list prints them)"
+    .None
+}
+
+/// The group `target` names in window `w`: an id, `focused` or "" (the focused one), or `here`
+/// (the one with chat `me`); `.None`, and why, when none is.
+priv fn pick_group(w: WinShow, target: str, me: str, mut why: str) -> Option<u64> {
+    if target.is_empty() || target == "focused" {
+        if w.groups.find(|g| g.focused) is .Some(g) { return .Some(g.id) }
+        return .Some(if w.groups.is_empty() { 1 } else { w.groups[0].id })
+    }
+    if target == "here" {
+        for g in w.groups { if !me.is_empty() && g.tabs.any(|t| t.chat == me) { return .Some(g.id) } }
+        why = "no group of window ${w.id} has this shell's chat"
+        return .None
+    }
+    let id = target.parse_u64() ?? 0
+    if w.groups.any(|g| g.id == id) { return .Some(id) }
+    why = "window ${w.id} has no group $target (its groups: ${std.text.join([("${g.id}") for g in w.groups], ", ")})"
+    .None
+}
+
+/// `d` with its targets resolved for window `w` (its group an id, its chat one), or why it cannot be.
+pub fn aim(d: Drive, w: WinShow, me: str, mut why: str) -> Option<Drive> {
+    let out = d.clone()
+    out.window = "${w.id}"
+    if out.chat == "here" {
+        if me.is_empty() {
+            why = "here is this shell's chat, and this shell is no chat's (FINAL_CHAT is not set)"
+            return .None
+        }
+        out.chat = me.clone()
+    }
+    if d.noun == "group" || (d.noun == "tab" && !d.group.is_empty()) {
+        let g = pick_group(w, d.group, me, mut why) ?? return .None
+        out.group = "$g"
+    }
+    if d.noun == "tab" && d.verb != "open" && !w.groups.any(|g| g.tabs.any(|t| t.chat == out.chat)) {
+        why = "chat ${out.chat} is not shown in window ${w.id}"
+        return .None
+    }
+    .Some(out)
+}
+
+/// A number of points as the list prints it: whole.
+priv fn points(x: f32) -> str { "${std.f32.floor(x + 0.5).to_i64()}" }
+
+/// A fraction as the list prints it: to two places, without a zero after them.
+priv fn share_text(x: f32) -> str {
+    let n = std.f32.floor(x * 100.0 + 0.5).to_i64()
+    if n >= 100 { return "1" }
+    if n <= 0 { return "0" }
+    let s = if n < 10 { "0.0$n" } else { "0.$n" }
+    if s.ends_with("0") { s[0..s.len() - 1].clone() } else { s }
+}
+
+/// What `window list` prints of `wins` (marked): a block a window.
+priv fn windows_text(wins: Vec<WinShow>) -> str {
+    if wins.is_empty() { return "No window of Final is on this machine's server.\n" }
+    let out = ""
+    for w in wins {
+        let front = if w.front { " front" } else { "" }
+        let here = if w.here { " here" } else { "" }
+        out.push("window ${w.id}$front$here  display ${w.display}  ${points(w.x)},${points(w.y)} ${points(w.w)}x${points(w.h)}\n")
+        for g in w.groups {
+            let focused = if g.focused { " focused" } else { "" }
+            out.push("  group ${g.id}$focused  ${share_text(g.x)},${share_text(g.y)} ${share_text(g.w)}x${share_text(g.h)}\n")
+            for t in g.tabs {
+                let shown = if t.shown { " shown" } else { "" }
+                out.push("    ${t.chat}  ${if t.state.is_empty() { "new" } else { t.state.clone() }}$shown  ${t.title}  ${t.address}\n")
+            }
+        }
+    }
+    out
+}
+
+/// Where a chat shows: its window, its group, its place there from 1 (an older build's strip of
+/// tabs) and whether its group shows it.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Place { window: u64, group: u64, tab: u64, shown: bool = false }
+
+/// A chat as `whoami --json` prints it (with where it shows) and `read --json` (with its last
+/// reply, or the error its turn ended on).
+@derive(std.Json, Eq, Show)
+pub struct ChatShow { chat: str, title: str = "", state: str = "", folder: str = "", places: Vec<Place> = [], reply: str = "", error: str = "" }
+
+/// The machine that keeps chat `id`, as the window in `wins` that shows it says; "" for this one's, or for a
+/// chat no window shows.
+pub fn kept_on(wins: Vec<WinShow>, id: str) -> str {
+    for w in wins { for g in w.groups { for x in g.tabs { if x.chat == id { if remote_of(x.address) is .Some(r) { return r.name() } } } } }
+    ""
+}
+
+/// Where chat `id` is in `wins`.
+priv fn places_of(wins: Vec<WinShow>, id: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for w in wins {
+        for g in w.groups {
+            if g.tabs.find_index(|t| t.chat == id) is .Some(i) { out.push(Place { window: w.id, group: g.id, tab: i + 1, shown: g.tabs[i].shown }) }
+        }
+    }
+    out
+}
+
+/// What `whoami` prints of chat `c`.
+priv fn whoami_text(c: ChatShow) -> str {
+    let out = "chat ${c.chat}  ${c.state}  ${c.title}\nfolder ${c.folder}\n"
+    if c.places.is_empty() { out.push("in no window\n") }
+    for p in c.places {
+        out.push("window ${p.window}  group ${p.group}\n")
+    }
+    out
+}
+
+/// The windows the `window` lines among `lines` report.
+pub fn read_shows(lines: Vec<str>) -> Vec<WinShow> {
+    let out: Vec<WinShow> = []
+    for line in lines {
+        if !line.starts_with("window\t") { continue }
+        let w: Option<WinShow> = try { .Some(std.json.decode<WinShow>(line[7..line.len()])?) } catch { std.json.Bad { .. } => .None }
+        if w is .Some(v) { out.push(v) }
+    }
+    out
+}
+
+/// Sends `lines` and reads the server's lines into `got` until one is `end` or starts with it and a
+/// tab, for at most `ms` milliseconds: that line, or "" when the server went away or none came. The
+/// socket is one that does not block (`dial_windows`).
+priv fn await_line(raw: i32, lines: str, end: str, ms: i64, mut got: Vec<str>, mut inbox: std.bytes.Bytes) -> str needs { std.sys.Net, std.sys.Clock } {
+    if !lines.is_empty() && !send_line(raw, lines) { return "" }
+    let until = std.time.wall_ns() + ms * 1000000
+    while std.time.wall_ns() < until {
+        let io = recv(raw, mut inbox)
+        if io is .Gone { return "" }
+        for line in take_lines(mut inbox) {
+            if line == end || line.starts_with("$end\t") { return line.clone() }
+            got.push(line.clone())
+        }
+        if io is .Blocked { std.time.sleep(std.time.millis(5)) }
+    }
+    ""
+}
+
+/// The windows the server at `raw` knows, as they last reported themselves; `.None` when it went away.
+priv fn windows_of(raw: i32, mut inbox: std.bytes.Bytes) -> Option<Vec<WinShow>> needs { std.sys.Net, std.sys.Clock } {
+    let lines: Vec<str> = []
+    if await_line(raw, "windows\n", "windows", 5000, mut lines, mut inbox).is_empty() { return .None }
+    .Some(read_shows(lines))
+}
+
+/// Connects to this machine's server for the window commands: its socket, made not to block, or
+/// why not.
+priv fn dial_windows(mut why: str) -> Option<i32> needs { std.sys.Host, std.os.Libc } {
+    let .Some((raw, build)) = dial_build() else {
+        why = no_server(std.sys.Env.var("HOME") ?? "")
+        return .None
+    }
+    if build < build_id() {
+        close_fd(raw)
+        why = "Final's server here is an older build, which does not know windows; it is replaced once no turn runs"
+        return .None
+    }
+    let fd = std.os.from_raw(raw)
+    let _ = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
+    .Some(std.os.into_raw(move fd))
+}
+
+/// Opens a window of this app on `args` (a folder of this Mac, or another machine's address; or
+/// `torn_args`) on its own, out of any chat (`FINAL_CHAT` left out, so it opens): its id, or 0 and why in `why`.
+pub fn open_window(args: Vec<str>, mut why: str) -> u64 needs { std.sys.Host } {
+    let exe = try { std.sys.Process.self_path()? } catch {
+        std.sys.IoError { .. } => {
+            why = "Final's executable was not found"
+            return 0
+        }
+    }
+    let cmd = std.sys.command("/usr/bin/env")
+    for x in ["-u", "FINAL_CHAT", exe] { std.sys.arg(mut cmd, x) }
+    for x in args { std.sys.arg(mut cmd, x) }
+    std.sys.in_dir(mut cmd, std.sys.Env.var("HOME") ?? "/")
+    let pid = spawn_detached(cmd, .Null)
+    if pid == 0 { why = "the window did not start" }
+    pid
+}
+
+/// Says why `final <noun> <args…>` is wrong, `bad`, with the help of the command it was meant to be.
+priv fn drive_misused(noun: str, args: Vec<str>, bad: str) -> u8 needs { std.sys.Stdio } {
+    let verb = args.find(|x| !x.starts_with("-")) ?? ""
+    let whole = "$noun $verb"
+    let cmd = if command_named(whole) is .Some(_) { whole } else { noun.clone() }
+    let odd = if bad.starts_with("there is no option ") { bad["there is no option ".len()..bad.len()].clone() } else if bad.contains(" has no command ") { verb } else { "" }
+    wrong(cmd, bad, odd)
+}
+
+/// `final window`, `tab`, `group`, `read` and `whoami`. `windowed`: this executable is the app, so a shell
+/// of this Mac (not reached over ssh) starts a window itself; elsewhere `window open` asks one.
+pub fn drive_main(noun: str, args: Vec<str>, windowed: bool) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc } {
+    std.sys.Process.ignore_sigpipe()
+    // `final window` alone lists what it has.
+    if args.is_empty() && noun != "read" && noun != "whoami" { return help_main([noun.clone()]) }
+    let d = drive_call(noun, args)
+    if !d.bad.is_empty() { return drive_misused(noun, args, d.bad) }
+    let me = std.sys.Env.var("FINAL_CHAT") ?? ""
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !me.is_empty() && (me == "here" || !chat_word(me)) { return failed("FINAL_CHAT is $me, which is no chat of Final") }
+    if d.verb == "read" { return read_main(d, me, home) }
+    if d.noun == "window" && d.verb == "open" {
+        let pwd = work_dir()
+        // A chat to show: its window's new chat starts where it does, unless a folder is named.
+        if d.chat == "here" && me.is_empty() { return failed("here is this shell's chat, and this shell is no chat's (FINAL_CHAT is not set)") }
+        if d.chat == "here" { d.chat = me.clone() }
+        if !d.chat.is_empty() && !known_soon(home, d.chat) { return failed("there is no chat ${d.chat}") }
+        if d.folder.is_empty() && !d.chat.is_empty() { d.folder = chat_cwd(home, d.chat) ?? "" }
+        if d.folder.is_empty() { d.folder = pwd.clone() }
+        if remote_of(d.folder) is .None {
+            d.folder = std.path.normalize(std.path.join(pwd, d.folder))
+            let there = try { let _ = std.sys.Fs.list(d.folder)?; true } catch { std.sys.IoError { .. } => false }
+            if !there { return failed("there is no folder ${d.folder}") }
+        }
+        let over_ssh = !(std.sys.Env.var("SSH_CONNECTION") ?? "").is_empty()
+        if windowed && !over_ssh { return open_here(d.folder, d.chat) }
+        if remote_of(d.folder) is .Some(_) { return failed("a window on another machine's address opens from a shell of the Mac it shows on") }
+    }
+    let why = ""
+    let raw = dial_windows(mut why) ?? return failed(why)
+    defer { close_fd(raw) }
+    let inbox = std.bytes.Bytes.new()
+    let wins = windows_of(raw, mut inbox) ?? return failed("the server went away")
+    mark_windows(mut wins, me)
+    if d.verb == "whoami" { return whoami_main(d, me, wins) }
+    if d.noun == "window" && d.verb == "list" {
+        say(if d.json { "${std.json.encode(Listing { windows: wins })}\n" } else { windows_text(wins) })
+        return 0
+    }
+    let k = pick_window(wins, d.window, me, mut why) ?? return failed(why)
+    let sent = aim(d, wins[k], me, mut why) ?? return failed(why)
+    let (err, out) = ask_window(raw, wins[k].id, sent, mut inbox)
+    if !err.is_empty() { return failed(err) }
+    // The new window, once it has joined, shows the chat.
+    if d.noun == "window" && d.verb == "open" && !d.chat.is_empty() { return show_new(raw, out.parse_u64() ?? 0, d.chat, mut inbox) }
+    if !out.is_empty() { say("$out\n") }
+    0
+}
+
+/// Waits for window `pid`, just opened, to join the server at `raw`, then has it show chat `chat`
+/// ("" none) and prints its id.
+priv fn show_new(raw: i32, pid: u64, chat: str, mut inbox: std.bytes.Bytes) -> u8 needs { std.sys.Host, std.os.Libc } {
+    let until = std.time.wall_ns() + 20000000000
+    while std.time.wall_ns() < until {
+        let .Some(wins) = windows_of(raw, mut inbox) else { break }
+        if wins.any(|w| w.id == pid) {
+            if !chat.is_empty() {
+                let said = ask_window(raw, pid, Drive { noun: "tab", verb: "open", window: "$pid", chat: chat.clone() }, mut inbox)
+                if !said.0.is_empty() { std.sys.Stdio.eprintln("final: ${said.0}") }
+            }
+            say("$pid\n")
+            return 0
+        }
+        std.time.sleep(std.time.millis(200))
+    }
+    failed("window $pid started but did not join this machine's server")
+}
+
+/// Sends window `id` command `d` through the server at `raw` and waits for its answer: why it could
+/// not ("" when it did) and what to print.
+priv fn ask_window(raw: i32, id: u64, d: Drive, mut inbox: std.bytes.Bytes) -> (str, str) needs { std.sys.Net, std.sys.Clock } {
+    let lines: Vec<str> = []
+    let answer = await_line(raw, "drive\t$id\t${std.json.encode(d)}\n", "drove", 10000, mut lines, mut inbox)
+    if answer.is_empty() { return ("window $id did not answer", "") }
+    let parts = decode_all(fields(answer, 2)[1])
+    if parts.len() < 2 { return ("window $id answered what this build does not read", "") }
+    (parts[0].clone(), parts[1].clone())
+}
+
+/// `window open` from a shell of this Mac: starts the window and, once it has joined this machine's
+/// server (one whose new chat starts on this Mac), shows chat `chat` in it ("" none) and prints its id.
+priv fn open_here(place: str, chat: str) -> u8 needs { std.sys.Host, std.os.Libc } {
+    let why = ""
+    let pid = open_window([place.clone()], mut why)
+    if pid == 0 { return failed(why) }
+    if remote_of(place) is .Some(_) {
+        say("$pid\n")
+        return 0
+    }
+    let raw = dial_windows(mut why) ?? return failed(why)
+    defer { close_fd(raw) }
+    let inbox = std.bytes.Bytes.new()
+    show_new(raw, pid, chat, mut inbox)
+}
+
+/// `final read <chat>`: the chat's state and title, then its last reply (or what its turn ended on).
+priv fn read_main(d: Drive, me: str, home: str) -> u8 needs { std.sys.Host, std.os.Libc } {
+    // A bot's commands are its two: one that reads another chat is not among them.
+    if bot_shell() is .Some(_) { return wrong("", "read is not one of an agent's commands", "") }
+    let id = if d.chat == "here" { me.clone() } else { d.chat.clone() }
+    if id.is_empty() { return failed("here is this shell's chat, and this shell is no chat's (FINAL_CHAT is not set)") }
+    if !known_soon(home, id) {
+        let why = ""
+        if dial_windows(mut why) is .Some(at) {
+            let seen = std.bytes.Bytes.new()
+            let there = if windows_of(at, mut seen) is .Some(wins) { kept_on(wins, id) } else { "" }
+            close_fd(at)
+            if !there.is_empty() { return failed("chat $id is kept on $there: read it from a shell there (final read $id)") }
+        }
+        return failed("there is no chat $id")
+    }
+    let .Some(raw) = dial() else { return failed(no_server(std.sys.Env.var("HOME") ?? "")) }
+    let chats: Vec<Chat> = []
+    let inbox = std.bytes.Bytes.new()
+    let ok = replay(raw, "follow\t$id\n", mut chats, mut inbox)
+    close_fd(raw)
+    if !ok { return failed("the server went away") }
+    let .Some(ch) = chats.find(|c| c.id == id) else { return failed("there is no chat $id") }
+    let err = ""
+    let reply = last_reply(ch, mut err) ?? ""
+    let c = ChatShow { chat: id.clone(), title: ch.title(), state: kid_state(ch), folder: chat_cwd(home, id) ?? "", reply, error: err }
+    if d.json {
+        say("${std.json.encode(c)}\n")
+        return 0
+    }
+    say("${c.state}  ${c.title}\n\n${if c.error.is_empty() { c.reply.clone() } else { c.error.clone() }}\n")
+    0
+}
+
+/// `final whoami`: this shell's chat, as its server knows it, and where it shows in `wins`.
+priv fn whoami_main(d: Drive, me: str, wins: Vec<WinShow>) -> u8 needs { std.sys.Host, std.os.Libc } {
+    if me.is_empty() { return failed("this shell is no chat's (FINAL_CHAT is not set)") }
+    let .Some(raw) = dial() else { return failed(no_server(std.sys.Env.var("HOME") ?? "")) }
+    let chats: Vec<Chat> = []
+    let inbox = std.bytes.Bytes.new()
+    let ok = replay(raw, "facts\t$me\n", mut chats, mut inbox)
+    close_fd(raw)
+    if !ok { return failed("the server went away") }
+    let .Some(ch) = chats.find(|c| c.id == me) else { return failed("FINAL_CHAT is $me, which is no chat of Final") }
+    let c = ChatShow { chat: me.clone(), title: ch.title(), state: kid_state(ch), folder: ch.cwd.clone(), places: places_of(wins, me) }
+    say(if d.json { "${std.json.encode(c)}\n" } else { whoami_text(c) })
+    0
+}

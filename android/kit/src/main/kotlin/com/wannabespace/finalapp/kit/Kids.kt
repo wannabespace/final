@@ -1,6 +1,6 @@
 package com.wannabespace.finalapp.kit
 
-/** A message an agent sent a chat it started (server/bots/kids.blood's `from_parent`), read back as
+/** A message an agent sent a chat it started (server/bots/subagents.blood's `from_parent`), read back as
  *  `said_from` does: the agent's name ("" a chat that is none) and the words. */
 fun saidFrom(text: String): Pair<String, String>? {
     val head = "[final] From "

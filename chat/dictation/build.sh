@@ -1,6 +1,6 @@
 #!/bin/sh
-# Puts final-dictation (helper.m over tinyasr) in servers/, where ship.blood takes it from: the one built
-# already and kept in a release of this repository, taken by its SHA-256, or, once helper.m is not what
+# Puts final-dictation (chat/dictation/helper.m over tinyasr) in servers/, where ship.blood takes it from: the one built
+# already and kept in a release of this repository, taken by its SHA-256, or, once chat/dictation/helper.m is not what
 # that one was built from, built here.
 #
 #   chat/dictation/build.sh [--stale | --build] --stale: only when it is missing or older than a source of it
@@ -16,7 +16,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 out=$root/servers/final-dictation
 if [ "${1:-}" = --stale ] && [ -f "$out" ] && [ -z "$(find "$here/helper.m" "$here/build.sh" -newer "$out")" ]; then exit 0; fi
-# The one kept: its release, its own SHA-256 and that of the helper.m it was built from, over TINYASR.
+# The one kept: its release, its own SHA-256 and that of the chat/dictation/helper.m it was built from, over TINYASR.
 BUILT=dictation-helper-1
 BUILT_SHA=55328933b103bdeb509c7e819b7444e7de8ed1e456e7f23ec767baf1e32b5307
 BUILT_FROM=fca6b2a459e2eafb6ebada3bbcc5af53de306e01436cf1e41354397374d9941a,c2e03f26442ab2e4b9e14c3919a85eede2f86d84

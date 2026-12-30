@@ -107,7 +107,7 @@ fun count(n: Long): String {
     return "$n"
 }
 
-/** [part] of [whole] in whole percent, "<1%" for a sliver (chat/composer.blood's share). */
+/** [part] of [whole] in whole percent, "<1%" for a sliver (chat/composer_view.blood's share). */
 fun share(part: Long, whole: Long): String {
     if (whole <= 0) return ""
     val p = part * 100 / whole
@@ -204,7 +204,7 @@ data class Chat(
     var name: String = "",
     var model: String = "",
     var session: String = "",
-    /** Where Final's own compaction of the chat stands (Chat.carry, server/chats/carry.blood). */
+    /** Where Final's own compaction of the chat stands (Chat.carry, server/chats/compaction.blood). */
     var carry: Carry = Carry.None,
     /** How long the running turn worked before Final cut it, in ms (Chat.before_ms). */
     var beforeMs: Long = 0,
@@ -557,7 +557,7 @@ data class Chat(
             }
             "parent" -> parent = first
             "missed" -> push(Item(Kind.Notice, "Missed: $first"))
-            // What an agent did to a chat it started, or was done to this one by it (server/bots/kids.blood's
+            // What an agent did to a chat it started, or was done to this one by it (server/bots/subagents.blood's
             // `noted`): what, the chat it is about, the words.
             "noted" -> if (parts.size >= 3) push(Item(Kind.Notice, parts[2], detail = parts[0], callID = parts[1]))
             "wake", "user" -> {

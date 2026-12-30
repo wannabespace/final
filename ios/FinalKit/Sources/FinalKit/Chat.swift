@@ -107,7 +107,7 @@ public func count(_ n: Int) -> String {
     return "\(n)"
 }
 
-/// `part` of `whole` in whole percent, "<1%" for a sliver (chat/composer.blood's `share`).
+/// `part` of `whole` in whole percent, "<1%" for a sliver (chat/composer_view.blood's `share`).
 public func share(_ part: Int, _ whole: Int) -> String {
     guard whole > 0 else { return "" }
     let p = part * 100 / whole
@@ -309,7 +309,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// Held at its limit until it goes on by itself (`held` records, a `list` record's part after
     /// the question), and what the running turn heard of its limits (`Chat.refused`).
     public var hold: Hold?
-    /// Where Final's own compaction of the chat stands (`Chat.carry`, server/chats/carry.blood).
+    /// Where Final's own compaction of the chat stands (`Chat.carry`, server/chats/compaction.blood).
     var carry = Carry.none
     /// How long the running turn worked before Final cut it, in ms (`Chat.before_ms`).
     var beforeMs = 0
@@ -626,7 +626,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
                 meter = m
             }
         case "missed": push(Item(kind: .notice, text: "Missed: " + first))
-        // What an agent did to a chat it started, or was done to this one by it (server/bots/kids.blood's
+        // What an agent did to a chat it started, or was done to this one by it (server/bots/subagents.blood's
         // `noted`): what, the chat it is about, the words.
         case "noted" where parts.count >= 3: push(Item(kind: .notice, text: parts[2], detail: parts[0], callID: parts[1]))
         case "started": if let st = Started.from(first) { starts.append(st) }

@@ -150,7 +150,7 @@ public struct Limits: Equatable, Sendable {
 public func unknownLeft(_ a: Agent, _ why: String) -> String {
     if why == "key" { return "Left: unknown. \(a.maker) does not tell an API key's balance or limits." }
     if why == "signedout" { return "Left: unknown while \(a.title) is signed out." }
-    // What its usage command said (server/agents/probes.blood).
+    // What its usage command said (server/agents/limits_probes.blood).
     if why == "plan" { return "Left: unknown. \(a.title) tells it only for a subscription's sign-in." }
     if why == "unread" { return "Left: unknown. \(a.title) could not read it just now." }
     if why == "failed" { return "Left: unknown. \(a.title)'s usage command did not answer." }

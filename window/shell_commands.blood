@@ -1,0 +1,135 @@
+namespace final
+
+// The window's side of `final window`, `tab` and `group` (`cli/windows.blood`): what it reports of
+// itself to its server (`window` lines), and what it does with the commands the server passes on
+// (`drive`), with the actions the window already has; its answers are `drove` lines.
+
+/// The window as `final window list` shows it, as id `id`, but for where it is on screen and when it
+/// was in front, which the window loop knows: its groups as they read, each with its box in the
+/// main pane as fractions of it, as it is drawn (each with the gap after it, so halves are halves),
+/// and its chat with where that starts.
+pub fn App.show(a: App, id: u64) -> WinShow {
+    let w = WinShow { id }
+    // No window yet: by the shares alone.
+    let main = if a.window_w > 0.0 { a.main_box(a.window_w, a.window_h) } else { prim.Area { w: 10000.0, h: 10000.0 } }
+    let (pw, ph) = (main.w, main.h)
+    let (tiles, _) = a.root.dock.layout(a.tiles, prim.Area { w: pw, h: ph })
+    let (fw, fh) = (pw + INSET, ph + INSET)
+    for g in a.tiles.order() {
+        let .Some(k) = a.tiles.at(g) else { continue }
+        let grp = a.tiles.groups[k]
+        let b = tiles.find(|t| t.group == g) ?? prim.Tile { group: g, x: 0.0, y: 0.0, w: pw, h: ph }
+        let show = GroupShow { id: g, focused: g == a.tiles.focus, x: b.x / fw, y: b.y / fh, w: (b.w + INSET) / fw, h: (b.h + INSET) / fh }
+        for key in grp.tabs {
+            if a.chat_ix(key) is .Some(c) {
+                let at = a.chats[c].cwd.clone()
+                show.tabs.push(TabShow { chat: key.clone(), title: a.chats[c].label(), state: kid_state(a.chats[c]), shown: true, folder: path_there(at), address: at })
+            } else { show.tabs.push(TabShow { chat: key.clone(), state: "new", shown: true }) }
+        }
+        w.groups.push(show)
+    }
+    w
+}
+
+/// Does a shown chat's (`tab`) or a group's command `d` in the window: why it could not ("" when it did) and what
+/// to print. The window's own (its frame, opening another) are `steer`'s.
+pub fn App.drive(mut a: App, d: Drive) -> (str, str) {
+    if d.noun == "group" {
+        let g = d.group.parse_u64() ?? 0
+        if a.tiles.at(g) is .None { return ("this window has no group ${d.group}", "") }
+        if d.verb == "focus" {
+            a.focus_group(g)
+            return ("", "")
+        }
+        if d.verb == "close" { 
+            if a.tiles.groups.len() == 1 { return ("group $g is this window's only one: final tab close puts a new chat in it", "") }
+            a.close_group(g)
+            return ("", "")
+        }
+        return (a.size_group(g, if d.verb == "width" { prim.Axis.Across } else { prim.Axis.Down }, d.share), "")
+    }
+    if d.noun != "tab" { return ("this window does not know ${d.noun} ${d.verb}", "") }
+    let open = a.tiles.find(d.chat)
+    if d.verb == "focus" || d.verb == "close" {
+        let .Some((g, _)) = open else { return ("chat ${d.chat} is not shown in this window", "") }
+        if d.verb == "focus" { a.focus_group(g) } else { a.close_group(g) }
+        return ("", "")
+    }
+    if d.verb == "move" && open is .None { return ("chat ${d.chat} is not shown in this window", "") }
+    let .Some(ix) = a.chat_ix(d.chat) else { return ("this window does not hold chat ${d.chat} (final window open --chat ${d.chat} opens one that does)", "") }
+    let g = if d.group.is_empty() { a.tiles.focus } else { d.group.parse_u64() ?? 0 }
+    if a.tiles.at(g) is .None { return ("this window has no group ${d.group}", "") }
+    // The side of the group `final tab --split` names, or the middle for none.
+    let zone = match d.side { "right" => prim.Zone.Right, "down" => prim.Zone.Bottom, "left" => prim.Zone.Left, "up" => prim.Zone.Top, _ => prim.Zone.Centre }
+    if d.group.is_empty() && d.side.is_empty() { a.open_in(ix, false) } else {
+        if zone != prim.Zone.Centre && !(a.tiles.can_split(g, zone) && a.fits_drop(g, zone)) { return ("there is no room for another group ${d.side} of group $g", "") }
+        a.drop_chat(ix, g, zone)
+    }
+    let (now, _) = a.tiles.find(d.chat) ?? (0, 0)
+    ("", "$now")
+}
+
+/// Does what a `drive` line the server passed on asks of the window, and queues its answer (a
+/// `drove` line with its ticket). True when the window is to close once that answer is sent.
+pub fn steer(mut a: App, line: str) -> bool needs { std.sys.Host, Menu } {
+    let f = fields(line, 3)
+    if f.len() < 3 { return false }
+    let d = try { std.json.decode<Drive>(f[2])? } catch { std.json.Bad { .. } => Drive { bad: "the window could not read the command" } }
+    let (why, out) = if !d.bad.is_empty() { (d.bad.clone(), "") } else if d.noun == "window" { a.drive_window(d) } else { a.drive(d) }
+    a.record(usage.Event { name: usage.Name.CliCommand, props: usage.Props { noun: .Some(usage.word(d.noun, usage.Noun.Other)), verb: .Some(usage.word(d.verb, usage.Verb.Other)), ok: .Some(why.is_empty()), via: .Some(usage.Via.Cli) } })
+    a.outbox.push("${records("drove\t${f[1]}", [why.clone(), out])}\n")
+    why.is_empty() && d.noun == "window" && d.verb == "close"
+}
+
+/// A window's own command: to the front, its frame, another window opened on a folder of its
+/// machine (on this Mac, by the address it has its own folder by), or closed (once answered).
+priv fn App.drive_window(a: App, d: Drive) -> (str, str) needs { std.sys.Host, Menu } {
+    if d.verb == "focus" {
+        Menu.front()
+        return ("", "")
+    }
+    if d.verb == "close" { return ("", "") }
+    if d.verb == "open" {
+        let why = ""
+        let pid = open_window([address(a.cwd, d.folder)], mut why)
+        return if pid == 0 { (why, "") } else { ("", "$pid") }
+    }
+    if d.verb != "frame" { return ("a window cannot ${d.verb}", "") }
+    let (lw, lh) = a.least_window()
+    let how: i32 = if d.place == "left" { 1 } else if d.place == "right" { 2 } else if d.place == "fill" { 3 } else { 0 }
+    if Menu.put(d.x, d.y, d.w, d.h, d.display.to_i32(), how, lw, lh) == 1 { ("", "") } else { ("there is no display ${d.display}", "") }
+}
+
+/// A window opened for one chat dragged out of another (`App.tear_out`), as its arguments say: the
+/// chat, where the pointer let go of it (points from the top left of display `display`'s usable
+/// area), and the folder or machine the other window is on.
+@derive(Eq, Show)
+pub struct TornIn { chat: str, x: f32, y: f32, display: i32, place: str }
+
+const TORN: str = "--torn"
+
+pub fn torn_args(t: TornIn) -> Vec<str> { [TORN, t.chat.clone(), "${t.x}", "${t.y}", "${t.display}", t.place.clone()] }
+
+pub fn read_torn(args: Vec<str>) -> Option<TornIn> {
+    if args.len() != 6 || args[0] != TORN { return .None }
+    .Some(TornIn { chat: args[1].clone(), x: (std.num.parse_f64(args[2]) ?? 0.0).to_f32(), y: (std.num.parse_f64(args[3]) ?? 0.0).to_f32(), display: (args[4].parse_u64() ?? 0).to_i32(), place: args[5].clone() })
+}
+
+/// Opens chat `t.chat`, dragged out of this window, in one of its own under the pointer. Its draft
+/// is written first, for that window to read, and leaves this one once that window has started; with
+/// either failed the chat stays as it is. `was` is what this window last kept of its drafts; what
+/// it keeps now.
+pub fn App.tear_out(mut a: App, t: Torn, was: Vec<Kept>) -> Vec<Kept> needs { std.sys.Host, Menu } {
+    if !a.can_tear(t.chat) { return was.clone() }
+    a.keep_drafts()
+    write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path()), drafts_text(was)))
+    let now = a.drafts.clone()
+    let kept = parse_drafts(text_or_none(drafts_path()))
+    if a.drafts.any(|d| d.key == t.chat && !kept.contains(d)) { return now }
+    let why = ""
+    let pid = open_window(torn_args(TornIn { chat: t.chat.clone(), x: Menu.frame(0) + t.x, y: Menu.frame(1) + t.y, display: Menu.frame(4).to_i32(), place: a.cwd.clone() }), mut why)
+    if pid == 0 { return now }
+    a.lend(t.chat, pid)
+    // The draft kept is that window's: not among what this one wrote, it leaves it there.
+    a.drafts.clone()
+}

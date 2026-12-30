@@ -29,7 +29,7 @@ fun goneOf(out: String, asked: List<String>): Set<String> =
 /** Whether it works in a worktree Final made (<repo>.worktrees/<name>), which can be removed under it. */
 val Chat.inWorktree: Boolean get() = WORKTREES in cwd
 
-/** Why a turn run on an API key failed, from its words (key_why in server/agents/secret.blood). */
+/** Why a turn run on an API key failed, from its words (key_why in server/agents/api_keys.blood). */
 enum class KeyWhy { Invalid, Credit, Rate, Disabled, Other }
 
 fun keyWhy(text: String): KeyWhy {
@@ -44,7 +44,7 @@ fun keyWhy(text: String): KeyWhy {
 }
 
 /** A failed turn's plain cause when its CLI ran on an API key ending [last4] ("" for none) and its
- *  words say the key was the trouble; "" otherwise (key_trouble in server/agents/secret.blood). */
+ *  words say the key was the trouble; "" otherwise (key_trouble in server/agents/api_keys.blood). */
 fun keyTrouble(a: Agent, last4: String, text: String): String {
     if (last4.isEmpty()) return ""
     return when (keyWhy(text)) {
@@ -57,7 +57,7 @@ fun keyTrouble(a: Agent, last4: String, text: String): String {
 }
 
 /** The last four of each CLI's API key a "keys" record says is set (read_keys in
- *  server/agents/secret.blood), by its command: never a key, only how it stands. */
+ *  server/agents/api_keys.blood), by its command: never a key, only how it stands. */
 fun parseKeys(rest: String): Map<String, String> {
     val p = decodeAll(rest)
     val out = mutableMapOf<String, String>()
