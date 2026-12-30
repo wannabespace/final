@@ -687,7 +687,7 @@ data class Chat(
 
     /** Whether its last turn was refused because its context is full: Final cuts its session and the turn
      *  goes on, unless nothing is left to leave out, so its end is news only once it stays. */
-    val full: Boolean get() = !busy && items.lastOrNull()?.let { it.kind == Kind.Error && it.stop == Stop.Full.word } == true
+    val full: Boolean get() = !busy && items.lastOrNull()?.let { it.kind == Kind.Error && (it.stop == Stop.Full.word || it.stop == Stop.Foreign.word) } == true
 
     /** Takes an "uncut" record (Chat.take_uncut): the hand-over failed and the chat stays in its session,
      *  which a notice says in the row's place. */
@@ -717,7 +717,7 @@ data class Chat(
             said = after.filter { it.kind == Kind.Assistant && it.text.isNotBlank() }.map { it.text.trim() }
             kept = after.filter { it.kind != Kind.Assistant && it.kind != Kind.Thinking }
             items = items.take(k)
-        } else if (p[0] == "full" && items.lastOrNull()?.kind == Kind.Error) {
+        } else if ((p[0] == "full" || p[0] == "foreign") && items.lastOrNull()?.kind == Kind.Error) {
             row = row.copy(detail = items.last().detail)
             items = items.dropLast(1)
         }

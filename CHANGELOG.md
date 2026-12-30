@@ -29,6 +29,13 @@ Agents
   agent steers its own subagents as often as it needs; of the others, after 8 in a row with no word from you the
   next is refused. One you stopped or archived is not woken.
 
+Accounts
+
+- Codex and Grok keep several sign-ins, as Claude Code does: add one in the settings, pick it in the model list. Each has
+  its own limits and its own login, and a chat goes on when its account changes. Where its maker does not take the
+  old session up under the new account, the chat goes on in a new one, told what came before. Antigravity's CLI
+  keeps only one sign-in.
+
 Merged worktrees
 
 - The review of merged worktrees lists those on your other machines too, of every repository your chats and projects

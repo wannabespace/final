@@ -11,7 +11,7 @@ pub enum SetPage {
     Rows,
     /// Asks before a CLI's key, or one of Claude Code's accounts, is removed.
     Key { cli: str },
-    Account { id: str },
+    Account { agent: Agent, id: str },
     /// Claude Code signing in (signin.blood).
     SignIn { s: SignIn },
     /// Where updates of Final stand (updates.blood).
@@ -41,7 +41,7 @@ pub struct Settings {
     refused: Vec<str> = [],
     job: str = "",
     /// The account whose removal was confirmed, for the window loop to sign out (accounts.blood).
-    forget: str = "",
+    forget: Option<Account> = .None,
     /// How many sign-ins there were, and what the last one came to when that needs saying.
     signs: u64 = 0,
     said: str = "",
@@ -65,10 +65,10 @@ pub fn App.keys_here(a: App, g: Agent) -> bool { g.keyable() && remote_of(a.chat
 /// How agent `g`'s key stands for the chat in view: this Mac's, none for another machine's.
 pub fn App.key_here(a: App, g: Agent) -> KeyFact { if a.keys_here(g) { a.key_of(g) } else { KeyFact { agent: g } } }
 
-/// The last four of the API key chat `s`'s CLI starts with ("" for none: another machine's, or none set).
+/// The last four of the API key chat `s`'s CLI starts with ("" for none: another machine's, an account's, or none set).
 pub fn App.keyed_last4(a: App, s: Chat) -> str {
     let k = a.key_of(agent_of(s.series()))
-    if remote_of(s.cwd) is .None && k.state == KeyState.Set { k.last4 } else { "" }
+    if remote_of(s.cwd) is .None && k.state == KeyState.Set && s.account.is_empty() { k.last4 } else { "" }
 }
 
 /// Whether the last turn of agent `g` on this Mac failed on its key.
@@ -95,8 +95,8 @@ pub fn App.key_words(a: App, g: Agent) -> str {
     if a.state_on(g, "") == AgentState.Listed { "Signed in · Use an API Key…" } else { "Use an API Key…" }
 }
 
-/// One row of the popover: a CLI's key (`agent`), one of Claude Code's sign-ins (`removes`, the one its button takes off this Mac) or the row that adds one, a panel that exists, a step of a sign-in, or an MCP server (`server`).
-pub struct SetRow { agent: Option<Agent> = .None, removes: str = "", server: str = "", live: bool = true, checked: bool = false, name: str, symbol: str = "", under: str = "", keys: str = "", end: str = "", msg: Msg }
+/// One row of the popover: a CLI's key (`agent`), a sign-in of CLI `of` (`removes`, the one its button takes off this Mac) or the row that adds one, a panel that exists, a step of a sign-in, or an MCP server (`server`).
+pub struct SetRow { agent: Option<Agent> = .None, of: Agent = Agent.Claude, removes: str = "", server: str = "", live: bool = true, checked: bool = false, name: str, symbol: str = "", under: str = "", keys: str = "", end: str = "", msg: Msg }
 
 /// The popover's rows, in its order: a key a CLI that takes one, then the panels.
 pub fn App.settings_rows(a: App) -> Vec<SetRow> {
@@ -105,14 +105,21 @@ pub fn App.settings_rows(a: App) -> Vec<SetRow> {
     if a.mcp_signing() is .Some(s) { return a.mcp_sign_rows(s) }
     let rows: Vec<SetRow> = []
     for g in KEYED { rows.push(SetRow { agent: .Some(g), name: g.title(), symbol: agent_symbol(g), under: a.key_words(g), msg: Msg.KeyUse { cli: g.command() } }) }
-    let on = a.account_on()
     for x in a.accounts {
-        let left = a.head_left(Agent.Claude, "", x.id)
-        let double = a.double_of(x.id)
-        rows.push(SetRow { removes: if double is .Some(d) { d.id.clone() } else { x.id.clone() }, name: x.title(), symbol: "own.A", under: if double is .Some(_) { "Signed in twice" } else if left.is_empty() && !x.name.is_empty() { "Signed in" } else { left }, checked: a.accounts.len() > 1 && x.id == on, msg: Msg.AccountUse { id: x.id.clone() } })
+        let g = x.agent
+        // Codex's or Grok's own, not signed in: its row does that.
+        if x.id.is_empty() && x.name.is_empty() && g != Agent.Claude && a.cannot_run(g, "") {
+            rows.push(SetRow { of: g, name: g.title(), symbol: agent_symbol(g), under: "Signed out · Sign In…", msg: Msg.SignIn { agent: g, id: "" } })
+            continue
+        }
+        let left = a.head_left(g, "", x.id)
+        let double = a.double_of(g, x.id)
+        rows.push(SetRow { of: g, removes: if double is .Some(d) { d.id.clone() } else { x.id.clone() }, name: x.title(), symbol: agent_symbol(g), under: if double is .Some(_) { "Signed in twice" } else if left.is_empty() && !x.name.is_empty() { "Signed in" } else { left }, checked: a.accounts_on("", g).len() > 1 && x.id == a.account_on(g), msg: Msg.AccountUse { agent: g, id: x.id.clone(), place: "" } })
     }
-    let next = a.next_account()
-    if !next.is_empty() && !a.accounts.is_empty() { rows.push(SetRow { name: "Add Claude Account…", symbol: "plus", msg: Msg.SignIn { id: next } }) }
+    for g in AGENTS {
+        let next = a.next_account(g)
+        if !next.is_empty() && a.accounts.any(|x| x.agent == g) { rows.push(SetRow { name: "Add ${if g == Agent.Claude { "Claude" } else { g.title() }} Account…", symbol: "plus", msg: Msg.SignIn { agent: g, id: next } }) }
+    }
     let n = a.behind()
     rows.push(SetRow { name: "Update CLIs…", symbol: "arrow.up.circle", keys: "⇧⌘U", end: if n == 0 { "" } else { "$n behind" }, msg: Msg.Agents })
     rows.push(SetRow { name: "Usage…", symbol: "chart.bar", msg: Msg.Spent })
@@ -152,8 +159,8 @@ pub fn App.remove_words(a: App, g: Agent) -> str {
 
 /// The account a removal asks about, none for a key's.
 pub fn App.sure_account(a: App) -> Option<Account> {
-    let id = if a.settings.page is SetPage.Account { id } { id.clone() } else { return .None }
-    if a.accounts.any(|x| x.id == id) { a.accounts.find(|x| x.id == id) } else { a.doubles.find(|x| x.id == id) }
+    let (g, id) = if a.settings.page is SetPage.Account { agent, id } { (agent, id.clone()) } else { return .None }
+    if a.accounts.find(|x| x.agent == g && x.id == id) is .Some(x) { .Some(x) } else { a.doubles.find(|x| x.agent == g && x.id == id) }
 }
 
 /// A key for agent `g` asked for: the dialog that takes one, or, with its Keychain locked, macOS's own

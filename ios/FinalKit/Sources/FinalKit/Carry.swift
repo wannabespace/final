@@ -25,7 +25,7 @@ extension Item {
     /// What a compaction's row says (`carry_words`).
     public var carryWords: String {
         if !done { return "Compacting…" }
-        return (callID == "moved" ? "New session" : "Compacted") + (at > 0 ? " · \(count(at)) to about \(count(given)) tokens" : " · about \(count(given)) tokens kept")
+        return (callID == "moved" || callID == "foreign" ? "New session" : "Compacted") + (at > 0 ? " · \(count(at)) to about \(count(given)) tokens" : " · about \(count(given)) tokens kept")
             + (text.isEmpty || !detail.isEmpty ? " · no hand-over" : "")
     }
 }
@@ -68,9 +68,9 @@ extension Chat {
         waiting = busy
     }
 
-    /// Whether its last turn was refused because its context is full: Final cuts its session and the turn
+    /// Whether its last turn was refused because its context is full, or its session was not taken up: Final cuts its session and the turn
     /// goes on, unless nothing is left to leave out, so its end is news only once it stays.
-    public var full: Bool { !busy && items.last?.kind == .error && items.last?.stop == Stop.full.rawValue }
+    public var full: Bool { !busy && items.last?.kind == .error && [Stop.full.rawValue, Stop.foreign.rawValue].contains(items.last?.stop) }
 
     /// Takes a `carried` record (`Chat.take_carried`): the row keeps the hand-over, and a new session begins.
     mutating func takeCarried(_ p: [String]) {
@@ -86,7 +86,7 @@ extension Chat {
                 if it.kind != .assistant, it.kind != .thinking { kept.append(it) }
             }
             items.removeSubrange(k...)
-        } else if p[0] == "full", let last = items.last, last.kind == .error {
+        } else if p[0] == "full" || p[0] == "foreign", let last = items.last, last.kind == .error {
             row.detail = last.detail
             items.removeLast()
         }

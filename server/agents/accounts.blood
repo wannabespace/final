@@ -1,14 +1,16 @@
 namespace final
 
-// Several sign-ins of Claude Code on one machine. The first is the CLI's own, where it always was;
-// each other has a folder of its own, `~/.final/accounts/claude/<id>`, which Claude Code is started
-// with as its `CLAUDE_CONFIG_DIR`: its login and settings are there and nowhere else, kept by Claude
-// Code itself (Final never reads or holds a credential). Its `projects` is a link to the first's,
-// so every account sees the same sessions and a chat goes on in place when its account changes.
+// Several sign-ins of one CLI on a machine, one idea for every CLI that can (`Agent.several`). The
+// first is the CLI's own, where it always was; each other has a folder of its own,
+// `~/.final/accounts/<cli>/<id>`, which the CLI is started with as its home (`Agent.home_env`): its login
+// and settings are there and nowhere else, kept by the CLI itself (Final never reads or holds a
+// credential). Its sessions are a link to the first's (`Agent.shares`), so every sign-in sees the same
+// ones and a chat goes on in place when its own changes; one the maker refuses under another sign-in goes
+// on in a new session, told what came before (`Server.refused_full`).
 
-/// A sign-in: its id ("" the CLI's own) and the address it is signed in as ("" not known).
+/// A sign-in: its CLI, its id ("" the CLI's own) and the address it is signed in as ("" not known).
 @derive(Eq, Show)
-pub struct Account { id: str = "", name: str = "" }
+pub struct Account { agent: Agent = Agent.Claude, id: str = "", name: str = "" }
 
 /// The ids an account made here may have: a chat's record never names any other folder.
 pub const ACCOUNT_IDS: [str; 8] = ["2", "3", "4", "5", "6", "7", "8", "9"]
@@ -18,26 +20,62 @@ pub fn account_id(id: str) -> bool {
     false
 }
 
-/// The folder of account `id`, as the shell or a file call writes it from `home`.
-pub fn account_dir(home: str, id: str) -> str { "$home/.final/accounts/claude/$id" }
+/// Whether the CLI can be started on another sign-in. Antigravity cannot: neither its help nor its
+/// documentation says where one is kept, and a changed HOME would move the model's own shell with it.
+pub fn Agent.several(a: Agent) -> bool { a != Agent.Antigravity }
 
-/// The variable Claude Code starts with for account `id`; "" for its own sign-in, or an account
-/// that is not here any more.
-pub fn account_env(home: str, id: str) -> str needs { std.sys.Fs } {
-    if !account_id(id) || !(std.sys.Fs.exists(account_dir(home, id)) ?? false) { return "" }
-    "CLAUDE_CONFIG_DIR=${account_dir(home, id)}"
+/// The folder of account `id` of CLI `a`, as the shell or a file call writes it from `home`.
+pub fn account_dir(home: str, a: Agent, id: str) -> str { "$home/.final/accounts/${a.command()}/$id" }
+
+/// What makes `dir` the CLI's home. Grok keeps a token beside its login too, so its whole home is each
+/// sign-in's own.
+priv fn Agent.home_env(a: Agent, dir: str) -> Vec<str> {
+    match a {
+        Agent.Claude => ["CLAUDE_CONFIG_DIR=$dir"],
+        Agent.Codex => ["CODEX_HOME=$dir"],
+        Agent.Grok => ["GROK_HOME=$dir", "GROK_AUTH_PATH=$dir/auth.json"],
+        Agent.Antigravity => [],
+    }
 }
 
-/// The sign-ins of Claude Code here: its own, then each made for Final that is signed in.
+/// What every sign-in of the CLI shares, from HOME, and its name in a folder: its sessions, and for Grok what Final writes for it (`rpc_files`).
+priv fn Agent.shares(a: Agent) -> Vec<(str, str)> {
+    match a {
+        Agent.Claude => [(".claude/projects", "projects")],
+        Agent.Codex => [(".codex/sessions", "sessions")],
+        Agent.Grok => [(".final/grok/sessions", "sessions"), (".final/grok/agents", "agents"), (".final/grok/config.toml", "config.toml")],
+        Agent.Antigravity => [],
+    }
+}
+
+/// The variables CLI `a` starts with for account `id`; those of its own sign-in for "", or an account
+/// that is not here any more.
+pub fn account_env(home: str, a: Agent, id: str) -> Vec<str> needs { std.sys.Fs } {
+    if a.several() && account_id(id) && (std.sys.Fs.exists(account_dir(home, a, id)) ?? false) { return a.home_env(account_dir(home, a, id)) }
+    // Grok's state is Final's; its sign-in is read where the person left it.
+    if a == Agent.Grok { ["GROK_HOME=${rpc_dir(home, a)}", "GROK_AUTH_PATH=$home/.grok/auth.json"] } else { [] }
+}
+
+/// The sign-ins here: of each CLI that can have several (Claude Code, and the others installed) its own, then
+/// each made for Final that is signed in.
 pub fn accounts(home: str) -> Vec<Account> needs { std.sys.Fs, std.sys.Env } {
-    let own = std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? home
-    let out = [Account { name: signed_as("$own/.claude.json") }]
-    for id in ACCOUNT_IDS {
-        let name = signed_as("${account_dir(home, id)}/.claude.json")
-        if !name.is_empty() { out.push(Account { id: id.clone(), name }) }
+    let out: Vec<Account> = []
+    for a in AGENTS {
+        if !a.several() || (a != Agent.Claude && !installed(home, a)) { continue }
+        let own = if a == Agent.Claude { signed_as("${std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? home}/.claude.json") } else { said_as(home, a, "") }
+        out.push(Account { agent: a, name: own })
+        for id in ACCOUNT_IDS {
+            let dir = account_dir(home, a, id)
+            let name = if a == Agent.Claude { signed_as("$dir/.claude.json") } else { said_as(home, a, id) }
+            let signed = if a == Agent.Claude { !name.is_empty() } else { std.sys.Fs.exists("$dir/auth.json") ?? false }
+            if signed { out.push(Account { agent: a, id: id.clone(), name }) }
+        }
     }
     out
 }
+
+/// The sign-ins of CLI `a` in `list`.
+pub fn of_agent(list: Vec<Account>, a: Agent) -> Vec<Account> { [x.clone() for x in list if x.agent == a] }
 
 /// The address Claude Code's own settings file at `path` says it is signed in as.
 priv fn signed_as(path: str) -> str needs { std.sys.Fs } {
@@ -45,7 +83,31 @@ priv fn signed_as(path: str) -> str needs { std.sys.Fs } {
     member(member(text, "oauthAccount"), "emailAddress").replace("\"", "")
 }
 
-/// The sign-in of `list` that `id` goes on as: the first on its address (whatever its case, and
+/// Where Final notes the address Codex or Grok said a sign-in is (`Server.take_who`): neither keeps it anywhere
+/// but in its login's file, which is not read.
+pub fn who_path(home: str, a: Agent, id: str) -> str { if id.is_empty() { "$home/.final/accounts/${a.command()}/who" } else { "${account_dir(home, a, id)}/who" } }
+
+priv fn said_as(home: str, a: Agent, id: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text(who_path(home, a, id)) ?? "").trim() }
+
+/// Sign-in `a`, apart from every other CLI's.
+pub fn Account.key(a: Account) -> str { "${a.agent.command()} ${a.id}" }
+
+/// Notes that sign-in `id` of CLI `a` said it is `name` ("" signed out), and tells the windows.
+pub fn Server.take_who(mut s: Server, home: str, a: Agent, id: str, name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if said_as(home, a, id) == name || (!id.is_empty() && !(std.sys.Fs.exists(account_dir(home, a, id)) ?? false)) { return }
+    let path = who_path(home, a, id)
+    let kept = try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? home)?
+        std.sys.write_text(path, name)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !kept { return }
+    let list = accounts(home)
+    s.keep_accounts(list)
+    for k in 0..s.clients.len() { if s.clients[k].accounts { s.clients[k].outbox.push_str("${accounts_record(list)}\n") } }
+}
+
+/// The sign-in of one CLI's `list` that `id` goes on as: the first on its address (whatever its case, and
 /// the spaces round it), `id` itself when that is it. One whose address is not known is no other's.
 pub fn kept_account(list: Vec<Account>, id: str) -> str {
     let mine = (list.find(|a| a.id == id) ?? return id.clone()).address()
@@ -60,15 +122,16 @@ pub fn twin_account(list: Vec<Account>, id: str) -> Option<str> {
     .Some((list.find(|a| a.id != id && a.address() == mine) ?? return .None).id.clone())
 }
 
-/// Whether taking `id` off this Mac may tell Anthropic so: its address is known and no other's here.
+/// Whether taking `id` off this Mac may tell its maker so: its address is known and no other's here.
 pub fn lone_account(list: Vec<Account>, id: str) -> bool { list.any(|a| a.id == id && !a.address().is_empty()) && twin_account(list, id) is .None }
 
 pub fn Account.address(a: Account) -> str { a.name.trim().lower() }
 
-/// The `accounts` line: each sign-in's id and name.
+/// The `accounts` line: each sign-in's CLI, id and name.
 pub fn accounts_record(list: Vec<Account>) -> str {
     let parts: Vec<str> = []
     for a in list {
+        parts.push(a.agent.command())
         parts.push(a.id.clone())
         parts.push(a.name.clone())
     }
@@ -79,32 +142,72 @@ pub fn accounts_record(list: Vec<Account>) -> str {
 pub fn read_accounts(parts: Vec<str>) -> Vec<Account> {
     let out: Vec<Account> = []
     let i: u64 = 0
-    while i + 1 < parts.len() {
-        out.push(Account { id: parts[i].clone(), name: parts[i + 1].clone() })
-        i += 2
+    while i + 2 < parts.len() {
+        if agent_named(parts[i]) is .Some(agent) { out.push(Account { agent, id: parts[i + 1].clone(), name: parts[i + 2].clone() }) }
+        i += 3
     }
     out
 }
 
-/// What Terminal runs to sign in as account `id`: its folder made, its sessions the first's, then
-/// Claude Code's own login.
-pub fn account_login(id: str) -> str {
-    let dir = account_dir("$$HOME", id)
-    "mkdir -p \"$dir\" \"$$HOME/.claude/projects\" && { [ -e \"$dir/projects\" ] || ln -s \"$$HOME/.claude/projects\" \"$dir/projects\"; } && CLAUDE_CONFIG_DIR=\"$dir\" claude auth login"
+/// The shell's steps that share with folder `dir` what every sign-in of CLI `a` does.
+priv fn Agent.links(a: Agent, dir: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (from, name) in a.shares() {
+        if !name.contains(".") { out.push("mkdir -p \"$$HOME/$from\"") }
+        out.push("{ [ -L \"$dir/$name\" ] || [ -e \"$dir/$name\" ] || ln -s \"$$HOME/$from\" \"$dir/$name\"; }")
+    }
+    out
 }
 
-/// Signs account `$1` ("" Claude Code's own) in on the terminal it runs on (settings/signin.blood), with `$2`
-/// the agents' PATH: its folder made as `account_login` does, then Claude Code's own login. A folder
+/// What Terminal runs to sign in as account `id` of CLI `a`: its folder made, its sessions the first's, then
+/// the CLI's own login.
+pub fn account_login(a: Agent, id: str) -> str {
+    let dir = account_dir("$$HOME", a, id)
+    let steps: Vec<str> = ["mkdir -p \"$dir\""]
+    steps.append_move(a.links(dir))
+    steps.push("${std.text.join(a.home_env("\"$dir\""), " ")} ${a.login()}")
+    std.text.join(steps, " && ")
+}
+
+/// The CLI's login that opens the browser itself and waits for its answer on this Mac, which the settings run
+/// (settings/signin.blood); its sign-out; and what shows that folder `$$d` was signed in.
+priv fn Agent.page_login(a: Agent) -> [str; 3] {
+    match a {
+        Agent.Claude => ["claude auth login", "claude auth logout", "grep -q '\"emailAddress\"' \"$$d/.claude.json\" 2>/dev/null"],
+        Agent.Codex => ["codex login", "codex logout", "[ -e \"$$d/auth.json\" ]"],
+        Agent.Grok => ["grok login --oauth", "grok logout", "[ -e \"$$d/auth.json\" ]"],
+        Agent.Antigravity => [a.login(), "agy logout", "false"],
+    }
+}
+
+/// What a sign-out here alone runs under: its requests go to a port nothing answers, so no
+/// revocation can reach another sign-in of the same address (Codex's has an address of its own to turn aside).
+priv const HERE_ALONE: str = "HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY= no_proxy= CODEX_REVOKE_TOKEN_URL_OVERRIDE=http://127.0.0.1:9"
+
+/// The shell's removal of folder `$$d`'s links, whose other end is everyone's.
+priv fn Agent.unlink(a: Agent) -> str {
+    let names = ["\"$$d/${x.1}\"" for x in a.shares()]
+    "rm -f ${std.text.join(names, " ")}"
+}
+
+/// Signs account `$$1` ("" the CLI's own) of CLI `a` in on the terminal it runs on (settings/signin.blood), with `$$2`
+/// the agents' PATH: its folder made as `account_login` does, then the CLI's own login. A folder
 /// made for it (`.new` until it is signed in) goes again unless the login ends well: a hangup (the
 /// window cancels, quits or dies), a failure. What such a login did leave is signed out here alone,
-/// as `ACCOUNT_FORGET` does.
-pub const ACCOUNT_SIGN_IN: str = "PATH=$$2; TERM=dumb; export PATH TERM\ncommand -v claude >/dev/null || { echo \"Claude Code is not installed on this Mac.\"; exit 1; }\nnew= kid= cut=\ntrap 'cut=1; [ -z \"$$kid\" ] || kill \"$$kid\" 2>/dev/null' HUP INT TERM\nif [ -n \"$$1\" ]; then\nd=\"$$HOME/.final/accounts/claude/$$1\"\nmkdir -p \"$$HOME/.claude/projects\" \"$$HOME/.final/accounts/claude\"\nmkdir \"$$d\" 2>/dev/null && : > \"$$d/.new\"\n[ ! -e \"$$d/.new\" ] || new=1\n[ -e \"$$d/projects\" ] || ln -s \"$$HOME/.claude/projects\" \"$$d/projects\"\nCLAUDE_CONFIG_DIR=$$d; export CLAUDE_CONFIG_DIR\nfi\nclaude auth login <&0 & kid=$$!\n[ -z \"$$cut\" ] || kill \"$$kid\" 2>/dev/null\nwait \"$$kid\" 2>/dev/null; code=$$?\nif [ -n \"$$cut\" ]; then n=0; while kill -0 \"$$kid\" 2>/dev/null && [ $$n -lt 15 ]; do sleep 0.1; n=$$((n+1)); done; kill -9 \"$$kid\" 2>/dev/null; code=1; fi\n[ -n \"$$new\" ] || exit $$code\n[ $$code -ne 0 ] || { rm -f \"$$d/.new\"; exit 0; }\n! grep -q '\"emailAddress\"' \"$$d/.claude.json\" 2>/dev/null || HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY= no_proxy= ANTHROPIC_CONFIG_DIR=$$d claude auth logout </dev/null >/dev/null 2>&1\nrm -f \"$$d/projects\"; rm -rf \"$$d\"\nexit $$code\n"
+/// as `account_forget` does.
+pub fn account_sign_in(a: Agent) -> str {
+    let f = a.page_login()
+    let (login, logout, signed) = (f[0].clone(), f[1].clone(), f[2].clone())
+    "PATH=$$2; TERM=dumb; export PATH TERM\ncommand -v ${a.command()} >/dev/null || { echo \"${a.title()} is not installed on this Mac.\"; exit 1; }\nnew= kid= cut=\ntrap 'cut=1; [ -z \"$$kid\" ] || kill \"$$kid\" 2>/dev/null' HUP INT TERM\nif [ -n \"$$1\" ]; then\nd=\"${account_dir("$$HOME", a, "$$1")}\"\nmkdir -p \"${account_dir("$$HOME", a, "")}\"\nmkdir \"$$d\" 2>/dev/null && : > \"$$d/.new\"\n[ ! -e \"$$d/.new\" ] || new=1\n${std.text.join(a.links("$$d"), "\n")}\nexport ${std.text.join(a.home_env("\"$$d\""), " ")}\nfi\n$login <&0 & kid=$$!\n[ -z \"$$cut\" ] || kill \"$$kid\" 2>/dev/null\nwait \"$$kid\" 2>/dev/null; code=$$?\nif [ -n \"$$cut\" ]; then n=0; while kill -0 \"$$kid\" 2>/dev/null && [ $$n -lt 15 ]; do sleep 0.1; n=$$((n+1)); done; kill -9 \"$$kid\" 2>/dev/null; code=1; fi\n[ -n \"$$new\" ] || exit $$code\n[ $$code -ne 0 ] || { rm -f \"$$d/.new\"; exit 0; }\n! $signed || $HERE_ALONE ANTHROPIC_CONFIG_DIR=\"$$d\" $logout </dev/null >/dev/null 2>&1\n${a.unlink()}; rm -rf \"$$d\"\nexit $$code\n"
+}
 
-/// Takes account `$1` off this Mac, with `$2` the agents' PATH: Claude Code signs it out itself,
-/// then its folder goes to the Trash (command `$3`; "" for none, and it is only put aside) without
-/// the link to the sessions, which are everyone's. Claude Code keeps each folder's login in a Keychain
-/// item of its own, and signing out also revokes that login at Anthropic. With `$4` (another
-/// sign-in keeps the same address) nothing is asked of Anthropic: it is signed out here alone, its
-/// requests sent to a port nothing answers, so no revocation can reach the sign-in that stays. A
-/// Console profile, which every folder shares, is left out of it (`ANTHROPIC_CONFIG_DIR`).
-pub const ACCOUNT_FORGET: str = "d=\"$$HOME/.final/accounts/claude/$$1\"\nPATH=$$2; export PATH\n[ -d \"$$d\" ] || exit 0\n[ -z \"$$4\" ] || { HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY= no_proxy=; export HTTPS_PROXY https_proxy NO_PROXY no_proxy; }\nCLAUDE_CONFIG_DIR=\"$$d\" ANTHROPIC_CONFIG_DIR=\"$$d\" claude auth logout </dev/null >/dev/null 2>&1\nrm -f \"$$d/projects\"\n{ [ -n \"$$3\" ] && \"$$3\" \"$$d\" 2>/dev/null; } || mv \"$$d\" \"$$HOME/.final/accounts/removed-$$$$\"\n"
+/// Takes account `$$1` of CLI `a` off this Mac, with `$$2` the agents' PATH: the CLI signs it out itself,
+/// then its folder goes to the Trash (command `$$3`; "" for none, and it is only put aside) without
+/// the links to what is everyone's. Claude Code keeps each folder's login in a Keychain
+/// item of its own, and signing it or Codex out also revokes that login at its maker. With `$$4` (another
+/// sign-in keeps the same address, or it is not known) nothing is asked of the maker: it is signed out here
+/// alone. Claude Code's Console profile, which every folder shares, is left out of it (`ANTHROPIC_CONFIG_DIR`).
+pub fn account_forget(a: Agent) -> str {
+    let logout = a.page_login()[1].clone()
+    "d=\"${account_dir("$$HOME", a, "$$1")}\"\nPATH=$$2; export PATH\n[ -d \"$$d\" ] || exit 0\n[ -z \"$$4\" ] || export $HERE_ALONE\nexport ${std.text.join(a.home_env("\"$$d\""), " ")} ANTHROPIC_CONFIG_DIR=\"$$d\"\n$logout </dev/null >/dev/null 2>&1\n${a.unlink()}\n{ [ -n \"$$3\" ] && \"$$3\" \"$$d\" 2>/dev/null; } || mv \"$$d\" \"$$HOME/.final/accounts/removed-$$$$\"\n"
+}

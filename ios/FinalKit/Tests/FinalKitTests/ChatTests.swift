@@ -167,6 +167,11 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.full)
     c.apply(record: records("carried", ["full", "9000", "204000", "go", "172", "2", "1"]))
     #expect(!c.full && c.busy)
+    // A session not taken up under another account is cut the same.
+    c.apply(record: claude(#"{"type":"result","is_error":true,"result":"The encrypted content could not be verified"}"#))
+    #expect(c.full)
+    c.apply(record: records("carried", ["foreign", "9000", "204000", "go", "172", "2", "1"]))
+    #expect(!c.full && c.busy && !c.items.contains { $0.kind == .error && $0.stop == Stop.foreign.rawValue })
 }
 
 @Test func aCommandsTimeIsTheLogs() {
