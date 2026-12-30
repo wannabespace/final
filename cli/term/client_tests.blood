@@ -201,13 +201,7 @@ test "the / list: a command named, its words typed, Enter runs it; Escape shuts 
     term_typed(mut c, "Keep the query")
     c.act(TermAct.Send, 0)
     assert term_sent(mut c) == ["${records("rename\tc1", ["Keep the query"])}\n"] && c.draft.text == ""
-    // Nothing to compact yet; with a context, the server is asked, unless it is an older one.
-    c.s.chats[c.s.index("c1") ?? 0].meter.context = 9000
-    term_typed(mut c, "/compact")
-    c.act(TermAct.Send, 0)
-    assert term_sent(mut c).is_empty()
-    c.draft.set("")
-    c.s.receive("can\tcompact", 0)
+    // Nothing to compact yet; with a context, the server is asked.
     for context in [0u64, 9000] {
         c.s.chats[c.s.index("c1") ?? 0].meter.context = context
         term_typed(mut c, "/compact")
@@ -215,18 +209,17 @@ test "the / list: a command named, its words typed, Enter runs it; Escape shuts 
         assert term_sent(mut c) == (if context == 0 { [] } else { ["compact\tc1\n"] })
         c.draft.set("")
     }
-    // Continue is only for a turn the person stopped, on a server that can.
-    for (stop, can) in [("stop\t", " continue"), ("stop\t7", ""), ("stop\t7", " continue")] {
+    // Continue is only for a turn the person stopped.
+    for stop in ["stop\t", "stop\t7"] {
         for r in [records("user", ["go"]), stop.clone(), "stopped\t"] { c.s.receive("c1\t$r", 0) }
-        c.s.receive("can\tcompact unqueue now$can", 0)
         let _ = term_sent(mut c)
         term_typed(mut c, "/continue")
         c.act(TermAct.Send, 0)
-        assert term_sent(mut c) == (if stop == "stop\t7" && !can.is_empty() { ["resume\tc1\n"] } else { [] })
+        assert term_sent(mut c) == (if stop == "stop\t7" { ["resume\tc1\n"] } else { [] })
         c.draft.set("")
     }
     term_typed(mut c, "/")
-    assert c.pane(0).rows.len() == 17
+    assert c.pane(0).rows.len() == 18
     c.act(TermAct.Escape, 0)
     assert c.pane(0).rows.is_empty() && c.draft.text == "/"
     c.act(TermAct.Back, 0)
@@ -340,7 +333,7 @@ priv fn term_asked_fixture(text: str) -> TermClient {
 test "a question's card: its number marks a choice and Enter sends its words; another key makes it text" {
     let c = term_asked_fixture("Two ways:\n\n1. Fix the test\n2. Update the docs\n\nWhich one first?")
     let p = c.pane(4)
-    assert p.ask_head == "Which one first?" && p.ask_rows == ["Fix the test", "Update the docs"] && p.ask_step == ""
+    assert p.ask.len() == 1 && p.ask[0].lead == "Which one first?" && p.ask[0].choices == ["Fix the test", "Update the docs"]
     term_typed(mut c, "2")
     assert c.draft.text == "" && c.pane(4).ask_mark == .Some(1)
     c.act(TermAct.Up, 4)
@@ -350,10 +343,19 @@ test "a question's card: its number marks a choice and Enter sends its words; an
     assert sent.len() == 1 && sent[0].starts_with("send\tc1\t/w/api\t") && sent[0].contains("Fix the test")
     // A digit and then more is the person's own words.
     let d = term_asked_fixture("Which one first: the test or the docs?")
-    assert d.pane(4).ask_rows.len() == 2
+    assert d.pane(4).ask[0].choices.len() == 2
     term_typed(mut d, "2")
     term_typed(mut d, "x")
     assert d.draft.text == "2x" && d.pane(4).ask_mark == .None
+    // Tab marks too, a choice further each time.
+    let t = term_asked_fixture("Which one first: the test or the docs?")
+    t.act(TermAct.Complete, 4)
+    t.act(TermAct.Complete, 4)
+    assert t.pane(4).ask_mark == .Some(1)
+    // Nothing marked, an Enter answers nothing.
+    let n = term_asked_fixture("Which one first: the test or the docs?")
+    n.act(TermAct.Send, 4)
+    assert term_sent(mut n).is_empty()
     // A digit past the choices is text; Escape drops a mark.
     let e = term_asked_fixture("Which one first: the test or the docs?")
     term_typed(mut e, "1")
@@ -366,13 +368,13 @@ test "a question's card: its number marks a choice and Enter sends its words; an
 test "several questions are asked one at a time, Left goes back, and the last pick sends them all" {
     let c = term_asked_fixture("Two things:\n\nWhich database?\n\n- Postgres\n- SQLite\n\nWhich test runner?\n\n- Jest\n- Vitest")
     let p = c.pane(4)
-    assert p.ask_step == "Question 1 of 2" && p.ask_rows == ["Postgres", "SQLite"]
+    assert p.ask_step == 0 && p.ask.len() == 2 && p.ask[0].choices == ["Postgres", "SQLite"]
     term_typed(mut c, "2")
     c.act(TermAct.Send, 4)
     assert c.s.hand_over().is_empty()
-    assert c.pane(4).ask_step == "Question 2 of 2" && c.pane(4).ask_back
+    assert c.pane(4).ask_step == 1
     c.act(TermAct.Left, 4)
-    assert c.pane(4).ask_step == "Question 1 of 2"
+    assert c.pane(4).ask_step == 0
     term_typed(mut c, "1")
     c.act(TermAct.Send, 4)
     term_typed(mut c, "2")
@@ -445,12 +447,6 @@ test "/fork: the server's copy of the chat shows at once, named for its origin, 
 test "/now, /edit and /remove act on the message named, else the first that waits, and one its agent has is left" {
     let c = term_client()
     for r in [record("user", "go"), "took\t1", record("queued", "one"), record("queued", "two")] { c.s.receive("c1\t$r", 3) }
-    term_typed(mut c, "/now 2")
-    c.act(TermAct.Send, 0)
-    // An older server cannot, and is not asked.
-    assert term_sent(mut c).is_empty()
-    c.draft.set("")
-    c.s.receive("can\tcompact unqueue now", 0)
     for (say, line) in [("/now 2", records("now\tc1\t1", ["two"])), ("/remove", records("unqueue\tc1\t0", ["one"])), ("/edit 2", records("unqueue\tc1\t1", ["two"]))] {
         c.draft.set("")
         term_typed(mut c, say)
@@ -471,4 +467,35 @@ test "/now, /edit and /remove act on the message named, else the first that wait
         c.act(TermAct.Send, 0)
         assert term_sent(mut c).is_empty()
     }
+}
+
+test "Escape stops the turn, as Ctrl+C does, and never leaves" {
+    let c = term_client()
+    for r in [record("user", "go"), "took\t1"] { c.s.receive("c1\t$r", 3) }
+    let _ = term_sent(mut c)
+    c.act(TermAct.Escape, 4)
+    assert term_sent(mut c) == ["stop\tc1\n"]
+    let idle = term_client()
+    idle.act(TermAct.Escape, 4)
+    idle.act(TermAct.Escape, 4)
+    assert !idle.quit && term_sent(mut idle).is_empty()
+}
+
+test "a new chat offers the last ones: Down marks one and Enter opens it, a key typed goes on in the new one" {
+    let c = term_crowd()
+    c.act(TermAct.Interrupt, 0)
+    c.note_until = 0
+    c.new_chat("/w/api", "", 7)
+    let fresh = c.s.open.clone()
+    let offered = c.recent(8)
+    assert offered.len() >= 3 && c.pane(8).recent_at == .None
+    c.act(TermAct.Down, 8)
+    c.act(TermAct.Down, 8)
+    assert c.pane(8).recent_at == .Some(1)
+    c.act(TermAct.Type { text: "h" }, 8)
+    assert c.pane(8).recent_at == .None && c.draft.text == "h" && c.recent(8).is_empty()
+    c.act(TermAct.Back, 8)
+    c.act(TermAct.Down, 8)
+    c.act(TermAct.Send, 8)
+    assert c.s.open == offered[0].key && c.s.open != fresh
 }
