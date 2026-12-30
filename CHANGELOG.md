@@ -35,6 +35,9 @@ Accounts
   its own limits and its own login, and a chat goes on when its account changes. Where its maker does not take the
   old session up under the new account, the chat goes on in a new one, told what came before. Antigravity's CLI
   keeps only one sign-in.
+- A turn that reaches a limit goes on by itself as another of the CLI's sign-ins, the one with most left, in the same
+  chat and on the same model, and the chat says so. With all of them out it waits for the first to reset. A new chat
+  takes one that is still open. It never takes an API key, another CLI or another model.
 
 Merged worktrees
 

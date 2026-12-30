@@ -10,6 +10,8 @@ comes of it), "refuse" (it answers an error, where its protocol answers one), "f
 failed), "die" (it exits) or "lose" (it exits, and has no such session after). A context past its window
 it refuses, as the makers do. "hang" (it reads a message and does nothing), "linger" (it works on once its
 server is gone) and "limit" (its turns fail at a usage limit) are server/chats/restart_e2e_tests.blood's.
+"own" (the CLI's own sign-in reaches its limit after two commands) and "foreign" (as "own", and another sign-in
+does not take its session up) are server/agents/accounts_e2e_tests.blood's.
 
 Told to work in "small" steps, its outputs are short and its third takes a while, which an interrupt ends.
 A message it is given while a turn runs it reads between two commands, each CLI in its own way (seen of
@@ -28,13 +30,18 @@ STEPS, WINDOW = 12, 200000
 # comes to its line with room left for a hand-over.
 BEGINS, OUTPUT = {"codex": (120000, 40000), "grok": (10000, 120000)}.get(NAME, (60000, 120000))
 LIMIT = "You've hit your session limit. Resets in 2s"
+FOREIGN = "The encrypted content for item rs_1 could not be verified."
+# The account it runs as, "" the CLI's own.
+HOMES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}
+AT = os.environ.get(HOMES.get(NAME, ""), "")
+WHO = os.path.basename(AT) if "/accounts/" in AT else ""
 lock = threading.Lock()
 
 
 def log(what, **more):
     if CHAT:
         with lock, open(os.path.join(HOME, "log", CHAT), "a") as f:
-            f.write(json.dumps({"what": what, "agent": NAME, **more}) + "\n")
+            f.write(json.dumps({"what": what, "agent": NAME, **({"as": WHO} if WHO else {}), **more}) + "\n")
 
 
 def say(o):
@@ -67,10 +74,10 @@ def hold():
 class Session:
     def __init__(self, sid=None):
         self.id = sid or "%s-%d-%d" % (NAME, time.time_ns(), os.getpid())
-        self.done, self.context, self.small = [], BEGINS, False
+        self.done, self.context, self.small, self.by = [], BEGINS, False, WHO
         if sid:
             with open(self.path()) as f:
-                self.done, self.context, self.small = json.load(f)
+                self.done, self.context, self.small, self.by = json.load(f)
         self.save()
 
     def path(self):
@@ -78,7 +85,7 @@ class Session:
 
     def save(self):
         with open(self.path(), "w") as f:
-            json.dump([self.done, self.context, self.small], f)
+            json.dump([self.done, self.context, self.small, self.by], f)
 
 
 class Agent:
@@ -163,6 +170,8 @@ class Agent:
             time.sleep(0.1)
         if mode() == "limit":
             return "limit"
+        if mode() == "foreign" and s.by != WHO:
+            return "foreign"
         if "[final] Your context holds" in said:
             dwell(0.4)
             if self.stop.is_set():
@@ -179,6 +188,8 @@ class Agent:
             for k in range(1, STEPS + 1):
                 if k in s.done:
                     continue
+                if k == 3 and not WHO and mode() in ("own", "foreign"):
+                    return "limit"
                 if self.stop.is_set():
                     if mode() in ("die", "lose"):
                         os._exit(1)
@@ -329,7 +340,7 @@ class Codex(Rpc):
         self.item("completed", {"type": "commandExecution", "id": tid, "status": "completed", "exitCode": 0, "aggregatedOutput": out, "durationMs": 150})
 
     def end(self, cut, about):
-        why = {"message": "Codex ran out of room in the model's context window.", "codexErrorInfo": "contextWindowExceeded"} if cut == "full" else {"message": LIMIT, "codexErrorInfo": "usageLimitExceeded"} if cut == "limit" else {"message": "Interrupted"} if cut and mode() == "fail" else None
+        why = {"message": "Codex ran out of room in the model's context window.", "codexErrorInfo": "contextWindowExceeded"} if cut == "full" else {"message": LIMIT, "codexErrorInfo": "usageLimitExceeded"} if cut == "limit" else {"message": FOREIGN} if cut == "foreign" else {"message": "Interrupted"} if cut and mode() == "fail" else None
         turn = {"id": self.tid, "status": "failed" if why else "interrupted" if cut else "completed", "error": why, "durationMs": 1000}
         self.note("turn/completed", {"threadId": self.session.id, "turn": turn})
 
@@ -341,6 +352,8 @@ class Codex(Rpc):
             self.answer(o, {"config": {}})
         elif m == "model/list":
             self.answer(o, {"data": [{"id": "gpt-5", "displayName": "GPT-5"}]})
+        elif m == "account/read":
+            self.answer(o, {"account": {"type": "chatgpt", "email": (WHO or "own") + "@x.com"}})
         elif m == "thread/resume" and mode() == "lose":
             self.refuse(o, "no rollout found")
         elif m in ("thread/start", "thread/resume"):
@@ -408,8 +421,8 @@ class Acp(Rpc):
     def end(self, cut, about):
         use = {"inputTokens": self.used, "outputTokens": 5, "cachedReadTokens": 0}
         more = {"_meta": {"totalTokens": self.used, "usage": use}} if NAME == "grok" else {"usage": use}
-        if cut == "limit":
-            self.refuse(about, LIMIT)
+        if cut in ("limit", "foreign"):
+            self.refuse(about, LIMIT if cut == "limit" else FOREIGN)
             return
         if cut == "full" or cut and mode() == "fail":
             self.refuse(about, "This model's maximum prompt length is %d tokens." % WINDOW if cut == "full" else "Cancelled")
@@ -431,6 +444,8 @@ class Acp(Rpc):
         m = o.get("method")
         if m == "initialize":
             self.answer(o, {"protocolVersion": 1, "agentCapabilities": {}, "_meta": {"modelState": self.models()}})
+        elif m == "_x.ai/auth/info":
+            self.answer(o, {"email": (WHO or "own") + "@x.com"})
         elif m == "session/resume" and mode() == "lose":
             self.refuse(o, "no such session")
         elif m in ("session/new", "session/resume"):

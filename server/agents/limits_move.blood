@@ -1,0 +1,107 @@
+namespace final
+
+// A turn that a limit stopped goes on by itself on another sign-in of the same CLI (server/agents/accounts.blood),
+// in the same session, on the same model: one that is not known to be out, the one with most left. With all
+// of them out it waits for the earliest reset of any. Only a limit moves a chat, and only to a sign-in:
+// never to an API key, another CLI or another model.
+
+/// A sign-in a limit stopped a turn on (`limit_key`): the family of models it names ("Opus", "" for all) and
+/// until when. However its CLI reports it, a chat never comes back to it before.
+@derive(Eq, Show)
+pub struct AtLimit { key: str, family: str = "", until: i64 }
+
+/// How long one is left alone when its CLI gave no reset, in minutes.
+priv const OUT_WAIT: i64 = 60
+
+/// Whether a limit named `name` holds model `model` ("" not known: then any does): Claude Code has some for one family alone.
+priv fn limit_holds(name: str, model: str) -> bool {
+    for f in ["opus", "sonnet"] { if std.text.lower(name).contains(f) { return model.is_empty() || std.text.lower(model).contains(f) } }
+    true
+}
+
+/// How much is left of `l` for `model` at `now`, in percent: 0 for none, -1 when it is not known.
+pub fn Limits.left_for(l: Limits, model: str, now: i64) -> i64 {
+    let used: i64 = -1
+    for w in l.windows { if w.live(now) && limit_holds(w.name, model) { used = std.num.max(used, if w.out { 100 } else { w.used }) } }
+    if used < 0 { -1 } else { std.num.max(0, 100 - used) }
+}
+
+/// Until when sign-in `via` of CLI `a` refuses `model`, as far as is known; 0 when it is not known to.
+priv fn Server.refuses_until(s: Server, a: Agent, via: str, model: str, now: i64) -> i64 {
+    let most: i64 = 0
+    for x in s.at_limit { if x.key == "${a.command()}|$via" && x.until > now && limit_holds(x.family, model) { most = std.num.max(most, x.until) } }
+    for l in s.limits {
+        if l.agent != a || l.via != via { continue }
+        for w in l.windows { if w.live(now) && (w.out || w.used >= 100) && limit_holds(w.name, model) { most = std.num.max(most, if w.resets > 0 { w.resets } else { now + OUT_WAIT * 60 * SECOND }) } }
+    }
+    most
+}
+
+/// The sign-ins of CLI `a` a chat may move among: one an address, none whose address is not known (an API key
+/// has none), and not the CLI's own while an API key is what it starts with.
+priv fn Server.movable(s: Server, a: Agent) -> Vec<Account> needs { std.sys.Env, std.sys.Fs } {
+    if !a.several() { return [] }
+    let list = of_agent(accounts(std.sys.Env.var("HOME") ?? ""), a)
+    [x.clone() for x in list if !x.name.is_empty() && kept_account(list, x.id) == x.id && !(x.id.is_empty() && s.keyed.contains(a.command()))]
+}
+
+/// Takes that chat `c` was stopped `now` at limit `kind` of its sign-in, until `resets` (0 not known), and moves it to
+/// another of them that is open: a hold there that is over at once, so that of many moved together one goes after
+/// another (`Server.tick_holds`). False when none is.
+pub fn Server.move_on(mut s: Server, c: u64, kind: str, resets: i64, was: Hold, now: i64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let a = s.chats[c].agent()
+    let from = s.chats[c].account.clone()
+    let people = s.movable(a)
+    if people.len() < 2 || !people.any(|x| x.id == from) { return false }
+    let key = "${a.command()}|$from"
+    let family = if kind == "Opus" || kind == "Sonnet" { kind.clone() } else { "" }
+    s.at_limit.retain(|x| x.until > now && !(x.key == key && x.family == family))
+    s.at_limit.push(AtLimit { key, family, until: if resets > now { resets } else { now + OUT_WAIT * limit_minute() } })
+    let model = s.chats[c].runs()
+    let to: Option<Account> = .None
+    let best: i64 = -2
+    for x in people {
+        if x.id == from || s.refuses_until(a, x.id, model, now) > 0 { continue }
+        let left: i64 = -1
+        for l in s.limits { if l.agent == a && l.via == x.id { left = l.left_for(model, now) } }
+        if left > best {
+            best = left
+            to = .Some(x.clone())
+        }
+    }
+    let .Some(x) = to else { return false }
+    s.take_to(c, x, "goes on", Hold { until: now, kind: kind.clone(), via: x.id.clone(), known: true, since: now, ..was })
+    true
+}
+
+/// With every sign-in out, moves chat `c`, about to be held as `h`, to the one that resets first when that is sooner; false when it stays.
+pub fn Server.wait_on(mut s: Server, c: u64, h: Hold, now: i64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let a = s.chats[c].agent()
+    let people = s.movable(a)
+    if !people.any(|x| x.id == s.chats[c].account) { return false }
+    let to: Option<Account> = .None
+    let first = h.until
+    for x in people {
+        let at = s.refuses_until(a, x.id, s.chats[c].runs(), now) + LIMIT_MARGIN * limit_minute() / 60
+        if x.id != s.chats[c].account && at < first {
+            first = at
+            to = .Some(x.clone())
+        }
+    }
+    let .Some(x) = to else { return false }
+    s.take_to(c, x, "waits for its reset", Hold { until: first, via: x.id.clone(), known: true, ..h.clone() })
+    true
+}
+
+/// Puts chat `c` on sign-in `x` with hold `h`, and says so in it.
+priv fn Server.take_to(mut s: Server, c: u64, x: Account, does: str, h: Hold) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let from = s.movable(x.agent).find(|y| y.id == s.chats[c].account) ?? Account { agent: x.agent }
+    s.record(c, records("noted", ["set", "", "Limit reached on ${from.name}: $does as ${x.name}"]))
+    s.record(c, record("account", x.id))
+    s.record(c, held_record(h))
+    s.chats[c].renew = true
+    s.timed = true
+}
+
+/// What names the model chat `s` runs on: the one picked, with the one its CLI said for a default.
+priv fn Chat.runs(s: Chat) -> str { "${s.pick} ${s.model}".trim() }

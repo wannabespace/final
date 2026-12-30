@@ -1,0 +1,158 @@
+namespace final
+
+// A turn at its limit goes on as another sign-in of its CLI, by itself (limits_move.blood).
+
+/// A home with Claude Code's own sign-in a@x.com and account "2", b@x.com, and with `more` "3", c@x.com;
+/// Codex has two of its own.
+priv fn move_home(more: bool) needs { std.sys.Fs, std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("HOME", "/h")
+    let made = try {
+        std.sys.Fs.make_dir_all("/h/.final")?
+        std.sys.write_text("/h/.claude.json", "{\"oauthAccount\":{\"emailAddress\":\"a@x.com\"}}")?
+        for (id, name) in [("2", "b@x.com"), ("3", "c@x.com")] {
+            if id == "3" && !more { continue }
+            std.sys.Fs.make_dir_all("/h/.final/accounts/claude/$id")?
+            std.sys.write_text("/h/.final/accounts/claude/$id/.claude.json", "{\"oauthAccount\":{\"emailAddress\":\"$name\"}}")?
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+}
+
+/// A server with `n` chats at work on Claude Code's own sign-in, each in a session.
+priv fn movers(n: u64) -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let s = Server {}
+    for k in 0..n {
+        s.chats.push(Chat.new("c$k", "/w"))
+        s.logs.push([])
+        s.record(k, record("pick", "claude-opus-5-6"))
+        works(mut s, k)
+    }
+    s
+}
+
+priv fn works(mut s: Server, k: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.record(k, records("user", ["fix the build"]))
+    s.record(k, "claude\t{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-5-6\",\"session_id\":\"sess$k\"}")
+}
+
+/// Chat `k`'s turn stopped at limit `name`, whose reset is `at` (seconds since 1970).
+priv fn hits(mut s: Server, k: u64, at: i64, name: str = "session") needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.record(k, "claude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":429,\"result\":\"You've hit your $name limit\",\"until\":${at * SECOND}}")
+}
+
+priv fn last_text(s: Server, k: u64) -> str { s.chats[k].items[s.chats[k].items.len() - 1].text.clone() }
+
+test "a turn at a limit goes on at once as another sign-in, in its session, and a chat is on each once" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000))
+        move_home(true)
+        let s = movers(1)
+        let now = std.time.wall_ns()
+        let t = now / SECOND
+        // The one with most left, as last read; one not read comes after.
+        let _ = s.take_limit(Agent.Claude, "allowed", "five_hour", (t + 9000) * SECOND, 60, now, "3")
+        hits(mut s, 0, t + 3600)
+        assert s.chats[0].account == "3" && s.chats[0].renew && last_text(s, 0) == "Limit reached on a@x.com: goes on as c@x.com"
+        s.tick(std.time.wall_ns())
+        assert s.chats[0].busy && s.chats[0].hold is .None && s.chats[0].session == "sess0" && last_text(s, 0) == "Went on" && s.chats[0].chosen() == "claude-opus-5-6"
+        assert s.chats[0].outbox[s.chats[0].outbox.len() - 1].contains("A usage limit stopped your last turn at ")
+        // Out there too: the next, never back to the first.
+        hits(mut s, 0, t + 1800)
+        assert s.chats[0].account == "2"
+        s.tick(std.time.wall_ns() + 60 * SECOND)
+        assert s.chats[0].busy
+        // All out: it waits for the earliest reset of any, and goes on there.
+        hits(mut s, 0, t + 7200)
+        let h = s.chats[0].hold.clone() ?? Hold { until: 0 }
+        assert s.chats[0].account == "3" && h.via == "3" && h.until == (t + 1800 + LIMIT_MARGIN) * SECOND && h.known
+        assert last_text(s, 0) == "Limit reached on b@x.com: waits for its reset as c@x.com"
+        s.tick(h.until - SECOND)
+        assert !s.chats[0].busy
+        s.tick(h.until)
+        assert s.chats[0].busy && last_text(s, 0) == "Limit reset" && s.chats[0].account == "3"
+    }
+}
+
+test "only a limit moves a chat, and only to a sign-in" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000))
+        move_home(false)
+        let t = std.time.wall_ns() / SECOND
+        for words in ["API Error: Server is temporarily limiting requests (not your usage limit)", "Credit balance is too low", "Not logged in", "Repeated 529 Overloaded errors", "Something else broke"] {
+            let s = movers(1)
+            s.record(0, "claude\t{\"type\":\"result\",\"is_error\":true,\"result\":\"$words\"}")
+            assert s.chats[0].account.is_empty()
+        }
+        // Started on an API key it stays there, and one that is out of its account goes back to no key.
+        let keyed = movers(1)
+        keyed.keyed = ["claude"]
+        hits(mut keyed, 0, t + 3600)
+        assert keyed.chats[0].account.is_empty() && keyed.chats[0].hold is .Some(_)
+        let back = movers(1)
+        back.keyed = ["claude"]
+        back.record(0, record("account", "2"))
+        hits(mut back, 0, t + 3600)
+        assert back.chats[0].account == "2" && back.chats[0].hold is .Some(_)
+        // One read as out is not tried.
+        let out = movers(1)
+        let _ = out.take_limit(Agent.Claude, "rejected", "seven_day", (t + 90000) * SECOND, -1, t * SECOND, "2")
+        hits(mut out, 0, t + 3600)
+        assert out.chats[0].account.is_empty() && (out.chats[0].hold.clone() ?? Hold { until: 0 }).until == (t + 3600 + LIMIT_MARGIN) * SECOND
+    }
+}
+
+test "a limit of one family of models moves a chat too, and holds the others of its models not" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000))
+        move_home(false)
+        let t = std.time.wall_ns() / SECOND
+        let s = movers(2)
+        hits(mut s, 0, t + 3600, "Opus")
+        assert s.chats[0].account == "2"
+        // "2" is at its Opus limit too, which a chat on Sonnet does not mind.
+        let _ = s.take_limit(Agent.Claude, "rejected", "seven_day_opus", (t + 9000) * SECOND, -1, t * SECOND, "2")
+        s.record(1, record("pick", "claude-sonnet-5"))
+        s.chats[1].model = "claude-sonnet-5"
+        hits(mut s, 1, t + 3600)
+        assert s.chats[1].account == "2"
+        assert Limits { agent: Agent.Claude, windows: [Window { name: "seven_day_opus", used: 100 }, Window { name: "five_hour", used: 30 }] }.left_for("claude-sonnet-5", 1) == 70
+    }
+}
+
+test "sixteen stopped at once move one after another" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000))
+        move_home(false)
+        let s = movers(16)
+        let t = std.time.wall_ns() / SECOND
+        for k in 0..16 { hits(mut s, k, t + 3600) }
+        assert s.chats.all(|c| c.account == "2")
+        let at = std.time.wall_ns()
+        s.tick(at)
+        assert s.chats.count(|c| c.busy) == 1
+        // Its first reply, then the gap.
+        for k in 0..16 { if s.chats[k].busy { s.chats[k].waiting = false } }
+        s.tick(at + SECOND)
+        s.tick(at + 2 * SECOND)
+        assert s.chats.count(|c| c.busy) == 1
+        s.tick(at + (LIMIT_GAP + 2) * SECOND)
+        assert s.chats.count(|c| c.busy) == 2
+    }
+}
+
+test "a new chat takes the sign-in still open, and the one picked again once it resets" {
+    let a = App.new("/w", "s")
+    a.now = 1000
+    a.accounts = claudes(["", "a@x.com", "2", "b@x.com"])
+    a.use_account("", Agent.Claude, "")
+    assert a.account_of(a.current) == ""
+    a.limits = [Limits { agent: Agent.Claude, windows: [Window { name: "five_hour", used: 100, resets: 5000, out: true }] }]
+    assert a.account_of(a.current) == "2"
+    a.now = 6000
+    assert a.account_of(a.current) == ""
+    // Both out: the one picked.
+    a.now = 1000
+    a.limits.push(Limits { agent: Agent.Claude, via: "2", windows: [Window { name: "five_hour", used: 100, resets: 5000 }] })
+    assert a.account_of(a.current) == ""
+}
