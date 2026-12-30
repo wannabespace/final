@@ -66,7 +66,7 @@ def hold():
 
 class Session:
     def __init__(self, sid=None):
-        self.id = sid or "%s-%d" % (NAME, time.time_ns())
+        self.id = sid or "%s-%d-%d" % (NAME, time.time_ns(), os.getpid())
         self.done, self.context, self.small = [], BEGINS, False
         if sid:
             with open(self.path()) as f:
