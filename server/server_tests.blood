@@ -117,7 +117,7 @@ test "a window shows its folder's chats, every bot, and what a bot started anywh
     assert s.shown(0, "/w") && s.shown(1, "/w") && !s.shown(2, "/w") && s.shown(3, "/w")
 }
 
-test "a window on every folder is shown every chat: a row each, the row again as one changes, news only the mark" {
+test "a window on every folder is shown every chat: a row each, the row again as one changes, and no brief" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
         let s = bot_server()
         s.chats.push(Chat.new("p", "/p2"))
@@ -125,13 +125,10 @@ test "a window on every folder is shown every chat: a row each, the row again as
         s.chats.push(Chat.new("q", "/p3.worktrees/t"))
         s.logs.push([])
         assert s.shown(1, "*") && s.shown(2, "*") && !s.shown(1, "/w")
-        s.clients.push(Client { fd: -1, lazy: true })
+        s.clients.push(Client { fd: -1 })
         s.hello(0, "*")
         let sent = (s.clients[0].outbox.to_str() ?? "").lines()
-        assert sent.len() == 3 && sent.all(|l| fields(l, 3)[1] == "list")
-        s.clients[0].outbox.clear()
-        s.news(0)
-        assert (s.clients[0].outbox.to_str() ?? "") == "brief\t\"*\"\n"
+        assert sent.len() == 4 && sent.slice(0, 3).all(|l| fields(l, 3)[1] == "list") && sent[3] == WHOLE
         s.clients[0].outbox.clear()
         s.record(1, s.chats[1].ask("fix it", [], []))
         let rows = (s.clients[0].outbox.to_str() ?? "").lines()
@@ -160,42 +157,7 @@ test "a turn's end is unseen until a window reads it, and the log keeps it" {
     }
 }
 
-test "logs from before read records load seen, once" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.new()?
-        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
-        let h = tmp.path()
-        provide { std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
-        std.sys.Env.Test.set("HOME", h)
-        let log = log_text("/w", [records("user", ["hi"]), done_json(10)])
-        std.sys.Fs.make_dir_all("${h}/.final/logs")?
-        std.sys.write_text("${h}/.final/logs/w-1.log", log)?
-        let s = Server {}
-        s.load()
-        assert s.chats.len() == 1 && !s.chats[0].unread
-        // Marked in the store, which says so from then on; the log moved aside as it was.
-        let recs = kept_records(h, "w-1")
-        let kept = try { let db = store_at(h)?; defer { db.close() }; state_of(mut db, READ_KEPT)? } catch { SqlError { .. } => { assert false; return } }
-        assert recs.any(|r| r.starts_with("read\t")) && kept == "yes" && !std.sys.Fs.exists("${h}/.final/logs/w-1.log")?
-        // With the mark there, a turn that ended unseen loads unseen.
-        std.sys.write_text("${h}/.final/logs/w-2.log", log)?
-        let t = Server {}
-        t.load()
-        assert t.chats.len() == 2 && !t.chats[0].unread && t.chats[1].unread
-        }
-    }
-}
-
-test "a window that sent news gets the mark after its replay, one that did not gets none" {
-    let s = bot_server()
-    s.clients.push(Client { fd: -1, cwd: "/w" })
-    s.clients.push(Client { fd: -1, cwd: "/w" })
-    s.news(0)
-    assert s.clients[0].news && (s.clients[0].outbox.to_str() ?? "") == "brief\t\"*\"\n"
-    assert !s.clients[1].news && s.clients[1].outbox.len() == 0
-}
-
-test "a window that asked for news hears of other folders' chats as they change; a bot's child never" {
+test "a window on one folder hears of the other folders' chats as they change; a bot's child never" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
         let s = Server {}
         s.chats.push(Chat.new("p", "/p2"))
@@ -203,35 +165,35 @@ test "a window that asked for news hears of other folders' chats as they change;
         s.chats.push(Chat.new("b", "/p2"))
         s.logs.push([])
         s.chats[1].bot = "Pip"
-        s.clients.push(Client { fd: -1, cwd: "/p1" })
-        s.clients.push(Client { fd: -1, cwd: "/p1" })
-        s.clients.push(Client { fd: -1, cwd: "/p2" })
-        s.news(0)
-        s.news(2)
-        // Nothing goes on yet: only the mark.
-        assert (s.clients[0].outbox.to_str() ?? "") == "brief\t\"*\"\n"
+        s.clients.push(Client { fd: -1 })
+        s.clients.push(Client { fd: -1 })
+        s.hello(0, "/p1")
+        s.hello(1, "/p2")
+        // Nothing goes on yet: only the bot's row and the mark.
+        let first = (s.clients[0].outbox.to_str() ?? "").lines()
+        assert first.len() == 2 && first[0].starts_with("b\tlist\t") && first[1] == WHOLE
         s.clients[0].outbox.clear()
-        s.clients[2].outbox.clear()
+        s.clients[1].outbox.clear()
         s.record(0, s.chats[0].ask("fix it", [], []))
         s.record(0, done_json(10))
         s.read(0)
         let heard = [l.clone() for l in (s.clients[0].outbox.to_str() ?? "").lines() if l.starts_with("brief\t")]
         assert heard.len() == 3 && heard[0].contains("\"working\"") && heard[1].contains("\"unseen\"") && heard[2].contains("\"idle\"")
         assert heard[0].starts_with("brief\t\"p\"\t\"/p2\"\t\"Fix it\"")
-        // The window that did not ask, and the one on that folder, hear no brief.
-        assert s.clients[1].outbox.len() == 0 && !(s.clients[2].outbox.to_str() ?? "").contains("brief\t")
-        // A chat the bot started works and ends: its bot hears, the news does not.
+        // The one on that folder hears no brief.
+        assert !(s.clients[1].outbox.to_str() ?? "").contains("brief\t")
+        // A chat the bot started works and ends: its bot hears, the others do not.
         s.clients[0].outbox.clear()
         s.start_kid("k", "/p2", "b", "", "task")
         s.record(2, done_json(10))
-        assert !(s.clients[0].outbox.to_str() ?? "").contains("\"k\"")
-        // A window that asks later hears what ended unseen at once.
+        assert !(s.clients[0].outbox.to_str() ?? "").contains("brief\t\"k\"")
+        // A window that comes later hears what ended unseen with its rows.
         s.record(0, s.chats[0].ask("again", [], []))
         s.record(0, done_json(10))
-        s.clients.push(Client { fd: -1, cwd: "/p1" })
-        s.news(3)
-        let first = (s.clients[3].outbox.to_str() ?? "").lines()
-        assert first.len() == 2 && first[0].contains("\"unseen\"") && first[1] == "brief\t\"*\""
+        s.clients.push(Client { fd: -1 })
+        s.hello(2, "/p1")
+        let late = (s.clients[2].outbox.to_str() ?? "").lines()
+        assert late.count(|l| l.starts_with("brief\t") && l.contains("\"unseen\"")) == 1 && late[late.len() - 1] == WHOLE
     }
 }
 
@@ -272,7 +234,7 @@ test "a moved bot's new session starts with an empty context and keeps the total
 }
 
 test "saved chats load in the order they were made" {
-    assert log_order("17-2.log") < log_order("17-10.log") && log_order("17-10.log") < log_order("18-1.log")
+    assert chat_order("17-2") < chat_order("17-10") && chat_order("17-10") < chat_order("18-1")
 }
 
 test "the title line names a chat for a window without the title model, and the Mac's passes it over" {
@@ -296,18 +258,16 @@ priv fn kept_records(h: str, id: str) -> Vec<str> needs { std.sys.Fs } {
     } catch { SqlError { .. } => [] }
 }
 
-/// A store of `n` chats in /w, each a message and its reply, as logs under HOME `h`.
+/// A store of `n` chats in /w, each a message and its reply, under HOME `h`.
 priv fn store(h: str, n: u64) needs { std.sys.Fs, std.sys.Env.TestControl } fails { std.sys.IoError } {
     std.sys.Env.Test.set("HOME", h)
-    std.sys.Fs.make_dir_all("${h}/.final/logs")?
-    std.sys.write_text("${h}/.final/read-kept", "")?
     for i in 0..n {
         let reply = "claude\t{\"type\":\"assistant\",\"timestamp\":\"2026-12-20T10:00:0${i % 10}Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Reply ${i}\"},{\"type\":\"tool_use\",\"id\":\"t${i}\",\"input\":{\"command\":\"ls\"}}]}}"
-        std.sys.write_text("${h}/.final/logs/w-${i}.log", log_text("/w", [records("user", ["Question number ${i}"]), reply, done_json(10)]))?
+        keep_log(h, "w-${i}", log_text("/w", [records("user", ["Question number ${i}"]), reply, done_json(10)]))
     }
 }
 
-test "a loaded store keeps each chat's row, not its transcript; a window that asks gets rows, then a log as it opens it" {
+test "a loaded store keeps each chat's row, not its transcript; a window gets rows, then a log as it opens it" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
         defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
@@ -317,21 +277,17 @@ test "a loaded store keeps each chat's row, not its transcript; a window that as
         let s = Server {}
         s.load()
         assert s.chats.len() == 12 && s.chats.all(|c| !c.whole && c.items.is_empty()) && s.logs.all(|l| l.is_empty())
-        // Dated by the agent's lines, as the log has no `at` records.
+        // Dated by the agent's lines, as these have no `at` records.
         assert s.chats[3].active == std.time.parse_rfc3339("2026-12-20T10:00:03Z")?.ns && s.chats[3].title() == "Question number 3"
-        s.clients.push(Client { fd: -1, cwd: "/w", lazy: true })
+        s.clients.push(Client { fd: -1, cwd: "/w" })
         s.hello(0, "/w")
         let sent = (s.clients[0].outbox.to_str() ?? "").lines()
-        assert sent.len() == 12 && sent.all(|l| fields(l, 3)[1] == "list")
+        assert sent.len() == 13 && sent.slice(0, 12).all(|l| fields(l, 3)[1] == "list") && sent[12] == WHOLE
         s.clients[0].outbox.clear()
         s.open(0, "w-3")
         let log = (s.clients[0].outbox.to_str() ?? "").lines()
         assert log[0] == "w-3\t${record("open", "")}" && log[log.len() - 1] == "w-3\t${record("shown", "")}"
         assert log.any(|l| l.starts_with("w-3\tuser\t")) && log.all(|l| l.starts_with("w-3\t"))
-        // An older window is sent every log, as before.
-        s.clients.push(Client { fd: -1, cwd: "/w" })
-        s.hello(1, "/w")
-        assert (s.clients[1].outbox.to_str() ?? "").lines().count(|l| l.contains("\tuser\t")) == 12
         }
     }
 }
@@ -346,7 +302,7 @@ test "a record to a folded chat reads its records back first and adds only itsel
             let s = Server {}
             s.load()
             let before = kept_records(h, "w-1")
-            s.clients.push(Client { fd: -1, cwd: "/w", lazy: true })
+            s.clients.push(Client { fd: -1, cwd: "/w" })
             s.hello(0, "/w")
             s.clients[0].outbox.clear()
             assert s.reads == 0
@@ -354,7 +310,7 @@ test "a record to a folded chat reads its records back first and adds only itsel
             assert s.chats[1].whole && s.chats[1].items.len() == 4 && s.chats[1].name == "Better" && s.reads == 1
             let after = kept_records(h, "w-1")
             let rows = try { let db = store_at(h)?; defer { db.close() }; store_rows(mut db)? } catch { SqlError { .. } => [] }
-            assert before.len() == 3 && after.len() == 4 && is_prefix(before, after) && after[3] == record("name", "Better")
+            assert before.len() == 3 && after.len() == 4 && after.slice(0, 3) == before && after[3] == record("name", "Better")
             assert rows.len() == 3 && rows[1].1.contains("Better")
             // The window that has it not open hears its row again; the others stay folded.
             let told = (s.clients[0].outbox.to_str() ?? "").lines()
@@ -376,13 +332,8 @@ test "the server finds a folded chat by what it says, and a list record reads ba
         let s = Server {}
         s.load()
         assert s.find_text("/w", "RÉPLY 4") == [("w-4", "Reply 4")] && s.find_text("/w", "nowhere").is_empty()
-        // A window that says `lines` hears the line first; one of an older build, `found` as ever.
         provide { Vision } {
         s.clients = [Client { fd: -1, cwd: "/w" }]
-        s.handle(0, record("find", "reply 4"))
-        assert (s.clients[0].outbox.to_str() ?? "") == "${records("found", ["reply 4", "w-4"])}\n"
-        s.clients[0].outbox.clear()
-        s.handle(0, "lines")
         s.handle(0, record("find", "reply 4"))
         assert (s.clients[0].outbox.to_str() ?? "") == "${records("lines", ["reply 4", "w-4", "Reply 4"])}\n${records("found", ["reply 4", "w-4"])}\n"
         s.clients.clear()
@@ -449,9 +400,8 @@ test "a bot's folders refuse what is not a folder of its machine, too many, and 
 test "a bot's folders outlive the server, read from its log at a start, and reach the command's facts" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("HOME", "/h")
-        std.sys.Fs.make_dir_all("/h/.final/logs")?
+        std.sys.Fs.make_dir_all("/h/.final")?
         for d in ["/w", "/api"] { std.sys.Fs.make_dir_all(d)? }
-        std.sys.write_text("/h/.final/read-kept", "")?
         let s = bot_server()
         s.chats[0].id = "w-1"
         assert s.set_folders("w-1", ["/w", "/api"]) == ""
@@ -468,37 +418,21 @@ test "a bot's folders outlive the server, read from its log at a start, and reac
     }
 }
 
-test "an older window's lines leave a bot's folders alone, and an older server's chat has its one" {
-    let c = Chat.new("b", "/w")
-    c.apply_record(records("bot", ["Pip", "3"]))
-    assert c.places() == ["/w"]
-    let old = Chat.new("b", "/w")
-    old.apply_record("someday\t\"x\"")
-    assert old.places() == ["/w"] && old.items.is_empty()
-}
-
-test "a new bot's own folder is made empty; an older window's standing instructions are still its notes" {
+test "a new bot's own folder is made empty" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
         std.sys.Env.Test.set("HOME", "/h")
         let s = Server {}
         s.clients.push(Client { fd: -1, cwd: "/w" })
         s.handle(0, records("bot\tn1\t/w", ["Pip", "3"]))
         assert s.chats[0].bot == "Pip" && std.sys.Fs.exists("/h/.final/bots/n1")? && !std.sys.Fs.exists("/h/.final/bots/n1/notes.md")?
-        // An older window sends what its sheet held, and it keeps it as it promised.
-        s.handle(0, records("bot\tn2\t/w", ["Juno", "4", " Be brief "]))
-        assert std.sys.Fs.read_text("/h/.final/bots/n2/notes.md")? == "Be brief\n"
-        // A bot made already keeps its notes as they are.
-        s.handle(0, records("bot\tn2\t/w", ["Juno", "4", "Other"]))
-        assert std.sys.Fs.read_text("/h/.final/bots/n2/notes.md")? == "Be brief\n"
     }
 }
 
 test "a bot's own folder outlasts its context: counted as its turns end, kept across a fresh start and a new server" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("HOME", "/h")
-        std.sys.Fs.make_dir_all("/h/.final/logs")?
+        std.sys.Fs.make_dir_all("/h/.final")?
         std.sys.Fs.make_dir_all("/h/.final/bots/w-1/memory")?
-        std.sys.write_text("/h/.final/read-kept", "")?
         std.sys.write_text("/h/.final/bots/w-1/notes.md", "Be brief\n")?
         std.sys.write_text("/h/.final/bots/w-1/memory/plan.md", "1. ship\n")?
         let s = bot_server()

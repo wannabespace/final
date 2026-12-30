@@ -166,13 +166,23 @@ public struct Brief: Equatable, Sendable {
     public var active: Double
 
     public init?(_ parts: [String]) {
-        guard parts.count >= 5, parts != ["*"] else { return nil }
+        guard parts.count >= 5 else { return nil }
         id = parts[0]; cwd = parts[1]; title = parts[2]; state = parts[3]
         active = Double(parts[4]) ?? 0
     }
 
     /// Whether it is in folder `path` or one of its worktrees.
     public func within(_ path: String) -> Bool { cwd == path || cwd.hasPrefix(path + worktrees) }
+}
+
+/// The number of the server's lines and records this app speaks (`LINES` in server/serve.blood).
+public let serverLines = 1
+
+/// What to say when `answer`, a server's to `build`, is one of other lines than this app's, "" when it
+/// is not (`other_final`): which of the two has to be updated.
+func otherFinal(_ answer: String, _ machine: String) -> String {
+    let theirs = Int(fields(answer, 3).dropFirst(2).first ?? "") ?? 0
+    return theirs == serverLines ? "" : theirs > serverLines ? "Update Final on this phone." : "Update Final on \(machine)."
 }
 
 /// One project on a machine as a window sees it (window/app.blood's `App`): its server's chats, kept
@@ -193,12 +203,6 @@ public final class Project: Identifiable {
     public var limits: [Limits] = []
     /// When the agents that list no models were last asked again (`askModels`).
     private var modelsAsked: Date?
-    /// Whether its server compacts a chat when asked; one of an older build does not.
-    public internal(set) var compacts = false
-    /// Whether it keeps the queue itself: any message that waits is put in at once, or given back, when asked.
-    public internal(set) var nows = false
-    /// And whether it goes on with a turn the person stopped.
-    public internal(set) var continues = false
     /// The message asked back into the draft (`edit`), till its server gives it.
     @ObservationIgnored var taking: (chat: String, text: String)?
     /// Called with a chat and the message taken back out of its queue for its draft.
@@ -208,7 +212,7 @@ public final class Project: Identifiable {
     public var ready = false
     /// The chat on screen, which is looked at while the app is in front (`seen`).
     public var watching: String?
-    /// Whether the server said the state it sent on this link is whole (the `brief` mark).
+    /// Whether the server said the rows it sent on this link are whole (`whole`).
     public var found = false
     /// What works or ended unseen in the machine's other folders, as its server tells it.
     public var elsewhere: [Brief] = []
@@ -218,7 +222,7 @@ public final class Project: Identifiable {
     /// (`found`): the chats' ids.
     public var hitsFor = ""
     public var hits: [String] = []
-    /// The line each was found in, for the search `linesFor` (`lines`); an older server sends none.
+    /// The line each was found in, for the search `linesFor` (`lines`).
     public var linesFor = ""
     public var hitLines: [String: String] = [:]
     /// The chat whose log was asked for (`open`), those whose log is coming in, the chat whose
@@ -381,7 +385,7 @@ public final class Project: Identifiable {
     private func run() async {
         while !Task.isCancelled {
             var joined = false
-            var said = ""
+            var said = "", plain = false
             do {
                 if case .failed = state {} else { state = .connecting("Connecting to \(machine.name)…") }
                 let ch = try await machine.open("bash -ls")
@@ -393,18 +397,20 @@ public final class Project: Identifiable {
                     buf += b
                     for l in takeLines(&buf) {
                         if joined {
-                            if l.hasPrefix("build\t") { settle() } else if l.hasPrefix("can\t") { can(l) } else { receive(l) }
+                            if l == "whole" { settle() } else { receive(l) }
                         } else if l == Script.attached {
+                            // Its build first, whose answer says whether the two speak the same lines.
+                            ch.write("build\t0\nstore\nkeys\nlimits\nhello\t\(path)\n")
+                        } else if l.hasPrefix("build\t") {
+                            said = otherFinal(l, machine.name)
+                            if !said.isEmpty { plain = true; break read }
                             joined = true
                             fails = 0
                             state = .joined
                             rejoin()
-                            // Each chat's row (`lazy`), a chat's log as it opens and its last
-                            // turns first (`pages`), what other folders have (`news`) and what
-                            // the start did to the store (`store`); `build` is answered after.
-                            ch.write("lazy\npages\nhello\t\(path)\nnews\nstore\nkeys\nlimits\ncan\nbuild\t0\n")
                             flush()
                         } else if l.hasPrefix(Script.need) {
+                            plain = true
                             said = "Final is not on \(machine.name) (\(l.dropFirst(Script.need.count))): open a folder there once from Final on a Mac, which puts it there."
                             break read
                         } else if !l.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -413,7 +419,7 @@ public final class Project: Identifiable {
                     }
                 }
                 ch.close()
-                if !said.hasPrefix("Final is not on") { said = trouble(said.isEmpty ? "connection closed" : said, machine.name) }
+                if !plain { said = trouble(said.isEmpty ? "connection closed" : said, machine.name) }
             } catch let SSHFailure.newHost(fp, _) {
                 state = .newHost(name: machine.name, fingerprint: fp, key: "")
                 if case let .newHost(_, _, key) = machine.state { state = .newHost(name: machine.name, fingerprint: fp, key: key) }
@@ -513,6 +519,7 @@ public final class Project: Identifiable {
     /// its chat's log is in to say so (`shown`).
     func settle() {
         replaying = false
+        found = true
         ready = true
         ask()
         for id in Set(unsure.filter(\.doubt).map(\.chat)) {
@@ -526,7 +533,7 @@ public final class Project: Identifiable {
         }
     }
 
-    /// What this device needs of a server that sends `list` records (`App.ask`): the log of the
+    /// What this device needs past the rows (`App.ask`): the log of the
     /// chat on screen, once.
     func ask() {
         guard let w = watching, let c = chat(w), !c.whole, askedOpen != w else { return }
@@ -577,8 +584,6 @@ public final class Project: Identifiable {
         guard f != askedFind else { return }
         askedFind = f
         if !f.isEmpty && chats.contains(where: { !$0.whole || $0.earlier > 0 }) {
-            // A line of its own, which an older server passes over.
-            say("lines")
             say(record("find", f))
         }
     }
@@ -635,10 +640,9 @@ public final class Project: Identifiable {
             hits = Array(parts.dropFirst())
             return
         }
-        // Not a chat: the mark that the state is whole, after `news`.
+        // A chat of another folder.
         if f[0] == "brief" {
             let parts = decodeAll(f[1])
-            if parts == ["*"] { found = true }
             if let b = Brief(parts) {
                 elsewhere.removeAll { $0.id == b.id }
                 if b.state != "idle" { elsewhere.append(b) }
@@ -794,15 +798,9 @@ public final class Project: Identifiable {
         say("stop\t\(id)")
     }
 
-    /// What its server says it does that one of an older build does not (`App.heard_can`).
-    func can(_ line: String) {
-        let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-        compacts = words.contains("compact"); nows = words.contains("now"); continues = words.contains("continue")
-    }
-
     /// Whether chat `id` can go on with the turn the person stopped (`App.can_resume`).
     public func canResume(_ id: String) -> Bool {
-        guard continues, state == .joined, let c = chat(id) else { return false }
+        guard state == .joined, let c = chat(id) else { return false }
         return c.paused > 0 && !machine.gone.contains(c.cwd)
     }
 
@@ -819,20 +817,18 @@ public final class Project: Identifiable {
     public func again(_ id: String) {
         guard let c = chat(id), !c.busy else { return }
         if c.items.last?.stop == Stop.cut.rawValue { return say("resume\t\(id)") }
-        if nows, let k = c.queue.firstIndex(where: { $0.lot == .doubt }) { return interrupt(id, k) }
+        if let k = c.queue.firstIndex(where: { $0.lot == .doubt }) { return interrupt(id, k) }
         if let text = c.sentBack(1) { send(id, text: text) }
     }
 
     /// Whether queued message `k` of chat `id` is still Final's to put in at once or give back (`App.can_unqueue`).
     public func canUnqueue(_ id: String, _ k: Int) -> Bool {
-        guard nows, state == .joined, let c = chat(id), c.queue.indices.contains(k) else { return false }
+        guard state == .joined, let c = chat(id), c.queue.indices.contains(k) else { return false }
         return c.queue[k].lot != .given
     }
 
     /// Interrupt beside queued message `k`: it is read now, the running step stopped for it, and the others wait on.
-    /// A server of an older build stops the turn, which reads the first.
     public func interrupt(_ id: String, _ k: Int) {
-        guard nows else { return interrupt(id) }
         guard canUnqueue(id, k), let c = chat(id), !c.queue[k].now else { return }
         track(.queueInterrupt, props(c))
         say(records("now\t\(id)\t\(k)", [c.queue[k].text]))
@@ -848,7 +844,7 @@ public final class Project: Identifiable {
 
     /// Whether chat `id` can be compacted now, because the person asks (`App.can_compact`).
     public func canCompact(_ id: String) -> Bool {
-        guard compacts, let c = chat(id) else { return false }
+        guard let c = chat(id) else { return false }
         return !c.busy && !c.archived && c.hold == nil && c.meter.context > 0
     }
 

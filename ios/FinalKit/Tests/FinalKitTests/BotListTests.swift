@@ -39,7 +39,7 @@ import Foundation
     #expect(p.kidDetail(p.chat("k4")!) == "")
     // A row not opened here says how its last turn ended.
     var row = Chat(id: "r", cwd: "/w")
-    row.takeList(["/w", "Lint", "", "", "", "0", "b", "", "0", "0", "", "yes", "yes", "2", "", "Done: lint is clean"] + Array(repeating: "0", count: 9) + [""])
+    row.takeList(["/w", "Lint", "", "", "", "0", "b", "", "0", "0", "", "yes", "yes", "2", "", "Done: lint is clean"] + Array(repeating: "0", count: 9) + ["", "", "", "", "", ""])
     #expect(!row.whole && row.kidLast == "Done: lint is clean")
     #expect(Project(machine: p.machine, path: "/w").kidsLabel("b") == "")
 }

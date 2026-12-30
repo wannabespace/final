@@ -3,7 +3,7 @@ import Foundation
 @testable import FinalKit
 
 /// The Mac's own `list_line` for a chat (machines/ties_tests.blood has the same line).
-private let macList = "x\tlist\t\"/w/r.worktrees/fix\"\t\"Fix it\"\t\"opus\"\t\"claude-opus\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1699999999000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"3\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"100\"\t\"1000\"\t\"500\"\t\"50\"\t\"3000\"\t\"0\"\t\"0\"\t\"0.25\"\t\"yes\"\t\"Shall I retry?\""
+private let macList = "x\tlist\t\"/w/r.worktrees/fix\"\t\"Fix it\"\t\"opus\"\t\"claude-opus\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1699999999000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"3\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"100\"\t\"1000\"\t\"500\"\t\"50\"\t\"3000\"\t\"0\"\t\"0\"\t\"0.25\"\t\"yes\"\t\"Shall I retry?\"\t\"\"\t\"\"\t\"\"\t\"\""
 
 @Test func aListLineReadsAsTheMacsRow() {
     var c = Chat(id: "x", cwd: "")
@@ -18,7 +18,7 @@ private let macList = "x\tlist\t\"/w/r.worktrees/fix\"\t\"Fix it\"\t\"opus\"\t\"
 }
 
 private func row(_ id: String, _ cwd: String, busy: Bool, unread: Bool) -> String {
-    var p = Array(repeating: "", count: 26)
+    var p = Array(repeating: "", count: listFields)
     p[0] = cwd; p[1] = "Chat " + id; p[10] = busy ? "yes" : ""; p[11] = unread ? "yes" : ""
     p[8] = "1700000000000000000"
     return id + "\t" + records("list", p)

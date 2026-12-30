@@ -177,7 +177,7 @@ internal fun PlacePicker(project: Project, id: String, done: () -> Unit) {
 /** The meter opened: how full the context is, what fills it, the heaviest items, and Compact now,
  *  or on a server of an older build a chat's Continue in a new chat. */
 @Composable
-internal fun MeterSheet(project: Project, id: String, carry: (String) -> Unit, done: () -> Unit) {
+internal fun MeterSheet(project: Project, id: String, done: () -> Unit) {
     val c = project.chat(id) ?: return
     val m = c.meter
     Sheet("Context", done) {
@@ -201,14 +201,8 @@ internal fun MeterSheet(project: Project, id: String, carry: (String) -> Unit, d
             val heavy = c.heaviest(5)
             if (heavy.isNotEmpty()) SectionLabel("Heaviest")
             for (s in heavy) ShareRow(s, m.context)
-            if (project.compacts) FinalButton("Compact now", ButtonKind.Primary, enabled = project.canCompact(id)) { done(); project.compact(id) }
-            else if (!c.isBot) FinalButton("Continue in a New Chat", ButtonKind.Primary) { done(); carry(c.handoff(c.cwd)) }
-            Text(
-                if (project.compacts) "A new session that starts with a hand-over. Final also compacts it by itself as it fills."
-                else if (c.isBot) "It is compacted by itself. ${c.bot} searches its earlier turns for what the summary left out."
-                else "A new chat starts empty, with a draft pointing the model at this chat's transcript on ${project.machine.name}.",
-                color = Ink.muted, style = Face.secondary,
-            )
+            FinalButton("Compact now", ButtonKind.Primary, enabled = project.canCompact(id)) { done(); project.compact(id) }
+            Text("A new session that starts with a hand-over. Final also compacts it by itself as it fills.", color = Ink.muted, style = Face.secondary)
             Text("The total is ${c.agent.title}'s; its parts are estimated.", color = Ink.muted, style = Face.micro)
         }
     }

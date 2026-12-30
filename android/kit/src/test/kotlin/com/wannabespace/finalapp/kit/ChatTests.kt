@@ -49,7 +49,6 @@ class ChatTests {
         val b = Brief.of(decodeAll(records("brief", listOf("x", "/p2.worktrees/t", "Fix it", "unseen", "9")).drop(6)))
         expect(b?.id == "x" && b?.state == "unseen" && b?.active == 9.0)
         expect(b?.within("/p2") == true && b?.within("/p") == false)
-        expect(Brief.of(listOf("*")) == null)
     }
 
     @Test fun aBannerSaysHowATurnEnded() {
@@ -104,7 +103,7 @@ class ChatTests {
     @Test fun aMoveTakesPlaceWithTheCutItsHandOverEndsIn() {
         val done = claude("""{"type":"result","result":"ok"}""")
         val c = Chat("b", "/w")
-        for (r in listOf(record("bot", "Pip"), record("user", "go"), done, records("wake", listOf("Compacting", "handover", "moved", record("pick", "codex:gpt-5") + "\n" + record("place", "/api"))))) c.applyRecord(r)
+        for (r in listOf(records("bot", listOf("Pip", "1")), record("user", "go"), done, records("wake", listOf("Compacting", "handover", "moved", record("pick", "codex:gpt-5") + "\n" + record("place", "/api"))))) c.applyRecord(r)
         expect(c.pick == "" && c.cwd == "/w" && c.busy)
         for (r in listOf(done, records("carried", listOf("moved", "9000", "204000", "", "172", "2", "1")))) c.applyRecord(r)
         expect(c.pick == "codex:gpt-5" && c.cwd == "/api" && !c.busy && c.items.last().input == "")
@@ -174,16 +173,6 @@ class ChatTests {
         expect(c.full)
         c.applyRecord(records("carried", listOf("full", "9000", "204000", "go", "172", "2", "1")))
         expect(!c.full && c.busy)
-    }
-
-    @Test fun aFreshStartEmptiesTheSessionAndTheContext() {
-        var c = Chat("b", "/w")
-        c.applyRecord(record("user", "go"))
-        c.session = "s-1"
-        c.meter = c.meter.copy(context = 4000, tokens = 900)
-        c.applyRecord(record("fresh", ""))
-        expect(c.session == "" && c.meter.context == 0L && c.meter.tokens == 900L)
-        expect(c.items.lastOrNull()?.text == "Fresh start")
     }
 
     @Test fun aCommandsTimeIsTheLogs() {
@@ -438,15 +427,15 @@ class ChatTests {
         expect(stopped("stop\t17", records("user", listOf("never mind")), end).paused == 0L)
         expect(stopped("stop\t17", records("wake", listOf("Continued", "continued"))).paused == 0L)
         expect(stopped("stop\t17", records("archive", listOf("yes"))).paused == 0L)
-        expect(stopped("stop\t17", records("origin", listOf("2", "Its title"))).paused == 0L)
+        expect(stopped("stop\t17", records("origin", listOf("2", "Its title", "session"))).paused == 0L)
         // What it did to others after is no turn.
         expect(stopped("stop\t17", records("noted", listOf("stop", "3", "Stop sent: One"))).paused == 17L)
-        // A row says it, past what an older server's says.
-        val parts = listOf("/w", "", "", "", "", "0", "", "", "0", "0", "", "", "yes", "2", "stopped", "Stopped", "1", "0", "0", "0", "0", "0", "0", "0", "0", "")
+        // A row says it.
+        val parts = listOf("/w", "", "", "", "", "0", "", "", "0", "0", "", "", "yes", "2", "stopped", "Stopped", "1", "0", "0", "0", "0", "0", "0", "0", "0", "", "", "", "", "")
         val row = Chat("1", "/w")
-        row.applyRecord(records("list", parts + listOf("", "", "", "", "17")))
+        row.applyRecord(records("list", parts + "17"))
         expect(row.paused == 17L)
-        row.applyRecord(records("list", parts))
+        row.applyRecord(records("list", parts + ""))
         expect(row.paused == 0L)
     }
 }

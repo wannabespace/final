@@ -274,7 +274,7 @@ data class Chat(
     var ends: String = "",
     var endedAs: String = "",
     /** The question its last turn ended asking the person, or "" (Chat.question, read by the server
-     *  as the turn ends; a "list" record's part past LIST_FIELDS, none from an older one). */
+     *  as the turn ends). */
     var asksAs: String = "",
     /** Held at its limit until it goes on by itself ("held" records, a "list" record's part after
      *  the question). */
@@ -340,13 +340,14 @@ data class Chat(
             turns = n(16).toInt(), context = n(17), window = n(18), tokens = n(19), cached = n(20), ms = n(21),
             base = n(22), baseAt = n(23).toInt(), cost = p[24].toDoubleOrNull() ?: 0.0, priced = yes(25),
         )
-        asksAs = p.getOrElse(LIST_FIELDS) { "" }
-        // "<until> <kind> <yes|>", or "" while it is not held; none from an older server.
-        val h = p.getOrElse(LIST_FIELDS + 1) { "" }.split(" ")
+        asksAs = p[26]
+        // "<until> <kind> <yes|>", or "" while it is not held.
+        val h = p[27].split(" ")
         val until = h[0].toLongOrNull() ?: 0L
         hold = if (until > 0) Hold(until, h.getOrElse(1) { "" }, h.getOrElse(2) { "" } == "yes") else null
-        next = p.getOrElse(LIST_FIELDS + 3) { "" }
-        pausedAs = p.getOrElse(LIST_FIELDS + 4) { "" }.toLongOrNull() ?: 0L
+        // p[28] is its account, which this app does not show.
+        next = p[29]
+        pausedAs = p[30].toLongOrNull() ?: 0L
         items = emptyList()
         queue = emptyList()
         whole = false
@@ -500,14 +501,8 @@ data class Chat(
                 if (!woken) asksAs = ""
                 return halt()
             }
-            "took" -> return take(rest.toIntOrNull() ?: 1)
+            "took" -> return take(rest.toIntOrNull() ?: 0)
             "read" -> { unread = false; return }
-            "fresh" -> {
-                push(Item(Kind.Notice, "Fresh start"))
-                session = ""
-                meter = meter.copy(context = 0)
-                return
-            }
             "schedules" -> { schedules = parseSchedules(decodeAll(rest)); return }
             "folders" -> { folders = decodeAll(rest); return }
             "list" -> return takeList(decodeAll(rest))
@@ -532,10 +527,10 @@ data class Chat(
                 if (next == pick) next = ""
             }
             "next" -> next = if (first == pick) "" else first
-            "origin" -> {
+            "origin" -> if (parts.size >= 3) {
                 origin = first
-                originTitle = parts.getOrElse(1) { "" }
-                originKind = parts.getOrElse(2) { "transcript" }
+                originTitle = parts[1]
+                originKind = parts[2]
                 // A copy begins an agent session of its own, and what the origin used is not its use.
                 if (items.isNotEmpty()) {
                     // Nor is the origin's stopped turn its to go on with.
@@ -551,9 +546,9 @@ data class Chat(
                 if (archived) unread = false
             }
             "name", "title" -> name = fitTitle(first)
-            "bot" -> {
+            "bot" -> if (parts.size >= 2) {
                 bot = first
-                parts.getOrNull(1)?.toULongOrNull()?.let { seed = it }
+                parts[1].toULongOrNull()?.let { seed = it }
             }
             "parent" -> parent = first
             "missed" -> push(Item(Kind.Notice, "Missed: $first"))

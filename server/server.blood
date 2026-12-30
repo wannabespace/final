@@ -6,23 +6,14 @@ priv struct Client {
     cwd: str = "",
     /// Set by `follow`: an agent's `final chat` watching one chat (`cli/commands.blood`).
     chat: str = "",
-    /// Set by `news`: a window that takes the lines an older one would make chats of (`brief`).
-    news: bool = false,
-    /// Set by `lazy`: a window that takes a `list` line for each chat and asks for a chat's log
-    /// when it opens it (`open`); the chats it has opened, whose records it is sent as they come.
-    lazy: bool = false,
+    /// The chats a window has opened, whose records it is sent as they come: of the others it is
+    /// sent a `list` line as their rows change.
     opened: Vec<str> = [],
-    /// Set by `pages`: a window that opens a long chat on its last turns (`earlier`, how many
-    /// are before them) and asks for those before as it scrolls up to them (`page`).
-    pages: bool = false,
-    /// Set by `lines`: a window that shows the line its search found a chat in (`find`).
-    lines: bool = false,
     /// Set by `keys`: a window that hears how each CLI's API key stands here (`keys_record`).
     keys: bool = false,
     /// The `keys` record it heard last; "" when it is owed one.
     keyed: str = "",
-    /// Set by `limits`: a window that takes `limits` lines (what is left of each CLI's limits), which
-    /// an older one would take for a chat.
+    /// Set by `limits`: a window that hears what is left of each CLI's limits as that changes.
     limits: bool = false,
     /// The days it asked what was used on (`server/store/spending.blood`), "" once it was told.
     spends: str = "",
@@ -144,31 +135,18 @@ priv fn Server.tell(mut s: Server, c: u64, text: str) {
     for i in 0..s.clients.len() { if s.sees(i, c) && s.follows(i, c) { s.clients[i].outbox.push_str(text) } }
 }
 
-/// Whether client `k`, shown chat `c`, is sent its records: unless it is a window that takes
-/// `list` lines and has not opened it.
-priv fn Server.follows(s: Server, k: u64, c: u64) -> bool { !s.clients[k].lazy || s.clients[k].opened.contains(s.chats[c].id) }
+/// Whether client `k`, shown chat `c`, is sent its records: an agent following it, or a window
+/// that opened it.
+priv fn Server.follows(s: Server, k: u64, c: u64) -> bool { !s.clients[k].chat.is_empty() || s.clients[k].opened.contains(s.chats[c].id) }
 
-/// Tells the windows that take `list` lines and do not have chat `c` open how its row reads
-/// now, when that changed.
+/// Tells the windows that do not have chat `c` open how its row reads now, when that changed.
 priv fn Server.tell_list(mut s: Server, c: u64) {
-    if !s.clients.any(|w| w.lazy) { return }
+    if s.clients.is_empty() { return }
     while s.lists.len() < s.chats.len() { s.lists.push("") }
     let line = list_line(s.chats[c])
     if line == s.lists[c] { return }
     s.lists[c] = line.clone()
     for k in 0..s.clients.len() { if s.sees(k, c) && !s.follows(k, c) { s.clients[k].outbox.push_str(line) } }
-}
-
-/// The agent session a session fork of chat `origin` in `cwd`, on `pick`, starts from: the
-/// origin's, when it has one, works in that folder, and runs on the same agent, one that forks a
-/// session (Claude Code, Codex); else "".
-pub fn Server.fork_from(mut s: Server, origin: str, cwd: str, pick: str) -> str needs { std.sys.Env, std.sys.Fs } {
-    let o = s.index(origin) ?? return ""
-    s.warm(o)
-    let ch = s.chats[o].clone()
-    let a = agent_of(ch.pick)
-    if ch.session.is_empty() || ch.cwd != cwd || a != agent_of(pick) || !a.forks() { return "" }
-    ch.session.clone()
 }
 
 /// Brings folded chat `c`'s transcript and log back from its file before anything changes it.
@@ -290,20 +268,19 @@ pub fn Server.persist(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, st
 }
 
 /// Loads every chat the store keeps, oldest first, each as its row (folded): its records stay
-/// in the store till they are needed. The store is checked and moved into first
-/// (`store_start`). Logs from before `read` records would load every ended turn unseen: the
-/// first load with them marks those read (`READ_KEPT`).
+/// in the store till they are needed. The store is made or restored first
+/// (`store_start`).
 pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let home = std.sys.Env.var("HOME") ?? ""
     let started = store_start(home)
-    let (rows, standing, kept, note): (Vec<(str, str)>, Vec<(str, str)>, bool, str) = try {
+    let (rows, standing, note): (Vec<(str, str)>, Vec<(str, str)>, str) = try {
         let db = store_at(home)?
         defer { db.close() }
         s.load_limits(state_of(mut db, "limits")?)
-        (store_rows(mut db)?, store_standing(mut db)?, state_of(mut db, READ_KEPT)? == "yes", state_of(mut db, "note")?)
+        (store_rows(mut db)?, store_standing(mut db)?, state_of(mut db, "note")?)
     } catch { SqlError { .. } => {
         std.sys.Stdio.eprintln("final: the store did not open")
-        ([], [], true, if started.is_empty() { "Final's database (${store_path(home)}) did not open, so no chats were loaded. It was left as it is." } else { "" })
+        ([], [], if started.is_empty() { "Final's database (${store_path(home)}) did not open, so no chats were loaded. It was left as it is." } else { "" })
     } }
     s.note = if started.is_empty() { note.clone() } else if note.is_empty() { started.clone() } else { "${note}\n\n${started}" }
     if !started.is_empty() { s.keep_state("note", s.note) }
@@ -317,16 +294,6 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
     }
     // What a chat keeps whole past its row (a bot's schedules, say), its records left unread.
     for (id, rec) in standing { if s.index(id) is .Some(c) { s.chats[c].apply_record(rec) } }
-    for c in 0..s.chats.len() {
-        if !kept && s.chats[c].unread {
-            s.warm(c)
-            let rec = record("read", "")
-            s.chats[c].apply_record(rec)
-            s.logs[c].push(rec)
-            s.persist(c)
-        }
-    }
-    if !kept { s.keep_state(READ_KEPT, "yes") }
     // A turn the store leaves running was cut with the server that ran it.
     s.recover(std.time.wall_ns())
     // What windows on other folders hear of each from the start.
@@ -345,19 +312,14 @@ pub fn Server.keep_state(s: Server, key: str, value: str) needs { std.sys.Env, s
     } catch { SqlError { .. } => false }
 }
 
-/// The key in the store's `state` whose being "yes" says its chats carry `read` records
-/// (`Server.load`); a store of logs said so with a file of that name in `~/.final`.
-pub const READ_KEPT: str = "read-kept"
-
 /// The lines whose first field is a chat's id, which may be a chat not there yet.
-const NAMES_CHAT: [str; 12] = ["compact", "send", "spawn", "bot", "fork", "origin", "pick", "account", "archive", "unarchive", "rename", "stop"]
+const NAMES_CHAT: [str; 11] = ["compact", "send", "spawn", "bot", "fork", "pick", "account", "archive", "unarchive", "rename", "stop"]
 
-/// Handles one line from window `k`: `build <id>`, `can`, `hello <cwd>`, `send <id> <cwd> <json text>
+/// Handles one line from window `k`: `build <id>`, `hello <cwd>`, `send <id> <cwd> <json text>
 /// <json image path>…`, `follow <id>`, `stop <id>`, `unqueue <id> <place> <json text>`, `now <id> <place> <json text>`, `quit`, or from a window on another machine
 /// `image <name> <base64>` before the message that brings it; `rename <id> <json title>` and
-/// `unarchive <id>` from the chat list; `origin <id> <cwd> <json origin> <json title> <json kind>` from a window before a fork's first message; `read <id>` from a window showing a chat whose turn ended
-/// unseen, and `news` after `hello` from one that takes `brief` lines; `bot <id> <cwd> <json name> <json seed>` from
-/// a window making a bot (an older window adds `<json notes>`, its sheet's standing instructions); `window <id> <json>` from a window that reports itself, `windows` and
+/// `unarchive <id>` from the chat list; `read <id>` from a window showing a chat whose turn ended
+/// unseen; `bot <id> <cwd> <json name> <json seed>` from a window making a bot; `window <id> <json>` from a window that reports itself, `windows` and
 /// `drive <window> <json>` from the `final` commands that drive windows, and `drove <ticket>
 /// <json why> <json out>` from the window that did; and from an agent's `final spawn` (`cli/commands.blood`) `spawn <id> <cwd>
 /// <json parent> <json model> <json task>`, and from its help `facts <id>`.
@@ -367,15 +329,12 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
     // commands' groups are files of that name: one that is no plain id is refused before any is.
     if f.len() > 1 && NAMES_CHAT.any(|v| v == f[0]) && !plain_id(f[1]) { return }
     // A chat a window sends to, picks for or makes a bot of is one it has open.
-    if (f[0] == "send" || f[0] == "pick" || f[0] == "bot" || f[0] == "origin") && f.len() == 4 && s.clients[k].lazy && !s.clients[k].opened.contains(f[1]) { s.clients[k].opened.push(f[1].clone()) }
+    if (f[0] == "send" || f[0] == "pick" || f[0] == "bot") && f.len() == 4 && !s.clients[k].opened.contains(f[1]) { s.clients[k].opened.push(f[1].clone()) }
     if f[0] == "build" && f.len() == 2 {
-        // A window built after this server gets one of its own build once no turn runs here;
-        // until then it works with this one.
+        // A window built after this server gets one of its own build once no turn runs here; until
+        // then it works with this one, when the two speak the same (`LINES`).
         if (f[1].parse_u64() ?? 0) > s.build { s.newer = true }
-        s.clients[k].outbox.push_str("build\t${s.build}\n")
-    } else if f[0] == "can" {
-        // What it does that one of an older build, which answers nothing, does not.
-        s.clients[k].outbox.push_str("can\tcompact unqueue now continue\n")
+        s.clients[k].outbox.push_str("build\t${s.build}\t$LINES\n")
     } else if f[0] == "hello" && f.len() == 2 {
         s.hello(k, f[1])
     } else if f[0] == "send" && f.len() == 4 {
@@ -394,9 +353,7 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         let first = !s.chats[c].items.any(|it| it.kind == Kind.User)
         // The person's own message goes now, whatever is known of the limit: it ends a hold.
         let _ = s.unhold(c, "message")
-        let said = if s.chats[c].fork_note.is_empty() { parts[0].clone() } else { "${s.chats[c].fork_note}\n\n${parts[0]}" }
-        s.chats[c].fork_note = ""
-        s.say_to(c, said, paths, pngs)
+        s.say_to(c, parts[0], paths, pngs)
         // A first message with images is named from what they show as well, once Vision has
         // read them (`name_chats`).
         if first && !paths.is_empty() { s.naming.push(Naming { chat: c, text: parts[0].clone(), paths }) }
@@ -440,40 +397,21 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         let _ = s.set_folders(f[1], if f.len() > 2 { decode_all(fields(line, 3)[2]) } else { [] })
     } else if f[0] == "bot" && f.len() == 4 {
         // A bot made or changed in a window: its name and avatar seed. When it is new its own
-        // folder is made, with the standing instructions an older window sends as its notes.
+        // folder is made, empty.
         let parts = decode_all(f[3])
-        if parts.len() < 2 || parts[0].trim().is_empty() { return }
+        if parts.len() != 2 || parts[0].trim().is_empty() { return }
         let fresh = s.index(f[1]) is .None
         let c = s.find(f[1], f[2])
         s.record(c, records("bot", [parts[0].trim(), parts[1].clone()]))
         if fresh {
             s.record(c, record("place", f[2]))
-            make_bot_dir(f[1], if parts.len() > 2 { parts[2].trim() } else { "" })
+            make_bot_dir(f[1])
             s.tally(c)
         }
     } else if f[0] == "fork" && f.len() == 4 {
         // A copy of a chat up to a point (`server/chats/fork.blood`): the origin and how many of its last messages it leaves out.
         let parts = decode_all(f[3])
         if parts.len() == 2 { s.fork(f[1], f[2], parts[0], parts[1].parse_u64() ?? 0) }
-    } else if f[0] == "origin" && f.len() == 4 {
-        // A fork, before its first message (`server/chats/fork.blood`): the chat it came from, that chat's
-        // title then and how it goes on from it. Said once; a fork does not move.
-        let parts = decode_all(f[3])
-        if parts.len() < 3 || parts[0].is_empty() { return }
-        let c = s.find(f[1], f[2])
-        if !s.chats[c].origin.is_empty() { return }
-        // A session fork starts on a copy of its origin's agent session; one that cannot be made
-        // (`fork_from`) reads the origin's transcript instead, which its first message is told.
-        let pick = s.chats[c].pick.clone()
-        let from = if parts[2] == "session" { s.fork_from(parts[0], f[2], pick) } else { "" }
-        let kind = if parts[2] == "session" && from.is_empty() { "transcript" } else { parts[2].clone() }
-        s.record(c, records("origin", [parts[0].clone(), parts[1].clone(), kind.clone()]))
-        if !from.is_empty() {
-            s.record(c, record("forks", from))
-        } else if parts[2] == "session" {
-            let file = if s.index(parts[0]) is .Some(o) { "${chats_dir("~", s.chats[o].cwd)}/${parts[0]}.md" } else { "" }
-            if !file.is_empty() { s.chats[c].fork_note = "Continue from our previous chat, \"${parts[1]}\". Its transcript is saved at ${file}: read it, then go on from its end." }
-        }
     } else if f[0] == "image" && f.len() == 3 {
         keep_image(f[1], f[2])
     } else if f[0] == "pick" && f.len() == 4 {
@@ -531,8 +469,6 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         // The agents not listed are asked again (`ask_models`): `retry` says so while they are.
         s.reask = true
         s.retry = s.retry || (f.len() > 2 && f[2] == "retry")
-    } else if f[0] == "news" {
-        s.news(k)
     } else if f[0] == "store" {
         // What the start did to the store, for a window that asks; `seen` once one showed it.
         if f.len() == 2 && f[1] == "seen" {
@@ -549,10 +485,6 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
             s.reask = true
             for c in 0..s.clients.len() { if s.clients[c].keys { s.clients[c].keyed = "" } }
         } else { s.clients[k].keyed = "" }
-    } else if f[0] == "lazy" {
-        s.clients[k].lazy = true
-    } else if f[0] == "pages" {
-        s.clients[k].pages = true
     } else if f[0] == "open" && f.len() == 2 {
         s.open(k, f[1])
     } else if f[0] == "close" && f.len() == 2 {
@@ -561,20 +493,14 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         if s.index(f[1]) is .Some(c) { s.clients[k].outbox.push_str(list_line(s.chats[c])) }
     } else if f[0] == "page" && f.len() > 1 {
         s.page(k, decode_all(fields(line, 2)[1]))
-    } else if f[0] == "lines" && f.len() == 1 {
-        // Its searches are answered with the line each chat was found in too (`find`).
-        s.clients[k].lines = true
     } else if f[0] == "find" && f.len() == 2 {
         let parts = decode_all(f[1])
         if parts.is_empty() { return }
         let hits = s.find_text(s.clients[k].cwd, parts[0])
-        // The line each was found in, before `found` says which, to a window that asks for it: an
-        // older one would read more of `found` as chats.
-        if s.clients[k].lines {
-            let lines: Vec<str> = [parts[0].clone()]
-            for (id, line) in hits { if !line.is_empty() { lines.push(id.clone()); lines.push(line.clone()) } }
-            s.clients[k].outbox.push_str("${records("lines", lines)}\n")
-        }
+        // The line each was found in, before `found` says which.
+        let lines: Vec<str> = [parts[0].clone()]
+        for (id, line) in hits { if !line.is_empty() { lines.push(id.clone()); lines.push(line.clone()) } }
+        s.clients[k].outbox.push_str("${records("lines", lines)}\n")
         let ids: Vec<str> = [parts[0].clone()]
         for (id, _) in hits { ids.push(id.clone()) }
         s.clients[k].outbox.push_str("${records("found", ids)}\n")
@@ -634,7 +560,7 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         let days = fields(line, 2)[1].clone()
         if !read_days(days.split("\t")).is_empty() { s.clients[k].spends = days }
     } else if f[0] == "limits" {
-        // A window that takes `limits` lines: what is known now, and a free reading again at most
+        // What is known now, and a free reading again at most
         // every `LIMITS_EVERY`.
         s.clients[k].limits = true
         s.clients[k].outbox.push_str(s.limits_text(std.time.wall_ns()))
@@ -706,56 +632,43 @@ pub fn Server.read(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.s
     if s.chats[c].unread { s.record(c, record("read", "")) }
 }
 
-/// Window `k` came to folder `cwd` (`hello`): the models, then each chat it shows, as its log,
-/// or its row for a window that takes `list` lines.
-pub fn Server.hello(mut s: Server, k: u64, cwd: str) needs { std.sys.Env, std.sys.Fs } {
+/// Window `k` came to folder `cwd` (`hello`): the models, then the row of each chat it shows (a
+/// chat's log is sent as it opens it, `open`), then what works or ended unseen in the folders it does
+/// not show (`brief`), and `whole`, that this is all. From then on it hears of each as it changes.
+pub fn Server.hello(mut s: Server, k: u64, cwd: str) {
     s.clients[k].cwd = cwd.clone()
     if !s.models.is_empty() { s.clients[k].outbox.push_str("${s.models}\n") }
-    // The folded chats whose logs it is sent, read in together.
-    let folded = [c for c in 0..s.chats.len() if s.shown(c, cwd) && !(s.clients[k].lazy && !s.follows(k, c)) && !s.chats[c].whole]
-    let logs = s.stored_all(folded)
-    let j: u64 = 0
     for c in 0..s.chats.len() {
-        if !s.shown(c, cwd) { continue }
-        // A window that asked for it gets each chat's row, and a chat's log as it opens it.
-        if s.clients[k].lazy && !s.follows(k, c) {
-            s.clients[k].outbox.push_str(list_line(s.chats[c]))
-            continue
-        }
-        if s.chats[c].cwd != cwd { s.clients[k].outbox.push_str("${s.chats[c].id}\t${record("place", s.chats[c].cwd)}\n") }
-        let id = s.chats[c].id.clone()
-        if s.chats[c].whole { s.send_log(k, c) } else {
-            for rec in logs[j] { s.clients[k].outbox.push_str("$id\t$rec\n") }
-            j += 1
-        }
-        if s.chats[c].active > 0 { s.clients[k].outbox.push_str("${s.chats[c].id}\tat\t${s.chats[c].active}\n") }
-        s.clients[k].outbox.push_str(title_line(s.chats[c]))
+        if s.shown(c, cwd) { s.clients[k].outbox.push_str(list_line(s.chats[c])); continue }
+        let (key, line) = s.brief(c)
+        if !key.is_empty() { s.clients[k].outbox.push_str(line) }
     }
+    s.clients[k].outbox.push_str("whole\n")
 }
 
 /// Window `k` opened chat `id`: from now on it is sent the chat's records, and first its log as
-/// it is, between `open` (it starts the chat afresh) and `shown` (the transcript is whole).
+/// it is, between `open` (it starts the chat afresh) and `shown` (the transcript is whole). A long
+/// chat's are its last turns: `earlier` says how many are before them, which it asks for as it
+/// scrolls up to them (`page`).
 pub fn Server.open(mut s: Server, k: u64, id: str) needs { std.sys.Env, std.sys.Fs } {
     if !s.clients[k].opened.contains(id) { s.clients[k].opened.push(id.clone()) }
     let c = s.index(id) ?? return
     s.clients[k].outbox.push_str("$id\t${record("open", "")}\n")
     if s.chats[c].cwd != s.clients[k].cwd { s.clients[k].outbox.push_str("$id\t${record("place", s.chats[c].cwd)}\n") }
-    if s.clients[k].pages {
-        // Its last turns, then the chat as a whole (its meter, its states), which keeps them.
-        let (starts, n) = s.turns_of(c)
-        let from = if starts.len() > TAIL_TURNS { starts[starts.len() - TAIL_TURNS] } else { 0 }
-        for rec in s.records_in(c, from, n) { s.clients[k].outbox.push_str("$id\t$rec\n") }
-        if from > 0 {
-            // What a bot keeps whole, wherever in its log it last said it.
-            if !s.chats[c].bot.is_empty() {
-                s.clients[k].outbox.push_str("$id\t${schedules_record(s.chats[c].schedules)}\n")
-                s.clients[k].outbox.push_str("$id\t${folders_record(s.chats[c].folders)}\n")
-                s.clients[k].outbox.push_str("$id\t${records("kept", ["${s.chats[c].kept_files}", "${s.chats[c].kept_bytes}"])}\n")
-            }
-            s.clients[k].outbox.push_str("$id\t${record("earlier", "${starts.len() - TAIL_TURNS}")}\n")
-            s.clients[k].outbox.push_str("$id\t${list_record(s.chats[c])}\n")
+    // Its last turns, then the chat as a whole (its meter, its states), which keeps them.
+    let (starts, n) = s.turns_of(c)
+    let from = if starts.len() > TAIL_TURNS { starts[starts.len() - TAIL_TURNS] } else { 0 }
+    for rec in s.records_in(c, from, n) { s.clients[k].outbox.push_str("$id\t$rec\n") }
+    if from > 0 {
+        // What a bot keeps whole, wherever in its log it last said it.
+        if !s.chats[c].bot.is_empty() {
+            s.clients[k].outbox.push_str("$id\t${schedules_record(s.chats[c].schedules)}\n")
+            s.clients[k].outbox.push_str("$id\t${folders_record(s.chats[c].folders)}\n")
+            s.clients[k].outbox.push_str("$id\t${records("kept", ["${s.chats[c].kept_files}", "${s.chats[c].kept_bytes}"])}\n")
         }
-    } else { s.send_log(k, c) }
+        s.clients[k].outbox.push_str("$id\t${record("earlier", "${starts.len() - TAIL_TURNS}")}\n")
+        s.clients[k].outbox.push_str("$id\t${list_record(s.chats[c])}\n")
+    }
     if s.chats[c].active > 0 { s.clients[k].outbox.push_str("$id\tat\t${s.chats[c].active}\n") }
     s.clients[k].outbox.push_str(title_line(s.chats[c]))
     s.clients[k].outbox.push_str("$id\t${record("shown", "")}\n")
@@ -772,19 +685,6 @@ pub fn Server.keep_accounts(mut s: Server, list: Vec<Account>) needs { std.sys.E
     }
 }
 
-/// Window `k` asked for news (`news`, after `hello`): what works or ended unseen in the
-/// folders it does not show, then the mark that what it was sent is whole. From then on it hears
-/// of those chats as they change (`tell_news`), lines an older window would make chats of.
-pub fn Server.news(mut s: Server, k: u64) {
-    s.clients[k].news = true
-    for c in 0..s.chats.len() {
-        if s.shown(c, s.clients[k].cwd) { continue }
-        let (key, line) = s.brief(c)
-        if !key.is_empty() { s.clients[k].outbox.push_str(line) }
-    }
-    s.clients[k].outbox.push_str("${records("brief", ["*"])}\n")
-}
-
 /// What a window on another folder hears of chat `c`: a key that changes when it should hear
 /// again ("" when there is nothing to hear) and the line, `brief` with the chat's id, folder,
 /// title, state (`Chat.news`) and when it was last active.
@@ -795,7 +695,7 @@ pub fn Server.brief(s: Server, c: u64) -> (str, str) {
     (if state == "idle" { "" } else { "$state\t${ch.title()}\t${ch.cwd}" }, line)
 }
 
-/// Tells the windows that asked for news and do not show chat `c` what changed in it: once
+/// Tells the windows that do not show chat `c` what changed in it: once
 /// when it starts or ends a turn, is renamed or read, and once as it goes quiet, so they drop it.
 priv fn Server.tell_news(mut s: Server, c: u64) {
     while s.briefs.len() < s.chats.len() { s.briefs.push("") }
@@ -804,7 +704,7 @@ priv fn Server.tell_news(mut s: Server, c: u64) {
     s.briefs[c] = key
     for k in 0..s.clients.len() {
         let w = s.clients[k]
-        if w.news && w.chat.is_empty() && !s.shown(c, w.cwd) { s.clients[k].outbox.push_str(line) }
+        if !w.cwd.is_empty() && !s.shown(c, w.cwd) { s.clients[k].outbox.push_str(line) }
     }
 }
 

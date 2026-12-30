@@ -65,21 +65,22 @@ class LimitsTests {
         expect(c.items.last().text == "The API key's account is out of credit." && c.limitItem == null)
     }
 
-    @Test fun aRowCarriesItsHoldAndAnOlderOneNone() {
-        val p = MutableList(LIST_FIELDS + 2) { "" }
+    @Test fun aRowCarriesItsHold() {
+        val p = MutableList(LIST_FIELDS) { "" }
         p[0] = "/w"
-        p[LIST_FIELDS + 1] = "1800000060000000000 session yes"
+        p[27] = "1800000060000000000 session yes"
         val c = Chat("c", "")
         c.applyRecord(records("list", p))
         expect(c.hold == Hold(1_800_000_060_000_000_000, "session", true))
-        c.applyRecord(records("list", p.take(LIST_FIELDS + 1)))
+        p[27] = ""
+        c.applyRecord(records("list", p))
         expect(c.hold == null)
     }
 
     @Test fun aBotsPickOfAnotherAgentIsShownUntilItsNextTurnMovesIt() {
-        val p = MutableList(LIST_FIELDS + 4) { "" }
+        val p = MutableList(LIST_FIELDS) { "" }
         p[2] = "opus"
-        p[LIST_FIELDS + 3] = "codex:gpt-6"
+        p[29] = "codex:gpt-6"
         val c = Chat("c", "")
         c.applyRecord(records("list", p))
         expect(c.chosen == "codex:gpt-6" && c.agent == Agent.Claude)

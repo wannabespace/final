@@ -295,7 +295,7 @@ internal fun ChatScreen(project: Project, id: String) {
         null -> {}
         is Opened.Tool -> ToolSheet(c?.items?.firstOrNull { it.id == s.item.id } ?: s.item, done)
         is Opened.Select -> SelectSheet(s.text, done) { sheet = null; toDraft(it, true) }
-        Opened.Meter -> MeterSheet(project, id, { carry(it) }, done)
+        Opened.Meter -> MeterSheet(project, id, done)
         Opened.Models -> ModelPicker(project, id, done)
         Opened.Place -> PlacePicker(project, id, done)
         Opened.Agents -> AgentsSheet(project, id, done) { sheet = null; AppModel.path.add(Route.OnChat(project.address, it)) }

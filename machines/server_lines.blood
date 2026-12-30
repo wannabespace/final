@@ -78,9 +78,7 @@ pub fn App.rejoin(mut s: App) {
         s.as_last_seen(m)
         s.open_held(m)
     }
-    s.found = false
     s.primed = false
-    s.elsewhere.retain(|b| !same_machine(b.cwd, s.cwd))
     // One clicked whose log was on its way opens now: its log is asked for again.
     if std.mem.take(mut s.coming) is .Some((id, beside, _)) { if s.chat_ix(id) is .Some(i) { s.show_in(i, beside) } }
 }
@@ -197,8 +195,7 @@ pub fn App.want(mut s: App, place: str) {
     for k in 0..s.ties.len() { if s.ties[k].machine == m && s.ties[k].failed { s.ties[k].again = true } }
 }
 
-/// What the window needs from a server that sends `list` lines: the log of the chat it shows,
-/// once, and what the chat list's search finds in the transcripts it does not hold.
+/// What the window needs past the rows: the log of the chat it shows, once, and what the chat list's search finds in the transcripts it does not hold.
 pub fn App.ask(mut s: App) {
     let c = s.current
     if !s.chats[c].whole && s.asked_open != s.chats[c].id {
@@ -219,17 +216,19 @@ pub fn App.ask(mut s: App) {
     if find != s.asked_find {
         s.asked_find = find.clone()
         if !find.is_empty() && s.chats.any(|ch| !ch.whole || ch.earlier > 0) {
-            // An older server passes over the first.
-            s.outbox.push("lines\n")
             s.outbox.push("${record("find", find)}\n")
         }
     }
 }
 
+/// Whether the server's rows are whole on the connection there is.
+pub fn App.settled(s: App) -> bool { s.found && !s.replaying }
+
 /// The server has replayed its chats on a new connection: a message it shows no sign of getting
 /// goes again, ahead of what was not sent yet.
 pub fn App.settle(mut s: App) {
     s.replaying = false
+    s.found = true
     s.list_wait.resolve(move s.chats.len(), s.now)
     s.settle_for(machine_of(s.cwd))
     // The chats the server has no more go; one whose first message goes again stays.
@@ -240,8 +239,7 @@ pub fn App.settle(mut s: App) {
 }
 
 /// Machine `m`'s server has replayed its chats on a new link: a message to one of them it shows
-/// no sign of getting goes again, once the chat's log is in to say so (`shown`) when its server
-/// sends rows first.
+/// no sign of getting goes again, once the chat's log is in to say so (`shown`).
 pub fn App.settle_for(mut s: App, m: str) {
     let ids: Vec<str> = []
     for u in s.unsure { if u.doubt && !ids.contains(u.chat) && s.machine_of_chat(u.chat) == m { ids.push(u.chat.clone()) } }
@@ -268,12 +266,6 @@ pub fn App.receive(mut s: App, line: str) {
     let f = fields(line, 2)
     if f.len() < 2 { return }
     match f[0] {
-        // Not a chat: a chat of another folder, or the mark that the state is whole (`news`).
-        "brief" => {
-            let parts = decode_all(f[1])
-            if parts == ["*"] { s.found = true }
-            if parts.len() >= 5 { s.take_brief_at(s.cwd.clone(), parts) }
-        }
         "drive" => s.drives.push(line.clone()),
         "store" => {
             let parts = decode_all(f[1])
@@ -347,15 +339,12 @@ priv fn App.take_record(mut s: App, base: str, line: str, f: Vec<str>) {
             if s.chats[i].copied == 0 || !s.chats[i].whole || !(f[1].starts_with("list\t") || f[1].starts_with("open\t")) { s.chats[i] = s.chats[i].restart() }
         }
         if s.take_anew(base, i, f[1]) { return }
-        // A chat folded again whose server still sends it (an older one, which has no
-        // `close`): its log is asked for again, and what comes till then is left.
-        if s.closed.contains(f[0]) && !f[1].starts_with("list\t") {
+        // A chat folded again: what its server sent before it heard so is left, up to its row.
+        if s.closed.contains(f[0]) {
+            if !f[1].starts_with("list\t") { return }
             s.closed.retain(|x| x != f[0])
-            if !s.opening.contains(f[0]) && !s.asked_also.contains(f[0]) {
-                s.asked_also.push(f[0].clone())
-                s.outbox.push("open\t${f[0]}\n")
-            }
-        } else if f[1].starts_with("open\t") {
+        }
+        if f[1].starts_with("open\t") {
             // The log of a chat it opens: the chat starts afresh from it, and is whole at its end.
             let (size, asked) = (s.chats[i].size, s.chats[i].asked)
             s.chats[i] = s.chats[i].restart()
@@ -366,8 +355,7 @@ priv fn App.take_record(mut s: App, base: str, line: str, f: Vec<str>) {
             s.chats[i].asked = asked
             if !s.opening.contains(f[0]) { s.opening.push(f[0].clone()) }
         } else if f[1].starts_with("earlier\t") {
-            // A window that pages: how many turns are before those sent, then the chat as a
-            // whole, which keeps them.
+            // How many turns are before those sent, then the chat as a whole, which keeps them.
             s.chats[i].begins_at(first_number(f[1][8..f[1].len()]))
         } else if f[1].starts_with("list\t") && s.opening.contains(f[0]) {
             let items = std.mem.take(mut s.chats[i].items)
@@ -426,15 +414,10 @@ priv fn App.take_record(mut s: App, base: str, line: str, f: Vec<str>) {
     if lively(f[1]) && !replaying { c.active = s.now }
     if lively(f[1]) && !replaying && c.started == 0 { c.started = s.now }
     c.cwd = address(base, c.cwd)
-    let back = !s.back.is_empty() && c.id == s.back && same_machine(base, s.cwd)
     try { s.chats.insert(at, move c)? } catch { std.NotFound {} => return }
     if s.current >= at { s.current += 1 }
     // By its id: its first record may come before any message.
     let id = s.chats[at].id.clone()
     s.usage_after(at, Before {}, f[1], !replaying)
     s.restore_as(at, id)
-    if back {
-        s.back = ""
-        s.current = at
-    }
 }

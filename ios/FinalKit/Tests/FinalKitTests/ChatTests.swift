@@ -45,7 +45,6 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     let b = Brief(decodeAll(String(records("brief", ["x", "/p2.worktrees/t", "Fix it", "unseen", "9"]).dropFirst(6))))
     #expect(b?.id == "x" && b?.state == "unseen" && b?.active == 9)
     #expect(b?.within("/p2") == true && b?.within("/p") == false)
-    #expect(Brief(["*"]) == nil)
 }
 
 @Test func aBannerSaysHowATurnEnded() {
@@ -101,7 +100,7 @@ private func claude(_ json: String) -> String { "claude\t" + json }
 @Test func aMoveTakesPlaceWithTheCutItsHandOverEndsIn() {
     let done = claude(#"{"type":"result","result":"ok"}"#)
     var c = Chat(id: "b", cwd: "/w")
-    for r in [record("bot", "Pip"), record("user", "go"), done, records("wake", ["Compacting", "handover", "moved", record("pick", "codex:gpt-5") + "\n" + record("place", "/api")])] { c.apply(record: r) }
+    for r in [records("bot", ["Pip", "1"]), record("user", "go"), done, records("wake", ["Compacting", "handover", "moved", record("pick", "codex:gpt-5") + "\n" + record("place", "/api")])] { c.apply(record: r) }
     #expect(c.pick == "" && c.cwd == "/w" && c.busy)
     for r in [done, records("carried", ["moved", "9000", "204000", "", "172", "2", "1"])] { c.apply(record: r) }
     #expect(c.pick == "codex:gpt-5" && c.cwd == "/api" && !c.busy && c.items.last?.input == "")
@@ -168,17 +167,6 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.full)
     c.apply(record: records("carried", ["full", "9000", "204000", "go", "172", "2", "1"]))
     #expect(!c.full && c.busy)
-}
-
-@Test func aFreshStartEmptiesTheSessionAndTheContext() {
-    var c = Chat(id: "b", cwd: "/w")
-    c.apply(record: record("user", "go"))
-    c.session = "s-1"
-    c.meter.context = 4000
-    c.meter.tokens = 900
-    c.apply(record: record("fresh", ""))
-    #expect(c.session == "" && c.meter.context == 0 && c.meter.tokens == 900)
-    #expect(c.items.last?.text == "Fresh start")
 }
 
 @Test func aCommandsTimeIsTheLogs() {
@@ -391,10 +379,6 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.schedules.isEmpty && c.timersLabel(now: noon, zone: 0) == "")
     c.apply(record: records("missed", ["Check the deploy queue (2 runs)"]))
     #expect(c.items.last?.kind == .notice && c.items.last?.text == "Missed: Check the deploy queue (2 runs)")
-    // A chat of an older server has none, and reads the same.
-    var old = Chat(id: "1-2", cwd: "/w")
-    old.apply(record: records("bot", ["Pip", "3"]))
-    #expect(old.schedules.isEmpty)
 }
 
 @Test func aCronIsSaidInWordsWherePlain() {
@@ -414,15 +398,12 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     c.apply(record: records("place", ["/api"]))
     c.apply(record: "folders\t\"/w\"\t\"/web\"")
     #expect(c.cwd == "/api" && c.places == ["/api", "/w", "/web"])
-    // Down to one, the record is empty; a chat of an older server has its one.
+    // Down to one, the record is empty.
     c.apply(record: "folders\t")
     #expect(c.places == ["/api"])
-    var old = Chat(id: "1-2", cwd: "/w")
-    old.apply(record: records("bot", ["Pip", "3"]))
-    #expect(old.folders.isEmpty && old.places == ["/w"])
     // What it keeps in its own folder, as its server counts it.
     c.apply(record: "kept\t\"3\"\t\"4300\"")
-    #expect(c.keptFiles == 3 && c.keptBytes == 4300 && old.keptFiles == 0)
+    #expect(c.keptFiles == 3 && c.keptBytes == 4300)
 }
 
 @Test func aCarriedFileReadsAsItsName() {
@@ -497,14 +478,14 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(stopped("stop\t17", then: [records("user", ["never mind"]), end]).paused == 0)
     #expect(stopped("stop\t17", then: [records("wake", ["Continued", "continued"])]).paused == 0)
     #expect(stopped("stop\t17", then: [records("archive", ["yes"])]).paused == 0)
-    #expect(stopped("stop\t17", then: [records("origin", ["2", "Its title"])]).paused == 0)
+    #expect(stopped("stop\t17", then: [records("origin", ["2", "Its title", "session"])]).paused == 0)
     // What it did to others after is no turn.
     #expect(stopped("stop\t17", then: [records("noted", ["stop", "3", "Stop sent: One"])]).paused == 17)
-    // A row says it, past what an older server's says.
+    // A row says it.
     var row = Chat(id: "1", cwd: "/w")
-    let parts = ["/w", "", "", "", "", "0", "", "", "0", "0", "", "", "yes", "2", "stopped", "Stopped", "1", "0", "0", "0", "0", "0", "0", "0", "0", ""]
-    row.apply(record: records("list", parts + ["", "", "", "", "17"]))
+    let parts = ["/w", "", "", "", "", "0", "", "", "0", "0", "", "", "yes", "2", "stopped", "Stopped", "1", "0", "0", "0", "0", "0", "0", "0", "0", "", "", "", "", ""]
+    row.apply(record: records("list", parts + ["17"]))
     #expect(row.paused == 17)
-    row.apply(record: records("list", parts))
+    row.apply(record: records("list", parts + [""]))
     #expect(row.paused == 0)
 }
