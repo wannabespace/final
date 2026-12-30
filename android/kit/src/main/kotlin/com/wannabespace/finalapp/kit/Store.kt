@@ -64,6 +64,8 @@ object Kept {
 
     /** This phone's name, as it says who it is. */
     var deviceName: String = "Phone"
+    /** The app's version, told beside it. */
+    var version: String = ""
 
     /** A machine kept, by its name; one that is not, by its address's. */
     fun name(address: String): String = (machines.firstOrNull { it.address == address } ?: Machine(address, Provider.Ssh)).name

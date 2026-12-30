@@ -3,12 +3,13 @@ import Foundation
 // This phone as a device of the machines it is let in on (server/devices.blood): it says who it is, and takes
 // the word a Mac's Final left there of a machine it let this phone in on (machines/devices.blood).
 
-/// Who this phone is, said after `hello`: its key's last eight characters, as the Mac names it (`phone_id`).
-public func deviceLine(name: String, publicLine: String) -> String {
+/// Who this phone is, said after `hello`: its key's last eight characters, as the Mac names it (`phone_id`), and the app's
+/// version. Its build is no computer's (the last part).
+public func deviceLine(name: String, publicLine: String, version: String) -> String {
     let f = publicLine.split(separator: " ")
     guard f.count >= 2 else { return "" }
     let id = String(f[1].suffix(8)).replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-    return records("device", [id, "phone", safeName(name), "\(f[0]) \(f[1])"]) + "\n"
+    return records("device", [id, "phone", safeName(name), "\(f[0]) \(f[1])", version, ""]) + "\n"
 }
 
 /// A name another device gave, made safe to show and keep (`phone_name`): no control character nor one that

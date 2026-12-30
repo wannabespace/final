@@ -453,7 +453,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                             // Its build first, whose answer says whether the two speak the same lines.
                             ch.write("build\t0\nstore\nkeys\nlimits\naccounts\nhello\t$path\n")
                             // Who this phone is, by the link of the machine's every chat alone.
-                            if (path == "*") ch.write(deviceLine(Kept.deviceName, KeyStore.publicLine))
+                            if (path == "*") ch.write(deviceLine(Kept.deviceName, KeyStore.publicLine, Kept.version))
                         } else if (l.startsWith("build\t")) {
                             said = StringBuilder(otherFinal(l, machine.name))
                             if (said.isNotEmpty()) { plain = true; break@read }

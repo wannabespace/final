@@ -1,0 +1,162 @@
+namespace final
+
+// Final on every device: who is behind, what a press does, what waits, and the one line after an update.
+
+priv const FT_NOW: i64 = 1800000000000000000
+priv const FT_HOUR: i64 = 3600000000000
+
+/// A window of 0.1.6 (build 900) that knows machines `at`, all connected but those named in `off`.
+priv fn ft_app(at: Vec<str>, off: Vec<str>) -> App {
+    let a = App.new("/w", "s")
+    a.sidebar_open = true
+    a.now = FT_NOW
+    a.updates = Updating { version: "0.1.6", build: build_rank(900, 5) }
+    a.hosts = at.clone()
+    a.linked = at.filter(|h| !off.contains(h))
+    for h in a.linked { a.ties.push(Tie { machine: h.clone(), joined: true, whole: true }) }
+    a.settle()
+    a
+}
+/// Machine `m`'s server says it is `version`, of `commits`; `window`: its own app is open there.
+priv fn ft_says(mut a: App, m: str, version: str, commits: u64, window: bool) { let _ = a.fleet_said(m, "about", fields(final_line(About { version: version.clone(), build: build_rank(commits, 7), window }), 2)[1]) }
+priv fn ft_of(a: App, name: str) -> Fleet { a.fleet().find(|f| f.name == name) ?? Fleet { symbol: "", name: "" } }
+priv fn ft_send(mut a: App, msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, msg.clone(), mut cmds)
+}
+
+test "a Final is older by its build's number, or by version where a number is not known; never by a file's time" {
+    assert older((build_rank(899, 99), "0.1.6"), (build_rank(900, 5), "0.1.6")) && !older((build_rank(900, 1), "0.1.6"), (build_rank(900, 5), "0.1.6"))
+    assert older((0, "0.1.9"), (5, "0.1.10")) && !older((0, "0.2"), (0, "0.1.10")) && !older((0, ""), (0, "0.1.6")) && !older((0, "0.1.6"), (0, "0.1.6"))
+}
+
+test "the page lists every device with its version, and this Mac alone has no list" {
+    let a = ft_app([], [])
+    assert a.fleet().is_empty()
+    let a = ft_app(["ssh://box", "ssh://mini", "ssh://old", "ssh://new"], ["ssh://old"])
+    ft_says(mut a, "ssh://box", "0.1.6", 900, false)
+    ft_says(mut a, "ssh://mini", "0.1.5", 812, true)
+    ft_says(mut a, "ssh://old", "0.1.5", 812, false)
+    a.fleets.known[2].seen = FT_NOW - FT_HOUR * 3
+    ft_says(mut a, "ssh://new", "0.1.7", 950, false)
+    a.devices.list = [Device { id: "0123456789abcdef", kind: "computer", name: "Work Mac", version: "0.1.5", build: build_rank(812, 3), seen: FT_NOW - FT_HOUR * 50 }, Device { id: "qMxYz-12", kind: "phone", name: "iPhone", version: "0.1.5", seen: FT_NOW - FT_HOUR }]
+    a.phones.list = [Phone { id: "other-01", name: "Pixel", line: "" }]
+    let rows = [(f.name.clone(), f.version.clone(), f.under.clone()) for f in a.fleet()]
+    assert rows == [("This Mac", "0.1.6", ""), ("box", "0.1.6", "Same as this Mac"), ("mini", "0.1.5", "Behind · Final is open there"), ("old", "0.1.5", "Behind · seen 3h ago"), ("new", "0.1.7", "Newer than this Mac"), ("Work Mac", "0.1.5", "Behind · seen 2d ago"), ("iPhone", "0.1.5", "Seen 1h ago"), ("Pixel", "", "Not connected yet")]
+    // Of a phone's only the version is known: whether its store has a later one is not.
+    assert a.fleet_behind() == 3 && !ft_of(a, "iPhone").behind
+    // A Mac that is a machine here and connects here is one line.
+    let k = a.fleets.known.find_index(|k| k.place == "ssh://mini") ?? 0
+    a.fleets.known[k].about.id = "0123456789abcdef"
+    assert a.fleet().len() == 7 && a.fleet_behind() == 2
+}
+
+test "a machine connected is brought up to date as its turns end, with no press" {
+    let a = ft_app(["ssh://box"], [])
+    ft_says(mut a, "ssh://box", "0.1.5", 812, false)
+    assert ft_of(a, "box").under == "Behind · updating…" && !ft_of(a, "box").can && a.fleet_behind() == 0
+    let c = Chat.new("9-9", "ssh://box/w")
+    c.busy = true
+    a.chats.push(move c)
+    assert ft_of(a, "box").under == "Behind · updates once its chats rest"
+    ft_send(mut a, Msg.FleetUpdate)
+    assert a.asks_at.is_empty() && a.fleets.asked.is_empty()
+}
+
+test "a press reaches a machine that is not connected, once, and waits for its turns to end" {
+    let a = ft_app(["ssh://old"], ["ssh://old"])
+    ft_says(mut a, "ssh://old", "0.1.5", 812, false)
+    assert a.tie_wanted().is_empty()
+    ft_send(mut a, Msg.FleetUpdate)
+    assert a.tie_wanted() == ["ssh://old"] && ft_of(a, "old").under == "Behind · Connecting…" && !ft_of(a, "old").can
+    a.ties.push(Tie { machine: "ssh://old", joined: true, whole: true })
+    ft_says(mut a, "ssh://old", "0.1.5", 812, false)
+    // The old server goes on with its turn: the link stays.
+    let _ = a.fleet_step(FT_NOW)
+    assert a.tie_wanted() == ["ssh://old"]
+    a.ties[0].whole = false
+    let _ = a.fleet_step(FT_NOW)
+    a.ties[0].whole = true
+    ft_says(mut a, "ssh://old", "0.1.6", 900, false)
+    assert a.fleet_step(FT_NOW) && a.tie_wanted().is_empty() && a.linked.is_empty() && !ft_of(a, "old").behind
+}
+
+test "a stopped machine that costs is left stopped, and says so" {
+    let a = ft_app(["boat://bx_1"], ["boat://bx_1"])
+    ft_says(mut a, "boat://bx_1", "0.1.5", 812, false)
+    ft_send(mut a, Msg.FleetUpdate)
+    // Reached as a tie is, which starts none: what a person wants up is in `wakes`.
+    assert a.wakes.is_empty()
+    a.ties.push(Tie { machine: "boat://bx_1", asleep: true, failed: true, note: "bx_1 is stopped." })
+    assert a.fleet_step(FT_NOW) && a.tie_wanted().is_empty() && a.wakes.is_empty()
+    assert a.fleet()[1].under == "Behind · stopped, updates once it runs"
+    // One not reached says that, and another press tries again.
+    ft_send(mut a, Msg.FleetUpdate)
+    a.ties[0] = Tie { machine: "boat://bx_1", failed: true, note: "No answer." }
+    let _ = a.fleet_step(FT_NOW)
+    assert a.fleet()[1].under == "Behind · did not answer" && a.fleet()[1].can
+    // An older Final still at work there is waited for.
+    ft_send(mut a, Msg.FleetUpdate)
+    a.ties[0].note = older_there("bx_1")
+    assert !a.fleet_step(FT_NOW) && a.tie_wanted().len() == 1
+}
+
+test "another Mac's own app is told to look for its update, and takes it there" {
+    let a = ft_app(["ssh://mini"], [])
+    ft_says(mut a, "ssh://mini", "0.1.5", 812, true)
+    a.devices.list = [Device { id: "0123456789abcdef", kind: "computer", name: "Work Mac", version: "0.1.5", on: true }]
+    ft_send(mut a, Msg.FleetUpdate)
+    assert a.asks_at == [("ssh://mini", "update\n"), ("", "update\t0123456789abcdef\n")]
+    assert ft_of(a, "mini").under == "Behind · told to look, restart it there" && !a.fleet().any(|f| f.can)
+    ft_says(mut a, "ssh://mini", "0.1.6", 900, true)
+    assert ft_of(a, "mini").under == "Same as this Mac"
+    // The other side: it looks with nothing opened, and takes nothing.
+    let b = ft_app(["ssh://mini"], [])
+    assert b.device_said("ssh://mini", "update", "look") && b.updates.ask && !b.updates.go && !b.settings_open()
+    b.updates.ask = false
+    b.updates.state = update.State.Ready { version: "0.1.7", notes: "", down: false }
+    assert b.device_said("", "update", "look") && !b.updates.ask
+}
+
+test "after an update the foot says once how many are behind, and opens the page" {
+    let first = read_fleets("", "0.1.6", 9)
+    assert first.said == "0.1.6" && first.wait == 0 && first.changed
+    let a = ft_app(["ssh://box", "ssh://old", "ssh://mini"], ["ssh://old"])
+    ft_says(mut a, "ssh://old", "0.1.5", 812, false)
+    ft_says(mut a, "ssh://mini", "0.1.5", 812, true)
+    a.fleets.said = "0.1.5"
+    let kept = a.fleets.known.clone()
+    a.fleets = read_fleets(fleets_text(a.fleets), "0.1.6", FT_NOW + FLEET_WAIT)
+    assert a.fleets.known == kept && a.update_foot() is .None
+    let _ = a.fleet_step(FT_NOW)
+    assert a.fleets.wait > 0
+    // Not before each machine answered or failed to.
+    a.ties[0].whole = false
+    let _ = a.fleet_step(FT_NOW + FLEET_WAIT)
+    assert a.fleets.wait > 0
+    a.ties[0].whole = true
+    assert a.fleet_step(FT_NOW + FLEET_WAIT)
+    assert (a.update_foot() ?? ("", "", "")).0 == "2 devices are behind" && a.foot() == Foot.Update
+    assert read_fleets(fleets_text(a.fleets), "0.1.6", 9).wait == 0
+    // A version ready here says that in its place.
+    let was = a.updates.state.clone()
+    a.updates.state = update.State.Ready { version: "0.1.7", notes: "", down: false }
+    assert (a.update_foot() ?? ("", "", "")).0.starts_with("Final 0.1.7 is ready")
+    a.updates.state = was
+    ft_send(mut a, Msg.UpdateNow)
+    assert a.update_page() && a.updates.ask && !a.updates.go && a.foot() == Foot.Update
+    ft_send(mut a, Msg.CloseModels)
+    assert a.update_foot() is .None
+    let b = ft_app(["ssh://old"], ["ssh://old"])
+    ft_says(mut b, "ssh://old", "0.1.5", 812, false)
+    b.fleets.due = true
+    assert (b.update_foot() ?? ("", "", "")).0 == "1 device is behind"
+    ft_send(mut b, Msg.UpdateLater)
+    assert b.update_foot() is .None && !b.settings_open()
+}
+
+test "where this app is the older, the card over the composer has the way to update it" {
+    let l = LinkSaid { note: other_final("build\t9\t${LINES + 1}", "", 8), failed: true }
+    assert link_acts(l, "/w") == [("arrow.down.circle", "Check for Updates…", Msg.Updates)]
+    assert link_acts(LinkSaid { note: older_there("mini"), failed: true }, "ssh://mini").len() == 2
+}

@@ -86,7 +86,7 @@ private func given(_ what: String, _ place: String, key: String = "", through: B
 }
 
 @Test func thePhoneSaysWhoItIsAsTheMacNamesIt() {
-    #expect(deviceLine(name: "Anna's\niPhone\u{202e}", publicLine: "ssh-ed25519 \(key) final@iphone") == "device\t\"njEo9A_F\"\t\"phone\"\t\"Anna's iPhone\"\t\"ssh-ed25519 \(key)\"\n")
+    #expect(deviceLine(name: "Anna's\niPhone\u{202e}", publicLine: "ssh-ed25519 \(key) final@iphone", version: "0.1.6") == "device\t\"njEo9A_F\"\t\"phone\"\t\"Anna's iPhone\"\t\"ssh-ed25519 \(key)\"\t\"0.1.6\"\t\"\"\n")
 }
 
 @Test func aMachineGivenIsKeptWithItsKeyAndWhoGaveIt() {

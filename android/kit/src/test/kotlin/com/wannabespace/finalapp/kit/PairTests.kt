@@ -78,7 +78,7 @@ class PairTests {
         takeGiven(listOf(what, name, place, key, if (through) "through" else "").joinToString("\t", transform = ::jsonString), by, kept, known::get, store)
 
     @Test fun thePhoneSaysWhoItIsAsTheMacNamesIt() {
-        expect(deviceLine("Anna's\niPhone\u202e", "ssh-ed25519 $key final@android") == "device\t\"njEo9A_F\"\t\"phone\"\t\"Anna's iPhone\"\t\"ssh-ed25519 $key\"\n")
+        expect(deviceLine("Anna's\niPhone\u202e", "ssh-ed25519 $key final@android", "0.1.6") == "device\t\"njEo9A_F\"\t\"phone\"\t\"Anna's iPhone\"\t\"ssh-ed25519 $key\"\t\"0.1.6\"\t\"\"\n")
     }
 
     @Test fun aMachineGivenIsKeptWithItsKeyAndWhoGaveIt() {
