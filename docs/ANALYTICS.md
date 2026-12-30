@@ -49,7 +49,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `pane` | `transcript`, `chats` |
 | `by` | `click`, `key`, `drag`, `list` |
 | `change` | `first`, `add`, `remove` |
-| `command` | `new`, `model`, `update`, `settings`, `stop`, `context`, `compact`, `continue`, `continue_new`, `fork`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
+| `command` | `new`, `model`, `update`, `settings`, `stop`, `context`, `compact`, `continue`, `fork`, `fresh`, `rename`, `attach`, `search`, `bot`, `project`, `folder`, `machine`, `branch`, `worktree`, `own`, `other` |
 | `noun` | `window`, `tab`, `group`, `other` |
 | `verb` | `focus`, `close`, `open`, `frame`, `move`, `width`, `height`, `other` |
 | `viewer_act` | `close`, `zoom_in`, `zoom_out`, `fit`, `actual`, `toggle`, `next`, `prev`, `page_prev`, `page_next`, `play`, `sort` |

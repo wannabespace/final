@@ -338,7 +338,6 @@ struct ChatView: View {
         guard let c = chat else { if r.name == "new" || r.name == "agent" { open(r.name) }; return }
         switch r.name {
         case "new", "agent": open(r.name)
-        case "continue-new": carry(c.handoff(pathThere: c.cwd), in: gone ? c.home : nil)
         case "fork": if let after = c.fork() { fork(after, "") }
         case "rename": rename = c.title; renaming = true
         default: break

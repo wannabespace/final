@@ -19,7 +19,6 @@ val slashCommands: List<SlashCommand> = listOf(
     SlashCommand("stop", "Stop", "stop.fill"),
     SlashCommand("continue", "Continue", "play.fill"),
     SlashCommand("context", "What Fills the Context", "chart.bar"),
-    SlashCommand("continue-new", "Continue in a New Chat", "arrow.uturn.forward"),
     SlashCommand("rename", "Rename Chat", "pencil", also = "Rename Agent", takes = "A new title, or Enter to edit it"),
     SlashCommand("attach", "Attach Photos…", "paperclip"),
     SlashCommand("agent", "New Agent", "person.crop.circle"),
@@ -28,8 +27,8 @@ val slashCommands: List<SlashCommand> = listOf(
 
 /** The commands that can be done now in chat [c] (null: one not made yet), each with the title it has
  *  now, as each shortcut's "on" says on the Mac (keys.blood): Stop while it works; Continue once the
- *  person stopped it ([resumes]: Project.canResume); Context, Rename and Continue in a New Chat once it has
- *  started (a bot never that); where it works
+ *  person stopped it ([resumes]: Project.canResume); Context and Rename once it has
+ *  started; where it works
  *  only before its first message. */
 fun slashOn(c: Chat?, resumes: Boolean = false): Map<String, String> {
     val started = c != null && !c.blank
@@ -40,7 +39,6 @@ fun slashOn(c: Chat?, resumes: Boolean = false): Map<String, String> {
             "stop" -> busy
             "context", "rename" -> started
             "continue" -> resumes
-            "continue-new" -> started && !bot
             "worktree" -> !started && !bot
             else -> true
         }
@@ -116,7 +114,7 @@ fun readYours(text: String): Pair<List<Yours>, List<String>> {
 
 /** Every built-in name the Mac's list has, which the person's own may not take there either. */
 private val macCommandNames = setOf(
-    "new", "model", "update", "stop", "context", "compact", "continue", "continue-new", "rename", "attach", "search", "agent", "project", "folder", "machine", "branch", "worktree",
+    "new", "model", "update", "stop", "context", "compact", "continue", "rename", "attach", "search", "agent", "project", "folder", "machine", "branch", "worktree",
 )
 
 /** A row of the / list (SlashRow): a command (take its [name]), or one of the person's own. [text] is

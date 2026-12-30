@@ -219,7 +219,6 @@ internal fun ChatScreen(project: Project, id: String) {
         when (r.name) {
             "new" -> make(false)
             "agent" -> make(true)
-            "continue-new" -> if (c != null) carry(c.handoff(c.cwd), if (gone) c.home else null)
             "rename" -> renaming = c != null
         }
     }

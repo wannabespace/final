@@ -30,7 +30,7 @@ import Foundation
     #expect(ranked[0].name == "model" && ranked[0].section == "")
     #expect(slashRows(SlashAt(at: 0, name: "zzz"), on: idle, yours: []).isEmpty)
     #expect(slashFit("worktree", "Branch or Worktree", "br") == 1)
-    #expect(slashFit("continue-new", "Continue in a New Chat", "cnt") == 2)
+    #expect(slashFit("continue", "Continue", "cnt") == 2)
 }
 
 @Test func slashOnAsTheShortcutsAre() {
@@ -38,12 +38,12 @@ import Foundation
     c.items = [Item(kind: .user, text: "hi")]
     c.busy = true
     let busy = slashOn(c)
-    for n in ["stop", "rename", "continue-new", "context"] { #expect(busy[n] != nil) }
+    for n in ["stop", "rename", "context"] { #expect(busy[n] != nil) }
     #expect(busy["worktree"] == nil)
     c.busy = false
     c.bot = "Ada"
     let bot = slashOn(c)
-    #expect(bot["continue-new"] == nil && bot["stop"] == nil && bot["rename"] == "Rename Agent")
+    #expect(bot["stop"] == nil && bot["rename"] == "Rename Agent")
 }
 
 @Test func slashWordsNameAModel() {

@@ -6,7 +6,8 @@ Continue
 
 - A chat you stopped goes on from where it was: the play button where Stop stood, Continue beside "Stopped after",
   its row's play button or right click, Chat > Continue or `/continue`, in `final tui` and on the phones too. An
-  agent goes on with the subagents that Stop had stopped. Continue in a New Chat is `/continue-new` now.
+  agent goes on with the subagents that Stop had stopped. A new chat is `/new`; Continue in a New Chat is in
+  the Chat menu and the right click.
 
 Dictation
 
