@@ -16,6 +16,8 @@ struct AskCard: View {
     var send: (String) -> Void
     /// The person's own words: the keyboard to the composer.
     var other: () -> Void
+    /// A field for the person's own words stands under the card: one question needs no row to it.
+    var fielded = false
     @State private var at = 0
     @State private var picks: [String] = []
     /// A choice's key badge, square, growing with the text.
@@ -46,7 +48,7 @@ struct AskCard: View {
                         }
                     }
                     .clipped()
-                    if n > 1 { foot }
+                    if n > 1 || !fielded { foot }
                 }
             }
             .padding(4)
@@ -134,10 +136,9 @@ struct AskCard: View {
         }
     }
 
-    /// Several questions' last row: the composer answers them all at once, which it says. (One
-    /// question needs no row: the composer under it answers it.)
+    /// The last row: the person's own words, in the composer; several questions' answers them all.
     private var foot: some View {
-        let label = "Type one answer to all"
+        let label = n > 1 ? "Type one answer to all" : "Type your own answer"
         return VStack(spacing: 0) {
             Rectangle().fill(Ink.hairline).frame(height: CELL).padding(.horizontal, pad).padding(.top, 4)
             Button(action: other) {
@@ -197,7 +198,7 @@ struct KidAskView: View {
         let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(alignment: .leading, spacing: 8) {
             if named { Text(title).font(Face.secondary).foregroundStyle(Ink.muted) }
-            AskCard(ask: ask.card(live: live), picked: project.answered, send: { project.send(ask.kid, text: $0) }, other: { typing = true })
+            AskCard(ask: ask.card(live: live), picked: project.answered, send: { project.send(ask.kid, text: $0) }, other: { typing = true }, fielded: true)
             if !said.isEmpty { Text(said).font(Face.secondary).foregroundStyle(Ink.muted) }
             // Words being written as the agent answered are kept, and go as an ordinary message.
             if live || !typed.isEmpty {
