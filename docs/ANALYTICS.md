@@ -127,6 +127,9 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `phone_address` | The pairing code is shown for this Mac's other address. | — |
 | `phone_grant` | A phone asking to pair is added. | — |
 | `phone_deny` | A phone asking to pair is refused (Not Mine). | — |
+| `device_add` | A machine is added to a phone or another computer that connects here. | `place` |
+| `device_drop` | A computer that connects here is taken off that list. | — |
+| `news_dismiss` | The word of a machine learnt or to be offered is dismissed. | — |
 
 ### Turns
 

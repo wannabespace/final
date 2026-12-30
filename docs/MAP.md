@@ -46,6 +46,7 @@ A folder is what one sees in the app. A thing's logic, its view (`…_view.blood
 | a chat's row in the sidebar | `sidebar/chat_row.blood`, their order `sidebar/chat_list.blood` |
 | the model list | `models/model_list_view.blood`, a model's facts `models/model_facts.blood` |
 | the project list and the machines | `machines/project_list_view.blood`, `machines/machines_panel_view.blood` |
+| who connects here, and a machine added to them | `machines/devices.blood`, what the server keeps of it `server/devices.blood` |
 | branches and worktrees | `worktrees/line_list.blood`, `worktrees/folder_scripts.blood` |
 | a page of the settings | `settings/settings_view.blood` |
 | a picture, a PDF, a page or a sound in a reply | `files/reply_files.blood`, the viewer `files/viewer.blood` |

@@ -15,6 +15,11 @@ priv struct Client {
     keyed: str = "",
     /// Set by `limits`: a window that hears what is left of each CLI's limits as that changes.
     limits: bool = false,
+    /// Set by `device`: the device this client is (`server/devices.blood`); and by `devices`, a window that hears of them.
+    device: str = "",
+    /// Set by `far`: another machine's Final, through `--attach`.
+    far: bool = false,
+    devices: bool = false,
     /// The days it asked what was used on (`server/store/spending.blood`), "" once it was told.
     spends: str = "",
     /// Set by `window`: a window that reports itself for `final window` (`cli/windows.blood`), its id
@@ -109,6 +114,9 @@ pub struct Server {
     going: Vec<Going> = [],
     /// What this machine knows of each CLI's limits, kept in the store's `state` (`limits`).
     limits: Vec<Limits> = [],
+    /// The devices that connect here and the words waiting for them (`server/devices.blood`).
+    devices: Vec<Device> = [],
+    gifts: Vec<Gift> = [],
     /// A window asked for the limits that can be read for free to be read again (`limits`).
     relimit: bool = false,
     /// When they were last read so (wall ns).
@@ -303,6 +311,7 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
         defer { db.close() }
         s.load_limits(state_of(mut db, "limits")?)
         fars = state_of(mut db, "far")?
+        s.load_devices(state_of(mut db, "devices")?, state_of(mut db, "gifts")?)
         (store_rows(mut db)?, store_standing(mut db)?, state_of(mut db, "note")?)
     } catch { SqlError { .. } => {
         std.sys.Stdio.eprintln("final: the store did not open")
@@ -350,7 +359,7 @@ const NAMES_CHAT: [str; 11] = ["compact", "send", "spawn", "bot", "fork", "pick"
 /// `drive <window> <json>` from the `final` commands that drive windows, and `drove <ticket>
 /// <json why> <json out>` from the window that did; and from an agent's `final spawn` (`cli/commands.blood`) `spawn <id> <cwd>
 /// <json parent> <json model> <json task> [<json machine> <json folder there>]`, and from its help `facts <id>`;
-/// and from another machine's server `track` and `far` (`server/bots/far.blood`).
+/// and from another machine's server `track` and `relay` (`server/bots/far.blood`).
 pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
     let f = fields(line, 4)
     // A chat is made under the id a line gives it, and its transcript, a bot's folder and its
@@ -361,9 +370,13 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
     if (f[0] == "send" || f[0] == "pick" || f[0] == "bot") && f.len() == 4 && !s.clients[k].opened.contains(f[1]) { s.clients[k].opened.push(f[1].clone()) }
     if f[0] == "build" && f.len() == 2 {
         // A window built after this server gets one of its own build once no turn runs here; until
-        // then it works with this one, when the two speak the same (`LINES`).
-        if (f[1].parse_u64() ?? 0) > s.build { s.newer = true }
+        // then it works with this one, when the two speak the same (`LINES`). Another machine's Final never
+        // ends the server of a window open here: the copy it put here is always later than the app, whose
+        // window would start its own again, and so on without end.
+        if (f[1].parse_u64() ?? 0) > s.build && !(s.clients[k].far && s.clients.any(|c| c.window > 0)) { s.newer = true }
         s.clients[k].outbox.push_str("build\t${s.build}\t$LINES\n")
+    } else if f[0] == "far" {
+        s.clients[k].far = true
     } else if f[0] == "hello" && f.len() == 2 {
         s.hello(k, f[1])
     } else if f[0] == "send" && f.len() == 4 {
@@ -406,7 +419,7 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
     } else if f[0] == "track" && f.len() == 3 {
         s.clients[k].tracks.retain(|t| t.0 != f[1])
         s.clients[k].tracks.push((f[1].clone(), f[2].parse_u64() ?? 0))
-    } else if f[0] == "far" { s.hear_far(k, f) } else if f[0] == "kids" || f[0] == "halt" || f[0] == "steer" {
+    } else if f[0] == "relay" { s.hear_far(k, f) } else if f[0] == "kids" || f[0] == "halt" || f[0] == "steer" {
         // From an agent's `final spawn` alone, `final stop` and `final send` (`server/bots/subagents.blood`).
         s.kin_line(k, line)
     } else if f[0] == "status" || f[0] == "set" {
@@ -582,6 +595,8 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         // What was used on the days that start at these moments, read beside the loop (`server/store/spending.blood`).
         let days = fields(line, 2)[1].clone()
         if !read_days(days.split("\t")).is_empty() { s.clients[k].spends = days }
+    } else if f[0] is "device" | "devices" | "took" | "give" | "undevice" {
+        s.device_line(k, line)
     } else if f[0] == "limits" {
         // What is known now, and a free reading again at most
         // every `LIMITS_EVERY`.
