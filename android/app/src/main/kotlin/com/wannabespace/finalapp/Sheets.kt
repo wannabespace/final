@@ -193,7 +193,7 @@ internal fun MeterSheet(project: Project, id: String, carry: (String) -> Unit, d
             if (m.totals.isNotEmpty()) Used(if (c.isBot) "Its own turns" else "Used", m.totals)
             val spent = project.spent(id)
             if (c.isBot && spent.totals.isNotEmpty()) {
-                Used("Agents", spent.totals)
+                Used("Subagents", spent.totals)
                 Used("Total", m.plus(spent).totals)
             }
             SectionLabel("What fills it")

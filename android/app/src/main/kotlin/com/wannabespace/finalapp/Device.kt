@@ -12,7 +12,7 @@ import com.wannabespace.finalapp.kit.KeyStore
 import com.wannabespace.finalapp.kit.Shelf
 import com.wannabespace.finalapp.kit.Vault
 import com.wannabespace.finalapp.kit.Watched
-import com.wannabespace.finalapp.kit.prunePictures
+import com.wannabespace.finalapp.kit.pruneCopies
 import java.io.File
 import java.security.GeneralSecurityException
 import java.util.Base64
@@ -30,11 +30,16 @@ class FinalApp : Application() {
         val prefs = getSharedPreferences("final", MODE_PRIVATE)
         Kept.shelf = Prefs(prefs)
         Kept.images = File(filesDir, "images").apply { mkdirs() }
+        Kept.copies = File(cacheDir, "copies").apply { mkdirs() }
         KeyStore.vault = Sealed(prefs)
         Face.load(assets)
         AppModel.start(this)
-        // The copies fetched from machines are kept under their most as the app opens, too.
-        thread { prunePictures(Kept.images) }
+        // The copies brought from machines are kept under their most as the app opens, too.
+        thread {
+            pruneCopies(Kept.copies)
+            // Where they were kept before 0.1.6.
+            Kept.images.listFiles { f -> f.name.endsWith(".img") }?.forEach { it.delete() }
+        }
     }
 }
 

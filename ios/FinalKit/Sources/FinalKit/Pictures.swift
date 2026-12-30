@@ -7,17 +7,21 @@ public struct Pic: Equatable, Sendable, Hashable {
     public init(dest: String, alt: String = "") { self.dest = dest; self.alt = alt }
 }
 
+/// An image: its alt text, and where it points, in angle brackets (which hold spaces) or bare (whose
+/// round brackets pair up).
+private let onePicture = #"!\[([^\]]*)\]\(\s*(?:<([^<>\n]+)>|([^<()\s](?:[^()\s]|\([^()\s]*\))*))(?:\s+"[^"]*")?\s*\)"#
+
 /// The pictures of a paragraph that holds nothing but images and the blanks between them, as
 /// lib/markdown.blood makes it an Image block (pictured); nil for any other paragraph.
 public func picturesOnly(_ text: String) -> [Pic]? {
     guard text.contains("![") else { return nil }
-    let one = #"!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)"#
+    let one = onePicture
     guard let whole = try? NSRegularExpression(pattern: #"^\s*(?:"# + one + #"\s*)+$"#),
           whole.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil,
           let each = try? NSRegularExpression(pattern: one) else { return nil }
     let ns = text as NSString
     return each.matches(in: text, range: NSRange(location: 0, length: ns.length)).map {
-        Pic(dest: ns.substring(with: $0.range(at: 2)), alt: ns.substring(with: $0.range(at: 1)))
+        Pic(dest: ns.substring(with: $0.range(at: $0.range(at: 2).length > 0 ? 2 : 3)), alt: ns.substring(with: $0.range(at: 1)))
     }
 }
 
@@ -50,7 +54,7 @@ public func namesFile(_ dest: String) -> Bool {
 }
 
 /// The path on the chat's machine of the file dest names for a chat working in cwd (~ there
-/// as /~, for Script.picture to read), or "" for what names no file (picture_at: the phone's
+/// as /~, for Script.file to read), or "" for what names no file (picture_at: the phone's
 /// chats are all another machine's).
 public func pictureAt(_ dest: String, cwd: String) -> String {
     guard namesFile(dest) else { return "" }
@@ -88,74 +92,6 @@ public func unescapeURL(_ s: String) -> String {
 
 /// The largest picture shown (PICTURE_MOST).
 public let pictureMost = 33_554_432
-
-/// What Script.picture printed (Fetched).
-public enum Fetched: Equatable, Sendable { case gone, dir(Int), big(Int), bytes(Data), head(Int, Data), failed(String) }
-
-/// Reads what Script.picture printed; anything else (ssh's own words, a broken copy) is a
-/// failure in its first line's words (read_fetch).
-public func readFetch(_ out: String) -> Fetched {
-    let nl = out.firstIndex(of: "\n") ?? out.endIndex
-    let head = out[..<nl].trimmingCharacters(in: .whitespaces)
-    if head == "gone" { return .gone }
-    if head.hasPrefix("dir\t") { return .dir(Int(head.dropFirst(4).trimmingCharacters(in: .whitespaces)) ?? 0) }
-    if head.hasPrefix("big\t") { return .big(Int(head.dropFirst(4).trimmingCharacters(in: .whitespaces)) ?? 0) }
-    if head == "file" || head.hasPrefix("head\t") {
-        let body = nl < out.endIndex ? out[out.index(after: nl)...].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        guard let d = Data(base64Encoded: body) else { return .failed("The copy that came was broken.") }
-        return head == "file" ? .bytes(d) : .head(Int(head.dropFirst(5).trimmingCharacters(in: .whitespaces)) ?? 0, d)
-    }
-    let first = out.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").first ?? ""
-    return .failed(first.isEmpty ? "The machine did not answer." : first.trimmingCharacters(in: .whitespaces))
-}
-
-extension Script {
-    /// Prints the file at path $1 (/~/ its home's): dir <items> for a folder, gone when there is
-    /// none, head <bytes> and its first $3 bytes when $3 is given and it is longer (a table's or a
-    /// text's head), big <bytes> when it is over $2 bytes, else file; the bytes on the next line
-    /// in base64 (PICTURE_SCRIPT in shown.blood, the same text).
-    public static let picture = #"""
-    exec </dev/null 2>/dev/null
-    f=$1
-    case "$f" in "/~/"*) f=$HOME/${f#"/~/"} ;; esac
-    [ -d "$f" ] && { printf 'dir\t%s\n' "$(ls "$f" | wc -l | tr -d ' ')"; exit 0; }
-    [ -f "$f" ] || { echo gone; exit 0; }
-    n=$(wc -c < "$f" | tr -d ' ')
-    [ -n "$3" ] && [ "$n" -gt "$3" ] && { printf 'head\t%s\n' "$n"; head -c "$3" "$f" | base64 | tr -d '\n'; exit 0; }
-    [ "$n" -le "$2" ] || { printf 'big\t%s\n' "$n"; exit 0; }
-    echo file
-    base64 < "$f" | tr -d '\n'
-
-    """#
-}
-
-/// What the copies fetched from machines keep together at most (PICTURES_KEPT).
-public let picturesKept = 536_870_912
-
-/// The kept copies that go so the rest keep at most `most` bytes together, the oldest first:
-/// each one's name, size and time (`pictures_to_drop` in shown.blood).
-public func picturesToDrop(_ files: [(name: String, size: Int, time: Date)], most: Int) -> [String] {
-    var total = files.reduce(0) { $0 + $1.size }
-    var out: [String] = []
-    for f in files.sorted(by: { $0.time < $1.time }) {
-        if total <= most { break }
-        total -= f.size
-        out.append(f.name)
-    }
-    return out
-}
-
-/// Keeps the copies fetched from machines in `dir` (`.img` files: what waits there to be sent
-/// is never touched) under `most` bytes together, the oldest going (`prune_pictures`).
-public func prunePictures(_ dir: URL, most: Int = picturesKept) {
-    let fm = FileManager.default
-    let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
-    let files = names.filter { $0.hasSuffix(".img") }.compactMap { n -> (name: String, size: Int, time: Date)? in
-        guard let a = try? fm.attributesOfItem(atPath: dir.appendingPathComponent(n).path) else { return nil }
-        return (n, (a[.size] as? Int) ?? 0, (a[.modificationDate] as? Date) ?? .distantPast)
-    }
-    for n in picturesToDrop(files, most: most) { try? fm.removeItem(at: dir.appendingPathComponent(n)) }
-}
 
 /// What is held in memory, at most `most` of them, the one used longest ago going first.
 public struct Recent<V> {

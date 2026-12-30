@@ -51,7 +51,7 @@ import java.time.LocalDate
 /** The Bots section with none in it. */
 @Composable
 internal fun BotHint(make: () -> Unit) {
-    ListRow("New Bot", Modifier.tap(onClick = make), "person.crop.circle", "Lasts, and starts chats of its own")
+    ListRow("New Agent", Modifier.tap(onClick = make), "person.crop.circle", "Lasts, and starts subagents")
 }
 
 /** A bot in the list: the chat row with its avatar before both lines, its name and status slot, then its
@@ -88,7 +88,7 @@ internal fun BotStrip(project: Project, bot: Chat, open: (Opened) -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.inset), Arrangement.spacedBy(4.dp)) {
         Strip("Folders", bot.foldersLabel, { open(Opened.Folders) }) { Mark("folder", side = 14.dp) }
         if (timers.isNotEmpty()) Strip("Schedules", timers, { open(Opened.Timers) }) { Mark("clock", side = 14.dp) }
-        if (kids.isNotEmpty()) Strip("Agents", kids, { open(Opened.Agents) }) { if (kids.endsWith(" working")) Spinner() else Mark("person.2", side = 14.dp) }
+        if (kids.isNotEmpty()) Strip("Subagents", kids, { open(Opened.Agents) }) { if (kids.endsWith(" working")) Spinner() else Mark("person.2", side = 14.dp) }
     }
 }
 
@@ -107,7 +107,7 @@ private fun Strip(said: String, label: String, open: () -> Unit, mark: @Composab
 internal fun AgentsSheet(project: Project, bot: String, done: () -> Unit, open: (String) -> Unit) {
     val kids = project.kidsNow(bot)
     val sum = project.spent(bot).totals
-    Sheet(project.kidsLabel(bot).ifEmpty { "Agents" }.replaceFirstChar { it.uppercaseChar() }, done) {
+    Sheet(project.kidsLabel(bot).ifEmpty { "Subagents" }.replaceFirstChar { it.uppercaseChar() }, done) {
         if (kids.isEmpty()) Text("It has started nothing yet", Modifier.fillMaxWidth().padding(48.dp), Ink.muted, textAlign = TextAlign.Center, style = Face.line)
         LazyColumn(Modifier.fillMaxWidth().padding(horizontal = Space.inset), contentPadding = PaddingValues(bottom = 24.dp)) {
             items(kids, { it.id }) { k ->
@@ -169,14 +169,6 @@ internal fun FoldersSheet(project: Project, id: String, done: () -> Unit) {
     }
 }
 
-/** A size as the window says it (size_words in bots.blood): "812 bytes", "4 KB", "1.2 MB". */
-internal fun sizeWords(b: Long): String {
-    if (b < 1024) return if (b == 1L) "1 byte" else "$b bytes"
-    if (b < 1024 * 1024) return "${(b + 512) / 1024} KB"
-    val tenths = (b * 10 + 512 * 1024) / (1024 * 1024)
-    return "${tenths / 10}.${tenths % 10} MB"
-}
-
 /** A bot's schedules: each one's task, how often in words where that is plain, and when next. The bot
  *  adds them (final schedule); a button removes one, and a refusal says the server's words. */
 @Composable
@@ -219,10 +211,10 @@ internal fun BotSheet(project: Project, bot: Chat) {
             FinalButton("Shuffle", ButtonKind.Ghost, small = true, onClick = ::draw)
         }
         Text("Name", color = Ink.muted, style = Face.micro)
-        Field(bot.bot, { project.nameBot(bot.id, it) }, "Bot name", box, style = Face.text(17, FontWeight.Medium))
+        Field(bot.bot, { project.nameBot(bot.id, it) }, "Agent name", box, style = Face.text(17, FontWeight.Medium))
         Text("Standing instructions", Modifier.padding(top = 4.dp), Ink.muted, style = Face.micro)
         Field(notes, { project.botNotes = project.botNotes + (bot.id to it) }, "Optional: how it works, what it knows", box, 4, Face.line)
-        Text("Kept in its own notes file, which the bot reads and rewrites itself.", color = Ink.muted, style = Face.micro)
+        Text("Kept in its own notes file, which the agent reads and rewrites itself.", color = Ink.muted, style = Face.micro)
         val place = project.machine.name + " · " + bot.foldersLabel
         Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "Folders: $place" }.tap { folders = true }.heightIn(min = 44.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
             Mark("server.rack")

@@ -2,7 +2,7 @@
 
 How the two are tied (the packages by Git, `kit/` a copy with a lock, `kit.sh`) is AGENTS.md's MarrowKit
 section and `kit.sh`'s header. This is what of it a person feels in Final, what is still to take, and what was weighed
-and left. Read with MarrowKit's `docs/UI-SDK.md`. Final stands on MarrowKit's `63b84b3`: every scenario of UI SDK's,
+and left. Read with MarrowKit's `docs/UI-SDK.md`. Final stands on MarrowKit's `2f46640`: every scenario of UI SDK's,
 and the components.
 
 ## UI SDK's behaviour in Final
@@ -18,7 +18,7 @@ component. Here it is walked against what Final draws. Where the Mac and UI SDK 
 | `check-*` | Space **holds** in the arrangement; the worktrees' review checks a row by Enter or Space, as each row of that list does its one thing | `place_tests`, `tidy_tests` |
 | `button-*` | **hold** | `hover_tests`, `model_tests` |
 | `menu-*`: opens on the press, letters, ends, held and let go on a row, Space, Tab, a press outside is swallowed | **hold** in the arrangement, Final's one menu; the menu bar and every secondary click are AppKit's own | `place_tests` |
-| the same, in the lists at the chips, the gear and the title strip | they are popovers and not menus: they open on the click, their first or chosen row lit, arrows go round, rows that cannot be taken are passed over; a list with a find field takes letters into it, one without goes to a row by them (`prim.Typed`); Page keys go ten rows | `place_tests` |
+| the same, in the lists at the chips, the gear and the title strip | they are popovers and not menus: they open on the click, their first or chosen row lit, arrows go round, rows that cannot be taken are passed over; a list with a find field takes letters into it, one without goes to a row by them (`prim.Typeahead`); Page keys go ten rows | `place_tests` |
 | `menu-escape-all-levels`, `sub-*` | no submenu. A list's level (a machine's folders, a new worktree) is a page of the same panel, so Escape steps back one, as Back does | `panels_tests` |
 | `pop-outside-through`, `menu-outside-down` | **hold**: every list and panel closes as the button goes down, and the press does what it does there | `place_tests` |
 | `pop-tab-leaves` | **holds** in every list and panel | `place_tests` |
@@ -72,7 +72,7 @@ becomes `own` and nothing else moves. What is left passes the whole gate and shi
 ### S4: the components (done)
 
 Taken: `prim.Slider` in a sound's scrubber, `table` in a table open large, `prim.group` in the strips of buttons,
-`prim.Typed` in the lists, `Root.say_later` in the searches. The rest was weighed above and stays Final's. A component
+`prim.Typeahead` in the lists, `Root.announce_later` in the searches. The rest was weighed above and stays Final's. A component
 Final draws nowhere is `out` in `kit/kit.lock` and not in the copy, so it costs no gallery row, no lint and no
 name (`avatar` and `sidebar` are Final's own); the day a view wants one, its `out` line goes and `sh kit.sh pull` brings it.
 

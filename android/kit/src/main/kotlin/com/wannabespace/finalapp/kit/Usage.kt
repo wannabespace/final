@@ -67,7 +67,7 @@ class Usage(private val shelf: Shelf, private val file: File, private val scope:
     /** The phone's catalogue: names the Mac's has (usage.blood's Name), for the same acts. */
     internal enum class Name {
         AppLaunch, AppActivate,
-        MachineAdd, MachineForget, MachineLink, ProjectOpen,
+        MachineAdd, MachineForget, MachineLink, ProjectOpen, FileOpen,
         ChatNew, ChatOpen, ChatArchive, ChatUnarchive, ChatRename,
         MessageSend, TurnStop, TurnEnd, ModelPick, AnswerPick, QueueInterrupt, QueueEdit, QueueRemove,
         BotNew, BotCreate,
@@ -108,6 +108,7 @@ class Usage(private val shelf: Shelf, private val file: File, private val scope:
         val index: Int? = null,
         val count: Int? = null,
         val question: Int? = null,
+        val kind: ShownKind? = null,
         val theme: Theme? = null,
         val reduceMotion: Boolean? = null,
     ) {
@@ -211,6 +212,9 @@ class Usage(private val shelf: Shelf, private val file: File, private val scope:
     fun machineAdd(p: Provider) { if (on) record(Name.MachineAdd, Props(place = place(p), machines = Kept.machines.size)) }
     fun machineForget(p: Provider) = record(Name.MachineForget, Props(place = place(p)))
     fun projectOpen(p: Provider) = record(Name.ProjectOpen, Props(place = place(p)))
+
+    /** A file a reply shows, or names, was asked for: whether this phone shows it, never its name. */
+    fun fileOpen(k: ShownKind, shown: Boolean) = record(Name.FileOpen, Props(outcome = if (shown) Outcome.Ok else Outcome.Failed, kind = k))
 
     // Recording and sending
 

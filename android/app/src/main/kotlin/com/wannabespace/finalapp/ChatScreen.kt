@@ -91,6 +91,7 @@ import com.wannabespace.finalapp.kit.inWorktree
 import com.wannabespace.finalapp.kit.isBot
 import com.wannabespace.finalapp.kit.leftRunning
 import com.wannabespace.finalapp.kit.linkReply
+import com.wannabespace.finalapp.kit.kindByExt
 import com.wannabespace.finalapp.kit.linkedPath
 import com.wannabespace.finalapp.kit.namedPictures
 import com.wannabespace.finalapp.kit.pictureAt
@@ -99,6 +100,7 @@ import com.wannabespace.finalapp.kit.replyParts
 import com.wannabespace.finalapp.kit.shortCommand
 import com.wannabespace.finalapp.kit.signedOut
 import com.wannabespace.finalapp.kit.turnCommits
+import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -188,8 +190,10 @@ internal fun ChatScreen(project: Project, id: String) {
     var handed by remember { mutableIntStateOf(0) }
     /** Its worktree was removed (asked of the machine as it opens: Script.goneAll). */
     var gone by remember { mutableStateOf(false) }
-    /** A path tapped in a reply, with its line: Copy Path or Quote. */
-    var tapped by remember { mutableStateOf<String?>(null) }
+    /** A path tapped in a reply, with its line: Open, Copy Path or Quote. */
+    var tapped by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    /** The file of a path tapped, opened as one a reply shows. */
+    var shown by remember { mutableStateOf<PictureRef?>(null) }
     val own = project.address + "#" + id
 
     fun into(new: String) = AppModel.swap(Route.OnChat(project.address, new))
@@ -213,7 +217,7 @@ internal fun ChatScreen(project: Project, id: String) {
     fun command(r: SlashRow) {
         when (r.name) {
             "new" -> make(false)
-            "bot" -> make(true)
+            "agent" -> make(true)
             "continue" -> if (c != null) carry(c.handoff(c.cwd), if (gone) c.home else null)
             "rename" -> renaming = c != null
         }
@@ -261,9 +265,9 @@ internal fun ChatScreen(project: Project, id: String) {
             } else if (c == null || !started) EmptyChat(project, id, c) { composer(true) } else {
                 if (c.isBot) BotStrip(project, c) { sheet = it }
                 CompositionLocalProvider(LocalTake provides { url ->
-                    // A path in a reply is on the chat's machine, which the phone cannot open: a tap offers its words.
+                    // A path in a reply is on the chat's machine, so a tap offers to bring it, and its words.
                     val at = linkedPath(url)
-                    if (at != null) tapped = if (at.second > 0) "${at.first}:${at.second}" else at.first
+                    if (at != null) tapped = at
                     at != null
                 }) {
                     Transcript(project, c, jobs, says, Modifier.weight(1f)) { job ->
@@ -298,14 +302,19 @@ internal fun ChatScreen(project: Project, id: String) {
         Opened.Folders -> FoldersSheet(project, id, done)
         Opened.Timers -> Schedules(project, id, done)
     }
-    if (renaming && c != null) RenameDialog(c.title, { renaming = false }) { project.rename(id, it) }
-    tapped?.let { p ->
+    if (renaming && c != null) RenameDialog(c.title, c.isBot, { renaming = false }) { project.rename(id, it) }
+    tapped?.let { (path, line) ->
+        val p = if (line > 0) "$path:$line" else path
         AlertDialog(
-            { tapped = null }, { FinalButton("Quote") { tapped = null; toDraft(p, true) } },
+            { tapped = null }, {
+                FinalButton("Quote") { tapped = null; toDraft(p, true) }
+                if (kindByExt(path) != null) FinalButton("Open") { tapped = null; shown = PictureRef(machine, pictureAt(path, ""), of = System.nanoTime().toString()) }
+            },
             dismissButton = { FinalButton("Copy Path") { tapped = null; context.copy(p) } },
             title = { Text(p, style = Face.command) }, text = { Text("A file on ${machine.name}", style = Face.line) }, shape = RectangleShape, containerColor = Ink.body,
         )
     }
+    shown?.let { r -> Sheet(File(r.path).name, { shown = null }) { Column(Modifier.verticalScroll(rememberScrollState()).padding(Space.column).padding(bottom = 32.dp)) { PathFile(r) } } }
 }
 
 /** The title strip: a bot leads with its avatar and says its state; a chat a bot started names its bot
@@ -346,7 +355,7 @@ private fun Transcript(project: Project, c: Chat, jobs: List<Job>, says: Says, m
                     val base = (p as? Piece.Part)?.item ?: (p as? Piece.Of)?.item
                     CompositionLocalProvider(LocalPictures provides base?.let { i ->
                         named.getOrPut(i.id) {
-                            PictureBase(project.machine, c.cwd, namedPictures(i.text).mapNotNull { n -> pictureAt(n.dest, c.cwd).takeIf { it.isNotEmpty() }?.let { PictureRef(project.machine, it, n.alt) } })
+                            PictureBase(project.machine, c.cwd, "${c.id}#${i.id}", namedPictures(i.text).mapNotNull { n -> pictureAt(n.dest, c.cwd).takeIf { it.isNotEmpty() }?.let { PictureRef(project.machine, it, n.alt, "${c.id}#${i.id}") } })
                         }
                     }) { Box(Modifier.animateItem(fadeOutSpec = null)) { PieceView(p, c, project, says) } }
                 }
@@ -418,7 +427,7 @@ private fun PieceView(piece: Piece, chat: Chat, project: Project, says: Says) {
                 Kind.Error -> ErrorCard(i, chat, project, i.id == chat.items.lastOrNull()?.id)
                 Kind.Wake -> Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Mark("bell")
-                    Text(i.text.ifEmpty { "The agent started this turn itself" }, color = Ink.muted, style = Face.secondary)
+                    Text(i.text.ifEmpty { "Final started this turn" }, color = Ink.muted, style = Face.secondary)
                 }
                 Kind.Carry -> Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Mark("arrow.uturn.forward")
@@ -590,8 +599,7 @@ private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean) {
             SelectionContainer { Text(run, color = Ink.fg, style = Face.command) }
             CopyButton(run, if (out) "Copy the Sign-In Command" else "Copy the Install Line")
         }
-        val again = if (last) chat.sentBack(1) else null
-        if (again != null) FinalButton("Retry", small = true) { project.send(chat.id, again) }
+        if (last && chat.sentBack(1) != null) FinalButton(if (item.stop == Stop.Cut.word) "Continue" else "Retry", small = true) { project.again(chat.id) }
         if (run.isEmpty()) CopyButton(item.text + "\n" + item.detail, "Copy the Error")
     }
 }

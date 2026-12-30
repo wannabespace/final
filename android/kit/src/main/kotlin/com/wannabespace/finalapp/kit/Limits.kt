@@ -14,7 +14,7 @@ import java.util.Locale
 /** Why a turn stopped (Stop): a usage limit, a throttle, no credit, a spend cap, an overload, a
  *  sign-out, a full context, or anything else. Only a limit and a throttle wait and go on by themselves. */
 enum class Stop(val word: String) {
-    None(""), Limit("limit"), Throttle("throttle"), Credit("credit"), Spend("spend"), Overload("overload"), Auth("auth"), Full("full"), Other("other");
+    None(""), Limit("limit"), Throttle("throttle"), Credit("credit"), Spend("spend"), Overload("overload"), Auth("auth"), Full("full"), Cut("cut"), Other("other");
 
     val waits: Boolean get() = this == Limit || this == Throttle
 

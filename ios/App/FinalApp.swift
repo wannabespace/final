@@ -35,8 +35,12 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
         UNUserNotificationCenter.current().delegate = self
         Background.register()
         // The copies fetched from machines are kept under their most as the app opens, too.
-        let dir = Kept.images
-        Task.detached(priority: .background) { prunePictures(dir) }
+        let dir = Kept.copies, old = Kept.images
+        Task.detached(priority: .background) {
+            pruneCopies(dir)
+            // Where they were kept before 0.1.6.
+            for f in (try? FileManager.default.contentsOfDirectory(at: old, includingPropertiesForKeys: nil)) ?? [] where f.pathExtension == "img" { try? FileManager.default.removeItem(at: f) }
+        }
         return true
     }
 

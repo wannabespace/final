@@ -204,8 +204,8 @@ private func source(_ path: String) -> String {
     let src = source("ios/FinalKit/Sources/FinalKit/Usage.swift")
     let props = src.components(separatedBy: "struct Props: Encodable {")[1].components(separatedBy: "\n    }")[0]
     let types = props.split(separator: "\n").compactMap { $0.components(separatedBy: ": ").last }
-    #expect(types.count == 28)
-    for t in types { #expect(["Int?", "Double?", "Bool?", "Token?", "AgentKind?", "Place?", "Outcome?", "Failure?", "Theme?"].contains(t), "\(t)") }
+    #expect(types.count == 29)
+    for t in types { #expect(["Int?", "Double?", "Bool?", "Token?", "AgentKind?", "Place?", "Outcome?", "Failure?", "Theme?", "ShownKind?"].contains(t), "\(t)") }
     #expect(src.contains("fileprivate init(_ word: String)"))
     let doc = source("docs/ANALYTICS.md").components(separatedBy: "\n## Phones\n").last ?? ""
     let rows = Set(doc.components(separatedBy: "\n## ")[0].split(separator: "\n").filter { $0.hasPrefix("| `") }.map { String($0.split(separator: "`")[1]) })

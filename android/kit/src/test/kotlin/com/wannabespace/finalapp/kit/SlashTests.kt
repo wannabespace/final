@@ -44,7 +44,7 @@ class SlashTests {
         c.busy = false
         c.bot = "Ada"
         val bot = slashOn(c)
-        expect(bot["continue"] == null && bot["stop"] == null && bot["rename"] == "Rename Bot")
+        expect(bot["continue"] == null && bot["stop"] == null && bot["rename"] == "Rename Agent")
     }
 
     @Test fun slashWordsNameAModel() {

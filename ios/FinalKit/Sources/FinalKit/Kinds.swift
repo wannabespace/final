@@ -6,7 +6,7 @@ import Foundation
 // tap and opens full screen.
 
 /// The kinds of file a reply shows (ShownKind).
-public enum ShownKind: String, Sendable, Equatable, CaseIterable {
+public enum ShownKind: String, Sendable, Equatable, CaseIterable, Encodable {
     case image, pdf, video, audio, web, table, text, model, doc, folder, other
 }
 
@@ -70,20 +70,8 @@ public func kindOf(_ name: String, head: [UInt8], uti: String = "", folder: Bool
 /// head is fetched (read_inline).
 public func readInline(_ k: ShownKind) -> Bool { k == .table || k == .text }
 
-/// The most bytes of a kind fetched from a machine: a video 64 MB, a page 4 MB, the rest 32 MB
-/// (far_most).
-public let showVideoMost = 67_108_864
-public let showWebMost = 4_194_304
-public func farMost(_ k: ShownKind) -> Int { k == .video ? showVideoMost : k == .web ? showWebMost : pictureMost }
-
 /// The most of a table or a text fetched to show it (SHOW_HEAD).
 public let showHead = 262_144
-
-/// What Script.picture is given for a file of kind `k` at `path`: a table's or a text's head,
-/// else the whole file within its kind's limit (as the Mac's main.blood asks).
-public func pictureArgs(_ path: String, _ k: ShownKind) -> [String] {
-    readInline(k) || k == .web ? [path, "\(showHead)", "\(showHead)"] : [path, "\(farMost(k))"]
-}
 
 /// A kind in a word or two (kind_words).
 public func kindWords(_ k: ShownKind) -> String {

@@ -1,23 +1,46 @@
 namespace final
 
-// What opens over the window from a control: a panel placed against its anchor, a menu and a select
-// on it, a tooltip. Each is drawn in the window's root stack, after the page, and is a
-// `prim.Layer` in the app's list while it is open, so the root closes it and returns the keyboard.
+// What opens over the window from a trigger: a panel placed against its anchor, and on top of it
+// a menu, a select, a popover and the tooltip.
+//
+// Each is drawn in the window's root stack, after the page, so it is on top. While it is open it
+// is also a `prim.Layer` in the app's list of layers: that is how the root knows to close it on
+// Escape or a press outside, and where to return focus.
+//
+// Read in this order: `panel` (the raised box they all share), `menu` with `menu_button`,
+// `select` with `select_menu`, `popover`, then `tooltip` with `tip_layer`.
 
-/// The gap between a panel and what it opens from, and the padding inside a panel of rows.
+/// The gap between a panel and its trigger, and the padding inside a panel of rows.
 pub const POP_GAP: f32 = SPACE_3
 pub const PANEL_PAD: f32 = SPACE_2
 
-/// A raised panel at `at` (window points, from `prim.place_at`): raised paper in a hairline on the
-/// one corner, notched into `paper` (the colour under it), a dithered shadow under its foot. It is
-/// keyed `key`, and its box, the layer's root, is `key`/"panel". `body` lays out what it holds.
-/// Opened by the pointer it fades in rising from its control, which is under it when it stands
-/// `above` it; opened by a key it is there at once (`r` knows which). It takes presses and keys
-/// while it comes, and goes at once.
+/// A raised panel at `at` (in window points, from `prim.place_at`): a bordered box with corners
+/// notched into `paper` (the colour behind it) and a dithered shadow under it. `body` lays out
+/// its content.
+///
+/// Its key is `key`. Its box, which is the root of its layer, is `panel_id(scope, key)`.
+///
+/// Opened with the pointer, it fades in while rising from its trigger (`above` says the panel is
+/// above the trigger, so it rises the other way). Opened with a key, it appears at once; `r`
+/// knows which it was. It takes input while it fades in, and it closes at once.
 @inline
-pub fn panel<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, at: ui.Rect, above: bool, r: prim.Root, paper: ui.Color, t: Theme, body: |mut ui.View<Msg>| -> ()) {
+pub fn panel<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    at: ui.Rect,
+    above: bool,
+    r: prim.Root,
+    paper: ui.Color,
+    t: Theme,
+    body: |mut ui.View<Msg>| -> (),
+) {
     let come = v.style(prim.placed(comes(opens(r, panel_id(v.scope_id(), key), above), t.still)))
-    let style = v.style(ui.Style { overlay: true, pad: ui.Insets.all(PANEL_PAD), direction: prim.reads_on(v.rtl()), ..card_surface(t) })
+    let style = v.style(ui.Style {
+        overlay: true,
+        pad: ui.Insets.all(PANEL_PAD),
+        direction: prim.content_direction(v.rtl()),
+        ..card_surface(t)
+    })
     v.col(key, ui.Box { style: come, w: .Fill, h: .Fill, pad: ui.Insets { left: at.x, top: at.y } }) { mut v =>
         v.col("panel", ui.Box { style, w: .Fixed { pt: at.w } }) { mut v =>
             notch_marks(mut v, paper, t.hairline)
@@ -27,46 +50,79 @@ pub fn panel<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, at: ui.Rect, above: 
     }
 }
 
-/// The id of the panel `key` declared in scope `under`: its layer's root.
+/// The id of the panel `key` declared in scope `under`. It is the root of its layer.
 pub fn panel_id(under: ui.Id, key: str) -> ui.Id { under.child(key).child("panel") }
 
-/// The room round what a popover holds.
+/// The padding around a popover's content.
 pub const POPOVER_PAD: f32 = SPACE_4
 
-/// The room a menu's rule takes.
+/// The height a separator takes in a menu.
 pub const MENU_RULE_H: f32 = SPACE_4 + CELL
 
-/// How tall a menu of `items` is, to place it before it is drawn.
+/// The height of a menu with these `items`, so it can be placed before it is drawn.
 pub fn menu_height(items: [prim.Entry]) -> f32 {
     let h: f32 = PANEL_PAD * 2.0
     for e in items { if e.depth == 0 { h += entry_h(e) } }
     h
 }
 
-priv fn entry_h(e: prim.Entry) -> f32 { if e.kind is prim.EntryKind.Rule { MENU_RULE_H } else if e.kind is prim.EntryKind.Label { H_SM } else { ROW_H } }
+priv fn entry_h(e: prim.Entry) -> f32 {
+    if e.kind is prim.EntryKind.Rule { MENU_RULE_H } else if e.kind is prim.EntryKind.Label { H_SM } else { ROW_H }
+}
 
 /// The room before a row's words for the mark of one that is on, in a panel that has such rows.
 priv const MENU_MARK_W: f32 = 12.0 + ROW_GAP
 
-/// A menu `w` wide, drawn while `m` is open, in the window's root stack after the page, under the control
-/// that opened it (over it where there is more room) in a window `vp`: `items` as rows, an action with its
-/// shortcut at its end, a destructive one in that ink, one that is off dimmed, a mark before one that is on,
-/// a chevron after one that opens a panel of its own beside it. Everything it hears is `wrap`, for `m.on`:
+/// A menu `w` wide, drawn while `m` is open. It appears under its trigger, or above it when
+/// there is more room there; `vp` is the window's rectangle.
 ///
-/// - Up and Down move the highlight past rows that cannot be taken and stop at the ends; Home, End, Page Up,
-///   Page Down and Cmd or Option with an arrow go to an end; the start of a row's words goes to it.
-/// - Enter and Space take the row lit. Space on one that turns on or off keeps the menu open.
-/// - Right opens a row's own panel, Left closes it. Escape, Tab and a press outside close it all.
-/// - The pointer lights the row it moves to, opens its panel after a moment, and may cross other rows on its
-///   way there. A press on the control may be held and let go on a row.
+/// `items` are its rows: an action with its shortcut at the end, a destructive action in the
+/// destructive colour, a disabled item dimmed, a check mark before an item that is on, and a
+/// chevron after an item that opens a submenu. Every event is wrapped with `wrap` into a message
+/// for `m.on`:
 ///
-/// Its layer is `menu_layer(m, scope, key, wrap)`. One taller than the window scrolls, its fades from `r`.
-pub fn menu<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, m: prim.Menu, items: [prim.Entry], vp: ui.Rect, r: prim.Root, w: f32, paper: ui.Color, t: Theme, wrap: |move prim.MenuMsg| -> Msg) {
+/// - Up and Down move the highlight, skip disabled items and stop at the ends. Home, End, Page
+///   Up, Page Down, and Cmd or Option with an arrow jump to an end. Typing letters jumps to the
+///   item that starts with them.
+/// - Enter and Space activate the highlighted item. Space on a checkable item keeps the menu open.
+/// - Right opens a submenu and Left closes it. Escape, Tab and a press outside close everything.
+/// - The pointer highlights the item it moves to and opens its submenu after a short delay. On
+///   its way to a submenu it may cross other items. A press on the trigger can be held, dragged
+///   and released on an item.
+///
+/// Draw it in the window's root stack after the page, and add `menu_layer(m, scope, key, wrap)`
+/// to the app's layers. A menu taller than the window scrolls.
+pub fn menu<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    m: prim.Menu,
+    items: [prim.Entry],
+    vp: ui.Rect,
+    r: prim.Root,
+    w: f32,
+    paper: ui.Color,
+    t: Theme,
+    wrap: |move prim.MenuMsg| -> Msg,
+) {
     if r.rect(m.from) is .Some(at) { menu_panels(mut v, key, m, items, .None, at, vp, r, w, paper, t, wrap) }
 }
 
-/// `menu` from the box `anchor`, with `chosen` marked: a select's list, and a context menu at a point.
-fn menu_panels<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, m: prim.Menu, items: [prim.Entry], chosen: Option<u64>, anchor: ui.Rect, vp: ui.Rect, r: prim.Root, w: f32, paper: ui.Color, t: Theme, wrap: |move prim.MenuMsg| -> Msg) {
+/// `menu` opened from the rectangle `anchor`, with the item `chosen` checked. A select's list and
+/// a context menu at a point both use it.
+fn menu_panels<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    m: prim.Menu,
+    items: [prim.Entry],
+    chosen: Option<u64>,
+    anchor: ui.Rect,
+    vp: ui.Rect,
+    r: prim.Root,
+    w: f32,
+    paper: ui.Color,
+    t: Theme,
+    wrap: |move prim.MenuMsg| -> Msg,
+) {
     if !m.open() { return }
     for level in 0..m.lit.len() {
         let rows = m.rows(items, level)
@@ -85,8 +141,22 @@ fn menu_panels<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, m: prim.Menu, item
 
 priv fn sub_key(key: str, level: u64) -> str { if level == 0 { key.clone() } else { "$key-$level" } }
 
-/// One panel of a menu at `at`: over its control when it stands above `top`.
-priv fn menu_panel<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, m: prim.Menu, level: u64, rows: Vec<u64>, items: [prim.Entry], chosen: Option<u64>, at: ui.Rect, top: f32, r: prim.Root, paper: ui.Color, t: Theme, wrap: |move prim.MenuMsg| -> Msg) {
+/// One panel of a menu (the menu itself or a submenu) at `at`.
+priv fn menu_panel<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    m: prim.Menu,
+    level: u64,
+    rows: Vec<u64>,
+    items: [prim.Entry],
+    chosen: Option<u64>,
+    at: ui.Rect,
+    top: f32,
+    r: prim.Root,
+    paper: ui.Color,
+    t: Theme,
+    wrap: |move prim.MenuMsg| -> Msg,
+) {
     let inner = at.w - PANEL_PAD * 2.0 - HAIRLINE * 2.0
     let marks = chosen is .Some(_) || rows.any(|i| items[i].kind is prim.EntryKind.Check { .. } | prim.EntryKind.Radio { .. })
     panel(mut v, key, at, at.y < top, r, paper, t) { mut v =>
@@ -95,7 +165,7 @@ priv fn menu_panel<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, m: prim.Menu, 
                 if level == 0 {
                     // The rows' box holds the keyboard, unringed: the highlight says where it is.
                     v.on_click(wrap(prim.MenuMsg.Stay))
-                    prim.quiet(mut v, .None)
+                    prim.no_ring(mut v, .None)
                     v.describe(ui.EXPANDED, "menu")
                 }
                 for i in rows { menu_line(mut v, m, level, i, items[i], chosen, marks, inner, t, wrap(prim.MenuMsg.Take { i })) }
@@ -105,76 +175,205 @@ priv fn menu_panel<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, m: prim.Menu, 
     }
 }
 
-/// Row `i` of a menu's panel, `w` wide.
-priv fn menu_line<Msg: std.Clone>(mut v: ui.View<Msg>, m: prim.Menu, level: u64, i: u64, e: prim.Entry, chosen: Option<u64>, marks: bool, w: f32, t: Theme, move take: Msg) {
+/// Item `i` of a menu panel, `w` wide.
+priv fn menu_line<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    m: prim.Menu,
+    level: u64,
+    i: u64,
+    e: prim.Entry,
+    chosen: Option<u64>,
+    marks: bool,
+    w: f32,
+    t: Theme,
+    move take: Msg,
+) {
     let h = entry_h(e)
     let pad = MENU_ROW_PAD + (if marks { MENU_MARK_W } else { 0.0 })
     if e.kind is prim.EntryKind.Rule {
-        v.row_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center }) { mut v => separator(mut v, "rule", "", w, t) }
+        v.row_ix(i, ui.Box {
+            w: .Fixed { pt: w },
+            h: .Fixed { pt: h },
+            align: .Center,
+        }) { mut v => separator(mut v, "rule", "", w, t) }
         v.decorative()
         return
     }
     if e.kind is prim.EntryKind.Label {
-        v.row_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center }) { mut v => section_label(mut v, "label", "", e.label, 0.0, ui.Insets { left: pad }, t) }
+        v.row_ix(i, ui.Box {
+            w: .Fixed { pt: w },
+            h: .Fixed { pt: h },
+            align: .Center,
+        }) { mut v => section_label(mut v, "label", e.label, t, pad: ui.Insets { left: pad }) }
         return
     }
-    let live = e.takes()
+    let live = e.can_highlight()
     let lit = m.lit[level] == .Some(i)
     let opens = e.kind is prim.EntryKind.Submenu
-    let on: Option<bool> = match e.kind { prim.EntryKind.Check { on } => .Some(on), prim.EntryKind.Radio { on } => .Some(on), _ => if chosen is .Some(c) { .Some(c == i) } else { .None } }
-    let said = if e.keys.is_empty() { e.label.clone() } else { "${e.label}, ${e.keys}" }
-    v.row_ix(i, ui.Box { style: v.style(row_surface(t, live, true)), w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center }) { mut v =>
+    let on: Option<bool> = match e.kind {
+        prim.EntryKind.Check { on } => .Some(on),
+        prim.EntryKind.Radio { on } => .Some(on),
+        _ => if chosen is .Some(c) { .Some(c == i) } else { .None },
+    }
+    let said = if e.shortcut.is_empty() { e.label.clone() } else { "${e.label}, ${e.shortcut}" }
+    v.row_ix(i, ui.Box {
+        style: v.style(row_surface(t, live, true)),
+        w: .Fixed { pt: w },
+        h: .Fixed { pt: h },
+        align: .Center,
+    }) { mut v =>
         if live { v.on_click(move take) } else { prim.disabled(mut v) }
         let state = (if lit { ui.SELECTED } else { 0u8 }) | (if on == .Some(true) { ui.CHECKED } else { 0u8 }) | (if opens && lit && m.lit.len() > level + 1 { ui.EXPANDED } else { 0u8 })
         v.describe(state | ui.SELECTABLE, said)
         prim.menu_row(mut v, m, i)
         v.stack("in", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
             if lit { row_fill(mut v, w, h, t.input, t) }
-            v.row("words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, gap: ROW_GAP, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v =>
-                if marks { v.row("mark", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v => if on == .Some(true) { bitmap(mut v, "on", GLYPH_CHECK, t.fg) } } }
-                let end = if opens { 12.0 + ROW_GAP } else if e.keys.is_empty() { 0.0 } else { kbd_width(mut v, e.keys) + ROW_GAP }
+            v.row("words", ui.Box {
+                w: .Fixed { pt: w },
+                h: .Fixed { pt: h },
+                align: .Center,
+                gap: ROW_GAP,
+                pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD },
+            }) { mut v =>
+                if marks {
+                    v.row("mark", ui.Box {
+                        w: .Fixed { pt: 12.0 },
+                        h: .Fixed { pt: 12.0 },
+                        align: .Center,
+                        justify: .Center,
+                    }) { mut v => if on == .Some(true) { bitmap(mut v, "on", GLYPH_CHECK, t.fg) } }
+                }
+                let end = if opens {
+                    12.0 + ROW_GAP
+                } else if e.shortcut.is_empty() {
+                    0.0
+                } else {
+                    kbd_width(mut v, e.shortcut) + ROW_GAP
+                }
                 v.text("name", prim.ellipsize(mut v, e.label, ui.Font.sized(TEXT_MD, SANS), w - pad - MENU_ROW_PAD - end), ink(mut v, TEXT_MD, SANS, if e.destructive { t.destructive } else { t.fg }))
                 v.spacer("gap", .Fill, .Fixed { pt: 0.0 })
-                if opens { bitmap(mut v, "more", if v.rtl() { GLYPH_LEFT } else { GLYPH_RIGHT }, t.muted) } else if !e.keys.is_empty() { kbd(mut v, "keys", e.keys, t) }
+                if opens {
+                    bitmap(mut v, "more", if v.rtl() { GLYPH_LEFT } else { GLYPH_RIGHT }, t.muted)
+                } else if !e.shortcut.is_empty() {
+                    kbd(mut v, "keys", e.shortcut, t)
+                }
             }
         }
         v.decorative()
     }
 }
 
-/// The layer of menu `key` (drawn in scope `under`) while `m` is open, for `prim.layers`.
-pub fn menu_layer<Msg>(m: prim.Menu, under: ui.Id, key: str, wrap: |move prim.MenuMsg| -> Msg) -> Option<prim.Layer<Msg>> { m.layer([panel_id(under, sub_key(key, level)) for level in 0..m.lit.len()], menu_home(under, key), wrap) }
-
-/// Where the keyboard is while menu `key` (declared in scope `under`) is open: its layer's home.
-pub fn menu_home(under: ui.Id, key: str) -> ui.Id { panel_id(under, key).child("scroll").child("list").child("rows") }
-
-/// The rows of the panel a menu's row opened, `level` 1 for the first such.
-pub fn submenu_rows(under: ui.Id, key: str, level: u64) -> ui.Id { menu_home(under, sub_key(key, level)) }
-
-/// A button that opens `m`, held in its pressed fill while it is open: a press as it goes down, Enter, Space
-/// and Down on the first row, Up on the last. `live` false disables it.
-pub fn menu_button<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, label: str, kind: ButtonKind, size: ButtonSize, m: prim.Menu, live: bool, t: Theme, wrap: |move prim.MenuMsg| -> Msg) {
-    let id = v.scope_id().child(key)
-    let open = m.open() && m.from == id
-    button_in(mut v, key, symbol, label, kind, size, State { open, menu: true }, if live { .Some(wrap(prim.MenuMsg.Open { why: .TriggerPress, from: id, lit: .First })) } else { .None }, t)
-    prim.anchor(mut v)
-    if live { prim.opens(mut v, m, id, .None, false, wrap) }
+/// The layer of menu `key` (drawn in scope `under`) while `m` is open. Pass it to `prim.layers`.
+pub fn menu_layer<Msg>(m: prim.Menu, under: ui.Id, key: str, wrap: |move prim.MenuMsg| -> Msg) -> Option<prim.Layer<Msg>> {
+    m.layer([panel_id(under, sub_key(key, level)) for level in 0..m.lit.len()], menu_home(under, key), wrap)
 }
 
-/// A select's control: an Outline box `w` wide and `H_CONTROL` tall with the words of the one `chosen` of
-/// `items` (or `placeholder`, muted) and the pop-up chevron, held in its pressed fill while its list is up.
-/// A press as it goes down, Enter, Space, Up and Down open the list on the one chosen, Home and End on its
-/// ends; letters choose without opening it. With nothing to choose from it is disabled. `name` is what a
-/// screen reader hears before its value. Its list is `select_menu`, its layer `menu_layer`.
-pub fn select<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, name: str, m: prim.Menu, items: [prim.Entry], chosen: Option<u64>, placeholder: str, w: f32, t: Theme, wrap: |move prim.MenuMsg| -> Msg) {
+/// The node that has focus while menu `key` (declared in scope `under`) is open.
+pub fn menu_home(under: ui.Id, key: str) -> ui.Id { panel_id(under, key).child("scroll").child("list").child("rows") }
+
+/// The node that holds the rows of a submenu. `level` is 1 for the first submenu.
+pub fn submenu_rows(under: ui.Id, key: str, level: u64) -> ui.Id { menu_home(under, sub_key(key, level)) }
+
+/// The options of `menu_button`: what a call may leave out, given by name at its end (`name: value`).
+/// Each is described at `menu_button`.
+pub struct MenuButtonOpts {
+    symbol: str = ""
+    kind: ButtonKind = ButtonKind.Outline
+    size: ButtonSize = ButtonSize.Default
+    live: bool = true
+}
+
+/// A button that opens the menu `m`. It keeps its pressed look while the menu is open.
+///
+/// The menu opens on pointer down, on Enter and Space, on Down (first item highlighted) and on
+/// Up (last item highlighted). `live` false disables the button.
+pub fn menu_button<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    m: prim.Menu,
+    t: Theme,
+    wrap: |move prim.MenuMsg| -> Msg,
+    o: MenuButtonOpts = MenuButtonOpts {},
+) {
+    let id = v.scope_id().child(key)
+    let open = m.open() && m.from == id
+    button_as(
+        mut v,
+        key,
+        o.symbol,
+        "",
+        0,
+        label,
+        "",
+        o.kind,
+        o.size,
+        State { open, menu: true },
+        if o.live { .Some(wrap(prim.MenuMsg.Open { why: .TriggerPress, from: id, lit: .First })) } else { .None },
+        t,
+    )
+    prim.anchor(mut v)
+    if o.live { prim.menu_trigger(mut v, m, id, .None, false, wrap) }
+}
+
+/// The options of `select`: what a call may leave out, given by name at its end (`name: value`).
+/// Each is described at `select`.
+pub struct SelectOpts {
+    placeholder: str = ""
+}
+
+/// The trigger of a select: a bordered box `w` wide showing the label of the `chosen` item of
+/// `items`, or `placeholder` in muted text, and a chevron.
+///
+/// Pointer down, Enter, Space, Up and Down open the list on the chosen item; Home and End open
+/// it on its first and last item. Typing letters changes the choice without opening the list.
+/// With no items it is disabled. `name` is the accessible name, announced before the value.
+///
+/// Draw the list with `select_menu`; its layer is `menu_layer`.
+pub fn select<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    name: str,
+    m: prim.Menu,
+    items: [prim.Entry],
+    chosen: Option<u64>,
+    w: f32,
+    t: Theme,
+    wrap: |move prim.MenuMsg| -> Msg,
+    o: SelectOpts = SelectOpts {},
+) {
     let live = !items.is_empty()
     let id = v.scope_id().child(key)
     let open = m.open() && m.from == id
     let value = if chosen is .Some(i) && i < items.len() { items[i].label.clone() } else { "" }
-    let style = v.style(ui.Style { bg: .Some(if open { t.selected } else { t.input }), hover_bg: if live && !open { .Some(t.accent) } else { .None }, pressed_bg: if live { .Some(t.selected) } else { .None }, border: .Some(t.hairline), hover_border: .Some(if live { t.hairline_hover } else { t.hairline }), border_w: HAIRLINE, radius: NOTCH_RADIUS, opacity: if live { 1.0 } else { t.dim } })
-    let shown = if value.is_empty() { placeholder.clone() } else { value.clone() }
-    v.row(key, ui.Box { style, w: .Fixed { pt: w }, h: .Fixed { pt: H_CONTROL }, align: .Center, gap: SPACE_3, pad: ui.Insets { left: FIELD_INSET, right: SPACE_4 } }) { mut v =>
-        if live { v.on_click(wrap(prim.MenuMsg.Open { why: .TriggerPress, from: id, lit: if chosen is .Some(i) { .At { i } } else { .First } })) } else { prim.disabled(mut v) }
+    let style = v.style(ui.Style {
+        bg: .Some(if open { t.selected } else { t.input }),
+        hover_bg: if live && !open { .Some(t.accent) } else { .None },
+        pressed_bg: if live { .Some(t.selected) } else { .None },
+        border: .Some(t.hairline),
+        hover_border: .Some(if live { t.hairline_hover } else { t.hairline }),
+        border_w: HAIRLINE,
+        radius: NOTCH_RADIUS,
+        opacity: if live { 1.0 } else { t.dim },
+    })
+    let shown = if value.is_empty() { o.placeholder.clone() } else { value.clone() }
+    v.row(key, ui.Box {
+        style,
+        w: .Fixed { pt: w },
+        h: .Fixed { pt: H_CONTROL },
+        align: .Center,
+        gap: SPACE_3,
+        pad: ui.Insets { left: FIELD_INSET, right: SPACE_4 },
+    }) { mut v =>
+        if live {
+            v.on_click(wrap(prim.MenuMsg.Open {
+                why: .TriggerPress,
+                from: id,
+                lit: if chosen is .Some(i) { .At { i } } else { .First },
+            }))
+        } else {
+            prim.disabled(mut v)
+        }
         v.describe(if open { ui.EXPANDED } else { 0u8 }, "$name: $shown")
         let room = w - FIELD_INSET - SPACE_4 - SPACE_3 - 8.0 - HAIRLINE * 2.0
         v.text("value", prim.ellipsize(mut v, shown, ui.Font.sized(TEXT_MD, SANS), room), ink(mut v, TEXT_MD, SANS, if value.is_empty() { t.muted } else { t.fg }))
@@ -182,56 +381,94 @@ pub fn select<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, name: str, m: prim.
         bitmap(mut v, "chevron", GLYPH_UPDOWN, t.muted)
     }
     prim.anchor(mut v)
-    if live { prim.opens(mut v, m, id, chosen, true, wrap) }
+    if live { prim.menu_trigger(mut v, m, id, chosen, true, wrap) }
 }
 
-/// A select's list, drawn while `m` is open in the window's root stack: `menu` as wide as its control at
-/// least, with the one `chosen` marked. `m.on` answers `Took { at, .. }` for a row and for a letter alike.
-pub fn select_menu<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, m: prim.Menu, items: [prim.Entry], chosen: Option<u64>, vp: ui.Rect, r: prim.Root, t: Theme, wrap: |move prim.MenuMsg| -> Msg) {
+/// The list of a select, drawn while `m` is open: a `menu` at least as wide as its trigger, with
+/// the `chosen` item checked. `m.on` returns `Took { at, .. }` both for an item that was
+/// activated and for one chosen by typing.
+pub fn select_menu<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    m: prim.Menu,
+    items: [prim.Entry],
+    chosen: Option<u64>,
+    vp: ui.Rect,
+    r: prim.Root,
+    t: Theme,
+    wrap: |move prim.MenuMsg| -> Msg,
+) {
     let .Some(at) = r.rect(m.from) else { return }
     menu_panels(mut v, key, m, items, .Some(chosen ?? items.len()), at, vp, r, fit_window(std.f32.max(at.w, SELECT_MIN_W), vp.w, prim.PLACE_EDGE), t.body, t, wrap)
 }
 
-/// The narrowest a select's list is.
+/// The narrowest a select's list can be.
 pub const SELECT_MIN_W: f32 = 140.0
 
-/// The widest a tooltip grows; longer words are cut.
+/// The widest a tooltip can be. Longer text is truncated.
 pub const TIP_MAX_W: f32 = 240.0
 
-/// A control's tooltip: called right after the control, it leaves `text` on it (`prim.tips`). It
-/// draws nothing: `tip_layer` shows the one tooltip the root has up.
-pub fn tooltip<Msg: std.Clone>(mut v: ui.View<Msg>, text: str) { prim.tips(mut v, text) }
+/// Gives the control declared just before it a tooltip. It draws nothing: `tip_layer` draws the
+/// one tooltip that is showing.
+pub fn tooltip<Msg: std.Clone>(mut v: ui.View<Msg>, text: str) { prim.tooltip(mut v, text) }
 
-/// The tooltip the root shows now, drawn once, last in the window's root stack: its words in a
-/// small inverted box over the control they are for, centred on it, under it when there is no
-/// room over it (`vp` is the window). The first after a rest fades in quickly; one shown soon after
-/// another is there at once, as each goes. It takes no input and no room, and a screen reader hears
-/// nothing of it: the control's own name says what it does.
+/// Draws the tooltip the root is showing now. Call it once, last in the window's root stack.
+///
+/// The tooltip is a small inverted box centred above its control, or below it when there is no
+/// room above (`vp` is the window's rectangle). The first tooltip after a pause fades in quickly;
+/// moving on to another control shows the next one at once. It takes no input and no layout
+/// space. A screen reader does not hear it: the control's accessible name has to say what the
+/// control does.
 pub fn tip_layer<Msg: std.Clone>(mut v: ui.View<Msg>, r: prim.Root, vp: ui.Rect, t: Theme) {
     let .Some((text, anchor)) = r.tip_shown() else { return }
     let font = ui.Font.sized(TEXT_XS, SANS_MEDIUM)
     // The words, and the slack `prim.ellipsize` leaves, or every one would be cut.
     let w = std.f32.min(TIP_MAX_W, std.f32.ceil(v.measure_text(text, font)) + SPACE_1 + SPACE_4 * 2.0)
     let at = prim.place_at(anchor, w, H_ICON_SM, vp, .Above, .Center, SPACE_2)
-    let style = v.style(ui.Style { bg: .Some(t.fg), radius: NOTCH_RADIUS, direction: prim.reads_on(v.rtl()) })
-    v.col("tip", ui.Box { style: v.style(prim.placed(comes(if r.tip_warm { .None } else { .Some(0.0) }, t.still, ui.Style { overlay: true, blocks_input: false }))), w: .Fill, h: .Fill, pad: ui.Insets { left: at.x, top: at.y } }) { mut v =>
-        v.row("box", ui.Box { style, w: .Fixed { pt: w }, h: .Fixed { pt: H_ICON_SM }, align: .Center, justify: .Center }) { mut v =>
+    let style = v.style(ui.Style { bg: .Some(t.fg), radius: NOTCH_RADIUS, direction: prim.content_direction(v.rtl()) })
+    v.col("tip", ui.Box {
+        style: v.style(prim.placed(comes(if r.tip_warm { .None } else { .Some(0.0) }, t.still, ui.Style { overlay: true, blocks_input: false }))),
+        w: .Fill,
+        h: .Fill,
+        pad: ui.Insets { left: at.x, top: at.y },
+    }) { mut v =>
+        v.row("box", ui.Box {
+            style,
+            w: .Fixed { pt: w },
+            h: .Fixed { pt: H_ICON_SM },
+            align: .Center,
+            justify: .Center,
+        }) { mut v =>
             v.text("text", prim.ellipsize(mut v, text, font, w - SPACE_4 * 2.0), ink(mut v, TEXT_XS, SANS_MEDIUM, t.body))
         }
     }
     v.decorative()
 }
 
-/// A popover: a panel `w` wide beside the page, opened from the control whose box is `anchor` in a window
-/// `vp`, holding what `body` lays out in a column, `h` tall (more than the window has room for scrolls, its
-/// fades from `r`). It is under its control, or over it where there is more room. A screen reader hears a
-/// dialog named `name`. Draw it while its `prim.Popup` is open, after the page, with its control's
-/// `State.open` and `prim.anchor`, and `p.layer(.Popover, panel_id(scope, key), control, wrap)` among
-/// the layers (`.Peek` for one the pointer opens too by resting on its control): a press outside closes it and still does what it does there, Tab goes from the control
-/// into it and past its last control out of it, which closes it. The keyboard goes
-/// to what is marked `prim.first` in it, else to its first control. What is in it is under `popover_in(scope, key)`.
-@inline
-pub fn popover<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, name: str, anchor: ui.Rect, vp: ui.Rect, r: prim.Root, w: f32, h: f32, t: Theme, body: |mut ui.View<Msg>| -> ()) {
+/// A popover: a panel `w` wide and `h` tall, opened from the trigger whose rectangle is `anchor`.
+/// `body` lays out its content in a column. It appears under the trigger, or above it when there
+/// is more room there (`vp` is the window's rectangle). Content taller than the window scrolls.
+///
+/// Draw it while its `prim.Popup` is open, after the page. Give the trigger `State.open` and
+/// mark it `prim.anchor`. Add `p.layer(.Popover, panel_id(scope, key), trigger, wrap)` to the
+/// app's layers, or `.Peek` for a hover card that also opens when the pointer rests on the trigger.
+///
+/// A press outside closes it and still does what it would do where it landed. Tab goes from the
+/// trigger into the popover; Tab past its last control leaves and closes it. Focus goes to the
+/// control marked `prim.autofocus`, else to the first control. A screen reader hears a dialog
+/// named `name`. Ids of its content start at `popover_in(scope, key)`.
+pub fn popover<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    name: str,
+    anchor: ui.Rect,
+    vp: ui.Rect,
+    r: prim.Root,
+    w: f32,
+    h: f32,
+    t: Theme,
+    body: |mut ui.View<Msg>| -> (),
+) {
     let edges = PANEL_PAD * 2.0 + HAIRLINE * 2.0
     let at = prim.place_at(anchor, fit_window(w, vp.w, prim.PLACE_EDGE), std.f32.min(h + POPOVER_PAD * 2.0 + edges, vp.h - prim.PLACE_EDGE * 2.0), vp, .Below, .Start, POP_GAP, v.rtl())
     let inner = at.w - edges
@@ -239,10 +476,14 @@ pub fn popover<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, name: str, anchor:
         v.describe_dialog()
         v.describe_pane_title(name)
         faded_scroll(mut v, "scroll", ui.Box { w: .Fill, max_h: at.h - edges }, r.scrolls, inner, t) { mut v =>
-            v.col("body", ui.Box { w: .Fixed { pt: inner }, gap: SPACE_4, pad: ui.Insets.all(POPOVER_PAD) }) { mut v => body(mut v) }
+            v.col("body", ui.Box {
+                w: .Fixed { pt: inner },
+                gap: SPACE_4,
+                pad: ui.Insets.all(POPOVER_PAD),
+            }) { mut v => body(mut v) }
         }
     }
 }
 
-/// The scope popover `key` (declared in scope `under`) lays out in: the parent of what it holds, for its home.
+/// The scope that the content of popover `key` (declared in scope `under`) is laid out in.
 pub fn popover_in(under: ui.Id, key: str) -> ui.Id { panel_id(under, key).child("scroll").child("list").child("body") }

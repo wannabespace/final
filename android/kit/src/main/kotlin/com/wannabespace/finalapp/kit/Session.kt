@@ -15,6 +15,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -75,6 +76,10 @@ class Machine(remote: Remote, val provider: Provider) : Watched() {
      *  all those asked at once in one call (Script.goneAll). */
     var gone: Set<String> by watched<Set<String>>(emptySet())
         private set
+
+    /** Files fetched at once from here ([ask] in Copies.kt): sshd opens ten channels on one connection as
+     *  it ships, and the links and the other scripts take some of them. */
+    internal val fetches = Semaphore(4)
 
     /** Answers scripts without a link (the demo). */
     var canned: ((String) -> String)? = null
@@ -804,6 +809,17 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         change(i) { stopping = true }
         trackChat(Usage.Name.TurnStop, chats[i])
         say("stop\t$id")
+    }
+
+    /** After a turn that failed (App.retry): one the server's end cut goes on, a message its agent may not
+     *  have read is that one, and else the last is sent again. */
+    fun again(id: String) {
+        val c = chat(id) ?: return
+        if (c.busy) return
+        if (c.items.lastOrNull()?.stop == Stop.Cut.word) return say("resume\t$id")
+        val k = c.queue.indexOfFirst { it.lot == Lot.Doubt }
+        if (nows && k >= 0) return interrupt(id, k)
+        send(id, c.sentBack(1) ?: return)
     }
 
     /** Whether queued message [k] of chat [id] is still Final's to put in at once or give back (App.can_unqueue). */

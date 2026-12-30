@@ -137,11 +137,32 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision, Secret } {
     try { std.sys.Fs.make_dir_all("$home/.final")? } catch { std.sys.IoError { .. } => return }
     write_mark(home)
     install_cli(home)
-    let probe: Option<std.os.Fd> = try { .Some(std.os.unix_connect(path)?) } catch { std.os.Errno { .. } => .None }
-    if move probe is .Some(fd) {
-        close_fd(std.os.into_raw(move fd))
-        return
+    // One server at a time: two started at once would both go on with the chats the last one left. It holds the
+    // lock while it runs, and one that goes lets it go last; a disk that has no locks goes without.
+    for _ in 0..300u64 {
+        if answers(path) { return }
+        let locks = true
+        let got: Option<std.sys.Fs.Lock> = try { std.sys.Fs.try_lock_path(path)? } catch { std.sys.IoError { .. } => { locks = false; .None } }
+        if move got is .Some(l) {
+            if !answers(path) { serve_alone(home, path) }
+            l.release()
+            return
+        }
+        if !locks { return serve_alone(home, path) }
+        std.time.sleep(std.time.millis(100))
     }
+}
+
+/// Whether a server answers at `path`.
+priv fn answers(path: str) -> bool needs { std.sys.Host, std.os.Libc } {
+    let probe: Option<std.os.Fd> = try { .Some(std.os.unix_connect(path)?) } catch { std.os.Errno { .. } => .None }
+    let .Some(fd) = move probe else { return false }
+    close_fd(std.os.into_raw(move fd))
+    true
+}
+
+/// The server itself, once it is the only one.
+priv fn serve_alone(home: str, path: str) needs { std.sys.Host, std.os.Libc, Vision, Secret } {
     std.os.unlink_quiet(path)
     let l = try { std.os.unix_listen(path, 16)? } catch { std.os.Errno { .. } => return }
     let blocking = try { std.sys.Net.set_nonblocking(l, true)?; false } catch { std.sys.IoError { .. } => true }
@@ -151,11 +172,15 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision, Secret } {
     }
     let listener = std.os.into_raw(move l)
     // Nothing of an agent runs yet: what only grew while one did is cut back.
+    end_outlived(home)
     prune_procs(all_procs(home))
     drop_profiles(home)
     let debug = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
-    let s = Server { build: build_id(), cuts: CUT_TURNS || (debug && (std.sys.Env.var("FINAL_CUT") ?? "") == "1") }
+    let s = Server { build: build_id(), cuts: CUT_TURNS || (debug && (std.sys.Env.var("FINAL_CUT") ?? "") == "1"), boot: boot_time(), alive: (std.sys.Fs.read_text(alive_path(home)) ?? "").trim().parse_i64() ?? 0 }
     s.load()
+    s.see_running(home)
+    // The first goes on before any window can say a word to it.
+    s.tick_restart(std.time.wall_ns())
     let checks = Vec.new_linear<Checking>()
     // A window waiting already is answered before the agents are asked for their models.
     accept_all(listener, mut s)
@@ -167,6 +192,8 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision, Secret } {
     ask_models(home, mut s, mut asking, true)
     let running = true
     let alone: i64 = 0
+    let noted_at: i64 = 0
+    let agents = ""
     while running {
         accept_all(listener, mut s)
         serve_clients(mut s)
@@ -177,6 +204,17 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision, Secret } {
             s.tick(at)
         }
         step(mut procs, mut s)
+        // What the next server reads if this one is cut off: that it ran, and the agents it had.
+        if at - noted_at >= ALIVE_EVERY && s.chats.any(|ch| ch.busy) {
+            noted_at = at
+            keep_note(alive_path(home), "$at")
+        }
+        let now_on = ""
+        for i in 0..procs.len() { now_on.push("${procs[i].child.pid()} ${procs[i].since / 1000000000}\n") }
+        if now_on != agents {
+            agents = now_on
+            keep_note(agents_path(home), agents)
+        }
         s.tell_keys(home)
         if s.reask {
             ask_models(home, mut s, mut asking, s.retry)
@@ -228,6 +266,9 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision, Secret } {
         backup_end(home, part, false)
     }
 }
+
+/// Writes a file of the server's own, whole. Best-effort.
+priv fn keep_note(path: str, text: str) needs { std.sys.Fs } { let _ = try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())?; true } catch { std.sys.IoError { .. } => false } }
 
 /// Starts `cmd` on its own, outside this process's group and without waiting for it, its output
 /// to `out`: its pid, or 0 when it did not start.
