@@ -4,7 +4,7 @@ import Foundation
 
 /// A `list` line as server/chats/records.blood's `list_line` writes it: the row of a chat whose last turn
 /// failed, unseen, with its meter.
-private let row = "w-3\tlist\t\"/w\"\t\"Fix the login\"\t\"claude-opus-4-5\"\t\"claude-opus-4-5-20251101\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1690000000000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"7\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"5000\"\t\"200000\"\t\"1200\"\t\"800\"\t\"9000\"\t\"4000\"\t\"3\"\t\"0.41\"\t\"yes\""
+private let row = "w-3\tlist\t\"/w\"\t\"Fix the login\"\t\"claude-opus-4-5\"\t\"claude-opus-4-5-20251101\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1690000000000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"7\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"5000\"\t\"200000\"\t\"1200\"\t\"800\"\t\"9000\"\t\"4000\"\t\"3\"\t\"0.41\"\t\"yes\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\""
 
 @MainActor private func project() -> Project { Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w") }
 
@@ -20,12 +20,12 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.active == Date(timeIntervalSince1970: 1_700_000_000) && c.started == Date(timeIntervalSince1970: 1_690_000_000))
     #expect(c.meter.turns == 2 && c.meter.context == 5000 && c.meter.window == 200000 && c.meter.tokens == 1200 && c.meter.cached == 800)
     #expect(c.meter.priced && c.meter.cost == 0.41 && c.meter.ms == 9000)
-    // An older server's record has no question; a newer one says the one the turn ended asking.
+    // The question its turn ended asking.
     #expect(c.asksAs == "")
     var q = Chat(id: "w-4", cwd: "")
-    q.apply(record: fields(row + "\t\"Want me to open a pull request?\"", 2)[1])
+    q.apply(record: fields(row.replacingOccurrences(of: "\"yes\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"", with: "\"yes\"\t\"Want me to open a pull request?\"\t\"\"\t\"\"\t\"\"\t\"\""), 2)[1])
     #expect(q.asksAs == "Want me to open a pull request?")
-    // Too few parts: an older or broken record changes nothing.
+    // Too few parts: a broken record changes nothing.
     var d = Chat(id: "x", cwd: "/w")
     d.apply(record: records("list", ["/w", "t"]))
     #expect(d.whole && d.title == "New chat")
@@ -104,30 +104,26 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(p.foundIn(c, "другий") == "Then the Другий one" && p.foundIn(c, "named").isEmpty)
 }
 
-@MainActor @Test func aChatAtRestIsCompactedWhereItsServerDoesIt() {
+@MainActor @Test func aChatAtRestIsCompacted() {
     let p = project()
     for l in ["c\tuser\t\"go\"", "c\tclaude\t" + #"{"type":"assistant","message":{"usage":{"context_tokens":3000},"content":[{"type":"text","text":"Done."}]}}"#] { p.receive(l) }
-    p.compacts = true
     #expect(!p.canCompact("c"))
     p.receive("c\tclaude\t" + #"{"type":"result","result":"Done."}"#)
     #expect(p.canCompact("c"))
     p.compact("c")
     #expect(p.outbox.last == "compact\tc\n")
-    p.compacts = false
-    #expect(!p.canCompact("c"))
 }
 
 @MainActor @Test func theStoresNoteShowsTillClosed() {
     let p = project()
-    p.receive(records("store", ["Moved 3 logs into the database."]))
-    #expect(p.note == "Moved 3 logs into the database.")
+    p.receive(records("store", ["It was restored from its copy."]))
+    #expect(p.note == "It was restored from its copy.")
     p.closeNote()
     #expect(p.note.isEmpty && p.outbox.last == "store\tseen\n")
 }
 
 /// What a real server (this repo's `final --attach`, a scratch home with a 40-turn chat) sent a
-/// window that said `lazy`, `pages`, `hello`, `news`, `store` and `build`, then `open` and
-/// `page` for 10 turns: Fixtures/open-paged.txt.
+/// phone that said `build`, `store` and `hello`, then `open` and `page` for 10 turns: Fixtures/open-paged.txt.
 @MainActor @Test func aRealServersLinesOpenAndPageAChat() throws {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/open-paged.txt")
     let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map(String.init)

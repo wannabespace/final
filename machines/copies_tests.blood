@@ -10,16 +10,6 @@ priv fn turns_log(n: u64) -> Vec<str> {
     out
 }
 
-/// What an older server answers line `ask` with for `recs`: whole turns, the last `PAGE_TURNS` before `to`.
-priv fn whole_turns(recs: Vec<str>, ask: str) -> (Vec<str>, Vec<str>) {
-    let p = decode_all(fields(ask.trim_end(), 2)[1])
-    let starts = turn_starts(recs)
-    let to = std.num.min(p[1].parse_u64() ?? 0, starts.len())
-    let first = if to > PAGE_TURNS { to - PAGE_TURNS } else { 0 }
-    let end = if to < starts.len() { starts[to] } else { recs.len() }
-    (["$first"], recs.slice(if first == 0 { 0 } else { starts[first] }, end))
-}
-
 /// The server's own answer to `ask`, for a chat whose log is `recs`.
 priv fn answered(mut s: Server, ask: str) -> (Vec<str>, Vec<str>) needs { std.sys.Env, std.sys.Fs } {
     s.clients[0].outbox.clear()
@@ -40,32 +30,30 @@ priv fn App.copy_of(s: App, m: str, id: str) -> Option<Copied> {
     s.copies[k].rows.find(|r| r.id == id)
 }
 
-test "a copy is taken piece by piece and then only what is new, from a server that sends whole turns too" {
+test "a copy is taken piece by piece and then only what is new" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
-        for exact in [true, false] {
-            for n in [0u64, 1, 29, 30, 31, 75] {
-                let s = Server {}
-                let ch = Chat.new("c", "/w")
-                s.chats.push(move ch)
-                s.logs.push(turns_log(n))
-                s.clients.push(Client { fd: -1, cwd: "/w" })
-                let c = Copied { id: "c", row: "" }
-                let text = ""
-                for grown in [n, n, n + 1, n + 40] {
-                    s.logs[0] = turns_log(grown)
-                    let rounds = 0u64
-                    while rounds < 20 {
-                        rounds += 1
-                        let ask = copy_ask(c)
-                        let (said, recs) = if exact { answered(mut s, ask) } else { whole_turns(s.logs[0], ask) }
-                        let p = piece_of(c, said, recs)
-                        assert !p.broken && p.at == text.len()
-                        text.push(p.text)
-                        c = p.after
-                        if p.end { break }
-                    }
-                    assert rounds < 20 && text == "${std.text.join(turns_log(grown), "\n")}\n" && c.sound(text) && c.asks == grown
+        for n in [0u64, 1, 29, 30, 31, 75] {
+            let s = Server {}
+            let ch = Chat.new("c", "/w")
+            s.chats.push(move ch)
+            s.logs.push(turns_log(n))
+            s.clients.push(Client { fd: -1, cwd: "/w" })
+            let c = Copied { id: "c", row: "" }
+            let text = ""
+            for grown in [n, n, n + 1, n + 40] {
+                s.logs[0] = turns_log(grown)
+                let rounds = 0u64
+                while rounds < 20 {
+                    rounds += 1
+                    let ask = copy_ask(c)
+                    let (said, recs) = answered(mut s, ask)
+                    let p = piece_of(c, said, recs)
+                    assert !p.broken && p.at == text.len()
+                    text.push(p.text)
+                    c = p.after
+                    if p.end { break }
                 }
+                assert rounds < 20 && text == "${std.text.join(turns_log(grown), "\n")}\n" && c.sound(text) && c.asks == grown
             }
         }
     }
@@ -187,7 +175,7 @@ test "the live log takes the copy's place under what is read, nothing of it goin
     a.tie_line(m, "m1\t${row_of("m1", "/w", true)}")
     // Its row: at work again, its transcript staying.
     assert a.chats[i].busy && a.chats[i].items.len() == 120 && a.chats[i].copied > 0
-    a.tie_line(m, "build\t7")
+    a.tie_line(m, WHOLE)
     assert a.hand_over_to(m).any(|l| l == "open\tm1\n")
     a.tie_line(m, "m1\t${record("open", "")}")
     let live = turns_log(77)
@@ -221,7 +209,7 @@ test "a message sent over a copy waits for the live log, which alone says whethe
     assert a.wakes == [m.clone()] && a.chats[i].items[a.chats[i].items.len() - 1].unsent
     a.tie_join(m)
     a.tie_line(m, "m1\t${row_of("m1", "/w", false)}")
-    a.tie_line(m, "build\t7")
+    a.tie_line(m, WHOLE)
     // Its row is in, its log not: held.
     assert !a.hand_over_to(m).any(|l| l.starts_with("send\t"))
     a.tie_line(m, "m1\t${record("open", "")}")
@@ -233,7 +221,7 @@ test "a message sent over a copy waits for the live log, which alone says whethe
     a.tie_lost(m)
     a.tie_join(m)
     a.tie_line(m, "m1\t${row_of("m1", "/w", false)}")
-    a.tie_line(m, "build\t7")
+    a.tie_line(m, WHOLE)
     assert !a.hand_over_to(m).any(|l| l.starts_with("send\t")) && a.unsure.len() == 1
     a.tie_line(m, "m1\t${record("open", "")}")
     for r in turns_log(2) { a.tie_line(m, "m1\t$r") }
@@ -250,7 +238,7 @@ test "a message to a chat its machine no longer has goes, and makes it there" {
     a.show_copy(i, c, text, 1)
     a.post(i, "hello", [])
     a.tie_join(m)
-    a.tie_line(m, "build\t7")
+    a.tie_line(m, WHOLE)
     assert a.hand_over_to(m).any(|l| l.starts_with("send\tm1\t"))
 }
 
@@ -286,11 +274,10 @@ test "copies are asked for one chat at a time, the last active first, and past t
     a.copies[0].rows[3].at = a.now
     a.copies[0].rows[3].bytes = 100
     assert a.copy_next(0, 1000) == .Some(2)
-    // Changed, and not looked at again at once while its server sends whole turns.
+    // Changed: asked again at once.
     a.copies[0].rows[3].now = 8
     assert a.copy_next(0, 1000) == .Some(3)
-    a.copies[0].turns_only = true
-    assert a.copy_next(0, 1000) == .Some(2)
+    a.copies[0].rows[3].now = 7
     // No room: m0 goes first, never the one just taken; one older than all kept is not asked for.
     assert a.copies_over(250, "m3") == [(0, 0)] && a.copies_over(50, "m0") == [(0, 1), (0, 3)]
     a.copies[0].rows[2].active = -1

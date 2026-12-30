@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Search
+
+- ⌘K searches with the sidebar hidden too: it opens the sidebar.
+
 Continue
 
 - A chat you stopped goes on from where it was: the play button where Stop stood, Continue beside "Stopped after",

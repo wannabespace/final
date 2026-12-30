@@ -304,7 +304,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var ends = ""
     public var endedAs = ""
     /// The question its last turn ended asking the person, or "" (`Chat.question`, read by the
-    /// server as the turn ends; a `list` record's part past `listFields`, none from an older one).
+    /// server as the turn ends).
     public var asksAs = ""
     /// Held at its limit until it goes on by itself (`held` records, a `list` record's part after
     /// the question), and what the running turn heard of its limits (`Chat.refused`).
@@ -376,15 +376,13 @@ public struct Chat: Equatable, Sendable, Identifiable {
         m.cost = Double(p[24]) ?? 0
         m.priced = p[25] == "yes"
         meter = m
-        asksAs = p.count > listFields ? p[listFields] : ""
-        // "<until> <kind> <yes|>", or "" while it is not held; none from an older server.
-        hold = nil
-        if p.count > listFields + 1 {
-            let h = p[listFields + 1].split(separator: " ", omittingEmptySubsequences: false).map(String.init)
-            if let until = Int64(h[0]), until > 0 { hold = Hold(until: until, kind: h.count > 1 ? h[1] : "", known: h.count > 2 && h[2] == "yes") }
-        }
-        next = p.count > listFields + 3 ? p[listFields + 3] : ""
-        pausedAs = p.count > listFields + 4 ? Int64(p[listFields + 4]) ?? 0 : 0
+        asksAs = p[26]
+        // "<until> <kind> <yes|>", or "" while it is not held.
+        let h = p[27].split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        hold = Int64(h[0]).flatMap { $0 > 0 ? Hold(until: $0, kind: h.count > 1 ? h[1] : "", known: h.count > 2 && h[2] == "yes") : nil }
+        // p[28] is its account, which this app does not show.
+        next = p[29]
+        pausedAs = Int64(p[30]) ?? 0
         items = []
         queue = []
         whole = false
@@ -566,13 +564,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
             if !woken { asksAs = "" }
             halt()
             return
-        case "took": take(Int(f[1]) ?? 1); return
+        case "took": take(Int(f[1]) ?? 0); return
         case "read": unread = false; return
-        case "fresh":
-            push(Item(kind: .notice, text: "Fresh start"))
-            session = ""
-            meter.context = 0
-            return
         case "schedules":
             schedules = parseSchedules(decodeAll(f[1]))
             return
@@ -606,14 +599,14 @@ public struct Chat: Equatable, Sendable, Identifiable {
             archived = first != "no"
             if archived { unread = false }
         case "name", "title": name = fitTitle(first)
-        case "bot":
+        case "bot" where parts.count >= 2:
             bot = first
-            if parts.count > 1, let s = UInt64(parts[1]) { seed = s }
+            seed = UInt64(parts[1]) ?? seed
         case "parent": parent = first
-        case "origin":
+        case "origin" where parts.count >= 3:
             origin = first
-            originTitle = parts.count > 1 ? parts[1] : ""
-            originKind = parts.count > 2 ? parts[2] : "transcript"
+            originTitle = parts[1]
+            originKind = parts[2]
             // A copy begins an agent session of its own, and what the origin used is not its use.
             if !items.isEmpty {
                 // Nor is the origin's stopped turn its to go on with.

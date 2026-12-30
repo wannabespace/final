@@ -43,11 +43,11 @@ class LiveTests {
             read@ for (b in ch.output) for (l in buf.take(b)) {
                 if (!joined && l == Script.ATTACHED) {
                     joined = true
-                    ch.write("hello\t${r.path}\nbuild\t0\n")
+                    ch.write("build\t0\nhello\t${r.path}\n")
                     continue
                 }
                 if (joined) lines += l
-                if (l.startsWith("build\t")) break@read
+                if (l == "whole") break@read
             }
             ch.close()
             conn.close()

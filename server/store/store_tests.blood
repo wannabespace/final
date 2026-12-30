@@ -2,7 +2,25 @@ namespace final
 
 // The store on real files: SQLite locks and maps them, which MemFs cannot.
 
-/// Logs of many shapes, as `~/.final/logs` had them: a turn with Claude Code's copies and
+/// Keeps chat `id` in the store at `h` as its log `text` has it.
+priv fn keep_log(h: str, id: str, text: str) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("${h}/.final") ?? ()
+    let .Some((ch, log)) = Chat.read_log(id, text) else { assert false; return }
+    let kept = try {
+        let db = store_at(h)?
+        defer { db.close() }
+        store_write(mut db, ch, 0, [slim_record(l) for l in log])?
+        true
+    } catch { SqlError { .. } => false }
+    assert kept
+}
+
+/// Whether chats `a` and `b` show the same: transcript, meter, title, session and Markdown.
+priv fn shows_same(a: Chat, b: Chat) -> bool {
+    a.cwd == b.cwd && a.items == b.items && a.meter == b.meter && a.title() == b.title() && a.session == b.session && a.markdown("") == b.markdown("")
+}
+
+/// Chats of many shapes in the store at `h`: a turn with Claude Code's copies and
 /// signatures, a read one with `at` records, a bot and the chat it started, a turn left running,
 /// and one with no time of its own. Each log's text by its id.
 priv fn many_logs(h: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -21,9 +39,7 @@ priv fn many_logs(h: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sy
         ("w-4", log_text("/w", [records("user", ["Still going"]), r#"claude	{"type":"assistant","message":{"content":[{"type":"text","text":"Working"}]}}"#])),
         ("w-5", log_text("/w", [records("user", ["Undated"]), r#"claude	{"type":"result","duration_ms":10}"#])),
     ]
-    std.sys.Fs.make_dir_all("${h}/.final/logs")?
-    std.sys.write_text("${h}/.final/read-kept", "")?
-    for (id, text) in logs { std.sys.write_text("${h}/.final/logs/${id}.log", text)? }
+    for (id, text) in logs { keep_log(h, id, text) }
     logs
 }
 
@@ -54,7 +70,7 @@ priv fn files_in(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } {
     out
 }
 
-test "a store of logs moves into the database: each chat reads the same, its log is kept as it was, and a start reads no records" {
+test "each chat reads from the store as its records made it, and a start reads no records" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
         defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
@@ -65,19 +81,12 @@ test "a store of logs moves into the database: each chat reads the same, its log
             let s = Server {}
             s.load()
             assert s.note.is_empty() && s.chats.len() == logs.len()
-            // The logs are gone from where they were, kept as they were in the backup folder.
-            assert files_in("${h}/.final/logs").is_empty()
-            let dirs = files_in(backup_dir(h)).filter(|f| f.0.starts_with("logs-"))
-            assert dirs.len() == 1
-            let kept = files_in("${backup_dir(h)}/${dirs[0].0}")
-            for (id, text) in logs { assert kept.any(|f| f.0 == "${id}.log" && f.1 == text) }
             // Each chat reads as its log did: its row, its transcript, its meter.
             for c in 0..s.chats.len() {
                 let id = s.chats[c].id.clone()
                 let text = (logs.find(|l| l.0 == id) ?? { assert false; return }).1.clone()
                 let (orig, _) = Chat.read_log(id, text) ?? { assert false; return }
                 if orig.busy { continue }
-                if orig.active == 0 { orig.active = s.chats[c].active }
                 assert list_record(s.chats[c]) == list_record(orig)
                 s.warm(c)
                 assert shows_same(s.chats[c], orig)
@@ -97,45 +106,6 @@ test "a store of logs moves into the database: each chat reads the same, its log
             let b = t.index("w-2") ?? { assert false; return }
             let kid = t.index("w-3") ?? { assert false; return }
             assert t.chats[b].bot == "Pip" && t.chats[b].seed == 42 && t.chats[kid].parent == "w-2" && t.chats[kid].cwd == "/w/sub"
-        }
-    }
-}
-
-test "a migration cut off anywhere goes on where it stopped, and a log that is not the database's chat is left where it is" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.new()?
-        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
-        let h = tmp.path()
-        provide { std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
-            std.sys.Env.Test.set("HOME", h)
-            let logs = many_logs(h)?
-            let w2 = log_text("/w", (Chat.read_log("w-2", logs[2].1) ?? { assert false; return }).1.slice(0, 2))
-            let (a, b, c, d) = try {
-                let db = store_at(h)?
-                defer { db.close() }
-                let back = Sql.read(store_path(h))?
-                defer { back.close() }
-                // Cut off after a log was read in and before it moved: it is in the database and still a log.
-                let a = import_log(mut db, mut back, "w-1", logs[1].1, 0)
-                // A log the database has the start of (one an older Final went on writing after an export).
-                let b = import_log(mut db, mut back, "w-2", w2, 0)
-                // A log of another chat that has the id of one the database has.
-                let c = import_log(mut db, mut back, "w-9", log_text("/w", [records("user", ["Two"])]), 0)
-                let d = import_log(mut db, mut back, "w-9", log_text("/w", [records("user", ["One"])]), 0)
-                (a, b, c, d)
-            } catch { SqlError { .. } => { assert false; return } }
-            assert a == Moved.In && b == Moved.In && c == Moved.In && d is .Kept(_)
-            let once = records_at(h, "w-1")
-            std.sys.write_text("${h}/.final/logs/w-9.log", log_text("/w", [records("user", ["One"])]))?
-            let s = Server {}
-            s.load()
-            assert records_at(h, "w-1") == once && records_at(h, "w-2").len() == 4
-            assert s.chats.len() == logs.len() + 1 && s.note.contains("w-9.log") && s.note.contains("Nothing of them was changed")
-            assert files_in("${h}/.final/logs").len() == 1 && std.sys.Fs.read_text("${h}/.final/logs/w-9.log")?.contains("One")
-            // Run again, nothing moves twice.
-            let t = Server {}
-            t.load()
-            assert records_at(h, "w-1") == once && t.chats.len() == s.chats.len()
         }
     }
 }
@@ -171,7 +141,7 @@ test "export writes back every chat as the log it was, without the two fields Fi
                 defer { db.close() }
                 project_lines(mut db)?
             } catch { SqlError { .. } => { assert false; return } }
-            assert projects.lines().filter(|l| l.starts_with("cwd\t")).len() == logs.len() && projects.starts_with("cwd\t/w\n\n") && projects.contains("cwd\t/w/sub\n")
+            assert projects.lines().filter(|l| l.starts_with("cwd\t")).len() == logs.len() && projects.starts_with("cwd\t/w/sub\n\n") && projects.contains("cwd\t/w\n")
             // Never over a file that is there.
             let again = try {
                 let db = Sql.read(store_path(h))?
@@ -225,8 +195,8 @@ test "a database that fails its check is put aside, restored from its newest cop
             t.warm(far)
             assert t.chats[far].cwd == "/w/far" && t.chats[far].items.any(|it| it.text == "Only here")
             // The note stays till a window says it saw it, and only a window that asks hears it.
-            t.clients.push(Client { fd: -1, cwd: "/w", lazy: true })
-            t.clients.push(Client { fd: -1, cwd: "/w", lazy: true })
+            t.clients.push(Client { fd: -1, cwd: "/w" })
+            t.clients.push(Client { fd: -1, cwd: "/w" })
             t.handle(0, "hello\t/w")
             t.handle(1, "hello\t/w")
             t.handle(1, "store")
@@ -256,12 +226,10 @@ test "a database another build made is left as it is, and no chats are loaded ov
                 true
             } catch { SqlError { .. } => false }
             let before = std.sys.Fs.read(store_path(h))?
-            std.sys.write_text("${h}/.final/logs/w-7.log", log_text("/w", [records("user", ["New"])]))?
             let t = Server {}
             t.load()
             assert bumped && t.chats.is_empty() && t.note.contains("another build")
-            // Not written, and the new log not moved.
-            assert std.sys.Fs.read(store_path(h))? == before && std.sys.Fs.exists("${h}/.final/logs/w-7.log")?
+            assert std.sys.Fs.read(store_path(h))? == before
         }
     }
 }
@@ -318,7 +286,7 @@ test "a chat's Markdown reads back as its folder, title and turns" {
     assert turns[1].said == "Second" && turns[1].replies == ["Reply two"]
 }
 
-test "the last record of each standing kind is kept beside the records, also when a chat is cut back" {
+test "the last record of each standing kind is kept beside the records" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
         defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
@@ -331,13 +299,9 @@ test "the last record of each standing kind is kept beside the records, also whe
                 defer { db.close() }
                 let ch = Chat.new("b-1", "/w")
                 store_write(mut db, ch, 0, [records("user", ["Hi"]), records("folders", ["/a"]), records("folders", ["/a", "/b"]), records("kept", ["2", "10"])])?
-                let one = store_standing(mut db)?
-                store_cut(mut db, "b-1", 2, ch)?
-                let two = store_standing(mut db)?
-                (one, two)
+                store_standing(mut db)?
             } catch { SqlError { .. } => { assert false; return } }
-            assert got.0 == [("b-1", records("folders", ["/a", "/b"])), ("b-1", records("kept", ["2", "10"]))]
-            assert got.1 == [("b-1", records("folders", ["/a"]))]
+            assert got == [("b-1", records("folders", ["/a", "/b"])), ("b-1", records("kept", ["2", "10"]))]
         }
     }
 }

@@ -49,7 +49,6 @@ class ChatTests {
         val b = Brief.of(decodeAll(records("brief", listOf("x", "/p2.worktrees/t", "Fix it", "unseen", "9")).drop(6)))
         expect(b?.id == "x" && b?.state == "unseen" && b?.active == 9.0)
         expect(b?.within("/p2") == true && b?.within("/p") == false)
-        expect(Brief.of(listOf("*")) == null)
     }
 
     @Test fun aBannerSaysHowATurnEnded() {
@@ -104,7 +103,7 @@ class ChatTests {
     @Test fun aMoveTakesPlaceWithTheCutItsHandOverEndsIn() {
         val done = claude("""{"type":"result","result":"ok"}""")
         val c = Chat("b", "/w")
-        for (r in listOf(record("bot", "Pip"), record("user", "go"), done, records("wake", listOf("Compacting", "handover", "moved", record("pick", "codex:gpt-5") + "\n" + record("place", "/api"))))) c.applyRecord(r)
+        for (r in listOf(records("bot", listOf("Pip", "1")), record("user", "go"), done, records("wake", listOf("Compacting", "handover", "moved", record("pick", "codex:gpt-5") + "\n" + record("place", "/api"))))) c.applyRecord(r)
         expect(c.pick == "" && c.cwd == "/w" && c.busy)
         for (r in listOf(done, records("carried", listOf("moved", "9000", "204000", "", "172", "2", "1")))) c.applyRecord(r)
         expect(c.pick == "codex:gpt-5" && c.cwd == "/api" && !c.busy && c.items.last().input == "")
@@ -174,16 +173,6 @@ class ChatTests {
         expect(c.full)
         c.applyRecord(records("carried", listOf("full", "9000", "204000", "go", "172", "2", "1")))
         expect(!c.full && c.busy)
-    }
-
-    @Test fun aFreshStartEmptiesTheSessionAndTheContext() {
-        var c = Chat("b", "/w")
-        c.applyRecord(record("user", "go"))
-        c.session = "s-1"
-        c.meter = c.meter.copy(context = 4000, tokens = 900)
-        c.applyRecord(record("fresh", ""))
-        expect(c.session == "" && c.meter.context == 0L && c.meter.tokens == 900L)
-        expect(c.items.lastOrNull()?.text == "Fresh start")
     }
 
     @Test fun aCommandsTimeIsTheLogs() {
@@ -312,17 +301,16 @@ class ChatTests {
     }
 
     // A new bot is made with its first message, as the Mac's window makes it: the bot line with its
-    // name, seed and notes, then its model, then the message.
+    // name and seed, then its model, then the message.
     @Test fun newBotLines() {
         val p = Project(Machine(Remote.of("ssh://u@h")!!, Provider.Ssh), "/w")
         val id = p.newBot(42uL)
         expect(p.chat(id)?.bot == "Miso" && p.plain(p.chat(id)!!) == false)
         p.shuffle(id, 0uL)
         expect(p.chat(id)?.bot == "Rumi" && p.chat(id)?.seed == 0uL)
-        p.botNotes = p.botNotes + (id to "Keep it short")
         p.send(id, "make two files", pick = "claude-opus-4-5")
         expect(p.outbox == listOf(
-            records("bot\t${id}\t/w", listOf("Rumi", "0", "Keep it short")) + "\n",
+            records("bot\t${id}\t/w", listOf("Rumi", "0")) + "\n",
             records("pick\t${id}\t/w", listOf("claude-opus-4-5")) + "\n",
             records("send\t${id}\t/w", listOf("make two files")) + "\n",
         ))
@@ -345,10 +333,6 @@ class ChatTests {
         expect(c.schedules.isEmpty() && c.timersLabel("2026-12-25") == "")
         c.applyRecord(records("missed", listOf("Check the deploy queue (2 runs)")))
         expect(c.items.lastOrNull()?.kind == Kind.Notice && c.items.lastOrNull()?.text == "Missed: Check the deploy queue (2 runs)")
-        // A chat of an older server has none, and reads the same.
-        var old = Chat("1-2", "/w")
-        old.applyRecord(records("bot", listOf("Pip", "3")))
-        expect(old.schedules.isEmpty())
     }
 
     @Test fun aCronIsSaidInWordsWherePlain() {
@@ -368,15 +352,12 @@ class ChatTests {
         c.applyRecord(records("place", listOf("/api")))
         c.applyRecord("folders\t\"/w\"\t\"/web\"")
         expect(c.cwd == "/api" && c.places == listOf("/api", "/w", "/web"))
-        // Down to one, the record is empty; a chat of an older server has its one.
+        // Down to one, the record is empty.
         c.applyRecord("folders\t")
         expect(c.places == listOf("/api"))
-        var old = Chat("1-2", "/w")
-        old.applyRecord(records("bot", listOf("Pip", "3")))
-        expect(old.folders.isEmpty() && old.places == listOf("/w"))
         // What it keeps in its own folder, as its server counts it.
         c.applyRecord("kept\t\"3\"\t\"4300\"")
-        expect(c.keptFiles == 3 && c.keptBytes == 4300L && old.keptFiles == 0)
+        expect(c.keptFiles == 3 && c.keptBytes == 4300L)
     }
 
     // The queue's records, as server/chats/chat_tests.blood and server/server_tests.blood have them.
@@ -438,15 +419,15 @@ class ChatTests {
         expect(stopped("stop\t17", records("user", listOf("never mind")), end).paused == 0L)
         expect(stopped("stop\t17", records("wake", listOf("Continued", "continued"))).paused == 0L)
         expect(stopped("stop\t17", records("archive", listOf("yes"))).paused == 0L)
-        expect(stopped("stop\t17", records("origin", listOf("2", "Its title"))).paused == 0L)
+        expect(stopped("stop\t17", records("origin", listOf("2", "Its title", "session"))).paused == 0L)
         // What it did to others after is no turn.
         expect(stopped("stop\t17", records("noted", listOf("stop", "3", "Stop sent: One"))).paused == 17L)
-        // A row says it, past what an older server's says.
-        val parts = listOf("/w", "", "", "", "", "0", "", "", "0", "0", "", "", "yes", "2", "stopped", "Stopped", "1", "0", "0", "0", "0", "0", "0", "0", "0", "")
+        // A row says it.
+        val parts = listOf("/w", "", "", "", "", "0", "", "", "0", "0", "", "", "yes", "2", "stopped", "Stopped", "1", "0", "0", "0", "0", "0", "0", "0", "0", "", "", "", "", "")
         val row = Chat("1", "/w")
-        row.applyRecord(records("list", parts + listOf("", "", "", "", "17")))
+        row.applyRecord(records("list", parts + "17"))
         expect(row.paused == 17L)
-        row.applyRecord(records("list", parts))
+        row.applyRecord(records("list", parts + ""))
         expect(row.paused == 0L)
     }
 }

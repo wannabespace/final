@@ -1,16 +1,11 @@
 namespace final
 
-// What a start does to the store before the server loads it (`store_start`): `final.db` is
-// checked whole, a store of logs (`~/.final/logs`, the store before it) is moved into it, and a
-// copy of it is kept. Nothing here deletes what the person has: a log moved in goes to
-// `~/.final/backup/logs-<date>` as it was, a database that fails its check to
+// What a start does to the store before the server loads it (`store_start`), and what guards it from
+// then on: `final.db` is copied as a server starts and once a day, each copy checked whole, and one that
+// fails is restored. Nothing here deletes what the person has: a database that fails its check goes to
 // `~/.final/backup/broken-<time>`; only the database's own older copies are let go.
 
-/// Where the store before the database kept each chat's log, `<id>.log`, which a start moves in
-/// (`migrate_logs`).
-pub fn logs_dir(home: str) -> str { "$home/.final/logs" }
-
-/// Where the logs a migration moved, the database's copies and what was put aside are kept.
+/// Where the database's copies and what was put aside are kept.
 pub fn backup_dir(home: str) -> str { "${home}/.final/backup" }
 
 /// How many copies of the database are kept (`backup_begin`): the newest, made as each server
@@ -20,128 +15,15 @@ pub const BACKUPS: u64 = 3
 /// A day, in nanoseconds: how often a server that runs on copies its database.
 pub const BACKUP_EVERY: i64 = 86400000000000
 
-/// What becomes of one log as it moves in.
-@derive(Eq, Show)
-pub enum Moved { In, Kept(str) }
-
 /// Opens the store (made when there is none), restoring it from its newest sound copy when it
-/// does not open, and moves in any logs. What the person should be told of it ("" when nothing
-/// went wrong). Checking it whole is the copy's (`backup_begin`), off the start.
+/// does not open. What the person should be told of it ("" when nothing went wrong). Checking it
+/// whole is the copy's (`backup_begin`), off the start.
 pub fn store_start(home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
-    let note = try {
+    try {
         let db = store_open(home, false)?
         db.close()
         ""
     } catch { e => if e.code == 5 { "Final's database (${store_path(home)}) is in use by another program, so no chats were loaded. Quit that program and open Final again." } else if e.message.contains("another build") { "Final's database (${store_path(home)}) was made by another build of Final (${e.message}), so this one left it as it is and loaded no chats." } else { restore(home, e.message) } }
-    if note.starts_with("Final's database (") && !note.contains("restored") { return note }
-    let moved = migrate_logs(home)
-    if moved.is_empty() { note } else if note.is_empty() { moved } else { "${note}\n\n${moved}" }
-}
-
-/// Moves every log in `~/.final/logs` into the store, oldest first: each is read in, read back
-/// from the database and compared, then moved to the backup folder as it was. A log the store
-/// already has (all of it, or the first part with more since) takes only what is new, so a run
-/// cut off anywhere goes on where it stopped. What the person should hear of logs left where
-/// they were ("" when every one moved).
-priv fn migrate_logs(home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
-    let dir = logs_dir(home)
-    let names = log_names(dir)
-    if names.is_empty() { return "" }
-    // One folder for a whole migration, however often it is cut off.
-    let folder = try {
-        let db = store_at(home)?
-        defer { db.close() }
-        let had = state_of(mut db, "migration")?
-        let f = if had.is_empty() { "logs-${file_stamp(std.time.wall_ns())[0..10]}" } else { had }
-        set_state(mut db, "migration", f)?
-        // The logs carry `read` records already (`READ_KEPT`).
-        if std.sys.Fs.exists("${home}/.final/${READ_KEPT}") ?? false { set_state(mut db, READ_KEPT, "yes")? }
-        f
-    } catch { e => return "The chats in ${dir} could not be moved into Final's database (${e.message}). They are as they were." }
-    let to = "${backup_dir(home)}/${folder}"
-    let kept: Vec<str> = []
-    let opened = try {
-        let db = store_at(home)?
-        defer { db.close() }
-        let back = Sql.read(store_path(home))?
-        defer { back.close() }
-        for name in names {
-            let id = name[0..name.len() - 4].clone()
-            let path = "${dir}/${name}"
-            let text = try { std.sys.Fs.read_text(path)? } catch {
-                std.sys.IoError { .. } => { kept.push("${name} (it could not be read)"); continue }
-                std.Malformed { .. } => { kept.push("${name} (it is not text)"); continue }
-            }
-            let mtime = try { std.sys.Fs.lstat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
-            match import_log(mut db, mut back, id, text, mtime) {
-                Moved.In => if !move_aside(path, to, name) { kept.push("${name} (it is in the database, but could not be moved to ${to})") },
-                Moved.Kept(why) => kept.push("${name} (${why})"),
-            }
-        }
-        true
-    } catch { SqlError { .. } => false }
-    if !opened { return "The chats in ${dir} could not be moved into Final's database, which did not open. They are as they were." }
-    if log_names(dir).is_empty() {
-        // The old index of the logs goes with them; an older Final makes it again.
-        for end in ["", "-wal", "-shm"] { let _ = move_aside("${home}/.final/index.db${end}", to, "index.db${end}") }
-        let _ = try {
-            let db = store_at(home)?
-            defer { db.close() }
-            set_state(mut db, "migration", "")?
-            true
-        } catch { SqlError { .. } => false }
-    }
-    if kept.is_empty() { return "" }
-    "These logs stay in ${dir}, because they could not be moved into Final's database: ${std.text.join(kept, ", ")}. Nothing of them was changed."
-}
-
-/// The logs in `dir`, oldest first.
-priv fn log_names(dir: str) -> Vec<str> needs { std.sys.Fs } {
-    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
-    let names = [e.name.clone() for e in entries if e.name.ends_with(".log") && e.name.len() > 4]
-    names.sort_by_key({ n => log_order(n) })
-    names
-}
-
-/// Reads log `text` of chat `id` (last written at `mtime`) into the store through `db`, as the
-/// server keeps records (`slim_record`), and reads it back through `back`, another connection,
-/// once committed: the chat must show the same from the database as from the log (its
-/// transcript, meter, title, session, saved Markdown and list row), else what was written of it
-/// is taken out again.
-pub fn import_log(mut db: Sql, mut back: Sql, id: str, text: str, mtime: i64) -> Moved needs { std.sys.Fs } {
-    let .Some((orig, _)) = Chat.read_log(id, text) else { return .Kept("it is not a log of Final's") }
-    // A log with neither `at` records nor dated lines was last active when it was last written.
-    if orig.active == 0 { orig.active = mtime }
-    let recs = [slim_record(line) for line in text.lines().slice(1, text.lines().len()) if !line.is_empty()]
-    // How many records of it the store had: the first of the log's, the rest written now.
-    let had = try {
-        let have = store_all(mut db, id)?
-        // Not the start of the log: all of it is there, the chat went on since, or it is another chat.
-        if !is_prefix(have, recs) { return if is_prefix(recs, have) { .In } else { .Kept("the database has another chat of that id") } }
-        if have.len() < recs.len() { store_write(mut db, rebuilt(id, orig.cwd, recs, orig.active), have.len(), recs.slice(have.len(), recs.len()))? }
-        have.len()
-    } catch { SqlError { message, .. } => return .Kept("the database did not take it: ${message}") }
-    // Read back as a start would: the row, then the records.
-    let same = try {
-        let rows = back.rows("SELECT row, cwd FROM chats WHERE id = ?", [SqlVal.Text(id.clone())])?
-        let kept = store_all(mut back, id)?
-        if rows.is_empty() { false } else {
-            let row = Chat.new(id, "")
-            row.apply_record(rows[0].text(0))
-            let ch = rebuilt(id, rows[0].text(1), kept, row.active)
-            shows_same(orig, ch) && list_record(row) == list_record(orig)
-        }
-    } catch { SqlError { .. } => false }
-    if same { return .In }
-    // Taken out again: what was there before it stays.
-    if had < recs.len() {
-        let _ = try {
-            let before = store_records(mut db, id, 0, had)?
-            store_cut(mut db, id, had, rebuilt(id, orig.cwd, before, orig.active))?
-            true
-        } catch { SqlError { .. } => false }
-    }
-    .Kept("it would not read the same from the database")
 }
 
 /// Chat `id` as records `recs` in folder `cwd` make it, last active at `active` when they do
@@ -152,19 +34,10 @@ pub fn rebuilt(id: str, cwd: str, recs: [str], active: i64) -> Chat {
     ch
 }
 
-/// Whether chats `a` and `b` show the same: transcript, meter, title, session and the Markdown
-/// saved of them.
-pub fn shows_same(a: Chat, b: Chat) -> bool {
-    a.cwd == b.cwd && a.items == b.items && a.meter == b.meter && a.title() == b.title() && a.session == b.session && a.markdown("") == b.markdown("")
-}
-
-/// Whether `a` is `b`, or the start of it.
-pub fn is_prefix(a: [str], b: [str]) -> bool { a.len() <= b.len() && std.slice.eq(a, b[0..a.len()]) }
-
 /// Moves `path` to `dir`/`name` (made when missing), never over a file there: a name taken gets
 /// a number. Whether it moved (a path that is not there has nothing to move).
 priv fn move_aside(path: str, dir: str, name: str) -> bool needs { std.sys.Fs } {
-    if !(std.sys.Fs.exists(path) ?? false) { return !path.ends_with(".log") }
+    if !(std.sys.Fs.exists(path) ?? false) { return true }
     try {
         std.sys.Fs.make_dir_all(dir)?
         let to = "${dir}/${name}"
@@ -261,8 +134,7 @@ pub fn backups(home: str) -> Vec<str> needs { std.sys.Fs } {
 }
 
 /// Puts a database that failed (`why`) aside and brings back its newest sound copy (or starts
-/// a new one), then takes back what it lacks from the logs a migration moved and the chats'
-/// Markdown. What the person is told of it.
+/// a new one), then takes back what it lacks from the chats' Markdown. What the person is told of it.
 pub fn restore(home: str, why: str) -> str needs { std.sys.Fs, std.sys.Clock } {
     let path = store_path(home)
     let aside = "${backup_dir(home)}/broken-${file_stamp(std.time.wall_ns())}"
@@ -285,31 +157,10 @@ pub fn restore(home: str, why: str) -> str needs { std.sys.Fs, std.sys.Clock } {
     "Final's database failed its check (${why}) and was put aside in ${aside}. ${start}. ${taken}"
 }
 
-/// Takes back into a restored store what it lacks: the chats of the logs a migration moved that
-/// it does not have (or the records it lacks of them), then the turns each chat's Markdown has
-/// past those it has (`md_turns`): what the person and the model said, though not the commands
-/// run nor the meter of those turns. What was taken back and what could not be.
+/// Takes back into a restored store what it lacks: the turns each chat's Markdown has past those it
+/// has (`md_turns`), what the person and the model said, though not the commands run nor the meter of
+/// those turns. What was taken back and what could not be.
 priv fn take_back(home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
-    let logs: u64 = 0
-    let dirs = try { std.sys.Fs.list(backup_dir(home))? } catch { std.sys.IoError { .. } => [] }
-    let folders = [d.name.clone() for d in dirs if d.name.starts_with("logs-")]
-    folders.sort()
-    let _ = try {
-        let db = store_at(home)?
-        defer { db.close() }
-        let back = Sql.read(store_path(home))?
-        defer { back.close() }
-        for f in folders {
-            let dir = "${backup_dir(home)}/${f}"
-            for name in log_names(dir) {
-                let text = try { std.sys.Fs.read_text("${dir}/${name}")? } catch { std.sys.IoError { .. } => continue, std.Malformed { .. } => continue }
-                let id = name[0..name.len() - 4].clone()
-                let had = store_count(mut db, id)?.0
-                if import_log(mut db, mut back, id, text, 0) == Moved.In && store_count(mut db, id)?.0 > had { logs += 1 }
-            }
-        }
-        true
-    } catch { SqlError { .. } => false }
     let chats: u64 = 0
     let turns: u64 = 0
     let lost: Vec<str> = []
@@ -324,12 +175,7 @@ priv fn take_back(home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
             if n > 0 { chats += 1; turns += n.to_u64() } else if n < 0 { lost.push(id) }
         }
     }
-    let said = if logs == 0 && turns == 0 { "Nothing newer than it was found to take back." } else {
-        let parts: Vec<str> = []
-        if logs > 0 { parts.push("${logs} chats from the logs kept in ${backup_dir(home)}") }
-        if turns > 0 { parts.push("${turns} turns of ${chats} chats from their Markdown in ${chats_root(home)} (what was said, not the commands run nor their meter)") }
-        "Taken back: ${std.text.join(parts, "; ")}."
-    }
+    let said = if turns == 0 { "Nothing newer than it was found to take back." } else { "Taken back: ${turns} turns of ${chats} chats from their Markdown in ${chats_root(home)} (what was said, not the commands run nor their meter)." }
     if lost.is_empty() { said } else { "${said} Could not be taken back: ${std.text.join(lost, ", ")}, whose Markdown is kept as it was." }
 }
 

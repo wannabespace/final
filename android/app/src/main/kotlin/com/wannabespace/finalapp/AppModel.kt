@@ -299,7 +299,6 @@ internal object AppModel {
         val p = project(address)
         val new = if (c != null && c.isBot) p.newBot(c.seed).also {
             p.nameBot(it, c.bot)
-            p.botNotes = p.botNotes + (it to (from.botNotes[id] ?: ""))
             from.chats = from.chats.filter { it.id != id }
         } else p.newID()
         p.moved(new)

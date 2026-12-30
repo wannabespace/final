@@ -65,21 +65,22 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.items.last?.text == "The API key's account is out of credit." && c.limitItem == nil)
 }
 
-@Test func aRowCarriesItsHoldAndAnOlderOneNone() {
-    var p = Array(repeating: "", count: listFields + 2)
+@Test func aRowCarriesItsHold() {
+    var p = Array(repeating: "", count: listFields)
     p[0] = "/w"
-    p[listFields + 1] = "1800000060000000000 session yes"
+    p[27] = "1800000060000000000 session yes"
     var c = Chat(id: "c", cwd: "")
     c.takeList(p)
     #expect(c.hold == Hold(until: 1_800_000_060_000_000_000, kind: "session", known: true))
-    c.takeList(Array(p.prefix(listFields + 1)))
+    p[27] = ""
+    c.takeList(p)
     #expect(c.hold == nil)
 }
 
 @Test func aBotsPickOfAnotherAgentIsShownUntilItsNextTurnMovesIt() {
-    var p = Array(repeating: "", count: listFields + 4)
+    var p = Array(repeating: "", count: listFields)
     p[2] = "opus"
-    p[listFields + 3] = "codex:gpt-6"
+    p[29] = "codex:gpt-6"
     var c = Chat(id: "c", cwd: "")
     c.takeList(p)
     #expect(c.chosen == "codex:gpt-6" && c.agent == .claude)

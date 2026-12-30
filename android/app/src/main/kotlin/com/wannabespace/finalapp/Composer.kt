@@ -369,18 +369,18 @@ private fun SendStop(stop: Boolean, enabled: Boolean, resume: Boolean, stopping:
 
 /** The chat's queue, as the Mac's card: the messages sent while the agent works, which go in between two of its
  *  steps. Each has Interrupt, which has it read now (Send, with no turn to stop), Edit and Remove, until its CLI
- *  was given it. A server of an older build has Interrupt on the first alone. */
+ *  was given it. */
 @Composable
 private fun Queue(project: Project, chat: Chat) {
     // As tall as its rows, scrolling past what leaves the transcript its room.
     Column(Modifier.fillMaxWidth().heightIn(max = 190.dp).background(Ink.input, Notched()).border(1.dp, Ink.hairline, Notched()).verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
         chat.queue.forEachIndexed { k, it ->
             val mine = project.canUnqueue(chat.id, k)
-            val asked = chat.stopping && (it.now || !project.nows)
+            val asked = chat.stopping && it.now
             Row(Modifier.padding(horizontal = 10.dp).heightIn(min = 36.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 Text(chat.standsAs(k), Modifier.widthIn(min = 32.dp), Ink.muted, style = Face.micro)
                 Text(it.text.ifEmpty { "Image" }, Modifier.weight(1f), Ink.muted, maxLines = 2, overflow = TextOverflow.Ellipsis, style = Face.secondary)
-                if (mine || (!project.nows && k == 0 && chat.busy)) {
+                if (mine) {
                     FinalButton(if (asked) "Interrupting…" else if (chat.busy) "Interrupt" else "Send", small = true, enabled = !asked, hint = if (chat.busy) "Stop the step so this is read now" else "Send this now") { project.interrupt(chat.id, k) }
                 }
                 if (mine) {

@@ -12,7 +12,9 @@ Everything is in English. `docs/MAP.md` says where things are.
 - Nothing that may cost money happens by itself: no other model, CLI or key, no stopped machine started.
 - `server/` never connects to the network.
 - A person reads "agent" and "subagent" where the code says bot and kid.
-- Builds of different ages talk to each other: a new line is one an older build ignores, or goes only to who asked.
+- No message is sent by itself, and one the agent may have read is never sent again by itself.
+- A reply comes in by whole blocks, never letter by letter. Uncommitted changes show only in the Line list.
+- No users yet: nothing is kept for older builds. `LINES` (`server/serve.blood`) goes up when the server's lines change.
 
 ## Working here
 

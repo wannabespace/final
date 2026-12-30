@@ -283,11 +283,10 @@ struct PlacePicker: View {
 /// room (a sentence with the percent, one gauge, and the one sentence that says what the number
 /// is), what fills it (four parts, largest first, each its share in words), what it cost so far
 /// (sentences; a bot's own and its subagents' apart), and what to do, with what it does under it:
-/// Compact now, or on a server of an older build a chat's Continue in a New Chat.
+/// Compact now.
 struct MeterSheet: View {
     let project: Project
     let id: String
-    var carry: (String) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -329,20 +328,11 @@ struct MeterSheet: View {
                         }
                         .accessibilityElement(children: .combine)
                     }
-                    if project.compacts {
-                        Separator()
-                        VStack(alignment: .leading, spacing: 6) {
-                            Button("Compact now") { project.compact(id); dismiss() }
-                                .buttonStyle(.final(.primary)).disabled(!project.canCompact(id))
-                            Text("A new session that starts with a hand-over").font(Face.secondary).foregroundStyle(Ink.muted)
-                        }
-                    } else if !c.isBot {
-                        Separator()
-                        VStack(alignment: .leading, spacing: 6) {
-                            Button("Continue in a New Chat") { carry(c.handoff(pathThere: c.cwd)) }
-                                .buttonStyle(.final(.primary))
-                            Text("A new chat that reads this one first").font(Face.secondary).foregroundStyle(Ink.muted)
-                        }
+                    Separator()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button("Compact now") { project.compact(id); dismiss() }
+                            .buttonStyle(.final(.primary)).disabled(!project.canCompact(id))
+                        Text("A new session that starts with a hand-over").font(Face.secondary).foregroundStyle(Ink.muted)
                     }
                 }
                 .padding(Space.column)

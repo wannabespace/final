@@ -82,8 +82,6 @@ import Foundation
     let p = parseProjects("cwd\t/a\n\ncwd\t/b\n\ncwd\t/a.worktrees/x\n")
     #expect(p.map(\.path) == ["/a", "/b"])
     #expect(p[0].chats == 2)
-    // The server's database first (`final projects`), the logs of an older store after.
-    #expect(Script.projects.hasPrefix(#"f="$HOME/.local/bin/final"; if [ -x "$f" ] && "$f" projects"#) && Script.projects.contains(".final/logs"))
     let f = parseFolders("final-folder\n/home/u\nsrc/\nnotes.txt\napp/\n")
     #expect(f?.at == "/home/u" && f?.folders == ["src", "app"])
     // The Mac's samples (`take_folders`): read past a greeting, a repository marked and still a folder.

@@ -324,7 +324,7 @@ struct SendStop: View {
 
 /// The chat's queue, as the Mac's card: the messages sent while the agent works, which go in between two of its
 /// steps. Each has Interrupt, which has it read now (Send, with no turn to stop), and in its menu Edit and
-/// Remove, until its CLI was given it. A server of an older build has Interrupt on the first alone.
+/// Remove, until its CLI was given it.
 struct Queue: View {
     var project: Project
     var chat: Chat
@@ -364,9 +364,8 @@ struct Queue: View {
     }
 
     @ViewBuilder private func act(_ k: Int, _ it: Item) -> some View {
-        let mine = project.canUnqueue(chat.id, k)
-        let asked = chat.stopping && (it.now || !project.nows)
-        if mine || (!project.nows && k == 0 && chat.busy) {
+        let asked = chat.stopping && it.now
+        if project.canUnqueue(chat.id, k) {
             Button(asked ? "Interrupting…" : chat.busy ? "Interrupt" : "Send") { project.interrupt(chat.id, k) }
                 .buttonStyle(.final(.outline, small: true)).disabled(asked)
                 .accessibilityHint(chat.busy ? "Stops the step so this is read now" : "Sends this now")

@@ -203,7 +203,7 @@ struct ChatView: View {
         .sheet(item: $sheet) { s in
             switch s {
             case let .tool(i): ToolSheet(item: i)
-            case .meter: MeterSheet(project: project, id: id) { carry($0) }
+            case .meter: MeterSheet(project: project, id: id)
             case .models: ModelPicker(project: project, id: id) { otherAgent($0) }
             case .place: PlacePicker(project: project, id: id)
             case .agents: AgentsSheet(project: project, bot: id) { kid in

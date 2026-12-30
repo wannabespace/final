@@ -7,14 +7,10 @@ priv struct Link {
     outbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     /// When to try connecting again, in wall nanoseconds.
     retry: i64 = 0,
-    /// When the connection was made, and whether the server has answered with its build: one
-    /// that never does predates the handshake and is replaced, once.
-    since: i64 = 0,
-    answered: bool = false,
-    replaced: bool = false,
-    /// On another machine: whether its server is joined, the last thing said before that (why it
-    /// is not), and the system to put Final on first ("" none), done once a connection.
+    /// Whether the server is joined: it answered `build`, and speaks as this window does (`other_final`).
     joined: bool = false,
+    /// On another machine: the last thing said before that (why it is not), and the system to put
+    /// Final on first ("" none), done once a connection.
     said: str = "",
     need: str = "",
     installed: bool = false,
@@ -211,21 +207,11 @@ priv fn exchange_far(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: 
             owe(mut l, line)
         }
     }
-    // Build 0 is older than any, so it only asks for the answer.
-    let (lines, joined, moved) = pump_far(mut l, mut far, r, "lazy\npages\nhello\t*\nnews\nstore\naccounts\ncan\nbuild\t0\n", mut a.far, mut a.far_failed)
+    let (lines, joined, moved) = pump_far(mut l, mut far, r, FAR_HELLO, mut a.far, mut a.far_failed)
     a.far_asleep = l.asleep
-    if joined {
-        l.answered = false
-        a.rejoin()
-    }
-    // The answer to `build` comes after the replay `hello` asks for: the server has answered.
+    if joined { a.rejoin() }
     let copied = a.copied_lines
-    for line in lines {
-        if line.starts_with("build\t") {
-            l.answered = true
-            a.settle()
-        } else if !a.heard_can(machine_of(a.cwd), line) { a.receive(line) }
-    }
+    for line in lines { if line == WHOLE { a.settle() } else { a.receive(line) } }
     if was && !l.joined { a.unlink(machine_of(a.cwd)) }
     (moved && (!l.joined || lines.len() > a.copied_lines - copied)) || joined || a.far != note
 }
@@ -261,8 +247,8 @@ priv fn reach_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, tie: bo
     !far.is_empty()
 }
 
-/// Writes what waits on the link to machine `r` and reads what came: once its server is joined
-/// it is said `hello` (those lines), and a link lost says why in `note` (`failed` when that is
+/// Writes what waits on the link to machine `r` and reads what came: once it reaches the server
+/// that is said `hello` (those lines), and a link lost says why in `note` (`failed` when that is
 /// why it failed, not how it goes). The server's lines since it joined, whether it joined in this
 /// look, and whether anything moved.
 priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: str, mut note: str, mut failed: bool) -> (Vec<str>, bool, bool) needs { std.sys.Host } {
@@ -302,8 +288,11 @@ priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: s
         l.checked = true
     }
     let again = false
+    let other = ""
     for line in take_lines(mut l.inbox) {
-        if l.joined { out.push(line.clone()) } else if line == ATTACHED {
+        if l.joined { out.push(line.clone()) } else if line == ATTACHED { l.outbox.push_str(hello) } else if line.starts_with("build\t") {
+            other = other_final(line, r.name())
+            if !other.is_empty() { alive = false; break }
             l.joined = true
             l.installed = false
             l.asleep = false
@@ -313,7 +302,6 @@ priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: s
             note = ""
             failed = false
             joined = true
-            l.outbox.push_str(hello)
         } else if line.starts_with(NEED) {
             l.need = line[NEED.len()..line.len()].trim()
             again = !l.installed
@@ -339,6 +327,12 @@ priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: s
             failed = true
             l.fails = 0
             l.retry = std.time.wall_ns() + 60000000000
+        } else if !other.is_empty() {
+            // Its own turns end first: asked again until they have.
+            note = other
+            failed = true
+            l.fails = 0
+            l.retry = std.time.wall_ns() + 10000000000
         } else {
             let (words, bad) = link_lost(l.joined, l.said, r.name())
             note = words
@@ -403,13 +397,8 @@ pub const WAKE_GAP: i64 = 30000000000
 /// How long a server the window started may take to answer before the window says why it did not.
 pub const SERVER_WAIT: i64 = 10000000000
 
-/// How long a server may take to answer `build` (it loads every log first, then replays the
-/// folder's chats) before the window takes it for one that predates the handshake.
-pub const ANSWER_WAIT: i64 = 30000000000
-
 /// Connects to the server, starting it first when none answers, a step a frame so the window
-/// never waits. The server replays every chat of the folder; the window keeps the open chat and
-/// the drafts.
+/// never waits. The server sends each chat's row; the window keeps the open chat and the drafts.
 priv fn connect(mut l: Link, mut a: App) needs { std.sys.Host, std.os.Libc } {
     if a.rejoining {
         a.rejoining = false
@@ -419,21 +408,16 @@ priv fn connect(mut l: Link, mut a: App) needs { std.sys.Host, std.os.Libc } {
         a.far_failed = false
     }
     let was = a.far_failed
-    // A server that knows `lazy` sends each chat's row, and a chat's log as it opens; an older
-    // one passes it over and replays every log. One that knows `pages` opens a long chat on its
-    // last turns and sends those before as they are asked for (`page`). Then the server marks
-    // the replay whole, with what other folders have (`brief`), says what it has to say of its
-    // store, if anything (`store`), and answers `build` after the replay `hello` asks for.
-    if dial_local(mut l, "lazy\npages\nhello\t*\nnews\nstore\nkeys\naccounts\nlimits\ncan\nbuild\t${build_id()}\n", mut a.far, mut a.far_failed) { a.rejoin() }
+    dial_local(mut l, "build\t${build_id()}\nstore\nkeys\naccounts\nlimits\nhello\t*\n", mut a.far, mut a.far_failed)
     if a.far_failed && !was && a.list_wait.is_pending() { a.list_wait.fail(a.far, a.now) }
 }
 
 /// Connects to this Mac's server, starting it first when none answers, a step a frame; once
-/// connected it is said `hello` (those lines). Says why none answers in `note` and `failed`.
-/// Whether it connected in this step.
-priv fn dial_local(mut l: Link, hello: str, mut note: str, mut failed: bool) -> bool needs { std.sys.Host, std.os.Libc } {
+/// connected it is said `hello` (those lines), whose first asks its build. Says why none answers in
+/// `note` and `failed`.
+priv fn dial_local(mut l: Link, hello: str, mut note: str, mut failed: bool) needs { std.sys.Host, std.os.Libc } {
     let now = std.time.wall_ns()
-    if now < l.retry { return false }
+    if now < l.retry { return }
     // A server just started is looked for often; one that never came, now and then.
     l.retry = now + if failed { 1000000000 } else { 50000000 }
     let got: Option<std.os.Fd> = try { .Some(std.os.unix_connect(socket_path(std.sys.Env.var("HOME") ?? ""))?) } catch { std.os.Errno { .. } => .None }
@@ -442,18 +426,15 @@ priv fn dial_local(mut l: Link, hello: str, mut note: str, mut failed: bool) -> 
         roomy(fd)
         if blocking {
             close_fd(std.os.into_raw(move fd))
-            return false
+            return
         }
         l.fd = std.os.into_raw(move fd)
         l.inbox.clear()
         l.outbox.clear()
         l.outbox.push_str(hello)
-        l.since = std.time.wall_ns()
-        l.answered = false
+        l.joined = false
         l.started = 0
-        note = ""
-        failed = false
-        return true
+        return
     }
     let log = "${std.sys.Env.var("HOME") ?? ""}/.final/server.log"
     if l.started == 0 {
@@ -468,7 +449,6 @@ priv fn dial_local(mut l: Link, hello: str, mut note: str, mut failed: bool) -> 
         let why = no_server(std.sys.Env.var("HOME") ?? "")
         note = if said.is_empty() { "The Final ${why["the ".len()..why.len()]}." } else { "The Final server did not start: $said" }
     } else if !failed && now - l.started > 1000000000 { note = "Starting the Final server…" }
-    false
 }
 
 /// Sends the window's requests and applies what the server reported. `true` when anything moved.
@@ -477,17 +457,19 @@ priv fn exchange(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App) -> bool
     let note = a.far.clone()
     if l.fd < 0 { connect(mut l, mut a) }
     if l.fd < 0 { return a.far != note }
-    for line in a.hand_over() { l.outbox.push_str(line) }
-    let (lines, moved) = pump_local(mut l)
-    for line in lines { if line.starts_with("build\t") { a.settle() } else if !a.heard_can("", line) { a.receive(line) } }
+    if l.joined { for line in a.hand_over() { l.outbox.push_str(line) } }
+    let (lines, joined, moved) = pump_local(mut l, mut a.far, mut a.far_failed)
+    if joined { a.rejoin() }
+    for line in lines { if line == WHOLE { a.settle() } else { a.receive(line) } }
     if l.fd < 0 { a.unlink("") }
     moved || a.far != note
 }
 
-/// Writes what waits on the link to this Mac's server and reads what came: its lines, and
-/// whether anything moved. A server that never answers `build` predates the handshake and is
-/// told to quit, once; a link lost is closed, to connect again at once.
-priv fn pump_local(mut l: Link) -> (Vec<str>, bool) needs { std.sys.Host, std.os.Libc } {
+/// Writes what waits on the link to this Mac's server and reads what came: its lines since it
+/// joined, whether it joined in this look, and whether anything moved. One that speaks other lines
+/// (`other_final`) is left to end its turns and go, which `note` says; a link lost is closed, to connect
+/// again at once.
+priv fn pump_local(mut l: Link, mut note: str, mut failed: bool) -> (Vec<str>, bool, bool) needs { std.sys.Host, std.os.Libc } {
     let alive = flush(l.fd, mut l.outbox)
     let before = l.inbox.len()
     for _ in 0..64u64 {
@@ -498,24 +480,28 @@ priv fn pump_local(mut l: Link) -> (Vec<str>, bool) needs { std.sys.Host, std.os
         }
     }
     let moved = l.inbox.len() != before
-    // A replay coming in is the server answering.
-    if moved && !l.answered { l.since = std.time.wall_ns() }
-    let lines = take_lines(mut l.inbox)
-    if lines.any(|line| line.starts_with("build\t")) { l.answered = true }
-    if !l.answered && !l.replaced && std.time.wall_ns() - l.since > ANSWER_WAIT {
-        l.replaced = true
-        l.outbox.push_str("quit\n")
+    let lines: Vec<str> = []
+    let joined = false
+    for line in take_lines(mut l.inbox) {
+        if l.joined { lines.push(line.clone()) } else if line.starts_with("build\t") {
+            note = other_final(line, "")
+            failed = !note.is_empty()
+            l.joined = !failed
+            joined = l.joined
+        }
     }
     if !alive {
         close_fd(l.fd)
         l.fd = -1
+        l.joined = false
         l.retry = 0
     }
-    (lines, moved || !alive)
+    (lines, joined, moved || !alive)
 }
 
-/// What a tie says once joined: every folder's rows (`*`), whole once `build` is answered.
-pub const TIE_HELLO: str = "lazy\npages\nhello\t*\nnews\naccounts\ncan\nbuild\t0\n"
+/// What another machine's server is asked as the link reaches it, for the window's own and for a
+/// tie: its build (`final --attach` there told it of its own, and 0 is no later one), then every folder's rows (`*`).
+pub const FAR_HELLO: str = "build\t0\nstore\naccounts\nhello\t*\n"
 
 /// Keeps the window's ties (`ties.blood`) to the machines it wants: makes those missing, ends
 /// those no longer wanted (their chats go with them), and pumps each, a step a frame. `links`
@@ -581,7 +567,7 @@ priv fn pump_tie(mut a: App, i: u64, mut links: Vec<Link>, mut kids: Vec<std.sys
                     owe(mut links[j], line)
                 }
             }
-            let (got, now_joined, now_moved) = pump_far(mut links[j], mut one, r, TIE_HELLO, mut note_now, mut failed_now)
+            let (got, now_joined, now_moved) = pump_far(mut links[j], mut one, r, FAR_HELLO, mut note_now, mut failed_now)
             lines = got
             joined = now_joined
             moved = now_moved
@@ -599,12 +585,13 @@ priv fn pump_tie(mut a: App, i: u64, mut links: Vec<Link>, mut kids: Vec<std.sys
     } else {
         if links[j].fd < 0 {
             if a.ties[i].joined { a.tie_lost(m) }
-            joined = dial_local(mut links[j], "lazy\npages\nhello\t*\nnews\naccounts\nlimits\ncan\nbuild\t${build_id()}\n", mut a.ties[i].note, mut a.ties[i].failed)
+            dial_local(mut links[j], "build\t${build_id()}\naccounts\nlimits\nhello\t*\n", mut a.ties[i].note, mut a.ties[i].failed)
         }
         if links[j].fd >= 0 {
-            for line in a.hand_over_to(m) { links[j].outbox.push_str(line) }
-            let (got, now_moved) = pump_local(mut links[j])
+            if links[j].joined { for line in a.hand_over_to(m) { links[j].outbox.push_str(line) } }
+            let (got, now_joined, now_moved) = pump_local(mut links[j], mut a.ties[i].note, mut a.ties[i].failed)
             lines = got
+            joined = now_joined
             moved = now_moved
         }
     }
