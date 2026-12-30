@@ -1,0 +1,84 @@
+namespace final
+
+// The dictation models' fetch, with a curl that gives what the test says, and the helper's lines (dictation.blood).
+
+/// A curl for `$1/bin` that copies the address's last part from `$1/from`, or fails as `$1/fails` says.
+priv const FAKE_CURL: str = "mkdir -p \"$$1/bin\" \"$$1/from\"\ncat > \"$$1/bin/curl\" <<'EOF'\n#!/bin/sh\nd=$$(dirname \"$$0\")/..\necho \"$$*\" >> \"$$d/asked\"\n[ -f \"$$d/fails\" ] && exit $$(cat \"$$d/fails\")\nwhile [ $$# -gt 1 ]; do [ \"$$1\" = -o ] && o=$$2; shift; done\ncp \"$$d/from/$$(basename \"$$1\")\" \"$$o\"\nEOF\nchmod +x \"$$1/bin/curl\"\nfor n in ear a.tzf b.tzf c.tzf; do echo \"$$n is here\" | gzip -nc > \"$$1/from/$$n.gz\"; done\n"
+
+/// What the fetch of `files` into `$d/to` says last, `sums` false giving sums nothing has.
+priv fn fetches(d: str, files: Vec<str>, room: str, sums: bool) -> str needs { std.sys.Host } {
+    let err = ""
+    let args: Vec<str> = ["PATH=$d/bin:/usr/bin:/bin:/usr/sbin", "/bin/sh", "-c", FETCH_VOICE, "sh", "$d/to", "https://models.example", "7", "2", room.clone()]
+    for f in files {
+        let sum = (run_tool("/usr/bin/shasum", ["-a", "256", "$d/from/$f.gz"], "/", mut err) ?? "").split(" ")[0].clone()
+        for x in [f.clone(), "1000", if sums { sum } else { "0" }] { args.push(x.clone()) }
+    }
+    (run_tool("/usr/bin/env", args, "/", mut err) ?? "").trim()
+}
+
+priv fn there_now(d: str) -> str needs { std.sys.Host } {
+    let names = try { std.sys.Fs.list("$d/to")? } catch { std.sys.IoError { .. } => return "" }
+    let out = names.map(|e| e.name.clone())
+    out.sort()
+    std.text.join(out, " ")
+}
+
+test "a model comes whole or not at all, once, and the one used longest ago makes room" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let d = tmp.path()
+        let err = ""
+        let _ = run_tool("/bin/sh", ["-c", FAKE_CURL, "sh", d.clone()], "/", mut err)
+        assert fetches(d, ["ear", "a.tzf"], "1", false) == "broken" && there_now(d) == ""
+        for f in [("6", "network"), ("22", "network"), ("23", "full"), ("63", "broken")] {
+            std.sys.write_text("$d/fails", f.0)?
+            assert fetches(d, ["ear", "a.tzf"], "1", true) == f.1 && there_now(d) == ""
+        }
+        std.sys.Fs.remove("$d/fails")?
+        assert fetches(d, ["ear", "a.tzf"], "999999999999", true) == "full" && there_now(d) == ""
+        assert fetches(d, ["ear", "a.tzf"], "1", true) == "ok" && there_now(d) == "a.tzf ear"
+        assert std.sys.Fs.read_text("$d/to/a.tzf")? == "a.tzf is here\n"
+        // What is there is not asked for again.
+        std.sys.write_text("$d/asked", "")?
+        assert fetches(d, ["ear", "b.tzf"], "1", true) == "ok"
+        let asked = std.sys.Fs.read_text("$d/asked")?
+        assert asked.lines().len() == 1 && asked.contains("https://models.example/b.tzf.gz") && asked.contains("--proto =https")
+        let _ = run_tool("/usr/bin/touch", ["-t", "202001010000", "$d/to/a.tzf"], "/", mut err)
+        assert fetches(d, ["ear", "c.tzf"], "1", true) == "ok" && there_now(d) == "b.tzf c.tzf ear"
+        // A folder that cannot be one.
+        let _ = run_tool("/bin/rm", ["-r", "$d/to"], "/", mut err)
+        std.sys.write_text("$d/to", "")?
+        assert fetches(d, ["ear"], "1", true) == "disk"
+    }
+}
+
+test "a fetch names the model's own address, size and sum, and what is on the disk is known by its files" {
+    let args = fetch_voice("/h/.final/dictation", "en-ru-uk", "42")
+    let v = voice_of("en-ru-uk")
+    assert args[3] == "/h/.final/dictation" && args[5] == "42" && args.contains(voice_ear().sum) && args[args.len() - 1] == v.sum && args[args.len() - 3] == "en-ru-uk.tzf"
+    assert dictation_args("/d", tongue_for(["nb-NO"]), "nl-sv-no-da-is-af") == ["/d/nl-sv-no-da-is-af.tzf", "/d/silero_vad.onnx", "no-Bokmål"]
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let d = tmp.path()
+        assert voices_here("$d/none").is_empty()
+        std.sys.write_text("$d/uz.tzf", "x")?
+        std.sys.write_text("$d/ko.tzf.gz.42.part", "half")?
+        assert voices_here(d).is_empty() && voice_come(d, "ko", "42") == 4 && voice_come(d, "ko", "43") == 0
+        std.sys.write_text("$d/silero_vad.onnx", "x")?
+        assert voices_here(d) == ["uz"]
+        assert drop_voice(d, "uz") && voices_here(d).is_empty() && !drop_voice(d, "uz")
+    }
+}
+
+test "the helper's lines, and a sentence for each way it ends" {
+    assert helper_said("ready") == .Some(Heard.Ready) && helper_said("end\t1200\t0") == .Some(Heard.End { loud: 1200, dead: false }) && helper_said("end\t0\t1") == .Some(Heard.End { loud: 0, dead: true }) && helper_said("") == .None
+    assert helper_said("words\tOne.\tTwo") == .Some(Heard.Words { done: "One.", open: "Two" })
+    assert helper_said("words\t\tTwo") == .Some(Heard.Words { done: "", open: "Two" })
+    assert helper_said("whole\tOne. Two.") == .Some(Heard.Whole { text: "One. Two." })
+    assert helper_said("fail\tdenied") == .Some(Heard.Fail { why: Unheard.Denied }) && helper_said("fail") == .Some(Heard.Fail { why: Unheard.Died })
+    for w in [Unheard.Silence, Unheard.Unclear, Unheard.Dead, Unheard.Slept, Unheard.Model, Unheard.Denied, Unheard.NoMicrophone, Unheard.Lost, Unheard.Died, Unheard.Network, Unheard.Broken, Unheard.Full, Unheard.Disk] {
+        assert w.said().ends_with(".") && w.said().len() < 80
+    }
+}

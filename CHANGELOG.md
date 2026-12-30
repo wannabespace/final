@@ -8,6 +8,15 @@ Continue
   its row's play button or right click, Chat > Continue or `/continue`, in `final tui` and on the phones too. An
   agent goes on with the subagents that Stop had stopped. Continue in a New Chat is `/continue-new` now.
 
+Dictation
+
+- The microphone in the composer, or ⌘D, writes what you say where the caret is, as you say it. Press it again or
+  Escape to stop: the words stay, and nothing is sent until you send it. Send while it listens takes the last words
+  along.
+- It hears 78 languages with small models that run on your Mac. The first press asks which language and downloads
+  its model (30 to 40 MB). What you say never leaves your Mac and is never written to its disk.
+- Right-click the microphone, or open Dictation… in the settings, for the language, the microphone and the models kept.
+
 Files on the phones
 
 - iPhone and Android: a card says a file's size before you tap it, then how far it is, with Cancel. A fetch that was

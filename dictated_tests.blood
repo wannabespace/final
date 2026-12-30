@@ -1,0 +1,282 @@
+namespace final
+
+// Dictated words against a draft edited at the same time (dictated.blood).
+
+/// An editor holding `text`, its caret at the `|` in it.
+priv fn editor_of(text: str) -> edit.Editor {
+    let e = edit.Editor {}
+    e.set(text.replace("|", ""))
+    let at = text.find("|") ?? e.text.len()
+    e.sel = ui.doc.Selection { anchor: at, caret: at }
+    e
+}
+
+/// The editor's text with a `|` at its caret.
+priv fn drafted(e: edit.Editor) -> str { "${e.text[0..e.sel.caret]}|${e.text[e.sel.caret..e.text.len()]}" }
+
+/// `text` typed at the first place `at` ends, as the person would click there and type.
+priv fn typed_at(mut e: edit.Editor, at: str, text: str) {
+    let i = (e.text.find(at) ?? 0) + at.len()
+    e.replace(i, i, text)
+}
+
+priv fn undone(mut e: edit.Editor) { let _ = e.undo() }
+
+test "words grow at the caret, the open sentence changes, and it is all one undo" {
+    let e = editor_of("Fix this. |")
+    let d = Dictated {}
+    d.hear(mut e, "", "")
+    assert drafted(e) == "Fix this. |" && e.doc.undo_len() == 0
+    d.hear(mut e, "", "Open")
+    d.hear(mut e, "", "Open the pool")
+    assert drafted(e) == "Fix this. Open the pool|"
+    d.hear(mut e, "Open the pull request.", "")
+    d.hear(mut e, "", "Then")
+    d.hear(mut e, "Then merge it.", "")
+    assert drafted(e) == "Fix this. Open the pull request. Then merge it.|" && e.doc.undo_len() == 1
+    undone(mut e)
+    assert e.text == "Fix this. "
+}
+
+test "spaces and capitals at the join, and no full stop inside a sentence" {
+    let cases: Vec<(str, str, str)> = [
+        ("|", "Open it.", "Open it.|"),
+        ("Fix this.|", "Open it.", "Fix this. Open it.|"),
+        ("Please|", "Open it.", "Please open it.|"),
+        ("Please,\n|", "Open it.", "Please,\nOpen it.|"),
+        ("Fix (|) now", "The button.", "Fix (the button|) now"),
+        ("Fix |now", "The button.", "Fix the button |now"),
+        ("Fix |, now", "The button.", "Fix the button|, now"),
+        ("|Then merge.", "Open it.", "Open it. |Then merge."),
+        ("|\nThen merge.", "Open it.", "Open it.|\nThen merge."),
+        ("and|", "I think so.", "and I think so.|"),
+        ("see|", "API docs.", "see API docs.|"),
+        ("і|", "Відкрий гілку.", "і відкрий гілку.|"),
+        ("і|", "Є ідея.", "і є ідея.|"),
+        ("a|", "Really?", "a really?|"),
+    ]
+    for c in cases {
+        let e = editor_of(c.0)
+        let d = Dictated {}
+        d.hear(mut e, "", c.1)
+        d.hear(mut e, c.1, "")
+        // A space put after the words stands before the caret.
+        let said = drafted(e)
+        if said != c.2 { let _ = dbg("$said") }
+        assert said == c.2
+    }
+    let e = editor_of("Wir testen |")
+    let d = Dictated { joins: Joins { nouns: true } }
+    d.hear(mut e, "Branches heute.", "")
+    assert e.text == "Wir testen Branches heute."
+}
+
+test "a language with no spaces between words gets none" {
+    let e = editor_of("直す。|")
+    let d = Dictated { joins: Joins { tight: true } }
+    d.hear(mut e, "", "開い")
+    d.hear(mut e, "開いて。", "次")
+    d.hear(mut e, "", "次に")
+    assert drafted(e) == "直す。開いて。次に|"
+}
+
+test "the dots of a pause are not the person's" {
+    let e = editor_of("|")
+    let d = Dictated {}
+    d.hear(mut e, "", "Open the...")
+    assert e.text == "Open the"
+    d.hear(mut e, "Open the branch...", "")
+    assert e.text == "Open the branch"
+    d.hear(mut e, "", "...")
+    assert e.text == "Open the branch"
+}
+
+test "a selection gives way at the first word, not before, and comes back with one undo" {
+    let e = editor_of("Fix the old name now")
+    e.sel = ui.doc.Selection { anchor: 8, caret: 16 }
+    let d = Dictated {}
+    d.hear(mut e, "", "")
+    assert e.selected() == "old name"
+    d.hear(mut e, "", "New")
+    d.hear(mut e, "New title.", "")
+    assert e.text == "Fix the new title now" && e.sel.anchor == e.sel.caret
+    undone(mut e)
+    assert e.text == "Fix the old name now"
+}
+
+test "what the person types elsewhere stays, wherever it is, and so does their caret" {
+    let e = editor_of("Start.|")
+    let d = Dictated {}
+    d.hear(mut e, "First one.", "Second is")
+    typed_at(mut e, "Sta", "XX")
+    assert drafted(e) == "StaXX|rt. First one. Second is"
+    d.hear(mut e, "", "Second is here")
+    assert drafted(e) == "StaXX|rt. First one. Second is here"
+    // In words that no longer change, they are the person's to change.
+    typed_at(mut e, "First", "!")
+    d.hear(mut e, "Second is here.", "Third")
+    assert drafted(e) == "StaXXrt. First!| one. Second is here. Third"
+    // Each step back takes the words since an edit of theirs, or that edit, never both.
+    undone(mut e)
+    assert e.text == "StaXXrt. First! one. Second is here"
+    undone(mut e)
+    assert e.text == "StaXXrt. First one. Second is here"
+}
+
+test "the open sentence is the person's once they touch it, and what is said next goes after it" {
+    let e = editor_of("|")
+    let d = Dictated {}
+    d.hear(mut e, "", "Open the pool")
+    let i = e.text.find("pool") ?? 0
+    e.replace(i, i + 4, "pull")
+    d.hear(mut e, "", "Open the pool request")
+    assert e.text == "Open the pull request"
+    d.hear(mut e, "Open the pool request now.", "")
+    assert e.text == "Open the pull request now."
+    d.hear(mut e, "", "Merge it")
+    assert drafted(e) == "Open the pull request now. Merge it|"
+}
+
+test "typed right behind the words, it stands before the next of them" {
+    let e = editor_of("|")
+    let d = Dictated {}
+    d.hear(mut e, "", "Rename the file")
+    e.insert(" foo.ts")
+    d.hear(mut e, "", "Rename the file to")
+    assert drafted(e) == "Rename the file foo.ts to|"
+    e.insert(" bar.ts")
+    d.hear(mut e, "Rename the file to.", "")
+    d.hear(mut e, "", "Then test")
+    assert drafted(e) == "Rename the file foo.ts to bar.ts then test|"
+}
+
+test "words taken back stay away: an undo, or the draft emptied, while more is said" {
+    let e = editor_of("Keep.|")
+    let d = Dictated {}
+    d.hear(mut e, "", "Wrong words")
+    undone(mut e)
+    assert e.text == "Keep."
+    d.hear(mut e, "", "Wrong words here")
+    assert e.text == "Keep. here"
+    e.replace(0, e.text.len(), "")
+    d.hear(mut e, "Wrong words here.", "Again")
+    assert e.text == "Again"
+}
+
+test "an open sentence that turns out to be nothing leaves the draft as it was" {
+    let e = editor_of("Keep.|")
+    let d = Dictated {}
+    d.hear(mut e, "", "Uh")
+    d.hear(mut e, "", "")
+    assert drafted(e) == "Keep.|" && e.doc.undo_len() == 0
+    d.hear(mut e, "", "Go")
+    assert drafted(e) == "Keep. Go|"
+}
+
+test "a second dictation goes on after the first, a step of its own" {
+    let e = editor_of("|")
+    let a = Dictated {}
+    a.hear(mut e, "One.", "")
+    let b = Dictated {}
+    b.hear(mut e, "", "Two")
+    b.hear(mut e, "Two.", "")
+    assert drafted(e) == "One. Two.|" && e.doc.undo_len() == 2
+    undone(mut e)
+    assert e.text == "One."
+}
+
+test "past the history's bound the words are still written once" {
+    let e = edit.Editor {}
+    e.doc = ui.doc.Document.new("", ui.doc.HistoryLimit { edits: 0, bytes: 0 })
+    let d = Dictated {}
+    d.hear(mut e, "", "One")
+    d.hear(mut e, "", "One two")
+    d.hear(mut e, "One two.", "")
+    assert e.text == "One two."
+}
+
+test "a change is the least that explains it, on whole characters" {
+    assert change_of("abc", "abXc") == (2, 0, 1) && change_of("aaa", "aa") == (2, 1, 0) && change_of("", "a") == (0, 0, 1) && change_of("a", "a") == (1, 0, 0)
+    // "é" and "è" share their first byte.
+    assert change_of("xéy", "xèy") == (1, 2, 2)
+}
+
+test "the second hearing takes the words' place while the person touched nothing, in the same step" {
+    let e = editor_of("Please|")
+    let d = Dictated {}
+    d.hear(mut e, "Open the pool.", "")
+    d.hear(mut e, "We test it.", "")
+    d.settle(mut e, "Open the pull request. Then we test it...")
+    assert drafted(e) == "Please open the pull request. Then we test it|" && e.doc.undo_len() == 1
+    undone(mut e)
+    assert e.text == "Please"
+}
+
+test "words the person touched, or typed after, are not heard again" {
+    for at in ["Please", "the", "it."] {
+        let e = editor_of("Please|")
+        let d = Dictated {}
+        d.hear(mut e, "Open the pool.", "")
+        d.hear(mut e, "We test it.", "")
+        typed_at(mut e, at, "!")
+        let was = drafted(e)
+        d.settle(mut e, "Open the pull request. We test it.")
+        assert drafted(e) == was
+    }
+    // Touched, and then more was said: still theirs.
+    let e = editor_of("|")
+    let d = Dictated {}
+    d.hear(mut e, "One.", "")
+    typed_at(mut e, "On", "x")
+    d.hear(mut e, "Two.", "")
+    d.settle(mut e, "One. Too.")
+    assert e.text == "Onxe. Two."
+    // Nothing heard at all, or nothing the second time: nothing changes.
+    let f = editor_of("Keep.|")
+    let g = Dictated {}
+    g.settle(mut f, "Noise.")
+    assert f.text == "Keep."
+    g.hear(mut f, "Go.", "")
+    g.settle(mut f, "")
+    assert drafted(f) == "Keep. Go.|"
+}
+
+/// The next of a fixed run of numbers under `n`.
+priv fn dice(mut seed: u64, n: u64) -> u64 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    (seed / 65536) % n
+}
+
+test "whatever is typed while words come, all of it is there after, and each said sentence once" {
+    for start in 1..200u64 {
+        let seed = start * 7919
+        let e = editor_of("Был план.\nEnd|")
+        let d = Dictated {}
+        let typed: Vec<str> = []
+        let clean = true
+        for s in 0..5u64 {
+            let words: Vec<str> = ["w${s}a", "слово${s}b", "w${s}c", "w${s}d"]
+            for n in 1..5u64 {
+                d.hear(mut e, "", std.text.join(words.slice(0, n), " "))
+                if dice(mut seed, 4) > 0 { continue }
+                // One character typed somewhere, on a character's edge.
+                let at = dice(mut seed, e.text.len() + 1)
+                while !e.text.is_char_boundary(at) { at -= 1 }
+                let mark = std.text.from_scalar(0x3B1u32 + typed.len().to_u32())
+                if at >= d.open { clean = false }
+                e.replace(at, at, mark)
+                typed.push(mark)
+            }
+            d.hear(mut e, "${std.text.join(words, " ")}.", "")
+        }
+        for m in typed { assert e.text.count(m) == 1 }
+        // Less what was typed, the draft is what it was and what was said.
+        let bare = e.text.clone()
+        for m in typed { bare = bare.replace(m, "") }
+        if clean { assert bare == "Был план.\nEnd w0a слово0b w0c w0d. w1a слово1b w1c w1d. w2a слово2b w2c w2d. w3a слово3b w3c w3d. w4a слово4b w4c w4d." }
+        for s in 0..5u64 { for w in ["w${s}a", "слово${s}b", "w${s}c", "w${s}d"] {
+            if bare.count(w) != 1 { let _ = dbg("$start $w ${e.text}") }
+            assert bare.count(w) == 1
+        } }
+    }
+}
