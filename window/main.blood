@@ -43,8 +43,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     // The scripts run off the frame loop to their end, a job each (`flow.Jobs`, tagged with what
     // it is for): the folder's scan ("scan", the folder), what commands left running ("procs"), a
     // worktree being made ("tree", the chat) and one being removed ("prune"), a branch switched
-    // to ("switch", the folder); the project's worktrees that are done with ("tidy", `TIDY_SCRIPT`,
-    // the folder: asked as the folder opens, as the window comes to the front and as a turn ends)
+    // to ("switch", the folder); the worktrees that are done with ("tidy", `TIDY_SCRIPT`, a machine at
+    // a time: asked as its link holds, as the window comes to the front and as a turn ends)
     // and their removal ("clear", only on the review's click); how full the disks are ("store",
     // `STORAGE_SCRIPT`: this Mac's, then each tied machine's, one at a time); the paths the chats
     // name ("paths"); a picture a reply names, fetched from its machine ("fetch", `PICTURE_SCRIPT`,
@@ -134,12 +134,11 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         a.agents.limit = (std.sys.Env.var("FINAL_AGENT_LIMIT") ?? "").parse_u64() ?? UPDATE_LIMIT
         a.agents.pause = (std.sys.Env.var("FINAL_AGENT_PAUSE") ?? "").parse_u64() ?? WAIT_PAUSE
     }
-    a.tidy.hidden = hidden_for(text_or_none(tidy_file()), a.cwd)
-    let saved_hidden = a.tidy.hidden.clone()
     // The window's small files, written only when what they keep changed (`flow.Kept`); each is
     // known as what the window made of it as it read it, so a file never written stays so.
     let kept = flow.Kept { dir: "${a.home}/.final" }
     a.storage.hidden = kept.read("storage")
+    a.tidy.hidden = kept.read("worktrees")
     a.lacks_told = read_told(kept.read("lacks"))
     // Dictation (chat/dictation/microphone.blood): the helper beside the app, in the bundle or in the folder it was
     // built in; a build without one has no microphone.
@@ -470,9 +469,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if a.switch is .Some(path) {
             hang_up(mut far)
             switch_to(mut l, mut a, path)
-            a.tidy = Tidy { trash: a.tidy.trash.clone(), hidden: hidden_for(text_or_none(tidy_file()), a.cwd) }
             a.set_panel(Panel.Tidy, false)
-            saved_hidden = a.tidy.hidden.clone()
             saved_tree = a.worktree
             held_for = a.folder()
             checked = 0
@@ -758,7 +755,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             }
         }
         let busy_now = a.chats.count(|c| c.busy)
-        if busy_now < working || (a.active && !was_active) { a.tidy.due = true }
+        if busy_now < working || (a.active && !was_active) { a.tidy.due = a.now }
         // The disks: at launch, every STORAGE_EVERY, and soon after a turn ends.
         if (busy_now < working && a.now - a.storage.asked > STORAGE_SOON) || a.now - a.storage.asked > STORAGE_EVERY { a.storage.due = true }
         // The first turn here: from now on Final's server starts with the login too (login_item.blood).
@@ -769,15 +766,23 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         working = busy_now
         if a.active && !was_active { a.ask_lacking() }
         was_active = a.active
-        if a.tidy.due && !jobs.busy("tidy") && !jobs.busy("clear") && a.knows(a.cwd) {
-            a.tidy.due = false
-            if a.line_at(a.cwd).known && remote_of(a.cwd) is .None { let _ = jobs.start_sh("tidy", TIDY_SCRIPT, [a.cwd.clone()], a.cwd, now) }
+        if !jobs.busy("tidy") && !a.tidy.busy && a.tidy_next() is .Some(m) {
+            a.tidy.asked.retain(|x| x.0 != m)
+            a.tidy.asked.push((m.clone(), a.now))
+            let args: Vec<str> = [a.tidy.trash.clone()]
+            args.append_move(a.tidy_folders(m))
+            let _ = start_at(mut jobs, "tidy", m, TIDY_SCRIPT, args, m, a.now)
         }
-        if jobs.poll("tidy") is .Some((out, of)) { if of == a.cwd && a.take_sweep(of, out) { r.invalidate(Win.Main) } }
+        if jobs.poll("tidy") is .Some((out, m)) {
+            if a.take_sweep(m, out) { r.invalidate(Win.Main) }
+            // A machine tied since the last round of disks says its free room too.
+            if !a.storage.disks.any(|d| d.place == m) { a.storage.due = true }
+        } else if jobs.busy("tidy") && a.now - jobs.started_at("tidy") > TIDY_LIMIT { jobs.stop("tidy") }
         if !a.tidy.going.is_empty() && !jobs.busy("clear") {
-            let args = clear_args(a.cwd, a.tidy.trash, a.tidy.going)
-            a.tidy.going = []
-            if !jobs.start_sh("clear", CLEAR_SCRIPT, args, "", now) { a.take_cleared("") }
+            a.tidy_batch()
+            let repo = a.tidy.batch[0].repo.clone()
+            // A machine that went away meanwhile is not woken for it.
+            if !a.machines_up().contains(machine_of(repo)) || !start_at(mut jobs, "clear", repo, CLEAR_SCRIPT, clear_args(repo, a.tidy.trash, a.tidy.batch), "", a.now) { a.take_cleared("") }
             r.invalidate(Win.Main)
         }
         // Down for one look more than it is, so the release reaches what it was pressed on first.
@@ -794,7 +799,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
             a.storage.due = false
             a.storage.asked = a.now
             // Asked from the back: this Mac first.
-            a.storage.queue = a.storage_round()
+            a.storage.queue = a.machines_up()
             a.storage.queue.reverse()
         }
         if !jobs.busy("store") && !a.storage.queue.is_empty() {
@@ -812,10 +817,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         }
         let _ = kept.save("storage", a.storage.hidden)
         let _ = kept.save("lacks", told_text(a.lacks_told))
-        if a.tidy.hidden != saved_hidden {
-            saved_hidden = a.tidy.hidden.clone()
-            write_quiet(tidy_file(), hidden_text(text_or_none(tidy_file()), a.cwd, saved_hidden))
-        }
+        let _ = kept.save("worktrees", a.tidy.hidden)
         // The paths the chats drawn name, and those of the chats held whole, asked as their logs
         // come in so that a chat opened links them from its first frame (chat/preload.blood).
         let named = [d.1.clone() for d in drawn_groups]

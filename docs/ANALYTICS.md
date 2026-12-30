@@ -287,8 +287,8 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `branch_create` | A new branch is asked of the folder, from the Line list or its level. | from_branch: bool |
 | `worktrees_review_toggle` | The merged worktrees' review opens or closes. | open: bool, count: u64 |
 | `worktree_check` | A worktree in the review is checked or unchecked. | — |
-| `worktrees_remove` | The review's Remove is pressed. | count: u64 |
-| `worktrees_removed` | The removal ended. | count: u64 (removed), outcome: enum |
+| `worktrees_remove` | The review's Remove is pressed. | count: u64, far: bool (any on another machine) |
+| `worktrees_removed` | The removal ended. | count: u64 (removed), outcome: enum, far: bool |
 | `worktrees_dismiss` | The merged worktrees' banner is dismissed. | count: u64 |
 | `projects_toggle` | The project list opens or closes at the composer's Where chip. | open: bool |
 | `project_open` | A folder of the project list is picked: where a new chat starts, or a bot's folder. | place: enum, bot: bool |

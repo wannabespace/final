@@ -16,6 +16,12 @@ In the terminal
 - A new chat says where it will work and on what, with your last chats an arrow key away.
 - It takes your terminal's own colours, light or dark, and draws well without any.
 
+Merged worktrees
+
+- The review of merged worktrees lists those on your other machines too, of every repository your chats and projects
+  know there, under each machine's name and free room and with the size of each. On a machine without a Trash
+  they are removed for good; one with work of its own, a process or a running chat in it is never offered.
+
 Search
 
 - ⌘K searches with the sidebar hidden too: it opens the sidebar.
