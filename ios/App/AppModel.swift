@@ -86,8 +86,9 @@ final class AppModel {
         let r = Remote(address: address) ?? Remote(host: address)
         let key = r.machine.address
         if let m = machines[key] { return m }
-        let provider = kept.first { $0.address == key }?.provider ?? (r.bare.hasSuffix(".ts.net") ? .tailscale : .ssh)
-        let m = Machine(remote: r, provider: provider)
+        let k = kept.first { $0.address == key }
+        let provider = k?.provider ?? (r.bare.hasSuffix(".ts.net") ? .tailscale : .ssh)
+        let m = Machine(remote: r, provider: provider, name: k?.name, door: k?.through.map { machine($0) })
         machines[key] = m
         return m
     }
@@ -105,6 +106,13 @@ final class AppModel {
 
     /// A project whose turns that end ring, its link started.
     private func linked(_ p: Project) -> Project {
+        p.given = { [weak self] out in
+            guard let self else { return }
+            switch out {
+            case .added: self.kept = Kept.machines; self.linkEverywhere()
+            case let .gone(address): self.path.removeAll { $0.machine == address }; self.forget(address)
+            }
+        }
         p.finished = { [weak self, weak p] chat in
             guard let self, let p else { return }
             if !chat.full { return self.finished(chat, in: p) }
@@ -137,7 +145,9 @@ final class AppModel {
 
     /// Links each machine kept that has no link of its every chat yet (the demo's has its own).
     func linkEverywhere() {
-        for m in kept.prefix(8) where everywhere[m.address] == nil && m.address != Demo.address {
+        Kept.deviceName = UIDevice.current.name
+        // A link keeps a Boat sandbox running, which bills: one is linked only as it is opened.
+        for m in kept.prefix(8) where everywhere[m.address] == nil && m.address != Demo.address && m.remote.via != "boat" {
             everywhere[m.address] = linked(Project(machine: machine(m.address), path: "*"))
         }
     }
@@ -171,7 +181,7 @@ final class AppModel {
 
     /// Measures every machine kept (the first eight, as they are linked) at once.
     func measureAll() async {
-        let ms = kept.prefix(8).map { machine($0.address) }
+        let ms = kept.prefix(8).filter { $0.remote.via != "boat" }.map { machine($0.address) }
         await withTaskGroup(of: Void.self) { g in for m in ms { g.addTask { await self.measure(m) } } }
     }
 

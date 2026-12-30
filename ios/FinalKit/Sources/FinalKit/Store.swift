@@ -54,8 +54,16 @@ public enum Kept {
         public var address: String
         public var provider: Provider
         public var projects: [String] = []
+        /// One a Mac's Final gave this phone (Devices.swift): the name it has there, the machine whose server
+        /// said so, and the one it is reached through when only that one can.
+        public var title: String?
+        public var by: String?
+        public var through: String?
         public var id: String { address }
-        public init(address: String, provider: Provider, projects: [String] = []) { self.address = address; self.provider = provider; self.projects = projects }
+        public init(address: String, provider: Provider, projects: [String] = [], title: String? = nil, by: String? = nil, through: String? = nil) {
+            self.address = address; self.provider = provider; self.projects = projects; self.title = title; self.by = by; self.through = through
+        }
+        public var name: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? remote.name }
         public var remote: Remote { Remote(address: address) ?? Remote(host: address) }
     }
 
@@ -66,6 +74,9 @@ public enum Kept {
         public init(text: String = "", images: [String] = [], pastes: [String] = []) { self.text = text; self.images = images; self.pastes = pastes }
         public var isEmpty: Bool { text.isEmpty && images.isEmpty && pastes.isEmpty }
     }
+
+    /// This phone's name, as it says who it is.
+    public nonisolated(unsafe) static var deviceName = "iPhone"
 
     static func load<T: Decodable>(_ key: String, _ fallback: T) -> T {
         guard let d = UserDefaults.standard.data(forKey: key), let v = try? JSONDecoder().decode(T.self, from: d) else { return fallback }
@@ -80,6 +91,9 @@ public enum Kept {
         get { load("machines", []) }
         set { save("machines", newValue) }
     }
+
+    /// A machine kept, by its name; one that is not, by its address's.
+    public static func name(_ address: String) -> String { (machines.first { $0.address == address } ?? Machine(address: address, provider: .ssh)).name }
 
     /// Forgets a machine: it leaves the list and its key is trusted no more, so one set up again
     /// (a new key) is asked about once, not refused for good.

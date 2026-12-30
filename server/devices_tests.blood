@@ -1,0 +1,93 @@
+namespace final
+
+// The devices that connect here and the words left for them, by the lines clients send.
+
+priv fn dev_line(mut s: Server, k: u64, line: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Vision } {
+    s.clients[k].outbox.clear()
+    s.handle(k, line)
+    std.text.from_utf8_lossy(s.clients[k].outbox.view_of())
+}
+
+test "a word waits for its device, is sent as it connects, and goes once it was taken" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = Server {}
+        s.clients = [Client { fd: -1 }, Client { fd: -1 }, Client { fd: -1 }]
+        assert dev_line(mut s, 0, "devices") == "devices\n"
+        // Left before the device ever connected.
+        let give = records("give", ["qMxYz-12", "add", "box", "ssh://me@box", "ssh-ed25519 AAAA", ""])
+        assert dev_line(mut s, 0, give) == ""
+        assert dev_line(mut s, 1, records("device", ["other-01", "phone", "Another", ""])) == ""
+        s.clients[0].outbox.clear()
+        let line = records("given", ["add", "box", "ssh://me@box", "ssh-ed25519 AAAA", ""])
+        assert dev_line(mut s, 2, records("device", ["qMxYz-12", "phone", "Anna's\niPhone\u{202e}", "k"])) == "$line\n"
+        // The window hears of it, its name made safe.
+        let got = read_devices(decode_all(fields(std.text.from_utf8_lossy(s.clients[0].outbox.view_of()).trim(), 2)[1]))
+        assert got.len() == 2 && got[0].id == "qMxYz-12" && got[0].name == "Anna's iPhone"
+        // Only the device itself takes it, and only that word.
+        let _ = dev_line(mut s, 1, records("took", ["add", "ssh://me@box"]))
+        let _ = dev_line(mut s, 2, records("took", ["gone", "ssh://me@box"]))
+        assert s.gifts.len() == 1
+        let _ = dev_line(mut s, 2, records("took", ["add", "ssh://me@box"]))
+        assert s.gifts.is_empty()
+        // One connected hears at once; a word takes the place of the last of the same machine.
+        s.clients[2].outbox.clear()
+        let _ = dev_line(mut s, 0, give)
+        let _ = dev_line(mut s, 0, records("give", ["qMxYz-12", "gone", "", "ssh://me@box", "", ""]))
+        assert s.gifts.len() == 1 && s.gifts[0].what == "gone"
+        assert std.text.from_utf8_lossy(s.clients[2].outbox.view_of()).lines().len() == 2
+        // Kept as the store has them.
+        let t = Server {}
+        t.load_devices(devices_line(s.devices), gifts_text(s.gifts))
+        assert t.devices == s.devices && t.gifts == s.gifts
+        let _ = dev_line(mut s, 0, records("undevice", ["qMxYz-12"]))
+        assert s.devices.len() == 1 && s.gifts.is_empty()
+    }
+}
+
+test "what a device may send is bounded, and a line that is not one changes nothing" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = Server {}
+        s.clients = [Client { fd: -1 }]
+        for bad in [records("device", ["../x", "phone", "n", "k"]), records("device", ["abc", "toaster", "n", "k"]), records("device", ["abc", "phone"]), "device\tnot json", "took", records("took", ["add", "x"]), records("give", ["a b", "add", "n", "p", "", ""]), records("give", ["abc", "own", "n", "p", "", ""]), records("device", ["abc", "phone", "x".repeat(3000), ""])] {
+            assert dev_line(mut s, 0, bad) == ""
+        }
+        assert s.devices.is_empty() && s.gifts.is_empty()
+        for i in 0..40u64 {
+            let _ = dev_line(mut s, 0, records("device", ["d$i", "phone", "n", ""]))
+            let _ = dev_line(mut s, 0, records("give", ["one", "add", "n", "ssh://m$i", "", ""]))
+        }
+        assert s.devices.len() == DEVICES_MAX && s.devices[0].id == "d39"
+        assert s.gifts.len() == GIFTS_MAX && s.gifts[0].place == "ssh://m8"
+    }
+}
+
+test "another machine's Final does not end the server of a window open here" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = Server { build: 5 }
+        s.clients.push(Client { fd: 0, window: 7 })
+        s.clients.push(Client { fd: 0 })
+        s.handle(1, "far")
+        s.handle(1, "build\t9")
+        assert !s.newer && std.text.from_utf8_lossy(s.clients[1].outbox.view_of()) == ("build\t5\t$LINES\n")
+        s.clients[0].window = 0
+        s.handle(1, "build\t9")
+        assert s.newer
+        // The window's own later build is, as ever, given a server of its own.
+        s.newer = false
+        s.clients[0].window = 7
+        s.handle(0, "build\t9")
+        assert s.newer
+    }
+}
+
+test "a later build is told by its number, whenever its file was made" {
+    assert build_rank(501, 10) > build_rank(500, 1798667398) && build_rank(500, 11) > build_rank(500, 10)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/A.app/Contents/MacOS")?
+        std.sys.Fs.make_dir_all("/A.app/Contents/Resources/servers")?
+        std.sys.write_text("/A.app/Contents/MacOS/final", "x")?
+        std.sys.write_text("/A.app/Contents/Resources/servers/build", "812\n")?
+        assert build_of("/A.app/Contents/MacOS/final", "/A.app/Contents/MacOS/final") / 10000000000 == 812
+        assert build_of("/A.app/Contents/MacOS/final", "/none") == 0
+    }
+}

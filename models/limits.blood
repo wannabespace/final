@@ -16,13 +16,6 @@ pub fn App.limits_of(s: App, a: Agent, m: str, via: str = "") -> Option<Limits> 
     .None
 }
 
-/// Takes a `limits` line's parts into `list`: the CLI's in place of what was known of it.
-pub fn take_limits_line(mut list: Vec<Limits>, parts: Vec<str>) {
-    let .Some(l) = read_limits(parts) else { return }
-    list.retain(|x| !(x.agent == l.agent && x.via == l.via))
-    list.push(l)
-}
-
 /// A moment ahead, short, on this Mac's clock: "in 12 min" within the hour, else the time alone
 /// today ("15:45"), else the day and the time ("Dec 28 at 09:00"); "" for none.
 pub fn App.at_short(s: App, at: i64) -> str {
@@ -119,59 +112,84 @@ pub fn App.held_words(s: App, c: Chat) -> (str, str) {
     ("Waiting for the limit", if h.known { "back ${at}" } else { "trying again ${at}" })
 }
 
-/// A way to go on now from a chat stopped at its limit: a model to pick (another CLI's, or one of
-/// the same CLI under another limit) and what its button says.
-@derive(Eq, Show)
-pub struct GoOn { pick: str, label: str }
-
-/// What a way to go on that changes the account, not the model, has before the account's id.
-pub const ACCOUNT_WAY: str = "account "
-
-/// The ways chat `i` can go on now: another sign-in of Claude Code; another model of its CLI when its limit names a family (Opus,
-/// Sonnet), then another CLI that can run on its machine (the one picked last first, then in the
-/// list's order), its first model, two at most; none known at its own limit.
+/// The ways chat `i` can go on now (`ways_among`), as its machine's server knows it.
 pub fn App.ways_on(s: App, i: u64) -> Vec<GoOn> {
-    let c = s.chats[i]
-    let m = machine_of(c.cwd)
-    let own = c.agent()
-    let list = s.catalog_on(m)
-    let out: Vec<GoOn> = []
-    let k = c.limit_item() ?? return out
-    let kind = limit_kind("", c.items[k].text)
-    // Another of its sign-ins first: the same model, the same chat.
-    for x in s.accounts_for(i) {
-        if x.id == c.account || !out.is_empty() { continue }
-        if s.limits_of(own, m, x.id) is .Some(l) { if l.state(s.now) == "out" { continue } }
-        out.push(GoOn { pick: "$ACCOUNT_WAY${x.id}", label: "Continue as ${x.title()}" })
-    }
-    if own == Agent.Claude && (kind == "Opus" || kind == "Sonnet") {
-        let other = if kind == "Opus" { "sonnet" } else { "opus" }
-        if list.find(|x| agent_of(x.series) == own && !x.older && x.series.contains(other)) is .Some(x) { out.push(GoOn { pick: x.series.clone(), label: "Continue on ${x.name}" }) }
-    }
+    let m = machine_of(s.chats[i].cwd)
+    // The CLI picked last first.
     let order: Vec<Agent> = [agent_of(s.last_pick)]
     for a in AGENTS { if !order.contains(a) { order.push(a) } }
-    let others: u64 = 0
-    for a in order {
-        if a == own || others >= 2 || s.cannot_run(a, m) { continue }
-        if s.limits_of(a, m) is .Some(l) { if l.state(s.now) == "out" { continue } }
-        let .Some(x) = list.find(|x| agent_of(x.series) == a && !x.older) else { continue }
-        out.push(GoOn { pick: x.series.clone(), label: "Continue on ${a.title()}" })
-        others += 1
+    ways_among(s.chats[i], s.catalog_on(m), s.accounts_for(i), s.limits_on(m), order.filter(|a| !s.cannot_run(a, m)), s.now)
+}
+
+/// Why no other CLI is among the ways of chat `i`, each in few words: "Codex is at its limit until 16:00, Grok is
+/// signed out."; "" with nothing to say.
+pub fn App.no_ways(s: App, i: u64) -> str {
+    let m = machine_of(s.chats[i].cwd)
+    let states: Vec<AgentState> = [if s.state_on(a, m) != AgentState.Missing && s.cannot_run(a, m) { AgentState.SignedOut } else { s.state_on(a, m) } for a in AGENTS]
+    let said: Vec<str> = []
+    for (words, at) in why_not(s.chats[i].agent(), s.catalog_on(m), states, s.limits_on(m), s.now) {
+        let when = s.at_short(at)
+        said.push("$words${if when.is_empty() { "" } else if when.starts_with("in ") { " for ${when[3..when.len()]} more" } else { " until ${when}" }}")
+    }
+    if said.is_empty() { "" } else { "${std.text.join(said, ", ")}." }
+}
+
+/// Subagents that wait for one limit: the first's place among the chats stands for them, their words
+/// ("5 wait for the limit · back at 15:45").
+pub struct KidsWait { kids: Vec<u64>, words: str }
+
+/// The subagents of chat `p` that wait for a limit, those of one CLI's sign-in together.
+pub fn App.kids_waiting(s: App, p: u64) -> Vec<KidsWait> {
+    let keys: Vec<str> = []
+    let out: Vec<KidsWait> = []
+    for k in 0..s.chats.len() {
+        let c = s.chats[k]
+        if c.parent != s.chats[p].id || c.archived || c.hold is .None { continue }
+        let key = c.limit_key()
+        if keys.find_index(|x| x == key) is .Some(g) { out[g].kids.push(k) } else {
+            keys.push(key)
+            out.push(KidsWait { kids: [k], words: "" })
+        }
+    }
+    let several = out.len() > 1
+    for g in mut out {
+        // The first to go on says when.
+        let first = g.kids[0]
+        for k in g.kids { if s.chats[k].hold is .Some(h) { if s.chats[first].hold is .Some(f) { if h.until < f.until { first = k } } } }
+        let (_, when) = s.held_words(s.chats[first])
+        g.words = "${g.kids.len()} ${if g.kids.len() == 1 { "waits" } else { "wait" }} for ${if several { "${s.chats[first].agent().title()}'s" } else { "the" }} limit · ${when}"
     }
     out
+}
+
+/// Goes on, or stops waiting, for every subagent that waits for the limit subagent `kid` does: `how` and `what`
+/// as a `ways` line has them (`server/bots/limited_subagents.blood`).
+pub fn App.kids_way(mut s: App, kid: u64, how: str, what: str) {
+    let p = s.chats.find_index(|c| c.id == s.chats[kid].parent) ?? return
+    for g in s.kids_waiting(p) {
+        if !g.kids.contains(kid) { continue }
+        s.outbox.push("ways\t${s.chats[kid].id}\t$how\t${std.text.join([s.chats[k].id.clone() for k in g.kids], " ")}\t$what\n")
+    }
 }
 
 /// Goes on now from the chat in view, stopped at its limit, on `pick`: another model of its CLI is
 /// picked and the chat goes on at once; a chat goes on in a new chat on another CLI, its message
 /// sent there at once when the cut turn did nothing, else left as the draft with where the work so
-/// far is; a bot goes on where it is, on any CLI. Its hold ends, its alert the record.
+/// far is; a bot goes on where it is, on any CLI; a subagent in a copy of it under the same agent, which opens. Its hold ends, its alert the record.
 pub fn App.limit_on(mut s: App, pick: str) {
     let old = s.current
     let ch = s.chats[old].clone()
     if pick.starts_with(ACCOUNT_WAY) {
         s.use_account(machine_of(ch.cwd), pick[ACCOUNT_WAY.len()..pick.len()].clone())
-        s.outbox.push("resume\t${ch.id}\n")
+        if ch.hold is .Some(_) { s.outbox.push("resume\t${ch.id}\n") } else { s.retry() }
         return
+    }
+    if agent_of(pick) != ch.agent() && ch.bot.is_empty() && s.chats.any(|x| x.id == ch.parent) {
+        let c = s.copy_from(ch)
+        c.pick = pick.clone()
+        c.parent = ch.parent.clone()
+        s.outbox.push("ways\t${ch.id}\ton\t${ch.id}:${c.id}\t$pick\n")
+        return s.open_copy(c)
     }
     if agent_of(pick) == ch.agent() || !ch.bot.is_empty() {
         s.pick_model(pick)

@@ -316,6 +316,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// Held at its limit until it goes on by itself (`held` records, a `list` record's part after
     /// the question), and what the running turn heard of its limits (`Chat.refused`).
     public var hold: Hold?
+    /// The sign-in of Claude Code it runs on (`Chat.account`), "" its own.
+    public var account = ""
     /// Where Final's own compaction of the chat stands (`Chat.carry`, server/chats/compaction.blood).
     var carry = Carry.none
     /// How long the running turn worked before Final cut it, in ms (`Chat.before_ms`).
@@ -387,7 +389,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         // "<until> <kind> <yes|>", or "" while it is not held.
         let h = p[27].split(separator: " ", omittingEmptySubsequences: false).map(String.init)
         hold = Int64(h[0]).flatMap { $0 > 0 ? Hold(until: $0, kind: h.count > 1 ? h[1] : "", known: h.count > 2 && h[2] == "yes") : nil }
-        // p[28] is its account, which this app does not show.
+        account = p[28]
         next = p[29]
         pausedAs = Int64(p[30]) ?? 0
         kidAsks = askKeys(p[31])
@@ -602,6 +604,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "pick":
             pick = first
             if next == pick { next = "" }
+        case "account": account = first
         case "next": next = first == pick ? "" : first
         case "place": cwd = first
         case "archive":
@@ -680,7 +683,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             orderQueue()
         case "fail":
             fail(first, parts.count > 1 ? parts[1] : "")
-            // The server's end cut it, and it did not go on by itself.
+            // Why, where the server knows: its end cut it, or its limit is still there.
             if parts.count > 4, let n = items.indices.last, items[n].kind == .error { items[n].stop = parts[2] }
         case "held": takeHeld(parts)
         default: break

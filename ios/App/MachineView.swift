@@ -13,6 +13,12 @@ struct MachineView: View {
             VStack(alignment: .leading, spacing: 0) {
                 LinkNote(state: machine.state, machine: machine) { Task { await machine.loadProjects() } }
                     .padding(.horizontal, Space.inset).padding(.bottom, 12)
+                if let k = model.kept.first(where: { $0.address == machine.id }), let by = k.by {
+                    AlertCard(kind: .info, title: "Added by \(Kept.name(by)): \(k.name)", detail: k.through == nil ? "" : "Reached through \(Kept.name(by)), while it is awake.") {
+                        Button("Remove") { model.path.removeAll(); model.forget(machine.id) }.buttonStyle(.final(.outline, small: true))
+                    }
+                    .padding(.horizontal, Space.inset).padding(.bottom, 12)
+                }
                 SectionLabel(text: "Projects").padding(.horizontal, Space.column).padding(.bottom, 6)
                 if machine.projects == nil, case .idle = machine.state {
                     HStack(spacing: 8) { Spinner(); Text("Asking \(machine.name)…").font(Face.secondary).foregroundStyle(Ink.muted) }

@@ -1,0 +1,123 @@
+namespace final
+
+// The devices that connect to this machine: phones and the windows of other computers, each saying who it
+// is after its `hello`, and the word this machine's own window leaves for one of them, of a machine it was
+// let in on (machines/devices.blood). The server keeps and passes on; it reaches nothing itself, and whoever
+// writes these lines has a shell here as the person already, so they give nobody anything more.
+
+/// A device that connected here: its id (a phone's is its key's, `phone_id`; a computer's is drawn once), its
+/// kind ("phone", "computer"), its name, the public key it signs in with ("" when it could not tell), and when
+/// it last connected (wall ns).
+@derive(Eq, Show)
+pub struct Device { id: str, kind: str, name: str, key: str = "", seen: i64 = 0 }
+
+/// Word for device `to`: `what` ("add" or "gone") of the machine it reaches at `place`, by `name`, showing
+/// host key `key`; `through`: only by way of this machine (`final --through`).
+@derive(Eq, Show)
+pub struct Gift { to: str, what: str, name: str, place: str, key: str = "", through: bool = false }
+
+/// The most devices kept, the words waiting for one, and how long a line may be, in bytes.
+pub const DEVICES_MAX: u64 = 32
+pub const GIFTS_MAX: u64 = 32
+pub const DEVICE_LINE_MAX: u64 = 2400
+
+/// The longest name a device is shown and kept by, in bytes.
+pub const PHONE_NAME_MAX: u64 = 40
+
+/// A name another device gave (a stranger's words, for a phone's knock), made safe to show and keep: no
+/// control character (a tab or a newline would split `~/.final/phones`) nor one that turns text around, at
+/// most `PHONE_NAME_MAX` bytes.
+pub fn phone_name(raw: str) -> str {
+    let out = ""
+    for c in raw.chars() {
+        let bad = c < 0x20 || (c >= 0x7f && c < 0xa0) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0x200e || c == 0x200f
+        if bad { out.push(" ") } else { std.text.push_char(mut out, c) }
+    }
+    let t = out.trim().clone()
+    if t.len() <= PHONE_NAME_MAX { return t }
+    t[0..t.floor_char_boundary(PHONE_NAME_MAX)].trim().clone()
+}
+
+/// The devices as the `devices` line and the store have them, five parts each, and back.
+pub fn devices_line(list: Vec<Device>) -> str {
+    let parts: Vec<str> = []
+    for d in list { parts.append_cloned([d.id.clone(), d.kind.clone(), d.name.clone(), d.key.clone(), "${d.seen}"]) }
+    records("devices", parts)
+}
+pub fn read_devices(parts: Vec<str>) -> Vec<Device> {
+    let out: Vec<Device> = []
+    let i: u64 = 0
+    while i + 5 <= parts.len() {
+        if plain_id(parts[i]) { out.push(Device { id: parts[i].clone(), kind: parts[i + 1].clone(), name: phone_name(parts[i + 2]), key: parts[i + 3].clone(), seen: parts[i + 4].parse_i64() ?? 0 }) }
+        i += 5
+    }
+    out
+}
+
+/// A word as its device is sent it, and as `took` answers it.
+pub fn given_line(g: Gift) -> str { records("given", [g.what.clone(), g.name.clone(), g.place.clone(), g.key.clone(), if g.through { "through" } else { "" }]) }
+pub fn read_gift(to: str, parts: Vec<str>) -> Option<Gift> {
+    if parts.len() != 5 || !(parts[0] == "add" || parts[0] == "gone") || parts[2].is_empty() { return .None }
+    .Some(Gift { to: to.clone(), what: parts[0].clone(), name: phone_name(parts[1]), place: parts[2].clone(), key: parts[3].clone(), through: parts[4] == "through" })
+}
+
+/// The words waiting, a line each, as the store keeps them.
+priv fn gifts_text(list: Vec<Gift>) -> str { std.text.join(list.map(|g| "${g.to}\t${given_line(g)}"), "\n") }
+
+pub fn Server.load_devices(mut s: Server, devices: str, gifts: str) {
+    let f = fields(devices, 2)
+    if f.len() == 2 { s.devices = read_devices(decode_all(f[1])) }
+    for l in gifts.lines() {
+        let g = fields(l, 3)
+        if g.len() == 3 { if read_gift(g[0], decode_all(g[2])) is .Some(w) { s.gifts.push(w) } }
+    }
+}
+
+/// Handles `device <id> <kind> <name> <key>` (who client `k` is; it is sent the words waiting for it),
+/// `took <what> <place>` (it has one), and from this machine's own window `devices` (it hears of them as they
+/// change), `give <id> <what> <name> <place> <key> <through>` and `undevice <id>`.
+pub fn Server.device_line(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let f = fields(line, 2)
+    if line.len() > DEVICE_LINE_MAX { return }
+    let parts = if f.len() == 2 { decode_all(f[1]) } else { [] }
+    if f[0] == "devices" {
+        s.clients[k].devices = true
+        s.clients[k].outbox.push_str("${devices_line(s.devices)}\n")
+    } else if f[0] == "device" && parts.len() == 4 {
+        if !plain_id(parts[0]) || !(parts[1] == "phone" || parts[1] == "computer") { return }
+        let d = Device { id: parts[0].clone(), kind: parts[1].clone(), name: phone_name(parts[2]), key: parts[3].clone(), seen: std.time.wall_ns() }
+        s.clients[k].device = d.id.clone()
+        // The last to connect first, so the one not seen longest makes room.
+        s.devices.retain(|x| x.id != d.id)
+        let next: Vec<Device> = [d.clone()]
+        next.append_cloned(s.devices)
+        s.devices = next.slice(0, std.num.min(next.len(), DEVICES_MAX))
+        s.keep_devices()
+        for g in s.gifts { if g.to == d.id { s.clients[k].outbox.push_str("${given_line(g)}\n") } }
+    } else if f[0] == "took" && parts.len() == 2 {
+        let me = s.clients[k].device.clone()
+        if me.is_empty() { return }
+        s.gifts.retain(|g| !(g.to == me && g.what == parts[0] && g.place == parts[1]))
+        s.keep_state("gifts", gifts_text(s.gifts))
+    } else if f[0] == "give" && parts.len() == 6 {
+        if !plain_id(parts[0]) { return }
+        let g = read_gift(parts[0], parts.slice(1, 6)) ?? return
+        s.gifts.retain(|x| !(x.to == g.to && x.place == g.place))
+        while s.gifts.filter(|x| x.to == g.to).len() >= GIFTS_MAX { let _ = s.gifts.remove(s.gifts.find_index(|x| x.to == g.to) ?? break) ?? break }
+        s.gifts.push(g.clone())
+        s.keep_state("gifts", gifts_text(s.gifts))
+        for c in mut s.clients { if c.device == g.to { c.outbox.push_str("${given_line(g)}\n") } }
+    } else if f[0] == "undevice" && parts.len() == 1 {
+        s.devices.retain(|d| d.id != parts[0])
+        s.gifts.retain(|g| g.to != parts[0])
+        s.keep_state("gifts", gifts_text(s.gifts))
+        s.keep_devices()
+    }
+}
+
+/// Keeps the devices, and tells the windows that hear of them.
+priv fn Server.keep_devices(mut s: Server) needs { std.sys.Env, std.sys.Fs } {
+    let line = devices_line(s.devices)
+    s.keep_state("devices", line)
+    for c in mut s.clients { if c.devices { c.outbox.push_str("$line\n") } }
+}

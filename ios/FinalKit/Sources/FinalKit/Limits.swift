@@ -32,7 +32,7 @@ public func stopOf(_ a: Agent, _ detail: String, _ status: Int, _ code: String) 
     let w = detail.lowercased()
     if code == "contextWindowExceeded" || holdsAny(w, fullWords) { return .full }
     if a == .codex && !code.isEmpty {
-        if code == "usageLimitExceeded" { return holdsAny(w, ["quota exceeded", "billing", "credit"]) ? .credit : .limit }
+        if code == "usageLimitExceeded" { return w.contains("spend cap") ? .spend : !w.contains("hit your usage limit") && holdsAny(w, ["quota exceeded", "billing", "credit"]) ? .credit : .limit }
         if code == "rateLimitExceeded" { return .throttle }
         if code == "responseTooManyFailedAttempts" { return status == 429 ? .throttle : status >= 500 ? .overload : .other }
         if code.hasSuffix("SpendLimitExceeded") || code == "sessionBudgetExceeded" { return .spend }
@@ -40,7 +40,9 @@ public func stopOf(_ a: Agent, _ detail: String, _ status: Int, _ code: String) 
         if code == "unauthorized" { return .auth }
     }
     if holdsAny(w, ["temporarily limiting requests", "not your usage limit"]) { return .throttle }
-    if code == "rejected" || code == "-32003" || (w.contains("hit your") && w.contains("limit")) || holdsAny(w, ["usage limit reached", "resource_exhausted", "quota reached"]) {
+    if holdsAny(w, ["capacity_exhausted", "capacity exhausted", "at capacity"]) { return .overload }
+    if holdsAny(w, ["credit limit", "spend cap", "limit is set to $0"]) { return .spend }
+    if code == "rejected" || code == "-32003" || (w.contains("hit your") && w.contains("limit")) || holdsAny(w, ["usage limit reached", "resource_exhausted", "quota reached", "out of extra usage"]) {
         return holdsAny(w, ["spend limit", "usage credits"]) ? .spend : .limit
     }
     if code == "billing_error" || holdsAny(w, ["credit balance is too low", "quota exceeded", "insufficient_quota", "out of credit"]) { return .credit }
@@ -57,13 +59,16 @@ public func limitKind(_ kind: String, _ detail: String) -> String {
     let k = kind.lowercased()
     if k == "five_hour" || k == "session" { return "session" }
     if k == "seven_day" || k == "weekly" { return "weekly" }
-    if k == "seven_day_opus" || k == "opus" { return "Opus" }
-    if k == "seven_day_sonnet" || k == "sonnet" { return "Sonnet" }
+    for f in families where k == f.lowercased() || k == "seven_day_\(f.lowercased())" { return f }
     let w = detail.lowercased()
     if w.contains("session limit") { return "session" }
     if w.contains("weekly limit") { return "weekly" }
-    if w.contains("opus limit") { return "Opus" }
-    if w.contains("sonnet limit") { return "Sonnet" }
+    for f in families where w.contains("\(f.lowercased()) limit") { return f }
+    // "You've hit your usage limit for <model>. Switch to another model now, …"
+    if let r = detail.range(of: "usage limit for "), let end = detail[r.upperBound...].range(of: ". ") {
+        let model = detail[r.upperBound..<end.lowerBound].trimmingCharacters(in: .whitespaces)
+        if !model.isEmpty, model.utf8.count <= 40 { return model }
+    }
     if !kind.isEmpty && k != "overage" && !k.contains("_") { return kind }
     return "usage"
 }

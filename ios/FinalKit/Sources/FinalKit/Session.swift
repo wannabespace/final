@@ -26,9 +26,16 @@ public final class Machine: Identifiable {
     @ObservationIgnored private var conn: SSHConnection?
     @ObservationIgnored private var dialing: Task<SSHConnection, Error>?
 
-    public init(remote: Remote, provider: Provider) { self.remote = remote.machine; self.provider = provider }
+    /// The machine this one is reached through (`final --through`), for one only that machine reaches.
+    @ObservationIgnored public let door: Machine?
+    public let name: String
 
-    public var name: String { remote.name }
+    public init(remote: Remote, provider: Provider, name: String? = nil, door: Machine? = nil) {
+        self.remote = remote.machine
+        self.provider = provider
+        self.name = name ?? remote.name
+        self.door = door
+    }
 
     /// The connection, made again when it was lost.
     public func connection() async throws -> SSHConnection {
@@ -124,6 +131,7 @@ public final class Machine: Identifiable {
         #if DEBUG
         if let port = Bridge.port { return try await Bridge.open(port, command) }
         #endif
+        if let door { return try await door.open(throughCommand(remote.address, command)) }
         return try await connection().open(command)
     }
 
@@ -176,7 +184,7 @@ public struct Brief: Equatable, Sendable {
 }
 
 /// The number of the server's lines and records this app speaks (`LINES` in server/serve.blood).
-public let serverLines = 4
+public let serverLines = 5
 
 /// What to say when `answer`, a server's to `build`, is one of other lines than this app's, "" when it
 /// is not (`other_final`): which of the two has to be updated.
@@ -201,10 +209,14 @@ public final class Project: Identifiable {
     public var keys: [String: String] = [:]
     /// What the machine's server says of each CLI's limits there (`limits` lines, asked with `limits`).
     public var limits: [Limits] = []
+    /// Claude Code's sign-ins there (`accounts`).
+    public var accounts: [Account] = []
     /// When the agents that list no models were last asked again (`askModels`).
     private var modelsAsked: Date?
     /// The message asked back into the draft (`edit`), till its server gives it.
     @ObservationIgnored var taking: (chat: String, text: String)?
+    /// Called as a machine a Mac gave this phone came into its list, or is to go from it.
+    @ObservationIgnored public var given: ((GivenOutcome) -> Void)?
     /// Called with a chat and the message taken back out of its queue for its draft.
     @ObservationIgnored public var gaveBack: ((String, Item) -> Void)?
     public var state: LinkState = .idle
@@ -403,7 +415,9 @@ public final class Project: Identifiable {
                             if l == "whole" { settle() } else { receive(l) }
                         } else if l == Script.attached {
                             // Its build first, whose answer says whether the two speak the same lines.
-                            ch.write("build\t0\nstore\nkeys\nlimits\nhello\t\(path)\n")
+                            ch.write("build\t0\nstore\nkeys\nlimits\naccounts\nhello\t\(path)\n")
+                            // Who this phone is, by the link of the machine's every chat alone.
+                            if path == "*" { ch.write(deviceLine(name: Kept.deviceName, publicLine: KeyStore.publicLine())) }
                         } else if l.hasPrefix("build\t") {
                             said = otherFinal(l, machine.name)
                             if !said.isEmpty { plain = true; break read }
@@ -615,11 +629,21 @@ public final class Project: Identifiable {
             keys = parseKeys(f[1])
             return
         }
+        if f[0] == "given" {
+            let p = decodeAll(f[1]), all = Kept.machines
+            if p.count == 5 { say(records("took", [p[0], p[2]])) }
+            if let by = all.first(where: { $0.address == machine.id }), let out = takeGiven(f[1], by: by, kept: all, known: { KnownHosts().known($0) }, store: DeviceStore()) { given?(out) }
+            return
+        }
         if f[0] == "limits" {
             if let l = Limits(parts: decodeAll(f[1])) {
                 limits.removeAll { $0.agent == l.agent && $0.via == l.via }
                 limits.append(l)
             }
+            return
+        }
+        if f[0] == "accounts" {
+            accounts = Account.list(decodeAll(f[1]))
             return
         }
         // The server's answer to an edit: `<id>\tscheduled`, or `<id>\trefused\t"<why>"`.

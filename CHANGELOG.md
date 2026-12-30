@@ -29,6 +29,28 @@ Agents
   agent steers its own subagents as often as it needs; of the others, after 8 in a row with no word from you the
   next is refused. One you stopped or archived is not woken.
 
+At a limit
+
+- Subagents that wait for one limit are one line in their agent's chat, "5 wait for the limit · back at 15:45", with
+  Try Now, Continue on… and Stop Waiting once for all of them. Their agent is told once: who waits, until when, and
+  which other models could run.
+- A subagent that goes on on another CLI goes on under the same agent, in a copy that has read all it did.
+- With nowhere to go on, the alert says why ("Codex is at its limit until 16:00, Grok is signed out.") and offers
+  Choose a Model…. After "Still limited", with no credit left or on an error Final does not know, the ways are there too.
+- The iPhone and Android apps have the same buttons, and `final` in the terminal has them as a list: `/limit`.
+- Codex's own words of a limit that also offer more credits are read as a limit, so the chat waits for the reset. A
+  reset said by its date ("Dec 28 at 3pm") is understood.
+
+Your other devices
+
+- A machine you add can be added to your phones and other computers too: its page lists them, each with Add, and
+  the foot of the sidebar asks once. Nothing is given unasked. The device then has the machine in its list, says
+  which Mac added it, and can remove it. Only public keys move.
+- An OrbStack or Boat machine goes to a phone through this Mac, while it is awake.
+- Taking a device out takes the machine off its list as well.
+- Two computers connected to one machine no longer end each other's server when their Finals are not the same build.
+- A Boat sandbox that was deleted says so, and is not tried again.
+
 Merged worktrees
 
 - The review of merged worktrees lists those on your other machines too, of every repository your chats and projects
