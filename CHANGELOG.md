@@ -16,6 +16,11 @@ In the terminal
 - A new chat says where it will work and on what, with your last chats an arrow key away.
 - It takes your terminal's own colours, light or dark, and draws well without any.
 
+Agents
+
+- An agent asks how it stands with `final status`: model, context, tokens, cost, limits, folders, what it left
+  running. `final set` changes its name, model and folders, or a subagent's name and model; the chat says who did it.
+
 Merged worktrees
 
 - The review of merged worktrees lists those on your other machines too, of every repository your chats and projects

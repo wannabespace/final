@@ -347,7 +347,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// How the transcript's last item ends it: "error", "stopped", or "" (`Chat.end_mark`).
     public var endMark: String {
         guard whole else { return ends }
-        guard let last = items.last else { return "" }
+        guard let last = items.last(where: { $0.kind != .notice || $0.detail != "set" }) else { return "" }
         if last.kind == .error { return "error" }
         if last.kind == .notice && last.text.hasPrefix("Stopped") { return "stopped" }
         return ""

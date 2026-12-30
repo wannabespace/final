@@ -1,0 +1,267 @@
+namespace final
+
+// `final status` and `final set`: how a chat stands and what its agent may change of it. Each reaches
+// the chat it is called in and the chats that one started (`Server.about`), never another.
+
+/// Why chat `me` may not ask of chat `id`, or "" when it is itself or one it started.
+priv fn Server.about(s: Server, me: str, id: str) -> str {
+    if s.index(me) is .None { return "there is no chat $me" }
+    if me == id { "" } else { s.mine(me, id) }
+}
+
+/// What `final status` says of chat `c` at `now` (wall ns), a line a fact, its transcript under `home`: all
+/// but the machine and the processes, which the command itself looks at (`status_main`).
+pub fn Server.status_text(s: Server, c: u64, now: i64, home: str) -> str needs { std.sys.Clock } {
+    let ch = s.chats[c]
+    let out = if ch.bot.is_empty() { "${ch.title()}  ${ch.id}\n" } else { "${ch.bot}, an agent  ${ch.id}\n" }
+    let on = if ch.pick.is_empty() { ch.model.clone() } else { ch.pick.clone() }
+    out.push("model: ${model_label(on)}${if on.is_empty() { "" } else { " ($on)" }}${if ch.next.is_empty() { "" } else { ", from the next turn ${model_label(ch.next)} (${ch.next})" }}\n")
+    out.push("state: ${kid_state(ch)}${how_long(ch, now)}\n")
+    let m = ch.meter
+    let window = s.window_of(c)
+    if m.context > 0 { out.push("context: ${count(m.context)}${if window > 0 { " of ${count(window)}" } else { "" }}\n") }
+    if m.turns > 0 && m.tokens > 0 { out.push("used: ${count(m.tokens)} tokens (${m.cached * 100 / m.tokens}% cached)${if m.priced { " · ${money(m.cost)}" } else { "" }} · ${duration(m.ms)} · ${m.turns} ${if m.turns == 1 { "turn" } else { "turns" }}\n") }
+    let via = if ch.hold is .Some(h) { h.via.clone() } else { ch.account.clone() }
+    let limits = if s.limits.find(|l| l.agent == ch.agent() && l.via == via) is .Some(l) { l.windows.filter(|w| w.live(now)) } else { [] }
+    for w in limits {
+        let left = if w.out || w.used >= 100 { "none left" } else { "${100 - w.used}% left" }
+        out.push("limit: ${window_name(w.name)}, $left${if w.resets > 0 { ", resets ${local_text(w.resets)}" } else { "" }}\n")
+    }
+    let moves = s.moves.find(|x| x.0 == ch.id)
+    out.push(if ch.bot.is_empty() { "folder: ${ch.cwd}\n" } else { "folders: ${std.text.join(ch.places(), ", ")}${if moves is .Some(x) { "; once it is idle ${std.text.join(x.1, ", ")}" } else { "" }}\n" })
+    for k in s.chats { if k.parent == ch.id && !k.archived && at_work(k) { out.push("subagent: ${k.id}  ${kid_state(k)}  ${k.title()}\n") } }
+    let next = ch.schedules.filter(|x| x.next > 0)
+    next.sort_by_key({ x => x.next })
+    for x in next { out.push("scheduled: ${local_text(x.next)}  ${x.line()}\n") }
+    if m.turns > 0 { out.push("transcript: ${transcript_path(home, ch.cwd, ch.id)}\n") }
+    out
+}
+
+/// What `final set` was asked: "" for what stays.
+@derive(Eq, Show)
+pub struct Change { name: str = "", model: str = "", add: Vec<str> = [], remove: Vec<str> = [], first: str = "" }
+
+/// Changes chat `id` as chat `me` asks, and says what it did; else "" and why not in `why`, with nothing
+/// changed. Its transcript says who changed what.
+pub fn Server.change(mut s: Server, me: str, id: str, ask: Change, mut why: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    why = s.about(me, id)
+    if !why.is_empty() { return "" }
+    let c = s.index(id) ?? 0
+    if me == id && !s.chats[c].parent.is_empty() { why = "a subagent changes nothing of itself: what started it may" }
+    else if s.chats[c].archived { why = "$id was archived by the person" }
+    else if !ask.model.is_empty() {
+        why = s.unknown_model(ask.model)
+        if why.is_empty() { why = s.stays(c, ask.model) }
+    }
+    if !why.is_empty() { return "" }
+    s.warm(c)
+    let did: Vec<str> = []
+    if !ask.add.is_empty() || !ask.remove.is_empty() || !ask.first.is_empty() {
+        // Onto what was asked for before and waits.
+        let list = if s.moves.find(|x| x.0 == id) is .Some(x) { x.1.clone() } else { s.chats[c].places() }
+        for p in ask.remove {
+            if !list.contains(p) {
+                why = "$p is not one of its folders: ${std.text.join(list, ", ")}"
+                return ""
+            }
+        }
+        list.retain(|p| !ask.remove.contains(p) && p != ask.first)
+        for p in ask.add { if !list.contains(p) && p != ask.first { list.push(p.clone()) } }
+        if !ask.first.is_empty() {
+            let rest = list.clone()
+            list = [ask.first.clone()]
+            list.append_move(rest)
+        }
+        why = s.folders_refused(c, list)
+        if !why.is_empty() { return "" }
+        s.moves.retain(|x| x.0 != id)
+        // A turn at work ends where it began.
+        let waits = s.chats[c].busy && list[0] != s.chats[c].cwd
+        if waits { s.moves.push((id.clone(), list.clone())) } else { let _ = s.set_folders(id, list) }
+        did.push("folders to ${std.text.join(list, ", ")}${if waits { " once it is idle" } else { "" }}")
+    }
+    if !ask.model.is_empty() {
+        let _ = s.pick(c, ask.model)
+        did.push("model to ${model_label(ask.model)}${if s.chats[c].unstarted() { "" } else { " from the next turn" }}")
+    }
+    if !ask.name.is_empty() {
+        if s.chats[c].bot.is_empty() { s.rename(c, ask.name) } else { s.record(c, records("bot", [ask.name.clone(), "${s.chats[c].seed}"])) }
+        did.push("name to ${ask.name}")
+    }
+    let p = s.index(me) ?? 0
+    let by = if !s.chats[p].bot.is_empty() { s.chats[p].bot.clone() } else if me == id { "The agent" } else { "The chat that started this one" }
+    let said = std.text.join(did, ", the ")
+    s.record(c, records("noted", ["set", "", "$by set the $said"]))
+    "Set the $said.\n"
+}
+
+/// Moves the agents whose new first folder waited for their turn to end (`Server.change`), once idle.
+pub fn Server.tick_moves(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.moves.is_empty() { return }
+    s.timed = true
+    for (id, list) in s.moves.clone() {
+        let c = s.index(id) ?? continue
+        if s.chats[c].busy || s.chats[c].hold is .Some(_) || s.chats[c].waits() { continue }
+        s.moves.retain(|x| x.0 != id)
+        let why = s.set_folders(id, list)
+        if !why.is_empty() { s.record(c, records("noted", ["set", "", "Folders stay: $why"])) }
+    }
+}
+
+/// `status <caller> <chat>`, answered `<caller>\tstatus\t<json text> <json its CLI>`, and `set <caller> <chat> <json name>
+/// <json model> <json first> <json add…, a line each> <json remove…>`, answered `<caller>\tset\t<json text>`; or
+/// `refused` and why.
+pub fn Server.status_line(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let f = fields(line, 4)
+    if f.len() < 3 { return }
+    let why = ""
+    let text = ""
+    let cli = ""
+    if f[0] == "status" {
+        why = s.about(f[1], f[2])
+        if why.is_empty() {
+            let c = s.index(f[2]) ?? 0
+            s.warm(c)
+            cli = s.chats[c].agent().command()
+            text = s.status_text(c, std.time.wall_ns(), std.sys.Env.var("HOME") ?? "")
+        }
+    } else {
+        let p = if f.len() > 3 { decode_all(f[3]) } else { [] }
+        if p.len() != 5 { return }
+        let ask = Change { name: p[0].trim(), model: p[1].trim(), first: p[2].clone(), add: [x.clone() for x in p[3].lines()], remove: [x.clone() for x in p[4].lines()] }
+        text = s.change(f[1], f[2], ask, mut why)
+    }
+    s.clients[k].outbox.push_str(if why.is_empty() { "${f[1]}\t${records(f[0], [text, cli])}\n" } else { "${f[1]}\t${record("refused", why)}\n" })
+}
+
+// ---- What runs
+
+/// What chat's commands run, from `ps -axo pid=,pgid=,etime=,ppid=,rss=,command=`: the processes under its
+/// agent `root` (0 none runs), whichever its CLI, and those its commands left running (`groups`, which only
+/// Claude Code's are noted in). The CLI itself (`cli`) is none of them, nor is the command that asks, `me`,
+/// with the shells it runs under. Each with its memory in bytes.
+pub fn under_agent(ps: str, root: u64, groups: Vec<u64>, me: u64, cli: str) -> Vec<(Job, u64)> {
+    let rows: Vec<(Job, u64, u64)> = []
+    for line in ps.lines() {
+        let f = line.trim().split_whitespace()
+        // One that ended and nobody waited for is not running.
+        if f.len() < 6 || f[5] == "<defunct>" { continue }
+        rows.push((Job { pid: f[0].parse_u64() ?? continue, group: f[1].parse_u64() ?? continue, secs: etime(f[2]), command: short(after_fields(line, 5)) }, f[3].parse_u64() ?? 0, (f[4].parse_u64() ?? 0) * 1024))
+    }
+    let asks: Vec<u64> = []
+    let at = me
+    while at > 1 && at != root && !asks.contains(at) {
+        asks.push(at)
+        at = if rows.find(|r| r.0.pid == at) is .Some(r) { r.1 } else { 0 }
+    }
+    let tree: Vec<u64> = if root > 1 { [root] } else { [] }
+    let i: u64 = 0
+    while i < tree.len() {
+        for (j, parent, _) in rows { if parent == tree[i] && j.pid != me && !tree.contains(j.pid) { tree.push(j.pid) } }
+        i += 1
+    }
+    [(j.clone(), mem) for (j, _, mem) in rows if j.pid != root && !asks.contains(j.pid) && (tree.contains(j.pid) || (groups.contains(j.group) && !asks.contains(j.group))) && j.command.split(" ")[0] != cli]
+}
+
+/// The agent process of chat `id` as the server notes them (`agents_path`): its pid, 0 when none runs.
+pub fn agent_pid(noted: str, id: str) -> u64 {
+    for line in noted.lines() {
+        let f = line.split(" ")
+        if f.len() == 3 && f[2] == id { return f[0].parse_u64() ?? 0 }
+    }
+    0
+}
+
+/// The lines `final status` says of processes `jobs`, their ports in `ports`.
+pub fn running_text(jobs: Vec<(Job, u64)>, ports: Vec<(u64, str)>, noted: bool) -> str {
+    let out = ""
+    for (j, mem) in jobs {
+        let port = if ports.find(|p| p.0 == j.pid) is .Some(p) { "  port ${p.1}" } else { "" }
+        let command = if j.command.len() <= COMMAND_MAX { j.command.clone() } else { "${j.command[0..j.command.floor_char_boundary(COMMAND_MAX)]}…" }
+        out.push("running: pid ${j.pid}$port  ${duration(j.secs * 1000)}  ${bytes_words(mem)}  $command\n")
+    }
+    if jobs.is_empty() { out.push("running: nothing\n") }
+    if !noted { out.push("A process that detached itself wholly from the agent is not listed.\n") }
+    out
+}
+
+/// Bytes of a command's line `final status` prints.
+priv const COMMAND_MAX: u64 = 160
+
+/// Asks the server `line` for chat `me`, answered by a `head` record: its parts; none once why not is said.
+priv fn asked_of(line: str, head: str, me: str) -> Vec<str> needs { std.sys.Host, std.os.Libc } {
+    let why = ""
+    let .Some(raw) = dial(mut why) else {
+        let _ = failed(why)
+        return []
+    }
+    defer { close_fd(raw) }
+    let inbox = std.bytes.Bytes.new()
+    let rec = await_record(raw, line, me, ["$head\t", "refused\t"], mut inbox)
+    if rec.is_empty() { let _ = failed("the server went away") } else if rec.starts_with("refused\t") { let _ = refused(rec) } else { return decode_all(fields(rec, 2)[1]) }
+    []
+}
+
+/// `final status [<id>]`, in chat `me`.
+priv fn status_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
+    if args.len() > 1 || (args.len() == 1 && args[0].starts_with("-")) {
+        let odd = args.find(|x| x.starts_with("-")) ?? ""
+        return wrong("status", if odd.is_empty() { "status takes one chat's id" } else { "there is no option $odd" }, odd)
+    }
+    let id = if args.is_empty() || args[0] == "here" { me.clone() } else { args[0].clone() }
+    let said = asked_of("status\t$me\t$id\n", "status", me)
+    if said.len() < 2 { return 1 }
+    let home = std.sys.Env.var("HOME") ?? ""
+    // The shell's parent is this command.
+    let ps = printed("/bin/sh", ["-c", "echo $$PPID; exec ps -axo pid=,pgid=,etime=,ppid=,rss=,command="]) ?? ""
+    let mine = (ps.lines().find(|_l| true) ?? "").trim().parse_u64() ?? 0
+    let jobs = under_agent(ps, agent_pid(std.sys.Fs.read_text(agents_path(home)) ?? "", id), groups(std.sys.Fs.read_text(procs_path(home, id)) ?? ""), mine, said[1])
+    let ports = if jobs.is_empty() { [] } else { listening(printed("/bin/sh", ["-c", "PATH=\"$$PATH:/usr/sbin\" exec lsof -nP -a -iTCP -sTCP:LISTEN -F pn -p \"$$1\" 2>/dev/null", "sh", std.text.join(["${j.0.pid}" for j in jobs], ",")]) ?? "") }
+    say("${said[0]}machine: ${(printed("/bin/sh", ["-c", "uname -n"]) ?? "").trim()}\n${running_text(jobs, ports, said[1] == Agent.Claude.command())}")
+    0
+}
+
+/// What `final set` was given: the chat's id ("" the caller's), and what to change, folders whole under
+/// `here`; what is wrong with it in `why`, the word in `odd`.
+pub fn set_call(args: Vec<str>, here: str, mut why: str, mut odd: str) -> (str, Change) {
+    let ask = Change {}
+    let id = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if !a.starts_with("-") {
+            if !id.is_empty() { why = "set takes one chat's id; a name of several words goes in quotes" }
+            id = a
+            continue
+        }
+        if !(a is "--name" | "--model" | "--add-folder" | "--remove-folder" | "--first-folder") {
+            why = "there is no option $a"
+            odd = a
+            break
+        }
+        let v = if i < args.len() { args[i].trim().clone() } else { "" }
+        i += 1
+        if v.is_empty() {
+            why = "$a takes a value"
+            break
+        }
+        let path = std.path.normalize(std.path.join(here, v))
+        if a == "--name" { ask.name = v } else if a == "--model" { ask.model = v } else if a == "--add-folder" { ask.add.push(path) } else if a == "--remove-folder" { ask.remove.push(path) } else { ask.first = path }
+    }
+    if why.is_empty() && ask == (Change {}) { why = "set takes what to change" }
+    (id, ask)
+}
+
+/// `final set [<id>] --name … --model …`, in chat `me`.
+priv fn set_main(me: str, args: Vec<str>) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc } {
+    let why = ""
+    let odd = ""
+    let (id, ask) = set_call(args, work_dir(), mut why, mut odd)
+    if !why.is_empty() { return wrong("set", why, odd) }
+    let to = if id.is_empty() || id == "here" { me.clone() } else { id }
+    let said = asked_of("${records("set\t$me\t$to", [ask.name, ask.model, ask.first, std.text.join(ask.add, "\n"), std.text.join(ask.remove, "\n")])}\n", "set", me)
+    if said.is_empty() { return 1 }
+    say(said[0])
+    0
+}

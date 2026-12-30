@@ -87,6 +87,8 @@ pub struct Server {
     /// Counts the changes to the keys kept here (`keys changed`): an idle agent started under an
     /// older count ends (`Proc.key_gen`).
     key_gen: u64 = 0,
+    /// Agents whose folders change once they are idle (`Server.change`), and to which.
+    moves: Vec<(str, Vec<str>)> = [],
     /// Chats waiting for Vision to read their first message's images.
     naming: Vec<Naming> = [],
     /// How many times a chat's records were read from the store since the server started.
@@ -376,6 +378,9 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
     } else if f[0] == "kids" || f[0] == "halt" || f[0] == "steer" {
         // From an agent's `final spawn` alone, `final stop` and `final send` (`server/bots/subagents.blood`).
         s.kin_line(k, line)
+    } else if f[0] == "status" || f[0] == "set" {
+        // From a chat's `final status` and `final set` (`server/bots/status.blood`).
+        s.status_line(k, line)
     } else if f[0] == "facts" && f.len() == 2 {
         // What the command tells a chat's agent of the chat itself: its row (whether it is a
         // bot, where it runs), its schedules and its other folders, then `live`.
@@ -421,21 +426,7 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
     } else if f[0] == "pick" && f.len() == 4 {
         let parts = decode_all(f[3])
         if parts.is_empty() { return }
-        let c = s.find(f[1], f[2])
-        // A session does not move between CLIs: a started bot's pick of another one is kept, and its
-        // next turn moves it (`take_next`); a started chat stays on its own. One picked while it moves
-        // waits for the turn after.
-        let moves = s.chats[c].handing() && s.chats[c].carry_why() == "moved"
-        if !s.chats[c].unstarted() && (moves || agent_of(parts[0]) != s.chats[c].agent()) {
-            if !s.chats[c].bot.is_empty() && parts[0] != s.chats[c].next { s.record(c, record("next", parts[0])) }
-            return
-        }
-        // Back on its own CLI, nothing was moved and nothing is.
-        if !s.chats[c].next.is_empty() { s.record(c, record("next", "")) }
-        if parts[0] == s.chats[c].pick { return }
-        // A started chat keeps its process: the next message sets the model first.
-        if !s.chats[c].unstarted() { s.chats[c].switched = true }
-        s.record(c, record("pick", parts[0]))
+        s.pick(s.find(f[1], f[2]), parts[0])
     } else if f[0] == "account" && f.len() == 4 {
         // Which of Claude Code's sign-ins the chat runs on, from its next turn: its session goes on.
         let parts = decode_all(f[3])
@@ -458,10 +449,7 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
     } else if f[0] == "rename" && f.len() == 3 {
         let parts = decode_all(f[2])
         if parts.is_empty() || parts[0].trim().is_empty() { return }
-        let c = s.find(f[1], "")
-        // A name given by hand stands: Vision's, still to come, does not replace it.
-        s.naming.retain(|n| n.chat != c)
-        s.record(c, record("name", parts[0].trim()))
+        s.rename(s.find(f[1], ""), parts[0].trim())
     } else if f[0] == "follow" && f.len() == 2 {
         s.clients[k].chat = f[1].clone()
         // The chat as it is, then `live`: the follower's own message comes next.
@@ -570,6 +558,39 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         s.clients[k].outbox.push_str(s.limits_text(std.time.wall_ns()))
         s.relimit = true
     }
+}
+
+/// Whether chat `c` keeps what is picked for it apart (`Chat.next`): its session is on another CLI, or
+/// moves now.
+priv fn Server.apart(s: Server, c: u64, model: str) -> bool {
+    !s.chats[c].unstarted() && ((s.chats[c].handing() && s.chats[c].carry_why() == "moved") || agent_of(model) != s.chats[c].agent())
+}
+
+/// Why chat `c` stays where it is with `model` picked, "" when it does not: a session does not move between
+/// CLIs, and only a bot begins a new one.
+pub fn Server.stays(s: Server, c: u64, model: str) -> str {
+    if s.chats[c].bot.is_empty() && s.apart(c, model) { "a chat that began on ${s.chats[c].agent().title()} stays there: $model is another's" } else { "" }
+}
+
+/// Puts chat `c` on `model` from its next turn. A started bot's pick of another CLI is kept, and its next
+/// turn moves it (`take_next`); one picked while it moves waits for the turn after.
+pub fn Server.pick(mut s: Server, c: u64, model: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.apart(c, model) {
+        if !s.chats[c].bot.is_empty() && model != s.chats[c].next { s.record(c, record("next", model)) }
+        return
+    }
+    // Back on its own CLI, nothing was moved and nothing is.
+    if !s.chats[c].next.is_empty() { s.record(c, record("next", "")) }
+    if model == s.chats[c].pick { return }
+    // A started chat keeps its process: the next message sets the model first.
+    if !s.chats[c].unstarted() { s.chats[c].switched = true }
+    s.record(c, record("pick", model))
+}
+
+/// Names chat `c` by hand, which stands: Vision's, still to come, does not replace it.
+pub fn Server.rename(mut s: Server, c: u64, name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.naming.retain(|n| n.chat != c)
+    s.record(c, record("name", name))
 }
 
 /// Gives chat `c` a message the person or its agent sent: it waits in the queue while a turn runs or others

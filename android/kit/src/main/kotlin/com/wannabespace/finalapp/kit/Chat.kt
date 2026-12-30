@@ -316,7 +316,7 @@ data class Chat(
     val endMark: String
         get() {
             if (!whole) return ends
-            val last = items.lastOrNull() ?: return ""
+            val last = items.lastOrNull { it.kind != Kind.Notice || it.detail != "set" } ?: return ""
             return if (last.kind == Kind.Error) "error" else if (last.stopped) "stopped" else ""
         }
 

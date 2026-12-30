@@ -6,6 +6,10 @@ import Testing
     c.apply(record: records("user", ["Fix lint"]))
     c.apply(record: records("noted", ["by", "b", "Stop asked by Pip"]))
     #expect(c.items.last?.kind == .notice && c.items.last?.text == "Stop asked by Pip" && c.items.last?.detail == "by" && c.items.last?.callID == "b")
+    // What an agent set of a chat that failed leaves it failed.
+    c.apply(record: record("fail", "It broke."))
+    c.apply(record: records("noted", ["set", "", "Pip set the name to Login"]))
+    #expect(c.endMark == "error")
     c.apply(record: records("noted", ["stop", "", "Stop sent: 3 subagents", "3"]))
     #expect(c.items.last?.text == "Stop sent: 3 subagents" && c.items.last?.detail == "stop")
     // Not one of its own: no notice.

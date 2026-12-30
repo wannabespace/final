@@ -1,0 +1,115 @@
+namespace final
+
+test "status says how the chat stands, and an agent's its subagents and schedules" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        s.start_kid("k1", "/w", "b", "", "Fix the login")
+        s.record(0, s.chats[0].ask("go", [], []))
+        s.record(0, done_json(3000))
+        s.chats[0].meter.context = 34000
+        s.chats[0].meter.window = 200000
+        s.chats[0].folders = ["/api"]
+        s.chats[0].schedules = [Schedule { when: "0 9 * * *", task: "Triage\nall", next: 60000000000 }]
+        let _ = s.take_limit(Agent.Claude, "allowed", "five_hour", 90000000000, 40, 0)
+        let text = s.status_text(0, 1000000000, "/h")
+        let lines = text.lines()
+        assert lines[0] == "Pip, an agent  b" && lines[1] == "model: Haiku (haiku)" && lines[2].starts_with("state: done")
+        assert text.contains("\ncontext: 34K of 200K\nused: 3K tokens (0% cached) · $0.01 · 2s · 1 turn\nlimit: Session, 60% left, resets ")
+        assert text.contains("\nfolders: /w, /api\nsubagent: k1  working  Fix the login\nscheduled: ") && text.contains("  Triage\ntranscript: /h/.final/chats/-w/b.md\n")
+        // A subagent has neither, and one on its first turn no transcript.
+        let kid = s.status_text(1, 1000000000, "/h")
+        assert kid.starts_with("Fix the login  k1\nmodel: Haiku") && kid.contains("\nfolder: /w\n") && !kid.contains("scheduled") && !kid.contains("transcript")
+    }
+}
+
+/// What `change` did: its words, or why not after a "!".
+priv fn changed(mut s: Server, me: str, id: str, ask: Change) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let why = ""
+    let said = s.change(me, id, ask, mut why)
+    if why.is_empty() { said } else { "!$why" }
+}
+
+test "set changes the chat itself or a subagent it started, no other, and the transcript says who" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        s.start_kid("k1", "/w", "b", "", "Fix the login")
+        s.record(1, done_json(10))
+        s.chats.push(Chat.new("other", "/w"))
+        s.logs.push([])
+        assert changed(mut s, "b", "k1", Change { name: "Login", model: "opus@high" }) == "Set the model to Opus · High from the next turn, the name to Login.\n"
+        assert s.chats[1].pick == "opus@high" && s.chats[1].switched && s.chats[1].name == "Login"
+        let last = s.chats[1].items[s.chats[1].items.len() - 1]
+        assert last.text == "Pip set the model to Opus · High from the next turn, the name to Login" && noted(last)
+        assert kid_state(s.chats[1]) == "done"
+        // Itself: an agent's name is the agent's, its face stays.
+        let seed = s.chats[0].seed
+        assert changed(mut s, "b", "b", Change { name: "Otto" }) == "Set the name to Otto.\n" && s.chats[0].bot == "Otto" && s.chats[0].seed == seed
+        assert changed(mut s, "other", "other", Change { name: "Docs" }) == "Set the name to Docs.\n" && s.chats[2].items[0].text == "The agent set the name to Docs"
+        // Refused, with nothing changed.
+        let n = s.logs[1].len()
+        assert changed(mut s, "k1", "k1", Change { name: "Mine" }) == "!a subagent changes nothing of itself: what started it may"
+        assert changed(mut s, "other", "k1", Change { name: "Mine" }).starts_with("!k1 is not a subagent of yours")
+        assert changed(mut s, "b", "nope", Change { name: "Mine" }) == "!there is no chat nope"
+        assert changed(mut s, "b", "k1", Change { name: "Mine", add: ["/"] }) == "!only an agent has folders"
+        assert changed(mut s, "b", "k1", Change { name: "Mine", model: "codex:gpt-5" }) == "!a chat that began on Claude Code stays there: codex:gpt-5 is another's"
+        s.catalog = [Model { name: "Opus", about: "", series: "opus" }]
+        assert changed(mut s, "b", "k1", Change { name: "Mine", model: "gemma" }).starts_with("!No model gemma here. The models: opus")
+        assert s.logs[1].len() == n && s.chats[1].name == "Login"
+    }
+}
+
+test "a stopped or failed chat stays so once its name is set" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        s.start_kid("k1", "/w", "b", "", "Fix the login")
+        s.record(1, record("fail", "It broke."))
+        assert kid_state(s.chats[1]) == "failed"
+        let _ = changed(mut s, "b", "k1", Change { name: "Login" })
+        assert kid_state(s.chats[1]) == "failed"
+    }
+}
+
+test "an agent's first folder changes once it is idle, the others at once" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        for d in ["/w", "/api", "/docs"] { std.sys.Fs.make_dir_all(d)? }
+        let s = bot_server()
+        s.record(0, s.chats[0].ask("go", [], []))
+        assert changed(mut s, "b", "b", Change { add: ["/docs"] }) == "Set the folders to /w, /docs.\n" && s.chats[0].places() == ["/w", "/docs"]
+        assert changed(mut s, "b", "b", Change { first: "/api" }) == "Set the folders to /api, /w, /docs once it is idle.\n" && s.chats[0].cwd == "/w"
+        // One asked for after goes onto it.
+        assert changed(mut s, "b", "b", Change { remove: ["/docs"] }) == "Set the folders to /api, /w once it is idle.\n"
+        assert s.status_text(0, 0, "/h").contains("folders: /w, /docs; once it is idle /api, /w\n")
+        s.tick_moves()
+        assert s.chats[0].cwd == "/w"
+        s.record(0, done_json(10))
+        s.tick_moves()
+        assert s.chats[0].places() == ["/api", "/w"] && s.moves.is_empty()
+        assert changed(mut s, "b", "b", Change { remove: ["/gone"] }) == "!/gone is not one of its folders: /api, /w"
+        assert changed(mut s, "b", "b", Change { add: ["/gone"] }) == "!/gone is no folder here"
+        assert changed(mut s, "b", "b", Change { remove: ["/api", "/w"] }) == "!an agent has a folder"
+    }
+}
+
+test "set is read as it is written" {
+    let why = ""
+    let odd = ""
+    assert set_call(["k1", "--name", "Login fix", "--add-folder", "../api"], "/w/app", mut why, mut odd) == ("k1", Change { name: "Login fix", add: ["/w/api"] }) && why == ""
+    for (line, said) in [("--nmae x", "there is no option --nmae"), ("--model", "--model takes a value"), ("k1", "set takes what to change"), ("--name Login fix it", "set takes one chat's id; a name of several words goes in quotes")] {
+        why = ""
+        let _ = set_call(line.split(" "), "/w", mut why, mut odd)
+        assert why == said
+    }
+}
+
+test "what runs is what the agent started, whichever its CLI, but not the CLI nor the command that asks" {
+    // The server 10; Codex 20 through its launcher, a server it left (30), its shell 40 asking (41, 42).
+    let ps = "10 10 01:00 1 100 final --serve\n20 20 01:00 10 100 node /opt/codex app-server\n21 20 01:00 20 100 /opt/bin/codex app-server\n30 30 02:05 21 2048 /usr/bin/python3 -m http.server\n40 40 00:01 21 100 /bin/zsh -c final status\n41 40 00:01 40 100 final status\n42 40 00:00 41 100 ps -axo\n50 50 00:10 1 1024 npm run dev\n60 20 00:09 21 0 <defunct>\n"
+    let codex = under_agent(ps, 20, [], 41, "codex")
+    assert codex.len() == 1 && codex[0].0.pid == 30 && codex[0].1 == 2097152
+    assert running_text(codex, [(30, "8000")], false) == "running: pid 30  port 8000  2m 5s  2.0 MB  python3 -m http.server\nA process that detached itself wholly from the agent is not listed.\n"
+    // Claude Code's groups are noted, so one that left the tree is seen too; its own command's is not.
+    assert [j.0.pid for j in under_agent(ps, 20, [50, 40], 41, "claude")].contains(50)
+    assert ![j.0.pid for j in under_agent(ps, 0, [50, 40], 41, "claude")].contains(42)
+    assert running_text([], [], true) == "running: nothing\n"
+    assert agent_pid("501 940 k1\n502 950 b\n", "b") == 502 && agent_pid("501 940 k1\n", "b") == 0
+}

@@ -8,6 +8,10 @@ class KidsTests {
         c.applyRecord(records("user", listOf("Fix lint")))
         c.applyRecord(records("noted", listOf("by", "b", "Stop asked by Pip")))
         expect(c.items.lastOrNull()?.kind == Kind.Notice && c.items.lastOrNull()?.text == "Stop asked by Pip" && c.items.lastOrNull()?.detail == "by" && c.items.lastOrNull()?.callID == "b")
+        // What an agent set of a chat that failed leaves it failed.
+        c.applyRecord(record("fail", "It broke."))
+        c.applyRecord(records("noted", listOf("set", "", "Pip set the name to Login")))
+        expect(c.endMark == "error")
         c.applyRecord(records("noted", listOf("stop", "", "Stop sent: 3 subagents", "3")))
         expect(c.items.lastOrNull()?.text == "Stop sent: 3 subagents" && c.items.lastOrNull()?.detail == "stop")
         // Not one of its own: no notice.
