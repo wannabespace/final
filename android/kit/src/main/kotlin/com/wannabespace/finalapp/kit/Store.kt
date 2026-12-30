@@ -37,8 +37,11 @@ object Kept {
     /** Where files brought from machines are kept, a folder each (Copies.kt). */
     lateinit var copies: File
 
-    data class Machine(val address: String, val provider: Provider, val projects: List<String> = emptyList()) {
+    /** One a Mac's Final gave this phone (Devices.kt) has the name it has there, the machine whose server said
+     *  so ([by]), and the one it is reached [through] when only that one can; "" else. */
+    data class Machine(val address: String, val provider: Provider, val projects: List<String> = emptyList(), val title: String = "", val by: String = "", val through: String = "") {
         val remote: Remote get() = Remote.of(address) ?: Remote(address)
+        val name: String get() = title.ifEmpty { remote.name }
     }
 
     data class Draft(val text: String = "", val images: List<String> = emptyList(), val pastes: List<String> = emptyList()) {
@@ -50,8 +53,20 @@ object Kept {
     private fun save(key: String, lines: List<List<String>>) { shelf[key] = lines.joinToString("\n") { l -> l.joinToString("\t", transform = ::jsonString) } }
 
     var machines: List<Machine>
-        get() = load("machines").filter { it.size >= 2 }.map { Machine(it[0], Provider.of(it[1]), it.drop(2)) }
-        set(v) = save("machines", v.map { listOf(it.address, it.provider.key) + it.projects })
+        get() {
+            val given = load("given").filter { it.size == 4 }.associateBy { it[0] }
+            return load("machines").filter { it.size >= 2 }.map { m -> given[m[0]].let { g -> Machine(m[0], Provider.of(m[1]), m.drop(2), g?.get(1) ?: "", g?.get(2) ?: "", g?.get(3) ?: "") } }
+        }
+        set(v) {
+            save("given", v.filter { it.by.isNotEmpty() }.map { listOf(it.address, it.title, it.by, it.through) })
+            save("machines", v.map { listOf(it.address, it.provider.key) + it.projects })
+        }
+
+    /** This phone's name, as it says who it is. */
+    var deviceName: String = "Phone"
+
+    /** A machine kept, by its name; one that is not, by its address's. */
+    fun name(address: String): String = (machines.firstOrNull { it.address == address } ?: Machine(address, Provider.Ssh)).name
 
     /** Forgets a machine: it leaves the list and its key is trusted no more, so one set up again (a new
      *  key) is asked about once, not refused for good. */

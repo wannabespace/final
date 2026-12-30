@@ -77,3 +77,52 @@ final class Locked: @unchecked Sendable {
     func set(_ s: String) { lock.withLock { v = s } }
     var value: String { lock.withLock { v } }
 }
+
+// A machine a Mac gives the phone after they paired (machines/devices.blood, server/devices.blood).
+
+private let mini = Kept.Machine(address: "ssh://me@mini", provider: .ssh)
+private func given(_ what: String, _ place: String, key: String = "", through: Bool = false, name: String = "box", by: Kept.Machine = mini, kept: [Kept.Machine] = [mini], known: [String: String] = [:], store: PairStore) -> GivenOutcome? {
+    takeGiven([what, name, place, key, through ? "through" : ""].map(jsonString).joined(separator: "\t"), by: by, kept: kept, known: { known[$0] }, store: store)
+}
+
+@Test func thePhoneSaysWhoItIsAsTheMacNamesIt() {
+    #expect(deviceLine(name: "Anna's\niPhone\u{202e}", publicLine: "ssh-ed25519 \(key) final@iphone") == "device\t\"njEo9A_F\"\t\"phone\"\t\"Anna's iPhone\"\t\"ssh-ed25519 \(key)\"\n")
+}
+
+@Test func aMachineGivenIsKeptWithItsKeyAndWhoGaveIt() {
+    let s = Remembered(), k = "ssh-ed25519 \(door)"
+    #expect(given("add", "ssh://me@box:2222", key: k, store: s) == .added("ssh://me@box:2222"))
+    #expect(s.kept == [Kept.Machine(address: "ssh://me@box:2222", provider: .ssh, title: "box", by: "ssh://me@mini")])
+    #expect(s.trusted == ["[box]:2222": k])
+    #expect(given("add", "boat://bx_1", through: true, name: "sand\tbox", store: s) == .added("boat://bx_1"))
+    #expect(s.kept.last?.through == "ssh://me@mini" && s.kept.last?.name == "sand box")
+    #expect(throughCommand("boat://bx_1", "sh -c 'x'") == #"~/.local/bin/final --through 'boat://bx_1' 'sh -c '\''x'\'''"#)
+}
+
+@Test func whatAMachineMaySayOfAnotherIsBounded() {
+    let s = Remembered(), k = "ssh-ed25519 \(door)"
+    for place in ["ssh://me@mini", "ssh://-oProxy=x", "ssh://a b", "ssh://a;b", "ssh://box/etc", "/etc", "boat://bx_1"] { #expect(given("add", place, key: k, store: s) == nil) }
+    for bad in ["", "ssh-rsa AAAA", k + " x", k + "\nssh-ed25519 \(key)"] { #expect(given("add", "ssh://box", key: bad, store: s) == nil) }
+    // A key this phone knows otherwise stays the one it knows.
+    #expect(given("add", "ssh://box", key: k, known: ["box": "ssh-ed25519 \(key)"], store: s) == nil)
+    // No machine reached through another leads to a third.
+    #expect(given("add", "boat://bx_2", through: true, by: Kept.Machine(address: "boat://bx_1", provider: .ssh, through: "ssh://me@mini"), store: s) == nil)
+    #expect(s.kept.isEmpty && s.trusted.isEmpty)
+    // Only who gave it takes it back.
+    let box = Kept.Machine(address: "ssh://box", provider: .ssh, by: "ssh://other")
+    #expect(given("gone", "ssh://box", kept: [mini, box], store: s) == nil)
+    #expect(given("gone", "ssh://me@mini", kept: [mini, box], store: s) == nil)
+    #expect(given("gone", "ssh://box", by: Kept.Machine(address: "ssh://other", provider: .ssh), kept: [mini, box], store: s) == .gone("ssh://box"))
+}
+
+@Test func whatBoatSaysThroughAMacReadsPlainly() {
+    let stopped = trouble(#"{"code":"machine_not_running","error":"Sandbox bx_1 is stopped. Run `boat resume bx_1`, then retry.","event":"error","status":400}"#, "box")
+    let gone = trouble(#"{"code":"not_found","error":"not found (404)","event":"error","status":404}"#, "box")
+    #expect(stopped == "box is stopped: start it from the Mac." && lasting(stopped))
+    #expect(gone == "box is gone from Boat." && lasting(gone))
+}
+
+@Test func aMachineKeptBeforeReadsStill() throws {
+    let old = try JSONDecoder().decode(Kept.Machine.self, from: Data(#"{"address":"ssh://a","provider":"ssh","projects":[]}"#.utf8))
+    #expect(old == Kept.Machine(address: "ssh://a", provider: .ssh) && old.name == "a")
+}

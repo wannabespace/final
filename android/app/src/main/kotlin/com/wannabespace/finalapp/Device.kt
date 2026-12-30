@@ -2,6 +2,8 @@ package com.wannabespace.finalapp
 
 import android.app.Application
 import android.content.SharedPreferences
+import android.os.Build
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.compose.runtime.getValue
@@ -29,6 +31,7 @@ class FinalApp : Application() {
         Watched.marks = ::Drawn
         val prefs = getSharedPreferences("final", MODE_PRIVATE)
         Kept.shelf = Prefs(prefs)
+        Kept.deviceName = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
         Kept.images = File(filesDir, "images").apply { mkdirs() }
         Kept.copies = File(cacheDir, "copies").apply { mkdirs() }
         KeyStore.vault = Sealed(prefs)

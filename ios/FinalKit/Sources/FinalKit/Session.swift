@@ -26,9 +26,16 @@ public final class Machine: Identifiable {
     @ObservationIgnored private var conn: SSHConnection?
     @ObservationIgnored private var dialing: Task<SSHConnection, Error>?
 
-    public init(remote: Remote, provider: Provider) { self.remote = remote.machine; self.provider = provider }
+    /// The machine this one is reached through (`final --through`), for one only that machine reaches.
+    @ObservationIgnored public let door: Machine?
+    public let name: String
 
-    public var name: String { remote.name }
+    public init(remote: Remote, provider: Provider, name: String? = nil, door: Machine? = nil) {
+        self.remote = remote.machine
+        self.provider = provider
+        self.name = name ?? remote.name
+        self.door = door
+    }
 
     /// The connection, made again when it was lost.
     public func connection() async throws -> SSHConnection {
@@ -124,6 +131,7 @@ public final class Machine: Identifiable {
         #if DEBUG
         if let port = Bridge.port { return try await Bridge.open(port, command) }
         #endif
+        if let door { return try await door.open(throughCommand(remote.address, command)) }
         return try await connection().open(command)
     }
 
@@ -205,6 +213,8 @@ public final class Project: Identifiable {
     private var modelsAsked: Date?
     /// The message asked back into the draft (`edit`), till its server gives it.
     @ObservationIgnored var taking: (chat: String, text: String)?
+    /// Called as a machine a Mac gave this phone came into its list, or is to go from it.
+    @ObservationIgnored public var given: ((GivenOutcome) -> Void)?
     /// Called with a chat and the message taken back out of its queue for its draft.
     @ObservationIgnored public var gaveBack: ((String, Item) -> Void)?
     public var state: LinkState = .idle
@@ -404,6 +414,8 @@ public final class Project: Identifiable {
                         } else if l == Script.attached {
                             // Its build first, whose answer says whether the two speak the same lines.
                             ch.write("build\t0\nstore\nkeys\nlimits\nhello\t\(path)\n")
+                            // Who this phone is, by the link of the machine's every chat alone.
+                            if path == "*" { ch.write(deviceLine(name: Kept.deviceName, publicLine: KeyStore.publicLine())) }
                         } else if l.hasPrefix("build\t") {
                             said = otherFinal(l, machine.name)
                             if !said.isEmpty { plain = true; break read }
@@ -613,6 +625,12 @@ public final class Project: Identifiable {
         }
         if f[0] == "keys" {
             keys = parseKeys(f[1])
+            return
+        }
+        if f[0] == "given" {
+            let p = decodeAll(f[1]), all = Kept.machines
+            if p.count == 5 { say(records("took", [p[0], p[2]])) }
+            if let by = all.first(where: { $0.address == machine.id }), let out = takeGiven(f[1], by: by, kept: all, known: { KnownHosts().known($0) }, store: DeviceStore()) { given?(out) }
             return
         }
         if f[0] == "limits" {

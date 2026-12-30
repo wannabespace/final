@@ -59,7 +59,7 @@ internal fun MachinesScreen() {
     var key by remember { mutableStateOf(false) }
     var find by rememberSaveable { mutableStateOf("") }
     val kept = AppModel.kept
-    LaunchedEffect(kept.size) { for (m in kept.take(8)) AppModel.measure(AppModel.machine(m.address)) }
+    LaunchedEffect(kept.size) { for (m in kept.take(8)) if (m.remote.via != "boat") AppModel.measure(AppModel.machine(m.address)) }
     Page({ Title("Machines") }, null, actions = { IconButton("key", "This phone's key") { key = true } }) {
         LazyColumn(Modifier.fillMaxSize().imePadding().padding(horizontal = Space.inset), contentPadding = foot()) {
             if (kept.isEmpty()) item { Welcome { adding = Provider.Ssh } } else {
@@ -80,7 +80,7 @@ internal fun MachinesScreen() {
             }
             item {
                 Text(
-                    "OrbStack and Boat machines live on a Mac: add that Mac over SSH or Tailscale, and open their folders from Final there once.",
+                    "OrbStack and Boat machines live on a Mac: connect this phone to that Mac, and add it on the machine's page in Final there.",
                     Modifier.padding(horizontal = Space.inset, vertical = 12.dp), Ink.muted, style = Face.secondary,
                 )
             }
@@ -144,17 +144,24 @@ private fun MachineRow(kept: Kept.Machine) {
     val over = AppModel.disks[kept.address]?.overs?.firstOrNull()
     val failed = machine.state as? LinkState.Failed
     val n = kept.projects.size
-    val detail = listOfNotNull(kept.provider.title, if (n == 0) null else if (n == 1) "1 project" else "$n projects", failed?.why).joinToString(" · ")
+    val detail = listOfNotNull(if (kept.remote.via == "boat") "Boat" else kept.provider.title, givenWords(kept).ifEmpty { null }, if (n == 0) null else if (n == 1) "1 project" else "$n projects", failed?.why).joinToString(" · ")
     var menu by remember { mutableStateOf(false) }
     Box {
-        ListRow(kept.remote.name, Modifier.tap(hold = { menu = true }) { AppModel.path.add(Route.OnMachine(kept.address)) }, "server.rack", if (over == null) detail else overShort(over), warn = over != null) {
+        ListRow(kept.name, Modifier.tap(hold = { menu = true }) { AppModel.path.add(Route.OnMachine(kept.address)) }, "server.rack", if (over == null) detail else overShort(over), warn = over != null) {
             if (failed != null) FailedMark() else {
                 if (over != null) Mark("externaldrive", Ink.destructive)
                 Mark("chevron.right")
             }
         }
-        Menu(menu, { menu = false }, listOf(Choice("Forget ${kept.remote.name}", "trash") { AppModel.forget(kept.address) }))
+        Menu(menu, { menu = false }, listOf(Choice("Forget ${kept.name}", "trash") { AppModel.forget(kept.address) }))
     }
+}
+
+/** Who gave the phone a machine, or through whom it is reached; "" for one added here. */
+internal fun givenWords(kept: Kept.Machine): String = when {
+    kept.by.isEmpty() -> ""
+    kept.through.isEmpty() -> "Added by ${Kept.name(kept.by)}"
+    else -> "Through ${Kept.name(kept.by)}, while it is awake"
 }
 
 /** The very first screen: the sunrise and what Final is for. */
