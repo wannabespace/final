@@ -198,7 +198,7 @@ data class Brief(val id: String, val cwd: String, val title: String, val state: 
 }
 
 /** The number of the server's lines and records this app speaks (LINES in server/serve.blood). */
-const val SERVER_LINES = 4
+const val SERVER_LINES = 5
 
 /** What to say when [answer], a server's to "build", is one of other lines than this app's, "" when it
  *  is not (other_final): which of the two has to be updated. */
@@ -237,6 +237,12 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     var note: String by watched<String>("")
     /** What the machine's server says of each CLI's limits there ("limits" lines, asked with "limits"). */
     var limits: List<Limits> by watched<List<Limits>>(emptyList())
+        private set
+
+    /** Claude Code's sign-ins there ("accounts"), and how each agent's list stands (parseAgentStates). */
+    var accounts: List<Account> by watched<List<Account>>(emptyList())
+        private set
+    var agentStates: List<String> by watched<List<String>>(emptyList())
         private set
 
     /** The last four of each CLI's API key on this machine, by its command ("keys"): never a key. */
@@ -442,7 +448,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                             if (l == "whole") settle() else receive(l)
                         } else if (l == Script.ATTACHED) {
                             // Its build first, whose answer says whether the two speak the same lines.
-                            ch.write("build\t0\nstore\nkeys\nlimits\nhello\t$path\n")
+                            ch.write("build\t0\nstore\nkeys\nlimits\naccounts\nhello\t$path\n")
                         } else if (l.startsWith("build\t")) {
                             said = StringBuilder(otherFinal(l, machine.name))
                             if (said.isNotEmpty()) { plain = true; break@read }
@@ -482,7 +488,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     }
 
     /** Hands [line] to the server, now or once it is joined. */
-    private fun say(line: String) {
+    internal fun say(line: String) {
         outbox = outbox + (line + "\n")
         flush()
     }
@@ -649,7 +655,11 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         if (f.size != 2) return
         val (id, rec) = f
         when {
-            id == "models" -> parseModels(rec).let { if (it.isNotEmpty()) models = it }
+            id == "models" -> {
+                parseModels(rec).let { if (it.isNotEmpty()) models = it }
+                agentStates = parseAgentStates(rec)
+            }
+            id == "accounts" -> accounts = Account.list(decodeAll(rec))
             id == "store" -> note = decodeAll(rec).firstOrNull() ?: note
             id == "keys" -> keys = parseKeys(rec)
             // What the machine's server says of a CLI's limits there, in place of what it said before.

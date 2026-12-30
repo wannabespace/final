@@ -1,0 +1,166 @@
+namespace final
+
+/// The line of a turn stopped at a limit that resets at `at` (seconds since 1970).
+priv fn stop_at(mut s: Server, c: u64, at: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.record(c, rejected_line(at, false))
+    s.record(c, limited_line())
+}
+
+/// Lasting agent `b` at rest on Claude Code, and `n` subagents of it at work on Codex.
+priv fn codex_kids(n: u64) -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let s = bot_server()
+    s.catalog = [Model { series: "opus", name: "Opus", about: "" }, Model { series: "codex:gpt-5.5", name: "GPT-5.5", about: "" }]
+    for i in 0..n {
+        s.start_kid("k$i", "/w", "b", "codex:gpt-5.5", "Task $i")
+        s.record(i + 1, "claude\t{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"half of $i\"}]}}")
+    }
+    s
+}
+
+/// How many turns were started to tell `b` of subagents that wait.
+priv fn times_told(s: Server) -> u64 { s.chats[0].items.count(|it| it.text.contains("for a limit")) }
+
+test "sixteen subagents at one limit are one turn of their agent's, a fact with when they go on and what else could run" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = codex_kids(16)
+        let now = std.time.wall_ns()
+        let reset = now / S_NS + 3600
+        for c in 1..17u64 {
+            stop_at(mut s, c, reset)
+            s.tick(now)
+            // Not while one of them still works, within the minute.
+            assert times_told(s) == if c == 16 { 1u64 } else { 0 }
+        }
+        assert s.chats[0].busy
+        let sent = s.chats[0].outbox[s.chats[0].outbox.len() - 1]
+        assert sent.contains("16 subagents of yours wait for Codex's") && sent.contains("k0 (") && sent.contains("k15 (") && sent.contains("they go on by themselves") && sent.contains("This is told once.")
+        assert s.chats[0].items[s.chats[0].items.len() - 1].text == "16 subagents wait for a limit"
+        s.record(0, ok_line())
+        for i in 1..5i64 { s.tick(now + i * 60 * S_NS) }
+        assert times_told(s) == 1 && !s.chats[0].busy
+    }
+}
+
+test "one at a limit while another works is told after a minute, and one more of the same limit is not told again" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = codex_kids(2)
+        let now = std.time.wall_ns()
+        let reset = now / S_NS + 3600
+        stop_at(mut s, 1, reset)
+        s.tick(now + 59 * S_NS)
+        assert times_told(s) == 0
+        s.tick(now + 61 * S_NS)
+        assert times_told(s) == 1
+        s.record(0, ok_line())
+        stop_at(mut s, 2, reset)
+        s.tick(now + 200 * S_NS)
+        assert times_told(s) == 1 && !s.chats[0].busy
+        // None waits any more: a later limit is news again.
+        s.handle(0, "ways\tk0\tstop\tk0 k1")
+        s.tick(now + 201 * S_NS)
+        assert s.held_told.is_empty()
+    }
+}
+
+test "an agent at the limit itself is not told: its own turn would wait too; one put to rest by the person neither" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = busy_bot(["one"])
+        s.record(0, ok_line())
+        let now = std.time.wall_ns()
+        stop_at(mut s, 1, now / S_NS + 3600)
+        s.tick(now + 90 * S_NS)
+        assert s.chats[1].hold is .Some(_) && !s.chats[0].busy && s.chats[0].hold is .None && times_told(s) == 0
+    }
+}
+
+test "the person's way is taken for all of them at once: try now, and stop waiting told in one turn" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = codex_kids(3)
+        s.clients.push(Client { fd: -1 })
+        let reset = std.time.wall_ns() / S_NS + 3600
+        for c in 1..4u64 { stop_at(mut s, c, reset) }
+        s.handle(0, "ways\tk0\ttry\tk0 k1 k2")
+        for c in 1..4u64 { assert s.chats[c].busy && s.chats[c].hold is .None }
+        for c in 1..4u64 { stop_at(mut s, c, reset) }
+        let had = s.chats[0].outbox.len()
+        s.handle(0, "ways\tk0\tstop\tk0 k1 k2")
+        for c in 1..4u64 { assert !s.chats[c].busy && s.chats[c].hold is .None }
+        assert s.chats[0].busy && s.chats[0].outbox.len() == had + 1 && s.chats[0].items[s.chats[0].items.len() - 1].text.starts_with("3 subagents ended")
+        // Another's, an unknown one and a working one are left as they are.
+        s.handle(0, "ways\tb\tstop\tb nobody")
+        assert s.chats[0].busy
+    }
+}
+
+test "on another CLI a subagent goes on as a copy under the same agent, with its work read, and its agent hears which" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = codex_kids(2)
+        s.clients.push(Client { fd: -1 })
+        let reset = std.time.wall_ns() / S_NS + 3600
+        for c in 1..3u64 { stop_at(mut s, c, reset) }
+        s.handle(0, "ways\tk0\ton\tk0:n0 k1:n1\topus")
+        let n = s.index("n0") ?? 0
+        assert n > 0 && s.chats[n].parent == "b" && s.chats[n].pick == "opus" && s.chats[n].busy && s.chats[n].title() == s.chats[1].title()
+        // What was done is in it, and the turn is sent once.
+        assert s.chats[n].items.any(|it| it.text.contains("half of 0")) && s.chats[n].outbox.len() == 1
+        let sent = s.chats[n].outbox[0]
+        assert sent.contains("half of 0") && sent.contains("A usage limit stopped this work on Codex")
+        // The one left is put away, not waiting, not failed; its agent is not given a turn for it alone.
+        assert s.chats[1].archived && s.chats[1].hold is .None && !s.chats[1].busy && !s.chats[0].busy && s.working_kids("b") == 2
+        // The same line again starts nothing.
+        let all = s.chats.len()
+        s.handle(0, "ways\tk0\ton\tk0:n0 k1:n1\topus")
+        assert s.chats.len() == all
+        // With the first end it is told where each went.
+        s.record(n, ok_line())
+        assert s.chats[0].busy
+        let told = s.chats[0].outbox[s.chats[0].outbox.len() - 1]
+        assert told.contains("moved subagent k0") && told.contains("goes on as n0") && told.contains("goes on as n1")
+        // A message to the one left says who has its work.
+        let why = ""
+        assert s.steer("b", "k0", "hi", mut why) == "" && why.contains("goes on as n0")
+    }
+}
+
+test "another sign-in and another model of the same CLI go on in the same subagent" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = busy_bot(["one"])
+        s.catalog = [Model { series: "opus", name: "Opus", about: "" }]
+        s.clients.push(Client { fd: -1 })
+        let reset = std.time.wall_ns() / S_NS + 3600
+        stop_at(mut s, 1, reset)
+        s.handle(0, "ways\tk0\tas\tk0\tnot an id!")
+        assert s.chats[1].hold is .Some(_)
+        s.handle(0, "ways\tk0\tas\tk0\t2")
+        assert s.chats[1].busy && s.chats[1].hold is .None && s.chats[1].account == "2"
+        stop_at(mut s, 1, reset)
+        let all = s.chats.len()
+        s.handle(0, "ways\tk0\ton\tk0\topus")
+        assert s.chats[1].busy && s.chats.len() == all && s.chats[1].pick == "opus"
+    }
+}
+
+test "a lasting agent at its limit loses nothing and gets nothing twice: a schedule, an end and a message wait for its turn, over a restart too" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = codex_kids(1)
+        let now = std.time.wall_ns()
+        let reset = now / S_NS + 3600
+        s.record(0, records("user", ["work"]))
+        stop_at(mut s, 0, reset)
+        assert s.chats[0].hold is .Some(_)
+        s.chats[0].schedules = [Schedule { when: "* * * * *", task: "look", next: now + 60 * S_NS }]
+        s.record(1, ok_line())
+        s.tick(now + 120 * S_NS)
+        assert !s.chats[0].busy && s.chats[0].told == ["k0"] && s.chats[0].hold is .Some(_)
+        s.tick(reset * S_NS + LIMIT_MARGIN * S_NS)
+        assert s.chats[0].busy
+        let sent = s.chats[0].outbox[s.chats[0].outbox.len() - 1]
+        assert sent.split("Scheduled (").len() == 2 && sent.split("Subagent k0 (").len() == 2
+        assert s.chats[0].told.is_empty() && s.chats[0].due.is_empty()
+        s.chats[0].schedules = []
+        let had = s.chats[0].outbox.len()
+        s.record(0, ok_line())
+        s.tick(reset * S_NS + 60 * S_NS)
+        assert !s.chats[0].busy && s.chats[0].outbox.len() == had
+    }
+}

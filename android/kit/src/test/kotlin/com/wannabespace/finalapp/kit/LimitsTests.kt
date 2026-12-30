@@ -24,6 +24,15 @@ class LimitsTests {
             listOf(Agent.Codex, "spend", 0, "apiKeySpendLimitExceeded", Stop.Spend),
             listOf(Agent.Antigravity, "RESOURCE_EXHAUSTED: Individual quota reached. Resets in 143h57m55s", 0, "", Stop.Limit),
             listOf(Agent.Grok, "Quota exceeded", 0, "-32003", Stop.Limit),
+            listOf(Agent.Claude, "You've hit your Fable limit · resets Dec 30 at 3pm", 429, "rate_limit", Stop.Limit),
+            listOf(Agent.Claude, "Your group's usage limit is set to \$0", 429, "", Stop.Spend),
+            listOf(Agent.Codex, "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 3:45 PM.", 0, "usageLimitExceeded", Stop.Limit),
+            listOf(Agent.Codex, "Your workspace is out of credits. Add credits to continue.", 0, "usageLimitExceeded", Stop.Credit),
+            listOf(Agent.Codex, "Selected model is at capacity. Please try a different model.", 0, "", Stop.Overload),
+            listOf(Agent.Antigravity, "MODEL_CAPACITY_EXHAUSTED: no capacity available", 503, "", Stop.Overload),
+            listOf(Agent.Grok, "You hit your weekly limit.", 0, "", Stop.Limit),
+            listOf(Agent.Grok, "You've hit the credit limit for your plan.", 0, "-32003", Stop.Spend),
+            listOf(Agent.Grok, "The moon is full", 0, "", Stop.Other),
             listOf(Agent.Claude, "Prompt is too long", 400, "", Stop.Full),
             listOf(Agent.Codex, "Codex ran out of room in the model's context window.", 0, "contextWindowExceeded", Stop.Full),
         )
@@ -99,5 +108,61 @@ class LimitsTests {
         expect(headLeft(null, 200) == "")
         expect(windowName("seven_day_fable") == "Fable week")
         expect(unknownLeft(Agent.Grok, "plan") == "Left: unknown. Grok tells it only for a subscription's sign-in.")
+    }
+
+    private val noon: Instant = Instant.ofEpochSecond(1_800_000_000)
+
+    private fun stopped(picks: List<String>, parent: String = ""): Project {
+        val p = Project(Machine(Remote.of("ssh://u@h")!!, Provider.Ssh), "/w")
+        p.models = listOf(Model("opus", "Opus"), Model("sonnet", "Sonnet"), Model("codex:gpt-5.5", "GPT-5.5"), Model("grok:grok-4.7", "Grok 4.7"))
+        p.chats = picks.mapIndexed { i, pick -> Chat("k$i", "/w").also { it.pick = pick; it.parent = parent; it.hold = Hold(1_800_003_600_000_000_000, "session", true) } }
+        p.state = LinkState.Joined
+        return p
+    }
+
+    @Test fun aChatAtItsLimitHasTheMacsWays() {
+        val p = stopped(listOf("opus"))
+        val c = p.chats[0]
+        expect(p.waysOn(c, noon).map { it.label } == listOf("Continue on Codex", "Continue on Grok"))
+        p.receive(records("accounts", listOf("", "me", "2", "work")))
+        p.receive(records("limits", listOf("codex", "", "out", "1", "", "", "five_hour", "100", "1800007200000000000", "out")))
+        val ways = p.waysOn(c, noon)
+        expect(ways.map { it.label } == listOf("Continue as work", "Continue on Grok"))
+        expect(p.opensNew(c, ways[1]) && !p.opensNew(c, ways[0]))
+        p.go(listOf(c), ways[0].how, ways[0].what)
+        expect(p.outbox.last() == "ways\tk0\tas\tk0\t2\n")
+        // One family's limit: another family first.
+        c.hold = c.hold?.copy(kind = "Opus")
+        expect("Continue on Sonnet" in p.waysOn(c, noon).map { it.label })
+        // None: why.
+        p.receive(records("accounts", listOf("", "me")))
+        p.receive(records("models", listOf("opus", "Opus", "", "", "", "listed listed missing signedout")))
+        c.hold = c.hold?.copy(kind = "session")
+        expect(p.waysOn(c, noon).isEmpty())
+        val why = p.noWays(c, noon)
+        expect(why.startsWith("Codex is at its limit until ") && why.endsWith("Antigravity is not installed, Grok is signed out."))
+    }
+
+    @Test fun subagentsAtOneLimitAreOneLineAndOneSetOfWays() {
+        val p = stopped(listOf("codex:gpt-5.5", "codex:gpt-5.5", "opus"), "b")
+        p.chats = p.chats + Chat("b", "/w", bot = "Ada")
+        val g = p.kidsWaiting("b", noon)
+        expect(g.size == 2 && g[0].kids.map { it.id } == listOf("k0", "k1") && g[0].words.startsWith("2 wait for Codex's limit · back at "))
+        p.go(g[0].kids, How.On, "grok:grok-4.7")
+        p.go(g[0].kids, How.Stop)
+        expect(p.outbox.takeLast(2) == listOf("ways\tk0\ton\tk0 k1\tgrok:grok-4.7\n", "ways\tk0\tstop\tk0 k1\t\n"))
+        expect(!p.opensNew(p.chats[0], GoOn(How.On, "opus", "", Agent.Claude)))
+    }
+
+    @Test fun givenUpItKeepsItsWaysAndWhatWasDoneGoesAlong() {
+        val c = Chat("c", "/w")
+        c.applyRecord(records("user", listOf("hi")))
+        c.applyRecord(records("fail", listOf("Still limited after 6 hours. Retry, or continue on another model.", "x", "limit", "1", "0")))
+        expect(c.limitItem == c.items.size - 1 && c.stuck != null && c.movedOn("") == "hi")
+        c.applyRecord(records("user", listOf("again")))
+        c.applyRecord(claude("""{"type":"assistant","message":{"content":[{"type":"text","text":"half"}]}}"""))
+        c.applyRecord(claude("""{"type":"result","is_error":true,"result":"The moon is full"}"""))
+        expect(c.limitItem == null && c.stuck != null)
+        expect(c.movedOn("").startsWith("again\n\nThe work so far is in ~/.final/chats/") && c.movedOn("").endsWith("/c.md."))
     }
 }

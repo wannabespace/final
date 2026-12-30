@@ -289,7 +289,7 @@ struct ChatView: View {
         Kept.use(pick)
         let key = project.address + "#" + id
         let new = project.newID(), to = project.address + "#" + new
-        Kept.setDraft(to, c.carried(Kept.draft(key)))
+        Kept.setDraft(to, c.stuck == nil ? c.carried(Kept.draft(key)) : c.movedOn(Kept.draft(key)))
         Kept.setDraft(key, Kept.Draft())
         model.picks[to] = pick
         project.picked(pick, for: new)
@@ -327,6 +327,10 @@ struct ChatView: View {
         case let .select(text): sheet = .select(text)
         case .type: typing += 1
         case let .show(chat): toBot(chat)
+        case .models: sheet = .models
+        case let .elsewhere(pick):
+            project.leftLimit(id)
+            otherAgent(pick)
         case let .fork(item):
             if let c = chat, let at = c.index(of: item) { if let after = c.fork(at: at) { fork(after, "") } }
         case let .edit(item):
@@ -622,7 +626,7 @@ struct PieceView: View {
         case let .part(i, _, text, shown): reply(i, text, shown)
         case let .thought(i): ThoughtLine(item: i)
         case let .run(items): RunView(items: items, open: open, folds: !(chat.busy && items.last?.id == chat.items.last?.id))
-        case let .notice(i) where i.detail == "spawn": KidsBlock(project: project, item: i) { say(.show($0)) }
+        case let .notice(i) where i.detail == "spawn": KidsBlock(project: project, chat: chat.id, item: i) { say(.show($0)) }
         case let .notice(i):
             // The turn the person stopped goes on from its line.
             let resumes = chat.pausedAt.map { chat.items[$0].id == i.id } ?? false && project.canResume(chat.id)
@@ -631,7 +635,7 @@ struct PieceView: View {
                 if resumes { Button("Continue") { project.resume(chat.id) }.buttonStyle(.final(.outline, small: true)).fixedSize() }
             }
             .frame(maxWidth: .infinity, alignment: .center)
-        case let .error(i): ErrorCard(item: i, chat: chat, project: project, last: i.id == chat.items.last?.id)
+        case let .error(i): ErrorCard(item: i, chat: chat, project: project, last: i.id == chat.items.last?.id, say: say)
         case let .wake(i):
             let asks = askKeys(i.callID).compactMap { k in chat.asks.first { $0.key == k } }
             VStack(alignment: .leading, spacing: 12) {
@@ -686,6 +690,9 @@ enum Said {
     case show(String)
     /// Edit in New Chat: a new chat from just before this message, its words in the draft.
     case edit(Item)
+    /// The model list, and another CLI's model to go on with in a new chat.
+    case models
+    case elsewhere(String)
 }
 
 /// A fork's first line (`origin_row`): where it came from and how it goes on from it; a tap opens
@@ -696,7 +703,7 @@ struct OriginLine: View {
     var body: some View {
         let line = HStack(spacing: 6) {
             BitmapView(bits: Glyph.branch, ink: Ink.muted)
-            Text("Forked from \(origin.title)").font(Face.secondary).foregroundStyle(open == nil ? Ink.muted : Ink.fg).lineLimit(1)
+            Text(origin.from).font(Face.secondary).foregroundStyle(open == nil ? Ink.muted : Ink.fg).lineLimit(1)
             Text("· " + originHow(origin.kind)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1).layoutPriority(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -938,8 +945,34 @@ struct ErrorCard: View {
     var chat: Chat
     var project: Project
     var last: Bool
+    var say: (Said) -> Void
 
     var body: some View {
+        let ends = last && !chat.busy
+        if (Stop(rawValue: item.stop) ?? .other).waits {
+            // A limit or a throttle: not a failure but a wait, said with when it goes on.
+            let held = ends && chat.hold != nil
+            TimelineView(.periodic(from: .now, by: 60)) { t in
+                AlertCard(kind: .info, title: item.text, detail: [limitNow(chat, item, held: held, now: t.date), ends ? none(t.date) : ""].filter { !$0.isEmpty }.joined(separator: " "), raw: item.detail == item.text ? "" : item.detail) {
+                    if held { Button("Try Now") { project.go([chat], .go) }.buttonStyle(.final(.outline, small: true)) }
+                    else if ends, chat.sentBack(1) != nil { Button("Retry") { project.again(chat.id) }.buttonStyle(.final(.outline, small: true)) }
+                    if ends { ways }
+                    if held { Button("Stop Waiting") { project.go([chat], .stop) }.buttonStyle(.final(.ghost, small: true)) }
+                }
+            }
+        } else { failure }
+    }
+
+    /// The ways on from a stop (`on_ways`); with none, the model list.
+    @ViewBuilder private var ways: some View {
+        let all = project.waysOn(chat)
+        WayButtons(ways: all) { w in if project.opensNew(chat, w) { say(.elsewhere(w.what)) } else { project.go([chat], w.how, w.what) } }
+        if all.isEmpty, chat.stuck != nil { Button("Choose a Model…") { say(.models) }.buttonStyle(.final(.outline, small: true)) }
+    }
+
+    private func none(_ now: Date) -> String { chat.stuck != nil && project.waysOn(chat, now: now).isEmpty ? project.noWays(chat, now: now) : "" }
+
+    private var failure: some View {
         let agent = chat.agent, m = project.machine.name
         let out = signedOut(item.detail + " " + item.text), missing = agentMissing(item.text)
         // What to run there, which the phone cannot: its sign-in.
@@ -947,8 +980,8 @@ struct ErrorCard: View {
         // What to do is prose; only the agent's own words and the command to run are mono.
         let detail = out ? "Run this once in a terminal on \(m) to sign in, then Retry."
             : missing ? "Install it on \(m) and sign in there, then Retry."
-            : ""
-        AlertCard(title: failureTitle(item, agent: agent, machine: m, last4: project.keys[agent.command] ?? ""), detail: detail, raw: out || missing ? "" : item.detail) {
+            : last && !chat.busy ? none(Date()) : ""
+        return AlertCard(title: failureTitle(item, agent: agent, machine: m, last4: project.keys[agent.command] ?? ""), detail: detail, raw: out || missing ? "" : item.detail) {
             if !run.isEmpty {
                 Text(run).font(Face.command).foregroundStyle(Ink.fg).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 CopyButton(text: run, label: "Copy the Sign-In Command")
@@ -957,7 +990,19 @@ struct ErrorCard: View {
             if last, chat.sentBack(1) != nil {
                 Button(item.stop == Stop.cut.rawValue ? "Continue" : "Retry") { project.again(chat.id) }.buttonStyle(.final(.outline, small: true))
             }
+            if last, !chat.busy, run.isEmpty, !missing { ways }
             if run.isEmpty, !missing { CopyButton(text: item.text + "\n" + item.detail, label: "Copy the Error") }
+        }
+    }
+}
+
+/// A button for each way on from a limit.
+struct WayButtons: View {
+    var ways: [GoOn]
+    var take: (GoOn) -> Void
+    var body: some View {
+        ForEach(ways) { w in
+            Button { take(w) } label: { HStack(spacing: 6) { Mark(symbol: w.agent.symbol, ink: Ink.fg, side: 12); Text(w.label).lineLimit(1) } }.buttonStyle(.final(.outline, small: true))
         }
     }
 }

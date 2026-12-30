@@ -6,6 +6,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +36,7 @@ import com.wannabespace.finalapp.kit.BotState
 import com.wannabespace.finalapp.kit.Chat
 import com.wannabespace.finalapp.kit.FOLDERS_MAX
 import com.wannabespace.finalapp.kit.FolderOp
+import com.wannabespace.finalapp.kit.How
 import com.wannabespace.finalapp.kit.Item
 import com.wannabespace.finalapp.kit.Project
 import com.wannabespace.finalapp.kit.botOpening
@@ -42,6 +44,7 @@ import com.wannabespace.finalapp.kit.botWords
 import com.wannabespace.finalapp.kit.duration
 import com.wannabespace.finalapp.kit.folderName
 import com.wannabespace.finalapp.kit.foldersLabel
+import com.wannabespace.finalapp.kit.go
 import com.wannabespace.finalapp.kit.kidDetail
 import com.wannabespace.finalapp.kit.kidNow
 import com.wannabespace.finalapp.kit.kidState
@@ -49,8 +52,11 @@ import com.wannabespace.finalapp.kit.kidsFrom
 import com.wannabespace.finalapp.kit.kidsLabel
 import com.wannabespace.finalapp.kit.kidsNow
 import com.wannabespace.finalapp.kit.kidsSum
+import com.wannabespace.finalapp.kit.kidsWaiting
 import com.wannabespace.finalapp.kit.mayMove
+import com.wannabespace.finalapp.kit.noWays
 import com.wannabespace.finalapp.kit.timersLabel
+import com.wannabespace.finalapp.kit.waysOn
 import java.time.LocalDate
 
 /** The Bots section with none in it. */
@@ -140,7 +146,7 @@ internal fun AgentsSheet(project: Project, bot: String, done: () -> Unit, open: 
 /** The subagents an agent started here (chat/agent_notes.blood's kids_block), in one column: how they stand, and
  *  while any works, waits or asks a row each; once all ended, that one line, which a tap opens. */
 @Composable
-internal fun KidsBlock(project: Project, item: Item, show: (String) -> Unit) {
+internal fun KidsBlock(project: Project, chat: String, item: Item, show: (String) -> Unit) {
     val kids = project.kidsFrom(item)
     if (kids.isEmpty()) return Text(item.text, color = Ink.muted, style = Face.secondary)
     val (sum, ended) = kidsSum(kids)
@@ -150,6 +156,20 @@ internal fun KidsBlock(project: Project, item: Item, show: (String) -> Unit) {
             Mark("person.2", side = 14.dp)
             Text("${if (kids.size == 1) "1 subagent" else "${kids.size} subagents"} · $sum", Modifier.weight(1f, fill = false), Ink.muted, style = Face.secondary.digits)
             if (ended) Mark(if (opened) "chevron.down" else "chevron.right", side = 10.dp)
+        }
+        // Subagents that wait for one limit: one line, and the ways on taken for all of them (kids_wait).
+        if (!ended) for (g in project.kidsWaiting(chat, item, now(60_000))) key(g.kids[0].id) {
+            val ways = project.waysOn(g.kids[0])
+            Column(Modifier.padding(start = 22.dp, top = 4.dp, bottom = 4.dp), Arrangement.spacedBy(6.dp)) {
+                Text(g.words, color = Ink.fg, style = Face.line.digits)
+                val why = if (ways.isEmpty()) project.noWays(g.kids[0]) else ""
+                if (why.isNotEmpty()) Text(why, color = Ink.muted, style = Face.secondary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                    FinalButton("Try Now", small = true) { project.go(g.kids, How.Go) }
+                    for (w in ways) FinalButton(w.label, small = true) { project.go(g.kids, w.how, w.what) }
+                    FinalButton("Stop Waiting", ButtonKind.Ghost, small = true) { project.go(g.kids, How.Stop) }
+                }
+            }
         }
         if (!ended || opened) for (k in kids) key(k.id) {
             Row(

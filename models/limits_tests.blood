@@ -101,3 +101,94 @@ test "Continue now: another CLI not at its limit, and the message that did not r
     c.chats[c.current].items[c.chats[c.current].items.len() - 1].text = "Claude Code's Opus limit is reached."
     assert c.ways_on(c.current)[0] == GoOn { pick: "claude-sonnet-5-1", label: "Continue on Sonnet 5.1" }
 }
+
+/// `held_app` whose chat is a lasting agent's on Claude Code, with subagents k0.. of it on `picks`, all waiting.
+priv fn waiting_app(picks: Vec<str>) -> App {
+    let a = held_app()
+    let boss = a.current
+    a.chats[boss].hold = .None
+    a.chats[boss].bot = "Ada"
+    let id = a.chats[boss].id.clone()
+    for i in 0..picks.len() {
+        let k = Chat.new("k$i", "/w")
+        k.parent = id.clone()
+        k.pick = picks[i].clone()
+        k.whole = false
+        k.size = 1
+        k.hold = .Some(Hold { until: a.now + (3600 + i.to_i64()) * 1000000000, kind: "usage", since: a.now, known: true })
+        a.chats.push(k)
+    }
+    a
+}
+
+test "subagents at one limit are one line with one set of ways, taken for all of them; another CLI's are their own" {
+    let a = waiting_app(["codex:gpt-6.3", "codex:gpt-6.3", "claude-opus-5-6", "codex:gpt-6.3"])
+    let groups = a.kids_waiting(a.current)
+    assert [g.words.clone() for g in groups] == ["3 wait for Codex's limit · back at 09:00", "1 waits for Claude Code's limit · back at 09:00"]
+    let kid = groups[0].kids[0]
+    assert [w.label.clone() for w in a.ways_on(kid)] == ["Continue on Claude Code", "Continue on Grok"]
+    a.outbox.clear()
+    a.kids_way(kid, "on", "grok:grok-4.7")
+    a.kids_way(kid, "stop", "")
+    assert a.outbox == ["ways\tk0\ton\tk0 k1 k3\tgrok:grok-4.7\n", "ways\tk0\tstop\tk0 k1 k3\t\n"]
+    let one = waiting_app(["codex:gpt-6.3"])
+    assert one.kids_waiting(one.current)[0].words == "1 waits for the limit · back at 09:00"
+}
+
+test "a subagent moved to another CLI from its own chat opens as its copy, under the same agent" {
+    let a = waiting_app(["codex:gpt-6.3"])
+    let k = a.chat_ix("k0") ?? 0
+    a.chats[k].whole = true
+    a.select(k)
+    assert a.current == k
+    a.outbox.clear()
+    a.limit_on("grok:grok-4.7")
+    // It shows once its log is in, as a fork does.
+    let c = a.chats.find(|x| x.origin == "k0").clone() ?? Chat.new("", "")
+    assert c.parent == "s-1" && c.pick == "grok:grok-4.7" && c.origin == "k0" && c.origin_words().starts_with("Goes on from ")
+    assert a.outbox.any(|l| l == "ways\tk0\ton\tk0:${c.id}\tgrok:grok-4.7\n") && !a.outbox.any(|l| l.starts_with("send\t"))
+}
+
+test "with no way on, why each other CLI is not one; and a cause Final does not know keeps its ways" {
+    let a = held_app()
+    let c = a.current
+    a.agent_states = [AgentState.Listed for _ in AGENTS]
+    for i in 0..AGENTS.len() { a.agent_states[i] = if AGENTS[i] == Agent.Grok { AgentState.SignedOut } else if AGENTS[i] == Agent.Antigravity { AgentState.Missing } else { AgentState.Listed } }
+    a.limits = [Limits { agent: Agent.Codex, windows: [Window { name: "five_hour", used: 100, resets: a.now + 7200 * 1000000000, out: true }] }]
+    assert a.ways_on(c).is_empty()
+    let why = a.no_ways(c)
+    assert why.contains("Codex is at its limit until 10:00") && why.contains("Antigravity is not installed") && why.contains("Grok is signed out") && why.ends_with(".")
+    // It gave up: the same ways as at first.
+    a.limits = []
+    a.chats[c].apply_record(unheld_record("resumed", a.now))
+    a.chats[c].apply_record(records("fail", ["Still limited after 6 hours. Retry, or continue on another model.", "x", Stop.Limit.word(), "${a.now}", "0"]))
+    assert a.chats[c].hold is .None && [w.label.clone() for w in a.ways_on(c)] == ["Continue on Codex"]
+    // Out of credit, or in words nobody knows.
+    for words in ["Credit balance is too low", "The moon is full"] {
+        let b = held_app()
+        b.chats[b.current].hold = .None
+        b.chats[b.current].apply_record(records("user", ["Again"]))
+        b.chats[b.current].apply_record("claude\t{\"type\":\"result\",\"is_error\":true,\"result\":\"$words\"}")
+        assert !b.ways_on(b.current).is_empty()
+    }
+    // A sign-in refused has its own fix.
+    let d = held_app()
+    d.chats[d.current].hold = .None
+    d.chats[d.current].apply_record(records("user", ["Again"]))
+    d.chats[d.current].apply_record("claude\t{\"type\":\"result\",\"is_error\":true,\"api_error_status\":401,\"result\":\"Failed to authenticate. API Error: 401\"}")
+    assert d.ways_on(d.current).is_empty()
+}
+
+test "a chat on another machine has that machine's sign-ins, CLIs and limits for its ways, and its lines go there" {
+    let a = held_app()
+    let c = a.current
+    let far = Tie { machine: "ssh://box", whole: true }
+    far.models = a.models.clone()
+    far.agent_states = [AgentState.Listed for _ in AGENTS]
+    far.accounts = [Account { id: "" }, Account { id: "2", name: "Work" }]
+    far.limits = [Limits { agent: Agent.Codex, windows: [Window { name: "five_hour", used: 100, resets: a.now + 7200 * 1000000000, out: true }] }]
+    a.ties = [far]
+    a.chats[c].cwd = "ssh://box/w"
+    let ways = a.ways_on(c)
+    assert ways[0].pick == "account 2" && ways.any(|w| w.label == "Continue on Grok") && !ways.any(|w| w.label == "Continue on Codex")
+}

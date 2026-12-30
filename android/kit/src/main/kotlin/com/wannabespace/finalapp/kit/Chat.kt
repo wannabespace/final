@@ -286,6 +286,8 @@ data class Chat(
     /** Held at its limit until it goes on by itself ("held" records, a "list" record's part after
      *  the question). */
     var hold: Hold? = null,
+    /** The sign-in of Claude Code it runs on (Chat.account), "" its own. */
+    var account: String = "",
 ) {
     /** What the running turn heard of its limits (Chat.refused): a rate limit event that refused
      *  it, an assistant error's code, and a failed result's status, stop and reset. */
@@ -352,7 +354,7 @@ data class Chat(
         val h = p[27].split(" ")
         val until = h[0].toLongOrNull() ?: 0L
         hold = if (until > 0) Hold(until, h.getOrElse(1) { "" }, h.getOrElse(2) { "" } == "yes") else null
-        // p[28] is its account, which this app does not show.
+        account = p[28]
         next = p[29]
         pausedAs = p[30].toLongOrNull() ?: 0L
         kidAsks = askKeys(p[31])
@@ -542,6 +544,7 @@ data class Chat(
                 pick = first
                 if (next == pick) next = ""
             }
+            "account" -> account = first
             "next" -> next = if (first == pick) "" else first
             "origin" -> if (parts.size >= 3) {
                 origin = first
@@ -622,7 +625,7 @@ data class Chat(
             }
             "fail" -> {
                 fail(first, parts.getOrElse(1) { "" })
-                // The server's end cut it, and it did not go on by itself.
+                // Why, where the server knows: its end cut it, or its limit is still there.
                 val last = items.lastOrNull()
                 if (parts.size > 4 && last?.kind == Kind.Error) items = items.dropLast(1) + last.copy(stop = parts[2])
             }

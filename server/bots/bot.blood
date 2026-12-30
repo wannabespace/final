@@ -29,7 +29,8 @@ pub fn Server.wake(mut s: Server, p: u64) needs { std.sys.Env, std.sys.Fs, std.s
 /// chat is held at, keeps what it has to tell for when the limit resets. `detail` and `mark` are kept with the
 /// wake (`server/chats/restart.blood`), and `images` go with it.
 pub fn Server.wake_with(mut s: Server, p: u64, lead: str, said_first: str, detail: str = "", images: Vec<str> = [], mark: str = "") needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    if (lead.is_empty() && s.chats[p].told.is_empty() && s.chats[p].due.is_empty()) || s.chats[p].archived { return }
+    let limited = s.limit_news(p, std.num.max(std.time.wall_ns(), s.ticked))
+    if (lead.is_empty() && s.chats[p].told.is_empty() && s.chats[p].due.is_empty() && limited.is_empty()) || s.chats[p].archived { return }
     if lead.is_empty() {
         if s.chats[p].hold is .Some(_) || s.chats[p].shifting { return }
         // One picked on another CLI goes there first, whatever limit the old one is at.
@@ -49,13 +50,20 @@ pub fn Server.wake_with(mut s: Server, p: u64, lead: str, said_first: str, detai
     let titles: Vec<str> = []
     // Kept with the wake, as a new session is told of it (`Chat.retold`).
     let paths: Vec<str> = []
+    let moved: Vec<str> = []
     // One that ended on a question is "Asked: <title>", so the person sees it waits on an answer.
     let asks: Vec<str> = []
     // An end carries the messages between agents that led to it on; a schedule begins their count again.
-    let hops: u64 = if lead.is_empty() { 0 } else { s.chats[p].hops }
+    let hops: u64 = if lead.is_empty() && !(s.chats[p].due.is_empty() && !limited.is_empty()) { 0 } else { s.chats[p].hops }
     for id in s.chats[p].told.clone() {
         let c = s.index(id) ?? continue
         s.warm(c)
+        // The person moved it to another CLI: it has not ended.
+        if s.went_on_as(id) is .Some(n) {
+            notes.push(moved_note(s.chats[c], s.chats[n]))
+            moved.push(s.chats[c].title())
+            continue
+        }
         hops = std.num.max(hops, s.chats[c].hops)
         notes.push(ended_note(s.chats[c], std.sys.Env.var("HOME") ?? ""))
         titles.push(s.chats[c].title())
@@ -64,6 +72,13 @@ pub fn Server.wake_with(mut s: Server, p: u64, lead: str, said_first: str, detai
         if !ask.is_empty() { asks.push(ask) }
     }
     s.chats[p].told.clear()
+    let waits: Vec<str> = []
+    for g in limited {
+        notes.push(s.limit_note(g, std.num.max(std.time.wall_ns(), s.ticked)))
+        waits.push(waiting_words(g.kids.len()))
+        s.held_told.push("${s.chats[p].id} ${g.key}")
+    }
+    if !limited.is_empty() { s.keep_state("held_told", std.text.join(s.held_told, "\n")) }
     // And what its schedules have due (`Server.tick`).
     let tasks: Vec<str> = []
     for d in s.chats[p].due {
@@ -77,6 +92,8 @@ pub fn Server.wake_with(mut s: Server, p: u64, lead: str, said_first: str, detai
     s.chats[p].say(text, read_pngs(images))
     let said: Vec<str> = if said_first.is_empty() { [] } else { [said_first.clone()] }
     if titles.len() == 1 { said.push("${if !asks.is_empty() { "Asked" } else { "Ended" }}: ${titles[0]}") } else if titles.len() > 1 { said.push("${titles.len()} subagents ended: ${std.text.join(titles, ", ")}") }
+    if !moved.is_empty() { said.push("Moved by you: ${std.text.join(moved, ", ")}") }
+    said.append_move(waits)
     if tasks.len() == 1 { said.push("Scheduled: ${tasks[0]}") } else if tasks.len() > 1 { said.push("${tasks.len()} scheduled: ${std.text.join(tasks, ", ")}") }
     let words = std.text.join(said, "; ")
     if hops != s.chats[p].hops { s.record(p, record("hops", "$hops")) }
@@ -132,6 +149,7 @@ pub fn Server.tick(mut s: Server, now: i64) needs { std.sys.Env, std.sys.Fs, std
     s.tick_moves()
     // And the chats held at their limits whose resets came.
     s.tick_holds(now)
+    s.tick_limit_news(now)
 }
 
 /// Starts chat `id` in `cwd` for chat `parent`, on `pick` ("" the parent's), with `task`.

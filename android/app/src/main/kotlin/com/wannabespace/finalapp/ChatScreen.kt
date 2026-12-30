@@ -64,48 +64,56 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.wannabespace.finalapp.kit.Item
-import com.wannabespace.finalapp.kit.answered
-import com.wannabespace.finalapp.kit.asking
+import com.wannabespace.finalapp.kit.AskedOf
 import com.wannabespace.finalapp.kit.Asking
 import com.wannabespace.finalapp.kit.Chat
 import com.wannabespace.finalapp.kit.Commit
+import com.wannabespace.finalapp.kit.How
+import com.wannabespace.finalapp.kit.Item
 import com.wannabespace.finalapp.kit.Job
 import com.wannabespace.finalapp.kit.Kept
-import com.wannabespace.finalapp.kit.AskedOf
 import com.wannabespace.finalapp.kit.KidAsk
 import com.wannabespace.finalapp.kit.Kind
-import com.wannabespace.finalapp.kit.askKeys
-import com.wannabespace.finalapp.kit.takes
 import com.wannabespace.finalapp.kit.Project
 import com.wannabespace.finalapp.kit.SSHFailure
 import com.wannabespace.finalapp.kit.Script
 import com.wannabespace.finalapp.kit.SlashRow
+import com.wannabespace.finalapp.kit.Stop
 import com.wannabespace.finalapp.kit.agentMissing
 import com.wannabespace.finalapp.kit.answered
 import com.wannabespace.finalapp.kit.answersText
+import com.wannabespace.finalapp.kit.askKeys
+import com.wannabespace.finalapp.kit.asking
 import com.wannabespace.finalapp.kit.botWords
 import com.wannabespace.finalapp.kit.carryWords
 import com.wannabespace.finalapp.kit.commandLabel
-import com.wannabespace.finalapp.kit.saidFrom
 import com.wannabespace.finalapp.kit.duration
 import com.wannabespace.finalapp.kit.failureTitle
 import com.wannabespace.finalapp.kit.folderName
+import com.wannabespace.finalapp.kit.go
 import com.wannabespace.finalapp.kit.goneOf
 import com.wannabespace.finalapp.kit.inWorktree
-import com.wannabespace.finalapp.kit.Stop
 import com.wannabespace.finalapp.kit.isBot
-import com.wannabespace.finalapp.kit.leftRunning
-import com.wannabespace.finalapp.kit.linkReply
 import com.wannabespace.finalapp.kit.kindByExt
+import com.wannabespace.finalapp.kit.leftLimit
+import com.wannabespace.finalapp.kit.leftRunning
+import com.wannabespace.finalapp.kit.limitNow
+import com.wannabespace.finalapp.kit.linkReply
 import com.wannabespace.finalapp.kit.linkedPath
+import com.wannabespace.finalapp.kit.movedOn
 import com.wannabespace.finalapp.kit.namedPictures
+import com.wannabespace.finalapp.kit.noWays
+import com.wannabespace.finalapp.kit.opensNew
 import com.wannabespace.finalapp.kit.pictureAt
 import com.wannabespace.finalapp.kit.quoteBlock
 import com.wannabespace.finalapp.kit.replyParts
+import com.wannabespace.finalapp.kit.saidFrom
 import com.wannabespace.finalapp.kit.shortCommand
 import com.wannabespace.finalapp.kit.signedOut
+import com.wannabespace.finalapp.kit.stuck
+import com.wannabespace.finalapp.kit.takes
 import com.wannabespace.finalapp.kit.turnCommits
+import com.wannabespace.finalapp.kit.waysOn
 import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.delay
@@ -179,7 +187,7 @@ internal sealed interface Opened {
 
 /** What a piece asks of the composer: an earlier message to edit and send again (the Mac's recall), a
  *  reply quoted after the draft, or one to select part of. */
-internal class Says(val again: (String) -> Unit, val quote: (String) -> Unit, val select: (String) -> Unit, val open: (Item) -> Unit, val show: (String) -> Unit)
+internal class Says(val again: (String) -> Unit, val quote: (String) -> Unit, val select: (String) -> Unit, val open: (Item) -> Unit, val show: (String) -> Unit, val models: () -> Unit, val elsewhere: (String) -> Unit)
 
 /** A chat: its transcript, the composer at its foot, the meter in the menu. */
 @Composable
@@ -217,7 +225,20 @@ internal fun ChatScreen(project: Project, id: String) {
         Kept.setDraft(own, d.copy(text = if (quoted) d.text + quoteBlock(text, d.text) else text))
         handed += 1
     }
-    val says = Says({ toDraft(it, false) }, { toDraft(it, true) }, { sheet = Opened.Select(it) }, { sheet = Opened.Tool(it) }, { AppModel.path.add(Route.OnChat(project.address, it)) })
+    /** On another CLI from a limit: a new chat in the same folder, with the message that did not run or what was done
+     *  (App.limit_on). */
+    fun elsewhere(pick: String) {
+        val was = c ?: return
+        project.leftLimit(id)
+        val new = project.newID()
+        val d = Kept.draft(own)
+        Kept.setDraft(project.address + "#" + new, d.copy(text = was.movedOn(d.text)))
+        Kept.setDraft(own, Kept.Draft())
+        AppModel.places[project.address + "#" + new] = if (gone) was.home else was.cwd
+        AppModel.choose(pick, new, project)
+        into(new)
+    }
+    val says = Says({ toDraft(it, false) }, { toDraft(it, true) }, { sheet = Opened.Select(it) }, { sheet = Opened.Tool(it) }, { AppModel.path.add(Route.OnChat(project.address, it)) }, { sheet = Opened.Models }, ::elsewhere)
     fun make(bot: Boolean) = into(if (bot) project.newBot(freshSeed()) else project.newID())
     /** A / command the composer leaves to the screen. */
     fun command(r: SlashRow) {
@@ -429,11 +450,11 @@ private fun PieceView(piece: Piece, chat: Chat, project: Project, says: Says) {
                 }
                 Kind.Thinking -> ThoughtLine(i)
                 // The turn the person stopped goes on from its line.
-                Kind.Notice -> if (i.detail == "spawn") KidsBlock(project, i, says.show) else if (chat.pausedAt?.id == i.id && project.canResume(chat.id)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+                Kind.Notice -> if (i.detail == "spawn") KidsBlock(project, chat.id, i, says.show) else if (chat.pausedAt?.id == i.id && project.canResume(chat.id)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
                     Text(i.text, Modifier.weight(1f, fill = false), Ink.muted, style = Face.secondary)
                     FinalButton("Continue", small = true) { project.resume(chat.id) }
                 } else Text(i.text, Modifier.fillMaxWidth(), Ink.muted, textAlign = TextAlign.Center, style = Face.secondary)
-                Kind.Error -> ErrorCard(i, chat, project, i.id == chat.items.lastOrNull()?.id)
+                Kind.Error -> ErrorCard(i, chat, project, i.id == chat.items.lastOrNull()?.id, says)
                 Kind.Wake -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                         Mark("bell")
@@ -597,7 +618,26 @@ private fun Working(chat: Chat) {
 /** An error that ended a turn: the cause in words, the raw text, and Retry; a sign-in problem says how
  *  to sign in on that machine. */
 @Composable
-private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean) {
+private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean, says: Says) {
+    val ends = last && !chat.busy
+    val at = now(60_000)
+    val ways = if (ends) project.waysOn(chat, at) else emptyList()
+    val stuck = ends && chat.stuck != null && ways.isEmpty()
+    val none = if (stuck) project.noWays(chat, at) else ""
+    val on = @Composable {
+        for (w in ways) FinalButton(w.label, small = true) { if (project.opensNew(chat, w)) says.elsewhere(w.what) else project.go(listOf(chat), w.how, w.what) }
+        if (stuck) FinalButton("Choose a Model…", small = true) { says.models() }
+    }
+    if (Stop.of(item.stop).waits) {
+        // A limit or a throttle: not a failure but a wait, said with when it goes on.
+        val held = ends && chat.hold != null
+        return AlertCard(item.text, listOf(limitNow(chat, item, held, at), none).filter { it.isNotEmpty() }.joinToString(" "), if (item.detail == item.text) "" else item.detail, info = true) {
+            if (held) FinalButton("Try Now", small = true) { project.go(listOf(chat), How.Go) }
+            else if (ends && chat.sentBack(1) != null) FinalButton("Retry", small = true) { project.again(chat.id) }
+            on()
+            if (held) FinalButton("Stop Waiting", ButtonKind.Ghost, small = true) { project.go(listOf(chat), How.Stop) }
+        }
+    }
     val agent = chat.agent
     val m = project.machine.name
     val out = signedOut(item.detail + " " + item.text)
@@ -607,7 +647,7 @@ private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean) {
     val run = if (out) agent.login else ""
     val detail = when {
         out -> "Run this once in a terminal on $m to sign in, then Retry."
-        !missing -> ""
+        !missing -> none
         else -> "Install it on $m and sign in there, then Retry."
     }
     AlertCard(failureTitle(item, agent, m, project.keys[agent.command] ?: ""), detail, if (out || missing) "" else item.detail) {
@@ -617,6 +657,7 @@ private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean) {
         }
         if (missing) FinalButton("How to Install", small = true) { web.openUri(agent.page) }
         if (last && chat.sentBack(1) != null) FinalButton(if (item.stop == Stop.Cut.word) "Continue" else "Retry", small = true) { project.again(chat.id) }
+        if (run.isEmpty() && !missing) on()
         if (run.isEmpty() && !missing) CopyButton(item.text + "\n" + item.detail, "Copy the Error")
     }
 }

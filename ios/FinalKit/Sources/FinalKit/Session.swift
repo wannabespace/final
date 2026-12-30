@@ -176,7 +176,7 @@ public struct Brief: Equatable, Sendable {
 }
 
 /// The number of the server's lines and records this app speaks (`LINES` in server/serve.blood).
-public let serverLines = 4
+public let serverLines = 5
 
 /// What to say when `answer`, a server's to `build`, is one of other lines than this app's, "" when it
 /// is not (`other_final`): which of the two has to be updated.
@@ -201,6 +201,8 @@ public final class Project: Identifiable {
     public var keys: [String: String] = [:]
     /// What the machine's server says of each CLI's limits there (`limits` lines, asked with `limits`).
     public var limits: [Limits] = []
+    /// Claude Code's sign-ins there (`accounts`).
+    public var accounts: [Account] = []
     /// When the agents that list no models were last asked again (`askModels`).
     private var modelsAsked: Date?
     /// The message asked back into the draft (`edit`), till its server gives it.
@@ -403,7 +405,7 @@ public final class Project: Identifiable {
                             if l == "whole" { settle() } else { receive(l) }
                         } else if l == Script.attached {
                             // Its build first, whose answer says whether the two speak the same lines.
-                            ch.write("build\t0\nstore\nkeys\nlimits\nhello\t\(path)\n")
+                            ch.write("build\t0\nstore\nkeys\nlimits\naccounts\nhello\t\(path)\n")
                         } else if l.hasPrefix("build\t") {
                             said = otherFinal(l, machine.name)
                             if !said.isEmpty { plain = true; break read }
@@ -620,6 +622,10 @@ public final class Project: Identifiable {
                 limits.removeAll { $0.agent == l.agent && $0.via == l.via }
                 limits.append(l)
             }
+            return
+        }
+        if f[0] == "accounts" {
+            accounts = Account.list(decodeAll(f[1]))
             return
         }
         // The server's answer to an edit: `<id>\tscheduled`, or `<id>\trefused\t"<why>"`.
