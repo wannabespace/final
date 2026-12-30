@@ -223,7 +223,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `bot_agents_toggle` | A bot's Subagents list opens or closes. | open: bool, count: u64 |
 | `bot_agent_start` | A chat a bot started is seen live. | count: u64 (working at once), the chat props |
 | `bot_agent_stop` | The person stops a chat a bot started. | — |
-| `bot_agent_message` | A bot gives a chat it started a message (`final send`), seen live in its transcript. | queued: bool (it was working, so it reads it at its next step), the chat props |
+| `bot_agent_message` | An agent gives another a message (`final send`), seen live in its transcript. | queued: bool (it was working, so it reads it at its next step), the chat props |
 | `bot_agent_halt` | A bot stops chats it started (`final stop`), seen live in its transcript. | count: u64 (stopped by that call), the chat props |
 | `bot_folders_toggle` | A bot's folders open or close (a new bot's: the project list that picks its one folder). | open: bool, folders: u64 |
 | `bot_folder_change` | A bot's folder is set, added or removed. | change: enum |

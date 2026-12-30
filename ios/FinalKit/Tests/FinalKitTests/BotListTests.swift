@@ -180,6 +180,6 @@ import Foundation
     #expect(p.chat("b")!.asks[0].answered(by: "Iris") == "Iris answered: Rename it")
     // Its agent's answer, in the subagent's own chat, checks the choice it picked.
     var own = Chat(id: "o", cwd: "/w")
-    for r in [records("user", ["go"]), "claude\t" + #"{"type":"assistant","message":{"content":[{"type":"text","text":"Drop it or keep it?\n\n1. Drop it\n2. Keep it"}]}}"#, done, records("user", ["[final] From Iris, the agent that started you:\n\nKeep it"])] { own.apply(record: r) }
+    for r in [records("user", ["go"]), "claude\t" + #"{"type":"assistant","message":{"content":[{"type":"text","text":"Drop it or keep it?\n\n1. Drop it\n2. Keep it"}]}}"#, done, records("user", ["[final] From Iris (b), the agent that started you; message 1 of 8 since a person spoke:\n\nKeep it"])] { own.apply(record: r) }
     #expect(own.chosen(1) == 1)
 }

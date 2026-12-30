@@ -857,10 +857,10 @@ data class Chat(
             push(Item(Kind.Notice, "Worked for ${duration(ms)}"))
         }
         // What waits goes on, but not after a turn that failed: that is the person's to send.
-        // One it failed before it began on was not taken in.
+        // One it failed before it began on was not taken in. An agent's alone wakes no chat the person stopped (goes_past).
         val unread = e.failed && rest && queue.any { it.lot == Lot.Given }
         if (unread) queue = queue.map { if (it.lot == Lot.Given) it.copy(lot = Lot.Waits) else it }
-        val goes = !unread && (queue.any { it.lot == Lot.Given } || (queue.any { it.lot == Lot.Waits } && (stopping || !e.failed)))
+        val goes = !unread && (queue.any { it.lot == Lot.Given } || ((stopping || !e.failed) && queue.any { it.lot == Lot.Waits && (!stopping || halted == 0L || it.now || saidFrom(it.text) == null) }))
         halt()
         val q = endsAsking()
         if (q.isNotEmpty() || !woken) asksAs = q

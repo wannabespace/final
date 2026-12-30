@@ -1,19 +1,26 @@
 package com.wannabespace.finalapp.kit
 
-/** A message an agent sent a chat it started (server/bots/subagents.blood's `from_parent`), read back as
- *  `said_from` does: the agent's name ("" a chat that is none) and the words. */
-fun saidFrom(text: String): Pair<String, String>? {
+/** A message an agent sent the chat: its name and id, and the words. */
+data class FromAgent(val name: String, val id: String, val text: String)
+
+/** The message server/bots/subagents.blood's `from_agent` made, read back as `said_from` does. */
+fun saidFrom(text: String): FromAgent? {
     val head = "[final] From "
     if (!text.startsWith(head)) return null
     val end = text.indexOf(":\n\n")
     if (end < 0) return null
-    val who = text.substring(head.length, end)
-    val rest = text.substring(end + 3)
-    if (who == "the chat that started you") return "" to rest
-    val tail = ", the agent that started you"
-    if (!who.endsWith(tail) || who.length == tail.length) return null
-    return who.dropLast(tail.length) to rest
+    val said = text.substring(head.length, end)
+    val at = said.lastIndexOf("; message ")
+    if (at < 0 || said.substring(at + 10).substringBefore(' ').toIntOrNull() == null) return null
+    val who = said.substring(0, at)
+    val open = who.lastIndexOf(" (")
+    val close = who.lastIndexOf("), ")
+    if (open <= 0 || close <= open + 2) return null
+    return FromAgent(who.substring(0, open), who.substring(open + 2, close), text.substring(end + 3))
 }
+
+/** A queued message on its row: an agent's by its name (`queued_words`). */
+fun queuedWords(text: String): String = saidFrom(text)?.let { "${it.name}: ${it.text}" } ?: text
 
 /** How a subagent's question stands (server/bots/asks.blood's AskedOf). */
 enum class AskedOf { Waits, Person, Agent, Gone }

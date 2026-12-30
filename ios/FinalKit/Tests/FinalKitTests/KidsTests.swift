@@ -18,9 +18,22 @@ import Testing
 }
 
 @Test func aMessageFromTheAgentReadsUnderItsName() {
-    let text = "[final] From Pip, the agent that started you:\n\nKeep the column.\n\nThen go on."
-    #expect(saidFrom(text)?.name == "Pip" && saidFrom(text)?.text == "Keep the column.\n\nThen go on.")
-    #expect(saidFrom("[final] From the chat that started you:\n\nGo on.")?.name == "")
-    #expect(saidFrom("From Pip, the agent that started you:\n\nhi") == nil && saidFrom("[final] From Pip:\n\nhi") == nil)
-    #expect(saidFrom("[final] From , the agent that started you:\n\nhi") == nil && saidFrom("[final] Subagent k1 ended") == nil)
+    let text = "[final] From Pip (b-1), the agent that started you; message 1 of 8 since a person spoke:\n\nKeep the column.\n\nThen go on."
+    #expect(saidFrom(text)?.name == "Pip" && saidFrom(text)?.id == "b-1" && saidFrom(text)?.text == "Keep the column.\n\nThen go on.")
+    #expect(queuedWords("[final] From Pip (old) (b), an agent; message 1 of 8 since a person spoke:\n\nGo on.") == "Pip (old): Go on." && queuedWords("Go on.") == "Go on.")
+    #expect(saidFrom("From Pip (b), an agent; message 1 of 8 since a person spoke:\n\nhi") == nil && saidFrom("[final] From Pip:\n\nhi") == nil)
+    #expect(saidFrom("[final] From  (b), an agent; message x of 8:\n\nhi") == nil && saidFrom("[final] Subagent k1 ended") == nil)
+}
+
+@Test func anAgentsMessageAloneDoesNotGoOnPastThePersonsStop() {
+    let theirs = "[final] From Pip (b), an agent; message 1 of 8 since a person spoke:\n\nand the docs"
+    for (texts, stop, goes) in [([theirs], "stop\t17", false), ([theirs, "mine"], "stop\t17", true), ([theirs], "stop\t", true)] {
+        var c = Chat(id: "k1", cwd: "/w")
+        c.apply(record: records("user", ["go"]))
+        c.apply(record: "took\t1")
+        for t in texts { c.apply(record: records("queued", [t])) }
+        c.apply(record: stop)
+        c.apply(record: "claude\t" + #"{"type":"result","duration_ms":10,"total_cost_usd":0}"#)
+        #expect(c.busy == goes && c.queue.count == texts.count)
+    }
 }

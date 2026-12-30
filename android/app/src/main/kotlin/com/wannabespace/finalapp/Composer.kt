@@ -83,6 +83,7 @@ import com.wannabespace.finalapp.kit.readYours
 import com.wannabespace.finalapp.kit.readableName
 import com.wannabespace.finalapp.kit.scanChanges
 import com.wannabespace.finalapp.kit.slashAt
+import com.wannabespace.finalapp.kit.queuedWords
 import com.wannabespace.finalapp.kit.slashOn
 import com.wannabespace.finalapp.kit.slashRows
 import com.wannabespace.finalapp.kit.splitLevel
@@ -379,7 +380,7 @@ private fun Queue(project: Project, chat: Chat) {
             Box(Modifier.padding(horizontal = 10.dp).heightIn(min = Space.row), Alignment.CenterStart) {
                 Beside(Modifier.padding(vertical = 4.dp), {
                     Text(chat.standsAs(k), Modifier.widthIn(min = 32.dp), Ink.muted, style = Face.micro)
-                    Text(it.text.ifEmpty { "Image" }, Modifier.weight(1f), Ink.muted, maxLines = 2, overflow = TextOverflow.Ellipsis, style = Face.secondary)
+                    Text(queuedWords(it.text).ifEmpty { "Image" }, Modifier.weight(1f), Ink.muted, maxLines = 2, overflow = TextOverflow.Ellipsis, style = Face.secondary)
                 }) {
                     if (mine) {
                         FinalButton(if (asked) "Interrupting…" else if (chat.busy) "Interrupt" else "Send", small = true, enabled = !asked, hint = if (chat.busy) "Stop the step so this is read now" else "Send this now") { project.interrupt(chat.id, k) }

@@ -20,11 +20,11 @@ class KidsTests {
     }
 
     @Test fun aMessageFromTheAgentReadsUnderItsName() {
-        val text = "[final] From Pip, the agent that started you:\n\nKeep the column.\n\nThen go on."
-        expect(saidFrom(text) == ("Pip" to "Keep the column.\n\nThen go on."))
-        expect(saidFrom("[final] From the chat that started you:\n\nGo on.")?.first == "")
-        expect(saidFrom("From Pip, the agent that started you:\n\nhi") == null && saidFrom("[final] From Pip:\n\nhi") == null)
-        expect(saidFrom("[final] From , the agent that started you:\n\nhi") == null && saidFrom("[final] Subagent k1 ended") == null)
+        val text = "[final] From Pip (b-1), the agent that started you; message 1 of 8 since a person spoke:\n\nKeep the column.\n\nThen go on."
+        expect(saidFrom(text) == FromAgent("Pip", "b-1", "Keep the column.\n\nThen go on."))
+        expect(queuedWords("[final] From Pip (old) (b), an agent; message 1 of 8 since a person spoke:\n\nGo on.") == "Pip (old): Go on." && queuedWords("Go on.") == "Go on.")
+        expect(saidFrom("From Pip (b), an agent; message 1 of 8 since a person spoke:\n\nhi") == null && saidFrom("[final] From Pip:\n\nhi") == null)
+        expect(saidFrom("[final] From  (b), an agent; message x of 8:\n\nhi") == null && saidFrom("[final] Subagent k1 ended") == null)
     }
 
     // The twin of chat/subagent_questions_tests.blood: a subagent's question in its agent's chat.
@@ -47,5 +47,18 @@ class KidsTests {
         expect(!p.takes(ask) && !p.needsYou(p.chat("b")!!.copy(unread = false)))
         p.receive("b\t" + records("asks", listOf("k:9", "agent", "Rename it", "") + asked))
         expect(p.chat("b")!!.asks.size == 1 && p.chat("b")!!.asks[0].answered("Iris") == "Iris answered: Rename it")
+    }
+
+    @Test fun anAgentsMessageAloneDoesNotGoOnPastThePersonsStop() {
+        val theirs = "[final] From Pip (b), an agent; message 1 of 8 since a person spoke:\n\nand the docs"
+        for ((texts, stop, goes) in listOf(Triple(listOf(theirs), "stop\t17", false), Triple(listOf(theirs, "mine"), "stop\t17", true), Triple(listOf(theirs), "stop\t", true))) {
+            val c = Chat("k1", "/w")
+            c.applyRecord(records("user", listOf("go")))
+            c.applyRecord("took\t1")
+            for (t in texts) c.applyRecord(records("queued", listOf(t)))
+            c.applyRecord(stop)
+            c.applyRecord("claude\t" + """{"type":"result","duration_ms":10,"total_cost_usd":0}""")
+            expect(c.busy == goes && c.queue.size == texts.size)
+        }
     }
 }

@@ -326,6 +326,7 @@ struct ChatView: View {
         case let .quote(text): toDraft(text, quoted: true)
         case let .select(text): sheet = .select(text)
         case .type: typing += 1
+        case let .show(chat): toBot(chat)
         case let .fork(item):
             if let c = chat, let at = c.index(of: item) { if let after = c.fork(at: at) { fork(after, "") } }
         case let .edit(item):
@@ -380,7 +381,7 @@ struct ChatView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Back to the bot that started this chat when it is the screen under it, else to it.
+    /// Back to another agent's chat when it is the screen under this one, else to it.
     private func toBot(_ bot: String) {
         if model.path.count >= 2, model.path[model.path.count - 2] == .chat(project.address, bot) { model.path.removeLast() }
         else { model.path.append(.chat(project.address, bot)) }
@@ -611,7 +612,7 @@ struct PieceView: View {
 
     var body: some View {
         switch piece {
-        case let .user(i): UserBubble(item: i, project: project, again: { say(.again($0)) }, edit: { say(.edit(i)) }).land()
+        case let .user(i): UserBubble(item: i, project: project, again: { say(.again($0)) }, edit: { say(.edit(i)) }, show: { say(.show($0)) }).land()
         case let .reply(i, card, shown):
             // One stack either way, so the card coming after the last block leaves the prose in place.
             VStack(alignment: .leading, spacing: 12) {
@@ -680,6 +681,8 @@ enum Said {
     case type
     /// Fork From Here: a new chat that goes on from this reply.
     case fork(Item)
+    /// The chat an agent's message came from.
+    case show(String)
     /// Edit in New Chat: a new chat from just before this message, its words in the draft.
     case edit(Item)
 }
@@ -711,6 +714,8 @@ struct UserBubble: View {
     var project: Project
     var again: (String) -> Void
     var edit: () -> Void
+    /// Opens a chat, by its id.
+    var show: (String) -> Void
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if !item.images.isEmpty {
@@ -718,10 +723,14 @@ struct UserBubble: View {
                 HStack { ForEach(refs) { Picture(ref: $0, all: refs, fill: true).frame(width: 88, height: 88).clipShape(Notched()) } }
             }
             if !item.text.isEmpty {
-                // A message from the chat's agent (`final send`) reads under its name, as on the Mac.
+                // A message from an agent (`final send`) reads under its name, which opens its chat, as on the Mac.
                 let from = saidFrom(item.text)
                 VStack(alignment: .leading, spacing: 4) {
-                    if let from { Text(from.name.isEmpty ? "From the chat that started this one" : "From \(from.name)").font(Face.secondary).foregroundStyle(Ink.muted) }
+                    if let from {
+                        let name = Text("From \(from.name)").font(Face.secondary)
+                        if project.chat(from.id) == nil { name.foregroundStyle(Ink.muted) }
+                        else { Button { show(from.id) } label: { name.foregroundStyle(Ink.fg).contentShape(Finger()) }.buttonStyle(.plain).accessibilityHint("Opens its chat") }
+                    }
                     Text(from?.text ?? item.text).font(Face.reply).foregroundStyle(Ink.fg)
                 }
                     .textSelection(.enabled)

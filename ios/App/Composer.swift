@@ -350,7 +350,7 @@ struct Queue: View {
             ForEach(Array(chat.queue.enumerated()), id: \.offset) { k, it in
                 Beside {
                     Text(chat.standsAs(k)).font(Face.micro.weight(.medium)).foregroundStyle(Ink.muted).frame(minWidth: 32, alignment: .leading)
-                    Text(it.text.isEmpty ? "Image" : asRead(it.text)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(2)
+                    Text(it.text.isEmpty ? "Image" : asRead(queuedWords(it.text))).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(2)
                 } acts: {
                     act(k, it)
                     if project.canUnqueue(chat.id, k) {

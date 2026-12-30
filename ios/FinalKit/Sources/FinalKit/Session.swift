@@ -176,7 +176,7 @@ public struct Brief: Equatable, Sendable {
 }
 
 /// The number of the server's lines and records this app speaks (`LINES` in server/serve.blood).
-public let serverLines = 3
+public let serverLines = 4
 
 /// What to say when `answer`, a server's to `build`, is one of other lines than this app's, "" when it
 /// is not (`other_final`): which of the two has to be updated.

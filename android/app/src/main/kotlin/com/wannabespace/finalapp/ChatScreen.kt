@@ -178,7 +178,7 @@ internal sealed interface Opened {
 
 /** What a piece asks of the composer: an earlier message to edit and send again (the Mac's recall), a
  *  reply quoted after the draft, or one to select part of. */
-internal class Says(val again: (String) -> Unit, val quote: (String) -> Unit, val select: (String) -> Unit, val open: (Item) -> Unit)
+internal class Says(val again: (String) -> Unit, val quote: (String) -> Unit, val select: (String) -> Unit, val open: (Item) -> Unit, val show: (String) -> Unit)
 
 /** A chat: its transcript, the composer at its foot, the meter in the menu. */
 @Composable
@@ -216,7 +216,7 @@ internal fun ChatScreen(project: Project, id: String) {
         Kept.setDraft(own, d.copy(text = if (quoted) d.text + quoteBlock(text, d.text) else text))
         handed += 1
     }
-    val says = Says({ toDraft(it, false) }, { toDraft(it, true) }, { sheet = Opened.Select(it) }, { sheet = Opened.Tool(it) })
+    val says = Says({ toDraft(it, false) }, { toDraft(it, true) }, { sheet = Opened.Select(it) }, { sheet = Opened.Tool(it) }, { AppModel.path.add(Route.OnChat(project.address, it)) })
     fun make(bot: Boolean) = into(if (bot) project.newBot(freshSeed()) else project.newID())
     /** A / command the composer leaves to the screen. */
     fun command(r: SlashRow) {
@@ -476,11 +476,14 @@ private fun UserBubble(item: Item, project: Project, says: Says) {
             Choice("Copy", "doc.on.doc") { context.copy(item.text) },
             Choice("Edit as New Message", "arrow.uturn.forward") { says.again(item.text) },
         ), Modifier.background(Ink.bubble, Notched())) {
-            // A message from the chat's agent (`final send`) reads under its name, as on the Mac.
+            // A message from an agent (`final send`) reads under its name, which opens its chat, as on the Mac.
             val from = saidFrom(item.text)
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), Arrangement.spacedBy(4.dp)) {
-                if (from != null) Text(if (from.first.isEmpty()) "From the chat that started this one" else "From ${from.first}", color = Ink.muted, style = Face.secondary)
-                Text(from?.second ?: item.text, color = Ink.fg, style = Face.reply)
+                if (from != null) {
+                    val there = project.chat(from.id) != null
+                    Text("From ${from.name}", if (there) Modifier.tap(label = "Open its chat") { says.show(from.id) } else Modifier, if (there) Ink.fg else Ink.muted, style = Face.secondary)
+                }
+                Text(from?.text ?: item.text, color = Ink.fg, style = Face.reply)
             }
         }
     }

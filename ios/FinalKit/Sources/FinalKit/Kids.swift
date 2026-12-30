@@ -1,17 +1,20 @@
 import Foundation
 
-/// A message an agent sent a chat it started (server/bots/subagents.blood's `from_parent`), read back as
-/// `said_from` does: the agent's name ("" a chat that is none) and the words.
-public func saidFrom(_ text: String) -> (name: String, text: String)? {
+/// A message an agent sent the chat (server/bots/subagents.blood's `from_agent`), read back as
+/// `said_from` does: the agent's name and id, and the words.
+public func saidFrom(_ text: String) -> (name: String, id: String, text: String)? {
     let head = "[final] From "
     guard text.hasPrefix(head), let end = text.range(of: ":\n\n") else { return nil }
-    let who = String(text[text.index(text.startIndex, offsetBy: head.count)..<end.lowerBound])
-    let rest = String(text[end.upperBound...])
-    if who == "the chat that started you" { return ("", rest) }
-    let tail = ", the agent that started you"
-    guard who.hasSuffix(tail), who.count > tail.count else { return nil }
-    return (String(who.dropLast(tail.count)), rest)
+    let said = text[text.index(text.startIndex, offsetBy: head.count)..<end.lowerBound]
+    guard let at = said.range(of: "; message ", options: .backwards), Int(said[at.upperBound...].prefix { $0 != " " }) != nil else { return nil }
+    let who = said[..<at.lowerBound]
+    guard let open = who.range(of: " (", options: .backwards), let close = who.range(of: "), ", options: .backwards),
+          open.lowerBound > who.startIndex, open.upperBound < close.lowerBound else { return nil }
+    return (String(who[..<open.lowerBound]), String(who[open.upperBound..<close.lowerBound]), String(text[end.upperBound...]))
 }
+
+/// A queued message on its row: an agent's by its name (`queued_words`).
+public func queuedWords(_ text: String) -> String { saidFrom(text).map { "\($0.name): \($0.text)" } ?? text }
 
 /// How a subagent's question stands (server/bots/asks.blood's `AskedOf`).
 public enum AskedOf: String, Sendable { case waits, person, agent, gone }

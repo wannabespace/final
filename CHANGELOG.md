@@ -20,6 +20,9 @@ Agents
 
 - An agent asks how it stands with `final status`: model, context, tokens, cost, limits, folders, what it left
   running. `final set` changes its name, model and folders, or a subagent's name and model; the chat says who did it.
+- Agents write to one another with `final send`: a subagent to the agent that started it or to its other subagents,
+  a lasting agent to another, by name or id. The message shows who sent it, and a press opens that chat. After
+  8 messages in a row with no word from you the next is refused, and one you stopped or archived is not woken.
 
 Merged worktrees
 
