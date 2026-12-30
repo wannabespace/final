@@ -1,17 +1,13 @@
 # The kit
 
-Final's copy of MarrowKit's `kit/`, in Final's namespace: tokens (`theme.blood`), motion, the pixel
-primitives, and a file a family of components with its tests beside it. What each is and how it is used is
-MarrowKit's `kit/README.md`; every variant and state is drawn in `view/gallery.blood`.
+Final's own copy of [MarrowKit](https://github.com/wannabespace/marrowkit)'s components. Every one, in every state, is in the gallery: `view/gallery.blood`.
 
-`kit.lock` says of each file whether it is MarrowKit's as it stands (`same`), Final's own (`own`) or not
-copied (`out`), and why. `design_tests` fails on a `same` file changed here.
+`kit.lock` says what each file is: MarrowKit's as it stands (`same`), Final's (`own`), or left behind (`out`).
 
-A look of Final's is never an edit of a component. It lies in one of three places, tried in this order:
+Want a different look? In this order:
 
-1. **A token** in `theme.blood`: an ink, a size, a space, a height. The file then becomes `own`, and a pull merges it.
-2. **A variant or a parameter** the component gains in MarrowKit, said there in general words, Final passing its value.
-3. **A file of Final's own** here, listed `own`: a component MarrowKit has no use for.
+1. a token in `theme.blood`;
+2. an option the component gains in MarrowKit;
+3. a file of our own here.
 
-A fix or a better behaviour goes to MarrowKit and comes back: `sh ../kit.sh` from here, or `sh kit.sh` at the
-root, says how (`local`, `diff`, `pull`, `pin`).
+Fixes go to MarrowKit first and come back with `sh kit.sh pull`. More in [docs/KIT.md](../docs/KIT.md).
