@@ -5,8 +5,9 @@
 In the terminal
 
 - `final` opens Final in the terminal you are in, on the chat you used last there: `final ~/app` in a folder,
-  `--chat <id>` on a chat, `--new` and `--list`. The same on a Mac, on Linux and over ssh. The window opens from
-  the Dock, or with `final window open`.
+  `--chat <id>` on a chat, `--new` and `--list`. The same on a Mac, on Linux and over ssh.
+- An agent's `final help` lists `final window`, `tab` and `group`, by which it opens, moves and sizes
+  Final's windows and the chats in them. New: `window move`, `window size`, and `frame` on `top`, `bottom`, `center`.
 - It was drawn anew. What you said stands apart from the replies, a finished turn's commands fold into one line
   (Ctrl+O opens them), long prose keeps a readable width, and the message box says the model, the folder, the
   branch and how full the context is.

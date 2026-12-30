@@ -1599,6 +1599,7 @@ float final_window_frame(int32_t part) {
 // Puts the window on display `display` (1 the main one, 0 the one it is on): with `how` 0 at x, y
 // (points from the top left of its usable area) and w by h; 1 its left half, 2 its right half, 3
 // all of it; 4 w by h with its title under the point x, y, on whichever display has that point;
+// 5 its top half, 6 its bottom half; 7 in its middle at the size it has;
 // never smaller than min_w by min_h, nor off the display. Out of full screen first. 0 when there is no such
 // display or no window.
 int32_t final_window_put(float x, float y, float w, float h, int32_t display, int32_t how, float min_w, float min_h) {
@@ -1617,6 +1618,8 @@ int32_t final_window_put(float x, float y, float w, float h, int32_t display, in
     }
     if (how == 1 || how == 2) { w = floor(v.size.width / 2); h = v.size.height; y = 0; x = how == 1 ? 0 : v.size.width - w; }
     if (how == 3) { x = 0; y = 0; w = v.size.width; h = v.size.height; }
+    if (how == 5 || how == 6) { w = v.size.width; h = floor(v.size.height / 2); x = 0; y = how == 5 ? 0 : v.size.height - h; }
+    if (how == 7) { w = win.frame.size.width; h = win.frame.size.height; x = floor((v.size.width - w) / 2); y = floor((v.size.height - h) / 2); }
     // At least its least size, at most the display's, and all of it on the display.
     w = MIN(MAX(w, min_w), MAX(v.size.width, min_w));
     h = MIN(MAX(h, min_h), MAX(v.size.height, min_h));
