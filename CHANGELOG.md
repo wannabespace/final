@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+In the terminal
+
+- `final` opens Final in the terminal you are in, on the chat you used last there: `final ~/app` in a folder,
+  `--chat <id>` on a chat, `--new` and `--list`. The same on a Mac, on Linux and over ssh. The window opens from
+  the Dock, or with `final window open`.
+- It was drawn anew. What you said stands apart from the replies, a finished turn's commands fold into one line
+  (Ctrl+O opens them), long prose keeps a readable width, and the message box says the model, the folder, the
+  branch and how full the context is.
+- What needs you, works, waits for a limit or was not sent has a mark and a word of its own, and the keys under the
+  message box are those that act now. Esc stops a turn. `/context` says what the context holds, the tokens and the cost.
+- A new chat says where it will work and on what, with your last chats an arrow key away.
+- It takes your terminal's own colours, light or dark, and draws well without any.
+
 Search
 
 - ⌘K searches with the sidebar hidden too: it opens the sidebar.
@@ -9,7 +22,7 @@ Search
 Continue
 
 - A chat you stopped goes on from where it was: the play button where Stop stood, Continue beside "Stopped after",
-  its row's play button or right click, Chat > Continue or `/continue`, in `final tui` and on the phones too. An
+  its row's play button or right click, Chat > Continue or `/continue`, in the terminal and on the phones too. An
   agent goes on with the subagents that Stop had stopped. A new chat is `/new`; Continue in a New Chat is in
   the Chat menu and the right click.
 
@@ -17,7 +30,7 @@ Subagents
 
 - A subagent's question shows in the chat of the agent that started it too, with its choices and a field for your
   own words: answer there or in the subagent. Both say who answered, you or the agent. When the agent leaves one
-  unanswered, its chat needs you. In `final tui` and on the phones too.
+  unanswered, its chat needs you. In the terminal and on the phones too.
 
 Dictation
 

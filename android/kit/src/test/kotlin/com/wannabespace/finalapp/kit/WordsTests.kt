@@ -3,7 +3,7 @@ package com.wannabespace.finalapp.kit
 import java.io.File
 import kotlin.test.Test
 
-/** What a person reads says "agent" where the code says bot (bots/AGENTS.md): no text of the app has the
+/** What a person reads says "agent" where the code says bot: no text of the app has the
  *  word. A text is a literal that is more than a lowercase key ("bot", "demo-bot"). */
 class WordsTests {
     @Test fun noTextSaysBot() {

@@ -1,12 +1,12 @@
 namespace final
 
 // The terminal client's state beside its session, and what each key does to it, with no
-// terminal: what `tui.blood` runs and the tests drive.
+// terminal: what `terminal.blood` runs and the tests drive.
 
-/// The list over the transcript: none, the chats, the models, or the keys and commands. The /
+/// The list over the transcript: none, the chats, the models, the keys and commands, or the context. The /
 /// list shows by itself while the draft is a command being named.
 @derive(Copy, Eq, Show)
-pub enum TermList { Off, Chats, Models, Help }
+pub enum TermList { Off, Chats, Models, Help, Context }
 
 /// The client: its session, the draft, how far the transcript is scrolled up, how far back in
 /// what was sent the draft is, a note at the foot and until when, until when a second Ctrl+C
@@ -48,7 +48,7 @@ pub struct TermClient {
     drafts: Vec<(str, str)> = [],
     /// Asked to show the top: every earlier turn is asked for, then shown from its first row.
     to_top: bool = false,
-    /// A folder /new names, for `tui_run` to look at ("" none), and when the models were asked.
+    /// A folder /new names, for `term_run` to look at ("" none), and when the models were asked.
     check_folder: str = "",
     asked_models: i64 = 0,
     /// Commands' output and thoughts shown whole (Ctrl+O).
@@ -59,8 +59,13 @@ pub struct TermClient {
     ask_step: u64 = 0,
     ask_picks: Vec<str> = [],
     ask_mark: Option<u64> = .None,
+    /// The last chat a new one offers that is marked (`recent`).
+    recent_at: Option<u64> = .None,
+    /// The branch the shown chat's folder is on and the home folder, which `term_run` reads.
+    branch: str = "",
+    home: str = "",
     /// The pictures attached to the draft (copies in `~/.final/images`), a file /attach names for
-    /// `tui_run` to look at ("" none), and whether to print the transcript's path on leaving.
+    /// `term_run` to look at ("" none), and whether to print the transcript's path on leaving.
     images: Vec<str> = [],
     check_attach: str = "",
     print_path: bool = false,
@@ -93,22 +98,24 @@ pub fn TermClient.pane(c: TermClient, now: i64) -> TermPane {
     let ch = c.s.shown()
     let bot = if ch.parent.is_empty() { "" } else if c.s.index(ch.parent) is .Some(p) { c.s.chats[p].bot.clone() } else { "" }
     let rows = c.rows(now)
-    let head = match c.list { TermList.Chats => "Chats", TermList.Models => "Models", TermList.Help => "Keys and commands", TermList.Off => "" }
-    let p = TermPane { draft: c.draft.text.clone(), caret: c.draft.sel.caret, up: c.up, link: c.link.clone(), note: if now < c.note_until { c.note.clone() } else { "" }, unsent: c.s.unsent(c.s.open), since: c.since, now, held: c.s.held, bot, sel: c.fit_sel(rows), rows, head, filter: c.filter.clone(), others: c.others(), details: c.details, images: c.images.clone(), last4: c.s.last4_of(c.s.open) }
+    let head = match c.list { TermList.Chats => "Chats", TermList.Models => "Models", TermList.Help => "Keys and commands", TermList.Context => "Context", TermList.Off => "" }
+    let p = TermPane { draft: c.draft.text.clone(), caret: c.draft.sel.caret, up: c.up, link: c.link.clone(), note: if now < c.note_until { c.note.clone() } else { "" }, unsent: c.s.unsent(c.s.open), since: c.since, now, held: c.s.held, bot, sel: c.fit_sel(rows), rows, head, branch: c.branch.clone(), home: c.home.clone(), filter: if c.list is .Chats | .Models { .Some(c.filter.clone()) } else { .None }, recent: c.recent(now), recent_at: c.recent_at, others: c.others(), details: c.details, images: c.images.clone(), last4: c.s.last4_of(c.s.open) }
     if c.asking() is .Some(a) {
         let fresh = a.key != c.ask_key
         let step = if fresh { 0 } else { std.num.min(c.ask_step, a.qs.len() - 1) }
-        p.ask_head = a.qs[step].lead.clone()
-        p.ask_rows = a.qs[step].choices.clone()
         p.ask_mark = if fresh { .None } else { c.ask_mark }
-        p.ask_step = if a.qs.len() >= 2 { "Question ${step + 1} of ${a.qs.len()}" } else { "" }
-        p.ask_back = !fresh && step > 0
+        p.ask_step = step
+        p.ask = a.qs.clone()
+        if !a.to.is_empty() {
+            p.ask_of = a.key.clone()
+            p.ask_from = if c.s.index(a.to) is .Some(k) { c.s.chats[k].title() } else { "" }
+        }
     }
     p
 }
 
 /// What a key does to the card of the question the chat waits on, with the draft empty: a digit
-/// marks its choice, Enter sends it (or, of several questions, goes to the next, the last sending
+/// or Tab marks its choice, Enter sends it (or, of several questions, goes to the next, the last sending
 /// them all), Up and Down move the mark, Escape and Backspace drop it, Left goes back a question;
 /// any other key makes the digit marked ordinary text. Whether the card took the key.
 priv fn TermClient.ask_act(mut c: TermClient, a: TermAct, now: i64) -> bool {
@@ -129,6 +136,10 @@ priv fn TermClient.ask_act(mut c: TermClient, a: TermAct, now: i64) -> bool {
             c.ask_mark = .Some(digit - 1)
             return true
         }
+        if a == TermAct.Complete && n > 0 {
+            c.ask_mark = .Some(0)
+            return true
+        }
         if a == TermAct.Left && step > 0 {
             c.ask_step = step - 1
             c.ask_picks = c.ask_picks.slice(0, step - 1)
@@ -143,7 +154,7 @@ priv fn TermClient.ask_act(mut c: TermClient, a: TermAct, now: i64) -> bool {
             true
         }
         TermAct.Up => { c.ask_mark = .Some(if k > 0 { k - 1 } else { 0 }); true }
-        TermAct.Down => { c.ask_mark = .Some(std.num.min(k + 1, n - 1)); true }
+        TermAct.Down | TermAct.Complete => { c.ask_mark = .Some(std.num.min(k + 1, n - 1)); true }
         TermAct.Escape | TermAct.Back => { c.ask_mark = .None; true }
         _ => {
             c.ask_mark = .None
@@ -182,6 +193,34 @@ pub fn TermClient.others(c: TermClient) -> str {
     std.text.join(parts, " · ")
 }
 
+/// The most of the last chats a new one offers.
+const RECENT_SHOWN: u64 = 6
+
+/// The chats a new chat offers to open in its place, those that need the person first: none once it began.
+pub fn TermClient.recent(c: TermClient, now: i64) -> Vec<TermRow> {
+    let ch = c.s.shown()
+    if ch.cwd.is_empty() || !ch.unstarted() || ch.has_asked() || !c.s.unsent(c.s.open).is_empty() || !c.draft.text.is_empty() { return [] }
+    let rows = term_chat_rows(c.s.chats, c.here(), "", "", [], now).filter(|r| r.kind == TermRowKind.Chat && r.key != ch.id)
+    rows.slice(0, std.num.min(rows.len(), RECENT_SHOWN))
+}
+
+/// What a key does to the last chats a new one offers: Up and Down mark one, Enter opens it. Whether it took the key.
+priv fn TermClient.recent_act(mut c: TermClient, a: TermAct, now: i64) -> bool {
+    let rows = c.recent(now)
+    let was = c.recent_at
+    c.recent_at = .None
+    if rows.is_empty() { return false }
+    match (a, was) {
+        (.Down, .None) => c.recent_at = .Some(0),
+        (.Down, .Some(k)) => c.recent_at = .Some(std.num.min(k + 1, rows.len() - 1)),
+        (.Up, .Some(k)) => if k > 0 { c.recent_at = .Some(k - 1) },
+        (.Send, .Some(k)) => c.switch_to(rows[std.num.min(k, rows.len() - 1)].key),
+        (.Escape, .Some(_)) => {}
+        _ => return false,
+    }
+    true
+}
+
 /// The folder a new chat starts in: the shown chat's, else the client's.
 pub fn TermClient.here(c: TermClient) -> str { let cwd = c.s.shown().cwd; if cwd.is_empty() { c.folder.clone() } else { cwd } }
 
@@ -191,6 +230,7 @@ pub fn TermClient.rows(c: TermClient, now: i64) -> Vec<TermRow> {
         TermList.Chats => term_chat_rows(c.s.chats, c.here(), c.filter, c.s.hits_for, c.s.hits, now),
         TermList.Models => term_model_rows(c.s.models, c.s.listing, c.s.shown(), c.filter),
         TermList.Help => term_help_rows(),
+        TermList.Context => term_context_rows(c.s.shown()),
         TermList.Off => if c.draft.text == c.hush { [] } else { term_slash_rows(c.draft.text) },
     }
 }
@@ -370,10 +410,11 @@ pub fn TermClient.run(mut c: TermClient, name: str, words: str, now: i64) {
     }
     else if name == "now" || name == "edit" || name == "remove" { c.queue_act(name, words, now) }
     else if name == "answer" { c.answer_own(words, now) }
-    else if name == "stop" { if ch.busy { c.act(TermAct.Interrupt, now) } else { c.say("Nothing is running", now) } }
+    else if name == "stop" { if ch.busy { c.act(TermAct.Interrupt, now) } else if ch.hold is .Some(_) { c.s.outbox.push("stop\t${ch.id}\n") } else { c.say("Nothing is running", now) } }
     else if name == "continue" {
         if ch.paused() == 0 { c.say("Nothing you stopped to go on with", now) } else { c.s.outbox.push("resume\t${ch.id}\n") }
     }
+    else if name == "context" { c.open_list(TermList.Context, now) }
     else if name == "help" { c.open_list(TermList.Help, now) }
     else if name == "quit" { c.quit = true }
     else if name == "fork" { if !begun { c.say("A new chat has nothing to fork", now) } else { c.fork(now) } }
@@ -505,19 +546,19 @@ priv fn TermClient.list_act(mut c: TermClient, a: TermAct, rows: Vec<TermRow>, n
 }
 
 /// The most drafts kept between runs.
-pub const TUI_DRAFTS_KEPT: u64 = 64
+pub const TERM_DRAFTS_KEPT: u64 = 64
 
-/// Drafts as `~/.final/tui-drafts` keeps them: a chat and its text (JSON) a line, the newest
-/// `TUI_DRAFTS_KEPT`.
-pub fn tui_drafts_text(drafts: Vec<(str, str)>) -> str {
-    let from = if drafts.len() > TUI_DRAFTS_KEPT { drafts.len() - TUI_DRAFTS_KEPT } else { 0 }
+/// Drafts as `~/.final/terminal-drafts` keeps them: a chat and its text (JSON) a line, the newest
+/// `TERM_DRAFTS_KEPT`.
+pub fn term_drafts_text(drafts: Vec<(str, str)>) -> str {
+    let from = if drafts.len() > TERM_DRAFTS_KEPT { drafts.len() - TERM_DRAFTS_KEPT } else { 0 }
     let out = ""
     for k in from..drafts.len() { out.push("${drafts[k].0}\t${std.json.encode(drafts[k].1)}\n") }
     out
 }
 
-/// The drafts `tui_drafts_text` wrote.
-pub fn tui_read_drafts(text: str) -> Vec<(str, str)> {
+/// The drafts `term_drafts_text` wrote.
+pub fn term_read_drafts(text: str) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for line in text.lines() {
         let f = fields(line, 2)
@@ -574,7 +615,7 @@ priv fn TermClient.sent(c: TermClient) -> Vec<str> {
 /// (`focused`: the terminal has the focus), which the server hears as `read`.
 pub fn TermClient.tick(mut c: TermClient, now: i64, focused: bool) {
     if c.s.whole && c.s.open.is_empty() && c.fatal.is_empty() {
-        let id = if c.fresh { "" } else if !c.want.is_empty() { c.want.clone() } else { tui_chat_in(c.s.chats, c.folder) }
+        let id = if c.fresh { "" } else if !c.want.is_empty() { c.want.clone() } else { term_chat_in(c.s.chats, c.folder) }
         if !c.want.is_empty() && c.s.index(c.want) is .None {
             c.fatal = "there is no chat ${c.want}"
             c.quit = true
@@ -650,7 +691,7 @@ priv fn TermClient.caret_to(mut c: TermClient, at: u64) { c.draft.sel = ui.doc.S
 pub fn TermClient.act(mut c: TermClient, a: TermAct, now: i64) {
     let rows = c.rows(now)
     if (c.list != TermList.Off || !rows.is_empty()) && c.list_act(a, rows, now) { return }
-    if c.ask_act(a, now) { return }
+    if c.ask_act(a, now) || c.recent_act(a, now) { return }
     let t = c.draft.text.clone()
     let at = c.draft.sel.caret
     let busy = c.s.shown().busy && c.s.whole
@@ -718,7 +759,11 @@ pub fn TermClient.act(mut c: TermClient, a: TermAct, now: i64) {
             }
         }
         TermAct.Leave => if t.is_empty() { c.quit = true } else if at < t.len() { c.draft.replace(at, next_char(t, at), "") },
-        TermAct.Escape => c.note_until = 0,
+        TermAct.Escape => {
+            c.note_until = 0
+            // As the window's does.
+            if busy { c.act(TermAct.Interrupt, now) }
+        }
         TermAct.Older => {
             let sent = c.sent()
             if c.recall < sent.len() {
@@ -735,7 +780,7 @@ pub fn TermClient.act(mut c: TermClient, a: TermAct, now: i64) {
         TermAct.Chats => c.open_list(TermList.Chats, now),
         TermAct.Details => {
             c.details = !c.details
-            c.say(if c.details { "Output and thinking shown whole: Ctrl+O hides them" } else { "Output and thinking hidden" }, now)
+            c.say(if c.details { "Every step with its output" } else { "Steps folded" }, now)
         }
         TermAct.Complete => {}
     }

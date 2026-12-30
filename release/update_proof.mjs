@@ -160,7 +160,7 @@ function mac(b) {
   const env = { HOME: home, USER: "proof", SHELL: "/bin/sh", LANG: "en_US.UTF-8", TMPDIR: tmp, PATH: join(home, ".local/bin") + ":/usr/bin:/bin:/usr/sbin:/sbin", FINAL_DEBUG: "1", FINAL_HIDE: "1", FINAL_OPEN: "none", FINAL_COPY: "none", FINAL_TERMINAL: "none", FINAL_TRASH: "", FINAL_CHAT: "", FINAL_FACTS_URL: "" }
   return { dir, home, app, env, final: join(app, "Contents/MacOS/final"), up: join(home, "Library/Application Support", ID, "update") }
 }
-const open = (m) => { const k = spawn(m.final, [join(m.home, "proj")], { env: m.env, stdio: "ignore", cwd: m.home }); k.on("error", () => {}); return k }
+const open = (m) => { const k = spawn(m.final, ["--window", join(m.home, "proj")], { env: m.env, stdio: "ignore", cwd: m.home }); k.on("error", () => {}); return k }
 const log = (m) => read(join(m.home, ".final/updates"))
 const last = (m) => log(m).split("\n").filter(Boolean).at(-1) ?? ""
 // A window no one sees draws only on an event: something is always said to it.
@@ -179,7 +179,7 @@ async function until(what, ok, m, seconds = 90) {
   }
   holds(what, false, log(m) + "\nin update: " + (existsSync(m.up) ? readdirSync(m.up) : "none") + "\nasked: " + JSON.stringify(asks.slice(-8)) + "\n" + read(join(m.home, ".final/server.log")))
 }
-const windows = (m) => ran(["pgrep", "-f", "^" + m.final + "( " + m.home + "/proj)?$"]).out.trim().split("\n").filter(Boolean)
+const windows = (m) => ran(["pgrep", "-f", "^" + m.final + "( --window " + m.home + "/proj)?$"]).out.trim().split("\n").filter(Boolean)
 const servers = (m) => ran(["pgrep", "-f", "^" + m.final + " --serve"]).out.trim().split("\n").filter(Boolean)
 const buildOf = (m) => run(["plutil", "-extract", "CFBundleVersion", "raw", join(m.app, "Contents/Info.plist")]).trim()
 const chat = (m, ...words) => ran([m.final, "read", ...words], m.env).out
