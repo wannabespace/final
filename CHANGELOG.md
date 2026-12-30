@@ -36,7 +36,8 @@ Your other devices
   which Mac added it, and can remove it. Only public keys move.
 - An OrbStack or Boat machine goes to a phone through this Mac, while it is awake.
 - Taking a device out takes the machine off its list as well.
-- Connecting to a Mac whose Final is open no longer has the two end each other's server.
+- Two computers connected to one machine no longer end each other's server when their Finals are not the same build.
+- A Boat sandbox that was deleted says so, and is not tried again.
 
 Merged worktrees
 

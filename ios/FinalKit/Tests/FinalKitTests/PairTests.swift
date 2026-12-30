@@ -115,6 +115,13 @@ private func given(_ what: String, _ place: String, key: String = "", through: B
     #expect(given("gone", "ssh://box", by: Kept.Machine(address: "ssh://other", provider: .ssh), kept: [mini, box], store: s) == .gone("ssh://box"))
 }
 
+@Test func whatBoatSaysThroughAMacReadsPlainly() {
+    let stopped = trouble(#"{"code":"machine_not_running","error":"Sandbox bx_1 is stopped. Run `boat resume bx_1`, then retry.","event":"error","status":400}"#, "box")
+    let gone = trouble(#"{"code":"not_found","error":"not found (404)","event":"error","status":404}"#, "box")
+    #expect(stopped == "box is stopped: start it from the Mac." && lasting(stopped))
+    #expect(gone == "box is gone from Boat." && lasting(gone))
+}
+
 @Test func aMachineKeptBeforeReadsStill() throws {
     let old = try JSONDecoder().decode(Kept.Machine.self, from: Data(#"{"address":"ssh://a","provider":"ssh","projects":[]}"#.utf8))
     #expect(old == Kept.Machine(address: "ssh://a", provider: .ssh) && old.name == "a")

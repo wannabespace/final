@@ -108,4 +108,11 @@ class PairTests {
         expect(given("gone", "ssh://me@mini", s, kept = listOf(mini, box)) == null)
         expect(given("gone", "ssh://box", s, by = Kept.Machine("ssh://other", Provider.Ssh), kept = listOf(mini, box)) == GivenOutcome.Gone("ssh://box"))
     }
+
+    @Test fun whatBoatSaysThroughAMacReadsPlainly() {
+        val stopped = trouble("""{"code":"machine_not_running","error":"Sandbox bx_1 is stopped.","event":"error","status":400}""", "box")
+        val gone = trouble("""{"code":"not_found","error":"not found (404)","event":"error","status":404}""", "box")
+        expect(stopped == "box is stopped: start it from the Mac." && lasting(stopped))
+        expect(gone == "box is gone from Boat." && lasting(gone))
+    }
 }

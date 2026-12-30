@@ -141,7 +141,9 @@ public struct Typed: Equatable, Sendable {
 /// Why a connection to machine `name` failed, said as what to do about it.
 public func trouble(_ out: String, _ name: String) -> String {
     let s = out.lowercased()
-    if s.contains("final-asleep") { return "\(name) is stopped: start it from the Mac." }
+    // Boat's own words, through a Mac, are JSON.
+    if s.contains("\"code\":\"not_found\"") { return "\(name) is gone from Boat." }
+    if s.contains("final-asleep") || s.contains("machine_not_running") { return "\(name) is stopped: start it from the Mac." }
     if s.contains("host key has changed") || s.contains("identification has changed") { return "\(name)'s host key has changed: check why before trusting it again." }
     if s.contains("permission denied") || s.contains("refused this iphone") || s.contains("allauthenticationoptionsfailed") { return "\(name) refused this iPhone's key: add it to ~/.ssh/authorized_keys there." }
     if s.contains("could not resolve") || s.contains("nodename nor servname") || s.contains("no address") || s.contains("unknown host") { return "No machine is named \(name)." }
@@ -153,7 +155,7 @@ public func trouble(_ out: String, _ name: String) -> String {
 
 /// Whether a failure will not mend by trying again: only a person can fix it.
 public func lasting(_ trouble: String) -> Bool {
-    trouble.contains("refused this iPhone") || trouble.contains("host key has changed") || trouble.contains("is new to this iPhone") || trouble.contains("No machine is named") || trouble.contains("Final is not on") || trouble.contains("is stopped: start it")
+    trouble.contains("refused this iPhone") || trouble.contains("host key has changed") || trouble.contains("is new to this iPhone") || trouble.contains("No machine is named") || trouble.contains("Final is not on") || trouble.contains("is stopped: start it") || trouble.contains("is gone from Boat")
 }
 
 public func lastLine(_ out: String) -> String {
