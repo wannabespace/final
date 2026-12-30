@@ -19,7 +19,7 @@ A folder is what one sees in the app. A thing's logic, its view (`…_view.blood
 | `server/` | The server, one a machine: its socket, its clients, its loop |
 | `server/agents/` | Claude Code, Codex, Antigravity and Grok: how each is started, spoken to and read, and their limits, accounts and keys |
 | `server/chats/` | A chat's records, titles, queue, forks, compaction, and going on after a restart |
-| `server/bots/` | What a bot starts and schedules |
+| `server/bots/` | What a bot starts and schedules, here and on other machines (`far.blood`) |
 | `server/store/` | The database, its backups and what is read from it |
 | `cli/` | The `final` command: its verbs, its help, the windows driven from a shell |
 | `cli/term/` | Final in a terminal, `final` there |

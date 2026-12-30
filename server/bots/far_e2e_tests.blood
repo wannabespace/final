@@ -1,0 +1,169 @@
+namespace final
+
+// Subagents on another machine end to end: two servers of the executable `FINAL_E2E_BIN` names, each in a scratch
+// HOME of one folder, the other's reached by a stand-in for ssh (`fake_host`) that runs what it is given in that
+// HOME, or refuses while a file `down` is there. The CLIs are stand-ins (server/chats/e2e_agent.py). As the others,
+// skipped without `FINAL_E2E_BIN`: `blood test server/bots/far_e2e_tests.blood --timeout=300`.
+
+/// Makes in `$1` the HOMEs `near` and `far` with `$2` as the CLIs, `$3` as far's Final, the project in both, a commit
+/// and an uncommitted file only near has, another project and a folder that is none.
+priv const FAR_E2E_SETUP: str = r#"set -eu
+S=$1
+for h in near far; do
+  mkdir -p "$S/$h/.local/bin" "$S/$h/log" "$S/$h/.final"
+  for a in claude codex; do cp "$2" "$S/$h/.local/bin/$a"; chmod +x "$S/$h/.local/bin/$a"; done
+done
+ln -s "$3" "$S/far/.local/bin/final"
+cat > "$S/ssh" <<SSH
+#!/bin/sh
+if [ -e "$S/down" ]; then echo 'ssh: connect to host studio port 22: Connection refused' >&2; exit 255; fi
+exec /usr/bin/env -i HOME="$S/far" PATH=/usr/bin:/bin FINAL_DEBUG=1 "\$@"
+SSH
+chmod +x "$S/ssh"
+printf 'studio\t%s\nnas\t/usr/bin/false\n' "$S/ssh" > "$S/near/.final/fake-hosts"
+printf '%s\tssh://studio\n' "$S/near/proj" > "$S/near/.final/places"
+export HOME="$S" GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com
+git init -q "$S/near/proj"; cd "$S/near/proj"
+echo one > one; git add one; git commit -qm one
+git clone -q "$S/near/proj" "$S/far/proj"; git -C "$S/far/proj" remote remove origin
+echo two > two; git add two; git commit -qm two
+echo loose > loose
+git init -q "$S/far/other"; cd "$S/far/other"; echo x > x; git add x; git commit -qm other
+mkdir "$S/far/plain"
+echo made
+"#
+
+/// Ends the connections to far, as a network that went away.
+priv const FAR_E2E_UNLINK: str = r#"touch "$1/down"; for p in $(pgrep -f -- --attach); do ps eww -o command= -p $p | tr ' ' '\n' | grep -qx "HOME=$1/far" && kill -9 $p; done; echo cut"#
+
+/// A commit and an uncommitted file in the worktree `$1`.
+priv const FAR_E2E_COMMIT: str = r#"cd "$1" && echo made > made && git add made && git -c user.name=a -c user.email=a@example.com commit -qm made && echo loose > left && echo ok"#
+
+/// Runs `final <args>` as chat `me` of the HOME `home` in `dir`: what it printed, its errors too.
+priv fn far_final(bin: str, home: str, me: str, dir: str, args: Vec<str>) -> str needs { std.sys.Host } {
+    let all: Vec<str> = ["-i", "HOME=$home", "PATH=$home/.local/bin:/usr/bin:/bin", "FINAL_DEBUG=1", "FINAL_CHAT=$me", bin.clone()]
+    all.append_cloned(args)
+    let err = ""
+    run_tool("/usr/bin/env", all, dir, mut err) ?? err
+}
+
+/// Runs `script` with `args`.
+priv fn far_sh(script: str, args: Vec<str>) -> str needs { std.sys.Host } {
+    let all: Vec<str> = ["-c", script.clone(), "sh"]
+    all.append_cloned(args)
+    let err = ""
+    (run_tool("/bin/sh", all, "/", mut err) ?? "failed: $err").trim()
+}
+
+/// How many of the turns chat `id` of `home` was given hold `text`.
+priv fn far_got(home: str, id: str, text: str) -> u64 needs { std.sys.Fs } { carry_log(home, id, "got").count(|l| l.contains(text)) }
+
+/// Starts a subagent of `me` on studio: its id.
+priv fn far_spawn(bin: str, near: str, me: str, task: str) -> (str, str) needs { std.sys.Host } {
+    let said = far_final(bin, near, me, "$near/proj", ["spawn", "--on", "studio", "--in", "~/proj", task.clone()])
+    (said.split("\n")[0].clone(), said)
+}
+
+priv fn far_wrong(bin: str, top: str) -> str needs { std.sys.Host, std.os.Libc } {
+    let near = "$top/near"
+    let far = "$top/far"
+    let p = CarryPeer { cuts: false, fd: -1, s: Session {}, inbox: std.bytes.Bytes.new() }
+    if !carry_dial(bin, near, mut p) { return "The server did not start. " }
+    let me = "${std.time.wall_ns()}-1"
+    p.s.start(me, "$near/proj", "haiku")
+    p.s.send("hello")
+    if !term_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && !s.shown().busy && s.shown().items.any(|it| it.text.contains("Heard: hello")), 20) { return "The agent never answered. " }
+    let out = ""
+
+    // What is refused, each in words.
+    for (args, why) in [
+        ("--on mini x", "mini is not one of the machines the person gave this project: studio"),
+        ("--on studio --in ~/other x", "other on studio is another project"),
+        ("--on studio --in ~/plain x", "plain on studio is no git repository"),
+        ("--on studio --in ~/nowhere x", "there is no folder"),
+        ("--on studio --in ~/proj --model grok:grok-4 x", "grok is not installed on studio"),
+    ] {
+        let all: Vec<str> = ["spawn"]
+        all.append_cloned([a.clone() for a in args.split(" ")])
+        let said = far_final(bin, near, me, "$near/proj", all)
+        if !said.contains(why) { out.push("Not refused with '$why' but: $said. ") }
+    }
+
+    // Each machine's facts, this one first; what does not answer says so.
+    let facts = far_final(bin, near, me, "$near/proj", ["machines"])
+    for w in [", this machine\n", "\nstudio\n", "project: $near/proj at ", "chats at work: 0", "Claude Code: ", " cores, load ", "of memory free", ", your commit"] { if !facts.contains(w) { out.push("The facts lack '$w': $facts. ") } }
+
+    // A commit far lacks goes there, what is not committed does not; the link is lost in the middle.
+    let (one, said) = far_spawn(bin, near, me, "please work in small steps")
+    if !plain_id(one) || !said.contains("1 uncommitted file here did not go") { return "${out}It did not start: $said" }
+    let branch = far_branch(one)
+    let tree = "$far/proj.worktrees/$branch"
+    if !carry_wait(far, one, "ran", "\"step\": 2}", 30) { return "${out}It never worked: ${far_final(bin, near, me, "$near/proj", ["spawn"])}" }
+    if !far_final(bin, near, me, "$near/proj", ["spawn"]).contains("$one  working") { out.push("It is not listed as working. ") }
+    if far_sh("cat \"$$1/two\"; ls \"$$1\"", [tree.clone()]) != "two\none\ntwo" { out.push("Its worktree is not at the commit here. ") }
+    let _ = far_sh(FAR_E2E_UNLINK, [top.clone()])
+    if far_sh(FAR_E2E_COMMIT, [tree.clone()]) != "ok" { out.push("No commit was made there. ") }
+    if !carry_wait(far, one, "end", "", 40) { out.push("It did not work on without the link. ") }
+    std.time.sleep(std.time.millis(1500))
+    if far_got(near, me, "Subagent $one") != 0 { out.push("Its end was told with no link. ") }
+    let down = far_final(bin, near, me, "$near/proj", ["spawn"])
+    if !down.contains("as last heard: ") { out.push("The lost link is not said: $down. ") }
+    // The server here starts again meanwhile.
+    let wrong = crash(bin, near, mut p)
+    if !wrong.is_empty() { return "$out$wrong" }
+    let _ = try { std.sys.Fs.remove("$top/down")?; true } catch { std.sys.IoError { .. } => false }
+    if !carry_wait(near, me, "got", "Subagent $one", 90) { return "${out}Its end was never told: ${far_final(bin, near, me, "$near/proj", ["spawn"])}" }
+    for w in ["ended: done", "1 commit on branch $branch, which is here now", "1 file is not committed there"] { if far_got(near, me, w) != 1 { out.push("Its end does not say '$w'. ") } }
+    if far_sh("git -C \"$$1\" show --name-only --format= \"$$2\"", ["$near/proj", branch.clone()]) != "made" { out.push("Its commit is not here. ") }
+    out.push(steps_wrong(far, one))
+
+    // A message kept as the server here is killed is read once.
+    let sent = far_final(bin, near, me, "$near/proj", ["send", one.clone(), "please remember seven"])
+    if !sent.starts_with("Sent to $one") { out.push("Not sent: $sent. ") }
+    wrong = crash(bin, near, mut p)
+    if !wrong.is_empty() { return "$out$wrong" }
+    if !carry_wait(near, me, "got", "Heard: ", 60) { out.push("The answer to a message was never told. ") }
+    std.time.sleep(std.time.millis(1500))
+    if far_got(far, one, "remember seven") != 1 { out.push("The message was read ${far_got(far, one, "remember seven")} times. ") }
+    if far_got(near, me, "Subagent $one") != 2 { out.push("Its two ends were told ${far_got(near, me, "Subagent $one")} times. ") }
+
+    // One of its own asks its agent something.
+    let up = far_final(bin, far, one, tree, ["send", "parent", "drop the table?"])
+    if !up.starts_with("On its way to ") { out.push("Not sent up: $up. ") }
+    if !carry_wait(near, me, "got", "drop the table?", 60) { out.push("What it asked its agent never came. ") }
+
+    // The server there is killed in the middle of a turn: it goes on, and is told once.
+    let (two, _) = far_spawn(bin, near, me, "please work in small steps")
+    if !carry_wait(far, two, "ran", "\"step\": 2}", 40) { return "${out}The second never worked. " }
+    let _ = far_sh(CARRY_E2E_KILL, [far.clone()])
+    if !carry_wait(near, me, "got", "Subagent $two", 120) { out.push("The end after far's crash was never told. ") }
+    std.time.sleep(std.time.millis(1500))
+    if far_got(near, me, "Subagent $two") != 1 { out.push("The end after far's crash was told ${far_got(near, me, "Subagent $two")} times. ") }
+    out.push(steps_wrong(far, two))
+
+    // A stop reaches it, and nobody is told of it.
+    let (three, _) = far_spawn(bin, near, me, "please work in small steps")
+    if !carry_wait(far, three, "ran", "\"step\": 2}", 40) { return "${out}The third never worked. " }
+    let stop = far_final(bin, near, me, "$near/proj", ["stop", three.clone()])
+    if !stop.starts_with("Stopped $three") { out.push("Not stopped: $stop. ") }
+    if !carry_wait(far, three, "interrupt", "", 20) { out.push("The stop never came. ") }
+    std.time.sleep(std.time.millis(4000))
+    if far_got(near, me, "Subagent $three") != 0 { out.push("The end of a stopped one was told. ") }
+    if !far_final(bin, near, me, "$near/proj", ["spawn"]).contains("$three  stopped") { out.push("It is not listed as stopped. ") }
+    close_fd(p.fd)
+    out
+}
+
+test "a subagent on another machine starts once, works on through a lost link and a crash of either server, is told of once, and is stopped" {
+    provide { std.sys.Host, std.os.Libc } {
+        let bin = std.sys.Env.var("FINAL_E2E_BIN") ?? ""
+        if bin.is_empty() { return }
+        let err = ""
+        let top = (run_tool("/bin/sh", ["-c", "cd -P -- \"$$(mktemp -d)\" && pwd -P"], "/", mut err) ?? "").trim()
+        assert top.starts_with("/") && run_tool("/bin/sh", ["-c", FAR_E2E_SETUP, "sh", top.clone(), "server/chats/e2e_agent.py", bin.clone()], "", mut err) is .Some(_)
+        let wrong = far_wrong(bin, top)
+        for h in ["near", "far"] { let _ = far_sh(CARRY_E2E_KILL, ["$top/$h"]) }
+        if !wrong.is_empty() { std.sys.Stdio.eprintln("$wrong In $top") }
+        assert wrong.is_empty()
+    }
+}

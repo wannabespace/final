@@ -23,6 +23,9 @@ priv struct Client {
     window: u64 = 0,
     shows: str = "",
     waits: str = "",
+    /// Set by `track`: another machine's server, sent these chats' records as they are kept, from the
+    /// place given on (`server/bots/far.blood`).
+    tracks: Vec<(str, u64)> = [],
     inbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     outbox: std.bytes.Bytes = std.bytes.Bytes.new(),
     gone: bool = false,
@@ -126,6 +129,14 @@ pub struct Server {
     probed: Vec<i64> = [],
     /// The CLIs whose usage command showed a model was asked, never run again by this server.
     probe_off: Vec<str> = [],
+    /// The subagents this server started on other machines, those being made ready, how each such machine
+    /// is reached and the last key given a line there; and the chat whose records are kept together once
+    /// all are there (`Server.hear_far`). All `server/bots/far.blood`'s.
+    fars: Vec<FarKid> = [],
+    wants: Vec<FarWant> = [],
+    ways: Vec<FarWay> = [],
+    far_keys: i64 = 0,
+    held: str = "",
 }
 
 /// Passes a streamed line to chat `c`'s windows without keeping it: the line that closes its
@@ -146,7 +157,7 @@ pub fn Server.tell(mut s: Server, c: u64, text: str) {
 priv fn Server.follows(s: Server, k: u64, c: u64) -> bool { !s.clients[k].chat.is_empty() || s.clients[k].opened.contains(s.chats[c].id) }
 
 /// Tells the windows that do not have chat `c` open how its row reads now, when that changed.
-priv fn Server.tell_list(mut s: Server, c: u64) {
+pub fn Server.tell_list(mut s: Server, c: u64) {
     if s.clients.is_empty() { return }
     while s.lists.len() < s.chats.len() { s.lists.push("") }
     let line = list_line(s.chats[c])
@@ -185,7 +196,8 @@ priv fn Server.cold(mut s: Server, c: u64) {
 
 /// Applies a record to chat `c`, keeps it in the log and passes it to the chat's windows.
 pub fn Server.record(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    if rec.is_empty() { return }
+    // A chat of another machine is only what its own server says it is (`Server.mirror`).
+    if rec.is_empty() || s.chats[c].far() { return }
     s.warm(c)
     let named = s.chats[c].name.clone()
     let was = s.chats[c].busy
@@ -257,7 +269,7 @@ pub fn title_line(s: Chat) -> str {
 /// transaction. Best-effort: a failure costs the chat what was not kept, after a restart.
 pub fn Server.persist(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     while s.saved.len() < s.logs.len() { s.saved.push(0) }
-    if s.saved[c] >= s.logs[c].len() { return }
+    if s.saved[c] >= s.logs[c].len() || s.held == s.chats[c].id { return }
     let home = std.sys.Env.var("HOME") ?? ""
     let from = s.saved[c]
     let fresh = s.logs[c].slice(from, s.logs[c].len())
@@ -285,10 +297,12 @@ pub fn Server.persist(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, st
 pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let home = std.sys.Env.var("HOME") ?? ""
     let started = store_start(home)
+    let fars = ""
     let (rows, standing, note): (Vec<(str, str)>, Vec<(str, str)>, str) = try {
         let db = store_at(home)?
         defer { db.close() }
         s.load_limits(state_of(mut db, "limits")?)
+        fars = state_of(mut db, "far")?
         (store_rows(mut db)?, store_standing(mut db)?, state_of(mut db, "note")?)
     } catch { SqlError { .. } => {
         std.sys.Stdio.eprintln("final: the store did not open")
@@ -306,6 +320,7 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
     }
     // What a chat keeps whole past its row (a bot's schedules, say), its records left unread.
     for (id, rec) in standing { if s.index(id) is .Some(c) { s.chats[c].apply_record(rec) } }
+    s.load_fars(fars)
     // A turn the store leaves running was cut with the server that ran it.
     s.recover(std.time.wall_ns())
     // What windows on other folders hear of each from the start.
@@ -334,12 +349,14 @@ const NAMES_CHAT: [str; 11] = ["compact", "send", "spawn", "bot", "fork", "pick"
 /// unseen; `bot <id> <cwd> <json name> <json seed>` from a window making a bot; `window <id> <json>` from a window that reports itself, `windows` and
 /// `drive <window> <json>` from the `final` commands that drive windows, and `drove <ticket>
 /// <json why> <json out>` from the window that did; and from an agent's `final spawn` (`cli/commands.blood`) `spawn <id> <cwd>
-/// <json parent> <json model> <json task>`, and from its help `facts <id>`.
+/// <json parent> <json model> <json task> [<json machine> <json folder there>]`, and from its help `facts <id>`;
+/// and from another machine's server `track` and `far` (`server/bots/far.blood`).
 pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
     let f = fields(line, 4)
     // A chat is made under the id a line gives it, and its transcript, a bot's folder and its
     // commands' groups are files of that name: one that is no plain id is refused before any is.
     if f.len() > 1 && NAMES_CHAT.any(|v| v == f[0]) && !plain_id(f[1]) { return }
+    if s.passed_on(f, line) { return }
     // A chat a window sends to, picks for or makes a bot of is one it has open.
     if (f[0] == "send" || f[0] == "pick" || f[0] == "bot") && f.len() == 4 && !s.clients[k].opened.contains(f[1]) { s.clients[k].opened.push(f[1].clone()) }
     if f[0] == "build" && f.len() == 2 {
@@ -374,6 +391,11 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         // own) with the task parts[2]. The answer is `<id>\tspawned`, or `refused` and why.
         let parts = decode_all(f[3])
         if parts.len() < 3 || parts[2].trim().is_empty() { return }
+        if parts.len() == 5 && !parts[3].is_empty() {
+            let why = s.want_far(f[1], f[2], parts, std.sys.Fs.read_text(places_file(std.sys.Env.var("HOME") ?? "")) ?? "")
+            if why.is_empty() { s.clients[k].waits = f[1].clone() } else { s.clients[k].outbox.push_str("${f[1]}\t${record("refused", why)}\n") }
+            return
+        }
         let why = s.refusal(parts[0], parts[1])
         if !why.is_empty() {
             s.clients[k].outbox.push_str("${f[1]}\t${record("refused", why)}\n")
@@ -381,7 +403,10 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         }
         s.start_kid(f[1], f[2], parts[0], parts[1], parts[2].trim())
         s.clients[k].outbox.push_str("${f[1]}\tspawned\n")
-    } else if f[0] == "kids" || f[0] == "halt" || f[0] == "steer" {
+    } else if f[0] == "track" && f.len() == 3 {
+        s.clients[k].tracks.retain(|t| t.0 != f[1])
+        s.clients[k].tracks.push((f[1].clone(), f[2].parse_u64() ?? 0))
+    } else if f[0] == "far" { s.hear_far(k, f) } else if f[0] == "kids" || f[0] == "halt" || f[0] == "steer" {
         // From an agent's `final spawn` alone, `final stop` and `final send` (`server/bots/subagents.blood`).
         s.kin_line(k, line)
     } else if f[0] == "status" || f[0] == "set" {
@@ -581,6 +606,7 @@ pub fn Server.stays(s: Server, c: u64, model: str) -> str {
 /// Puts chat `c` on `model` from its next turn. A started bot's pick of another CLI is kept, and its next
 /// turn moves it (`take_next`); one picked while it moves waits for the turn after.
 pub fn Server.pick(mut s: Server, c: u64, model: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.chats[c].far() { return s.far_line(c, records("pick\t${s.chats[c].id}\t-", [model.clone()])) }
     if s.apart(c, model) {
         if !s.chats[c].bot.is_empty() && model != s.chats[c].next { s.record(c, record("next", model)) }
         return
@@ -595,6 +621,7 @@ pub fn Server.pick(mut s: Server, c: u64, model: str) needs { std.sys.Env, std.s
 
 /// Names chat `c` by hand, which stands: Vision's, still to come, does not replace it.
 pub fn Server.rename(mut s: Server, c: u64, name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.chats[c].far() { return s.far_line(c, records("rename\t${s.chats[c].id}", [name.clone()])) }
     s.naming.retain(|n| n.chat != c)
     s.record(c, record("name", name))
 }
@@ -603,6 +630,7 @@ pub fn Server.rename(mut s: Server, c: u64, name: str) needs { std.sys.Env, std.
 /// wait before it, whose first then goes; else it starts a turn. A failed turn's own, sent again (Retry), goes
 /// ahead of them.
 pub fn Server.say_to(mut s: Server, c: u64, text: str, paths: Vec<str> = [], pngs: Vec<str> = []) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.chats[c].far() { return s.far_line(c, records("send\t${s.chats[c].id}\t-", [text.clone()])) }
     s.warm(c)
     let _ = s.begin(c)
     s.chats[c].spent = s.spent(c)
@@ -731,7 +759,7 @@ pub fn Server.brief(s: Server, c: u64) -> (str, str) {
 
 /// Tells the windows that do not show chat `c` what changed in it: once
 /// when it starts or ends a turn, is renamed or read, and once as it goes quiet, so they drop it.
-priv fn Server.tell_news(mut s: Server, c: u64) {
+pub fn Server.tell_news(mut s: Server, c: u64) {
     while s.briefs.len() < s.chats.len() { s.briefs.push("") }
     let (key, line) = s.brief(c)
     if key == s.briefs[c] { return }

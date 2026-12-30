@@ -1,0 +1,153 @@
+namespace final
+
+// Subagents on other machines without a machine: what is kept, what each side does with the other's lines, and how
+// many there may be. What needs two servers is far_e2e_tests.blood's.
+
+/// The server of agent `b`, in /w, with subagent `id` at work on studio, nothing of it heard yet.
+priv fn far_server(id: str) -> Server {
+    let s = bot_server()
+    let k = FarKid { id: id.clone(), parent: "b", place: "ssh://studio/w.worktrees/x", repo: "/w", base: "abc", branch: "x", owes: true, outbox: [("1", records("begin\t$id\t/w.worktrees/x", ["b", "haiku", "count the files", "1", "0", "Pip"]))] }
+    s.stand_in(k)
+    s.fars.push(k)
+    s.far_keys = 1
+    s
+}
+
+/// What `far` keeps from record `n` on, as it sends it.
+priv fn tracked(far: Server, id: str, n: u64) -> Vec<str> {
+    let c = far.index(id) ?? return []
+    ["$id\ttrack\t$i\t${far.logs[c][i]}" for i in n..far.logs[c].len()]
+}
+
+test "the machines a project gives its agents are its own, wherever in it they work" {
+    let text = "/w\tssh://studio\n/w\tboat://bx_1\n/other\tssh://nas\n/w\tnonsense\n"
+    for dir in ["/w", "/w/src", "/w.worktrees/fix"] { assert places_given(text, dir) == ["ssh://studio", "boat://bx_1"] }
+    assert places_given(text, "/ww").is_empty() && places_given("", "/w").is_empty()
+    let why = ""
+    let given = places_given(text, "/w")
+    assert place_named(given, "Studio", mut why) == .Some("ssh://studio") && place_named(given, "boat://bx_1", mut why) == .Some("boat://bx_1")
+    assert place_named(given, "nas", mut why) is .None && why.contains("nas is not one of the machines the person gave this project: studio, bx_1")
+    assert place_named([], "nas", mut why) is .None && why.contains("the person gave this project no other machine")
+}
+
+test "what is owed to a subagent on another machine is kept whole, and one never heard of is listed as working" {
+    let s = far_server("k")
+    s.fars[0].work = "two\nlines"
+    let back = bot_server()
+    back.load_fars(kids_kept(s.fars))
+    assert back.fars == s.fars
+    let c = back.index("k") ?? return assert false
+    assert back.chats[c].busy && back.chats[c].parent == "b" && back.chats[c].far() && back.chats[c].title() == "Count the files" && back.working_kids("b") == 1
+}
+
+test "a line under a key is done once, all of it in one write, and its records come here once and in order" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        let far = Server {}
+        far.clients.push(Client { fd: -1 })
+        let begin = "far\tk\t1\t${s.fars[0].outbox[0].1}"
+        far.handle(0, begin)
+        far.handle(0, begin)
+        let f = far.index("k") ?? return assert false
+        assert far.chats.len() == 1 && far.chats[f].deep == 1 && far.chats[f].by == "Pip" && far.chats[f].count() == 1 && far.chats[f].cwd == "/w.worktrees/x"
+        assert far.chats[f].outbox.len() == 1 && far.chats[f].outbox[0].contains("Pip started you, from another machine")
+        // Two levels deep over both machines, and no more.
+        assert far.depth("k") == 1 && far.refusal("k", "").is_empty()
+        far.start_kid("g", "/w", "k", "", "deeper")
+        assert far.refusal("g", "").contains("levels deep at most")
+
+        // Taken in twice, and with a gap: only what is next.
+        let all = tracked(far, "k", 0)
+        s.far_told("ssh://studio", all.slice(1, 2))
+        assert s.logs[1].is_empty()
+        s.far_told("ssh://studio", all.slice(0, 3))
+        s.far_told("ssh://studio", all)
+        s.far_told("ssh://nas", tracked(far, "k", 0))
+        assert s.logs[1].len() == all.len() && s.chats[1].count() == far.chats[f].count() && s.chats[1].cwd == "ssh://studio/w.worktrees/x" && s.chats[1].heard == ["1"]
+        s.settle_fars()
+        assert s.fars[0].outbox.is_empty() && s.fars[0].owes && !s.far_over(s.fars[0])
+
+        // Nothing here writes to the copy.
+        s.record(1, record("name", "mine"))
+        assert s.logs[1].len() == all.len()
+        // A rename and a message go there, each once.
+        s.rename(1, "Files")
+        s.say_to(1, "and the folders")
+        assert s.fars[0].outbox.len() == 2
+        for (key, line) in s.fars[0].outbox { for _ in 0..2u64 { far.handle(0, "far\tk\t$key\t$line") } }
+        assert far.chats[f].name == "Files" && far.chats[f].queue.len() == 1
+    }
+}
+
+test "the end of a turn there is told once, with what came of its work, and not when its agent stopped it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        s.fars[0].outbox.clear()
+        s.far_told("ssh://studio", ["k\ttrack\t0\t${record("parent", "b")}", "k\ttrack\t1\t${record("user", "count")}", "k\ttrack\t2\t${done_json(10)}"])
+        assert s.far_over(s.fars[0]) && s.far_works("k")
+        s.far_ended("k", "final-back\t2\t1\n")
+        s.far_ended("k", "final-back\t2\t1\n")
+        let told = s.chats[0].outbox.filter(|l| l.contains("Subagent k"))
+        assert told.len() == 1 && told[0].contains("2 commits on branch x, which is here now") && told[0].contains("1 file is not committed there") && !s.fars[0].owes
+        // The next is stopped for its agent.
+        s.chats[0].busy = false
+        s.far_told("ssh://studio", ["k\ttrack\t3\t${record("user", "again")}"])
+        s.settle_fars()
+        let why = ""
+        assert s.halt("b", "k", mut why).starts_with("Stopped k") && s.fars[0].hush && s.fars[0].outbox[0].1.starts_with("down\tk\t")
+        s.far_told("ssh://studio", ["k\ttrack\t4\t${record("heard", s.fars[0].outbox[0].0)}", "k\ttrack\t5\tstopped\t"])
+        s.settle_fars()
+        s.far_ended("k", "")
+        assert s.chats[0].outbox.count(|l| l.contains("Subagent k")) == 1 && !s.fars[0].owes
+    }
+}
+
+test "a branch that did not come is said with why and where it is" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = far_server("k")
+        s.fars[0].outbox.clear()
+        s.far_told("ssh://studio", ["k\ttrack\t0\t${record("user", "count")}", "k\ttrack\t1\t${done_json(10)}"])
+        s.far_ended("k", "ssh: connect to host studio port 22: Connection refused\n")
+        assert s.fars[0].work.contains("did not come from studio (studio takes no ssh") && s.fars[0].work.contains("/w.worktrees/x, on branch x")
+    }
+}
+
+test "subagents on every machine, and those still being made ready, count together" {
+    let s = far_server("k0")
+    for i in 1..KIDS_MAX {
+        if i % 2 == 0 {
+            let c = s.find("k$i", "/w")
+            s.chats[c].parent = "b"
+            s.chats[c].busy = true
+        } else { s.wants.push(FarWant { id: "k$i", parent: "b", dir: "/w", on: "ssh://studio", folder: "", model: "", task: "x" }) }
+    }
+    assert s.working_kids("b") == KIDS_MAX
+    let places = "/w\tssh://studio\n"
+    assert s.want_far("n", "/w", ["b", "", "x", "studio", ""], places).starts_with("$KIDS_MAX subagents of yours are working")
+    s.wants.retain(|w| w.id != "k1")
+    assert s.want_far("n", "/w", ["b", "", "x", "nas", ""], places).contains("nas is not one of")
+    assert s.want_far("n", "/w", ["b", "", "x", "studio", ""], places) == "" && s.wants[s.wants.len() - 1].model == "haiku"
+}
+
+test "a limit met on another machine holds no chat of this one" {
+    let a = Chat.new("a", "/w")
+    let b = Chat.new("b", "ssh://studio/w")
+    assert a.limit_key() != b.limit_key() && b.limit_key() == Chat.new("c", "ssh://studio/x").limit_key()
+}
+
+test "a machine's facts are said as they are, and one that does not answer says why" {
+    let out = "final-machine\tLinux aarch64\t10\t0.42\t8589934592\nfinal-project\t/w\tabc1234\tyour commit\nfinal-work\t2\nfinal-cli\tCodex\tSession 40% left (3m ago)\n"
+    let text = machine_text("studio", out, true, false)
+    for w in ["studio\n", "Linux aarch64, 10 cores, load 0.42, 8", "project: /w at abc1234, your commit", "chats at work: 2", "Codex: Session 40% left (3m ago)"] { assert text.contains(w) }
+    let gone = machine_text("bx_1", "{\"code\":\"$STOPPED\",\"error\":\"x\"}", true, true)
+    assert gone.contains("bx_1, which costs money while it runs") && gone.contains("bx_1 is stopped")
+    assert left_words([Limits { agent: Agent.Codex, windows: [Window { name: "five_hour", used: 60, resets: 900 }], as_of: 1 }], 2) == "Session 40% left (0s ago)"
+    assert left_words([], 2) == "its limits are not known"
+}
+
+test "a machine tried in vain is tried again after longer, a minute at most, and OrbStack's is never started" {
+    assert [far_wait(1), far_wait(2), far_wait(9)] == [5000000000, 10000000000, 60000000000]
+    let r = remote_of("ssh://box@orb/w") ?? return assert false
+    assert far_words("/h", "/bin", r, "")[4].contains("it is stopped") && !std.text.join(far_words("/h", "/bin", remote_of("ssh://mini/w") ?? r, ""), " ").contains("it is stopped")
+    assert far_words("/h", "/bin", r, "box@orb\t/x\n") == ["/bin/sh", "-c", "exec /x sh -c \"$$1\"", "sh"]
+}

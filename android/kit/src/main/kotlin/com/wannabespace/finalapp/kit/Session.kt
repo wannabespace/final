@@ -198,7 +198,7 @@ data class Brief(val id: String, val cwd: String, val title: String, val state: 
 }
 
 /** The number of the server's lines and records this app speaks (LINES in server/serve.blood). */
-const val SERVER_LINES = 4
+const val SERVER_LINES = 5
 
 /** What to say when [answer], a server's to "build", is one of other lines than this app's, "" when it
  *  is not (other_final): which of the two has to be updated. */

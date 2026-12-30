@@ -1,0 +1,586 @@
+namespace final
+
+// Subagents on other machines (`final spawn --on`). The other machine's server keeps the chat and runs it; this
+// one keeps a copy of its log, record for record (its folder alone is written as an address, which is what
+// marks it: `Chat.far`), and `FarKid`, what it owes it. Everything that lists, tells of or wakes for a subagent
+// reads the copy. Nothing here writes to one but what came from there (`Server.record` refuses), so how many
+// records it has is where the next comes from: a link lost and made again asks from there. What this machine
+// says to the chat goes as ordinary lines under a key, kept until the chat's log says it was `heard`.
+//
+// here to there: `track <id> <n>`, the records from the n-th on, as they are kept; `far <id> <key> <line>`, a line
+// once. There to here: `<id> track <n> <record>`.
+
+/// What this machine's server keeps of a subagent it started on another.
+@derive(Eq, Show)
+pub struct FarKid {
+    id: str,
+    parent: str,
+    /// Its folder there, as an address.
+    place: str,
+    /// The repository here its commits come back to, its branch, and the commit it began at.
+    repo: str,
+    base: str,
+    branch: str,
+    /// Its agent has still to hear how its turn ends; and does not want to (`Server.stop_for`).
+    owes: bool = false,
+    hush: bool = false,
+    /// What became of its commits as its last turn ended.
+    work: str = "",
+    /// The lines it has not been seen to hear, each with its key.
+    outbox: Vec<(str, str)> = [],
+}
+
+/// A subagent asked for on another machine whose worktree is being made there, for the client that waits on `id`.
+@derive(Eq, Show)
+pub struct FarWant { id: str, parent: str, dir: str, on: str, folder: str, model: str, task: str }
+
+/// How this server stands with a machine it has subagents on.
+@derive(Eq, Show)
+pub struct FarWay { at: str, up: bool = false, why: str = "", fails: u64 = 0, retry: i64 = 0, quiet: i64 = 0 }
+
+/// Whether the chat is a copy of one another machine's server keeps.
+pub fn Chat.far(s: Chat) -> bool { remote_of(s.cwd) is .Some(_) }
+
+/// The machine of address `cwd`, as an address with no path.
+pub fn machine_at(cwd: str) -> str { if remote_of(cwd) is .Some(r) { r.at("") } else { "" } }
+
+/// What a machine's address is called.
+pub fn far_name(cwd: str) -> str { if remote_of(cwd) is .Some(r) { r.name() } else { "" } }
+
+// ---- Which machines
+
+/// Where the person's choice is kept: a line `<project><tab><machine>` for each machine a project's agents may
+/// start subagents on, written by the window (`machines/places.blood`).
+pub fn places_file(home: str) -> str { "$home/.final/places" }
+
+/// The machines `text`, that file, gives work in folder `dir`: its project's, wherever in it or its worktrees.
+pub fn places_given(text: str, dir: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.lines() {
+        let f = fields(l, 2)
+        if f.len() < 2 || f[0].is_empty() || remote_of(f[1]) is .None || out.contains(f[1]) { continue }
+        if dir == f[0] || dir.starts_with("${f[0]}/") || dir.starts_with("${f[0]}$WORKTREES") { out.push(f[1].clone()) }
+    }
+    out
+}
+
+/// The machine of `given` that `on` names, by its name or its address; none, and why with those there are in `why`.
+pub fn place_named(given: Vec<str>, on: str, mut why: str) -> Option<str> {
+    for m in given { if m == on || far_name(m).lower() == on.lower() { return .Some(m.clone()) } }
+    why = if given.is_empty() { "the person gave this project no other machine" } else { "$on is not one of the machines the person gave this project: ${std.text.join(given.map(|m| far_name(m)), ", ")}" }
+    .None
+}
+
+// ---- What is kept
+
+/// `FarKid`s as the store's `state` keeps them, a line each.
+pub fn kids_kept(list: Vec<FarKid>) -> str {
+    let out = ""
+    for k in list {
+        let p: Vec<str> = [k.id.clone(), k.parent.clone(), k.place.clone(), k.repo.clone(), k.base.clone(), k.branch.clone(), if k.owes { "owes" } else { "" }, if k.hush { "hush" } else { "" }, k.work.clone()]
+        for (key, line) in k.outbox {
+            p.push(key.clone())
+            p.push(line.clone())
+        }
+        out.push("${records("far", p)}\n")
+    }
+    out
+}
+
+pub fn read_kids(text: str) -> Vec<FarKid> {
+    let out: Vec<FarKid> = []
+    for l in text.lines() {
+        let f = fields(l, 2)
+        let p = if f.len() == 2 { decode_all(f[1]) } else { [] }
+        if p.len() < 9 { continue }
+        let k = FarKid { id: p[0].clone(), parent: p[1].clone(), place: p[2].clone(), repo: p[3].clone(), base: p[4].clone(), branch: p[5].clone(), owes: p[6] == "owes", hush: p[7] == "hush", work: p[8].clone() }
+        let i: u64 = 9
+        while i + 1 < p.len() {
+            k.outbox.push((p[i].clone(), p[i + 1].clone()))
+            i += 2
+        }
+        out.push(k)
+    }
+    out
+}
+
+priv fn Server.keep_fars(s: Server) needs { std.sys.Env, std.sys.Fs } { s.keep_state("far", kids_kept(s.fars)) }
+
+/// Takes in what a server before this one kept, as it starts: one whose chat never came is listed as starting.
+pub fn Server.load_fars(mut s: Server, text: str) {
+    s.fars = read_kids(text)
+    for k in s.fars.clone() { if s.index(k.id) is .None { s.stand_in(k) } }
+}
+
+/// The chat of `k` until the first record of its own comes: its agent's subagent, at work on its task.
+pub fn Server.stand_in(mut s: Server, k: FarKid) {
+    let c = s.find(k.id, k.place)
+    s.chats[c].parent = k.parent.clone()
+    for (_, line) in k.outbox {
+        let f = fields(line, 4)
+        let p = if f[0] == "begin" && f.len() == 4 { decode_all(f[3]) } else { [] }
+        if p.len() < 3 { continue }
+        s.chats[c].pick = p[1].clone()
+        s.chats[c].apply_record(record("user", p[2]))
+        s.chats[c].active = std.num.max(s.chats[c].active, s.ticked)
+    }
+}
+
+// ---- Starting one
+
+/// `final spawn --on`: asks for one, whose worktree there `step_far` has made: why not, or "".
+pub fn Server.want_far(mut s: Server, id: str, dir: str, parts: Vec<str>, places: str) -> str {
+    let p = s.index(parts[0]) ?? return "there is no chat ${parts[0]}"
+    let why = s.refusal(parts[0], "")
+    if !why.is_empty() { return why }
+    let on = place_named(places_given(places, dir), parts[3], mut why) ?? return why
+    s.wants.push(FarWant { id: id.clone(), parent: parts[0].clone(), dir: dir.clone(), on, folder: parts[4].clone(), model: if parts[1].is_empty() { s.chats[p].pick.clone() } else { parts[1].clone() }, task: parts[2].trim() })
+    ""
+}
+
+/// The branch and worktree of subagent `id`: `subagent-` and what of its id tells it from others.
+pub fn far_branch(id: str) -> str { "subagent-${if id.len() > 13 && digits(id[0..13]) { id[4..13].clone() } else { id.clone() }}" }
+
+/// Its worktree is made, or not (`out`, what `FAR_START` printed): the chat begins there, once the line that begins it
+/// is kept here, and the client that waits is told.
+pub fn Server.far_made(mut s: Server, w: FarWant, out: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let name = far_name(w.on)
+    let k = s.clients.find_index(|c| c.waits == w.id)
+    let from = said_at(out, "final-from")
+    let made = said_at(out, "final-made")
+    // Its agent's command was ended meanwhile: it was told of none.
+    if k is .None { return }
+    let answer = ""
+    if from is .Some(f) && made is .Some(m) && f.len() == 3 {
+        let p = s.index(w.parent) ?? return
+        let kid = FarKid { id: w.id.clone(), parent: w.parent.clone(), place: "${w.on}${m[0]}", repo: f[0].clone(), base: f[1].clone(), branch: far_branch(w.id), owes: true }
+        kid.outbox.push((s.far_key(), records("begin\t${w.id}\t${m[0]}", [w.parent.clone(), w.model.clone(), w.task.clone(), "${s.depth(w.parent) + 1}", "${s.chats[p].hops}", s.chats[p].title()])))
+        s.stand_in(kid)
+        s.fars.push(move kid)
+        s.keep_fars()
+        let c = s.index(w.id) ?? return
+        s.record(p, records("noted", ["spawn", w.id.clone(), s.chats[c].title()]))
+        s.tell_list(c)
+        let left = f[2].parse_u64() ?? 0
+        let said = "It works on $name in ${m[0]}, on branch ${far_branch(w.id)} from commit ${f[1][0..std.num.min(f[1].len(), 9)]}. Its commits come back to that branch here as its turn ends."
+        if left > 0 { said.push(" $left uncommitted ${if left == 1 { "file" } else { "files" }} here did not go.") }
+        answer = records("spawned", [s.chats[c].cwd.clone(), said])
+    } else { answer = record("refused", far_why(out, name)) }
+    if k is .Some(i) {
+        s.clients[i].waits = ""
+        s.clients[i].outbox.push_str("${w.id}\t$answer\n")
+    }
+}
+
+// ---- What goes there
+
+/// A key no line of this server had.
+priv fn Server.far_key(mut s: Server) -> str needs { std.sys.Clock } {
+    s.far_keys = std.num.max(s.far_keys + 1, std.time.wall_ns())
+    "${s.far_keys}"
+}
+
+/// Has chat `c`, on another machine, take `line` there: kept until it was heard.
+pub fn Server.far_line(mut s: Server, c: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let id = s.chats[c].id.clone()
+    let k = s.fars.find_index(|x| x.id == id) ?? return
+    let key = s.far_key()
+    s.fars[k].outbox.push((key, line.clone()))
+    s.keep_fars()
+}
+
+/// The lines a window or a command says of a chat that go to the machine it is on. What its account here or its
+/// folders are means nothing there.
+const FAR_VERBS: [str; 13] = ["send", "pick", "archive", "unarchive", "rename", "read", "compact", "stop", "resume", "unhold", "unqueue", "now", "account"]
+
+/// Whether `line`, of parts `f`, is about a chat of another machine: it is then on its way there.
+pub fn Server.passed_on(mut s: Server, f: Vec<str>, line: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if f.len() < 2 || !FAR_VERBS.any(|v| v == f[0]) { return false }
+    let c = s.index(f[1]) ?? return false
+    if !s.chats[c].far() { return false }
+    if f[0] == "account" { return true }
+    if f[0] == "send" {
+        let parts = if f.len() == 4 { decode_all(f[3]) } else { [] }
+        if !parts.is_empty() && !parts[0].trim().is_empty() { s.say_to(c, parts[0]) }
+        return true
+    }
+    s.far_line(c, line)
+    true
+}
+
+/// Whether subagent `id` has a turn there or on its way, whose end its agent is owed.
+pub fn Server.far_works(s: Server, id: str) -> bool { s.fars.any(|k| k.id == id && (k.owes || k.outbox.any(|o| o.1.starts_with("begin\t") || o.1.starts_with("send\t")))) }
+
+/// What is told of the link to chat `c`'s machine when it is down, led by `lead`; "" when it is up, or it is here.
+pub fn Server.far_down(s: Server, c: u64, lead: str) -> str {
+    if !s.chats[c].far() { return "" }
+    let w = s.ways.find(|w| w.at == machine_at(s.chats[c].cwd)) ?? return ""
+    if w.up || w.why.is_empty() { "" } else { "$lead${w.why}" }
+}
+
+// ---- What comes from there
+
+/// A line of the machine at `at`: a record of a chat it keeps for this one, taken when it is the next.
+pub fn Server.far_told(mut s: Server, at: str, lines: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let moved: Vec<str> = []
+    let ups: Vec<(str, Vec<str>)> = []
+    for line in lines {
+        let f = fields(line, 4)
+        if f.len() < 4 || f[1] != "track" { continue }
+        let k = s.fars.find_index(|x| x.id == f[0]) ?? continue
+        if machine_at(s.fars[k].place) != at { continue }
+        let c = s.index(f[0]) ?? continue
+        s.warm(c)
+        if (f[2].parse_u64() ?? ALL_RECORDS) != s.logs[c].len() { continue }
+        s.mirror(c, f[3])
+        if !moved.contains(f[0]) { moved.push(f[0].clone()) }
+        if f[3].starts_with("up\t") { ups.push((f[0].clone(), decode_all(fields(f[3], 2)[1]))) }
+    }
+    for id in moved {
+        let c = s.index(id) ?? continue
+        s.persist(c)
+        s.tell_news(c)
+        s.tell_list(c)
+        s.tell_asks(c)
+    }
+    // Kept first: one is said here at most once.
+    for (id, p) in ups {
+        let why = ""
+        if p.len() == 2 { let _ = s.steer(id, p[0], p[1], mut why) }
+    }
+}
+
+/// Record `rec` of a chat on the machine of address `cwd`: a folder it names is that machine's.
+priv fn far_place(rec: str, cwd: str) -> str {
+    if !rec.starts_with("place\t") { return rec.clone() }
+    let p = decode_all(fields(rec, 2)[1])
+    if p.is_empty() { rec.clone() } else { record("place", address(cwd, p[0])) }
+}
+
+/// Takes record `rec` of chat `c`'s own log into its copy, as `Server.record` does one of a chat here.
+priv fn Server.mirror(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.logs[c].is_empty() {
+        let fresh = Chat.new(s.chats[c].id, s.chats[c].cwd)
+        fresh.parent = s.chats[c].parent.clone()
+        s.chats[c] = fresh
+    }
+    let said = far_place(rec, s.chats[c].cwd)
+    let was = s.chats[c].busy
+    let named = s.chats[c].name.clone()
+    s.chats[c].apply_record(said)
+    if !was && s.chats[c].busy { s.chats[c].began = std.time.wall_ns() }
+    s.logs[c].push(said.clone())
+    s.tell(c, "${s.chats[c].id}\t$said\n")
+    if s.chats[c].name != named && !said.starts_with("name\t") { s.tell(c, title_line(s.chats[c])) }
+    if s.chats[c].save {
+        s.chats[c].save = false
+        remember(s.chats[c])
+    }
+}
+
+/// What stands between a copy and its chat now: the lines heard are let go, and a turn seen at work is owed its end.
+pub fn Server.settle_fars(mut s: Server) needs { std.sys.Env, std.sys.Fs } {
+    let changed = false
+    for i in 0..s.fars.len() {
+        let c = s.index(s.fars[i].id) ?? continue
+        let n = s.fars[i].outbox.len()
+        if n > 0 && !s.chats[c].heard.is_empty() {
+            let heard = s.chats[c].heard.clone()
+            s.fars[i].outbox.retain(|o| !heard.contains(o.0))
+        }
+        if s.fars[i].outbox.len() != n { changed = true }
+        if !s.fars[i].owes && at_work(s.chats[c]) {
+            s.fars[i].owes = true
+            changed = true
+        }
+    }
+    if changed { s.keep_fars() }
+}
+
+/// Whether `k`'s turn is over and its agent has still to hear of it.
+pub fn Server.far_over(s: Server, k: FarKid) -> bool {
+    let c = s.index(k.id) ?? return false
+    k.owes && k.outbox.is_empty() && !at_work(s.chats[c]) && !s.chats[c].unstarted()
+}
+
+/// Subagent `id`'s turn ended and its commits came, or did not (`out`, what `FAR_FETCH` printed): its agent
+/// is told, once. That it was is kept first.
+pub fn Server.far_ended(mut s: Server, id: str, out: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let i = s.fars.find_index(|x| x.id == id) ?? return
+    let k = s.fars[i].clone()
+    // It went on meanwhile: the end of that is the one told.
+    if !s.far_over(k) { return }
+    let name = far_name(k.place)
+    let work = if said_at(out, "final-back") is .Some(b) && b.len() == 2 {
+        let n = b[0].parse_u64() ?? 0
+        let left = b[1].parse_u64() ?? 0
+        let commits = if n == 0 { "It made no commit" } else { "$n ${if n == 1 { "commit" } else { "commits" }} on branch ${k.branch}, which is here now" }
+        "Its work on $name: $commits.${if left == 0 { "" } else { " $left ${if left == 1 { "file is" } else { "files are" }} not committed there, in ${path_there(k.place)}." }}"
+    } else { "Its commits did not come from $name (${far_why(out, name)}): they are there, in ${path_there(k.place)}, on branch ${k.branch}." }
+    s.fars[i].owes = false
+    s.fars[i].hush = false
+    s.fars[i].work = work
+    s.keep_fars()
+    if k.hush { return }
+    let p = s.index(k.parent) ?? return
+    if !s.chats[p].told.contains(id) { s.chats[p].told.push(id.clone()) }
+    if !s.chats[p].busy { s.wake(p) }
+}
+
+/// What the note of subagent `id`'s end says of its work, "" for one of this machine.
+pub fn Server.far_work(s: Server, id: str) -> str { if s.fars.find(|k| k.id == id) is .Some(k) && !k.work.is_empty() { "\n\n[final] ${k.work}" } else { "" } }
+
+// ---- The other end: what this server does for another's
+
+/// `far <id> <key> <line>` from the server that started chat `id` here: does what the line says unless it was
+/// heard. All of it, and that it was heard, is kept in one write.
+pub fn Server.hear_far(mut s: Server, k: u64, f: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
+    if f.len() < 4 || !plain_id(f[1]) { return }
+    let g = fields(f[3], 4)
+    if g.len() < 2 || g[1] != f[1] { return }
+    let begins = g[0] == "begin" && g.len() == 4
+    if s.index(f[1]) is .Some(c) {
+        s.warm(c)
+        if begins || s.chats[c].heard.contains(f[2]) { return }
+    } else if !begins { return }
+    let c = s.find(f[1], if begins { g[2] } else { "" })
+    s.held = f[1].clone()
+    let heard = record("heard", f[2])
+    s.chats[c].apply_record(heard)
+    s.logs[c].push(heard)
+    let parts = if g.len() == 4 { decode_all(g[3]) } else if g.len() == 3 { decode_all(g[2]) } else { [] }
+    if begins { if parts.len() == 6 { s.begin_far(c, g[2], parts) } } else if g[0] == "send" {
+        let _ = s.unhold(c, "message")
+        s.chats[c].hush = ""
+        if !parts.is_empty() { s.say_to(c, parts[0]) }
+    } else if g[0] == "down" {
+        if parts.len() == 3 && at_work(s.chats[c]) { s.stop_for(c, parts[0], parts[1], parts[2].parse_i64() ?? 0) }
+    } else {
+        s.handle(k, f[3])
+        s.clients[k].opened.clear()
+    }
+    s.held = ""
+    s.persist(c)
+}
+
+/// Starts chat `c` in `dir` for an agent of another machine: `parts` are its agent's id, the model, the task, how deep
+/// it is, how many messages led to it and what its agent is called.
+priv fn Server.begin_far(mut s: Server, c: u64, dir: str, parts: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.record(c, record("parent", parts[0]))
+    s.record(c, record("place", dir))
+    if !parts[1].is_empty() { s.record(c, record("pick", parts[1])) }
+    s.record(c, records("far", [parts[3].clone(), parts[5].clone()]))
+    let why = s.unknown_model(parts[1])
+    if why.is_empty() { s.chats[c].say("${s.kid_head(c)}${parts[2]}", []) }
+    s.record(c, record("user", parts[2]))
+    if parts[4] != "0" { s.record(c, record("hops", parts[4])) }
+    if !why.is_empty() { s.record(c, record("fail", why)) }
+}
+
+/// Sends each server that follows chats here what was kept of them since.
+pub fn Server.send_tracks(mut s: Server) needs { std.sys.Env, std.sys.Fs } {
+    for k in 0..s.clients.len() {
+        for i in 0..s.clients[k].tracks.len() {
+            let (id, n) = s.clients[k].tracks[i].clone()
+            let c = s.index(id) ?? continue
+            s.warm(c)
+            if c >= s.saved.len() || s.saved[c] <= n { continue }
+            for j in n..s.saved[c] { s.clients[k].outbox.push_str("$id\ttrack\t$j\t${s.logs[c][j]}\n") }
+            s.clients[k].tracks[i] = (id, s.saved[c])
+        }
+    }
+}
+
+// ---- The links and what runs beside the loop
+
+/// A connection to a machine's server: until `ready`, what it says is why it is not.
+pub struct FarLink { at: str, child: std.sys.IoChild, inbox: std.bytes.Bytes, outbox: std.bytes.Bytes, said: str, ready: bool, due: i64, tracked: Vec<str>, sent: Vec<str> }
+
+/// A script at work for subagent `id`: its worktree being made (`want`), or its commits brought back.
+pub struct FarJob { id: str, want: Option<FarWant>, child: std.sys.PipeChild, out: std.bytes.Bytes, since: i64 }
+
+/// How long a script may take before it is ended: a commit that is not there may bring much with it.
+priv const FAR_JOB_WAIT: i64 = 300000000000
+
+/// How long a link may take to be made, and one with nothing to say stays.
+priv const FAR_JOIN_WAIT: i64 = 40000000000
+priv const FAR_QUIET: i64 = 60000000000
+
+/// Whether something of this server's on another machine is unfinished: it stays for it.
+pub fn Server.far_busy(s: Server) -> bool { !s.wants.is_empty() || s.fars.any(|k| k.owes || !k.outbox.is_empty()) }
+
+priv fn far_reach(home: str, at: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let r = remote_of(at) ?? return []
+    far_words(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", r, fake_text(home))
+}
+
+priv fn far_cmd(args: Vec<str>, home: str) -> std.sys.Command needs { std.sys.Process } {
+    let cmd = std.sys.command(args[0])
+    for i in 1..args.len() { std.sys.arg(mut cmd, args[i]) }
+    std.sys.in_dir(mut cmd, home)
+    cmd
+}
+
+/// One turn of the loop for all of it.
+pub fn step_far(mut s: Server, mut links: Vec<FarLink>, mut jobs: Vec<FarJob>) needs { std.sys.Host } {
+    s.send_tracks()
+    if s.fars.is_empty() && s.wants.is_empty() { return }
+    let home = std.sys.Env.var("HOME") ?? ""
+    s.settle_fars()
+    step_jobs(home, mut s, mut jobs)
+    step_links(home, mut s, mut links)
+}
+
+priv fn step_jobs(home: str, mut s: Server, mut jobs: Vec<FarJob>) needs { std.sys.Host } {
+    let now = std.time.wall_ns()
+    for w in s.wants.clone() {
+        if jobs.any(|j| j.id == w.id) { continue }
+        let args = far_start(far_reach(home, w.on), far_name(w.on), w.dir, w.folder, far_branch(w.id), agent_of(w.model).command())
+        let ok = try { jobs.push(FarJob { id: w.id.clone(), want: .Some(w.clone()), child: std.sys.spawn_stdin(far_cmd(args, home))?, out: std.bytes.Bytes.new(), since: now }); true } catch { std.sys.IoError { .. } => false }
+        if !ok {
+            s.wants.retain(|x| x.id != w.id)
+            s.far_made(w, "")
+        }
+    }
+    for k in s.fars.clone() {
+        if !s.far_over(k) || jobs.any(|j| j.id == k.id) { continue }
+        let args = far_fetch(far_reach(home, k.place), far_name(k.place), k.repo, k.branch, k.base, path_there(k.place))
+        let ok = try { jobs.push(FarJob { id: k.id.clone(), want: .None, child: std.sys.spawn_stdin(far_cmd(args, home))?, out: std.bytes.Bytes.new(), since: now }); true } catch { std.sys.IoError { .. } => false }
+        if !ok { s.far_ended(k.id, "") }
+    }
+    let i: u64 = 0
+    while i < jobs.len() {
+        let done = try { poll(mut jobs[i].child, mut jobs[i].out)? == .Some(0) } catch { std.sys.IoError { .. } => true }
+        let late = now - jobs[i].since > FAR_JOB_WAIT
+        if !done && !late { i += 1; continue }
+        let j = jobs.remove(i) ?? return
+        let FarJob { id, want, child, out, .. } = move j
+        child.abort()
+        let said = if late && !done { "timed out" } else { std.text.from_utf8_lossy(out.view_of()) }
+        if want is .Some(w) {
+            s.wants.retain(|x| x.id != id)
+            s.far_made(w, said)
+        } else { s.far_ended(id, said) }
+    }
+}
+
+priv fn Server.way(mut s: Server, at: str) -> u64 {
+    if s.ways.find_index(|w| w.at == at) is .Some(i) { return i }
+    s.ways.push(FarWay { at: at.clone() })
+    s.ways.len() - 1
+}
+
+/// Ends link `i`, whose machine is tried again after a while longer each time.
+priv fn drop_link(mut s: Server, mut links: Vec<FarLink>, i: u64, why: str) needs { std.sys.Process, std.sys.Clock } {
+    let l = links.remove(i) ?? return
+    let FarLink { at, child, .. } = move l
+    child.abort()
+    let w = s.way(at)
+    s.ways[w].fails = if s.ways[w].up { 1 } else { s.ways[w].fails + 1 }
+    s.ways[w].up = false
+    s.ways[w].why = why.clone()
+    s.ways[w].retry = std.time.wall_ns() + far_wait(s.ways[w].fails)
+}
+
+/// How long after the `fails`-th failure in a row a machine is tried again, in ns: 5 seconds, then twice as long
+/// each time up to a minute.
+pub fn far_wait(fails: u64) -> i64 {
+    let wait: i64 = 5000000000
+    for _ in 1..std.num.min(fails, 5) { wait *= 2 }
+    std.num.min(wait, 60000000000)
+}
+
+priv fn step_links(home: str, mut s: Server, mut links: Vec<FarLink>) needs { std.sys.Host } {
+    let now = std.time.wall_ns()
+    for k in s.fars.clone() {
+        if !k.owes && k.outbox.is_empty() { continue }
+        let at = machine_at(k.place)
+        let w = s.way(at)
+        s.ways[w].quiet = now
+        if links.any(|l| l.at == at) || now < s.ways[w].retry { continue }
+        let args = far_reach(home, at)
+        args.push(FAR_JOIN.clone())
+        let ok = try {
+            let opts = std.sys.SpawnOptions { stderr: .MergeStdout, ..std.sys.SpawnOptions.piped() }
+            links.push(FarLink { at: at.clone(), child: std.sys.spawn_io(far_cmd(args, home), opts)?, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), said: "", ready: false, due: now + FAR_JOIN_WAIT, tracked: [], sent: [] })
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !ok { s.ways[w].retry = now + far_wait(5) }
+    }
+    let i: u64 = 0
+    while i < links.len() {
+        let at = links[i].at.clone()
+        let w = s.way(at)
+        let why = pump_link(mut s, mut links[i])
+        if why is .Some(said) {
+            let name = far_name(at)
+            drop_link(mut s, mut links, i, if links[i].ready { "the link to $name was lost" } else if said.is_empty() { plain_trouble(links[i].said, name) } else { said })
+            continue
+        }
+        if links[i].ready && !s.ways[w].up { s.ways[w] = FarWay { at: at.clone(), up: true, quiet: now } }
+        if !links[i].ready && now > links[i].due {
+            drop_link(mut s, mut links, i, plain_trouble("timed out", far_name(at)))
+            continue
+        }
+        if now - s.ways[w].quiet > FAR_QUIET {
+            drop_link(mut s, mut links, i, "")
+            continue
+        }
+        i += 1
+    }
+}
+
+/// Exchanges lines over link `l`; why it is over, once it is.
+priv fn pump_link(mut s: Server, mut l: FarLink) -> Option<str> needs { std.sys.Host } {
+    if l.ready { for k in s.fars {
+        if machine_at(k.place) != l.at { continue }
+        let c = s.index(k.id) ?? continue
+        if !l.tracked.contains(k.id) {
+            s.warm(c)
+            l.tracked.push(k.id.clone())
+            l.outbox.push_str("track\t${k.id}\t${s.logs[c].len()}\n")
+        }
+        for (key, line) in k.outbox {
+            if l.sent.contains(key) { continue }
+            l.sent.push(key.clone())
+            l.outbox.push_str("far\t${k.id}\t$key\t$line\n")
+        }
+    } }
+    let alive = true
+    while l.outbox.len() > 0 {
+        let sent = try { l.child.write_some(l.outbox.view_of())? } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => 0,
+            std.sys.IoError { .. } => { alive = false; 0 }
+        }
+        if sent == 0 { break }
+        l.outbox.consume(sent)
+    }
+    for _ in 0..64u64 {
+        let n = try { l.child.read_stdout_within(mut l.inbox, 0)? } catch {
+            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => break,
+            std.sys.IoError { .. } => 0,
+        }
+        if n == 0 { alive = false; break }
+    }
+    let lines = take_lines(mut l.inbox)
+    if l.ready { s.far_told(l.at, lines) } else { for line in lines {
+        // 0: a server there is not told that a later build came.
+        if line == ATTACHED { l.outbox.push_str("build\t0\n") } else if line.starts_with("build\t") {
+            let other = other_final(line, far_name(l.at))
+            if !other.is_empty() { return .Some(other) }
+            l.ready = true
+        } else if l.said.len() < 4000 { l.said.push("$line\n") }
+    } }
+    if alive { .None } else { .Some("") }
+}
+
+pub fn end_far(move links: Vec<FarLink>, move jobs: Vec<FarJob>) needs { std.sys.Process } {
+    Vec.drain_with(move links) { move l =>
+        let FarLink { child, .. } = move l
+        child.abort()
+    }
+    Vec.drain_with(move jobs) { move j =>
+        let FarJob { child, .. } = move j
+        child.abort()
+    }
+}

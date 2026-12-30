@@ -1,0 +1,168 @@
+namespace final
+
+// The shell scripts that start a subagent on another machine and bring its commits back. Each runs here and
+// reaches the machine by the words given last (`far_words`), to which it adds one line to run there; git goes
+// the same way. Nothing is taken away: the refs commits travel by stay, under `refs/final/`.
+
+/// The words that run the line put after them on machine `r`: ssh's or Boat's (`connect_args`), or a
+/// stand-in's (`fake_host`).
+pub fn far_words(home: str, path: str, r: Remote, fakes: str) -> Vec<str> {
+    let fake = fake_host(fakes, r.host)
+    if !fake.is_empty() { return ["/bin/sh", "-c", "exec $fake sh -c \"$$1\"", "sh"] }
+    let all = connect_args(home, path, r)
+    let out: Vec<str> = ["/usr/bin/env", all[0].clone()]
+    // Reaching a stopped one would start it, which is the person's to do.
+    let awake = provider_of(r).awake(r)
+    if !awake.is_empty() { out.append_cloned(["/bin/sh", "-c", "$awake || { echo 'it is stopped' >&2; exit 1; }; exec \"$$@\"", "sh"]) }
+    out.append_cloned(all.slice(5, all.len() - 2))
+    out
+}
+
+/// What each script begins with. `q` quotes a word for the line, `why` says why not and ends, `last` is the
+/// last line that says something, `norm` is a remote's address as two machines may write it, without who signs
+/// in: a password in one never leaves this machine.
+const FAR_HEAD: str = r#"exec </dev/null
+export GIT_TERMINAL_PROMPT=0
+q() { printf "'%s' " "$(printf '%s\n' "$1" | sed "s/'/'\\\\''/g")"; }
+why() { printf 'final-why\t%s\n' "$1"; exit 0; }
+last() { printf '%s\n' "$1" | grep . | tail -1; }
+norm() { sed -E 's|^[A-Za-z0-9+.-]+://||; s|^[^@/]*@||; s|:[0-9]+/|/|; s|:|/|; s|/+$||; s|\.git$||' | grep -v '^[/.~]' | tr A-Z a-z; }
+urls() { git -C "$1" config --get-regexp '^remote\..*\.url$' | cut -d' ' -f2- | norm; }
+roots() { git -C "$1" rev-list --max-parents=0 HEAD 2>/dev/null; }
+"#
+
+/// Run there before anything: `f` is its Final, and `find_top` finds the project, `top`: `want` when a folder
+/// is named; else `here`, where it is on this machine, and those Final's chats there work in. It is the one with
+/// one of the first commits `roots`, or of the remotes `urls`.
+const FAR_FIND: str = r#"export PATH="$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin"
+f=$(command -v final) || f=$HOME/.final/bin/final
+same() {
+  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
+  for u in $(urls "$top"); do case " $urls " in *" $u "*) return 0 ;; esac; done
+  for r in $(roots "$top"); do case " $roots " in *" $r "*) return 0 ;; esac; done
+  return 2
+}
+find_top() {
+if [ -n "$want" ]; then
+  case $want in '~') want=$HOME ;; '~/'*) want=$HOME/${want#??} ;; esac
+  [ -d "$want" ] || why "there is no folder $want on $name"
+  same "$want"
+  case $? in 0) ;; 1) why "$want on $name is no git repository" ;; *) why "$want on $name is another project: it shares no first commit and no remote with this one" ;; esac
+else
+  found=
+  while IFS= read -r d; do
+    if [ -n "$d" ] && same "$d"; then found=1; break; fi
+  done <<FOLDERS
+$here
+$("$f" projects 2>/dev/null | grep '^cwd' | cut -f2- | grep '^/' | awk '!s[$0]++' | head -200)
+FOLDERS
+  [ -n "$found" ] || why "no folder of this project is known on $name"
+fi
+top=$(git -C "$top" worktree list --porcelain | sed -n '1s/^worktree //p')
+}
+"#
+
+/// Run there: finds the project (`$1` the folder named, `$2`, `$4` and `$5` as `FAR_FIND` has them) and makes a
+/// worktree of it at commit `$3` on branch `$6`, in the same folder `$8` of it, once CLI `$7` is seen there. Says
+/// `final-made <folder>`, `final-lacks <repository>` when the commit is not there, or why not.
+const FAR_MAKE: str = r#"want=$1 here=$2 at=$3 roots=$4 urls=$5 branch=$6 cli=$7 under=$8
+command -v git >/dev/null || why "git is not installed on $name"
+[ -x "$f" ] || why "Final is not on $name"
+[ "$("$f" --lines 2>/dev/null)" = "$lines" ] || why "Final on $name is of another version"
+command -v "$cli" >/dev/null || why "$cli is not installed on $name"
+find_top
+git -C "$top" cat-file -e "$at^{commit}" 2>/dev/null || { printf 'final-lacks\t%s\n' "$top"; exit 0; }
+dir=$top.worktrees/$branch
+out=$(git -C "$top" worktree add -q -b "$branch" "$dir" "$at" 2>&1) || why "its worktree could not be made on $name: $(last "$out")"
+if [ -n "$under" ] && [ -d "$dir/$under" ]; then dir=$dir/${under%/}; fi
+printf 'final-made\t%s\n' "$dir"
+"#
+
+/// Run here for a subagent to start: `$1` the folder it is asked for in, `$2` the one named there or "", `$3`
+/// its branch, `$4` its CLI's command, `$5` the line that runs `FAR_MAKE`, `$6` git's way there. The commit goes
+/// only when it is not there. Says `final-from <repository> <commit> <files not committed>`, then what
+/// `FAR_MAKE` said.
+const FAR_START: str = r#"want=$2 branch=$3 cli=$4 make=$5
+export GIT_SSH_COMMAND="$6" GIT_SSH_VARIANT=simple
+cd "$1" 2>/dev/null || why "there is no folder $1"
+at=$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) || why "$1 is no git repository with a commit, which a subagent on another machine starts from"
+top=$(git rev-parse --show-toplevel) under=$(git rev-parse --show-prefix)
+main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+left=$(git status --porcelain --untracked-files=all | grep -c .)
+roots=$(roots . | tr '\n' ' ') urls=$(urls . | tr '\n' ' ')
+shift 6
+ask() { "$@" "$make $(q "$want")$(q "$main")$(q "$at")$(q "$roots")$(q "$urls")$(q "$branch")$(q "$cli")$(q "$under")" 2>&1; }
+printf 'final-from\t%s\t%s\t%s\n' "$top" "$at" "$left"
+out=$(ask "$@")
+lacks=$(printf '%s\n' "$out" | grep '^final-lacks' | cut -f2-)
+if [ -n "$lacks" ]; then
+  want=$lacks
+  sent=$(git push -q --no-verify "far:$lacks" "$at:refs/final/$branch" 2>&1) || why "commit $(git rev-parse --short "$at") could not be sent to $name: $(last "$sent")"
+  out=$(ask "$@")
+fi
+printf '%s\n' "$out"
+"#
+
+/// Run here once a subagent's turn ended: `$1` the repository here, `$2` its branch, `$3` the commit it began
+/// at, `$4` its folder there, `$5` git's way there. Its commits become branch `$2` here, which only ever moves
+/// forward. Says `final-back <commits> <files left not committed>`, or why they did not come.
+const FAR_FETCH: str = r#"branch=$2 base=$3 dir=$4
+export GIT_SSH_COMMAND="$5" GIT_SSH_VARIANT=simple
+cd "$1" 2>/dev/null || why "the repository $1 is gone"
+shift 5
+line='cd "$1" && printf "final-left\t%s\t%s\n" "$(git status --porcelain --untracked-files=all | grep -c .)" "$(git rev-parse --show-toplevel)"'
+said=$("$@" "sh -c $(q "$line")sh $(q "$dir")" 2>&1)
+left=$(printf '%s\n' "$said" | grep '^final-left' | cut -f2) top=$(printf '%s\n' "$said" | grep '^final-left' | cut -f3-)
+[ -n "$top" ] || why "$(last "$said")"
+ref=refs/final/$branch
+out=$(git fetch -q --no-tags --no-write-fetch-head "far:$top" "+HEAD:$ref" 2>&1) || why "$(last "$out")"
+n=$(git rev-list --count "$base..$ref")
+if [ "$n" != 0 ]; then
+  out=$(git fetch -q --no-tags --no-write-fetch-head . "$ref:refs/heads/$branch" 2>&1) || why "branch $branch here did not move on ($(last "$out")), its commits are at $ref"
+fi
+printf 'final-back\t%s\t%s\n' "$n" "$left"
+"#
+
+/// `GIT_SSH_COMMAND` for the machine `words` reach: git adds a host, which they name already, and the line.
+pub fn git_way(words: Vec<str>) -> str { "sh -c ${quoted("exec ${std.text.join(words.map(|w| quoted(w)), " ")} \"$$2\"")} sh" }
+
+/// The command that runs `script` here with `args`, for the machine called `name` that `words` reach.
+priv fn far_command(script: str, name: str, args: Vec<str>, words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["/bin/sh", "-c", "name=${quoted(name)}\n$FAR_HEAD$script", "sh"]
+    out.append_cloned(args)
+    out.append_cloned(words)
+    out
+}
+
+/// What makes ready a subagent asked for in `dir`, on the machine called `name` that `words` reach (`FAR_START`).
+pub fn far_start(words: Vec<str>, name: str, dir: str, want: str, branch: str, cli: str) -> Vec<str> {
+    let make = "sh -c ${quoted("name=${quoted(name)} lines=$LINES\n$FAR_HEAD$FAR_FIND$FAR_MAKE")} sh"
+    far_command(FAR_START, name, [dir.clone(), want.clone(), branch.clone(), cli.clone(), make, git_way(words)], words)
+}
+
+/// What brings back the commits of the subagent in `dir` there, begun at `base` (`FAR_FETCH`).
+pub fn far_fetch(words: Vec<str>, name: str, repo: str, branch: str, base: str, dir: str) -> Vec<str> {
+    far_command(FAR_FETCH, name, [repo.clone(), branch.clone(), base.clone(), dir.clone(), git_way(words)], words)
+}
+
+/// The line that joins the server there.
+pub const FAR_JOIN: str = r#"export PATH="$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin"; f=$(command -v final) || f=$HOME/.final/bin/final; exec "$f" --attach"#
+
+/// What a script printed after `mark`, split at tabs; none when it did not.
+pub fn said_at(out: str, mark: str) -> Option<Vec<str>> {
+    let line = (out.lines().find(|l| l.starts_with("$mark\t")) ?? return .None).clone()
+    .Some([x.clone() for x in fields(line, 2)[1].split("\t")])
+}
+
+/// Why a script did not do what it is for, on machine `name`: its own words, else what the connection said.
+pub fn far_why(out: str, name: str) -> str {
+    if said_at(out, "final-why") is .Some(p) { return p[0].clone() }
+    plain_trouble(std.text.join([l.clone() for l in out.lines() if !l.starts_with("final-")], "\n"), name)
+}
+
+/// `trouble` as an agent is told it: what is so, without what the person can do in Terminal.
+pub fn plain_trouble(out: str, name: str) -> str {
+    let said = trouble(out, name)
+    let at = said.find(": ") ?? return said
+    if said.contains("Terminal") || said.contains("turn it on") { "${said[0..at]}." } else { said }
+}

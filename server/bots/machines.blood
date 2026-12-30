@@ -1,0 +1,150 @@
+namespace final
+
+// `final machines`: what is true now of this machine and of each other the person gave the project, for the agent
+// that chooses where a subagent works. Facts alone: nothing here ranks them, and nothing is started to ask.
+
+/// Run on each machine, this one too: its system, cores, load and free memory (`final-machine`, in bytes), the
+/// project (`$1` to `$5` as `FAR_MAKE` has them; `final-project <repository> <commit> <how it is to the commit
+/// here>`), then what its Final says of itself (`facts_main`).
+const FAR_FACTS: str = r#"want=$1 here=$2 at=$3 roots=$4 urls=$5
+free=$(awk '/^MemAvailable/ { printf "%.0f", $2 * 1024 }' /proc/meminfo 2>/dev/null)
+[ -n "$free" ] || free=$(/usr/bin/vm_stat 2>/dev/null | awk '/page size/ { p = $8 } /^Pages (free|inactive|speculative)/ { gsub(/\./, "", $NF); n += $NF } END { printf "%.0f", n * p }')
+load=$(uptime | sed 's/.*load average[s]*: *//; s/[, ].*//')
+printf 'final-machine\t%s\t%s\t%s\t%s\n' "$(uname -sm)" "$(getconf _NPROCESSORS_ONLN)" "$load" "$free"
+if [ -n "$at" ]; then (
+  find_top
+  head=$(git -C "$top" rev-parse HEAD)
+  if [ "$head" = "$at" ]; then how='your commit'; elif git -C "$top" cat-file -e "$at^{commit}" 2>/dev/null; then how='it has your commit too'; else how='without your commit'; fi
+  printf 'final-project\t%s\t%s\t%s\n' "$top" "$(git -C "$top" rev-parse --short HEAD)" "$how"
+); fi
+if [ ! -x "$f" ]; then printf 'final-none\tFinal is not on it\n'
+elif [ "$("$f" --lines 2>/dev/null)" != "$lines" ]; then printf 'final-none\tFinal on it is of another version\n'
+else "$f" --facts; fi
+"#
+
+/// Run here for one machine: `$1` the folder it is asked in, `$2` the line that runs `FAR_FACTS`, then the words that
+/// reach the machine, `sh -c` for this one.
+const FAR_ASK: str = r#"cd "$1" 2>/dev/null || cd /
+make=$2
+shift 2
+at=$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) main= roots= urls=
+if [ -n "$at" ]; then
+  main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+  roots=$(roots . | tr '\n' ' ') urls=$(urls . | tr '\n' ' ')
+fi
+exec "$@" "$make '' $(q "$main")$(q "$at")$(q "$roots")$(q "$urls")" 2>&1
+"#
+
+/// The command that asks the machine called `name`, which `words` reach, in folder `dir`.
+pub fn facts_ask(words: Vec<str>, name: str, dir: str) -> Vec<str> {
+    let make = "sh -c ${quoted("name=${quoted(name)} lines=$LINES\n$FAR_HEAD$FAR_FIND$FAR_FACTS")} sh"
+    far_command(FAR_ASK, name, [dir.clone(), make], words)
+}
+
+/// `final --facts`: the chats at work here, and each CLI there is with what its limits said last, from the store: the
+/// server is neither asked nor started.
+pub fn facts_main() -> u8 needs { std.sys.Host } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let now = std.time.wall_ns()
+    let working: u64 = 0
+    let limits: Vec<Limits> = []
+    let read = try {
+        let db = Sql.read(store_path(home))?
+        defer { db.close() }
+        for (id, row) in store_rows(mut db)? {
+            let ch = Chat.new(id, "")
+            ch.apply_record(row)
+            if ch.busy && !ch.far() { working += 1 }
+        }
+        for line in state_of(mut db, "limits")?.lines() { if read_limits(decode_all(fields(line, 2)[1])) is .Some(l) { limits.push(l) } }
+        true
+    } catch { SqlError { .. } => false }
+    say(if read { "final-work\t$working\n" } else { "" })
+    for a in AGENTS { if installed(home, a) { say("final-cli\t${a.title()}\t${left_words(limits.filter(|l| l.agent == a), now)}\n") } }
+    0
+}
+
+/// What is left of a CLI's limits, `list` one an account, at `now`, and how old that is.
+pub fn left_words(list: Vec<Limits>, now: i64) -> str {
+    let out: Vec<str> = []
+    for l in list {
+        if l.why == "signedout" { out.push("signed out"); continue }
+        if l.why == "key" { out.push("on an API key"); continue }
+        let live = l.windows.filter(|w| w.live(now))
+        if live.is_empty() { continue }
+        let words = [if w.out || w.used >= 100 { "${window_name(w.name)} none left" } else { "${window_name(w.name)} ${100 - w.used}% left" } for w in live]
+        out.push("${std.text.join(words, ", ")} (${roughly(now - l.as_of)} ago)")
+    }
+    if out.is_empty() { "its limits are not known" } else { std.text.join(out, "; ") }
+}
+
+/// What `final machines` says of the machine called `name`, which printed `out`: `other` for one that is not this,
+/// `costs` for one that bills while it runs.
+pub fn machine_text(name: str, out: str, other: bool, costs: bool) -> str {
+    let text = "$name${if other { "" } else { ", this machine" }}${if costs { ", which costs money while it runs" } else { "" }}\n"
+    let .Some(m) = said_at(out, "final-machine") else {
+        text.push("  ${plain_trouble(out, name)}\n")
+        return text
+    }
+    if m.len() == 4 {
+        text.push("  ${m[0]}, ${m[1]} cores, load ${m[2]}")
+        let n = m[3].parse_u64() ?? 0
+        if n > 0 { text.push(", ${bytes_words(n)} of memory free") }
+        text.push("\n")
+    }
+    if said_at(out, "final-project") is .Some(p) && p.len() == 3 { text.push("  project: ${p[0]} at ${p[1]}${if other { ", ${p[2]}" } else { "" }}\n") } else if said_at(out, "final-why") is .Some(w) { text.push("  project: ${w[0]}\n") }
+    if said_at(out, "final-none") is .Some(w) { text.push("  ${w[0]}\n") }
+    if said_at(out, "final-work") is .Some(w) { text.push("  chats at work: ${w[0]}\n") }
+    for l in out.lines() {
+        let f = fields(l, 3)
+        if f.len() == 3 && f[0] == "final-cli" { text.push("  ${f[1]}: ${f[2]}\n") }
+    }
+    text
+}
+
+/// How long a machine may take to answer.
+priv const FACTS_WAIT: i64 = 25000000000
+
+/// `final machines`: every machine is asked at once.
+pub fn machines_main(args: Vec<str>) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc } {
+    if !args.is_empty() { return wrong("machines", "machines takes nothing", if args[0].starts_with("-") { args[0].clone() } else { "" }) }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let dir = work_dir()
+    let given = places_given(std.sys.Fs.read_text(places_file(home)) ?? "", dir)
+    let all: Vec<str> = [""]
+    all.append_cloned(given)
+    let asked = Vec.new_linear<Checking>()
+    let outs: Vec<(str, str)> = []
+    for m in all {
+        let words: Vec<str> = if m.is_empty() { ["/bin/sh", "-c"] } else { far_reach(home, m) }
+        let ok = try { asked.push(Checking { child: std.sys.spawn_stdin(far_cmd(facts_ask(words, far_name(m), dir), home))?, part: m.clone(), out: std.bytes.Bytes.new() }); true } catch { std.sys.IoError { .. } => false }
+        if !ok { outs.push((m.clone(), "")) }
+    }
+    let end = std.time.wall_ns() + FACTS_WAIT
+    while asked.len() > 0 {
+        let late = std.time.wall_ns() > end
+        let i: u64 = 0
+        while i < asked.len() {
+            let done = try { poll(mut asked[i].child, mut asked[i].out)? == .Some(0) } catch { std.sys.IoError { .. } => true }
+            if !done && !late { i += 1; continue }
+            let q = asked.remove(i) ?? break
+            let Checking { child, part, out } = move q
+            child.abort()
+            outs.push((part, if done { std.text.from_utf8_lossy(out.view_of()) } else { "timed out" }))
+        }
+        std.time.sleep(std.time.millis(20))
+    }
+    Vec.drain_with(move asked) { move q =>
+        let Checking { child, .. } = move q
+        child.abort()
+    }
+    let texts: Vec<str> = []
+    for m in all {
+        let out = if outs.find(|o| o.0 == m) is .Some(o) { o.1.clone() } else { "" }
+        let costs = if remote_of(m) is .Some(r) { provider_of(r).costs() } else { false }
+        texts.push(machine_text(if m.is_empty() { (printed("/bin/sh", ["-c", "uname -n"]) ?? "").trim() } else { far_name(m) }, out, !m.is_empty(), costs))
+    }
+    if given.is_empty() { texts.push("The person gave this project no other machine.\n") }
+    say(std.text.join(texts, "\n"))
+    0
+}
