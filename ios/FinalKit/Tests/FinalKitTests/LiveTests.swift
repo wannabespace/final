@@ -29,9 +29,9 @@ func joinsARealServer() async throws {
         guard case let .bytes(b) = o else { break }
         buf += b
         for l in takeLines(&buf) {
-            if !joined, l == Script.attached { joined = true; ch.write("hello\t\(r.path)\nbuild\t0\n"); continue }
+            if !joined, l == Script.attached { joined = true; ch.write("build\t0\nhello\t\(r.path)\n"); continue }
             if joined { lines.append(l) }
-            if l.hasPrefix("build\t") { break loop }
+            if l == "whole" { break loop }
         }
     }
     ch.close()

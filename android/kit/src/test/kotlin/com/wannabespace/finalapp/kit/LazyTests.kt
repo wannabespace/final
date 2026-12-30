@@ -7,7 +7,7 @@ import kotlin.test.Test
 class LazyTests {
     // A `list` line as server/chats/records.blood's `list_line` writes it: the row of a chat whose last turn
     // failed, unseen, with its meter.
-    private val row = "w-3\tlist\t\"/w\"\t\"Fix the login\"\t\"claude-opus-4-5\"\t\"claude-opus-4-5-20251101\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1690000000000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"7\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"5000\"\t\"200000\"\t\"1200\"\t\"800\"\t\"9000\"\t\"4000\"\t\"3\"\t\"0.41\"\t\"yes\""
+    private val row = "w-3\tlist\t\"/w\"\t\"Fix the login\"\t\"claude-opus-4-5\"\t\"claude-opus-4-5-20251101\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1690000000000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"7\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"5000\"\t\"200000\"\t\"1200\"\t\"800\"\t\"9000\"\t\"4000\"\t\"3\"\t\"0.41\"\t\"yes\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\""
 
     private fun project(): Project = Project(Machine(Remote.of("ssh://u@h")!!, Provider.Ssh), "/w")
 
@@ -23,12 +23,12 @@ class LazyTests {
         expect(c.active == Instant.ofEpochSecond(1_700_000_000) && c.started == Instant.ofEpochSecond(1_690_000_000))
         expect(c.meter.turns == 2 && c.meter.context == 5000L && c.meter.window == 200000L && c.meter.tokens == 1200L && c.meter.cached == 800L)
         expect(c.meter.priced && c.meter.cost == 0.41 && c.meter.ms == 9000L)
-        // An older server's record has no question; a newer one says the one the turn ended asking.
+        // The question its turn ended asking.
         expect(c.asksAs == "")
         var q = Chat("w-4", "")
-        q.applyRecord(fields(row + "\t\"Want me to open a pull request?\"", 2)[1])
+        q.applyRecord(fields(row.replace("\"yes\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"", "\"yes\"\t\"Want me to open a pull request?\"\t\"\"\t\"\"\t\"\"\t\"\""), 2)[1])
         expect(q.asksAs == "Want me to open a pull request?")
-        // Too few parts: an older or broken record changes nothing.
+        // Too few parts: a broken record changes nothing.
         var d = Chat("x", "/w")
         d.applyRecord(records("list", listOf("/w", "t")))
         expect(d.whole && d.title == "New chat")
@@ -106,15 +106,14 @@ class LazyTests {
 
     @Test fun theStoresNoteShowsTillClosed() {
         val p = project()
-        p.receive(records("store", listOf("Moved 3 logs into the database.")))
-        expect(p.note == "Moved 3 logs into the database.")
+        p.receive(records("store", listOf("It was restored from its copy.")))
+        expect(p.note == "It was restored from its copy.")
         p.closeNote()
         expect(p.note.isEmpty() && p.outbox.last() == "store\tseen\n")
     }
 
     // What a real server (this repo's `final --attach`, a scratch home with a 40-turn chat) sent a
-    // window that said `lazy`, `pages`, `hello`, `news`, `store` and `build`, then `open` and
-    // `page` for 10 turns: Fixtures/open-paged.txt.
+    // phone that said `build`, `store` and `hello`, then `open` and `page` for 10 turns: Fixtures/open-paged.txt.
     @Test fun aRealServersLinesOpenAndPageAChat() {
         val lines = parts(File("../../ios/FinalKit/Fixtures/open-paged.txt").readText(), '\n')
         val p = Project(Machine(Remote.of("ssh://u@h")!!, Provider.Ssh), "/p")

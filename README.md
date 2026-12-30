@@ -35,6 +35,6 @@ sh .github/install-blood.sh
 blood run -- ~/some/project
 ```
 
-Curious how it works? Start with [AGENTS.md](AGENTS.md).
+Curious how it works? Start with [the map of the source](docs/MAP.md).
 
 [MIT](LICENSE), with [thanks to others](THIRD_PARTY_NOTICES.md).

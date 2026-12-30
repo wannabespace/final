@@ -197,6 +197,16 @@ data class Brief(val id: String, val cwd: String, val title: String, val state: 
     }
 }
 
+/** The number of the server's lines and records this app speaks (LINES in server/serve.blood). */
+const val SERVER_LINES = 1
+
+/** What to say when [answer], a server's to "build", is one of other lines than this app's, "" when it
+ *  is not (other_final): which of the two has to be updated. */
+internal fun otherFinal(answer: String, machine: String): String {
+    val theirs = fields(answer, 3).getOrNull(2)?.toIntOrNull() ?: 0
+    return if (theirs == SERVER_LINES) "" else if (theirs > SERVER_LINES) "Update Final on this phone." else "Update Final on $machine."
+}
+
 /** One project on a machine as a window sees it (window/app.blood's App): its server's chats, kept by a
  *  final --attach link that is made again whenever it drops. [path] is the folder on the machine. */
 class Project(val machine: Machine, val path: String, private val scope: CoroutineScope = MainScope()) : Watched() {
@@ -204,15 +214,6 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
 
     /** What the machine's server listed, else what the Mac starts with (startingModels). */
     var models: List<Model> by watched<List<Model>>(startingModels)
-    /** Whether its server compacts a chat when asked; one of an older build does not. */
-    var compacts by watched(false)
-
-    /** Whether it keeps the queue itself: any message that waits is put in at once, or given back, when asked. */
-    var nows by watched(false)
-
-    /** And whether it goes on with a turn the person stopped. */
-    var continues by watched(false)
-
     /** The chat and the message asked back into the draft, till its server gives it; called with them then. */
     private var taking: Pair<String, String>? = null
     var gaveBack: ((String, Item) -> Unit)? = null
@@ -224,7 +225,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     /** The chat on screen, which is looked at while the app is in front ([seen]). */
     var watching: String? by watched<String?>(null)
 
-    /** Whether the server said the state it sent on this link is whole (the "brief" mark). */
+    /** Whether the server said the rows it sent on this link are whole ("whole"). */
     var found: Boolean by watched<Boolean>(false)
         private set
 
@@ -247,12 +248,9 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     private var hitsFor = ""
     private var hits: List<String> by watched<List<String>>(emptyList())
 
-    /** The line each was found in, for the search [linesFor] ("lines"); an older server sends none. */
+    /** The line each was found in, for the search [linesFor] ("lines"). */
     private var linesFor = ""
     private var hitLines: Map<String, String> by watched<Map<String, String>>(emptyMap())
-
-    /** What a new bot's person wrote for its notes, until its first message makes it. */
-    var botNotes: Map<String, String> by watched<Map<String, String>>(emptyMap())
 
     /** Why the server refused the last edit of a chat's ("refused", in its own words), till the next. */
     var refused: Map<String, String> by watched<Map<String, String>>(emptyMap())
@@ -430,6 +428,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         while (true) {
             var joined = false
             var said = StringBuilder()
+            var plain = false
             try {
                 if (state !is LinkState.Failed) state = LinkState.Connecting("Connecting to ${machine.name}…")
                 val ch = machine.open("bash -ls")
@@ -439,18 +438,20 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                     val buf = LineBuffer()
                     read@ for (b in ch.output) for (l in buf.take(b)) {
                         if (joined) {
-                            if (l.startsWith("build\t")) settle() else if (l.startsWith("can\t")) can(l) else receive(l)
+                            if (l == "whole") settle() else receive(l)
                         } else if (l == Script.ATTACHED) {
+                            // Its build first, whose answer says whether the two speak the same lines.
+                            ch.write("build\t0\nstore\nkeys\nlimits\nhello\t$path\n")
+                        } else if (l.startsWith("build\t")) {
+                            said = StringBuilder(otherFinal(l, machine.name))
+                            if (said.isNotEmpty()) { plain = true; break@read }
                             joined = true
                             fails = 0
                             state = LinkState.Joined
                             rejoin()
-                            // Each chat's row (lazy), a chat's log as it opens and its last turns first
-                            // (pages), what other folders have (news) and what the start did to the store
-                            // (store); build is answered after.
-                            ch.write("lazy\npages\nhello\t$path\nnews\nstore\nkeys\nlimits\ncan\nbuild\t0\n")
                             flush()
                         } else if (l.startsWith(Script.NEED)) {
+                            plain = true
                             said = StringBuilder("Final is not on ${machine.name} (${l.removePrefix(Script.NEED)}): open a folder there once from Final on a Mac, which puts it there.")
                             break@read
                         } else if (l.isNotBlank()) said.append(l).append('\n')
@@ -472,7 +473,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                 continue
             }
             val out = said.toString()
-            val why = if (out.startsWith("Final is not on")) out else trouble(out.ifEmpty { "connection closed" }, machine.name)
+            val why = if (plain) out else trouble(out.ifEmpty { "connection closed" }, machine.name)
             fails += 1
             state = LinkState.Failed(why, lasting(why))
             pause(if (lasting(why)) 3600 else minOf(60L, 5L shl (minOf(fails, 5) - 1)))
@@ -564,6 +565,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     internal fun settle() {
         replaying = false
         ready = true
+        found = true
         ask()
         for (id in unsure.filter { it.doubt }.map { it.chat }.toSet()) {
             if (chat(id)?.whole == false) { if (wantsLog(id)) outbox = outbox + "open\t$id\n" } else sendAgain(id)
@@ -630,8 +632,6 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         if (f == askedFind) return
         askedFind = f
         if (f.isNotEmpty() && chats.any { !it.whole || it.earlier > 0 }) {
-            // A line of its own, which an older server passes over.
-            say("lines")
             say(record("find", f))
         }
     }
@@ -668,11 +668,9 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                     hits = it.drop(1)
                 }
             }
-            // Not a chat: the mark that the state is whole, after "news".
+            // A chat of another folder.
             id == "brief" -> {
-                val parts = decodeAll(rec)
-                if (parts == listOf("*")) found = true
-                val b = Brief.of(parts) ?: return
+                val b = Brief.of(decodeAll(rec)) ?: return
                 elsewhere = elsewhere.filter { it.id != b.id } + if (b.state == "idle") emptyList() else listOf(b)
             }
             else -> receive(id, rec)
@@ -780,11 +778,10 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         val i = index(id)
         val c = chats[i]
         if (c.blank) {
-            // A new bot is made first, with its standing instructions for its notes.
+            // A new bot is made first.
             if (c.isBot) {
                 val name = c.bot.trim().ifEmpty { spriteName(c.seed) }
-                outbox = outbox + (records("bot\t$id\t$place", listOf(name, "${c.seed}", (botNotes[id] ?: "").trim())) + "\n")
-                botNotes = botNotes - id
+                outbox = outbox + (records("bot\t$id\t$place", listOf(name, "${c.seed}")) + "\n")
                 // Its folders past the first, as the Mac sends them once it is made.
                 if (c.folders.isNotEmpty()) outbox = outbox + (records("folders\t$id", c.places) + "\n")
             }
@@ -793,8 +790,6 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                 outbox = outbox + (records("pick\t$id\t$place", listOf(pick)) + "\n")
             }
         }
-        // One picked on another agent goes again with the message (App.send_in).
-        else if (c.next.isNotEmpty()) outbox = outbox + (records("pick\t$id\t$place", listOf(c.next)) + "\n")
         sent(chats[i], images.size)
         outbox = outbox + (records("send\t$id\t$place", listOf(text) + images) + "\n")
         change(i) {
@@ -814,16 +809,10 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         say("stop\t$id")
     }
 
-    /** What its server says it does that one of an older build does not (App.heard_can). */
-    internal fun can(line: String) {
-        val words = line.split(' ', '\t')
-        compacts = "compact" in words; nows = "now" in words; continues = "continue" in words
-    }
-
     /** Whether chat [id] can go on with the turn the person stopped (App.can_resume). */
     fun canResume(id: String): Boolean {
         val c = chat(id) ?: return false
-        return continues && state == LinkState.Joined && c.paused > 0 && c.cwd !in machine.gone
+        return state == LinkState.Joined && c.paused > 0 && c.cwd !in machine.gone
     }
 
     /** Continue: its server goes on with that turn. Not within half a second of its end: that tap was Stop's,
@@ -842,18 +831,17 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         if (c.busy) return
         if (c.items.lastOrNull()?.stop == Stop.Cut.word) return say("resume\t$id")
         val k = c.queue.indexOfFirst { it.lot == Lot.Doubt }
-        if (nows && k >= 0) return interrupt(id, k)
+        if (k >= 0) return interrupt(id, k)
         send(id, c.sentBack(1) ?: return)
     }
 
     /** Whether queued message [k] of chat [id] is still Final's to put in at once or give back (App.can_unqueue). */
     fun canUnqueue(id: String, k: Int): Boolean =
-        nows && state == LinkState.Joined && chat(id)?.queue?.getOrNull(k)?.let { it.lot != Lot.Given } == true
+        state == LinkState.Joined && chat(id)?.queue?.getOrNull(k)?.let { it.lot != Lot.Given } == true
 
     /** Interrupt beside queued message [k]: it is read now, the running step stopped for it, and the others wait
-     *  on. A server of an older build stops the turn, which reads the first. */
+     *  on. */
     fun interrupt(id: String, k: Int) {
-        if (!nows) return interrupt(id)
         val c = chat(id) ?: return
         if (!canUnqueue(id, k) || c.queue[k].now) return
         trackChat(Usage.Name.QueueInterrupt, c)
@@ -872,7 +860,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     /** Whether chat [id] can be compacted now, because the person asks (App.can_compact). */
     fun canCompact(id: String): Boolean {
         val c = chat(id) ?: return false
-        return compacts && !c.busy && !c.archived && c.hold == null && c.meter.context > 0
+        return !c.busy && !c.archived && c.hold == null && c.meter.context > 0
     }
 
     /** Compact Now: the server asks the model for a hand-over and begins a new session with it. */

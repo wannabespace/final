@@ -197,11 +197,9 @@ internal fun Schedules(project: Project, id: String, done: () -> Unit) {
     }
 }
 
-/** A new bot before its first message: its avatar and Shuffle, its name, its standing instructions for
- *  its notes, where it lives, and what it does. */
+/** A new bot before its first message: its avatar and Shuffle, its name, where it lives, and what it does. */
 @Composable
 internal fun BotSheet(project: Project, bot: Chat) {
-    val notes = project.botNotes[bot.id] ?: ""
     var folders by remember { mutableStateOf(false) }
     val box = Modifier.background(Ink.input, Notched()).border(1.dp, Ink.hairline, Notched()).padding(12.dp)
     fun draw() = project.shuffle(bot.id, freshSeed())
@@ -212,9 +210,6 @@ internal fun BotSheet(project: Project, bot: Chat) {
         }
         Text("Name", color = Ink.muted, style = Face.micro)
         Field(bot.bot, { project.nameBot(bot.id, it) }, "Agent name", box, style = Face.text(17, FontWeight.Medium))
-        Text("Standing instructions", Modifier.padding(top = 4.dp), Ink.muted, style = Face.micro)
-        Field(notes, { project.botNotes = project.botNotes + (bot.id to it) }, "Optional: how it works, what it knows", box, 4, Face.line)
-        Text("Kept in its own notes file, which the agent reads and rewrites itself.", color = Ink.muted, style = Face.micro)
         val place = project.machine.name + " · " + bot.foldersLabel
         Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "Folders: $place" }.tap { folders = true }.heightIn(min = 44.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
             Mark("server.rack")
@@ -225,7 +220,7 @@ internal fun BotSheet(project: Project, bot: Chat) {
         // the answer.
         Row(Modifier.padding(top = 12.dp).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp)) {
             Avatar(bot.seed, 24.dp)
-            Text(botOpening(bot, project.machine.name, notes), color = Ink.fg, style = Face.reply)
+            Text(botOpening(bot, project.machine.name), color = Ink.fg, style = Face.reply)
         }
     }
     if (folders) FoldersSheet(project, bot.id) { folders = false }

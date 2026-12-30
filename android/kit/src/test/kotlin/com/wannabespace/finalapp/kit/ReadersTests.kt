@@ -77,8 +77,6 @@ class ReadersTests {
         val p = parseProjects("cwd\t/a\n\ncwd\t/b\n\ncwd\t/a.worktrees/x\n")
         expect(p.map { it.path } == listOf("/a", "/b"))
         expect(p[0].chats == 2)
-        // The server's database first (`final projects`), the logs of an older store after.
-        expect(Script.projects.startsWith($$"""f="$HOME/.local/bin/final"; if [ -x "$f" ] && "$f" projects""") && Script.projects.contains(".final/logs"))
         val f = parseFolders("/home/u\nsrc/\nnotes.txt\napp/\n")
         expect(f?.at == "/home/u" && f?.folders == listOf("src", "app"))
         expect(Script.output("motd\nfinal-out\nhello") == "hello")

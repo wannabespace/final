@@ -16,8 +16,8 @@ copies update themselves. The certificate is in the cloud and nowhere here. `shi
    Check for Updates…. First downloads: `https://dl.marrowkit.com/d/wannabespace/final/latest/mac-arm64/dmg`.
    Taking a release back is on the same page; copies that have it keep it until a newer one.
 6. Install it from the DMG and go through the smoke test below.
-
-`release/final.rb` is a draft of a Homebrew cask, submitted nowhere yet.
+7. In [wannabespace/homebrew-tap](https://github.com/wannabespace/homebrew-tap) put the version and the DMG's SHA-256, both
+   in the feed, in `Casks/final.rb`: `brew install --cask wannabespace/tap/final` installs it.
 
 ## The build
 
@@ -56,7 +56,7 @@ With a fresh HOME so your own chats are not touched (`open -n -a Final.app --env
 ## Updates
 
 A Final.app signed with Developer ID reads its feed at `https://dl.marrowkit.com/d/wannabespace/final/`
-(`base_url` in `ship.blood`) and takes what is newer there (settings/AGENTS.md, Updates). `marrow build` makes the
+(`base_url` in `ship.blood`) and takes what is newer there. `marrow build` makes the
 feed, and the cloud signs it with the identity that signs the app: no other key. Whoever holds that certificate can sign
 an update; keep its `.p12` nowhere but the cloud and a safe. The feed is signed for each share of a slow release too.
 

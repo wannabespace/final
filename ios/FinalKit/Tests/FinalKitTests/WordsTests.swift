@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-/// What a person reads says "agent" where the code says bot (bots/AGENTS.md): no text of the app has the
+/// What a person reads says "agent" where the code says bot: no text of the app has the
 /// word. A text is a literal that is more than a lowercase key ("bot", "demo-bot").
 @Test func noTextSaysBot() throws {
     var ios = URL(fileURLWithPath: #filePath)

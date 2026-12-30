@@ -1,8 +1,7 @@
 # The source, by folder
 
 A folder is what one sees in the app. A thing's logic, its view (`…_view.blood`) and its tests
-(`…_tests.blood`) lie side by side. Each folder's own `AGENTS.md`
-says how it works and why.
+(`…_tests.blood`) lie side by side.
 
 | Folder | What is in it |
 | --- | --- |

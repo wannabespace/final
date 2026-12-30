@@ -69,16 +69,22 @@ pub fn last_reply(ch: Chat, mut err: str) -> Option<str> {
     if err.is_empty() { .Some(out) } else { .None }
 }
 
-/// Connects to the server, starting one when none answers. A server that does not answer
-/// `build` (an old one that quits for this build) is tried again, then a fresh one is started.
-pub fn dial() -> Option<i32> needs { std.sys.Host, std.os.Libc } {
-    let .Some((raw, _)) = dial_build() else { return .None }
-    .Some(raw)
+/// Connects to the server, starting one when none answers. `.None` when none does, or it speaks
+/// other lines than this Final (`other_final`): why, in `why`.
+pub fn dial(mut why: str) -> Option<i32> needs { std.sys.Host, std.os.Libc } {
+    let .Some((raw, answer)) = dial_any() else {
+        why = no_server(std.sys.Env.var("HOME") ?? "")
+        return .None
+    }
+    why = other_final(answer, "")
+    if why.is_empty() { return .Some(raw) }
+    close_fd(raw)
+    .None
 }
 
-/// `dial`, and the build the server that answered runs (`build_id`): one older than this
-/// executable's does not know what this build added to the lines.
-pub fn dial_build() -> Option<(i32, u64)> needs { std.sys.Host, std.os.Libc } {
+/// `dial` to a server of any build: its connection, and its answer to `build`. One that goes
+/// without answering (it was leaving for a later build) is tried again, then a fresh one is started.
+pub fn dial_any() -> Option<(i32, str)> needs { std.sys.Host, std.os.Libc } {
     for _ in 0..3u64 {
         let .Some(fd) = move connect_any() else { return .None }
         roomy(fd)
@@ -87,7 +93,7 @@ pub fn dial_build() -> Option<(i32, u64)> needs { std.sys.Host, std.os.Libc } {
         let alive = send_line(raw, "build\t${build_id()}\n")
         while alive {
             if recv(raw, mut inbox) is .Gone { alive = false }
-            for line in take_lines(mut inbox) { if line.starts_with("build\t") { return .Some((raw, line[6..line.len()].parse_u64() ?? 0)) } }
+            for line in take_lines(mut inbox) { if line.starts_with("build\t") { return .Some((raw, line.clone())) } }
         }
         close_fd(raw)
         // Give the old server time to let go of its socket.
@@ -137,10 +143,9 @@ pub fn chat_main(args: Vec<str>) -> u8 needs { std.sys.FsSys, std.sys.Host, std.
     // A chat named is one there is: only a chat with no `--id` is a new one.
     if !call.id.is_empty() && !(plain_id(call.id) && known_soon(std.sys.Env.var("HOME") ?? "", call.id)) { return failed("there is no chat ${call.id}") }
     let id = if call.id.is_empty() { "${std.time.wall_ns()}-1" } else { call.id.clone() }
-    let .Some((raw, build)) = dial_build() else { return failed(no_server(std.sys.Env.var("HOME") ?? "")) }
-    // A server of an older build knows no windows, so none is asked to show the chat.
-    let show = call.show && build >= build_id()
-    if call.show && !show { std.sys.Stdio.eprintln("final: Final's server here is an older build, which does not know windows, so the chat shows in none") }
+    let why = ""
+    let .Some(raw) = dial(mut why) else { return failed(why) }
+    let show = call.show
     std.sys.Stdio.eprintln("final: chat $id (continue it with: final chat --id $id \"…\")")
     let me = std.sys.Env.var("FINAL_CHAT") ?? ""
     let shows: Vec<str> = []
@@ -321,13 +326,13 @@ pub fn ended_note(ch: Chat, home: str) -> str {
 pub fn agent_verb(verb: str) -> bool { verb == "spawn" || verb == "schedule" || verb == "send" || verb == "stop" }
 
 /// The bot whose shell this is, as its server knows it: `.None` outside a chat, in a chat that
-/// is no bot, or when the server is an older build, which does not answer `facts`.
+/// is no bot, or when no server answers.
 priv fn bot_shell() -> Option<Chat> needs { std.sys.Host, std.os.Libc } {
     let me = std.sys.Env.var("FINAL_CHAT") ?? ""
     if me.is_empty() { return .None }
-    let .Some((raw, build)) = dial_build() else { return .None }
+    let why = ""
+    let .Some(raw) = dial(mut why) else { return .None }
     defer { close_fd(raw) }
-    if build < build_id() { return .None }
     let chats: Vec<Chat> = []
     let inbox = std.bytes.Bytes.new()
     if !replay(raw, "facts\t$me\n", mut chats, mut inbox) { return .None }
@@ -424,7 +429,8 @@ pub fn agents_main(verb: str, args: Vec<str>) -> u8 needs { std.sys.FsSys, std.s
     let dir = std.path.normalize(std.path.join(work_dir(), call.dir))
     let there = try { let _ = std.sys.Fs.lstat(dir)?; true } catch { std.sys.IoError { .. } => false }
     if !there { return failed("there is no folder $dir") }
-    let .Some(raw) = dial() else { return failed(no_server(std.sys.Env.var("HOME") ?? "")) }
+    let why = ""
+    let .Some(raw) = dial(mut why) else { return failed(why) }
     let id = "${std.time.wall_ns()}-1"
     let inbox = std.bytes.Bytes.new()
     let rec = await_record(raw, "${records("spawn\t$id\t$dir", [me.clone(), call.model.clone(), call.text.clone()])}\n", id, ["spawned", "refused\t"], mut inbox)
@@ -445,9 +451,9 @@ pub fn schedule_call(args: Vec<str>) -> (str, str) {
 
 /// `final schedule`: bot `me` lists its schedules, adds one or removes one, then lists them.
 priv fn schedule_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
-    let .Some((raw, build)) = dial_build() else { return failed(no_server(std.sys.Env.var("HOME") ?? "")) }
+    let why = ""
+    let .Some(raw) = dial(mut why) else { return failed(why) }
     defer { close_fd(raw) }
-    if build < build_id() { return failed("Final's server here is an older build, which has no schedules; it is replaced once no turn runs") }
     let inbox = std.bytes.Bytes.new()
     if !args.is_empty() {
         let line = if args[0] == "--remove" {
@@ -471,10 +477,9 @@ priv fn schedule_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.o
     0
 }
 
-/// Whether the store at `home` keeps chat `id` (or, not moved in yet, has its log), read
-/// without the server.
+/// Whether the store at `home` keeps chat `id`, read without the server.
 pub fn known_chat(home: str, id: str) -> bool needs { std.sys.Fs } {
-    (std.sys.Fs.exists("${logs_dir(home)}/$id.log") ?? false) || !(chat_cwd(home, id) ?? "").is_empty()
+    !(chat_cwd(home, id) ?? "").is_empty()
 }
 
 /// The folder chat `id` works in, as the store at `home` keeps it; `.None` when the store does
