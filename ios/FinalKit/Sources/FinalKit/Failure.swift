@@ -26,12 +26,13 @@ public func failureTitle(_ it: Item, agent: Agent, machine: String, last4: Strin
 extension Agent {
     /// Its maker's page on installing it (`Agent.page` in machines/cli_versions.blood).
     public var page: URL {
-        URL(string: switch self {
+        let at = switch self {
         case .claude: "https://code.claude.com/docs/en/setup"
         case .codex: "https://github.com/openai/codex"
         case .antigravity: "https://antigravity.google/docs/getting-started?tab=cli"
         case .grok: "https://docs.x.ai/build/overview"
-        })!
+        }
+        return URL(string: at)!
     }
 }
 

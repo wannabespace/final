@@ -144,6 +144,10 @@ Chats and groups
 
 Machines and CLIs
 
+- A machine signed in to another Claude account says so: its page names who Claude Code is signed in as there, and
+  a chat placed there says it in the model list and beside its limits, unless it is an account of this Mac's.
+- A chat on another machine picks among that machine's Claude accounts, where it has several, as one here does.
+  The one picked last is kept for each machine, and its limits are its own.
 - A stopped machine fades its own chats and nothing else, and New Chat goes to one that can be reached.
 - A machine's page says which CLIs are missing there, with a link to how to install each, or signed out, with Sign In.
 - The CLIs panel updates Antigravity and Grok too, says when a newer one is out, and starts a machine that

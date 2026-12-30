@@ -22,7 +22,7 @@ test "a chat changes its account in place, and a new one takes the account picke
     assert a.accounts_for(c).len() == 2 && a.account_of(c) == "" && a.next_account() == "3"
     // Not started, nothing goes to the server until its first message.
     a.outbox.clear()
-    a.use_account("2")
+    a.use_account("", "2")
     assert a.outbox.is_empty() && a.account_of(c) == "2"
     a.chats[c].draft.set("hi")
     a.send()
@@ -30,15 +30,15 @@ test "a chat changes its account in place, and a new one takes the account picke
     a.outbox.clear()
     a.chats[c].apply_record(record("account", "2"))
     a.chats[c].items.push(Item { kind: .User, text: "hi" })
-    a.use_account("")
+    a.use_account("", "")
     assert a.outbox == ["${records("account\t${a.chats[c].id}\t/w", [""])}\n"]
     // Another CLI's chat has none to choose.
     a.chats[c].pick = "codex:gpt-6.2-sol"
     assert a.accounts_for(c).is_empty() && a.account_of(c) == ""
     // The settings still check the one picked, and a press there moves the check for the next chat.
-    a.use_account("2")
+    a.use_account("", "2")
     assert a.account_on() == "2" && a.settings_rows().filter(|r| r.checked).len() == 1 && a.settings_rows().any(|r| r.checked && r.msg == Msg.AccountUse { id: "2" })
-    a.use_account("")
+    a.use_account("", "")
     assert a.account_on() == "" && a.settings_rows().any(|r| r.checked && r.msg == Msg.AccountUse { id: "" })
 }
 
@@ -76,9 +76,9 @@ test "one address is one account, whatever its case, and one not known is no oth
     assert [kept_account(list, x.id) for x in list] == ["", "2", "", "4", "5"]
     assert [lone_account(list, x.id) for x in list] == [false, false, false, false, true]
     let a = two_accounts()
-    a.last_account = .Some("3")
-    a.take_accounts(read_accounts(["", "one@example.com", "2", "two@example.com", "3", "One@example.com"]))
-    assert [x.id.clone() for x in a.accounts] == ["", "2"] && a.last_account == .Some("") && a.next_account() == "4"
+    a.last_accounts = [("", "3")]
+    a.take_accounts("", read_accounts(["", "one@example.com", "2", "two@example.com", "3", "One@example.com"]))
+    assert [x.id.clone() for x in a.accounts] == ["", "2"] && a.last_accounts == [("", "")] && a.next_account() == "4"
     // Its one row offers the second's removal, which asks first and is taken as any account's.
     let row = a.settings_rows()[2]
     assert row.name == "one@example.com" && row.under == "Signed in twice" && row.removes == "3" && a.settings_rows()[3].removes == "2"
@@ -99,4 +99,79 @@ test "a chat on a second sign-in goes on under the one kept, and one on none is 
         s.keep_accounts(read_accounts(["", "one@example.com", "2", "two@example.com", "3", "one@example.com"]))
         assert [c.account.clone() for c in s.chats] == ["", "2", ""] && [c.renew for c in s.chats] == [true, false, false]
     }
+}
+
+/// This Mac on two accounts and mini, tied, on `there`, the chat in view placed on mini.
+priv fn on_mini(there: Vec<str>) -> App {
+    let a = two_accounts()
+    a.hosts = ["ssh://mini"]
+    a.linked = ["ssh://mini"]
+    a.ties = [Tie { machine: "ssh://mini", whole: true }]
+    a.tie_line("ssh://mini", records("accounts", there))
+    a.chats[a.current].cwd = "ssh://mini/code"
+    a
+}
+
+test "a chat on another machine runs on that machine's accounts, and an id is never carried across" {
+    let a = on_mini(["", "boss@example.com", "2", "ops@example.com"])
+    let c = a.current
+    assert [x.name.clone() for x in a.accounts_for(c)] == ["boss@example.com", "ops@example.com"]
+    // Picked "2" on this Mac, a new chat there takes that machine's own.
+    a.use_account("", "2")
+    assert a.account_of(c) == "" && a.other_words(c) == "on mini as boss@example.com" && a.account_on() == "2"
+    tell(mut a, Msg.AccountUse { id: "2", place: "ssh://mini" })
+    assert a.account_of(c) == "2" && a.other_account(c) == "ops@example.com" && a.last_accounts.len() == 2
+    // Placed here again, it takes this Mac's.
+    a.use_account("", "")
+    a.chats[c].cwd = "/w"
+    assert a.account_of(c) == "" && a.other_words(c).is_empty()
+    a.chats[c].cwd = "ssh://mini/code"
+    a.chats[c].draft.set("hi")
+    a.send()
+    assert a.hand_over_to("ssh://mini").any(|l| l == "${records("account\t${a.chats[c].id}\t/code", ["2"])}\n")
+    // Started, it is what its server says, and a pick for this Mac leaves it.
+    a.chats[c].items.push(Item { kind: .User, text: "hi" })
+    a.use_account("", "2")
+    assert a.hand_over_to("ssh://mini").is_empty()
+    a.use_account("ssh://mini", "")
+    assert a.hand_over_to("ssh://mini") == ["${records("account\t${a.chats[c].id}\t/code", [""])}\n"]
+    // Gone from that machine, it is its own again.
+    a.use_account("ssh://mini", "2")
+    a.tie_line("ssh://mini", records("accounts", ["", "boss@example.com", "3", "x@example.com"]))
+    assert a.account_of(c) == ""
+    // Two on one address there are one.
+    a.tie_line("ssh://mini", records("accounts", ["", "boss@example.com", "2", "Boss@Example.com"]))
+    assert a.accounts_for(c).is_empty() && a.account_next("ssh://mini") == ""
+}
+
+test "one account there is said only where it is none of this Mac's, and never guessed" {
+    let other = on_mini(["", "boss@example.com"])
+    assert other.accounts_for(other.current).is_empty() && other.other_words(other.current) == "on mini as boss@example.com"
+    assert other.model_rows().any(|r| r.name == "Claude Code")
+    for there in [["", "Two@Example.com"], ["", ""]] {
+        let a = on_mini([x.clone() for x in there])
+        assert a.other_words(a.current).is_empty()
+    }
+    let a = on_mini(["", "boss@example.com"])
+    a.ties[0].accounts = []
+    assert a.other_words(a.current).is_empty() && a.signed_words("ssh://mini").is_empty()
+    // This Mac's not known yet.
+    other.accounts = []
+    assert other.other_words(other.current).is_empty()
+    other.accounts = [Account { name: "one@example.com" }]
+    other.chats[other.current].pick = "codex:gpt-6.2-sol"
+    assert other.other_words(other.current).is_empty()
+}
+
+priv fn left(a: App) -> str { a.head_left(Agent.Claude, machine_of(a.chats[a.current].cwd), a.account_of(a.current)) }
+
+test "the limits a chat shows are its own machine's and account's" {
+    let a = on_mini(["", "boss@example.com", "2", "ops@example.com"])
+    a.now = 1000
+    a.limits = [Limits { agent: Agent.Claude, via: "2", windows: [Window { name: "five_hour", used: 10 }] }]
+    a.ties[0].limits = [Limits { agent: Agent.Claude, windows: [Window { name: "five_hour", used: 90 }] }, Limits { agent: Agent.Claude, via: "2", windows: [Window { name: "five_hour", used: 40 }] }]
+    assert left(a) == "10% left"
+    a.use_account("ssh://mini", "2")
+    assert left(a) == "60% left"
+    assert FAR_HELLO.contains("\nlimits\n")
 }
