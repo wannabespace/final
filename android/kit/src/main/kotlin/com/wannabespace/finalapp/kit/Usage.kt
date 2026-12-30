@@ -64,7 +64,7 @@ class Token private constructor(val text: String) {
 /** The app's analytics: whether the person agreed and the install's id (in [shelf]), the events waiting
  *  (kept in the small [file]) and their sending. Silent with no key or host, and until share(true). */
 class Usage(private val shelf: Shelf, private val file: File, private val scope: CoroutineScope = MainScope()) {
-    /** The phone's catalogue: names the Mac's has (usage/usage.blood's Name), for the same acts. */
+    /** The phone's catalogue: names the Mac's has (usage/catalogue.blood's Name), for the same acts. */
     internal enum class Name {
         AppLaunch, AppActivate,
         MachineAdd, MachineForget, MachineLink, ProjectOpen, FileOpen,

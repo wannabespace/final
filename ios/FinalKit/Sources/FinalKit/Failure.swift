@@ -2,7 +2,7 @@ import Foundation
 
 // What a failed turn or a missing folder says, as the Mac says it.
 
-/// Whether what a turn failed with says the agent is not signed in (`signed_out` in window/app.blood).
+/// Whether what a turn failed with says the agent is not signed in (`signed_out` in chat/sending.blood).
 public func signedOut(_ text: String) -> Bool {
     let l = text.lowercased()
     return ["failed to authenticate", "not logged in", "please run /login", "invalid authentication", "401 unauthorized"].contains { l.contains($0) }
@@ -12,7 +12,7 @@ public func signedOut(_ text: String) -> Bool {
 /// "<agent> is not installed on this machine." record).
 public func agentMissing(_ text: String) -> Bool { text.hasSuffix(" is not installed on this machine.") }
 
-/// An error item's title (`failure_title` in window/app.blood): what a sign-in that ran out says, a
+/// An error item's title (`failure_title` in chat/sending.blood): what a sign-in that ran out says, a
 /// missing agent by the machine's name, the item's own words else.
 public func failureTitle(_ it: Item, agent: Agent, machine: String, last4: String = "") -> String {
     // Run on an API key whose maker refused it, the plain cause (`keyTrouble`).

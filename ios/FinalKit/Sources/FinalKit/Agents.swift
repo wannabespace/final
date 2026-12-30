@@ -19,7 +19,7 @@ public enum Agent: String, CaseIterable, Sendable {
     /// Who the composer's hint names ("Ask Claude…").
     public var who: String { self == .claude ? "Claude" : title }
 
-    /// The agent's own sign-in, run in a terminal on the machine (server/agents/codex_antigravity_grok.blood's `Agent.login`).
+    /// The agent's own sign-in, run in a terminal on the machine (server/agents/agent_kinds.blood's `Agent.login`).
     public var login: String {
         switch self {
         case .claude: "claude auth login"
@@ -70,7 +70,7 @@ private func seriesLabel(_ m: String) -> String {
     return out
 }
 
-/// A model the list offers (server/chats/chat.blood's `Model`): its series (what a pick keeps), its name now,
+/// A model the list offers (server/agents/models.blood's `Model`): its series (what a pick keeps), its name now,
 /// what it is for, whether it waits under "Older models", and its reasoning levels.
 public struct Model: Equatable, Sendable, Identifiable {
     public var series: String
@@ -97,7 +97,7 @@ public let startingModels: [Model] = [
 ]
 
 /// How each agent's list stands, in `Agent.allCases`' order, from the part the server's
-/// `models` record ends with (server/chats/chat.blood's `read_listing`): "listed", "missing", "asking",
+/// `models` record ends with (server/agents/models.blood's `read_listing`): "listed", "missing", "asking",
 /// "signedout", "failed" or "silent"; none from a server that does not say.
 public func parseAgentStates(_ record: String) -> [String] {
     let parts = decodeAll(record)

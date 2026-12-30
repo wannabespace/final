@@ -27,7 +27,7 @@ public func lively(_ rec: String) -> Bool {
     rec.hasPrefix("user\t") || rec.hasPrefix("wake\t") || rec.hasPrefix("queued\t") || rec.hasPrefix("claude\t") || rec.hasPrefix("fail\t") || rec.hasPrefix("stopped\t")
 }
 
-/// How many parts a `list` record has (server/chats/chat.blood's `LIST_FIELDS`).
+/// How many parts a `list` record has (server/chats/records.blood's `LIST_FIELDS`).
 public let listFields = 26
 
 /// The number a record's one JSON string holds, as `earlier` and `paged` send it (`first_number`).

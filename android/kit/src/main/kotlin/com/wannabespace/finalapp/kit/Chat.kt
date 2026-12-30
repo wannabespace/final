@@ -107,7 +107,7 @@ fun count(n: Long): String {
     return "$n"
 }
 
-/** [part] of [whole] in whole percent, "<1%" for a sliver (chat/composer_view.blood's share). */
+/** [part] of [whole] in whole percent, "<1%" for a sliver (chat/meter_view.blood's share). */
 fun share(part: Long, whole: Long): String {
     if (whole <= 0) return ""
     val p = part * 100 / whole
@@ -457,7 +457,7 @@ data class Chat(
 
     private inline fun change(i: Int, f: (Item) -> Item) { items = items.toMutableList().also { it[i] = f(it[i]) } }
 
-    /** Applies one entry of the chat's log (server/chats/chat.blood's apply_record): a turn's end is
+    /** Applies one entry of the chat's log (server/chats/records.blood's apply_record): a turn's end is
      *  unseen until a "read" record. */
     fun applyRecord(line: String) {
         val was = busy

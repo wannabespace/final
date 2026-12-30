@@ -289,7 +289,7 @@ fun chosenOf(reply: String, said: String): Int? {
 data class Answered(val choices: List<String>, val pick: Int)
 
 /** The choice of item [i]'s question that the person's next message answered with, word for word
- *  (chosen_of in window/app.blood): none when another reply came between. */
+ *  (chosen_of in chat/questions.blood): none when another reply came between. */
 fun Chat.chosen(i: Int): Int? {
     if (i !in items.indices) return null
     for (it in items.drop(i + 1)) {

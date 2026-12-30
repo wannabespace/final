@@ -91,7 +91,7 @@ extension Meter {
         return p >= 100 ? "Full" : p >= 95 ? "Nearly full" : p >= 80 ? "Getting full" : p >= 50 ? "Over half full" : "Plenty of room"
     }
 
-    /// The percent of the window, "100%" past it, "" with none (chat/composer_view.blood's `meter_head`).
+    /// The percent of the window, "100%" past it, "" with none (chat/meter_view.blood's `meter_head`).
     public var percent: String {
         guard window > 0, context > 0 else { return "" }
         return context >= window ? "100%" : FinalKit.share(context, window)

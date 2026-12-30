@@ -1,0 +1,165 @@
+namespace final
+
+// The foot of a turn: Copy, Fork, how long it worked and the commits it made.
+
+/// The quiet line that ends a turn: the actions of its final reply `text` (none without one: Copy,
+/// its word beside its mark), then how the turn ended (`note`: "Worked for 2m 14s", "Stopped after
+/// 3s"), then the commits its commands said they made (`turn_commits` from item `at`): one as its
+/// hash and subject, more as their count, which lists them under it (its notice's `open`). The
+/// newest turn's actions always show; an earlier one's under the pointer or with the keyboard on
+/// its reply or on them, their room held. Under a reply coming in (`coming`) it fades in after its
+/// blocks.
+priv fn footer(mut v: ui.View<Msg>, a: App, s: Chat, at: u64, key: str, text: str, note: str, coming: bool, t: Theme) {
+    let quiet = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let hash = ink(mut v, TEXT_SM, MONO, t.muted)
+    let copy = !text.is_empty()
+    let notice = turn_notice(s, at)
+    let commits = if notice is .Some(_) { turn_commits(s, at) } else { [] }
+    let open = if notice is .Some(n) { s.items[n].open } else { false }
+    let reply = v.scope_id()
+    let acts = reply.child("foot").child("footer").child("acts")
+    let shown = newest_turn(s, at) || just_copied(a, key) || (a.focus_bits == reply.bits && a.pressed_bits != reply.bits) || a.focus_bits == acts.child("copy").child("button").bits || a.focus_bits == acts.child("fork").child("button").bits
+    // Fork under the newest turn's reply, Fork From Here under an earlier one's; none while its
+    // turn runs.
+    let fork = copy && s.forks_at(at) && a.can_fork(s)
+    let end = newest_turn(s, at)
+    let word = fork_word(s, at)
+    let lead = if copy { copy_width(mut v) + SPACE_2 + (if fork { std.f32.ceil(button_width(mut v, "arrow.triangle.branch", word, .Sm)) + SPACE_2 } else { 0.0 }) } else { 0.0 }
+    v.col("foot", ui.Box { style: if coming { appear(mut v) } else { ui.StyleId.none() }, w: .Fill, gap: 2.0 }) { mut v =>
+        v.row("footer", ui.Box { w: .Hug, h: .Fixed { pt: H_SM }, gap: SPACE_2, align: .Center }) { mut v =>
+            prim.group(mut v, .Some(prim.Arrows.Across))
+            // The reply's own actions: Copy, then Fork.
+            if copy {
+                v.row("acts", ui.Box { style: v.style(if shown { ui.Style {} } else { shown_on_hover(ui.Style {}) }), w: .Hug, gap: SPACE_2, align: .Center }) { mut v =>
+                    copy_button(mut v, a, key, text, "Copy reply", t)
+                    if fork {
+                        let i = at
+                        v.row("fork", ui.Box { w: .Hug, align: .Center }) { mut v =>
+                            button(mut v, "button", word, .Some(Msg.Fork { at: i }), t, symbol: "arrow.triangle.branch", kind: .Ghost, size: .Sm, name: if end { "Fork this chat" } else { "Fork this chat from this reply" })
+                        }
+                    }
+                }
+            }
+            if !note.is_empty() { v.text("note", note, quiet) }
+            // The person stopped it: it goes on from here.
+            if notice is .Some(n) && s.paused_at() == .Some(n) {
+                if a.chat_ix(s.id) is .Some(i) && a.can_resume(i) { button(mut v, "continue", "Continue", .Some(Msg.Resume { ix: i }), t, kind: .Ghost, size: .Sm) }
+            }
+            if !commits.is_empty() {
+                if !note.is_empty() { v.text("dot", "·", quiet) }
+                if commits.len() == 1 { commit_line(mut v, "commit", commits[0], hash, quiet) }
+                else if notice is .Some(n) { button(mut v, "commits", "${commits.len()} commits", .Some(Msg.Toggle { ix: n }), t, symbol: if open { "chevron.up" } else { "chevron.down" }, kind: .Ghost, size: .Sm) }
+            }
+        }
+        if open && commits.len() > 1 {
+            v.col("commits", ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets { left: lead, bottom: 4.0 } }) { mut v =>
+                for k in 0..commits.len() { v.row_ix(k, ui.Box { w: .Fill }) { mut v => commit_line(mut v, "c", commits[k], hash, quiet) } }
+            }
+        }
+    }
+}
+
+/// A commit as one quiet line: its hash in mono, then its subject, cut to fit.
+priv fn commit_line(mut v: ui.View<Msg>, key: str, c: Commit, hash: ui.StyleId, quiet: ui.StyleId) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 6.0, align: .Center }) { mut v =>
+        v.text("hash", c.hash, hash)
+        v.text("subject", prim.ellipsize(mut v, c.subject, ui.Font.sized(TEXT_SM, SANS_TABULAR), COMMIT_SUBJECT_W), quiet)
+    }
+}
+
+/// The widest a commit's subject is shown in a turn's foot.
+const COMMIT_SUBJECT_W: f32 = 360.0
+
+/// The commits the commands of the turn of item `i` said they made, in their order: what
+/// `git commit`, `cherry-pick` and `revert` print (`commits_said`), in a git command's output.
+pub fn turn_commits(s: Chat, i: u64) -> Vec<Commit> {
+    let from = i
+    while from > 0 && s.items[from].kind != Kind.User && s.items[from].kind != Kind.Wake { from -= 1 }
+    let out: Vec<Commit> = []
+    for k in from..std.num.min(i + 1, s.items.len()) {
+        let it = s.items[k]
+        if it.kind != Kind.Tool || !it.detail.contains("git") { continue }
+        for c in commits_said(it.output) { if !out.any(|o| o.hash == c.hash) { out.push(c.clone()) } }
+    }
+    out
+}
+
+/// The notice that ends the turn of item `i` (itself, when it is one), once the turn has ended.
+pub fn turn_notice(s: Chat, i: u64) -> Option<u64> {
+    let k = i
+    while k < s.items.len() {
+        if s.items[k].kind == Kind.Notice && !noted(s.items[k]) { return .Some(k) }
+        if k > i && parts_turns(s, k) { return .None }
+        k += 1
+    }
+    .None
+}
+
+/// How the turn of reply `i` ended, from its notice ("Worked for 2m 14s"), or "".
+pub fn turn_note(s: Chat, i: u64) -> str {
+    let k = i + 1
+    while k < s.items.len() && !parts_turns(s, k) {
+        if s.items[k].kind == Kind.Notice && !noted(s.items[k]) { return s.items[k].text.clone() }
+        k += 1
+    }
+    ""
+}
+
+/// Whether notice `i` follows its turn's final reply, whose footer says it.
+pub fn replied(s: Chat, i: u64) -> bool {
+    let k = i
+    while k > 0 {
+        k -= 1
+        let it = s.items[k]
+        if it.kind == Kind.Assistant && !it.text.trim().is_empty() { return true }
+        if it.kind != Kind.Thinking && it.kind != Kind.Assistant && !noted(it) { return false }
+    }
+    false
+}
+
+/// While a turn runs, its newest reply that is whole (the one coming in is not): the one that has
+/// its Copy then.
+pub fn newest_whole(s: Chat) -> Option<u64> {
+    if !s.busy { return .None }
+    let n = s.items.len()
+    let k = n
+    while k > 0 {
+        k -= 1
+        let it = s.items[k]
+        if parts_turns(s, k) { return .None }
+        if it.kind == Kind.Assistant && !it.text.trim().is_empty() && k + 1 < n { return .Some(k) }
+    }
+    .None
+}
+
+/// The words of the fork under the reply at item `at`: from the chat's end under its newest turn, else from
+/// there.
+pub fn fork_word(s: Chat, at: u64) -> str { if newest_turn(s, at) { "Fork" } else { "Fork From Here" } }
+
+/// Whether item `i` is in the chat's newest turn: no message of the person's after it.
+pub fn newest_turn(s: Chat, i: u64) -> bool {
+    for k in i + 1..s.items.len() { if s.items[k].kind == Kind.User { return false } }
+    true
+}
+
+/// Copy for `text` (`key` its check's), its word beside its mark, "Copied" with the check for a
+/// moment after; in a slot as wide as the wider word, so nothing beside it moves. `name` is what a
+/// screen reader hears ("Copy reply").
+priv fn copy_button(mut v: ui.View<Msg>, a: App, key: str, text: str, name: str, t: Theme) {
+    let done = just_copied(a, key)
+    v.row("copy", ui.Box { w: .Fixed { pt: copy_width(mut v) }, align: .Center }) { mut v =>
+        button(mut v, "button", if done { "Copied" } else { "Copy" }, .Some(Msg.Copy { key: key.clone(), text: text.clone() }), t, symbol: if done { "checkmark" } else { "doc.on.doc" }, kind: .Ghost, size: .Sm, name: if done { "Copied" } else { name.clone() })
+    }
+}
+
+/// F on a block the keyboard is on (`owner`) with nothing selected: `msg` forks from it.
+priv fn fork_key(mut v: ui.View<Msg>, a: App, owner: ui.Id, move msg: Msg) {
+    if a.focus_bits != owner.bits || !a.root.sel.empty() { return }
+    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, msg)
+}
+
+/// The room Edit in New Chat takes beside a message.
+priv fn edit_width(mut v: ui.View<Msg>) -> f32 { std.f32.ceil(button_width(mut v, "pencil", "Edit in New Chat", .Sm)) }
+
+/// The room Copy takes in an action row: its button with the wider of its words.
+priv fn copy_width(mut v: ui.View<Msg>) -> f32 { std.f32.ceil(button_width(mut v, "doc.on.doc", "Copied", .Sm)) }

@@ -168,7 +168,7 @@ class Machine(remote: Remote, val provider: Provider) : Watched() {
 }
 
 /** Where a message stands in its chat's log: how many turns the person began up to it, and how many
- *  messages were queued in that turn up to it (Spot in server/chats/chat.blood). */
+ *  messages were queued in that turn up to it (Spot in server/chats/unsure_messages.blood). */
 data class Spot(val turn: Int = 0, val n: Int = 0) : Comparable<Spot> {
     fun next(mid: Boolean) = if (mid) copy(n = n + 1) else Spot(turn + 1)
     override fun compareTo(other: Spot) = compareValuesBy(this, other, { it.turn }, { it.n })
@@ -176,7 +176,7 @@ data class Spot(val turn: Int = 0, val n: Int = 0) : Comparable<Spot> {
 
 /** A "send" line handed to the server and not yet echoed back: the lines just before it that say what
  *  its chat is, where its chat's last message stood then, and whether its link was lost since, so only
- *  the chat's log says if it arrived (Unsure in server/chats/chat.blood). */
+ *  the chat's log says if it arrived (Unsure in server/chats/unsure_messages.blood). */
 private data class Unsure(val chat: String, val line: String, val setup: List<String>, val after: Spot, val doubt: Boolean = false) {
     /** Whether [text], as the log has a message, is the one it sent (a fork's first is led by the server's words). */
     fun sent(text: String): Boolean {

@@ -28,7 +28,7 @@ fun fields(line: String, n: Int): List<String> = line.split('\t', limit = n)
 /** Whether a record is the chat doing something (a message, a reply, an end). */
 fun lively(rec: String): Boolean = listOf("user\t", "wake\t", "queued\t", "claude\t", "fail\t", "stopped\t").any { rec.startsWith(it) }
 
-/** How many parts a "list" record has (server/chats/chat.blood's LIST_FIELDS). */
+/** How many parts a "list" record has (server/chats/records.blood's LIST_FIELDS). */
 const val LIST_FIELDS = 26
 
 /** The number a record's one JSON string holds, as "earlier" and "paged" send it (first_number). */

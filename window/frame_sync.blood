@@ -1,0 +1,452 @@
+namespace final
+
+// What the window loop reads back from the frame just laid out, and what it does with it before the next
+// one: each group's scroll, how tall its turns came out, the row lit kept in sight, focus, the caret, and a
+// drag past the transcript's edge.
+
+/// Keeps how tall the turns drawn in full came out (`transcript` in chat/transcript.blood). A turn drawn
+/// boxed above the viewport moves the scroll by what it turned out to be, so that the next
+/// frame draws it at its height with nothing on screen moving. True when the scroll moved or
+/// a chat just opened is ready to show.
+pub fn keep_turns<Msg>(mut scene: ui.Scene<Msg>, mut a: App, id: ui.Id, turns: Vec<(u64, u64)>) -> bool {
+    let col = id.child("center").child("column")
+    let z = a.sizes_of(a.chats[a.current].id)
+    let shift: f32 = 0.0
+    // Whether every turn drawn in full was as tall as `transcript` reckoned it.
+    let exact = true
+    for (i, st) in turns {
+        if scene.rect_of(col.child("box$i")) is .Some(b) {
+            if scene.rect_of(col.child("box$i").child("turn$i")) is .Some(r) {
+                shift += r.h - b.h
+                z.note(i, st, r.h)
+                exact = false
+            }
+        } else if scene.rect_of(col.child("turn$i")) is .Some(r) {
+            if !(z.at(i, st) is .Some((h, true)) && std.f32.abs(h - r.h) < 0.5) { exact = false }
+            z.note(i, st, r.h)
+        }
+    }
+    // A frame drawn before the chat's log came in shows none of it: it says nothing of its end.
+    if turns.is_empty() && !a.chats[a.current].items.is_empty() { exact = false }
+    z.hold()
+    a.keep_sizes(z)
+    // A chat just opened shows once a frame drew its end as it is.
+    let was = a.landing
+    if a.landing > 0 { a.landing = if exact { 0 } else { a.landing - 1 } }
+    if shift == 0.0 { return was != a.landing }
+    let y = std.f32.max(0.0, a.transcript.y + shift)
+    let _ = scene.eph.scroll_by(id, y - a.transcript.y, std.f32.MAX, scene.now_ns)
+    a.transcript.y = y
+    true
+}
+
+/// Reads group `g`'s transcript back from the frame just drawn into the live view (the focused
+/// group's, or another's swapped in): `chat` the chat that frame drew in it, `turns` its turns.
+/// True when the window should draw again.
+priv fn sync_group<Msg>(mut scene: ui.Scene<Msg>, mut a: App, now: i64, g: u64, chat: str, turns: Vec<(u64, u64)>) -> bool {
+    let changed = false
+    let id = transcript_id(g, a.chats[a.current].id)
+    // A frame laid out on its end showed the chat as it rests: it has landed.
+    if a.transcript.pinned && a.transcript.follow && chat == a.chats[a.current].id && a.chats[a.current].whole { a.landing = 0 }
+    if prim.sync_scroll(mut scene, id, mut a.transcript, now) { changed = true }
+    if chat == a.chats[a.current].id && !a.shifted && keep_turns(mut scene, mut a, id, turns) { changed = true }
+    a.shifted = false
+    // The turn going on eases its rows open and shut, kept on the end (chat/growing_turn.blood).
+    if chat == a.chats[a.current].id && a.keep_grown(scene, id, now) { changed = true }
+    if chat == a.chats[a.current].id && a.follow_section(mut scene, id, now) { changed = true }
+    if chat == a.chats[a.current].id { a.keep_floor(scene, id, chat) }
+    // A chat just opened on its end, or one followed whose log just came or grew: the frame
+    // that lays it out shows it on its end (`pin_end`). That frame is drawn anew, so laid out.
+    // So does one followed that the last frame left short of its end (a resize rewrapping it):
+    // the next frame lays it out on its end, whatever it grew to.
+    // Earlier turns put above a transcript scrolled up: the frame that lays them out moves its
+    // offset by what they add, so what it shows stays where it was.
+    if a.prepended > 0.0 {
+        let _ = scene.eph.scroll_by(id, a.prepended, std.f32.MAX, scene.now_ns)
+        a.transcript.y += a.prepended
+        a.transcript.most += a.prepended
+        a.transcript.pinned = true
+        a.prepended = 0.0
+        changed = true
+    }
+    if a.transcript.short { a.land_end = true }
+    if a.land_end {
+        a.land_end = false
+        if a.transcript.follow {
+            prim.pin_end(mut scene, id, mut a.transcript)
+            changed = true
+        }
+    }
+    // One opened where it was left scrolled up, the chat before still drawn: put there for the
+    // next frame, which is the first to lay it out.
+    if a.landing > 0 && chat != a.chats[a.current].id && a.chats[a.current].whole && !a.transcript.follow && a.transcript.w == 0.0 && a.transcript.to is .Some(y) {
+        prim.pin_at(mut scene, id, mut a.transcript, y)
+        a.landing = 0
+        changed = true
+    }
+    // A transcript drawn once and not found under its point (a list over it) shows anyway.
+    if a.transcript.w == 0.0 && scene.rect_of(id) is .Some(_) {
+        a.transcript.w = -1.0
+        changed = true
+    }
+    changed
+}
+
+/// Whether the window's size is no longer the one its `root` was laid out at.
+priv fn resized<M>(scene: ui.Scene<M>, root: ui.Rect) -> bool {
+    let now = scene.vp()
+    std.f32.abs(now.w - root.w) > 0.5 || std.f32.abs(now.h - root.h) > 0.5
+}
+
+/// Reads the window's scroll views back into `a`, keeps the transcript on its newest message,
+/// and shows the resize cursor over the sidebar's edge. True when the window should draw again.
+priv fn sync_views(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64, drawn: Vec<(u64, str, Vec<(u64, u64)>)>, press: Option<(u64, bool)>, held: bool, lit: bool) -> bool needs { ui.WindowHost, Menu, std.sys.Env, std.sys.Fs, std.sys.Host } {
+    let .Some(ix) = r.find_slot(Win.Main) else { return false }
+    let changed = false
+    // A title whose field has just taken the keyboard is selected whole, as ⌘A would.
+    let select_name = false
+    let walked: Option<ui.Id> = .None
+    // What focus did this frame, told to `update`, and whether the window just went behind.
+    let told: Vec<Msg> = []
+    let left = false
+    // Whether a press is still held whose release never came.
+    let lost = false
+    if move r.take_slot(ix) is .Some(lw) {
+        let id = transcript_id(a.tiles.focus, a.chats[a.current].id)
+        // Each group's transcript as the focused one's: the others' views are swapped in to be read
+        // back, and out again.
+        for d in drawn {
+            let mine = d.0 == a.tiles.focus
+            if !mine { a.swap_view(d.0) }
+            if sync_group(mut lw.session.scene, mut a, now, d.0, d.1, d.2) { changed = true }
+            if !mine { a.swap_view(d.0) }
+        }
+        if a.sidebar_open && prim.sync_scroll(mut lw.session.scene, threads_id(), mut a.threads, now) { changed = true }
+        // Every other scroll view, a list's or a panel's, for the fades at its edges.
+        let own = [transcript_id(d.0, d.1) for d in drawn]
+        own.push(threads_id())
+        place_shown(lw.session.scene, mut a)
+        sync_secret(lw.session.scene, mut a, a.face)
+        a.audio_seen = sees_sound(lw.session.scene, a.audio_seen)
+        a.pages_near = pages_near(lw.session.scene)
+        // A window no one can see has no mark to move.
+        a.ticking = prim.timed_in_view(lw.session.scene) && Menu.show_cover(-1) == 0
+        // A resize lays the window out again without drawing it, as do the frames of a live resize
+        // (made while AppKit holds the loop, `draw` reading the size with `vp` so that they can be):
+        // once it is over, the window draws at its new size.
+        if lw.session.scene.rect_of(ui.key("root")) is .Some(root) {
+            if (root.w != a.window_w || root.h != a.window_h) && a.window_w > 0.0 { changed = true }
+            // Resized from the loop (a shell's `final window frame`, a split that grew it), it is drawn
+            // for its new size at once: `ui` alone would first lay out what was drawn for the old one.
+            if resized(lw.session.scene, root) { changed = true }
+            a.window_w = root.w
+            a.window_h = root.h
+            // A split the window is too small for grows it (`least_window`).
+            let (lw, lh) = a.least_window()
+            if root.w + 0.5 < lw || root.h + 0.5 < lh { Menu.grow_window(lw, lh) }
+        }
+        // A highlight Up or Down moved scrolls its list to it.
+        if a.reveal {
+            a.reveal = if a.lit_list() is .Some(l) { keep_lit(mut lw.session.scene, l.view, l.line, if l.ix < l.rows.len() { l.rows[l.ix] } else { ui.Id.none() }) } else { false }
+            if a.reveal { changed = true }
+        }
+        let focused = lw.session.scene.focused()
+        a.focus_at = focused
+        a.focus_on(focused.bits)
+        // The chat rows under the pointer and the keyboard, and those the list shows, whose logs
+        // are asked for ahead of a click (chat/preload.blood).
+        let hov = lw.session.scene.hovered()
+        if hov.bits != a.hover_bits {
+            a.hover_bits = hov.bits
+            // What reads says so itself (`prim.select_input`, a field, the draft).
+            a.reads = prim.cursor_of(lw.session.scene, hov) == ui.PointerCursor.Text
+            // What a click there opens is asked of the frame once the slot is back.
+            a.over_link = false
+            a.link_due = !hov.is_none() && region_at(lw.session.scene, a, ui.Rect.new(lw.session.scene.eph.pointer_x, lw.session.scene.eph.pointer_y, 0.0, 0.0)) == Region.Transcript
+            a.pointed = row_chat(a, hov.bits)
+        }
+        if focused.bits != a.keyed_bits {
+            a.keyed_bits = focused.bits
+            a.keyed = row_chat(a, focused.bits)
+        }
+        if a.sidebar_open && lw.session.scene.rect_of(threads_id()) is .Some(list) {
+            let key = rx.Stamp.new().f32(a.threads.y).f32(list.h).u64(a.chats.len()).finish()
+            if key != a.rows_key {
+                a.rows_key = key
+                let rows = rows_in(lw.session.scene, a, list)
+                if rows != a.rows_shown {
+                    a.rows_shown = rows
+                    a.rows_at = now
+                }
+            }
+        }
+        if a.keyboard_on(focused) { changed = true }
+        let typing = a.composing
+        // One call for what a browser does for a page (`prim.Root`): every other scroll view read
+        // back, the selection's point, a press that clears the selection, a one-line field's
+        // presses, the caret's blink (the frame log holds it lit) and focus by difference: what it
+        // left and for what, whose blur commits (`App.blurred`, sent once the slot is back), a field
+        // asked for until it has the keyboard, and the control the ring goes round.
+        a.viewer_pressed(lw.session.scene)
+        let was = (a.root.focus.key, a.ring)
+        let quiet: Vec<ui.Id> = if focus_kind(lw.session.scene, a, focused) == prim.FocusKind.Quiet { [focused] } else { [] }
+        a.root.dock.yields = a.side_yields()
+        let layers = a.layers_drawn(lw.session.scene)
+        let had = [o.scope.root for o in a.root.focus.open]
+        if a.read_on() { changed = true }
+        a.keep_said()
+        let out = a.root.frame(mut lw.session.scene, prim.FrameIn { now, key: a.active, press, held, still: a.still, lit, own, quiet }, layers, draft_id(a))
+        a.by_hand(out.focus, had)
+        if out.again { changed = true }
+        for s in out.announcements { let _ = lw.sh.a11y_announce(s.text, !s.assertive) }
+        if a.slide.frame(lw.session.scene.shown_ns.to_i64(), lw.session.scene.now_ns.to_i64(), SWIFT) { changed = true }
+        let (px, py) = prim.pointer_at(lw.session.scene)
+        a.over_list = lw.session.scene.rect_of(threads_id()) is .Some(list) && list.contains(px, py)
+        // A chat dragged that is gone is no longer.
+        if a.root.dock.dragging() is .Some(d) && a.chat_ix(d.key) is .None && a.tiles.find(d.key) is .None {
+            a.root.dock.cancel()
+            changed = true
+        }
+        a.let_go()
+        left = out.left
+        let turn = out.focus
+        if turn.moved is .Some(m) && a.selects(m.to) { select_name = true }
+        if a.reselect {
+            a.reselect = false
+            select_name = true
+        }
+        told = out.sends(layers, root_msg)
+        // A list has one highlight, which the pointer moves too.
+        if a.follow_lit(lw.session.scene, turn) { changed = true }
+        // The focus ring follows the keyboard's control, and the region it is in.
+        let ring = focus_box(lw.session.scene, a, if a.left_lit(turn.ring) { ui.Id.none() } else { turn.ring })
+        if ring != a.ring {
+            a.ring = ring
+            changed = true
+        }
+        if turn.moved is .Some(_) || was != (a.root.focus.key, a.ring) {
+            changed = true
+            if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { focus_line(lw.session.scene, a, turn) }
+        }
+        a.held_in = if focused.is_none() { Region.Window } else if lw.session.scene.rect_of(focused) is .Some(f) { region_at(lw.session.scene, a, f) } else { a.held_in }
+        let bits = if a.held_in == Region.Transcript { focused.bits } else { 0 }
+        if bits != a.focus_bits {
+            a.focus_bits = bits
+            changed = true
+        }
+        // A move of the keyboard asked for: to the control it lands on, scrolled into sight.
+        if a.walk is .Some(w) {
+            a.walk = .None
+            let homes: Vec<(Region, ui.Id)> = [(Region.Sidebar, side_row_id(a))]
+            if walk_to(lw.session.scene, a, w, focused, a.held_in, draft_id(a), homes) is .Some(to) {
+                walked = .Some(to)
+                if lw.session.scene.rect_of(to) is .Some(lands) {
+                    let at = region_at(lw.session.scene, a, lands)
+                    if at == Region.Transcript && lw.session.scene.rect_of(id) is .Some(view) { a.transcript = prim.revealed(a.transcript, view, lands, SPACE_12) }
+                    if at == Region.Sidebar && lw.session.scene.rect_of(threads_id()) is .Some(view) { a.threads = prim.revealed(a.threads, view, lands, SPACE_12) }
+                }
+            } else if a.held_in == Region.Transcript && (w == Walk.Up || w == Walk.Down) && lw.session.scene.rect_of(id) is .Some(view) {
+                // Past the last control built: the transcript scrolls on, and the move is tried again there.
+                let s = a.transcript
+                let to = if w == Walk.Up { std.f32.max(0.0, s.y - view.h / 3.0) } else { std.f32.min(s.most, s.y + view.h / 3.0) }
+                if to != s.y {
+                    a.transcript = prim.Scrolled { to: .Some(to), follow: false, ..s }
+                    a.walk = .Some(w)
+                    changed = true
+                }
+            }
+        }
+        // ⌘ held alone shows what each control's keys are, and hides them once let go.
+        let hold = a.active && !a.asks_secret() && (a.held || Menu.held() >= HINT_AFTER)
+        let shown = if hold { hints(lw.session.scene, a) } else { [] }
+        if hold != a.hinting || shown != a.hints {
+            a.hinting = hold
+            a.hints = shown
+            changed = true
+        }
+        // `ui` turns the IME on only for its one-line fields: the draft's editor asks for it
+        // itself, at its caret, so composing (accents, CJK) works there too.
+        if typing {
+            if caret_rect(lw.session.scene, a) is .Some(at) && at != a.ime_at {
+                a.ime_at = at
+                let _ = lw.sh.set_ime_cursor(ui.ImeCursor.at(at, 0, 0))
+            }
+        } else { a.ime_at = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+        if keep_caret(mut lw.session.scene, mut a, typing) { changed = true }
+        let over = a.grab_w is .Some(_) || (a.sidebar_open && lw.session.scene.hovered() == handle_id())
+        // The title strip's own controls take their clicks; the rest of it drags the window.
+        let holes = strip_holes(lw.session.scene, a)
+        if holes != a.holes {
+            for k in 0..HOLES { if k < holes.len() { Menu.hole(k.to_i32(), holes[k].0, holes[k].1) } else { Menu.hole(k.to_i32(), 0.0, 0.0) } }
+            a.holes = holes
+        }
+        // The resize arrows over a divider between groups, or while one is held.
+        let seam = a.root.dock.cursor()
+        // The I-beam over text and fields, the hand over a link, the arrow over the rest.
+        let link = !over && seam is .None && a.over_link
+        let text = !over && seam is .None && !link && a.reads
+        if over != a.resize_cursor || text != a.text_cursor || seam != a.seam_cursor || link != a.link_cursor {
+            a.resize_cursor = over
+            a.text_cursor = text
+            a.seam_cursor = seam
+            a.link_cursor = link
+            let _ = lw.sh.set_cursor(if over { ui.PointerCursor.ResizeEW } else if seam is .Some(s) { s } else if text { ui.PointerCursor.Text } else if link { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default })
+            if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { cursor_line(if over || seam is .Some(_) { "resize" } else if text { "text" } else if link { "link" } else { "arrow" }) }
+        }
+        // A reply come whole in the chat in view is said to a screen reader, politely, as a web
+        // page's live region would (`reply_said`), once, as its turn ends in a window in front.
+        let heard = a.chats[a.current]
+        if heard.id == a.heard_id && a.heard_busy && !heard.busy && a.active {
+            let said = reply_said(heard)
+            if !said.is_empty() {
+                let _ = lw.sh.a11y_announce(said, true)
+                if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { said_line(said) }
+            }
+        }
+        if heard.id != a.heard_id || heard.busy != a.heard_busy {
+            a.heard_id = heard.id.clone()
+            a.heard_busy = heard.busy
+        }
+        // Sizes a divider gave the groups: the frame that lays them out has every followed
+        // transcript on its end, so none shows short of it as it rewraps.
+        if a.take_sizes() { changed = true }
+        // Anything that has the next frame drawn anew lays it out, and a followed transcript is laid
+        // out on its end in it, whatever the turns above it came out as since.
+        if changed {
+            for d in drawn {
+                let mine = d.0 == a.tiles.focus
+                if !mine { a.swap_view(d.0) }
+                if a.transcript.follow && !a.transcript.pinned { prim.pin_end(mut lw.session.scene, transcript_id(d.0, a.chats[a.current].id), mut a.transcript) }
+                if !mine { a.swap_view(d.0) }
+            }
+        }
+        // A group made outside the runner's events (by a menu, by `final tab`) is not drawn yet: its
+        // first frame shows its chat on its end, or where it was left, as every one after it.
+        if a.landing > 0 && a.chats[a.current].whole && !a.transcript.pinned && !drawn.any(|d| d.0 == a.tiles.focus) {
+            let to = transcript_id(a.tiles.focus, a.chats[a.current].id)
+            if a.transcript.follow { prim.pin_end(mut lw.session.scene, to, mut a.transcript) } else if a.transcript.to is .Some(y) {
+                prim.pin_at(mut lw.session.scene, to, mut a.transcript, y)
+                a.landing = 0
+            }
+            changed = true
+        }
+        // Which chat each group showed in the frame laid out last (a draw that a newer one replaced
+        // before it was laid out does not count), for what springs from where it was.
+        a.drew = [(d.0, d.1.clone()) for d in drawn if lw.session.scene.rect_of(transcript_id(d.0, d.1)) is .Some(_)]
+        a.drew_group = a.tiles.focus
+        a.drew_view = a.transcript
+        lost = a.lost.lost(lw.session.scene, held, now)
+        if (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1" { a.hover_said = hover_line(lw.session.scene, a, a.hover_said) }
+        r.restore_slot(ix, move lw)
+    }
+    for m in told { let _ = r.send(mut a, Win.Main, m.clone(), update) }
+    // A window behind another app shows nothing under the pointer, as the pointer gone would.
+    if left { let _ = r.with_window(Win.Main, |mut sh| { let _ = sh.post_event(ui.engine.EV_MOVE, 0, -16, -16) }) }
+    if lost { let _ = r.with_window(Win.Main, |mut sh| { let _ = sh.post_event(ui.engine.EV_BLUR, 0, 0, 0) }) }
+    if select_name {
+        let (kind, mods, k, b) = inject_event("cmd+a")
+        let _ = r.with_window(Win.Main, |mut sh| { let _ = sh.post_event(kind, mods, k, b) })
+    }
+    if walked is .Some(to) {
+        let _ = r.send(mut a, Win.Main, Msg.Focus { id: to }, update)
+        changed = true
+    }
+    changed
+}
+
+/// How far a list in `view`, scrolled by `y` of at most `most`, has to go for its row `r` to show whole,
+/// clear of the fades, which stand where the list goes on past an edge.
+pub fn into_view(r: ui.Rect, view: ui.Rect, y: f32, most: f32) -> f32 {
+    let top = view.y + (if y > 0.5 { FADE_H } else { 0.0 })
+    let foot = view.y + view.h - (if y < most - 0.5 { FADE_H } else { 0.0 })
+    if r.y < top { r.y - top } else if r.y + r.h > foot { r.y + r.h - foot } else { 0.0 }
+}
+
+/// Scrolls list view `id` toward its row `ix` until the row shows whole. True while it still
+/// has to go, so the window draws again and comes back.
+priv fn keep_lit(mut scene: ui.Scene<Msg>, id: ui.Id, ix: u64, own: ui.Id) -> bool {
+    let .Some(view) = scene.rect_of(id) else { return false }
+    let .Some(range) = scene.scroll_range_for(id.bits) else { return false }
+    // A row far off may not be laid out yet: it is reckoned from the nearest one that is.
+    let row: Option<ui.Rect> = scene.rect_of(own)
+    for k in 0..40u64 {
+        if row is .Some(_) { break }
+        let off = k.to_f64().to_f32() * ROW_H
+        if scene.rect_of(id.index(ix + k)) is .Some(r) { row = .Some(ui.Rect { y: r.y - off, ..r }) }
+        else if k <= ix && scene.rect_of(id.index(ix - k)) is .Some(r) { row = .Some(ui.Rect { y: r.y + off, ..r }) }
+    }
+    let .Some(r) = row else { return false }
+    let y = scene.eph.scroll_of(id)
+    // The first rows bring the list's top, its first group's label with them.
+    let dy = if ix <= 1 { 0.0 - y } else { into_view(r, view, y, range.most) }
+    if std.f32.abs(dy) < 0.5 { return false }
+    // At an end it cannot go further: then it is done.
+    let _ = scene.eph.scroll_by(id, dy, range.most, scene.now_ns)
+    scene.eph.scroll_of(id) != y
+}
+
+/// Keeps the draft's field showing what it holds: a field taller than its room scrolls to the
+/// caret as it moves (scrolled by hand, it stays), and one that got shorter comes back from past
+/// its end. True when it scrolled.
+priv fn keep_caret(mut scene: ui.Scene<Msg>, mut a: App, typing: bool) -> bool {
+    let .Some(view) = scene.rect_of(lines_id(a)) else { return false }
+    let y = scene.eph.scroll_of(lines_id(a))
+    let most = if scene.scroll_range_for(lines_id(a).bits) is .Some(r) { r.most } else { 0.0 }
+    let d = a.chats[a.current].draft
+    if d.text.len() != a.caret_len || d.sel.caret != a.caret_at {
+        // Laid out as it was before: the next frame scrolls.
+        a.caret_len = d.text.len()
+        a.caret_at = d.sel.caret
+        a.caret_due = typing
+        return typing
+    }
+    let dy = if y > most { most - y } else { 0.0 }
+    // The caret is drawn only while it blinks on: until then it waits.
+    if a.caret_due && dy == 0.0 {
+        if caret_rect(scene, a) is .Some(c) {
+            a.caret_due = false
+            dy = if c.y < view.y { c.y - view.y - 2.0 } else if c.y + c.h > view.y + view.h { c.y + c.h - view.y - view.h + 2.0 } else { 0.0 }
+            dy = std.f32.min(std.f32.max(dy, -y), most - y)
+        }
+    }
+    if dy == 0.0 { return false }
+    let _ = scene.eph.scroll_by(lines_id(a), dy, most, scene.now_ns)
+    true
+}
+
+/// A selection dragged past the transcript's top or foot scrolls it on, faster the further out the
+/// pointer is, selecting as it goes, as a browser does.
+priv fn drag_scroll(mut r: ui.app.Runner<Win, Msg>, mut a: App, now: i64) {
+    let dt = std.num.min(now - a.edge_at, 50000000).to_f64().to_f32() / 1000000000.0
+    a.edge_at = now
+    if !a.root.sel.dragging { return }
+    let .Some(ix) = r.find_slot(Win.Main) else { return }
+    let went = false
+    if move r.take_slot(ix) is .Some(lw) {
+        if lw.session.scene.rect_of(transcript_id(a.tiles.focus, a.chats[a.current].id)) is .Some(view) {
+            let (x, y) = (lw.session.scene.eph.pointer_x, lw.session.scene.eph.pointer_y)
+            let to = prim.edge_step(a.transcript, y - view.y, dt)
+            if to != a.transcript.y {
+                a.transcript.to = .Some(to)
+                a.root.sel.x = x
+                a.root.sel.y = std.f32.min(std.f32.max(y, view.y + 1.0), view.y + view.h - 1.0)
+                a.root.sel.finding = true
+                went = true
+            }
+        }
+        r.restore_slot(ix, move lw)
+    }
+    if went { r.invalidate(Win.Main) }
+}
+
+/// Where the draft's caret is drawn, in the window.
+priv fn caret_rect(scene: ui.Scene<Msg>, a: App) -> Option<ui.Rect> {
+    // The caret is on one of the editor's lines; it has as many as the text has, at most.
+    let most = a.chats[a.current].draft.text.len() + 1
+    for i in 0..most {
+        let line = draft_id(a).index(i)
+        if scene.rect_of(line) is .None { return .None }
+        if scene.rect_of(line.child("caret").child("bar")) is .Some(r) { return .Some(r) }
+    }
+    .None
+}

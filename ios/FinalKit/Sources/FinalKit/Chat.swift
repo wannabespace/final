@@ -107,7 +107,7 @@ public func count(_ n: Int) -> String {
     return "\(n)"
 }
 
-/// `part` of `whole` in whole percent, "<1%" for a sliver (chat/composer_view.blood's `share`).
+/// `part` of `whole` in whole percent, "<1%" for a sliver (chat/meter_view.blood's `share`).
 public func share(_ part: Int, _ whole: Int) -> String {
     guard whole > 0 else { return "" }
     let p = part * 100 / whole
@@ -145,7 +145,7 @@ public func ago(_ then: Date, now: Date = Date()) -> String {
 public let titleMax = 120
 
 /// `line` cut to fit the chat list.
-/// Where a file attached for a chat on another machine is there (`CARRIED` in server/chats/chat.blood).
+/// Where a file attached for a chat on another machine is there (`CARRIED` in server/chats/titles.blood).
 public let carried = "~/.final/images/"
 
 /// `text` as the person reads it: each carried file (`<seed>-<n>-<name>`) by its own name (`as_read`).
@@ -525,7 +525,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         items.append(it)
     }
 
-    /// Applies one entry of the chat's log (server/chats/chat.blood's `apply_record`): a turn's end is
+    /// Applies one entry of the chat's log (server/chats/records.blood's `apply_record`): a turn's end is
     /// unseen until a `read` record.
     public mutating func apply(record line: String) {
         let was = busy

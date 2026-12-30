@@ -230,7 +230,7 @@ public func commitsSaid(_ output: String) -> [Commit] {
     return out
 }
 
-/// The commits a turn's commands said they made (chat/transcript.blood's `turn_commits`): in a
+/// The commits a turn's commands said they made (chat/turn_footer.blood's `turn_commits`): in a
 /// git command's output, in their order, each once.
 public func turnCommits(_ items: [Item]) -> [Commit] {
     var out: [Commit] = []

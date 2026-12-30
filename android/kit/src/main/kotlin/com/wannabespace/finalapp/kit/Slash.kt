@@ -157,7 +157,7 @@ fun modelByWords(words: List<String>, models: List<Model>, only: Agent?): Pair<S
     return null
 }
 
-/** A quote of [text] to put in the draft after [before] (window/app.blood's quote_block): set apart by a blank
+/** A quote of [text] to put in the draft after [before] (chat/composer.blood's quote_block): set apart by a blank
  *  line, after the line naming where it is from ([head]) when there is one. */
 fun quoteBlock(text: String, before: String, head: String = ""): String {
     val gap = if (before.isEmpty() || before.endsWith("\n\n")) "" else if (before.endsWith("\n")) "\n" else "\n\n"

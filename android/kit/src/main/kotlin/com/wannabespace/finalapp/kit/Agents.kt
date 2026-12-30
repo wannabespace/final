@@ -1,7 +1,7 @@
 package com.wannabespace.finalapp.kit
 
 /** The agents a chat runs on. A pick's prefix names its agent ("codex:gpt-6.3"); none is Claude Code's.
- *  [login] is the agent's own sign-in, run in a terminal on the machine (server/agents/codex_antigravity_grok.blood's
+ *  [login] is the agent's own sign-in, run in a terminal on the machine (server/agents/agent_kinds.blood's
  *  Agent.login); [install] the line its maker gives to install it (machines/cli_versions.blood), "" where Final
  *  knows none; [symbol] the bitmap the Mac draws for it. */
 enum class Agent(val prefix: String, val title: String, val login: String, val install: String, val symbol: String) {
@@ -53,7 +53,7 @@ private fun seriesLabel(m: String): String {
     return upFirst(parts[0]) + if (version.isEmpty()) "" else " " + version.joinToString(".")
 }
 
-/** A model the list offers (server/chats/chat.blood's Model): its series (what a pick keeps), its name now,
+/** A model the list offers (server/agents/models.blood's Model): its series (what a pick keeps), its name now,
  *  what it is for, whether it waits under "Older models", and its reasoning levels. */
 data class Model(val series: String, val name: String, val about: String = "", val older: Boolean = false, val levels: List<String> = emptyList()) {
     val agent: Agent get() = Agent.of(series)

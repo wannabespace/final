@@ -946,7 +946,7 @@ struct ErrorCard: View {
 }
 
 /// Over the composer of a chat whose worktree was removed: it sends nothing there, and Continue
-/// goes on in the project's folder (`gone_card` in chat/composer_view.blood).
+/// goes on in the project's folder (`gone_card` in chat/composer_cards.blood).
 struct GoneCard: View {
     var folder: String
     var go: () -> Void

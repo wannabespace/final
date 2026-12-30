@@ -1,0 +1,143 @@
+namespace final
+
+// A command the model ran, as the transcript shows it: its line, its card and its output.
+
+/// What a tool line says on its right: how long it has run, or its output's lines and how
+/// long it took.
+pub fn tool_note(it: Item, now: i64) -> str {
+    if !it.done { return if it.started > 0 { elapsed(it.started, now) } else { "" } }
+    let parts: Vec<str> = []
+    let lines = it.output.trim().lines().len()
+    if lines == 1 { parts.push("1 line") } else if lines > 1 { parts.push("$lines lines") }
+    if it.ms >= 1000 { parts.push(duration(it.ms)) } else if it.ms >= 100 { parts.push("0.${it.ms / 100}s") }
+    std.text.join(parts, " · ")
+}
+
+/// A tool call is one quiet line ("Ran …"); a click opens the command and its output below it,
+/// selectable, the output with a copy button. While the model writes the command, it streams
+/// into the card; while it runs, the line counts its time.
+priv fn tool(mut v: ui.View<Msg>, a: App, cwd: str, it: Item, i: u64, g: ui.Id, fresh: bool, width: f32, t: Theme) {
+    let now = a.now
+    let line = v.style(ui.Style {})
+    let verb = ink(mut v, TEXT_MD, SANS, if it.failed { t.destructive } else { t.muted })
+    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 }, ..card_surface(t) })
+    let code = ink(mut v, TEXT_SM, MONO, t.fg)
+    let out = ink(mut v, TEXT_SM, MONO, t.muted)
+    let faint = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted, TEXT_MD)
+    let writing = it.detail.is_empty()
+    // A call being written shows its command a whole line at a time and its words once whole.
+    let command = call_command(it)
+    let about = if !it.text.trim().is_empty() { it.text.trim() } else if writing && field_closed(it.input, "description") { partial_field(it.input, "description").trim() } else { "" }
+    // The model's words for the call in the sans face; without them the command itself, in mono.
+    let said = !about.is_empty()
+    let face = if said { ui.Font.sized(TEXT_MD, SANS) } else { ui.Font.sized(TEXT_SM, MONO) }
+    let label = v.style(lit_ink(face, t.muted, t.fg))
+    let word = if writing && !it.done { "Writing" } else if !it.done { "Running" } else if it.failed { "Failed" } else { "Ran" }
+    // A running command's output a whole line at a time.
+    let output = if it.done { it.output.clone() } else { whole_lines(it.output, false) }
+    let lines = output.trim().lines()
+    let note = tool_note(it, now)
+    let exit = if it.exit > 0 { "exit ${it.exit}" } else { "" }
+    let small = ui.Font.sized(TEXT_SM, SANS_TABULAR)
+    // The glyph, the verb, the chevron and the spacer after it, each with the gap before it.
+    let used = 14.0 + 6.0 + v.measure_text(word, ui.Font.sized(TEXT_MD, SANS)) + 6.0 + 18.0 + 6.0
+        + (if note.is_empty() { 0.0 } else { v.measure_text(note, small) + 6.0 })
+        + (if exit.is_empty() { 0.0 } else { v.measure_text(exit, small) + 6.0 })
+    let label_text = prim.ellipsize(mut v, if said { about } else if !command.trim().is_empty() { command_label(command) } else { "a command…" }, face, width - used)
+    let shown_card = (it.open || !it.done || fresh) && !command.trim().is_empty()
+    v.col_ix(i, ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.row("line", ui.Box { style: line, w: .Fill, h: .Fixed { pt: STEP_H }, gap: 6.0, align: .Center }) { mut v =>
+            v.on_click(Msg.Toggle { ix: i })
+            let glyph = if it.failed { t.destructive } else { t.muted }
+            mark_glyph(mut v, "icon", "terminal", 14.0, 12.0, 1u8, glyph, glyph)
+            v.text("verb", word, verb)
+            v.text("label", label_text, label)
+            mark_glyph(mut v, "chevron", if it.open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2u8, t.muted, t.fg)
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            if !exit.is_empty() { v.text("exit", exit, faint) }
+            if !note.is_empty() { v.text("count", note, faint) }
+        }
+        if shown_card {
+            let shown = call_output(it)
+            // The command and its output select as a reply does; a very long output stays one
+            // plain block, for laying out every word of it each frame would cost too much.
+            let owner = v.scope_id().child("card")
+            let room = width - 24.0 - HAIRLINE * 2.0
+            // Opened by a click it fades in, dropping from its line; streamed in, it does not.
+            v.stack("card", ui.Box { style: if it.open { appear(mut v) } else { ui.StyleId.none() }, w: .Fill }) { mut v =>
+                v.col("body", ui.Box { style: card, w: .Fill, gap: 8.0 }) { mut v =>
+                    let _ = flow(mut v, "command", [Span { text: call_line(it, command) }], Inks.plain_as(code, TEXT_SM, MONO), room, a.root.sel.cut(g, 0), t.selection, url_msg)
+                    if shown.len() > FLOW_MAX { v.text_box("output", shown, .Fill, .Hug, out) }
+                    else if !shown.is_empty() {
+                        // The paths in it that exist are links, in the output's face.
+                        // In the colours the command wrote it in, from where `shown` starts in it.
+                        let lead = output.len() - output.trim_start().len()
+                        let (runs, tints) = term_runs(mut v, shown, lead + output.trim().len() - shown.len(), it.tints, t.muted, t)
+                        let _ = flow_tinted(mut v, "output", link_paths(runs, { p => a.path_link(cwd, p) }), linked_inks(mut v, out, TEXT_SM, MONO, t), tints, room, a.root.sel.cut(g, 1), t.selection, url_msg)
+                    }
+                }
+                if it.open && it.done && !lines.is_empty() {
+                    let done = just_copied(a, "o$i")
+                    let keyed = a.focus_bits == v.scope_id().child("copy").child("button").bits
+                    v.row("copy", ui.Box { style: v.style(ui.Style { opacity: if done || keyed { 1.0 } else { 0.0 }, ..shown_on_hover(ui.Style {}) }), w: .Fill, justify: .End, pad: ui.Insets { top: 6.0, right: 6.0 } }) { mut v =>
+                        lit_button(mut v, "button", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy output" }, Msg.Copy { key: "o$i", text: it.output.trim() }, t)
+                    }
+                }
+            }
+            // Takes presses over the card, which also tracks the pointer, so its copy button shows.
+            prim.select_input(mut v, a.root.sel, g, owner, i, press)
+            whole_keys(mut v, a, owner, Msg.Copy { key: "o$i", text: it.output.trim() })
+            all_keys(mut v, a, g, owner, i)
+        }
+    }
+}
+
+/// The most of a command's output its card lays out as selectable text.
+pub const FLOW_MAX: u64 = 24000
+
+/// A running command as its card shows it: its last lines, the same while it streams in and
+/// while it runs, so the card never changes what it shows.
+pub fn command_preview(command: str) -> str {
+    let lines = command.trim_end().lines()
+    let n = lines.len()
+    if n <= COMMAND_LINES { return command.trim_end() }
+    std.text.join(lines.slice(n - COMMAND_LINES, n), "\n")
+}
+
+/// A command as its one line shows it: its first line without the `cd …&&`, `export …;` and
+/// `NAME=…;` set-up in front; a script fed on stdin reads as its program and length.
+pub fn command_label(command: str) -> str {
+    let lines = command.trim().lines()
+    if lines.is_empty() { return "" }
+    let line = lines[0].trim()
+    loop {
+        let setup = line.starts_with("cd ") || line.starts_with("export ") || assigns(line)
+        if !setup { break }
+        let amp = line.find("&&") ?? line.len()
+        let semi = line.find(";") ?? line.len()
+        let at = if amp < semi { amp } else { semi }
+        if at >= line.len() { break }
+        let rest = line[at + (if at == amp { 2 } else { 1 })..line.len()].trim()
+        if rest.is_empty() { break }
+        line = rest
+    }
+    if line.contains("<<") && lines.len() > 2 {
+        let head = line[0..(line.find("<<") ?? line.len())].trim()
+        let program = if head.ends_with(" -") { head[0..head.len() - 2].trim() } else { head }
+        return "${program} script · ${lines.len() - 2} lines"
+    }
+    line
+}
+
+/// Whether `line` starts by setting a shell variable (`NAME=value`).
+priv fn assigns(line: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() && (line.byte(i) == '_' || (line.byte(i) >= 'A' && line.byte(i) <= 'Z') || (line.byte(i) >= 'a' && line.byte(i) <= 'z') || (i > 0 && line.byte(i) >= '0' && line.byte(i) <= '9')) { i += 1 }
+    i > 0 && i < line.len() && line.byte(i) == '='
+}
+
+/// Lines of a running command its card shows.
+pub const COMMAND_LINES: u64 = 4
+
+/// Lines of a running tool's output tailed under its line.
+pub const OUTPUT_TAIL: u64 = 6

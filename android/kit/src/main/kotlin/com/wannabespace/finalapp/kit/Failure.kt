@@ -2,7 +2,7 @@ package com.wannabespace.finalapp.kit
 
 // What a failed turn or a missing folder says, as the Mac says it.
 
-/** Whether what a turn failed with says the agent is not signed in (signed_out in window/app.blood). */
+/** Whether what a turn failed with says the agent is not signed in (signed_out in chat/sending.blood). */
 fun signedOut(text: String): Boolean {
     val l = text.lowercase()
     return listOf("failed to authenticate", "not logged in", "please run /login", "invalid authentication", "401 unauthorized").any { it in l }
@@ -12,7 +12,7 @@ fun signedOut(text: String): Boolean {
  *  "<agent> is not installed on this machine." record). */
 fun agentMissing(text: String): Boolean = text.endsWith(" is not installed on this machine.")
 
-/** An error item's title (failure_title in window/app.blood): a key its maker refused when the agent ran on
+/** An error item's title (failure_title in chat/sending.blood): a key its maker refused when the agent ran on
  *  an API key ending [last4] ("" for none), what a sign-in that ran out says, a missing agent by the
  *  machine's name, the item's own words else. */
 fun failureTitle(it: Item, agent: Agent, machine: String, last4: String = ""): String = when {

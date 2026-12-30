@@ -1,0 +1,135 @@
+namespace final
+
+// A chat as the window has it: its state and its name, one begun, shown and left, put away and brought
+// back, and its title edited where it is read.
+
+/// Window side: a chat's state at a glance.
+@derive(Copy, Eq, Show)
+pub enum Status { Idle, Working, Unread, Stopped, Failed, Draft, Held }
+
+/// Where a chat's title is renamed: where it is read, its row in the sidebar or the title strip of
+/// group `group`.
+@derive(Copy, Eq, Show)
+pub enum TitleAt { Row, Strip { group: u64 } }
+
+pub fn Chat.status(s: Chat) -> Status {
+    if s.busy { return .Working }
+    // Waiting for its limit: it goes on by itself.
+    if s.hold is .Some(_) { return .Held }
+    let end = s.end_mark()
+    // One stopped before its end has news too, but not that it finished.
+    if s.unread { return if end == "stopped" { .Stopped } else { .Unread } }
+    if end == "error" { return .Failed }
+    if s.drafted() { return .Draft }
+    // Seen or not, one the person stopped can go on.
+    if s.paused() > 0 { return .Stopped }
+    .Idle
+}
+
+pub fn Chat.drafted(s: Chat) -> bool { !s.draft.text.trim().is_empty() || !s.images.is_empty() || !s.pastes.is_empty() }
+
+/// The chat's name in the list: its title, or for a chat not started yet, its draft's.
+pub fn Chat.label(s: Chat) -> str {
+    // A bot is its name, its task being written or not.
+    // A fork is named for what it came from.
+    if !s.bot.is_empty() || !s.unstarted() || !s.name.is_empty() || !s.origin.is_empty() || !s.drafted() { return s.title() }
+    // The draft is named as its message will be once sent.
+    let text = s.composed()
+    if text.is_empty() { return "Image" }
+    let name = name_of(text)
+    if name.is_empty() { fit_title(first_clause(text.lines()[0].trim())) } else { name }
+}
+
+pub fn Chat.blank(s: Chat) -> bool { s.unstarted() && !s.busy }
+
+/// Opens a fresh chat, reusing the newest one while it is still empty.
+pub fn App.new_chat(mut s: App) {
+    // A new bot left before its first message stays, as New, until it is archived.
+    let ix = s.blank_ix()
+    s.replace_new(ix)
+    // A group shows it already: it is there.
+    if s.tiles.find(s.chats[ix].id) is .Some(_) { return s.select(ix) }
+    s.leave()
+    s.current = ix
+    s.plan_tree(s.current)
+    s.transcript = prim.Scrolled { follow: true }
+    s.landing = LANDING
+    s.tiles.show(s.chats[ix].id, true)
+}
+
+/// Opens chat `ix` in place of the chat the focused group shows, or where it is open already.
+pub fn App.select(mut s: App, ix: u64) { s.open_in(ix, false) }
+
+/// Notes where the current chat is left: scrolled up, its offset; on its end, nothing.
+pub fn App.leave(mut s: App) {
+    let id = s.chats[s.current].id.clone()
+    s.left_at.retain(|p| p.0 != id)
+    if !s.transcript.follow && s.transcript.w != 0.0 { s.left_at.push((id, s.transcript.y)) }
+}
+
+/// Whether the chat has begun, so its folder is its agent's session's: a message went, or goes now.
+/// One that only failed to start (its worktree could not be made) has not, and can be placed again.
+pub fn Chat.rooted(s: Chat) -> bool { s.busy || (if s.whole { s.items.any(|it| it.kind != Kind.Error) } else { !s.unstarted() }) }
+
+/// Asks the server to put chat `ix` away, and opens another when it was open.
+pub fn App.archive(mut s: App, ix: u64) {
+    // A new bot is put away too; only the window had it.
+    if ix >= s.chats.len() || (s.chats[ix].unstarted() && s.chats[ix].bot.is_empty()) { return }
+    if !s.chats[ix].unstarted() && s.away(ix) { return }
+    if !s.chats[ix].unstarted() { s.outbox.push("archive\t${s.chats[ix].id}\n") }
+    s.chats[ix].archived = true
+    // Its row folds shut over `ROOM` (chat/reveal.blood) rather than go at once.
+    s.strike("gone:${s.chats[ix].id}", "", 5, ROOM_NS)
+    // A worktree of the folder no other chat works in (or is set to, not started yet), nor a bot,
+    // goes too, when no work goes with it (`PRUNE_SCRIPT`). The window's own folder never does.
+    let cwd = s.chats[ix].cwd.clone()
+    let shared = s.chats.any(|ch| !ch.archived && (in_folder(ch.cwd, cwd) || ch.folders.any(|f| in_folder(f, cwd))))
+    if cwd != s.cwd && belongs(cwd, s.cwd) && !shared { s.pruning = .Some(cwd) }
+    // Its group closes.
+    if s.tiles.find(s.chats[ix].id) is .Some((g, _)) { s.close_group(g) } else if ix == s.current { s.new_chat() }
+}
+
+/// Brings archived chat `ix` back to the chat list and opens it.
+pub fn App.unarchive(mut s: App, ix: u64) {
+    if ix >= s.chats.len() || !s.chats[ix].archived || s.away(ix) { return }
+    s.outbox.push("unarchive\t${s.chats[ix].id}\n")
+    s.chats[ix].archived = false
+    s.select(ix)
+}
+
+/// Starts editing chat `ix`'s title where `at` says, from the title it shows.
+pub fn App.rename(mut s: App, ix: u64, at: TitleAt) {
+    if ix >= s.chats.len() || s.chats[ix].unstarted() || s.away(ix) { return }
+    // One title is edited at a time: another one's edit keeps what it had, as a click away does.
+    if s.renaming is .Some(other) && (other != ix || s.rename_at != at) { s.rename_done(true) }
+    s.renaming = .Some(ix)
+    s.rename_at = at
+    s.rename_text = s.chats[ix].label()
+    s.root.focus.to(rename_field_id(s))
+}
+
+/// Where ⌘R (the menu bar's Rename, /rename) renames chat `c`: in its row while the sidebar shows
+/// it, else in the focused group's title strip.
+pub fn App.title_at(s: App, c: u64) -> TitleAt {
+    if s.sidebar_open && c < s.chats.len() && s.rows_shown.contains(s.chats[c].id) { return TitleAt.Row }
+    TitleAt.Strip { group: s.tiles.focus }
+}
+
+/// Ends the title's edit: `keep` names the chat what was typed (the server keeps it), else
+/// it stays as it was. An empty or unchanged title changes nothing.
+pub fn App.rename_done(mut s: App, keep: bool) {
+    let .Some(ix) = s.renaming else { return }
+    s.renaming = .None
+    s.in_rename = false
+    let name = s.rename_text.trim()
+    s.rename_text = ""
+    if !keep || ix >= s.chats.len() || name.is_empty() || name == s.chats[ix].label() { return }
+    // A bot's name is its `bot` record's.
+    if !s.chats[ix].bot.is_empty() {
+        s.outbox.push("${records("bot\t${s.chats[ix].id}\t${path_there(s.chats[ix].cwd)}", [name.clone(), "${s.chats[ix].seed}"])}\n")
+        s.chats[ix].bot = name
+        return
+    }
+    s.outbox.push("${record("rename\t${s.chats[ix].id}", name)}\n")
+    s.chats[ix].name = fit_title(name)
+}

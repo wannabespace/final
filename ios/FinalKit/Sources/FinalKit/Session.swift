@@ -134,7 +134,7 @@ public final class Machine: Identifiable {
 }
 
 /// Where a message stands in its chat's log: how many turns the person began up to it, and how many
-/// messages were queued in that turn up to it (`Spot` in server/chats/chat.blood).
+/// messages were queued in that turn up to it (`Spot` in server/chats/unsure_messages.blood).
 struct Spot: Comparable {
     var turn = 0
     var n = 0
@@ -144,7 +144,7 @@ struct Spot: Comparable {
 
 /// A `send` line handed to the server and not yet echoed back: the lines just before it that say
 /// what its chat is, where its chat's last message stood then, and whether its link was lost since,
-/// so only the chat's log says if it arrived (`Unsure` in server/chats/chat.blood).
+/// so only the chat's log says if it arrived (`Unsure` in server/chats/unsure_messages.blood).
 struct Unsure {
     var chat: String, line: String, setup: [String] = [], after = Spot(), doubt = false
     /// Whether `text`, as the log has a message, is the one it sent (a fork's first is led by the server's words).

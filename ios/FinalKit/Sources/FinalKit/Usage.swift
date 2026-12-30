@@ -64,7 +64,7 @@ public struct Token: Encodable, Equatable, Sendable {
 public final class Usage {
     public static let shared = Usage(defaults: .standard, file: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("usage"))
 
-    /// The phone's catalogue: names the Mac's has (usage/usage.blood's `Name`), for the same acts.
+    /// The phone's catalogue: names the Mac's has (usage/catalogue.blood's `Name`), for the same acts.
     enum Name: String, Encodable, CaseIterable {
         case appLaunch = "app_launch", appActivate = "app_activate"
         case machineAdd = "machine_add", machineForget = "machine_forget", machineLink = "machine_link", projectOpen = "project_open", fileOpen = "file_open"

@@ -1,0 +1,169 @@
+namespace final
+
+// The cards over the composer: the messages that wait, a machine that is not reached, a worktree that is
+// gone, and what commands leave running.
+
+/// A queued message's row, and how many show before the rest scroll.
+priv const QUEUE_ROW: f32 = 28.0
+priv const QUEUE_MOST: u64 = 5
+/// The least room a message's words keep beside its buttons: under it Edit and Remove are their marks alone.
+priv const QUEUE_WORDS: f32 = 150.0
+
+/// The rows of `n` queued messages, all of them.
+priv fn queue_h(n: u64) -> f32 { let k = n.to_f64().to_f32(); if n == 0 { 0.0 } else { k * QUEUE_ROW + (k - 1.0) * CELL } }
+
+/// The row of queued message `i` of the focused group's chat.
+pub fn waiting_id(a: App, i: u64) -> ui.Id { bottom_id(a).child("queued").child("queue").child("rows").child("list").index(i) }
+
+/// How queued message `i` of `s` stands, in a word: first or behind another, given to its CLI (read at the step
+/// it is on), one whose CLI went before it said whether it read it, or one that nothing will take.
+priv fn stands_as(s: Chat, i: u64, stuck: bool) -> str {
+    let q = s.queue[i]
+    if q.unsent && stuck { return "Not sent" }
+    if q.lot == Lot.Given { return "Going in" }
+    if q.lot == Lot.Doubt { return "Maybe not read" }
+    if s.left_queued() { return "Not sent" }
+    if s.queue.find_index(|o| o.lot == Lot.Waits) == .Some(i) { "Next" } else { "Then" }
+}
+
+/// The chat's queue: the messages sent while a turn runs, which go in between two of its steps, and last those its
+/// server has not echoed yet (`App.show_unsent`), which say so while its machine cannot be reached. Each has
+/// Interrupt, which has it read now (Send, with no turn to stop), Edit, which takes it back into the draft, and
+/// Remove, until its CLI was given it. One strip of buttons a row; past `QUEUE_MOST` rows they scroll.
+priv fn queued(mut v: ui.View<Msg>, a: App, ix: u64, s: Chat, room: f32, t: Theme) {
+    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 6.0, right: 6.0, bottom: 6.0 }, ..card_surface(t) })
+    let label = ink(mut v, TEXT_SM, SANS_MEDIUM, t.muted)
+    let text = ink(mut v, TEXT_MD, SANS, t.muted)
+    // The last one going out folds its card shut over `ROOM` with its words still in it, as it
+    // lands in the transcript over the composer, rather than leave an empty slot closing.
+    let gone = if s.queue.is_empty() && a.beat("unqueued") is .Some((_, text)) { text } else { "" }
+    let shown: Vec<str> = if gone.is_empty() { [if q.text.is_empty() { "Image" } else if q.unsent { as_read(q.text) } else { q.text.clone() } for q in s.queue] } else { [gone.clone()] }
+    let stuck = s.sending() && a.link_to(s.cwd).failed
+    let words: Vec<str> = if gone.is_empty() { [stands_as(s, i, stuck) for i in 0..s.queue.len()] } else { ["Next"] }
+    // "Next" and "Then" take the same room, so the messages line up.
+    let word = 0.0f32
+    for w in ["Next", "Then"] { word = std.f32.max(word, v.measure_text(w, ui.Font.sized(TEXT_SM, SANS_MEDIUM)) + 1.0) }
+    for w in words { word = std.f32.max(word, v.measure_text(w, ui.Font.sized(TEXT_SM, SANS_MEDIUM)) + 1.0) }
+    let rows = queue_h(std.num.min(s.queue.len(), QUEUE_MOST))
+    v.col("queued", ui.Box { style: drawer(mut v, t), w: .Fill, h: .Fixed { pt: if rows == 0.0 { 0.0 } else { 12.0 + rows + 8.0 } } }) { mut v =>
+        // One just sent has left the field: its words are here at once, not as the card slides out.
+        if !t.still && !s.sending() { v.spring_size() }
+        if !shown.is_empty() {
+            v.col("queue", ui.Box { style: card, w: .Fill }) { mut v =>
+                notch_marks(mut v, t.body, t.hairline)
+                faded_scroll(mut v, "rows", ui.Box { w: .Fill, max_h: queue_h(QUEUE_MOST), gap: CELL }, a.root.scrolls, room, t) { mut v =>
+                    for i in 0..shown.len() {
+                        let now = gone.is_empty() && a.can_interrupt(ix, i)
+                        // One already asked for waits for the turn to stop.
+                        let asked = gone.is_empty() && s.stopping && s.queue[i].now
+                        let verb = if asked { "Interrupting…" } else if s.busy { "Interrupt" } else { "Send" }
+                        let mark = if s.busy { "stop.circle" } else { "paperplane" }
+                        let back = gone.is_empty() && a.can_unqueue(ix, i)
+                        let left = room - word - 16.0 - (if now || asked { button_width(mut v, mark, verb, .Sm) + 8.0 } else { 0.0 })
+                        let whole = button_width(mut v, "pencil", "Edit", .Sm) + button_width(mut v, "xmark", "Remove", .Sm) + 16.0
+                        let size = if left - whole < QUEUE_WORDS { ButtonSize.IconSm } else { ButtonSize.Sm }
+                        if back { left -= button_width(mut v, "pencil", "Edit", size) + button_width(mut v, "xmark", "Remove", size) + 16.0 }
+                        let said = "message ${i + 1}, ${shown[i][0..shown[i].floor_char_boundary(std.num.min(shown[i].len(), 60))]}"
+                        v.row_ix(i, ui.Box { w: .Fill, gap: 8.0, align: .Center, h: .Fixed { pt: QUEUE_ROW } }) { mut v =>
+                            prim.group(mut v, .Some(prim.Arrows.Across))
+                            v.text_box("label", words[i], .Fixed { pt: word }, .Hug, label)
+                            v.text("text", prim.ellipsize(mut v, shown[i], ui.Font.sized(TEXT_MD, SANS), std.f32.max(left, 0.0)), text)
+                            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                            if now || asked { button(mut v, "interrupt", verb, if asked { .None } else { .Some(Msg.Interrupt { ix, at: i }) }, t, symbol: mark, kind: .Outline, size: .Sm, name: "$verb: $said") }
+                            if back {
+                                button(mut v, "edit", "Edit", .Some(Msg.Unqueue { ix, at: i, edit: true }), t, symbol: "pencil", kind: .Ghost, size: size, name: "Edit $said")
+                                button(mut v, "remove", "Remove", .Some(Msg.Unqueue { ix, at: i, edit: false }), t, symbol: "xmark", kind: .Ghost, size: size, name: "Remove $said")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The one place that says how chat `s`'s machine is, above the composer: why it cannot be reached, with
+/// what may help, or that it is being reached once that takes longer than a moment (`App.link_slow`).
+priv fn link_card(mut v: ui.View<Msg>, a: App, s: Chat, room: f32, t: Theme) {
+    // Its group's chat's machine's link: the window's own, or a tie's.
+    let l = a.link_to(s.cwd)
+    // A machine starting shows at once: the person asked for it.
+    let waits = !l.failed && !l.note.is_empty() && (l.note.starts_with("Starting") || a.link_slow(s.cwd))
+    let acts = link_acts(l, s.cwd)
+    let age = if l.failed { a.copy_age(s) } else { "" }
+    // The bar's text gets what its mark, its buttons and the gaps between them leave.
+    let words = room - 2.0 - 16.0 - 10.0 * 3.0
+    for (symbol, name, _) in acts { words -= button_width(mut v, symbol, name, .Sm) + 6.0 }
+    bar_card(mut v, "link", l.failed || waits, if l.failed && !l.stopped && !l.off { .Destructive } else { .Default }, if age.is_empty() { l.note.clone() } else { "${l.note} $age" }, words, t) { mut v =>
+        for (symbol, name, msg) in acts { button(mut v, name.clone(), name.clone(), .Some(msg.clone()), t, symbol: symbol.clone(), kind: .Outline, size: .Sm) }
+    }
+}
+
+/// That the chat's worktree is gone (removed from the review of merged worktrees, or by hand),
+/// above the composer while `shown`, with Continue in the project's folder: its transcript
+/// stays, as the server keeps it.
+priv fn gone_card(mut v: ui.View<Msg>, a: App, s: Chat, shown: bool, room: f32, t: Theme) {
+    let go = "Continue in ${folder_name(a.cwd)}"
+    let words = room - 2.0 - 16.0 - 10.0 * 3.0 - button_width(mut v, "arrow.uturn.forward", go, .Sm)
+    bar_card(mut v, "gone", shown, .Default, "Its worktree is gone: ${short_path(s.cwd)}", words, t) { mut v =>
+        button(mut v, "continue", go, .Some(Msg.Continue), t, symbol: "arrow.uturn.forward", kind: .Outline, size: .Sm)
+    }
+}
+
+/// A one-line alert over the composer while `shown`, its `text` in `words` and its buttons
+/// after it, in a slot that opens and closes on `ROOM` (`drawer`).
+priv fn bar_card(mut v: ui.View<Msg>, key: str, shown: bool, kind: AlertKind, text: str, words: f32, t: Theme, body: |mut ui.View<Msg>| -> ()) {
+    let h = alert_bar_h(alert_bar_lines(mut v, text, words))
+    v.col(key, ui.Box { style: drawer(mut v, t), w: .Fill, h: .Fixed { pt: if shown { h + 8.0 } else { 0.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if shown { alert_bar(mut v, "card", kind, text, words, t) { mut v => body(mut v) } }
+    }
+}
+
+/// What the chat's commands left running, above the composer: each command, how long it has
+/// run and a button that stops it.
+priv fn jobs(mut v: ui.View<Msg>, s: Chat, room: f32, t: Theme) {
+    let card = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 6.0, right: 6.0, bottom: 6.0 }, ..card_surface(t) })
+    let command = ink(mut v, TEXT_SM, MONO, t.muted)
+    let time = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted)
+    let about = ink(mut v, TEXT_MD, SANS, t.muted)
+    let link = v.style(lit_ink(ui.Font.sized(TEXT_SM, SANS_TABULAR), t.link, t.fg))
+    // Past a few, the list scrolls inside the card so the composer keeps its place.
+    let shown = std.num.min(s.jobs.len(), JOBS_SHOWN).to_f64().to_f32()
+    let list = shown * 26.0 + (shown - 1.0) * 2.0
+    v.col("running", ui.Box { style: drawer(mut v, t), w: .Fill, h: .Fixed { pt: if shown == 0.0 { 0.0 } else { 12.0 + list + 8.0 } } }) { mut v =>
+        if !t.still { v.spring_size() }
+        if !s.jobs.is_empty() {
+            v.col("jobs", ui.Box { style: card, w: .Fill }) { mut v =>
+                notch_marks(mut v, t.body, t.hairline)
+                v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: list }, gap: 2.0 }) { mut v =>
+                    for j in s.jobs {
+                        let age = duration(j.secs * 1000)
+                        let address = if j.port.is_empty() { "" } else { "localhost:${j.port}" }
+                        let right = 60.0 + v.measure_text(age, ui.Font.sized(TEXT_SM, SANS_TABULAR)) + (if address.is_empty() { 0.0 } else { v.measure_text(address, ui.Font.sized(TEXT_SM, SANS_TABULAR)) + 8.0 })
+                        // The agent's words for the command first, the process it left after them.
+                        let said = if j.about.is_empty() { "" } else { prim.ellipsize(mut v, j.about, ui.Font.sized(TEXT_MD, SANS), (room - right) * 0.55) }
+                        let used = if said.is_empty() { 0.0 } else { v.measure_text(said, ui.Font.sized(TEXT_MD, SANS)) + 8.0 }
+                        v.row_ix(j.pid, ui.Box { w: .Fill, gap: 8.0, align: .Center, h: .Fixed { pt: 26.0 } }) { mut v =>
+                            bitmap(mut v, "dot", GLYPH_DOT, t.done)
+                            if !said.is_empty() { v.text("about", said, about) }
+                            v.text("command", prim.ellipsize(mut v, j.command, ui.Font.sized(TEXT_SM, MONO), room - right - used), command)
+                            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                            if !address.is_empty() {
+                                v.row("open", ui.Box { w: .Hug }) { mut v =>
+                                    v.on_click(Msg.Url { href: "http://${address}" })
+                                    v.text("address", address, link)
+                                }
+                            }
+                            v.text("age", age, time)
+                            button(mut v, "stop", "Stop process", .Some(Msg.Kill { pid: j.pid }), t, symbol: "xmark", kind: .Ghost, size: .IconSm)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How many running processes show before their list scrolls.
+pub const JOBS_SHOWN: u64 = 4
