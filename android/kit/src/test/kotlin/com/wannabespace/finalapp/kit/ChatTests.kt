@@ -173,6 +173,11 @@ class ChatTests {
         expect(c.full)
         c.applyRecord(records("carried", listOf("full", "9000", "204000", "go", "172", "2", "1")))
         expect(!c.full && c.busy)
+        // A session not taken up under another account is cut the same.
+        c.applyRecord(claude("""{"type":"result","is_error":true,"result":"The encrypted content could not be verified"}"""))
+        expect(c.full)
+        c.applyRecord(records("carried", listOf("foreign", "9000", "204000", "go", "172", "2", "1")))
+        expect(!c.full && c.busy && c.items.none { it.kind == Kind.Error && it.stop == Stop.Foreign.word })
     }
 
     @Test fun aCommandsTimeIsTheLogs() {

@@ -7,7 +7,7 @@ import Foundation
 /// Why a turn stopped (`Stop`): a usage limit, a throttle, no credit, a spend cap, an overload, a
 /// sign-out, a full context, or anything else. Only a limit and a throttle wait and go on by themselves.
 public enum Stop: String, Sendable, CaseIterable {
-    case none = "", limit, throttle, credit, spend, overload, auth, full, cut, other
+    case none = "", limit, throttle, credit, spend, overload, auth, full, foreign, cut, other
     public var waits: Bool { self == .limit || self == .throttle }
 }
 
@@ -23,6 +23,9 @@ extension Agent {
 /// What the makers' APIs say of a request larger than their model's window (`FULL_WORDS`).
 private let fullWords = ["prompt is too long", "input is too long", "exceeds the context window", "exceed context limit", "maximum context length", "context_length_exceeded", "maximum prompt length", "exceeds the maximum number of tokens", "ran out of room in the model's context window"]
 
+/// What says that a session made under another sign-in is not taken up (`FOREIGN_WORDS`).
+private let foreignWords = ["encrypted content", "encrypted_content", "history is incompatible with the current model", "signed in to a different account"]
+
 private func holdsAny(_ w: String, _ parts: [String]) -> Bool { parts.contains { w.contains($0) } }
 
 /// Why a turn of agent `a` failed (`stop_of`): from what it said, its HTTP status (0 for none) and its
@@ -31,6 +34,7 @@ private func holdsAny(_ w: String, _ parts: [String]) -> Bool { parts.contains {
 public func stopOf(_ a: Agent, _ detail: String, _ status: Int, _ code: String) -> Stop {
     let w = detail.lowercased()
     if code == "contextWindowExceeded" || holdsAny(w, fullWords) { return .full }
+    if holdsAny(w, foreignWords) { return .foreign }
     if a == .codex && !code.isEmpty {
         if code == "usageLimitExceeded" { return w.contains("spend cap") ? .spend : !w.contains("hit your usage limit") && holdsAny(w, ["quota exceeded", "billing", "credit"]) ? .credit : .limit }
         if code == "rateLimitExceeded" { return .throttle }
@@ -82,6 +86,7 @@ public func stopHead(_ a: Agent, _ stop: Stop, _ kind: String) -> String {
     case .spend: "A spend limit on the account is reached."
     case .overload: "\(a.maker)'s servers are overloaded right now."
     case .full: "The context is full."
+    case .foreign: "\(a.title) cannot go on with this session."
     default: ""
     }
 }
