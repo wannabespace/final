@@ -89,16 +89,23 @@ test "the end of a turn there is told once, with what came of its work, and not 
         s.far_ended("k", "final-back\t2\t1\n")
         let told = s.chats[0].outbox.filter(|l| l.contains("Subagent k"))
         assert told.len() == 1 && told[0].contains("2 commits on branch x, which is here now") && told[0].contains("1 file is not committed there") && !s.fars[0].owes
+        // A turn whose start and end come together is owed its end too.
+        s.chats[0].busy = false
+        s.far_told("ssh://studio", ["k\ttrack\t3\t${record("user", "more")}", "k\ttrack\t4\t${done_json(10)}"])
+        s.settle_fars()
+        assert s.far_over(s.fars[0])
+        s.far_ended("k", "final-back\t0\t0\n")
+        assert s.chats[0].outbox.count(|l| l.contains("Subagent k")) == 2
         // The next is stopped for its agent.
         s.chats[0].busy = false
-        s.far_told("ssh://studio", ["k\ttrack\t3\t${record("user", "again")}"])
+        s.far_told("ssh://studio", ["k\ttrack\t5\t${record("user", "again")}"])
         s.settle_fars()
         let why = ""
         assert s.halt("b", "k", mut why).starts_with("Stopped k") && s.fars[0].hush && s.fars[0].outbox[0].1.starts_with("down\tk\t")
-        s.far_told("ssh://studio", ["k\ttrack\t4\t${record("heard", s.fars[0].outbox[0].0)}", "k\ttrack\t5\tstopped\t"])
+        s.far_told("ssh://studio", ["k\ttrack\t6\t${record("heard", s.fars[0].outbox[0].0)}", "k\ttrack\t7\tstopped\t"])
         s.settle_fars()
         s.far_ended("k", "")
-        assert s.chats[0].outbox.count(|l| l.contains("Subagent k")) == 1 && !s.fars[0].owes
+        assert s.chats[0].outbox.count(|l| l.contains("Subagent k")) == 2 && !s.fars[0].owes
     }
 }
 
@@ -150,4 +157,40 @@ test "a machine tried in vain is tried again after longer, a minute at most, and
     let r = remote_of("ssh://box@orb/w") ?? return assert false
     assert far_words("/h", "/bin", r, "")[4].contains("it is stopped") && !std.text.join(far_words("/h", "/bin", remote_of("ssh://mini/w") ?? r, ""), " ").contains("it is stopped")
     assert far_words("/h", "/bin", r, "box@orb\t/x\n") == ["/bin/sh", "-c", "exec /x sh -c \"$$1\"", "sh"]
+}
+
+test "commits made in this very repository, as a machine of OrbStack sees it, are here as they are" {
+    provide { std.sys.Host } {
+        let err = ""
+        let make = r#"cd "$(mktemp -d)" && T=$(pwd -P) && git init -q proj && cd proj && G="git -c user.name=a -c user.email=a@example.com" && $G commit -q --allow-empty -m one && git worktree add -q -b kid ../kid && cd ../kid && $G commit -q --allow-empty -m two && echo "$T $(git rev-parse HEAD~1)""#
+        let made = (run_tool("/bin/sh", ["-c", make], "/", mut err) ?? "").trim().split(" ")
+        assert made.len() == 2
+        let all = far_fetch(["/bin/sh", "-c", "exec sh -c \"$$1\"", "sh"], "studio", "${made[0]}/proj", "kid", made[1], "${made[0]}/kid")
+        let said = run_tool(all[0], all.slice(1, all.len()), "/", mut err) ?? err
+        assert said_at(said, "final-back") == .Some(["1", "0"])
+    }
+}
+
+test "a machine that is stopped is told of once and may go on, and one that is gone ends its subagents, told once" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = far_server("k")
+        s.fars[0].outbox.clear()
+        s.far_told("ssh://studio", ["k\ttrack\t0\t${record("user", "count")}"])
+        let stopped = "{\"code\":\"$STOPPED\",\"error\":\"x\"}"
+        s.far_lost("ssh://studio", "ssh: connect to host studio port 22: Connection refused")
+        s.far_lost("ssh://nas", stopped)
+        assert s.chats[0].outbox.is_empty()
+        for _ in 0..3u64 {
+            s.far_lost("ssh://studio", stopped)
+            s.chats[0].busy = false
+        }
+        assert s.chats[0].outbox.len() == 1 && s.chats[0].outbox[0].contains("studio is stopped. Subagent k (Count) was at work on it as last heard.") && s.far_works("k")
+        for _ in 0..3u64 {
+            s.far_lost("ssh://studio", "{\"code\":\"not_found\",\"error\":\"x\"}")
+            s.chats[0].busy = false
+        }
+        assert s.chats[0].outbox.len() == 2 && s.chats[0].outbox[1].contains("studio is gone, with what was not here of its work") && !s.far_works("k") && !s.chats[1].busy && s.working_kids("b") == 0
+        let why = ""
+        assert s.steer("b", "k", "go on", mut why).is_empty() && why == "studio, which k worked on, is gone"
+    }
 }

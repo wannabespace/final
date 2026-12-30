@@ -24,6 +24,8 @@ pub struct FarKid {
     /// Its agent has still to hear how its turn ends; and does not want to (`Server.stop_for`).
     owes: bool = false,
     hush: bool = false,
+    /// What its agent was told of its machine: "stopped", until it is reached again, or "gone", for good.
+    lost: str = "",
     /// What became of its commits as its last turn ended.
     work: str = "",
     /// The lines it has not been seen to hear, each with its key.
@@ -77,7 +79,7 @@ pub fn place_named(given: Vec<str>, on: str, mut why: str) -> Option<str> {
 pub fn kids_kept(list: Vec<FarKid>) -> str {
     let out = ""
     for k in list {
-        let p: Vec<str> = [k.id.clone(), k.parent.clone(), k.place.clone(), k.repo.clone(), k.base.clone(), k.branch.clone(), if k.owes { "owes" } else { "" }, if k.hush { "hush" } else { "" }, k.work.clone()]
+        let p: Vec<str> = [k.id.clone(), k.parent.clone(), k.place.clone(), k.repo.clone(), k.base.clone(), k.branch.clone(), if k.owes { "owes" } else { "" }, if k.hush { "hush" } else { "" }, k.work.clone(), k.lost.clone()]
         for (key, line) in k.outbox {
             p.push(key.clone())
             p.push(line.clone())
@@ -92,9 +94,9 @@ pub fn read_kids(text: str) -> Vec<FarKid> {
     for l in text.lines() {
         let f = fields(l, 2)
         let p = if f.len() == 2 { decode_all(f[1]) } else { [] }
-        if p.len() < 9 { continue }
-        let k = FarKid { id: p[0].clone(), parent: p[1].clone(), place: p[2].clone(), repo: p[3].clone(), base: p[4].clone(), branch: p[5].clone(), owes: p[6] == "owes", hush: p[7] == "hush", work: p[8].clone() }
-        let i: u64 = 9
+        if p.len() < 10 { continue }
+        let k = FarKid { id: p[0].clone(), parent: p[1].clone(), place: p[2].clone(), repo: p[3].clone(), base: p[4].clone(), branch: p[5].clone(), owes: p[6] == "owes", hush: p[7] == "hush", work: p[8].clone(), lost: p[9].clone() }
+        let i: u64 = 10
         while i + 1 < p.len() {
             k.outbox.push((p[i].clone(), p[i + 1].clone()))
             i += 2
@@ -184,6 +186,7 @@ priv fn Server.far_key(mut s: Server) -> str needs { std.sys.Clock } {
 pub fn Server.far_line(mut s: Server, c: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let id = s.chats[c].id.clone()
     let k = s.fars.find_index(|x| x.id == id) ?? return
+    if s.fars[k].lost == "gone" { return }
     let key = s.far_key()
     s.fars[k].outbox.push((key, line.clone()))
     s.keep_fars()
@@ -222,6 +225,7 @@ pub fn Server.far_down(s: Server, c: u64, lead: str) -> str {
 
 /// A line of the machine at `at`: a record of a chat it keeps for this one, taken when it is the next.
 pub fn Server.far_told(mut s: Server, at: str, lines: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let owed = s.fars.count(|k| k.owes)
     let moved: Vec<str> = []
     let ups: Vec<(str, Vec<str>)> = []
     for line in lines {
@@ -243,6 +247,7 @@ pub fn Server.far_told(mut s: Server, at: str, lines: Vec<str>) needs { std.sys.
         s.tell_list(c)
         s.tell_asks(c)
     }
+    if s.fars.count(|k| k.owes) != owed { s.keep_fars() }
     // Kept first: one is said here at most once.
     for (id, p) in ups {
         let why = ""
@@ -268,7 +273,11 @@ priv fn Server.mirror(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.
     let was = s.chats[c].busy
     let named = s.chats[c].name.clone()
     s.chats[c].apply_record(said)
-    if !was && s.chats[c].busy { s.chats[c].began = std.time.wall_ns() }
+    if !was && s.chats[c].busy {
+        s.chats[c].began = std.time.wall_ns()
+        // Here, not once all is read: a short turn may come with its end.
+        for k in mut s.fars { if k.id == s.chats[c].id { k.owes = true } }
+    }
     s.logs[c].push(said.clone())
     s.tell(c, "${s.chats[c].id}\t$said\n")
     if s.chats[c].name != named && !said.starts_with("name\t") { s.tell(c, title_line(s.chats[c])) }
@@ -325,6 +334,48 @@ pub fn Server.far_ended(mut s: Server, id: str, out: str) needs { std.sys.Env, s
     let p = s.index(k.parent) ?? return
     if !s.chats[p].told.contains(id) { s.chats[p].told.push(id.clone()) }
     if !s.chats[p].busy { s.wake(p) }
+}
+
+/// The machine at `at` was not reached, and its provider said why (`said`). One that is gone ends what was at work on
+/// it; one that is stopped may go on with it, once the person starts it. Each is told once.
+pub fn Server.far_lost(mut s: Server, at: str, said: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let gone = gone_said(said)
+    if !gone && !stopped_said(said) && !said.lines().any(|l| l == NOT_AWAKE) { return }
+    let name = far_name(at)
+    let wake: Vec<str> = []
+    for i in 0..s.fars.len() {
+        let k = s.fars[i].clone()
+        if machine_at(k.place) != at || k.lost == "gone" || (!k.owes && k.outbox.is_empty()) || s.far_over(k) || (!gone && k.lost == "stopped") { continue }
+        let c = s.index(k.id) ?? continue
+        s.fars[i].lost = if gone { "gone" } else { "stopped" }
+        if gone {
+            s.warm(c)
+            if s.logs[c].is_empty() { for (_, line) in k.outbox { if line.starts_with("begin\t") { s.mirror(c, record("user", decode_all(fields(line, 4)[3])[2])) } } }
+            s.mirror(c, record("fail", "$name is gone."))
+            s.persist(c)
+            s.fars[i].outbox.clear()
+            s.fars[i].owes = false
+            s.fars[i].hush = false
+            s.fars[i].work = "$name is gone, with what was not here of its work."
+        }
+        if !k.hush { wake.push(k.id.clone()) }
+    }
+    s.keep_fars()
+    for id in wake {
+        let c = s.index(id) ?? continue
+        s.tell_list(c)
+        let p = s.index(s.chats[c].parent) ?? continue
+        if !s.chats[p].told.contains(id) { s.chats[p].told.push(id.clone()) }
+        if !s.chats[p].busy { s.wake(p) }
+    }
+}
+
+/// What an agent is told in place of an end of subagent `id`, whose machine stopped as it worked; "" otherwise.
+pub fn Server.far_halted(s: Server, id: str) -> str {
+    let k = s.fars.find(|k| k.id == id) ?? return ""
+    let c = s.index(id) ?? return ""
+    if k.lost != "stopped" || !at_work(s.chats[c]) { return "" }
+    "${far_name(k.place)} is stopped. Subagent $id (${s.chats[c].title()}) was at work on it as last heard."
 }
 
 /// What the note of subagent `id`'s end says of its work, "" for one of this machine.
@@ -514,10 +565,15 @@ priv fn step_links(home: str, mut s: Server, mut links: Vec<FarLink>) needs { st
         let why = pump_link(mut s, mut links[i])
         if why is .Some(said) {
             let name = far_name(at)
+            if !links[i].ready { s.far_lost(at, links[i].said) }
             drop_link(mut s, mut links, i, if links[i].ready { "the link to $name was lost" } else if said.is_empty() { plain_trouble(links[i].said, name) } else { said })
             continue
         }
-        if links[i].ready && !s.ways[w].up { s.ways[w] = FarWay { at: at.clone(), up: true, quiet: now } }
+        if links[i].ready && !s.ways[w].up {
+            for j in 0..s.fars.len() { if s.fars[j].lost == "stopped" && machine_at(s.fars[j].place) == at { s.fars[j].lost = "" } }
+            s.keep_fars()
+            s.ways[w] = FarWay { at: at.clone(), up: true, quiet: now }
+        }
         if !links[i].ready && now > links[i].due {
             drop_link(mut s, mut links, i, plain_trouble("timed out", far_name(at)))
             continue
