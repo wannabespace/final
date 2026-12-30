@@ -159,7 +159,7 @@ private final class Bytes: @unchecked Sendable {
 public let copiesKept = 536_870_912
 
 /// The kept copies that go so the rest keep at most `most` bytes together, the oldest first:
-/// each one's name, size and time (`pictures_to_drop` in shown.blood).
+/// each one's name, size and time (`pictures_to_drop` in files/shown.blood).
 public func copiesToDrop(_ files: [(name: String, size: Int, time: Date)], most: Int) -> [String] {
     var total = files.reduce(0) { $0 + $1.size }
     var out: [String] = []

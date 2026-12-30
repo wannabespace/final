@@ -2,7 +2,7 @@ import Testing
 import Foundation
 @testable import FinalKit
 
-// storage_tests.blood's cases, on the same lines.
+// sidebar/storage_tests.blood's cases, on the same lines.
 
 private let GB = 1_073_741_824, MB = 1_048_576
 

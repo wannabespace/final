@@ -200,10 +200,10 @@ public enum Script {
 
     /// The folders the server has chats in, the latest active first, as each log's first line:
     /// what `final projects` prints of the server's database (`projects_main` in
-    /// `server/agent.blood`), or, on a machine whose chats are still logs, their first lines.
+    /// `cli/agent.blood`), or, on a machine whose chats are still logs, their first lines.
     public static let projects = #"f="$HOME/.local/bin/final"; if [ -x "$f" ] && "$f" projects 2>/dev/null; then exit 0; fi; cd "$HOME/.final/logs" 2>/dev/null || exit 0; ls -t | while IFS= read -r f; do case "$f" in *.log) head -n 1 "$f"; printf '\n' ;; esac; done"#
 
-    /// The files of `$1` for the @ list (folder.blood's `LIST_SCRIPT`).
+    /// The files of `$1` for the @ list (worktrees/folder.blood's `LIST_SCRIPT`).
     public static let files = #"cd "$1" || exit 0; if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard; else find . -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null; fi | head -20000"#
 
     /// The folder's branch, what is uncommitted (files, lines added, lines removed: `changesNote`),
@@ -298,7 +298,7 @@ public func parseFolders(_ out: String, path: String = "", machine: String = "")
 /// (`new_folder`).
 public func newFolder(_ typed: String) -> Bool { !typed.isEmpty && !typed.contains("/") && typed != "." && typed != ".." }
 
-/// What is uncommitted in short, from the three numbers `Script.scan` prints (places.blood's
+/// What is uncommitted in short, from the three numbers `Script.scan` prints (worktrees/places.blood's
 /// `changes_note`): the lines added and removed ("+128 −14", a side with none left out), else,
 /// when files changed with no line of them, how many ("1 file"); "" when clean.
 public func changesNote(_ files: String, _ plus: String, _ minus: String) -> String {
@@ -321,7 +321,7 @@ public func scanChanges(_ out: String) -> (branch: String, changes: String) {
 }
 
 /// The worktrees under folder `root` that `Script.scan` lists, each with its branch and what is
-/// uncommitted in it (`changesNote`), as places.blood's `take_scan` reads its `tree` lines.
+/// uncommitted in it (`changesNote`), as worktrees/places.blood's `take_scan` reads its `tree` lines.
 public func scanTrees(_ out: String, under root: String) -> [(path: String, branch: String, changes: String)] {
     out.split(separator: "\n").compactMap { l in
         let f = l.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)

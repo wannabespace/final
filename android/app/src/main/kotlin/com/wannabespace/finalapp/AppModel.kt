@@ -111,7 +111,7 @@ internal object AppModel {
 
     val debuggable: Boolean get() = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
-    /** Where events go: posthog.blood's project; a debug build only to a listener on this device that its
+    /** Where events go: usage/posthog.blood's project; a debug build only to a listener on this device that its
      *  launch extras name (usagekey, usagehost), so none reaches the project. */
     fun beginUsage(extras: Intent? = null) {
         // Once: the activity asks again each time it is made.

@@ -1,0 +1,146 @@
+namespace final
+
+// Paths in the transcript that can be clicked: which exist is asked off the frame loop and kept
+// (`App.paths`); a click opens one as macOS would (`window/menu.m`).
+
+/// What the window knows of a path on this Mac: asked about and not answered yet, a file, a
+/// folder, or nothing there.
+@derive(Copy, Eq, Show)
+pub enum Exists { Asked, File, Folder, Missing }
+
+/// Says which of its arguments exist: `d` and the path for a folder, `f` for anything else,
+/// nothing for what is not there.
+pub const PATHS_SCRIPT: str = "for p; do if [ -d \"$$p\" ]; then echo \"d $$p\"; elif [ -e \"$$p\" ]; then echo \"f $$p\"; fi; done"
+
+/// The most paths one check asks about.
+pub const PATHS_AT_ONCE: u64 = 400
+
+/// The link path `p`, read in a chat working in `cwd`, gets: on this Mac a `file://` one once
+/// it is known to exist, on another machine a `far:` one when it is surely a path; "" for none.
+pub fn App.path_link(s: App, cwd: str, p: PathAt) -> str {
+    if remote_of(cwd) is .Some(_) { return if sure_path(p) { "far:${p.path}" } else { "" } }
+    let abs = resolve_path(p.path, cwd, s.home)
+    match s.paths.get(abs) ?? Exists.Asked {
+        Exists.File | Exists.Folder => path_href(abs, p.line, p.col),
+        _ => "",
+    }
+}
+
+/// `parts` of a reply in a chat working in `cwd` with the paths in their text linked (code
+/// blocks keep theirs as written).
+pub fn App.link_parts(s: App, cwd: str, parts: Vec<Part>) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for p in parts {
+        if p.kind == Block.Code || p.kind == Block.Rule {
+            out.push(p.clone())
+            continue
+        }
+        let runs = link_paths(p.runs, { x => s.path_link(cwd, x) })
+        let cells = [[link_paths(c, { x => s.path_link(cwd, x) }) for c in row] for row in p.cells]
+        out.push(Part { runs, cells, ..p.clone() })
+    }
+    out
+}
+
+/// Notes the paths named in the chats with ids `ids` (those drawn) that the window has not
+/// asked about, for the window loop to ask (`paths_due`). Each item is read once: while a chat
+/// works, up to its last, which may still grow; all once it ends; from the top again when the
+/// chat's first item changed (earlier turns came in above). What the transcript links paths in is a
+/// reply's text and a command's output short enough to be laid out word by word.
+pub fn App.note_paths(mut s: App, ids: Vec<str>) {
+    for id in ids {
+        let .Some(c) = s.chat_ix(id) else { continue }
+        if remote_of(s.chats[c].cwd) is .Some(_) { continue }
+        let n = s.chats[c].items.len()
+        let upto = if s.chats[c].busy && n > 0 { n - 1 } else { n }
+        let head = if n > 0 { s.chats[c].items[0].text.len() * 31 + s.chats[c].items[0].output.len() } else { 0 }
+        let (done, was) = s.path_scan.get(id) ?? (0u64, head)
+        let from = if was != head || done > upto { 0 } else { done }
+        if from == upto && s.path_scan.contains(id) { continue }
+        let cwd = s.chats[c].cwd.clone()
+        let found: Vec<str> = []
+        for k in from..upto {
+            let it = s.chats[c].items[k]
+            let text = if it.kind == Kind.Assistant { it.text.clone() } else if it.kind == Kind.Tool && it.output.len() <= FLOW_MAX { it.output.clone() } else { "" }
+            for p in path_spots(text) { found.push(resolve_path(p.path, cwd, s.home)) }
+        }
+        for abs in found {
+            if s.paths.contains(abs) { continue }
+            s.paths.insert(abs.clone(), Exists.Asked)
+            s.paths_due.push(abs.clone())
+        }
+        s.path_scan.insert(id.clone(), (upto, head))
+    }
+}
+
+/// The paths named in the chats with ids `ids` (those about to be drawn) that the window has not
+/// asked about, looked up here and now (at most `PATHS_AT_ONCE`, then `ask_paths` the rest): a
+/// chat whose log has just come in to be shown, as the window opens on it, links them in the
+/// first frame that draws it. Each found is a file to the links (`ask_paths`' script tells a
+/// folder apart, which a link opens the same way).
+pub fn App.know_paths(mut s: App, ids: Vec<str>) needs { std.sys.Fs } {
+    s.note_paths(ids)
+    let n = std.num.min(s.paths_due.len(), PATHS_AT_ONCE)
+    for k in 0..n {
+        let p = s.paths_due[k].clone()
+        s.paths.insert(p.clone(), if std.sys.Fs.exists(p) ?? false { Exists.File } else { Exists.Missing })
+    }
+    s.paths_due = [s.paths_due[k].clone() for k in n..s.paths_due.len()]
+}
+
+/// The paths to ask about next (at most `PATHS_AT_ONCE`), taken off `paths_due` and kept as
+/// `paths_asked` until `take_paths` has the answer.
+pub fn App.ask_paths(mut s: App) -> Vec<str> {
+    let n = std.num.min(s.paths_due.len(), PATHS_AT_ONCE)
+    s.paths_asked = [s.paths_due[k].clone() for k in 0..n]
+    s.paths_due = [s.paths_due[k].clone() for k in n..s.paths_due.len()]
+    s.paths_asked.clone()
+}
+
+/// Takes `PATHS_SCRIPT`'s answer for `paths_asked`: what it names exists, the rest does not.
+/// True when a path the transcript shows became a link.
+pub fn App.take_paths(mut s: App, out: str) -> bool {
+    let any = false
+    for line in out.lines() {
+        if line.len() < 3 || line.byte(1) != ' ' { continue }
+        let path = line[2..line.len()].clone()
+        if !s.paths.contains(path) { continue }
+        s.paths.insert(path, if line.byte(0) == 'd' { Exists.Folder } else { Exists.File })
+        any = true
+    }
+    for p in s.paths_asked { if (s.paths.get(p) ?? Exists.Missing) == Exists.Asked { s.paths.insert(p.clone(), Exists.Missing) } }
+    s.paths_asked = []
+    if any { s.paths_gen += 1 }
+    any
+}
+
+/// What a click on link `href` opens, when it is a path: `far:` one's path on another machine,
+/// or this Mac's absolute path, with the line and column; a relative one is read from `cwd`.
+pub fn App.path_target(s: App, href: str, cwd: str) -> Option<(str, u64, u64, bool)> {
+    if href.starts_with("far:") { return .Some((href[4..href.len()].clone(), 0, 0, true)) }
+    let .Some(p) = href_spot(href) else { return .None }
+    if remote_of(cwd) is .Some(_) { return .Some((p.path, p.line, p.col, true)) }
+    .Some((resolve_path(p.path, cwd, s.home), p.line, p.col, false))
+}
+
+/// `runs` with each path in a plain or code run that `href` gives a link for turned into one:
+/// plain text a link, code a code run that opens it. What `href` gives "" for stays as it was.
+pub fn link_paths(runs: Vec<Span>, href: |PathAt| -> str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for r in runs {
+        if !r.href.is_empty() || (r.look != Look.Plain && r.look != Look.Code) {
+            out.push(r.clone())
+            continue
+        }
+        let at: u64 = 0
+        for p in path_spots(r.text) {
+            let to = href(p)
+            if to.is_empty() { continue }
+            if p.from > at { out.push(Span { text: r.text[at..p.from].clone(), look: r.look, tint: r.tint }) }
+            out.push(Span { text: r.text[p.from..p.to].clone(), look: if r.look == Look.Code { Look.Code } else { Look.Link }, href: to, tint: r.tint })
+            at = p.to
+        }
+        if at == 0 { out.push(r.clone()) } else if at < r.text.len() { out.push(Span { text: r.text[at..r.text.len()].clone(), look: r.look, tint: r.tint }) }
+    }
+    out
+}

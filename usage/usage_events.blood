@@ -1,0 +1,589 @@
+namespace final
+
+// The one table from what the window does to the events it records (usage.blood): each message of
+// `update` (window/update.blood) gives its events here, from the state before it is applied, or none,
+// and the facts that come from the server's lines (a turn's start and end, a chat a bot starts, a
+// schedule made) are read where the window takes them in. A new message gets its row here in the
+// same change, or a line in `usage_exempt` saying why it has none.
+
+/// What a message records, in the state before it is applied: none for one exempt (`usage_exempt`).
+pub fn usage_of(a: App, msg: Msg) -> Vec<usage.Event> {
+    if usage_exempt(msg) { return [] }
+    let c = a.current
+    let s = a.chats[c]
+    match msg {
+        // Typing, and moving a highlight: never an event (`usage_exempt`).
+        Msg.Draft { .. } | Msg.Edit { .. } | Msg.BotName { .. } | Msg.RenameText { .. }
+            | Msg.TreeName { .. } | Msg.McpName { .. } | Msg.McpTo { .. } | Msg.FindPlace { .. } | Msg.FindModel { .. } | Msg.TypePlace { .. } | Msg.Press { .. }
+            | Msg.MenuStep { .. } | Msg.MenuTo { .. } | Msg.MenuType { .. } | Msg.ModelStep { .. } | Msg.ModelLevel { .. } | Msg.ModelAcross { .. } | Msg.ModelStop { .. } | Msg.ModelsAll | Msg.MentionStep { .. }
+            | Msg.Focus { .. } | Msg.Root { .. } | Msg.Switched { .. } => [],
+        // What these send records itself (`usage_exempt`).
+        Msg.MenuTake | Msg.EnterPlace | Msg.LookIn | Msg.EnterModel | Msg.TakeModel { .. } | Msg.CycleModel { .. } | Msg.CycleLevel { .. } | Msg.FoldersBack | Msg.KeyUse { .. } | Msg.CopyPicked { .. } => [],
+        // One that waits for a dictation's last words records as it goes (`App.dictation_over`).
+        Msg.Send | Msg.SendNow => if a.send_waits() { [] } else if msg is Msg.SendNow { if s.drafted() { a.sent_events(c, s.busy) } else { [] } } else if s.drafted() && !s.draft.text[0..std.num.min(s.draft.sel.caret, s.draft.text.len())].ends_with("\\") { a.sent_events(c, false) } else { [] },
+        Msg.Stop => if s.busy { used(usage.Name.TurnStop, a.chat_props(c)) } else { [] },
+        Msg.Resume { ix } => if ix < a.chats.len() && a.can_resume(ix) { used(usage.Name.TurnContinue, a.chat_props(ix)) } else { [] },
+        Msg.NewChat => [usage.event(usage.Name.ChatNew)],
+        Msg.NewBot => [usage.event(usage.Name.BotNew)],
+        Msg.Shuffle { .. } => [usage.event(usage.Name.BotAvatarShuffle)],
+        Msg.StopKid { .. } => [usage.event(usage.Name.BotAgentStop)],
+        Msg.ToggleKids => used(usage.Name.BotAgentsToggle, usage.Props { open: .Some(!a.kidding()), count: .Some(a.kids_now(c).len()) }),
+        Msg.BotFolder { op, .. } => used(usage.Name.BotFolderChange, usage.Props { change: .Some(match op { FolderOp.First => usage.Change.First, FolderOp.Add => usage.Change.Add, FolderOp.Remove => usage.Change.Remove }) }),
+        Msg.AddFolders => [usage.event(usage.Name.BotFolderPick)],
+        Msg.ToggleSchedules => used(usage.Name.BotSchedulesToggle, usage.Props { open: .Some(!a.timing()), count: .Some(s.schedules.len()) }),
+        Msg.Unschedule { .. } => [usage.event(usage.Name.ScheduleRemove)],
+        Msg.OpenFar { .. } => [usage.event(usage.Name.BotFarOpen)],
+        Msg.Toggle { ix } => used(usage.Name.ItemToggle, usage.Props { open: .Some(!(ix < s.items.len() && s.items[ix].open)) }),
+        Msg.ToggleGroup { ix } => used(usage.Name.ItemToggle, usage.Props { open: .Some(!s.group_open(ix)) }),
+        Msg.Select { ix } => if ix < a.chats.len() { used(usage.Name.ChatOpen, usage.Props { bot: .Some(!a.chats[ix].bot.is_empty()), archived: .Some(a.chats[ix].archived), found: .Some(!a.search.trim().is_empty()), place: .Some(place_kind(a.chats[ix].cwd)) }) } else { [] },
+        Msg.OpenSide { .. } => [usage.event(usage.Name.ChatBeside)],
+        Msg.CloseGroup { .. } => used(usage.Name.GroupClose, usage.Props { groups: .Some(a.tiles.groups.len()) }),
+        Msg.Split { side } => used(usage.Name.GroupSplit, usage.Props { side: .Some(side_of(side)), groups: .Some(a.tiles.groups.len()) }),
+        Msg.FocusGroup { .. } => [usage.event(usage.Name.GroupFocus)],
+        // Moved or lifted, the press acts on what lies under it, which records itself.
+        Msg.Catch { push, .. } => if push == prim.Push.Down { [usage.event(usage.Name.GroupFocus)] } else { [] },
+        // Its control's own message records itself.
+        Msg.HeadPress { .. } => [],
+        Msg.SwapGroup { back } => used(usage.Name.GroupSwap, usage.Props { back: .Some(back) }),
+        Msg.EvenGroups => used(usage.Name.GroupsEven, usage.Props { by: .Some(usage.By.List) }),
+        Msg.Dock { e } => match e {
+            prim.DockMsg.Even { .. } => used(usage.Name.GroupsEven, usage.Props { by: .Some(usage.By.Click) }),
+            prim.DockMsg.Seam { step, .. } => if step == prim.DragStep.End { used(usage.Name.GroupResize, usage.Props { by: .Some(usage.By.Drag) }) } else { [] },
+            prim.DockMsg.Step { .. } => used(usage.Name.GroupResize, usage.Props { by: .Some(usage.By.Key) }),
+            prim.DockMsg.Drag { step, .. } => if step == prim.DragStep.End && a.root.dock.dragging() is .Some(d) { used(usage.Name.ChatDrag, usage.Props { side: if d.out { .Some(usage.Side.Window) } else if a.root.dock.landing(a.tiles) is .Some(l) { .Some(side_of(l.zone)) } else { .None } }) } else { [] },
+            prim.DockMsg.Cancel => [usage.event(usage.Name.DragCancel)],
+            _ => [],
+        }
+        Msg.Paste => [usage.event(if a.clip_text { usage.Name.PasteText } else { usage.Name.PasteImage })],
+        Msg.PasteText => [usage.event(usage.Name.PasteText)],
+        Msg.Attach => [usage.event(usage.Name.AttachOpen)],
+        Msg.Unattach { .. } => [usage.event(usage.Name.AttachmentRemove)],
+        Msg.Unpaste { .. } => [usage.event(usage.Name.PasteRemove)],
+        Msg.ShowPaste { ix } => used(usage.Name.PastePeek, usage.Props { open: .Some(a.peek != .Some(ix)) }),
+        Msg.ToggleSidebar => used(usage.Name.SidebarToggle, usage.Props { open: .Some(!a.sidebar_open) }),
+        Msg.Resize { kind, .. } => if kind == ui.DragKind.End { [usage.event(usage.Name.SidebarResize)] } else { [] },
+        Msg.ScrollDrag { pane, m } => if m == prim.ScrollMsg.Let || m is .Thumb { kind: .End, .. } { used(usage.Name.ScrollbarDrag, usage.Props { pane: .Some(if pane == 0 { usage.Pane.Transcript } else { usage.Pane.Chats }) }) } else { [] },
+        Msg.Jump => [usage.event(usage.Name.TranscriptJump)],
+        Msg.NextUnseen => [usage.event(usage.Name.ChatNextUnseen)],
+        Msg.Step { up } => used(usage.Name.ChatStep, usage.Props { step: .Some(if up { usage.Move.Up } else { usage.Move.Down }) }),
+        Msg.Copy { .. } => [usage.event(usage.Name.TextCopy)],
+        Msg.OpenImage { .. } => [usage.event(usage.Name.ImageOpen)],
+        Msg.Viewer { act } => a.viewer_events(act),
+        Msg.Table { act } => if act is TableAct.Rows { m: .Sort { .. } } { used(usage.Name.ViewerAction, usage.Props { viewer_act: .Some(usage.ViewerStep.Sort) }) } else { [] },
+        Msg.Audio { act, .. } => {
+            // A drag or a held key is one move, told as it is let go.
+            let step = match act { AudioAct.Toggle { .. } | AudioAct.Pause => usage.PictureStep.Play, AudioAct.Seek { .. } | AudioAct.Slide { m: .Drop | .Rest, .. } => usage.PictureStep.Seek, _ => return [] }
+            used(usage.Name.PictureAction, usage.Props { picture_act: .Some(step) })
+        },
+        Msg.Picture { act, .. } => used(usage.Name.PictureAction, usage.Props { picture_act: .Some(match act { PictureAct.Attach => usage.PictureStep.Attach, PictureAct.Copy => usage.PictureStep.Copy, PictureAct.Show => usage.PictureStep.Show, PictureAct.Again => usage.PictureStep.Again, PictureAct.Open => usage.PictureStep.Open }) }),
+        Msg.OpenFile { .. } | Msg.OpenAttached { .. } => [usage.event(usage.Name.FileOpen)],
+        Msg.Kill { .. } => [usage.event(usage.Name.JobKill)],
+        Msg.Archive { ix } => if ix < a.chats.len() { used(usage.Name.ChatArchive, usage.Props { bot: .Some(!a.chats[ix].bot.is_empty()) }) } else { [] },
+        Msg.Unarchive { ix } => if ix < a.chats.len() { used(usage.Name.ChatUnarchive, usage.Props { bot: .Some(!a.chats[ix].bot.is_empty()) }) } else { [] },
+        Msg.ToggleArchived => used(usage.Name.ArchivedToggle, usage.Props { open: .Some(!a.show_archived) }),
+        Msg.ToggleChats => used(usage.Name.ChatsToggle, usage.Props { open: .Some(!a.chats_open()) }),
+        Msg.Arrange => used(usage.Name.ArrangeToggle, usage.Props { open: .Some(!a.arranging()) }),
+        // A row taken is a message of its own.
+        Msg.ArrangeMenu { e } => if e is prim.MenuMsg.Open { .. } { used(usage.Name.ArrangeToggle, usage.Props { open: .Some(!a.arranging()) }) } else { [] },
+        Msg.GroupBy { by } => used(usage.Name.ListGroup, usage.Props { list_group: .Some(list_group_of(by)) }),
+        Msg.SortBy { by } => used(usage.Name.ListSort, usage.Props { list_sort: .Some(if by == SortBy.Created { usage.ListSort.Created } else { usage.ListSort.Active }) }),
+        Msg.ToggleShow { part } => used(usage.Name.ListShow, usage.Props { row_part: .Some(if part == 0 { usage.RowPart.Model } else if part == 1 { usage.RowPart.Time } else { usage.RowPart.Worktree }), on: .Some(!(if part == 0 { a.show_model } else if part == 1 { a.show_time } else { a.show_place })) }),
+        Msg.Rename { ix, .. } => if ix < a.chats.len() { used(usage.Name.ChatRenameStart, usage.Props { bot: .Some(!a.chats[ix].bot.is_empty()) }) } else { [] },
+        Msg.RenameDone { keep } => if a.renaming is .Some(_) { used(usage.Name.ChatRename, usage.Props { outcome: .Some(if keep { usage.Outcome.Ok } else { usage.Outcome.Cancelled }) }) } else { [] },
+        Msg.TogglePlaces => used(usage.Name.PlacesToggle, usage.Props { open: .Some(!a.placing()) }),
+        // A begun chat's place is only looked at: nothing is picked.
+        Msg.Place { path } => if s.rooted() { [] } else { used(usage.Name.PlacePick, usage.Props { worktree: .Some(!path.is_empty()) }) },
+        Msg.NewTree => used(usage.Name.WorktreeNameOpen, usage.Props { open: .Some(!a.naming) }),
+        Msg.TreeShuffle => [usage.event(usage.Name.WorktreeNameShuffle)],
+        Msg.TakeTree { base } => used(usage.Name.WorktreePlan, usage.Props { from_branch: .Some(!base.is_empty()) }),
+        Msg.Tidy => used(usage.Name.WorktreesReviewToggle, usage.Props { open: .Some(!a.tidy_open()), count: .Some(a.spares().len()) }),
+        Msg.TidyPick { .. } => [usage.event(usage.Name.WorktreeCheck)],
+        Msg.TidyRemove => used(usage.Name.WorktreesRemove, usage.Props { count: .Some(a.tidy_checked().len()) }),
+        Msg.TidyDismiss => used(usage.Name.WorktreesDismiss, usage.Props { count: .Some(a.spares().len()) }),
+        Msg.StorageDismiss => used(usage.Name.StorageDismiss, usage.Props { count: .Some(a.storage_overs().len()) }),
+        Msg.Agents => used(usage.Name.AgentsPanelToggle, usage.Props { open: .Some(!a.agents_open()) }),
+        Msg.AgentUpdate { place, agent } => used(usage.Name.AgentUpdate, usage.Props { agent: .Some(agent_kind(agent)), place: .Some(place_kind(place)) }),
+        Msg.AgentsAll => [usage.event(usage.Name.AgentsUpdateAll)],
+        Msg.AgentsAsk { place } => used(usage.Name.AgentsAsk, usage.Props { place: .Some(place_kind(place)) }),
+        Msg.AgentInstall { place, agent, sure } => used(if sure { usage.Name.AgentInstall } else { usage.Name.AgentInstallAsk }, usage.Props { agent: .Some(agent_kind(agent)), place: .Some(place_kind(place)) }),
+        Msg.LacksDismiss => used(usage.Name.LacksDismiss, usage.Props { place: .Some(place_kind(a.lacks_foot() ?? "")) }),
+        Msg.Branch { .. } => [usage.event(usage.Name.BranchSwitch)],
+        Msg.NewBranch => used(usage.Name.BranchNameOpen, usage.Props { open: .Some(!a.naming || !a.branching) }),
+        Msg.TakeBranch { base } => used(usage.Name.BranchCreate, usage.Props { from_branch: .Some(!base.is_empty()) }),
+        Msg.ToggleWhere => if !s.bot.is_empty() { used(usage.Name.BotFoldersToggle, usage.Props { open: .Some(!(a.foldering() || a.choosing())), folders: .Some(s.folders.len() + 1) }) } else { used(usage.Name.ProjectsToggle, usage.Props { open: .Some(!a.choosing()) }) },
+        Msg.Project { path } => used(usage.Name.ProjectOpen, usage.Props { place: .Some(place_kind(path)), bot: .Some(a.for_bot) }),
+        Msg.Browse => used(usage.Name.FolderBrowse, usage.Props { bot: .Some(a.for_bot) }),
+        Msg.Look { place } => if place.is_empty() { [usage.event(usage.Name.MachinesOpen)] } else { used(usage.Name.MachineFoldersOpen, usage.Props { place: .Some(place_kind(place)) }) },
+        Msg.MakeFolder { place } => used(usage.Name.FolderMake, usage.Props { place: .Some(place_kind(place)) }),
+        Msg.Provider { key } => if key.is_empty() { [usage.event(usage.Name.MachinesBack)] } else { used(usage.Name.ProviderOpen, usage.Props { place: .Some(provider_kind(provider_named(key))) }) },
+        Msg.LookBack => [usage.event(usage.Name.MachinesBack)],
+        Msg.CloseMachines => [usage.event(usage.Name.MachinesClose)],
+        Msg.Forget { place } => used(usage.Name.MachineForget, usage.Props { place: .Some(place_kind(place)) }),
+        Msg.Stay { place } => used(usage.Name.MachineStay, usage.Props { place: .Some(place_kind(place)), on: .Some(!a.linked.contains(place)) }),
+        Msg.StartMachine { .. } => [],
+        Msg.Rejoin => [usage.event(usage.Name.MachineRejoin)],
+        // An agent's own sign-in with no place is this Mac's; a provider's login is Boat's.
+        Msg.Terminal { place, login } => used(usage.Name.TerminalOpen, usage.Props { place: .Some(if place.is_empty() && !AGENTS.any(|g| g.login() == login) { usage.Place.Boat } else { place_kind(place) }), login: .Some(!login.is_empty()) }),
+        Msg.ToggleModels => used(usage.Name.ModelsToggle, usage.Props { open: .Some(!a.picking()) }),
+        Msg.CloseModels => [usage.event(usage.Name.ListClose)],
+        Msg.ToggleContext => used(usage.Name.ContextToggle, usage.Props { open: .Some(!a.weighing()) }),
+        Msg.Search { text } => if a.search.trim().is_empty() && !text.trim().is_empty() { [usage.event(usage.Name.SearchStart)] } else if !a.search.is_empty() && text.is_empty() { [usage.event(usage.Name.SearchClear)] } else { [] },
+        Msg.Find => [usage.event(usage.Name.SearchOpen)],
+        Msg.Unfind => if a.search.is_empty() { [] } else { [usage.event(usage.Name.SearchClear)] },
+        Msg.Walk { to } => used(usage.Name.FocusWalk, usage.Props { step: .Some(match to { Walk.Up => usage.Move.Up, Walk.Down => usage.Move.Down, Walk.Next => usage.Move.Next, Walk.Back => usage.Move.Back }) }),
+        Msg.Home => [usage.event(usage.Name.ComposerFocus)],
+        Msg.Page { to } => used(usage.Name.PageScroll, usage.Props { step: .Some(match to { prim.PageScroll.Up => usage.Move.Up, prim.PageScroll.Down => usage.Move.Down, prim.PageScroll.Top => usage.Move.Top, prim.PageScroll.End => usage.Move.End }) }),
+        Msg.Retry => used(usage.Name.TurnRetry, a.chat_props(c)),
+        Msg.TryNow => if s.hold is .Some(_) { used(usage.Name.LimitTryNow, a.chat_props(c)) } else { [] },
+        Msg.StopWaiting => if s.hold is .Some(_) { used(usage.Name.LimitStopWait, a.chat_props(c)) } else { [] },
+        Msg.LimitOn { pick } => used(usage.Name.LimitContinue, usage.Props { agent: .Some(agent_kind(agent_of(pick))), ..a.chat_props(c) }),
+        Msg.LimitDismiss => used(usage.Name.LimitDismiss, usage.Props {}),
+        Msg.Limits => used(usage.Name.LimitsToggle, usage.Props { open: .Some(!a.limits_open()), count: .Some(a.limits_near().len()) }),
+        Msg.Reload => [usage.event(usage.Name.Reload)],
+        Msg.StoreSeen => [usage.event(usage.Name.StoreNoteSeen)],
+        Msg.Url { href } => if diagram_from(href) is .Some(_) { [usage.event(usage.Name.DiagramOpen)] }
+            else if fence_from(href) is .Some((_, lang, _)) { used(usage.Name.FencePreview, usage.Props { fence: .Some(if lang == "html" { usage.Fence.Html } else if lang == "svg" { usage.Fence.Svg } else { usage.Fence.Csv }) }) }
+            else if href.starts_with("http://") || href.starts_with("https://") || href.starts_with("mailto:") { [usage.event(usage.Name.LinkOpen)] }
+            else if a.path_target(href, s.cwd) is .Some((_, _, _, far)) { used(usage.Name.PathOpen, usage.Props { far: .Some(far) }) } else { [] },
+        Msg.Pan { key, .. } => if diagram_key(key) { used(usage.Name.DiagramSource, usage.Props { open: .Some(a.pans.at(key) <= 0.5) }) }
+            else if math_key_of(key) { used(usage.Name.FencePreview, usage.Props { fence: .Some(usage.Fence.Math), open: .Some(a.pans.at(key) <= 0.5) }) } else { [] },
+        Msg.Answer { text } => {
+            let n = a.answers(c)
+            let several = !a.asked.is_empty()
+            let out = used(usage.Name.AnswerPick, usage.Props { index: .Some(n.find_index(|x| x == text) ?? n.len()), count: .Some(n.len()), question: if several { .Some(a.step) } else { .None } })
+            if several && a.step + 1 == a.asked.len() && !n.is_empty() { for e in used(usage.Name.AnswersDone, usage.Props { count: .Some(a.asked.len()) }) { out.push(e.clone()) } }
+            out
+        }
+        Msg.AnswerBack => used(usage.Name.AnswerBack, usage.Props { question: .Some(a.step) }),
+        Msg.LeaveSteps => used(usage.Name.AnswersLeave, usage.Props { count: .Some(a.asked.len()), question: .Some(a.step) }),
+        Msg.Quote { .. } => [usage.event(usage.Name.Quote)],
+        Msg.Compact => if a.can_compact() { used(usage.Name.CompactAsked, a.chat_props(c)) } else { [] },
+        Msg.Continue => used(usage.Name.ChatContinue, a.chat_props(c)),
+        Msg.Fork { at } => {
+            let end = at == FORK_END || a.chats[c].last_reply() == .Some(at)
+            used(usage.Name.ChatFork, usage.Props { fork_kind: .Some(if a.forks_session(at) { usage.ForkKind.Session } else { usage.ForkKind.Transcript }), fork_at: .Some(if end { usage.ForkAt.End } else { usage.ForkAt.Reply }), ..a.chat_props(c) })
+        }
+        Msg.EditFork { .. } => used(usage.Name.ChatFork, usage.Props { fork_kind: .Some(usage.ForkKind.Transcript), fork_at: .Some(usage.ForkAt.Message), ..a.chat_props(c) }),
+        Msg.Interrupt { ix, at } => if a.can_interrupt(ix, at) { used(usage.Name.QueueInterrupt, a.chat_props(ix)) } else { [] },
+        Msg.Unqueue { ix, at, edit } => if a.can_unqueue(ix, at) { used(if edit { usage.Name.QueueEdit } else { usage.Name.QueueRemove }, a.chat_props(ix)) } else { [] },
+        Msg.Recall { up } => used(usage.Name.DraftRecall, usage.Props { step: .Some(if up { usage.Move.Up } else { usage.Move.Down }) }),
+        Msg.Mention { .. } => [usage.event(usage.Name.MentionTake)],
+        Msg.Unmention => [usage.event(usage.Name.MentionClose)],
+        Msg.Machines => used(usage.Name.MachinesToggle, usage.Props { open: .Some(!a.machines_open()) }),
+        Msg.MachinePage { place, page } => used(usage.Name.MachinePage, usage.Props { place: .Some(place_kind(place)), page: .Some(match page { MachinePage.List => usage.Page.List, MachinePage.Machine => usage.Page.Machine, MachinePage.Phone => usage.Page.Phone, MachinePage.Computer => usage.Page.Computer, MachinePage.Remove => usage.Page.Remove }) }),
+        Msg.Join { place } => used(usage.Name.MachineStay, usage.Props { place: .Some(place_kind(place)), on: .Some(true) }),
+        Msg.Settings => used(usage.Name.SettingsToggle, usage.Props { open: .Some(!a.settings_open()) }),
+        Msg.KeyRemove { cli } => if agent_named(cli) is .Some(g) { used(usage.Name.KeyRemoveAsk, usage.Props { agent: .Some(agent_kind(g)) }) } else { [] },
+        Msg.AccountUse { .. } => [usage.event(usage.Name.AccountPick)],
+        Msg.SignIn { .. } => [usage.event(usage.Name.AccountSignIn)],
+        // The sheet's outcome records (`account_code`, in window/main.blood).
+        Msg.SignInCode | Msg.SecretGive | Msg.SecretClose => [],
+        Msg.AccountRemove { .. } => [usage.event(usage.Name.AccountRemoveAsk)],
+        // Leaving a sign-in is its end, which records (settings/signin.blood).
+        Msg.KeyBack => if a.settings.page is SetPage.Key { .. } | SetPage.Account { .. } { [usage.event(usage.Name.KeyRemoveBack)] } else { [] },
+        Msg.Spent => used(usage.Name.SpentToggle, usage.Props { open: .Some(!a.spent_page()) }),
+        Msg.SpentDays { month } => used(usage.Name.SpentDays, usage.Props { count: .Some(if month { SPENT_DAYS } else { 7 }) }),
+        Msg.SpentAgain => [usage.event(usage.Name.Reload)],
+        Msg.Updates => [usage.event(usage.Name.UpdateCheck)],
+        // A press that only opens the page, to say that chats work, takes nothing yet.
+        Msg.UpdateNow => if a.updates.state is update.State.Ready { .. } && (a.chats_at_work() == 0 || a.update_page()) { used(usage.Name.UpdateRestart, usage.Props { count: .Some(a.chats_at_work()) }) } else { [] },
+        Msg.UpdateLater => [usage.event(usage.Name.UpdateDismiss)],
+        Msg.KeySure => if a.settings.page is SetPage.McpSure { .. } { [usage.event(usage.Name.McpRemove)] } else if a.sure_account() is .Some(_) { [usage.event(usage.Name.AccountRemove)] } else if a.settings.page is SetPage.Key { cli } && agent_named(cli) is .Some(g) { used(usage.Name.KeyRemoved, usage.Props { agent: .Some(agent_kind(g)), place: .Some(usage.Place.Mac) }) } else { [] },
+        Msg.Dictation => used(usage.Name.DictationToggle, usage.Props { open: .Some(!a.dictation_open()) }),
+        // A start; or, with nothing to hear with, its panel. A stop records as the dictation ends.
+        Msg.Dictate => if a.dictation.run is .Some(_) { [] } else if a.has_voice() && (!a.dictation.code.is_empty() || a.dictation_open()) { [usage.event(usage.Name.DictationStart)] } else { used(usage.Name.DictationToggle, usage.Props { open: .Some(!a.dictation_open()) }) },
+        // A download records as it ends, a finding as nothing: what is typed is never sent.
+        Msg.Voice { act } => match act {
+            VoiceAct.Language { code } => if tongues().find(|t| t.code == code) is .Some(t) { used(usage.Name.DictationLanguage, usage.Props { model: .Some(voice_token(model_for(t, a.dictation.tags, a.dictation.have))) }) } else { [] },
+            VoiceAct.Remove { model } => used(usage.Name.DictationRemove, usage.Props { model: .Some(voice_token(model)) }),
+            VoiceAct.Microphone => [usage.event(usage.Name.DictationMicrophone)],
+            _ => [],
+        },
+        Msg.Mcp => [usage.event(usage.Name.McpOpen)],
+        // Adding records as the server is kept (`mcp_add`, in settings/mcp.blood); its row does what records itself,
+        // but for a sign-in and a look.
+        Msg.McpNew | Msg.McpAdd | Msg.McpToken { .. } => [],
+        Msg.McpUse { name } => if a.settings.mcp.state(name) is .Some(st) && st.state == "signedout" && a.settings.mcp.of(name) is .Some(x) && x.headers.is_empty() { [usage.event(usage.Name.McpSignIn)] } else if a.settings.mcp.state(name) is .Some(st) && (st.state == "lacks" || st.state == "locked" || st.state == "signedout") { [] } else { [usage.event(usage.Name.McpCheck)] },
+        Msg.McpCheck { .. } => [usage.event(usage.Name.McpCheck)],
+        Msg.McpRemove { .. } => [usage.event(usage.Name.McpRemoveAsk)],
+        Msg.McpSignIn { .. } => [usage.event(usage.Name.McpSignIn)],
+        Msg.PhoneRemove { .. } => [usage.event(usage.Name.PhoneRemoveAsk)],
+        Msg.PhoneSure { all } => used(usage.Name.PhoneRemove, usage.Props { count: .Some(if all { a.phones.at.machines.len() } else { 1 }) }),
+        Msg.PhoneAddress => [usage.event(usage.Name.PhoneAddress)],
+        Msg.PhoneGrant => [usage.event(usage.Name.PhoneGrant)],
+        Msg.PhoneDeny => [usage.event(usage.Name.PhoneDeny)],
+        Msg.Slash { name, tab } => used(usage.Name.SlashTake, usage.Props { command: .Some(a.slash_command(name)), by: .Some(if tab { usage.By.Key } else { usage.By.List }) }),
+    }
+}
+
+/// Messages that record nothing themselves, and why: typing and the text of fields (never sent),
+/// a highlight moving through a list, a scroll or a drag as it goes (its end records; a block's
+/// sideways scroll, but not a diagram's switch to its source, which is a `Msg.Pan` too), the
+/// keyboard's focus given back, the window's own wakes; and those whose effect records (a list's
+/// Enter sends the row's message, a model taken records `model_pick` as the pick changes).
+pub fn usage_exempt(m: Msg) -> bool {
+    if m is Msg.Pan { key, .. } { return !diagram_key(key) && !math_key_of(key) }
+    m is Msg.Draft { .. } | Msg.Edit { .. } | Msg.BotName { .. } | Msg.RenameText { .. }
+        | Msg.TreeName { .. } | Msg.McpName { .. } | Msg.McpTo { .. } | Msg.FindPlace { .. } | Msg.FindModel { .. } | Msg.TypePlace { .. } | Msg.Press { .. }
+        | Msg.Dock { e: prim.DockMsg.Pan { .. } } | Msg.MenuStep { .. } | Msg.MenuTo { .. } | Msg.MenuType { .. } | Msg.ModelStep { .. } | Msg.ModelLevel { .. } | Msg.ModelAcross { .. } | Msg.ModelStop { .. } | Msg.ModelsAll | Msg.MentionStep { .. }
+        | Msg.Focus { .. } | Msg.Root { .. } | Msg.Switched { .. }
+        | Msg.Viewer { act: ViewerAct.Grab { .. } } | Msg.Viewer { act: ViewerAct.Point { .. } } | Msg.Viewer { act: ViewerAct.Wheel { .. } }
+        | Msg.Table { act: TableAct.Pan { .. } } | Msg.Table { act: TableAct.Rows { m: .Step { .. } | .Press { .. } | .Toggle | .All | .Open } }
+        // A scrubber as it goes: let go, it records.
+        | Msg.Audio { act: AudioAct.Slide { m: .Press { .. } | .Drag { .. } | .Step { .. } | .Undo, .. }, .. }
+        // The start it asks for records itself, as one a message asks for does (`reach_wanted`).
+        | Msg.StartMachine { .. }
+        | Msg.MenuTake | Msg.EnterPlace | Msg.LookIn | Msg.EnterModel | Msg.TakeModel { .. } | Msg.CycleModel { .. } | Msg.CycleLevel { .. }
+        // A step back a level of the bot's folders list: what is picked there records.
+        | Msg.FoldersBack
+        // What the key's sheet did records itself (`key_set`, in window/main.blood).
+        | Msg.KeyUse { .. }
+}
+
+/// A message sent in chat `c` (`interrupt`: ⌘Enter over a turn): `message_send`, and `bot_create`
+/// for a new bot's first.
+pub fn App.sent_events(a: App, c: u64, interrupt: bool) -> Vec<usage.Event> {
+    let s = a.chats[c]
+    let p = a.chat_props(c)
+    let first = s.unstarted() && !s.busy
+    let out: Vec<usage.Event> = [usage.Event { name: usage.Name.MessageSend, props: usage.Props { first: .Some(first), queued: .Some(s.busy), interrupt: .Some(interrupt), images: .Some(s.images.len()), pastes: .Some(s.pastes.len()), ..p.clone() } }]
+    // A question's choices were there and the person wrote their own answer.
+    let offered = a.answers(c).len()
+    if offered > 0 { out.push(usage.Event { name: usage.Name.AnswerType, props: usage.Props { count: .Some(offered), ..p.clone() } }) }
+    if first && !s.bot.is_empty() { out.push(usage.Event { name: usage.Name.BotCreate, props: usage.Props { folders: .Some(s.folders.len() + 1), ..p } }) }
+    out
+}
+
+/// What every event about chat `c` says of it: its agent, its model and level as the model list
+/// names them, the model the agent said it ran, where it is, and whether it is a bot or one a bot
+/// started.
+pub fn App.chat_props(a: App, c: u64) -> usage.Props { a.props_of(a.chats[c], a.chats[c].pick, a.chats[c].series()) }
+
+/// `chat_props` on the model just picked, though a bot's next turn has yet to take it there.
+pub fn App.picked_props(a: App, c: u64) -> usage.Props { a.props_of(a.chats[c], a.chats[c].picked(), a.chats[c].chosen()) }
+
+priv fn App.props_of(a: App, s: Chat, pick: str, runs: str) -> usage.Props {
+    let known: Vec<str> = []
+    let levels: Vec<str> = []
+    for m in a.catalog() {
+        known.push(m.series.clone())
+        for l in m.levels { if !levels.contains(l) { levels.push(l.clone()) } }
+    }
+    for m in models() { if !known.contains(m.series) { known.push(m.series.clone()) } }
+    usage.Props {
+        agent: .Some(agent_kind(agent_of(runs))),
+        model: .Some(usage.model(pick, known)),
+        model_ran: .Some(usage.ran(s.model)),
+        level: .Some(usage.level(pick, levels)),
+        place: .Some(place_kind(s.cwd)),
+        bot: .Some(!s.bot.is_empty()),
+        kid: .Some(!s.parent.is_empty()),
+    }
+}
+
+/// The / list's command a `Msg.Slash` takes (the highlighted row's for ""), by its built-in
+/// name; the person's own is `own`.
+priv fn App.slash_command(a: App, name: str) -> usage.Command {
+    let rows = slash_rows(a)
+    let row = if name.is_empty() { if rows.is_empty() { return usage.Command.Other } else { rows[std.num.min(a.mention_ix, rows.len() - 1)].clone() } } else { rows.find(|r| r.name == name) ?? return usage.Command.Other }
+    // `/agent` was `/bot`, and keeps that value, so its history reads on.
+    if row.msg is .None { usage.Command.Own } else if row.name == "agent" { usage.Command.Bot } else { usage.word(row.name.replace("-", "_"), usage.Command.Other) }
+}
+
+/// Where folder or address `at` is: this Mac, or a machine by its provider.
+pub fn place_kind(at: str) -> usage.Place {
+    let .Some(r) = remote_of(at) else { return usage.Place.Mac }
+    provider_kind(provider_of(r))
+}
+
+pub fn provider_kind(p: Provider) -> usage.Place {
+    match p { Provider.Ssh => usage.Place.Ssh, Provider.Tailscale => usage.Place.Tailscale, Provider.OrbStack => usage.Place.Orbstack, Provider.Boat => usage.Place.Boat }
+}
+
+pub fn agent_kind(a: Agent) -> usage.AgentKind {
+    match a { Agent.Claude => usage.AgentKind.Claude, Agent.Codex => usage.AgentKind.Codex, Agent.Antigravity => usage.AgentKind.Antigravity, Agent.Grok => usage.AgentKind.Grok }
+}
+
+priv fn side_of(z: prim.Zone) -> usage.Side {
+    match z { prim.Zone.Left => usage.Side.Left, prim.Zone.Right => usage.Side.Right, prim.Zone.Top => usage.Side.Top, prim.Zone.Bottom => usage.Side.Bottom, prim.Zone.Centre => usage.Side.Centre }
+}
+
+priv fn list_group_of(g: GroupBy) -> usage.ListGroup {
+    match g { GroupBy.Date => usage.ListGroup.Date, GroupBy.Model => usage.ListGroup.Model, GroupBy.Place => usage.ListGroup.Place, GroupBy.Nothing => usage.ListGroup.Nothing }
+}
+
+/// One event of `name` with properties `p`.
+priv fn used(name: usage.Name, p: usage.Props) -> Vec<usage.Event> { [usage.Event { name, props: p.clone() }] }
+
+/// Records event `e`, saying how what caused it was started (`usage.State.via`).
+pub fn App.record(mut a: App, e: usage.Event) {
+    let p = if e.props.via is .Some(_) { e.props.clone() } else { usage.Props { via: .Some(a.usage.via), ..e.props.clone() } }
+    a.usage.record(usage.Event { name: e.name, props: p }, a.now)
+}
+
+/// Records what message `msg` did, from `used` (its events, read before it was applied), with the
+/// model picked when that changed (chat `c`, its id `id`, its pick before `was`); the next message
+/// is the / list's when a command of it sent one.
+pub fn App.record_msg(mut a: App, used: Vec<usage.Event>, c: u64, id: str, was: str, slash: bool) {
+    for e in used { a.record(e) }
+    if c < a.chats.len() && a.chats[c].id == id && a.chats[c].picked() != was { a.record(usage.Event { name: usage.Name.ModelPick, props: a.picked_props(c) }) }
+    a.usage.via = if slash { usage.Via.Slash } else { usage.Via.Window }
+}
+
+/// What a chat was before a record of the server was applied to it, for `App.usage_after`.
+pub struct Before { busy: bool = false, meter: Meter = Meter {}, parent: str = "", schedules: Vec<Schedule> = [], held: bool = false }
+
+pub fn Chat.before(c: Chat) -> Before { Before { busy: c.busy, meter: c.meter, parent: c.parent.clone(), schedules: c.schedules.clone(), held: c.hold is .Some(_) } }
+
+/// The facts a record of the server makes of chat `i`, seen live (never in a log replayed or a
+/// chat opening): a turn starting, a turn ending with what its meter says it took, a chat a bot
+/// started, a schedule made or run. `rec` is the record, whose result line also splits the
+/// turn's tokens into input and output.
+pub fn App.usage_after(mut s: App, i: u64, was: Before, rec: str, live: bool) {
+    if !live || !s.usage.on() || i >= s.chats.len() { return }
+    let c = s.chats[i]
+    if was.parent.is_empty() && !c.parent.is_empty() {
+        let p = s.chat_props(i)
+        s.record(usage.Event { name: usage.Name.BotAgentStart, props: usage.Props { count: .Some(s.kids_now(s.chat_ix(c.parent) ?? i).len()), ..p } })
+    }
+    // An agent session began: what it holds, counted, never named.
+    let said = if rec.starts_with("started\t") { decode_all(rec[8..rec.len()]) } else { [] }
+    if !said.is_empty() {
+        if started_from(said[0]) is .Some(x) {
+            let p = s.chat_props(i)
+            s.record(usage.Event { name: usage.Name.SessionStart, props: usage.Props { resumed: .Some(x.resumed), tools: .Some(x.tools.len()), servers: .Some(x.servers.len()), skills: .Some(x.skills.len()), files: .Some(x.files.len()), plugins: .Some(x.plugins.len()), commands: .Some(x.commands.len()), final_tokens: .Some(estimate(x.prompt, 0)), ..p } })
+        }
+    }
+    if c.schedules.len() > was.schedules.len() { s.record(usage.Event { name: usage.Name.ScheduleCreate, props: usage.Props { count: .Some(c.schedules.len()) } }) }
+    for k in 0..std.num.min(c.schedules.len(), was.schedules.len()) {
+        if c.schedules[k].last > was.schedules[k].last { s.record(usage.Event { name: usage.Name.ScheduleFire, props: usage.Props { count: .Some(c.schedules.len()) } }) }
+    }
+    // Its context was cut (`server/chats/carry.blood`): why, what it held and what the new session was given, never its words.
+    if rec.starts_with("carried\t") && c.carry_at() is .Some(k) {
+        let it = c.items[k]
+        let why = match it.id { "asked" => usage.CompactWhy.Asked, "full" => usage.CompactWhy.Full, "moved" => usage.CompactWhy.Moved, _ => usage.CompactWhy.Line }
+        s.record(usage.Event { name: usage.Name.ChatCompacted, props: usage.Props { compact_why: .Some(why), handover: .Some(!it.text.is_empty() && it.detail.is_empty()), context_tokens: .Some(it.at.to_u64()), given_tokens: .Some(it.given()), ..s.chat_props(i) } })
+    }
+    // A chat held at its limit (`models/limits.blood`), and one that goes on by itself after it.
+    if !was.held && c.hold is .Some(h) { s.record(usage.Event { name: usage.Name.LimitHeld, props: usage.Props { wake: .Some(h.known), count: .Some(std.num.max((h.until - s.now) / 60000000000, 0).to_u64()), ..s.chat_props(i) } }) }
+    if was.held && c.hold is .None && rec.contains("resumed") { s.record(usage.Event { name: usage.Name.LimitResume, props: s.chat_props(i) }) }
+    // What a bot did to a chat it started (`noted`, `server/bots/kids.blood`), by its kind, never its words.
+    if rec.starts_with("noted\t") {
+        let parts = decode_all(fields(rec, 2)[1])
+        if parts.len() > 3 && parts[0] == "stop" { s.record(usage.Event { name: usage.Name.BotAgentHalt, props: usage.Props { count: .Some(parts[3].parse_u64() ?? 1), ..s.chat_props(i) } }) }
+        if parts.len() > 2 && (parts[0] == "sent" || parts[0] == "queued") { s.record(usage.Event { name: usage.Name.BotAgentMessage, props: usage.Props { queued: .Some(parts[0] == "queued"), ..s.chat_props(i) } }) }
+    }
+    let ended = c.meter.turns > was.meter.turns
+    // A hand-over is no turn of the chat's (`chat_compacted` says what it was).
+    if ended || (was.busy && !c.busy && !rec.starts_with("carried\t") && !rec.starts_with("uncut\t")) { s.turn_ended(i, was, rec, ended) }
+    // A message or a wake starts a turn even when the window had marked it working as it sent.
+    if c.busy && !c.handing() && c.carry != Carry.Cut && (!was.busy || ended || rec.starts_with("user\t") || rec.starts_with("wake\t")) {
+        let p = s.chat_props(i)
+        let wake = c.items.len() > 0 && c.items[c.items.len() - 1].kind == Kind.Wake
+        // A wake for a subagent that ended on a question reads "Asked: <title>" (`Server.wake`).
+        let asked = wake && c.items[c.items.len() - 1].text.starts_with("Asked: ")
+        s.record(usage.Event { name: usage.Name.TurnStart, props: usage.Props { wake: .Some(wake), asked: if wake { .Some(asked) } else { .None }, resumed: if wake { .Some(c.items[c.items.len() - 1].detail == "restart") } else { .None }, ..p } })
+        s.usage.turns.retain(|t| t.chat != c.id)
+        s.usage.turns.push(usage.Turn { chat: c.id.clone(), at: s.now, items: c.items.len(), tokens: c.meter.tokens, cached: c.meter.cached, cost: c.meter.cost, ms: c.meter.ms })
+    }
+}
+
+
+/// `turn_end` for chat `i`: how it ended (ok, failed with its kind, stopped), what it took by the
+/// meter since it was seen to start (or the record's own figures), and how many commands it ran.
+priv fn App.turn_ended(mut s: App, i: u64, was: Before, rec: str, done: bool) {
+    let c = s.chats[i]
+    let n = c.items.len()
+    let last: Option<Item> = if n > 0 { .Some(c.items[n - 1].clone()) } else { .None }
+    let failed = last is .Some(it) && it.kind == Kind.Error
+    let stopped = !failed && (!done || (last is .Some(it) && it.kind == Kind.Notice && it.text.starts_with("Stopped")))
+    let p = s.chat_props(i)
+    let t = s.usage.turns.find(|t| t.chat == c.id)
+    s.usage.turns.retain(|t| t.chat != c.id)
+    let from = t ?? usage.Turn { chat: c.id.clone(), at: 0, items: n, tokens: was.meter.tokens, cached: was.meter.cached, cost: was.meter.cost, ms: was.meter.ms }
+    let split: Option<(u64, u64)> = if rec.starts_with("claude\t") { usage.result_tokens(rec[7..rec.len()]) } else { .None }
+    let ms = if c.meter.ms > from.ms { c.meter.ms - from.ms } else if from.at > 0 && s.now > from.at { ((s.now - from.at) / 1000000).to_u64() } else { 0 }
+    let tools = if c.whole && from.items <= n { c.items.slice(from.items, n).filter(|it| it.kind == Kind.Tool).len() } else { 0 }
+    let e = usage.Props {
+        outcome: .Some(if failed { usage.Outcome.Failed } else if stopped { usage.Outcome.Stopped } else { usage.Outcome.Ok }),
+        failure: if failed { if last is .Some(it) { .Some(failure_kind(it)) } else { .None } } else { .None },
+        tokens: .Some(if c.meter.tokens > from.tokens { c.meter.tokens - from.tokens } else { 0 }),
+        cached_tokens: .Some(if c.meter.cached > from.cached { c.meter.cached - from.cached } else { 0 }),
+        input_tokens: split.map({ move x => x.0 }),
+        output_tokens: split.map({ move x => x.1 }),
+        cost_usd: if c.meter.priced { .Some(std.f64.floor(std.f64.max(0.0, c.meter.cost - from.cost) * 100000000.0 + 0.5) / 100000000.0) } else { .None },
+        context_tokens: .Some(c.meter.context),
+        context_window: if c.meter.window > 0 { .Some(c.meter.window) } else { .None },
+        duration_ms: .Some(ms),
+        tools: if c.whole { .Some(tools) } else { .None },
+        asks: .Some(!failed && !stopped && !c.question().is_empty()),
+        ..p
+    }
+    s.record(usage.Event { name: usage.Name.TurnEnd, props: e })
+    // A turn run on an API key that failed on it.
+    let g = agent_of(c.series())
+    if failed && remote_of(c.cwd) is .None && s.key_of(g).state == KeyState.Set && last is .Some(it) {
+        let fault: Option<usage.KeyFault> = match key_why("${it.text} ${it.detail}") { KeyWhy.Invalid => .Some(usage.KeyFault.Invalid), KeyWhy.Credit => .Some(usage.KeyFault.Credit), KeyWhy.Rate => .Some(usage.KeyFault.Rate), KeyWhy.Disabled => .Some(usage.KeyFault.Disabled), KeyWhy.Other => .None }
+        if fault is .Some(_) { s.record(usage.Event { name: usage.Name.KeyRefused, props: usage.Props { key_fault: fault, ..s.chat_props(i) } }) }
+    }
+}
+
+/// The launch's events: `app_update` when the build differs from the last launch's, then
+/// `app_launch` with what the window opens on (its look, and how many chats, bots, groups
+/// and machines it has).
+pub fn App.launched(mut a: App, first: bool) needs { std.sys.Host } {
+    if !a.usage.on() { return }
+    let (build, version) = a.usage.last_build()
+    if build > 0 && build != a.usage.common.build { a.record(usage.Event { name: usage.Name.AppUpdate, props: usage.Props { from_build: .Some(build), from_version: .Some(usage.version(version)) } }) }
+    a.record(usage.Event { name: usage.Name.AppLaunch, props: usage.Props {
+        first: .Some(first),
+        theme: .Some(if a.dark { usage.Theme.Dark } else { usage.Theme.Light }),
+        reduce_motion: .Some(a.still),
+        sidebar_open: .Some(a.sidebar_open),
+        chats: .Some(a.chats.filter(|c| c.bot.is_empty() && !c.unstarted()).len()),
+        bots: .Some(a.bots().len()),
+        groups: .Some(a.tiles.groups.len()),
+        machines: .Some(a.hosts.len()),
+        list_group: .Some(list_group_of(a.group_by)),
+        list_sort: .Some(if a.sort_by == SortBy.Created { usage.ListSort.Created } else { usage.ListSort.Active }),
+        place: .Some(place_kind(a.cwd)),
+    } })
+}
+
+/// The one event a context menu's item records (`take_act`) besides what its messages do: what
+/// the menu was opened on, the catalogue's name of what its last message that records anything
+/// does (in state `a`, before any is applied), and the key it presses; never its title.
+pub fn act_event(a: App, t: Thing, x: Act) -> usage.Event {
+    let action: Option<usage.Name> = .None
+    for m in x.msgs {
+        let used = usage_of(a, m)
+        if !used.is_empty() { action = .Some(used[0].name) }
+    }
+    let press: Option<usage.Press> = match x.press {
+        "" => .None,
+        "c" => .Some(usage.Press.Copy),
+        "C" => .Some(usage.Press.Quote),
+        "x" => .Some(usage.Press.Cut),
+        "v" => .Some(usage.Press.Paste),
+        "a" => .Some(usage.Press.SelectAll),
+        _ => .Some(usage.Press.Other),
+    }
+    usage.Event { name: usage.Name.ContextAction, props: usage.Props { via: .Some(usage.Via.ContextMenu), surface: .Some(surface_of(t)), action, press } }
+}
+
+/// The kind of thing a context menu was opened on.
+pub fn surface_of(t: Thing) -> usage.Surface {
+    match t {
+        Thing.Nothing => usage.Surface.Other,
+        Thing.Chat { .. } => usage.Surface.Chat,
+        Thing.Bot { .. } => usage.Surface.Bot,
+        Thing.Kid { .. } => usage.Surface.Kid,
+        Thing.BotsHead => usage.Surface.BotsHead,
+        Thing.ChatsHead => usage.Surface.ChatsHead,
+        Thing.Row { .. } => usage.Surface.Row,
+        Thing.Tidy => usage.Surface.Tidy,
+        Thing.TidyRow { .. } => usage.Surface.TidyRow,
+        Thing.Gear => usage.Surface.Settings,
+        Thing.KeyRow { .. } => usage.Surface.Key,
+        Thing.McpRow { .. } => usage.Surface.Mcp,
+        Thing.Kept { .. } => usage.Surface.Row,
+        Thing.Sidebar => usage.Surface.Sidebar,
+        Thing.Find => usage.Surface.Search,
+        Thing.Strip { .. } => usage.Surface.Strip,
+        Thing.Title { .. } => usage.Surface.Title,
+        Thing.Seam => usage.Surface.Seam,
+        Thing.Message { .. } => usage.Surface.Message,
+        Thing.Waiting { .. } => usage.Surface.Queued,
+        Thing.Reply { .. } => usage.Surface.Reply,
+        Thing.Code { .. } => usage.Surface.Code,
+        Thing.Table { .. } => usage.Surface.Table,
+        Thing.Choice { .. } => usage.Surface.Choice,
+        Thing.Tool { .. } => usage.Surface.Tool,
+        Thing.Run { .. } => usage.Surface.Run,
+        Thing.Thought { .. } => usage.Surface.Thought,
+        Thing.Link { .. } => usage.Surface.Link,
+        Thing.Selection => usage.Surface.Selection,
+        Thing.Transcript => usage.Surface.Transcript,
+        Thing.Draft => usage.Surface.Draft,
+        Thing.Attached { .. } => usage.Surface.Attached,
+        Thing.Where => usage.Surface.Where,
+        Thing.Line => usage.Surface.Line,
+        Thing.Model => usage.Surface.Model,
+        Thing.Meter => usage.Surface.Meter,
+        Thing.Mic => usage.Surface.Mic,
+    }
+}
+
+/// What a path's own menu did (`Menu.path_show`'s answer `k`), for a path on another machine
+/// when `far`, opened `via` a right click or a click; none when nothing was picked.
+pub fn path_event(k: i32, far: bool, via: usage.Via) -> Option<usage.Event> {
+    let act = if k == 1 { usage.PathAct.Open } else if k == 2 { usage.PathAct.Reveal } else if k == 3 { usage.PathAct.CopyPath } else if k == 4 { usage.PathAct.OpenWith } else { return .None }
+    .Some(usage.Event { name: usage.Name.PathAction, props: usage.Props { via: .Some(via), path_act: .Some(act), far: .Some(far) } })
+}
+
+/// What the open viewer's action `act` records: a step of its own, or what was done with its
+/// picture; the pointer's moves as they go record nothing, a click on the paper closes it.
+priv fn App.viewer_events(a: App, act: ViewerAct) -> Vec<usage.Event> {
+    let .Some(w) = a.viewer else { return [] }
+    if w.closing { return [] }
+    let step = match act {
+        ViewerAct.Close => usage.ViewerStep.Close,
+        ViewerAct.In => usage.ViewerStep.ZoomIn,
+        ViewerAct.Out => usage.ViewerStep.ZoomOut,
+        ViewerAct.Fit => usage.ViewerStep.Fit,
+        ViewerAct.Actual => usage.ViewerStep.Actual,
+        ViewerAct.Toggle { .. } => usage.ViewerStep.Toggle,
+        ViewerAct.Next => usage.ViewerStep.Next,
+        ViewerAct.Prev => usage.ViewerStep.Prev,
+        ViewerAct.PagePrev => usage.ViewerStep.PagePrev,
+        ViewerAct.PageNext => usage.ViewerStep.PageNext,
+        ViewerAct.Space => if a.show_how == 4 { usage.ViewerStep.Play } else { usage.ViewerStep.Close },
+        ViewerAct.Let { .. } => if w.grab && w.moved <= CLICK_SLOP && w.paper { usage.ViewerStep.Close } else { return [] },
+        ViewerAct.Act { k } => {
+            let does = a.viewer_does(w.files[w.k])
+            if k >= does.len() { return [] }
+            let p = match does[k] { ViewerDo.Copy => usage.PictureStep.Copy, ViewerDo.Show => usage.PictureStep.Show, ViewerDo.CopyPath => usage.PictureStep.CopyPath, ViewerDo.Attach => usage.PictureStep.Attach, ViewerDo.Reload => usage.PictureStep.Reload, ViewerDo.Network => usage.PictureStep.Network, ViewerDo.Browser => usage.PictureStep.Browser, ViewerDo.Leave => usage.PictureStep.Leave }
+            return used(usage.Name.PictureAction, usage.Props { picture_act: .Some(p) })
+        },
+        ViewerAct.Grab { .. } | ViewerAct.Point { .. } | ViewerAct.Wheel { .. } => return [],
+    }
+    used(usage.Name.ViewerAction, usage.Props { viewer_act: .Some(step) })
+}
+
+/// What a reply's file shown records once the window knows how it shows: its kind, how (`missing` when
+/// it is not there), its bytes and whether it is on another machine; never its name or where it is.
+pub fn shown_event(p: Picture) -> usage.Event {
+    let kind = match p.kind {
+        .Image => usage.FileKind.Image, .Pdf => usage.FileKind.Pdf, .Video => usage.FileKind.Video, .Audio => usage.FileKind.Audio,
+        .Web => usage.FileKind.Web, .Table => usage.FileKind.Table, .Text => usage.FileKind.Text, .Model => usage.FileKind.Model,
+        .Doc => usage.FileKind.Doc, .Folder => usage.FileKind.Folder, .Other => usage.FileKind.Other,
+    }
+    let shown = if !p.note.is_empty() { usage.ShownAs.Missing } else { match p.form { .Picture => usage.ShownAs.Picture, .Still => if p.shot == .Failed { usage.ShownAs.Chip } else { usage.ShownAs.Still }, .Card => usage.ShownAs.Card, .Chip => usage.ShownAs.Chip, .Row => usage.ShownAs.Row, .Table => usage.ShownAs.Table, .Text => usage.ShownAs.Text } }
+    usage.Event { name: usage.Name.FileShown, props: usage.Props { file_kind: .Some(kind), shown_as: .Some(shown), bytes: .Some(p.bytes), far: .Some(remote_of(p.at) is .Some(_)) } }
+}
+
+/// What item `k` of a reply's shown file's own menu (`image_menu`: Open, Open in Default App, Attach
+/// to Message, Copy, and Show in Finder, or Copy Path for `far`) records besides its message's
+/// events; none when nothing was picked.
+pub fn picture_menu_events(k: i32, far: bool) -> Vec<usage.Event> {
+    let via: Option<usage.Via> = .Some(usage.Via.ContextMenu)
+    let surface: Option<usage.Surface> = .Some(usage.Surface.Picture)
+    if k == 0 { return [usage.Event { name: usage.Name.ContextAction, props: usage.Props { via, surface, action: .Some(usage.Name.ImageOpen) } }] }
+    let p = if k == 1 { usage.PictureStep.Open } else if k == 2 { usage.PictureStep.Attach } else if k == 3 { usage.PictureStep.Copy } else if k == 4 && far { usage.PictureStep.CopyPath } else if k == 4 { usage.PictureStep.Show } else { return [] }
+    [usage.Event { name: usage.Name.PictureAction, props: usage.Props { via, picture_act: .Some(p) } },
+     usage.Event { name: usage.Name.ContextAction, props: usage.Props { via, surface, action: .Some(usage.Name.PictureAction) } }]
+}
+
+/// A failed turn's kind: what the server read of it (`Item.stop`), else what its words say.
+priv fn failure_kind(it: Item) -> usage.Failure {
+    match it.stop {
+        "limit" => usage.Failure.UsageLimit,
+        "throttle" => usage.Failure.RateLimited,
+        "credit" => usage.Failure.NoCredit,
+        "spend" => usage.Failure.SpendLimit,
+        "overload" => usage.Failure.Overloaded,
+        "auth" => usage.Failure.SignedOut,
+        "cut" => usage.Failure.ServerEnd,
+        _ => usage.failure_of("${it.text} ${it.detail}"),
+    }
+}

@@ -1,0 +1,110 @@
+namespace final
+
+// Continue after the person's Stop, end to end, as restart_e2e_tests.blood is: the server of the executable
+// `FINAL_E2E_BIN` names, in a scratch HOME with a stand-in for each CLI, has a turn stopped at each moment and
+// continued, its server killed between, and each message and command is counted: once. `--timeout=300`. Its
+// scratch folder is left where `mktemp` made it, for macOS to clear.
+
+/// Waits until the chat shown stands stopped by the person, to continue.
+priv fn stands(mut p: CarryPeer) -> bool needs { std.sys.Host, std.os.Libc } {
+    tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && !s.shown().busy && s.shown().paused() > 0, 20)
+}
+
+/// Presses Continue twice on chat `id`, as a person in a hurry does, and waits until all its work is done, its
+/// message `text` read `reads` times: what went wrong.
+priv fn continues(home: str, mut p: CarryPeer, id: str, text: str, reads: u64) -> str needs { std.sys.Host, std.os.Libc } {
+    p.s.outbox.push("resume\t$id\n")
+    p.s.outbox.push("resume\t$id\n")
+    if !tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && !s.shown().busy && s.shown().items.any(|it| it.text.contains("All steps done.")), 60) { return "it did not finish. " }
+    let ch = p.s.shown()
+    let out = steps_wrong(home, id)
+    let read = carry_log(home, id, "got").count(|l| l.contains(text))
+    if read != reads { out.push("its message was read $read times. ") }
+    if ch.items.count(|it| it.kind == Kind.User) != 1 { out.push("its message is not once in the transcript. ") }
+    if ch.items.count(|it| it.kind == Kind.Wake) != 1 || ch.paused() != 0 { out.push("it did not go on once. ") }
+    out
+}
+
+/// A turn on `pick` stopped as the log says `what` with `holding`, its server killed in between when `kill`, then continued.
+priv fn halt_once(bin: str, home: str, mut p: CarryPeer, pick: str, what: str, holding: str, kill: bool) -> str needs { std.sys.Host, std.os.Libc } {
+    let .Some(id) = begins(home, mut p, pick, WORK, what, holding) else { return "it never came to that. " }
+    p.s.outbox.push("stop\t$id\n")
+    if !stands(mut p) { return "it does not stand stopped. " }
+    if kill {
+        let wrong = crash(bin, home, mut p)
+        if !wrong.is_empty() { return wrong }
+        if !stands(mut p) { return "it does not stand stopped after its server's end. " }
+    }
+    // Nothing goes on by itself.
+    let turns = carry_log(home, id, "got").len()
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |_s| false, 2)
+    if carry_log(home, id, "got").len() != turns { return "it went on by itself. " }
+    // One whose CLI never said it read it is told what it began with, so it stands in the log once more.
+    let ch = p.s.shown()
+    let doubt = if ch.paused_at() is .Some(k) { ch.items[k].waited == "unread" } else { false }
+    let wrong = continues(home, mut p, id, WORK, if doubt && !ch.session.is_empty() { 2 } else { 1 })
+    let told = carry_log(home, id, "got").count(|l| l.contains("The person stopped your last turn"))
+    if told != 1 { wrong.push("it was told $told times what happened. ") }
+    wrong
+}
+
+/// An agent at work with two children, all stopped by one Stop: all three go on, each once, and it hears of each child once.
+priv fn halt_family(bin: str, home: str, mut p: CarryPeer, pick: str) -> str needs { std.sys.Host, std.os.Libc } {
+    let id = "${std.time.wall_ns()}-1"
+    p.s.start(id, "$home/proj", pick)
+    p.s.outbox.push("${records("bot\t$id\t$home/proj", ["Pip", "7"])}\n")
+    p.s.send(WORK)
+    let kids = ["$id-a", "$id-b"]
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.unsent(s.open).is_empty(), 10)
+    for k in kids { p.s.outbox.push("${records("spawn\t$k\t$home/proj", [id.clone(), "", WORK.clone()])}\n") }
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |_s| kids.all(|k| carry_log(home, k, "ended").len() > 1), 30)
+    p.s.outbox.push("stop\t$id\n")
+    if !stands(mut p) { return "it does not stand stopped. " }
+    if !tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| kids.all(|k| if s.index(k) is .Some(i) { s.chats[i].paused() > 0 } else { false }), 20) { return "its subagents do not stand stopped. " }
+    let wrong = crash(bin, home, mut p)
+    if !wrong.is_empty() { return wrong }
+    if !stands(mut p) { return "it does not stand stopped after its server's end. " }
+    if kids.any(|k| told_of_kid(home, id, k) > 0) { wrong.push("it was woken for what the person stopped. ") }
+    p.s.outbox.push("resume\t$id\n")
+    p.s.outbox.push("resume\t$id\n")
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && !s.shown().busy && kids.all(|k| told_of_kid(home, id, k) > 0), 90)
+    for who in [id.clone(), kids[0].clone(), kids[1].clone()] {
+        wrong.push(steps_wrong(home, who))
+        let n = carry_log(home, who, "got").count(|l| l.contains("The person stopped your last turn"))
+        if n != 1 { wrong.push("$who went on $n times. ") }
+    }
+    for k in kids { if told_of_kid(home, id, k) != 1 { wrong.push("it heard of $k ${told_of_kid(home, id, k)} times. ") } }
+    wrong
+}
+
+/// `pick` stopped at each moment and continued: what went wrong.
+priv fn play_e2e(pick: str) -> str needs { std.sys.Host, std.os.Libc } {
+    let bin = std.sys.Env.var("FINAL_E2E_BIN") ?? ""
+    if bin.is_empty() { return "" }
+    let err = ""
+    let home = (run_tool("/bin/sh", ["-c", "cd -P -- \"$$(mktemp -d)\" && pwd -P"], "/", mut err) ?? "").trim()
+    if !home.starts_with("/") { return "no scratch folder" }
+    let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_SETUP, "sh", home.clone(), "server/chats/carry_e2e_agent.py"], "", mut err)
+    let p = CarryPeer { cuts: false, fd: -1, s: Session {}, inbox: std.bytes.Bytes.new() }
+    if !carry_dial(bin, home, mut p) { return "The server did not start in $home. $err" }
+    let wrong = ""
+    for kill in [false, true] {
+        let how = if kill { ", its server killed between" } else { "" }
+        wrong.push(named(pick, "read and nothing done$how", halt_once(bin, home, mut p, pick, "got", "", kill)))
+        wrong.push(named(pick, "a command running$how", halt_once(bin, home, mut p, pick, "ran", "\"step\": 3}", kill)))
+    }
+    wrong.push(named(pick, "an agent and its subagents", halt_family(bin, home, mut p, pick)))
+    close_fd(p.fd)
+    let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_KILL, "sh", home.clone()], "/", mut err)
+    if wrong.is_empty() { "" } else { "$wrong In $home" }
+}
+
+test "a turn the person stopped goes on when they ask, whatever its CLI, each message and command once" {
+    provide { std.sys.Host, std.os.Libc } {
+        for pick in ["haiku", "codex:gpt-5", "agy:gemini-pro", "grok:grok-4"] {
+            let wrong = play_e2e(pick)
+            if !wrong.is_empty() { std.sys.Stdio.eprintln(wrong) }
+            assert wrong.is_empty()
+        }
+    }
+}

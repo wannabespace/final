@@ -1,6 +1,6 @@
 package com.wannabespace.finalapp.kit
 
-/** A process a command left running (server/procs.blood's Job). */
+/** A process a command left running (server/agents/procs.blood's Job). */
 data class Job(val pid: Int, val group: Int, val command: String, val secs: Int)
 
 /** From what Script.jobs printed, the processes in the chat's groups whose command has returned. */

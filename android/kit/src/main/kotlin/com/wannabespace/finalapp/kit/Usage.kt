@@ -23,9 +23,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-// Usage analytics (usage.blood's twin on the phone; docs/ANALYTICS.md, Phones): which features are used
+// Usage analytics (usage/usage.blood's twin on the phone; docs/ANALYTICS.md, Phones): which features are used
 // and how much each turn used, as events of one fixed catalogue (Usage.Name) whose properties are typed
-// (Usage.Props), sent in batches to the developer's PostHog project (posthog.blood, through gen.swift)
+// (Usage.Props), sent in batches to the developer's PostHog project (usage/posthog.blood, through gen.swift)
 // only once the person has agreed. What was said or where is never a property: no field of Props is a
 // string but a Token, which only this file makes, from a word of a fixed shape that a list the app knows
 // has, or else "other".
@@ -64,7 +64,7 @@ class Token private constructor(val text: String) {
 /** The app's analytics: whether the person agreed and the install's id (in [shelf]), the events waiting
  *  (kept in the small [file]) and their sending. Silent with no key or host, and until share(true). */
 class Usage(private val shelf: Shelf, private val file: File, private val scope: CoroutineScope = MainScope()) {
-    /** The phone's catalogue: names the Mac's has (usage.blood's Name), for the same acts. */
+    /** The phone's catalogue: names the Mac's has (usage/usage.blood's Name), for the same acts. */
     internal enum class Name {
         AppLaunch, AppActivate,
         MachineAdd, MachineForget, MachineLink, ProjectOpen, FileOpen,
@@ -334,7 +334,7 @@ class Usage(private val shelf: Shelf, private val file: File, private val scope:
             }.getOrNull()
         }
 
-        /** The kind of a failure from its words, which are never sent themselves (usage.blood's failure_of). */
+        /** The kind of a failure from its words, which are never sent themselves (usage/usage.blood's failure_of). */
         internal fun failure(words: String): Failure {
             val w = words.lowercase()
             fun any(vararg xs: String) = xs.any { it in w }

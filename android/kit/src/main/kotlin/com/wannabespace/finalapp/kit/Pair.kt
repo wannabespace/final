@@ -3,7 +3,7 @@ package com.wannabespace.finalapp.kit
 import java.security.MessageDigest
 import java.util.Base64
 
-/** What a Mac's pairing code holds (final://pair?…, phones.blood's pair_link): the pairing's id, the
+/** What a Mac's pairing code holds (final://pair?…, machines/phones.blood's pair_link): the pairing's id, the
  *  Mac's name, the door (the machine that shows the code: its user, host, port and host key) and the
  *  pairing key's seed, good for ten minutes and one knock. [hostKey] is the door's, as an OpenSSH line:
  *  the only one this link trusts. */
@@ -56,7 +56,7 @@ data class Granted(val name: String, val user: String, val host: String, val por
 
 private const val GRANT = "final-machines 1\t"
 
-/** The Mac's answer (phones.blood's grant_text): its name, then a machine a line. */
+/** The Mac's answer (machines/phones.blood's grant_text): its name, then a machine a line. */
 fun parseGrant(text: String): Pair<String, List<Granted>>? {
     val lines = parts(text, '\n')
     val head = lines.firstOrNull()?.takeIf { it.startsWith(GRANT) } ?: return null

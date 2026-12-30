@@ -1,0 +1,274 @@
+namespace final
+
+/// Starts beat `key` now (`flow.Beats.start`), from its first step again if it plays: `steps` of
+/// `STEP`, kept `life` (at least its steps).
+pub fn App.strike(mut a: App, key: str, from: str, steps: u64, life: i64) { a.beats.start(key, from, steps, life, a.now) }
+
+/// Beat `key` while it plays: the step it is on (0 up to its steps; its steps while it holds) and
+/// what was there before it. None once it has played, and always under Reduce Motion, which shows
+/// the end state.
+pub fn App.beat(a: App, key: str) -> Option<(u64, str)> { if a.still { .None } else { a.beats.step_at(key, a.now) } }
+
+/// A number that moves whenever a beat's step does, or a held mark comes or goes: the window
+/// draws again only when it changes.
+pub fn App.beat_phase(a: App, now: i64) -> u64 { rx.Stamp.new().u64(a.beats.revision(now)).bool(now - a.copied_at < COPIED_FOR).finish() }
+
+
+/// What the window showed of what the beats answer, as `App.notice` last saw it: the chat, its
+/// send button's mark, its gauge's cells, its meter, its model, the archived chats, its messages,
+/// the chats working, the chat whose sun last rose, the beats' phase.
+@derive(Eq, Show)
+pub struct Noticed {
+    chat: str = "",
+    send: str = "",
+    cells: u64 = 0,
+    meter: str = "",
+    model: str = "",
+    queued: str = "",
+    stored: u64 = 0,
+    users: u64 = 0,
+    /// Whether the chat's log was in, and how many turns were still before those held: a log
+    /// coming in, or earlier turns put above, is no change of its own.
+    whole: bool = false,
+    earlier: u64 = 0,
+    working: Vec<str> = [],
+    /// A new chat's draft (its words, pasted blocks and images) and the title its row showed.
+    draft: str = "",
+    named: str = "",
+    dawned: str = "",
+    /// The reply its blocks come in for (`App.revealed`): its item, how many of its blocks are
+    /// whole, how many were whole as it came into view (those show with no fade), and what they
+    /// were counted for (its length and whether it was still being written).
+    reply: Option<u64> = .None,
+    ready: u64 = 0,
+    shown: u64 = 0,
+    base: u64 = 0,
+    counted: u64 = 0,
+    phase: u64 = 0,
+}
+
+/// The send button's mark for chat `i`: with nothing to send, Stop while it works and Continue once the person
+/// stopped it, else Send.
+pub fn send_mark(a: App, i: u64) -> str {
+    if a.chats[i].drafted() { "arrow.up" } else if a.chats[i].busy { "stop.fill" } else if a.can_resume(i) { "play.fill" } else { "arrow.up" }
+}
+
+/// How many of the meter's gauge cells are on for chat `s`.
+pub fn meter_cells(s: Chat) -> u64 {
+    if s.meter.window == 0 { return 0 }
+    gauge_on(s.meter.context.to_f64().to_f32() / s.meter.window.to_f64().to_f32(), (SHARE_W / FIELD_CELL).to_f64().to_u64())
+}
+
+/// The micro-interactions' triggers, in one place: what changed since the window last looked
+/// starts its beat (a change that comes with opening another chat starts none: switching is
+/// instant), and the beats that have played go. True when the window should draw again: a beat
+/// began or its step moved.
+pub fn App.notice(mut a: App, now: i64) -> bool {
+    a.now = now
+    // News of a chat that moved the list's rows has them glide; most moves none, and marking those
+    // would ease whatever else of a row changes while a chat works.
+    if a.row_news || a.row_marks is .None {
+        let at = a.row_places()
+        if a.row_news && a.row_marks is .Some(was) && was != at { a.rows.start(now, SWIFT) }
+        a.row_marks = .Some(at)
+        a.row_news = false
+    }
+    // A view, not a copy: this runs on every pass of the window loop, and a long chat's items
+    // are megabytes.
+    let s = a.chats[a.current]
+    let was = a.noticed.clone()
+    // Its log coming in (a chat opened) starts none either: what it brings was there already.
+    let same = was.chat == s.id && was.whole == s.whole
+    let send = send_mark(a, a.current)
+    if same && send != was.send { a.strike("send", was.send, MORPH_STEPS, 0) }
+    let cells = meter_cells(s)
+    // A new value mid-fill fills on from the cells showing, not from the old value.
+    let showing = if a.beat("gauge") is .Some((k, from)) { fill_at(from.parse_u64() ?? was.cells, was.cells, k) } else { was.cells }
+    if same && cells != was.cells { a.strike("gauge", "${showing}", FILL_STEPS, 0) }
+    // The meter's totals come in as a turn ends: they rise into place.
+    let meter = if s.busy { "" } else { s.meter.line() }
+    if same && !meter.is_empty() && meter != was.meter { a.strike("meter", "", ROLL_STEPS, 0) }
+    let model = a.model_name(a.current)
+    if same && model != was.model { a.strike("model", "", ROLL_STEPS, 0) }
+    // The last message waiting over the composer goes out: its card folds shut with it in.
+    let queued = if s.queue.is_empty() { "" } else if s.queue[0].text.is_empty() { "Image" } else { s.queue[0].text.clone() }
+    if same && queued.is_empty() && !was.queued.is_empty() { a.strike("unqueued", was.queued, 5, ROOM_NS) }
+    let stored: u64 = 0
+    for c in a.chats { if c.archived && !c.unstarted() { stored += 1 } }
+    if same && stored != was.stored { a.strike("shelf", "", ROLL_STEPS, 0) }
+    // A message the server has just shown in the chat lands, from the composer.
+    let users: u64 = 0
+    let last: u64 = 0
+    for k in 0..s.items.len() { if s.items[k].kind == Kind.User { users += 1; last = k } }
+    if same && users > was.users && s.earlier == was.earlier && !a.replaying { a.strike("landed", "$last", 2, ROOM_NS) }
+    // A new chat's row comes with its draft's first character (it opens on `ROOM`), is named as
+    // the draft was at the person's last pause, and folds shut by that name once it is emptied.
+    let draft = if s.blank() && s.bot.is_empty() && s.drafted() { "${s.draft.text}\t${s.pastes.len()}\t${s.images.len()}" } else { "" }
+    if same && draft != was.draft && s.blank() && s.bot.is_empty() {
+        if draft.is_empty() { a.strike("gone:${s.id}", was.named, 5, ROOM_NS) } else {
+            if was.draft.is_empty() { a.strike("come:${s.id}", "", 1, ROOM_NS) }
+            // What it was named before this change: so a burst of keys shows the draft of the pause before it.
+            a.strike("named:${s.id}", if was.draft.is_empty() { a.row_label(a.current) } else { was.named.clone() }, 1, DRAFT_SETTLE)
+        }
+    }
+    let named = if draft.is_empty() { "" } else { a.row_label(a.current) }
+    // A chat that stops working settles into its mark; one finished in view holds a check.
+    let working: Vec<str> = []
+    for c in a.chats {
+        // A bot works while the chats it started do, and settles once the last of them ends.
+        if c.busy || (!c.bot.is_empty() && a.chats.any(|k| k.parent == c.id && k.busy)) { working.push(c.id.clone()); continue }
+        if !was.working.contains(c.id) { continue }
+        let seen = c.status() == Status.Idle || c.status() == Status.Draft
+        a.strike("settle:${c.id}", "", MORPH_STEPS, if seen { HOLD } else { 0 })
+    }
+    // The reply's blocks come in as each is whole: those that become whole together a `STEP`
+    // apart, each fading in as it comes. Only for the chat in view, followed on its end in a
+    // window in front: anything else shows whole at once (`base`), as does what had come before.
+    let reply = live_reply(s)
+    let ready: u64 = 0
+    let counted: u64 = 0
+    if reply is .Some(i) {
+        counted = rx.Stamp.new().u64(s.items[i].text.len()).bool(s.items[i].done).bool(s.busy && i + 1 == s.items.len()).finish()
+        ready = if same && was.reply == reply && was.counted == counted { was.ready } else { whole_blocks(s, i, parse_markdown(reply_text(s, i)).len()) }
+    }
+    let kept = same && s.earlier == was.earlier
+    let followed = kept && was.reply == reply
+    let lively = kept && a.active && a.transcript.follow && !a.still && !a.replaying
+    let showing = if !followed { 0 } else if a.beat("reveal") is .Some((k, from)) { cascade(from.parse_u64() ?? was.ready, was.ready, k) } else { was.ready }
+    // Once the turn has ended and its slots rest (`CALM_NS`, when it is drawn as any other turn),
+    // nothing of its reply is fresh: drawn anew there, it must not fade in again.
+    let settled = !s.busy && a.beat("reveal") is .None && now - a.grown.calm >= CALM_NS
+    let base = if !lively || settled { ready } else if followed { was.base } else { 0 }
+    if lively && ready > (if followed { was.ready } else { 0 }) { a.strike("reveal", "${showing}", cascade_steps(showing, ready), 0) }
+    let shown = std.num.max(if a.beat("reveal") is .Some((k, from)) { cascade(from.parse_u64() ?? ready, ready, k) } else { ready }, base)
+    // A block come in on a step of its own, with no line to say so, shows on the end of a
+    // followed transcript in the frame that lays it out, as what a line adds does.
+    if shown != was.shown && a.transcript.follow { a.land_end = true }
+    // The turn's rows ease open and shut, and its thought comes a sentence at a time (chat/grow.blood).
+    a.grown.lively = lively
+    let streamed = a.note_stream(s, kept, lively, now)
+    // A beat is kept a step past its life.
+    a.beats.prune(now - STEP)
+    let phase = rx.Stamp.new().u64(a.beat_phase(now)).u64(a.wait_phase()).finish()
+    let moved = phase != was.phase || streamed
+    a.noticed = Noticed { chat: s.id.clone(), send, cells, meter, model, queued, stored, users, whole: s.whole, earlier: s.earlier, working, draft, named, dawned: was.dawned, reply, ready, shown, base, counted, phase }
+    moved
+}
+
+/// The reply in chat `s` its blocks come in for: its last reply since the person's last message.
+pub fn live_reply(s: Chat) -> Option<u64> {
+    let k = s.items.len()
+    while k > 0 {
+        k -= 1
+        if s.items[k].kind == Kind.User { return .None }
+        if s.items[k].kind == Kind.Assistant { return .Some(k) }
+    }
+    .None
+}
+
+/// The text reply `i` of chat `s` is drawn from: while it is written, without a table still
+/// waiting for its delimiter row or a last line that may be an image (`settled_markdown`).
+/// A long paragraph still being written comes a sentence at a time (`early_cut`).
+pub fn reply_text(s: Chat, i: u64) -> str { if s.busy && i + 1 == s.items.len() { settled_markdown(s.items[i].text[0..early_cut(s.items[i].text)].clone()) } else { s.items[i].text.clone() } }
+
+/// How many of reply `i`'s `n` blocks are whole: all once it is, else all but the last, which may
+/// still be being written (a paragraph, a list's item, a fence not closed, a table).
+/// A long paragraph's whole sentences, shown ahead of it, are whole (`early_cut`).
+pub fn whole_blocks(s: Chat, i: u64, n: u64) -> u64 { if n == 0 || s.items[i].done || !(s.busy && i + 1 == s.items.len()) || early_cut(s.items[i].text) < s.items[i].text.len() { n } else { n - 1 } }
+
+/// How many steps a cascade from `from` blocks shown to `ready` whole takes: a block a `STEP`,
+/// `REVEAL_STEPS` at most, the rest coming with the last.
+pub fn cascade_steps(from: u64, ready: u64) -> u64 { if ready <= from { 0 } else { std.num.min(ready - from - 1, REVEAL_STEPS) } }
+
+/// How many blocks show at step `k` of a cascade from `from` to `ready`: the first at once.
+pub fn cascade(from: u64, ready: u64, k: u64) -> u64 { if k >= cascade_steps(from, ready) { ready } else { from + k + 1 } }
+
+/// How many of reply `i`'s `n` blocks show, and the first of them that fades in as it comes in
+/// (`appear`), as `App.notice` decided: a reply it does not follow shows its whole blocks, with
+/// none fading.
+pub fn App.revealed(a: App, s: Chat, i: u64, n: u64) -> (u64, u64) {
+    let whole = whole_blocks(s, i, n)
+    let w = a.noticed
+    if w.chat != s.id || w.reply != .Some(i) { return (whole, n) }
+    let ready = std.num.min(w.ready, whole)
+    let shown = if a.beat("reveal") is .Some((k, from)) { cascade(from.parse_u64() ?? ready, ready, k) } else { ready }
+    (std.num.min(std.num.max(shown, w.base), whole), w.base)
+}
+
+/// A gauge's cells at step `k` of its fill from `from` to `to`: a cell a step while that takes
+/// `FILL_STEPS` or fewer, evenly in `FILL_STEPS` past that.
+pub fn fill_at(from: u64, to: u64, k: u64) -> u64 {
+    let d = if to > from { to - from } else { from - to }
+    let n = std.num.min(d, FILL_STEPS)
+    if n == 0 || k + 1 >= n { return to }
+    let moved = d * (k + 1) / n
+    if to > from { from + moved } else { from - moved }
+}
+
+/// The first launch (`HELLO_STEPS`), once per install (`~/.final/seen`): the window prints itself
+/// top to bottom through a dithered curtain, the empty chat's sun rises over its horizon, its title
+/// sets in from the left and the composer comes down onto its shadow. Nothing waits for it: the
+/// window takes keys and clicks all the while, and any of them ends it. Each part runs over its
+/// steps of the beat: `(first step, steps)`.
+pub const HELLO_CURTAIN: (u64, u64) = (0, 12)
+pub const HELLO_SUN: (u64, u64) = (6, 10)
+pub const HELLO_TITLE: (u64, u64) = (12, 8)
+pub const HELLO_LAND: (u64, u64) = (19, 4)
+
+/// How long a new chat's row keeps the title its draft had after the last key: a pause in typing.
+pub const DRAFT_SETTLE: i64 = 400000000
+
+/// How high over its place the composer waits on the first launch before it lands.
+pub const LAND_LIFT: f32 = 12.0
+
+/// How far part `at` of the first launch is at its step `k`: 0 before it, 1 once done.
+pub fn hello_part(k: u64, at: (u64, u64)) -> f32 {
+    let (from, n) = at
+    if k < from { return 0.0 }
+    std.f32.min(1.0, (k - from + 1).to_f32() / n.to_f32())
+}
+
+/// How far each part of the first launch is now: all done when it is not playing.
+priv fn hello(a: App, at: (u64, u64)) -> f32 { if a.beat("hello") is .Some((k, _)) { hello_part(k, at) } else { 1.0 } }
+
+/// A new chat's sun rises once (`DAWN_STEPS`) and its composer comes to the middle, when the pointer
+/// opened it, not when it is come back to. One a key opened (⌘N, ⇧⌘N) is there whole on its first
+/// frame: the person is already typing.
+pub fn App.dawn(mut a: App) {
+    let s = a.chats[a.current]
+    if !s.items.is_empty() || s.busy || a.noticed.dawned == s.id { return }
+    a.noticed.dawned = s.id.clone()
+    if a.root.by_key { return }
+    a.strike("dawn", s.id.clone(), DAWN_STEPS, 0)
+}
+
+/// `text` keyed `key` on a line `h` tall, rising into place while a beat steps (`k`, `roll`): a
+/// count or a label that changed.
+priv fn rolled(mut v: ui.View<Msg>, key: str, text: str, ink: ui.StyleId, h: f32, k: Option<u64>) {
+    if k is .Some(step) {
+        v.row(key, ui.Box { style: roll_box(mut v), w: .Hug, h: .Fixed { pt: h }, align: .Center }) { mut v =>
+            v.text("n", text, ink)
+            roll(mut v, step)
+        }
+    } else { v.text(key, text, ink) }
+}
+
+/// The most of a reply said to a screen reader as its turn ends; the rest is read in place.
+pub const SAID_MOST: u64 = 240
+
+/// What a screen reader is told as chat `s`'s turn ends: its last reply's first paragraph, its
+/// marks of emphasis and code left out, cut at a word past `SAID_MOST`; "Reply finished" before
+/// it. Nothing for a turn with no reply of its own (one that failed says so in its own way).
+pub fn reply_said(s: Chat) -> str {
+    let k = s.last_reply() ?? return ""
+    for j in k..s.items.len() { if s.items[j].kind == Kind.User { return "" } }
+    let text = s.items[k].text.trim()
+    if text.is_empty() { return "" }
+    let first = text.split("\n\n")[0].trim()
+    let plain = first.replace("*", "").replace("`", "").replace("#", "").replace("_", "").replace("\n", " ")
+    let cut = if plain.len() <= SAID_MOST { plain.trim().clone() } else {
+        let at = plain[0..SAID_MOST].rfind(" ") ?? SAID_MOST
+        "${plain[0..at].trim()}…"
+    }
+    "Reply finished: ${cut}"
+}

@@ -1,6 +1,6 @@
 import Foundation
 
-// Limits (server/limits.blood and the Mac's limits.blood): why a turn stopped, read from the CLI's
+// Limits (server/agents/limits.blood and the Mac's models/limits.blood): why a turn stopped, read from the CLI's
 // own words and codes; a chat held at its limit until it resets, which its server resumes by its
 // clock; and what each CLI says is left of its limits on a machine (`limits` lines).
 
@@ -150,7 +150,7 @@ public struct Limits: Equatable, Sendable {
 public func unknownLeft(_ a: Agent, _ why: String) -> String {
     if why == "key" { return "Left: unknown. \(a.maker) does not tell an API key's balance or limits." }
     if why == "signedout" { return "Left: unknown while \(a.title) is signed out." }
-    // What its usage command said (server/probes.blood).
+    // What its usage command said (server/agents/probes.blood).
     if why == "plan" { return "Left: unknown. \(a.title) tells it only for a subscription's sign-in." }
     if why == "unread" { return "Left: unknown. \(a.title) could not read it just now." }
     if why == "failed" { return "Left: unknown. \(a.title)'s usage command did not answer." }

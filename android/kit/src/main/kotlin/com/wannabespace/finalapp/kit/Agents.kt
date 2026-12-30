@@ -1,8 +1,8 @@
 package com.wannabespace.finalapp.kit
 
 /** The agents a chat runs on. A pick's prefix names its agent ("codex:gpt-6.3"); none is Claude Code's.
- *  [login] is the agent's own sign-in, run in a terminal on the machine (server/rpc.blood's
- *  Agent.login); [install] the line its maker gives to install it (versions.blood), "" where Final
+ *  [login] is the agent's own sign-in, run in a terminal on the machine (server/agents/rpc.blood's
+ *  Agent.login); [install] the line its maker gives to install it (machines/versions.blood), "" where Final
  *  knows none; [symbol] the bitmap the Mac draws for it. */
 enum class Agent(val prefix: String, val title: String, val login: String, val install: String, val symbol: String) {
     Claude("", "Claude Code", "claude auth login", "curl -fsSL https://claude.ai/install.sh | bash", "logo.claude"),
@@ -53,13 +53,13 @@ private fun seriesLabel(m: String): String {
     return upFirst(parts[0]) + if (version.isEmpty()) "" else " " + version.joinToString(".")
 }
 
-/** A model the list offers (server/chat.blood's Model): its series (what a pick keeps), its name now,
+/** A model the list offers (server/chats/chat.blood's Model): its series (what a pick keeps), its name now,
  *  what it is for, whether it waits under "Older models", and its reasoning levels. */
 data class Model(val series: String, val name: String, val about: String = "", val older: Boolean = false, val levels: List<String> = emptyList()) {
     val agent: Agent get() = Agent.of(series)
 }
 
-/** The list before any agent has told the server its own (models.blood's models): Claude Code's
+/** The list before any agent has told the server its own (models/models.blood's models): Claude Code's
  *  default and its three series, as the Mac's window starts with, so a new chat on a server that
  *  has not said (an agent slow to answer, or none answering) still picks one. */
 val startingModels: List<Model> = listOf(

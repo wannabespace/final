@@ -1,6 +1,6 @@
 import Foundation
 
-/// What an item of the transcript is (server/chat.blood's `Kind`). `wake` begins a turn the agent
+/// What an item of the transcript is (server/chats/chat.blood's `Kind`). `wake` begins a turn the agent
 /// started on its own; its text is why. `carry` is where Final compacted the chat (Carry.swift).
 public enum Kind: Sendable, Equatable { case user, thinking, assistant, tool, notice, error, wake, carry }
 
@@ -48,7 +48,7 @@ public struct Item: Equatable, Sendable, Identifiable {
     }
 }
 
-/// How a message in the queue stands (`Lot` in server/chat.blood): it waits, Final's own; its CLI was given it and
+/// How a message in the queue stands (`Lot` in server/chats/chat.blood): it waits, Final's own; its CLI was given it and
 /// has not said it took it in; or the CLI went before it said so.
 public enum Lot: Sendable { case waits, given, doubt }
 
@@ -107,7 +107,7 @@ public func count(_ n: Int) -> String {
     return "\(n)"
 }
 
-/// `part` of `whole` in whole percent, "<1%" for a sliver (view/composer.blood's `share`).
+/// `part` of `whole` in whole percent, "<1%" for a sliver (chat/composer.blood's `share`).
 public func share(_ part: Int, _ whole: Int) -> String {
     guard whole > 0 else { return "" }
     let p = part * 100 / whole
@@ -145,7 +145,7 @@ public func ago(_ then: Date, now: Date = Date()) -> String {
 public let titleMax = 120
 
 /// `line` cut to fit the chat list.
-/// Where a file attached for a chat on another machine is there (`CARRIED` in server/chat.blood).
+/// Where a file attached for a chat on another machine is there (`CARRIED` in server/chats/chat.blood).
 public let carried = "~/.final/images/"
 
 /// `text` as the person reads it: each carried file (`<seed>-<n>-<name>`) by its own name (`as_read`).
@@ -228,7 +228,7 @@ public func commandLabel(_ command: String) -> String {
 /// What follows a project's folder in the folder holding its worktrees.
 public let worktrees = ".worktrees/"
 
-/// One chat as the window sees it: the server's log replayed (server/chat.blood's `Chat`, window side).
+/// One chat as the window sees it: the server's log replayed (server/chats/chat.blood's `Chat`, window side).
 public struct Chat: Equatable, Sendable, Identifiable {
     public var id: String
     public var cwd: String
@@ -275,7 +275,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var seed: UInt64 = 0
     public var parent = ""
     /// The chat this one was forked from, its title then and how it goes on from it (`origin`
-    /// record: "transcript" or "session"), the twin of `Chat.origin` in server/chat.blood.
+    /// record: "transcript" or "session"), the twin of `Chat.origin` in server/chats/chat.blood.
     public var origin = ""
     public var originTitle = ""
     public var originKind = ""
@@ -291,7 +291,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// The machine it is on, as an address with no path (`ssh://mini`), "" until its link says:
     /// with `cwd`, where it is from (`address`), as the Mac's rows carry it.
     public var machine = ""
-    /// Whether `items` holds the whole transcript (server/chat.blood's `Chat.whole`): a chat
+    /// Whether `items` holds the whole transcript (server/chats/chat.blood's `Chat.whole`): a chat
     /// listed by its `list` record keeps only what its row needs until it is opened and its
     /// server sends its log, between `open` and `shown`.
     public var whole = true
@@ -309,7 +309,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// Held at its limit until it goes on by itself (`held` records, a `list` record's part after
     /// the question), and what the running turn heard of its limits (`Chat.refused`).
     public var hold: Hold?
-    /// Where Final's own compaction of the chat stands (`Chat.carry`, server/carry.blood).
+    /// Where Final's own compaction of the chat stands (`Chat.carry`, server/chats/carry.blood).
     var carry = Carry.none
     /// How long the running turn worked before Final cut it, in ms (`Chat.before_ms`).
     var beforeMs = 0
@@ -413,7 +413,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         items = out + items
     }
 
-    /// A bot's folders, the first where its turns run (`Chat.places` in server/chat.blood).
+    /// A bot's folders, the first where its turns run (`Chat.places` in server/chats/chat.blood).
     public var places: [String] {
         var out = [cwd]
         for p in folders where !out.contains(p) { out.append(p) }
@@ -444,7 +444,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// Whether the last thing in it is an error: a failed chat.
     public var failed: Bool { !busy && endMark == "error" }
 
-    /// How its last turn ended, as a banner says it (`Chat.ended` in server/chat.blood): the reply's first
+    /// How its last turn ended, as a banner says it (`Chat.ended` in server/chats/chat.blood): the reply's first
     /// line, cut at 120 characters; "Failed: " and the failure's title; "Stopped"; else "Finished".
     public var ended: String {
         guard whole else { return endedAs }
@@ -525,7 +525,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         items.append(it)
     }
 
-    /// Applies one entry of the chat's log (server/chat.blood's `apply_record`): a turn's end is
+    /// Applies one entry of the chat's log (server/chats/chat.blood's `apply_record`): a turn's end is
     /// unseen until a `read` record.
     public mutating func apply(record line: String) {
         let was = busy
@@ -626,7 +626,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
                 meter = m
             }
         case "missed": push(Item(kind: .notice, text: "Missed: " + first))
-        // What an agent did to a chat it started, or was done to this one by it (server/kids.blood's
+        // What an agent did to a chat it started, or was done to this one by it (server/bots/kids.blood's
         // `noted`): what, the chat it is about, the words.
         case "noted" where parts.count >= 3: push(Item(kind: .notice, text: parts[2], detail: parts[0], callID: parts[1]))
         case "started": if let st = Started.from(first) { starts.append(st) }
@@ -889,7 +889,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     }
 }
 
-/// Where a working directory's chats are kept as Markdown (server/memory.blood's `chats_dir`).
+/// Where a working directory's chats are kept as Markdown (server/store/memory.blood's `chats_dir`).
 public func chatsDir(_ home: String, _ cwd: String) -> String {
     var slug: [UInt8] = []
     for c in cwd.utf8 {

@@ -38,7 +38,7 @@ class BotListTests {
         expect(Project(p.machine, "/w").kidsLabel("b") == "")
     }
 
-    // The twin of bots.blood's `App.needs_you` (and the rows of view/sidebar.blood that say it).
+    // The twin of bots/bots.blood's `App.needs_you` (and the rows of sidebar/sidebar.blood that say it).
     @Test fun needsYouIsTheMacsOneRuleForBotsAndChats() {
         val p = board()
         val done = "claude\t" + $$"""{"type":"result","duration_ms":1000}"""

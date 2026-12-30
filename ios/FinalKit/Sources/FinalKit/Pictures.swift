@@ -70,7 +70,7 @@ public func pictureAt(_ dest: String, cwd: String) -> String {
     return (cwd.hasSuffix("/") ? String(cwd.dropLast()) : cwd) + "/" + rest
 }
 
-/// s with its %XX escapes read back (`std.enc.push_percent_decode_lossy` in shown.blood's `picture_at`).
+/// s with its %XX escapes read back (`std.enc.push_percent_decode_lossy` in files/shown.blood's `picture_at`).
 public func unescapeURL(_ s: String) -> String {
     let b = Array(s.utf8)
     var out: [UInt8] = []

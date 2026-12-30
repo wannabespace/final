@@ -1,6 +1,6 @@
 import Foundation
 
-// A reply comes in a block at a time (view/motion.blood's `App.notice` and `App.revealed`): a
+// A reply comes in a block at a time (chat/motion.blood's `App.notice` and `App.revealed`): a
 // block shows once it is whole, and blocks that become whole together come a step apart.
 
 /// How many blocks a reply comes in as: each item of a list, anything else one.

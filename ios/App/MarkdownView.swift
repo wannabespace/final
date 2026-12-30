@@ -141,7 +141,7 @@ extension CodeBlock {
 }
 
 extension CodeBlock {
-    /// A command's output as a terminal shows it (view/term.blood's `term_runs`): the sixteen
+    /// A command's output as a terminal shows it (chat/term.blood's `term_runs`): the sixteen
     /// named colours are the theme's (`Ink.ansi`), the rest as given, moved toward the ink until
     /// they read on the card; bold is the full ink, since the mono face has no heavier weight;
     /// dim and italic read as the output's own ink; underlined text and an OSC 8 link are a
@@ -171,7 +171,7 @@ extension CodeBlock {
         return out
     }
 
-    /// A tint's colour on this theme, or none for the terminal's own (view/term.blood's `term_color`).
+    /// A tint's colour on this theme, or none for the terminal's own (chat/term.blood's `term_color`).
     static func color(_ c: UInt32) -> Color? {
         if c == 0 { return nil }
         func rgb(_ v: UInt32) -> Color { Color(red: Double(v >> 16 & 0xff) / 255, green: Double(v >> 8 & 0xff) / 255, blue: Double(v & 0xff) / 255) }

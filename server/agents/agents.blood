@@ -1,0 +1,445 @@
+namespace final
+
+// Each chat's agent as a process: started when its chat has something to send, its pipes pumped
+// every loop, and stopped when a stop takes too long or it idles; and the installed agents asked
+// for their model lists as the server starts.
+
+/// One chat's agent, the output it has not recorded yet, and what turns the agent's lines into
+/// Claude Code's and back (`Peer`).
+priv struct Proc {
+    chat: u64,
+    child: std.sys.PipeChild,
+    pending: std.bytes.Bytes,
+    peer: Peer,
+    /// Whether the peer's first requests are written.
+    begun: bool = false,
+    /// Wall nanoseconds since its chat has been stopping, or 0.
+    stopping: i64 = 0,
+    /// Wall nanoseconds since its chat has been idle, or 0.
+    idle: i64 = 0,
+    /// The bot's name it was started with, which its runtime description says.
+    bot: str = "",
+    /// The keys' generation it started under (`Server.key_gen`): an idle one of an older goes.
+    key_gen: u64 = 0,
+    /// The account it was started as: an idle one of another goes.
+    account: str = "",
+    /// Whether it was started on the chat's earlier session, and whether its start is recorded
+    /// (`started`, after the agent's first line).
+    resumed: bool = false,
+    told: bool = false,
+    /// The MCP servers its runtime description names: those there were as it started. One added since
+    /// is told with the chat's next process, so a running one keeps its context and its cache.
+    mcp: Vec<str> = [],
+    /// When it started, wall ns.
+    since: i64 = 0,
+}
+
+/// How long a stopped turn may take to give its result before its Claude Code is killed.
+priv const STOP_WAIT: i64 = 5000000000
+
+/// How long an idle chat keeps its Claude Code; the next message resumes the session.
+priv const IDLE_WAIT: i64 = 600000000000
+
+/// Starts the agent `pick` runs on for a chat in `cwd`, resuming `session`; without a `chat` it
+/// only answers for its model list. Another agent than Claude Code first gets the files it reads.
+/// With a key kept for its CLI (`keyed`), Claude Code finds it in its environment for this one
+/// launch (`Secret.lend`, taken back as soon as it has started) and Codex signs in with it.
+priv fn spawn(chat: str, cwd: str, session: str, pick: str, bot: str = "", forks: str = "", keyed: bool = false, account: str = "", mcp: Vec<str> = []) -> std.sys.PipeChild needs { std.sys.Process, std.sys.Env, std.sys.Fs, Secret } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/env")
+    let home = std.sys.Env.var("HOME") ?? ""
+    let a = agent_of(pick)
+    std.sys.arg(mut cmd, "PATH=${agent_path(home)}")
+    // The chat its commands run in, for `final spawn` and the commands beside it (`cli/agent.blood`).
+    if !chat.is_empty() { std.sys.arg(mut cmd, "FINAL_CHAT=$chat") }
+    if a == Agent.Claude {
+        let as_who = account_env(home, account)
+        if !as_who.is_empty() { std.sys.arg(mut cmd, as_who) }
+        for x in claude_args(home, cwd, if session.is_empty() { forks } else { session }, pick, chat, bot, session.is_empty() && !forks.is_empty(), keyed, mcp) { std.sys.arg(mut cmd, x) }
+    } else {
+        for f in rpc_files(a, home, cwd, chat, bot, mcp) {
+            std.sys.Fs.make_dir_all(std.path.parent(f.path) ?? home)?
+            std.sys.write_text(f.path, f.text)?
+        }
+        if a == Agent.Codex && !std.sys.Fs.exists(codex_catalog_path(home))? { let _ = codex_catalog(home)? }
+        for x in rpc_args(a, home, chat, keyed && a == Agent.Codex) { std.sys.arg(mut cmd, x) }
+    }
+    std.sys.in_dir(mut cmd, cwd)
+    let lent = keyed && !a.key_var().is_empty() && Secret.lend(std.bytes.of_str(key_store(home)).view_of(), std.bytes.of_str(a.command()).view_of(), std.bytes.of_str(a.key_var()).view_of()) == 1
+    errdefer { if lent { Secret.unlend() } }
+    let child = std.sys.spawn_stdin(cmd)?
+    if lent { Secret.unlend() }
+    child
+}
+
+/// The PATH agents start with: `final` first, then where an app opened from the Dock misses.
+pub fn agent_path(home: str) -> str needs { std.sys.Env } {
+    tools_path(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin")
+}
+
+/// Whether agent `a`'s command is on `agent_path`.
+pub fn installed(home: str, a: Agent) -> bool needs { std.sys.Env, std.sys.Fs } {
+    on_path(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", a.command())
+}
+
+/// Writes Codex's model catalog without its other tools (`codex_models`), which every Codex
+/// Final starts reads; false when Codex gave none. It runs while the server waits, so it is cut
+/// off after `CATALOG_WAIT`.
+priv fn codex_catalog(home: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/env")
+    for x in ["PATH=${agent_path(home)}", "codex", "debug", "models"] { std.sys.arg(mut cmd, x) }
+    std.sys.in_dir(mut cmd, home)
+    cmd.timeout_ns = CATALOG_WAIT
+    let out = std.sys.run_bytes(cmd, 0)?
+    let json = std.text.from_utf8_lossy(out.stdout)
+    let ok = out.status == std.sys.Exit.Code { code: 0 }
+    if !ok || !json.trim().starts_with("{") { return false }
+    std.sys.Fs.make_dir_all(rpc_dir(home, Agent.Codex))?
+    std.sys.write_text(codex_catalog_path(home), codex_models(json))?
+    true
+}
+
+/// How long `codex debug models` may take, in nanoseconds.
+priv const CATALOG_WAIT: u64 = 10000000000
+
+/// Reads what Claude Code has written so far without waiting: `.None` when nothing is ready,
+/// `.Some(0)` once it has exited.
+pub fn poll(mut c: std.sys.PipeChild, mut into: std.bytes.Bytes) -> Option<u64> needs { std.sys.Process } fails { std.sys.IoError } {
+    try { .Some(c.read_within(mut into, 0)?) } catch {
+        std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => .None,
+        _ => ?,
+    }
+}
+
+/// Writes the chat's outbox, as the agent takes it, and reads what the agent wrote; what the
+/// peer gives the chat at once goes on `lines`. `true` once the agent has exited.
+priv fn pump(mut p: Proc, mut s: Chat, now: u64, mut lines: Vec<str>) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    if !p.begun {
+        p.begun = true
+        for r in p.peer.start() { p.child.write_all(std.bytes.of_str(r))? }
+    }
+    for line in s.outbox {
+        let out = p.peer.send(line, now)
+        for r in out.requests { p.child.write_all(std.bytes.of_str(r))? }
+        lines.append_cloned(out.lines)
+    }
+    s.outbox.clear()
+    for r in p.peer.answer() { p.child.write_all(std.bytes.of_str(r))? }
+    for _ in 0..64u64 {
+        let .Some(n) = poll(mut p.child, mut p.pending)? else { break }
+        if n == 0 { return true }
+    }
+    false
+}
+
+/// Starts the agent of every chat with something to send and none running, then pumps each.
+priv fn step(mut procs: Vec<Proc>, mut s: Server) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Secret } {
+    // A fresh start ends the agent the chat had, so its next message starts a new session.
+    let i: u64 = 0
+    while i < procs.len() {
+        if !s.chats[procs[i].chat].renew { i += 1; continue }
+        abort(procs.remove(i) ?? return)
+    }
+    for ch in mut s.chats { ch.renew = false }
+    for c in 0..s.chats.len() {
+        if s.chats[c].outbox.is_empty() { continue }
+        if procs.any(|p| p.chat == c) { continue }
+        let home = std.sys.Env.var("HOME") ?? ""
+        let agent = agent_of(s.chats[c].pick)
+        if !installed(home, agent) {
+            s.chats[c].outbox.clear()
+            s.record(c, record("fail", "${agent.title()} is not installed on this machine."))
+            continue
+        }
+        // No command of the chat runs while its agent does not: its procs file keeps what still runs.
+        let groups = procs_path(home, s.chats[c].id)
+        if agent == Agent.Claude && (std.sys.Fs.exists(groups) ?? false) { prune_procs([groups]) }
+        try {
+            // A key is the CLI's own sign-in's: another account is started as itself.
+            let account = if agent == Agent.Claude { s.chats[c].account.clone() } else { "" }
+            let keyed = agent.keyable() && account.is_empty() && has_key(key_store(home), agent)
+            let mcp = mcp_names(home)
+            let peer = peer(home, s.chats[c].cwd, s.chats[c].id, s.chats[c].session, s.chats[c].pick, s.chats[c].bot, s.chats[c].forks, keyed, mcp)
+            // A session fork's first start carries its origin's context, as a resume does.
+            let carried = !s.chats[c].session.is_empty() || !s.chats[c].forks.is_empty()
+            procs.push(Proc { chat: c, child: spawn(s.chats[c].id, s.chats[c].cwd, s.chats[c].session, s.chats[c].pick, s.chats[c].bot, s.chats[c].forks, keyed, account, mcp)?, account, mcp, pending: std.bytes.Bytes.new(), peer, bot: s.chats[c].bot.clone(), resumed: carried, key_gen: s.key_gen, since: std.time.wall_ns() })
+        } catch {
+            std.sys.IoError { .. } => {
+                s.chats[c].outbox.clear()
+                let there = try { let _ = std.sys.Fs.lstat(s.chats[c].cwd)?; true } catch { std.sys.IoError { .. } => false }
+                s.record(c, record("fail", if there { "${agent.title()} did not start." } else { "The folder ${s.chats[c].cwd} is gone." }))
+            }
+        }
+    }
+    let now = std.time.wall_ns()
+    let ms = (now / 1000000).to_u64()
+    let i: u64 = 0
+    while i < procs.len() {
+        let c = procs[i].chat
+        let lines: Vec<str> = []
+        let exited = try { pump(mut procs[i], mut s.chats[c], ms, mut lines)? } catch { std.sys.IoError { .. } => true }
+        for raw in take_lines(mut procs[i].pending) {
+            let out = procs[i].peer.read(raw, ms)
+            for r in out.requests { let _ = try { procs[i].child.write_all(std.bytes.of_str(r))?; true } catch { std.sys.IoError { .. } => false } }
+            // The key is read for the one line that carries it, written, and dropped.
+            if out.login { let _ = try { procs[i].child.write_all(std.bytes.of_str(codex_login(key_store(std.sys.Env.var("HOME") ?? ""))))?; true } catch { std.sys.IoError { .. } => false } }
+            lines.append_cloned(out.lines)
+        }
+        // A line the chat takes nothing from (status, thinking token counts) is neither kept
+        // nor sent; one that only streams what a later line repeats whole is sent, not kept.
+        let agent_now = procs[i].peer.agent
+        for said in lines {
+            // A limit's reset its words say, read on this machine's clock (`with_until`).
+            let line = with_until(said, now)
+            let events = parse(line)
+            if events.is_empty() { continue }
+            // What it says of its limits is the machine's; one that only says a limit allows turns
+            // is not the chat's.
+            if events.any(|e| e is Event.Limit { .. }) {
+                s.take_limits(agent_now, events, now, procs[i].account)
+                if events.all(|e| e is Event.Limit { status, .. } && status == "allowed") { continue }
+            }
+            // The echo of a message is kept short: it repeats the message and its images.
+            if events[0] is Event.Taken { count } {
+                s.record(c, "took\t$count")
+                continue
+            }
+            if events[0] is Event.Boundary {
+                s.between(c)
+                continue
+            }
+            if events[0] is Event.Back { at } {
+                s.record(c, "back\t$at")
+                continue
+            }
+            let live = events.all(|e| e.live())
+            // Kept and sent without what Final never reads (`slim_line`).
+            let rec = slim_record("claude\t$line")
+            if live { s.stream(c, rec) } else { s.record(c, rec) }
+            // What the session began with, once, after the agent's first line says what it has.
+            if !procs[i].told && events.any(|e| e is Event.Init { .. }) {
+                procs[i].told = true
+                let home = std.sys.Env.var("HOME") ?? ""
+                let a = procs[i].peer.agent
+                s.record(c, started_record(a, line, prompt(s.chats[c].cwd, home, a.tool(), procs[i].bot, s.chats[c].id, procs[i].mcp), procs[i].resumed))
+            }
+        }
+        if !exited {
+            if !s.chats[c].stopping && !(s.chats[c].carry is Carry.Cutting | Carry.Closing) { procs[i].stopping = 0 } else if procs[i].stopping == 0 { procs[i].stopping = now }
+            let idle = !s.chats[c].busy && s.chats[c].outbox.is_empty()
+            if !idle { procs[i].idle = 0 } else if procs[i].idle == 0 { procs[i].idle = now }
+            // A stop with no result in time cuts the turn off with its Claude Code. An idle one
+            // goes too, at once for a chat put away or a bot renamed (its next turn starts again on
+            // its session, told its new name).
+            // Final's own interrupt is given the same time, and one the agent does not take ends no
+            // command: that waits until none runs.
+            let spared = s.chats[c].carry is Carry.Cutting | Carry.Closing && !s.chats[c].stopping && s.chats[c].running_tool()
+            let wedged = procs[i].stopping > 0 && now - procs[i].stopping > STOP_WAIT && !spared
+            // An idle one started under keys that changed since goes too: its next turn starts on them.
+            let spare = idle && (s.chats[c].archived || (procs[i].peer.agent == Agent.Claude && s.chats[c].account != procs[i].account) || s.chats[c].bot != procs[i].bot || now - procs[i].idle > IDLE_WAIT || (procs[i].key_gen != s.key_gen && procs[i].peer.agent.keyable()))
+            if !wedged && !spare { i += 1; continue }
+            abort(procs.remove(i) ?? return)
+            s.chats[c].outbox.clear()
+            if wedged { s.record(c, "stopped\t") }
+            continue
+        }
+        let cause = last_words(mut procs[i])
+        let title = procs[i].peer.agent.title()
+        abort(procs.remove(i) ?? return)
+        // What the gone process did not read is not sent to the next.
+        s.chats[c].outbox.clear()
+        // Between a turn's end and the cut nothing runs that could fail, and one Final interrupted is cut.
+        if s.chats[c].carry is Carry.Cut | Carry.Handed { continue }
+        if s.chats[c].carry == Carry.Cutting && !s.chats[c].stopping {
+            s.record(c, "stopped\t")
+            continue
+        }
+        s.record(c, records("fail", ["$title stopped. Your next message starts it again.", cause]))
+    }
+    for c in 0..s.chats.len() {
+        if s.chats[c].full || s.chats[c].carry is Carry.Cut | Carry.Handed { s.carry_on(c, still_running(std.sys.Env.var("HOME") ?? "", s.chats[c])) }
+    }
+}
+
+/// The commands chat `ch` left running, which outlive its agent: Claude Code's, whose commands run
+/// through `MARK`; no other agent has a like of it.
+priv fn still_running(home: str, ch: Chat) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    if ch.agent() != Agent.Claude { return [] }
+    let ours = groups(std.sys.Fs.read_text(procs_path(home, ch.id)) ?? return [])
+    let cmd = std.sys.command("/bin/ps")
+    for x in ["-axo", "pid=,pgid=,etime=,command="] { std.sys.arg(mut cmd, x) }
+    let ps = try { std.text.from_utf8_lossy(std.sys.run_bytes(cmd, 0)?.stdout) } catch { std.sys.IoError { .. } => return [] }
+    [ends_of("- ${j.command}", 300).replace("\n", " ") for j in left_running(ps, ours)]
+}
+
+/// The end of what Claude Code wrote to stderr, which says why it stopped.
+priv fn last_words(mut p: Proc) -> str needs { std.sys.Process } {
+    let b = std.bytes.Bytes.new()
+    let _ = try { p.child.read_stderr_some(mut b)?; true } catch { std.sys.IoError { .. } => false }
+    let text = std.text.from_utf8_lossy(b.view_of()).trim()
+    if text.len() <= 2000 { return text }
+    text[text.floor_char_boundary(text.len() - 2000)..text.len()].clone()
+}
+
+/// An installed agent asked for its model list, what it has written, and since when; Codex for its
+/// limits too (`reads`), or for them alone (`lists` false).
+priv struct Asking { agent: Agent, child: std.sys.PipeChild, pending: std.bytes.Bytes, since: i64, reads: bool = false, lists: bool = true }
+
+/// How often a window's `limits` may have the limits read again for free (Codex's), in ns.
+pub const LIMITS_EVERY: i64 = 300000000000
+
+/// Reads Codex's limits again, for free, when a window asked and the last reading is older than
+/// `LIMITS_EVERY`: its app-server answers `account/rateLimits/read` with no turn.
+priv fn ask_limits(home: str, mut s: Server, mut out: Vec<Asking>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, Secret } {
+    let now = std.time.wall_ns()
+    if now - s.limited_at < LIMITS_EVERY || !installed(home, Agent.Codex) { return }
+    // Until Codex has listed its models, asking for them reads its limits too (`ask_models`).
+    if out.any(|q| q.agent == Agent.Codex) || s.listing_of(Agent.Codex) != AgentState.Listed { return }
+    s.limited_at = now
+    let child = try { spawn("", home, "", Agent.Codex.prefix())? } catch { std.sys.IoError { .. } => return }
+    let sent = try {
+        for l in [init_request(Agent.Codex), notice("initialized", "{}"), request(LIMITS_ID, "account/rateLimits/read", "{\"excludeResetCreditDetails\":true}")] { child.write_all(std.bytes.of_str(l))? }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !sent {
+        child.abort()
+        return
+    }
+    out.push(Asking { agent: Agent.Codex, child, pending: std.bytes.Bytes.new(), since: now, reads: true, lists: false })
+}
+
+/// The agents in the order the model list shows them.
+pub const AGENTS: [Agent; 4] = [Agent.Claude, Agent.Codex, Agent.Antigravity, Agent.Grok]
+
+/// The agent whose command is `c`.
+pub fn agent_named(c: str) -> Option<Agent> {
+    for a in AGENTS { if a.command() == c { return .Some(a) } }
+    .None
+}
+
+/// Asks each installed agent not listed yet nor being asked for its model list (Codex's catalog
+/// is written again first when Codex changed since it was): as the server starts, and when a
+/// window asks (`models`). A list that stands is said again only once it changes, unless
+/// `retry`, which says it is being asked.
+priv fn ask_models(home: str, mut s: Server, mut out: Vec<Asking>, retry: bool) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, Secret } {
+    for a in AGENTS {
+        let was = s.listing_of(a)
+        let busy = false
+        for i in 0..out.len() { if out[i].agent == a { busy = true } }
+        if was == AgentState.Listed || busy { continue }
+        if !installed(home, a) {
+            s.listing_is(a, AgentState.Missing)
+            continue
+        }
+        // Codex's catalog is written again only when Codex changed since (it takes a while, and is large).
+        let stale = a == Agent.Codex && (try { std.sys.Fs.stat(codex_catalog_path(home))?.modified.ns } catch { std.sys.IoError { .. } => 0 }) < tool_time(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", a.command())
+        if stale && !(try { codex_catalog(home)? } catch { std.sys.IoError { .. } => false }) {
+            s.listing_is(a, AgentState.Failed)
+            continue
+        }
+        let child = try { spawn("", home, "", a.prefix(), "", "", a == Agent.Claude && has_key(key_store(home), a))? } catch { std.sys.IoError { .. } => {
+            s.listing_is(a, AgentState.Failed)
+            continue
+        } }
+        let lines: Vec<str> = if a == Agent.Claude { [INIT_LINE] } else { rpc_catalog_requests(a, home) }
+        let sent = try {
+            for l in lines { child.write_all(std.bytes.of_str(l))? }
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !sent {
+            child.abort()
+            s.listing_is(a, AgentState.Failed)
+            continue
+        }
+        if a == Agent.Codex { s.limited_at = std.time.wall_ns() }
+        out.push(Asking { agent: a, child, pending: std.bytes.Bytes.new(), since: std.time.wall_ns(), reads: a == Agent.Codex })
+        if retry || was == AgentState.Missing { s.listing_is(a, AgentState.Asking) }
+    }
+    s.say_models()
+}
+
+/// Reads each agent's model list once it answers, gives every window the lists so far and stops
+/// that agent; one that refuses (signed out, or failing), exits or takes over `MODELS_WAIT` is
+/// stopped without it, and the windows are told how it stands.
+priv fn take_models(mut asking: Vec<Asking>, mut s: Server) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let now = std.time.wall_ns()
+    let i: u64 = 0
+    while i < asking.len() {
+        let a = asking[i].agent
+        let exited = try { poll(mut asking[i].child, mut asking[i].pending)? == .Some(0) } catch { std.sys.IoError { .. } => true }
+        let said = if exited { AgentState.Failed } else { AgentState.Silent }
+        let refused = false
+        for line in take_lines(mut asking[i].pending) {
+            // Codex's limits, read for free beside its models: a key's login has none to tell.
+            if asking[i].reads { if rpc_limits(line) is .Some((lines, why)) {
+                asking[i].reads = false
+                if !why.is_empty() { if s.forget_limits(a, why) { s.say_limits(now) } }
+                for l in lines { s.take_limits(a, parse(l), now) }
+                continue
+            } }
+            if !asking[i].lists { continue }
+            let list = if a == Agent.Claude { catalog(line) } else { rpc_catalog(a, line) }
+            if list.is_empty() {
+                if a != Agent.Claude && rpc_refusal(line) is .Some(l) {
+                    said = l
+                    refused = true
+                }
+                continue
+            }
+            s.take_catalog(a, list)
+            asking[i].lists = false
+            s.listing_is(a, AgentState.Listed)
+            s.say_models()
+        }
+        // Its list in, it waits on for its limits as long as its list could have taken.
+        let waits = (asking[i].lists && !refused) || asking[i].reads
+        if waits && !exited && now - asking[i].since <= MODELS_WAIT { i += 1; continue }
+        if asking[i].lists {
+            // Signed out, what was known of its limits was another account's.
+            if said == AgentState.SignedOut && s.forget_limits(a, "signedout") { s.say_limits(now) }
+            s.listing_is(a, said)
+            s.say_models()
+        }
+        let q = asking.remove(i) ?? return
+        let Asking { child, .. } = move q
+        child.abort()
+    }
+}
+
+/// Puts agent `a`'s models in the list in its place.
+priv fn Server.take_catalog(mut s: Server, a: Agent, list: Vec<Model>) {
+    let all: Vec<Model> = []
+    for b in AGENTS {
+        if b == a { all.append_cloned(list) } else { for m in s.catalog { if agent_of(m.series) == b { all.push(m.clone()) } } }
+    }
+    s.catalog = all
+}
+
+/// How agent `a`'s list stands here: being asked until it is said.
+pub fn Server.listing_of(s: Server, a: Agent) -> AgentState {
+    for i in 0..s.listing.len() { if AGENTS[i] == a { return s.listing[i] } }
+    AgentState.Asking
+}
+
+priv fn Server.listing_is(mut s: Server, a: Agent, l: AgentState) {
+    while s.listing.len() < AGENTS.len() { s.listing.push(AgentState.Asking) }
+    for i in 0..AGENTS.len() { if AGENTS[i] == a { s.listing[i] = l } }
+}
+
+/// Sends every window the `models` record once it says something new.
+priv fn Server.say_models(mut s: Server) {
+    let rec = models_record(s.catalog, s.listing)
+    if rec == s.models { return }
+    s.models = rec
+    for i in 0..s.clients.len() { if s.clients[i].chat.is_empty() { s.clients[i].outbox.push_str("${s.models}\n") } }
+}
+
+/// How long the server waits for the agents' model lists, in nanoseconds.
+priv const MODELS_WAIT: i64 = 30000000000
+
+priv fn abort(move p: Proc) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let Proc { child, peer, .. } = move p
+    child.abort()
+    // Its agent definition is written again before its next start (`profile_path`).
+    let path = profile_path(peer.agent, std.sys.Env.var("HOME") ?? "", peer.profile)
+    if !path.is_empty() { let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false } }
+}

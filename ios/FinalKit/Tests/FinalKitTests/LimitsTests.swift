@@ -2,7 +2,7 @@ import Testing
 import Foundation
 @testable import FinalKit
 
-// The twins of server/limits_tests.blood and limits_tests.blood, on the same lines.
+// The twins of server/agents/limits_tests.blood and models/limits_tests.blood, on the same lines.
 
 private func claude(_ json: String) -> String { "claude\t" + json }
 

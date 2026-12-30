@@ -1,0 +1,142 @@
+namespace final
+
+// The queue end to end, on the server of the executable `FINAL_E2E_BIN` names with a stand-in for each CLI
+// (carry_e2e_agent.py): messages sent while a turn runs go in between two of its commands, Interrupt puts
+// its own in first, and each is read exactly once though the server is killed as they wait, as they are
+// handed over, as they are read and as the turn is interrupted. `--timeout=300`, as carry_e2e_tests.blood.
+
+priv const MARKS: [str; 3] = ["mark one", "mark two", "mark three, and go on with the small work"]
+
+/// How many times the stand-in of chat `id` read each of `MARKS`, and the order it read them in ("132").
+priv fn marks_read(home: str, id: str) -> ([u64; 3], str) needs { std.sys.Fs } {
+    let n: [u64; 3] = [0, 0, 0]
+    let order = ""
+    for l in carry_log(home, id, "got") {
+        let at = l.find("\"said\": ") ?? continue
+        for k in 0..3u64 { if l[at..l.len()].contains(MARKS[k]) {
+            n[k] += 1
+            order.push("${k + 1}")
+        } }
+    }
+    (n, order)
+}
+
+/// A chat on `pick` works through a long command while `MARKS` are sent, the third put in at once with
+/// `now`, and the server is killed as the log says `what` with `holding` in it ("" never, "waits" as they
+/// wait): what went wrong.
+priv fn queue_run(bin: str, home: str, mut p: CarryPeer, pick: str, now: bool, what: str, holding: str) -> str needs { std.sys.Host, std.os.Libc } {
+    let id = "${std.time.wall_ns()}-1"
+    let name = "$pick${if now { ", interrupted" } else { "" }}${if what.is_empty() { "" } else { ", killed at '$what $holding'" }}"
+    p.s.start(id, "$home/proj", pick)
+    p.s.send("please work in small steps")
+    if !tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.shown().items.any(|it| it.detail == "step-3"), 30) { return "$name: it never ran. " }
+    for m in MARKS { p.s.send(m) }
+    if !tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.unsent(s.open).is_empty() && s.shown().queue.len() == 3, 10) { return "$name: the messages do not wait. " }
+    let wrong = ""
+    if !marks_read(home, id).1.is_empty() || !carry_log(home, id, "given").all(|l| !l.contains("mark")) { wrong.push("One was given before its step. ") }
+    if now {
+        if !p.s.queue_act("now", 2) { wrong.push("It could not be asked for. ") }
+        let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.shown().stopping || s.shown().queue.len() < 3, 5)
+    }
+    let doubts = 0u64
+    if !what.is_empty() {
+        if what != "waits" && !carry_wait(home, id, what, holding, 30) { return "$name: it never came to that. " }
+        let err = ""
+        let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_KILL, "sh", home.clone()], "/", mut err)
+        if !carry_dial(bin, home, mut p) { return "$name: the server did not start again. " }
+        if !tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && !s.shown().busy, 60) { return "$name: it is not idle after. " }
+        // It went on by itself. What is in doubt stays for the person, who sees whether it was read.
+        loop {
+            let k = p.s.shown().queue.find_index(|q| q.lot == Lot.Doubt) ?? break
+            let m = p.s.shown().queue[k].text.clone()
+            let read = carry_log(home, id, "got").any(|l| l.contains(m))
+            doubts += 1
+            if read {
+                let _ = p.s.queue_act("unqueue", k)
+                let n = p.s.shown().queue.len()
+                if !tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.shown().queue.len() < n, 10) { return "$name: one is not taken back. " }
+            } else {
+                let _ = p.s.queue_act("now", k)
+                if !tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| !s.shown().queue.any(|q| q.text == m), 20) { return "$name: one is not sent again. " }
+            }
+            if doubts > 3 { return "$name: it doubts without end. " }
+        }
+        let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| !s.shown().busy, 60)
+        // One it could not go on from, as it began with a message in doubt, is the person's to go on with.
+        if !p.s.shown().queue.is_empty() || !p.s.shown().items.any(|it| it.text.contains("All steps done.")) { p.s.send("go on with the small work") }
+    }
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && s.unsent(s.open).is_empty() && !s.shown().busy && s.shown().queue.is_empty() && s.shown().items.any(|it| it.text.contains("All steps done.")), 90)
+    let ch = p.s.shown()
+    let (n, order) = marks_read(home, id)
+    for k in 0..3u64 {
+        if n[k] != 1 { wrong.push("'${MARKS[k]}' was read ${n[k]} times. ") }
+        let kept = ch.items.count(|it| it.kind == Kind.User && it.text == MARKS[k])
+        if kept != 1 && (doubts == 0 || kept > 1) { wrong.push("'${MARKS[k]}' is $kept times in the transcript. ") }
+    }
+    for k in 1..13u64 {
+        let times = carry_log(home, id, "ended").count(|l| l.contains("\"step\": $k}"))
+        if times != 1 { wrong.push("step $k ended $times times. ") }
+    }
+    if ch.busy || !ch.queue.is_empty() { wrong.push("It is not at rest. ") }
+    if doubts == 0 && order != (if now { "312" } else { "123" }) { wrong.push("They were read as $order. ") }
+    if what.is_empty() {
+        let turns = carry_log(home, id, "end").len()
+        if turns != (if now { 2 } else { 1 }) { wrong.push("It took $turns turns. ") }
+        if ch.items.any(|it| it.kind == Kind.Error) { wrong.push("A turn failed. ") }
+    }
+    if wrong.is_empty() { "" } else { "$name: $wrong\n" }
+}
+
+/// `pick`'s queue through each way it can go: what went wrong.
+priv fn queue_e2e(pick: str) -> str needs { std.sys.Host, std.os.Libc } {
+    let bin = std.sys.Env.var("FINAL_E2E_BIN") ?? ""
+    if bin.is_empty() { return "" }
+    let err = ""
+    let home = (run_tool("/bin/sh", ["-c", "cd -P -- \"$$(mktemp -d)\" && pwd -P"], "/", mut err) ?? "").trim()
+    if !home.starts_with("/") { return "no scratch folder" }
+    let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_SETUP, "sh", home.clone(), "server/chats/carry_e2e_agent.py"], "", mut err)
+    let p = CarryPeer { cuts: false, fd: -1, s: Session {}, inbox: std.bytes.Bytes.new() }
+    if !carry_dial(bin, home, mut p) { return "The server did not start in $home. $err" }
+    let wrong = ""
+    for (now, what, holding) in [(false, "", ""), (true, "", ""), (false, "waits", ""), (false, "given", "mark one"), (false, "got", "mark one"), (true, "interrupt", ""), (true, "given", "mark three"), (true, "got", "mark three")] {
+        if what == "given" { let _ = try { std.sys.write_text("$home/slow", "")?; true } catch { std.sys.IoError { .. } => false } } else { let _ = try { std.sys.Fs.remove("$home/slow")?; true } catch { std.sys.IoError { .. } => false } }
+        wrong.push(queue_run(bin, home, mut p, pick, now, what, holding))
+    }
+    close_fd(p.fd)
+    let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_KILL, "sh", home.clone()], "/", mut err)
+    if !wrong.is_empty() { return "$wrong In $home" }
+    let _ = run_tool("/bin/rm", ["-rf", "--", home.clone()], "/", mut err)
+    ""
+}
+
+test "Claude Code reads what waits between two commands, an interrupted one first, each once through a crash at each point" {
+    provide { std.sys.Host, std.os.Libc } {
+        let wrong = queue_e2e("haiku")
+        if !wrong.is_empty() { std.sys.Stdio.eprintln(wrong) }
+        assert wrong.is_empty()
+    }
+}
+
+test "Codex reads what waits between two commands, an interrupted one first, each once through a crash at each point" {
+    provide { std.sys.Host, std.os.Libc } {
+        let wrong = queue_e2e("codex:gpt-5")
+        if !wrong.is_empty() { std.sys.Stdio.eprintln(wrong) }
+        assert wrong.is_empty()
+    }
+}
+
+test "Antigravity reads what waits between two commands, an interrupted one first, each once through a crash at each point" {
+    provide { std.sys.Host, std.os.Libc } {
+        let wrong = queue_e2e("agy:gemini-pro")
+        if !wrong.is_empty() { std.sys.Stdio.eprintln(wrong) }
+        assert wrong.is_empty()
+    }
+}
+
+test "Grok reads what waits between two commands, an interrupted one first, each once through a crash at each point" {
+    provide { std.sys.Host, std.os.Libc } {
+        let wrong = queue_e2e("grok:grok-4")
+        if !wrong.is_empty() { std.sys.Stdio.eprintln(wrong) }
+        assert wrong.is_empty()
+    }
+}

@@ -1,12 +1,12 @@
 package com.wannabespace.finalapp.kit
 
-// What the window's bots.blood and view/bots.blood say of a bot and the chats it started, for the
+// What the window's bots/bots.blood and bots/bots_view.blood say of a bot and the chats it started, for the
 // phone's bot screens.
 
-/** A folder's last name (folder.blood's folder_name). */
+/** A folder's last name (worktrees/folder.blood's folder_name). */
 fun folderName(path: String): String = parts(path, '/').lastOrNull() ?: path
 
-/** What a new bot says first, before any task (view/bots.blood's opening): who it is, where it works,
+/** What a new bot says first, before any task (bots/bots_view.blood's opening): who it is, where it works,
  *  what it does with a task and that it keeps notes, with the instructions typed for them. The app
  *  writes it; no turn starts and nothing is sent. */
 fun botOpening(bot: Chat, machine: String, notes: String): String {
@@ -15,12 +15,12 @@ fun botOpening(bot: Chat, machine: String, notes: String): String {
     return "I'm $name, working in ${folderName(bot.cwd)} on $machine. Give me a task; when it calls for it, I can start subagents and run things on a schedule. I keep notes in my own folder$kept."
 }
 
-/** A bot's state at a glance (bots.blood's bot_state). */
+/** A bot's state at a glance (bots/bots.blood's bot_state). */
 enum class BotState { New, Idle, Working, Waiting, NeedsYou, Failed }
 
 val Chat.isBot: Boolean get() = bot.isNotEmpty()
 
-/** A started chat's state (server/agent.blood's kid_state): working, done, failed, stopped, or new. */
+/** A started chat's state (cli/agent.blood's kid_state): working, done, failed, stopped, or new. */
 val Chat.kidState: String
     get() = when {
         busy -> "working"

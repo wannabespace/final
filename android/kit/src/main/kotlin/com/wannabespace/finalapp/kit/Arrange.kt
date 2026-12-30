@@ -7,7 +7,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 /** The chat list's grouping, order and what its rows show, as ~/.final/list keeps them:
- *  "date active show=model,time,place" (App.arrangement and App.arrange in chat_list.blood).
+ *  "date active show=model,time,place" (App.arrangement and App.arrange in sidebar/chat_list.blood).
  *  [created]: newest first by when each started, else by when each was last active (SortBy). */
 data class Arrangement(
     val group: Group = Group.Date,
@@ -93,7 +93,7 @@ fun shelves(chats: List<Chat>, a: Arrangement, model: (Chat) -> String, place: (
         }
     }.toList()
 
-/** The chat list's group for a chat last active (or started) at [at] (chat_list.blood's day_group):
+/** The chat list's group for a chat last active (or started) at [at] (sidebar/chat_list.blood's day_group):
  *  Today, Yesterday, Previous 7 days, Previous 30 days, a month of the last twelve, then the year. */
 fun dayGroup(at: Instant, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String {
     val d = at.atZone(zone).toLocalDate()

@@ -263,7 +263,7 @@ private val Chat.finalReply: Item?
         return null
     }
 
-/** The question the last turn's final reply ends asking (server/chat.blood's Chat.asking), read from
+/** The question the last turn's final reply ends asking (server/chats/chat.blood's Chat.asking), read from
  *  its items as its turn ends. The server's own reading comes in each "list" record (asksAs), so a
  *  chat not opened has it too. */
 internal fun Chat.endsAsking(): String = finalReply?.let { questionOf(it.text) } ?: ""
@@ -289,7 +289,7 @@ fun chosenOf(reply: String, said: String): Int? {
 data class Answered(val choices: List<String>, val pick: Int)
 
 /** The choice of item [i]'s question that the person's next message answered with, word for word
- *  (chosen_of in app.blood): none when another reply came between. */
+ *  (chosen_of in window/app.blood): none when another reply came between. */
 fun Chat.chosen(i: Int): Int? {
     if (i !in items.indices) return null
     for (it in items.drop(i + 1)) {
@@ -299,7 +299,7 @@ fun Chat.chosen(i: Int): Int? {
     return null
 }
 
-/** What reply [i]'s questions were answered with (chosen_parts in app.blood): its one question's pick,
+/** What reply [i]'s questions were answered with (chosen_parts in window/app.blood): its one question's pick,
  *  or one for each of several, parsed back from the one message that answered them all (picksOf);
  *  none when it was not answered with its choices. */
 fun Chat.answered(i: Int): List<Answered> {

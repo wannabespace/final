@@ -3,7 +3,7 @@ package com.wannabespace.finalapp.kit
 import kotlin.test.Test
 
 class SlashTests {
-    // view/slash_tests.blood's cases, with the caret at the draft's end.
+    // chat/slash_tests.blood's cases, with the caret at the draft's end.
 
     @Test fun slashAtTheStartOfALine() {
         expect(slashAt("/") == SlashAt(at = 0, name = ""))

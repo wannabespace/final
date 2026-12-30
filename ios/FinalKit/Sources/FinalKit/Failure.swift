@@ -2,17 +2,17 @@ import Foundation
 
 // What a failed turn or a missing folder says, as the Mac says it.
 
-/// Whether what a turn failed with says the agent is not signed in (`signed_out` in app.blood).
+/// Whether what a turn failed with says the agent is not signed in (`signed_out` in window/app.blood).
 public func signedOut(_ text: String) -> Bool {
     let l = text.lowercased()
     return ["failed to authenticate", "not logged in", "please run /login", "invalid authentication", "401 unauthorized"].contains { l.contains($0) }
 }
 
-/// Whether a failed turn says its agent's command is not on the machine (server/agents.blood's
+/// Whether a failed turn says its agent's command is not on the machine (server/agents/agents.blood's
 /// "<agent> is not installed on this machine." record).
 public func agentMissing(_ text: String) -> Bool { text.hasSuffix(" is not installed on this machine.") }
 
-/// An error item's title (`failure_title` in app.blood): what a sign-in that ran out says, a
+/// An error item's title (`failure_title` in window/app.blood): what a sign-in that ran out says, a
 /// missing agent by the machine's name, the item's own words else.
 public func failureTitle(_ it: Item, agent: Agent, machine: String, last4: String = "") -> String {
     // Run on an API key whose maker refused it, the plain cause (`keyTrouble`).
@@ -25,7 +25,7 @@ public func failureTitle(_ it: Item, agent: Agent, machine: String, last4: Strin
 
 extension Agent {
     /// The line its maker gives to install it, for the person to run there (`Agent.install` in
-    /// versions.blood); "" where Final knows none.
+    /// machines/versions.blood); "" where Final knows none.
     public var install: String {
         switch self {
         case .claude: "curl -fsSL https://claude.ai/install.sh | bash"
@@ -62,7 +62,7 @@ extension Chat {
     public var inWorktree: Bool { cwd.contains(worktrees) }
 }
 
-/// Why a turn run on an API key failed, from its words (`key_why` in server/secret.blood).
+/// Why a turn run on an API key failed, from its words (`key_why` in server/agents/secret.blood).
 public enum KeyWhy: Sendable { case invalid, credit, rate, disabled, other }
 
 public func keyWhy(_ text: String) -> KeyWhy {
@@ -75,7 +75,7 @@ public func keyWhy(_ text: String) -> KeyWhy {
 }
 
 /// A failed turn's plain cause when its CLI ran on an API key ending `last4` ("" for none) and its
-/// words say the key was the trouble; "" otherwise (`key_trouble` in server/secret.blood).
+/// words say the key was the trouble; "" otherwise (`key_trouble` in server/agents/secret.blood).
 public func keyTrouble(_ a: Agent, last4: String, text: String) -> String {
     if last4.isEmpty { return "" }
     switch keyWhy(text) {
@@ -88,7 +88,7 @@ public func keyTrouble(_ a: Agent, last4: String, text: String) -> String {
 }
 
 /// The last four of each CLI's API key a `keys` record says is set (`read_keys` in
-/// server/secret.blood), by its command: never a key, only how it stands.
+/// server/agents/secret.blood), by its command: never a key, only how it stands.
 public func parseKeys(_ rest: String) -> [String: String] {
     let p = decodeAll(rest)
     var out: [String: String] = [:]

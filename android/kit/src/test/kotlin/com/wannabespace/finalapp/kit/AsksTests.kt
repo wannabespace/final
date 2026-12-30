@@ -165,7 +165,7 @@ class AsksTests {
         expect(d.asksAs == "" && d.asking == null)
     }
 
-    // app.blood's `chosen_of` and `chosen_parts` (view/view_tests.blood's answered-question cases):
+    // window/app.blood's `chosen_of` and `chosen_parts` (tests/view_tests.blood's answered-question cases):
     // an answered question keeps its mark, read from the transcript.
     @Test fun anAnsweredQuestionIsReadBackFromTheTranscript() {
         fun chat(reply: String, said: String?): Chat {

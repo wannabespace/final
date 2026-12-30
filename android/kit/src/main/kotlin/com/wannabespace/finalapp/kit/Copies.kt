@@ -133,7 +133,7 @@ const val COPIES_KEPT = 536_870_912L
 data class Copy(val name: String, val size: Long, val time: Instant)
 
 /** The kept copies that go so the rest keep at most [most] bytes together, the oldest first
- *  (pictures_to_drop in shown.blood). */
+ *  (pictures_to_drop in files/shown.blood). */
 fun copiesToDrop(files: List<Copy>, most: Long): List<String> {
     var total = files.sumOf { it.size }
     return files.sortedBy { it.time }.takeWhile { f -> (total > most).also { total -= f.size } }.map { it.name }

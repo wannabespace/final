@@ -55,7 +55,7 @@ import Testing
     #expect(sorted([t1, t2], Arrangement(), now: now).map(\.id) == ["t2", "t1"])
 }
 
-// view/sidebar.blood's `row_meta`: a chat whose worktree is gone says Removed where its place goes.
+// sidebar/sidebar.blood's `row_meta`: a chat whose worktree is gone says Removed where its place goes.
 @Test func aRowWhoseWorktreeIsGoneSaysRemoved() throws {
     var c = Chat(id: "a", cwd: "/r.worktrees/fix")
     c.machine = "ssh://mini"

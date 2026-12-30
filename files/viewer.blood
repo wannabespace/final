@@ -1,0 +1,446 @@
+namespace final
+
+// The one way the window opens a picture or a shown file large (`Msg.OpenImage`, and `Msg.OpenFile` for
+// an image): the kit's image viewer (kit/viewer.blood) over the whole window; a file of another kind in
+// a native view between its bars (`show.blood`: PDFKit's, or Quick Look's preview). It shows the thumbnail the
+// window already has at once, scaled to the image's own size, and the full image once it is
+// decoded off the frame loop (`Menu.thumb_start`), with no move as it lands.
+
+/// The most it decodes: on
+/// its long side (8192 pixels, half of what a Mac's GPU takes, and 40 million pixels in all, so
+/// one image holds 160 MB at most), and an image smaller than `VIEW_LEAST` pixels is enlarged
+/// by a whole factor with square pixels, so a zoom past its pixels shows them, not a blur.
+pub const VIEW_MOST: i32 = 8192
+pub const VIEW_AREA: i64 = 40000000
+pub const VIEW_LEAST: i32 = 2048
+
+/// The viewer open: the files it steps through and the one shown (`k`), the node it was opened
+/// from (focus goes back there, but after a press, `hand`, home, as after any press), what the kit draws (`view`, made for `made`), the
+/// full image (`full`, uploaded as `full_id`), the viewer's size, the pointer (where it is,
+/// where a press began, how far it has moved since, and whether that press was on the paper), when
+/// it last moved (0 until the loop times it), whether it is closing, and the chat it was opened in:
+/// it goes with it.
+pub struct Viewer {
+    files: Vec<str>,
+    k: u64 = 0,
+    from: ui.Id = ui.Id.none(),
+    hand: bool = false,
+    view: Viewing = Viewing {},
+    made: str = "",
+    full: flow.Resource<u64> = waiting(),
+    loading: bool = false,
+    full_id: ui.ImageId = ui.ImageId.none(),
+    vw: f32 = 0.0,
+    vh: f32 = 0.0,
+    px: f32 = 0.0,
+    py: f32 = 0.0,
+    grab: bool = false,
+    gx: f32 = 0.0,
+    gy: f32 = 0.0,
+    moved: f32 = 0.0,
+    paper: bool = false,
+    rest_at: i64 = 0,
+    closing: bool = false,
+    step: i32 = 0,
+    web: WebSeen = WebSeen {},
+    web_do: i32 = 0,
+    base: str = "",
+    play: bool = false,
+    table: Option<TableView> = .None,
+    chat: str = "",
+}
+
+/// What an image in the viewer offers, in its bar's order; a page: Reload, Allow Network, Open in
+/// Browser, and the address it wanted to leave for (`Leave`), in the person's browser.
+@derive(Copy, Eq, Show)
+pub enum ViewerDo { Copy, Show, CopyPath, Attach, Reload, Network, Browser, Leave }
+
+/// The node the viewer is drawn as: its paper, where the keyboard goes as it opens, once it is drawn.
+pub fn viewer_id() -> ui.Id { ui.key("root").child("viewer").child("view") }
+
+/// Its bar's Close, the stop a file in a native view gives the keyboard on that bar.
+pub fn viewer_close_id() -> ui.Id { viewer_id().child("bars").child("top").child("close") }
+
+/// Where along the window's title strip a press is a control's (its left and right), as the last frame
+/// drew it; anywhere else there AppKit takes it to drag the window, before `ui` hears of it
+/// (`in_strip` in window/menu.m). The viewer lies over the strip with its bar in it, so while it is open
+/// they are its buttons' (all that follows its bar's gap), else each group's header's.
+pub fn strip_holes(scene: ui.Scene<Msg>, a: App) -> Vec<(f32, f32)> {
+    let bar = viewer_id().child("bars").child("top")
+    if scene.rect_of(bar) is .Some(b) { return if scene.rect_of(bar.child("gap")) is .Some(g) { [(g.x + g.w, b.x + b.w)] } else { [] } }
+    // While a title is renamed the whole strip is the window's, so a press there ends the edit
+    // as one anywhere else does, rather than dragging the window under it.
+    if a.renaming is .Some(_) { return [(0.0, 1.0e6)] }
+    let out: Vec<(f32, f32)> = []
+    for g in a.tiles.groups {
+        for k in ["bot", "face", "title", "status", "timers", "kids", "close"] { if scene.rect_of(strip_id(g.id).child(k)) is .Some(b) && b.y < HEADER_H { out.push((b.x, b.x + b.w)) } }
+    }
+    out
+}
+
+/// Opens `path` in the viewer, among `all` (the pictures of its message or reply) when it is
+/// one of them, from node `from`. A page runs, so only its own press opens it: the steps from the
+/// others pass it over, and it is there alone. A sound that plays is paused.
+pub fn App.open_viewer(mut a: App, path: str, from: ui.Id, all: Vec<str>) {
+    let files: Vec<str> = if all.contains(path) && native_how(a, path) != 7 { [f.clone() for f in all if native_how(a, f) != 7] } else { [path.clone()] }
+    let k = files.find_index(|f| f == path) ?? 0
+    if a.hushes() is .Some(ask) { a.audio_ask = .Some(ask) }
+    // It takes the keyboard itself: `prim.Focus` reads what has it, under a layer over the whole
+    // window, as in that layer (by its box), so the draft would keep it. As the press's when a press
+    // opened it, so nothing is ringed (`sync_views`).
+    a.give(if a.pictures.any(|p| p.file == path && p.note.is_empty() && p.form == .Table) { viewer_table_home() } else { viewer_id() })
+    let hand = a.root.focus.source == prim.FocusSource.Pointer
+    a.root.focus.hand = hand
+    a.viewer = .Some(Viewer { files, k, from, hand, chat: a.chats[a.current].id.clone() })
+}
+
+/// The viewer that opens now was opened by a press, which the scene knows and the focus read a frame ago does not
+/// when a click is over within one: the keyboard comes to it as the press's, and goes home after (`close_viewer`).
+pub fn App.viewer_pressed<M>(mut a: App, scene: ui.Scene<M>) {
+    let w = a.viewer.clone() ?? return
+    if w.closing || !(a.root.focus.ask == viewer_id() || a.root.focus.ask == viewer_table_home()) || !scene.eph.pointer_focus { return }
+    a.root.focus.hand = true
+    if !w.hand { a.viewer = .Some(Viewer { hand: true, ..w }) }
+}
+
+/// What the viewer offers for `file`: copied, shown in Finder (its path copied when it came from
+/// another machine), attached to the draft.
+pub fn App.viewer_does(a: App, file: str) -> Vec<ViewerDo> {
+    if native_how(a, file) == 7 {
+        let .Some(p) = a.pictures.find(|p| p.file == file) else { return [] }
+        let out: Vec<ViewerDo> = [ViewerDo.Reload]
+        if !a.web_net.contains(picture_key(p.chat, p.item, p.dest)) { out.push(ViewerDo.Network) }
+        out.push(ViewerDo.Browser)
+        if a.viewer is .Some(w) { if !w.web.wants.is_empty() && w.files[w.k] == file { out.push(ViewerDo.Leave) } }
+        return out
+    }
+    let far = if a.pictures.find(|p| p.file == file) is .Some(p) { remote_of(p.at) is .Some(_) } else { false }
+    [ViewerDo.Copy, if far { ViewerDo.CopyPath } else { ViewerDo.Show }, ViewerDo.Attach]
+}
+
+/// A thing the viewer offers as its bar shows it: a glyph and a name.
+pub fn viewer_do_button(d: ViewerDo) -> (str, str) {
+    match d {
+        ViewerDo.Copy => ("doc.on.doc", "Copy Image"),
+        ViewerDo.Show => ("folder", "Show in Finder"),
+        ViewerDo.CopyPath => ("link", "Copy Path"),
+        ViewerDo.Attach => ("paperclip", "Attach to Message"),
+        ViewerDo.Reload => ("arrow.clockwise", "Reload"),
+        ViewerDo.Network => ("network", "Allow Network"),
+        ViewerDo.Browser => ("safari", "Open in Browser"),
+        ViewerDo.Leave => ("arrow.up.right.square", "Open Link in Browser"),
+    }
+}
+
+/// What the kit draws now.
+pub fn App.viewing(a: App) -> Viewing {
+    let .Some(w) = a.viewer else { return Viewing {} }
+    // A file in a native view copies as a file, and its bars stay (the pointer over it is the view's).
+    let acts: Vec<(str, str)> = [if d == ViewerDo.Copy && w.view.native != 0 { ("doc.on.doc", "Copy File") } else { viewer_do_button(d) } for d in a.viewer_does(w.files[w.k])]
+    let wait = if w.view.id == ui.ImageId.none() && w.loading { a.held(w.full.phase(a.now)) } else { flow.Phase.Shown }
+    Viewing { acts, wait, shown: w.view.shown || w.view.native != 0 || w.table is .Some(_), ..w.view.clone() }
+}
+
+/// How far a press may wander and still be a click, in points.
+pub const CLICK_SLOP: f32 = 4.0
+
+/// Closes the viewer: drawn no more at once, let go by the loop (`sync_viewer`).
+pub fn App.close_viewer(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    let .Some(w) = a.viewer.clone() else { return }
+    if w.closing { return }
+    a.viewer = .Some(Viewer { closing: true, grab: false, ..w.clone() })
+    // The keyboard goes back to the picture it opened from when a key opened it, and rings it; after a press
+    // home, where typing was, with no ring, as from any control pressed.
+    a.give(if w.from != ui.Id.none() && !w.hand { w.from } else { draft_id(a) })
+    a.root.focus.hand = w.hand
+}
+
+/// What the viewer was asked, done.
+pub fn App.viewer_act(mut a: App, act: ViewerAct, mut cmds: ui.Cmds<Msg>) {
+    let .Some(w) = a.viewer.clone() else { return }
+    if w.closing { return }
+    let (vw, vh) = (w.vw, w.vh)
+    let s = w.view.clone()
+    let next = w.clone()
+    match act {
+        ViewerAct.Close => { a.close_viewer(mut cmds); return },
+        ViewerAct.In => next.view = zoom_step(s, true, vw, vh),
+        ViewerAct.Out => next.view = zoom_step(s, false, vw, vh),
+        ViewerAct.Fit => next.view = Viewing { zoom: 0.0, x: 0.5, y: 0.5, ..s.clone() },
+        ViewerAct.Actual => next.view = zoomed(s, 1.0, vw / 2.0, vh / 2.0, vw, vh),
+        // A second click on the paper is a click there, not a zoom.
+        ViewerAct.Toggle { x, y } => {
+            let r = view_rect(s, vw, vh)
+            if !(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) { a.close_viewer(mut cmds); return }
+            next.view = zoom_toggle(s, x, y, vw, vh)
+        },
+        ViewerAct.Next => if w.k + 1 < w.files.len() { next.k = w.k + 1; next.rest_at = 0 },
+        ViewerAct.Prev => if w.k > 0 { next.k = w.k - 1; next.rest_at = 0 },
+        ViewerAct.PagePrev => next.step = -1,
+        ViewerAct.PageNext => next.step = 1,
+        // Space closes the viewer, but plays or pauses a video (by the loop, `sync_viewer`).
+        ViewerAct.Space => if a.show_how == 4 && s.native != 0 { next.play = true } else { a.close_viewer(mut cmds); return },
+        ViewerAct.Act { k } => {
+            let does = a.viewer_does(w.files[w.k])
+            if k >= does.len() { return }
+            let file = w.files[w.k].clone()
+            let chat = if a.pictures.find(|p| p.file == file) is .Some(p) { p.chat.clone() } else { a.chats[a.current].id.clone() }
+            match does[k] {
+                ViewerDo.Copy => a.picture_do = .Some((PictureAct.Copy, file, chat)),
+                ViewerDo.Show => a.picture_do = .Some((PictureAct.Show, file, chat)),
+                ViewerDo.CopyPath => if a.pictures.find(|p| p.file == file) is .Some(p) { cmds.send(Msg.Copy { key: "path-${picture_key(p.chat, p.item, p.dest)}", text: path_there(p.at) }) },
+                ViewerDo.Attach => {
+                    a.picture_do = .Some((PictureAct.Attach, file, chat))
+                    a.close_viewer(mut cmds)
+                    return
+                },
+                // A page's: loaded again, by the loop (`sync_viewer`); with the network allowed for
+                // this page alone, until the window quits; or opened in the person's browser.
+                ViewerDo.Reload => a.viewer = .Some(Viewer { web_do: 1, ..w.clone() }),
+                ViewerDo.Network => {
+                    if a.pictures.find(|p| p.file == file) is .Some(p) { a.web_net.push(picture_key(p.chat, p.item, p.dest)) }
+                    a.viewer = .Some(Viewer { web_do: 2, ..w.clone() })
+                },
+                ViewerDo.Browser => if local_address(file) is .Some(l) { a.url = .Some(l.url()) } else { a.open_in_app(file) },
+                ViewerDo.Leave => if w.web.wants.starts_with("http://") || w.web.wants.starts_with("https://") { a.url = .Some(w.web.wants.clone()) },
+            }
+            return
+        },
+        ViewerAct.Grab { x, y } => {
+            let r = view_rect(s, vw, vh)
+            next.grab = true
+            next.gx = x
+            next.gy = y
+            next.moved = 0.0
+            next.paper = !(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+        },
+        ViewerAct.Point { x, y } => {
+            next.px = x
+            next.py = y
+            next.rest_at = 0
+            next.view = Viewing { shown: true, ..s.clone() }
+            if w.grab {
+                let (dx, dy) = (x - w.gx, y - w.gy)
+                if std.f32.abs(dx) + std.f32.abs(dy) > 0.0 {
+                    if pannable(s, vw, vh) { next.view = Viewing { shown: true, ..panned(s, dx, dy, vw, vh) } }
+                    next.gx = x
+                    next.gy = y
+                    next.moved = w.moved + std.f32.abs(dx) + std.f32.abs(dy)
+                }
+            }
+        },
+        ViewerAct.Let { x: _, y: _ } => {
+            next.grab = false
+            if w.grab && w.moved <= CLICK_SLOP && w.paper { a.close_viewer(mut cmds); return }
+        },
+        ViewerAct.Wheel { dx, dy, x, y, zoom } => {
+            next.px = x
+            next.py = y
+            next.view = if zoom { zoomed(s, view_k(s, vw, vh) * std.f32.min(2.0, std.f32.max(0.5, 1.0 - dy * 0.01)), x, y, vw, vh) } else { panned(s, -dx, -dy, vw, vh) }
+        },
+    }
+    a.viewer = .Some(move next)
+}
+
+/// Whether the chat the viewer was opened in is no longer the one in view, so that it goes too.
+pub fn App.viewer_left(a: App) -> bool { if a.viewer is .Some(w) { !w.chat.is_empty() && a.chats[a.current].id != w.chat } else { false } }
+
+/// Keeps the viewer in step with the window, once a turn: its size,
+/// the picture shown (its thumbnail and size at once, its full image decoded off the frame loop
+/// and uploaded as it lands, the one before let go), a pinch's zoom, the controls going as the
+/// pointer rests, and the viewer gone once it has closed. True when the window should draw again.
+priv fn sync_viewer(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env, Menu } {
+    let pinch = Menu.magnify()
+    let .Some(w) = a.viewer.clone() else { return false }
+    if w.closing || a.viewer_left() {
+        close_native(mut a)
+        if w.full_id != ui.ImageId.none() { let _ = r.with_window(Win.Main, { mut sh => sh.release_image(w.full_id) }) }
+        a.viewer = .None
+        return true
+    }
+    let next = w.clone()
+    let moved = false
+    // The pointer's last move is timed here, on the loop's clock (0: just now).
+    let now = std.time.wall_ns()
+    if next.rest_at == 0 { next.rest_at = now }
+    // Its size, from the frame just drawn.
+    if r.find_slot(Win.Main) is .Some(ix) {
+        if move r.take_slot(ix) is .Some(lw) {
+            if lw.session.scene.rect_of(viewer_id()) is .Some(at) {
+                if at.w != w.vw || at.h != w.vh { moved = true }
+                next.vw = at.w
+                next.vh = at.h
+            }
+            r.restore_slot(ix, move lw)
+        }
+    }
+    let file = w.files[w.k].clone()
+    if w.made != file && a.pictures.find(|p| p.file == file && p.note.is_empty() && p.form == .Table) is .Some(p) {
+        // A table: read whole and drawn by `ui` between the bars (files/table.blood).
+        close_native(mut a)
+        if w.full_id != ui.ImageId.none() { let _ = r.with_window(Win.Main, { mut sh => sh.release_image(w.full_id) }) }
+        let tv = read_table_view(p)
+        next.view = Viewing { caption: table_caption(shown_name(p), tv.sheet, p.part), n: w.k, of: w.files.len() }
+        next.table = .Some(move tv)
+        next.made = file.clone()
+        next.full = waiting()
+        next.full_id = ui.ImageId.none()
+        next.loading = false
+        moved = true
+    } else if w.made != file && native_how(a, file) > 0 {
+        next.table = .None
+        // A file of another kind: in its native view (`show.blood`), between the bars.
+        if w.full_id != ui.ImageId.none() { let _ = r.with_window(Win.Main, { mut sh => sh.release_image(w.full_id) }) }
+        next.view = native_viewing(mut a, file, w.k, w.files.len())
+        next.base = next.view.caption.clone()
+        next.web = WebSeen {}
+        next.web_do = 0
+        next.made = file.clone()
+        next.full = waiting()
+        next.full_id = ui.ImageId.none()
+        next.loading = false
+        moved = true
+    } else if next.view.native != 0 && a.show_how == 4 {
+        // A video: played or paused as Space asked; its own controls do the rest.
+        if next.play {
+            provide { std.mem.Arena } {
+                let out: [u8] = std.slice.new<u8>(256, 0)
+                let _ = Menu.show_play(SHOW_SLOT.to_i32(), -1, mut out)
+            }
+            next.play = false
+        }
+    } else if next.view.native != 0 && a.show_how == 7 {
+        // A page: loaded again as asked, and what it did said in the viewer's line.
+        if next.web_do > 0 {
+            let _ = Menu.show_web_reload(SHOW_SLOT.to_i32(), if next.web_do == 2 { 1 } else { 0 })
+            next.web_do = 0
+        }
+        let seen = web_seen()
+        if seen != next.web {
+            let words = web_words(seen)
+            next.view = Viewing { caption: if words.is_empty() { next.base.clone() } else { "${next.base} · $words" }, ..next.view.clone() }
+            next.web = seen
+            moved = true
+        }
+    } else if next.view.native != 0 {
+        // A PDF's page, stepped or scrolled to.
+        if next.view.pages > 1 {
+            let code = Menu.show_page(SHOW_SLOT.to_i32(), next.step)
+            next.step = 0
+            let page = (code >> 16).to_u64()
+            if code > 0 && page != next.view.page {
+                next.view = Viewing { page, ..next.view.clone() }
+                moved = true
+            }
+        }
+    } else if w.made != file {
+        close_native(mut a)
+        next.table = .None
+        // Another picture: its thumbnail and size at once, fitted; the full one asked for.
+        if w.full_id != ui.ImageId.none() { let _ = r.with_window(Win.Main, { mut sh => sh.release_image(w.full_id) }) }
+        let thumb = if a.pictures.find(|p| p.file == file && p.id != ui.ImageId.none()) is .Some(p) { p.id } else if a.thumb(file) is .Some(th) { th.id } else { ui.ImageId.none() }
+        let code = Menu.thumb_points(file)
+        let caption = if a.pictures.find(|p| p.file == file && !p.alt.is_empty()) is .Some(p) { p.alt.clone() } else { folder_name(file) }
+        let gone = !(std.sys.Fs.exists(file) ?? false)
+        next.view = Viewing { id: thumb, w: (code >> 16).to_f64().to_f32(), h: (code & 65535).to_f64().to_f32(), caption, note: if gone { GONE } else if code <= 0 { "Not an image" } else { "" }, n: w.k, of: w.files.len() }
+        next.made = file.clone()
+        next.full = waiting()
+        next.full_id = ui.ImageId.none()
+        next.loading = code > 0
+        if code > 0 {
+            next.full.ask(a.now)
+            let _ = Menu.thumb_start(file, VIEW_MOST, VIEW_AREA, VIEW_LEAST)
+        }
+        moved = true
+    } else if next.loading {
+        // The full image, once decoded.
+        let code: i64 = 0
+        provide { std.mem.Arena } {
+            let empty: [u8] = std.slice.new<u8>(0, 0)
+            code = Menu.thumb_ready(mut empty)
+        }
+        if code < 0 {
+            next.full.fail("This image could not be read.", a.now)
+            next.loading = false
+            next.view = Viewing { note: if next.view.id == ui.ImageId.none() { "Not an image" } else { "" }, ..next.view.clone() }
+            moved = true
+        } else if code > 0 {
+            let (pw, ph) = ((code >> 16).to_u64(), (code & 65535).to_u64())
+            let id = ui.ImageId.none()
+            provide { std.mem.Arena } {
+                let px: [u8] = std.slice.new<u8>(pw * ph * 4, 0)
+                if Menu.thumb_ready(mut px) > 0 { let _ = r.with_window(Win.Main, { mut sh => id = sh.upload_image(px, pw, ph) }) }
+            }
+            let src = Menu.thumb_source()
+            next.full.resolve(0, a.now)
+            next.loading = false
+            next.full_id = id
+            next.view = Viewing { id: if id != ui.ImageId.none() { id } else { next.view.id }, px_w: (src >> 16).to_u64(), px_h: (src & 65535).to_u64(), ..next.view.clone() }
+            moved = true
+        }
+    }
+    // A pinch zooms about the pointer.
+    if pinch != 0 {
+        let s = next.view.clone()
+        next.view = zoomed(s, view_k(s, next.vw, next.vh) * (1.0 + pinch.to_f64().to_f32() / 1000000.0), next.px, next.py, next.vw, next.vh)
+        moved = true
+    }
+    // The controls go once the pointer has rested (not while it is pressed, nor while the keyboard is on
+    // one: hidden, `ui` would not move the keyboard among them).
+    if !a.root.step_to(ui.KeyIn.Left).is_none() {
+        next.rest_at = now
+        if !next.view.shown {
+            next.view = Viewing { shown: true, ..next.view.clone() }
+            moved = true
+        }
+    }
+    if next.view.shown && !next.grab && now - next.rest_at > VIEW_REST {
+        next.view = Viewing { shown: false, ..next.view.clone() }
+        moved = true
+    }
+    a.viewer = .Some(move next)
+    // Escape in the native view, which has the keys once it is clicked, is the viewer's, and Left and
+    // Right but in a video and a page, which take them.
+    let key = Menu.show_escaped()
+    if key > 0 { let _ = r.send(mut a, Win.Main, Msg.Viewer { act: if key == 1 { ViewerAct.Close } else if key == 2 { ViewerAct.Prev } else { ViewerAct.Next } }, update) }
+    moved
+}
+
+/// Whether the loop should wake for the viewer: to hide its controls once the pointer rests, or to
+/// take it away once it has closed.
+pub fn App.viewer_resting(a: App) -> bool { if a.viewer is .Some(w) { w.view.shown || w.closing } else { false } }
+
+/// The viewer's keys, the window's only ones while it is open: Escape and Space close it, Left
+/// and Right step but on its bar, Page Up and Page Down turn a PDF's pages, ⌘+ ⌘- zoom, ⌘0 fits and ⌘1 shows actual size.
+priv fn viewer_keys(mut v: ui.View<Msg>, a: App) {
+    let cmd = ui.Mods { cmd: true }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Viewer { act: ViewerAct.Close })
+    v.key(ui.KeyIn.Space, ui.Mods {}, Msg.Viewer { act: ViewerAct.Space })
+    // On the bar they go from button to button (`prim.group`).
+    if a.root.step_to(ui.KeyIn.Left).is_none() {
+        v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Viewer { act: ViewerAct.Prev })
+        v.key(ui.KeyIn.Right, ui.Mods {}, Msg.Viewer { act: ViewerAct.Next })
+    } else {
+        // The bar is one stop and the picture the other: Tab either way goes back to it, though a page under
+        // the pointer is no Tab stop of `ui`'s.
+        let home = if a.viewer is .Some(w) && w.table is .Some(_) { viewer_table_home() } else { viewer_id() }
+        for shift in [false, true] { v.key(ui.KeyIn.Tab, ui.Mods { shift }, Msg.Focus { id: home }) }
+    }
+    // Over a native view it is off `ui`'s overlay layer, which keeps Tab in what lies over the window: from
+    // the paper Tab goes to the bar by name, or it would walk the window under it.
+    let bared = if a.viewer is .Some(w) { w.view.native != 0 } else { false }
+    if bared && a.root.step_to(ui.KeyIn.Left).is_none() {
+        for shift in [false, true] { v.key(ui.KeyIn.Tab, ui.Mods { shift }, Msg.Focus { id: viewer_close_id() }) }
+    }
+    // Hidden while the pointer rests, the bar is no Tab stop: Tab shows it, and the next goes into it.
+    if a.viewer is .Some(w) && !a.viewing().shown {
+        for shift in [false, true] { v.key(ui.KeyIn.Tab, ui.Mods { shift }, Msg.Viewer { act: ViewerAct.Point { x: w.px, y: w.py } }) }
+    }
+    v.key(ui.KeyIn.PageUp, ui.Mods {}, Msg.Viewer { act: ViewerAct.PagePrev })
+    v.key(ui.KeyIn.PageDown, ui.Mods {}, Msg.Viewer { act: ViewerAct.PageNext })
+    v.key(ui.KeyIn.Char { ch: '=' }, cmd, Msg.Viewer { act: ViewerAct.In })
+    v.key(ui.KeyIn.Char { ch: '+' }, cmd, Msg.Viewer { act: ViewerAct.In })
+    v.key(ui.KeyIn.Char { ch: '-' }, cmd, Msg.Viewer { act: ViewerAct.Out })
+    v.key(ui.KeyIn.Char { ch: '0' }, cmd, Msg.Viewer { act: ViewerAct.Fit })
+    v.key(ui.KeyIn.Char { ch: '1' }, cmd, Msg.Viewer { act: ViewerAct.Actual })
+}

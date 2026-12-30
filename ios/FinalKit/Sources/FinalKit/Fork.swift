@@ -1,7 +1,7 @@
 import Foundation
 
-// A fork (fork.blood): a copy of a chat up to one of its points, in the same place and on the same
-// model, opened at once with its transcript; its server makes it (server/fork.blood). Nothing reaches
+// A fork (chat/fork.blood): a copy of a chat up to one of its points, in the same place and on the same
+// model, opened at once with its transcript; its server makes it (server/chats/fork.blood). Nothing reaches
 // the model that the person does not send.
 
 /// Where a fork comes from: the chat, its title then and how it goes on from it ("transcript" or

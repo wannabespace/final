@@ -134,7 +134,7 @@ public final class Machine: Identifiable {
 }
 
 /// Where a message stands in its chat's log: how many turns the person began up to it, and how many
-/// messages were queued in that turn up to it (`Spot` in server/chat.blood).
+/// messages were queued in that turn up to it (`Spot` in server/chats/chat.blood).
 struct Spot: Comparable {
     var turn = 0
     var n = 0
@@ -144,7 +144,7 @@ struct Spot: Comparable {
 
 /// A `send` line handed to the server and not yet echoed back: the lines just before it that say
 /// what its chat is, where its chat's last message stood then, and whether its link was lost since,
-/// so only the chat's log says if it arrived (`Unsure` in server/chat.blood).
+/// so only the chat's log says if it arrived (`Unsure` in server/chats/chat.blood).
 struct Unsure {
     var chat: String, line: String, setup: [String] = [], after = Spot(), doubt = false
     /// Whether `text`, as the log has a message, is the one it sent (a fork's first is led by the server's words).
@@ -175,7 +175,7 @@ public struct Brief: Equatable, Sendable {
     public func within(_ path: String) -> Bool { cwd == path || cwd.hasPrefix(path + worktrees) }
 }
 
-/// One project on a machine as a window sees it (app.blood's `App`): its server's chats, kept
+/// One project on a machine as a window sees it (window/app.blood's `App`): its server's chats, kept
 /// by a `final --attach` link that is made again whenever it drops.
 @MainActor @Observable
 public final class Project: Identifiable {
@@ -290,7 +290,7 @@ public final class Project: Identifiable {
     }
 
     /// Whether chat `c` waits on the person, for bots and chats alike (`App.needs_you` in
-    /// bots.blood): nothing it started still works, and it asks the person something
+    /// bots/bots.blood): nothing it started still works, and it asks the person something
     /// (`asksAs`) until it is answered, seen or not, or it is a bot (which reports back) that
     /// ended unseen.
     public func needsYou(_ c: Chat) -> Bool {
@@ -663,7 +663,7 @@ public final class Project: Identifiable {
                 gaveBack?(f[0], q)
             }
             // A log being replayed or opened says when it was active with its `at` line
-            // (`App.receive_chat` in lines.blood); what a working agent streams is not activity.
+            // (`App.receive_chat` in machines/lines.blood); what a working agent streams is not activity.
             let quiet = replaying || opening.contains(f[0])
             if lively(f[1]) && !(f[1].hasPrefix("claude\t") && chats[i].busy) && !quiet {
                 if chats[i].started == nil { chats[i].started = now }

@@ -3,7 +3,7 @@ package com.wannabespace.finalapp.kit
 import kotlin.test.Test
 
 class FailureTests {
-    // app_tests.blood's signed_out cases, and the titles the Mac's failure_title gives.
+    // tests/app_tests.blood's signed_out cases, and the titles the Mac's failure_title gives.
     @Test fun whatAFailedTurnSays() {
         expect(signedOut("Failed to authenticate: OAuth session expired") && signedOut("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header") && !signedOut("API Error: 529 overloaded"))
         val it = Item(Kind.Error, "Claude Code failed", detail = "Failed to authenticate. API Error: 401")
@@ -14,7 +14,7 @@ class FailureTests {
         expect(Agent.Codex.install == "npm install -g @openai/codex" && Agent.Grok.install.isEmpty())
     }
 
-    // server/secret.blood's key_trouble cases and server/secret.blood's keys record.
+    // server/agents/secret.blood's key_trouble cases and server/agents/secret.blood's keys record.
     @Test fun whatAFailedTurnOnAnAPIKeySays() {
         val bad = Item(Kind.Error, "Claude Code failed", detail = "Invalid API key · Fix external API key")
         expect(failureTitle(bad, agent = Agent.Claude, machine = "mini", last4 = "a1b2") == "Anthropic refused the API key ending a1b2. Replace it in Settings.")

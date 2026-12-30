@@ -1,6 +1,6 @@
 package com.wannabespace.finalapp.kit
 
-/** One of a bot's schedules (server/schedule.blood's Schedule): when it runs as written (a cron,
+/** One of a bot's schedules (server/bots/schedule.blood's Schedule): when it runs as written (a cron,
  *  "in 30m" made into "at …", or "at YYYY-MM-DD HH:MM"), its task, its next and last runs in
  *  nanoseconds, the runs it missed, and its next run on its machine's clock ("2026-12-28 09:00"). */
 data class Schedule(val whenText: String, val task: String, val next: Long = 0, val last: Long = 0, val missed: Int = 0, val local: String = "") {
