@@ -68,7 +68,7 @@ win = None
 
 def start(theme):
     global win
-    win = subprocess.Popen([BIN, PROJ], env={**ENV, "FINAL_THEME": theme}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    win = subprocess.Popen([BIN, "--window", PROJ], env={**ENV, "FINAL_THEME": theme}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(6)
 
 

@@ -23,7 +23,7 @@ says how it works and why.
 | `server/bots/` | What a bot starts and schedules |
 | `server/store/` | The database, its backups and what is read from it |
 | `cli/` | The `final` command: its verbs, its help, the windows driven from a shell |
-| `cli/term/` | Final in a terminal, `final tui` |
+| `cli/term/` | Final in a terminal, `final` there |
 | `mcp/` | `final mcp`: MCP servers listed, called and signed in to |
 | `kit/` | The components, a copy of MarrowKit's: buttons, rows, panels, colours, motion |
 | `lib/` | Plain pieces any app could use: Markdown, diffs, paths, SQLite, a QR code |

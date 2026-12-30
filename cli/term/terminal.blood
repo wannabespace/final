@@ -1,24 +1,19 @@
 namespace final
 
-// `final tui`: Final in a terminal, one more window onto this machine's server, which it dials
-// as `final --attach` does and speaks the server's own lines to (`session.blood`). A window, not
-// a tool: it refuses in a chat's shell, and nothing it does reaches a model but what the person
-// sends.
+// `final` in a terminal: one more window onto this machine's server, which it dials as
+// `final --attach` does and speaks the server's own lines to (`session.blood`). It is the person's:
+// nothing of it opens in a chat's shell, and nothing it does reaches a model but what the person sends.
 
-/// Why `final tui` does nothing in a chat's shell.
-pub const TUI_REFUSED: str = "final: tui is the person's window; it does not run in a chat of Final"
-
-/// What `final tui` was asked: the folder ("" the current directory), the chat, a new one.
+/// What the terminal client was asked: the folder ("" the current directory), the chat, a new one.
 @derive(Eq, Show)
-priv struct TuiCall { dir: str = "", chat: str = "", fresh: bool = false, list: bool = false, bad: bool = false, odd: str = "", help: bool = false }
+priv struct TermCall { dir: str = "", chat: str = "", fresh: bool = false, list: bool = false, bad: bool = false, odd: str = "" }
 
-pub fn tui_call(args: Vec<str>) -> TuiCall {
-    let c = TuiCall {}
+pub fn term_call(args: Vec<str>) -> TermCall {
+    let c = TermCall {}
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
-        if a == "-h" || a == "--help" || a == "help" { c.help = true }
-        else if a == "--chat" && i + 1 < args.len() {
+        if a == "--chat" && i + 1 < args.len() {
             c.chat = args[i + 1].clone()
             i += 1
         }
@@ -35,78 +30,29 @@ pub fn tui_call(args: Vec<str>) -> TuiCall {
     c
 }
 
-/// What `final tui` does where it is called: in a chat's shell nothing, with no terminal on stdin
-/// what `final chat` does, and with no terminal to draw on nothing either.
+/// Where `final` was called: with something piped into it, where nothing can be drawn, or in a terminal.
 @derive(Copy, Eq, Show)
-pub enum TuiPlace { Refused, Piped, NoTerminal, Draws }
+pub enum TermPlace { Piped, NoTerminal, Draws }
 
-priv fn tui_place(in_chat: bool, stdin_tty: bool, stdout_tty: bool, term: str) -> TuiPlace {
-    if in_chat { return .Refused }
-    if !stdin_tty { return .Piped }
-    if !stdout_tty || term.is_empty() || term == "dumb" { return .NoTerminal }
-    .Draws
+pub fn term_place(stdin_tty: bool, stdout_tty: bool, term: str) -> TermPlace {
+    if !stdin_tty { .Piped } else if !stdout_tty || term.is_empty() || term == "dumb" { .NoTerminal } else { .Draws }
 }
 
-/// `final tui`.
-pub fn tui_main(args: Vec<str>) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+/// The terminal client on the folder and the chat `call` names.
+pub fn term_main(call: TermCall) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
     std.sys.Process.ignore_sigpipe()
-    let call = tui_call(args)
-    let place = tui_place(!(std.sys.Env.var("FINAL_CHAT") ?? "").is_empty(), std.sys.Stdio.is_tty(0), std.sys.Stdio.is_tty(1), std.sys.Env.var("TERM") ?? "")
-    // Refused first, its help too: nothing of it is an agent's.
-    if place == TuiPlace.Refused { return misuse(TUI_REFUSED) }
-    if call.help { return help_main(["tui"]) }
-    if call.odd == "--chat" { return wrong("tui", "--chat takes a value", "") }
-    if call.bad { return wrong("tui", if call.odd.is_empty() { "tui takes one folder, and one of --chat, --new and --list" } else { "there is no option ${call.odd}" }, call.odd) }
-    let dir = std.path.normalize(std.path.join(work_dir(), call.dir))
-    let there = try { std.sys.Fs.stat(dir)?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
-    if !there { return failed("there is no folder $dir") }
-    if place == TuiPlace.Piped { return tui_piped(dir, call) }
-    if place == TuiPlace.NoTerminal { return misuse("final: tui draws in a terminal; for a pipe or a script, final chat sends a message and final read prints a chat") }
     // A path no socket can have is said, not waited on.
     let home = std.sys.Env.var("HOME") ?? ""
     if socket_path(home).len() > std.os.UNIX_PATH_MAX { return failed(no_server(home)) }
-    tui_run(dir, call)
-}
-
-/// With stdin a pipe: its text is a message to the chat a terminal would open, sent as
-/// `final chat` sends one, the reply printed plain.
-priv fn tui_piped(dir: str, call: TuiCall) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc } {
-    let id = call.chat.clone()
-    if id.is_empty() && !call.fresh {
-        let .Some(fd) = move connect_any() else { return failed(no_server(std.sys.Env.var("HOME") ?? "")) }
-        let raw = std.os.into_raw(move fd)
-        let s = Session {}
-        let inbox = std.bytes.Bytes.new()
-        let alive = send_line(raw, TUI_HELLO)
-        while alive && !s.whole {
-            if recv(raw, mut inbox) is .Gone { alive = false }
-            for line in take_lines(mut inbox) { s.receive(line, std.time.wall_ns()) }
-        }
-        close_fd(raw)
-        if !s.whole { return failed("the server went away") }
-        id = tui_chat_in(s.chats, dir)
-    }
-    let args: Vec<str> = ["--in", dir.clone()]
-    if !id.is_empty() {
-        args.push("--id")
-        args.push(id.clone())
-    }
-    chat_main(args)
-}
-
-/// Whether `final <folder>` is the terminal client: on a machine with no window (the Linux
-/// server's executable), in a terminal on both ends, outside a chat's shell.
-priv fn folder_tui(args: Vec<str>, in_chat: bool, stdin_tty: bool, stdout_tty: bool, term: str, folder: bool) -> bool {
-    if in_chat || !stdin_tty || !stdout_tty || term.is_empty() || term == "dumb" { return false }
-    args.len() == 1 && !args[0].starts_with("-") && folder
+    term_run(std.path.normalize(std.path.join(work_dir(), call.dir)), call)
 }
 
 /// Where the drafts of the chats left unsent are kept between runs.
-pub fn tui_drafts_path(home: str) -> str { "$home/.final/tui-drafts" }
+pub fn term_drafts_path(home: str) -> str { "$home/.final/terminal-drafts" }
 
 /// The folders `words` (a path typed after /new, from `base`, `~/` the home folder) could go on
 /// to: what Tab makes of it, the folders' common start, or the one folder with a slash.
-pub fn tui_complete_folder(words: str, base: str, home: str) -> str needs { std.sys.Host } {
+pub fn term_complete_folder(words: str, base: str, home: str) -> str needs { std.sys.Host } {
     let typed = if words == "~" { "~/" } else { words.clone() }
     let cut: Option<u64> = try { .Some(typed.rfind("/")?) } catch { std.NotFound { .. } => .None }
     let (dir_part, prefix) = if cut is .Some(k) { (typed[0..k + 1].clone(), typed[k + 1..typed.len()].clone()) } else { ("", typed.clone()) }
@@ -130,7 +76,7 @@ pub fn tui_complete_folder(words: str, base: str, home: str) -> str needs { std.
 }
 
 /// The folder `words` names from `base` (`~/` the home folder), normalized.
-pub fn tui_folder_of(words: str, base: str, home: str) -> str {
+pub fn term_folder_of(words: str, base: str, home: str) -> str {
     let w = words.trim()
     if w == "~" { return home.clone() }
     if w.starts_with("~/") { return std.path.normalize("$home/${w[2..w.len()]}") }
@@ -139,7 +85,7 @@ pub fn tui_folder_of(words: str, base: str, home: str) -> str {
 
 /// One try at this machine's server, starting it once when none answers: the socket, not
 /// blocking, or -1.
-priv fn tui_dial(mut started: bool) -> i32 needs { std.sys.Host, std.os.Libc } {
+priv fn term_dial(mut started: bool) -> i32 needs { std.sys.Host, std.os.Libc } {
     let path = socket_path(std.sys.Env.var("HOME") ?? "")
     let got: Option<std.os.Fd> = try { .Some(std.os.unix_connect(path)?) } catch { std.os.Errno { .. } => .None }
     let .Some(fd) = move got else {
@@ -159,56 +105,84 @@ priv fn tui_dial(mut started: bool) -> i32 needs { std.sys.Host, std.os.Libc } {
     raw
 }
 
-/// The terminal's style for a look: its own colours, so its theme decides; with `bare` (`NO_COLOR`
-/// set) no colour at all, only bold, dim, italic, underline, crossed out and reverse.
-priv fn tui_style(i: TermInk, bare: bool) -> terminal.Style {
+/// Colour `a` with `part` of 255 of `b` over it (0xRRGGBB).
+priv fn term_mix(a: u32, b: u32, part: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] { out = out | (((a >> shift) & 255) * (255 - part) + ((b >> shift) & 255) * part) / 255 << shift }
+    out
+}
+
+/// Colour `idx` of the terminal's sixteen, or none under NO_COLOR (`bare`).
+priv fn term_named(idx: u8, bare: bool) -> terminal.Color { if bare { terminal.Color.Default } else { terminal.Color.Ansi { idx } } }
+
+/// The style of ink `i` on `bg` in this terminal. Its own sixteen colours, so its theme decides; where it
+/// said what its background is and has the colours, Final's blue and quiet fills of that background too,
+/// so nothing is guessed: a terminal that did not say has bars and reverse in their place. No colour at
+/// all under NO_COLOR: every state has its mark.
+priv fn term_style(i: TermInk, bg: TermBg, look: terminal.Look) -> terminal.Style {
     let plain = terminal.Style { fg: terminal.Color.Default, bg: terminal.Color.Default, attr: terminal.ATTR_NONE }
-    if bare {
-        return match i {
-            TermInk.Bold | TermInk.Bad => terminal.Style { attr: terminal.ATTR_BOLD, ..plain },
-            TermInk.Dim => terminal.Style { attr: terminal.ATTR_DIM, ..plain },
-            TermInk.Italic => terminal.Style { attr: terminal.ATTR_ITALIC, ..plain },
-            TermInk.Under => terminal.Style { attr: terminal.ATTR_UNDERLINE, ..plain },
-            TermInk.Strike => terminal.Style { attr: terminal.ATTR_STRIKE, ..plain },
-            TermInk.Picked => terminal.Style { attr: terminal.ATTR_REVERSE, ..plain },
-            TermInk.PickedUnder => terminal.Style { attr: terminal.attr_with(terminal.ATTR_REVERSE, terminal.ATTR_UNDERLINE), ..plain },
-            _ => plain,
-        }
+    let bare = look.depth == std.sys.ColorDepth.Mono
+    let rich = look.depth is .C256 | .Truecolor
+    let ground: Option<u32> = if rich { look.ground.rgb } else { .None }
+    let light = look.theme == ui.tokens.Theme.Light
+    let over: u32 = if light { 0x000000 } else { 0xffffff }
+    let s = match i {
+        .Plain => plain,
+        .Bold => terminal.Style { attr: terminal.ATTR_BOLD, ..plain },
+        .Dim => terminal.Style { attr: terminal.ATTR_DIM, ..plain },
+        .Accent => terminal.Style { fg: if ground is .Some(_) { terminal.hex_color(if light { 0x006eff } else { 0x5ab4ff }) } else { term_named(terminal.ANSI_CYAN, bare) }, ..plain },
+        .Good => terminal.Style { fg: term_named(terminal.ANSI_GREEN, bare), ..plain },
+        .Bad => terminal.Style { fg: term_named(terminal.ANSI_RED, bare), attr: if bare { terminal.ATTR_BOLD } else { terminal.ATTR_NONE }, ..plain },
+        // A terminal's yellow is mostly lost on a light background.
+        .Warn => terminal.Style { fg: if light && ground is .Some(_) { terminal.hex_color(0x8a5a00) } else { term_named(terminal.ANSI_YELLOW, bare) }, ..plain },
+        .Italic => terminal.Style { attr: terminal.ATTR_ITALIC, ..plain },
+        .Under => terminal.Style { attr: terminal.ATTR_UNDERLINE, ..plain },
+        .Strike => terminal.Style { attr: terminal.ATTR_STRIKE, ..plain },
+        .Reverse => terminal.Style { attr: terminal.ATTR_REVERSE, ..plain },
+        .Code => if ground is .Some(g) { terminal.Style { bg: terminal.hex_color(term_mix(g, over, 24)), ..plain } } else { terminal.Style { fg: term_named(terminal.ANSI_CYAN, bare), ..plain } },
+        .Color { idx } => terminal.Style { fg: term_named(idx, bare), ..plain },
     }
-    match i {
-        TermInk.Plain => plain,
-        TermInk.Bold => terminal.Style { attr: terminal.ATTR_BOLD, ..plain },
-        TermInk.Dim => terminal.Style { attr: terminal.ATTR_DIM, ..plain },
-        TermInk.Accent => terminal.Style { fg: terminal.Color.Ansi { idx: terminal.ANSI_CYAN }, ..plain },
-        TermInk.Good => terminal.Style { fg: terminal.Color.Ansi { idx: terminal.ANSI_GREEN }, ..plain },
-        TermInk.Bad => terminal.Style { fg: terminal.Color.Ansi { idx: terminal.ANSI_RED }, attr: terminal.ATTR_BOLD, ..plain },
-        TermInk.Warn => terminal.Style { fg: terminal.Color.Ansi { idx: terminal.ANSI_YELLOW }, ..plain },
-        TermInk.Picked => terminal.Style { attr: terminal.ATTR_REVERSE, ..plain },
-        TermInk.PickedUnder => terminal.Style { attr: terminal.attr_with(terminal.ATTR_REVERSE, terminal.ATTR_UNDERLINE), ..plain },
-        TermInk.Italic => terminal.Style { attr: terminal.ATTR_ITALIC, ..plain },
-        TermInk.Under => terminal.Style { attr: terminal.ATTR_UNDERLINE, ..plain },
-        TermInk.Strike => terminal.Style { attr: terminal.ATTR_STRIKE, ..plain },
-        TermInk.Color { idx } => terminal.Style { fg: terminal.Color.Ansi { idx }, ..plain },
-    }
+    if bg == TermBg.None { return s }
+    let .Some(g) = ground else { return if bg == TermBg.Lit { terminal.Style { attr: terminal.attr_with(if i is .Dim { terminal.ATTR_NONE } else { s.attr }, terminal.ATTR_REVERSE), ..plain } } else { s } }
+    terminal.Style { bg: terminal.hex_color(term_mix(g, over, if bg == TermBg.Lit { 38 } else { 16 })), ..s }
 }
 
 /// Paints frame `f` on the screen's grid.
-priv fn tui_paint(mut u: terminal.Screen, f: TermFrame, bare: bool) {
+priv fn term_paint(mut u: terminal.Screen, f: TermFrame) {
     terminal.clear(mut u.grid)
     for r in 0..f.rows.len() {
         if r >= u.rows.to_u64() { break }
         let col: u64 = 0
-        for s in f.rows[r] { col = terminal.put_str(mut u.grid, col, r, s.text, tui_style(s.ink, bare)) }
+        for s in f.rows[r] { col = terminal.put_str(mut u.grid, col, r, s.text, term_style(s.ink, s.bg, u.look)) }
     }
     if f.caret is .Some((x, y)) { terminal.set_cursor(mut u.grid, x, y, true) } else { terminal.hide_cursor(mut u.grid) }
 }
 
-/// The terminal's look: sixteen colours, so no colour is guessed.
-priv fn tui_look() -> terminal.Look { terminal.Look { theme: ui.tokens.Theme.Dark, depth: std.sys.ColorDepth.C16 } }
+/// What file `path` holds, trimmed; "" for none.
+priv fn term_line_of(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)?.trim() } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" } }
+
+/// The branch folder `dir` is on, from its repository's HEAD (a worktree's own), or the start of its
+/// commit on none; "" outside a repository.
+pub fn term_branch(dir: str) -> str needs { std.sys.Fs } {
+    let at = dir.clone()
+    for _ in 0..32u64 {
+        let git = "$at/.git"
+        let head = term_line_of("$git/HEAD")
+        if head.is_empty() {
+            let link = term_line_of(git)
+            if link.starts_with("gitdir: ") { head = term_line_of("${std.path.join(at, link[8..link.len()].trim())}/HEAD") }
+        }
+        if head.starts_with("ref: refs/heads/") { return head[16..head.len()].clone() }
+        if !head.is_empty() { return head[0..std.num.min(7, head.len())].clone() }
+        at = std.path.parent(at) ?? return ""
+        if at.is_empty() || at == "/" { return "" }
+    }
+    ""
+}
 
 /// Draws the client on the terminal until the person leaves; the terminal as it was after.
-priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
-    let h = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: false })
+priv fn term_run(dir: str, call: TermCall) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+    let h = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: true })
     if !h.is_tty() {
         let code = h.status()
         let _ = terminal.Host.close(move h)
@@ -216,13 +190,13 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
     }
     let wake = terminal.WakeChannel.open()
     let ws = h.size()
-    let u = terminal.Screen.new(tui_look(), ws.ws_col, ws.ws_row)
+    // What it can show, from its environment (none of it under NO_COLOR, no-color.org), and its background once it says.
+    let u = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, ws.ws_col, ws.ws_row)
+    u.look.ground.follow = true
     let home = std.sys.Env.var("HOME") ?? ""
-    // No colour where the person asked for none (no-color.org).
-    let bare = !(std.sys.Env.var("NO_COLOR") ?? "").is_empty()
     let c = TermClient { folder: dir.clone(), want: call.chat.clone(), fresh: call.fresh, listing: call.list }
     // None kept (no file, or one not text) is no draft.
-    let kept: Vec<(str, str)> = try { tui_read_drafts(std.sys.Fs.read_text(tui_drafts_path(home))?) } catch { std.sys.IoError { .. } => [], std.Malformed { .. } => [] }
+    let kept: Vec<(str, str)> = try { term_read_drafts(std.sys.Fs.read_text(term_drafts_path(home))?) } catch { std.sys.IoError { .. } => [], std.Malformed { .. } => [] }
     c.drafts = kept.clone()
     // What the drafts file has of this client's, and when it was written last.
     let held = kept
@@ -236,13 +210,16 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
     let out = std.bytes.Bytes.new()
     let buf: [u8; 4096] = [0u8; 4096]
     let last = TermFrame {}
+    // The branch, looked at again as another chat shows and every two seconds.
+    let branch_of = ""
+    let branch_at: i64 = 0
     let rev: u64 = 0
     let gone = false
     while !c.quit && !gone {
         let now = std.time.wall_ns()
         // The link: dialled again after it drops, 0.2 s doubling to 2 s.
         if fd < 0 && now >= next_dial {
-            fd = tui_dial(mut started)
+            fd = term_dial(mut started)
             if fd < 0 {
                 next_dial = now + backoff
                 backoff = std.num.min(backoff * 2, 2000000000)
@@ -252,7 +229,7 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
                 backoff = 200000000
                 inbox.clear()
                 out.clear()
-                out.push_str(TUI_HELLO)
+                out.push_str(TERM_HELLO)
             }
         }
         if fd >= 0 {
@@ -276,18 +253,23 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
         c.tick(now, u.focused)
         if c.quit { break }
         // Written as they change, so a terminal closed on them, or a client killed, loses at most a moment.
-        if now - held_at >= TUI_KEEP {
+        if now - held_at >= TERM_KEEP {
             held_at = now
-            tui_keep(mut c, home, mut held)
+            term_keep(mut c, home, mut held)
         }
         let rows = u.rows.to_u64()
         c.page = if rows > 8 { rows - 8 } else { 1 }
         c.view = if rows > 5 { rows - 5 } else { 1 }
         let ch = c.s.shown()
+        if branch_of != ch.cwd || now - branch_at >= 2000000000 {
+            branch_of = ch.cwd.clone()
+            branch_at = now
+            c.branch = term_branch(ch.cwd)
+        }
         let f = screen(ch, c.pane(now), u.cols.to_u64(), rows)
         c.follow(f.lines)
         if f != last || u.dirty {
-            tui_paint(mut u, f, bare)
+            term_paint(mut u, f)
             last = f
             rev += 1
         }
@@ -317,19 +299,19 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
                     // Tab after /new completes a folder's name, as a shell's does.
                     if a == TermAct.Complete && c.draft.text.starts_with("/new ") {
                         let typed = c.draft.text[5..c.draft.text.len()].clone()
-                        let done = tui_complete_folder(typed, c.here(), home)
+                        let done = term_complete_folder(typed, c.here(), home)
                         c.draft.set("/new $done")
                         continue
                     }
                     c.act(a, std.time.wall_ns())
                     // A folder /new names is this machine's, or said not to be.
                     if !c.check_folder.is_empty() {
-                        let path = tui_folder_of(c.check_folder, c.here(), home)
+                        let path = term_folder_of(c.check_folder, c.here(), home)
                         c.check_folder = ""
                         let there = try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
                         if there { c.new_chat(path, "", std.time.wall_ns()) } else { c.say("There is no folder $path", std.time.wall_ns()) }
                     }
-                    if !c.check_attach.is_empty() { tui_attach(mut c, home, std.time.wall_ns()) }
+                    if !c.check_attach.is_empty() { term_attach(mut c, home, std.time.wall_ns()) }
                 }
             }
         }
@@ -342,32 +324,32 @@ priv fn tui_run(dir: str, call: TuiCall) -> u8 needs { std.sys.Host, std.os.Libc
         close_fd(fd)
     }
     // The drafts left unsent, for the next run.
-    tui_keep(mut c, home, mut held)
+    term_keep(mut c, home, mut held)
     if !c.fatal.is_empty() { return failed(c.fatal) }
     let ch = c.s.shown()
-    if ch.has_asked() || !ch.unstarted() { say("chat ${ch.id} · final tui --chat ${ch.id}\n") }
+    if ch.has_asked() || !ch.unstarted() { say("chat ${ch.id} · final --chat ${ch.id}\n") }
     if c.print_path { say("${transcript_path(home, ch.cwd, ch.id)}\n") }
     0
 }
 
 /// How often the drafts are written while one is typed, at most.
-const TUI_KEEP: i64 = 300000000
+const TERM_KEEP: i64 = 300000000
 
 /// Writes this client's drafts among those the file has, when they are not what it wrote last (`held`).
-priv fn tui_keep(mut c: TermClient, home: str, mut held: Vec<(str, str)>) needs { std.sys.Host } {
+priv fn term_keep(mut c: TermClient, home: str, mut held: Vec<(str, str)>) needs { std.sys.Host } {
     c.keep_draft()
     let mine = c.drafts_out()
     if mine == held { return }
-    let there: Vec<(str, str)> = try { tui_read_drafts(std.sys.Fs.read_text(tui_drafts_path(home))?) } catch { std.sys.IoError { .. } => [], std.Malformed { .. } => [] }
-    let _ = try { std.sys.write_text(tui_drafts_path(home), tui_drafts_text(drafts_with(there, held, mine)))?; true } catch { std.sys.IoError { .. } => false }
+    let there: Vec<(str, str)> = try { term_read_drafts(std.sys.Fs.read_text(term_drafts_path(home))?) } catch { std.sys.IoError { .. } => [], std.Malformed { .. } => [] }
+    let _ = try { std.sys.write_text(term_drafts_path(home), term_drafts_text(drafts_with(there, held, mine)))?; true } catch { std.sys.IoError { .. } => false }
     held = mine
 }
 
 /// The file /attach names: a PNG picture is copied among the images (`<now>-<n>-<name>`) and sent
 /// with the next message, as the window's are; any other file's path goes in the draft, since the
 /// agent is on this machine; a path that is no file is said so.
-priv fn tui_attach(mut c: TermClient, home: str, now: i64) needs { std.sys.Host } {
-    let path = tui_folder_of(c.check_attach, c.here(), home)
+priv fn term_attach(mut c: TermClient, home: str, now: i64) needs { std.sys.Host } {
+    let path = term_folder_of(c.check_attach, c.here(), home)
     c.check_attach = ""
     let file = try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.File } catch { std.sys.IoError { .. } => false }
     if !file { return c.say("There is no file $path", now) }
