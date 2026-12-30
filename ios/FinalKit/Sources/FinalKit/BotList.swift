@@ -63,7 +63,7 @@ public extension Chat {
         guard whole else { return !nowAs.isEmpty ? nowAs : busy || endedAs == "Finished" ? "" : endedAs }
         for it in items.reversed() {
             if it.opens { break }
-            let text = it.kind == .tool ? (it.text.isEmpty ? it.detail : it.text) : it.kind == .assistant || it.kind == .error ? it.text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let text = it.kind == .tool ? (it.text.isEmpty ? commandLabel(it.detail) : it.text) : it.kind == .assistant || it.kind == .error ? it.text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
             if text.isEmpty { continue }
             let lines = text.components(separatedBy: "\n")
             let line = (busy ? lines.last! : lines.first!).trimmingCharacters(in: .whitespaces)

@@ -20,11 +20,11 @@ class KidsTests {
     }
 
     @Test fun aMessageFromTheAgentReadsUnderItsName() {
-        val text = "[final] From Pip (b-1), the agent that started you; message 1 of 8 since a person spoke:\n\nKeep the column.\n\nThen go on."
+        val text = "[final] From Pip (b-1), the agent that started you; 1 of 8 messages up or across since a person spoke:\n\nKeep the column.\n\nThen go on."
         expect(saidFrom(text) == FromAgent("Pip", "b-1", "Keep the column.\n\nThen go on."))
-        expect(queuedWords("[final] From Pip (old) (b), an agent; message 1 of 8 since a person spoke:\n\nGo on.") == "Pip (old): Go on." && queuedWords("Go on.") == "Go on.")
-        expect(saidFrom("From Pip (b), an agent; message 1 of 8 since a person spoke:\n\nhi") == null && saidFrom("[final] From Pip:\n\nhi") == null)
-        expect(saidFrom("[final] From  (b), an agent; message x of 8:\n\nhi") == null && saidFrom("[final] Subagent k1 ended") == null)
+        expect(queuedWords("[final] From Pip (old) (b), an agent; 1 of 8 messages up or across since a person spoke:\n\nGo on.") == "Pip (old): Go on." && queuedWords("Go on.") == "Go on.")
+        expect(saidFrom("From Pip (b), an agent; 1 of 8 messages up or across since a person spoke:\n\nhi") == null && saidFrom("[final] From Pip:\n\nhi") == null)
+        expect(saidFrom("[final] From  (b), an agent; x of 8 messages up or across:\n\nhi") == null && saidFrom("[final] Subagent k1 ended") == null)
     }
 
     // The twin of chat/subagent_questions_tests.blood: a subagent's question in its agent's chat.
@@ -50,7 +50,7 @@ class KidsTests {
     }
 
     @Test fun anAgentsMessageAloneDoesNotGoOnPastThePersonsStop() {
-        val theirs = "[final] From Pip (b), an agent; message 1 of 8 since a person spoke:\n\nand the docs"
+        val theirs = "[final] From Pip (b), an agent; 1 of 8 messages up or across since a person spoke:\n\nand the docs"
         for ((texts, stop, goes) in listOf(Triple(listOf(theirs), "stop\t17", false), Triple(listOf(theirs, "mine"), "stop\t17", true), Triple(listOf(theirs), "stop\t", true))) {
             val c = Chat("k1", "/w")
             c.applyRecord(records("user", listOf("go")))

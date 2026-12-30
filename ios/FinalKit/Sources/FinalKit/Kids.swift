@@ -6,7 +6,7 @@ public func saidFrom(_ text: String) -> (name: String, id: String, text: String)
     let head = "[final] From "
     guard text.hasPrefix(head), let end = text.range(of: ":\n\n") else { return nil }
     let said = text[text.index(text.startIndex, offsetBy: head.count)..<end.lowerBound]
-    guard let at = said.range(of: "; message ", options: .backwards), Int(said[at.upperBound...].prefix { $0 != " " }) != nil else { return nil }
+    guard let at = said.range(of: "; ", options: .backwards), Int(said[at.upperBound...].prefix { $0 != " " }) != nil else { return nil }
     let who = said[..<at.lowerBound]
     guard let open = who.range(of: " (", options: .backwards), let close = who.range(of: "), ", options: .backwards),
           open.lowerBound > who.startIndex, open.upperBound < close.lowerBound else { return nil }
