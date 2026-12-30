@@ -1,16 +1,33 @@
 #!/bin/sh
-# Builds final-dictation (helper.m over tinyasr) into servers/, where ship.blood takes it from.
+# Puts final-dictation (helper.m over tinyasr) in servers/, where ship.blood takes it from: the one built
+# already and kept in a release of this repository, taken by its SHA-256, or, once helper.m is not what
+# that one was built from, built here.
 #
-#   dictation/build.sh [--stale]      --stale: only when it is missing or older than a source of it
+#   dictation/build.sh [--stale | --build]      --stale: only when it is missing or older than a source of it
+#                                               --build: built here whatever is kept
 #
-# It needs Rust (any since 1.85; tinyasr has no dependencies), clang and git, and github.com the first time. Final itself needs neither: a
-# Final with no helper beside it has no microphone. tinyasr is one commit of it, which git checks as
+# To keep a new one: --build, a release `dictation-helper-<n>` with it and tinyasr's LICENSE, then the
+# three lines under BUILT. A build here needs Rust (any since 1.85; tinyasr has no dependencies), clang
+# and git, and github.com the first time. A Final with no helper beside it has no microphone. tinyasr is one commit of it, which git checks as
 # it comes, its sources without its models.
 set -eu
 TINYASR=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$root/servers/final-dictation
 if [ "${1:-}" = --stale ] && [ -f "$out" ] && [ -z "$(find "$root/dictation" -type f -newer "$out")" ]; then exit 0; fi
+# The one kept: its release, its own SHA-256 and that of the helper.m it was built from, over TINYASR.
+BUILT=dictation-helper-1
+BUILT_SHA=55328933b103bdeb509c7e819b7444e7de8ed1e456e7f23ec767baf1e32b5307
+BUILT_FROM=fca6b2a459e2eafb6ebada3bbcc5af53de306e01436cf1e41354397374d9941a,c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+sum() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
+if [ "${1:-}" != --build ] && [ "$(sum "$root/dictation/helper.m"),$TINYASR" = "$BUILT_FROM" ]; then
+    mkdir -p "$root/servers"
+    curl -fsSL --proto =https --proto-redir =https --retry 3 -o "$out.new" "https://github.com/wannabespace/final/releases/download/$BUILT/final-dictation-arm64" ||
+        { rm -f "$out.new"; echo "dictation/build.sh: $BUILT could not be fetched from github.com. Try again, or build it here with --build." >&2; exit 1; }
+    [ "$(sum "$out.new")" = "$BUILT_SHA" ] || { rm -f "$out.new"; echo "dictation/build.sh: $BUILT is not the file expected" >&2; exit 1; }
+    chmod 755 "$out.new" && mv "$out.new" "$out"
+    exit 0
+fi
 cargo=$(command -v cargo || find "$HOME/.cargo/bin" "$HOME/.rustup/toolchains" -name cargo 2>/dev/null | head -1)
 lacks() { echo "dictation/build.sh: $1" >&2; exit 1; }
 [ "$(uname -s)" = Darwin ] || lacks "final-dictation is a Mac's alone, and this is $(uname -s)."
