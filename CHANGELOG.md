@@ -145,9 +145,9 @@ Chats and groups
 Machines and CLIs
 
 - A stopped machine fades its own chats and nothing else, and New Chat goes to one that can be reached.
-- A machine's page says which CLIs are missing or signed out there, with Install and Sign In.
-- The CLIs panel updates Antigravity and Grok too, says when a newer one is out, starts a machine that
-  sleeps, and installs Claude Code, Codex and Antigravity once you say so.
+- A machine's page says which CLIs are missing there, with a link to how to install each, or signed out, with Sign In.
+- The CLIs panel updates Antigravity and Grok too, says when a newer one is out, and starts a machine that
+  sleeps. It installs none: it says where one is missing.
 
 Lists and dialogs
 

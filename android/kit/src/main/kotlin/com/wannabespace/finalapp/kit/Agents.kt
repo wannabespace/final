@@ -2,13 +2,12 @@ package com.wannabespace.finalapp.kit
 
 /** The agents a chat runs on. A pick's prefix names its agent ("codex:gpt-6.3"); none is Claude Code's.
  *  [login] is the agent's own sign-in, run in a terminal on the machine (server/agents/agent_kinds.blood's
- *  Agent.login); [install] the line its maker gives to install it (machines/cli_versions.blood), "" where Final
- *  knows none; [symbol] the bitmap the Mac draws for it. */
-enum class Agent(val prefix: String, val title: String, val login: String, val install: String, val symbol: String) {
-    Claude("", "Claude Code", "claude auth login", "curl -fsSL https://claude.ai/install.sh | bash", "logo.claude"),
-    Codex("codex:", "Codex", "codex login --device-auth", "npm install -g @openai/codex", "logo.openai"),
-    Antigravity("agy:", "Antigravity", "agy login", "curl -fsSL https://antigravity.google/cli/install.sh | bash", "logo.antigravity"),
-    Grok("grok:", "Grok", "grok login", "", "logo.grok");
+ *  Agent.login); [page] its maker's on installing it (machines/cli_versions.blood); [symbol] the bitmap the Mac draws for it. */
+enum class Agent(val prefix: String, val title: String, val login: String, val page: String, val symbol: String) {
+    Claude("", "Claude Code", "claude auth login", "https://code.claude.com/docs/en/setup", "logo.claude"),
+    Codex("codex:", "Codex", "codex login --device-auth", "https://github.com/openai/codex", "logo.openai"),
+    Antigravity("agy:", "Antigravity", "agy login", "https://antigravity.google/docs/getting-started?tab=cli", "logo.antigravity"),
+    Grok("grok:", "Grok", "grok login", "https://docs.x.ai/build/overview", "logo.grok");
 
     /** Who the composer's hint names ("Ask Claude…"). */
     val who: String get() = if (this == Claude) "Claude" else title

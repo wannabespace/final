@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
@@ -601,21 +602,22 @@ private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean) {
     val m = project.machine.name
     val out = signedOut(item.detail + " " + item.text)
     val missing = agentMissing(item.text)
-    // What to run there, which the phone cannot: its sign-in, or its maker's install line.
-    val run = if (out) agent.login else if (missing) agent.install else ""
+    val web = LocalUriHandler.current
+    // What to run there, which the phone cannot: its sign-in.
+    val run = if (out) agent.login else ""
     val detail = when {
         out -> "Run this once in a terminal on $m to sign in, then Retry."
         !missing -> ""
-        agent.install.isEmpty() -> "Install it on $m and sign in there, then Retry."
-        else -> "Run this in a terminal on $m to install it, sign in, then Retry."
+        else -> "Install it on $m and sign in there, then Retry."
     }
     AlertCard(failureTitle(item, agent, m, project.keys[agent.command] ?: ""), detail, if (out || missing) "" else item.detail) {
         if (run.isNotEmpty()) {
             SelectionContainer { Text(run, color = Ink.fg, style = Face.command) }
-            CopyButton(run, if (out) "Copy the Sign-In Command" else "Copy the Install Line")
+            CopyButton(run, "Copy the Sign-In Command")
         }
+        if (missing) FinalButton("How to Install", small = true) { web.openUri(agent.page) }
         if (last && chat.sentBack(1) != null) FinalButton(if (item.stop == Stop.Cut.word) "Continue" else "Retry", small = true) { project.again(chat.id) }
-        if (run.isEmpty()) CopyButton(item.text + "\n" + item.detail, "Copy the Error")
+        if (run.isEmpty() && !missing) CopyButton(item.text + "\n" + item.detail, "Copy the Error")
     }
 }
 

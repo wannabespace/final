@@ -942,21 +942,22 @@ struct ErrorCard: View {
     var body: some View {
         let agent = chat.agent, m = project.machine.name
         let out = signedOut(item.detail + " " + item.text), missing = agentMissing(item.text)
-        // What to run there, which the phone cannot: its sign-in, or its maker's install line.
-        let run = out ? agent.login : missing ? agent.install : ""
+        // What to run there, which the phone cannot: its sign-in.
+        let run = out ? agent.login : ""
         // What to do is prose; only the agent's own words and the command to run are mono.
         let detail = out ? "Run this once in a terminal on \(m) to sign in, then Retry."
-            : missing ? (agent.install.isEmpty ? "Install it on \(m) and sign in there, then Retry." : "Run this in a terminal on \(m) to install it, sign in, then Retry.")
+            : missing ? "Install it on \(m) and sign in there, then Retry."
             : ""
         AlertCard(title: failureTitle(item, agent: agent, machine: m, last4: project.keys[agent.command] ?? ""), detail: detail, raw: out || missing ? "" : item.detail) {
             if !run.isEmpty {
                 Text(run).font(Face.command).foregroundStyle(Ink.fg).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                CopyButton(text: run, label: out ? "Copy the Sign-In Command" : "Copy the Install Line")
+                CopyButton(text: run, label: "Copy the Sign-In Command")
             }
+            if missing { Link("How to Install", destination: agent.page).buttonStyle(.final(.outline, small: true)) }
             if last, chat.sentBack(1) != nil {
                 Button(item.stop == Stop.cut.rawValue ? "Continue" : "Retry") { project.again(chat.id) }.buttonStyle(.final(.outline, small: true))
             }
-            if run.isEmpty { CopyButton(text: item.text + "\n" + item.detail, label: "Copy the Error") }
+            if run.isEmpty, !missing { CopyButton(text: item.text + "\n" + item.detail, label: "Copy the Error") }
         }
     }
 }

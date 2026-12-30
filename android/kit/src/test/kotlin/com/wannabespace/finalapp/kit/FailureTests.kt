@@ -11,7 +11,7 @@ class FailureTests {
         val gone = Item(Kind.Error, "Codex is not installed on this machine.")
         expect(agentMissing(gone.text) && failureTitle(gone, agent = Agent.Codex, machine = "mini") == "Codex is not installed on mini.")
         expect(failureTitle(Item(Kind.Error, "Something broke"), agent = Agent.Claude, machine = "mini") == "Something broke")
-        expect(Agent.Codex.install == "npm install -g @openai/codex" && Agent.Grok.install.isEmpty())
+        expect(Agent.Codex.page == "https://github.com/openai/codex")
     }
 
     // server/agents/api_keys.blood's key_trouble cases and server/agents/api_keys.blood's keys record.

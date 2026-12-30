@@ -77,19 +77,22 @@ struct ModelPicker: View {
         #endif
     }
 
-    /// Why agent `a` lists no models here, and what answers it: the Mac, for one not installed or
-    /// signed out; Retry, which asks it again, for one that stopped or was silent.
+    /// Why agent `a` lists no models here, and what answers it: its maker's page for one
+    /// not installed; the Mac, for one signed out; Retry, which asks it again, for one that stopped or was silent.
     @ViewBuilder private func whyNone(_ a: Agent) -> some View {
         // A failed sign-in here says it, whatever its list said (`App.cannot_run`).
         let m = project.machine.name, listed = project.agentState(a), state = listed != "missing" && project.cannotRun(a) ? "signedout" : listed
         let (said, then) = switch state {
-        case "missing": ("Not installed on \(m)", "Install it from Final on your Mac.")
+        case "missing": ("Not installed on \(m)", "")
         case "signedout": ("Signed out on \(m)", "Sign in from Final on your Mac.")
         case "failed": ("Stopped before it listed its models", "")
         case "silent": ("Gave no models in 30 seconds", "")
         default: ("Asking for its models…", "")
         }
         note(said, then)
+        if state == "missing" {
+            Link(destination: a.page) { Row(symbol: "safari", title: "How to Install") }.listRowBackground(Ink.input)
+        }
         if state == "failed" || state == "silent" {
             Button { project.askModels(id, retry: true) } label: { Row(symbol: "arrow.clockwise", title: "Retry") }
                 .listRowBackground(Ink.input)

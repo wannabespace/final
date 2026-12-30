@@ -24,15 +24,14 @@ public func failureTitle(_ it: Item, agent: Agent, machine: String, last4: Strin
 }
 
 extension Agent {
-    /// The line its maker gives to install it, for the person to run there (`Agent.install` in
-    /// machines/cli_versions.blood); "" where Final knows none.
-    public var install: String {
-        switch self {
-        case .claude: "curl -fsSL https://claude.ai/install.sh | bash"
-        case .codex: "npm install -g @openai/codex"
-        case .antigravity: "curl -fsSL https://antigravity.google/cli/install.sh | bash"
-        case .grok: ""
-        }
+    /// Its maker's page on installing it (`Agent.page` in machines/cli_versions.blood).
+    public var page: URL {
+        URL(string: switch self {
+        case .claude: "https://code.claude.com/docs/en/setup"
+        case .codex: "https://github.com/openai/codex"
+        case .antigravity: "https://antigravity.google/docs/getting-started?tab=cli"
+        case .grok: "https://docs.x.ai/build/overview"
+        })!
     }
 }
 

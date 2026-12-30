@@ -11,7 +11,7 @@ import Testing
     let gone = Item(kind: .error, text: "Codex is not installed on this machine.")
     #expect(agentMissing(gone.text) && failureTitle(gone, agent: .codex, machine: "mini") == "Codex is not installed on mini.")
     #expect(failureTitle(Item(kind: .error, text: "Something broke"), agent: .claude, machine: "mini") == "Something broke")
-    #expect(Agent.codex.install == "npm install -g @openai/codex" && Agent.grok.install.isEmpty)
+    #expect(Agent.codex.page.absoluteString == "https://github.com/openai/codex")
 }
 // models/models_tests.blood's "a new chat starts on what its machine can run" cases.
 @Test func aNewChatStartsOnWhatItsMachineCanRun() {

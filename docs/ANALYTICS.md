@@ -319,14 +319,11 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 
 | event | when | properties |
 |---|---|---|
-| `agents_panel_toggle` | The CLIs' panel opens or closes (Update CLIs…, or the model list's CLIs… or Install…). | open: bool |
+| `agents_panel_toggle` | The CLIs' panel opens or closes (Update CLIs…, or the model list's CLIs…). | open: bool |
 | `agent_update` | An agent's update is asked. | agent: enum, place: enum |
 | `agents_update_all` | Update All. | — |
 | `agents_ask` | A machine is asked again what it has. | place: enum |
 | `agent_update_end` | An agent's update ended. | agent: enum, place: enum, outcome: enum, failure: enum |
-| `agent_install_ask` | Install: the line that installs a missing agent is shown, or put away. | agent: enum, place: enum |
-| `agent_install` | That line is run. | agent: enum, place: enum |
-| `agent_install_end` | An agent's install ended. | agent: enum, place: enum, outcome: enum, failure: enum |
 | `lacks_dismiss` | That a machine has no CLI ready (at the sidebar's foot) is dismissed. | place: enum |
 
 ### CLI
