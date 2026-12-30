@@ -549,6 +549,13 @@ priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32)
         return
     }
     let (thing, items) = menu_at(mut r, a, x, y, probed)
+    // The microphone's settings open at once: a menu of one item would be a press for nothing.
+    if thing == Thing.Mic {
+        a.usage.via = usage.Via.ContextMenu
+        let _ = r.send(mut a, Win.Main, items[0].msgs[0].clone(), update)
+        a.usage.via = usage.Via.Window
+        return
+    }
     let (lines, of) = menu_lines(a, items)
     let k = Menu.context_show(lines)
     if k < 0 || k.to_u64() >= of.len() || of[k.to_u64()] < 0 { return }
@@ -793,6 +800,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     // Claude Code's login, while the settings show one (signin.blood).
     let logins: Vec<Login> = []
     let mcp_logins: Vec<McpSigning> = []
+    let listeners = Vec.new_linear<Listener>()
     // The agents' versions on the machines asked (`look_script`, all at once) and their updates
     // (`update_script`, every machine's at once), each for the places named.
     let vlook = Vec.new_linear<std.sys.PipeChild>()
@@ -879,6 +887,14 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     let kept = flow.Kept { dir: "${a.home}/.final" }
     a.storage.hidden = kept.read("storage")
     a.lacks_told = read_told(kept.read("lacks"))
+    // Dictation (dictating.blood): the helper beside the app, in the bundle or in the folder it was
+    // built in; a build without one has no microphone.
+    let beside = resources_dir()
+    let helper = if beside.ends_with("/Contents/Resources/") { "${beside[0..beside.len() - 10]}MacOS/final-dictation" } else { "${beside}servers/final-dictation" }
+    if try { std.sys.Fs.exists(helper)? } catch { std.sys.IoError { .. } => false } { a.dictation.helper = helper }
+    a.dictation.tags = about_mac(7).lines()
+    a.dictation.code = kept.read("dictation-language").trim()
+    kept.remember("dictation-language", a.dictation.code)
     let was_active = a.active
     let lent_active = a.active
     let working: u64 = 0
@@ -1176,6 +1192,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if sync_login(mut a, mut logins, a.settings.forget.is_empty() && !jobs.busy("account"), login_home, tools_path(login_home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin"), login_time()) { r.invalidate(Win.Main) }
         if sync_code(mut a, logins) { r.invalidate(Win.Main) }
         if sync_mcp(mut a, mut jobs, mut mcp_logins, login_home) { r.invalidate(Win.Main) }
+        if sync_dictation(mut a, mut listeners, mut jobs, debug, std.sys.Env.var("FINAL_DICTATE") ?? "") { r.invalidate(Win.Main) }
+        let _ = kept.save("dictation-language", a.dictation.code)
         if a.browsing_bot {
             a.browsing_bot = false
             let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
@@ -1555,7 +1573,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
         if sync_phones(mut a, mut phone_kid, mut phone_out, mut phone_at) { r.invalidate(Win.Main) }
         // A chat at work moves only its marks: the window ticks while one shows, and otherwise
         // draws for what changes.
-        if ((a.working() && a.ticking) || a.agents_ticking() || a.spent_waits() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.pictures.any(|p| p.coming()) || a.page_wait is .Some(_) || a.viewer_resting()) && now - ticked > 100000000 {
+        if (((a.working() || a.dictation_moves()) && a.ticking) || a.agents_ticking() || a.spent_waits() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.pictures.any(|p| p.coming()) || a.page_wait is .Some(_) || a.viewer_resting()) && now - ticked > 100000000 {
             ticked = now
             r.invalidate(Win.Main)
         }
@@ -1706,6 +1724,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, s
     end_ties(mut tie_links, move tie_kids)
     jobs.close()
     Vec.drain_with(move mcp_logins) { move l => { let McpSigning { child, .. } = move l; child.abort() } }
+    // A dictation going on ends with the window: what was heard is in the draft already.
+    Vec.drain_with(move listeners) { move l => { let Listener { child, .. } = move l; child.abort() } }
     Vec.drain_with(move logins) { move l => { let Login { p, .. } = move l; let _ = pty.Pty.close(move p) } }
     Vec.drain_with(move vlook) { move p => p.abort() }
     Vec.drain_with(move vups) { move p => p.abort() }
@@ -1736,7 +1756,7 @@ priv fn sync_updates(mut a: App, mut updates: Vec<update.Updates>, why: str) -> 
 /// What usage events say of the app and this Mac (menu.m's `final_window_about`), "" for none.
 priv fn about_mac(which: i32) -> str needs { Menu } {
     provide { std.mem.Arena } {
-        let buf: [u8] = std.slice.new<u8>(64, 0)
+        let buf: [u8] = std.slice.new<u8>(512, 0)
         let n = Menu.about(which, mut buf)
         if n <= 0 { "" } else { "${std.text.from_utf8_lossy(buf[0..n.to_u64()])}" }
     }

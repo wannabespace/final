@@ -1059,7 +1059,8 @@ int32_t final_window_still(void) {
 // What usage events say of the app and this Mac (usage.blood's Common), written to `out` (its
 // length given back, 0 for none): 0 the app's version and 1 its build (Final.app's Info.plist;
 // none run bare), 2 macOS's major and 3 minor version, 4 the CPU's architecture, 5 the first
-// language the person prefers (its code alone: "en", "uk").
+// language the person prefers (its code alone: "en", "uk"); and
+// for dictation alone, never an event, 7: every language they prefer, in their order, a line each.
 int64_t final_window_about(int32_t which, uint8_t *out, uint64_t cap) {
     @autoreleasepool {
         NSString *s = nil;
@@ -1078,6 +1079,7 @@ int64_t final_window_about(int32_t which, uint8_t *out, uint64_t cap) {
             s = l ? [[l componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-_"]] firstObject].lowercaseString : nil;
         }
         else if (which == 6) s = NSBundle.mainBundle.infoDictionary[@"MarrowUpdates"];
+        else if (which == 7) s = [NSLocale.preferredLanguages componentsJoinedByString:@"\n"];
         if (![s isKindOfClass:NSString.class]) return 0;
         const char *u = s.UTF8String;
         uint64_t n = u ? strlen(u) : 0;

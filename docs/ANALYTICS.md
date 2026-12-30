@@ -61,7 +61,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `file_kind` | `image`, `pdf`, `video`, `audio`, `web`, `table`, `text`, `model`, `doc`, `folder`, `other` |
 | `shown_as` | `picture`, `still`, `card`, `chip`, `row`, `table`, `text`, `missing` |
 | `fence` | `html`, `svg`, `csv`, `math` |
-| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `row`, `tidy`, `tidy_row`, `settings`, `key`, `mcp`, `sidebar`, `search`, `strip`, `title`, `seam`, `message`, `queued`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `picture`, `choice`, `thought`, `link`, `other` |
+| `surface` | `chat`, `bot`, `kid`, `bots_head`, `chats_head`, `row`, `tidy`, `tidy_row`, `settings`, `key`, `mcp`, `sidebar`, `search`, `strip`, `title`, `seam`, `message`, `queued`, `reply`, `code`, `table`, `tool`, `run`, `selection`, `transcript`, `draft`, `attached`, `where`, `line`, `model`, `meter`, `mic`, `picture`, `choice`, `thought`, `link`, `other` |
 | `press` | `copy`, `quote`, `cut`, `paste`, `select_all`, `other` |
 | `path_act` | `open`, `reveal`, `open_with`, `copy_path` |
 | `key_fault` | `invalid`, `credit`, `rate`, `disabled` |
@@ -101,6 +101,13 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `account_sign_end` | That sign-in ended: signed in, failed, out of time (`stopped`) or left (`cancelled`). | outcome: enum, known: bool (its address was one of the accounts already) |
 | `account_remove_ask` | Taking a sign-in off this Mac is asked (its confirmation). | — |
 | `account_remove` | That removal is confirmed. | — |
+| `dictation_toggle` | Dictation's panel (its language, its models) opens or closes. | open: bool |
+| `dictation_language` | A language to dictate in is picked. | model: the name of the model that hears it, from Final's own table |
+| `dictation_fetch` | The download of a model ended. | model: as above, duration_ms: u64, outcome: enum |
+| `dictation_remove` | A model is taken off the disk. | model: as above |
+| `dictation_microphone` | The microphone's row there is pressed, which opens System Settings. | — |
+| `dictation_start` | A dictation starts. | — |
+| `dictation_end` | It ended (`cancelled` before it listened, `failed` when it ended by itself); never a word of it, nor its language. | duration_ms: u64, count: u64 (how many words), outcome: enum |
 | `mcp_open` | The MCP servers' page of the settings opens. | — |
 | `mcp_add` | An MCP server is added there (never its name, address or command). | count: u64 (how many there are now) |
 | `mcp_check` | One is asked again how it stands. | — |

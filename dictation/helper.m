@@ -14,12 +14,20 @@
 //                             being spoken reads as now, in place of the open before it.
 //   whole <text>              after a stop, all of it heard a second time and better, in place of every
 //                             final before it; left out when that heard less, or ran past SOUND_MOST
-//   end                       nothing more comes
+//   end <loud> <dead>         nothing more comes. loud: the milliseconds louder than a quiet room; dead: 1
+//                             when the microphone gave nothing but zeros. They say why no words came.
 //   fail <why>                no more comes: model, denied (macOS keeps the microphone from Final),
-//                             microphone (none, or it would not open), lost (it went, or changed)
+//                             microphone (none, or it would not open), lost (it went, or changed), slept
 // It reads one on its stdin: `stop` ends the last sentence, says it and ends. Its stdin's end (the
 // window closed, or died) ends it at once.
+//
+//   final-dictation --microphone
+//
+// prints `<yes|no|>` and a name, apart by a tab: whether macOS lets Final have it (nothing before it was asked) and the name of
+// the one it would open. It asks for nothing and opens nothing.
 #import <AVFoundation/AVFoundation.h>
+#import <IOKit/IOMessage.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -34,9 +42,13 @@ static NSString *shown = @""; // the open words last said
 static NSMutableData *sound; // all that was heard, 16-bit, for the second hearing
 static NSUInteger said; // how many words were final
 static atomic_long waiting; // samples heard and not yet given to the model
+static long loud; // milliseconds louder than a quiet room
+static BOOL dead = YES; // nothing but zeros so far
 
 // The most sound that waits for the model (a minute): past it the Mac cannot keep up, and what comes is let go.
 #define WAIT_MOST (60 * 16000)
+// Louder than this, over a tenth of a second or so, is no quiet room: about -40 dBFS.
+#define LOUD 0.01f
 // The longest dictation heard a second time: 10 minutes, 19 MB, and a dozen seconds' work.
 #define SOUND_MOST (600 * 16000 * sizeof(int16_t))
 
@@ -98,6 +110,10 @@ static void hear(NSData *part) {
     }
     dispatch_async(work, ^{
         const float *x = part.bytes;
+        float power = 0;
+        for (long i = 0; i < n; i++) power += x[i] * x[i];
+        if (power > 0) dead = NO;
+        if (power > LOUD * LOUD * n) loud += n / 16;
         if (sound.length < SOUND_MOST)
             for (long i = 0; i < n; i++) {
                 int16_t v = (int16_t)(fmaxf(-1, fminf(1, x[i])) * 32767);
@@ -142,12 +158,31 @@ static void finish(void) {
     dispatch_async(work, ^{
         close_session();
         hear_again();
-        say(@[@"end"]);
+        say(@[@"end", @(loud).stringValue, dead ? @"1" : @"0"]);
         _exit(0);
     });
 }
 
+// The Mac goes to sleep: the microphone is closed first, what was said is said, and dictation is over, so
+// it never listens as the lid opens again.
+static io_connect_t power;
+static void on_power(void *context, io_service_t service, natural_t kind, void *what) {
+    if (kind == kIOMessageCanSystemSleep) IOAllowPowerChange(power, (long)what);
+    if (kind != kIOMessageSystemWillSleep) return;
+    [engine stop];
+    dispatch_async(work, ^{
+        close_session();
+        say(@[@"fail", @"slept"]);
+        IOAllowPowerChange(power, (long)what);
+        _exit(1);
+    });
+}
+
 static void listen_to_microphone(void) {
+    IONotificationPortRef port;
+    io_object_t note;
+    power = IORegisterForSystemPower(NULL, &port, on_power, &note);
+    if (power) IONotificationPortSetDispatchQueue(port, dispatch_get_main_queue());
     engine = [AVAudioEngine new];
     AVAudioFormat *from = [engine.inputNode outputFormatForBus:0];
     AVAudioFormat *to = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:16000 channels:1 interleaved:NO];
@@ -211,6 +246,12 @@ static void listen_to_file(const char *path) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc == 2 && !strcmp(argv[1], "--microphone")) {
+            AVAuthorizationStatus is = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+            NSString *name = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeAudio].localizedName;
+            say(@[is == AVAuthorizationStatusAuthorized ? @"yes" : is == AVAuthorizationStatusNotDetermined ? @"" : @"no", name ?: @"None"]);
+            return 0;
+        }
         if (argc < 4) return 2;
         signal(SIGPIPE, SIG_IGN);
         // Its stdin: `stop`, or its end. Read first, so a window that goes while the model loads ends this too.
