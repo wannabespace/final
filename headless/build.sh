@@ -18,6 +18,8 @@ if [ "${1:-}" = --stale ]; then stale=1; shift; fi
 tree=$(mktemp -d)
 trap 'rm -rf "$tree"' EXIT
 mkdir -p "$tree/lib" "$root/servers"
+# The build number, the app's own: which of two Finals on a machine is the later (`build_of`).
+echo "${MARROW_BUILD:-$(git -C "$root" rev-list --count HEAD)}" > "$root/servers/build"
 cp -p "$root"/headless/*.blood "$root"/headless/vision.c "$tree"
 # server/, cli/ and mcp/, their folders kept, with no test.
 (cd "$root" && find server cli mcp -type f \( -name '*.blood' -o -name '*.c' \) ! -name '*_tests.blood') | while read -r f; do
