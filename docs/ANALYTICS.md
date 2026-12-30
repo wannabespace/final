@@ -306,6 +306,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `machines_close` | The machine list is closed. | — |
 | `machine_forget` | A machine is forgotten. | place: enum |
 | `machine_stay` | A machine is set to stay connected or not. | place: enum, on: bool |
+| `machine_give` | A machine is given to the project's agents for subagents, or taken back. | place: enum, on: bool |
 | `machines_toggle` | The Machines panel (File › Machines…) opens or closes. | open: bool |
 | `machine_page` | A page of the Machines panel opens: the list, a machine's, a phone's or another computer's way in, taking a way in back. | place: enum, page: enum |
 | `machine_rejoin` | Try Again on a lost machine. | — |
