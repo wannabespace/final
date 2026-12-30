@@ -1,6 +1,6 @@
 # Final on MarrowKit: what comes next
 
-How the two are tied (the packages by Git, `kit/` a copy with a lock, `kit.sh`) is AGENTS.md's MarrowKit
+How the two are tied (the packages by Git, `kit/` a copy with a lock, `kit.sh`) is kit/AGENTS.md's MarrowKit
 section and `kit.sh`'s header. This is what of it a person feels in Final, what is still to take, and what was weighed
 and left. Read with MarrowKit's `docs/UI-SDK.md`. Final stands on MarrowKit's `2f46640`: every scenario of UI SDK's,
 and the components.
@@ -65,7 +65,7 @@ bar, the Open panel, banners.
 ## The order
 
 What a person asked for is Final on the kit's source with styles of its own over it, as shadcn/ui is used. S1 to S3
-made the ground: the packages pinned, `kit/` a copy with a lock, the three places a look lies (AGENTS.md, MarrowKit).
+made the ground: the packages pinned, `kit/` a copy with a lock, the three places a look lies (kit/AGENTS.md, MarrowKit).
 Today every token is MarrowKit's too, so Final has no style of its own yet; the day it wants one, `kit/theme.blood`
 becomes `own` and nothing else moves. What is left passes the whole gate and ships piece by piece.
 

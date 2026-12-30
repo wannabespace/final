@@ -56,7 +56,7 @@ With a fresh HOME so your own chats are not touched (`open -n -a Final.app --env
 ## Updates
 
 A Final.app signed with Developer ID reads its feed at `https://dl.marrowkit.com/d/wannabespace/final/`
-(`base_url` in `ship.blood`) and takes what is newer there (AGENTS.md, Updates). `marrow build` makes the
+(`base_url` in `ship.blood`) and takes what is newer there (settings/AGENTS.md, Updates). `marrow build` makes the
 feed, and the cloud signs it with the identity that signs the app: no other key. Whoever holds that certificate can sign
 an update; keep its `.p12` nowhere but the cloud and a safe. The feed is signed for each share of a slow release too.
 
