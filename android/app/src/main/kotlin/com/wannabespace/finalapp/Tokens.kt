@@ -171,7 +171,6 @@ internal object Scale {
     const val space6 = 12.0f
     const val space8 = 16.0f
     const val space12 = 24.0f
-    const val hIconSm = 22.0f
     const val hSm = 24.0f
     const val hControl = 28.0f
     const val hRow = 30.0f
