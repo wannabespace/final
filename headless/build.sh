@@ -18,6 +18,8 @@ if [ "${1:-}" = --stale ]; then stale=1; shift; fi
 tree=$(mktemp -d)
 trap 'rm -rf "$tree"' EXIT
 mkdir -p "$tree/lib" "$root/servers"
+# The build number, the app's own: which of two Finals on a machine is the later (`build_of`).
+echo "${MARROW_BUILD:-$(git -C "$root" rev-list --count HEAD)}" > "$root/servers/build"
 cp -p "$root"/headless/*.blood "$root"/headless/vision.c "$tree"
 # server/, cli/ and mcp/, their folders kept, with no test.
 (cd "$root" && find server cli mcp -type f \( -name '*.blood' -o -name '*.c' \) ! -name '*_tests.blood') | while read -r f; do
@@ -26,7 +28,7 @@ cp -p "$root"/headless/*.blood "$root"/headless/vision.c "$tree"
 done
 toolchain=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$root/workspace.blood")
 printf 'Workspace { members: ["."], toolchain: "%s" }\n' "$toolchain" > "$tree/workspace.blood"
-cp -p "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/folded.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$root/lib/diff.blood" "$root/lib/commits.blood" "$root/lib/kinds.blood" "$root/lib/local_url.blood" "$tree/lib"
+cp -p "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/folded.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$root/lib/diff.blood" "$root/lib/commits.blood" "$root/lib/kinds.blood" "$root/lib/local_url.blood" "$root/lib/words.blood" "$tree/lib"
 [ $# -gt 0 ] || set -- arm64 x86_64
 if [ -n "$stale" ]; then
     for arch; do

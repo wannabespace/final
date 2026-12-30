@@ -65,7 +65,7 @@ private val dialer = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 /** One machine: its ssh connection, shared by every project open on it and by the scripts the phone runs
  *  there (folders, projects, the folder's scan). It and its projects live on the main thread. */
-class Machine(remote: Remote, val provider: Provider) : Watched() {
+class Machine(remote: Remote, val provider: Provider, title: String = "", private val door: Machine? = null) : Watched() {
     val remote: Remote = remote.machine
     var state: LinkState by watched<LinkState>(LinkState.Idle)
 
@@ -85,7 +85,8 @@ class Machine(remote: Remote, val provider: Provider) : Watched() {
     var canned: ((String) -> String)? = null
 
     val id: String get() = remote.address
-    val name: String get() = remote.name
+    /** Its name; [door] is the machine it is reached through (final --through), for one only that machine reaches. */
+    val name: String = title.ifEmpty { remote.name }
     private var conn: SSHConnection? = null
     private var dialing: Deferred<SSHConnection>? = null
     private var looked: Set<String> = emptySet()
@@ -159,7 +160,7 @@ class Machine(remote: Remote, val provider: Provider) : Watched() {
     }
 
     /** Runs [command] there, its output as it comes. */
-    suspend fun open(command: String): Exec = connection().open(command)
+    suspend fun open(command: String): Exec = door?.open(throughCommand(remote.address, command)) ?: connection().open(command)
 
     fun drop() {
         conn?.close()
@@ -217,6 +218,8 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     /** The chat and the message asked back into the draft, till its server gives it; called with them then. */
     private var taking: Pair<String, String>? = null
     var gaveBack: ((String, Item) -> Unit)? = null
+    /** Called as a machine a Mac gave this phone came into its list, or is to go from it. */
+    var given: ((GivenOutcome) -> Unit)? = null
     var state: LinkState by watched<LinkState>(LinkState.Idle)
 
     /** Whether the server has replayed its chats since the link was made. */
@@ -449,6 +452,8 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                         } else if (l == Script.ATTACHED) {
                             // Its build first, whose answer says whether the two speak the same lines.
                             ch.write("build\t0\nstore\nkeys\nlimits\naccounts\nhello\t$path\n")
+                            // Who this phone is, by the link of the machine's every chat alone.
+                            if (path == "*") ch.write(deviceLine(Kept.deviceName, KeyStore.publicLine))
                         } else if (l.startsWith("build\t")) {
                             said = StringBuilder(otherFinal(l, machine.name))
                             if (said.isNotEmpty()) { plain = true; break@read }
@@ -660,6 +665,12 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                 agentStates = parseAgentStates(rec)
             }
             id == "accounts" -> accounts = Account.list(decodeAll(rec))
+            id == "given" -> {
+                val p = decodeAll(rec)
+                val all = Kept.machines
+                if (p.size == 5) say("took\t${jsonString(p[0])}\t${jsonString(p[2])}")
+                all.firstOrNull { it.address == machine.id }?.let { by -> takeGiven(rec, by, all, KnownHosts::known, DeviceStore) }?.let { given?.invoke(it) }
+            }
             id == "store" -> note = decodeAll(rec).firstOrNull() ?: note
             id == "keys" -> keys = parseKeys(rec)
             // What the machine's server says of a CLI's limits there, in place of what it said before.

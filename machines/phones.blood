@@ -9,10 +9,15 @@ namespace final
 /// is Final's only when it is the whole line it wrote.
 pub const PHONE_TAG: str = "final-phone-"
 
-/// A phone let in: its id, its name, the line written, when (wall ns), and the machines it is
-/// let in on (their addresses).
+/// A device let in, a phone or another computer: its id, its name, the line written, when (wall ns), the
+/// machines it is let in on (their addresses), and those of them it was told of (`devices.blood`).
 @derive(Eq, Show)
-pub struct Phone { id: str, name: str, line: str, when: i64 = 0, machines: Vec<str> = [] }
+pub struct Phone { id: str, name: str, line: str, when: i64 = 0, machines: Vec<str> = [], gave: Vec<Gave> = [] }
+
+/// A machine a device was told of: where it is here, whose server the word was left with, the address the
+/// device has, and whether it was only told, nothing written there.
+@derive(Eq, Show)
+pub struct Gave { at: str, door: str, place: str, told: bool }
 
 /// How the pairing on a machine's page goes: none, the code shown, the phone's knock to confirm,
 /// writing (a phone let in, or taken out), or saying why that did not go.
@@ -121,6 +126,8 @@ pub struct Phones {
     /// Codes an earlier window left on their doors, taken out one after the other.
     left: Vec<Code> = [],
     qr: Option<Qr> = .None,
+    /// The key being let in is a device's added from the machine's page (`device_add`), not a pairing's.
+    giving: bool = false,
 }
 
 /// How long a run waits for its machines (ns); one that has not answered by then is said not to.
@@ -139,23 +146,6 @@ pub fn phone_key(text: str) -> Option<(str, str)> {
     .Some((blob, std.text.join(f.slice(2, f.len()), " ")))
 }
 
-/// The longest name a phone is shown and kept by, in bytes.
-pub const PHONE_NAME_MAX: u64 = 40
-
-/// A phone's name as a knock or a pasted line gave it (a stranger's words, for a knock), made
-/// safe to show and keep: no control character (a tab or a newline would split
-/// `~/.final/phones`) nor one that turns text around, at most `PHONE_NAME_MAX` bytes.
-pub fn phone_name(raw: str) -> str {
-    let out = ""
-    for c in raw.chars() {
-        let bad = c < 0x20 || (c >= 0x7f && c < 0xa0) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0x200e || c == 0x200f
-        if bad { out.push(" ") } else { std.text.push_char(mut out, c) }
-    }
-    let t = out.trim().clone()
-    if t.len() <= PHONE_NAME_MAX { return t }
-    t[0..t.floor_char_boundary(PHONE_NAME_MAX)].trim().clone()
-}
-
 /// A phone's id: the last eight characters of its key, safe in a comment.
 pub fn phone_id(blob: str) -> str { if blob.len() < 8 { return "" }; blob[blob.len() - 8..blob.len()].clone().replace("+", "-").replace("/", "_") }
 
@@ -171,16 +161,20 @@ pub const LET_IN_SCRIPT: str = "cd || exit 1\numask 077\nf=.ssh/authorized_keys\
 
 /// The script that takes a phone out: only the lines of ~/.ssh/authorized_keys that are the whole
 /// line `$L` Final wrote go; the rest, in its order, is written back into the same file (by way of a
-/// file beside it, so its owner and mode stay), which is read again.
-pub const REMOVE_SCRIPT: str = "cd || exit 1\numask 077\nf=.ssh/authorized_keys\nif [ ! -f \"$$f\" ] || ! grep -qxF -- \"$$L\" \"$$f\"; then printf 'final-key\\t%s\\tnone\\n' \"$$i\"; exit 0; fi\nt=$$(mktemp .ssh/.final-keys.XXXXXX) || exit 1\ngrep -vxF -- \"$$L\" \"$$f\" > \"$$t\"; [ $$? -le 1 ] || { rm -f \"$$t\"; exit 1; }\ncat \"$$t\" > \"$$f\" || { echo \"The rest of the file is kept in ~/$$t.\"; exit 1; }\nrm -f \"$$t\"\nif grep -qxF -- \"$$L\" \"$$f\"; then echo 'The line is still there.'; exit 1; fi\nprintf 'final-key\\t%s\\tremoved\\n' \"$$i\"\n"
+/// file beside it, so its owner and mode stay), which is read again. A line of the person's own with the same
+/// key stays, and is told of (`own`).
+pub const REMOVE_SCRIPT: str = "cd || exit 1\numask 077\nf=.ssh/authorized_keys\nown() { grep -qF -- \" $$K\" \"$$f\" 2>/dev/null && printf '\\town'; }\nif [ ! -f \"$$f\" ] || ! grep -qxF -- \"$$L\" \"$$f\"; then printf 'final-key\\t%s\\tnone%s\\n' \"$$i\" \"$$(own)\"; exit 0; fi\nt=$$(mktemp .ssh/.final-keys.XXXXXX) || exit 1\ngrep -vxF -- \"$$L\" \"$$f\" > \"$$t\"; [ $$? -le 1 ] || { rm -f \"$$t\"; exit 1; }\ncat \"$$t\" > \"$$f\" || { echo \"The rest of the file is kept in ~/$$t.\"; exit 1; }\nrm -f \"$$t\"\nif grep -qxF -- \"$$L\" \"$$f\"; then echo 'The line is still there.'; exit 1; fi\nprintf 'final-key\\t%s\\tremoved%s\\n' \"$$i\" \"$$(own)\"\n"
 
 /// This Mac in the phones file, whose machines are addresses.
 priv const HERE: str = "this-mac"
 
+priv fn here_or(m: str) -> str { if m.is_empty() { HERE.clone() } else { m.clone() } }
+priv fn or_here(m: str) -> str { if m == HERE { "" } else { m.clone() } }
+
 /// The phones file: a phone a line.
 pub fn phones_text(list: Vec<Phone>) -> str {
     let out = ""
-    for p in list { out.push("${records(p.id, [p.name.clone(), p.line.clone(), "${p.when}", std.text.join(p.machines.map(|m| if m.is_empty() { HERE.clone() } else { m.clone() }), " ")])}\n") }
+    for p in list { out.push("${records(p.id, [p.name.clone(), p.line.clone(), "${p.when}", std.text.join(p.machines.map(here_or), " "), std.text.join(p.gave.map(|g| "${here_or(g.at)} ${here_or(g.door)} ${g.place} ${if g.told { "told" } else { "line" }}"), " ")])}\n") }
     out
 }
 
@@ -191,7 +185,10 @@ pub fn parse_phones(text: str) -> Vec<Phone> {
         if f.len() < 2 { continue }
         let parts = decode_all(f[1])
         if parts.len() < 4 { continue }
-        out.push(Phone { id: f[0].clone(), name: parts[0].clone(), line: parts[1].clone(), when: parts[2].parse_i64() ?? 0, machines: parts[3].split(" ").filter(|m| !m.is_empty()).map(|m| if m == HERE { "" } else { m.clone() }) })
+        let gave: Vec<Gave> = []
+        let w = if parts.len() > 4 { parts[4].split(" ") } else { [] }
+        for i in 0..w.len() / 4 { gave.push(Gave { at: or_here(w[i * 4]), door: or_here(w[i * 4 + 1]), place: w[i * 4 + 2].clone(), told: w[i * 4 + 3] == "told" }) }
+        out.push(Phone { id: f[0].clone(), name: parts[0].clone(), line: parts[1].clone(), when: parts[2].parse_i64() ?? 0, machines: parts[3].split(" ").filter(|m| !m.is_empty()).map(or_here), gave })
     }
     out
 }
@@ -228,7 +225,7 @@ priv fn phone_host(place: str, g: SshFacts) -> str { if !g.host.is_empty() { g.h
 pub fn App.reach_of(a: App, place: str) -> SshFacts { if a.phones.facts.find(|f| f.0 == place) is .Some(f) { f.1.clone() } else { SshFacts {} } }
 
 /// Asks for a run of `job` on `places`, which starts once the one going on ends.
-priv fn App.phone_run(mut a: App, job: PhoneJob, places: Vec<str>) {
+pub fn App.phone_run(mut a: App, job: PhoneJob, places: Vec<str>) {
     a.phones.want = job
     a.phones.asks = places.clone()
 }
@@ -256,8 +253,37 @@ pub fn App.phone_remove(mut a: App, id: str) {
 pub fn App.phone_sure(mut a: App, all: bool) {
     // Tried again, it goes only where it did not.
     let places: Vec<str> = if a.phones.stage == PhoneStage.Said { [s.place.clone() for s in a.phones.said if !s.ok] } else if all { a.phones.at.machines.clone() } else { [a.hub.at.clone()] }
+    // Where nothing was written, taking it back is telling it so.
+    let told = places.filter(|m| a.phones.at.told_at(m))
+    if !told.is_empty() {
+        let p = a.phones.at.clone()
+        a.unsay(p, told)
+        a.phones.at.machines.retain(|m| !told.contains(m))
+        a.phones.at.gave.retain(|g| !told.contains(g.at))
+        let left = a.phones.at.clone()
+        a.phones.list = a.phones.list.map(|q| if q.id == left.id { left.clone() } else { q.clone() }).filter(|q| !q.machines.is_empty())
+        a.devices.changed = true
+        places.retain(|m| !told.contains(m))
+        if places.is_empty() {
+            a.phones.stage = PhoneStage.Rest
+            a.after_writing()
+            return
+        }
+    }
     a.phones.stage = PhoneStage.Busy
     a.phone_run(PhoneJob.Remove, places)
+}
+
+/// Whether the device was only told of machine `m`.
+pub fn Phone.told_at(p: Phone, m: str) -> bool { p.gave.any(|g| g.at == m && g.told) }
+
+/// Back on the machine's page, which says who has a way in; the machine is gone from the list when that was
+/// all it was there for.
+priv fn App.after_writing(mut a: App) {
+    if !a.machines_open() || !(a.hub.page is MachinePage.Phone | MachinePage.Remove) { return }
+    a.hub.page = MachinePage.Machine
+    a.menu_ix = 1
+    if !a.hub_machines().contains(a.hub.at) { a.hub = Hub {} }
 }
 
 /// How long a code holds (ns): the pairing line's own expiry is the door's ten minutes.
@@ -385,7 +411,10 @@ pub fn App.take_phone(mut a: App, line: str, places: Vec<str>) -> bool {
     // Only a writing's answer is kept to show: a door that is asked, answered or cleared says nothing of it.
     let writes = a.phones.job is PhoneJob.Pair | PhoneJob.LetIn | PhoneJob.Remove && i < a.phones.said.len()
     if f[0] == "final-key" {
-        if writes { a.phones.said[i].ok = true }
+        if writes {
+            a.phones.said[i].ok = true
+            if f.len() > 3 && f[3] == "own" { a.phones.said[i].words = "Its key is there on a line Final did not write too, so it still gets in." }
+        }
         return true
     }
     if f[0] == "final-whom" {
@@ -446,13 +475,7 @@ pub fn App.phones_done(mut a: App, places: Vec<str>) {
             }
             a.phones.stage = if ok { PhoneStage.Rest } else { PhoneStage.Said }
             a.phone_kept()
-            // Back on the machine's page, which says who has a way in; the machine is gone from the
-            // list when that was all it was there for.
-            if ok && a.machines_open() && a.hub.page is MachinePage.Phone | MachinePage.Remove {
-                a.hub.page = MachinePage.Machine
-                a.menu_ix = 1
-                if !a.hub_machines().contains(a.hub.at) { a.hub = Hub {} }
-            }
+            if ok { a.after_writing() }
         }
     }
 }
@@ -463,19 +486,30 @@ priv fn App.phone_kept(mut a: App) {
     let done = a.phones.said.filter(|s| s.ok).map(|s| s.place.clone())
     let machines = p.machines.filter(|m| !done.contains(m))
     if a.phones.job == PhoneJob.LetIn { machines.append_cloned(done) }
-    a.phones.at.machines = machines.clone()
+    if a.phones.job == PhoneJob.Remove {
+        a.unsay(p, done)
+        p.gave.retain(|g| !done.contains(g.at))
+    }
+    a.phones.at = Phone { machines: machines.clone(), ..p.clone() }
     let next: Vec<Phone> = []
     if !machines.is_empty() { next.push(Phone { machines, ..p.clone() }) }
     for q in a.phones.list { if q.id != p.id { next.push(q.clone()) } }
     a.phones.list = next
     if a.phones.job != PhoneJob.LetIn { return }
+    if a.phones.giving {
+        a.phones.giving = false
+        let who = a.phones.pair.given.filter(|g| done.contains(g.0))
+        a.phones.pair.given = []
+        for w in who { a.give_word(w.0, w.1, if phone_key(w.2) is .Some(_) { w.2.clone() } else { "" }) }
+        return
+    }
     let given = a.phones.pair.given.filter(|g| done.contains(g.0)).map(|g| (g.0.clone(), a.reach_of(g.0), g.1.clone(), g.2.clone()))
     a.phones.pair.offer = grant_text(a.phones.pair.mac, given)
     a.phone_run(PhoneJob.Grant, [a.phones.pair.door.clone()])
 }
 
 /// What to do by hand where a removal did not go: the line to delete there.
-pub fn phone_by_hand(p: Phone) -> str { "Delete the line ending in $PHONE_TAG${p.id} from ~/.ssh/authorized_keys there." }
+pub fn phone_by_hand(p: Phone) -> str { "Delete the line ending in ${if p.computer() { DEVICE_TAG.clone() } else { PHONE_TAG.clone() }}${p.id} from ~/.ssh/authorized_keys there." }
 
 /// The script the run going on sends machine `i` of it.
 priv fn App.phone_each(a: App, i: u64) -> str {
@@ -526,7 +560,7 @@ pub fn App.phone_next(mut a: App) -> bool needs { std.sys.Random } {
         return true
     }
     let at = a.hub.at.clone()
-    if !a.machines_open() || !(a.hub.page is MachinePage.Phone | MachinePage.Computer) { return false }
+    if !a.machines_open() || !(a.hub.page is MachinePage.Phone | MachinePage.Computer || (a.hub.page == MachinePage.Machine && !a.offers(at).is_empty())) { return false }
     if !a.phones.facts.any(|f| f.0 == at) {
         a.phone_run(PhoneJob.Facts, [at])
         return true
@@ -574,6 +608,6 @@ pub fn sync_phones(mut a: App, mut kid: Vec<std.sys.PipeChild>, mut out: std.byt
     if !done { return moved }
     (kid.remove(0) ?? return true).abort()
     a.phones_done(at)
-    if a.phones.job is PhoneJob.LetIn | PhoneJob.Remove { write_quiet(phones_file(), phones_text(a.phones.list)) }
+    if a.phones.job is PhoneJob.LetIn | PhoneJob.Remove { a.devices.changed = true }
     true
 }
