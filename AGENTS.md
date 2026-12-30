@@ -28,7 +28,7 @@ Freehand's rule: **give the model a shell, its own memory and a meter, and let i
 
 ## Where things are
 
-A folder is what one sees in the app. README.md's map has a line for each and says where to look for the common things; `tests/map_tests.blood` fails on a folder that is not in it and on a source file in the root. A thing's logic, its view (`…_view.blood`), its native code and its tests lie side by side. What touches many of them at once is in `tests/`.
+A folder is what one sees in the app. `docs/MAP.md` has a line for each and says where to look for the common things; `tests/map_tests.blood` fails on a folder that is not in it and on a source file in the root. A thing's logic, its view (`…_view.blood`), its native code and its tests lie side by side. What touches many of them at once is in `tests/`.
 
 How each area works, and why, is in its folder's own AGENTS.md. **Read it before changing anything there, and change it with the code**:
 
