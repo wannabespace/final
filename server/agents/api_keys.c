@@ -38,7 +38,7 @@ static int copy_str(char *out, size_t cap, const uint8_t *s, size_t n) {
     return 1;
 }
 
-// Whether a name is one of an MCP server's (mcp/mcp_list.blood) and no CLI's.
+// Whether a name is one of an MCP server's (server/agents/mcp_list.blood) and no CLI's.
 static int is_mcp(const char *cli) { return strncmp(cli, "mcp.", 4) == 0; }
 
 // A CLI's name is its command: lower-case letters and digits, so it is a safe file name and account; an
