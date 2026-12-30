@@ -69,5 +69,8 @@ val startingModels: List<Model> = listOf(
 )
 
 /** The models in the server's "models" record: five fields a model. */
+/** How each agent's list stands on a machine ("models"' last part, read_listing), as Agent's entries go. */
+fun parseAgentStates(record: String): List<String> = decodeAll(record).let { if (it.size % 5 == 1) parts(it.last(), ' ') else emptyList() }
+
 fun parseModels(record: String): List<Model> =
     decodeAll(record).chunked(5).filter { it.size == 5 }.map { Model(it[0], it[1], it[2], it[3] == "older", parts(it[4], ',')) }

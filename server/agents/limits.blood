@@ -42,7 +42,8 @@ pub fn stop_of(a: Agent, detail: str, status: u64, code: str) -> Stop {
     if code == "contextWindowExceeded" || holds_any(w, FULL_WORDS) { return Stop.Full }
     if holds_any(w, FOREIGN_WORDS) { return Stop.Foreign }
     if a == Agent.Codex && !code.is_empty() {
-        if code == "usageLimitExceeded" { return if holds_any(w, ["quota exceeded", "billing", "credit"]) { Stop.Credit } else { Stop.Limit } }
+        // A plan's own limit offers more credits in the same breath, and resets all the same.
+        if code == "usageLimitExceeded" { return if w.contains("spend cap") { Stop.Spend } else if !w.contains("hit your usage limit") && holds_any(w, ["quota exceeded", "billing", "credit"]) { Stop.Credit } else { Stop.Limit } }
         if code == "rateLimitExceeded" { return Stop.Throttle }
         if code == "responseTooManyFailedAttempts" { return if status == 429 { Stop.Throttle } else if status >= 500 { Stop.Overload } else { Stop.Other } }
         if code.ends_with("SpendLimitExceeded") || code == "sessionBudgetExceeded" { return Stop.Spend }
@@ -51,7 +52,10 @@ pub fn stop_of(a: Agent, detail: str, status: u64, code: str) -> Stop {
     }
     // A throttle says it is not the usage limit, so it is read before the limit's words.
     if holds_any(w, ["temporarily limiting requests", "not your usage limit"]) { return Stop.Throttle }
-    if code == "rejected" || code == "-32003" || (w.contains("hit your") && w.contains("limit")) || holds_any(w, ["usage limit reached", "resource_exhausted", "quota reached"]) { return if holds_any(w, ["spend limit", "usage credits"]) { Stop.Spend } else { Stop.Limit } }
+    // Google says both of a model with no room, and an allowance of nothing never resets.
+    if holds_any(w, ["capacity_exhausted", "capacity exhausted", "at capacity"]) { return Stop.Overload }
+    if holds_any(w, ["credit limit", "spend cap", "limit is set to $$0"]) { return Stop.Spend }
+    if code == "rejected" || code == "-32003" || (w.contains("hit your") && w.contains("limit")) || holds_any(w, ["usage limit reached", "resource_exhausted", "quota reached", "out of extra usage"]) { return if holds_any(w, ["spend limit", "usage credits"]) { Stop.Spend } else { Stop.Limit } }
     if code == "billing_error" || holds_any(w, ["credit balance is too low", "quota exceeded", "insufficient_quota", "out of credit"]) { return Stop.Credit }
     if holds_any(w, ["spend limit", "usage credits", "budget"]) { return Stop.Spend }
     if status == 529 || code == "overloaded" || holds_any(w, ["overloaded", "high load"]) { return Stop.Overload }
@@ -61,22 +65,40 @@ pub fn stop_of(a: Agent, detail: str, status: u64, code: str) -> Stop {
     Stop.Other
 }
 
-/// Which limit a turn hit, as its head names it: "session", "weekly", "Opus", "Sonnet", a Codex
-/// limit's own name, else "usage": from the limit's type (a rate limit event's `rateLimitType`) or
-/// its words.
+/// Claude's families that have a limit of their own.
+priv const FAMILIES: [str; 4] = ["Opus", "Sonnet", "Haiku", "Fable"]
+
+/// Which limit a turn hit, as its head names it: "session", "weekly", a family of Claude's ("Opus"), a
+/// Codex model's or limit's own name, else "usage": from the limit's type (a rate limit event's
+/// `rateLimitType`) or its words.
 pub fn limit_kind(kind: str, detail: str) -> str {
     let k = std.text.lower(kind)
     if k == "five_hour" || k == "session" { return "session" }
     if k == "seven_day" || k == "weekly" { return "weekly" }
-    if k == "seven_day_opus" || k == "opus" { return "Opus" }
-    if k == "seven_day_sonnet" || k == "sonnet" { return "Sonnet" }
+    for f in FAMILIES { if k == std.text.lower(f) || k == "seven_day_${std.text.lower(f)}" { return f.clone() } }
     let w = std.text.lower(detail)
     if w.contains("session limit") { return "session" }
     if w.contains("weekly limit") { return "weekly" }
-    if w.contains("opus limit") { return "Opus" }
-    if w.contains("sonnet limit") { return "Sonnet" }
+    for f in FAMILIES { if w.contains("${std.text.lower(f)} limit") { return f.clone() } }
+    // "You've hit your usage limit for <model>. Switch to another model now, …"
+    let named = detail.split("usage limit for ")
+    if named.len() > 1 {
+        let model = named[1].split(". ")[0].trim()
+        if !model.is_empty() && model.len() <= 40 && named[1].contains(". ") { return model.clone() }
+    }
     if !kind.is_empty() && k != "overage" && !k.contains("_") { return kind.clone() }
     "usage"
+}
+
+/// Another model of CLI `a` in `list`, when the limit named `kind` is one model's or family's alone.
+pub fn other_of(list: [Model], a: Agent, kind: str) -> Option<Model> {
+    let k = std.text.lower(kind)
+    let alone = if a == Agent.Claude { FAMILIES.any(|f| std.text.lower(f) == k) } else { a == Agent.Codex && list.any(|m| m.series == "codex:$k" || std.text.lower(m.name) == k) }
+    if !alone { return .None }
+    let first = if k == "opus" { "sonnet" } else { "opus" }
+    let mine: Vec<Model> = [m.clone() for m in list if agent_of(m.series) == a && !m.older && !m.series.is_empty() && !std.text.lower("${m.series} ${m.name}").contains(k)]
+    if mine.find(|m| m.series.contains(first)) is .Some(m) { return .Some(m.clone()) }
+    mine.get_cloned(0)
 }
 
 /// What a turn that failed with `stop` says first, in its alert's head: "Claude Code's session
@@ -97,7 +119,8 @@ pub fn stop_head(a: Agent, stop: Stop, kind: str) -> str {
 priv const SECOND: i64 = 1000000000
 
 /// The reset time the words of a limit say, in wall ns after `now`, or 0: "resets 3:45pm", "resets
-/// Mon 12:00am", "Try again at 3:45 PM", on the machine's clock, the next such moment; "Resets in
+/// Mon 12:00am", "resets Dec 28 at 3pm", "Try again at 3:45 PM", "try again at Dec 28th, 2026 3:45 PM", on
+/// the machine's clock, the next such moment; "Resets in
 /// 143h57m55s" from now.
 pub fn words_until(detail: str, now: i64) -> i64 needs { std.sys.Clock } {
     let w = std.text.lower(detail)
@@ -113,20 +136,36 @@ pub fn words_until(detail: str, now: i64) -> i64 needs { std.sys.Clock } {
         k += 1
         if k >= words.len() { return 0 }
     }
+    let months: Vec<str> = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    let on: Option<(u64, u64)> = .None
+    if words[k].len() >= 3 && k + 2 < words.len() && months.find_index(|m| m == words[k][0..3]) is .Some(m) {
+        let n: u64 = 0
+        for i in 0..words[k + 1].len() { let b = words[k + 1].byte(i); if b >= '0' && b <= '9' { n = n * 10 + (b - '0').to_u64() } else { break } }
+        if n == 0 || n > 31 { return 0 }
+        on = .Some((m + 1, n))
+        k += 2
+        // The year is the next that has the day, whatever is said of it.
+        if words[k].len() >= 4 && words[k].starts_with("20") && !words[k].contains(":") { k += 1 }
+        if k < words.len() && words[k] == "at" { k += 1 }
+        if k >= words.len() { return 0 }
+    }
     let clock = words[k].clone()
     // "3:45 pm": a meridiem as a word of its own.
     if k + 1 < words.len() && (words[k + 1].starts_with("am") || words[k + 1].starts_with("pm")) { clock.push(words[k + 1][0..2]) }
     let .Some((h, m)) = clock_of(clock) else { return 0 }
     let today = std.time.days_from_civil(local_at(now).date)
     let week: Vec<std.time.Weekday> = [.Sun, .Mon, .Tue, .Wed, .Thu, .Fri, .Sat]
-    for ahead in 0..8u64 {
+    for ahead in 0..(if on is .Some(_) { 367u64 } else { 8 }) {
         let date = std.time.civil_from_days(today + ahead.to_i64())
+        if on is .Some((m, n)) { if std.time.format_civil(std.time.DateTime { date, time: local_at(now).time }, "%F")[5..10] != "${day_two(m)}-${day_two(n)}" { continue } }
         if day is .Some(d) { if week[d] != std.time.weekday(date) { continue } }
         let t = wall_of(std.time.DateTime { date, time: std.time.TimeOfDay { hour: std.time.Hour(h.to_u8()), minute: std.time.Minute(m.to_u8()), second: 0u8, nano: 0u32 } })
         if t > now { return t }
     }
     0
 }
+
+priv fn day_two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 /// Hours and minutes of "3:45pm", "3pm", "15:45", "12:00am"; none for anything else.
 priv fn clock_of(text: str) -> Option<(u64, u64)> {
@@ -226,6 +265,15 @@ pub fn Chat.limit_item(s: Chat) -> Option<u64> {
     .None
 }
 
+/// The error the chat ended on that another model, CLI or sign-in may go past: its limit's, or one of
+/// no credit, a spend cap, an overload or a cause Final does not know, which may be a limit it cannot read.
+pub fn Chat.stuck(s: Chat) -> Option<u64> {
+    if s.limit_item() is .Some(k) { return .Some(k) }
+    let n = s.items.len()
+    if n == 0 || s.items[n - 1].kind != Kind.Error { return .None }
+    if [Stop.Credit, Stop.Spend, Stop.Overload, Stop.Other].any(|x| x.word() == s.items[n - 1].stop) { .Some(n - 1) } else { .None }
+}
+
 /// Whether the turn since the last message, wake or compaction did anything: a thought, a reply or a command.
 pub fn Chat.did_work(s: Chat) -> bool {
     let i = s.items.len()
@@ -307,7 +355,7 @@ pub fn Server.hold_after(mut s: Server, c: u64, now: i64) -> bool needs { std.sy
         let total: i64 = 0
         for m in LIMIT_BACKOFF { total += m }
         let after = if known { "" } else { " after ${(total + 30) / 60} hours" }
-        s.record(c, records("fail", ["Still limited${after}. Retry, or continue on another model.", it.detail.clone()]))
+        s.record(c, records("fail", ["Still limited${after}. Retry, or continue on another model.", it.detail.clone(), it.stop.clone(), "$now", "0"]))
         return false
     }
     let until = if known { it.until + LIMIT_MARGIN * minute / 60 } else { now + LIMIT_BACKOFF[tries] * minute }
@@ -423,15 +471,15 @@ pub fn resume_fact(since: i64, now: i64, cut: bool, asked: bool) -> str needs { 
 }
 
 /// Ends chat `c`'s hold as the person asked: `stopped` (Stop waiting), `message` (their own message
-/// goes instead), `switched` (they went on elsewhere). False when it was not held. `at`: the moment it is said to have ended, else now.
-pub fn Server.unhold(mut s: Server, c: u64, how: str, at: i64 = 0) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+/// goes instead), `switched` (they went on elsewhere). False when it was not held. `at`: the moment it is said to have ended, else now. Not `tells`: the caller tells its bot, of many at once.
+pub fn Server.unhold(mut s: Server, c: u64, how: str, at: i64 = 0, tells: bool = true) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if s.chats[c].hold is .None { return false }
     let id = s.chats[c].id.clone()
     s.going.retain(|g| g.chat != id)
     s.record(c, unheld_record(how, if at > 0 { at } else { std.time.wall_ns() }))
     s.due_after_hold(c, std.time.wall_ns())
     // A held agent of a bot that stops waiting has ended: its bot hears of it.
-    if how == "message" || s.chats[c].parent.is_empty() { return true }
+    if how == "message" || !tells || s.chats[c].parent.is_empty() { return true }
     if s.index(s.chats[c].parent) is .Some(p) {
         if !s.chats[p].told.contains(id) { s.chats[p].told.push(id.clone()) }
         if !s.chats[p].busy { s.wake(p) }

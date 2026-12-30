@@ -1,0 +1,159 @@
+namespace final
+
+// Subagents stopped at a usage limit, which come to it together: their agent is told of all of them
+// once, as a fact and in one turn, and the person's way on (`ways` lines) is taken for all of them.
+
+/// Subagents that wait for one limit (`Chat.limit_key`).
+@derive(Eq, Show)
+pub struct Limited { key: str, kids: Vec<u64> }
+
+/// The limits subagents of chat `p` wait for at `now` that it was not told of: each once every subagent on
+/// it stopped, or a minute after the first did. A throttle is short and is not told; nor is a limit the
+/// chat is at itself, as its own turn would wait for it too.
+pub fn Server.limit_news(s: Server, p: u64, now: i64) -> Vec<Limited> needs { std.sys.Env } {
+    let id = s.chats[p].id.clone()
+    let out: Vec<Limited> = []
+    for c in 0..s.chats.len() {
+        if s.chats[c].parent != id || s.chats[c].archived { continue }
+        let h = s.chats[c].hold ?? continue
+        let key = s.chats[c].limit_key()
+        if h.kind == "throttle" || h.until <= now || key == s.chats[p].limit_key() || s.held_told.contains("$id $key") { continue }
+        if out.find_index(|g| g.key == key) is .Some(k) { out[k].kids.push(c) } else { out.push(Limited { key, kids: [c] }) }
+    }
+    let minute = limit_minute()
+    out.retain(|g| now - g.kids.fold(now, |at, c| if s.chats[c].hold is .Some(h) { std.num.min(at, h.since) } else { at }) >= minute || !s.chats.any(|k| k.parent == id && k.busy && k.limit_key() == g.key))
+    out
+}
+
+/// "5 subagents wait for a limit", as the agent's transcript says it.
+pub fn waiting_words(n: u64) -> str { if n == 1 { "1 subagent waits for a limit" } else { "$n subagents wait for a limit" } }
+
+/// What an agent is told of its subagents `g`: how many wait, for which limit and until when, and the
+/// models of this machine not known to be at one.
+pub fn Server.limit_note(s: Server, g: Limited, now: i64) -> str needs { std.sys.Clock } {
+    let first = s.chats[g.kids[0]]
+    let h = first.hold.clone() ?? Hold { until: 0 }
+    let names = [ "${s.chats[c].id} (${s.chats[c].title()})" for c in g.kids ]
+    let n = g.kids.len()
+    let rest = s.models_left(first.agent(), h.kind, now)
+    "[final] ${if n == 1 { "A subagent of yours waits" } else { "$n subagents of yours wait" }} for ${first.agent().title()}'s ${h.kind} limit: ${std.text.join(names, ", ")}.\n${if h.known { "It resets, and they go on by themselves, one after another, at" } else { "When it resets is not known: they try again by themselves at" }} ${local_text(h.until)}. This is told once.\nModels here not known to be at a limit: ${if rest.is_empty() { "none" } else { std.text.join(rest, ", ") }}.\n`final spawn` alone lists them, with their transcripts."
+}
+
+/// A model of each CLI that can run here and is not known to be at its limit, but `own`, whose limit
+/// `kind` was reached and which has one only when that is one model's alone.
+pub fn Server.models_left(s: Server, own: Agent, kind: str, now: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    if other_of(s.catalog, own, kind) is .Some(m) { out.push(m.series.clone()) }
+    for a in AGENTS {
+        if a == own || s.listing_of(a) != AgentState.Listed { continue }
+        let known = s.limits.filter(|l| l.agent == a)
+        if !known.is_empty() && !known.any(|l| l.state(now) != "out") { continue }
+        if s.catalog.find(|m| agent_of(m.series) == a && !m.older && !m.series.is_empty()) is .Some(m) { out.push(m.series.clone()) }
+    }
+    out
+}
+
+/// Tells the agents at rest whose subagents wait for a limit, and forgets what each was told of once none of
+/// its waits for it any more, one just gone on among them (it may come back limited).
+pub fn Server.tick_limit_news(mut s: Server, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.ticked = std.num.max(s.ticked, now)
+    let had = s.held_told.len()
+    let on = ["${k.parent} ${k.limit_key()}" for k in s.chats if !k.parent.is_empty() && (k.hold is .Some(_) || s.going.any(|g| g.chat == k.id))]
+    s.held_told.retain(|t| on.contains(t))
+    if s.held_told.len() != had { s.keep_state("held_told", std.text.join(s.held_told, "\n")) }
+    if on.is_empty() { return }
+    for p in 0..s.chats.len() {
+        if s.chats[p].busy || s.chats[p].archived || s.chats[p].waits() || s.chats[p].hold is .Some(_) || s.chats[p].put_down() || s.out_until(s.chats[p].limit_key(), now) > now { continue }
+        if !s.limit_news(p, now).is_empty() { s.wake(p) }
+    }
+}
+
+/// The chat the person moved subagent `id` to at its limit, on another CLI.
+pub fn Server.went_on_as(s: Server, id: str) -> Option<u64> {
+    let c = s.index(id) ?? return .None
+    if s.chats[c].parent.is_empty() || !s.chats[c].archived { return .None }
+    s.chats.find_index(|k| k.origin == id && k.parent == s.chats[c].parent)
+}
+
+/// What an agent is told of a subagent the person moved: the chat it goes on as.
+pub fn moved_note(was: Chat, is: Chat) -> str {
+    "[final] The person moved subagent ${was.id} (${was.title()}) to ${model_label(is.pick)} at its limit. It goes on as ${is.id}, with all that was said and done in it; its end is told as any."
+}
+
+/// `ways\t<chat>\t<try|stop|as|on>\t<chats>\t<what>`: the person's way on for chats stopped at a limit, a subagent's
+/// for all that wait with it: their ids a space apart (one that moves to another CLI may name the chat it goes on as, `<id>:<new id>`), the first
+/// again as the chat the line names. `what`: the sign-in (`as`) or the model (`on`).
+pub fn Server.ways_line(mut s: Server, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let f = fields(line, 5)
+    if f.len() < 4 { return }
+    let what = if f.len() > 4 { f[4].clone() } else { "" }
+    let now = std.time.wall_ns()
+    let parents: Vec<str> = []
+    for pair in f[3].split(" ") {
+        let id = pair.split(":")[0].clone()
+        let c = s.index(id) ?? continue
+        s.warm(c)
+        if s.chats[c].busy || s.chats[c].archived || s.chats[c].stuck() is .None { continue }
+        match f[2] {
+            "stop" => {
+                let p = s.chats[c].parent.clone()
+                if !s.unhold(c, "stopped", 0, false) { continue }
+                if p.is_empty() { continue }
+                if s.index(p) is .Some(k) { if !s.chats[k].told.contains(id) { s.chats[k].told.push(id) } }
+                if !parents.contains(p) { parents.push(p) }
+            }
+            "try" => s.go_past(c, now),
+            "as" => {
+                if !(what.is_empty() || account_id(what)) || !s.chats[c].agent().several() { continue }
+                if what != s.chats[c].account {
+                    s.record(c, record("account", what))
+                    s.chats[c].renew = true
+                }
+                s.go_past(c, now)
+            }
+            "on" => {
+                if what.is_empty() || !s.unknown_model(what).is_empty() { continue }
+                if agent_of(what) == s.chats[c].agent() || !s.chats[c].bot.is_empty() {
+                    s.pick(c, what)
+                    s.go_past(c, now)
+                } else if !s.chats[c].parent.is_empty() { s.move_kid(c, what, if pair.len() > id.len() + 1 { pair[id.len() + 1..pair.len()].clone() } else { "$now-$c" }, now) }
+            }
+            _ => {}
+        }
+    }
+    // Many that stopped waiting are told in one turn.
+    for p in parents { if s.index(p) is .Some(k) { if !s.chats[k].busy { s.wake(k) } } }
+}
+
+/// Goes on with chat `c`, stopped at a limit, as the person asks: held still, or no more.
+priv fn Server.go_past(mut s: Server, c: u64, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.chats[c].hold is .Some(_) { return s.resume(c, now, true) }
+    if s.take_next(c) { return }
+    if s.chats[c].waits() { return s.hand(c, false) }
+    let k = s.chats[c].stuck() ?? return
+    if s.chats[c].items[k].stop == Stop.Limit.word() || s.chats[c].items[k].stop == Stop.Throttle.word() { return s.after_limit(c, if s.chats[c].items[k].when > 0 { s.chats[c].items[k].when } else { s.chats[c].active }, now, true, true) }
+    s.wake_with(c, "Your last turn ended with an error at ${std.time.format_civil(local_at(s.chats[c].active), "%H:%M")}: ${s.chats[c].items[k].text} The person asked to go on now (${std.time.format_civil(local_at(now), "%H:%M")}).", "Tried again")
+}
+
+/// Moves subagent `c` to `pick`, another CLI's, as chat `id`: a copy of it under the same agent, which reads all
+/// that was said and done, and goes on at once. The one left is put away, and its agent told with its next turn.
+priv fn Server.move_kid(mut s: Server, c: u64, pick: str, id: str, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if !plain_id(id) || s.index(id) is .Some(_) { return }
+    let old = s.chats[c].id.clone()
+    let title = s.chats[c].title()
+    let from = s.chats[c].agent()
+    let since = if s.chats[c].hold is .Some(h) { h.since } else { s.chats[c].active }
+    let parent = s.chats[c].parent.clone()
+    let _ = s.unhold(c, "switched", 0, false)
+    s.fork(id, s.chats[c].cwd.clone(), old, 0, pick, parent)
+    let n = s.index(id) ?? return
+    s.record(n, record("name", title))
+    // Another CLI's sign-in is none of this one's.
+    if !s.chats[n].account.is_empty() { s.record(n, record("account", "")) }
+    s.record(c, record("archive", "yes"))
+    if s.index(parent) is .Some(p) {
+        if !s.chats[p].told.contains(old) { s.chats[p].told.push(old) }
+        s.record(p, records("noted", ["spawn", id.clone(), title]))
+    }
+    s.wake_with(n, "${s.kid_head(n)}A usage limit stopped this work on ${from.title()} at ${std.time.format_civil(local_at(since), "%H:%M")}. The person moved it here (now ${std.time.format_civil(local_at(now), "%H:%M")}). The command it was at may have run in part.", "Continued on ${model_label(pick)}")
+}

@@ -131,7 +131,6 @@ struct AlertCard<Actions: View>: View {
     var raw: String = ""
     @ViewBuilder var actions: Actions
     @State private var all = false
-    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         Card {
@@ -155,9 +154,7 @@ struct AlertCard<Actions: View>: View {
                         Button("Show all \(lines.count) lines") { all = true }.buttonStyle(.final(.ghost, small: true))
                     }
                 }
-                if size > .large {
-                    Wrap { actions }
-                } else { HStack(spacing: 8) { actions } }
+                Wrap { actions }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)

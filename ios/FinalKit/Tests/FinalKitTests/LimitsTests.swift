@@ -23,6 +23,15 @@ private func claude(_ json: String) -> String { "claude\t" + json }
         (.codex, "spend", 0, "apiKeySpendLimitExceeded", .spend),
         (.antigravity, "RESOURCE_EXHAUSTED: Individual quota reached. Resets in 143h57m55s", 0, "", .limit),
         (.grok, "Quota exceeded", 0, "-32003", .limit),
+        (.claude, "You've hit your Fable limit · resets Dec 30 at 3pm", 429, "rate_limit", .limit),
+        (.claude, "Your group's usage limit is set to $0", 429, "", .spend),
+        (.codex, "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 3:45 PM.", 0, "usageLimitExceeded", .limit),
+        (.codex, "Your workspace is out of credits. Add credits to continue.", 0, "usageLimitExceeded", .credit),
+        (.codex, "Selected model is at capacity. Please try a different model.", 0, "", .overload),
+        (.antigravity, "MODEL_CAPACITY_EXHAUSTED: no capacity available", 503, "", .overload),
+        (.grok, "You hit your weekly limit.", 0, "", .limit),
+        (.grok, "You've hit the credit limit for your plan.", 0, "-32003", .spend),
+        (.grok, "The moon is full", 0, "", .other),
         (.claude, "Prompt is too long", 400, "", .full),
         (.codex, "Codex ran out of room in the model's context window.", 0, "contextWindowExceeded", .full),
     ]
@@ -101,4 +110,74 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(unknownLeft(.claude, "") == "Left: not read yet.")
     #expect(unknownLeft(.grok, "plan") == "Left: unknown. Grok tells it only for a subscription's sign-in.")
     #expect(windowName("seven_day_fable") == "Fable week")
+}
+
+@MainActor private func stopped(_ picks: [String] = ["opus"], parent: String = "") -> Project {
+    let p = Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w")
+    p.models = [Model(series: "opus", name: "Opus"), Model(series: "sonnet", name: "Sonnet"), Model(series: "codex:gpt-5.5", name: "GPT-5.5"), Model(series: "grok:grok-4.7", name: "Grok 4.7")]
+    p.agentStates = Array(repeating: "listed", count: 4)
+    for (i, pick) in picks.enumerated() {
+        var c = Chat(id: "k\(i)", cwd: "/w")
+        c.pick = pick
+        c.parent = parent
+        c.hold = Hold(until: 1_800_003_600_000_000_000, kind: "session", known: true)
+        p.chats.append(c)
+    }
+    p.state = .joined
+    return p
+}
+
+private let noon = Date(timeIntervalSince1970: 1_800_000_000)
+
+@MainActor @Test func aChatAtItsLimitHasTheMacsWays() {
+    let p = stopped()
+    #expect(p.waysOn(p.chats[0], now: noon).map(\.label) == ["Continue on Codex", "Continue on Grok"])
+    p.receive(records("accounts", ["claude", "", "me", "claude", "2", "work", "codex", "", "me", "codex", "2", "work"]))
+    p.receive(records("limits", ["codex", "", "out", "1", "", "", "five_hour", "100", "1800007200000000000", "out"]))
+    let ways = p.waysOn(p.chats[0], now: noon)
+    #expect(ways.map(\.label) == ["Continue as work", "Continue on Grok"] && ways[0].how == .account && ways[0].what == "2")
+    #expect(p.opensNew(p.chats[0], ways[1]) && !p.opensNew(p.chats[0], ways[0]))
+    p.go([p.chats[0]], ways[0].how, ways[0].what)
+    #expect(p.outbox.last == "ways\tk0\tas\tk0\t2\n")
+    // One family's limit: another family first.
+    p.chats[0].hold?.kind = "Opus"
+    #expect(p.waysOn(p.chats[0], now: noon).map(\.label).contains("Continue on Sonnet"))
+    // None: why.
+    p.accounts = []
+    p.chats[0].hold?.kind = "session"
+    p.agentStates = ["listed", "listed", "missing", "signedout"]
+    #expect(p.waysOn(p.chats[0], now: noon).isEmpty)
+    let why = p.noWays(p.chats[0], now: noon)
+    #expect(why.hasPrefix("Codex is at its limit until ") && why.hasSuffix("Antigravity is not installed, Grok is signed out."))
+    p.models = []
+    p.agentStates = ["listed", "listed", "missing", "listed"]
+    #expect(p.noWays(p.chats[0], now: noon).hasSuffix("Antigravity is not installed, Grok has not told its models."))
+}
+
+@MainActor @Test func subagentsAtOneLimitAreOneLineAndOneSetOfWays() {
+    let p = stopped(["codex:gpt-5.5", "codex:gpt-5.5", "opus"], parent: "b")
+    var b = Chat(id: "b", cwd: "/w")
+    b.bot = "Ada"
+    p.chats.append(b)
+    let g = p.kidsWaiting("b", now: noon)
+    #expect(g.count == 2 && g[0].kids.map(\.id) == ["k0", "k1"] && g[0].words.hasPrefix("2 wait for Codex's limit · back at "))
+    p.go(g[0].kids, .on, "grok:grok-4.7")
+    p.go(g[0].kids, .stop)
+    #expect(p.outbox.suffix(2) == ["ways\tk0\ton\tk0 k1\tgrok:grok-4.7\n", "ways\tk0\tstop\tk0 k1\t\n"])
+    #expect(!p.opensNew(p.chats[0], GoOn(how: .on, what: "opus", label: "", agent: .claude)))
+}
+
+@Test func givenUpItKeepsItsWays() {
+    var c = Chat(id: "c", cwd: "/w")
+    c.apply(record: records("user", ["hi"]))
+    c.apply(record: records("fail", ["Still limited after 6 hours. Retry, or continue on another model.", "x", "limit", "1", "0"]))
+    #expect(c.limitItem == c.items.count - 1 && c.stuck != nil)
+    c.apply(record: records("user", ["again"]))
+    c.apply(record: claude(#"{"type":"result","is_error":true,"result":"The moon is full"}"#))
+    #expect(c.limitItem == nil && c.stuck != nil && c.movedOn(Kept.Draft()).text == "again")
+    // What was done goes along by its place.
+    c.apply(record: records("user", ["more"]))
+    c.apply(record: claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"half"}]}}"#))
+    c.apply(record: claude(#"{"type":"result","is_error":true,"result":"The moon is full"}"#))
+    #expect(c.movedOn(Kept.Draft()).text.hasPrefix("more\n\nThe work so far is in ~/.final/chats/"))
 }

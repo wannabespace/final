@@ -49,6 +49,18 @@ Your other devices
 - Two computers connected to one machine no longer end each other's server when their Finals are not the same build.
 - A Boat sandbox that was deleted says so, and is not tried again.
 
+At a limit
+
+- Subagents that wait for one limit are one line in their agent's chat, "5 wait for the limit · back at 15:45", with
+  Try Now, Continue on… and Stop Waiting once for all of them. Their agent is told once: who waits, until when, and
+  which other models could run.
+- A subagent that goes on on another CLI goes on under the same agent, in a copy that has read all it did.
+- With nowhere to go on, the alert says why ("Codex is at its limit until 16:00, Grok is signed out.") and offers
+  Choose a Model…. After "Still limited", with no credit left or on an error Final does not know, the ways are there too.
+- The iPhone and Android apps have the same buttons, and `final` in the terminal has them as a list: `/limit`.
+- Codex's own words of a limit that also offer more credits are read as a limit, so the chat waits for the reset. A
+  reset said by its date ("Dec 28 at 3pm") is understood.
+
 Merged worktrees
 
 - The review of merged worktrees lists those on your other machines too, of every repository your chats and projects

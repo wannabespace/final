@@ -50,7 +50,7 @@ fun stopOf(a: Agent, detail: String, status: Int, code: String): Stop {
     if (code == "contextWindowExceeded" || w.holdsAny(*FULL_WORDS)) return Stop.Full
     if (w.holdsAny(*FOREIGN_WORDS)) return Stop.Foreign
     if (a == Agent.Codex && code.isNotEmpty()) {
-        if (code == "usageLimitExceeded") return if (w.holdsAny("quota exceeded", "billing", "credit")) Stop.Credit else Stop.Limit
+        if (code == "usageLimitExceeded") return if (w.contains("spend cap")) Stop.Spend else if (!w.contains("hit your usage limit") && w.holdsAny("quota exceeded", "billing", "credit")) Stop.Credit else Stop.Limit
         if (code == "rateLimitExceeded") return Stop.Throttle
         if (code == "responseTooManyFailedAttempts") return if (status == 429) Stop.Throttle else if (status >= 500) Stop.Overload else Stop.Other
         if (code.endsWith("SpendLimitExceeded") || code == "sessionBudgetExceeded") return Stop.Spend
@@ -58,7 +58,9 @@ fun stopOf(a: Agent, detail: String, status: Int, code: String): Stop {
         if (code == "unauthorized") return Stop.Auth
     }
     if (w.holdsAny("temporarily limiting requests", "not your usage limit")) return Stop.Throttle
-    if (code == "rejected" || code == "-32003" || (w.contains("hit your") && w.contains("limit")) || w.holdsAny("usage limit reached", "resource_exhausted", "quota reached")) {
+    if (w.holdsAny("capacity_exhausted", "capacity exhausted", "at capacity")) return Stop.Overload
+    if (w.holdsAny("credit limit", "spend cap", "limit is set to \$0")) return Stop.Spend
+    if (code == "rejected" || code == "-32003" || (w.contains("hit your") && w.contains("limit")) || w.holdsAny("usage limit reached", "resource_exhausted", "quota reached", "out of extra usage")) {
         return if (w.holdsAny("spend limit", "usage credits")) Stop.Spend else Stop.Limit
     }
     if (code == "billing_error" || w.holdsAny("credit balance is too low", "quota exceeded", "insufficient_quota", "out of credit")) return Stop.Credit
@@ -75,13 +77,14 @@ fun limitKind(kind: String, detail: String): String {
     val k = kind.lowercase()
     if (k == "five_hour" || k == "session") return "session"
     if (k == "seven_day" || k == "weekly") return "weekly"
-    if (k == "seven_day_opus" || k == "opus") return "Opus"
-    if (k == "seven_day_sonnet" || k == "sonnet") return "Sonnet"
+    for (f in FAMILIES) if (k == f.lowercase() || k == "seven_day_${f.lowercase()}") return f
     val w = detail.lowercase()
     if (w.contains("session limit")) return "session"
     if (w.contains("weekly limit")) return "weekly"
-    if (w.contains("opus limit")) return "Opus"
-    if (w.contains("sonnet limit")) return "Sonnet"
+    for (f in FAMILIES) if (w.contains("${f.lowercase()} limit")) return f
+    // "You've hit your usage limit for <model>. Switch to another model now, …"
+    val model = detail.substringAfter("usage limit for ", "").let { if (". " in it) it.substringBefore(". ").trim() else "" }
+    if (model.isNotEmpty() && model.length <= 40) return model
     if (kind.isNotEmpty() && k != "overage" && !k.contains("_")) return kind
     return "usage"
 }
