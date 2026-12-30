@@ -16,8 +16,8 @@ copies update themselves. The certificate is in the cloud and nowhere here. `shi
    Check for Updates…. First downloads: `https://dl.marrowkit.com/d/wannabespace/final/latest/mac-arm64/dmg`.
    Taking a release back is on the same page; copies that have it keep it until a newer one.
 6. Install it from the DMG and go through the smoke test below.
-
-`release/final.rb` is a draft of a Homebrew cask, submitted nowhere yet.
+7. In [wannabespace/homebrew-tap](https://github.com/wannabespace/homebrew-tap) put the version and the DMG's SHA-256, both
+   in the feed, in `Casks/final.rb`: `brew install --cask wannabespace/tap/final` installs it.
 
 ## The build
 
