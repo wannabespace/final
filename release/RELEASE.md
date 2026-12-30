@@ -27,8 +27,9 @@ secret. What is Final's own is in `ship.blood`: the Linux servers and the hook t
 is the gate's.
 
 On a Mac, `./marrow build` makes the same in `dist/`, signed ad hoc for that Mac. It is signed with the hardened runtime and one entitlement, the
-microphone's, which the app and `final-dictation` in it have for dictation (`dictation/build.sh`, which needs
-`cargo` 1.85 or newer and fetches tinyasr's sources from GitHub at one commit; without one the build stops and says so). The
+microphone's, which the app and `final-dictation` in it have for dictation (`dictation/build.sh`, which
+fetches it built, by its SHA-256, from this repository's release `dictation-helper-<n>`; once `helper.m` or tinyasr's
+commit changes it is built there with `cargo` 1.85 or newer, and its header says how the new one is kept). The
 Linux servers are built first when a source of theirs is newer (`headless/build.sh`, which fetches musl's and
 gcc's files once, by their SHA-256); they lie in Resources, unsigned and sealed by the bundle's signature. Check
 a notarized one:
