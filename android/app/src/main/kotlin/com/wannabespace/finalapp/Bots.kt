@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,15 +35,20 @@ import com.wannabespace.finalapp.kit.BotState
 import com.wannabespace.finalapp.kit.Chat
 import com.wannabespace.finalapp.kit.FOLDERS_MAX
 import com.wannabespace.finalapp.kit.FolderOp
+import com.wannabespace.finalapp.kit.Item
 import com.wannabespace.finalapp.kit.Project
 import com.wannabespace.finalapp.kit.botOpening
 import com.wannabespace.finalapp.kit.botWords
+import com.wannabespace.finalapp.kit.duration
 import com.wannabespace.finalapp.kit.folderName
 import com.wannabespace.finalapp.kit.foldersLabel
 import com.wannabespace.finalapp.kit.kidDetail
+import com.wannabespace.finalapp.kit.kidNow
 import com.wannabespace.finalapp.kit.kidState
+import com.wannabespace.finalapp.kit.kidsFrom
 import com.wannabespace.finalapp.kit.kidsLabel
 import com.wannabespace.finalapp.kit.kidsNow
+import com.wannabespace.finalapp.kit.kidsSum
 import com.wannabespace.finalapp.kit.mayMove
 import com.wannabespace.finalapp.kit.timersLabel
 import java.time.LocalDate
@@ -127,6 +133,44 @@ internal fun AgentsSheet(project: Project, bot: String, done: () -> Unit, open: 
                 }
             }
             if (sum.isNotEmpty()) item { Text("All together: $sum", Modifier.padding(12.dp), Ink.muted, style = Face.secondary.digits) }
+        }
+    }
+}
+
+/** The subagents an agent started here (chat/agent_notes.blood's kids_block), in one column: how they stand, and
+ *  while any works, waits or asks a row each; once all ended, that one line, which a tap opens. */
+@Composable
+internal fun KidsBlock(project: Project, item: Item, show: (String) -> Unit) {
+    val kids = project.kidsFrom(item)
+    if (kids.isEmpty()) return Text(item.text, color = Ink.muted, style = Face.secondary)
+    val (sum, ended) = kidsSum(kids)
+    var opened by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Row((if (ended) Modifier.tap { opened = !opened } else Modifier).heightIn(min = Tall.control), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Mark("person.2", side = 14.dp)
+            Text("${if (kids.size == 1) "1 subagent" else "${kids.size} subagents"} · $sum", Modifier.weight(1f, fill = false), Ink.muted, style = Face.secondary.digits)
+            if (ended) Mark(if (opened) "chevron.down" else "chevron.right", side = 10.dp)
+        }
+        if (!ended || opened) for (k in kids) key(k.id) {
+            Row(
+                Modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = "${k.title}, ${k.kidState}" }
+                    .tap(label = "Open it") { show(k.id) }.heightIn(min = Space.tall).padding(vertical = 4.dp),
+                Arrangement.spacedBy(8.dp),
+            ) {
+                Box(Modifier.padding(top = 2.dp)) { Mark(k.agent.symbol, side = 14.dp) }
+                Column(Modifier.weight(1f)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(k.title, Modifier.weight(1f), Ink.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.line)
+                        val since = k.since
+                        val time = if (k.busy && since != null) duration(java.time.Duration.between(since, now(1000)).toMillis()) else if (!k.busy && k.meter.ms >= 1000) duration(k.meter.ms) else ""
+                        if (time.isNotEmpty()) Text(time, color = Ink.muted, maxLines = 1, style = Face.secondary.digits)
+                        // Still: a spinner in each of sixteen would never let the eye rest.
+                        if (k.busy) Bitmap(Glyph.ring, Ink.muted, 1f) else Status(k)
+                    }
+                    if (k.kidNow.isNotEmpty()) Text(k.kidNow, color = if (k.kidState == "asking") Ink.fg else Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondary)
+                    if (k.wrote.isNotEmpty()) Text(k.wrote, color = Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondary)
+                }
+            }
         }
     }
 }

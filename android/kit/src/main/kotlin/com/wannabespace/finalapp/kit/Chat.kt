@@ -280,6 +280,9 @@ data class Chat(
     /** The question its last turn ended asking the person, or "" (Chat.question, read by the server
      *  as the turn ends). */
     var asksAs: String = "",
+    /** What a subagent does now, as its "list" record has it, and what it last wrote to another agent this turn. */
+    var nowAs: String = "",
+    var wrote: String = "",
     /** Held at its limit until it goes on by itself ("held" records, a "list" record's part after
      *  the question). */
     var hold: Hold? = null,
@@ -353,6 +356,7 @@ data class Chat(
         next = p[29]
         pausedAs = p[30].toLongOrNull() ?: 0L
         kidAsks = askKeys(p[31])
+        nowAs = p[32]; wrote = p[33]
         items = emptyList()
         queue = emptyList()
         whole = false
@@ -461,6 +465,13 @@ data class Chat(
 
     private fun push(item: Item) { items = items + item.copy(id = (items.lastOrNull()?.id ?: -1) + 1) }
 
+    /** Subagent [id], titled [title], started now: one notice holds every one started since the turn began (Chat.spawned). */
+    private fun spawned(id: String, title: String) {
+        val at = items.indexOfLast { it.opens || (it.kind == Kind.Notice && it.detail == "spawn") }
+        if (at >= 0 && !items[at].opens) return change(at) { it.copy(callID = "${it.callID} $id", text = "${it.text}, $title") }
+        push(Item(Kind.Notice, "Started: $title", detail = "spawn", callID = id))
+    }
+
     private inline fun change(i: Int, f: (Item) -> Item) { items = items.toMutableList().also { it[i] = f(it[i]) } }
 
     /** Applies one entry of the chat's log (server/chats/records.blood's apply_record): a turn's end is
@@ -561,8 +572,13 @@ data class Chat(
             "missed" -> push(Item(Kind.Notice, "Missed: $first"))
             // What an agent did to a chat it started, or was done to this one by it (server/bots/subagents.blood's
             // `noted`): what, the chat it is about, the words.
-            "noted" -> if (parts.size >= 3) push(Item(Kind.Notice, parts[2], detail = parts[0], callID = parts[1]))
+            "noted" -> if (parts.size >= 3) {
+                if (parts[0] == "spawn") return spawned(parts[1], parts[2])
+                if (parts.size > 3 && parts[0] != "stop") wrote = parts[3]
+                push(Item(Kind.Notice, parts[2], detail = parts[0], callID = parts[1]))
+            }
             "wake", "user" -> {
+                wrote = ""
                 // A wake is a turn the server started for a bot: chats it started ended.
                 val handover = f[0] == "wake" && parts.getOrNull(1) == "handover"
                 if (f[0] == "user") spot = spot.next(false)

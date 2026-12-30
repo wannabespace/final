@@ -484,8 +484,8 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     // A row says it.
     var row = Chat(id: "1", cwd: "/w")
     let parts = ["/w", "", "", "", "", "0", "", "", "0", "0", "", "", "yes", "2", "stopped", "Stopped", "1", "0", "0", "0", "0", "0", "0", "0", "0", "", "", "", "", ""]
-    row.apply(record: records("list", parts + ["17", ""]))
+    row.apply(record: records("list", parts + ["17", "", "", ""]))
     #expect(row.paused == 17)
-    row.apply(record: records("list", parts + ["", ""]))
+    row.apply(record: records("list", parts + ["", "", "", ""]))
     #expect(row.paused == 0)
 }

@@ -310,6 +310,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// The question its last turn ended asking the person, or "" (`Chat.question`, read by the
     /// server as the turn ends).
     public var asksAs = ""
+    /// What a subagent does now, as its `list` record has it, and what it last wrote to another agent this turn.
+    public var nowAs = ""
+    public var wrote = ""
     /// Held at its limit until it goes on by itself (`held` records, a `list` record's part after
     /// the question), and what the running turn heard of its limits (`Chat.refused`).
     public var hold: Hold?
@@ -388,6 +391,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         next = p[29]
         pausedAs = Int64(p[30]) ?? 0
         kidAsks = askKeys(p[31])
+        nowAs = p[32]; wrote = p[33]
         items = []
         queue = []
         whole = false
@@ -627,7 +631,10 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "missed": push(Item(kind: .notice, text: "Missed: " + first))
         // What an agent did to a chat it started, or was done to this one by it (server/bots/subagents.blood's
         // `noted`): what, the chat it is about, the words.
-        case "noted" where parts.count >= 3: push(Item(kind: .notice, text: parts[2], detail: parts[0], callID: parts[1]))
+        case "noted" where parts.count >= 3 && parts[0] == "spawn": spawned(parts[1], parts[2])
+        case "noted" where parts.count >= 3:
+            if parts.count > 3 && parts[0] != "stop" { wrote = parts[3] }
+            push(Item(kind: .notice, text: parts[2], detail: parts[0], callID: parts[1]))
         case "started": if let st = Started.from(first) { starts.append(st) }
         case "wake" where parts.count > 1 && parts[1] == "handover":
             var it = Item(kind: .carry, callID: parts.count > 2 ? parts[2] : "line", mid: true)
@@ -641,6 +648,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         case "asks": if let a = KidAsk(parts) { asks.removeAll { $0.key == a.key }; asks.append(a) }
         case "uncut": takeUncut(parts.first ?? "")
         case "wake", "user":
+            wrote = ""
             // A wake is a turn the server started for a bot: chats it started ended.
             if f[0] == "user" { spot = spot.next(false) }
             // A turn the server's end cut goes on: what was cut is over.

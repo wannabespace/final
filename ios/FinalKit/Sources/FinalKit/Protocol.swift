@@ -28,7 +28,7 @@ public func lively(_ rec: String) -> Bool {
 }
 
 /// How many parts a `list` record has (server/chats/records.blood's `LIST_FIELDS`).
-public let listFields = 32
+public let listFields = 34
 
 /// The number a record's one JSON string holds, as `earlier` and `paged` send it (`first_number`).
 public func firstNumber(_ rest: String) -> Int { Int(decodeAll(rest).first ?? "") ?? 0 }

@@ -428,7 +428,7 @@ private fun PieceView(piece: Piece, chat: Chat, project: Project, says: Says) {
                 }
                 Kind.Thinking -> ThoughtLine(i)
                 // The turn the person stopped goes on from its line.
-                Kind.Notice -> if (chat.pausedAt?.id == i.id && project.canResume(chat.id)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+                Kind.Notice -> if (i.detail == "spawn") KidsBlock(project, i, says.show) else if (chat.pausedAt?.id == i.id && project.canResume(chat.id)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
                     Text(i.text, Modifier.weight(1f, fill = false), Ink.muted, style = Face.secondary)
                     FinalButton("Continue", small = true) { project.resume(chat.id) }
                 } else Text(i.text, Modifier.fillMaxWidth(), Ink.muted, textAlign = TextAlign.Center, style = Face.secondary)

@@ -23,22 +23,44 @@ public enum BotState: Sendable, Equatable { case new, idle, working, waiting, ne
 public extension Chat {
     var isBot: Bool { !bot.isEmpty }
 
-    /// A started chat's state: working, done, failed, stopped, or new.
+    /// A started chat's state: working, waiting for a limit, asking, done, failed, stopped, or new.
     var kidState: String {
         if busy { return "working" }
+        if hold != nil { return "waiting for a limit" }
         if count == 0 { return "new" }
         switch endMark {
         case "error": return "failed"
         case "stopped": return "stopped"
-        default: return "done"
+        default: return asksAs.isEmpty ? "done" : "asking"
         }
+    }
+
+    /// What a row of a subagent says it does (`kid_now`).
+    var kidNow: String {
+        switch kidState {
+        case "asking": return "Asks: " + (asksAs.split(separator: "\n").first.map(String.init) ?? "")
+        case "waiting for a limit": return "Waiting for a limit"
+        default: return kidLast
+        }
+    }
+
+    /// Subagent `id`, titled `title`, started now: one notice holds every one started since the turn began (`Chat.spawned`).
+    internal mutating func spawned(_ id: String, _ title: String) {
+        for i in items.indices.reversed() {
+            if items[i].opens { break }
+            guard items[i].kind == .notice, items[i].detail == "spawn" else { continue }
+            items[i].callID += " " + id
+            items[i].text += ", " + title
+            return
+        }
+        push(Item(kind: .notice, text: "Started: " + title, detail: "spawn", callID: id))
     }
 
     /// What it does now (its running command, else the end of what it says) or, once its turn
     /// is over, the start of its last reply or its error; one line.
     var kidLast: String {
         // A row not opened here says how its last turn ended, as its `list` record has it.
-        guard whole else { return busy || endedAs == "Finished" ? "" : endedAs }
+        guard whole else { return !nowAs.isEmpty ? nowAs : busy || endedAs == "Finished" ? "" : endedAs }
         for it in items.reversed() {
             if it.opens { break }
             let text = it.kind == .tool ? (it.text.isEmpty ? it.detail : it.text) : it.kind == .assistant || it.kind == .error ? it.text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
@@ -68,7 +90,25 @@ public extension Project {
     /// What bot `id` started, as its agents list has it (`App.kids_now`): the chats at work in the
     /// order they started, then those that ended unseen, then the rest, each run newest first.
     func kidsNow(_ id: String) -> [Chat] {
-        let all = kids(id)
+        ranked(kids(id))
+    }
+
+    /// The subagents notice `it` says were started there that this device has, in the same order (`App.kids_from`).
+    func kidsFrom(_ it: Item) -> [Chat] { ranked(it.callID.split(separator: " ").compactMap { chat(String($0)) }) }
+
+    /// How `kids` stand together, whether all ended, and then how long they took (`kids_sum`, `kids_block`).
+    func kidsSum(_ kids: [Chat]) -> (words: String, ended: Bool) {
+        let states = kids.map(\.kidState)
+        var out = ["working", "waiting for a limit", "asking", "done", "failed", "stopped", "new"].compactMap { w in
+            let n = states.filter { $0 == w }.count
+            return n > 0 ? "\(n) \(w)" : nil
+        }
+        let ended = !states.contains { ["working", "waiting for a limit", "asking"].contains($0) }
+        if ended, let a = kids.compactMap(\.started).min(), let b = kids.compactMap(\.active).max(), b.timeIntervalSince(a) >= 1 { out.append(duration(Int(b.timeIntervalSince(a) * 1000))) }
+        return (out.joined(separator: ", "), ended)
+    }
+
+    private func ranked(_ all: [Chat]) -> [Chat] {
         var out = all.filter(\.busy)
         for unseen in [true, false] { out += all.reversed().filter { !$0.busy && $0.unread == unseen } }
         return out

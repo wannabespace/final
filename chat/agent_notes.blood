@@ -9,7 +9,7 @@ namespace final
 pub fn noted_row(mut v: ui.View<Msg>, a: App, it: Item, i: u64, width: f32, t: Theme) {
     let note = ink(mut v, TEXT_MD, SANS, t.muted)
     let glyph = v.style(ui.Style { color: .Some(t.muted) })
-    let symbol = if it.detail == "sent" || it.detail == "queued" { "paperplane" } else if it.detail == "set" { "pencil" } else { "stop.circle" }
+    let symbol = if it.detail == "sent" || it.detail == "queued" { "paperplane" } else if it.detail == "set" { "pencil" } else if it.detail == "spawn" { KIDS_GLYPH } else { "stop.circle" }
     let to: Option<u64> = if it.id.is_empty() { .None } else { a.chat_ix(it.id) }
     v.row_ix(i, ui.Box { w: .Fill, h: if to is .Some(_) { .Hug } else { .Fixed { pt: 8.0 + STEP_H } }, gap: 6.0, align: .Center, pad: ui.Insets { top: 8.0 } }) { mut v =>
         if to is .Some(k) {
@@ -34,4 +34,102 @@ pub fn from_head(mut v: ui.View<Msg>, a: App, m: FromAgent, t: Theme) {
         if bot { avatar(mut v, "face", a.chats[k].seed, 16.0, t) }
         button(mut v, "open", "From ${m.name}", .Some(Msg.Select { ix: k }), t, kind: .Ghost, size: .Sm, name: "Open ${m.name}")
     }
+}
+
+/// The least a subagent's cell is wide, and past how many the cells stand side by side.
+priv const KID_CELL_W: f32 = 216.0
+priv const KIDS_LISTED: u64 = 6
+
+/// The subagents an agent started here (notice `it`, item `i`): how they stand, and while any works, waits or
+/// asks a cell for each (`kid_row_of`), side by side where they are many and the chat is wide. Once all ended,
+/// that one line, which a click opens. No cell has a spinner: only words change.
+pub fn kids_block(mut v: ui.View<Msg>, a: App, s: Chat, it: Item, i: u64, width: f32, t: Theme) {
+    let kids = a.kids_from(it)
+    if kids.is_empty() { return noted_row(mut v, a, it, i, width, t) }
+    let (sum, ended) = kids_sum([kid_state(a.chats[k]) for k in kids])
+    let first = kids.fold(0i64, |at, k| if at == 0 || a.chats[k].started < at { a.chats[k].started } else { at })
+    let last = kids.fold(0i64, |at, k| std.num.max(at, a.chats[k].active))
+    let took = if ended && first > 0 && last - first >= 1000000000 { ", ${duration(((last - first) / 1000000).to_u64())}" } else { "" }
+    let head = if kids.len() == 1 { "1 subagent" } else { "${kids.len()} subagents" }
+    let open = !ended || s.group_open(i)
+    let line = v.style(ui.Style {})
+    let label = v.style(lit_ink(ui.Font.sized(TEXT_MD, SANS), t.muted, t.fg))
+    let note = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted, TEXT_MD)
+    v.col_ix(i, ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        v.row("line", ui.Box { style: line, w: .Fill, h: .Fixed { pt: STEP_H }, gap: 6.0, align: .Center }) { mut v =>
+            if ended { v.on_click(Msg.ToggleGroup { ix: i }) }
+            v.describe(0u8, "$head: $sum$took")
+            mark_glyph(mut v, "icon", KIDS_GLYPH, 14.0, 12.0, 1u8, t.muted, t.muted)
+            v.text("label", head, label)
+            v.text("note", "· $sum$took", note)
+            if ended { mark_glyph(mut v, "chevron", if open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, 2u8, t.muted, t.fg) }
+        }
+        if !open { return }
+        let room = width - KIDS_INSET
+        let across = if kids.len() <= KIDS_LISTED { 1u64 } else { std.num.min(3u64, std.num.max(1u64, (room / KID_CELL_W).to_f64().to_u64())) }
+        let w = std.f32.floor((room - (across - 1).to_f32() * 8.0) / across.to_f32())
+        let rail = v.style(ui.Style { bg: .Some(t.hairline), corners: .Sharp })
+        v.row("kids", ui.Box { w: .Fill, gap: KIDS_INSET - 5.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
+            v.rect("rail", ui.Box { style: rail, w: .Fixed { pt: 1.0 }, h: .Fill })
+            v.col("rows", ui.Box { w: .Fill }) { mut v =>
+                let at: u64 = 0
+                while at < kids.len() {
+                    let some = kids.slice(at, std.num.min(at + across, kids.len()))
+                    // Cells side by side are as tall as the one that wrote to another agent.
+                    let tall = some.any(|k| !a.chats[k].wrote.is_empty())
+                    v.row_ix(at, ui.Box { w: .Fill, gap: 8.0 }) { mut v => for k in some { kid_cell(mut v, a, k, w, tall, t) } }
+                    at += across
+                }
+            }
+        }
+    }
+}
+
+/// How far in from the transcript's edge a block's cells start: the rail and the gap after it.
+priv const KIDS_INSET: f32 = 12.0
+
+/// One subagent of `kids_block`, `w` wide: its model's glyph, title, time and mark, what it does now, and what it
+/// last wrote to another agent.
+priv fn kid_cell(mut v: ui.View<Msg>, a: App, k: u64, w: f32, tall: bool, t: Theme) {
+    let c = a.chats[k]
+    let row = a.kid_row_of(k)
+    let small = ui.Font.sized(TEXT_SM, SANS)
+    let box = v.style(row_surface(t, true, false))
+    let name = ink(mut v, TEXT_MD, SANS, t.fg)
+    let time = ink(mut v, TEXT_SM, SANS_TABULAR, t.muted, TEXT_MD)
+    let quiet = ink(mut v, TEXT_SM, SANS, t.muted)
+    let asks = ink(mut v, TEXT_SM, SANS_MEDIUM, t.fg)
+    let room = w - KIDS_PAD * 2.0 - 14.0 - 8.0
+    let mark_w = if row.mark == RowMark.None { 0.0 } else { 14.0 + 6.0 }
+    let time_w = if row.time.is_empty() { 0.0 } else { v.measure_text(row.time, ui.Font.sized(TEXT_SM, SANS_TABULAR)) + 6.0 }
+    v.row_ix(k, ui.Box { style: box, w: .Fixed { pt: w }, h: .Fixed { pt: if tall { 60.0 } else { 44.0 } }, gap: 8.0, pad: ui.Insets { left: KIDS_PAD, right: KIDS_PAD, top: 3.0 } }) { mut v =>
+        v.on_click(Msg.Select { ix: k })
+        v.describe(0u8, "Open ${c.label()}, ${kid_state(c)}")
+        v.row("model", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 22.0 }, align: .Center }) { mut v => mark_glyph(mut v, "glyph", agent_symbol(c.agent()), 14.0, 12.0, 1u8, t.muted, t.fg) }
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: 6.0, align: .Center }) { mut v =>
+                v.row("title", ui.Box { w: .Fill, align: .Center }) { mut v => v.text("name", prim.ellipsize(mut v, c.label(), ui.Font.sized(TEXT_MD, SANS), room - time_w - mark_w), name) }
+                if !row.time.is_empty() { v.text("time", row.time, time) }
+                // Still: a spinner in each of sixteen would never let the eye rest.
+                if row.mark == RowMark.Working { spinner(mut v, "mark", 2.0, t.working, true) } else { row_mark(mut v, row.mark, t) }
+            }
+            for (key, words, style) in [("now", row.now.clone(), if row.asks { asks } else { quiet }), ("wrote", c.wrote.clone(), quiet)] {
+                if words.is_empty() { continue }
+                v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center }) { mut v => v.text("text", prim.ellipsize(mut v, words, small, room), style) }
+            }
+        }
+    }
+}
+
+priv const KIDS_PAD: f32 = 8.0
+
+/// What `kids_block` shows, for its turn's memo (`stamp` in chat/transcript.blood).
+pub fn App.kids_stamp(a: App, it: Item, h: rx.Stamp) -> rx.Stamp {
+    let out = h
+    for k in a.kids_from(it) {
+        let c = a.chats[k]
+        let row = a.kid_row_of(k)
+        out = out.u64(k).str(c.label()).str(kid_state(c)).str(row.now).str(row.time).str(c.wrote).bool(c.unread).str(agent_symbol(c.agent())).i64(c.active)
+    }
+    out
 }

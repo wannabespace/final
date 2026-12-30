@@ -39,9 +39,28 @@ import Foundation
     #expect(p.kidDetail(p.chat("k4")!) == "")
     // A row not opened here says how its last turn ended.
     var row = Chat(id: "r", cwd: "/w")
-    row.takeList(["/w", "Lint", "", "", "", "0", "b", "", "0", "0", "", "yes", "yes", "2", "", "Done: lint is clean"] + Array(repeating: "0", count: 9) + ["", "", "", "", "", "", ""])
+    row.takeList(["/w", "Lint", "", "", "", "0", "b", "", "0", "0", "", "yes", "yes", "2", "", "Done: lint is clean"] + Array(repeating: "0", count: 9) + ["", "", "", "", "", "", "", "", ""])
     #expect(!row.whole && row.kidLast == "Done: lint is clean")
     #expect(Project(machine: p.machine, path: "/w").kidsLabel("b") == "")
+}
+
+// The twins of server/bots/subagents_tests.blood's notice and row, and of `kids_sum`.
+@MainActor @Test func whatAnAgentStartedInATurnIsOneNoticeWithEachAsItStands() {
+    let p = board()
+    p.receive("b\t" + records("noted", ["spawn", "k1", "One"]))
+    p.receive("b\t" + records("noted", ["spawn", "k2", "Two"]))
+    let it = p.chat("b")!.items.last!
+    #expect(it.detail == "spawn" && it.callID == "k1 k2" && it.text == "Started: One, Two")
+    #expect(p.kidsFrom(it).map(\.id) == ["k2", "k1"])
+    #expect(p.kidsSum(p.kidsFrom(it)) == ("1 working, 1 done", false))
+    p.receive("k2\t" + records("noted", ["sent", "k1", "Message sent: One", "to One: which table?"]))
+    #expect(p.chat("k2")!.wrote == "to One: which table?")
+    // One not opened here says both by its row.
+    var fields = Array(repeating: "", count: listFields)
+    fields[10] = "yes"; fields[32] = "Run the tests"; fields[33] = "to One: hi"
+    var row = Chat(id: "r", cwd: "/w")
+    row.takeList(fields)
+    #expect(row.kidNow == "Run the tests" && row.wrote == "to One: hi")
 }
 
 // The twin of bots/bots.blood's `App.needs_you` (and the rows of sidebar/sidebar.blood that say it).

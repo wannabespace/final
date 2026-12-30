@@ -425,9 +425,9 @@ class ChatTests {
         // A row says it.
         val parts = listOf("/w", "", "", "", "", "0", "", "", "0", "0", "", "", "yes", "2", "stopped", "Stopped", "1", "0", "0", "0", "0", "0", "0", "0", "0", "", "", "", "", "")
         val row = Chat("1", "/w")
-        row.applyRecord(records("list", parts + "17" + ""))
+        row.applyRecord(records("list", parts + "17" + "" + "" + ""))
         expect(row.paused == 17L)
-        row.applyRecord(records("list", parts + "" + ""))
+        row.applyRecord(records("list", parts + "" + "" + "" + ""))
         expect(row.paused == 0L)
     }
 }

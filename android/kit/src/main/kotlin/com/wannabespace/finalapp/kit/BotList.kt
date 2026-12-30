@@ -19,20 +19,32 @@ enum class BotState { New, Idle, Working, Waiting, NeedsYou, Failed }
 
 val Chat.isBot: Boolean get() = bot.isNotEmpty()
 
-/** A started chat's state (cli/commands.blood's kid_state): working, done, failed, stopped, or new. */
+/** A started chat's state (cli/commands.blood's kid_state): working, waiting for a limit,
+ *  asking, done, failed, stopped, or new. */
 val Chat.kidState: String
     get() = when {
         busy -> "working"
+        hold != null -> "waiting for a limit"
         count == 0 -> "new"
         endMark == "error" -> "failed"
         endMark == "stopped" -> "stopped"
+        asksAs.isNotEmpty() -> "asking"
         else -> "done"
+    }
+
+/** What a row of a subagent says it does (kid_now). */
+val Chat.kidNow: String
+    get() = when (kidState) {
+        "asking" -> "Asks: ${asksAs.substringBefore('\n')}"
+        "waiting for a limit" -> "Waiting for a limit"
+        else -> kidLast
     }
 
 /** What it does now (its running command, else the end of what it says) or, once its turn is over,
  *  the start of its last reply or its error; one line (kid_last). */
 val Chat.kidLast: String
     get() {
+        if (!whole) return nowAs
         for (it in items.asReversed()) {
             if (it.opens) break
             val text = when (it.kind) {
@@ -62,8 +74,25 @@ fun botWords(st: BotState, working: Int): String {
 
 /** What bot [id] started, as its agents list has it (App.kids_now): the chats at work in the order
  *  they started, then those that ended unseen, then the rest, each run newest first. */
-fun Project.kidsNow(id: String): List<Chat> {
-    val (working, over) = kids(id).partition { it.busy }
+fun Project.kidsNow(id: String): List<Chat> = ranked(kids(id))
+
+/** The subagents notice [it] says were started there that this device has, in the same order (App.kids_from). */
+fun Project.kidsFrom(it: Item): List<Chat> = ranked(it.callID.split(' ').mapNotNull { id -> chat(id) })
+
+/** How [kids] stand together, with how long they took once all ended, and whether they have (kids_sum, kids_block). */
+fun kidsSum(kids: List<Chat>): Pair<String, Boolean> {
+    val states = kids.map { it.kidState }
+    val out = listOf("working", "waiting for a limit", "asking", "done", "failed", "stopped", "new")
+        .mapNotNull { w -> states.count { it == w }.takeIf { it > 0 }?.let { "$it $w" } }.toMutableList()
+    val ended = states.none { it == "working" || it == "waiting for a limit" || it == "asking" }
+    val a = kids.mapNotNull { it.started }.minOrNull()
+    val b = kids.mapNotNull { it.active }.maxOrNull()
+    if (ended && a != null && b != null) java.time.Duration.between(a, b).toMillis().let { if (it >= 1000) out += duration(it) }
+    return out.joinToString(", ") to ended
+}
+
+private fun ranked(all: List<Chat>): List<Chat> {
+    val (working, over) = all.partition { it.busy }
     val (unseen, seen) = over.asReversed().partition { it.unread }
     return working + unseen + seen
 }
@@ -87,7 +116,7 @@ fun Project.kidsSpread(id: String): Boolean = kids(id).map { it.home }.distinct(
 fun Project.kidDetail(k: Chat): String {
     val place = if (k.branch.isEmpty()) folderName(k.cwd) else if (kidsSpread(k.parent)) "${folderName(k.home)} · ${k.branch}" else k.branch
     val used = if (k.meter.tokens > 0) count(k.meter.tokens) else ""
-    return listOf(place, used, k.kidLast).filter { it.isNotEmpty() }.joinToString(" · ")
+    return listOf(place, used, k.kidNow).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
 /** A bot's folders button (folders_label): where its turns run, and how many more. */

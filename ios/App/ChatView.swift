@@ -622,6 +622,7 @@ struct PieceView: View {
         case let .part(i, _, text, shown): reply(i, text, shown)
         case let .thought(i): ThoughtLine(item: i)
         case let .run(items): RunView(items: items, open: open, folds: !(chat.busy && items.last?.id == chat.items.last?.id))
+        case let .notice(i) where i.detail == "spawn": KidsBlock(project: project, item: i) { say(.show($0)) }
         case let .notice(i):
             // The turn the person stopped goes on from its line.
             let resumes = chat.pausedAt.map { chat.items[$0].id == i.id } ?? false && project.canResume(chat.id)

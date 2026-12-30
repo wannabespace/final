@@ -38,6 +38,25 @@ class BotListTests {
         expect(Project(p.machine, "/w").kidsLabel("b") == "")
     }
 
+    // The twins of server/bots/subagents_tests.blood's notice and row, and of kids_sum.
+    @Test fun whatAnAgentStartedInATurnIsOneNoticeWithEachAsItStands() {
+        val p = board()
+        p.receive("b\t" + records("noted", listOf("spawn", "k1", "One")))
+        p.receive("b\t" + records("noted", listOf("spawn", "k2", "Two")))
+        val it = p.chat("b")!!.items.last()
+        expect(it.detail == "spawn" && it.callID == "k1 k2" && it.text == "Started: One, Two")
+        expect(p.kidsFrom(it).map { k -> k.id } == listOf("k2", "k1"))
+        expect(kidsSum(p.kidsFrom(it)) == ("1 working, 1 done" to false))
+        p.receive("k2\t" + records("noted", listOf("sent", "k1", "Message sent: One", "to One: which table?")))
+        expect(p.chat("k2")!!.wrote == "to One: which table?")
+        // One not opened here says both by its row.
+        val fields = MutableList(LIST_FIELDS) { "" }
+        fields[10] = "yes"; fields[32] = "Run the tests"; fields[33] = "to One: hi"
+        val row = Chat("r", "/w")
+        row.applyRecord(records("list", fields))
+        expect(row.kidNow == "Run the tests" && row.wrote == "to One: hi")
+    }
+
     // The twin of bots/bots.blood's `App.needs_you` (and the rows of sidebar/sidebar.blood that say it).
     @Test fun needsYouIsTheMacsOneRuleForBotsAndChats() {
         val p = board()

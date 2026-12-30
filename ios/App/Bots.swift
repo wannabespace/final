@@ -103,7 +103,7 @@ struct AgentsSheet: View {
                                 let d = project.kidDetail(k)
                                 if !d.isEmpty { Text(d).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1) }
                                 // The last line is the news: the row's whole width under the title.
-                                if !k.kidLast.isEmpty { Text(k.kidLast).font(Face.secondary).foregroundStyle(k.failed ? Ink.destructive : Ink.muted).lineLimit(2) }
+                                if !k.kidNow.isEmpty { Text(k.kidNow).font(Face.secondary).foregroundStyle(k.failed ? Ink.destructive : Ink.muted).lineLimit(2) }
                             }
                             Spacer(minLength: 4)
                         }
@@ -129,6 +129,59 @@ struct AgentsSheet: View {
         .scrollContentBackground(.hidden)
         .overlay { if kids.isEmpty { Text("It has started nothing yet").font(Face.line).foregroundStyle(Ink.muted) } }
         .sheetPage(said.isEmpty ? "Subagents" : said.prefix(1).uppercased() + said.dropFirst()) { dismiss() }
+    }
+}
+
+/// The subagents an agent started here (chat/agent_notes.blood's `kids_block`), in one column: how they stand, and
+/// while any works, waits or asks a row each; once all ended, that one line, which a tap opens.
+struct KidsBlock: View {
+    let project: Project
+    let item: Item
+    var show: (String) -> Void
+    @State private var opened = false
+
+    var body: some View {
+        let kids = project.kidsFrom(item), sum = project.kidsSum(kids)
+        if kids.isEmpty { Text(item.text).font(Face.secondary).foregroundStyle(Ink.muted) } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Button { opened.toggle() } label: {
+                    HStack(spacing: 8) {
+                        Mark(symbol: "person.2", ink: Ink.muted, side: 14)
+                        Text("\(kids.count == 1 ? "1 subagent" : "\(kids.count) subagents") · \(sum.words)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
+                        if sum.ended { Image(systemName: opened ? "chevron.down" : "chevron.right").font(.system(size: 10)).foregroundStyle(Ink.muted) }
+                    }
+                    .frame(minHeight: Tall.small).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).disabled(!sum.ended)
+                if !sum.ended || opened { ForEach(kids) { row($0) } }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func row(_ k: Chat) -> some View {
+        Button { show(k.id) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Mark(symbol: k.agent.symbol, ink: Ink.muted, side: 14)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(k.title).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
+                        Spacer(minLength: 4)
+                        TimelineView(.periodic(from: .now, by: k.busy ? 1 : 60)) { t in
+                            Text(k.busy ? duration(Int(t.date.timeIntervalSince(k.since ?? t.date) * 1000)) : k.meter.ms >= 1000 ? duration(k.meter.ms) : "").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
+                        }
+                        // Still: a spinner in each of sixteen would never let the eye rest.
+                        if k.busy { BitmapView(bits: Glyph.ring, ink: Ink.muted, scale: 1) } else { Status(chat: k) }
+                    }
+                    if !k.kidNow.isEmpty { Text(k.kidNow).font(Face.secondary).foregroundStyle(k.kidState == "asking" ? Ink.fg : Ink.muted).lineLimit(1) }
+                    if !k.wrote.isEmpty { Text(k.wrote).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1) }
+                }
+            }
+            .padding(.vertical, 4).frame(minHeight: Space.tall).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(k.title), \(k.kidState)")
+        .accessibilityHint("Opens it")
     }
 }
 
