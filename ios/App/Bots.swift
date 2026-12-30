@@ -136,6 +136,8 @@ struct AgentsSheet: View {
 /// while any works, waits or asks a row each; once all ended, that one line, which a tap opens.
 struct KidsBlock: View {
     let project: Project
+    /// The agent's chat.
+    let chat: String
     let item: Item
     var show: (String) -> Void
     @State private var opened = false
@@ -153,10 +155,26 @@ struct KidsBlock: View {
                     .frame(minHeight: Tall.small).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).disabled(!sum.ended)
+                if !sum.ended { TimelineView(.periodic(from: .now, by: 60)) { _ in ForEach(project.kidsWaiting(chat, at: item)) { waiting($0) } } }
                 if !sum.ended || opened { ForEach(kids) { row($0) } }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// Subagents that wait for one limit: one line, and the ways on taken for all of them (`kids_wait`).
+    private func waiting(_ g: KidsWait) -> some View {
+        let ways = project.waysOn(g.kids[0]), why = ways.isEmpty ? project.noWays(g.kids[0]) : ""
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(g.words).font(Face.line.monospacedDigit()).foregroundStyle(Ink.fg)
+            if !why.isEmpty { Text(why).font(Face.secondary).foregroundStyle(Ink.muted) }
+            Wrap {
+                Button("Try Now") { project.go(g.kids, .go) }.buttonStyle(.final(.outline, small: true))
+                WayButtons(ways: ways) { project.go(g.kids, $0.how, $0.what) }
+                Button("Stop Waiting") { project.go(g.kids, .stop) }.buttonStyle(.final(.ghost, small: true))
+            }
+        }
+        .padding(.leading, 22).padding(.vertical, 4)
     }
 
     private func row(_ k: Chat) -> some View {

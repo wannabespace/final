@@ -10,9 +10,12 @@ public struct Origin: Codable, Equatable, Sendable {
     public var id: String
     public var title: String
     public var kind: String
-    public init(id: String, title: String, kind: String) { self.id = id; self.title = title; self.kind = kind }
+    public init(id: String, title: String, kind: String, kid: Bool = false) { self.id = id; self.title = title; self.kind = kind; self.kid = kid }
     /// What its first line says (`Chat.origin_words`).
-    public var words: String { "Forked from \(title) · \(originHow(kind))" }
+    public var words: String { "\(from) · \(originHow(kind))" }
+    /// A subagent's origin is the one it goes on from on another CLI (`Chat.origin_from`).
+    public var kid = false
+    public var from: String { "\(kid ? "Goes on" : "Forked") from \(title)" }
 }
 
 /// How a fork goes on from its origin, in words (`Chat.origin_how`).
@@ -61,5 +64,5 @@ extension Chat {
     }
 
     /// Where this chat came from, when it is a fork.
-    public var forkedFrom: Origin? { origin.isEmpty ? nil : Origin(id: origin, title: originTitle, kind: originKind) }
+    public var forkedFrom: Origin? { origin.isEmpty ? nil : Origin(id: origin, title: originTitle, kind: originKind, kid: !parent.isEmpty) }
 }

@@ -242,6 +242,12 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     var limits: List<Limits> by watched<List<Limits>>(emptyList())
         private set
 
+    /** Claude Code's sign-ins there ("accounts"), and how each agent's list stands (parseAgentStates). */
+    var accounts: List<Account> by watched<List<Account>>(emptyList())
+        private set
+    var agentStates: List<String> by watched<List<String>>(emptyList())
+        private set
+
     /** The last four of each CLI's API key on this machine, by its command ("keys"): never a key. */
     var keys: Map<String, String> by watched<Map<String, String>>(emptyMap())
         private set
@@ -445,7 +451,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                             if (l == "whole") settle() else receive(l)
                         } else if (l == Script.ATTACHED) {
                             // Its build first, whose answer says whether the two speak the same lines.
-                            ch.write("build\t0\nstore\nkeys\nlimits\nhello\t$path\n")
+                            ch.write("build\t0\nstore\nkeys\nlimits\naccounts\nhello\t$path\n")
                             // Who this phone is, by the link of the machine's every chat alone.
                             if (path == "*") ch.write(deviceLine(Kept.deviceName, KeyStore.publicLine))
                         } else if (l.startsWith("build\t")) {
@@ -487,7 +493,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     }
 
     /** Hands [line] to the server, now or once it is joined. */
-    private fun say(line: String) {
+    internal fun say(line: String) {
         outbox = outbox + (line + "\n")
         flush()
     }
@@ -654,7 +660,11 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         if (f.size != 2) return
         val (id, rec) = f
         when {
-            id == "models" -> parseModels(rec).let { if (it.isNotEmpty()) models = it }
+            id == "models" -> {
+                parseModels(rec).let { if (it.isNotEmpty()) models = it }
+                agentStates = parseAgentStates(rec)
+            }
+            id == "accounts" -> accounts = Account.list(decodeAll(rec))
             id == "given" -> {
                 val p = decodeAll(rec)
                 val all = Kept.machines

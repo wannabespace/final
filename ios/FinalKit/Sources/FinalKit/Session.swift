@@ -209,6 +209,8 @@ public final class Project: Identifiable {
     public var keys: [String: String] = [:]
     /// What the machine's server says of each CLI's limits there (`limits` lines, asked with `limits`).
     public var limits: [Limits] = []
+    /// Claude Code's sign-ins there (`accounts`).
+    public var accounts: [Account] = []
     /// When the agents that list no models were last asked again (`askModels`).
     private var modelsAsked: Date?
     /// The message asked back into the draft (`edit`), till its server gives it.
@@ -413,7 +415,7 @@ public final class Project: Identifiable {
                             if l == "whole" { settle() } else { receive(l) }
                         } else if l == Script.attached {
                             // Its build first, whose answer says whether the two speak the same lines.
-                            ch.write("build\t0\nstore\nkeys\nlimits\nhello\t\(path)\n")
+                            ch.write("build\t0\nstore\nkeys\nlimits\naccounts\nhello\t\(path)\n")
                             // Who this phone is, by the link of the machine's every chat alone.
                             if path == "*" { ch.write(deviceLine(name: Kept.deviceName, publicLine: KeyStore.publicLine())) }
                         } else if l.hasPrefix("build\t") {
@@ -638,6 +640,10 @@ public final class Project: Identifiable {
                 limits.removeAll { $0.agent == l.agent && $0.via == l.via }
                 limits.append(l)
             }
+            return
+        }
+        if f[0] == "accounts" {
+            accounts = Account.list(decodeAll(f[1]))
             return
         }
         // The server's answer to an edit: `<id>\tscheduled`, or `<id>\trefused\t"<why>"`.

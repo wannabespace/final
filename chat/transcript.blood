@@ -131,7 +131,8 @@ priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
         if !it.stop.is_empty() {
             h = h.str(it.waited).i64(it.went).i64(it.when)
                 .i64(if s.hold is .Some(x) { x.until } else { 0 }).i64(a.now / 60000000000)
-                .u64(a.ways_on(a.current).len()).bool(s.busy)
+                .bool(s.busy).str(a.no_ways(a.current))
+            for w in a.ways_on(a.current) { h = h.str(w.label) }
         }
     }
     // A message on its way says how that goes.
@@ -538,22 +539,22 @@ priv fn one_item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Th
                         let _ = alert_detail(mut v, "detail", it.detail, room, a.root.sel.cut(g, 1), it.open, t, url_msg)
                     }
                     let ends = i == s.items.len() - 1 && !s.busy
-                    if ends || alert_folds(it.detail) {
-                        alert_actions(mut v) { mut v =>
-                            if ends {
-                                // Its API key refused, out of credit or limited: the sheet that takes another.
-                                if !key_trouble(agent_of(s.series()), last4, "${it.text} ${it.detail}").is_empty() { button(mut v, "key", "Replace Key…", .Some(Msg.KeyUse { cli: agent_of(s.series()).command() }), t, symbol: "pencil", kind: .Outline, size: .Sm) }
-                                // Signed out, its fix first: the agent's own sign-in, in the settings or in a terminal on the chat's machine.
-                                if signed_out(it.detail) {
-                                    let far = remote_of(s.cwd)
-                                    let ours = signs_in(agent_of(s.series()), s.cwd)
-                                    button(mut v, "login", if far is .Some(r) { "Sign In on ${r.name()}" } else if ours { "Sign In…" } else { "Sign In in Terminal" }, .Some(if ours { Msg.SignIn { id: s.account.clone() } } else { Msg.Terminal { place: if far is .Some(r) { r.at("") } else { "" }, login: agent_of(s.series()).login() } }), t, symbol: "person.crop.circle", kind: .Outline, size: .Sm)
-                                }
-                                button(mut v, "retry", if it.stop == Stop.Cut.word() { "Continue" } else { "Retry" }, .Some(Msg.Retry), t, symbol: "arrow.clockwise", kind: .Outline, size: .Sm)
-                            }
-                            alert_fold(mut v, it.detail, it.open, Msg.Toggle { ix: i }, t)
+                    if ends {
+                        let ways: Vec<WayOn> = []
+                        // Its API key refused, out of credit or limited: the sheet that takes another.
+                        if !key_trouble(agent_of(s.series()), last4, "${it.text} ${it.detail}").is_empty() { ways.push(WayOn { key: "key", label: "Replace Key…", symbol: "pencil", msg: Msg.KeyUse { cli: agent_of(s.series()).command() } }) }
+                        // Signed out, its fix first: the agent's own sign-in, in the settings or in a terminal on the chat's machine.
+                        if signed_out(it.detail) {
+                            let far = remote_of(s.cwd)
+                            let ours = signs_in(agent_of(s.series()), s.cwd)
+                            ways.push(WayOn { key: "login", label: if far is .Some(r) { "Sign In on ${r.name()}" } else if ours { "Sign In…" } else { "Sign In in Terminal" }, symbol: "person.crop.circle", msg: if ours { Msg.SignIn { id: s.account.clone() } } else { Msg.Terminal { place: if far is .Some(r) { r.at("") } else { "" }, login: agent_of(s.series()).login() } } })
                         }
+                        ways.push(WayOn { key: "retry", label: if it.stop == Stop.Cut.word() { "Continue" } else { "Retry" }, symbol: "arrow.clockwise", msg: Msg.Retry })
+                        ways.append_move(on_ways(a, s))
+                        none_line(mut v, a, s, t)
+                        way_rows(mut v, ways, room, t)
                     }
+                    if alert_folds(it.detail) { alert_actions(mut v) { mut v => alert_fold(mut v, it.detail, it.open, Msg.Toggle { ix: i }, t) } }
                 }
                 prim.select_input(mut v, a.root.sel, g, box, i, press)
                 all_keys(mut v, a, g, box, i)
@@ -642,15 +643,51 @@ priv fn keyed_id(a: App) -> ui.Id { ui.Id { bits: if a.focus_bits == a.pressed_b
 priv fn origin_row(mut v: ui.View<Msg>, a: App, s: Chat, width: f32, t: Theme) {
     let quiet = ink(mut v, TEXT_SM, SANS, t.muted)
     let how = s.origin_how()
-    let words = "Forked from ${s.origin_title}"
+    let words = s.origin_from()
     v.row("origin", ui.Box { w: .Fill, h: .Fixed { pt: H_SM }, gap: SPACE_2, align: .Center }) { mut v =>
         if a.origin_of(s) is .Some(k) {
-            button(mut v, "open", words, .Some(Msg.Select { ix: k }), t, symbol: "arrow.triangle.branch", kind: .Ghost, size: .Sm, name: "Open ${s.origin_title}, the chat this one was forked from")
+            button(mut v, "open", words, .Some(Msg.Select { ix: k }), t, symbol: "arrow.triangle.branch", kind: .Ghost, size: .Sm, name: if s.parent.is_empty() { "Open ${s.origin_title}, the chat this one was forked from" } else { "Open ${s.origin_title}, the subagent this one goes on from" })
         } else {
             mark_glyph(mut v, "icon", "arrow.triangle.branch", 14.0, 12.0, 1u8, t.muted, t.muted)
             v.text("text", prim.ellipsize(mut v, words, ui.Font.sized(TEXT_SM, SANS), std.f32.max(0.0, width - 160.0)), quiet)
         }
         v.text("how", "· ${how}", quiet)
+    }
+}
+
+/// A way on from a stop, as a button: one with no symbol is the quiet one.
+pub struct WayOn { key: str, label: str, symbol: str, msg: Msg }
+
+/// The other models, CLIs and sign-ins chat `s`, in view and stopped, can go on with; with none the model list.
+priv fn on_ways(a: App, s: Chat) -> Vec<WayOn> {
+    let ways = a.ways_on(a.current)
+    if s.stuck() is .None { return [] }
+    if ways.is_empty() { return [WayOn { key: "models", label: "Choose a Model…", symbol: agent_symbol(s.agent()), msg: Msg.ToggleModels }] }
+    [WayOn { key: "way$k", label: ways[k].label.clone(), symbol: agent_symbol(agent_of(ways[k].pick)), msg: Msg.LimitOn { pick: ways[k].pick.clone() } } for k in 0..ways.len()]
+}
+
+/// Why no other CLI is among them, when none is.
+priv fn none_line(mut v: ui.View<Msg>, a: App, s: Chat, t: Theme) {
+    if s.stuck() is .None || !a.ways_on(a.current).is_empty() { return }
+    let why = a.no_ways(a.current)
+    if !why.is_empty() { v.col("none", ui.Box { w: .Fill, pad: ui.Insets { top: SPACE_1 } }) { mut v => v.text("text", why, ink(mut v, TEXT_MD, SANS, t.muted)) } }
+}
+
+/// `ways` as buttons in a width of `room`, on as many lines as they need.
+pub fn way_rows(mut v: ui.View<Msg>, ways: Vec<WayOn>, room: f32, t: Theme) {
+    let lines: Vec<Vec<u64>> = [[]]
+    let used: f32 = 0.0
+    for k in 0..ways.len() {
+        let w = button_width(mut v, ways[k].symbol, ways[k].label, .Sm)
+        let last = lines.len() - 1
+        if used > 0.0 && used + SPACE_4 + w > room { lines.push([k]); used = w } else { lines[last].push(k); used += w + SPACE_4 }
+    }
+    v.col("ways", ui.Box { w: .Fill, gap: SPACE_2, pad: ui.Insets { top: SPACE_3 } }) { mut v =>
+        for n in 0..lines.len() {
+            v.row_ix(n, ui.Box { w: .Fill, gap: SPACE_4, align: .Center }) { mut v =>
+                for k in lines[n] { button(mut v, ways[k].key, ways[k].label, .Some(ways[k].msg.clone()), t, symbol: ways[k].symbol.clone(), kind: if ways[k].symbol.is_empty() { .Ghost } else { .Outline }, size: .Sm) }
+            }
+        }
     }
 }
 
@@ -709,17 +746,12 @@ priv fn limit_alert(mut v: ui.View<Msg>, a: App, s: Chat, it: Item, i: u64, pane
                 }
             }
             if ends {
-                let ways = a.ways_on(a.current)
-                alert_actions(mut v) { mut v =>
-                    if held {
-                        button(mut v, "try", "Try Now", .Some(Msg.TryNow), t, symbol: "arrow.clockwise", kind: .Outline, size: .Sm)
-                    } else {
-                        button(mut v, "retry", "Retry", .Some(Msg.Retry), t, symbol: "arrow.clockwise", kind: .Outline, size: .Sm)
-                    }
-                    for k in 0..ways.len() { button(mut v, "way${k}", ways[k].label, .Some(Msg.LimitOn { pick: ways[k].pick.clone() }), t, symbol: agent_symbol(agent_of(ways[k].pick)), kind: .Outline, size: .Sm) }
-                    if held { button(mut v, "stop", "Stop Waiting", .Some(Msg.StopWaiting), t, kind: .Ghost, size: .Sm) }
-                    alert_fold(mut v, it.detail, it.open, Msg.Toggle { ix: i }, t)
-                }
+                let ways: Vec<WayOn> = [if held { WayOn { key: "try", label: "Try Now", symbol: "arrow.clockwise", msg: Msg.TryNow } } else { WayOn { key: "retry", label: "Retry", symbol: "arrow.clockwise", msg: Msg.Retry } }]
+                ways.append_move(on_ways(a, s))
+                if held { ways.push(WayOn { key: "stop", label: "Stop Waiting", symbol: "", msg: Msg.StopWaiting }) }
+                none_line(mut v, a, s, t)
+                way_rows(mut v, ways, room, t)
+                if alert_folds(it.detail) { alert_actions(mut v) { mut v => alert_fold(mut v, it.detail, it.open, Msg.Toggle { ix: i }, t) } }
             }
         }
         prim.select_input(mut v, a.root.sel, g, box, i, press)
