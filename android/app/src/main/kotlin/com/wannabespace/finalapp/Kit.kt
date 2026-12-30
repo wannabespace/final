@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -69,6 +71,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 // Final's component kit on the pixel primitives: each component's surface is written once here, so a
@@ -123,6 +126,18 @@ internal fun FinalButton(text: String, kind: ButtonKind = ButtonKind.Outline, sm
 @Composable
 internal fun IconButton(symbol: String, label: String, ink: Color = Ink.muted, side: Dp = Space.row, scale: Float = 1.25f, onClick: () -> Unit) {
     Box(Modifier.size(side).semantics { contentDescription = label }.tap(onClick = onClick), Alignment.Center) { Mark(symbol, ink, scale) }
+}
+
+/** A row's words with its buttons beside them, or on a line of their own under them where the person's
+ *  text size leaves the words no room ([Beside] in the iPhone's Kit). */
+@Composable
+internal fun Beside(modifier: Modifier = Modifier, words: @Composable RowScope.() -> Unit, acts: @Composable () -> Unit) {
+    // The least the words are given beside the buttons, growing with the text.
+    val least = with(LocalDensity.current) { 104.sp.toDp() }
+    FlowRow(modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).widthIn(min = least), Arrangement.spacedBy(8.dp), Alignment.CenterVertically, words)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { acts() }
+    }
 }
 
 /** A level 3 box: square, a one-cell hairline (tool cards, code, alerts). */

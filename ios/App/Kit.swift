@@ -57,6 +57,56 @@ struct IconButton: View {
     }
 }
 
+/// A row's words with its buttons beside them, or on a line of their own under them where the person's
+/// text size leaves the words no room (`Beside` in Android's Kit).
+struct Beside<Words: View, Acts: View>: View {
+    @ViewBuilder var words: Words
+    @ViewBuilder var acts: Acts
+    /// The least the words are given beside the buttons, growing with the text.
+    @ScaledMetric(relativeTo: .footnote) private var least: CGFloat = 140
+    var body: some View {
+        let said = HStack(spacing: 8) { words }.frame(idealWidth: least, maxWidth: .infinity, alignment: .leading)
+        let row = HStack(spacing: 8) { acts }.fixedSize()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 20) { said; row }
+            VStack(alignment: .leading, spacing: 4) { said; row }.padding(.vertical, 4)
+        }
+    }
+}
+
+/// Buttons in lines, one that does not fit starting the next (Compose's FlowRow).
+struct Wrap: Layout {
+    private let gap: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let all = placed(subviews, proposal.width ?? .infinity)
+        return CGSize(width: all.map(\.maxX).max() ?? 0, height: all.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (v, r) in zip(subviews, placed(subviews, b.width)) { v.place(at: CGPoint(x: b.minX + r.minX, y: b.minY + r.minY), proposal: ProposedViewSize(r.size)) }
+    }
+
+    /// Where each goes in `width`, a line's all on its centre.
+    private func placed(_ views: Subviews, _ width: CGFloat) -> [CGRect] {
+        var out: [CGRect] = [], first = 0, x: CGFloat = 0, y: CGFloat = 0
+        func end() {
+            let tall = out[first...].map(\.height).max() ?? 0
+            for i in first..<out.count { out[i].origin.y = y + (tall - out[i].height) / 2 }
+            (first, x, y) = (out.count, 0, y + tall + gap)
+        }
+        for v in views {
+            var s = v.sizeThatFits(.unspecified)
+            if s.width > width { s = v.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+            if x > 0, x + s.width > width { end() }
+            out.append(CGRect(origin: CGPoint(x: x, y: y), size: s))
+            x += s.width + gap
+        }
+        end()
+        return out
+    }
+}
+
 /// A level 3 box: square, a one-cell hairline (tool cards, code, alerts).
 struct Card<Content: View>: View {
     @ViewBuilder var content: Content
@@ -81,6 +131,7 @@ struct AlertCard<Actions: View>: View {
     var raw: String = ""
     @ViewBuilder var actions: Actions
     @State private var all = false
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         Card {
@@ -104,7 +155,9 @@ struct AlertCard<Actions: View>: View {
                         Button("Show all \(lines.count) lines") { all = true }.buttonStyle(.final(.ghost, small: true))
                     }
                 }
-                HStack(spacing: 8) { actions }
+                if size > .large {
+                    Wrap { actions }
+                } else { HStack(spacing: 8) { actions } }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)

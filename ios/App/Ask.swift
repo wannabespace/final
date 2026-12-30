@@ -206,7 +206,13 @@ struct KidAskView: View {
                         .font(Face.reply).focused($typing).padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: Tall.control)
                         .overlay { Notched().strokeBorder(Ink.hairlineHover, lineWidth: CELL) }
                         .accessibilityLabel("Answer \(title) in your own words")
-                    if !words.isEmpty { Button("Send") { project.send(ask.kid, text: words); typed = "" }.buttonStyle(.final(.outline)) }
+                    if !words.isEmpty {
+                        Button { project.send(ask.kid, text: words); typed = "" } label: {
+                            // As tall as a line of the field, whose text is the larger.
+                            ZStack { Text("M").font(Face.reply).padding(.vertical, 8).hidden(); Text("Send") }
+                        }
+                        .buttonStyle(.final(.outline)).fixedSize()
+                    }
                 }
             }
         }

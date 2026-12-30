@@ -376,15 +376,16 @@ private fun Queue(project: Project, chat: Chat) {
         chat.queue.forEachIndexed { k, it ->
             val mine = project.canUnqueue(chat.id, k)
             val asked = chat.stopping && it.now
-            Row(Modifier.padding(horizontal = 10.dp).heightIn(min = Space.row), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                Text(chat.standsAs(k), Modifier.widthIn(min = 32.dp), Ink.muted, style = Face.micro)
-                Text(it.text.ifEmpty { "Image" }, Modifier.weight(1f), Ink.muted, maxLines = 2, overflow = TextOverflow.Ellipsis, style = Face.secondary)
-                if (mine) {
-                    FinalButton(if (asked) "Interrupting…" else if (chat.busy) "Interrupt" else "Send", small = true, enabled = !asked, hint = if (chat.busy) "Stop the step so this is read now" else "Send this now") { project.interrupt(chat.id, k) }
-                }
-                if (mine) {
-                    FinalButton("Edit", small = true, hint = "Take this back to the draft") { project.unqueue(chat.id, k, edit = true) }
-                    FinalButton("Remove", small = true, hint = "Take this out of the queue") { project.unqueue(chat.id, k, edit = false) }
+            Box(Modifier.padding(horizontal = 10.dp).heightIn(min = Space.row), Alignment.CenterStart) {
+                Beside(Modifier.padding(vertical = 4.dp), {
+                    Text(chat.standsAs(k), Modifier.widthIn(min = 32.dp), Ink.muted, style = Face.micro)
+                    Text(it.text.ifEmpty { "Image" }, Modifier.weight(1f), Ink.muted, maxLines = 2, overflow = TextOverflow.Ellipsis, style = Face.secondary)
+                }) {
+                    if (mine) {
+                        FinalButton(if (asked) "Interrupting…" else if (chat.busy) "Interrupt" else "Send", small = true, enabled = !asked, hint = if (chat.busy) "Stop the step so this is read now" else "Send this now") { project.interrupt(chat.id, k) }
+                        FinalButton("Edit", small = true, hint = "Take this back to the draft") { project.unqueue(chat.id, k, edit = true) }
+                        FinalButton("Remove", small = true, hint = "Take this out of the queue") { project.unqueue(chat.id, k, edit = false) }
+                    }
                 }
             }
         }

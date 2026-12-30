@@ -626,7 +626,7 @@ struct PieceView: View {
             let resumes = chat.pausedAt.map { chat.items[$0].id == i.id } ?? false && project.canResume(chat.id)
             HStack(spacing: 8) {
                 Text(i.text).font(Face.secondary).foregroundStyle(Ink.muted)
-                if resumes { Button("Continue") { project.resume(chat.id) }.buttonStyle(.final(.outline, small: true)) }
+                if resumes { Button("Continue") { project.resume(chat.id) }.buttonStyle(.final(.outline, small: true)).fixedSize() }
             }
             .frame(maxWidth: .infinity, alignment: .center)
         case let .error(i): ErrorCard(item: i, chat: chat, project: project, last: i.id == chat.items.last?.id)
@@ -972,10 +972,10 @@ struct JobsCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text("LEFT RUNNING").font(Face.micro).foregroundStyle(Ink.muted).padding(.horizontal, 12).padding(.top, 10)
                 ForEach(jobs) { j in
-                    HStack {
+                    Beside {
                         Text(shortCommand(j.command)).font(Face.command).foregroundStyle(Ink.fg).lineLimit(1)
                         Text(duration(j.secs * 1000)).font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted)
-                        Spacer()
+                    } acts: {
                         Button("Stop") { stop(j) }.buttonStyle(.final(.destructive, small: true))
                     }
                     .padding(.horizontal, 12).frame(minHeight: Space.row)

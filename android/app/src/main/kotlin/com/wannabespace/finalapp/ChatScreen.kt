@@ -429,7 +429,7 @@ private fun PieceView(piece: Piece, chat: Chat, project: Project, says: Says) {
                 Kind.Thinking -> ThoughtLine(i)
                 // The turn the person stopped goes on from its line.
                 Kind.Notice -> if (chat.pausedAt?.id == i.id && project.canResume(chat.id)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-                    Text(i.text, color = Ink.muted, style = Face.secondary)
+                    Text(i.text, Modifier.weight(1f, fill = false), Ink.muted, style = Face.secondary)
                     FinalButton("Continue", small = true) { project.resume(chat.id) }
                 } else Text(i.text, Modifier.fillMaxWidth(), Ink.muted, textAlign = TextAlign.Center, style = Face.secondary)
                 Kind.Error -> ErrorCard(i, chat, project, i.id == chat.items.lastOrNull()?.id)
@@ -621,9 +621,10 @@ private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean) {
 private fun JobsCard(jobs: List<Job>, stop: (Job) -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         SectionLabel("Left running", Modifier.padding(horizontal = 12.dp), rule = false)
-        for (j in jobs) Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        for (j in jobs) Beside(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp), {
             Text(shortCommand(j.command), Modifier.weight(1f), Ink.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.command)
             Text(duration(j.secs * 1000L), color = Ink.muted, style = Face.micro.digits)
+        }) {
             FinalButton("Stop", ButtonKind.Destructive, small = true) { stop(j) }
         }
     }

@@ -348,10 +348,10 @@ struct Queue: View {
     private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(chat.queue.enumerated()), id: \.offset) { k, it in
-                HStack(spacing: 8) {
+                Beside {
                     Text(chat.standsAs(k)).font(Face.micro.weight(.medium)).foregroundStyle(Ink.muted).frame(minWidth: 32, alignment: .leading)
                     Text(it.text.isEmpty ? "Image" : asRead(it.text)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(2)
-                    Spacer(minLength: 4)
+                } acts: {
                     act(k, it)
                     if project.canUnqueue(chat.id, k) {
                         Menu { edits(k) } label: { Image(systemName: "ellipsis").frame(width: Space.row, height: Space.row).contentShape(Rectangle()) }
