@@ -32,7 +32,7 @@ struct MachinesView: View {
                         }
                         .buttonStyle(RowStyle())
                         .contextMenu {
-                            Button("Forget \(m.remote.name)", systemImage: "trash", role: .destructive) { model.forget(m.address) }
+                            Button("Forget \(m.name)", systemImage: "trash", role: .destructive) { model.forget(m.address) }
                         }
                     }
                 }
@@ -45,7 +45,7 @@ struct MachinesView: View {
                     .accessibilityHint("Adds a machine reached through \(p.title)")
                 }
                 if model.kept.isEmpty {
-                    Text("OrbStack and Boat machines live on a Mac: add that Mac over SSH or Tailscale, and open their folders from Final there once.")
+                    Text("OrbStack and Boat machines live on a Mac: connect this phone to that Mac, and add it on the machine's page in Final there.")
                         .font(Face.secondary).foregroundStyle(Ink.muted)
                         .padding(.horizontal, Space.column).padding(.top, 12)
                 }
@@ -107,9 +107,8 @@ struct MachineRow: View {
     var disk: Disk? = nil
 
     var body: some View {
-        let r = kept.remote
         let over = disk?.overs.first
-        Row(symbol: "server.rack", title: r.name, detail: over.map(overShort) ?? detail, warn: over != nil) {
+        Row(symbol: "server.rack", title: kept.name, detail: over.map(overShort) ?? detail, warn: over != nil) {
             switch machine?.state {
             case .failed?: FailedMark()
             default:
@@ -121,7 +120,8 @@ struct MachineRow: View {
     }
 
     private var detail: String {
-        var parts = [kept.provider.title]
+        var parts = [kept.remote.via == "boat" ? "Boat" : kept.provider.title]
+        if let by = kept.by { parts.append(kept.through == nil ? "Added by \(Kept.name(by))" : "Through \(Kept.name(by)), while it is awake") }
         let n = kept.projects.count
         if n > 0 { parts.append(n == 1 ? "1 project" : "\(n) projects") }
         if case let .failed(why, _)? = machine?.state { parts.append(why) }

@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import com.wannabespace.finalapp.kit.Project
 import com.wannabespace.finalapp.kit.Arrangement as Arranged
 import com.wannabespace.finalapp.kit.Brief
+import com.wannabespace.finalapp.kit.GivenOutcome
 import com.wannabespace.finalapp.kit.Chat
 import com.wannabespace.finalapp.kit.Disk
 import com.wannabespace.finalapp.kit.Kept
@@ -150,7 +151,8 @@ internal object AppModel {
         val r = Remote.of(address) ?: Remote(address)
         val key = r.machine.address
         return machines.getOrPut(key) {
-            Machine(r, kept.firstOrNull { it.address == key }?.provider ?: if (r.bare.endsWith(".ts.net")) Provider.Tailscale else Provider.Ssh)
+            val k = kept.firstOrNull { it.address == key }
+            Machine(r, k?.provider ?: if (r.bare.endsWith(".ts.net")) Provider.Tailscale else Provider.Ssh, k?.title ?: "", k?.through?.ifEmpty { null }?.let(::machine))
         }
     }
 
@@ -168,6 +170,12 @@ internal object AppModel {
     private fun linked(p: Project): Project {
         fun rings(chat: Chat) {
             if (!(active && projects.values.any { it.machine.id == p.machine.id && it.watching == chat.id })) Notify.ring(app, chat, p)
+        }
+        p.given = { out ->
+            when (out) {
+                is GivenOutcome.Added -> { kept = Kept.machines; linkEverywhere() }
+                is GivenOutcome.Gone -> { path.removeAll { r -> (r is Route.OnMachine && r.address == out.address) || (r is Route.OnProject && Remote.of(r.address)?.machine?.address == out.address) || (r is Route.OnChat && Remote.of(r.address)?.machine?.address == out.address) }; forget(out.address) }
+            }
         }
         p.finished = { chat ->
             // A full context's turn goes on in a new session, unless it stays as it is.
@@ -200,7 +208,8 @@ internal object AppModel {
 
     /** Links each machine kept that has no link of its every chat yet (the demo's has its own). */
     fun linkEverywhere() {
-        for (m in kept.take(TIES_MAX)) if (m.address !in everywhere && m.address != Demo.ADDRESS) everywhere[m.address] = linked(Project(machine(m.address), "*"))
+        // A link keeps a Boat sandbox running, which bills: one is linked only as it is opened.
+        for (m in kept.take(TIES_MAX)) if (m.remote.via != "boat" && m.address !in everywhere && m.address != Demo.ADDRESS) everywhere[m.address] = linked(Project(machine(m.address), "*"))
     }
 
     /** What Final keeps on each machine, as its last Script.storage said, and when each was asked: as its

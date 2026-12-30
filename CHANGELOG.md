@@ -29,6 +29,15 @@ Agents
   agent steers its own subagents as often as it needs; of the others, after 8 in a row with no word from you the
   next is refused. One you stopped or archived is not woken.
 
+Your other devices
+
+- A machine you add can be added to your phones and other computers too: its page lists them, each with Add, and
+  the foot of the sidebar asks once. Nothing is given unasked. The device then has the machine in its list, says
+  which Mac added it, and can remove it. Only public keys move.
+- An OrbStack or Boat machine goes to a phone through this Mac, while it is awake.
+- Taking a device out takes the machine off its list as well.
+- Connecting to a Mac whose Final is open no longer has the two end each other's server.
+
 Merged worktrees
 
 - The review of merged worktrees lists those on your other machines too, of every repository your chats and projects

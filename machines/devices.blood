@@ -1,0 +1,347 @@
+namespace final
+
+// A machine added here is offered to the devices that connect to this Mac: phones and other computers. From
+// its page each is added with a press; the device's public key is let in there (phones.blood) and word of the
+// machine is left with this Mac's server (server/devices.blood), which the device takes as it next connects.
+// Here is that and its other side, this Mac hearing of a machine from one it is connected to. Only public
+// keys move; what this Mac learns is kept in `~/.final/learnt`, the host keys in a known_hosts file of Final's own.
+
+/// A machine this Mac heard of: where, the name it was given, who said so (the machine whose server did) and
+/// the host key it came with ("" for a Boat sandbox).
+@derive(Eq, Show)
+pub struct Learnt { place: str, by: str, name: str, key: str }
+
+/// A machine to say something of at the sidebar's foot, once: one learnt, or one to offer.
+@derive(Eq, Show)
+pub struct News { place: str, learnt: bool }
+
+pub struct Devices {
+    /// The devices that connect to this Mac's server, as it says.
+    list: Vec<Device> = [],
+    /// Who this Mac is to the others (its id and name), "" until asked for; the public key it signs in to each
+    /// machine with, and the machines that was read of.
+    me: str = "",
+    name: str = "",
+    keys: Vec<(str, str)> = [],
+    read: Vec<str> = [],
+    /// The machines whose servers were told who this Mac is, on the links that hold now.
+    told: Vec<str> = [],
+    learnt: Vec<Learnt> = [],
+    /// Heard, and not yet looked at against the keys this Mac knows.
+    heard: Vec<Learnt> = [],
+    news: Vec<News> = [],
+    /// What is kept of this changed.
+    changed: bool = false,
+}
+
+/// The tag that ends the line written for a computer, with its id after it.
+pub const DEVICE_TAG: str = "final-device-"
+
+/// The one public key `text` holds, as its type and blob, of the types ssh signs in with; none for anything
+/// else (options, a second line, a private key).
+pub fn public_key(text: str) -> Option<str> {
+    let t = text.trim()
+    if t.contains("\n") || t.contains("\r") { return .None }
+    let f = t.split(" ").filter(|w| !w.is_empty())
+    if f.len() < 2 || f[1].len() > 1500 { return .None }
+    if !["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com"].any(|k| k == f[0]) { return .None }
+    // The blob says its own type first: its length in four bytes, then the word.
+    let raw = std.enc.base64_decode_vec(f[1], std.enc.Base64.Standard) ?? return .None
+    let word = std.bytes.of_str(f[0])
+    if raw.len() < 4 + word.len() || raw[3].to_u64() != word.len() { return .None }
+    for i in 0..word.len() { if raw[4 + i] != word[i] { return .None } }
+    .Some("${f[0]} ${f[1]}")
+}
+
+/// The line written for computer `id`: its key, which may log in and have a terminal, and nothing more.
+pub fn computer_line(id: str, key: str) -> str { if key.is_empty() { "" } else { "restrict,pty $key $DEVICE_TAG$id" } }
+
+/// Whether a way in given is a computer's: its id is one Final drew, longer than a phone's.
+pub fn Phone.computer(p: Phone) -> bool { p.id.len() == 16 }
+
+/// The machine another device named, when it can be one: an address with no path, of what ssh and Boat take
+/// and nothing a shell, an option or a file's line would read otherwise.
+pub fn safe_place(at: str) -> Option<Remote> {
+    let r = remote_of(at) ?? return .None
+    if !r.path.is_empty() || r.host.len() > 255 || provider_of(r) == Provider.OrbStack { return .None }
+    if !std.bytes.of_str(r.host).all(|b| (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 46u8 || b == 95u8 || b == 64u8 || b == 58u8) { return .None }
+    if r.bare().is_empty() || r.bare().starts_with("-") { return .None }
+    .Some(r)
+}
+
+/// Its name in a known_hosts file.
+pub fn Remote.host_id(r: Remote) -> str {
+    let b = r.bare()
+    let c = r.dest()
+    if c == r.host { b } else { "[$b]:${r.host[(r.host.rfind(":") ?? 0) + 1..r.host.len()]}" }
+}
+
+// This Mac as a device of others.
+
+/// Prints this Mac's name, then for each machine given (its ssh name, "" for a stand-in) the public key ssh
+/// signs in there with, when it names one alone and no agent of its own: only `.pub` files are read.
+pub const SELF_SCRIPT: str = "printf 'name\\t%s\\n' \"$$(scutil --get ComputerName 2>/dev/null || hostname -s)\"\ni=0\nfor d in \"$$@\"; do\n  if [ -n \"$$d\" ]; then g=$$(ssh -G -- \"$$d\" </dev/null 2>/dev/null); else g='identityfile ~/.ssh/id_ed25519'; fi\n  a=$$(printf '%s\\n' \"$$g\" | sed -n 's/^identityagent //p')\n  case $$a in ''|SSH_AUTH_SOCK|none) ;; *) i=$$((i+1)); continue ;; esac\n  k=$$(printf '%s\\n' \"$$g\" | sed -n 's/^identityfile //p' | while IFS= read -r v; do case $$v in ('~/'*) v=$$HOME/$${v#??} ;; esac; [ -f \"$$v.pub\" ] && printf '%s\\n' \"$$v.pub\"; done | sort -u)\n  if [ -n \"$$k\" ] && [ \"$$(printf '%s\\n' \"$$k\" | wc -l)\" -eq 1 ]; then printf 'key\\t%s\\t%s\\n' \"$$i\" \"$$(head -n 1 \"$$k\")\"; fi\n  i=$$((i+1))\ndone\n"
+
+/// Takes what that printed, asked of `places`.
+pub fn App.take_self(mut s: App, out: str, places: Vec<str>) {
+    s.devices.read = places.clone()
+    for l in out.lines() {
+        let f = fields(l, 3)
+        if f.len() == 2 && f[0] == "name" { s.devices.name = phone_name(f[1]) }
+        if f.len() != 3 || f[0] != "key" { continue }
+        let i = f[1].parse_u64() ?? continue
+        if i >= places.len() { continue }
+        s.devices.keys.retain(|k| k.0 != places[i])
+        if public_key(f[2]) is .Some(k) { s.devices.keys.push((places[i].clone(), k)) }
+    }
+}
+
+/// The machines whose key is still to be read, so each server is told of it as it is told who this Mac is.
+pub fn App.self_due(s: App) -> bool { !s.hosts.is_empty() && !s.hosts.all(|h| s.devices.read.contains(h)) }
+
+/// Tells every other machine's server that answers who this Mac is, once a link.
+pub fn App.tell_self(mut s: App) {
+    if s.devices.me.is_empty() || s.devices.name.is_empty() { return }
+    for m in s.machines_up() {
+        if m.is_empty() || s.devices.told.contains(m) || (s.hosts.contains(m) && !s.devices.read.contains(m)) { continue }
+        s.devices.told.push(m.clone())
+        let key = if s.devices.keys.find(|k| k.0 == m) is .Some(k) { k.1.clone() } else { "" }
+        s.asks_at.push((m.clone(), "${records("device", [s.devices.me.clone(), "computer", s.devices.name.clone(), key])}\n"))
+    }
+}
+
+/// Takes a line of machine `m`'s server that is of devices: the list from this Mac's own alone, a machine
+/// added or taken back from another's. Whether it was one.
+pub fn App.device_said(mut s: App, m: str, kind: str, rest: str) -> bool {
+    if kind == "devices" {
+        // What another machine lists is never offered anything: its word would have a key let in elsewhere.
+        if m.is_empty() { s.devices.list = read_devices(decode_all(rest)) }
+        return true
+    }
+    if kind != "given" { return false }
+    if m.is_empty() { return true }
+    let g = read_gift("", decode_all(rest)) ?? return true
+    s.asks_at.push((m.clone(), "${records("took", [g.what.clone(), g.place.clone()])}\n"))
+    let r = safe_place(g.place) ?? return true
+    if g.what == "gone" {
+        // Only who gave it takes it back.
+        if s.devices.learnt.any(|l| l.place == g.place && l.by == m) { s.forget(g.place) }
+        return true
+    }
+    let boat = provider_of(r) == Provider.Boat
+    let bare = phone_key(g.key) is .Some(_)
+    if g.through || s.hosts.contains(g.place) || s.devices.heard.len() >= GIFTS_MAX || (if boat { !g.key.is_empty() } else { !bare }) { return true }
+    s.devices.heard.push(Learnt { place: g.place.clone(), by: m.clone(), name: if g.name.is_empty() { r.name() } else { g.name.clone() }, key: g.key.trim().clone() })
+    true
+}
+
+/// Whether a machine heard of may be taken: not this Mac itself, nor one its own known_hosts has another key
+/// for. Given its name there and the key.
+pub const KNOWN_SCRIPT: str = "[ -n \"$$2\" ] || { echo ok; exit; }\nif [ \"$$(cut -d' ' -f1,2 \"$${FINAL_HOST_KEY:-/etc/ssh/ssh_host_ed25519_key.pub}\" 2>/dev/null)\" = \"$$2\" ]; then echo self; exit; fi\no=$$(ssh-keygen -F \"$$1\" -f \"$$HOME/.ssh/known_hosts\" 2>/dev/null | grep -v '^#')\nif [ -n \"$$o\" ] && ! printf '%s\\n' \"$$o\" | grep -qF -- \"$$2\"; then echo other; exit; fi\necho ok\n"
+
+/// The first machine heard of was looked at (`KNOWN_SCRIPT`'s `out`): taken, it is in the list as one added is.
+pub fn App.take_heard(mut s: App, out: str) {
+    let l = s.devices.heard.remove(0) ?? return
+    if out.trim() != "ok" || s.hosts.contains(l.place) { return }
+    let r = remote_of(l.place) ?? return
+    s.hosts = add_host(s.hosts, l.place)
+    if !provider_of(r).costs() { s.linked = add_host(s.linked, l.place) }
+    s.learn(Site { place: l.place.clone(), name: l.name.clone() })
+    s.devices.learnt.push(l.clone())
+    s.devices.news.push(News { place: l.place.clone(), learnt: true })
+    s.devices.changed = true
+    s.projects_changed = true
+}
+
+/// Machine `place` off this Mac's list, with what it was trusted by when it was learnt.
+pub fn App.forget(mut s: App, place: str) {
+    s.projects = forget_machine(s.projects, place)
+    s.hosts.retain(|h| h != place)
+    s.linked.retain(|h| h != place)
+    s.known.retain(|k| k.place != place)
+    s.projects_changed = true
+    s.machines.sites.retain(|x| x.place != place)
+    s.devices.learnt.retain(|l| l.place != place)
+    s.devices.news.retain(|n| n.place != place)
+    s.devices.changed = true
+    if s.hub.at == place && s.hub.page != MachinePage.List && !s.hub_machines().contains(place) { s.hub = Hub {} }
+}
+
+pub fn App.learnt_from(s: App, place: str) -> Option<Learnt> { s.devices.learnt.find(|l| l.place == place) }
+
+/// What is kept: a machine learnt a line, and the news not yet seen.
+pub fn learnt_text(list: Vec<Learnt>) -> str { std.text.join(list.map(|l| "${records("learnt", [l.place.clone(), l.by.clone(), l.name.clone(), l.key.clone()])}\n"), "") }
+pub fn read_learnt(text: str) -> Vec<Learnt> {
+    let out: Vec<Learnt> = []
+    for l in text.lines() {
+        let f = fields(l, 2)
+        let p = if f.len() == 2 { decode_all(f[1]) } else { [] }
+        if p.len() == 4 && safe_place(p[0]) is .Some(_) { out.push(Learnt { place: p[0].clone(), by: p[1].clone(), name: p[2].clone(), key: p[3].clone() }) }
+    }
+    out
+}
+pub fn news_text(list: Vec<News>) -> str { std.text.join(list.map(|n| "${if n.learnt { "learnt" } else { "offer" }}\t${n.place}\n"), "") }
+pub fn read_news(text: str) -> Vec<News> {
+    let out: Vec<News> = []
+    for l in text.lines() { let f = fields(l, 2); if f.len() == 2 { out.push(News { place: f[1].clone(), learnt: f[0] == "learnt" }) } }
+    out
+}
+
+/// The known_hosts file of the machines learnt.
+pub fn known_text(list: Vec<Learnt>) -> str {
+    let out = ""
+    for l in list { if !l.key.is_empty() { if remote_of(l.place) is .Some(r) { out.push("${r.host_id()} ${l.key}\n") } } }
+    out
+}
+
+// This Mac's devices, offered what it has.
+
+/// A device that has no way in to a machine yet: what it takes, in a few words, and whether it can be added.
+@derive(Eq, Show)
+pub struct Offer { to: Phone, words: str = "", can: bool = false }
+
+/// Whether device `p` goes to machine `h` by way of this Mac.
+priv fn through_here(p: Phone, h: str, g: SshFacts) -> bool { !p.computer() && !phone_reach(h, g).1 }
+
+/// The devices machine `h`, added here, can be offered to: the phones let in with six digits, and the computers
+/// that connect to this Mac. None for this Mac, nor for one learnt from another, which is that one's to offer.
+pub fn App.offers(a: App, h: str) -> Vec<Offer> {
+    let r = remote_of(h) ?? return []
+    if !a.hosts.contains(h) || a.learnt_from(h) is .Some(_) { return [] }
+    let g = a.reach_of(h)
+    let way = phone_reach(h, g).0
+    let p = provider_of(r)
+    let out: Vec<Offer> = []
+    for q in a.phones.list {
+        if q.computer() || q.machines.contains(h) { continue }
+        let here = q.machines.contains("")
+        out.push(if !through_here(q, h, g) { Offer { to: q.clone(), words: way.clone(), can: true } } else if here { Offer { to: q.clone(), words: "Through this Mac, while it is awake", can: true } } else { Offer { to: q.clone(), words: "Only through this Mac, which does not let it in yet" } })
+    }
+    for d in a.devices.list {
+        if d.kind != "computer" || d.id.len() != 16 { continue }
+        let had = a.phones.list.find(|q| q.id == d.id)
+        if had is .Some(q) { if q.machines.contains(h) { continue } }
+        // A key that changed is another line: the old one stays where it was written until it is taken out.
+        let key = public_key(d.key) ?? ""
+        let q = Phone { id: d.id.clone(), name: if d.name.is_empty() { "Computer" } else { d.name.clone() }, line: if had is .Some(q) { q.line.clone() } else { computer_line(d.id, key) }, machines: if had is .Some(q) { q.machines.clone() } else { [] }, gave: if had is .Some(q) { q.gave.clone() } else { [] } }
+        out.push(if p == Provider.Boat { Offer { to: q, words: "With Boat signed in there", can: true } }
+            else if p == Provider.OrbStack { Offer { to: q, words: "Only this Mac reaches its OrbStack" } }
+            else if !g.jump.is_empty() { Offer { to: q, words: "Behind a jump host: its own ssh config must know the way" } }
+            else if q.line.is_empty() { Offer { to: q, words: "Its key is not known here, so let it in there yourself", can: true } }
+            else { Offer { to: q, words: way.replace(" on the phone", " there"), can: true } })
+    }
+    out
+}
+
+/// Whether nothing is written on machine `h` for device `p`: it is only told of it.
+priv fn only_told(p: Phone, h: str, g: SshFacts) -> bool {
+    let costs = if remote_of(h) is .Some(r) { provider_of(r) == Provider.Boat } else { false }
+    costs || p.line.is_empty() || through_here(p, h, g)
+}
+
+/// Adds the machine shown to device `id`: its key is let in there first, where one is needed.
+pub fn App.device_add(mut a: App, id: str) {
+    let h = a.hub.at.clone()
+    let o = a.offers(h).find(|o| o.to.id == id) ?? return
+    if !o.can || a.phones.stage == PhoneStage.Busy || !a.phones.asks.is_empty() || !a.reached(h) { return }
+    a.phones.at = Phone { when: a.now, ..o.to.clone() }
+    a.heard_news(h)
+    if only_told(o.to, h, a.reach_of(h)) {
+        a.phones.at.machines.push(h.clone())
+        a.give_word(h, "", "")
+        return
+    }
+    a.phones.giving = true
+    a.phones.stage = PhoneStage.Busy
+    a.phone_run(PhoneJob.LetIn, [h])
+}
+
+/// Leaves word of machine `h` for the device just let in there (`Phones.at`), who signs in as `user` and is shown
+/// host key `key`: with this Mac's server, or for a phone let in elsewhere alone, that machine's.
+pub fn App.give_word(mut a: App, h: str, user: str, key: str) {
+    let p = a.phones.at.clone()
+    let g = a.reach_of(h)
+    let r = remote_of(h) ?? return
+    let through = through_here(p, h, g)
+    let boat = provider_of(r) == Provider.Boat
+    let who = if user.is_empty() { g.user.clone() } else { user.clone() }
+    let place = if through || boat { h.clone() } else { "ssh://${if who.is_empty() { "" } else { "$who@" }}${phone_host(h, g)}${if g.port == "22" { "" } else { ":${g.port}" }}" }
+    let gave = Gave { at: h.clone(), door: a.door_of(p, h), place, told: only_told(p, h, g) }
+    p.gave.retain(|x| x.at != h)
+    p.gave.push(gave.clone())
+    a.phones.at = p.clone()
+    let next: Vec<Phone> = [p.clone()]
+    for q in a.phones.list { if q.id != p.id { next.push(q.clone()) } }
+    a.phones.list = next
+    a.devices.changed = true
+    a.asks_at.push((gave.door.clone(), "${records("give", [p.id.clone(), "add", a.host_name(h), gave.place.clone(), if gave.told { "" } else { key.clone() }, if through { "through" } else { "" }])}\n"))
+}
+
+/// The machine whose server tells device `p` of `h`: this Mac, unless the phone is let in elsewhere alone.
+priv fn App.door_of(a: App, p: Phone, h: str) -> str {
+    if p.computer() || p.machines.contains("") { return "" }
+    p.machines.find(|m| m != h && a.machines_up().contains(m)) ?? (p.machines.find(|m| m != h) ?? "")
+}
+
+/// Device `p` is out of `places`: each it was told of is taken off its list too, as it next connects.
+pub fn App.unsay(mut a: App, p: Phone, places: Vec<str>) {
+    for x in p.gave { if places.contains(x.at) { a.asks_at.push((x.door.clone(), "${records("give", [p.id.clone(), "gone", "", x.place.clone(), "", ""])}\n")) } }
+    // Out of this Mac, it hears nothing from here again.
+    if places.contains("") { a.asks_at.push(("", "${records("undevice", [p.id.clone()])}\n")) }
+}
+
+/// Computer `id` off the list of those that connect here; its own key still lets it in.
+pub fn App.device_drop(mut a: App, id: str) {
+    a.devices.list.retain(|d| d.id != id)
+    a.asks_at.push(("", "${records("undevice", [id.clone()])}\n"))
+}
+
+// Said once, at the sidebar's foot.
+
+/// The news to say now: a machine learnt, or one whose link holds with a device it can be added to.
+pub fn App.news(a: App) -> Option<News> {
+    a.devices.news.find(|n| n.learnt || (a.machines_up().contains(n.place) && a.offers(n.place).any(|o| o.can)))
+}
+
+pub fn App.news_words(a: App) -> str {
+    let n = a.news() ?? return ""
+    let name = a.host_name(n.place)
+    if n.learnt { return "${if a.learnt_from(n.place) is .Some(l) { a.host_name(l.by) } else { "" }} added $name" }
+    let to = a.offers(n.place).filter(|o| o.can)
+    if to.len() == 1 { "Add $name to ${to[0].to.name}?" } else { "Add $name to your ${to.len()} devices?" }
+}
+
+/// The person saw what there was to say of machine `place`, or said not now: its page has it from then on.
+pub fn App.heard_news(mut a: App, place: str) {
+    if !a.devices.news.any(|n| n.place == place) { return }
+    a.devices.news.retain(|n| n.place != place)
+    a.devices.changed = true
+}
+
+// What the window loop keeps.
+
+priv fn final_file(name: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/$name" }
+
+/// Reads what is kept, and who this Mac is to the others: an id drawn once.
+pub fn load_devices(mut a: App) needs { std.sys.Host } {
+    a.devices.learnt = read_learnt(text_or_none(final_file("learnt")))
+    a.devices.news = read_news(text_or_none(final_file("news")))
+    for l in a.devices.learnt { a.learn(Site { place: l.place.clone(), name: l.name.clone() }) }
+    let id = read_line(final_file("device")) ?? ""
+    if id.len() != 16 || !plain_id(id) {
+        let seed = try { std.crypto.ed25519_keygen()? } catch { std.os.Errno { .. } => return }
+        id = std.enc.hex_str(std.crypto.sha256(std.crypto.ed25519_public(seed)))[0..16].clone()
+        write_quiet(final_file("device"), "$id\n")
+    }
+    a.devices.me = id
+}
+
+/// Keeps what changed; the host keys before the machine is dialled.
+pub fn save_devices(mut a: App) needs { std.sys.Host } {
+    if !a.devices.changed { return }
+    a.devices.changed = false
+    write_quiet(final_file("learnt"), learnt_text(a.devices.learnt))
+    write_quiet(final_file("news"), news_text(a.devices.news))
+    write_quiet(known_file(std.sys.Env.var("HOME") ?? ""), known_text(a.devices.learnt))
+    write_quiet(phones_file(), phones_text(a.phones.list))
+}

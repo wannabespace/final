@@ -1,7 +1,5 @@
 package com.wannabespace.finalapp
 
-import android.os.Build
-import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,9 +13,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.wannabespace.finalapp.kit.DeviceStore
+import com.wannabespace.finalapp.kit.Kept
 import com.wannabespace.finalapp.kit.KeyStore
 import com.wannabespace.finalapp.kit.PairLink
 import com.wannabespace.finalapp.kit.PairOutcome
@@ -30,14 +28,13 @@ import kotlinx.coroutines.launch
  *  (trusting only its key), shows the six digits the Mac shows, and keeps what the Mac gave. */
 @Composable
 internal fun PairSheet(link: PairLink, done: () -> Unit) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var knocking by remember { mutableStateOf(false) }
     var out by remember { mutableStateOf<PairOutcome?>(null) }
     val ended = out
     fun knock() {
         knocking = true
-        val name = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
+        val name = Kept.deviceName
         scope.launch {
             out = pair(link, name, KeyStore.publicLine, SSHDoor(link), DeviceStore)
             AppModel.paired()

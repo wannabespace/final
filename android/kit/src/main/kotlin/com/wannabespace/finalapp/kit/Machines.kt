@@ -116,6 +116,7 @@ fun trouble(out: String, name: String): String {
     val s = out.lowercase()
     fun says(vararg any: String) = any.any { it in s }
     return when {
+        says("final-asleep") -> "$name is stopped: start it from the Mac."
         says("host key has changed", "identification has changed") -> "$name's host key has changed: check why before trusting it again."
         says("permission denied", "refused this phone") -> "$name refused this phone's key: add it to ~/.ssh/authorized_keys there."
         says("could not resolve", "nodename nor servname", "no address", "unknown host") -> "No machine is named $name."
@@ -127,7 +128,7 @@ fun trouble(out: String, name: String): String {
 
 /** Whether a failure will not mend by trying again: only a person can fix it. */
 fun lasting(trouble: String): Boolean =
-    listOf("refused this phone", "host key has changed", "is new to this phone", "No machine is named", "Final is not on").any { it in trouble }
+    listOf("refused this phone", "host key has changed", "is new to this phone", "No machine is named", "Final is not on", "is stopped: start it").any { it in trouble }
 
 fun lastLine(out: String): String = out.split('\n').map { it.trim() }.lastOrNull { it.isNotEmpty() } ?: ""
 

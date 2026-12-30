@@ -70,4 +70,42 @@ class PairTests {
         expect(takeAnswer("", store = store) == PairOutcome.Failed("The Mac did not answer."))
         expect(store.kept.isEmpty())
     }
+
+    // A machine a Mac gives the phone after they paired (machines/devices.blood, server/devices.blood).
+
+    private val mini = Kept.Machine("ssh://me@mini", Provider.Ssh)
+    private fun given(what: String, place: String, store: PairStore, key: String = "", through: Boolean = false, name: String = "box", by: Kept.Machine = mini, kept: List<Kept.Machine> = listOf(mini), known: Map<String, String> = emptyMap()) =
+        takeGiven(listOf(what, name, place, key, if (through) "through" else "").joinToString("\t", transform = ::jsonString), by, kept, known::get, store)
+
+    @Test fun thePhoneSaysWhoItIsAsTheMacNamesIt() {
+        expect(deviceLine("Anna's\niPhone\u202e", "ssh-ed25519 $key final@android") == "device\t\"njEo9A_F\"\t\"phone\"\t\"Anna's iPhone\"\t\"ssh-ed25519 $key\"\n")
+    }
+
+    @Test fun aMachineGivenIsKeptWithItsKeyAndWhoGaveIt() {
+        val s = Remembered()
+        val k = "ssh-ed25519 $doorKey"
+        expect(given("add", "ssh://me@box:2222", s, k) == GivenOutcome.Added("ssh://me@box:2222"))
+        expect(s.kept == listOf(Kept.Machine("ssh://me@box:2222", Provider.Ssh, title = "box", by = "ssh://me@mini")))
+        expect(s.trusted == mapOf("[box]:2222" to k))
+        expect(given("add", "boat://bx_1", s, through = true, name = "sand\tbox") == GivenOutcome.Added("boat://bx_1"))
+        expect(s.kept.last().through == "ssh://me@mini" && s.kept.last().name == "sand box")
+        expect(throughCommand("boat://bx_1", "sh -c 'x'") == "~/.local/bin/final --through 'boat://bx_1' 'sh -c '\\''x'\\'''")
+    }
+
+    @Test fun whatAMachineMaySayOfAnotherIsBounded() {
+        val s = Remembered()
+        val k = "ssh-ed25519 $doorKey"
+        for (place in listOf("ssh://me@mini", "ssh://-oProxy=x", "ssh://a b", "ssh://a;b", "ssh://box/etc", "/etc", "boat://bx_1")) expect(given("add", place, s, k) == null)
+        for (bad in listOf("", "ssh-rsa AAAA", "$k x", "$k\nssh-ed25519 $key")) expect(given("add", "ssh://box", s, bad) == null)
+        // A key this phone knows otherwise stays the one it knows.
+        expect(given("add", "ssh://box", s, k, known = mapOf("box" to "ssh-ed25519 $key")) == null)
+        // No machine reached through another leads to a third.
+        expect(given("add", "boat://bx_2", s, through = true, by = Kept.Machine("boat://bx_1", Provider.Ssh, through = "ssh://me@mini")) == null)
+        expect(s.kept.isEmpty() && s.trusted.isEmpty())
+        // Only who gave it takes it back.
+        val box = Kept.Machine("ssh://box", Provider.Ssh, by = "ssh://other")
+        expect(given("gone", "ssh://box", s, kept = listOf(mini, box)) == null)
+        expect(given("gone", "ssh://me@mini", s, kept = listOf(mini, box)) == null)
+        expect(given("gone", "ssh://box", s, by = Kept.Machine("ssh://other", Provider.Ssh), kept = listOf(mini, box)) == GivenOutcome.Gone("ssh://box"))
+    }
 }

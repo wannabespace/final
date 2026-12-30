@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.wannabespace.finalapp.kit.Disk
 import com.wannabespace.finalapp.kit.Folders
+import com.wannabespace.finalapp.kit.Kept
 import com.wannabespace.finalapp.kit.LinkState
 import com.wannabespace.finalapp.kit.Machine
 import com.wannabespace.finalapp.kit.ProjectAt
@@ -63,6 +64,13 @@ internal fun MachineScreen(machine: Machine) {
         PullToRefreshBox(asking && machine.projects != null, { scope.launch { load() } }, Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize().padding(horizontal = Space.inset), contentPadding = foot()) {
                 item { LinkNote(machine.state, machine, Modifier.padding(bottom = 8.dp)) { scope.launch { load() } } }
+                AppModel.kept.firstOrNull { it.address == machine.id && it.by.isNotEmpty() }?.let { k ->
+                    item {
+                        AlertCard("Added by ${Kept.name(k.by)}: ${k.name}", if (k.through.isEmpty()) "" else "Reached through ${Kept.name(k.by)}, while it is awake.", info = true) {
+                            FinalButton("Remove", ButtonKind.Outline, small = true) { AppModel.back(); AppModel.forget(machine.id) }
+                        }
+                    }
+                }
                 item { SectionLabel("Projects", Modifier.padding(horizontal = Space.inset)) }
                 if (machine.projects == null && machine.state == LinkState.Idle) item { Busy("Asking ${machine.name}…", Modifier.padding(horizontal = Space.inset, vertical = 10.dp)) }
                 items(rows, { it.path }) { p ->
