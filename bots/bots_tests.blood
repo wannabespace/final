@@ -1,0 +1,373 @@
+namespace final
+
+test "a new bot is its own: it takes no chat's draft, keeps its name and face until archived" {
+    let a = App.new("/w", "s")
+    a.chats[0].draft.set("Drafted text")
+    did_to(mut a, Msg.NewBot)
+    let bot = a.current
+    // The new chat keeps its draft; the bot is named, not after a draft.
+    assert bot != 0 && a.chats[0].draft.text == "Drafted text" && a.chats[bot].draft.text.is_empty()
+    let named = a.chats[bot].bot.clone()
+    assert typed_name(a.chats[bot]) == "" && a.chats[bot].label() == named
+    a.chats[bot].draft.set("Start two agents\nLine beta Wait for both")
+    assert a.chats[bot].label() == named
+    did_to(mut a, Msg.BotName { text: "Widget" })
+    assert typed_name(a.chats[bot]) == "Widget"
+    // Left for a new chat, another bot or another chat, it stays as it was.
+    did_to(mut a, Msg.NewChat)
+    did_to(mut a, Msg.NewBot)
+    assert a.current != bot && a.bots().contains(bot)
+    did_to(mut a, Msg.Select { ix: bot })
+    assert a.chats[bot].bot == "Widget"
+    // A new connection to the server keeps it too, open.
+    a.rejoin()
+    let again = a.bots().find(|i| a.chats[i].bot == "Widget") ?? { assert false; return }
+    assert a.current == again
+    // Archived, it goes; the server never had it.
+    a.outbox.clear()
+    did_to(mut a, Msg.Archive { ix: again })
+    assert !a.bots().contains(again) && a.outbox.is_empty()
+}
+
+test "a started bot's face is who it is: a click draws no new one" {
+    let a = App.new("/w", "s")
+    a.new_bot(7)
+    let bot = a.current
+    a.shuffle(bot, 9)
+    assert a.chats[bot].seed == 9 && a.chats[bot].bot == sprite_name(9)
+    a.chats[bot].items.push(Item { kind: .User, text: "go" })
+    a.outbox.clear()
+    a.shuffle(bot, 11)
+    assert a.chats[bot].seed == 9 && a.outbox.is_empty()
+}
+
+test "a bot opened from another machine's row opens once that machine's server names it" {
+    // Moving to its folder sets it to be opened (`switch_to`), then the new connection starts over.
+    let a = App.new("/r/p", "s")
+    a.back = "bot-1"
+    a.reset()
+    a.rejoin()
+    a.receive("c1\t${record("user", "one")}")
+    a.receive("bot-1\t${records("bot", ["Pip", "42"])}")
+    a.receive("bot-1\t${record("user", "go")}")
+    assert a.chats[a.current].id == "bot-1"
+}
+
+/// A window of a plain chat and bots Pip (idle, active at 5), Moss (a reply unseen, ended at 3)
+/// and Kit (a reply unseen, ended at 4), on its new chat.
+priv fn arriving_app() -> App {
+    let a = App.new("/p1", "s")
+    let names = ["Pip", "Moss", "Kit"]
+    for k in 0..3u64 {
+        let b = Chat.new("b$k", "/p1")
+        b.bot = names[k].clone()
+        b.items.push(Item { kind: .User, text: "go" })
+        b.active = [5i64, 3, 4][k]
+        b.unread = k > 0
+        a.chats.insert(a.chats.len() - 1, b) ?? ()
+    }
+    a.current = a.chats.len() - 1
+    a
+}
+
+test "the window opens on the bot that needs the person longest, else the last active, else a new bot" {
+    let a = arriving_app()
+    a.arrive(9)
+    assert a.chats[a.current].bot == "Moss"
+    let b = arriving_app()
+    b.chats[1].unread = false
+    b.chats[2].unread = false
+    b.arrive(9)
+    assert b.chats[b.current].bot == "Pip"
+    // With no bot, a new one, its sheet open.
+    let c = App.new("/p1", "s")
+    c.arrive(9)
+    assert !c.chats[c.current].bot.is_empty() && c.chats[c.current].unstarted()
+    // Never over a draft, nor a chat already open.
+    let d = arriving_app()
+    d.chats[d.current].draft.set("half a thought")
+    d.arrive(9)
+    assert d.chats[d.current].bot.is_empty()
+    let e = arriving_app()
+    e.current = 0
+    e.arrive(9)
+    assert e.current == 0
+}
+
+test "arrival waits for a tied machine's rows before it draws a new bot, and one drawn and left untouched is no bot" {
+    let a = App.new("/p1", "s")
+    a.hosts = ["ssh://mini"]
+    a.linked = ["ssh://mini"]
+    a.arrive(9)
+    assert a.chats[a.current].bot.is_empty() && a.arriving != 0
+    // Its bot comes in, waiting on the person: once every row is in, the window arrives on it.
+    let b = Chat.new("b1", "ssh://mini/srv")
+    b.bot = "Maple"
+    b.items.push(Item { kind: .User, text: "go" })
+    b.unread = true
+    a.chats.insert(0, b) ?? ()
+    a.current = a.chats.len() - 1
+    a.linked = []
+    assert a.all_in()
+    a.arrive(a.arriving)
+    assert a.chats[a.current].bot == "Maple"
+    // A new bot drawn on arrival, left for a chat untouched, is a plain new chat again.
+    let c = App.new("/p1", "s")
+    c.arrive(9)
+    let drawn = c.current
+    assert !c.chats[drawn].bot.is_empty() && c.arrived == c.chats[drawn].id
+    let chat = Chat.new("c1", "/p1")
+    chat.items.push(Item { kind: .User, text: "hi" })
+    c.chats.insert(0, chat) ?? ()
+    c.current = 0
+    c.unarrive()
+    assert c.chats[drawn + 1].bot.is_empty() && c.arrived.is_empty()
+    // One the person named is theirs: it stays.
+    let d = App.new("/p1", "s")
+    d.arrive(9)
+    let mine = d.current
+    d.chats[mine].bot = "Quill the reviewer"
+    d.chats.insert(0, Chat.new("c2", "/p1")) ?? ()
+    d.chats[0].items.push(Item { kind: .User, text: "hi" })
+    d.current = 0
+    d.unarrive()
+    assert d.chats[mine + 1].bot == "Quill the reviewer"
+}
+
+test "a bot not made yet has one folder, picked from the project list at its chip, and its first line names it" {
+    let a = App.new("/w", "s")
+    a.projects = ["/w", "/api", "/web", "ssh://mini/x"]
+    did_to(mut a, Msg.NewBot)
+    let bot = a.current
+    assert a.bot_folders(bot) == ["/w"] && a.chats[bot].cwd == "/w"
+    // Its chip opens the project list itself (its folders, Open Folder… and Add Machine…, no
+    // Back), lit on the one it has; a pick is its one folder, and the list is done.
+    did_to(mut a, Msg.ToggleWhere)
+    assert a.choosing() && a.for_bot && !a.foldering() && menu_len(a) == 6 && menu_msg(a, 0) == .Some(Msg.Project { path: "/w" }) && a.menu_ix == 0
+    did_to(mut a, Msg.Project { path: "/api" })
+    assert a.bot_folders(bot) == ["/api"] && !a.foldering() && !a.choosing() && a.cwd == "/w" && a.switch is .None
+    // Any machine's: it goes there; back on this Mac, it comes back.
+    did_to(mut a, Msg.ToggleWhere)
+    did_to(mut a, Msg.Project { path: "ssh://mini/x" })
+    assert a.bot_folders(bot) == ["ssh://mini/x"] && a.linked.contains("ssh://mini")
+    did_to(mut a, Msg.BotFolder { op: .Add, path: "/web" })
+    assert a.bot_folders(bot) == ["/web"] && a.bot_may_add("/web") && a.bot_may_add("ssh://mini/x")
+    // Nothing else changes them before it is made.
+    did_to(mut a, Msg.BotFolder { op: .Remove, path: "/web" })
+    did_to(mut a, Msg.BotFolder { op: .First, path: "/web" })
+    assert a.bot_folders(bot) == ["/web"] && a.outbox.is_empty()
+    // Sent, its first line names where it runs, with no folders line after it.
+    a.chats[bot].draft.set("Look around")
+    a.send_in(bot)
+    assert !a.outbox.any(|l| l.starts_with("folders\t")) && a.outbox.any(|l| l.starts_with("send\t${a.chats[bot].id}\t/web\t"))
+}
+
+test "a started bot's folders change through its server, and where it runs waits while it works" {
+    let a = App.new("/w", "s")
+    did_to(mut a, Msg.NewBot)
+    let bot = a.current
+    a.chats[bot].items.push(Item { kind: .User, text: "go" })
+    a.chats[bot].folders = ["/api"]
+    assert !a.chats[bot].unstarted()
+    did_to(mut a, Msg.BotFolder { op: .Add, path: "/web" })
+    assert a.outbox == ["${records("folders\t${a.chats[bot].id}", ["/w", "/api", "/web"])}\n"] && a.chats[bot].folders == ["/api"]
+    // The server's record is what the window shows.
+    a.receive("${a.chats[bot].id}\t${records("folders", ["/api", "/web"])}")
+    assert a.bot_folders(bot) == ["/w", "/api", "/web"]
+    a.outbox = []
+    a.chats[bot].busy = true
+    did_to(mut a, Msg.BotFolder { op: .First, path: "/api" })
+    assert a.outbox.is_empty()
+    let rows = a.folder_rows()
+    assert rows.len() == 4 && rows[1].1 is .None && rows[1].2 is .Some(_) && rows[0].2 is .None && rows[3].1 is .Some(Msg.AddFolders)
+    // At the most the last row keeps its place and does nothing, saying so: no folder comes under the pointer.
+    a.chats[bot].busy = false
+    a.chats[bot].folders = ["/f$i" for i in 1..FOLDERS_MAX]
+    let full = a.folder_rows()
+    assert full.len() == FOLDERS_MAX + 1 && !full[FOLDERS_MAX].0.live && full[FOLDERS_MAX].1 is .None && full[FOLDERS_MAX].0.detail == "8 folders are the most"
+    a.chats[bot].folders = ["/api", "/web"]
+    a.chats[bot].busy = true
+    // Its own folder is no row of them: the list's foot shows it (`kept_foot`).
+    assert !rows.any(|r| r.1 is .Some(Msg.OpenFile { .. }))
+    assert size_words(1) == "1 byte" && size_words(812) == "812 bytes" && size_words(1258291) == "1.2 MB"
+    did_to(mut a, Msg.BotFolder { op: .Remove, path: "/web" })
+    assert a.outbox == ["${records("folders\t${a.chats[bot].id}", ["/w", "/api"])}\n"]
+    // A plain chat has none to change.
+    did_to(mut a, Msg.NewChat)
+    a.outbox = []
+    did_to(mut a, Msg.BotFolder { op: .Add, path: "/web" })
+    assert a.outbox.is_empty()
+}
+
+test "a bot's agents list names each chat's project once they are in more than one" {
+    let a = App.new("/w", "s")
+    did_to(mut a, Msg.NewBot)
+    let bot = a.current
+    a.chats[bot].id = "b"
+    for (id, cwd) in [("k1", "/w"), ("k2", "/w.worktrees/fix")] {
+        let k = Chat.new(id, cwd)
+        k.parent = "b"
+        a.chats.push(k)
+    }
+    assert !a.kids_spread("b") && project_root("/w.worktrees/fix") == "/w"
+    let k = Chat.new("k3", "/api")
+    k.parent = "b"
+    a.chats.push(k)
+    assert a.kids_spread("b")
+}
+
+/// A window on bot Pip ("b"), which started k1 and k4 (working), k2 (ended, unseen) and k3 (ended,
+/// opened since).
+priv fn kids_app() -> App {
+    let a = App.new("/w", "s")
+    a.chats = [Chat.new("b", "/w")]
+    a.chats[0].bot = "Pip"
+    a.chats[0].items.push(Item { kind: .User, text: "go" })
+    for (id, busy, unread) in [("k1", true, false), ("k2", false, true), ("k3", false, false), ("k4", true, false)] {
+        let k = Chat.new(id, "/w")
+        k.parent = "b"
+        k.busy = busy
+        k.unread = unread
+        k.items.push(Item { kind: .User, text: "task $id" })
+        a.chats.push(k)
+    }
+    a.current = 0
+    a
+}
+
+test "a bot's note that an agent ended opens that agent, by its title" {
+    let a = kids_app()
+    let t = a.chats[2].title()
+    assert a.woke_kid("b", "Ended: $t") == .Some(2) && a.woke_kid("b", "$t ended") == .Some(2)
+    assert a.woke_kid("b", "Ended: $t; Scheduled: tidy") == .Some(2)
+    // Several, a schedule alone, or a title it has none of: the list is the way.
+    assert a.woke_kid("b", "2 agents ended: $t, x") is .None && a.woke_kid("b", "2 subagents ended: $t, x") is .None && a.woke_kid("b", "Scheduled: tidy") is .None && a.woke_kid("b", "Ended: nothing") is .None
+    // The note's context menu is the agent's.
+    assert acts(a, Thing.Kid { ix: 2 }).any(|x| x.title == "Open to the Side")
+}
+
+test "a new bot an older build kept with standing instructions brings them back as its first message" {
+    for (text, want) in [("add a /health endpoint", "Keep the tests green\n\nadd a /health endpoint"), ("", "Keep the tests green")] {
+        let a = App.new("/w", "t")
+        a.drafts = [Kept { key: new_bot_key("/w"), text: text.clone(), bot: ["Juno", "7", "/w", " Keep the tests green ", ""] }]
+        a.keep_drafts()
+        a.arrive(9)
+        let k = a.current
+        assert a.chats[k].bot == "Juno" && a.chats[k].draft.text == want
+        // Made, it sends its name and face; the instructions go as the person sends them.
+        a.chats[k].whole = true
+        a.send_in(k)
+        assert a.outbox[0] == "${records("bot\t${a.chats[k].id}\t/w", ["Juno", "7"])}\n"
+    }
+}
+
+test "a new bot being made is kept across a quit, and the window comes back to it" {
+    let a = App.new("/w", "s")
+    a.new_bot(7)
+    let c = a.current
+    // Untouched, it is not kept: the next is drawn anew.
+    a.keep_drafts()
+    assert !a.drafts.any(|d| d.key == new_bot_key("/w"))
+    a.chats[c].bot = "Juno"
+    a.bot_folder(FolderOp.Add, "/w/api")
+    a.chats[c].draft.set("add a /health endpoint")
+    a.keep_drafts()
+    let file = a.drafts_file("", "")
+    // The next launch reads the file and arrives on it, as it was.
+    let b = App.new("/w", "t")
+    b.drafts = parse_drafts(file)
+    // The server's chats coming in first keep it.
+    b.keep_drafts()
+    assert b.drafts.any(|d| d.key == new_bot_key("/w"))
+    b.arrive(9)
+    let k = b.current
+    assert b.chats[k].bot == "Juno" && b.chats[k].seed == 7
+    assert b.bot_folders(k) == ["/w/api"] && b.chats[k].draft.text == "add a /health endpoint"
+    // Once it is made, nothing of it is kept as new.
+    b.send_in(k)
+    b.receive("${b.chats[k].id}\t${record("user", "add a /health endpoint")}")
+    b.keep_drafts()
+    assert !b.drafts.any(|d| d.key == new_bot_key("/w"))
+}
+
+test "a bot's agents at work come first, then those ended unseen, then the rest, and its list opens, steps and closes" {
+    let a = kids_app()
+    assert a.kids_now(0) == [1, 4, 2, 3] && a.bot_of(1) == .Some(0) && a.bot_of(0) is .None
+    did_to(mut a, Msg.ToggleKids)
+    assert a.kidding() && a.list_open() && menu_len(a) == 4 && menu_msg(a, 2) is .Some(Msg.Select { ix: 2 })
+    // Stopping one leaves the list open; anything else closes it.
+    did_to(mut a, Msg.StopKid { ix: 4 })
+    assert a.kidding() && a.outbox == ["stop\tk4\n"]
+    did_to(mut a, Msg.MenuStep { up: false })
+    did_to(mut a, Msg.MenuTake)
+    assert a.kidding() && a.menu_ix == 1
+    did_to(mut a, Msg.Draft { text: "hi" })
+    assert !a.kidding()
+    // Opened: the agent's own chat, and ⌘U goes back to the bot.
+    did_to(mut a, Msg.Select { ix: 1 })
+    let back = shortcuts(a).find(|s| s.title == "Back to Agent") ?? { assert false; return }
+    assert back.on && back.msg is Msg.Select { ix: 0 }
+    // With none at work and none unseen, the list still holds what it started, newest first.
+    let b = kids_app()
+    b.chats[1].busy = false
+    b.chats[4].busy = false
+    b.chats[2].unread = false
+    assert b.kids_now(0) == [4, 3, 2, 1] && (shortcuts(b).find(|s| s.title == "Subagents…") ?? { assert false; return }).on
+    // Before its first, there is none to open.
+    let c = kids_app()
+    c.chats = [c.chats[0].clone()]
+    did_to(mut c, Msg.ToggleKids)
+    assert !c.kidding() && !(shortcuts(c).find(|s| s.title == "Subagents…") ?? { assert false; return }).on
+    // With one, the press opens it: a list of one would be a move for nothing.
+    let d = kids_app()
+    d.chats = [d.chats[0].clone(), d.chats[1].clone()]
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut d, Msg.ToggleKids, mut cmds)
+    let sent: Vec<Msg> = []
+    cmds.drain({ move e => if move e is ui.Effect.Send { msg } { sent.push(move msg) } })
+    assert !d.kidding() && sent == [Msg.Select { ix: 1 }]
+}
+
+test "back at the bot it is where it was left, and its agents step among themselves" {
+    let a = kids_app()
+    a.transcript = prim.Scrolled { follow: false, y: 120.0, w: 800.0 }
+    a.select(1)
+    assert a.current == 1
+    // ⌘] and ⌘[ in an agent go to its siblings, in the order they started, and stop at the ends.
+    a.step(false)
+    assert a.current == 2
+    a.step(true)
+    a.step(true)
+    assert a.current == 1
+    a.select(0)
+    assert a.transcript.to == .Some(120.0) && !a.transcript.follow
+}
+
+test "a message to an agent at work waits for its turn, as any chat's does" {
+    let a = kids_app()
+    a.select(1)
+    a.chats[1].draft.set("Also b.txt")
+    a.send_in(1)
+    assert a.outbox.any(|l| l.starts_with("send\tk1\t"))
+}
+
+test "an agent renamed where it is read keeps its seed, folder and all else; an empty name changes nothing" {
+    let a = App.new("/Users/x/proj", "s")
+    let b = Chat.new("b1", "/Users/x/proj")
+    b.bot = "Pip"
+    b.seed = 42
+    b.items.push(Item { kind: .User, text: "Tidy the docs" })
+    a.chats = [b]
+    a.current = 0
+    a.rename(0, TitleAt.Strip { group: a.tiles.focus })
+    assert a.renaming == .Some(0) && a.rename_text == "Pip"
+    a.rename_text = "  Ada  "
+    a.rename_done(true)
+    assert a.chats[0].bot == "Ada" && a.chats[0].seed == 42 && a.chats[0].cwd == "/Users/x/proj" && a.chats[0].label() == "Ada"
+    assert a.outbox == ["${records("bot\tb1\t/Users/x/proj", ["Ada", "42"])}\n"]
+    a.outbox.clear()
+    a.rename(0, TitleAt.Row)
+    a.rename_text = "   "
+    a.rename_done(true)
+    assert a.chats[0].bot == "Ada" && a.outbox.is_empty() && a.renaming is .None
+}

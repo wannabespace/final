@@ -3,7 +3,7 @@ package com.wannabespace.finalapp.kit
 import kotlin.test.Test
 
 class FailureTests {
-    // tests/app_tests.blood's signed_out cases, and the titles the Mac's failure_title gives.
+    // machines/machine_list_tests.blood's signed_out cases, and the titles the Mac's failure_title gives.
     @Test fun whatAFailedTurnSays() {
         expect(signedOut("Failed to authenticate: OAuth session expired") && signedOut("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header") && !signedOut("API Error: 529 overloaded"))
         val it = Item(Kind.Error, "Claude Code failed", detail = "Failed to authenticate. API Error: 401")

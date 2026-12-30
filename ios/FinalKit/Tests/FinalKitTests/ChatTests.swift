@@ -373,7 +373,7 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     #expect(c.schedules.count == 2)
     #expect(c.schedules[0].once && c.schedules[0].next == 1798203120000000000 && c.schedules[0].local == "2026-12-25 14:52")
     #expect(c.schedules[1].line == "Read the overnight CI failures" && c.schedules[1].missed == 2 && !c.schedules[1].once)
-    // Said on the phone's clock (tests/view_tests.blood's cases): the machine keeps UTC+2; 09:00 UTC.
+    // Said on the phone's clock (bots/bots_view_tests.blood's cases): the machine keeps UTC+2; 09:00 UTC.
     let noon: Int64 = 1798200000000000000
     let morning = noon - 3 * 3_600_000_000_000
     #expect(c.schedules[0].machineZone == 7200 && c.schedules[1].machineZone == 7200)

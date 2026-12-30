@@ -1,0 +1,635 @@
+namespace final
+
+test "a long message's fold has the alert's chevron and lines its mark up with the message's words" {
+    let a = sample_app()
+    a.chats[1].items[0].text = std.text.join([("line $k") for k in 0..30u64], "\n")
+    for open in [false, true] {
+        a.chats[1].items[0].open = open
+        let (scene, _) = drawn(a, 1180.0)
+        let bubble = transcript_id(1, "c1").child("center").child("column").index(0).child("bubble")
+        let words = scene.rect_of(bubble.child("words").child("text")) ?? { assert false; return }
+        let mark = scene.rect_of(bubble.child("more").child("icon")) ?? { assert false; return }
+        assert mark.x == words.x
+        assert shows_text(scene, if open { "Show less" } else { "Show all 30 lines" })
+    }
+}
+
+test "the working line and tool lines say what is going on" {
+    let s = Chat.new("c1", "/w")
+    s.apply_record(record("user", "go"))
+    assert phase(s) == "Working…"
+    s.apply(Event.ThinkStart)
+    assert phase(s) == "Thinking…"
+    s.apply(Event.ToolStart { id: "t" })
+    assert phase(s) == "Working…" && steps_last(s)
+    assert command_preview("a\nb\nc\nd\ne\nf") == "c\nd\ne\nf" && command_preview("ls") == "ls"
+    assert command_label("cd /w && export PATH=/x:$$PATH; L=1; blood test") == "blood test"
+    assert command_label("python3 - <<'EOF'\nimport os\nprint(1)\nEOF") == "python3 script · 2 lines"
+    assert command_label("cd /w") == "cd /w" && command_label("A=1 make") == "A=1 make"
+    s.apply(Event.ToolUse { id: "t", description: "List", command: "ls" })
+    assert phase(s) == "Working…"
+    s.items[2].started = 1000000000
+    assert tool_note(s.items[2], 13000000000) == "12s"
+    s.apply(Event.ToolTime { id: "t", ms: 3100 })
+    s.apply(Event.ToolResult { id: "t", output: "a\nb", failed: false })
+    assert tool_note(s.items[2], 0) == "2 lines · 3s"
+    assert last_paragraph("One.\n\nTwo **x**.\n\n") == "Two **x**." && plain("**Plan**") == "Plan"
+}
+
+test "a turn ends in one quiet footer: Copy for its reply and how long it worked" {
+    let a = App.new("/Users/x/proj", "s")
+    let c = Chat.new("c1", "/Users/x/proj")
+    c.items.push(Item { kind: .User, text: "go" })
+    c.items.push(Item { kind: .Tool, text: "One", detail: "true", done: true })
+    c.items.push(Item { kind: .Tool, text: "Two", detail: "true", done: true })
+    c.items.push(Item { kind: .Assistant, text: "Done.", done: true })
+    c.items.push(Item { kind: .Notice, text: "Worked for 3s" })
+    c.items.push(Item { kind: .Wake, text: "Background command \"Serve\" failed with exit code 144" })
+    c.items.push(Item { kind: .Tool, text: "Look", detail: "true", done: true })
+    c.items.push(Item { kind: .Notice, text: "Worked for 1s" })
+    assert turn_note(c, 3) == "Worked for 3s" && replied(c, 4) && !replied(c, 7)
+    a.chats = [c]
+    let (scene, _) = drawn(a, 1180.0)
+    let column = transcript_id(1, "c1").child("center").child("column")
+    let reply = scene.rect_of(column.index(3)) ?? { assert false; return }
+    let footer = scene.rect_of(column.index(3).child("foot").child("footer")) ?? { assert false; return }
+    assert footer.y >= reply.y && footer.y + footer.h <= reply.y + reply.h + 0.5
+    // The notice the reply's footer says draws nothing of its own; one with no reply before it does.
+    assert scene.rect_of(column.index(4)) is .None && scene.rect_of(column.index(7)) is .Some(_)
+    assert scene.rect_of(column.index(5).child("text")) is .Some(_)
+    assert scene.rect_of(column.index(0).child("acts").child("copy")) is .Some(_)
+    // The newest reply's Copy is a word beside its mark, in a slot as wide as "Copied", on whole points.
+    let copy = scene.rect_of(column.index(3).child("foot").child("footer").child("acts").child("copy")) ?? { assert false; return }
+    assert copy.x == std.f32.floor(copy.x) && copy.h == H_SM
+    // Fork beside it on the chat's last reply, and Edit in New Chat beside the person's message.
+    let fork = scene.rect_of(column.index(3).child("foot").child("footer").child("acts").child("fork")) ?? { assert false; return }
+    assert fork.x > copy.x + copy.w && fork.h == H_SM
+    assert scene.rect_of(column.index(0).child("acts").child("edit")) is .Some(_)
+}
+
+test "a reply's Fork says from here from the moment the next message goes, not once its reply comes" {
+    let c = Chat.new("c1", "/Users/x/proj")
+    c.items.push(Item { kind: .User, text: "go" })
+    c.items.push(Item { kind: .Assistant, text: "Done.", done: true })
+    c.items.push(Item { kind: .Notice, text: "Worked for 3s" })
+    assert fork_word(c, 1) == "Fork"
+    c.items.push(Item { kind: .User, text: "again" })
+    assert fork_word(c, 1) == "Fork From Here"
+    c.items.push(Item { kind: .Assistant, text: "Done too.", done: true })
+    assert fork_word(c, 1) == "Fork From Here" && fork_word(c, 4) == "Fork"
+}
+
+test "a compaction is one quiet row in its place, which opens to the hand-over and what was kept" {
+    let a = App.new("/Users/x/proj", "s")
+    let s = Chat.new("c1", "/Users/x/proj")
+    s.apply_record(records("user", ["fix the login"]))
+    s.apply(Event.Context { tokens: 204000, window: 272000 })
+    s.apply(Event.Text { text: "The cookie expires first." })
+    s.apply_record(records("wake", ["Compacting", "handover", "line"]))
+    s.apply(Event.Text { text: "The fix is in the login file." })
+    a.chats = [s]
+    a.current = 0
+    let column = transcript_id(1, "c1").child("center").child("column")
+    let (busy, _) = drawn(a, 1180.0)
+    // While it is written, its own row says so: neither its words nor the working line show.
+    assert shows_text(busy, "Compacting…") && !shows_text(busy, "The fix is in the login file.") && busy.rect_of(column.child("working")) is .None
+    a.chats[0].apply(Event.Done { cost: 0.04, ms: 8000, tokens: 12000, cached: 0, window: 0, failed: false, detail: "", status: 0, stop: "", until: 0 })
+    a.chats[0].apply_record(carried_record("line", 204000, 204000, "", Retold { text: "x".repeat(4000), said: 2, ran: 1 }))
+    let (shut, _) = drawn(a, 1180.0)
+    assert shows_text(shut, "Compacted · 204K to about 1K tokens") && !shows_text(shut, "The fix is in the login file.") && shows_text(shut, "The cookie expires first.")
+    a.chats[0].toggle(2)
+    let (open, _) = drawn(a, 1180.0)
+    assert shows_text(open, "The fix is in the login file.") && shows_text(open, "The last 2 messages and 1 command, about 1K tokens.") && shows_text(open, "12K tokens · $0.04 · 8s")
+}
+
+test "a fork's first line says where it came from, and opens it" {
+    let a = App.new("/Users/x/proj", "s")
+    let o = Chat.new("c0", "/Users/x/proj")
+    o.name = "Fix the login"
+    o.items.push(Item { kind: .User, text: "go" })
+    o.items.push(Item { kind: .Assistant, text: "Done.", done: true })
+    let f = Chat.new("c1", "/Users/x/proj")
+    f.origin = "c0"
+    f.origin_title = "Fix the login"
+    f.origin_kind = "transcript"
+    f.items.push(Item { kind: .User, text: "Continue from our previous chat" })
+    f.items.push(Item { kind: .Assistant, text: "Read it.", done: true })
+    a.chats = [o, f]
+    a.current = 1
+    let (scene, _) = drawn(a, 1180.0)
+    let column = transcript_id(1, "c1").child("center").child("column")
+    let line = scene.rect_of(column.child("origin").child("open")) ?? { assert false; return }
+    let first = scene.rect_of(column.index(0)) ?? { assert false; return }
+    assert line.y + line.h <= first.y && line.h == H_SM
+    assert a.chats[1].title() == "Fork of Fix the login"
+}
+
+test "a chat on its end that its own content moves, as its last reply shortens, shows no scroller" {
+    let a = long_app(30)
+    a.transcript = prim.Scrolled { follow: true }
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    for _ in 0..8u64 { looped(mut w, mut a, mut sh) }
+    let id = transcript_id(1, "long")
+    assert a.transcript.at_end() && a.transcript.moved == 0
+    let last = a.chats[0].items.len() - 1
+    a.chats[0].items[last].text = "Done."
+    for k in 0..3u64 {
+        w.invalidate()
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+        let _ = prim.sync_scroll(mut w, id, mut a.transcript, 5000 + k.to_i64())
+    }
+    assert a.transcript.at_end() && a.transcript.moved == 0 && !a.transcript.shown
+}
+
+test "the least a turn is reckoned at before it is drawn is never more than it is drawn at" {
+    let a = long_app(12)
+    a.chats[0].items.push(Item { kind: .User, text: "And a long one" })
+    let words = "A paragraph of plain words that runs on across the column for a few lines, with a [link](https://example.com/a/very/long/address/that/is/never/drawn/at/all) in it."
+    a.chats[0].items.push(Item { kind: .Assistant, text: "${words} ${words}\n\n- one\n- two\n\n```\nlet x = 1\n\nlet y = 2\n```\n\n${words}", done: true })
+    a.chats[0].items.push(Item { kind: .User, text: "Thanks" })
+    a.transcript = prim.Scrolled { follow: true }
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    a.transcript.y = 0.0
+    for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+    let p = a.focused_pane(1180.0, 860.0)
+    let col = transcript_id(1, "long").child("center").child("column")
+    let n: u64 = 0
+    for (i, j) in turns(a.chats[0]) {
+        let .Some(r) = w.rect_of(col.child("turn$i")) else { continue }
+        n += 1
+        assert turn_least(a.chats[0], i, j, text_width(p)) <= r.h
+    }
+    assert n > 0 && turn_least(a.chats[0], 0, 7, text_width(p)) > TURN_LEAST
+}
+
+test "a run opened above puts what is under it in its new place at once" {
+    let a = sample_app()
+    a.transcript = prim.Scrolled { follow: true }
+    let (before, first, _, after) = path_of(mut a, Msg.ToggleGroup { ix: 2 }, transcript_id(1, "c1").child("center").child("column").index(7))
+    assert after > before + 4.0 && first == after
+}
+
+test "the working line waits for the message sent to land, so it does not jump under it" {
+    let a = App.new("/Users/x/proj", "s")
+    a.chats[a.current].busy = true
+    a.chats[a.current].waiting = true
+    let line = transcript_id(a.tiles.focus, a.chats[a.current].id).child("center").child("column").child("working")
+    let (sent, _) = drawn(a, 1180.0)
+    assert sent.rect_of(line) is .None
+    a.chats[a.current].items.push(Item { kind: .User, text: "hi" })
+    let (echoed, _) = drawn(a, 1180.0)
+    let r = echoed.rect_of(line) ?? { assert false; return }
+    let msg = echoed.rect_of(transcript_id(a.tiles.focus, a.chats[a.current].id).child("center").child("column").index(0)) ?? { assert false; return }
+    assert r.y > msg.y
+}
+
+test "a chat just opened keeps its transcript clear until it knows where its end is" {
+    let a = sample_app()
+    a.transcript = prim.Scrolled { follow: true }
+    let center = transcript_id(1, "c1").child("center")
+    let (first, _) = drawn(a, 1180.0)
+    assert alpha_of(first, center) == 0.0
+    let now: i64 = 5000000000
+    let _ = prim.sync_scroll(mut first, transcript_id(1, "c1"), mut a.transcript, now)
+    // Opening on its end is the view's own move: no scroller.
+    assert a.transcript.w > 0.0 && a.transcript.at_end() && !a.transcript.visible(now)
+    let (next, _) = drawn(a, 1180.0)
+    assert alpha_of(next, center) == 1.0
+}
+
+test "the transcript column is centered over the composer, however wide the window" {
+    for w in [900.0f32, 1520.0, 2200.0] {
+        let (scene, _) = drawn(sample_app(), w)
+        let col = scene.rect_of(transcript_id(1, "c1").child("center").child("column")) ?? { assert false; return }
+        let composer = scene.rect_of(ui.key("root").child("panes").child("main").child("g1").child("card").child("bottom")) ?? { assert false; return }
+        let mid = col.x + col.w / 2.0
+        let want = composer.x + composer.w / 2.0
+        assert mid - want < 2.0 && want - mid < 2.0
+    }
+}
+
+test "the transcript reads back from inside its rounded card" {
+    let a = sample_app()
+    for k in 0..60u64 { a.chats[1].items.push(Item { kind: .User, text: "message $k" }) }
+    let (scene, _) = drawn(a, 1180.0)
+    let s = prim.Scrolled { follow: true }
+    assert prim.sync_scroll(mut scene, transcript_id(1, "c1"), mut s, 0) && s.most > 0.0 && s.at_end()
+}
+
+test "a wide code block scrolls sideways under a sideways wheel, and an upright one passes on" {
+    let a = sample_app()
+    a.chats[1].items[1].text = "```\nlet line = \"${"a very long line of code ".repeat(12)}\"\n```"
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    settle(mut scene, mut sh, a)
+    let pan = transcript_id(1, "c1").child("center").child("column").index(1).index(0).child("f").child("body").child("code").child("card").child("pan")
+    let r = scene.rect_of(pan) ?? { assert false; return }
+    scene.input_with(mut a, ui.Input.Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dx: 40.0, dy: 0.0, precise: true }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.pans.at("m1-0") == 40.0
+    scene.input_with(mut a, ui.Input.Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dx: 0.0, dy: 30.0, precise: true }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.pans.at("m1-0") == 40.0
+    settle(mut scene, mut sh, a)
+    let text = scene.rect_of(pan.child("lines").child("at").child("text")) ?? { assert false; return }
+    assert std.f32.abs(text.x - (r.x - 40.0)) < 1.0
+}
+
+test "an opened command and its output select, and a closed sidebar leaves the title in the strip" {
+    let a = sample_app()
+    a.chats[1].items = [a.chats[1].items[0].clone(), Item { kind: .Tool, text: "List files", detail: "ls -la", output: "a\nb\nc", done: true, open: true }, Item { kind: .Assistant, text: "Done." }]
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    settle_sel(mut scene, mut a)
+    let card = transcript_id(1, "c1").child("center").child("column").index(1).index(1).child("card")
+    let command = scene.rect_of(card.child("body").child("command").index(0)) ?? { assert false; return }
+    let output = scene.rect_of(card.child("body").child("output").index(2)) ?? { assert false; return }
+    scene.input_with(mut a, ui.Input.Down { x: command.x + 1.0, y: command.y + command.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    scene.input_with(mut a, ui.Input.Up { x: output.x + 200.0, y: output.y + output.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    assert a.root.sel.group == text_group("c1", 1) && !a.root.sel.empty()
+    scene.input_with(mut a, ui.Input.Key { key: ui.KeyIn.Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, |a, mut v| draw(Win.Main, a, mut v), on)
+    assert a.copy == .Some("$ ls -la\na\nb\nc")
+    a.sidebar_open = false
+    let (closed, _) = drawn(a, 1180.0)
+    let title = closed.rect_of(ui.key("root").child("panes").child("main").child("g1").child("card").child("header").child("title")) ?? { assert false; return }
+    let words = closed.rect_of(ui.key("root").child("panes").child("main").child("g1").child("card").child("header").child("title").child("words")) ?? { assert false; return }
+    assert title.h == H_SM && words.h < 20.0
+}
+
+test "a click on a run's line opens it, in a settled turn drawn from its memo too" {
+    let a = sample_app()
+    a.chats[1].items = [a.chats[1].items[0].clone(), Item { kind: .Tool, text: "", detail: "ls", output: "a", done: true }, Item { kind: .Tool, text: "", detail: "pwd", output: "b", done: true }, Item { kind: .Assistant, text: "Done." }, Item { kind: .User, text: "next" }, Item { kind: .Assistant, text: "ok" }]
+    let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+    settle_sel(mut scene, mut a)
+    let run = transcript_id(1, "c1").child("center").child("column").child("turn0").index(1)
+    let line = scene.rect_of(run.child("line")) ?? { assert false; return }
+    assert scene.rect_of(run.child("calls")) is .None
+    scene.input_with(mut a, ui.Input.Down { x: line.x + 30.0, y: line.y + line.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, ui.Input.Up { x: line.x + 30.0, y: line.y + line.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle_sel(mut scene, mut a)
+    assert a.chats[1].group_open(1) && scene.rect_of(run.child("calls")) is .Some(_)
+}
+
+test "a message's bubble wraps to the column it is in" {
+    for width in [700.0f32, 900.0, 1400.0] {
+        let a = sample_app()
+        let (scene, _) = drawn(a, width)
+        let column = scene.rect_of(transcript_id(1, "c1").child("center").child("column")) ?? { assert false; return }
+        let bubble = scene.rect_of(transcript_id(1, "c1").child("center").child("column").index(0).child("bubble")) ?? { assert false; return }
+        assert bubble.x >= column.x + 27.0 && bubble.w <= BUBBLE_W + 0.5
+    }
+}
+
+test "an error is an inline alert with Retry, and Sign In for an agent signed out, on any machine" {
+    let a = App.new("ssh://mini/home/x/proj", "s")
+    let c = Chat.new("c1", "ssh://mini/home/x/proj")
+    c.items.push(Item { kind: .User, text: "go" })
+    c.items.push(Item { kind: .Error, text: "The turn ended with an error.", detail: "Not logged in · Please run /login" })
+    a.chats = [c.clone()]
+    a.current = 0
+    let (scene, fb) = drawn(a, 1180.0)
+    let text = std.text.from_utf8_lossy(scene.slab.v.decl.bytes)
+    assert text.contains("Retry") && text.contains("Sign In on mini")
+    // On this Mac too, its fix first: Claude Code's sign-in, in the settings.
+    let here = App.new("/Users/x/proj", "s")
+    let h = Chat.new("c1", "/Users/x/proj")
+    h.items = c.items.clone()
+    here.chats = [h]
+    here.current = 0
+    let (local, _) = drawn(here, 1180.0)
+    assert std.text.from_utf8_lossy(local.slab.v.decl.bytes).contains("Sign In…")
+    for r in fb.runs { assert r.face >= SANS || std.text.from_utf8_lossy(scene.slab.v.decl.bytes[r.byte_off.to_u64()..r.byte_off.to_u64() + r.byte_len.to_u64()]) == "⌘N" }
+}
+
+/// One turn of the window loop over a chat: a frame drawn, then what `sync_views` does with it.
+priv fn looped(mut w: ui.Scene<Msg>, mut a: App, mut sh: ui.Window) {
+    w.invalidate()
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    let id = transcript_id(a.tiles.focus, a.chats[a.current].id)
+    let _ = prim.sync_scroll(mut w, id, mut a.transcript, 0)
+    let turns = drawn_focused(mut w.slab.v, a)
+    let _ = keep_turns(mut w, mut a, id, turns)
+}
+
+/// A settled turn drawn in full on screen, and where.
+priv fn on_screen(w: ui.Scene<Msg>, a: App, view: ui.Rect) -> (ui.Id, f32) {
+    let col = transcript_id(a.tiles.focus, a.chats[a.current].id).child("center").child("column")
+    for (i, _) in turns(a.chats[a.current]) {
+        let id = col.child("turn$i")
+        if w.rect_of(id) is .Some(r) && r.y < view.y + view.h && r.y + r.h > view.y { return (id, r.y) }
+    }
+    (col, 0.0)
+}
+
+/// Whether a spacer or a boxed turn shows in the transcript's viewport.
+priv fn gap_shows(w: ui.Scene<Msg>, a: App, view: ui.Rect) -> bool {
+    let col = transcript_id(a.tiles.focus, a.chats[a.current].id).child("center").child("column")
+    for (i, _) in turns(a.chats[a.current]) {
+        for key in ["gap$i", "box$i"] {
+            if w.rect_of(col.child(key)) is .Some(r) && r.h > 0.0 && r.y < view.y + view.h && r.y + r.h > view.y { return true }
+        }
+    }
+    false
+}
+
+test "a long chat draws the turns near its viewport, however long it grows" {
+    let counts: Vec<u64> = []
+    for n in [40u64, 160] {
+        let a = long_app(n)
+        a.transcript = prim.Scrolled { follow: true }
+        let w = ui.Scene.new<Msg>(1180.0, 860.0)
+        let sh = ui.Window.headless(.Dark)
+        for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+        let view = w.rect_of(transcript_id(1, "long")) ?? { assert false; return }
+        assert a.transcript.at_end() && !gap_shows(w, a, view)
+        counts.push(w.node_count())
+    }
+    assert counts[1] <= counts[0] + 2 && counts[1] < 1000
+}
+
+test "scrolling a long chat from its end to its top shows no gap, nothing jumps, and the jump to the end lands" {
+    let a = long_app(60)
+    a.transcript = prim.Scrolled { follow: true }
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+    let id = transcript_id(1, "long")
+    let view = w.rect_of(id) ?? { assert false; return }
+    let steps: u64 = 0
+    while a.transcript.y > 0.0 && steps < 500 {
+        let (turn, before) = on_screen(w, a, view)
+        let by = std.f32.min(300.0, a.transcript.y)
+        // As a wheel does: the view moves, and the frame after it reads where to.
+        let _ = w.eph.scroll_by(id, 0.0 - by, a.transcript.most, w.now_ns)
+        looped(mut w, mut a, mut sh)
+        let after = (w.rect_of(turn) ?? { assert false; return }).y
+        assert std.f32.abs(after - before - by) < 0.5
+        assert !gap_shows(w, a, view)
+        steps += 1
+    }
+    assert steps > 10 && a.transcript.y == 0.0
+    a.transcript.to_end()
+    for _ in 0..4u64 { looped(mut w, mut a, mut sh) }
+    assert a.transcript.at_end() && !gap_shows(w, a, view)
+}
+
+test "a long chat on its end stays there as a wider sidebar narrows it, from the frame after the rewrap" {
+    let a = long_app(60)
+    a.transcript = prim.Scrolled { follow: true }
+    let w = ui.Scene.new<Msg>(1500.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    for _ in 0..8u64 { looped(mut w, mut a, mut sh) }
+    let id = transcript_id(1, "long")
+    a.sidebar_w = SIDEBAR_MAX
+    for k in 0..4u64 {
+        w.invalidate()
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+        let r = w.rect_of(id) ?? { assert false; return }
+        let range = w.scroll_range(r.x + 1.0, r.y + r.h / 2.0) ?? { assert false; return }
+        // The frame that rewraps shows its end where the last frame left it: `ui` scrolls from
+        // the top, and the new end is known only once that frame is laid out.
+        assert k == 0 || std.f32.abs(w.eph.scroll_of(id) - range.most) < 0.5
+        let _ = prim.sync_scroll(mut w, id, mut a.transcript, 0)
+        let _ = keep_turns(mut w, mut a, id, drawn_focused(mut w.slab.v, a))
+    }
+}
+
+test "a reply's block coming in fades in as real text, and what showed stays as it was" {
+    for still in [false, true] {
+        let a = App.new("/Users/x/proj", "s")
+        let c = Chat.new("c1", "/Users/x/proj")
+        c.items.push(Item { kind: .User, text: "go" })
+        c.items.push(Item { kind: .Assistant, text: "One.\n\nTwo.\n\nThr" })
+        c.busy = true
+        a.chats = [c]
+        a.current = 0
+        a.still = still
+        a.transcript = prim.Scrolled { follow: true }
+        a.transcript.w = -1.0
+        let w = ui.Scene.new<Msg>(1180.0, 860.0)
+        let sh = ui.Window.headless(.Dark)
+        let ms: u64 = 1000000
+        let reply = transcript_id(a.tiles.focus, "c1").child("center").child("column").index(1)
+        let _ = a.notice(10 * HOLD)
+        for k in 1..3u64 { frame(mut w, mut a, mut sh, k * 16 * ms) }
+        assert alpha_of(w, reply.index(0)) == 1.0 && alpha_of(w, reply.index(2)) < 0.0
+        a.chats[0].items[1].text = "One.\n\nTwo.\n\nThree.\n\nFo"
+        let _ = a.notice(10 * HOLD + STEP)
+        w.invalidate()
+        frame(mut w, mut a, mut sh, 64 * ms)
+        let first = alpha_of(w, reply.index(2))
+        assert alpha_of(w, reply.index(0)) == 1.0
+        assert w.rect_of(reply.index(2)) is .Some(_)
+        assert shows_text(w, "Three.")
+        assert if still { first == 1.0 } else { first >= 0.0 && first < 1.0 }
+        frame(mut w, mut a, mut sh, 600 * ms)
+        assert alpha_of(w, reply.index(2)) == 1.0 && alpha_of(w, reply.index(3)) < 0.0
+    }
+}
+
+/// Where the transcript's content ends in the window, as drawn, and whether
+/// its viewport shows a spacer or a boxed turn (something not drawn as it is).
+priv fn resting(w: ui.Scene<Msg>, a: App) -> (f32, bool) {
+    let id = transcript_id(a.tiles.focus, a.chats[a.current].id)
+    let view = w.rect_of(id) ?? return (-1.0, true)
+    let col = w.rect_of(id.child("center").child("column")) ?? return (-1.0, true)
+    (col.y + col.h, gap_shows(w, a, view))
+}
+
+test "a chat opened on its end shows there in its first frame and stays, at any size" {
+    for n in [3u64, 300, 2000] {
+        for (ww, wh) in [(720.0f32, 480.0f32), (1600.0, 1000.0)] {
+            let a = long_app(n)
+            a.transcript = prim.Scrolled { follow: true }
+            a.landing = LANDING
+            let w = ui.Scene.new<Msg>(ww, wh)
+            let sh = ui.Window.headless(.Dark)
+            // What `sync_views` does once the chat's log is in: the frame drawn next is laid out on its end.
+            let id = transcript_id(1, "long")
+            prim.pin_end(mut w, id, mut a.transcript)
+            assert transcript_shown(a, a.chats[0])
+            w.invalidate()
+            let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+            let range = w.scroll_range((w.rect_of(id) ?? { assert false; return }).x + 1.0, (w.rect_of(id) ?? { assert false; return }).y + 10.0) ?? { assert false; return }
+            assert w.eph.scroll_of(id) == range.most
+            let (first, gap) = resting(w, a)
+            // Its end is the viewport's (or, a chat shorter than it, its content's).
+            let view = w.rect_of(id) ?? { assert false; return }
+            assert !gap && (std.f32.abs(first - (view.y + view.h)) < 0.5 || range.most == 0.0)
+            // The frames after it, each laid out anew as the window loop has them: nothing moves.
+            for _ in 0..5u64 {
+                let _ = prim.sync_scroll(mut w, id, mut a.transcript, 0)
+                let turns = drawn_focused(mut w.slab.v, a)
+                let _ = keep_turns(mut w, mut a, id, turns)
+                if a.transcript.follow { prim.pin_end(mut w, id, mut a.transcript) }
+                assert transcript_shown(a, a.chats[0])
+                w.invalidate()
+                let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+                let (now, gap_now) = resting(w, a)
+                assert std.f32.abs(now - first) < 0.5 && !gap_now
+            }
+        }
+    }
+}
+
+test "a chat whose log is slow to come shows bars over its column, then its transcript, and the held failure offers Retry" {
+    let a = sample_app()
+    let ms: i64 = 1000000
+    a.now = 1000 * ms
+    a.chats[1].whole = false
+    a.chats[1].size = 4000
+    a.log_for = "c1"
+    a.log_wait.ask(a.now)
+    a.now += 200 * ms
+    assert a.log_wait.is_pending()
+    assert a.log_wait.phase(a.now) == .Fallback
+    assert a.log_phase("c1") == .Fallback
+    assert !transcript_shown(a, a.chats[1])
+    assert a.log_phase("c2") == .Shown
+    a.chats[1].whole = true
+    a.log_wait.resolve(move 9, a.now)
+    a.now += flow.SUSPENSE_HOLD
+    assert a.log_phase("c1") == .Shown && transcript_shown(a, a.chats[1])
+    a.hold = "failed"
+    assert shows_text(drawn_in(a, 1180.0, 860.0), "The transcript did not load.")
+}
+
+/// Two chats of `turns` turns each, the first in view.
+priv fn two_long(turns: u64) -> App {
+    let a = sample_app()
+    let cs: Vec<Chat> = []
+    for name in ["one", "two"] {
+        let c = Chat.new(name, "/Users/x/proj")
+        for k in 0..turns {
+            c.items.push(Item { kind: .User, text: "Say something about turn $k" })
+            c.items.push(Item { kind: .Assistant, text: "Turn $k: a reply long enough to wrap over a line or two of the column, and then some more words.", done: true })
+        }
+        c.whole = true
+        cs.push(c)
+    }
+    a.chats = cs
+    a.current = 0
+    a.transcript = prim.Scrolled { follow: true }
+    a
+}
+
+test "a chat opened while a list is open over the window shows, on its end" {
+    let a = two_long(30)
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+    assert transcript_shown(a, a.chats[a.current])
+    ui.dispatch_with(mut w, mut a, Msg.ToggleModels, |a, mut v| draw(Win.Main, a, mut v), moved)
+    for _ in 0..3u64 { looped(mut w, mut a, mut sh) }
+    a.select(1)
+    for _ in 0..8u64 { looped(mut w, mut a, mut sh) }
+    assert a.current == 1 && transcript_shown(a, a.chats[a.current]) && a.transcript.at_end()
+}
+
+test "a chat opened while something lies over the transcript shows once it goes, on its end" {
+    let a = two_long(30)
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+    a.gallery = true
+    for _ in 0..3u64 { looped(mut w, mut a, mut sh) }
+    a.select(1)
+    for _ in 0..8u64 { looped(mut w, mut a, mut sh) }
+    a.gallery = false
+    for _ in 0..3u64 { looped(mut w, mut a, mut sh) }
+    assert a.current == 1 && transcript_shown(a, a.chats[a.current]) && a.transcript.at_end()
+    // And one opened after it went.
+    a.gallery = true
+    for _ in 0..3u64 { looped(mut w, mut a, mut sh) }
+    a.gallery = false
+    looped(mut w, mut a, mut sh)
+    a.select(0)
+    for _ in 0..8u64 { looped(mut w, mut a, mut sh) }
+    assert a.current == 0 && transcript_shown(a, a.chats[a.current]) && a.transcript.at_end()
+}
+
+test "an idle chat's newest turn, drawn from its memo, shows what changes in it" {
+    let a = two_long(6)
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+    let last = a.chats[0].items.len() - 1
+    assert shows_text_from(w, "Turn 5: a reply")
+    // Its reply's words, and a call ending under it, show in the next frame.
+    a.chats[0].items[last].text = "Turn 5, said again in other words."
+    looped(mut w, mut a, mut sh)
+    assert shows_text_from(w, "Turn 5, said again") && !shows_text_from(w, "Turn 5: a reply")
+    a.chats[0].items.push(Item { kind: .Assistant, text: "One more paragraph under it.", done: true })
+    looped(mut w, mut a, mut sh)
+    assert shows_text_from(w, "One more paragraph")
+    // A turn starting after it is a newest turn of its own; the one before keeps its words.
+    a.chats[0].items.push(Item { kind: .User, text: "And the next one" })
+    a.chats[0].items.push(Item { kind: .Assistant, text: "The next reply.", done: true })
+    for _ in 0..3u64 { looped(mut w, mut a, mut sh) }
+    assert shows_text_from(w, "The next reply")
+    assert shows_text_from(w, "One more paragraph")
+}
+
+test "a transcript under the gallery is still read back, so a chat opened beneath it shows" {
+    let a = two_long(30)
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    for _ in 0..6u64 { looped(mut w, mut a, mut sh) }
+    a.gallery = true
+    for _ in 0..3u64 { looped(mut w, mut a, mut sh) }
+    a.select(1)
+    for _ in 0..8u64 { looped(mut w, mut a, mut sh) }
+    assert a.transcript.w > 0.0 && a.transcript.at_end() && transcript_shown(a, a.chats[a.current])
+}
+
+test "a turn the person stopped has Continue after its line and in its row, the newest one alone, until another begins" {
+    let a = App.new("/Users/x/proj", "s")
+    a.now = 10_000_000_000
+    let id = a.chats[0].id.clone()
+    for r in [records("user", ["go"]), "stop\t7", "stopped\t"] { a.receive("$id\t$r") }
+    assert !shows_text(drawn_in(a, 1180.0, 860.0), "Continue")
+    let _ = a.heard_can("", "can\tcompact unqueue now continue")
+    a.now += RESUME_AFTER
+    let scene = drawn_in(a, 1180.0, 860.0)
+    assert shows_text(scene, "Continue")
+    // Its play button stands left of the archive one, over the row's own click.
+    let sh = ui.Window.headless(.Dark)
+    let line = chat_row_id(a, 0).child("line")
+    let b = scene.rect_of(line.child("resume").child("button")) ?? ui.Rect.zero()
+    assert b.w == H_SM && b.x + b.w + ROW_GAP == (scene.rect_of(line.child("mark")) ?? ui.Rect.zero()).x
+    scene.input_with(mut a, ui.Input.Move { x: b.x + 9.0, y: b.y + 9.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle(mut scene, mut sh, a)
+    tap(mut scene, mut sh, mut a, b)
+    assert std.text.join(a.outbox, "") == "resume\t$id\n"
+    a.receive("$id\t${records("wake", ["Continued", "continued"])}")
+    a.receive("$id\tstop\t")
+    a.receive("$id\tstopped\t")
+    assert !shows_text(drawn_in(a, 1180.0, 860.0), "Continue")
+}
+
+test "a compacted context shows in the transcript, and no window starts a bot fresh" {
+    let a = App.new("/w", "s")
+    a.receive("b1\t${records("bot", ["Pip", "42"])}")
+    a.receive("b1\t${record("user", "reply ok")}")
+    a.receive("b1\tclaude\t{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"compact_metadata\":{\"trigger\":\"auto\",\"pre_tokens\":400100,\"post_tokens\":8680}}")
+    a.receive("b1\tclaude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}")
+    a.current = a.chats.find_index(|c| c.id == "b1") ?? 0
+    assert a.chats[a.current].items.any(|it| it.kind == Kind.Notice && it.text == "Context compacted by Claude Code")
+    assert a.chats[a.current].meter.context == 8680 && !shortcuts(a).any(|s| s.title == "Start Fresh")
+}
+
+test "a turn's foot names the commits its git commands said they made" {
+    let s = Chat { id: "c", cwd: "/w" }
+    s.items.push(Item { kind: .User, text: "commit it" })
+    s.items.push(Item { kind: .Tool, detail: "git add -A && git commit -m 'Fix'", output: "[main 3f2a1bc] Fix\n 1 file changed", done: true })
+    s.items.push(Item { kind: .Tool, detail: "cat notes.txt", output: "[main 9e8f7a6] Only text in a file", done: true })
+    s.items.push(Item { kind: .Assistant, text: "Done." })
+    s.items.push(Item { kind: .Notice, text: "Worked for 3s" })
+    s.items.push(Item { kind: .User, text: "again" })
+    s.items.push(Item { kind: .Assistant, text: "Working…" })
+    assert turn_commits(s, 3) == [Commit { hash: "3f2a1bc", subject: "Fix" }]
+    assert turn_notice(s, 3) == Option.Some(4u64) && turn_notice(s, 4) == Option.Some(4u64)
+    // A turn not ended yet has no notice, so its foot names none.
+    assert turn_notice(s, 6).is_none() && turn_commits(s, 6).is_empty()
+}

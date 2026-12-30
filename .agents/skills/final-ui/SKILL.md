@@ -310,7 +310,7 @@ Every frequent action answers at once with a small physical response that also s
 Rules for adding one:
 - **Earn it** (a beat; for boxes that move see the tokens): it answers a deliberate, occasional act or a state change the user waits for. Never on typing, streaming (a reply's whole blocks, once each, are the one answer to it), scrolling, keyboard-driven lists, switching chats or hover. A beat is struck only for the chat in view (`same`), so switching chats plays nothing.
 - **Steps, not curves, for marks and numbers**: `STEP` times a small count, 160 ms at most (the first launch alone is longer, once): an answer reads as crisp at 3 or 4 steps of 40 ms and as slow past 200 ms. Name its step count beside the others; no durations at call sites.
-- **Never wait for it, never shift layout**: the work happens at once and the beat only draws over it; a morphing mark keeps its box (`tests/view_tests.blood` checks the send button's at every step).
+- **Never wait for it, never shift layout**: the work happens at once and the beat only draws over it; a morphing mark keeps its box (`chat/reveal_tests.blood` checks the send button's at every step).
 - **Interruptible**: striking a key again starts it over from its first step, from what showed.
 - **Reduce Motion** shows the end state: `App.beat` is None under `Theme.still`.
 - **Out of the memos**: dither and canvases stay out of a turn's memo; a state that changes a settled turn's look (the copy check) goes into its stamp.
