@@ -62,6 +62,8 @@ pub struct TermPane {
     images: Vec<str> = [],
     /// The last four of the API key the shown chat's CLI starts with here ("" none).
     last4: str = "",
+    /// The home folder, which a path under it starts with as "~".
+    home: str = "",
 }
 
 /// The fewest columns and rows the client draws in, and those it draws its boxes in.
@@ -143,12 +145,12 @@ priv fn filled(r: Vec<TermSpan>, w: u64, bg: TermBg) -> Vec<TermSpan> {
 
 /// An edge of a box `w` cells wide: what it says at its start and at its end, on the line.
 priv fn edge(l: str, r: str, left: Vec<TermSpan>, right: Vec<TermSpan>, w: u64) -> Vec<TermSpan> {
-    let a: Vec<TermSpan> = if left.is_empty() { [] } else { [span("─ ", TermInk.Dim)] }
+    let a: Vec<TermSpan> = if left.is_empty() { [] } else { [term_gap(1)] }
     for x in left { a.push(x.clone()) }
     if !left.is_empty() { a.push(term_gap(1)) }
     let b: Vec<TermSpan> = if right.is_empty() { [] } else { [term_gap(1)] }
     for x in right { b.push(x.clone()) }
-    if !right.is_empty() { b.push(span(" ─", TermInk.Dim)) }
+    if !right.is_empty() { b.push(term_gap(1)) }
     let out: Vec<TermSpan> = [span(l, TermInk.Dim)]
     out.append_move(ends(a, b, w - 2, "─"))
     out.push(span(r, TermInk.Dim))
@@ -182,7 +184,7 @@ priv fn spinner_at(now: i64) -> str { if now > 0 { TERM_SPIN[((now / TERM_SPIN_N
 /// Whether item `it` is a step: a call, a thought, or an empty reply between them.
 priv fn term_step(it: Item) -> bool { it.kind == Kind.Tool || it.kind == Kind.Thinking || (it.kind == Kind.Assistant && it.text.trim().is_empty()) }
 
-/// A step's row: its mark (at work, done, failed), what it is for or its command, and how it went.
+/// A step's row: its mark (at work, done, failed), what it is for or its command, how it failed and how long it took.
 priv fn term_step_row(it: Item, p: TermPane, w: u64) -> Vec<TermSpan> {
     if it.kind == Kind.Thinking {
         let first = it.text.trim().lines().find(|l| !l.trim().is_empty()) ?? "Thinking…"
@@ -196,8 +198,6 @@ priv fn term_step_row(it: Item, p: TermPane, w: u64) -> Vec<TermSpan> {
     let meta: Vec<str> = []
     if it.done {
         if it.exit != 0 { meta.push("exit ${it.exit}") } else if it.failed { meta.push("failed") }
-        let n = if it.output.trim().is_empty() { 0 } else { it.output.trim_end().lines().len() }
-        meta.push(if n == 0 { "no output" } else if n == 1 { "1 line" } else { "$n lines" })
         if it.ms >= 1000 { meta.push(duration(it.ms)) }
     }
     let tail = if meta.is_empty() { "" } else { "  ${std.text.join(meta, " · ")}" }
@@ -292,14 +292,17 @@ priv fn until_words(at: i64, now: i64) -> str { if now > 0 && at > now { "in ${d
 /// Where the question a reply asks begins in it, with the choices it lists: what stands before is the
 /// reply, the rest its box says. The whole reply where its words are not found as they are.
 priv fn before_ask(text: str, qs: Vec<Asked>) -> str {
-    let q = qs[0]
     let from = text.len()
-    for part in [q.lead, if q.choices.is_empty() { q.lead } else { q.choices[0] }] {
+    let parts: Vec<str> = [qs[0].lead.clone()]
+    if !qs[0].choices.is_empty() { parts.push(qs[0].choices[0].clone()) }
+    for part in parts {
         let at = text.rfind(part) ?? return text.clone()
         // The marks before it on its line go with it.
         let k = at
         while k > 0 && text.byte(k - 1) != '\n' { k -= 1 }
-        let marks = !text[k..at].chars().any(|c| !" \t*_-+#>.()0123456789`".chars().any(|m| m == c))
+        let marks = true
+        // Numbers and Markdown's own, no letter of any script.
+        for i in k..at { let b = text.byte(i); if b >= 'A' && b != '_' && b != '`' { marks = false } }
         from = std.num.min(from, if marks { k } else { at })
     }
     text[0..from].trim_end()
@@ -354,7 +357,9 @@ pub fn term_transcript(ch: Chat, p: TermPane, w: u64) -> Vec<Vec<TermSpan>> {
             Kind.Wake => led(mut out, "↻ ", it.text.trim(), read, TermInk.Dim, TermInk.Dim),
             // What the agent session began with, as the window's start line says it: one row, but what got in beyond Final's own.
             Kind.Start => if started_from(it.text) is .Some(st) {
-                let (head, more) = start_words(st, ch.began_at(k))
+                let (whole, more) = start_words(st, ch.began_at(k))
+                // What every session starts with needs no naming.
+                let head = if p.details || !more.is_empty() { whole } else { whole.split(": ")[0].clone() }
                 if more.is_empty() || p.details { led(mut out, "", if more.is_empty() { head } else { "$head $more" }, if p.details { read } else { std.u32.MAX.to_u64() }, TermInk.Dim, TermInk.Dim) } else { led(mut out, "! ", "$head $more", read, TermInk.Dim, TermInk.Warn) }
                 if !p.details && more.is_empty() { out[out.len() - 1] = term_clip(out[out.len() - 1], read) }
             },
@@ -394,12 +399,12 @@ pub fn last_commits(ch: Chat) -> Vec<Commit> {
 
 // ---- Around it
 
-/// How the chat stands, at the title's end: a mark and a word, nothing for one at rest.
+/// How the chat stands, at the title's end: a mark and a word; nothing for one at rest, nor for one at
+/// work, which its line over the message box says.
 pub fn term_state(ch: Chat, p: TermPane) -> Vec<TermSpan> {
     let (mark, word, ink) = if !p.link.is_empty() { ("○", p.link.clone(), TermInk.Warn) }
-        else if ch.stopping { (spinner_at(p.now), "Stopping", TermInk.Warn) }
         else if ch.handing() { (spinner_at(p.now), "Compacting", TermInk.Accent) }
-        else if ch.busy { (spinner_at(p.now), "Working", TermInk.Accent) }
+        else if ch.busy { return [] }
         else if ch.hold is .Some(h) { ("◔", "Waiting for the limit, back ${until_words(h.until, p.now)}", TermInk.Warn) }
         else if !ch.question().is_empty() { ("◆", "Needs you", TermInk.Accent) }
         else if ch.left_queued() { ("!", "Not sent", TermInk.Warn) }
@@ -420,13 +425,12 @@ pub fn title_row(ch: Chat, p: TermPane, cols: u64, m: u64) -> Vec<TermSpan> {
     ends(left, state, cols)
 }
 
-/// What the running turn does now, in a few words.
+/// What the running turn does now, in a word; the command it runs is the last step's to say.
 pub fn activity(ch: Chat) -> str {
     if ch.stopping { return "Stopping" }
     let n = ch.items.len()
     if n > 0 {
         let it = ch.items[n - 1]
-        if it.kind == Kind.Tool && !it.done { return if it.text.is_empty() { "Running a command" } else { it.text.clone() } }
         if it.kind == Kind.Assistant && !it.done { return "Writing" }
         if it.kind == Kind.Thinking && !it.done { return "Thinking" }
     }
@@ -467,7 +471,7 @@ priv fn context_gauge(ch: Chat, wide: bool) -> Vec<TermSpan> {
     let full = std.num.min((m.context * 8 + m.window / 2) / m.window, 8)
     let ink = if m.context * 10 >= compact_line(m.window) * 9 { TermInk.Warn } else { TermInk.Plain }
     let words = if wide { "$share% of ${count(m.window)} context" } else { "$share%" }
-    [span("█".repeat(full), ink), span("░".repeat(8 - full), TermInk.Dim), span(" $words", if ink == TermInk.Warn { ink } else { TermInk.Dim })]
+    [span("━".repeat(full), ink), span("─".repeat(8 - full), TermInk.Dim), span(" $words", if ink == TermInk.Warn { ink } else { TermInk.Dim })]
 }
 
 /// The keys that act now, the first first.
@@ -498,10 +502,13 @@ priv fn foot_row(ch: Chat, p: TermPane, cols: u64, m: u64) -> Vec<TermSpan> {
     let said = clean_line(if p.note.is_empty() { p.others.clone() } else { p.note.clone() })
     let note = ui.tokens.fit(said, cols - m - 2, ui.tokens.Cut.Right)
     let needs = p.note.is_empty() && note.contains("need")
-    let right: Vec<TermSpan> = if note.is_empty() { [] } else { [span(if needs { "◆ $note" } else { note }, if needs { TermInk.Accent } else if p.note.is_empty() { TermInk.Dim } else { TermInk.Plain }), term_gap(2)] }
+    let keys = keys_now(ch, p)
+    // Where both do not fit, the first key goes before what other chats wait on.
+    let least = if keys.is_empty() { 0 } else { term_cells(keys[0].0) + term_cells(keys[0].1) + 1 }
+    let right: Vec<TermSpan> = if note.is_empty() || (p.note.is_empty() && m + least + term_cells(note) + 5 > cols) { [] } else { [span(if needs { "◆ $note" } else { note }, if needs { TermInk.Accent } else if p.note.is_empty() { TermInk.Dim } else { TermInk.Plain }), term_gap(2)] }
     let left: Vec<TermSpan> = [term_gap(m)]
     let room = cols - std.num.min(cols, row_cells(right) + 1)
-    for (key, does) in keys_now(ch, p) {
+    for (key, does) in keys {
         let more: Vec<TermSpan> = [span(key, TermInk.Plain), span(" $does   ", TermInk.Dim)]
         if row_cells(left) + row_cells(more) > room + 3 { break }
         left.append_move(more)
@@ -556,7 +563,8 @@ priv fn term_list_box(p: TermPane, w: u64, room: u64) -> (Vec<Vec<TermSpan>>, Op
         out.push(boxed([span("› ", TermInk.Accent), if t.is_empty() { span("Type to find", TermInk.Dim) } else { span(t, TermInk.Plain) }], w))
         caret = .Some((4 + term_cells(t), 1))
     }
-    let shown = std.num.min(p.rows.len(), if room > out.len() + 1 { room - out.len() - 1 } else { 0 })
+    // A long list leaves some of what it lies over in sight.
+    let shown = std.num.min(p.rows.len(), if room > out.len() + 1 { std.num.min(room - out.len() - 1, std.num.max(12, room / 2)) } else { 0 })
     if p.rows.is_empty() { out.push(boxed([span("Nothing found", TermInk.Dim)], w)) }
     // The row picked stays in sight, with one more below it while there is one.
     let first = std.num.min(if p.sel + 2 > shown { p.sel + 2 - shown } else { 0 }, p.rows.len() - shown)
@@ -586,10 +594,12 @@ pub fn term_ask_box(p: TermPane, w: u64, room: u64) -> Vec<Vec<TermSpan>> {
 /// A new chat before its first message: Final's mark, where it works and on what, and the last chats.
 priv fn welcome(ch: Chat, p: TermPane, w: u64, room: u64) -> Vec<Vec<TermSpan>> {
     let branch = if p.branch.is_empty() { ch.branch() } else { p.branch.clone() }
+    let at = path_there(ch.cwd)
+    let place = if !p.home.is_empty() && at.starts_with("${p.home}/") { "~${at[p.home.len()..at.len()]}" } else { at }
     let says: Vec<Vec<TermSpan>> = [
-        [span("New chat", TermInk.Bold)],
-        [span("in ", TermInk.Dim), span(clean_line(path_there(ch.cwd)), TermInk.Plain), span(if branch.is_empty() { "" } else { " on $branch" }, TermInk.Dim)],
-        [span("with ", TermInk.Dim), span(model_label(ch.chosen()), TermInk.Plain), span("   /model for another", TermInk.Dim)],
+        [span("Final", TermInk.Bold)],
+        [span(ui.tokens.fit(clean_line(place), if w > 14 + term_cells(branch) { w - 12 - term_cells(branch) } else { 1 }, ui.tokens.Cut.Middle), TermInk.Plain), span(if branch.is_empty() { "" } else { "  $branch" }, TermInk.Dim)],
+        [span(model_label(ch.chosen()), TermInk.Plain), span("   /model for another", TermInk.Dim)],
         [],
     ]
     let mark: [str; 4] = ["█▀▄▀▄▀   ", "█▄ ▄     ", "█ ▀      ", "▀        "]
