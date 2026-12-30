@@ -149,6 +149,9 @@ private let noon = Date(timeIntervalSince1970: 1_800_000_000)
     #expect(p.waysOn(p.chats[0], now: noon).isEmpty)
     let why = p.noWays(p.chats[0], now: noon)
     #expect(why.hasPrefix("Codex is at its limit until ") && why.hasSuffix("Antigravity is not installed, Grok is signed out."))
+    p.models = []
+    p.agentStates = ["listed", "listed", "missing", "listed"]
+    #expect(p.noWays(p.chats[0], now: noon).hasSuffix("Antigravity is not installed, Grok has not told its models."))
 }
 
 @MainActor @Test func subagentsAtOneLimitAreOneLineAndOneSetOfWays() {

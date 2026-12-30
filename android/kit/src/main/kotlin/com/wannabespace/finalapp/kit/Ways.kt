@@ -80,7 +80,8 @@ fun Project.noWays(c: Chat, now: Instant = Instant.now(), zone: ZoneId = ZoneId.
         if (a == c.agent) return@mapNotNull null
         if (agentStates.getOrNull(a.ordinal) == "missing") return@mapNotNull "${a.title} is not installed"
         if (cannotRun(a)) return@mapNotNull "${a.title} is signed out"
-        val l = limits.firstOrNull { it.agent == a && it.via.isEmpty() && it.out(at) } ?: return@mapNotNull null
+        val l = limits.firstOrNull { it.agent == a && it.via.isEmpty() && it.out(at) }
+            ?: return@mapNotNull if (models.any { it.agent == a && !it.older }) null else "${a.title} has not told its models"
         val resets = l.tightest(at)?.resets ?: 0L
         if (resets == 0L) return@mapNotNull "${a.title} is at its limit"
         val back = atShort(instantOf(resets), now, zone)

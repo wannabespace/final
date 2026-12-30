@@ -140,18 +140,23 @@ test "another sign-in and another model of the same CLI go on in the same subage
     }
 }
 
-test "a lasting agent at its limit loses nothing and gets nothing twice: a schedule, an end and a message wait for its turn, over a restart too" {
+test "a lasting agent at its limit loses nothing and gets nothing twice: a schedule and a subagent's end wait for its turn, over a restart too" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
         let s = codex_kids(1)
+        // Its log says it is an agent, which the server that starts again reads.
+        s.record(0, records("bot", ["Pip", "42"]))
         let now = std.time.wall_ns()
         let reset = now / S_NS + 3600
         s.record(0, records("user", ["work"]))
         stop_at(mut s, 0, reset)
         assert s.chats[0].hold is .Some(_)
-        s.chats[0].schedules = [Schedule { when: "* * * * *", task: "look", next: now + 60 * S_NS }]
+        s.record(0, schedules_record([Schedule { when: "* * * * *", task: "look", next: now + 60 * S_NS }]))
         s.record(1, ok_line())
         s.tick(now + 120 * S_NS)
         assert !s.chats[0].busy && s.chats[0].told == ["k0"] && s.chats[0].hold is .Some(_)
+        // The server starts again while it waits: what came meanwhile is still to be told, once.
+        s = dies(s, std.time.wall_ns())
+        assert !s.chats[0].busy && s.chats[0].told == ["k0"] && s.chats[0].schedules.len() == 1 && s.chats[0].hold is .Some(_)
         s.tick(reset * S_NS + LIMIT_MARGIN * S_NS)
         assert s.chats[0].busy
         let sent = s.chats[0].outbox[s.chats[0].outbox.len() - 1]
@@ -162,5 +167,24 @@ test "a lasting agent at its limit loses nothing and gets nothing twice: a sched
         s.record(0, ok_line())
         s.tick(reset * S_NS + 60 * S_NS)
         assert !s.chats[0].busy && s.chats[0].outbox.len() == had
+    }
+}
+
+test "a message from another agent to one at its limit goes now, and what else waited is told by its next end" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = codex_kids(1)
+        let _ = agent_joins(mut s, "a", "Ada")
+        s.record(0, records("user", ["work"]))
+        stop_at(mut s, 0, std.time.wall_ns() / S_NS + 3600)
+        s.record(1, ok_line())
+        assert s.chats[0].hold is .Some(_) && s.chats[0].told == ["k0"]
+        let why = ""
+        let said = s.steer("a", "b", "Look at the build", mut why)
+        assert why.is_empty() && said.contains("was waiting for a limit and works now")
+        assert s.chats[0].hold is .None && s.chats[0].busy
+        s.record(0, ok_line())
+        let all = std.text.join(s.chats[0].outbox, "")
+        assert all.split("Look at the build").len() == 2 && all.split("Subagent k0 (").len() == 2
+        assert s.chats[0].told.is_empty()
     }
 }

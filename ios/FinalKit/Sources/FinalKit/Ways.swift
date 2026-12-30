@@ -84,7 +84,9 @@ extension Project {
             guard a != c.agent else { return nil }
             if i < agentStates.count, agentStates[i] == "missing" { return "\(a.title) is not installed" }
             if cannotRun(a) { return "\(a.title) is signed out" }
-            guard let l = limits.first(where: { $0.agent == a && $0.via.isEmpty && $0.out(at) }) else { return nil }
+            guard let l = limits.first(where: { $0.agent == a && $0.via.isEmpty && $0.out(at) }) else {
+                return models.contains { $0.agent == a && !$0.older } ? nil : "\(a.title) has not told its models"
+            }
             guard let w = l.tightest(at), w.resets > 0 else { return "\(a.title) is at its limit" }
             let when = atShort(Date(timeIntervalSince1970: Double(w.resets) / 1e9), now: now, calendar: calendar)
             return "\(a.title) is at its limit \(when.hasPrefix("in ") ? "for \(when.dropFirst(3)) more" : "until \(when)")"

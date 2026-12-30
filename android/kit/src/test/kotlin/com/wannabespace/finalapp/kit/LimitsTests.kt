@@ -141,6 +141,8 @@ class LimitsTests {
         expect(p.waysOn(c, noon).isEmpty())
         val why = p.noWays(c, noon)
         expect(why.startsWith("Codex is at its limit until ") && why.endsWith("Antigravity is not installed, Grok is signed out."))
+        p.receive(records("models", listOf("opus", "Opus", "", "", "", "listed listed missing listed")))
+        expect(p.noWays(c, noon).endsWith("Antigravity is not installed, Grok has not told its models."))
     }
 
     @Test fun subagentsAtOneLimitAreOneLineAndOneSetOfWays() {
