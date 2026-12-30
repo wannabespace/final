@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import FinalKit
 
@@ -89,5 +90,29 @@ private final class Wire: Exec, @unchecked Sendable {
         #expect(back == "one" && p.chat("w-3")?.queue.map(\.text) == ["two"])
         p.receive("w-3\tgave\t1")
         #expect(!p.canUnqueue("w-3", 0))
+    }
+}
+
+/// Continue asks the server once the person stopped the turn, not with the second tap of a double tap on Stop,
+/// nor of a server that does not know it.
+@MainActor @Test func aStoppedTurnGoesOnWhereItsServerCan() {
+    for can in ["compact unqueue now continue", "compact unqueue now"] {
+        let p = Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w")
+        let wire = Wire()
+        p.channel = wire
+        p.state = .joined
+        joined(p)
+        p.can(can)
+        p.show("w-3")
+        log(p, [record("user", "go"), "took\t1"])
+        #expect(!p.canResume("w-3"))
+        p.receive("w-3\tstop\t17")
+        p.receive("w-3\tstopped\t")
+        wire.wrote = []
+        p.resume("w-3")
+        #expect(p.canResume("w-3") == can.hasSuffix("continue") && wire.wrote.isEmpty)
+        if let i = p.chats.firstIndex(where: { $0.id == "w-3" }) { p.chats[i].rested = Date(timeIntervalSinceNow: -1) }
+        p.resume("w-3")
+        #expect(wire.wrote.map { $0.trimmingCharacters(in: .newlines) } == (can.hasSuffix("continue") ? ["resume\tw-3"] : []))
     }
 }

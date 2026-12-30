@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Continue
+
+- A chat you stopped goes on from where it was: the play button where Stop stood, Continue beside "Stopped after",
+  its row's play button or right click, Chat > Continue or `/continue`, in `final tui` and on the phones too. An
+  agent goes on with the subagents that Stop had stopped. Continue in a New Chat is `/continue-new` now.
+
 Files on the phones
 
 - iPhone and Android: a card says a file's size before you tap it, then how far it is, with Cancel. A fetch that was

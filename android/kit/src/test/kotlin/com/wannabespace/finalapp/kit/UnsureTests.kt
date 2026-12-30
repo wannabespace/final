@@ -91,4 +91,28 @@ class UnsureTests {
             expect(!p.canUnqueue("w-3", 0))
         }
     }
+
+    // Continue asks the server once the person stopped the turn, not with the second tap of a double tap on Stop,
+    // nor of a server that does not know it.
+    @Test fun aStoppedTurnGoesOnWhereItsServerCan() {
+        for (can in listOf("compact unqueue now continue", "compact unqueue now")) {
+            val p = Project(Machine(Remote.of("ssh://u@h")!!, Provider.Ssh), "/w")
+            val wire = Wire()
+            p.channel = wire
+            p.state = LinkState.Joined
+            joined(p)
+            p.can(can)
+            p.show("w-3")
+            log(p, record("user", "go"), "took\t1")
+            expect(!p.canResume("w-3"))
+            p.receive("w-3\tstop\t17")
+            p.receive("w-3\tstopped\t")
+            wire.sent()
+            p.resume("w-3")
+            expect(p.canResume("w-3") == can.endsWith("continue") && "resume\tw-3\n" !in wire.wrote)
+            p.chat("w-3")?.rested = java.time.Instant.now().minusSeconds(1)
+            p.resume("w-3")
+            expect(("resume\tw-3\n" in wire.wrote) == can.endsWith("continue"))
+        }
+    }
 }
