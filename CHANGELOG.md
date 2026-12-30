@@ -13,6 +13,12 @@ Continue
   agent goes on with the subagents that Stop had stopped. A new chat is `/new`; Continue in a New Chat is in
   the Chat menu and the right click.
 
+Subagents
+
+- A subagent's question shows in the chat of the agent that started it too, with its choices and a field for your
+  own words: answer there or in the subagent. Both say who answered, you or the agent. When the agent leaves one
+  unanswered, its chat needs you. In `final tui` and on the phones too.
+
 Dictation
 
 - The microphone in the composer, or ⌘D, writes what you say where the caret is, as you say it. Press it again or

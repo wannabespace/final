@@ -1,0 +1,98 @@
+namespace final
+
+/// Agent Iris's chat in view, whose subagent k ended asking `ask`, told in one wake.
+priv fn kid_app(ask: KidAsk) -> App {
+    let a = App.new("/Users/x/proj", "s")
+    let b = Chat.new("b", "/Users/x/proj")
+    b.bot = "Iris"
+    b.items.push(Item { kind: .User, text: "Clean the schema" })
+    b.apply_record(records("wake", ["Asked: Drop the old column", "", "p", "", ask.key.clone()]))
+    b.apply_record(asks_record(ask))
+    b.items.push(Item { kind: .Assistant, text: "That is yours to say.", done: true })
+    b.busy = false
+    let k = Chat.new("k", "/Users/x/proj")
+    k.parent = "b"
+    k.name = "Drop the old column"
+    k.items.push(Item { kind: .User, text: "go" })
+    k.items.push(Item { kind: .Assistant, text: "What should become of the column?\n\n1. Drop it\n2. Keep it", done: true })
+    k.asks_as = "What should become of the column?"
+    a.chats = [b, k]
+    a.current = 0
+    a
+}
+
+priv fn one_ask() -> KidAsk { KidAsk { key: "k:9", qs: [Asked { lead: "Two tables read it. What should become of the column?", question: "What should become of the column?", choices: ["Drop it", "Keep it"] }] } }
+
+priv fn kid_does(mut a: App, act: KidAct) { let cmds = ui.Cmds.new<Msg>(); update(mut a, Msg.KidAsk { key: "k:9", act: act.clone() }, mut cmds) }
+
+test "a subagent's question is a card in its agent's chat, and a pick there is the person's message to the subagent" {
+    let a = kid_app(one_ask())
+    let (scene, _) = drawn(a, 1180.0)
+    assert texts_from(scene, "Two tables read it. What should become of the column?") == 1 && texts_from(scene, "Keep it") == 1
+    a.chats[0].draft.set("mine")
+    kid_does(mut a, KidAct.Pick { n: 1 })
+    assert a.outbox.count(|l| l.starts_with("send\tk\t") && l.contains("Keep it")) == 1 && !a.outbox.any(|l| l.starts_with("send\tb\t"))
+    assert a.chats[0].draft.text == "mine"
+    // On its way, a second press sends nothing.
+    kid_does(mut a, KidAct.Pick { n: 0 })
+    assert a.outbox.count(|l| l.starts_with("send\tk\t")) == 1
+}
+
+test "the person's own words go from the card's field, and those written as the agent answered are kept" {
+    let a = kid_app(KidAsk { key: "k:9", qs: [Asked { lead: "What shall it be called?", question: "What shall it be called?", choices: [] }] })
+    kid_does(mut a, KidAct.Send)
+    assert a.outbox.is_empty()
+    kid_does(mut a, KidAct.Typed { text: "Orders" })
+    a.receive("b\t${asks_record(KidAsk { key: "k:9", state: .Agent, said: "Users", qs: one_ask().qs })}")
+    let (scene, _) = drawn(a, 1180.0)
+    assert texts_from(scene, "Iris answered: Users") == 1 && a.kid_step("k:9").typed == "Orders"
+    kid_does(mut a, KidAct.Send)
+    assert a.outbox.any(|l| l.starts_with("send\tk\t") && l.contains("Orders")) && a.kid_step("k:9").typed == ""
+}
+
+test "several questions go one at a time and as one message" {
+    let qs: Vec<Asked> = [Asked { lead: "Which database?", question: "Which database?", choices: ["Postgres", "SQLite"] }, Asked { lead: "Which runner?", question: "Which runner?", choices: ["Jest", "Vitest"] }]
+    let a = kid_app(KidAsk { key: "k:9", qs })
+    kid_does(mut a, KidAct.Pick { n: 1 })
+    assert a.outbox.is_empty() && a.kid_step("k:9").step == 1
+    kid_does(mut a, KidAct.Back)
+    kid_does(mut a, KidAct.Pick { n: 0 })
+    kid_does(mut a, KidAct.Pick { n: 1 })
+    assert a.outbox.any(|l| l.contains("1. Which database: Postgres\\n2. Which runner: Vitest"))
+}
+
+test "a settled card says who answered, in the agent's chat and in the subagent's" {
+    let a = kid_app(KidAsk { state: .Person, said: "Keep it", picks: [1], ..one_ask() })
+    let (scene, _) = drawn(a, 1180.0)
+    assert texts_from(scene, "You answered") == 1
+    let k = kid_app(KidAsk { state: .Agent, said: "Drop it", picks: [0], ..one_ask() })
+    k.chats[1].items.push(Item { kind: .User, text: from_parent("Iris", "Drop it") })
+    k.chats[1].items.push(Item { kind: .Assistant, text: "Dropped.", done: true })
+    k.chats[1].asks_as = ""
+    assert chosen_of(k.chats[1], 1) == .Some(0)
+    k.current = 1
+    let (own, _) = drawn(k, 1180.0)
+    assert texts_from(own, "Iris answered") == 1
+}
+
+test "a waiting subagent needs the person in its agent's chat once the agent is at rest, and there alone" {
+    let a = kid_app(one_ask())
+    assert a.needs_you(0) && !a.needs_you(1) && a.bot_state(0).0 == BotState.NeedsYou
+    assert a.banner(0) == .Some(("Iris", "Drop the old column asks: What should become of the column?")) && a.banner(1) is .None
+    // Another subagent at work hides nothing of it.
+    let more = Chat.new("k2", "/Users/x/proj")
+    more.parent = "b"
+    more.busy = true
+    a.chats.push(more)
+    assert a.needs_you(0) && a.banner(0) is .Some(_)
+    // The agent's own question at the same time is the one a banner says.
+    a.chats[0].asks_as = "Shall I tag it?"
+    assert a.banner(0) == .Some(("Iris", "Shall I tag it?")) && a.needs_you(0)
+    a.chats[0].asks_as = ""
+    a.chats[0].busy = true
+    assert !a.needs_you(0) && !a.needs_you(1)
+    a.chats[0].busy = false
+    a.chats[1].asks_as = ""
+    a.chats[1].busy = true
+    assert !a.needs_you(0)
+}

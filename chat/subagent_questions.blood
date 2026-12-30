@@ -1,0 +1,114 @@
+namespace final
+
+// A question a subagent ended asking, in the chat of the agent that started it: the same card as in
+// the subagent's own chat, under the line that says it asked, with a field for the person's own words.
+// What is picked or written there goes to the subagent as the person's message. How it stands is the
+// subagent's log's to say (`asks` lines, `server/bots/asks.blood`).
+
+/// Where the person is in card `key`: the question shown of several, the picks before it, and what
+/// they are writing.
+@derive(Eq, Show)
+pub struct KidStep { key: str, step: u64 = 0, picks: Vec<str> = [], typed: str = "" }
+
+/// What a card does: a choice of the question shown, back to the one before, and the field.
+@derive(Eq, Show)
+pub enum KidAct { Pick { n: u64 }, Back, Typed { text: str }, Send }
+
+/// The question `key` as chat `s` was told of it, and the subagent that asks.
+pub fn App.kid_ask(a: App, s: Chat, key: str) -> Option<(KidAsk, u64)> {
+    let k = a.chat_ix(asked_kid(key)) ?? return .None
+    let ask = s.asks.find(|x| x.key == key) ?? return .None
+    .Some((ask.clone(), k))
+}
+
+/// Whether it takes an answer now: it waits, and nothing is on its way to the subagent.
+pub fn App.kid_live(a: App, ask: KidAsk, k: u64) -> bool {
+    ask.state == AskedOf.Waits && !a.chats[k].busy && !a.chats[k].sending() && a.chats[k].hold is .None
+}
+
+pub fn App.kid_step(a: App, key: str) -> KidStep { (a.kid_steps.find(|x| x.key == key) ?? KidStep { key: key.clone() }).clone() }
+
+/// The subagent of chat `i` whose question its agent was told of and left, still waiting: once the
+/// agent is at rest, it is the person's, in the agent's chat alone.
+pub fn App.kid_waiting(s: App, i: u64) -> Option<u64> {
+    for key in s.chats[i].kid_asks {
+        let k = s.chat_ix(asked_kid(key)) ?? continue
+        let c = s.chats[k]
+        if !c.archived && !c.busy && !c.sending() && c.hold is .None && !c.question().is_empty() { return .Some(k) }
+    }
+    .None
+}
+
+/// Does `act` in card `key` of the chat in view.
+pub fn App.act_kid(mut s: App, key: str, act: KidAct) {
+    let .Some((ask, k)) = s.kid_ask(s.chats[s.current], key) else { return }
+    let at = s.kid_step(key)
+    let say = ""
+    match act {
+        KidAct.Typed { text } => at.typed = text.clone(),
+        KidAct.Back => if at.step > 0 { at.step -= 1 },
+        KidAct.Pick { n } => {
+            if !s.kid_live(ask, k) || at.step >= ask.qs.len() || n >= ask.qs[at.step].choices.len() { return }
+            let pick = ask.qs[at.step].choices[n].clone()
+            at.picks = at.picks.slice(0, std.num.min(at.step, at.picks.len()))
+            at.picks.push(pick.clone())
+            if at.step + 1 < ask.qs.len() { at.step += 1 } else { say = if ask.qs.len() > 1 { answers_text(ask.qs, at.picks) } else { pick } }
+        }
+        // Written before the agent answered and sent after, it is an ordinary message.
+        KidAct.Send => say = at.typed.trim().clone(),
+    }
+    s.kid_steps.retain(|x| x.key != key)
+    if say.is_empty() { return s.kid_steps.push(at) }
+    s.post(k, say, [])
+}
+
+/// Who answered, as the person reads it.
+pub fn answered_line(by: AskedOf, agent: str, words: str) -> str {
+    let who = match by { AskedOf.Person => "You answered", AskedOf.Agent => "${if agent.is_empty() { "The chat that started it" } else { agent.clone() }} answered", AskedOf.Gone => return "Not answered", AskedOf.Waits => return "" }
+    if words.is_empty() { who } else { "$who: ${words.replace("\n", " ")}" }
+}
+
+/// The cards of the questions wake `it` told chat `s` of, each named by its subagent when there are
+/// several.
+pub fn kid_cards(mut v: ui.View<Msg>, a: App, s: Chat, it: Item, room: f32, t: Theme) {
+    let keys = ask_keys(it.id)
+    for key in keys {
+        let .Some((ask, k)) = a.kid_ask(s, key) else { continue }
+        let live = a.kid_live(ask, k)
+        let at = a.kid_step(key)
+        let settled = !(ask.state is AskedOf.Waits)
+        let going = if a.chats[k].sending() && !settled { a.sent_note(a.chats[k]) } else { "" }
+        let pages: Vec<AskPage> = []
+        for q in 0..ask.qs.len() {
+            let picked: Option<u64> = if settled { if q < ask.picks.len() { .Some(ask.picks[q]) } else { .None } } else if q < at.picks.len() { ask.qs[q].choices.find_index(|c| c == at.picks[q]) } else { .None }
+            pages.push(AskPage { question: ask.qs[q].lead.clone(), choices: ask.qs[q].choices.clone(), picked })
+        }
+        let w = ask_width(mut v, pages, room)
+        let of = key.clone()
+        v.col("asked${asked_kid(key)}", ui.Box { w: .Fixed { pt: w }, gap: SPACE_3, pad: ui.Insets { top: SPACE_2, bottom: SPACE_3 } }) { mut v =>
+            prim.group(mut v, .Some(.Down))
+            if keys.len() > 1 { button(mut v, "name", a.chats[k].title(), .Some(Msg.Select { ix: k }), t, kind: .Ghost, size: .Sm, name: "Open ${a.chats[k].title()}, which asks") }
+            ask_card(mut v, "ask", Ask { pages, at: std.num.min(at.step, ask.qs.len() - 1), state: if settled { AskState.Settled } else if live { AskState.Live } else { AskState.Kept }, back: if live && at.step > 0 { .Some(Msg.KidAsk { key: of.clone(), act: KidAct.Back }) } else { .None } }, w, t, { _p, n => Msg.KidAsk { key: of.clone(), act: KidAct.Pick { n } } })
+            let said = if settled { answered_line(ask.state, s.bot, if ask.picks.is_empty() { ask.said.clone() } else { "" }) } else { going }
+            if !said.is_empty() { v.text_box("said", said, .Fixed { pt: w }, .Hug, ink(mut v, TEXT_SM, SANS, t.muted)) } // line box: it wraps
+            if live || !at.typed.is_empty() {
+                v.row("own", ui.Box { w: .Fill, gap: SPACE_2, align: .Center }) { mut v =>
+                    let send = Msg.KidAsk { key: of.clone(), act: KidAct.Send }
+                    text_field(mut v, "words", at.typed, .None, t, { move text => Msg.KidAsk { key: of.clone(), act: KidAct.Typed { text } } }, name: "Answer ${a.chats[k].title()} in your own words", placeholder: if ask.qs.len() > 1 { "Or one answer to all, in your own words" } else if ask.qs[0].choices.is_empty() { "Your answer" } else { "Or in your own words" }) { mut v => v.on_key(ui.KeyIn.Enter, ui.Mods {}, send.clone()) }
+                    button(mut v, "send", "Send", if at.typed.trim().is_empty() { .None } else { .Some(send.clone()) }, t, symbol: "arrow.up", kind: .Outline, size: .IconSm)
+                }
+            }
+        }
+    }
+}
+
+/// What of its cards wake `it` of chat `s` shows, for the transcript's stamp.
+pub fn App.kid_stamp(a: App, s: Chat, it: Item, h: rx.Stamp) -> rx.Stamp {
+    let out = h
+    for key in ask_keys(it.id) {
+        let .Some((ask, k)) = a.kid_ask(s, key) else { continue }
+        let at = a.kid_step(key)
+        out = out.str(answered_line(ask.state, "", ask.said)).bool(a.kid_live(ask, k)).u64(at.step).str(std.text.join(at.picks, "\n")).str(at.typed).str(if a.chats[k].sending() { "${a.sent_note(a.chats[k])}." } else { "" })
+    }
+    out
+}

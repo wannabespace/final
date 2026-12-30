@@ -22,4 +22,26 @@ class KidsTests {
         expect(saidFrom("From Pip, the agent that started you:\n\nhi") == null && saidFrom("[final] From Pip:\n\nhi") == null)
         expect(saidFrom("[final] From , the agent that started you:\n\nhi") == null && saidFrom("[final] Subagent k1 ended") == null)
     }
+
+    // The twin of chat/subagent_questions_tests.blood: a subagent's question in its agent's chat.
+    @Test fun aSubagentsQuestionWaitsInItsAgentsChatAndIsAnsweredThere() {
+        val p = Project(Machine(Remote.of("ssh://u@h")!!, Provider.Ssh), "/w")
+        val done = "claude\t" + """{"type":"result","duration_ms":1000}"""
+        p.chats = listOf(Chat("b", "/w"), Chat("k", "/w", parent = "b", name = "Drop the column", asksAs = "Drop it or keep it?"))
+        val asked = listOf("Drop it or keep it?", "Drop it or keep it?", "Drop it\nKeep it")
+        p.receive("b\t" + records("bot", listOf("Iris", "7")))
+        p.receive("b\t" + records("wake", listOf("Asked: Drop the column", "", "p", "", "k:9")))
+        p.receive("b\t" + records("asks", listOf("k:9", "waits", "", "") + asked))
+        expect(!p.needsYou(p.chat("b")!!))
+        p.receive("b\t$done")
+        val ask = p.chat("b")!!.asks[0]
+        expect(p.chat("b")!!.items[0].callID == "k:9" && p.takes(ask) && ask.qs[0].choices == listOf("Drop it", "Keep it"))
+        // The agent's chat needs the person, not the subagent's, and says what is asked.
+        expect(p.needsYou(p.chat("b")!!) && !p.needsYou(p.chat("k")!!) && p.asksNow(p.chat("b")!!) == "Drop the column asks: Drop it or keep it?")
+        // Answered here, it takes no second answer while the first is on its way.
+        p.send("k", "Keep it")
+        expect(!p.takes(ask) && !p.needsYou(p.chat("b")!!.copy(unread = false)))
+        p.receive("b\t" + records("asks", listOf("k:9", "agent", "Rename it", "") + asked))
+        expect(p.chat("b")!!.asks.size == 1 && p.chat("b")!!.asks[0].answered("Iris") == "Iris answered: Rename it")
+    }
 }

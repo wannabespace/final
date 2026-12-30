@@ -1,0 +1,158 @@
+namespace final
+
+/// Bot `b` at rest with subagents k0.. on `tasks`, each at work, and one window with the bot open.
+priv fn asked_bot(tasks: Vec<str>) -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
+    let s = bot_server()
+    s.clients.push(Client { fd: -1, cwd: "/w" })
+    s.handle(0, "open\tb")
+    for i in 0..tasks.len() { s.start_kid("k$i", "/w", "b", "", tasks[i]) }
+    s.clients[0].outbox.clear()
+    s
+}
+
+/// Subagent `c` ends its turn asking, with two choices.
+priv fn ends_asking(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.record(c, said_json("Two tables still read it. What should become of the column?\\n\\n1. Drop it\\n2. Keep it"))
+    s.record(c, done_json(10))
+}
+
+/// The bot as its window holds it, from what it was sent since the last time.
+priv fn window_takes(mut s: Server, mut w: Chat) {
+    let text = s.clients[0].outbox.to_str() ?? ""
+    s.clients[0].outbox.clear()
+    for l in text.lines() { if l.starts_with("b\t") { w.apply_record(l[2..l.len()]) } }
+}
+
+/// How subagent `kid`'s question stands in what the window holds.
+priv fn ask_stands(w: Chat, kid: str) -> AskedOf { if w.asks.find(|x| asked_kid(x.key) == kid) is .Some(x) { x.state } else { .Waits } }
+
+test "a subagent's question is in its agent's chat, whole, with its choices, and settles as the person answers it there or in the subagent" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = asked_bot(["Drop the old column"])
+        let w = Chat.new("b", "/w")
+        ends_asking(mut s, 1)
+        window_takes(mut s, mut w)
+        assert w.items[w.items.len() - 1].id == w.asks[0].key && w.kid_asks == [w.asks[0].key.clone()]
+        assert w.asks.len() == 1 && w.asks[0].state == AskedOf.Waits && asked_kid(w.asks[0].key) == "k0"
+        assert w.asks[0].qs == [Asked { lead: "Two tables still read it. What should become of the column?", question: "What should become of the column?", choices: ["Drop it", "Keep it"] }]
+        s.handle(0, "${records("send\tk0\t/w", ["Keep it"])}")
+        window_takes(mut s, mut w)
+        assert w.asks.len() == 1 && w.asks[0].state == AskedOf.Person && w.asks[0].said == "Keep it" && w.asks[0].picks == [1]
+        // The agent answers after: an ordinary message, told as late, and the first answer stands.
+        let why = ""
+        let said = s.steer("b", "k0", "Drop it", mut why)
+        assert why == "" && said.starts_with("Queued for k0") && said.contains("Its question (What should become of the column?) was answered by the person before this: Keep it")
+        window_takes(mut s, mut w)
+        assert (if s.kid_ask(w.asks[0].key) is .Some(x) { x.state } else { AskedOf.Waits }) == AskedOf.Person && w.asks[0].said == "Keep it"
+    }
+}
+
+test "the agent's answer settles it as the agent's, and the person's after it is an ordinary message" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = asked_bot(["Drop the old column"])
+        let w = Chat.new("b", "/w")
+        ends_asking(mut s, 1)
+        let why = ""
+        let said = s.steer("b", "k0", "Drop it", mut why)
+        assert said.starts_with("Sent to k0") && said.contains("It waited on: What should become of the column?")
+        s.handle(0, "${records("send\tk0\t/w", ["Keep it"])}")
+        window_takes(mut s, mut w)
+        assert w.asks.len() == 1 && w.asks[0].state == AskedOf.Agent && w.asks[0].said == "Drop it" && w.asks[0].picks == [0]
+        assert s.chats[1].queue.len() == 1 && s.chats[1].queue[0].text == "Keep it"
+    }
+}
+
+test "a question asked and answered by the person while the agent worked is told to it as both, and its end as that" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = asked_bot(["Drop the old column"])
+        s.record(0, s.chats[0].ask("go on", [], []))
+        ends_asking(mut s, 1)
+        assert s.chats[0].told == ["k0"]
+        s.handle(0, "${records("send\tk0\t/w", ["Neither: rename it"])}")
+        let w = Chat.new("b", "/w")
+        s.record(0, done_json(10))
+        let sent = s.chats[0].outbox[s.chats[0].outbox.len() - 1]
+        assert sent.contains("asked: What should become of the column?\\nThe person answered: Neither: rename it\\nIt works on that now.")
+        window_takes(mut s, mut w)
+        assert w.items[w.items.len() - 1].text == "Asked: Drop the old column"
+        assert w.asks.len() == 1 && w.asks[0].state == AskedOf.Person && w.asks[0].said == "Neither: rename it" && w.asks[0].picks.is_empty()
+        s.record(0, done_json(10))
+        s.record(1, said_json("Renamed."))
+        s.record(1, done_json(10))
+        let end = s.chats[0].outbox[s.chats[0].outbox.len() - 1]
+        assert end.contains("ended: done.") && end.contains("Before this turn it asked: What should become of the column?\\nThe person answered: Neither: rename it")
+    }
+}
+
+test "several asking are one card each, and one answered leaves the other waiting" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = asked_bot(["One", "Two"])
+        s.record(0, s.chats[0].ask("go on", [], []))
+        ends_asking(mut s, 1)
+        ends_asking(mut s, 2)
+        s.record(0, done_json(10))
+        let w = Chat.new("b", "/w")
+        window_takes(mut s, mut w)
+        assert w.items[w.items.len() - 1].text == "2 subagents ended: One, Two" && w.asks.len() == 2 && w.kid_asks.len() == 2
+        s.handle(0, "${records("send\tk1\t/w", ["Drop it"])}")
+        window_takes(mut s, mut w)
+        assert ask_stands(w, "k0") == AskedOf.Waits && ask_stands(w, "k1") == AskedOf.Person
+        // Put away, a question waits on no one.
+        s.handle(0, "archive\tk0")
+        window_takes(mut s, mut w)
+        assert ask_stands(w, "k0") == AskedOf.Gone
+    }
+}
+
+test "a server that starts between the question and the answer has both from the subagent's log" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = asked_bot(["Drop the old column"])
+        ends_asking(mut s, 1)
+        s.record(0, done_json(10))
+        let again = Server {}
+        for c in 0..2u64 {
+            let .Some((chat, log)) = Chat.read_log(s.chats[c].id, log_text("/w", s.logs[c])) else { assert false; return }
+            again.chats.push(chat)
+            again.logs.push(log)
+        }
+        again.clients.push(Client { fd: -1, cwd: "/w" })
+        again.handle(0, "open\tb")
+        let w = Chat.new("b", "/w")
+        window_takes(mut again, mut w)
+        assert w.asks.len() == 1 && w.asks[0].state == AskedOf.Waits && again.chats[0].kid_asks.len() == 1
+        // Its row keeps what it was told of, so a chat not open needs the person all the same.
+        let row = Chat.new("b", "")
+        row.apply_record(list_record(again.chats[0]))
+        assert row.kid_asks == again.chats[0].kid_asks
+        again.handle(0, "${records("send\tk0\t/w", ["Drop it"])}")
+        window_takes(mut again, mut w)
+        assert w.asks[0].state == AskedOf.Person && w.asks[0].picks == [0]
+        // A fork of the agent shows no card: they are not its to answer.
+        again.fork("f", "/w", "b", 0)
+        let f = again.index("f") ?? 0
+        assert again.asks_lines(f, again.logs[f]) == "" && again.chats[f].kid_asks.is_empty()
+    }
+}
+
+test "the person's message to the agent hands its subagents' questions back, but not one that answers the agent's own" {
+    let ch = Chat.new("b", "/w")
+    ch.apply_record(records("wake", ["Asked: One", "", "p", "", "k0:7"]))
+    ch.apply_record(said_json("I leave that to you. Shall I tag the release?"))
+    ch.apply_record(done_json(10))
+    ch.apply_record(record("user", "Yes"))
+    assert ch.kid_asks == ["k0:7"]
+    ch.apply_record(said_json("Tagged."))
+    ch.apply_record(done_json(10))
+    ch.apply_record(record("user", "Leave it"))
+    assert ch.kid_asks.is_empty()
+}
+
+test "a row the store kept before the last field came is still read" {
+    let ch = Chat.new("b", "/w")
+    ch.bot = "Pip"
+    let old = list_record(ch)
+    let parts = old.split("\t")
+    let row = Chat.new("b", "")
+    row.apply_record(std.text.join(parts.slice(0, parts.len() - 1), "\t"))
+    assert row.bot == "Pip" && row.cwd == "/w"
+}

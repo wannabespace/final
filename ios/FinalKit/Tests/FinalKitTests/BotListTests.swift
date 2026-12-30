@@ -39,7 +39,7 @@ import Foundation
     #expect(p.kidDetail(p.chat("k4")!) == "")
     // A row not opened here says how its last turn ended.
     var row = Chat(id: "r", cwd: "/w")
-    row.takeList(["/w", "Lint", "", "", "", "0", "b", "", "0", "0", "", "yes", "yes", "2", "", "Done: lint is clean"] + Array(repeating: "0", count: 9) + ["", "", "", "", "", ""])
+    row.takeList(["/w", "Lint", "", "", "", "0", "b", "", "0", "0", "", "yes", "yes", "2", "", "Done: lint is clean"] + Array(repeating: "0", count: 9) + ["", "", "", "", "", "", ""])
     #expect(!row.whole && row.kidLast == "Done: lint is clean")
     #expect(Project(machine: p.machine, path: "/w").kidsLabel("b") == "")
 }
@@ -151,4 +151,35 @@ import Foundation
     p.rename("b", "   ")
     p.rename("b", "Atlas")
     #expect(p.outbox.count == n && p.chat("b")?.title == "Atlas")
+}
+
+// The twin of chat/subagent_questions_tests.blood: a subagent's question in its agent's chat.
+@MainActor @Test func aSubagentsQuestionWaitsInItsAgentsChatAndIsAnsweredThere() {
+    let p = Project(machine: board().machine, path: "/w")
+    let done = "claude\t" + #"{"type":"result","duration_ms":1000}"#
+    var kid = Chat(id: "k", cwd: "/w")
+    kid.parent = "b"; kid.name = "Drop the column"; kid.asksAs = "Drop it or keep it?"
+    p.chats = [Chat(id: "b", cwd: "/w"), kid]
+    let asked = ["k:9", "waits", "", "", "Drop it or keep it?", "Drop it or keep it?", "Drop it\nKeep it"]
+    p.receive("b\t" + records("bot", ["Iris", "7"]))
+    p.receive("b\t" + records("wake", ["Asked: Drop the column", "", "p", "", "k:9"]))
+    p.receive("b\t" + records("asks", asked))
+    #expect(!p.needsYou(p.chat("b")!))
+    p.receive("b\t" + done)
+    let ask = p.chat("b")!.asks[0]
+    #expect(p.chat("b")!.items[0].callID == "k:9" && p.takes(ask) && ask.card(live: true).state == .live && ask.qs[0].choices == ["Drop it", "Keep it"])
+    // The agent's chat needs the person, not the subagent's, and says what is asked.
+    #expect(p.needsYou(p.chat("b")!) && !p.needsYou(p.chat("k")!) && p.asksNow(p.chat("b")!) == "Drop the column asks: Drop it or keep it?")
+    // Answered here, it takes no second answer while the first is on its way.
+    p.send("k", text: "Keep it")
+    #expect(!p.takes(ask) && !p.needsYou(p.chat("b")!))
+    p.receive("b\t" + records("asks", ["k:9", "person", "Keep it", "1"] + asked[4...]))
+    let settled = p.chat("b")!.asks[0]
+    #expect(p.chat("b")!.asks.count == 1 && settled.card(live: false).pages[0].picked == 1 && settled.answered(by: "Iris") == "You answered")
+    p.receive("b\t" + records("asks", ["k:9", "agent", "Rename it", ""] + asked[4...]))
+    #expect(p.chat("b")!.asks[0].answered(by: "Iris") == "Iris answered: Rename it")
+    // Its agent's answer, in the subagent's own chat, checks the choice it picked.
+    var own = Chat(id: "o", cwd: "/w")
+    for r in [records("user", ["go"]), "claude\t" + #"{"type":"assistant","message":{"content":[{"type":"text","text":"Drop it or keep it?\n\n1. Drop it\n2. Keep it"}]}}"#, done, records("user", ["[final] From Iris, the agent that started you:\n\nKeep it"])] { own.apply(record: r) }
+    #expect(own.chosen(1) == 1)
 }

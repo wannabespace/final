@@ -179,3 +179,36 @@ struct AskCard: View {
         return (0, 0)
     }
 }
+
+/// A subagent's question in the chat of the agent that started it (chat/subagent_questions.blood's
+/// `kid_cards`): the same card, whose answer goes to the subagent, a field for the person's own words,
+/// and once it settles who answered.
+struct KidAskView: View {
+    var ask: KidAsk
+    var chat: Chat
+    var project: Project
+    /// Whether it says which subagent asks: several do.
+    var named: Bool
+    @State private var typed = ""
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        let live = project.takes(ask), title = project.chat(ask.kid)?.title ?? "", said = ask.answered(by: chat.bot)
+        let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        VStack(alignment: .leading, spacing: 8) {
+            if named { Text(title).font(Face.secondary).foregroundStyle(Ink.muted) }
+            AskCard(ask: ask.card(live: live), picked: project.answered, send: { project.send(ask.kid, text: $0) }, other: { typing = true })
+            if !said.isEmpty { Text(said).font(Face.secondary).foregroundStyle(Ink.muted) }
+            // Words being written as the agent answered are kept, and go as an ordinary message.
+            if live || !typed.isEmpty {
+                HStack(spacing: 8) {
+                    TextField("Or in your own words", text: $typed, axis: .vertical)
+                        .font(Face.reply).focused($typing).padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: 44)
+                        .overlay { Notched().strokeBorder(Ink.hairlineHover, lineWidth: CELL) }
+                        .accessibilityLabel("Answer \(title) in your own words")
+                    if !words.isEmpty { Button("Send") { project.send(ask.kid, text: words); typed = "" }.buttonStyle(.final(.outline, small: true)) }
+                }
+            }
+        }
+    }
+}

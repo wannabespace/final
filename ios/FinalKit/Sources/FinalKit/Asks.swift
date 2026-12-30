@@ -416,7 +416,7 @@ extension Chat {
         a.state = asking?.id == items[i].id ? .live : waits ? .kept : .settled
         guard a.state == .settled else { return a }
         if a.several.isEmpty { a.pages[0].picked = chosen(i) }
-        else if k < items.count { for (g, n) in picksOf(a.several, items[k].text).enumerated() { a.pages[g].picked = n } }
+        else if k < items.count { for (g, n) in picksOf(a.several, saidFrom(items[k].text)?.text ?? items[k].text).enumerated() { a.pages[g].picked = n } }
         return a
     }
 
@@ -433,7 +433,7 @@ extension Chat {
             k += 1
         }
         guard k < items.count else { return nil }
-        return chosenOf(items[i].text, said: items[k].text)
+        return chosenOf(items[i].text, said: saidFrom(items[k].text)?.text ?? items[k].text)
     }
 }
 

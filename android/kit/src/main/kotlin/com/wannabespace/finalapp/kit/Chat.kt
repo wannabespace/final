@@ -249,6 +249,10 @@ data class Chat(
     /** The chat this one was forked from, its title then and how it goes on from it ("origin"
      *  record: "transcript" or "session"), the twin of Chat.origin in server/chats/chat.blood. */
     var origin: String = "",
+    /** The questions of its subagents it was told of since the person last wrote to it (Chat.kid_asks), and
+     *  what those its transcript names ask and how each stands ("asks" lines). */
+    var kidAsks: List<String> = emptyList(),
+    var asks: List<KidAsk> = emptyList(),
     var originTitle: String = "",
     var originKind: String = "",
     /** A bot's schedules, as the server keeps them ("schedules" record). */
@@ -348,6 +352,7 @@ data class Chat(
         // p[28] is its account, which this app does not show.
         next = p[29]
         pausedAs = p[30].toLongOrNull() ?: 0L
+        kidAsks = askKeys(p[31])
         items = emptyList()
         queue = emptyList()
         whole = false
@@ -533,6 +538,7 @@ data class Chat(
                 originKind = parts[2]
                 // A copy begins an agent session of its own, and what the origin used is not its use.
                 if (items.isNotEmpty()) {
+                    kidAsks = emptyList()
                     // Nor is the origin's stopped turn its to go on with.
                     items = items.map { if (it.`when` > 0) it.copy(`when` = 0) else it }
                     session = ""
@@ -551,6 +557,7 @@ data class Chat(
                 parts[1].toULongOrNull()?.let { seed = it }
             }
             "parent" -> parent = first
+            "asks" -> kidAskOf(parts)?.let { a -> asks = asks.filter { it.key != a.key } + a }
             "missed" -> push(Item(Kind.Notice, "Missed: $first"))
             // What an agent did to a chat it started, or was done to this one by it (server/bots/subagents.blood's
             // `noted`): what, the chat it is about, the words.
@@ -564,9 +571,13 @@ data class Chat(
                     doubtGiven()
                     halt()
                 }
+                val keys = if (f[0] == "wake") parts.getOrElse(4) { "" } else ""
+                for (k in askKeys(keys)) kidAsks = kidAsks.filter { askedKid(it) != askedKid(k) } + k
                 push(if (handover) Item(Kind.Carry, callID = parts.getOrElse(2) { "line" }, input = parts.getOrElse(3) { "" }, at = meter.context, mid = true)
-                    else if (f[0] == "wake") Item(Kind.Wake, first, detail = parts.getOrElse(1) { "" }) else Item(Kind.User, first, images = parts.drop(1), spot = spot))
-                // A turn the server starts keeps the question the person has not answered.
+                    else if (f[0] == "wake") Item(Kind.Wake, first, detail = parts.getOrElse(1) { "" }, callID = keys) else Item(Kind.User, first, images = parts.drop(1), spot = spot))
+                // A turn the server starts keeps the question the person has not answered. The person's message
+                // hands back what its subagents ask too, unless it answers the chat's own question.
+                if (f[0] == "user" && asksAs.isEmpty()) kidAsks = emptyList()
                 if (handover) carry = Carry.Handing else if (f[0] == "user") asksAs = ""
                 if (!handover && (f[0] == "user" || parts.getOrNull(1) != "carried")) beforeMs = 0
                 echo = true

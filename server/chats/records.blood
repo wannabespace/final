@@ -19,17 +19,19 @@ pub fn list_record(s: Chat) -> str {
     parts.push(if s.hold is .Some(h) { "${h.until} ${h.kind} ${yes(h.known)}" } else { "" })
     // Its account, the model picked for its next turn, and when the person stopped its last one.
     parts.append_move([s.account.clone(), s.next.clone(), if s.paused() > 0 { "${s.paused()}" } else { "" }])
+    parts.push(std.text.join(s.kid_asks, " "))
     records("list", parts)
 }
 
 priv fn yes(b: bool) -> str { if b { "yes" } else { "" } }
 
 /// How many fields a `list` record has.
-priv const LIST_FIELDS: u64 = 31
+priv const LIST_FIELDS: u64 = 32
 
 /// Takes a `list` record's fields (`list_line`): the chat as its row shows it, its transcript not here.
 priv fn Chat.take_list(mut s: Chat, p: Vec<str>) {
-    if p.len() != LIST_FIELDS { return }
+    // A row the store kept before its last field came is still the chat's.
+    if p.len() != LIST_FIELDS && p.len() != LIST_FIELDS - 1 { return }
     s.cwd = p[0].clone()
     s.name = p[1].clone()
     s.pick = p[2].clone()
@@ -52,6 +54,7 @@ priv fn Chat.take_list(mut s: Chat, p: Vec<str>) {
     s.account = p[28].clone()
     s.next = p[29].clone()
     s.paused_as = p[30].parse_i64() ?? 0
+    s.kid_asks = if p.len() == LIST_FIELDS { ask_keys(p[31]) } else { [] }
     s.meter = Meter { turns: p[16].parse_u64() ?? 0, context: p[17].parse_u64() ?? 0, window: p[18].parse_u64() ?? 0, tokens: p[19].parse_u64() ?? 0, cached: p[20].parse_u64() ?? 0, ms: p[21].parse_u64() ?? 0, base: p[22].parse_u64() ?? 0, base_at: p[23].parse_u64() ?? 0, cost: std.num.parse_f64(p[24]) ?? 0.0, priced: p[25] == "yes" }
     s.items.clear()
     s.queue.clear()
@@ -212,6 +215,11 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
         "noted" => if parts.len() >= 3 { s.items.push(Item { kind: .Notice, text: parts[2].clone(), detail: parts[0].clone(), id: parts[1].clone() }) },
         "started" => s.start_session(parts[0]),
         "list" => s.take_list(parts),
+        // Never in the log: a subagent's question as its own log has it (`server/bots/asks.blood`).
+        "asks" => if read_asks(parts) is .Some(x) {
+            s.asks.retain(|a| a.key != x.key)
+            s.asks.push(x)
+        },
         "pick" => {
             s.pick = parts[0].clone()
             // It is there: one picked while the chat was moving is still to come.
@@ -244,6 +252,7 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
                 // Nor is the origin's stopped turn its to go on with.
                 for it in mut s.items { if it.kind == Kind.Notice { it.when = 0 } }
                 s.name = ""
+                s.kid_asks = []
                 s.meter = Meter { context: if s.origin_kind == "session" { s.meter.context } else { 0 }, window: s.meter.window }
             }
         }
@@ -253,7 +262,9 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
                 if s.name.is_empty() && s.origin.is_empty() && !s.items.any(|it| it.kind == Kind.User) { s.name = name_of(parts[0]) }
                 s.spot = s.spot.next(false)
                 s.items.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()), spot: s.spot })
-                // The person's message answers what the chat asked; a turn the server starts does not.
+                // The person's message answers what the chat asked; a turn the server starts does not. It
+                // hands back what its subagents ask too, unless it answers the chat's own question.
+                if s.asks_as.is_empty() { s.kid_asks = [] }
                 s.asks_as = ""
                 s.took_in(parts[0], parts.len() - 1)
                 s.before_ms = 0
@@ -268,7 +279,8 @@ priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
                     s.doubt_given()
                     s.halt()
                 }
-                s.items.push(Item { kind: .Wake, text: parts[0].clone(), detail: if parts.len() > 1 { parts[1].clone() } else { "" }, output: if parts.len() > 2 { parts[2].clone() } else { "" }, input: if parts.len() > 3 { parts[3].clone() } else { "" } })
+                s.items.push(Item { kind: .Wake, text: parts[0].clone(), detail: if parts.len() > 1 { parts[1].clone() } else { "" }, output: if parts.len() > 2 { parts[2].clone() } else { "" }, input: if parts.len() > 3 { parts[3].clone() } else { "" }, id: if parts.len() > 4 { parts[4].clone() } else { "" } })
+                if parts.len() > 4 { for k in ask_keys(parts[4]) { s.kid_asks.retain(|x| asked_kid(x) != asked_kid(k)); s.kid_asks.push(k.clone()) } }
                 if parts.len() < 2 || parts[1] != "carried" { s.before_ms = 0 }
             }
             s.echo = true

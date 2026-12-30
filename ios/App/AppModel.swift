@@ -246,15 +246,16 @@ final class AppModel {
     /// for that turn whichever link heard of it (the folder's, the machine's every-chat one, or a
     /// background check), so none rings twice. A chat that ends asking says its question.
     private func ring(_ chat: Chat, in p: Project) {
-        // As on the Mac: none for a chat another chat started, or one whose own chats still work.
-        if !chat.parent.isEmpty || p.chats.contains(where: { $0.parent == chat.id && $0.busy }) { return }
+        // As on the Mac: none for a chat another chat started, or one whose own chats still work,
+        // unless one of them asks and its agent left it to the person.
+        if !chat.parent.isEmpty || p.kidWaiting(chat) == nil && p.chats.contains(where: { $0.parent == chat.id && $0.busy }) { return }
         let place = p.machine.remote.at(chat.home)
         let id = "\(place)#\(chat.id)#\(chat.meter.turns)"
         guard !Rung.has(id) else { return }
         Rung.add(id)
         let n = UNMutableNotificationContent()
         n.title = chat.title
-        let asks = chat.asksAs
+        let asks = p.asksNow(chat)
         n.body = asks.isEmpty ? chat.ended : asks
         n.subtitle = (asks.isEmpty ? "" : "Needs you · ") + (chat.home as NSString).lastPathComponent
         n.sound = .default

@@ -293,7 +293,7 @@ data class Answered(val choices: List<String>, val pick: Int)
 fun Chat.chosen(i: Int): Int? {
     if (i !in items.indices) return null
     for (it in items.drop(i + 1)) {
-        if (it.kind == Kind.User) return chosenOf(items[i].text, it.text)
+        if (it.kind == Kind.User) return chosenOf(items[i].text, saidFrom(it.text)?.second ?: it.text)
         if (it.kind == Kind.Assistant && it.text.isNotBlank()) return null
     }
     return null

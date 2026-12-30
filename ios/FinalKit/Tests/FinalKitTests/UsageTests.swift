@@ -121,7 +121,7 @@ private let tool = "claude\t" + #"{"type":"assistant","message":{"content":[{"ty
     p.outbox = []
     p.receive("c1\t" + record("user", "go on"))
     p.rejoin()
-    p.receive("c1\tlist\t" + ["/w", "t", "opus", "claude-opus-4-5", "", "0", "", "", "1", "1", "", "yes", "yes", "4", "", "Done", "2", "5000", "200000", "2400", "2000", "9000", "0", "0", "0.5", "yes", "", "", "", "", ""].map(jsonString).joined(separator: "\t"))
+    p.receive("c1\tlist\t" + ["/w", "t", "opus", "claude-opus-4-5", "", "0", "", "", "1", "1", "", "yes", "yes", "4", "", "Done", "2", "5000", "200000", "2400", "2000", "9000", "0", "0", "0.5", "yes", "", "", "", "", "", ""].map(jsonString).joined(separator: "\t"))
     #expect(names(u).last == "message_send")
     p.settle()
     let end = properties(u.lines.last!)

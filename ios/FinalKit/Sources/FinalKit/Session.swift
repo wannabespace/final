@@ -176,7 +176,7 @@ public struct Brief: Equatable, Sendable {
 }
 
 /// The number of the server's lines and records this app speaks (`LINES` in server/serve.blood).
-public let serverLines = 1
+public let serverLines = 2
 
 /// What to say when `answer`, a server's to `build`, is one of other lines than this app's, "" when it
 /// is not (`other_final`): which of the two has to be updated.
@@ -289,16 +289,19 @@ public final class Project: Identifiable {
         if b.blank { return (.new, working) }
         if b.busy { return (.working, working) }
         if b.failed { return (.failed, working) }
-        if working > 0 { return (.waiting, working) }
+        if working > 0 && kidWaiting(b) == nil { return (.waiting, working) }
         return (needsYou(b) ? .needsYou : .idle, working)
     }
 
     /// Whether chat `c` waits on the person, for bots and chats alike (`App.needs_you` in
     /// bots/bots.blood): nothing it started still works, and it asks the person something
     /// (`asksAs`) until it is answered, seen or not, or it is a bot (which reports back) that
-    /// ended unseen.
+    /// ended unseen. A subagent it was told of that still asks waits on the person here, whatever else
+    /// works, and never in the subagent's own chat too.
     public func needsYou(_ c: Chat) -> Bool {
-        if c.busy || c.hold != nil || kids(c.id).contains(where: \.busy) { return false }
+        if c.busy || c.hold != nil || chats.contains(where: { $0.id == c.parent && $0.isBot }) { return false }
+        if kidWaiting(c) != nil { return true }
+        if kids(c.id).contains(where: \.busy) { return false }
         return !c.asksAs.isEmpty || (c.unread && c.isBot)
     }
 

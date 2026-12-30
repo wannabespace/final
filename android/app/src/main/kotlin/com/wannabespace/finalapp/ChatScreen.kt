@@ -71,7 +71,11 @@ import com.wannabespace.finalapp.kit.Chat
 import com.wannabespace.finalapp.kit.Commit
 import com.wannabespace.finalapp.kit.Job
 import com.wannabespace.finalapp.kit.Kept
+import com.wannabespace.finalapp.kit.AskedOf
+import com.wannabespace.finalapp.kit.KidAsk
 import com.wannabespace.finalapp.kit.Kind
+import com.wannabespace.finalapp.kit.askKeys
+import com.wannabespace.finalapp.kit.takes
 import com.wannabespace.finalapp.kit.Project
 import com.wannabespace.finalapp.kit.SSHFailure
 import com.wannabespace.finalapp.kit.Script
@@ -429,9 +433,13 @@ private fun PieceView(piece: Piece, chat: Chat, project: Project, says: Says) {
                     FinalButton("Continue", small = true) { project.resume(chat.id) }
                 } else Text(i.text, Modifier.fillMaxWidth(), Ink.muted, textAlign = TextAlign.Center, style = Face.secondary)
                 Kind.Error -> ErrorCard(i, chat, project, i.id == chat.items.lastOrNull()?.id)
-                Kind.Wake -> Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Mark("bell")
-                    Text(i.text.ifEmpty { "Final started this turn" }, color = Ink.muted, style = Face.secondary)
+                Kind.Wake -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                        Mark("bell")
+                        Text(i.text.ifEmpty { "Final started this turn" }, color = Ink.muted, style = Face.secondary)
+                    }
+                    val asks = askKeys(i.callID).mapNotNull { k -> chat.asks.find { it.key == k } }
+                    for (a in asks) key(a.key) { KidAskView(a, chat, project, asks.size > 1) }
                 }
                 Kind.Carry -> Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Mark("arrow.uturn.forward")
@@ -653,6 +661,31 @@ private fun AskView(ask: Asking, picked: (index: Int, count: Int, question: Int)
                 }
                 if (at > 0) FinalButton("Previous Question", ButtonKind.Ghost, small = true) { step = at - 1 }
             }
+        }
+    }
+}
+
+/** A subagent's question in the chat of the agent that started it (chat/subagent_questions.blood's kid_cards):
+ *  the same choices, whose answer goes to the subagent, a field for the person's own words, and once it
+ *  settles who answered. [named]: it says which subagent asks, since several do. */
+@Composable
+private fun KidAskView(ask: KidAsk, chat: Chat, project: Project, named: Boolean) {
+    var typed by rememberSaveable(ask.key) { mutableStateOf("") }
+    val live = project.takes(ask)
+    val title = project.chat(ask.kid)?.title ?: ""
+    val send = { said: String -> project.send(ask.kid, said) }
+    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+        if (named) Text(title, color = Ink.muted, style = Face.secondary)
+        if (live && ask.qs.any { it.choices.isNotEmpty() }) {
+            val one = ask.qs.singleOrNull()
+            AskView(Asking(one?.lead ?: "", one?.choices ?: emptyList(), if (one == null) ask.qs else emptyList()), project::answered, send)
+        } else for (q in ask.qs) Text(q.lead, color = Ink.fg, style = Face.reply)
+        val said = if (ask.state == AskedOf.Waits) "" else ask.answered(chat.bot)
+        if (said.isNotEmpty()) Text(said, color = Ink.muted, style = Face.secondary)
+        // Words being written as the agent answered are kept, and go as an ordinary message.
+        if (live || typed.isNotEmpty()) Row(Modifier.border(1.dp, Ink.hairlineHover, Notched()).heightIn(min = 48.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Field(typed, { typed = it }, "Or in your own words", Modifier.weight(1f).semantics { contentDescription = "Answer $title in your own words" }, lines = 4, style = Face.reply)
+            if (typed.isNotBlank()) FinalButton("Send", small = true) { send(typed.trim()); typed = "" }
         }
     }
 }

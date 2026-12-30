@@ -13,7 +13,9 @@ import android.content.Context
 import android.content.Intent
 import com.wannabespace.finalapp.kit.Chat
 import com.wannabespace.finalapp.kit.Project
+import com.wannabespace.finalapp.kit.asksNow
 import com.wannabespace.finalapp.kit.folderName
+import com.wannabespace.finalapp.kit.kidWaiting
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -48,8 +50,9 @@ internal object Notify {
      *  whichever link heard of it (the folder's, the machine's every-chat one, or a background check), so
      *  none rings twice. A chat that ends asking says its question. */
     fun ring(context: Context, chat: Chat, p: Project) {
-        // As on the Mac: none for a chat another chat started, or one whose own chats still work.
-        if (chat.parent.isNotEmpty() || p.kids(chat.id).any { it.busy }) return
+        // As on the Mac: none for a chat another chat started, or one whose own chats still work,
+        // unless one of them asks and its agent left it to the person.
+        if (chat.parent.isNotEmpty() || p.kidWaiting(chat) == null && p.kids(chat.id).any { it.busy }) return
         val place = p.machine.remote.at(chat.home)
         val id = "$place#${chat.id}#${chat.meter.turns}"
         val prefs = context.getSharedPreferences("final", Context.MODE_PRIVATE)
@@ -57,7 +60,7 @@ internal object Notify {
         if (id in rung || !allowed(context)) return
         prefs.edit().putString("rung", (rung + id).takeLast(RUNG_MOST).joinToString("\n")).apply()
         val tap = Intent(context, MainActivity::class.java).setAction("chat#$id").putExtra("project", place).putExtra("chat", chat.id)
-        val asks = chat.asksAs
+        val asks = p.asksNow(chat)
         val body = asks.ifEmpty { chat.ended }
         context.getSystemService(NotificationManager::class.java).notify(
             "$place#${chat.id}", 1,

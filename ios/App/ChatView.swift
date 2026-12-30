@@ -630,11 +630,15 @@ struct PieceView: View {
             .frame(maxWidth: .infinity, alignment: .center)
         case let .error(i): ErrorCard(item: i, chat: chat, project: project, last: i.id == chat.items.last?.id)
         case let .wake(i):
-            HStack(spacing: 8) {
-                Image(systemName: "bell").font(.system(size: 12)).foregroundStyle(Ink.muted)
-                Text(i.text.isEmpty ? "Final started this turn" : i.text).font(Face.secondary).foregroundStyle(Ink.muted)
+            let asks = askKeys(i.callID).compactMap { k in chat.asks.first { $0.key == k } }
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "bell").font(.system(size: 12)).foregroundStyle(Ink.muted)
+                    Text(i.text.isEmpty ? "Final started this turn" : i.text).font(Face.secondary).foregroundStyle(Ink.muted)
+                }
+                .accessibilityElement(children: .combine)
+                ForEach(asks) { KidAskView(ask: $0, chat: chat, project: project, named: asks.count > 1) }
             }
-            .accessibilityElement(children: .combine)
         case let .carry(i):
             HStack(spacing: 8) {
                 Image(systemName: "arrow.uturn.forward").font(.system(size: 12)).foregroundStyle(Ink.muted)

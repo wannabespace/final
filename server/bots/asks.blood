@@ -1,0 +1,160 @@
+namespace final
+
+// The questions a chat's subagents ended asking, as that chat shows them: the wake that told it of
+// one names the place in the subagent's log (`<chat>:<records before>`), and what was asked, whether it
+// still waits and who answered are read there each time, never kept apart (`Server.kid_ask`).
+
+/// How a subagent's question stands: it waits; the person or its agent answered it; or it was put
+/// away, or went on, with no answer.
+@derive(Copy, Eq, Show)
+pub enum AskedOf { Waits, Person, Agent, Gone }
+
+/// A question a subagent ended asking (the `asks` line): which, how it stands, the answer's words,
+/// the choice picked for each when they are the card's own, and what it asks.
+@derive(Eq, Show)
+pub struct KidAsk {
+    /// `<chat>:<place>`, as the wake that tells of it names it.
+    key: str,
+    state: AskedOf = .Waits,
+    said: str = "",
+    picks: Vec<u64> = [],
+    qs: Vec<Asked> = [],
+}
+
+/// The chat a key names.
+pub fn asked_kid(key: str) -> str { key.split(":")[0].clone() }
+
+/// How many records before a question's place are read for the reply that asks it, and how many at a
+/// time after it for the answer.
+priv const ASK_BACK: u64 = 64
+priv const ASK_ON: u64 = 256
+
+/// The questions of the wake record `rec`, by their keys; none for any other record.
+pub fn wake_asks(rec: str) -> Vec<str> {
+    if !rec.starts_with("wake\t") { return [] }
+    let parts = decode_all(fields(rec, 2)[1])
+    if parts.len() > 4 { ask_keys(parts[4]) } else { [] }
+}
+
+/// The keys written in `text`, a space between.
+pub fn ask_keys(text: str) -> Vec<str> { [k.clone() for k in text.split(" ") if !k.is_empty()] }
+
+/// The key of the question subagent `c` ended asking and its agent is told of: where its log stands
+/// while it waits, else where the message that answered it is; "" for one that asked nothing.
+pub fn Server.ask_key(s: Server, c: u64) -> str {
+    let ch = s.chats[c]
+    if kid_state(ch) == "asking" { return "${ch.id}:${s.logs[c].len()}" }
+    if !ch.busy || ch.answered() is .None { return "" }
+    let k = s.logs[c].len()
+    while k > 0 { k -= 1; if s.logs[c][k].starts_with("user\t") { return "${ch.id}:$k" } }
+    ""
+}
+
+/// What question `key` asks and how it stands, read from the subagent's log round its place; none when
+/// that is not there.
+pub fn Server.kid_ask(mut s: Server, key: str) -> Option<KidAsk> needs { std.sys.Env, std.sys.Fs } {
+    let p = key.split(":")
+    let c = s.index(p[0]) ?? return .None
+    if p.len() != 2 { return .None }
+    let at = p[1].parse_u64() ?? return .None
+    let near = Chat.new(p[0], "")
+    for r in s.records_in(c, if at > ASK_BACK { at - ASK_BACK } else { 0 }, at) { near.apply_record(r) }
+    let reply = [it.text.clone() for it in near.items if it.kind == Kind.Assistant && !it.text.trim().is_empty()]
+    if reply.is_empty() { return .None }
+    let qs = asks_of(reply[reply.len() - 1])
+    if qs.is_empty() { return .None }
+    let ask = KidAsk { key: key.clone(), qs }
+    let from = at
+    loop {
+        let recs = s.records_in(c, from, from + ASK_ON)
+        if recs.find(|r| r.starts_with("user\t")) is .Some(r) {
+            let words = decode_all(fields(r, 2)[1])
+            let text = if words.is_empty() { "" } else { words[0].clone() }
+            let by = said_from(text)
+            ask.state = if by is .Some(_) { .Agent } else { .Person }
+            ask.said = if by is .Some((_, rest)) { rest.trim().clone() } else { text.trim().clone() }
+            ask.picks = picks_for(ask.qs, ask.said)
+            return .Some(ask)
+        }
+        if recs.len() < ASK_ON { break }
+        from += ASK_ON
+    }
+    // One its own subagents' end took on keeps waiting, unless it asks another now.
+    if s.chats[c].archived || s.chats[c].question() != ask.qs[ask.qs.len() - 1].question { ask.state = .Gone }
+    .Some(ask)
+}
+
+/// The `asks` record of `ask`: its key, how it stands, the answer, the picks, then each question's
+/// words, question and choices (a line each).
+pub fn asks_record(ask: KidAsk) -> str {
+    let parts: Vec<str> = [ask.key.clone(), match ask.state { AskedOf.Waits => "waits", AskedOf.Person => "person", AskedOf.Agent => "agent", AskedOf.Gone => "gone" }, ends_of(ask.said, ANSWER_MOST), std.text.join(["$n" for n in ask.picks], " ")]
+    for q in ask.qs { parts.append_move([q.lead.clone(), q.question.clone(), std.text.join(q.choices, "\n")]) }
+    records("asks", parts)
+}
+
+/// The most of an answer a card or a note quotes.
+pub const ANSWER_MOST: u64 = 600
+
+/// The question an `asks` record's strings say, none when they are not one.
+pub fn read_asks(p: Vec<str>) -> Option<KidAsk> {
+    if p.len() < 7 || (p.len() - 4) % 3 != 0 { return .None }
+    let ask = KidAsk { key: p[0].clone(), state: match p[1] { "waits" => .Waits, "person" => .Person, "agent" => .Agent, _ => .Gone }, said: p[2].clone(), picks: [n.parse_u64() ?? 0 for n in p[3].split(" ") if !n.is_empty()] }
+    let k: u64 = 4
+    while k < p.len() {
+        ask.qs.push(Asked { lead: p[k].clone(), question: p[k + 1].clone(), choices: [l.clone() for l in p[k + 2].split("\n") if !l.is_empty()] })
+        k += 3
+    }
+    .Some(ask)
+}
+
+/// The `asks` lines of the questions the records `recs` of chat `c` tell of, for whoever is sent them;
+/// each that waits is watched until it does not (`tell_asks`).
+pub fn Server.asks_lines(mut s: Server, c: u64, recs: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
+    let out = ""
+    let id = s.chats[c].id.clone()
+    for rec in recs {
+        for key in wake_asks(rec) {
+            // A fork's subagents are the chat's it was made from: they are not its to answer.
+            let k = s.index(asked_kid(key)) ?? continue
+            if s.chats[k].parent != id { continue }
+            let ask = s.kid_ask(key) ?? continue
+            if ask.state == AskedOf.Waits && !s.asks.contains(key) { s.asks.push(key.clone()) }
+            out.push("$id\t${asks_record(ask)}\n")
+        }
+    }
+    out
+}
+
+/// Chat `c` changed: the questions of its that wait are read again, and those that no longer do told
+/// to the windows showing the chat that started it.
+pub fn Server.tell_asks(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs } {
+    let id = s.chats[c].id.clone()
+    if !s.asks.any(|k| asked_kid(k) == id) { return }
+    let p = s.index(s.chats[c].parent) ?? return
+    for key in [k.clone() for k in s.asks if asked_kid(k) == id] {
+        let ask = s.kid_ask(key) ?? continue
+        if ask.state == AskedOf.Waits { continue }
+        s.asks.retain(|k| k != key)
+        s.tell(p, "${s.chats[p].id}\t${asks_record(ask)}\n")
+    }
+}
+
+/// The question the message that began the chat's last turn answered, who wrote that message
+/// (`true` the person, else its agent) and its words; none when that turn answered none.
+pub fn Chat.answered(ch: Chat) -> Option<(str, bool, str)> {
+    let k = ch.items.len()
+    while k > 0 {
+        k -= 1
+        if ch.items[k].kind == Kind.Wake { return .None }
+        if ch.items[k].kind != Kind.User { continue }
+        // Back over its turn's end, to the reply before it: one said within a turn has its commands there.
+        let j = k
+        while j > 0 && (ch.items[j - 1].kind is Kind.Notice | Kind.Start | Kind.Thinking) { j -= 1 }
+        if j == 0 || ch.items[j - 1].kind != Kind.Assistant { continue }
+        let q = question_of(ch.items[j - 1].text)
+        if q.is_empty() { return .None }
+        let by = said_from(ch.items[k].text)
+        return .Some((q, by is .None, ends_of(if by is .Some((_, rest)) { rest } else { ch.items[k].text.clone() }, ANSWER_MOST).trim().clone()))
+    }
+    .None
+}

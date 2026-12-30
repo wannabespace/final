@@ -303,6 +303,10 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var size = 0
     public var ends = ""
     public var endedAs = ""
+    /// The questions of its subagents it was told of since the person last wrote to it (`Chat.kid_asks`),
+    /// and what those its transcript names ask and how each stands (`asks` lines).
+    public var kidAsks: [String] = []
+    public var asks: [KidAsk] = []
     /// The question its last turn ended asking the person, or "" (`Chat.question`, read by the
     /// server as the turn ends).
     public var asksAs = ""
@@ -383,6 +387,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         // p[28] is its account, which this app does not show.
         next = p[29]
         pausedAs = Int64(p[30]) ?? 0
+        kidAsks = askKeys(p[31])
         items = []
         queue = []
         whole = false
@@ -611,6 +616,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             if !items.isEmpty {
                 // Nor is the origin's stopped turn its to go on with.
                 for i in items.indices { items[i].when = 0 }
+                kidAsks = []
                 session = ""
                 name = ""
                 var m = Meter()
@@ -632,15 +638,19 @@ public struct Chat: Equatable, Sendable, Identifiable {
             echo = true
             beginTurn()
         case "carried": takeCarried(parts)
+        case "asks": if let a = KidAsk(parts) { asks.removeAll { $0.key == a.key }; asks.append(a) }
         case "uncut": takeUncut(parts.first ?? "")
         case "wake", "user":
             // A wake is a turn the server started for a bot: chats it started ended.
             if f[0] == "user" { spot = spot.next(false) }
             // A turn the server's end cut goes on: what was cut is over.
             if f[0] == "wake", parts.count > 1, parts[1] == "restart" { doubtGiven(); halt() }
-            push(f[0] == "wake" ? Item(kind: .wake, text: first, detail: parts.count > 1 ? parts[1] : "") : Item(kind: .user, text: first, images: Array(parts.dropFirst())))
-            // The person's message answers what the chat asked; a turn the server starts does not.
-            if f[0] == "user" { asksAs = ""; items[items.count - 1].spot = spot }
+            let keys = f[0] == "wake" && parts.count > 4 ? parts[4] : ""
+            for k in askKeys(keys) { kidAsks.removeAll { askedKid($0) == askedKid(k) }; kidAsks.append(k) }
+            push(f[0] == "wake" ? Item(kind: .wake, text: first, detail: parts.count > 1 ? parts[1] : "", callID: keys) : Item(kind: .user, text: first, images: Array(parts.dropFirst())))
+            // The person's message answers what the chat asked; a turn the server starts does not. It hands
+            // back what its subagents ask too, unless it answers the chat's own question.
+            if f[0] == "user" { if asksAs.isEmpty { kidAsks = [] }; asksAs = ""; items[items.count - 1].spot = spot }
             if f[0] == "user" || parts.count < 2 || parts[1] != "carried" { beforeMs = 0 }
             echo = true
             beginTurn()
