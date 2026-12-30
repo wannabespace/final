@@ -10,8 +10,8 @@ fun saidFrom(text: String): FromAgent? {
     val end = text.indexOf(":\n\n")
     if (end < 0) return null
     val said = text.substring(head.length, end)
-    val at = said.lastIndexOf("; message ")
-    if (at < 0 || said.substring(at + 10).substringBefore(' ').toIntOrNull() == null) return null
+    val at = said.lastIndexOf("; ")
+    if (at < 0 || said.substring(at + 2).substringBefore(' ').toIntOrNull() == null) return null
     val who = said.substring(0, at)
     val open = who.lastIndexOf(" (")
     val close = who.lastIndexOf("), ")

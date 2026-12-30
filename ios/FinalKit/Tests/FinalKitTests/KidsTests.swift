@@ -18,15 +18,15 @@ import Testing
 }
 
 @Test func aMessageFromTheAgentReadsUnderItsName() {
-    let text = "[final] From Pip (b-1), the agent that started you; message 1 of 8 since a person spoke:\n\nKeep the column.\n\nThen go on."
+    let text = "[final] From Pip (b-1), the agent that started you; 1 of 8 messages up or across since a person spoke:\n\nKeep the column.\n\nThen go on."
     #expect(saidFrom(text)?.name == "Pip" && saidFrom(text)?.id == "b-1" && saidFrom(text)?.text == "Keep the column.\n\nThen go on.")
-    #expect(queuedWords("[final] From Pip (old) (b), an agent; message 1 of 8 since a person spoke:\n\nGo on.") == "Pip (old): Go on." && queuedWords("Go on.") == "Go on.")
-    #expect(saidFrom("From Pip (b), an agent; message 1 of 8 since a person spoke:\n\nhi") == nil && saidFrom("[final] From Pip:\n\nhi") == nil)
-    #expect(saidFrom("[final] From  (b), an agent; message x of 8:\n\nhi") == nil && saidFrom("[final] Subagent k1 ended") == nil)
+    #expect(queuedWords("[final] From Pip (old) (b), an agent; 1 of 8 messages up or across since a person spoke:\n\nGo on.") == "Pip (old): Go on." && queuedWords("Go on.") == "Go on.")
+    #expect(saidFrom("From Pip (b), an agent; 1 of 8 messages up or across since a person spoke:\n\nhi") == nil && saidFrom("[final] From Pip:\n\nhi") == nil)
+    #expect(saidFrom("[final] From  (b), an agent; x of 8 messages up or across:\n\nhi") == nil && saidFrom("[final] Subagent k1 ended") == nil)
 }
 
 @Test func anAgentsMessageAloneDoesNotGoOnPastThePersonsStop() {
-    let theirs = "[final] From Pip (b), an agent; message 1 of 8 since a person spoke:\n\nand the docs"
+    let theirs = "[final] From Pip (b), an agent; 1 of 8 messages up or across since a person spoke:\n\nand the docs"
     for (texts, stop, goes) in [([theirs], "stop\t17", false), ([theirs, "mine"], "stop\t17", true), ([theirs], "stop\t", true)] {
         var c = Chat(id: "k1", cwd: "/w")
         c.apply(record: records("user", ["go"]))

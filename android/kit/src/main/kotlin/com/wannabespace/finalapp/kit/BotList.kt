@@ -48,7 +48,7 @@ val Chat.kidLast: String
         for (it in items.asReversed()) {
             if (it.opens) break
             val text = when (it.kind) {
-                Kind.Tool -> it.text.ifEmpty { it.detail }
+                Kind.Tool -> it.text.ifEmpty { commandLabel(it.detail) }
                 Kind.Assistant, Kind.Error -> it.text.trim()
                 else -> ""
             }
