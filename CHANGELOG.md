@@ -15,6 +15,10 @@ In the terminal
 - A new chat says where it will work and on what, with your last chats an arrow key away.
 - It takes your terminal's own colours, light or dark, and draws well without any.
 
+Search
+
+- ⌘K searches with the sidebar hidden too: it opens the sidebar.
+
 Continue
 
 - A chat you stopped goes on from where it was: the play button where Stop stood, Continue beside "Stopped after",
