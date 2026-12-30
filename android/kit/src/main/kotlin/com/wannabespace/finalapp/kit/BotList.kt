@@ -7,7 +7,7 @@ package com.wannabespace.finalapp.kit
 fun folderName(path: String): String = parts(path, '/').lastOrNull() ?: path
 
 /** What a new bot says first, before any task (bots/bots_view.blood's opening): who it is, where it works,
- *  what it does with a task and that it keeps notes, with the instructions typed for them. The app
+ *  what it does with a task and that it keeps notes. The app
  *  writes it; no turn starts and nothing is sent. */
 fun botOpening(bot: Chat, machine: String): String {
     val name = bot.bot.trim().ifEmpty { spriteName(bot.seed) }

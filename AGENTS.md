@@ -49,7 +49,7 @@ How each area works, and why, is in its folder's own AGENTS.md. **Read it before
 | `server/AGENTS.md` | The queue, Compaction, After a restart, What a chat begins with |
 | `cli/AGENTS.md` | Windows from a shell, The command's help, The terminal |
 | `kit/AGENTS.md` | Layers, MarrowKit, What goes in lib/ and in kit/ |
-| `ios/AGENTS.md` | iOS, pairing a phone, the server's lines (`hello`, `lazy`, `pages`, `news`), the database |
+| `ios/AGENTS.md` | iOS, pairing a phone, the server's lines (`build`, `hello`, `list`, `open`, `page`), the database |
 | `android/AGENTS.md` | Android |
 | `release/AGENTS.md` | Brand and release |
 
