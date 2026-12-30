@@ -28,7 +28,7 @@ private final class Wire: Exec, @unchecked Sendable {
 }
 
 /// A message goes once: again only when its chat's log does not have it past where it was sent, the
-/// same words said before not being it (ties_tests.blood's cases).
+/// same words said before not being it (machines/ties_tests.blood's cases).
 @MainActor @Test func aMessageTheLinkDroppedWithGoesOnce() {
     for (arrived, others) in [(true, false), (true, true), (false, false), (false, true)] {
         let p = Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w")

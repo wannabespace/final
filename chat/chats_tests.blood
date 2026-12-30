@@ -1,0 +1,219 @@
+namespace final
+
+test "a new chat is added once and selected" {
+    let s = App.new("/w", "s")
+    s.new_chat()
+    assert s.chats.len() == 1 && s.current == 0
+    s.chats[0].draft.set("hi")
+    s.send()
+    s.new_chat()
+    assert s.chats.len() == 2 && s.current == 1 && s.chats[1].cwd == "/w" && s.chats[1].id == "s-2"
+    s.select(0)
+    assert s.current == 0
+    s.new_chat()
+    assert s.chats.len() == 2 && s.current == 1
+}
+
+test "a chat the server lists is asked for once it is open, and is whole after its log" {
+    let a = App.new("/w", "s")
+    a.receive(list_line(Chat { id: "x", cwd: "/w", name: "Old one", active: 5, size: 3, asked: true, whole: false }).trim_end())
+    let i = a.chats.find_index(|c| c.id == "x") ?? { assert false; return }
+    assert !a.chats[i].whole && !a.chats[i].unstarted() && a.chats[i].active == 5 && a.chats[i].label() == "Old one"
+    a.select(i)
+    a.ask()
+    a.ask()
+    assert a.outbox.count(|l| l == "open\tx\n") == 1
+    a.receive("x\t${record("open", "")}")
+    a.receive("x\t${records("user", ["Old one"])}")
+    // Replayed, it is not active now: its `at` line says when it was.
+    assert a.chats[i].active == 0
+    a.receive("x\tat\t7")
+    a.receive("x\t${record("shown", "")}")
+    assert a.chats[i].whole && a.chats[i].items.len() == 1 && a.chats[i].active == 7
+}
+
+test "a listed chat opens once its log is in, the chat in view staying till then, and lands" {
+    let a = App.new("/w", "s")
+    a.receive(list_line(Chat { id: "x", cwd: "/w", name: "Old one", active: 5, size: 3, asked: true, whole: false }).trim_end())
+    let i = a.chats.find_index(|c| c.id == "x") ?? { assert false; return }
+    let was = a.current
+    a.select(i)
+    assert a.current == was && a.outbox.count(|l| l == "open\tx\n") == 1
+    a.receive("x\t${record("open", "")}")
+    a.receive("x\t${records("user", ["Old one"])}")
+    assert a.current == was
+    a.receive("x\t${record("shown", "")}")
+    // Laid out already and done landing, as it would be once its few frames have gone by.
+    assert a.current == i && a.landing == LANDING
+    a.transcript.w = 400.0
+    a.landing = 0
+    assert transcript_shown(a, a.chats[i])
+}
+
+test "a chat left scrolled up opens where it was left, and one left on its end on its end" {
+    let a = App.new("/w", "s")
+    a.receive("x\t${records("user", ["One"])}")
+    a.receive("y\t${records("user", ["Two"])}")
+    let x = a.chats.find_index(|c| c.id == "x") ?? { assert false; return }
+    let y = a.chats.find_index(|c| c.id == "y") ?? { assert false; return }
+    a.select(x)
+    a.transcript = prim.Scrolled { y: 120.0, view: 300.0, w: 400.0, most: 900.0, follow: false }
+    a.select(y)
+    assert a.transcript.follow && a.transcript.to is .None && a.landing == LANDING
+    a.transcript = prim.Scrolled { y: 900.0, view: 300.0, w: 400.0, most: 900.0, follow: true }
+    a.select(x)
+    assert !a.transcript.follow && a.transcript.to == .Some(120.0)
+    a.select(y)
+    assert a.transcript.follow
+    // Scrolled back to its end, it is left there.
+    a.select(x)
+    a.transcript = prim.Scrolled { y: 900.0, view: 300.0, w: 400.0, most: 900.0, follow: true }
+    a.select(y)
+    a.select(x)
+    assert a.transcript.follow && a.transcript.to is .None
+}
+
+/// A store of one chat `w-0` of `n` turns, for a server to load.
+priv fn long_store(h: str, n: u64) needs { std.sys.Fs, std.sys.Env.TestControl } fails { std.sys.IoError } {
+    std.sys.Env.Test.set("HOME", h)
+    std.sys.Fs.make_dir_all("${h}/.final/logs")?
+    std.sys.write_text("${h}/.final/read-kept", "")?
+    let recs: Vec<str> = []
+    for t in 0..n {
+        recs.push(records("user", ["Question ${t}"]))
+        recs.push("claude\t{\"type\":\"assistant\",\"timestamp\":\"2026-12-20T10:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Reply ${t}\"}]}}")
+        recs.push(done_json(10))
+    }
+    std.sys.write_text("${h}/.final/logs/w-0.log", log_text("/w", recs))?
+}
+
+/// What the server sent client `k`, given to the window, and the outbox emptied.
+priv fn carry(mut s: Server, k: u64, mut a: App) {
+    for line in (s.clients[k].outbox.to_str() ?? "").lines() { a.receive(line) }
+    s.clients[k].outbox.clear()
+}
+
+test "a long chat opens on its last turns with its whole meter, and its earlier ones come as it scrolls up" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        provide { std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        long_store(h, 100)?
+        let s = Server {}
+        s.load()
+        s.clients.push(Client { fd: -1, cwd: "/w", lazy: true, pages: true })
+        s.hello(0, "/w")
+        let a = App.new("/w", "s")
+        carry(mut s, 0, mut a)
+        let i = a.chats.find_index(|c| c.id == "w-0") ?? { assert false; return }
+        let turns_all = a.chats[i].meter.turns
+        a.select(i)
+        a.ask()
+        assert a.outbox.count(|l| l == "open\tw-0\n") == 1
+        a.outbox.clear()
+        s.open(0, "w-0")
+        let sent = (s.clients[0].outbox.to_str() ?? "").lines()
+        // The last turns only: a few dozen lines, not the whole log's three hundred.
+        assert sent.len() < 3 * TAIL_TURNS + 10 && sent.count(|l| l.contains("\tuser\t")) == TAIL_TURNS
+        carry(mut s, 0, mut a)
+        let c = a.chats[i]
+        assert c.whole && c.earlier == 100 - TAIL_TURNS && c.meter.turns == turns_all && turns_all == 100
+        assert c.items.count(|it| it.kind == Kind.User) == TAIL_TURNS
+        // On its end it asks for nothing; scrolled up near its top it asks for the turns before.
+        a.transcript = prim.Scrolled { y: 9000.0, view: 400.0, w: 600.0, most: 9000.0, follow: true }
+        a.ask()
+        assert !a.outbox.any(|l| l.starts_with("page\t"))
+        a.transcript = prim.Scrolled { y: 300.0, view: 400.0, w: 600.0, most: 9000.0, follow: false }
+        a.ask()
+        a.ask()
+        assert a.outbox.count(|l| l.starts_with("page\t")) == 1
+        s.handle(0, a.outbox[0].trim_end())
+        a.outbox.clear()
+        carry(mut s, 0, mut a)
+        let users = a.chats[i].items.count(|it| it.kind == Kind.User)
+        assert users == TAIL_TURNS + PAGE_TURNS && a.chats[i].earlier == 100 - TAIL_TURNS - PAGE_TURNS
+        assert a.chats[i].items[0].text == "Question ${100 - TAIL_TURNS - PAGE_TURNS}"
+        // Held where it was: the frame that lays them out moves the offset by what they add.
+        assert a.prepended > 0.0 && a.paging.is_empty()
+        // Its top asks for all the rest.
+        a.prepended = 0.0
+        a.page(prim.PageScroll.Top)
+        a.ask()
+        let ask_all = a.outbox.find(|l| l.starts_with("page\t")) ?? { assert false; return }
+        assert decode_all(fields(ask_all.trim_end(), 2)[1]).contains("all")
+        s.handle(0, ask_all.trim_end())
+        carry(mut s, 0, mut a)
+        assert a.chats[i].earlier == 0 && a.chats[i].items.count(|it| it.kind == Kind.User) == 100 && a.chats[i].items[0].text == "Question 0"
+        assert a.transcript.to == .Some(0.0)
+        // A window that does not page is sent the whole log, as before.
+        s.clients.push(Client { fd: -1, cwd: "/w", lazy: true })
+        s.open(1, "w-0")
+        assert (s.clients[1].outbox.to_str() ?? "").lines().count(|l| l.contains("\tuser\t")) == 100
+        }
+    }
+}
+
+test "losing the keyboard ends a title's edit and keeps what was typed, wherever it is renamed; Escape leaves it; the window behind waits" {
+    let places = [TitleAt.Row, TitleAt.Strip { group: 1 }]
+    for at in places {
+        for bot in [false, true] {
+            let a = App.new("/Users/x/proj", "s")
+            let c = Chat.new("c1", "/Users/x/proj")
+            c.items.push(Item { kind: .User, text: "fix the strip" })
+            if bot { c.bot = "Rook"; c.seed = 7 }
+            a.chats = [c]
+            a.rename(0, at)
+            // The field is asked for the keyboard, and selects the title whole as it takes it.
+            let field = rename_field_id(a)
+            assert !field.is_none() && a.root.focus.ask == field && a.selects(field)
+            a.rename_text = "Atlas"
+            // A click elsewhere, Tab, a list opening, another chat picked, its row scrolled away
+            // or folded: the field's blur keeps what was typed; another control's commits nothing.
+            a.blurred(draft_id(a))
+            assert a.renaming == .Some(0)
+            a.blurred(field)
+            assert a.renaming is .None && !a.in_rename && !a.selects(field)
+            assert a.chats[0].label() == "Atlas" && a.outbox.len() == 1
+            // Escape leaves the title as it was, and its blur after commits nothing.
+            a.rename(0, at)
+            a.rename_text = "Not this"
+            a.rename_done(false)
+            a.blurred(field)
+            assert a.chats[0].label() == "Atlas" && a.outbox.len() == 1
+            // An empty name keeps the old one, the edit ended all the same.
+            a.rename(0, at)
+            a.rename_text = "   "
+            a.blurred(field)
+            assert a.renaming is .None && a.chats[0].label() == "Atlas" && a.outbox.len() == 1
+            if bot { assert a.chats[0].seed == 7 }
+        }
+    }
+}
+
+test "one title is edited at a time, and an edit whose field never gets the keyboard ends as it was" {
+    let a = App.new("/Users/x/proj", "s")
+    let c = Chat.new("c1", "/Users/x/proj")
+    c.items.push(Item { kind: .User, text: "one" })
+    let d = Chat.new("c2", "/Users/x/proj")
+    d.items.push(Item { kind: .User, text: "two" })
+    a.chats = [c, d]
+    a.rename(0, TitleAt.Row)
+    a.rename_text = "First"
+    // Another row's rename keeps the first's, as a click away would.
+    a.rename(1, TitleAt.Row)
+    assert a.chats[0].label() == "First" && a.renaming == .Some(1) && !a.in_rename
+    // Its field is asked for the keyboard `FOCUS_TRIES` frames; one that never came is let go
+    // as a blur (`prim.Focus.sync`), with nothing typed in it.
+    assert a.root.focus.ask == rename_field_id(a) && a.root.focus.tries == prim.FOCUS_TRIES
+    a.blurred(rename_field_id(a))
+    assert a.renaming is .None && a.chats[1].label() == "two" && a.outbox.len() == 1
+}
+
+test "chats from the server go before the empty one" {
+    let a = App.new("/w", "s")
+    a.receive("old\t${record("user", "earlier")}")
+    assert a.chats.len() == 2 && a.chats[0].id == "old" && a.current == 1 && a.chats[1].items.is_empty()
+    a.reset()
+    assert a.chats.len() == 1 && a.chats[0].id == "s-2"
+}

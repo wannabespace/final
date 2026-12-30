@@ -1,0 +1,189 @@
+namespace final
+
+// The pointer in the window loop: what lies under it, a middle click, a link, a press given again, and the
+// menus of a secondary click, natively shown and taken.
+
+/// A middle click at `x`, `y` (window points): on a group's title strip it closes the group, on a
+/// chat's row in the list (an archived one's too) it opens that chat to the side (or shows it where it is open).
+priv fn middle_click(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost } {
+    let .Some(ix) = r.find_slot(Win.Main) else { return }
+    let msg: Option<Msg> = .None
+    if move r.take_slot(ix) is .Some(lw) {
+        for g in a.tiles.groups { if a.tiles.groups.len() > 1 && lw.session.scene.rect_of(strip_id(g.id)) is .Some(t) && t.contains(x, y) { msg = .Some(Msg.CloseGroup { group: g.id }) } }
+        if msg is .None && a.sidebar_open && lw.session.scene.rect_of(threads_id()) is .Some(list) && list.contains(x, y) {
+            for i in 0..a.chats.len() {
+                if !a.listed(i) && !(a.archive_open() && a.stored(i)) { continue }
+                if lw.session.scene.rect_of(row_box_id(a, i)) is .Some(row) && row.contains(x, y) { msg = .Some(Msg.OpenSide { ix: i }) }
+            }
+        }
+        r.restore_slot(ix, move lw)
+    }
+    if msg is .Some(m) { let _ = r.send(mut a, Win.Main, m, update) }
+}
+
+/// Whether the pointer holds a press or a drag on something in `scene`.
+fn press_held(scene: ui.Scene<Msg>) -> bool { !scene.eph.press.is_none() || !scene.drag_id().is_none() }
+
+/// `press_held`, of the window.
+priv fn held_in(mut r: ui.app.Runner<Win, Msg>) -> bool {
+    let .Some(ix) = r.find_slot(Win.Main) else { return false }
+    let out = false
+    if move r.take_slot(ix) is .Some(lw) {
+        out = press_held(lw.session.scene)
+        r.restore_slot(ix, move lw)
+    }
+    out
+}
+
+/// Where the pointer is over the window, in its points.
+priv fn pointer_of(mut r: ui.app.Runner<Win, Msg>) -> (f32, f32) {
+    let .Some(ix) = r.find_slot(Win.Main) else { return (-1.0, -1.0) }
+    let out = (-1.0, -1.0)
+    if move r.take_slot(ix) is .Some(lw) {
+        out = (lw.session.scene.eph.pointer_x, lw.session.scene.eph.pointer_y)
+        r.restore_slot(ix, move lw)
+    }
+    out
+}
+
+/// The link under `x`, `y` (window points), as a click there would open it; "" for none.
+priv fn link_at(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) -> str needs { ui.WindowHost } {
+    let .Some(ix) = r.find_slot(Win.Main) else { return "" }
+    let out = ""
+    if move r.take_slot(ix) is .Some(lw) {
+        out = link_in(mut lw.session.scene, mut a, x, y)
+        r.restore_slot(ix, move lw)
+    }
+    out
+}
+
+/// `link_at` of `scene`: its last frame is asked what a press there gives, as `ui` asks it for a
+/// click, and the message is read rather than sent. Asking ends what the pointer holds, a press
+/// that came in the same turn as the pointer too (its click would be lost), so none is asked then.
+pub fn link_in(mut scene: ui.Scene<Msg>, mut a: App, x: f32, y: f32) -> str {
+    a.probed = ""
+    if !press_held(scene) && scene.pick(.Control, x, y) is .Some(p) {
+        scene.dispatch_pick_with(mut a, p, { s, mut v => draw(Win.Main, s, mut v) }, { mut s, move msg, move c =>
+            if msg is Msg.Url { href } { s.probed = href.clone() }
+            if msg is Msg.OpenImage { path } { s.probed = "image\t${path}" }
+            // A shown file's chip, which opens it in its app.
+            if msg is Msg.Picture { act, chat, item, dest } { if act == PictureAct.Open && s.picture(chat, item, dest) is .Some(p) { s.probed = "image\t${p.file}" } }
+            // A sound's row, which plays it.
+            if msg is Msg.Audio { file } { s.probed = "image\t${file}" }
+            c
+        })
+    }
+    let out = a.probed.clone()
+    a.probed = ""
+    out
+}
+
+/// A right click over a picture or a file a reply shows, drawn from `file`: Open (in the viewer, or
+/// in its app for one the viewer does not take), Open in Default App, Attach to Message, Copy (the
+/// image, else the file), and Show in Finder, or Copy Path for one from another machine.
+priv fn image_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, file: str) needs { ui.WindowHost, Menu } {
+    let pic = a.pictures.find(|p| p.file == file)
+    let far = if pic is .Some(p) { remote_of(p.at) is .Some(_) } else { false }
+    let chat = if pic is .Some(p) { p.chat.clone() } else { a.chats[a.current].id.clone() }
+    let image = if pic is .Some(p) { p.form == .Picture } else { true }
+    let large = image || native_how(a, file) > 0
+    let last = if far { "Copy Path\tlink" } else { "Show in Finder\tfolder" }
+    let k = Menu.context_show("Open\t${if large { "photo" } else { "arrow.up.forward.app" }}\nOpen in Default App\tarrow.up.forward.app\nAttach to Message\tpaperclip\n${if image { "Copy Image" } else { "Copy File" }}\tdoc.on.doc\n${last}")
+    a.usage.via = usage.Via.ContextMenu
+    for e in picture_menu_events(k, far) { a.record(e) }
+    if k == 0 && large { let _ = r.send(mut a, Win.Main, Msg.OpenImage { path: file.clone(), from: ui.Id.none(), all: [] }, update) }
+    else if k == 0 || k == 1 { a.open_in_app(file) }
+    else if k == 2 { a.picture_do = .Some((PictureAct.Attach, file.clone(), chat)) }
+    else if k == 3 { a.picture_do = .Some((PictureAct.Copy, file.clone(), chat)) }
+    else if k == 4 && far && pic is .Some(p) { let _ = r.send(mut a, Win.Main, Msg.Copy { key: "path-${picture_key(p.chat, p.item, p.dest)}", text: path_there(p.at) }, update) }
+    else if k == 4 { a.picture_do = .Some((PictureAct.Show, file.clone(), chat)) }
+    a.usage.via = usage.Via.Window
+}
+
+/// A secondary click at `x`, `y` (window points): the native menu of what lies under it
+/// (`menu_at`), and what the item picked does.
+priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32) needs { ui.WindowHost, Menu, std.sys.Clock } {
+    let probed = link_at(mut r, mut a, x, y)
+    // Over a picture (a reply's, or a sent thumbnail; the composer's has its own): what its
+    // buttons do, and Open.
+    if probed.starts_with("image\t") && !a.chats[a.current].images.contains(probed[6..probed.len()].clone()) {
+        image_menu(mut r, mut a, probed[6..probed.len()].clone())
+        return
+    }
+    // Over a path: what Finder does with it (Open, Reveal in Finder, Open With, Copy Path).
+    if a.path_target(probed, a.chats[a.current].cwd) is .Some((path, line, col, far)) {
+        let k = Menu.path_show(path, line.to_i32(), col.to_i32(), if far { 1 } else { 0 })
+        if path_event(k, far, usage.Via.ContextMenu) is .Some(e) { a.record(e) }
+        return
+    }
+    let (thing, items) = menu_at(mut r, a, x, y, probed)
+    // The microphone's settings open at once: a menu of one item would be a press for nothing.
+    if thing == Thing.Mic {
+        a.usage.via = usage.Via.ContextMenu
+        let _ = r.send(mut a, Win.Main, items[0].msgs[0].clone(), update)
+        a.usage.via = usage.Via.Window
+        return
+    }
+    let (lines, of) = menu_lines(a, items)
+    let k = Menu.context_show(lines)
+    if k < 0 || k.to_u64() >= of.len() || of[k.to_u64()] < 0 { return }
+    take_act(mut r, mut a, thing, items[of[k.to_u64()].to_u64()])
+}
+
+/// What lies under `x`, `y` (`thing_at`, or the web address a click there opens, `probed` by
+/// `link_at`, when nothing selected is there) and the items of its menu (`acts`); a chat's or a
+/// bot's row says, under them, when it was, to the minute, as lines that do nothing.
+pub fn menu_at(mut r: ui.app.Runner<Win, Msg>, a: App, x: f32, y: f32, probed: str) -> (Thing, Vec<Act>) needs { ui.WindowHost, std.sys.Clock } {
+    let .Some(slot) = r.find_slot(Win.Main) else { return (Thing.Nothing, []) }
+    let thing = Thing.Nothing
+    if move r.take_slot(slot) is .Some(lw) {
+        thing = thing_at(lw.session.scene, a, x, y)
+        r.restore_slot(slot, move lw)
+    }
+    if thing != Thing.Selection && (probed.starts_with("http://") || probed.starts_with("https://") || probed.starts_with("mailto:")) { thing = Thing.Link { href: probed.clone() } }
+    let items = acts(a, thing)
+    let row: Option<u64> = match thing { Thing.Chat { ix } | Thing.Bot { ix } => .Some(ix), _ => .None }
+    if row is .Some(i) && a.chats[i].active > 0 && !a.chats[i].unstarted() {
+        let c = a.chats[i]
+        items.push(Act { title: "Last active ${local_time(c.active, a.now)}", on: false, gap: true, via: "-" })
+        items.push(Act { title: "Started ${local_time(c.begun(a.now), a.now)}", on: false, via: "-" })
+    }
+    (thing, items)
+}
+
+/// Does what menu item `x` of the menu for `t` does: its messages in order, each recording
+/// its events as the context menu's, then the key it presses (into the window's own input, to
+/// what has its keyboard, whatever has the system's: so it acts as the key does, a hidden test
+/// window too); and records `context_action`.
+pub fn take_act(mut r: ui.app.Runner<Win, Msg>, mut a: App, t: Thing, x: Act) needs { ui.WindowHost, Menu } {
+    if !x.on { return }
+    let e = act_event(a, t, x)
+    for m in x.msgs {
+        a.usage.via = usage.Via.ContextMenu
+        let _ = r.send(mut a, Win.Main, m.clone(), update)
+    }
+    a.usage.via = usage.Via.Window
+    if !x.press.is_empty() {
+        let low = std.text.lower(x.press)
+        let (kind, mods, k, b) = inject_event(if low != x.press { "cmd+shift+$low" } else { "cmd+$low" })
+        let _ = r.with_window(Win.Main, |mut sh| { let _ = sh.post_event(kind, mods, k, b) })
+    }
+    a.record(e)
+}
+
+/// Gives a press caught on a group without the focus (`App.catch`) again to what lies under it,
+/// now that the group is drawn live: down where it went down, then on to where it moved (the drag
+/// goes on from there, the pointer's own moves and lift after it) or up again (a click). A quick
+/// one is already let go, its lift gone by before this (`held` false): that is given again too, or
+/// `ui` would hold a button no one holds and nothing else would take its hover.
+priv fn replay_caught(mut r: ui.app.Runner<Win, Msg>, mut a: App, held: bool) needs { ui.WindowHost } {
+    let c = a.caught
+    a.caught = Caught {}
+    let (ex, ey) = pointer_of(mut r)
+    let _ = r.with_window(Win.Main, |mut sh| {
+        for e in caught_again(c, held, ex, ey) { let _ = sh.post_event(e.0, 0, points_in(e.1), points_in(e.2)) }
+    })
+}
+
+/// Window points as a posted pointer event carries them (sixteenths).
+pub fn points_in(x: f32) -> i32 { (x * 16.0).to_f64().to_i64().to_i32() }

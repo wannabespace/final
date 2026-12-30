@@ -177,7 +177,7 @@ private fun tinted(text: String, ink: Inks): AnnotatedString = buildAnnotatedStr
     }
 }
 
-/** A command's output as a terminal shows it (view/term.blood's term_runs): the sixteen named colours
+/** A command's output as a terminal shows it (chat/output_colors.blood's term_runs): the sixteen named colours
  *  are the theme's, the rest as given, moved toward the ink until they read on the card; bold is the
  *  full ink, since the mono face has no heavier weight; dim and italic read as the output's own ink;
  *  underlined text and an OSC 8 link are a link's run, struck-out text a struck one, and inverse swaps
@@ -215,7 +215,7 @@ private fun term(text: String, tints: List<Tint>, ink: Inks, open: (String) -> U
     append(text.substring(index))
 }
 
-/** A tint's colour on this theme, or none for the terminal's own (view/term.blood's term_color). */
+/** A tint's colour on this theme, or none for the terminal's own (chat/output_colors.blood's term_color). */
 private fun termColor(c: Int, ink: Inks): Color? {
     if (c == 0) return null
     if (c and Tint.TRUE_COLOR != 0) return Color(0xFF000000.toInt() or (c and 0xFFFFFF))

@@ -1,0 +1,141 @@
+namespace final
+
+// How full the disk Final keeps its folder on is, on each machine, measured off the frame loop
+// (`STORAGE_SCRIPT`, on this Mac and on each machine tied, over that machine's own connection)
+// at launch, every `STORAGE_EVERY` and soon after a turn ends; and the warning at the sidebar's
+// foot when one is nearly full (sidebar/disk_space_view.blood). Nothing is removed.
+
+/// The disk `~/.final` is on, on the machine it runs on, in kilobytes: `disk <total> <free>`.
+/// Read only.
+pub const STORAGE_SCRIPT: str = "exec </dev/null 2>/dev/null\ncd \"$$HOME/.final\" || exit 0\ndf -kP . | awk 'NR==2 {print \"disk\\t\" $$2 \"\\t\" $$4}'\n"
+
+/// How often the disks are asked again (and, with them, the id usage goes by: `usage.SAME_USER`), how soon after a turn's end, and the longest one ask
+/// may take before it is let go (a disk that slow says nothing new) (nanoseconds).
+pub const STORAGE_EVERY: i64 = 300000000000
+pub const STORAGE_SOON: i64 = 60000000000
+pub const STORAGE_LIMIT: i64 = 30000000000
+
+/// A disk with less free than this, or less than `FREE_SHARE` percent of it, warns: it is what
+/// stops a machine, Final's turns with it.
+pub const FREE_LEAST: u64 = 5368709120
+pub const FREE_SHARE: u64 = 3
+
+/// A size as a person reads it, past a megabyte to a tenth: "812 bytes", "4 KB", "1.2 MB", "3.4 GB".
+pub fn bytes_words(b: u64) -> str {
+    if b < 1073741824 { return size_words(b) }
+    let tenths = (b * 10 + 536870912) / 1073741824
+    "${tenths / 10}.${tenths % 10} GB"
+}
+
+/// What a machine said (`place`, its address with no path, "" for this Mac): its disk's size
+/// and free room.
+@derive(Eq, Show)
+pub struct Disk { place: str, total: u64 = 0, free: u64 = 0 }
+
+/// Reads what `STORAGE_SCRIPT` printed on machine `place`.
+pub fn read_disk(place: str, out: str) -> Disk {
+    let d = Disk { place: place.clone() }
+    for l in out.lines() {
+        let f = l.trim().split("\t")
+        if f.len() == 3 && f[0] == "disk" {
+            d.total = (f[1].parse_u64() ?? 0) * 1024
+            d.free = (f[2].parse_u64() ?? 0) * 1024
+        }
+    }
+    d
+}
+
+/// Whether the disk's free room is low (`FREE_LEAST`, `FREE_SHARE`).
+pub fn Disk.low(d: Disk) -> bool { d.total > 0 && (d.free < FREE_LEAST || d.free * 100 < d.total * FREE_SHARE) }
+
+/// What warns: a machine whose disk is nearly full, and its free room then.
+@derive(Eq, Show)
+pub struct Over { place: str, bytes: u64 }
+
+/// What warns: each disk nearly full, in the order the machines answered (this Mac first).
+pub fn overs_of(disks: Vec<Disk>) -> Vec<Over> { [Over { place: d.place.clone(), bytes: d.free } for d in disks if d.low()] }
+
+/// Whether a warning was dismissed and its disk's free room has not shrunk by a quarter since
+/// (`hidden`, the dismissals file: a line each, the machine, `free` and the free room then).
+pub fn covered(o: Over, hidden: str) -> bool {
+    for l in hidden.lines() {
+        let f = l.split("\t")
+        if f.len() != 3 || f[0] != o.place || f[1] != "free" { continue }
+        let was = f[2].parse_u64() ?? continue
+        return o.bytes * 4 >= was * 3
+    }
+    false
+}
+
+/// The dismissals file for `overs`: a line each, its machine, `free` and its free room.
+pub fn hidden_lines(overs: Vec<Over>) -> str {
+    let out = ""
+    for o in overs { out.push("${o.place}\tfree\t${o.bytes}\n") }
+    out
+}
+
+/// The warnings the banner is for: those not dismissed, or moved since.
+pub fn App.storage_overs(a: App) -> Vec<Over> { overs_of(a.storage.disks).filter(|o| !covered(o, a.storage.hidden)) }
+
+/// Whether the storage banner stands at the sidebar's foot.
+pub fn App.storage_shown(a: App) -> bool { !a.storage_overs().is_empty() }
+
+/// What the banner says of warning `o`, long and short: "This Mac has 2.1 GB free", "mini has
+/// 900 MB free", "Only 2.1 GB free".
+pub fn App.over_words(a: App, o: Over) -> (str, str) {
+    let size = bytes_words(o.bytes)
+    ("${if o.place.is_empty() { "This Mac" } else { a.host_name(o.place) }} has $size free", "Only $size free")
+}
+
+/// The window's measuring of the disks and its banner: what each machine said, when to ask
+/// again, the machines left to ask this round (the last first) and the one being asked; the
+/// dismissals file's text; and whether a fixed set stands in (`storagefake`).
+@derive(Eq, Show)
+pub struct Storage {
+    disks: Vec<Disk> = [],
+    due: bool = true,
+    asked: i64 = 0,
+    queue: Vec<str> = [],
+    on: str = "",
+    hidden: str = "",
+    fake: bool = false,
+}
+
+/// Takes in what machine `place` said, in place of what it said before.
+pub fn App.take_disk(mut a: App, place: str, out: str) {
+    let d = read_disk(place, out)
+    let rest = a.storage.disks.filter(|x| x.place != place)
+    let said = d.total > 0
+    // This Mac first, then the others as they answer.
+    if place.is_empty() {
+        a.storage.disks = if said { [d] } else { [] }
+        for x in rest { a.storage.disks.push(x.clone()) }
+    } else {
+        a.storage.disks = rest
+        if said { a.storage.disks.push(d) }
+    }
+}
+
+/// The machines to ask this round: this Mac, then each tied machine whose rows came whole.
+pub fn App.storage_round(a: App) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for t in a.ties { if t.whole && !t.machine.is_empty() && !out.contains(t.machine) { out.push(t.machine.clone()) } }
+    out
+}
+
+/// With FINAL_DEBUG, a fixed disk for the banner (`storagefake free <mb> [far]|off`): this Mac's
+/// 500 GB disk with that much free (with `far`, mini's 250 GB too, as full), or the real ones again.
+pub fn App.fake_storage(mut a: App, what: str) {
+    if what == "off" {
+        a.storage = Storage { hidden: a.storage.hidden.clone() }
+        return
+    }
+    let mb: u64 = 1048576
+    let far = what.ends_with(" far")
+    let rest = if far { what[0..what.len() - 4].trim() } else { what.trim() }
+    let free = (if rest.starts_with("free ") { rest[5..rest.len()].trim() } else { rest }).parse_u64() ?? 1000
+    a.storage.disks = [Disk { place: "", total: 500 * 1024 * mb, free: free * mb }]
+    if far { a.storage.disks.push(Disk { place: "ssh://mini", total: 250 * 1024 * mb, free: free * mb }) }
+    a.storage.fake = true
+    a.storage.queue = []
+}

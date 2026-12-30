@@ -4,7 +4,7 @@ import java.io.ByteArrayOutputStream
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 
-// The server's line protocol, as server/server.blood and server/chat.blood write it. A window sends
+// The server's line protocol, as server/server.blood and server/chats/chat.blood write it. A window sends
 // lines such as "send\t<id>\t<cwd>\t<json text>\t<json image>…" and gets back "<chat id>\t<record>":
 // a kind, a tab, then one or more JSON strings each after a tab ("claude" records carry a raw
 // stream-json line).
@@ -28,7 +28,7 @@ fun fields(line: String, n: Int): List<String> = line.split('\t', limit = n)
 /** Whether a record is the chat doing something (a message, a reply, an end). */
 fun lively(rec: String): Boolean = listOf("user\t", "wake\t", "queued\t", "claude\t", "fail\t", "stopped\t").any { rec.startsWith(it) }
 
-/** How many parts a "list" record has (server/chat.blood's LIST_FIELDS). */
+/** How many parts a "list" record has (server/chats/records.blood's LIST_FIELDS). */
 const val LIST_FIELDS = 26
 
 /** The number a record's one JSON string holds, as "earlier" and "paged" send it (first_number). */

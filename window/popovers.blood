@@ -1,0 +1,348 @@
+namespace final
+
+/// Where a popover opens: over the composer at its field's left (the @ list), from the Where
+/// chip (the project list), the Line chip, the model chip, or by the meter at the column's
+/// right, as the microphone's; or in the sidebar, over the merged
+/// worktrees' banner at its foot (`Tidy`).
+@derive(Copy, Eq)
+priv enum At { Toolbar, Where, Place, Model, Meter, Mic, Tidy, Gear, Header }
+
+/// Where a panel Settings opens too stands: over its gear when it was opened from there, else at `at`.
+pub fn App.gear_or(a: App, at: At) -> At { if a.at_gear { At.Gear } else { at } }
+
+/// Whether a list is open that a click anywhere else closes (the @ list goes as typing moves on).
+pub fn App.list_open(a: App) -> bool { a.panels.can_back() }
+
+/// What is open over the window, outermost first, as one table (`prim.Layer`): each list, its
+/// levels, the @ and / lists and the viewer, with the level focus lives in there (its home: where
+/// the keyboard goes as it opens and after a press inside) and what is sent as a person means it to
+/// close: Escape steps back one level (`on_escape`), a press outside closes it whole and does what it does
+/// there (`on_outside_press`), Tab goes into it from its control and out past its last one, which closes it too.
+pub fn App.layers(a: App) -> Vec<prim.Layer<Msg>> {
+    let out: Vec<prim.Layer<Msg>> = []
+    match a.panels.now() {
+        Panel.None => (),
+        Panel.Folders => out.push(a.opened(list_id(a, "folders"), ui.Id.none(), Msg.CloseModels)),
+        Panel.Where => out.push(a.opened(projects_id(a), if a.machines.open { place_id(a) } else { ui.Id.none() }, if a.machines.open { Msg.LookBack } else if a.for_bot { Msg.FoldersBack } else { Msg.CloseModels })),
+        Panel.Models => out.push(a.opened(list_id(a, "models"), models_id(a), if !a.model_find.is_empty() { Msg.FindModel { text: "" } } else if a.model_tiled && a.model_all { Msg.ModelsAll } else { Msg.CloseModels })),
+        Panel.Places => out.push(a.opened(list_id(a, "places"), if a.naming { tree_id(a) } else { places_id(a) }, if a.naming { if a.branching { Msg.NewBranch } else { Msg.NewTree } } else { Msg.CloseModels })),
+        Panel.Weights => out.push(a.opened(list_id(a, "weights"), a.opener(), Msg.CloseModels)),
+        // A menu: a press outside only closes it, and so do Tab and another app in front.
+        Panel.Arrange => if menu_layer(a.order, root_id(), "arrange", { move e => Msg.ArrangeMenu { e } }) is .Some(l) { out.push(move l) },
+        Panel.Tidy => out.push(a.opened(tidy_panel_id(), tidy_home(a), Msg.CloseModels)),
+        Panel.Settings => out.push(a.opened(settings_panel_id(), if a.settings.page.lists() { settings_row_id(a.menu_ix) } else if a.settings.page is SetPage.McpAdd { mcp_name_id() } else { settings_back_id() }, if a.settings.page is SetPage.Rows | SetPage.Updates { Msg.CloseModels } else { Msg.KeyBack })),
+        Panel.Limits => out.push(a.opened(limits_panel_id(), a.opener(), Msg.CloseModels)),
+        Panel.Schedules => out.push(a.opened(heads_id(a, "timers"), a.opener(), Msg.CloseModels)),
+        Panel.Kids => out.push(a.opened(heads_id(a, "kids"), ui.Id.none(), Msg.CloseModels)),
+        Panel.Agents => out.push(a.opened(list_id(a, "agents"), agents_home(a), Msg.CloseModels)),
+        Panel.Dictation => out.push(a.opened(list_id(a, "dictation"), if a.dictation.choosing { voice_find_id(a) } else { ui.Id.none() }, if a.dictation.choosing { Msg.Voice { act: VoiceAct.Back } } else { Msg.CloseModels })),
+        Panel.Machines => out.push(a.opened(projects_id(a), if a.machines.open { place_id(a) } else { hub_home(a) }, if a.machines.open { Msg.LookBack } else if a.hub.page == MachinePage.List { Msg.CloseModels } else { Msg.MachinePage { place: a.hub.at.clone(), page: if a.hub.page == MachinePage.Machine { MachinePage.List } else { MachinePage.Machine } } })),
+    }
+    // The @ and / lists go with typing; the draft keeps the keyboard under them, so it is their home: a layer
+    // with none has its first row for one, which would take it.
+    if a.composing && !a.list_open() && (!mention_rows(a).is_empty() || a.slashing()) { out.push(prim.Layer { scope: prim.Scope { root: list_id(a, if a.slashing() { "commands" } else { "mentions" }), home: draft_id(a) }, on_escape: Msg.Unmention, on_outside_press: Msg.Unmention, trigger: draft_id(a), click_through: true }) }
+    if a.secret_layer() is .Some(l) { out.push(move l) }
+    // The viewer is over everything, and keeps the keyboard inside it.
+    if a.viewer is .Some(w) && !w.closing { out.push(prim.Layer { scope: prim.Scope { root: viewer_id(), home: if w.table is .Some(_) { viewer_table_home() } else { viewer_id() }, modal: true }, on_escape: Msg.Viewer { act: ViewerAct.Close }, on_outside_press: Msg.Viewer { act: ViewerAct.Close } }) }
+    out
+}
+
+/// The layer of the list or panel open now, whose panel is `root`: `home` where the keyboard waits in
+/// it (none: the row lit, or its control while that one cannot be taken), `esc` its own step back.
+priv fn App.opened(a: App, root: ui.Id, home: ui.Id, esc: Msg) -> prim.Layer<Msg> {
+    let at = if !home.is_none() { home } else if menu_msg(a, a.menu_ix) is .Some(_) { root.child("rows").child("list").index(a.menu_ix) } else { a.opener() }
+    let go: Option<Msg> = .Some(Msg.CloseModels)
+    prim.Layer { scope: prim.Scope { root, home: at }, on_escape: esc.clone(), on_outside_press: Msg.CloseModels, on_focus_out: go, trigger: a.opener(), click_through: true }
+}
+
+/// The CLIs' panel's home: the row lit, else Update All.
+priv fn agents_home(a: App) -> ui.Id {
+    let picks = agent_picks(a)
+    if a.menu_ix < picks.len() { list_id(a, "agents").child("rows").child("list").index(picks[a.menu_ix].0) } else { agents_all_id(a) }
+}
+
+/// The control the list or panel open now hangs from: pressed again it closes it.
+pub fn App.opener(a: App) -> ui.Id {
+    let tools = bottom_id(a).child("composer").child("tools")
+    match a.panels.now() {
+        Panel.None => ui.Id.none(),
+        Panel.Folders | Panel.Where => tools.child("where"),
+        Panel.Models => tools.child("model"),
+        Panel.Places => tools.child("line"),
+        Panel.Weights => tools.child("meter"),
+        Panel.Arrange => arrange_button_id(),
+        Panel.Tidy => tidy_button_id(),
+        Panel.Settings => if a.update_page() && a.foot() == Foot.Update { update_button_id() } else { settings_button_id() },
+        Panel.Limits => limits_button_id(),
+        Panel.Schedules => head_id(a).child("timers"),
+        Panel.Kids => head_id(a).child("kids"),
+        Panel.Agents => if a.at_gear { settings_button_id() } else { tools.child("model") },
+        Panel.Machines => settings_button_id(),
+        Panel.Dictation => if a.at_gear { settings_button_id() } else { tools.child("mic") },
+    }
+}
+
+/// What Escape sends now: the innermost layer's step back, else it closes a paste's text, which is in the
+/// composer and over nothing (so a press elsewhere leaves it); none with nothing open.
+pub fn App.dismiss(a: App) -> Option<Msg> {
+    let layers = a.layers()
+    if !layers.is_empty() { return .Some(layers[layers.len() - 1].on_escape.clone()) }
+    if a.peek is .Some(_) { .Some(Msg.CloseModels) } else { .None }
+}
+
+/// The root's message as the window's.
+pub fn root_msg(move e: prim.RootMsg) -> Msg { Msg.Root { e } }
+
+/// Those of `layers` the last frame drew: a layer is there from the frame that draws it, since its home cannot
+/// take the keyboard before.
+pub fn App.layers_drawn<Msg2>(a: App, scene: ui.Scene<Msg2>) -> Vec<prim.Layer<Msg>> { [l.clone() for l in a.layers() if scene.rect_of(l.scope.root) is .Some(_)] }
+
+/// After the frame's focus (`turn`): a layer that opened in it (not one of `had`) while a press's own focus was
+/// still going home was opened by that press. A click whose press and release come in one turn, as a tap's
+/// do, opens it so, and `prim` takes that for a key: it would ring its home, and closed leave the keyboard on the
+/// control, where typing goes nowhere.
+pub fn App.by_hand(mut a: App, turn: prim.FocusUpdate, had: Vec<ui.Id>) {
+    if turn.moved is .Some(m) && m.source == prim.FocusSource.Pointer {
+        for i in 0..a.root.focus.open.len() {
+            let o = a.root.focus.open[i]
+            if !o.keys || had.contains(o.scope.root) { continue }
+            a.root.focus.open[i] = prim.OpenScope { keys: false, ..o }
+            if !a.root.focus.ask.is_none() { a.root.focus.hand = true }
+        }
+    }
+}
+
+/// Every list that opens from a control: one raised panel `w` wide at its control (`at`), its
+/// left or right edge on the control's, a small gap off it, notched into the paper under it with a
+/// dithered shadow under its foot. Clicked open it fades in rising from its control;
+/// opened by a key, or by typing (the @ and / lists), it is there at once. It goes at once. `body` lays out its
+/// rows, which scroll inside `popover_room`.
+@inline
+priv fn list_panel(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, key: str, at: At, w: f32, t: Theme, body: |mut ui.View<Msg>| -> ()) {
+    let panel = v.style(ui.Style { overlay: true, pad: ui.Insets.all(MENU_PAD), ..card_surface(t) })
+    let below = at == At.Header
+    let right = at == At.Meter || at == At.Mic
+    let across = at == At.Tidy
+    // The worktrees' review rises from the banner at the sidebar's foot.
+    let foot = at == At.Tidy || at == At.Gear
+    v.col(key, ui.Box { style: popover_comes(mut v, a, key, !below, t), w: .Fill, h: .Fill, justify: if below { .Start } else { .End }, align: if at == At.Gear { .Start } else { .Center }, pad: if foot { ui.Insets { left: SIDE_PAD, right: SIDE_PAD, bottom: TIDY_H + POPOVER_GAP } } else if at == At.Header { ui.Insets { left: HAIRLINE + std.f32.floor(std.f32.max(8.0, std.f32.min(header_x(mut v, a, p, s, key), p.w - w - 8.0))), top: (H_BAR + H_SM) / 2.0 + POPOVER_GAP } } else { ui.Insets.unset() } }) { mut v =>
+        // Laid out as the toolbar is (the composer's insets and its own; `ui` draws a border inside
+        // its box's padding), so the panel's edge is the control's: the chip's left, the composer's
+        // right; but never past the column's right, so a narrow window keeps the whole list.
+        // As wide as the composer's column, so the panel's cells land on whole points as its do.
+        // The room before a left-hand panel fills up to its chip's lead, and gives way to keep the
+        // panel inside the column's right side: so it is laid out, not given, and holds through
+        // the frames of a live resize, which lay out again what was drawn for the size before.
+        // The @ and / lists are inside that column already (`composer`), their foot its top.
+        let typed = at == At.Toolbar
+        let column = column_width(p) - (if typed { COMPOSER_SIDE * 2.0 } else { 0.0 })
+        let lead = std.f32.floor((if typed { 0.0 } else { COMPOSER_SIDE }) + COMPOSER_PAD + chip_lead(mut v, a, p, s, at))
+        v.row("place", ui.Box { w: .Fill, max_w: if below || foot { 0.0 } else { column }, justify: if right { .End } else { .Start }, pad: if below || foot { ui.Insets.unset() } else { ui.Insets { right: if typed { 0.0 } else { COMPOSER_SIDE }, bottom: if typed { POPOVER_GAP } else { chips_foot(p) } } } }) { mut v =>
+            if !below && !foot && !right { v.row("lead", ui.Box { w: .Fill, max_w: lead }) { mut _v => } }
+            v.col("panel", ui.Box { style: panel, w: if across { .Fill } else { .Fixed { pt: w } } }) { mut v =>
+                // The sidebar's lists are over its paper; the others rise over the chat card's.
+                notch_marks(mut v, if foot { t.surface } else { t.body }, t.hairline)
+                body(mut v)
+                shadow_below(mut v, "shadow", if across { side_w(mut v, a) - SIDE_PAD * 2.0 } else { w }, MENU_PAD + HAIRLINE, t.shadow)
+            }
+        }
+    }
+}
+
+/// How popover `key`, declared here, comes (it goes at once): from its control, or at once when a key opened it (`opens`).
+priv fn popover_comes(mut v: ui.View<Msg>, a: App, key: str, above: bool, t: Theme) -> ui.StyleId { v.style(comes(opens(a.root, v.scope_id().child(key).child("place").child("panel"), above), t.still)) }
+
+/// How far into the toolbar the chip a list opens from starts: past the attach chip, for the
+/// Line list past the Where chip, and for the model list past the Line chip too, as `toolbar`
+/// fits them.
+priv fn chip_lead(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, at: At) -> f32 {
+    if at != At.Model && at != At.Place && at != At.Where { return 0.0 }
+    let bar = toolbar(mut v, a, p, s, field_width(p))
+    (if bar.attach { ATTACH_W + SPACE_2 } else { 0.0 })
+        + (if at != At.Where { chip_width(mut v, bar.place, where_lists(s)) + SPACE_2 } else { 0.0 })
+        + (if at == At.Model && bar.lined { chip_width(mut v, bar.line, a.picks_line(s)) + SPACE_2 } else { 0.0 })
+}
+
+/// Where a list's second box goes (the model list's panel): right of the list or left of it, on
+/// the side where the card has room for it, never over the list nor past the card; nowhere when
+/// neither side has room (the list then says it in a line of its own).
+@derive(Copy, Eq, Show)
+pub enum Side { None, Right, Left }
+
+/// The side a box `aside_w` wide goes beside a list `w` wide whose left edge is `x` into a card
+/// `inner` wide: the right while it fits there, else the left, keeping `INSET` from the card's edges.
+pub fn side_beside(x: f32, w: f32, aside_w: f32, inner: f32) -> Side {
+    if x + w + POPOVER_GAP + aside_w <= inner - INSET { return .Right }
+    if x - POPOVER_GAP - aside_w >= INSET { return .Left }
+    .None
+}
+
+/// How far into its card `popover` lays the left edge of a list `w` wide opened at `at` (one of
+/// the composer's chips): the column centred in the card, then the chip's lead, given way to keep
+/// the list inside the column.
+priv fn popover_x(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, at: At, w: f32) -> f32 {
+    let column = column_width(p)
+    let lead = std.f32.floor(COMPOSER_SIDE + COMPOSER_PAD + chip_lead(mut v, a, p, s, at))
+    std.f32.floor((p.w - HAIRLINE * 2.0 - column) / 2.0) + std.f32.max(0.0, std.f32.min(lead, column - COMPOSER_SIDE - w))
+}
+
+/// A box beside a popover rising from the composer (`popover_x`, `side_beside`): the same raised
+/// panel `w` wide, its left edge `x` into the card and its foot on the popover's, notched, with
+/// its shadow; `body` lays out what it says. It comes with popover `with`, as that does.
+@inline
+priv fn beside(mut v: ui.View<Msg>, a: App, p: Pane, with: str, key: str, x: f32, w: f32, t: Theme, body: |mut ui.View<Msg>| -> ()) {
+    let panel = v.style(ui.Style { overlay: true, pad: ui.Insets.all(MENU_PAD), ..card_surface(t) })
+    v.col(key, ui.Box { style: popover_comes(mut v, a, with, true, t), w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        v.row("place", ui.Box { w: .Fill, pad: ui.Insets { bottom: chips_foot(p) } }) { mut v =>
+            v.row("lead", ui.Box { w: .Fill, max_w: x }) { mut _v => }
+            v.col("panel", ui.Box { style: panel, w: .Fixed { pt: w } }) { mut v =>
+                notch_marks(mut v, t.body, t.hairline)
+                body(mut v)
+                shadow_below(mut v, "shadow", w, MENU_PAD + HAIRLINE, t.shadow)
+            }
+        }
+    }
+}
+
+/// The project list's width at the Where chip.
+pub const WHERE_W: f32 = 320.0
+
+/// The gap between a popover and its control.
+pub const POPOVER_GAP: f32 = SPACE_3
+
+/// From the card's foot to the top of the composer's row of chips: the room under the composer and
+/// its shadow, its padding, the chips.
+pub const CHIPS_UP: f32 = COMPOSER_FOOT + SHADOW_H + COMPOSER_LOW + H_CONTROL
+
+/// How far over the card's foot a list of a chip of `p`'s composer ends: the gap over the chip.
+priv fn chips_foot(p: Pane) -> f32 { CHIPS_UP + p.lift + POPOVER_GAP }
+
+/// The tallest a popover gets: a list `POPOVER_MAX` (the meter's breakdown, which is no list,
+/// all it holds), or less where the window has less room (the card over the composer's chips, the
+/// transcript over the composer for the @ and / lists, the sidebar under its search).
+priv fn popover_room(mut v: ui.View<Msg>, a: App, at: At) -> f32 {
+    let card = a.focused_pane(v.vp().w, v.vp().h).h
+    let foot = at == At.Tidy || at == At.Gear
+    let view = if a.transcript.view > 0.0 { a.transcript.view } else { card - 120.0 }
+    let room = if foot { v.vp().h - HEADER_H - FIND_ROW_H - TIDY_H - POPOVER_GAP - 12.0 } else { (if at == At.Toolbar || at == At.Header { view } else { card - HAIRLINE * 2.0 - CHIPS_UP }) - POPOVER_GAP - 8.0 }
+    // An empty chat's composer sits a little above the middle of its card, so a list rising from
+    // its chips has the card's upper half at most: in a short group the rest would be cut off.
+    let fresh = a.current < a.chats.len() && a.chats[a.current].unstarted() && !a.chats[a.current].busy && !foot && at != At.Header
+    if fresh { return std.f32.max(ROW_H * 2.0, std.f32.min(std.f32.min(POPOVER_MAX, room), std.f32.floor((card - FRESH_COMPOSER_H) / 2.0) - POPOVER_GAP)) }
+    std.f32.max(120.0, if at == At.Meter { room } else { std.f32.min(POPOVER_MAX, room) })
+}
+
+/// An empty chat's one-line composer with its gaps, as `popover_room` leaves it under a list.
+pub const FRESH_COMPOSER_H: f32 = 100.0
+
+/// The tallest a list gets in a tall window, short of an empty chat's title.
+pub const POPOVER_MAX: f32 = 400.0
+
+/// The padding inside a list's panel; its rows round to the panel's radius less it.
+pub const MENU_PAD: f32 = SPACE_2
+
+/// A list's line where it has no rows ("No model by that name."): muted, one row tall.
+priv fn list_note(mut v: ui.View<Msg>, text: str, t: Theme) {
+    v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v => v.text("text", text, ink(mut v, TEXT_SM, SANS, t.muted)) }
+}
+
+/// A list's muted sentence (a note under its rows, what a step does), wrapped to `w`.
+priv fn list_say(mut v: ui.View<Msg>, key: str, text: str, w: f32, t: Theme) {
+    let inks = Inks.plain_as(ink(mut v, TEXT_SM, SANS, t.muted), TEXT_SM, SANS)
+    let h = whole_h(mut v, text, inks, w)
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v => let _ = flow(mut v, "text", [Span { text: text.clone() }], inks, w, prim.Cut {}, t.selection, { href => url_msg(href) }) }
+}
+
+/// The height of `text` wrapped to `w`, to the whole point: a list hangs by its foot, so a note that
+/// ended between two would put every mark over it between two pixels.
+priv fn whole_h(mut v: ui.View<Msg>, text: str, inks: Inks, w: f32) -> f32 {
+    let lines = lay(mut v, [Span { text: text.clone() }], inks, w)
+    std.f32.ceil(lines.len().to_f64().to_f32() * inks.size * FACE_LINE)
+}
+
+/// A group's label in a list, the kit's `section_label` set as the sidebar's "Chats" is; `i` is
+/// its place among the list's rows.
+priv fn group_label(mut v: ui.View<Msg>, i: u64, symbol: str, label: str, w: f32, t: Theme) { group_label_said(mut v, i, symbol, label, "", w, t) }
+
+/// A group's label with a few quiet words at its end, as a model list's agent says what is left
+/// of its limits ("38% left · 15:45"); the rule gives them its room.
+priv fn group_label_said(mut v: ui.View<Msg>, i: u64, symbol: str, label: str, said: str, w: f32, t: Theme) {
+    let pad = ui.Insets { left: MENU_ROW_PAD, top: if i == 0 { 6.0 } else { 12.0 }, right: MENU_ROW_PAD, bottom: 4.0 }
+    if said.is_empty() {
+        v.row_at("section", i, ui.Box { w: .Fill }) { mut v => section_label(mut v, "label", label, t, symbol: symbol.clone(), rule: w, pad: pad) }
+        return
+    }
+    let sw = std.f32.ceil(v.measure_text(said, ui.Font.sized(TEXT_XS, SANS))) + 1.0
+    v.row_at("section", i, ui.Box { w: .Fill }) { mut v =>
+        section_label(mut v, "label", label, t, symbol: symbol.clone(), rule: w - sw, pad: ui.Insets { right: SPACE_3, ..pad })
+        v.row("said", ui.Box { w: .Hug, h: .Fixed { pt: pad.top + pad.bottom + SECTION_LINE }, align: .Center, pad: ui.Insets { top: pad.top, bottom: pad.bottom, right: MENU_ROW_PAD } }) { mut v =>
+            v.text_box("text", said, .Fixed { pt: sw }, .Hug, ink(mut v, TEXT_XS, SANS, t.muted))
+        }
+    }
+}
+
+/// Whose list a find field narrows.
+@derive(Copy, Eq)
+priv enum Find { Models, Places, Machines, Tongues }
+
+/// The kit's `search_field` on top of a list, narrowing it as you type and holding the list's
+/// keys while it has focus (a one-line field would take Up and Down for its caret): Up / Down
+/// move the highlight, Enter takes it (Escape closes, as everywhere: `App.layers`). Tab goes on,
+/// to its rows and what else the list holds.
+priv fn find_field(mut v: ui.View<Msg>, a: App, which: Find, hint: str, value: str, t: Theme, across: bool = false) {
+    v.col("find", ui.Box { w: .Fill, pad: if which == Find.Models { ui.Insets {} } else { ui.Insets { bottom: MENU_PAD } } }) { mut v =>
+        search_field(mut v, "box", value, .None, t, { move text => match which { Find.Models => Msg.FindModel { text }, Find.Places => Msg.FindPlace { text }, Find.Machines => Msg.TypePlace { text }, Find.Tongues => Msg.Voice { act: VoiceAct.Find { text } } } }, placeholder: hint.clone()) { mut v =>
+            if which == Find.Models {
+                v.on_key(ui.KeyIn.Up, ui.Mods {}, Msg.ModelStep { up: true })
+                v.on_key(ui.KeyIn.Down, ui.Mods {}, Msg.ModelStep { up: false })
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.EnterModel)
+                // Along a line of tiles, or through the lit row's reasoning levels, while nothing is typed.
+                if value.is_empty() {
+                    v.on_key(ui.KeyIn.Left, ui.Mods {}, if across { Msg.ModelAcross { back: true } } else { Msg.ModelLevel { back: true } })
+                    v.on_key(ui.KeyIn.Right, ui.Mods {}, if across { Msg.ModelAcross { back: false } } else { Msg.ModelLevel { back: false } })
+                }
+            } else {
+                v.on_key(ui.KeyIn.Up, ui.Mods {}, Msg.MenuStep { up: true })
+                v.on_key(ui.KeyIn.Down, ui.Mods {}, Msg.MenuStep { up: false })
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.MenuTake)
+                page_keys(mut v, a)
+            }
+            if which == Find.Machines {
+                // Back a level, and Right into the lit row's folders, only while nothing is typed, where
+                // they would move the caret (Escape steps back a level too: `App.layers`).
+                if value.is_empty() {
+                    v.on_key(ui.KeyIn.Left, ui.Mods {}, Msg.LookBack)
+                    v.on_key(ui.KeyIn.Right, ui.Mods {}, Msg.LookIn)
+                }
+            }
+        }
+    }
+}
+
+/// A list's keys, for one with no field: Up / Down move its highlight and the keyboard with it, Home /
+/// End to its ends, Page Up / Page Down ten rows (`page_keys`), letters to the row whose words start so
+/// (`Msg.MenuType`), Enter takes it, and Space does when the pointer lit another row than the one the keyboard is on
+/// (list_highlight.blood). A field in the list that has the keyboard takes its own first. Its rows are one Tab
+/// stop, at the one lit (`prim.group`, `prim.current`).
+priv fn list_keys(mut v: ui.View<Msg>, a: App) {
+    for k in [ui.KeyIn.Up, ui.KeyIn.Down, ui.KeyIn.Home, ui.KeyIn.End] { if prim.roving_index(k, a.menu_ix, menu_len(a), false) is .Some(ix) { v.key(k, ui.Mods {}, Msg.MenuTo { ix }) } }
+    v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.MenuTake)
+    page_keys(mut v, a)
+    // Every character its rows' words have, so any script types.
+    let chars: Vec<u32> = []
+    for i in 0..menu_len(a) {
+        for c: u32 in std.text.chars(std.text.lower(menu_name(a, i))) { if c != 32u32 && !chars.contains(c) { chars.push(c) } }
+    }
+    for c in chars { v.key(ui.KeyIn.Char { ch: c }, ui.Mods {}, Msg.MenuType { text: std.text.from_scalar(c) }) }
+    if a.typing_row() { v.key(ui.KeyIn.Space, ui.Mods {}, Msg.MenuType { text: " " }) }
+    else if a.left_lit(a.root.focus.at) { v.key(ui.KeyIn.Space, ui.Mods {}, Msg.MenuTake) }
+}
+
+/// Page Up and Page Down over a list, its field's too: its highlight ten rows, no further than its ends.
+priv fn page_keys(mut v: ui.View<Msg>, a: App) {
+    let n = menu_len(a)
+    if n == 0 { return }
+    v.key(ui.KeyIn.PageUp, ui.Mods {}, Msg.MenuTo { ix: a.menu_ix - std.num.min(a.menu_ix, prim.FIND_PAGE) })
+    v.key(ui.KeyIn.PageDown, ui.Mods {}, Msg.MenuTo { ix: std.num.min(a.menu_ix + prim.FIND_PAGE, n - 1) })
+}
+

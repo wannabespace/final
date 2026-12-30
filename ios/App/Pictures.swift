@@ -236,7 +236,7 @@ struct Picture: View {
 }
 
 /// A reply's image block: one picture as wide as fits up to PICTURE_H tall, several side by side
-/// PICTURES_H tall, as shown.blood draws them; a picture that names no file reads as its link.
+/// PICTURES_H tall, as files/reply_files.blood draws them; a picture that names no file reads as its link.
 struct PictureBlock: View {
     var pics: [Pic]
     @Environment(\.pictures) private var set

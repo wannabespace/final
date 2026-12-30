@@ -149,7 +149,7 @@ fun parseFolders(out: String): Folders? {
     return Folders(lines[0], lines.drop(1).filter { it.length >= 2 && it.endsWith("/") }.map { it.dropLast(1) })
 }
 
-/** What is uncommitted in short, from the three numbers Script.scan prints (folder.blood's
+/** What is uncommitted in short, from the three numbers Script.scan prints (worktrees/places.blood's
  *  changes_note): the lines added and removed ("+128 −14", a side with none left out), else, when
  *  files changed with no line of them, how many ("1 file"); "" when clean. */
 fun changesNote(files: String, plus: String, minus: String): String {

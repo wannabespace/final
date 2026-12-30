@@ -137,7 +137,7 @@ import Testing
     #expect(picksOf(qs, "1. Which database should I use: MySQL\n2. How should users sign in: Sessions").isEmpty)
 }
 
-// answers.blood's `App.asking` (view/view_tests.blood's asking cases): what goes in the card and
+// chat/questions.blood's `App.asking` (chat/questions_tests.blood's asking cases): what goes in the card and
 // what stays as prose above it, the question's sentence never in both.
 @Test func whatTheTranscriptShowsOfAQuestion() {
     let a = askingOf("I looked at both.\n\nWhich approach do you prefer?\n\n1. Rewrite the module\n2. Patch it")!
@@ -164,7 +164,7 @@ import Testing
     #expect(askingOf("The migration is ready. **Shall I run it now or later?**\n\n1. Now\n2. Later")!.prose == "The migration is ready.")
 }
 
-// answers.blood's `without_question`: a paragraph loses the question it ends on.
+// chat/questions.blood's `without_question`: a paragraph loses the question it ends on.
 @Test func aParagraphLosesTheQuestionItEndsOn() {
     #expect(withoutQuestion("I looked at both. Which one?", "Which one?") == "I looked at both.")
     #expect(withoutQuestion("Which one?", "Which one?") == nil)
@@ -189,7 +189,7 @@ import Testing
     #expect(d.asksAs == "" && d.asking == nil)
 }
 
-// answers.blood's `App.asking` and `chosen_of` (view/view_tests.blood's answered-question cases):
+// chat/questions.blood's `App.asking` and `chosen_of` (chat/questions_tests.blood's answered-question cases):
 // a card is live while the chat waits on it, then its record, its pick read from the transcript.
 @Test func anAnsweredQuestionIsReadBackFromTheTranscript() {
     func chat(_ reply: String, _ said: String?, then: String? = nil) -> Chat {
@@ -227,7 +227,7 @@ import Testing
     #expect(w.busy && w.card(w.items.count - 1) == nil)
 }
 
-// server/chat_tests.blood's and view/view_tests.blood's wake cases: a turn the server starts (a
+// server/chats/chat_tests.blood's and chat/questions_tests.blood's wake cases: a turn the server starts (a
 // schedule, an ended agent) leaves the question waiting, its card live, none picked until the person picks.
 @Test func aTurnTheServerStartsKeepsTheQuestionThePersonHasNotAnswered() {
     let reply = #"{"type":"assistant","message":{"content":[{"type":"text","text":"Which dev server should stay running?\n\n1. 8080\n2. 8081"}]}}"#

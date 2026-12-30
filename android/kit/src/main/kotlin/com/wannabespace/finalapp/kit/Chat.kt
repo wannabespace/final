@@ -3,7 +3,7 @@ package com.wannabespace.finalapp.kit
 import java.time.Duration
 import java.time.Instant
 
-/** What an item of the transcript is (server/chat.blood's Kind). Wake begins a turn the agent
+/** What an item of the transcript is (server/chats/chat.blood's Kind). Wake begins a turn the agent
  *  started on its own; its text is why. */
 enum class Kind { User, Thinking, Assistant, Tool, Notice, Error, Wake, Carry }
 
@@ -47,7 +47,7 @@ data class Item(
     val id: Int = 0,
 )
 
-/** How a message in the queue stands (Lot in server/chat.blood): it waits, Final's own; its CLI was given it and
+/** How a message in the queue stands (Lot in server/chats/chat.blood): it waits, Final's own; its CLI was given it and
  *  has not said it took it in; or the CLI went before it said so. */
 enum class Lot { Waits, Given, Doubt }
 
@@ -107,7 +107,7 @@ fun count(n: Long): String {
     return "$n"
 }
 
-/** [part] of [whole] in whole percent, "<1%" for a sliver (view/composer.blood's share). */
+/** [part] of [whole] in whole percent, "<1%" for a sliver (chat/meter_view.blood's share). */
 fun share(part: Long, whole: Long): String {
     if (whole <= 0) return ""
     val p = part * 100 / whole
@@ -194,7 +194,7 @@ private fun instant(ns: String): Instant? {
     return if (n > 0) Instant.ofEpochSecond(n / 1_000_000_000, n % 1_000_000_000) else null
 }
 
-/** One chat as the window sees it: the server's log replayed (server/chat.blood's Chat, window
+/** One chat as the window sees it: the server's log replayed (server/chats/chat.blood's Chat, window
  *  side). Its lists are never changed in place, so a [copy] is a chat of its own: Project changes a
  *  copy and puts it where the chat was, and a screen that holds one holds what it was. */
 data class Chat(
@@ -204,7 +204,7 @@ data class Chat(
     var name: String = "",
     var model: String = "",
     var session: String = "",
-    /** Where Final's own compaction of the chat stands (Chat.carry, server/carry.blood). */
+    /** Where Final's own compaction of the chat stands (Chat.carry, server/chats/compaction.blood). */
     var carry: Carry = Carry.None,
     /** How long the running turn worked before Final cut it, in ms (Chat.before_ms). */
     var beforeMs: Long = 0,
@@ -247,7 +247,7 @@ data class Chat(
     var seed: ULong = 0uL,
     var parent: String = "",
     /** The chat this one was forked from, its title then and how it goes on from it ("origin"
-     *  record: "transcript" or "session"), the twin of Chat.origin in server/chat.blood. */
+     *  record: "transcript" or "session"), the twin of Chat.origin in server/chats/chat.blood. */
     var origin: String = "",
     var originTitle: String = "",
     var originKind: String = "",
@@ -261,7 +261,7 @@ data class Chat(
     /** The machine it is on, as an address with no path (ssh://mini), "" until its link says: with
      *  [cwd], where it is from ([address]), as the Mac's rows carry it. */
     var machine: String = "",
-    /** Whether [items] holds the whole transcript (server/chat.blood's Chat.whole): a chat listed by
+    /** Whether [items] holds the whole transcript (server/chats/chat.blood's Chat.whole): a chat listed by
      *  its "list" record keeps only what its row needs until it is opened and its server sends its
      *  log, between "open" and "shown". */
     var whole: Boolean = true,
@@ -364,7 +364,7 @@ data class Chat(
         items = before.mapIndexed { j, it -> it.copy(id = base + j, spot = it.spot.copy(turn = it.spot.turn + first)) } + items
     }
 
-    /** A bot's folders, the first where its turns run (Chat.places in server/chat.blood). */
+    /** A bot's folders, the first where its turns run (Chat.places in server/chats/chat.blood). */
     val places: List<String> get() = (listOf(cwd) + folders).distinct()
 
     val agent: Agent get() = Agent.of(pick)
@@ -389,7 +389,7 @@ data class Chat(
     /** Whether the last thing in it is an error: a failed chat. */
     val failed: Boolean get() = !busy && endMark == "error"
 
-    /** How its last turn ended, as a banner says it (ended in app.blood): the reply's first line, cut
+    /** How its last turn ended, as a banner says it (ended in window/app.blood): the reply's first line, cut
      *  at 120 characters; "Failed: " and the failure's title; "Stopped"; else "Finished". */
     val ended: String
         get() {
@@ -457,7 +457,7 @@ data class Chat(
 
     private inline fun change(i: Int, f: (Item) -> Item) { items = items.toMutableList().also { it[i] = f(it[i]) } }
 
-    /** Applies one entry of the chat's log (server/chat.blood's apply_record): a turn's end is
+    /** Applies one entry of the chat's log (server/chats/records.blood's apply_record): a turn's end is
      *  unseen until a "read" record. */
     fun applyRecord(line: String) {
         val was = busy
@@ -557,7 +557,7 @@ data class Chat(
             }
             "parent" -> parent = first
             "missed" -> push(Item(Kind.Notice, "Missed: $first"))
-            // What an agent did to a chat it started, or was done to this one by it (server/kids.blood's
+            // What an agent did to a chat it started, or was done to this one by it (server/bots/subagents.blood's
             // `noted`): what, the chat it is about, the words.
             "noted" -> if (parts.size >= 3) push(Item(Kind.Notice, parts[2], detail = parts[0], callID = parts[1]))
             "wake", "user" -> {
@@ -900,7 +900,7 @@ data class Chat(
 /** Whether it is the notice a stopped turn ends with. */
 val Item.stopped: Boolean get() = kind == Kind.Notice && text.startsWith("Stopped")
 
-/** Where a working directory's chats are kept as Markdown (server/memory.blood's chats_dir). */
+/** Where a working directory's chats are kept as Markdown (server/store/memory.blood's chats_dir). */
 fun chatsDir(home: String, cwd: String): String {
     val slug = StringBuilder()
     var i = 0

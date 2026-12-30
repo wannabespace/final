@@ -1,9 +1,9 @@
 import Foundation
 
-// Usage analytics (usage.blood's twin on the phone; docs/ANALYTICS.md, Phones): which features are
+// Usage analytics (usage/usage.blood's twin on the phone; docs/ANALYTICS.md, Phones): which features are
 // used and how much each turn used, as events of one fixed catalogue (`Usage.Name`) whose
 // properties are typed (`Usage.Props`), sent in batches to the developer's PostHog project
-// (posthog.blood, through gen.swift) only once the person has agreed. What was said or where is
+// (usage/posthog.blood, through gen.swift) only once the person has agreed. What was said or where is
 // never a property: no field of `Props` is a string but a `Token`, which only this file makes, from
 // a word of a fixed shape that a list the app knows has, or else "other".
 
@@ -64,7 +64,7 @@ public struct Token: Encodable, Equatable, Sendable {
 public final class Usage {
     public static let shared = Usage(defaults: .standard, file: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("usage"))
 
-    /// The phone's catalogue: names the Mac's has (usage.blood's `Name`), for the same acts.
+    /// The phone's catalogue: names the Mac's has (usage/catalogue.blood's `Name`), for the same acts.
     enum Name: String, Encodable, CaseIterable {
         case appLaunch = "app_launch", appActivate = "app_activate"
         case machineAdd = "machine_add", machineForget = "machine_forget", machineLink = "machine_link", projectOpen = "project_open", fileOpen = "file_open"
@@ -322,7 +322,7 @@ public final class Usage {
     /// Keeps no cookie, cache or credential.
     private static let session = URLSession(configuration: .ephemeral)
 
-    /// The kind of a failure from its words, which are never sent themselves (usage.blood's `failure_of`).
+    /// The kind of a failure from its words, which are never sent themselves (usage/usage.blood's `failure_of`).
     static func failure(_ words: String) -> Failure {
         let w = words.lowercased()
         func any(_ xs: String...) -> Bool { xs.contains { w.contains($0) } }

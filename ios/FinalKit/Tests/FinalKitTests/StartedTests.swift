@@ -1,7 +1,7 @@
 import Testing
 @testable import FinalKit
 
-// The twin of server/started_tests.blood's reading of a session's start.
+// The twin of server/chats/session_start_tests.blood's reading of a session's start.
 
 @Test func startedReadsTheServersRecord() {
     let json = #"{"agent":"Claude Code","resumed":false,"prompt":"You are a coding agent.","model":"claude-opus-5-5","tools":["Bash","Read","Edit"],"reported":true,"servers":["github","linear"],"off":[],"skills":["pdf"],"commands":[],"plugins":[],"style":"","agents":["Explore"],"files":[{"path":"/Users/me/.codex/AGENTS.md","bytes":40}],"kept":["x"]}"#

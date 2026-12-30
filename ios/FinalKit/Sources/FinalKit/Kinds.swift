@@ -90,7 +90,7 @@ public func kindWords(_ k: ShownKind) -> String {
     }
 }
 
-/// A size as the window says it (size_words in bots.blood): "812 bytes", "4 KB", "1.2 MB".
+/// A size as the window says it (size_words in bots/bots.blood): "812 bytes", "4 KB", "1.2 MB".
 public func fileSizeWords(_ b: Int) -> String {
     if b < 1024 { return "\(b) \(b == 1 ? "byte" : "bytes")" }
     if b < 1024 * 1024 { return "\((b + 512) / 1024) KB" }

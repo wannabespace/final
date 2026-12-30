@@ -1,0 +1,343 @@
+namespace final
+
+/// The editor's width in the composer: the column less its sides, the box's padding and outline.
+priv fn field_width(p: Pane) -> f32 {
+    std.f32.min(COLUMN_W, p.w) - COMPOSER_SIDE * 2.0 - 16.0 - 10.0 - HAIRLINE * 2.0
+}
+
+/// The composer: what waits its turn above it (a failed link, running processes, queued
+/// messages, a pasted block's text), then one notched box over its shadow: what the draft
+/// carries, the field, and a toolbar: attach, where the chat works, its model, the meter and
+/// send. The meter keeps the context and its gauge in sight; the last turn's totals stand before
+/// them while the field is empty (as it is when a turn has just ended) and under the pointer.
+priv fn composer(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, l: prim.EditLayout, at: Centered, t: Theme) {
+    let box = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 10.0, right: 10.0, bottom: COMPOSER_LOW }, ..field_surface(t, .Outline, false, false) })
+    let font = ui.Font.sized(TEXT_BODY, SANS)
+    let inks = edit_ink(mut v, t)
+    let nothing = !s.drafted()
+    let stop = s.busy && nothing
+    // A chat whose worktree was removed sends nothing there; Continue goes on in the folder.
+    let gone = a.folder_gone(p.ix)
+    // One the person stopped goes on from where Stop was.
+    let resumes = nothing && a.can_resume(p.ix)
+    let disabled = (!s.busy && nothing && !resumes) || a.making_tree || (gone && !s.busy)
+    // The inside of a card over the composer: the column less its sides, the card's padding and outline.
+    let room = std.f32.min(COLUMN_W, p.w) - COMPOSER_SIDE * 2.0 - 12.0 - 6.0 - HAIRLINE * 2.0
+    let column = column_width(p)
+    // In a group still opening it stands where it will: centered in the whole of the card's room.
+    let lead = if p.cut is .Some(_) { std.f32.max(0.0, std.f32.floor((p.w - HAIRLINE * 2.0 - column) / 2.0)) } else { 0.0 }
+    v.col("bottom", ui.Box { w: if p.cut is .Some(_) { .Fixed { pt: column + lead } } else { .Fill }, max_w: column + lead, pad: ui.Insets { left: COMPOSER_SIDE + lead, right: COMPOSER_SIDE, bottom: COMPOSER_FOOT } }) { mut v =>
+        // A chat just opened here (and the window just launched) has its drawers at their size at
+        // once: they spring only as they change in a chat the frame before drew here too.
+        let held = Theme { still: t.still || !a.drew_here(p.group, s.id), ..t }
+        link_card(mut v, a, s, room, held)
+        lacks_card(mut v, a, s, room, held)
+        gone_card(mut v, a, s, gone && !s.busy, room, held)
+        jobs(mut v, s, room, held)
+        queued(mut v, a, p.ix, s, room, held)
+        paste_card(mut v, a, s, held)
+        // The @ and / lists rise from the composer's top, over the cards that stand on it: in no room of
+        // their own.
+        if p.focused && !a.placing() && !a.picking() {
+            let rows = mention_rows(a)
+            let slashes = slash_rows(a)
+            if !rows.is_empty() || !slashes.is_empty() {
+                v.stack("over", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 } }) { mut v =>
+                    if !rows.is_empty() { mention_list(mut v, a, p, rows, t) }
+                    if !slashes.is_empty() { slash_list(mut v, a, p, slashes, t) }
+                }
+            }
+        }
+        v.col("composer", ui.Box { style: box, w: .Fill, gap: 6.0 }) { mut v =>
+            notch_marks(mut v, t.body, t.hairline)
+            // The editor's lines wrap to the box's inside: the column less its padding and the box's.
+            let width = field_width(p)
+            if !s.images.is_empty() || !s.pastes.is_empty() { attachments(mut v, a, s, width, t) }
+            if a.refused_in == s.id && !a.refused.is_empty() { refused_line(mut v, a.refused, width, t) }
+            let agent = agent_of(s.chosen())
+            // The placeholder teaches what is not in sight, cut to the field's width.
+            let hint = prim.ellipsize(mut v, draft_hint(a, s, agent), font, width)
+            // Up and Down step through the messages sent, or the @ list while it is open.
+            let mentioning = mention_rows(a).len() > 0 || !slash_rows(a).is_empty()
+            let back = a.can_recall(true)
+            let on = a.can_recall(false)
+            // A list open without a field of its own (opened by its key, the keyboard still here)
+            // takes Up, Down and Enter: they move its highlight and take it.
+            let listed = a.choosing() || a.placing()
+            // Past four in ten of the chat card's height the field scrolls inside, the caret kept in view.
+            let card_h = p.h
+            v.col("field", ui.Box { w: .Fill, pad: ui.Insets { top: 6.0, bottom: 6.0 } }) { mut v =>
+                v.scroll("lines", ui.Box { w: .Fill, max_h: std.f32.max(DRAFT_LINE_H * 3.0, card_h * DRAFT_MAX) }) { mut v =>
+                    // No caret while the window is behind another app, as a browser's field has none then.
+                    prim.draw_editor(mut v, "draft", l, s.draft, hint, a.composing && p.focused && a.active, inks)
+                    v.on_input({ move e =>
+                        if e.kind is ui.InputKind.Key { key, .. } && !e.mods.cmd && !e.mods.shift && !e.mods.opt {
+                            if listed && !e.mods.ctrl && key is ui.KeyIn.Up | ui.KeyIn.Down | ui.KeyIn.Enter { return ui.Reply.Pass }
+                            // ⌃P and ⌃N are Up and Down here too.
+                            let up = (key is ui.KeyIn.Up && !e.mods.ctrl) || (e.mods.ctrl && key is ui.KeyIn.Char { ch: 'p' })
+                            if up || (key is ui.KeyIn.Down && !e.mods.ctrl) || (e.mods.ctrl && key is ui.KeyIn.Char { ch: 'n' }) {
+                                if mentioning { return ui.Reply.Send(Msg.MentionStep { up }) }
+                                if (up && back) || (!up && on) { return ui.Reply.Send(Msg.Recall { up }) }
+                            }
+                        }
+                        if prim.editor_input(l, e) is .Some(op) { ui.Reply.Send(Msg.Edit { op }) } else { ui.Reply.Pass }
+                    })
+                }
+            }
+            // Unseen until what they say is known (`App.ready`), so the place chip does not grow
+            // and push the model chip aside a moment after the window opens.
+            let known = v.style(ui.Style { opacity: if a.ready { 1.0 } else { 0.0 } })
+            // What fits is decided in one place (`toolbar`), so no two of its boxes ever overlap.
+            let bar = toolbar(mut v, a, p, s, width)
+            v.row("tools", ui.Box { style: known, w: .Fill, gap: SPACE_2, align: .Center }) { mut v =>
+                // One Tab stop, Left and Right among its controls.
+                prim.group(mut v, .Some(prim.Arrows.Across))
+                if bar.attach { attach_chip(mut v, t) }
+                // Where the chat works, in what line of it, on which model: three controls, each
+                // with one fact, always in this order.
+                where_chip(mut v, a, p, s, bar.place, t)
+                if bar.lined { line_chip(mut v, a, p, s, bar.line, t) }
+                // A change mid-chat applies from the next message on. The CLIs' panel stands at it too.
+                chip(mut v, "model", bar.model, .Some(if p.focused && a.agents_open() && !a.at_gear { Msg.CloseModels } else { Msg.ToggleModels }), t, symbol: agent_symbol(agent), list: .Some((a.picking() || (a.agents_open() && !a.at_gear)) && p.focused), name: "Model: ${a.model_name(p.ix)}", roll_at: if bar.model.is_empty() { .None } else { a.beat("model").map({ move b => b.0 }) })
+                v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                context_meter(mut v, a, s, bar, t)
+                if a.can_dictate() { mic_chip(mut v, a, p, s, t) }
+                // It turns into what it does next: Send into Stop as a message goes, and back.
+                let mark = send_mark(a, p.ix)
+                let i = p.ix
+                let (k, from) = a.beat("send") ?? (MORPH_STEPS, "")
+                morph_button(mut v, "send", if k < MORPH_STEPS { from } else { "" }, mark, k, if stop { "Stop" } else if resumes { "Continue" } else if s.busy { "Send at the next step" } else { "Send" }, .Primary, .Icon, if disabled { .None } else if stop { .Some(Msg.Stop) } else if resumes { .Some(Msg.Resume { ix: i }) } else { .Some(Msg.Send) }, t)
+            }
+        }
+        // On the first launch it comes down onto its shadow as the shadow grows under it.
+        let land = hello(a, HELLO_LAND)
+        if land < 1.0 { landing_shadow(mut v, "shadow", column - COMPOSER_SIDE * 2.0, (land * SHADOW_ROWS.to_f32() + 0.5).to_f64().to_u64(), std.f32.floor((1.0 - land) * LAND_LIFT / FIELD_CELL + 0.5) * FIELD_CELL, t.shadow) }
+        else { drop_shadow(mut v, "shadow", column - COMPOSER_SIDE * 2.0, t.shadow) }
+        // In an empty chat, the room that lifts the composition to the middle: it closes as the
+        // first message goes and opens as a new chat dawns, on `ROOM`; anything else (a chat
+        // picked in the list, a line typed) sets it at once.
+        let moving = (a.beat("dock") is .Some((_, id)) && id == s.id) || (a.beat("dawn") is .Some((_, id)) && id == s.id)
+        v.row("lift", ui.Box { style: v.style(ui.Style { transition: .Curve(ROOM) }), w: .Fill, h: .Fixed { pt: at.lift } }) { mut v =>
+            if moving && !t.still { v.spring_size() }
+        }
+    }
+}
+
+/// The composer's padding under its chips.
+pub const COMPOSER_LOW: f32 = 10.0
+
+/// The room under the composer's shadow, to the chat card's foot.
+pub const COMPOSER_FOOT: f32 = 14.0
+
+/// Who a chat's words name: a bot by its name, else its agent ("Claude", "Codex").
+pub fn who_of(s: Chat, agent: Agent) -> str { if !s.bot.is_empty() { s.bot.clone() } else if agent == Agent.Claude { "Claude" } else { agent.title() } }
+
+/// What the empty field says, by what the chat is doing: what a new chat can do and the @ that
+/// is nowhere in sight, what a message written while the agent works does, or a reply.
+pub fn draft_hint(a: App, s: Chat, agent: Agent) -> str {
+    let who = who_of(s, agent)
+    if a.listens(s.id) { return "Listening… Esc stops" }
+    if a.making_tree { return "Making a worktree…" }
+    if a.folder_gone(a.chat_ix(s.id) ?? a.current) && !s.busy { return "Its folder is gone · Continue goes on in ${folder_name(a.cwd)}" }
+    // A bot's composer is always where it is given a task.
+    if !s.bot.is_empty() && !s.busy { return "Give $who a task" }
+    if s.busy { return "$who reads this at its next step · Esc stops it" }
+    if s.unstarted() { return "Ask $who to build, fix or explain anything · @ adds a file, / a command" }
+    // A question its list or its buttons answer: the person's own words do too.
+    if !a.answers_of(s).is_empty() { return "Answer $who, or pick one above" }
+    "Reply to $who"
+}
+
+/// What the composer's toolbar shows in its room, as `toolbar` fits it.
+priv struct Bar {
+    attach: bool = true,
+    /// The Where, Line and Model chips' words as they fit, "" for a chip that gave its words up
+    /// (its glyph and chevron stay); whether there is a Line chip at all.
+    place: str = "",
+    line: str = "",
+    lined: bool = false,
+    model: str = "",
+    /// The meter: its totals shown before the context, closed by " · " before it (`closed`), the context's
+    /// words, and whether its gauge shows.
+    totals: str = "",
+    head: str = "",
+    gauge: bool = false,
+}
+
+/// What the toolbar shows in `room`, giving way as it narrows in this order: the word "context"
+/// (the gauge says it), the meter's totals a part at a time from the left, the context's
+/// numbers, the gauge; the model's reasoning level; the Where, Line and Model
+/// words, cut with an ellipsis down to `CHIP_WORDS_MIN` in that order; the attach chip; then the
+/// three chips' words, in that order, leaving their glyphs and chevrons. Send always stays.
+/// Every width is measured as its control lays it out, so nothing overlaps.
+priv fn toolbar(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, room: f32) -> Bar {
+    let words = ui.Font.sized(TEXT_SM, SANS)
+    let place = where_word(a, s)
+    let line = line_word(a, s)
+    let model = a.model_name(p.ix)
+    let reading = meter_line(s)
+    let head = meter_head(s.meter)
+    let totals = meter_totals(meter_parts(reading).1)
+    // Its CLI started on an API key: the cost is the key's, said after it.
+    if !a.keyed_last4(s).is_empty() { if totals.find_index(|p| p.starts_with("$")) is .Some(k) {
+        let with = totals.slice(0, k + 1)
+        with.push("API key")
+        with.append_cloned(totals.slice(k + 1, totals.len()))
+        totals = with
+    } }
+    let from: u64 = 0
+    let b = Bar { place: prim.ellipsize(mut v, place, words, WHERE_CHIP_W), line: prim.ellipsize(mut v, line, words, LINE_CHIP_W), lined: !line.is_empty(), model: prim.ellipsize(mut v, model, words, MODEL_CHIP_W), totals: closed(totals, !head.is_empty()), head, gauge: !reading.is_empty() && s.meter.window > 0 }
+    loop {
+        let over = bar_width(mut v, a, s, b) - room
+        if over <= 0.0 { return b }
+        if b.head.starts_with("context ") { b.head = b.head.replace("context ", "") }
+        else if from < totals.len() {
+            from += 1
+            b.totals = closed(totals.slice(from, totals.len()), !b.head.is_empty())
+        }
+        else if !b.head.is_empty() || b.gauge {
+            b.head = ""
+            b.gauge = false
+        }
+        else if model.contains(" · ") {
+            model = model[0..model.find(" · ") ?? model.len()].clone()
+            b.model = prim.ellipsize(mut v, model, words, MODEL_CHIP_W)
+        }
+        else if v.measure_text(b.place, words) > CHIP_WORDS_MIN { b.place = prim.ellipsize(mut v, place, words, std.f32.max(CHIP_WORDS_MIN, v.measure_text(b.place, words) - over)) }
+        else if v.measure_text(b.line, words) > CHIP_WORDS_MIN { b.line = prim.ellipsize(mut v, line, words, std.f32.max(CHIP_WORDS_MIN, v.measure_text(b.line, words) - over)) }
+        else if v.measure_text(b.model, words) > CHIP_WORDS_MIN { b.model = prim.ellipsize(mut v, model, words, std.f32.max(CHIP_WORDS_MIN, v.measure_text(b.model, words) - over)) }
+        else if b.attach { b.attach = false }
+        else if !b.place.is_empty() { b.place = "" }
+        else if !b.line.is_empty() { b.line = "" }
+        else if !b.model.is_empty() { b.model = "" }
+        else { break }
+    }
+    b
+}
+
+/// The narrowest a chip's words are cut to before they go.
+pub const CHIP_WORDS_MIN: f32 = 48.0
+
+/// The meter's totals, closed by one more " · " where its context's words come after them (`more`).
+pub fn closed(parts: Vec<str>, more: bool) -> str { "${std.text.join(parts, " · ")}${if more && !parts.is_empty() { " · " } else { "" }}" }
+
+/// How wide the toolbar lays `b` out: its boxes and the gaps between them, the empty gap included.
+priv fn bar_width(mut v: ui.View<Msg>, a: App, s: Chat, b: Bar) -> f32 {
+    let parts: Vec<f32> = [0.0, H_CONTROL]
+    if b.attach { parts.push(ATTACH_W) }
+    if a.can_dictate() { parts.push(H_CONTROL) }
+    parts.push(chip_width(mut v, b.place, where_lists(s)))
+    if b.lined { parts.push(chip_width(mut v, b.line, a.picks_line(s))) }
+    parts.push(chip_width(mut v, b.model, true))
+    let m = meter_width(mut v, b)
+    if m > 0.0 { parts.push(m) }
+    let sum: f32 = 0.0
+    for w in parts { sum += w }
+    sum + (parts.len() - 1).to_f32() * SPACE_2
+}
+
+/// The composer's padding on the left, where its field and chips start.
+pub const COMPOSER_PAD: f32 = SPACE_8
+
+/// The share of the chat card's height the draft's field grows to before it scrolls.
+pub const DRAFT_MAX: f32 = 0.4
+
+/// The @ list's rows: the folder's files and folders that what follows the @ matches.
+pub fn mention_rows(a: App) -> Vec<str> {
+    if !a.composing { return [] }
+    let (_, part) = a.mention() ?? return []
+    match_files(a.files, part, MENTIONS)
+}
+
+/// Where `part` is in `path` as the @ list says it: in its folder, the first `dir` bytes with their
+/// slash, and in its name after them. The path is what `match_files` looks in, so a find across the slash marks both.
+pub fn mention_found(path: str, dir: u64, part: str) -> (Vec<prim.Lit>, Vec<prim.Lit>) {
+    let all = found_at(path, part)
+    ([prim.Lit { from: l.from, to: std.num.min(l.to, dir) } for l in all if l.from < dir], [prim.Lit { from: std.num.max(l.from, dir) - dir, to: l.to - dir } for l in all if l.to > dir])
+}
+
+/// The @ list, over the transcript's foot at the composer's left: a row a file or folder and
+/// the folder it is in, the highlighted one Enter takes; a click takes any.
+priv fn mention_list(mut v: ui.View<Msg>, a: App, p: Pane, rows: Vec<str>, t: Theme) {
+    let s = a.chats[a.current]
+    let part = if a.mention() is .Some((_, typed)) { typed } else { "" }
+    list_panel(mut v, a, p, s, "mentions", At.Toolbar, MENTIONS_W, t) { mut v =>
+        prim.group(mut v)
+        for i in 0..rows.len() {
+            let path = rows[i]
+            let dir = path.ends_with("/")
+            let name = folder_name(path)
+            let at = if path.len() > name.len() + (if dir { 1 } else { 0 }) { path[0..path.len() - name.len() - (if dir { 1 } else { 0 })].clone() } else { "" }
+            let (within, named) = mention_found(path, at.len(), part)
+            list_row(mut v, i, Row { symbol: if dir { "folder" } else { "doc" }, name: if dir { "$name/" } else { name }, detail: at, found: named, detail_found: within, lit: i == a.mention_ix }, .Some(Msg.Mention { path: path.clone() }), MENTIONS_W - (MENU_PAD + HAIRLINE) * 2.0, t)
+            if i == a.mention_ix { prim.current(mut v) }
+        }
+    }
+}
+
+/// The @ list's width.
+pub const MENTIONS_W: f32 = 360.0
+
+/// Where the chat works, first after the plus: the folder and, on another machine, which one
+/// (its provider's glyph), its words `label` as `toolbar` fitted them, the same however that
+/// machine is: how its link goes is the card's over the composer (`link_card`). In a new chat it opens the project list at the chip, which places the
+/// chat without moving the window; on a bot it opens the bot's folders list (one not made yet,
+/// the project list, which picks its one folder); once a chat has started it is a label, with no
+/// chevron and nothing under the pointer: a chat never moves. Its right click shows the folder in
+/// Finder and copies its path.
+priv fn where_chip(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, label: str, t: Theme) {
+    let picks = where_lists(s)
+    let symbol = if remote_of(s.cwd) is .Some(_) { machine_symbol(s.cwd) } else { "folder" }
+    let open = p.focused && (a.foldering() || a.choosing())
+    chip(mut v, "where", label, if picks { .Some(Msg.ToggleWhere) } else { .None }, t, symbol: symbol, list: if picks { .Some(open) } else { .None }, name: where_name(a, s))
+}
+
+/// Whether the Where chip opens a list: in a new chat the project list, on a bot its folders.
+priv fn where_lists(s: Chat) -> bool { s.blank() || !s.bot.is_empty() }
+
+/// The Where chip's word: the folder, with its machine when that is another one ("final · mini").
+pub fn where_word(a: App, s: Chat) -> str { place_name(where_at(a, s)) }
+
+/// The folder the chip names: the chat's (the window's for a new one, the folder a worktree is
+/// of, another place of the project for a chat of its), but a bot's own first folder, where its
+/// turns run.
+priv fn where_at(a: App, c: Chat) -> str {
+    if c.cwd.is_empty() { return a.cwd.clone() }
+    if !c.bot.is_empty() { return c.cwd.clone() }
+    start_of(c.cwd)
+}
+
+/// What a screen reader hears for the Where chip, whatever its room: "Where: final on This Mac".
+pub fn where_name(a: App, s: Chat) -> str {
+    let at = where_at(a, s)
+    if remote_of(at) is .Some(r) { "Where: ${folder_name(r.path)} on ${r.name()}" } else { "Where: ${folder_name(at)} on This Mac" }
+}
+
+/// In what line of the folder the chat works: its branch, a worktree (made, or to be made at
+/// the first Send), its words `label` as `toolbar` fitted them. In a repository's top folder or a
+/// worktree it opens the Line list (`App.picks_line`); where nothing can be switched it is a label.
+priv fn line_chip(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, label: str, t: Theme) {
+    let picks = a.picks_line(s)
+    let tree = s.cwd != a.git_home(s.cwd) || a.planned_of(s)
+    chip(mut v, "line", label, if picks { .Some(Msg.TogglePlaces) } else { .None }, t, symbol: if tree { "square.on.square" } else { "arrow.triangle.branch" }, list: if picks { .Some(a.placing() && p.focused) } else { .None }, name: line_name(a, s))
+}
+
+/// The Line chip's word, "" for no chip: the branch the chat works on, or the worktree a new one
+/// is set to (`App.line_label_of`); none outside a repository or for a bot.
+pub fn line_word(a: App, s: Chat) -> str {
+    if !s.bot.is_empty() { return "" }
+    a.line_label_of(s)
+}
+
+/// What a screen reader hears for the Line chip: "Branch: main", "Worktree: calm-juno" (", branch
+/// dev" after it once that is another), "New worktree".
+pub fn line_name(a: App, s: Chat) -> str {
+    let word = line_word(a, s)
+    let tree = if s.cwd != a.git_home(s.cwd) { tree_name(s.cwd) } else { "" }
+    if !tree.is_empty() { if word == tree { "Worktree: $tree" } else { "Worktree: $tree, branch $word" } } else if a.planned_of(s) { word } else { "Branch: $word" }
+}
+
+/// The widest the Where, Line and Model chips' words get.
+pub const WHERE_CHIP_W: f32 = 200.0
+pub const LINE_CHIP_W: f32 = 200.0
+pub const MODEL_CHIP_W: f32 = 200.0

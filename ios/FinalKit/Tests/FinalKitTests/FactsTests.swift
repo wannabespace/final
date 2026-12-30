@@ -1,7 +1,7 @@
 import Testing
 @testable import FinalKit
 
-/// The twins of model_facts_tests.blood and the model list's folded line in app_tests.blood.
+/// The twins of models/model_facts_tests.blood and the model list's folded line in models/models_tests.blood.
 @Suite struct FactsTests {
     @Test func foundByTheWordsOfItsName() {
         #expect(factsOf("Opus 5.6", series: "opus")?.full == "Claude Opus 5.6")

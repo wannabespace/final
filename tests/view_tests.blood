@@ -1,0 +1,723 @@
+namespace final
+
+
+/// `msg` through `update`, and every message it sends after it, as the window loop does.
+priv fn act(mut a: App, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, move msg, mut cmds)
+    let more: Vec<Msg> = []
+    cmds.drain({ move e => if move e is ui.Effect.Send { msg: sent } { more.push(move sent) } })
+    for m in move more { act(mut a, move m) }
+}
+
+priv fn sample_app() -> App {
+    let a = App.new("/Users/x/proj", "s")
+    let c = Chat.new("c1", "/Users/x/proj")
+    c.items.push(Item { kind: .User, text: "hello there, a rather long first message to title this chat with" })
+    c.items.push(Item { kind: .Assistant, text: "# Title\n\nSome **bold** text and `code` with [a link](https://x.y).\n\n- one `a`\n- two\n\n```\nlet x = 1\n```" })
+    c.items.push(Item { kind: .Tool, text: "List files", detail: "ls -la", output: "a\nb\nc", done: true })
+    c.items.push(Item { kind: .Assistant, text: "" })
+    c.items.push(Item { kind: .Tool, text: "Read it", detail: "cat x", output: "x", done: true, failed: true })
+    c.items.push(Item { kind: .Assistant, text: "Done." })
+    c.items.push(Item { kind: .Tool, text: "One", detail: "true", done: true })
+    c.items.push(Item { kind: .Error, text: "Claude Code stopped", detail: "exit 1" })
+    c.meter = Meter { turns: 1, context: 12400, window: 1000000, tokens: 52100, cached: 46000, cost: 0.41, ms: 133000 }
+    let w = Chat.new("c2", "/Users/x/proj.worktrees/fix-it")
+    w.items.push(Item { kind: .User, text: "fix it" })
+    a.chats = [w, c]
+    a.current = 1
+    // Drawn before, as a chat open for a while is: its transcript shows from the first frame.
+    a.transcript.w = -1.0
+    a
+}
+
+priv fn drawn(a: App, w: f32) -> (ui.Scene<Msg>, ui.engine.FrameBuffers) {
+    let scene = ui.Scene.new<Msg>(w, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    for _ in 0..2u64 { let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v)) }
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, .Dark, mut fb)
+    (scene, fb)
+}
+
+test "every text is set in the app's own faces" {
+    let (scene, fb) = drawn(sample_app(), 1180.0)
+    let bytes = scene.slab.v.decl.bytes
+    assert fb.runs.len() > 20
+    for r in fb.runs {
+        let off = r.byte_off.to_u64()
+        let t = std.text.from_utf8_lossy(bytes[off..off + r.byte_len.to_u64()])
+        // Only the ⌘ hint uses the system face, which has the glyph.
+        assert r.face >= SANS || t == "⌘N"
+    }
+}
+
+test "drawing never reads the window's size, so a live resize lays out each frame of the drag" {
+    // A chat, an empty one, and the sidebar closed.
+    let a = sample_app()
+    let (scene, _) = drawn(a, 1180.0)
+    assert !scene.reads_viewport()
+    a.chats.push(Chat.new("c3", "/Users/x/proj"))
+    a.current = 2
+    let (empty, _) = drawn(a, 720.0)
+    assert !empty.reads_viewport()
+    a.current = 1
+    a.sidebar_open = false
+    let (closed, _) = drawn(a, 1512.0)
+    assert !closed.reads_viewport()
+}
+
+priv fn drawn_in(a: App, w: f32, h: f32) -> ui.Scene<Msg> {
+    let scene = ui.Scene.new<Msg>(w, h)
+    let sh = ui.Window.headless(.Dark)
+    for _ in 0..3u64 { let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v)) }
+    scene
+}
+
+priv fn within(r: ui.Rect, o: ui.Rect) -> bool { r.x >= o.x - 0.5 && r.y >= o.y - 0.5 && r.x + r.w <= o.x + o.w + 0.5 && r.y + r.h <= o.y + o.h + 0.5 }
+
+test "at the smallest windows every list stays inside the window" {
+    for (w, h) in [(600.0f32, 480.0f32), (720.0, 520.0), (900.0, 600.0)] {
+        let window = ui.Rect { x: 0.0, y: 0.0, w, h }
+        for a in crowded() {
+            let started = !a.chats[a.current].items.is_empty()
+            // (The arrangement, a menu, is `place_tests`'.)
+            for k in 0..4u64 {
+                let b = a.clone()
+                if k == 0 { b.set_panel(Panel.Models, true) } else if k == 1 { b.set_panel(Panel.Places, true) } else if k == 2 { b.set_panel(Panel.Weights, started) } else { b.set_panel(Panel.Where, true) }
+                if k == 2 && !started { continue }
+                let scene = drawn_in(b, w, h)
+                // As the window reads its scroll views back after each frame.
+                if scene.rect_of(threads_id()) is .Some(lists) {
+                    b.threads.view = lists.h
+                    scene = drawn_in(b, w, h)
+                }
+                let id = if k == 0 { list_id(a, "models") } else if k == 1 { list_id(a, "places") } else if k == 2 { list_id(a, "weights") } else { list_id(a, "projects") }
+                let r = scene.rect_of(id) ?? { assert false; return }
+                assert within(r, window)
+            }
+        }
+    }
+}
+
+test "the views the window reads back are where it looks" {
+    let (scene, _) = drawn(sample_app(), 1180.0)
+    assert scene.rect_of(transcript_id(1, "c1")) is .Some(_)
+    assert scene.rect_of(threads_id()) is .Some(_)
+    assert scene.rect_of(handle_id()) is .Some(_)
+    assert scene.rect_of(draft_id(sample_app())) is .Some(_)
+}
+
+test "a stamp moves with what it covers" {
+    let a = sample_app()
+    let s = a.chats[1]
+    let h = stamp(a, s, 0, 3, 900.0)
+    assert h == stamp(a, s, 0, 3, 900.0) && h != stamp(a, s, 0, 3, 901.0) && h != stamp(a, s, 0, 4, 900.0)
+}
+
+/// Everything a settled turn's `stamp` counts, one at a time: each moves it, and none is lost.
+test "a stamp moves with every single value it counts" {
+    let base = sample_app()
+    base.now = 100 * 60000000000
+    base.choices_at = "c1#3"
+    base.root.sel = prim.Selection { group: text_group("c1", 1), tag: 1, anchor: prim.Spot { x: 1.0 }, focus: prim.Spot { x: 9.0 } }
+    let chat = base.chats[1].clone()
+    chat.items[7].stop = "limit"
+    chat.hold = .Some(Hold { until: 5 })
+    let rest = stamp(base, chat, 0, 8, 900.0)
+    let missed: Vec<u64> = []
+    let seen: Vec<u64> = [rest]
+    for k in 0..34u64 {
+        let a = base.clone()
+        let s = chat.clone()
+        match k {
+            0 => a.copied = "r2",
+            1 => a.copied_at = a.now,
+            2 => a.thumbs.push(Thumb { path: "/p", id: ui.ImageId.none(), w: 1.0, h: 1.0 }),
+            3 => a.pictures_gen += 1,
+            4 => a.pans = prim.Pans { keys: ["k"], xs: [8.0] },
+            5 => a.dark = !a.dark,
+            6 => a.paths_gen += 1,
+            7 => a.step += 1,
+            8 => a.stepless = a.choices_at.clone(),
+            9 => a.picks = ["one"],
+            10 => a.strike("steps", "on", 4, 0),
+            11 => a.focus_bits += 1,
+            12 => a.pressed_bits += 1,
+            13 => a.root.sel.group = text_group("c1", 0),
+            14 => a.root.sel.anchor = prim.Spot { x: 2.0 },
+            15 => a.root.sel.dragging = true,
+            16 => a.root.sel.focus = prim.Spot { x: 8.0 },
+            17 => a.active = !a.active,
+            18 => s.origin_title = "A chat",
+            19 => s.origin_kind = "session",
+            20 => s.items[2].text = "List file",
+            21 => s.items[2].output = "a",
+            22 => s.items[2].detail = "ls",
+            23 => s.items[2].input = "{",
+            24 => s.items[2].ms = 7,
+            25 => s.items[2].open = true,
+            26 => s.items[2].done = false,
+            27 => s.items[2].failed = true,
+            28 => s.items[2].images = ["/i.png"],
+            29 => s.items[7].waited = "stopped",
+            30 => s.items[7].went = 3,
+            31 => s.hold = .Some(Hold { until: 60 }),
+            32 => a.now += 60000000000,
+            _ => s.groups = [2],
+        }
+        let h = stamp(a, s, 0, 8, 900.0)
+        if seen.contains(h) { missed.push(k) }
+        seen.push(h)
+    }
+    assert missed == []
+    // Two that change by as much, one up and one down, or to as many letters, are still two changes.
+    let named = chat.clone()
+    named.origin_title = "Ten apples"
+    let renamed = chat.clone()
+    renamed.origin_title = "Ten pears!"
+    assert stamp(base, named, 0, 8, 900.0) != stamp(base, renamed, 0, 8, 900.0)
+    let moved = chat.clone()
+    moved.items[7].went = 3
+    moved.items[7].when = -3
+    assert !seen.contains(stamp(base, moved, 0, 8, 900.0))
+    // Busy counts for a limit's alert, whose ways on go while a turn runs.
+    let busy = chat.clone()
+    busy.busy = true
+    assert !seen.contains(stamp(base, busy, 0, 8, 900.0))
+}
+
+test "a live resize keeps the project list with its machines, and the merged worktrees' review, in their panes" {
+    let main = card_in(1)
+    // The project list from the Where chip, its Machines section open.
+    let a = App.new("/Users/x/proj", "s")
+    a.repo = "/Users/x/proj"
+    a.set_panel(Panel.Where, true)
+    a.projects = ["/Users/x/proj", "/Users/x/other"]
+    a.machines = Machines { open: true, have: ["ssh", "orbstack"], sites: [Site { place: "ssh://mini", name: "mini" }] }
+    // The banner at the sidebar's foot over one merged worktree, its review open.
+    let b = App.new("/r/p", "s")
+    let _ = b.take_sweep("/r/p", "base\tmain\tname\ntree\t/r/p.worktrees/a\tfinal/a\t4d966cb1ef623bcb0ab00499024276a68efdf9da\tmerged\tancestor\t1\t0\t0\t0\t0\t0\t1\t0\t0\t1796551200\n")
+    b.toggle_tidy()
+    let sh = ui.Window.headless(.Dark)
+    let chosen = ui.Scene.new<Msg>(1180.0, 760.0)
+    settle(mut chosen, mut sh, a)
+    let tidied = ui.Scene.new<Msg>(1180.0, 760.0)
+    settle(mut tidied, mut sh, b)
+    // Down past where the sidebar gives way to the main pane.
+    for w in [1000.0f32, 860.0, 760.0, 640.0] {
+        chosen.input_with(mut a, ui.Input.Resize { width: w, height: 760.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+        let _ = chosen.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+        let card = chosen.rect_of(main) ?? { assert false; return }
+        let list = chosen.rect_of(list_id(a, "projects")) ?? { assert false; return }
+        assert list.x >= card.x && list.x + list.w <= card.x + card.w
+        let fresh = ui.Scene.new<Msg>(w, 760.0)
+        settle(mut fresh, mut sh, a)
+        let drawn_list = fresh.rect_of(list_id(a, "projects")) ?? { assert false; return }
+        assert std.f32.abs(list.x - drawn_list.x) < 1.0
+        tidied.input_with(mut b, ui.Input.Resize { width: w, height: 760.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+        let _ = tidied.step_outline_with(b, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+        let side = tidied.rect_of(sidebar_id()) ?? { assert false; return }
+        let bar = tidied.rect_of(tidy_button_id()) ?? { assert false; return }
+        let review = tidied.rect_of(tidy_panel_id()) ?? { assert false; return }
+        assert bar.x >= side.x && bar.x + bar.w <= side.x + side.w
+        assert review.x >= side.x && review.x + review.w <= side.x + side.w
+    }
+}
+
+priv fn settle(mut scene: ui.Scene<Msg>, mut sh: ui.Window, a: App) {
+    for _ in 0..2u64 { let _ = scene.step_outline_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v)) }
+}
+
+/// The keyboard given to what asks for it, as the loop does once a frame has drawn it.
+priv fn lands(mut scene: ui.Scene<Msg>, mut a: App) { scene.input_with(mut a, .Focus { id: a.root.focus.ask }, |a, mut v| draw(Win.Main, a, mut v), on) }
+
+priv fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut a, move msg, mut cmds)
+    cmds
+}
+
+priv fn host(mut sh: ui.Window, kind: u32, mods: u32, a: i32, b: i32, mut scene: ui.Scene<Msg>, mut app: App) needs { ui.WindowHost } {
+    assert sh.route_event_with(ui.engine.HostEvent { kind, mods, a, b, t_ns: 0 }, mut scene, mut app, |a, mut v| draw(Win.Main, a, mut v), on)
+    let _ = scene.step_outline_with(app, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    // And the focus model's turn, as the window loop takes it after the frame (keys_tests).
+    focus_rests(mut sh, mut scene, mut app)
+}
+
+/// The sample chat with its composer focused, laid out, for keys sent as the Mac's window sends them.
+priv fn keyed(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut a: App) needs { ui.WindowHost } {
+    a.composing = true
+    settle(mut scene, mut sh, a)
+    let r = scene.rect_of(draft_id(a)) ?? { assert false; return }
+    let x = ((r.x + 4.0) * 16.0).to_i32()
+    let y = ((r.y + 4.0) * 16.0).to_i32()
+    host(mut sh, ui.engine.EV_DOWN, 0, x, y, mut scene, mut a)
+    host(mut sh, ui.engine.EV_UP, 0, x, y, mut scene, mut a)
+}
+
+test "the focus ring the frame before laid out is not drawn over a chat that frame did not show" {
+    let a = sample_app()
+    a.select(0)
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    let ms: u64 = 1000000
+    let ring = ui.key("root").child("focus").child("ring")
+    a.ring = .Some(ui.Rect { x: 400.0, y: 200.0, w: 300.0, h: 120.0 })
+    a.drew = [(1u64, a.chats[0].id.clone())]
+    a.landing = 0
+    frame(mut w, mut a, mut sh, 16 * ms)
+    assert w.rect_of(ring) is .Some(_)
+    // Another chat in the group: the ring is where the chat before had its focus.
+    a.select(1)
+    w.invalidate()
+    frame(mut w, mut a, mut sh, 2 * 16 * ms)
+    assert w.rect_of(ring) is .None
+    // Drawn there once, while it lands the keyboard goes to its composer: still none.
+    a.drew = [(1u64, a.chats[1].id.clone())]
+    assert a.landing > 0
+    w.invalidate()
+    frame(mut w, mut a, mut sh, 3 * 16 * ms)
+    assert w.rect_of(ring) is .None
+}
+
+priv fn moved(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut a, move m, mut c)
+    c
+}
+
+priv fn frame(mut w: ui.Scene<Msg>, mut a: App, mut sh: ui.Window, at: u64) {
+    w.input_with(mut a, .Tick { now_ns: at }, |a, mut v| draw(Win.Main, a, mut v), moved)
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+}
+
+/// Where `id` shows: right after `m`, a few frames on, and once it has settled.
+priv fn path_of(mut a: App, move m: Msg, id: ui.Id) -> (f32, f32, f32, f32) {
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    let ms: u64 = 1000000
+    for k in 1..4u64 { frame(mut w, mut a, mut sh, k * 16 * ms) }
+    let before = (w.rect_of(id) ?? ui.Rect { x: 0.0, y: -1.0, w: 0.0, h: 0.0 }).y
+    ui.dispatch_with(mut w, mut a, move m, |a, mut v| draw(Win.Main, a, mut v), moved)
+    frame(mut w, mut a, mut sh, 80 * ms)
+    let first = (w.rect_of(id) ?? ui.Rect { x: 0.0, y: -1.0, w: 0.0, h: 0.0 }).y
+    for k in 6..10u64 { frame(mut w, mut a, mut sh, k * 16 * ms) }
+    let mid = (w.rect_of(id) ?? ui.Rect { x: 0.0, y: -1.0, w: 0.0, h: 0.0 }).y
+    for k in 1..20u64 { frame(mut w, mut a, mut sh, 160 * ms + k * 100 * ms) }
+    let after = (w.rect_of(id) ?? ui.Rect { x: 0.0, y: -1.0, w: 0.0, h: 0.0 }).y
+    (before, first, mid, after)
+}
+
+/// The alpha `id` showed at in the last frame, or -1 when it did not show.
+priv fn alpha_of(scene: ui.Scene<Msg>, id: ui.Id) -> f32 {
+    let shown = scene.slab.shown
+    for i in 0..shown.id.len() {
+        if shown.id[i] == id { return shown.alpha[i] }
+    }
+    -1.0
+}
+
+test "a turn that failed for a sign-in that ran out says so in its title" {
+    let a = sample_app()
+    a.chats[1].items[7].detail = "Failed to authenticate: OAuth session expired"
+    assert failure_title(a.chats[1], a.chats[1].items[7]) == "Claude Code is signed out."
+    a.chats[1].cwd = "ssh://box/w"
+    assert failure_title(a.chats[1], a.chats[1].items[7]) == "Claude Code is signed out on box."
+    let (scene, _) = drawn(a, 1180.0)
+    assert shows_text(scene, "Claude Code is signed out on box.")
+    a.chats[1].items[7].detail = "exit 1"
+    assert failure_title(a.chats[1], a.chats[1].items[7]) == "Claude Code stopped"
+}
+
+test "in a low window the lists over the transcript stay under its top" {
+    let main = card_in(1)
+    for weighing in [false, true] {
+        let a = sample_app()
+        a.set_panel(Panel.Models, !weighing)
+        a.set_panel(Panel.Weights, weighing)
+        let scene = ui.Scene.new<Msg>(720.0, 480.0)
+        let sh = ui.Window.headless(.Dark)
+        settle(mut scene, mut sh, a)
+        let panel = main.child("lists").child(if weighing { "weights" } else { "models" }).child("place").child("panel")
+        let body = scene.rect_of(main) ?? { assert false; return }
+        let r = scene.rect_of(panel) ?? { assert false; return }
+        assert r.y >= body.y && r.h > 100.0 && r.y + r.h <= body.y + body.h
+    }
+}
+
+
+priv fn tap(mut scene: ui.Scene<Msg>, mut sh: ui.Window, mut a: App, r: ui.Rect) {
+    scene.input_with(mut a, ui.Input.Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    scene.input_with(mut a, ui.Input.Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
+    settle(mut scene, mut sh, a)
+}
+
+test "everything in the title strip is centred on its middle line" {
+    let mid = HEADER_MID
+    let side = ui.key("root").child("panes").child("side").child("top")
+    let header = ui.key("root").child("panes").child("main").child("g1").child("card").child("header")
+    // A chat at work with the sidebar open; the same with it closed; a started bot's chat (its
+    // face, name and state); a chat a bot started (the way back to it); a new bot; a new chat;
+    // and a title too long for the strip.
+    let work = sample_app()
+    work.chats[1].busy = true
+    let closed = sample_app()
+    closed.sidebar_open = false
+    let bot = sample_app()
+    bot.chats[1].bot = "Pip"
+    bot.chats[1].seed = 42
+    let kid = sample_app()
+    kid.chats[1].bot = "Pip"
+    let k = Chat.new("kid", kid.cwd)
+    k.parent = kid.chats[1].id.clone()
+    k.items.push(Item { kind: .User, text: "Run the tests" })
+    kid.chats.push(k)
+    kid.current = kid.chats.len() - 1
+    let fresh = sample_app()
+    fresh.new_chat()
+    let long = sample_app()
+    long.chats[1].items[0].text = std.text.join([("a long title word $n") for n in 0..40u64], " ")
+    let seen: Vec<str> = []
+    for a in [work, closed, bot, kid, bot_app(), fresh, long] {
+        let (scene, _) = drawn(a, 1180.0)
+        let strip = scene.rect_of(header) ?? { assert false; return }
+        assert strip.h == H_BAR && strip.y + strip.h / 2.0 == mid
+        for (at, key) in [(side, "toggle"), (header, "toggle"), (header, "face"), (header, "bot"), (header.child("bot"), "face"), (header.child("bot"), "name"), (header.child("bot"), "back"), (header, "title"), (header, "state"), (header, "status")] {
+            if scene.rect_of(at.child(key)) is .Some(r) {
+                assert std.f32.abs(r.y + r.h / 2.0 - mid) <= 0.5
+                if !seen.contains(key) { seen.push(key.clone()) }
+            }
+        }
+        // The title stays on the strip's one line, cut short when long. That its capitals and the
+        // state's stand on that line is `aligned_tests`' to hold.
+        let title = scene.rect_of(header.child("title")) ?? { assert false; return }
+        assert title.h < HEADER_H && title.x + title.w <= strip.x + strip.w
+    }
+    // Every part of the strip was there in one case or another.
+    for key in ["toggle", "face", "bot", "name", "back", "title", "state", "status"] { assert seen.contains(key) }
+}
+
+/// A click on the middle of what `id` names, as the Mac's window sends one.
+priv fn click_on(mut sh: ui.Window, id: ui.Id, mut scene: ui.Scene<Msg>, mut a: App) needs { ui.WindowHost } {
+    let r = scene.rect_of(id) ?? { assert false; return }
+    let x = ((r.x + r.w / 2.0) * 16.0).to_i32()
+    let y = ((r.y + r.h / 2.0) * 16.0).to_i32()
+    host(mut sh, ui.engine.EV_DOWN, 0, x, y, mut scene, mut a)
+    host(mut sh, ui.engine.EV_UP, 0, x, y, mut scene, mut a)
+    settle(mut scene, mut sh, a)
+}
+
+test "the lists take the keyboard as the Mac's window sends it, and give it back to the composer" {
+    let sh = ui.Window.headless(.Dark)
+    provide { ui.WindowHost } {
+        let a = App.new("/Users/x/proj", "s")
+        a.repo = "/Users/x/proj"
+        a.born = true
+        a.branch = "main"
+        a.branches = ["main", "a"]
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        settle(mut scene, mut sh, a)
+        let tools = ui.key("root").child("panes").child("main").child("g1").child("card").child("bottom").child("composer").child("tools")
+        // The model list: its field holds Up, Down and Escape, and the list stays under its cap.
+        click_on(mut sh, tools.child("model"), mut scene, mut a)
+        assert a.picking() && scene.focused() == models_id(a)
+        let panel = scene.rect_of(list_id(a, "models")) ?? { assert false; return }
+        assert panel.h <= POPOVER_MAX + 1.0
+        let was = a.model_ix
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_DOWN, 0, mut scene, mut a)
+        assert a.model_ix != was
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ESCAPE, 0, mut scene, mut a)
+        settle(mut scene, mut sh, a)
+        assert !a.picking() && scene.focused() == draft_id(a)
+        // The Line list: its field has the keyboard, Down moves, Enter takes the row.
+        click_on(mut sh, tools.child("line"), mut scene, mut a)
+        settle(mut scene, mut sh, a)
+        // It opens on the folder's own line, under New worktree… and New branch….
+        assert a.placing() && a.menu_ix == 2 && scene.focused() == places_id(a)
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_DOWN, 0, mut scene, mut a)
+        assert a.menu_ix == 3
+        // Up past the folder's line reaches what can be made.
+        for _ in 0..3u64 { host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_UP, 0, mut scene, mut a) }
+        assert a.menu_ix == 0 && menu_msg(a, 0) == .Some(Msg.NewTree)
+        // Enter on New worktree… opens its level, the name field with the keyboard; Escape is
+        // back a level, and Enter there takes the name drawn for it.
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ENTER, 0, mut scene, mut a)
+        settle(mut scene, mut sh, a)
+        assert a.placing() && a.naming && scene.focused() == tree_id(a)
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ESCAPE, 0, mut scene, mut a)
+        settle(mut scene, mut sh, a)
+        assert a.placing() && !a.naming && menu_msg(a, a.menu_ix) == .Some(Msg.NewTree) && scene.focused() == places_id(a)
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ENTER, 0, mut scene, mut a)
+        settle(mut scene, mut sh, a)
+        let drawn = a.tree_word()
+        host(mut sh, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ENTER, 0, mut scene, mut a)
+        settle(mut scene, mut sh, a)
+        assert !a.placing() && a.worktree && a.chats[a.current].tree == drawn && scene.focused() == draft_id(a)
+        // A press off an open list closes it as it goes down.
+        click_on(mut sh, tools.child("model"), mut scene, mut a)
+        assert a.picking()
+        let card = scene.rect_of(ui.key("root").child("panes").child("main").child("g1").child("card").child("body")) ?? { assert false; return }
+        let x = ((card.x + 20.0) * 16.0).to_i32()
+        let y = ((card.y + 20.0) * 16.0).to_i32()
+        host(mut sh, ui.engine.EV_DOWN, 0, x, y, mut scene, mut a)
+        assert !a.picking()
+        host(mut sh, ui.engine.EV_UP, 0, x, y, mut scene, mut a)
+        assert !a.picking() && a.chats.len() == 1
+    }
+}
+
+priv fn shows_text(scene: ui.Scene<Msg>, text: str) -> bool {
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, .Dark, mut fb)
+    for r in fb.runs {
+        let off = r.byte_off.to_u64()
+        if std.text.from_utf8_lossy(scene.slab.v.decl.bytes[off..off + r.byte_len.to_u64()]) == text { return true }
+    }
+    false
+}
+
+/// WCAG's contrast of two colours written as 0xRRGGBB.
+priv fn contrast_of(a: u64, b: u64) -> f32 {
+    let la = luminance_of(a)
+    let lb = luminance_of(b)
+    (std.f32.max(la, lb) + 0.05) / (std.f32.min(la, lb) + 0.05)
+}
+
+priv fn luminance_of(c: u64) -> f32 {
+    let parts: [f32; 3] = [0.0, 0.0, 0.0]
+    for k in 0..3u64 {
+        let v = ((c >> (16 - 8 * k)) & 0xff).to_f32() / 255.0
+        parts[k] = if v <= 0.03928 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) }
+    }
+    0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+}
+
+test "a command's sixteen named colours read on its card in both themes" {
+    for k in 0..16u64 {
+        assert contrast_of(ANSI_DARK[k], 0x1f1f1fu64) >= 4.5
+        assert contrast_of(ANSI_LIGHT[k], 0xffffffu64) >= 4.5
+    }
+}
+
+/// The rows of the last frame that draw an edge (a fill, an outline, or a leaf: a canvas, a mark,
+/// a rule) where they were laid (not scrolled or moving), outside the views that scroll text (the
+/// transcript's, whose lines sit wherever their text's height puts them): the chrome the pixel
+/// grid holds to whole points.
+priv fn off_grid(scene: ui.Scene<Msg>, scrolled: [ui.Rect], known: [ui.Rect]) -> Vec<ui.Rect> {
+    let s = scene.slab.shown
+    let out: Vec<ui.Rect> = []
+    for i in 0..s.id.len() {
+        let r = s.presented[i]
+        let l = s.laid[i]
+        if r.x != l.x || r.y != l.y || s.alpha[i] <= 0.0 { continue }
+        let st = s.style[i]
+        let edged = s.kind[i] is .Spacer || st.bg is .Some(_) || (st.border is .Some(_) && st.border_w > 0.0)
+        if !edged { continue }
+        let c = s.clip[i]
+        let inside = false
+        for v in scrolled { if c.x >= v.x && c.y >= v.y && c.x + c.w <= v.x + v.w && c.y + c.h <= v.y + v.h { inside = true } }
+        for v in known { if r.x >= v.x - 1.0 && r.y >= v.y && r.x + r.w <= v.x + v.w + 1.0 && r.y + r.h <= v.y + v.h { inside = true } }
+        if inside { continue }
+        if r.x != std.f32.floor(r.x) || r.y != std.f32.floor(r.y) || r.w != std.f32.floor(r.w) || r.h != std.f32.floor(r.h) { out.push(r) }
+    }
+    out
+}
+
+test "the chrome lands on whole points at any width, lists open" {
+    for width in [1512.0f32, 1181.0, 1180.0, 1503.0, 900.0, 720.0] {
+        for k in 0..5u64 {
+            let a = sample_app()
+            if k == 1 { a.set_panel(Panel.Models, true) }
+            if k == 2 { a.set_panel(Panel.Weights, true) }
+            if k == 3 { a.set_panel(Panel.Where, true) }
+            if k == 4 {
+                a.set_panel(Panel.Where, true)
+                a.machines = Machines { open: true, have: ["ssh", "orbstack"], sites: [Site { place: "ssh://mini", name: "mini" }] }
+            }
+            let (scene, _) = drawn(a, width)
+            let views: Vec<ui.Rect> = []
+            if scene.rect_of(transcript_id(1, "c1")) is .Some(r) { views.push(r) }
+            let off = off_grid(scene, views, [])
+            for r in off { let _ = dbg("w=${width} k=${k} x=${r.x} y=${r.y} w=${r.w} h=${r.h}") }
+            assert off.is_empty()
+        }
+    }
+}
+
+/// The focused group's chat's settled turns as `draw` just drew them.
+priv fn drawn_focused(mut v: ui.View<Msg>, a: App) -> Vec<(u64, u64)> {
+    let vp = v.vp()
+    drawn_turns(a, a.focused_pane(vp.w, vp.h))
+}
+
+/// A started bot in view whose schedules are `n` of these, its clock at noon on Dec 25.
+priv fn timed_app(n: u64) -> App {
+    let a = sample_app()
+    a.current = 1
+    a.chats[1].bot = "Pip"
+    a.chats[1].seed = 42
+    a.now = 1798200000000000000
+    let all: Vec<Schedule> = [
+        Schedule { when: "0 9 * * 1-5", task: "Read the overnight CI failures\nand file what is new", next: 1798448400000000000, local: "2026-12-28 09:00" },
+        Schedule { when: "*/15 * * * *", task: "Check the deploy queue", next: 1798200900000000000, local: "2026-12-25 12:15" },
+        Schedule { when: "at 2026-12-26 08:00", task: "Look at the queue", next: 1798272000000000000, local: "2026-12-26 08:00" },
+    ]
+    for i in 0..n { a.chats[1].schedules.push(all[i].clone()) }
+    a
+}
+
+/// Whether a run of text drawn in `scene` starts with `prefix`.
+priv fn shows_text_from(scene: ui.Scene<Msg>, prefix: str) -> bool {
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, .Dark, mut fb)
+    for r in fb.runs {
+        let off = r.byte_off.to_u64()
+        if std.text.from_utf8_lossy(scene.slab.v.decl.bytes[off..off + r.byte_len.to_u64()]).starts_with(prefix) { return true }
+    }
+    false
+}
+
+/// How many text runs `draw` set that start with `prefix`.
+priv fn texts_from(scene: ui.Scene<Msg>, prefix: str) -> u64 {
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, .Dark, mut fb)
+    let n: u64 = 0
+    for r in fb.runs {
+        let off = r.byte_off.to_u64()
+        if std.text.from_utf8_lossy(scene.slab.v.decl.bytes[off..off + r.byte_len.to_u64()]).starts_with(prefix) { n += 1 }
+    }
+    n
+}
+
+test "the app's own marks stand in for their SF Symbols, the rest stay symbols" {
+    assert pixel_mark("chevron.right") == GLYPH_RIGHT && pixel_mark("asterisk").is_empty() && pixel_mark("arrow.up") == GLYPH_UP
+    // An agent's is its symbol: a bitmap of a letter or two reads as worn at a row's size.
+    for a in AGENTS { assert pixel_mark(agent_symbol(a)).is_empty() }
+    assert pixel_mark("doc.on.doc") == GLYPH_COPY && pixel_mark("folder") == GLYPH_FOLDER && pixel_mark("brain") == GLYPH_THOUGHT
+    assert pixel_mark("paperclip") == "" && pixel_mark("link") == ""
+}
+
+test "a window shows a mark that turns while the chat in view works, and none once it rests" {
+    let a = two_long(4)
+    let w = ui.Scene.new<Msg>(1180.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    for _ in 0..4u64 { looped(mut w, mut a, mut sh) }
+    assert !prim.timed_in_view(w)
+    a.chats[0].busy = true
+    for _ in 0..3u64 { looped(mut w, mut a, mut sh) }
+    assert prim.timed_in_view(w)
+}
+
+test "a window resized since its last frame asks for a frame drawn for its new size" {
+    provide { std.sys.Host, std.os.Libc, Menu, ui.WindowHost } {
+        let a = sample_app()
+        let r = ui.app.Runner.open_headless<Win, Msg>()
+        r.set_idle_wait_ms(1)
+        // Drawn until the window rests: nothing asks for another frame.
+        let rests = false
+        for i in 0..40i64 {
+            if !r.next(mut a, shell, |_, s, mut v| draw(Win.Main, s, mut v), update) { break }
+            rests = !sync_views(mut r, mut a, i * 16000000, [], .None, false, false)
+            if rests { break }
+        }
+        assert rests && a.window_w > 0.0
+        // The new size is in, its frame not made yet, as a size set from the loop leaves it.
+        let ix = r.find_slot(Win.Main) ?? { assert false; return }
+        if move r.take_slot(ix) is .Some(lw) {
+            lw.session.scene.input_with(mut a, ui.Input.Resize { width: a.window_w - 200.0, height: a.window_h }, |a, mut v| draw(Win.Main, a, mut v), on)
+            r.restore_slot(ix, move lw)
+        }
+        assert sync_views(mut r, mut a, 1000000000, [], .None, false, false)
+        r.close()
+    }
+}
+
+/// `n` turns of the window's loop: a frame drawn, then read back.
+priv fn turns_of(mut r: ui.app.Runner<Win, Msg>, mut a: App, n: u64) needs { std.sys.Host, std.os.Libc, Menu, ui.WindowHost } {
+    for i in 0..n {
+        if !r.next(mut a, shell, |_, s, mut v| draw(Win.Main, s, mut v), update) { return }
+        if sync_views(mut r, mut a, i.to_i64() * 16000000, [], .None, false, false) { r.invalidate(Win.Main) }
+    }
+}
+
+test "the draft asked for in vain under the gallery has the keyboard once the gallery goes" {
+    provide { std.sys.Host, std.os.Libc, Menu, ui.WindowHost } {
+        let a = sample_app()
+        let r = ui.app.Runner.open_headless<Win, Msg>()
+        r.set_idle_wait_ms(1)
+        a.show_gallery(true)
+        a.root.focus.to(draft_id(a))
+        // Covered, the draft never takes it: the ask is given up and the keyboard is nowhere.
+        turns_of(mut r, mut a, prim.FOCUS_TRIES * 2 + 6)
+        assert a.focus_at.is_none() && a.root.focus.ask.is_none()
+        a.show_gallery(false)
+        turns_of(mut r, mut a, 6)
+        assert a.focus_at == draft_id(a)
+        r.close()
+    }
+}
+
+/// `msg` done to `a` as the window does it.
+priv fn did_to(mut a: App, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, msg, mut cmds)
+}
+
+/// Where `font`'s table `tag` begins, 0 when it has none.
+priv fn font_table(font: [u8], tag: str) -> u64 {
+    let want: [u8] = tag
+    for i in 0..std.bytes.load_u16_be(font, 4).to_u64() {
+        let at = 12 + i * 16
+        if font[at..at + 4] == want { return std.bytes.load_u32_be(font, at + 8).to_u64() }
+    }
+    0
+}
+
+/// The outline `font` draws for the ASCII letter `c`: where it lies in the file and its bytes,
+/// (0, 0) for a letter the font does not have or draws nothing for. It reads a `cmap` of format 4.
+priv fn font_outline(font: [u8], c: u8) -> (u64, u64) {
+    let cmap = font_table(font, "cmap")
+    let glyph: u64 = 0
+    for i in 0..std.bytes.load_u16_be(font, cmap + 2).to_u64() {
+        let sub = cmap + std.bytes.load_u32_be(font, cmap + 8 + i * 8).to_u64()
+        if std.bytes.load_u16_be(font, sub) != 4 { continue }
+        let twice = std.bytes.load_u16_be(font, sub + 6).to_u64()
+        for k in 0..twice / 2 {
+            let end = sub + 14 + k * 2
+            let start = end + twice + 2
+            if c.to_u16() > std.bytes.load_u16_be(font, end) || c.to_u16() < std.bytes.load_u16_be(font, start) { continue }
+            let delta = std.bytes.load_u16_be(font, start + twice).to_u64()
+            let far = std.bytes.load_u16_be(font, start + twice * 2).to_u64()
+            let first = std.bytes.load_u16_be(font, start).to_u64()
+            glyph = if far == 0 { (c.to_u64() + delta) % 65536 } else { std.bytes.load_u16_be(font, start + twice * 2 + far + (c.to_u64() - first) * 2).to_u64() }
+        }
+    }
+    if glyph == 0 { return (0, 0) }
+    let loca = font_table(font, "loca")
+    let long = std.bytes.load_u16_be(font, font_table(font, "head") + 50) == 1
+    let from = if long { std.bytes.load_u32_be(font, loca + glyph * 4).to_u64() } else { std.bytes.load_u16_be(font, loca + glyph * 2).to_u64() * 2 }
+    let to = if long { std.bytes.load_u32_be(font, loca + glyph * 4 + 4).to_u64() } else { std.bytes.load_u16_be(font, loca + glyph * 2 + 2).to_u64() * 2 }
+    if to == from { return (0, 0) }
+    (font_table(font, "glyf") + from, to - from)
+}
+
+test "every agent's mark is a logo of its own in the font the window registers" {
+    provide { std.sys.Host } {
+        // The kit draws `own.<letters>` in its `OWN` slot, which only this line of main fills.
+        assert std.sys.Fs.read_text("window/main.blood")?.contains("r.font(OWN, \"$$fonts/FinalMarks.ttf\")")
+        let font = std.sys.Fs.read("assets/fonts/FinalMarks.ttf")?
+        let seen: Vec<u64> = []
+        for a in AGENTS {
+            let letters: [u8] = own_letters(agent_symbol(a))
+            assert letters.len() == 1
+            let (at, size) = font_outline(font.view_of(), letters[0])
+            assert size > 0 && !seen.contains(at)
+            seen.push(at)
+        }
+        // A letter with no logo has no outline.
+        assert font_outline(font.view_of(), 'E').1 == 0
+    }
+}

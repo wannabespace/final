@@ -1,0 +1,110 @@
+namespace final
+
+// The pictures and files a reply names, in the rows it puts them in: each in its room, and a local
+// server's chips at its end.
+
+/// Reply `i`'s image block (its `pics`) in chat `s`, `w` wide: each picture of it the window holds, in rows
+/// as words wrap (one alone up to `PICTURE_H` tall, several up to `PICTURES_H`), its alt text under
+/// it. False when none names a file (a web address), so they read as their links.
+priv fn pictures(mut v: ui.View<Msg>, a: App, s: Chat, i: u64, pics: Vec<Pic>, w: f32, t: Theme) -> bool {
+    if !pics.any(|x| names_file(x.dest) || local_address(x.dest) is .Some(_)) { return false }
+    let caption = TEXT_SM + 6.0
+    // Each one's room: a picture's own size fit to the column, or the room a held one was given
+    // as its reply was first drawn; a note a line as wide as the column.
+    let held: Vec<Picture> = []
+    let rooms: Vec<(f32, f32)> = []
+    for x in pics {
+        let .Some(pic) = a.picture(s.id, i, x.dest) else { continue }
+        let (pw, ph) = shown_room(pic, w, pics.len() > 1)
+        let captioned = shown_captioned(pic, x.alt)
+        // A small one's room is as wide as its caption, up to the column.
+        let cw = if captioned { std.f32.min(w, std.f32.ceil(v.measure_text(shown_caption(pic, x.alt), ui.Font.sized(TEXT_SM, SANS))) + 2.0) } else { 0.0 }
+        rooms.push((std.f32.floor(std.f32.max(pw, cw)), std.f32.floor(ph) + (if captioned { caption } else { 0.0 })))
+        held.push(move pic)
+    }
+    if held.is_empty() { return true }
+    let starts = prim.pack_rows([r.0 for r in rooms], w, PICTURE_GAP)
+    v.col("pics", ui.Box { w: .Fill, gap: PICTURE_GAP }) { mut v =>
+        for r in 0..starts.len() {
+            let end = if r + 1 < starts.len() { starts[r + 1] } else { held.len() }
+            v.row_ix(r, ui.Box { w: .Fill, gap: PICTURE_GAP }) { mut v =>
+                for k in starts[r]..end {
+                    let alt = (pics.find(|x| x.dest == held[k].dest) ?? Pic { dest: "" }).alt
+                    picture(mut v, a, k, held[k], alt, rooms[k].0, rooms[k].1, t)
+                }
+            }
+        }
+    }
+    true
+}
+
+/// One picture of a reply in its room, `w` by `h` with its caption: the image (a click opens it
+/// large, C or ⌘C with the keyboard on it copies it), and over its top right while the pointer is
+/// on it Attach to Message (the person sends it back to the agent), Copy Image and Show in Finder
+/// (Copy Path for a file on another machine); the suspense boundary while it comes from its
+/// machine; or a muted line saying why it is not shown.
+priv fn picture(mut v: ui.View<Msg>, a: App, k: u64, pic: Picture, alt: str, w: f32, h: f32, t: Theme) {
+    let name = if alt.trim().is_empty() { folder_name(pic.dest) } else { alt.trim() }
+    let quiet = ink(mut v, TEXT_SM, SANS, t.muted)
+    let caption = TEXT_SM + 6.0
+    let room = if shown_captioned(pic, alt) { h - caption } else { h }
+    let far = remote_of(pic.at) is .Some(_) || pic.held
+    let phase = if far && pic.wait.asked_at != 0 { a.held(pic.wait.phase(a.now)) } else { flow.Phase.Shown }
+    v.col_ix(k, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: 0.0 }) { mut v =>
+        if phase != .Shown {
+            suspense(mut v, "wait", phase, w, room, a.still, t) { mut v =>
+                alert_bar(mut v, "failed", .Destructive, if pic.wait.error().is_empty() { "The picture did not load." } else { pic.wait.error() }, alert_bar_room(w, RETRY_W), t) { mut v => button(mut v, "again", "Retry", .Some(pic_msg(PictureAct.Again, pic)), t, symbol: "arrow.clockwise", kind: .Outline, size: .Sm) }
+            }
+        } else if pic.note.is_empty() && pic.form != .Picture {
+            shown_item(mut v, a, 0, pic, w, room, t)
+        } else if pic.id != ui.ImageId.none() {
+            let (iw, ih) = fit(pic.w, pic.h, w, room)
+            let frame = v.style(ui.Style { radius: NOTCH_RADIUS, clip_children: true })
+            v.col("room", ui.Box { w: .Fill, h: .Fixed { pt: room } }) { mut v =>
+                v.stack("pic", ui.Box { style: frame, w: .Fixed { pt: std.f32.floor(iw) }, h: .Fixed { pt: std.f32.floor(ih) } }) { mut v =>
+                    v.on_click(Msg.OpenImage { path: pic.file.clone(), from: v.scope_id(), all: reply_files(a, pic.chat, pic.item) })
+                    v.describe(0u8, "Image, $name")
+                    // With the keyboard on it, C and ⌘C copy it.
+                    if a.focus_bits == v.scope_id().bits {
+                        v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods {}, pic_msg(PictureAct.Copy, pic))
+                        prim.copy_key(mut v, pic_msg(PictureAct.Copy, pic))
+                    }
+                    v.image_styled("image", ui.Size { w: std.f32.floor(iw), h: std.f32.floor(ih) }, pic.id, ui.StyleId.none())
+                    // An animated picture is still here and plays once opened, as a video does.
+                    if pic.pages > 1 { play_mark(mut v, .Middle, t) }
+                    shown_acts(mut v, a, pic, "Copy Image", t)
+                }
+            }
+        } else {
+            // A note in the room a picture was coming into keeps that room, outlined, so nothing moves.
+            let glyph = v.style(ui.Style { color: .Some(t.muted) })
+            let slot = v.style(ui.Style { border: .Some(t.hairline), border_w: if pic.held { HAIRLINE } else { 0.0 }, radius: NOTCH_RADIUS })
+            v.col("slot", ui.Box { style: slot, w: .Fill, h: .Fixed { pt: if pic.held { h } else { H_ROW } }, align: if pic.held { .Center } else { .Start }, justify: .Center }) { mut v =>
+                v.row("note", ui.Box { w: .Hug, h: .Fixed { pt: H_ROW }, gap: SPACE_3, align: .Center }) { mut v =>
+                    v.system_symbol_styled("icon", "photo", 14.0, 12.0, 1u8, .StyleInk, glyph)
+                    v.text("label", prim.ellipsize(mut v, "$name · ${pic.note}", ui.Font.sized(TEXT_SM, SANS), w - 14.0 - SPACE_3 - SPACE_4), quiet)
+                }
+            }
+        }
+        // One held that turned out a chip says what it is in its card, in the room it kept.
+        if room < h && pic.note.is_empty() && !(pic.held && pic.form == .Chip) { v.text_box("caption", prim.ellipsize(mut v, shown_caption(pic, alt), ui.Font.sized(TEXT_SM, SANS), w), .Fill, .Fixed { pt: caption }, quiet) }
+    }
+}
+
+/// The chips of the local addresses reply `i` of chat `s` names in its prose (`Picture.prose`).
+priv fn local_chips(mut v: ui.View<Msg>, a: App, s: Chat, i: u64, w: f32, t: Theme) {
+    let mine = a.pictures.filter(|p| p.chat == s.id && p.item == i && p.prose)
+    if mine.is_empty() { return }
+    v.col("locals", ui.Box { w: .Fill, gap: PICTURE_GAP, pad: ui.Insets { top: SPACE_2 } }) { mut v =>
+        for k in 0..mine.len() { shown_item(mut v, a, k, mine[k], std.f32.min(w, FILE_CHIP_W), FILE_CHIP_H, t) }
+    }
+}
+
+/// The files reply `item` of chat `chat` shows that open in the viewer, in its order: what it steps through.
+priv fn reply_files(a: App, chat: str, item: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in a.pictures { if p.chat == chat && p.item == item && ((p.form == .Picture && p.id != ui.ImageId.none()) || native_how(a, p.file) > 0) && !out.contains(p.file) { out.push(p.file.clone()) } }
+    out
+}
+
+priv fn pic_msg(act: PictureAct, pic: Picture) -> Msg { Msg.Picture { act, chat: pic.chat.clone(), item: pic.item, dest: pic.dest.clone() } }

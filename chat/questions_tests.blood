@@ -1,0 +1,109 @@
+namespace final
+
+/// A chat whose last reply is `reply`, ended, with its question's choices read.
+priv fn asking_app(reply: str) -> App {
+    let a = App.new("/Users/x/proj", "s")
+    let c = Chat.new("c1", "/Users/x/proj")
+    c.whole = true
+    c.items.push(Item { kind: .User, text: "go" })
+    c.items.push(Item { kind: .Assistant, text: reply.clone(), done: true })
+    c.items.push(Item { kind: .Notice, text: "Worked for 3s" })
+    c.asks_as = question_of(reply)
+    a.chats = [c]
+    a.current = 0
+    let _ = a.note_answers()
+    a
+}
+
+test "a question's list items are its answers in place, laid out as when they are not, and a pick is sent at once" {
+    let a = asking_app("Which approach do you prefer?\n\n1. Add the index\n2. Cache the result")
+    assert a.answers(0) == ["Add the index", "Cache the result"] && a.choice_parts == [1, 2]
+    let column = transcript_id(1, "c1").child("center").child("column")
+    let (live, _) = drawn(a, 1180.0)
+    let h = (live.rect_of(column.index(1)) ?? { assert false; return }).h
+    // One card, led by the question, its choices rows of it; the question is not printed again above it.
+    let card = column.index(1).child("asked").child("ask")
+    assert live.rect_of(ask_choice_id(card, 0, 1)) is .Some(_) && texts_from(live, "Which approach do you prefer?") == 1
+    // One question has no row for the person's own words: the composer under it is that.
+    assert live.rect_of(card.child("other")) is .None
+    // Before they are read (the frame a chat opens on), the question keeps its choices' room.
+    let early = asking_app("Which approach do you prefer?\n\n1. Add the index\n2. Cache the result")
+    early.choices_at = ""
+    assert early.answers(0).is_empty()
+    let (before, _) = drawn(early, 1180.0)
+    assert (before.rect_of(column.index(1)) ?? { assert false; return }).h == h
+    // A draft does not end them, nor is it sent with a pick.
+    a.chats[0].draft.set("my own words")
+    assert a.answers(0).len() == 2
+    a.answer("Cache the result")
+    assert a.chats[0].sending() && a.chats[0].draft.text == "my own words" && a.outbox.any(|l| l.contains("Cache the result"))
+    assert a.answers(0).is_empty()
+    let (plain, _) = drawn(a, 1180.0)
+    assert (plain.rect_of(column.child("turn0").index(1)) ?? { assert false; return }).h == h
+    // Read back from the transcript: the next message names the choice.
+    a.chats[0].items.push(Item { kind: .User, text: "Cache the result" })
+    assert chosen_of(a.chats[0], 1) == .Some(1)
+    // Answered, the card stays as a record of it, its rows no longer controls.
+    let d = asking_app("Which approach do you prefer?\n\n1. Add the index\n2. Cache the result")
+    d.chats[0].items.push(Item { kind: .User, text: "Cache the result" })
+    d.chats[0].items.push(Item { kind: .Assistant, text: "Cached.", done: true })
+    let _ = d.note_answers()
+    let (done, _) = drawn(d, 1180.0)
+    // A settled turn is drawn in its own column.
+    assert done.rect_of(column.child("turn0").index(1).child("asked").child("ask")) is .Some(_)
+    assert texts_from(done, "Which approach do you prefer?") == 1
+    assert texts_from(done, "Cache the result") == 2
+    // A list before its question still leads with the question, and the prose above stays.
+    let b = asking_app("The query scans the table.\n\n1. Add the index\n2. Cache the result\n\nWhich do you prefer?")
+    let (first, _) = drawn(b, 1180.0)
+    let q = first.rect_of(card.child("pages")) ?? { assert false; return }
+    let c0 = first.rect_of(ask_choice_id(card, 0, 0)) ?? { assert false; return }
+    assert texts_from(first, "Which do you prefer?") == 1 && texts_from(first, "The query scans the table.") == 1 && q.y < c0.y
+    // "A or B?" is the same card, its two rows the answers.
+    let e = asking_app("The schema is ready. Which should I target: SQLite or Postgres?")
+    assert e.answers(0) == ["SQLite", "Postgres"]
+    let (either, _) = drawn(e, 1180.0)
+    assert either.rect_of(ask_choice_id(card, 0, 1)) is .Some(_) && texts_from(either, "The schema is ready.") == 1
+}
+
+test "a turn the server starts after a question leaves it waiting: its choices live, none picked until the person picks" {
+    let reply = "Which dev server should stay running?\n\n1. 8080\n2. 8081"
+    let a = asking_app(reply)
+    a.chats[0].bot = "Maple"
+    a.chats[0].items.push(Item { kind: .Wake, text: "Scheduled: Check the dev server" })
+    a.chats[0].items.push(Item { kind: .Assistant, text: "The scheduled check passed.", done: true })
+    let _ = a.note_answers()
+    assert a.answers(0) == ["8080", "8081"] && a.needs_you(0) && a.choices_ix == 1
+    let card = a.asking(a.chats[0], 1, parse_markdown(reply)) ?? { assert false; return }
+    assert card.1.state == AskState.Live && card.1.pages[0].picked is .None
+    // The wake's note is no answer; the person's pick is, read back after it.
+    assert chosen_of(a.chats[0], 1) is .None
+    a.answer("8081")
+    assert a.outbox.any(|l| l.contains("8081"))
+    a.chats[0].items.push(Item { kind: .User, text: "8081" })
+    a.chats[0].asks_as = ""
+    assert chosen_of(a.chats[0], 1) == .Some(1)
+    let settled = a.asking(a.chats[0], 1, parse_markdown(reply)) ?? { assert false; return }
+    assert settled.1.state == AskState.Settled && settled.1.pages[0].picked == .Some(1)
+}
+
+test "several questions go one at a time in a block as tall as the tallest, with Back, and are sent once as one message" {
+    let a = asking_app("Two things.\n\nWhich database should I use?\n\n1. SQLite\n2. Postgres\n\nHow should users sign in?\n\n1. Sessions\n2. JWT\n3. A magic link by email, which needs a mail provider set up first, and a domain")
+    assert a.asked.len() == 2 && a.answers(0) == ["SQLite", "Postgres"]
+    let column = transcript_id(1, "c1").child("center").child("column")
+    let (first, _) = drawn(a, 1180.0)
+    let h = (first.rect_of(column.index(1)) ?? { assert false; return }).h
+    a.answer("Postgres")
+    assert a.step == 1 && !a.chats[0].busy && a.answers(0).len() == 3
+    let (second, _) = drawn(a, 1180.0)
+    assert (second.rect_of(column.index(1)) ?? { assert false; return }).h == h
+    a.answer_back()
+    assert a.step == 0 && a.picks[0] == "Postgres"
+    a.answer("SQLite")
+    a.answer("JWT")
+    assert a.chats[0].sending() && a.outbox.any(|l| l.contains("1. Which database should I use: SQLite"))
+    // Escape returns another such reply to its text.
+    let b = asking_app("Which database should I use?\n\n1. SQLite\n2. Postgres\n\nHow should users sign in?\n\n1. Sessions\n2. JWT")
+    b.stepless = b.choices_at.clone()
+    assert b.answers(0).is_empty() && !b.stepping(b.chats[0], 1)
+}

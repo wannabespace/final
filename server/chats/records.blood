@@ -1,0 +1,365 @@
+namespace final
+
+// A chat's records: how one is written and read, a chat made again from its log, what each kind does to it,
+// and the `list` record that is its row.
+
+/// The `list` line a window takes in place of a chat's log until it opens it: what its row,
+/// its meter and its bot's board show.
+pub fn list_line(s: Chat) -> str { "${s.id}\t${list_record(s)}\n" }
+
+/// The `list` record of chat `s`: its row as the chat list shows it (`Chat.take_list`).
+pub fn list_record(s: Chat) -> str {
+    let m = s.meter
+    let parts: Vec<str> = [s.cwd.clone(), s.title(), s.pick.clone(), s.model.clone(), s.bot.clone(), "${s.seed}", s.parent.clone(), yes(s.archived), "${s.active}", "${s.started}", yes(s.busy), yes(s.unread), yes(s.has_asked()), "${s.count()}", s.end_mark(), s.ended()]
+    for n in [m.turns, m.context, m.window, m.tokens, m.cached, m.ms, m.base, m.base_at] { parts.push("${n}") }
+    parts.push("${m.cost}")
+    parts.push(yes(m.priced))
+    parts.push(s.question())
+    // A hold, which an older window passes over: when it goes on, the limit, whether that time is known.
+    // Held at its limit, when it goes on, which limit and whether its reset is known; nothing
+    // while it is not, so a row is what it was before limits were read.
+    // Then its account, the model picked for its next turn, and when the person stopped its last one.
+    let more: Vec<str> = [if s.hold is .Some(h) { "${h.until} ${h.kind} ${yes(h.known)}" } else { "" }, s.account.clone(), s.next.clone(), if s.paused() > 0 { "${s.paused()}" } else { "" }]
+    while !more.is_empty() && more[more.len() - 1].is_empty() { more.truncate(more.len() - 1) }
+    parts.append_move(more)
+    records("list", parts)
+}
+
+priv fn yes(b: bool) -> str { if b { "yes" } else { "" } }
+
+/// How many fields a `list` record has at least: an older server's has no question (the 27th).
+priv const LIST_FIELDS: u64 = 26
+
+/// Takes a `list` record's fields (`list_line`): the chat as its row shows it, its transcript not here.
+priv fn Chat.take_list(mut s: Chat, p: Vec<str>) {
+    if p.len() < LIST_FIELDS { return }
+    s.cwd = p[0].clone()
+    s.name = p[1].clone()
+    s.pick = p[2].clone()
+    s.model = p[3].clone()
+    s.bot = p[4].clone()
+    s.seed = p[5].parse_u64() ?? 0
+    s.parent = p[6].clone()
+    s.archived = p[7] == "yes"
+    s.active = p[8].parse_i64() ?? 0
+    s.started = p[9].parse_i64() ?? 0
+    s.busy = p[10] == "yes"
+    s.unread = p[11] == "yes"
+    s.asked = p[12] == "yes"
+    s.size = p[13].parse_u64() ?? 0
+    s.ends = p[14].clone()
+    s.ended_as = p[15].clone()
+    s.asks_as = if p.len() > LIST_FIELDS { p[LIST_FIELDS].clone() } else { "" }
+    s.hold = .None
+    s.account = if p.len() > LIST_FIELDS + 2 { p[LIST_FIELDS + 2].clone() } else { "" }
+    s.next = if p.len() > LIST_FIELDS + 3 { p[LIST_FIELDS + 3].clone() } else { "" }
+    s.paused_as = if p.len() > LIST_FIELDS + 4 { p[LIST_FIELDS + 4].parse_i64() ?? 0 } else { 0 }
+    if p.len() > LIST_FIELDS + 1 {
+        let h = p[LIST_FIELDS + 1].split(" ")
+        if h.len() >= 2 && (h[0].parse_i64() ?? 0) > 0 { s.hold = .Some(Hold { until: h[0].parse_i64() ?? 0, kind: h[1].clone(), known: h.len() > 2 && h[2] == "yes" }) }
+    }
+    s.meter = Meter { turns: p[16].parse_u64() ?? 0, context: p[17].parse_u64() ?? 0, window: p[18].parse_u64() ?? 0, tokens: p[19].parse_u64() ?? 0, cached: p[20].parse_u64() ?? 0, ms: p[21].parse_u64() ?? 0, base: p[22].parse_u64() ?? 0, base_at: p[23].parse_u64() ?? 0, cost: std.num.parse_f64(p[24]) ?? 0.0, priced: p[25] == "yes" }
+    s.items.clear()
+    s.queue.clear()
+    s.whole = false
+}
+
+/// The `stop` record: an interrupt was sent, and when the person asked for it, "" when they did not.
+pub fn stop_record(at: i64) -> str { if at > 0 { "stop\t$at" } else { "stop\t" } }
+
+/// One entry of a chat's log: a kind, a tab, then a JSON string.
+pub fn record(kind: str, text: str) -> str { "$kind\t${std.json.encode(text)}" }
+
+/// A log entry with several JSON strings, each after a tab. JSON escapes tabs, so they split back.
+pub fn records(kind: str, parts: Vec<str>) -> str {
+    let out = kind.clone()
+    for p in parts { out.push("\t${std.json.encode(p)}") }
+    out
+}
+
+/// The JSON strings of `line`, one per tab-separated field, or none when one is broken.
+pub fn decode_all(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in line.split("\t") {
+        out.push(try { std.json.decode<str>(f)? } catch { std.json.Bad { .. } => return [] })
+    }
+    out
+}
+
+/// The record that ends the hand-over turn a log leaves running: it ended with the server that ran it.
+pub fn halted() -> str { record("fail", "The server restarted during this turn.") }
+
+/// The chat its saved log rebuilds, as the log has it, and the log's records. A log from before
+/// `at` records is dated by when its agent wrote its lines (`Item.at`).
+pub fn Chat.read_log(id: str, log_text: str) -> Option<(Chat, Vec<str>)> {
+    let lines = log_text.lines()
+    if lines.is_empty() || !lines[0].starts_with("cwd\t") { return .None }
+    let s = Chat.new(id, lines[0][4..lines[0].len()].clone())
+    let log: Vec<str> = []
+    for i in 1..lines.len() {
+        if lines[i].is_empty() { continue }
+        s.apply_record(lines[i])
+        log.push(lines[i].clone())
+    }
+    if s.active == 0 {
+        for it in s.items {
+            if it.at <= 0 { continue }
+            let ns = it.at * 1000000
+            if ns > s.active { s.active = ns }
+            if s.started == 0 || ns < s.started { s.started = ns }
+        }
+    }
+    s.save = false
+    .Some((s, log))
+}
+
+/// The saved form of a chat's log: its folder, then one record a line.
+pub fn log_text(cwd: str, log: Vec<str>) -> str {
+    let out = "cwd\t$cwd\n"
+    for rec in log { out.push("$rec\n") }
+    out
+}
+
+/// Applies one entry of the chat's log. The server and every window replay the same log, so
+/// they agree on the chat: `user` (a message), `wake` (a turn the server began for chats this one
+/// started that ended, or to go on with one cut), `bot` (its name and avatar seed), `parent` (the chat that started it),
+/// `queued` (one sent while a turn runs), `unqueued` (one taken back out of the queue), `now` (one of the
+/// queue the person wants read at once), `gave` (how many of it the CLI was given), `back` (one of those
+/// the CLI did not take, from the last), `took` (how many it took in), `claude` (a line of Claude Code's stream), `stop` (an interrupt
+/// was sent, and when the person asked for it), `stopped` (the turn was cut off with its Claude Code), `fail` (Claude Code
+/// is gone: a title, then any cause), `read` (a window looked at it since its turn ended) and
+/// `fresh` (a bot's fresh start: a new agent session at its next message), `folders` (a bot's
+/// folders past the one its turns run in, all of them), `schedules` (a bot's
+/// schedules, all of them), `missed` (a schedule's run that did not happen: the server was
+/// not running), `started` (an agent session began: what it began with, `session_start.blood`), and
+/// `cut`, `carried` and `uncut` (Final's own compaction, `compaction.blood`).
+pub fn Chat.apply_record(mut s: Chat, line: str) {
+    let was = s.busy
+    s.apply_one(line)
+    // A turn's end is unseen until a window reads it; a compaction's is nothing to see.
+    if was && !s.busy && !line.starts_with("carried\t") && !line.starts_with("uncut\t") { s.unread = true }
+}
+
+/// One record of `apply_record`, before what it does to `unread`; `read` (a window looked
+/// at the chat) is the one that clears it.
+priv fn Chat.apply_one(mut s: Chat, line: str) {
+    let f = fields(line, 2)
+    if f.len() < 2 { return }
+    match f[0] {
+        "claude" => {
+            s.measure_start(f[1])
+            for e in move parse(f[1]) { s.apply(move e) }
+        }
+        "stop" => {
+            s.stopping = true
+            s.halted = f[1].parse_i64() ?? 0
+        }
+        "cut" => s.take_cut(),
+        "stopped" => {
+            // The turn Final interrupted, or its own, ended with its agent.
+            s.doubt_given()
+            if s.carry_ended("", true) { return }
+            s.stopped("Stopped")
+            if !s.woken() { s.asks_as = "" }
+            s.halt()
+        }
+        // How older logs say a bot's new session, before `carried`.
+        "fresh" => {
+            s.items.push(Item { kind: .Notice, text: "Fresh start" })
+            s.begin_anew(.Copy)
+        }
+        "read" => s.unread = false,
+        // Older logs give no count: one message.
+        "took" => s.take(f[1].parse_u64() ?? 1),
+        "gave" => {
+            let n = f[1].parse_u64() ?? 1
+            for q in mut s.queue {
+                if n == 0 { break }
+                if q.lot != Lot.Waits { continue }
+                q.lot = .Given
+                n -= 1
+            }
+            s.order_queue()
+            s.busy = true
+        }
+        "back" => {
+            let last = s.queue.count(|q| q.lot == Lot.Given)
+            let k = f[1].parse_u64() ?? 0
+            if k >= last { return }
+            s.queue[last - 1 - k].lot = .Waits
+            s.order_queue()
+            // Given to start a turn that then never began.
+            if s.rest && s.stopping {
+                s.halt()
+                s.busy = s.given_some() || s.queue.any(|q| q.now)
+            }
+        }
+        "at" => {
+            s.active = f[1].parse_i64() ?? s.active
+            if s.started == 0 { s.started = s.active }
+        }
+        _ => s.apply_strings(f[0], decode_all(f[1])),
+    }
+}
+
+/// A record of JSON strings (`records`): none for one that does not read.
+priv fn Chat.apply_strings(mut s: Chat, kind: str, move parts: Vec<str>) {
+    // A bot's folders past its first and its schedules, the whole list each time: none is a list too.
+    if kind == "folders" {
+        s.folders = parts
+        return
+    }
+    if kind == "schedules" {
+        s.schedules = parse_schedules(parts)
+        return
+    }
+    if parts.is_empty() { return }
+    match kind {
+        "kept" => if parts.len() == 2 {
+            s.kept_files = parts[0].parse_u64() ?? 0
+            s.kept_bytes = parts[1].parse_u64() ?? 0
+        },
+        "missed" => s.items.push(Item { kind: .Notice, text: "Missed: ${parts[0]}" }),
+        // What an agent did to a chat it started, or was done to this one by it (`server/bots/subagents.blood`):
+        // what (`stop`, `sent`, `queued`, `by`), the chat it is about, the words, then for a stop how many.
+        "noted" => if parts.len() >= 3 { s.items.push(Item { kind: .Notice, text: parts[2].clone(), detail: parts[0].clone(), id: parts[1].clone() }) },
+        "started" => s.start_session(parts[0]),
+        "list" => s.take_list(parts),
+        "pick" => {
+            s.pick = parts[0].clone()
+            // It is there: one picked while the chat was moving is still to come.
+            if s.next == s.pick { s.next = "" }
+        }
+        "next" => s.next = if parts[0] == s.pick { "" } else { parts[0].clone() },
+        "account" => s.account = parts[0].clone(),
+        "place" => s.cwd = parts[0].clone(),
+        "archive" => {
+            s.archived = parts[0] != "no"
+            // Put away is seen.
+            if s.archived { s.unread = false }
+        }
+        "name" => s.name = fit_title(parts[0]),
+        "bot" => {
+            s.bot = parts[0].clone()
+            if parts.len() > 1 { s.seed = parts[1].parse_u64() ?? s.seed }
+        }
+        "parent" => s.parent = parts[0].clone(),
+        "forks" => s.forks = parts[0].clone(),
+        "origin" => {
+            s.origin = parts[0].clone()
+            s.origin_title = if parts.len() > 1 { parts[1].clone() } else { "" }
+            s.origin_kind = if parts.len() > 2 { parts[2].clone() } else { "transcript" }
+            // A copy (`Server.fork`) begins an agent session of its own, and what the origin used is not its use.
+            if !s.items.is_empty() {
+                s.session = ""
+                if s.owes == Owes.Nothing { s.owes = .Copy }
+                s.led = false
+                // Nor is the origin's stopped turn its to go on with.
+                for it in mut s.items { if it.kind == Kind.Notice { it.when = 0 } }
+                s.name = ""
+                s.meter = Meter { context: if s.origin_kind == "session" { s.meter.context } else { 0 }, window: s.meter.window }
+            }
+        }
+        "user" | "wake" => {
+            if kind == "user" {
+                // A fork is named for what it came from (`Chat.title`), not by its hand-over.
+                if s.name.is_empty() && s.origin.is_empty() && !s.items.any(|it| it.kind == Kind.User) { s.name = name_of(parts[0]) }
+                s.spot = s.spot.next(false)
+                s.items.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()), spot: s.spot })
+                // The person's message answers what the chat asked; a turn the server starts does not.
+                s.asks_as = ""
+                s.took_in(parts[0], parts.len() - 1)
+                s.before_ms = 0
+            } else if parts.len() > 1 && parts[1] == "handover" {
+                // The turn that ends a session Final compacts, asking for a hand-over.
+                s.items.push(Item { kind: .Carry, text: "", id: if parts.len() > 2 { parts[2].clone() } else { "line" }, at: s.holds().to_i64(), spot: s.spot, input: if parts.len() > 3 { parts[3].clone() } else { "" }, mid: true })
+                s.carry = .Handing
+            } else {
+                // A turn the server started for the agent: chats it started ended (`Server.wake`), or it
+                // goes on with one it cut (`carried`), or one its own end cut (`restart`).
+                if parts.len() > 1 && parts[1] == "restart" {
+                    s.doubt_given()
+                    s.halt()
+                }
+                s.items.push(Item { kind: .Wake, text: parts[0].clone(), detail: if parts.len() > 1 { parts[1].clone() } else { "" }, output: if parts.len() > 2 { parts[2].clone() } else { "" }, input: if parts.len() > 3 { parts[3].clone() } else { "" } })
+                if parts.len() < 2 || parts[1] != "carried" { s.before_ms = 0 }
+            }
+            s.echo = true
+            s.begin_turn()
+        }
+        "queued" => {
+            s.spot = s.spot.next(true)
+            s.queue.push(Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()), mid: true, spot: s.spot })
+            s.took_in(parts[0], parts.len() - 1)
+            s.busy = true
+        }
+        "unqueued" => if s.queued_at(parts) is .Some(k) { s.gone.push(s.queue.remove(k) ?? return) },
+        "now" => if s.queued_at(parts) is .Some(k) {
+            s.queue[k].now = true
+            if s.queue[k].lot == Lot.Doubt { s.queue[k].lot = .Waits }
+            // Behind those asked for before it.
+            let q = s.queue.remove(k) ?? return
+            s.queue.push(q)
+            s.order_queue()
+        },
+        "fail" => {
+            s.fail(parts[0], if parts.len() > 1 { parts[1] } else { "" })
+            // The server's end cut it: when, and when the computer started again.
+            let n = s.items.len()
+            if parts.len() > 4 && n > 0 && s.items[n - 1].kind == Kind.Error {
+                s.items[n - 1].stop = parts[2].clone()
+                s.items[n - 1].when = parts[3].parse_i64() ?? 0
+                s.items[n - 1].went = parts[4].parse_i64() ?? 0
+            }
+        }
+        "held" => s.take_held(parts),
+        "carried" => s.take_carried(parts),
+        "uncut" => s.take_uncut(parts[0]),
+        _ => {}
+    }
+}
+
+/// The queued message `<place> <text>` names: the one at that place, else the first of those words
+/// the CLI was not given.
+pub fn Chat.queued_at(s: Chat, parts: Vec<str>) -> Option<u64> {
+    if parts.len() < 2 { return .None }
+    let n = parts[0].parse_u64() ?? s.queue.len()
+    if n < s.queue.len() && s.queue[n].text == parts[1] { .Some(n) } else { s.queue.find_index(|q| q.text == parts[1] && q.lot != Lot.Given) }
+}
+
+/// Whether the messages queued in the chat only wait for the person: a turn that failed or was cut off
+/// left them, and nothing runs, or waits to go on, that would take them.
+pub fn Chat.left_queued(s: Chat) -> bool { !s.queue.is_empty() && !s.busy && s.hold is .None && !s.sending() }
+
+/// A turn starts, with a message or a wake.
+pub fn Chat.begin_turn(mut s: Chat) {
+    s.busy = true
+    s.waiting = true
+    s.rest = false
+    s.woke = ""
+    s.refused = ""
+    s.refused_until = 0
+    s.cause = ""
+    // Asked for now, and next in turn from here on.
+    for q in mut s.queue { q.now = false }
+}
+
+/// Whether a record is the chat doing something (a message, a reply, an end), as the chat
+/// list's time since it was last active counts.
+pub fn lively(rec: str) -> bool {
+    rec.starts_with("user\t") || rec.starts_with("wake\t") || rec.starts_with("queued\t") || rec.starts_with("claude\t") || rec.starts_with("fail\t") || rec.starts_with("stopped\t") || rec.starts_with("held\t")
+}
+
+/// What chat `s` is to a window on another folder: `working`, `unseen` (its turn ended and no
+/// window has read it), `failed` (unseen, ending in an error) or `idle`. A chat with no message,
+/// put away, or started by another chat (which hears of it) is always idle.
+pub fn Chat.news(s: Chat) -> str {
+    // One held at a limit has nothing to answer: it goes on by itself.
+    if s.archived || !s.parent.is_empty() || !s.has_asked() || s.hold is .Some(_) { return "idle" }
+    if s.busy { return "working" }
+    if !s.unread { return "idle" }
+    if s.end_mark() == "error" { "failed" } else { "unseen" }
+}
+
+/// `line` cut at its first `n - 1` tabs; the last field keeps any further tabs.
+pub fn fields(line: str, n: u64) -> Vec<str> { std.text.splitn(line, "\t", n) }

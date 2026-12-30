@@ -1,0 +1,226 @@
+namespace final
+
+// The agents' versions on every machine (cli_versions.blood), in a list over the composer at the
+// model chip: each machine under its name and each agent on it, what it is and what is newer,
+// how its update goes in its installer's own words, then Update All.
+
+/// The panel's width.
+pub const AGENTS_W: f32 = 380.0
+
+/// What a line of the panel is: a machine's label, an agent or an action (a row), the room of a
+/// check still coming, why a machine did not answer, or an installer's own last lines.
+@derive(Copy, Eq)
+priv enum AgentPart { Label, Pick, Wait, Trouble, Said }
+
+/// A line of the panel, in order: its part, its row and what taking it does, the button at the row's
+/// end that does the same ("" none), and its words.
+@derive(Eq)
+priv struct AgentLine { part: AgentPart, row: Row = Row { name: "" }, msg: Option<Msg> = .None, symbol: str = "", title: str = "", text: str = "", phase: flow.Phase = flow.Phase.Shown, button: str = "" }
+
+/// The panel's lines: for each machine, its label, then its agents, or the boundary its check
+/// waits in, or that it sleeps (with Start at its row's end) or is starting, or why it did not answer
+/// (with Try Again, which starts one its provider can). That a provider bills is said once.
+priv fn agent_lines(a: App) -> Vec<AgentLine> {
+    let out: Vec<AgentLine> = []
+    let billed: Vec<str> = []
+    for s in a.agents.spots {
+        let symbol = machine_symbol(s.place)
+        out.push(AgentLine { part: AgentPart.Label, symbol: symbol.clone(), title: s.name.clone() })
+        let phase = a.held(s.wait.phase(a.now))
+        if s.starting {
+            out.push(AgentLine { part: AgentPart.Pick, row: Row { symbol: "moon", name: "Starting…", mark: RowMark.Working } })
+            continue
+        }
+        if s.asleep() && phase != flow.Phase.Failed {
+            let kind = if remote_of(s.place) is .Some(r) && provider_of(r).costs() { r.kind() } else { "" }
+            let under = if kind.is_empty() || billed.contains(kind) { "" } else { "$kind bills while a machine runs" }
+            if !under.is_empty() { billed.push(kind) }
+            out.push(AgentLine { part: AgentPart.Pick, row: Row { symbol: "moon", name: if s.held == "costs" { "Not asked" } else { "Stopped" }, under }, msg: .Some(Msg.AgentsAsk { place: s.place.clone() }), button: "Start" })
+            continue
+        }
+        if phase == flow.Phase.Failed {
+            out.push(AgentLine { part: AgentPart.Trouble, text: if s.wait.error().is_empty() { "${s.name} did not answer." } else { s.wait.error() } })
+            out.push(AgentLine { part: AgentPart.Pick, row: Row { symbol: "arrow.clockwise", name: "Try Again" }, msg: .Some(Msg.AgentsAsk { place: s.place.clone() }) })
+            continue
+        }
+        // Asked again, it shows what it had until the new answer comes.
+        if s.wait.state is .Pending || (phase == flow.Phase.Fallback && s.found.is_empty()) {
+            out.push(AgentLine { part: AgentPart.Wait, phase: if phase == flow.Phase.Shown { flow.Phase.Waiting } else { phase } })
+            continue
+        }
+        let fs = s.found.clone()
+        for g in AGENTS {
+            let f = fs.find(|x| x.agent == g) ?? continue
+            let job = a.job_of(s.place, g)
+            let armed = a.agents.sure == .Some((s.place.clone(), g))
+            let msg = agent_msg(s.place, f, job)
+            out.push(AgentLine { part: AgentPart.Pick, row: agent_row(f, job), msg: msg.clone(), button: if msg is .None || armed || f.stand() != Stand.Missing { "" } else if g.install().is_empty() { "Open Page" } else { "Install" } })
+            if armed {
+                // The maker's line whole, before anything runs.
+                out.push(AgentLine { part: AgentPart.Said, text: g.install() })
+                out.push(AgentLine { part: AgentPart.Pick, row: Row { symbol: "arrow.down.circle", name: "Run This Line on ${s.name}" }, msg: .Some(Msg.AgentInstall { place: s.place.clone(), agent: g, sure: true }) })
+                out.push(AgentLine { part: AgentPart.Pick, row: Row { symbol: "doc.on.doc", name: "Copy the Line" }, msg: .Some(Msg.Copy { key: "install-${g.command()}", text: g.install() }) })
+                continue
+            }
+            let j = job ?? continue
+            if j.state != Run.Failed { continue }
+            if j.installs() {
+                out.push(AgentLine { part: AgentPart.Said, text: j.why() })
+                out.push(AgentLine { part: AgentPart.Pick, row: Row { symbol: "terminal", name: "Open in Terminal", detail: s.name.clone() }, msg: .Some(Msg.Terminal { place: s.place.clone(), login: j.run.clone() }) })
+                continue
+            }
+            if !j.said.is_empty() { out.push(AgentLine { part: AgentPart.Said, text: std.text.join([j.said[k].clone() for k in (if j.said.len() > SAID_SHOWN { j.said.len() - SAID_SHOWN } else { 0 })..j.said.len()], "\n") }) }
+            if j.wants_terminal() { out.push(AgentLine { part: AgentPart.Pick, row: Row { symbol: "terminal", name: "Update in Terminal", detail: s.name.clone() }, msg: .Some(Msg.Terminal { place: s.place.clone(), login: j.run.clone() }) }) }
+        }
+    }
+    out
+}
+
+/// An agent's row: its mark and name, its version (and the newer one) at its end, and under it
+/// how it stands or how its update goes.
+pub fn agent_row(f: Found, job: Option<AgentJob>) -> Row {
+    let have = version_in(f.version)
+    let shown = if have.is_empty() { f.version.clone() } else { have.clone() }
+    let stand = f.stand()
+    let w = f.way()
+    let end = if later(version_in(f.newest), have) && stand == Stand.Behind { "$shown → ${version_in(f.newest)}" } else { shown.clone() }
+    let base = Row { symbol: agent_symbol(f.agent), name: f.agent.title(), end }
+    if job is .Some(j) {
+        if j.installs() {
+            return match j.state {
+                Run.Queued | Run.Waiting => Row { under: "Queued", ..base },
+                Run.Running => Row { under: "Installing…", mark: RowMark.Working, ..base },
+                Run.Done => Row { under: "Installed, reading its version…", mark: RowMark.Working, ..base },
+                Run.Failed => Row { under: "Not installed", mark: RowMark.Failed, ..base },
+            }
+        }
+        return match j.state {
+            Run.Queued => Row { under: "Queued", ..base },
+            Run.Waiting => Row { under: "Waits: a chat of Final has it open there", mark: RowMark.Working, ..base },
+            Run.Running => Row { under: if j.said.is_empty() { "Updating with ${w.how}…" } else { j.said[j.said.len() - 1].clone() }, mark: RowMark.Working, ..base },
+            Run.Done => Row { under: if later(version_in(j.now), version_in(j.was)) { "Updated from ${version_in(j.was)}" } else { "Nothing newer: ${w.how} left it at $shown" }, checked: true, ..base },
+            // The installer's own last lines follow the row; the row says only how it ended.
+            Run.Failed => Row { under: if j.said.is_empty() || j.code == "busy" || j.code == "143" || j.code == "137" || j.code.is_empty() { "Failed: ${j.why()}" } else { "Failed with status ${j.code}" }, mark: RowMark.Failed, ..base },
+        }
+    }
+    let under = match stand {
+        Stand.Missing => "Not installed",
+        Stand.Hand => w.why.clone(),
+        Stand.Current => "Up to date · ${w.how}",
+        Stand.Behind => if later(version_in(f.newest), have) || f.newest.is_empty() { "Update with ${w.how}" } else { "Newer: ${f.newest} · update with ${w.how}" },
+        Stand.Unknown => "Newest not known · update with ${w.how}",
+    }
+    Row { under, ..base }
+}
+
+/// What taking an agent's row does: updates it (again, after a failure), shows the line that installs a
+/// missing one (or its maker's page), or nothing.
+priv fn agent_msg(place: str, f: Found, job: Option<AgentJob>) -> Option<Msg> {
+    if job is .Some(j) { if j.going() || j.state == Run.Done { return .None } }
+    let s = f.stand()
+    if s == Stand.Behind || s == Stand.Unknown || (job is .Some(_) && s != Stand.Missing && s != Stand.Hand) { return .Some(Msg.AgentUpdate { place: place.clone(), agent: f.agent }) }
+    if s == Stand.Missing { return .Some(install_msg(f.agent, place)) }
+    .None
+}
+
+/// What Install of agent `g` on machine `place` does: its line shown, else its maker's page.
+pub fn install_msg(g: Agent, place: str) -> Msg { if g.install().is_empty() { Msg.Url { href: g.page() } } else { Msg.AgentInstall { place: place.clone(), agent: g, sure: false } } }
+
+/// The panel's rows that can be taken, in order: where each is among its lines, and what it does.
+pub fn agent_picks(a: App) -> Vec<(u64, Msg)> {
+    let lines = agent_lines(a)
+    let out: Vec<(u64, Msg)> = []
+    for i in 0..lines.len() { if lines[i].part == AgentPart.Pick { if lines[i].msg is .Some(m) { out.push((i, m.clone())) } } }
+    out
+}
+
+/// The line of the row the highlight is on.
+pub fn agents_lit_line(a: App) -> u64 {
+    let picks = agent_picks(a)
+    if a.menu_ix < picks.len() { picks[a.menu_ix].0 } else { 0 }
+}
+
+/// What the panel's head says of all of it.
+pub fn agents_summary(a: App) -> str {
+    if a.updating() { return "Updating…" }
+    if a.agents.spots.any(|s| s.wait.state is .Pending && !s.asleep()) { return "Checking…" }
+    let n = a.behind()
+    if n == 0 { "Nothing behind" } else if n == 1 { "1 behind" } else { "$n behind" }
+}
+
+/// The panel's rows, where the keyboard goes as it opens (one with a button at its end is held in a
+/// box with it); its Update All.
+pub fn agents_row_id(a: App, i: u64) -> ui.Id {
+    let at = list_id(a, "agents").child("rows").child("list").index(i)
+    let lines = agent_lines(a)
+    if i < lines.len() && !lines[i].button.is_empty() { at.index(0) } else { at }
+}
+pub fn agents_all_id(a: App) -> ui.Id { list_id(a, "agents").child("actions").child("all") }
+
+/// The panel: its head, then each machine's lines, then Update All. It asks every machine as it
+/// opens, so opening it again is how it checks again.
+priv fn agents_panel(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, t: Theme) {
+    let inner = AGENTS_W - (MENU_PAD + HAIRLINE) * 2.0
+    let lines = agent_lines(a)
+    let picks = agent_picks(a)
+    list_panel(mut v, a, p, s, "agents", a.gear_or(At.Model), AGENTS_W, t) { mut v =>
+        list_keys(mut v, a)
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD } }) { mut v =>
+            v.text("title", "CLIs", ink(mut v, TEXT_MD, SANS_MEDIUM, t.fg))
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            v.text("summary", agents_summary(a), ink(mut v, TEXT_SM, SANS_TABULAR, t.muted))
+        }
+        faded_scroll(mut v, "rows", ui.Box { w: .Fill, max_h: popover_room(mut v, a, a.gear_or(At.Model)) - ROW_H - TIDY_FOOT - MENU_PAD * 2.0 }, a.root.scrolls, inner, t) { mut v =>
+            prim.group(mut v)
+            let k: u64 = 0
+            for i in 0..lines.len() {
+                let l = lines[i]
+                match l.part {
+                    AgentPart.Label => group_label(mut v, i, l.symbol, l.title, inner, t),
+                    AgentPart.Pick => {
+                        let lit = k < picks.len() && picks[k].0 == i && k == a.menu_ix
+                        if k < picks.len() && picks[k].0 == i { k += 1 }
+                        let done = if l.msg is .Some(Msg.Copy { key, .. }) { just_copied(a, key) } else { false }
+                        let row = Row { lit, under: if done { "Copied" } else { l.row.under.clone() }, ..l.row.clone() }
+                        if l.button.is_empty() {
+                            list_row(mut v, i, row, l.msg.clone(), inner, t)
+                            if lit { prim.current(mut v) }
+                        } else {
+                            button_row(mut v, i, row, l.msg.clone(), l.button, inner, t)
+                        }
+                    }
+                    AgentPart.Wait => v.col_at("wait", i, ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, top: SPACE_2, right: MENU_ROW_PAD, bottom: SPACE_3 } }) { mut v =>
+                        suspense(mut v, "check", l.phase, inner - MENU_ROW_PAD * 2.0, CHECK_WAIT_H, a.still, t) { mut _v => }
+                    },
+                    AgentPart.Trouble => v.col_at("trouble", i, ui.Box { w: .Fill }) { mut v => list_alert(mut v, a, "alert", .Destructive, l.text, "", inner, t) },
+                    AgentPart.Said => v.col_at("said", i, ui.Box { w: .Fill, pad: ui.Insets { left: MENU_ROW_PAD, right: MENU_ROW_PAD, bottom: SPACE_4 } }) { mut v =>
+                        let _ = alert_detail(mut v, "detail", l.text, inner - MENU_ROW_PAD * 2.0, prim.Cut {}, true, t, url_msg)
+                    },
+                }
+            }
+        }
+        // One count, the head's (what is behind): Update All also takes an agent whose newest is not
+        // known, which it cannot count.
+        let n = a.updatable().len()
+        tidy_actions(mut v) { mut v =>
+            button(mut v, "all", "Update All", if n == 0 { .None } else { .Some(Msg.AgentsAll) }, t, symbol: "arrow.up.circle", kind: .Outline, size: .Sm)
+        }
+    }
+}
+
+/// Row `i` of a list with a button always at its end that does the row's own `msg`: what it does is the
+/// one thing the row offers.
+priv fn button_row(mut v: ui.View<Msg>, i: u64, row: Row, msg: Option<Msg>, name: str, w: f32, t: Theme) {
+    let bw = button_width(mut v, "", name, .Sm) + SPACE_3
+    v.stack_ix(i, ui.Box { w: .Fill }) { mut v =>
+        list_row(mut v, 0, row, msg.clone(), w - bw, t)
+        if row.lit { prim.current(mut v) }
+        v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: MENU_ROW_PAD } }) { mut v => button(mut v, "start", name, msg.clone(), t, kind: .Outline, size: .Sm) }
+    }
+}
+
+/// How many of a failed update's last lines the panel shows.
+pub const SAID_SHOWN: u64 = 4
+
+/// The room a machine's check waits in: two rows.
+pub const CHECK_WAIT_H: f32 = 52.0

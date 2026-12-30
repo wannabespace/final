@@ -7,7 +7,7 @@ public struct Share: Equatable, Sendable, Identifiable {
     public var id: String { label }
 }
 
-/// The parts of the context an item falls in (meter.blood's `PARTS`).
+/// The parts of the context an item falls in (chat/meter.blood's `PARTS`).
 public let contextParts = ["Your messages", "Replies and thinking", "Commands and their output"]
 
 /// A rough token count: four bytes a token, about 1.6K an image.
@@ -75,7 +75,7 @@ extension Chat {
     }
 }
 
-/// What `part` is of `whole` in words, as honest as an estimate is (meter.blood's `share_words`).
+/// What `part` is of `whole` in words, as honest as an estimate is (chat/meter.blood's `share_words`).
 public func shareWords(_ part: Int, _ whole: Int) -> String {
     guard whole > 0 else { return "" }
     let p = part * 100 / whole
@@ -84,14 +84,14 @@ public func shareWords(_ part: Int, _ whole: Int) -> String {
 
 extension Meter {
     /// What the meter's sheet leads with: how full the context is in words, or with no window
-    /// its size (meter.blood's `Meter.says`).
+    /// its size (chat/meter.blood's `Meter.says`).
     public var says: String {
         guard window > 0 else { return "\(count(context)) tokens so far" }
         let p = context * 100 / window
         return p >= 100 ? "Full" : p >= 95 ? "Nearly full" : p >= 80 ? "Getting full" : p >= 50 ? "Over half full" : "Plenty of room"
     }
 
-    /// The percent of the window, "100%" past it, "" with none (view/composer.blood's `meter_head`).
+    /// The percent of the window, "100%" past it, "" with none (chat/meter_view.blood's `meter_head`).
     public var percent: String {
         guard window > 0, context > 0 else { return "" }
         return context >= window ? "100%" : FinalKit.share(context, window)

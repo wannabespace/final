@@ -1,0 +1,1049 @@
+namespace final
+
+@derive(Copy, Eq)
+pub enum Win { Main }
+
+/// Whether the window is dark: as macOS shows it, or with FINAL_DEBUG as FINAL_THEME holds it.
+priv fn looks_dark(debug: bool) -> bool needs { std.sys.Env, Menu } {
+    let forced = if debug { std.sys.Env.var("FINAL_THEME") ?? "" } else { "" }
+    forced == "dark" || (forced != "light" && Menu.dark() == 1)
+}
+
+/// How long the window waits for the server's chats before its first frame, in nanoseconds.
+pub const FIRST_WAIT: u64 = 150000000
+
+/// How often the drafts are looked at (ns): one that rested since the last look is written, so words
+/// typed are kept a fifth of a second after the last key.
+pub const DRAFTS_LOOK: i64 = 100000000
+
+/// The longest the drafts wait to be written while typing goes on (ns).
+pub const DRAFTS_MOST: i64 = 500000000
+
+priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu, LoginItem, Secret, pty.PtySys } {
+    std.sys.Process.ignore_sigpipe()
+    // Final's own updates (settings/updates.blood), first: a new build that falls on its way here is swapped back.
+    let testing = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
+    let still_here = no_updates(read_torn(std.os.args()) is .Some(_), testing, std.sys.Env.var("FINAL_UPDATES") ?? "", about_mac(6))
+    let updates = Vec.new_linear<update.Updates>()
+    if still_here.is_empty() { updates.push(update.Updates.open(if testing { update.Settings { first: 1000000000, bare: true } } else { update.Settings {} }, std.sys.Clock.now().to_i64())) }
+    a.updates.version = about_mac(0)
+    let updates_said = ""
+    let l = Link {}
+    let far = Vec.new_linear<std.sys.IoChild>()
+    // The window's ties to other machines (`machines/ties.blood`): each one's link, the connections to
+    // other machines and whose each is.
+    let tie_links: Vec<Link> = []
+    let tie_kids = Vec.new_linear<std.sys.IoChild>()
+    let tie_of: Vec<str> = []
+    // The locks this window holds on the machines whose copies it writes, and whose each is (`machines/copy_files.blood`).
+    let copy_locks = Vec.new_linear<std.sys.Fs.Lock>()
+    let copy_of: Vec<str> = []
+    let looking = Vec.new_linear<std.sys.PipeChild>()
+    let heard = std.bytes.Bytes.new()
+    // The scripts run off the frame loop to their end, a job each (`flow.Jobs`, tagged with what
+    // it is for): the folder's scan ("scan", the folder), what commands left running ("procs"), a
+    // worktree being made ("tree", the chat) and one being removed ("prune"), a branch switched
+    // to ("switch", the folder); the project's worktrees that are done with ("tidy", `TIDY_SCRIPT`,
+    // the folder: asked as the folder opens, as the window comes to the front and as a turn ends)
+    // and their removal ("clear", only on the review's click); how full the disks are ("store",
+    // `STORAGE_SCRIPT`: this Mac's, then each tied machine's, one at a time); the paths the chats
+    // name ("paths"); a picture a reply names, fetched from its machine ("fetch", `PICTURE_SCRIPT`,
+    // the picture's key); the @ list's files ("list", the folder), a usage send ("send") and the
+    // makers' facts of their models ("facts", `final --facts-fetch`).
+    let jobs = flow.Jobs.new()
+    // Claude Code's login, while the settings show one (settings/signin.blood).
+    let logins: Vec<Login> = []
+    let mcp_logins: Vec<McpSigning> = []
+    let listeners = Vec.new_linear<Listener>()
+    // The agents' versions on the machines asked (`look_script`, all at once) and their updates
+    // (`update_script`, every machine's at once), each for the places named.
+    let vlook = Vec.new_linear<std.sys.PipeChild>()
+    let vlook_out = std.bytes.Bytes.new()
+    let vlook_at: Vec<str> = []
+    let vups = Vec.new_linear<std.sys.PipeChild>()
+    let vups_out = std.bytes.Bytes.new()
+    let vups_at: Vec<str> = []
+    // The run that lets a phone in or takes it out (`sync_phones`).
+    let phone_kid = Vec.new_linear<std.sys.PipeChild>()
+    let phone_out = std.bytes.Bytes.new()
+    let phone_at: Vec<str> = []
+    let looked: i64 = 0
+    // What the window last told its server of itself for `final window` (`shell_commands.blood`), when,
+    // and when it last came to the front.
+    let me = std.os.current_pid().to_u64()
+    let showed: i64 = 0
+    let front_at: i64 = 0
+    let was_front = false
+    // Commands done this frame or the one before: the report goes at once, then again once the
+    // sizes they asked for are laid out (`take_sizes`).
+    let steered = 0u64
+    let joined = joined_at()
+    let ticked: i64 = 0
+    let scanned: i64 = 0
+    let menu = false
+    // The keyboard's menu items last sent, when, and what typing with no field keeps out.
+    let menu_was = ""
+    let keyed: u64 = 0
+    let homing = ""
+    let window = false
+    let dropping = false
+    let tabular = false
+    let w = Menu.pref(PREF_SIDEBAR_W)
+    // To the whole point, as a drag leaves it: a width saved on a half point (by an older build)
+    // would put every card's edge and every notch on one, blurred.
+    if w >= SIDEBAR_MIN && w <= SIDEBAR_MAX { a.sidebar_w = std.f32.floor(w + 0.5) }
+    a.sidebar_open = Menu.pref(PREF_SIDEBAR_CLOSED) == 0.0
+    let saved_w = a.sidebar_w
+    let dock_unread: i32 = 0
+    // Whether macOS was asked for banners, and where a clicked banner's chat is handed over.
+    let asked = false
+    let clicked = "${std.sys.Env.var("HOME") ?? ""}/.final/banner.txt"
+    let checked: i64 = 0
+    // When the composer's chips began to wait (`App.ready`).
+    let held: i64 = 0
+    let checked_at = ""
+    // The folder those scans are of (`App.folder`).
+    let held_for = a.folder()
+    let checked_busy = false
+    // Worktrees are offered for a repository's top folder, where they mirror it whole.
+    learn_folder(mut a)
+    a.home = std.sys.Env.var("HOME") ?? ""
+    // The pictures' copies are kept to `PICTURES_KEPT` as the window opens, and as it adds one.
+    prune_pictures(a.home)
+    // New worktrees' names are drawn from the clock's seed onward.
+    a.tree_seed = spread(std.time.wall_ns().to_u64())
+    a.start_place(Menu.pref(PREF_WORKTREE))
+    a.projects = load_projects()
+    a.hosts = load_hosts(a.projects)
+    a.linked = load_linked(a.hosts)
+    a.phones.list = parse_phones(text_or_none(phones_file()))
+    a.phones.left = left_codes()
+    a.far_bots = parse_far(text_or_none(far_file()))
+    note_project(mut a)
+    let debug = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
+    let has_trash = try { std.sys.Fs.exists(TRASH)? } catch { std.sys.IoError { .. } => false }
+    // Debugging only: FINAL_TRASH names another command for the Trash ("" none), so a window
+    // with another HOME never fills the Mac's own.
+    let forced: Option<str> = if debug { std.sys.Env.var("FINAL_TRASH") } else { .None }
+    a.tidy.trash = if forced is .Some(t) { t } else if has_trash { TRASH } else { "" }
+    // Debugging only: FINAL_AGENT_BIN is put first on this Mac's PATH for the agents' versions
+    // and updates (fake agents), and FINAL_AGENT_LIMIT and FINAL_AGENT_PAUSE shorten an update's
+    // time limit and its wait for a chat, in seconds.
+    if debug {
+        a.agents.bin = std.sys.Env.var("FINAL_AGENT_BIN") ?? ""
+        a.agents.limit = (std.sys.Env.var("FINAL_AGENT_LIMIT") ?? "").parse_u64() ?? UPDATE_LIMIT
+        a.agents.pause = (std.sys.Env.var("FINAL_AGENT_PAUSE") ?? "").parse_u64() ?? WAIT_PAUSE
+    }
+    a.tidy.hidden = hidden_for(text_or_none(tidy_file()), a.cwd)
+    let saved_hidden = a.tidy.hidden.clone()
+    // The window's small files, written only when what they keep changed (`flow.Kept`); each is
+    // known as what the window made of it as it read it, so a file never written stays so.
+    let kept = flow.Kept { dir: "${a.home}/.final" }
+    a.storage.hidden = kept.read("storage")
+    a.lacks_told = read_told(kept.read("lacks"))
+    // Dictation (chat/dictation/microphone.blood): the helper beside the app, in the bundle or in the folder it was
+    // built in; a build without one has no microphone.
+    let beside = resources_dir()
+    let helper = if beside.ends_with("/Contents/Resources/") { "${beside[0..beside.len() - 10]}MacOS/final-dictation" } else { "${beside}servers/final-dictation" }
+    if try { std.sys.Fs.exists(helper)? } catch { std.sys.IoError { .. } => false } { a.dictation.helper = helper }
+    a.dictation.tags = about_mac(7).lines()
+    a.dictation.code = kept.read("dictation-language").trim()
+    kept.remember("dictation-language", a.dictation.code)
+    let was_active = a.active
+    let lent_active = a.active
+    let working: u64 = 0
+    let logs_in = false
+    let saved_tree = a.worktree
+    let saved_open = a.sidebar_open
+    a.last_pick = kept.read("model").trim()
+    kept.remember("model", "${a.last_pick}\n")
+    for c in 0..a.chats.len() { if a.chats[c].items.is_empty() && !a.chats[c].busy { a.chats[c].pick = a.last_pick.clone() } }
+    // The makers' facts as last fetched, read at launch so the model list never waits on them,
+    // and asked again at most once a day: now, or as the model list opens (`App.facts_due`).
+    let (listed_at, listed) = read_facts_file(kept.read("facts"))
+    a.listed = listed
+    a.listed_at = listed_at
+    a.facts_url = facts_url(debug, std.sys.Env.var("FINAL_FACTS_URL") ?? "")
+    let facts_ask = true
+    for line in kept.read("models").lines() { if !line.trim().is_empty() && a.recent.len() < RECENT_MODELS { a.recent.push(line.trim()) } }
+    kept.remember("models", "${std.text.join(a.recent, "\n")}\n")
+    a.arrange(kept.read("list").trim())
+    kept.remember("list", "${a.arrangement()}\n")
+    // The chat list's days are the local clock's: a day that turns while the window stays open
+    // moves its chats on (Today to Yesterday) with one frame, and none while it does not.
+    a.zone = local_zone(std.time.wall_ns())
+    a.spending.days = day_starts(std.time.wall_ns(), { at => local_zone(at) })
+    let zoned = std.time.wall_ns()
+    let today = day_of(zoned, a.zone)
+    let minute = zoned / 60000000000
+    // Opened for a chat dragged out of another window (`App.tear_out`), it is that chat's alone: its
+    // draft and no other, and no layout of its own to keep.
+    let torn = read_torn(std.os.args())
+    let torn_put = false
+    a.drafts = parse_drafts(text_or_none(drafts_path()))
+    if torn is .Some(t) { a.drafts.retain(|d| d.key == t.chat) }
+    // The drafts as this window last wrote them.
+    let saved_drafts = a.drafts.clone()
+    a.take_left()
+    a.restore_new(a.current)
+    // Other machines' chats as this Mac has them, until their servers say more.
+    load_copies(mut a)
+    // What the drafts were at the last look and when that was, how many messages were on their way then,
+    // and since when they wait to be written.
+    let seen_drafts = saved_drafts.clone()
+    let drafts_at: i64 = 0
+    let drafts_going: u64 = 0
+    // The chats already in windows of their own, opened before this one was last closed.
+    if torn is .None { let _ = jobs.start_sh("torn", TORN_SCRIPT, [], "", 0) }
+    // Whether the button was down at the last look (`App.mouse_down`).
+    let was_held = false
+    let drafts_since: i64 = 0
+    a.now = std.time.wall_ns()
+    a.warm_until = a.now + WARM_NS
+    // The first launch plays its set piece once per install, from its first frame; with Reduce
+    // Motion it is skipped and counts as seen.
+    // Debugging only: FINAL_MOTION=still holds Reduce Motion whatever macOS says.
+    a.still = Menu.still() == 1 || (debug && (std.sys.Env.var("FINAL_MOTION") ?? "") == "still")
+    let first = !has_seen(SEEN_HELLO)
+    a.usage.begin(debug, usage_common(a.opens_w), a.now)
+    if !has_seen(SEEN_HELLO) {
+        if !a.still { a.strike("hello", "", HELLO_STEPS, 0) }
+        note_seen(SEEN_HELLO)
+    }
+    let frames_mode = if debug { std.sys.Env.var("FINAL_FRAMES") ?? "" } else { "" }
+    let fl = FrameLog { on: !frames_mode.is_empty(), shots: frames_mode == "shots", lean: frames_mode == "lean", span: ((std.sys.Env.var("FINAL_SHOTS_MS") ?? "").parse_u64() ?? 1000) * 1000000 }
+    if fl.shots { let _ = try { std.sys.Fs.make_dir_all("${std.sys.Env.var("HOME") ?? ""}/.final/shots")?; true } catch { std.sys.IoError { .. } => false } }
+    let drawn: u64 = 0
+    let drew: u64 = 0
+    let drawc: u64 = 0
+    let built: f32 = 0.0
+    let hw = if fl.on { std.perf.HwCounters.open() } else { std.perf.HwCounters.none() }
+    a.hearing = fl.on
+    a.ahead_off = debug && (std.sys.Env.var("FINAL_AHEAD") ?? "") == "off"
+    // Each group's chat and its turns as the main window last drew them, for `keep_turns`.
+    let drawn_groups: Vec<(u64, str, Vec<(u64, u64)>)> = []
+    a.list_wait.ask(a.now)
+    a.dark = looks_dark(debug)
+    // The server's chats before the first frame, so that it shows the list as it is: a server
+    // running answers in a few milliseconds; one that has to start first is not waited on long.
+    let until = std.perf.now_ns() + FIRST_WAIT
+    while !l.answered && std.perf.now_ns() < until {
+        let _ = exchange(mut l, mut far, mut a)
+        if !l.answered { std.time.sleep(std.time.millis(2)) }
+    }
+    // The folder's groups as they were left, in the first frame.
+    if l.answered || a.own_down() {
+        open_layout(mut a, torn)
+    }
+    let saved_layout = a.layout_text()
+    a.launched(first)
+    while r.next(mut a, shell, { id, s, mut v =>
+        let t = std.perf.now_ns()
+        let c = if fl.on { hw.read().cycles ?? 0 } else { 0 }
+        draw(id, s, mut v)
+        drew = std.perf.now_ns()
+        drawn += drew - t
+        if fl.on { drawc += (hw.read().cycles ?? c) - c }
+        if id == Win.Main {
+            built = v.vp().w
+            drawn_groups.clear()
+            let vp = v.vp()
+            for p in s.drawn_panes(vp.w, vp.h, .Some(v.now_ns.to_i64())) { if p.chat { drawn_groups.push((p.group, s.chats[p.ix].id.clone(), drawn_turns(s, p))) } }
+        }
+    }, update) {
+        if fl.on {
+            let hs = hw.read()
+            fl.note(mut r, drawn, drew, built, std.perf.now_ns(), hs.cycles ?? 0, hs.instructions ?? 0, drawc, a.frame_groups(), a.chats.count(|c| c.whole && !c.unstarted()), heard_of(mut a))
+            drawn = 0
+            drawc = 0
+        }
+        if !menu { menu = Menu.install() == 1 }
+        if !window { window = Menu.setup() == 1 }
+        if window && !torn_put && torn is .Some(t) {
+            let (lw, lh) = a.least_window()
+            torn_put = Menu.put(t.x, t.y, TORN_W, TORN_H, t.display, 4, lw, lh) == 1
+        }
+        if a.torn.clone() is .Some(t) {
+            a.torn = .None
+            saved_drafts = a.tear_out(t, saved_drafts)
+            r.invalidate(Win.Main)
+        }
+        // In front again, the chats of the windows closed meanwhile are this one's again.
+        if a.active && !lent_active && !a.lent.is_empty() { let _ = jobs.start_sh("lent", LENT_SCRIPT, ["${l.pid}" for l in a.lent], "", a.now) }
+        lent_active = a.active
+        if jobs.poll("lent") is .Some((out, _)) {
+            a.take_back([l.trim().parse_u64() ?? 0 for l in out.lines()], text_or_none(drafts_path()))
+            r.invalidate(Win.Main)
+        }
+        if jobs.poll("torn") is .Some((out, _)) {
+            for l in out.lines() {
+                let w = l.split(" ")
+                if w.len() == 2 { a.lend_draft(w[1], w[0].parse_u64() ?? 0) }
+            }
+            if !a.lent.is_empty() {
+                // Those windows' drafts, which this one leaves in the file.
+                saved_drafts = a.drafts.clone()
+                r.invalidate(Win.Main)
+            }
+        }
+        if window && !dropping { dropping = Menu.drops() == 1 }
+        if dropping && take_drops(mut a) { r.invalidate(Win.Main) }
+        if !tabular {
+            tabular = r.with_window(Win.Main, { mut sh => let _ = sh.font_features(SANS_TABULAR, "tnum") })
+            if tabular { r.invalidate(Win.Main) }
+            a.faced = tabular
+        }
+        // The server quits; the window then finds none and starts a fresh one.
+        if Menu.take() == 1 { a.outbox.push("quit\n") }
+        // The keyboard's menu items as they are now, a few times a second; one clicked does what
+        // its key does.
+        if menu && std.perf.now_ns() - keyed > 190000000 {
+            keyed = std.perf.now_ns()
+            let spec = menu_spec(a)
+            if spec != menu_was {
+                Menu.keys(spec)
+                menu_was = spec
+            }
+        }
+        let tag = Menu.key_command()
+        if tag > 0 {
+            let rows = shortcuts(a)
+            let k = (tag - 1).to_u64()
+            if k < rows.len() && rows[k].on {
+                a.usage.via = usage.Via.Menu
+                let _ = r.send(mut a, Win.Main, rows[k].msg.clone(), update)
+            }
+        }
+        // Typing with no field to take it writes in the composer.
+        let home = if a.asks_secret() || a.typing() || a.renaming is .Some(_) || a.list_open() || a.picking() { "" } else if a.held_in == Region.Transcript { " jkcf" } else { " " }
+        if home != homing {
+            Menu.type_home(if home.is_empty() { 0 } else { 1 }, home)
+            homing = home
+        }
+        let typed = ""
+        while true {
+            let c = Menu.typed()
+            if c < 0 { break }
+            if std.text.Char.check(c.to_u32()) is .Some(ch) { std.text.push_char(mut typed, ch) }
+        }
+        if !typed.is_empty() {
+            a.chats[a.current].draft.insert(typed)
+            let _ = r.send(mut a, Win.Main, Msg.Home, update)
+        }
+        // The `final` commands for this window, answered in this exchange; and what it shows, for
+        // `final window list`, sent as that changes.
+        let closing = false
+        let drives = std.mem.take(mut a.drives)
+        if !drives.is_empty() { steered = 2 }
+        for line in drives {
+            if steer(mut a, line) { closing = true }
+            r.invalidate(Win.Main)
+        }
+        let shown_at = std.time.wall_ns()
+        if steered > 0 {
+            steered -= 1
+            showed = 0
+        }
+        if shown_at - showed > 200000000 {
+            showed = shown_at
+            let act = Menu.active() == 1
+            if act && !was_front {
+                front_at = shown_at
+                // A provider that needed something done elsewhere (a sign-in, its app started) is asked again.
+                if machines_state(a.machines) != Said.Nothing { a.list_again() }
+                if a.usage.started > 0 && shown_at - a.usage.started > 2000000000 { a.record(usage.event(usage.Name.AppActivate)) }
+            }
+            was_front = act
+            let w = a.show(me)
+            w.active = act
+            w.seen = front_at
+            w.x = Menu.frame(0)
+            w.y = Menu.frame(1)
+            w.w = Menu.frame(2)
+            w.h = Menu.frame(3)
+            w.display = std.f32.max(Menu.frame(4), 1.0).to_u64()
+            let said = std.json.encode(w)
+            if said != a.told {
+                a.outbox.push("window\t$me\t$said\n")
+                a.told = said
+            }
+        }
+        if exchange(mut l, mut far, mut a) { r.invalidate(Win.Main) }
+        if sync_ties(mut a, mut tie_links, mut tie_kids, mut tie_of) { r.invalidate(Win.Main) }
+        if sync_copies(mut a, mut copy_locks, mut copy_of) { r.invalidate(Win.Main) }
+        // The chat list's search in those copies, by this executable off the frame loop.
+        let finds = a.search.trim()
+        if !finds.is_empty() && finds != a.copy_hits_for && !jobs.busy("find") && a.copies.any(|c| c.rows.any(|x| x.full())) { let _ = start_find(mut jobs, finds) }
+        if jobs.poll("find") is .Some((out, of)) {
+            a.copy_hits_for = of
+            a.copy_hits = read_hits(out)
+            r.invalidate(Win.Main)
+        }
+        // A new chat's model follows what its machine says it can run.
+        a.fit_picks()
+        // Arrival that waited for every machine's rows decides once they are in.
+        if a.arriving != 0 && a.all_in() {
+            let seed = a.arriving
+            a.arriving = 0
+            a.arrive(seed)
+            r.invalidate(Win.Main)
+        }
+        a.unarrive()
+        // The paths of the chats about to be drawn, as their logs came in: links in their first frame.
+        a.know_paths([g.1.clone() for g in a.frame_groups()])
+        if sync_updates(mut a, mut updates, still_here) { r.invalidate(Win.Main) }
+        // Debugging only: where updates stand, a line of `$HOME/.final/updates` as that changes.
+        if testing {
+            let foot = if a.foot() == Foot.Update { (a.update_foot() ?? ("", "", "")).0 } else { "" }
+            let line = "${a.updates.version}\t${me}\t${a.updates.state}\t${foot}\t${if a.update_page() { a.update_words() } else { "" }}"
+            if line != updates_said {
+                updates_said = line.clone()
+                write_quiet("${a.home}/.final/updates", "${text_or_none("${a.home}/.final/updates")}${line}\n")
+            }
+        }
+        if a.updates.go {
+            a.updates.go = false
+            // The new version takes this one's place once the window has closed, as the person closes it.
+            for i in 0..updates.len() { if updates[i].restart() { closing = true } }
+        }
+        if closing { Menu.close() }
+        // The groups follow the chats (one gone, the open one moved); another folder opens as it was left.
+        a.tidy_groups()
+        if (l.answered || a.own_down()) && a.laid_for != a.cwd {
+            open_layout(mut a, torn)
+            saved_layout = a.layout_text()
+            r.invalidate(Win.Main)
+        }
+        // The open chat's end is seen before the frame shows it unseen.
+        if a.look() { r.invalidate(Win.Main) }
+        if a.pasting || a.pasting_text {
+            paste(mut a)
+            r.invalidate(Win.Main)
+        }
+        if a.making_tree && !jobs.busy("tree") {
+            make_worktree(mut a, mut jobs)
+            r.invalidate(Win.Main)
+        }
+        if jobs.poll("tree") is .Some((out, id)) {
+            take_worktree(mut a, id, out)
+            checked = 0
+            r.invalidate(Win.Main)
+        }
+        if a.attaching {
+            a.attaching = false
+            if pick_files(mut a) { r.invalidate(Win.Main) }
+        }
+        // The mini settings' Keychain steps, on the person's press (settings/settings.blood): a key removed, or
+        // macOS asked to trust this build with one; then a key the secret dialog was given.
+        if !a.settings.job.is_empty() {
+            let job = a.settings.job.clone()
+            a.settings.job = ""
+            key_job(mut a, job)
+            r.invalidate(Win.Main)
+        }
+        if key_given(mut a) { r.invalidate(Win.Main) }
+        let login_home = std.sys.Env.var("HOME") ?? ""
+        if sync_login(mut a, mut logins, a.settings.forget.is_empty() && !jobs.busy("account"), login_home, tools_path(login_home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin"), login_time()) { r.invalidate(Win.Main) }
+        if sync_code(mut a, logins) { r.invalidate(Win.Main) }
+        if sync_mcp(mut a, mut jobs, mut mcp_logins, login_home) { r.invalidate(Win.Main) }
+        if sync_dictation(mut a, mut listeners, mut jobs, debug, std.sys.Env.var("FINAL_DICTATE") ?? "") { r.invalidate(Win.Main) }
+        let _ = kept.save("dictation-language", a.dictation.code)
+        if a.browsing_bot {
+            a.browsing_bot = false
+            let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
+            if Menu.choose_folder(picked) == 1 && read_line(picked) is .Some(path) { a.bot_folder(FolderOp.Add, path) }
+            // Picked or not, back to the folders list it was asked from, the folder in it (a bot
+            // not made yet has none: its one folder is set).
+            let _ = r.send(mut a, Win.Main, Msg.FoldersBack, update)
+            r.invalidate(Win.Main)
+        }
+        if a.browsing {
+            a.browsing = false
+            let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
+            if Menu.choose_folder(picked) == 1 && read_line(picked) is .Some(path) {
+                // The folder is the new chat's, as a row of the project list would be.
+                a.place_new(path)
+                let _ = r.send(mut a, Win.Main, Msg.Focus { id: draft_id(a) }, update)
+                r.invalidate(Win.Main)
+            }
+        }
+        if a.switch is .Some(path) {
+            hang_up(mut far)
+            switch_to(mut l, mut a, path)
+            a.tidy = Tidy { trash: a.tidy.trash.clone(), hidden: hidden_for(text_or_none(tidy_file()), a.cwd) }
+            a.set_panel(Panel.Tidy, false)
+            saved_hidden = a.tidy.hidden.clone()
+            saved_tree = a.worktree
+            held_for = a.folder()
+            checked = 0
+            r.invalidate(Win.Main)
+        }
+        a.switch = .None
+        // A worktree whose chats are put away goes, and its branch once merged, when nothing in it
+        // is uncommitted: one with changes stays, listed under the place chip.
+        if !jobs.busy("prune") && a.pruning is .Some(path) {
+            // Its own branch, the one made with it: another it was switched to is the person's.
+            let branch = if a.line_at(path).branch == tree_name(path) { tree_name(path) } else { "" }
+            let _ = start_at(mut jobs, "prune", a.cwd, PRUNE_SCRIPT, [path_there(a.cwd), path_there(path), branch, if remote_of(a.cwd) is .Some(_) { "" } else { a.tidy.trash.clone() }], "", a.now)
+            a.pruning = .None
+        }
+        if jobs.poll("prune") is .Some(_) { checked = 0 }
+        // The folder (or a begun chat's worktree) to the branch its Line list asked for, then
+        // scanned again; a switch in a folder the window has left says nothing.
+        if !jobs.busy("switch") && !a.switching.is_empty() {
+            let dir = a.switch_at.clone()
+            let args: Vec<str> = [path_there(dir), a.switching.clone()]
+            if a.switch_base is .Some(base) { args.push(base.clone()) }
+            let script = if a.switch_base is .Some(_) { NEW_BRANCH_SCRIPT } else { SWITCH_SCRIPT }
+            if !start_at(mut jobs, "switch", dir, script, args, dir, a.now) { let _ = r.send(mut a, Win.Main, Msg.Switched { said: "Git did not start." }, update) }
+        }
+        if jobs.poll("switch") is .Some((out, of)) {
+            checked = 0
+            if of == a.switch_at { let _ = r.send(mut a, Win.Main, Msg.Switched { said: out }, update) }
+        }
+        if sync_look(mut a, mut looking, mut heard) {
+            r.invalidate(Win.Main)
+            // A folder the list made is picked as its Open row would be.
+            if !a.machines.made.is_empty() {
+                let path = a.machines.made.clone()
+                a.machines.made = ""
+                let _ = r.send(mut a, Win.Main, Msg.Project { path }, update)
+            }
+        }
+        if !a.settings.forget.is_empty() {
+            let home = std.sys.Env.var("HOME") ?? ""
+            if jobs.start_sh("account", ACCOUNT_FORGET, [a.settings.forget.clone(), tools_path(home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin"), a.tidy.trash.clone(), if lone_account(accounts(home), a.settings.forget) { "" } else { "here" }], "", a.now) { a.settings.forget = "" }
+        }
+        if jobs.poll("account") is .Some(_) { a.outbox.push("accounts\n") }
+        if a.terminal is .Some(place) { open_terminal(mut a, place) }
+        a.terminal = .None
+        if a.projects_changed { save_projects(a) }
+        // The bots this machine has, for the windows on other machines' list (once the replay is in).
+        // Only once the server there has answered: one that never does (a machine gone) leaves
+        // its bots as last seen.
+        if a.note_bots(a.live_machines(!a.replaying && l.answered)) { write_quiet(far_file(), far_text(a.far_bots)) }
+        a.projects_changed = false
+        // A path from the home folder (a bot's own folder) is this Mac's.
+        // A test window (`FINAL_OPEN=none`) opens nothing: what it would open is a line of `opened`.
+        let sealed = debug && (std.sys.Env.var("FINAL_OPEN") ?? "") == "none"
+        if a.open is .Some(path) {
+            let file = held_image(if path.starts_with("~/") { "${a.home}${path[1..path.len()]}" } else { path })
+            if sealed { opened("open\t$file") } else {
+                Menu.open_path(file, 0, 0, 0)
+            }
+        }
+        a.open = .None
+        if a.url is .Some(href) {
+            if sealed { opened("url\t$href") } else {
+                let err = ""
+                let _ = run_tool("/usr/bin/open", [href.clone()], "", mut err)
+            }
+        }
+        a.url = .None
+        // A path opens as Finder would; with ⌘ held it shows in Finder. Another machine's path
+        // has its menu, which copies it.
+        if a.open_path is .Some(href) {
+            if a.path_target(href, a.chats[a.current].cwd) is .Some((path, line, col, far)) {
+                let reveal = a.held || Menu.cmd_held() == 1
+                if debug { opened("${if far { "menu" } else if reveal { "reveal" } else { "open" }} $path $line $col") }
+                if !(debug && (std.sys.Env.var("FINAL_OPEN") ?? "") == "none") {
+                    if far { if path_event(Menu.path_show(path, 0, 0, 1), true, usage.Via.Window) is .Some(e) { a.record(e) } } else { Menu.open_path(path, line.to_i32(), col.to_i32(), if reveal { 1 } else { 0 }) }
+                }
+            }
+        }
+        a.open_path = .None
+        // A diagram opens large in the image viewer: drawn as SVG in its theme's inks, large enough
+        // to zoom into, among the pictures' copies (`pictures_dir`, kept to `PICTURES_KEPT`).
+        if a.diagram is .Some((from, src)) {
+            let style = diagram_style(if a.dark { Theme.dark() } else { Theme.light() }, 0.0)
+            let drawn = try { (mermaid.layout(mermaid.parse(src)?, style)?, mermaid.render_svg(src, style)?) } catch { e => { let _ = e.line(); (mermaid.Scene {}, "") } }
+            if !drawn.1.is_empty() {
+                let dir = pictures_dir(a.home)
+                let path = "$dir/diagram-${std.hash.xxh64(std.bytes.of_str("${a.dark}$src"), 0)}.svg"
+                let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+                write_quiet(path, svg_scaled(drawn.1, large_scale(drawn.0.width, drawn.0.height)))
+                prune_pictures(a.home)
+                if debug { opened("diagram $path") }
+                a.open_viewer(path, ui.Id { bits: from }, [])
+            }
+        }
+        a.diagram = .None
+        if a.attached is .Some(_) { open_attached(mut r, mut a) }
+        // A fence's preview opens large: written among the pictures' copies, then a page run in the
+        // viewer's sandbox with no network and served alone, a picture drawn, a table read whole.
+        if a.fence is .Some((from, lang, src)) {
+            let dir = pictures_dir(a.home)
+            let path = fence_file(dir, lang, src)
+            let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+            // A picture written four times its size, so it is drawn sharp large.
+            write_quiet(path, if lang == "svg" { svg_scaled(src, 4.0) } else { src.clone() })
+            prune_pictures(a.home)
+            if debug { opened("fence $path") }
+            if a.pictures.find(|p| p.file == path) is .None {
+                let (kind, form) = if lang == "html" { (ShownKind.Web, ShownForm.Chip) } else if lang == "svg" { (ShownKind.Image, ShownForm.Picture) } else { (ShownKind.Table, ShownForm.Table) }
+                let p = Picture { chat: "", item: 0, dest: path.clone(), at: path.clone(), file: path.clone(), alt: "The ${lang} fence", kind, form, what: if lang == "html" { "HTML" } else if lang == "svg" { "SVG" } else { "Table" }, bytes: src.len() }
+                a.pictures.push(move p)
+            }
+            a.open_viewer(path, ui.Id { bits: from }, [])
+        }
+        a.fence = .None
+        if a.kill is .Some(pid) {
+            let err = ""
+            let _ = run_tool("/bin/kill", ["$pid"], "", mut err)
+            scanned = 0
+        }
+        a.kill = .None
+        // A test window (`FINAL_COPY=none`) writes what it would copy to `~/.final/copied` instead.
+        if a.copy is .Some(text) {
+            let host = r.window_handle(Win.Main)
+            if debug && (std.sys.Env.var("FINAL_COPY") ?? "") == "none" { write_quiet("${std.sys.Env.var("HOME") ?? ""}/.final/copied", "${text_or_none("${std.sys.Env.var("HOME") ?? ""}/.final/copied")}$text\n") } else if host != 0 { let _ = ui.WindowHost.clipboard_write(host, text) }
+        }
+        a.copy = .None
+        let now = std.time.wall_ns()
+        a.now = now
+        // Usage: what was recorded handed to the spool every few seconds, and a send of it in a
+        // child of its own.
+        if a.usage.flush_due(now) { a.usage.flush(now) }
+        if a.usage.due(now) && start_send(mut jobs) { a.usage.next_send = now + usage.FLUSH_EVERY }
+        if jobs.poll("send") is .Some((out, _)) { a.usage.took(usage.read_reply(out), now) }
+        if (facts_ask || a.picking()) && a.facts_due(now) && start_facts(mut jobs) { a.listed_tried = now }
+        facts_ask = false
+        // What came is read again as strictly as the list was; nothing that reads keeps what was had.
+        if jobs.poll("facts") is .Some((out, _)) {
+            let rows = read_fetched(out)
+            if !rows.is_empty() {
+                a.listed = rows
+                a.listed_at = now
+                let _ = kept.save("facts", facts_file(now, a.listed))
+                r.invalidate(Win.Main)
+            }
+        }
+        if now - looked > 190000000 && debug { fl.took(inject(mut r, mut a)) }
+        if a.watch(now) { r.invalidate(Win.Main) }
+        // What the chat in view's question offers, read once its turn has ended.
+        if a.note_answers() { r.invalidate(Win.Main) }
+        // The Dock badge counts what ended unseen; it bounces for what ends after the replay.
+        let unread = a.unseen().to_i32()
+        if unread != dock_unread && !a.replaying {
+            Menu.dock(unread, if a.found && unread > dock_unread { 1 } else { 0 })
+            dock_unread = unread
+        }
+        // A banner for each turn that ends while Final is behind another app; macOS is asked
+        // for them at the first message sent, and a click opens its chat.
+        for b in a.ring() {
+            let _ = Menu.notify(b.title, b.text, b.chat, b.key)
+            if debug { told(b) }
+        }
+        if a.sent && !asked {
+            asked = true
+            let _ = Menu.notify_ask()
+        }
+        if Menu.notify_take(clicked) == 1 {
+            let id = read_line(clicked)
+            std.os.unlink_quiet(clicked)
+            if id is .Some(id) {
+                a.open_id(id)
+                r.invalidate(Win.Main)
+            }
+        }
+        // A press as AppKit saw it, for this frame's reading of the window: one in the transcript's
+        // margin goes again to the text at its edge (`margin_press`, below), one on nothing clears
+        // the selection and one in a field selects by word and line (`prim.Root`).
+        let down = Menu.down_take()
+        if down >= 0 { a.margin = .Some(((down >> 32).to_f64().to_f32(), (down & 4294967295).to_f64().to_f32(), Menu.mouse_held() == 1)) }
+        if down >= 0 {
+            let kind = Menu.down_kind()
+            a.pressed = .Some(((kind & 255).to_u64(), kind >= 256))
+        }
+        let press = a.pressed
+        a.pressed = .None
+        if sync_views(mut r, mut a, now, drawn_groups, press, a.holding || Menu.mouse_held() == 1, fl.on) { r.invalidate(Win.Main) }
+        // A press that gave a group the focus goes again to what lies under it, drawn live now.
+        if a.caught.group != 0 && a.caught.push != prim.Push.Down { replay_caught(mut r, mut a, a.holding || Menu.mouse_held() == 1) }
+        // A press in the transcript's margin goes again to the text at its edge, which takes it on.
+        drag_scroll(mut r, mut a, now)
+        // Not while a press is down, which asking would end: it came in the same turn as the pointer.
+        if a.link_due && !held_in(mut r) {
+            a.link_due = false
+            let (px, py) = pointer_of(mut r)
+            let l = link_at(mut r, mut a, px, py)
+            a.over_link = !l.is_empty() && !l.starts_with("image\t")
+            if a.over_link { r.invalidate(Win.Main) }
+        }
+        if a.margin is .Some(_) { margin_press(mut r, mut a) }
+        // A chat opened that waits for its log: the loop goes on, to open it once it is in or
+        // has waited too long (chat/preload.blood).
+        a.come_due()
+        if a.coming is .Some(_) { r.invalidate(Win.Main) }
+        let click = Menu.context_take()
+        if click >= 0 { context_menu(mut r, mut a, (click >> 32).to_f64().to_f32(), (click & 4294967295).to_f64().to_f32()) }
+        let middle = Menu.middle_take()
+        if middle >= 0 { middle_click(mut r, mut a, (middle >> 32).to_f64().to_f32(), (middle & 4294967295).to_f64().to_f32()) }
+        if load_thumbs(mut r, mut a) { r.invalidate(Win.Main) }
+        // The pictures the replies in view name, and those of the chats held whole, read as their
+        // logs come in so that a chat opened shows them at their sizes from its first frame
+        // (chat/preload.blood); those on other machines fetched one at a time.
+        let shown: Vec<str> = []
+        for d in drawn_groups { shown.push(d.1.clone()) }
+        for id in a.whole_held { if !shown.contains(id) { shown.push(id.clone()) } }
+        if load_pictures(mut r, mut a, shown) { r.invalidate(Win.Main) }
+        if load_maths(mut r, mut a, shown) { r.invalidate(Win.Main) }
+        if take_stills(mut r, mut a) { r.invalidate(Win.Main) }
+        if sync_pages(mut r, mut a, now) { r.invalidate(Win.Main) }
+        if !jobs.busy("fetch") && a.next_fetch() is .Some(k) {
+            let p = a.pictures[k].clone()
+            a.pictures[k].fetch = false
+            let key = picture_key(p.chat, p.item, p.dest)
+            // A table's or a text's head alone (`SHOW_HEAD`), whatever its size; anything else whole, within its kind's limit.
+            let kind = kind_by_ext(p.dest) ?? ShownKind.Image
+            let args: Vec<str> = if read_inline(kind) { [path_there(p.at), "$SHOW_HEAD", "$SHOW_HEAD"] } else { [path_there(p.at), "${far_most(kind)}"] }
+            let started = if remote_of(p.at) is .Some(_) { start_at(mut jobs, "fetch", p.at, PICTURE_SCRIPT, args, key, now) } else { jobs.start_sh("fetch", if a.far_pictures.is_empty() { PICTURE_SCRIPT } else { "${a.far_pictures}\n$PICTURE_SCRIPT" }, args, key, now) }
+            if !started && take_fetch(mut r, mut a, key, "The machine could not be reached.") { r.invalidate(Win.Main) }
+        }
+        if jobs.poll("fetch") is .Some((out, key)) { if take_fetch(mut r, mut a, key, out) { r.invalidate(Win.Main) } }
+        if sync_viewer(mut r, mut a) { r.invalidate(Win.Main) }
+        if sync_audio(mut a) { r.invalidate(Win.Main) }
+        if a.picture_do is .Some(_) {
+            do_picture(mut r, mut a)
+            r.invalidate(Win.Main)
+        }
+        // The worktrees' state, every few seconds (on another machine, through a connection of
+        // its own, every ten, and not while it does not answer) and as a turn ends.
+        // A chat of another project in view: the window holds that folder's branch and worktrees
+        // meanwhile, and its own again after. A new chat's place is asked now, since what it starts
+        // as depends on it; a started one's never holds the frame that opens it.
+        let _ = a.follow()
+        if a.folder() != held_for {
+            held_for = a.folder()
+            if !a.scanned && a.chats[a.current].blank() {
+                let ready = a.ready
+                learn_folder(mut a)
+                a.ready = ready
+            }
+            a.start_place(Menu.pref(PREF_WORKTREE))
+            checked = 0
+        }
+        let at = a.chats[a.current].cwd.clone()
+        let held_at = a.folder()
+        let far_place = remote_of(held_at) is .Some(_)
+        let due = now - checked > (if far_place { 10000000000 } else { 3000000000 }) || at != checked_at || a.chats[a.current].busy != checked_busy
+        if due && !jobs.busy("scan") && !(far_place && a.far_failed && same_machine(held_at, a.cwd)) {
+            checked = now
+            checked_at = at
+            checked_busy = a.chats[a.current].busy
+            let _ = start_at(mut jobs, "scan", held_at, SCAN_SCRIPT, [path_there(held_at)], held_at, now)
+        } else if a.scanned && !jobs.busy("ahead") && a.read_next() is .Some(next) {
+            // The other chats' folders, one at a time, so a chat's chips are whole as it opens.
+            let _ = start_at(mut jobs, "ahead", next, SCAN_SCRIPT, [path_there(next)], next, now)
+        }
+        if jobs.poll("ahead") is .Some((out, of)) { if a.take_other(of, out) { r.invalidate(Win.Main) } }
+        // The composer's chips wait for the folder's scan, the server's replay and the models
+        // (which a server just started asks the agents for), but not for
+        // a slow scan (a large repository) or a server still starting.
+        if !a.ready {
+            if held == 0 { held = now }
+            if (a.scanned && l.answered && !a.models.is_empty()) || now - held > CHIPS_HOLD {
+                a.ready = true
+                held = 0
+                r.invalidate(Win.Main)
+            }
+        }
+        if jobs.poll("scan") is .Some((out, of)) {
+            if of == a.folder() { if a.take_scan(out) { r.invalidate(Win.Main) } } else { let _ = a.take_other(of, out) }
+            // Chats whose folder is gone (a worktree removed) say so rather than fail as they send.
+            let gone = gone_folders(a)
+            if gone != a.tidy.gone {
+                a.tidy.gone = gone
+                r.invalidate(Win.Main)
+            }
+        }
+        let busy_now = a.chats.count(|c| c.busy)
+        if busy_now < working || (a.active && !was_active) { a.tidy.due = true }
+        // The disks: at launch, every STORAGE_EVERY, and soon after a turn ends.
+        if (busy_now < working && a.now - a.storage.asked > STORAGE_SOON) || a.now - a.storage.asked > STORAGE_EVERY { a.storage.due = true }
+        // The first turn here: from now on Final's server starts with the login too (login_item.blood).
+        if busy_now > working && !logs_in && a.chats.any(|c| c.busy && remote_of(c.cwd) is .None) {
+            logs_in = true
+            keep_login(std.sys.Env.var("HOME") ?? "", bundle_of(std.sys.Process.self_path() ?? ""))
+        }
+        working = busy_now
+        if a.active && !was_active { a.ask_lacking() }
+        was_active = a.active
+        if a.tidy.due && !jobs.busy("tidy") && !jobs.busy("clear") && a.knows(a.cwd) {
+            a.tidy.due = false
+            if a.line_at(a.cwd).known && remote_of(a.cwd) is .None { let _ = jobs.start_sh("tidy", TIDY_SCRIPT, [a.cwd.clone()], a.cwd, now) }
+        }
+        if jobs.poll("tidy") is .Some((out, of)) { if of == a.cwd && a.take_sweep(of, out) { r.invalidate(Win.Main) } }
+        if !a.tidy.going.is_empty() && !jobs.busy("clear") {
+            let args = clear_args(a.cwd, a.tidy.trash, a.tidy.going)
+            a.tidy.going = []
+            if !jobs.start_sh("clear", CLEAR_SCRIPT, args, "", now) { a.take_cleared("") }
+            r.invalidate(Win.Main)
+        }
+        // Down for one look more than it is, so the release reaches what it was pressed on first.
+        let held = a.holding || Menu.mouse_held() == 1
+        a.mouse_down = held || was_held
+        was_held = held
+        if jobs.poll("clear") is .Some((out, _)) {
+            a.take_cleared(out)
+            checked = 0
+            r.invalidate(Win.Main)
+        }
+        if a.show_cleared() { r.invalidate(Win.Main) }
+        if a.storage.due && !jobs.busy("store") && a.storage.queue.is_empty() && !a.storage.fake {
+            a.storage.due = false
+            a.storage.asked = a.now
+            // Asked from the back: this Mac first.
+            a.storage.queue = a.storage_round()
+            a.storage.queue.reverse()
+        }
+        if !jobs.busy("store") && !a.storage.queue.is_empty() {
+            let place = a.storage.queue.pop() ?? ""
+            a.storage.on = place.clone()
+            if !start_at(mut jobs, "store", place, "$STORAGE_SCRIPT${usage.SAME_USER}", [if place.is_empty() || !a.usage.on() { "" } else { a.usage.id.clone() }], "", a.now) { a.take_disk(place, "") }
+        }
+        if jobs.poll("store") is .Some((out, _)) {
+            a.take_disk(a.storage.on, out)
+            a.usage.meet(out)
+            r.invalidate(Win.Main)
+        } else if jobs.busy("store") && a.now - jobs.started_at("store") > STORAGE_LIMIT {
+            // An ask this slow is let go; that machine keeps what it said last.
+            jobs.stop("store")
+        }
+        let _ = kept.save("storage", a.storage.hidden)
+        let _ = kept.save("lacks", told_text(a.lacks_told))
+        if a.tidy.hidden != saved_hidden {
+            saved_hidden = a.tidy.hidden.clone()
+            write_quiet(tidy_file(), hidden_text(text_or_none(tidy_file()), a.cwd, saved_hidden))
+        }
+        // The paths the chats drawn name, and those of the chats held whole, asked as their logs
+        // come in so that a chat opened links them from its first frame (chat/preload.blood).
+        let named = [d.1.clone() for d in drawn_groups]
+        for id in a.whole_held { if !named.contains(id) { named.push(id.clone()) } }
+        a.note_paths(named)
+        if !jobs.busy("paths") && !a.paths_due.is_empty() { let _ = jobs.start_sh("paths", PATHS_SCRIPT, a.ask_paths(), "", now) }
+        if jobs.poll("paths") is .Some((out, _)) { if a.take_paths(out) { r.invalidate(Win.Main) } }
+        if sync_agents(mut a, mut vlook, mut vlook_out, mut vlook_at, mut vups, mut vups_out, mut vups_at) { r.invalidate(Win.Main) }
+        if sync_phones(mut a, mut phone_kid, mut phone_out, mut phone_at) { r.invalidate(Win.Main) }
+        // A chat at work moves only its marks: the window ticks while one shows, and otherwise
+        // draws for what changes.
+        if (((a.working() || a.dictation_moves()) && a.ticking) || a.agents_ticking() || a.spent_waits() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.pictures.any(|p| p.coming()) || a.page_wait is .Some(_) || a.viewer_resting()) && now - ticked > 100000000 {
+            ticked = now
+            r.invalidate(Win.Main)
+        }
+        // The micro-interactions a change calls for, and a frame whenever one's step moves.
+        if a.notice(now) { r.invalidate(Win.Main) }
+        // The strip drags the window but for the sidebar's toggle, and has the lights on its middle.
+        let side = a.sidebar_at(a.window_w)
+        if a.sidebar_open { Menu.chrome(HEADER_H, HEADER_MID, LIGHTS_X, side - 42.0, side - 6.0) } else { Menu.chrome(HEADER_H, HEADER_MID, LIGHTS_X, LIGHTS_W - 4.0, LIGHTS_W + 32.0) }
+        let _ = kept.save("model", "${a.last_pick}\n")
+        let _ = kept.save("models", "${std.text.join(a.recent, "\n")}\n")
+        let _ = kept.save("list", "${a.arrangement()}\n")
+        if now - zoned > 60000000000 {
+            zoned = now
+            a.zone = local_zone(now)
+            a.spending.days = day_starts(now, { at => local_zone(at) })
+        }
+        if day_of(now, a.zone) != today {
+            today = day_of(now, a.zone)
+            r.invalidate(Win.Main)
+        }
+        // A bot in view says the minutes until its next schedule (`next_short`): a frame as one turns.
+        if now / 60000000000 != minute {
+            minute = now / 60000000000
+            if a.current < a.chats.len() && !a.chats[a.current].schedules.is_empty() { r.invalidate(Win.Main) }
+        }
+        if a.worktree != saved_tree {
+            saved_tree = a.worktree
+            Menu.set_pref(PREF_WORKTREE, if saved_tree { 1.0 } else { 0.0 })
+        }
+        if a.grab_w is .None && (a.sidebar_w != saved_w || a.sidebar_open != saved_open) {
+            saved_w = a.sidebar_w
+            saved_open = a.sidebar_open
+            Menu.set_pref(PREF_SIDEBAR_W, saved_w)
+            Menu.set_pref(PREF_SIDEBAR_CLOSED, if saved_open { 0.0 } else { 1.0 })
+        }
+        // The drafts, written once typing rests, every `DRAFTS_MOST` while it goes on, and at once as a
+        // message goes or comes back echoed: whatever ends the window then has what the person wrote.
+        // Ordered, not fully synced, which takes tens of milliseconds the next key would wait for.
+        let going = a.unsure.len() + a.outbox.count(|x| x.starts_with("send\t"))
+        if now - drafts_at > DRAFTS_LOOK || going != drafts_going {
+            drafts_at = now
+            a.keep_drafts()
+            if a.drafts != saved_drafts {
+                if drafts_since == 0 { drafts_since = now }
+                if a.drafts == seen_drafts || going != drafts_going || now - drafts_since >= DRAFTS_MOST {
+                    let was = drafts_text(saved_drafts)
+                    saved_drafts = a.drafts.clone()
+                    drafts_since = 0
+                    write_ordered(drafts_path(), a.drafts_file(text_or_none(drafts_path()), was))
+                }
+            }
+            if a.drafts != seen_drafts { seen_drafts = a.drafts.clone() }
+            drafts_going = going
+        }
+        if now - scanned > 1000000000 {
+            scanned = now
+            if !jobs.busy("procs") {
+                let g = job_groups(a)
+                if g.is_empty() { if scan_jobs(mut a, "") { r.invalidate(Win.Main) } } else { let _ = jobs.start_sh("procs", JOBS_SCRIPT, [g], "", now) }
+            }
+            if fl.on { fl.keep() }
+            // Terminal got into a machine the window could not: the key is unlocked or the
+            // machine trusted now, so the window tries again at once.
+            let got = joined_at()
+            if got != joined {
+                joined = got
+                if a.far_failed { a.rejoining = true }
+                for k in 0..a.ties.len() { if a.ties[k].failed { a.ties[k].again = true } }
+                if a.machines.open && !a.machines.at.is_empty() && !a.machines.trouble.is_empty() {
+                    a.machines = Machines { open: true, at: a.machines.at.clone(), busy: true, provider: a.machines.provider.clone() }
+                    a.look = .Some(a.machines.at.clone())
+                    a.look_wait.ask(a.now)
+                }
+                // A sign-in done there, or a machine started, is listed again.
+                a.list_again()
+                a.outbox.push("accounts\n")
+                r.invalidate(Win.Main)
+            }
+            // An image taken out of a draft goes, when this window pasted it and no draft holds it.
+            for path in std.mem.take(mut a.unattached) {
+                if path.starts_with("${images_dir(a.home)}/") && !a.image_held(path, text_or_none(drafts_path())) { std.os.unlink_quiet(path) }
+            }
+            let laid = a.layout_text()
+            if torn is .None && a.laid_for == a.cwd && laid != saved_layout {
+                saved_layout = laid.clone()
+                write_quiet(layouts_path(), layouts_text(kept_layouts(parse_layouts(text_or_none(layouts_path())), a.cwd, laid)))
+            }
+        }
+        if jobs.poll("procs") is .Some((out, _)) { if scan_jobs(mut a, out) { r.invalidate(Win.Main) } }
+        if list_files(mut a, mut jobs, now) { r.invalidate(Win.Main) }
+        // A / list opening reads the person's own commands, a small file of the window's.
+        if a.yours_due {
+            a.yours_due = false
+            let (yours, notes) = read_yours(text_or_none(commands_file()))
+            a.yours = yours
+            a.yours_notes = notes
+            r.invalidate(Win.Main)
+        }
+        if now - looked > 200000000 {
+            looked = now
+            // Debugging only: FINAL_THEME=dark or light holds one whatever macOS shows.
+            let dark = looks_dark(debug)
+            if dark != a.dark {
+                a.dark = dark
+                r.invalidate(Win.Main)
+            }
+            // In front, the open chat is looked at; with FINAL_DEBUG the inject lines say (`away`).
+            let active = if debug { !a.away } else { Menu.active() == 1 }
+            // In front or behind, the ring, the selection's tint and what is under the pointer change.
+            if active != a.active { r.invalidate(Win.Main) }
+            a.active = active
+            let still = Menu.still() == 1 || (debug && (std.sys.Env.var("FINAL_MOTION") ?? "") == "still")
+            if still != a.still {
+                a.still = still
+                r.invalidate(Win.Main)
+            }
+            let text = Menu.clip_image() != 1
+            if text != a.clip_text {
+                a.clip_text = text
+                r.invalidate(Win.Main)
+            }
+        }
+        if fl.on {
+            fl.left = std.perf.now_ns()
+            let hs = hw.read()
+            fl.mark = hs.cycles ?? 0
+            fl.mark_i = hs.instructions ?? 0
+        }
+    }
+    hw.close()
+    // The drafts typed since they were last written, and what was sent and never went.
+    a.give_back()
+    a.keep_drafts()
+    write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path()), drafts_text(saved_drafts)))
+    // The groups, which name the drafts by their order.
+    let left = a.layout_text()
+    if torn is .None && a.laid_for == a.cwd && left != saved_layout { write_quiet(layouts_path(), layouts_text(kept_layouts(parse_layouts(text_or_none(layouts_path())), a.cwd, left))) }
+    // What is left to send goes with a sender of its own.
+    a.record(usage.Event { name: usage.Name.AppQuit, props: usage.Props { session_ms: .Some(((std.time.wall_ns() - a.usage.started) / 1000000).to_u64()) } })
+    a.usage.flush(std.time.wall_ns())
+    jobs.stop("send")
+    if a.usage.on() && a.usage.sends { send_left() }
+    if l.fd >= 0 { close_fd(l.fd) }
+    Vec.drain_with(move updates) { move u => u.close() }
+    Vec.drain_with(move looking) { move p => p.abort() }
+    Vec.drain_with(move far) { move p => p.abort() }
+    end_copies(a, move copy_locks)
+    end_ties(mut tie_links, move tie_kids)
+    jobs.close()
+    Vec.drain_with(move mcp_logins) { move l => { let McpSigning { child, .. } = move l; child.abort() } }
+    // A dictation going on ends with the window: what was heard is in the draft already.
+    Vec.drain_with(move listeners) { move l => { let Listener { child, .. } = move l; child.abort() } }
+    Vec.drain_with(move logins) { move l => { let Login { p, .. } = move l; let _ = pty.Pty.close(move p) } }
+    Vec.drain_with(move vlook) { move p => p.abort() }
+    Vec.drain_with(move vups) { move p => p.abort() }
+    Vec.drain_with(move phone_kid) { move p => p.abort() }
+    drop_code(a)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc } {
+        // An update's work is this program started again beside the window (`settings/updates.blood`).
+        if update.asked() { return update.run() }
+        let args = std.os.args()
+        if !args.is_empty() && args[0] == "--serve" {
+            provide { Vision, Secret } { serve() }
+            return 0
+        }
+        // The login item's (login_item.blood): the server alone, whose chats go on.
+        if args.len() == 1 && args[0] == "--login" {
+            start_server()
+            return 0
+        }
+        if args.len() == 1 && args[0] == "--usage-send" { return usage.send_main() }
+        if args.len() == 1 && args[0] == "--facts-fetch" { return facts_fetch_main() }
+        if args.len() == 2 && args[0] == "--copies-find" {
+            for id in copies_find(std.sys.Env.var("HOME") ?? "", args[1]) { let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("$id\n"))?; true } catch { std.sys.IoError { .. } => false } }
+            return 0
+        }
+        // The MCP servers the person added, the one verb that reads what is kept for them.
+        if !args.is_empty() && args[0] == "mcp" {
+            let code = provide { Secret } { mcp_main(args.slice(1, args.len())) }
+            return code
+        }
+        // The terminal client, the one verb that takes the terminal itself.
+        if !args.is_empty() && args[0] == "tui" {
+            let code = provide { std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } { tui_main(args.slice(1, args.len())) }
+            return code
+        }
+        let torn = read_torn(args) is .Some(_)
+        if !torn && verb_main(args, true) is .Some(code) { return code }
+        // Anything else is a folder to open, the application opened, or how `final` is called.
+        let in_chat = !(std.sys.Env.var("FINAL_CHAT") ?? "").is_empty()
+        let app = provide { Menu } { Menu.opened_as_app() == 1 }
+        if !torn && launch_main(args, in_chat, !args.is_empty() && is_folder(args[0]), app) is .Some(code) { return code }
+    }
+    provide { ui.WindowHost, std.sys.Host, std.sys.FsSys, std.os.Libc, Menu, LoginSys, MacLogin, Secret, pty.PtySys } {
+        let a = App.new(folder(), "${std.time.wall_ns()}")
+        if read_torn(std.os.args()) is .Some(_) {
+            a.opens_w = TORN_W
+            a.opens_h = TORN_H
+        } else if Menu.saved_w() >= 720.0 && Menu.saved_h() >= 480.0 {
+            a.opens_w = Menu.saved_w()
+            a.opens_h = Menu.saved_h()
+        }
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        r.set_idle_wait_ms(16)
+        // The bundled fonts are in the app's files, else under the current directory.
+        let bundled = "${resources_dir()}assets/fonts"
+        let fonts = if (try { let _ = std.sys.Fs.lstat("$bundled/Geist-Regular.ttf")?; true } catch { std.sys.IoError { .. } => false }) { bundled } else { "assets/fonts" }
+        for f in FACES { r.font(f.0, "$fonts/${f.1}") }
+        a.face = "$fonts/Geist-Regular.ttf"
+        // The makers' logos, a letter each (assets/fonts/marks.py), in the kit's slot for an app's own marks.
+        r.font(OWN, "$fonts/FinalMarks.ttf")
+        run(mut r, mut a)
+        0
+    }
+}

@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 import NIOSSH
 
-/// What a Mac's pairing code holds (`final://pair?…`, phones.blood's `pair_link`): the pairing's id,
+/// What a Mac's pairing code holds (`final://pair?…`, machines/phones.blood's `pair_link`): the pairing's id,
 /// the Mac's name, the door (the machine that shows the code: its user, host, port and host key)
 /// and the pairing key's seed, good for ten minutes and one knock.
 public struct PairLink: Equatable, Sendable {
@@ -80,7 +80,7 @@ public struct Granted: Equatable, Sendable {
     public var remote: Remote { Remote(host: "\(user)@\(host)" + (port == 22 ? "" : ":\(port)")) }
 }
 
-/// The Mac's answer (phones.blood's `grant_text`): its name, then a machine a line.
+/// The Mac's answer (machines/phones.blood's `grant_text`): its name, then a machine a line.
 public func parseGrant(_ text: String) -> (mac: String, machines: [Granted])? {
     let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
     guard let head = lines.first, head.hasPrefix("final-machines 1\t") else { return nil }

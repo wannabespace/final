@@ -1,11 +1,11 @@
 import Foundation
 
-// The composer's / list, as view/slash.blood has it: a command typed at the start of a line of
+// The composer's / list, as chat/slash_commands.blood has it: a command typed at the start of a line of
 // the draft does what the phone can already do, and the person's own commands
 // (~/.final/commands on the machine, read over the second channel) put their text in the draft
 // for them to send. Nothing here reaches the model but what the person sends.
 
-/// A command of the / list (view/slash.blood's `Command`): the word after the slash, its title
+/// A command of the / list (chat/slash_commands.blood's `Command`): the word after the slash, its title
 /// (`also`: its title in its other state), its glyph, whether it is about where the chat works,
 /// and what the words typed after it are, for one that takes some.
 public struct SlashCommand: Equatable, Sendable {
@@ -17,7 +17,7 @@ public struct SlashCommand: Equatable, Sendable {
     public var takes = ""
 }
 
-/// The commands the phone can do, in the Mac's order (view/slash.blood's `commands`), each one an
+/// The commands the phone can do, in the Mac's order (chat/slash_commands.blood's `commands`), each one an
 /// action the phone has elsewhere. Left out: Compact Now (the context sheet's button), Update Agents (no agents' versions panel here),
 /// Search, Switch Project, Open Folder and Add Machine (the screens behind the back button).
 public let slashCommands: [SlashCommand] = [
@@ -34,7 +34,7 @@ public let slashCommands: [SlashCommand] = [
 ]
 
 /// The commands that can be done now in chat `c` (nil: one not made yet), each with the title it
-/// has now, as each shortcut's `on` says on the Mac (keys.blood): Stop while it works;
+/// has now, as each shortcut's `on` says on the Mac (window/keys.blood): Stop while it works;
 /// Continue once the person stopped it (`resumes`: `Project.canResume`); Context and Rename
 /// once it has started, and Fork once it has a whole reply;
 /// where it works only before its first message.
@@ -53,7 +53,7 @@ public func slashOn(_ c: Chat?, resumes: Bool = false) -> [String: String] {
     return Dictionary(uniqueKeysWithValues: shown.map { ($0.name, bot && !$0.also.isEmpty ? $0.also : $0.title) })
 }
 
-/// A command being typed (view/slash.blood's `SlashAt`): where its slash is, the word after it,
+/// A command being typed (chat/slash_commands.blood's `SlashAt`): where its slash is, the word after it,
 /// and, once a space follows the word, what is typed after that space.
 public struct SlashAt: Equatable, Sendable {
     public var at: Int
@@ -109,7 +109,7 @@ public func slashFit(_ name: String, _ words: String, _ part: String) -> Int? {
     return nil
 }
 
-/// The person's own command (view/slash.blood's `Yours`): its name and the text it puts in the draft.
+/// The person's own command (chat/slash_commands.blood's `Yours`): its name and the text it puts in the draft.
 public struct Yours: Equatable, Sendable {
     public var name: String
     public var text: String
@@ -215,7 +215,7 @@ public func modelByWords(_ parts: [String], models: [Model], only: Agent?) -> (S
     return nil
 }
 
-/// A quote of `text` to put in the draft after `before` (compose.blood's `quote_block`): set apart
+/// A quote of `text` to put in the draft after `before` (chat/composer.blood's `quote_block`): set apart
 /// by a blank line, after the line naming where it is from (`head`) when there is one.
 public func quoteBlock(_ text: String, before: String, head: String = "") -> String {
     var out = before.isEmpty || before.hasSuffix("\n\n") ? "" : before.hasSuffix("\n") ? "\n" : "\n\n"

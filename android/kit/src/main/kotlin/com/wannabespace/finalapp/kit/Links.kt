@@ -188,7 +188,7 @@ fun commitsSaid(output: String): List<Commit> = output.split('\n').mapNotNull { 
     if (named && subject.isNotBlank()) Commit(hash, subject.trim()) else null
 }.distinctBy { it.hash }
 
-/** The commits a turn's commands said they made (view/transcript.blood's turn_commits): in a git
+/** The commits a turn's commands said they made (chat/turn_footer.blood's turn_commits): in a git
  *  command's output, in their order, each once. */
 fun turnCommits(items: List<Item>): List<Commit> =
     items.filter { it.kind == Kind.Tool && "git" in it.detail }.flatMap { commitsSaid(it.output) }.distinctBy { it.hash }

@@ -4,7 +4,7 @@ import java.io.File
 import kotlin.test.Test
 
 class StorageTests {
-    // storage_tests.blood's cases, on the same lines.
+    // sidebar/disk_space_tests.blood's cases, on the same lines.
 
     private val GB = 1_073_741_824L
     private val MB = 1_048_576L

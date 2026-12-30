@@ -1,7 +1,7 @@
 import Testing
 @testable import FinalKit
 
-/// The chat of fork_tests.blood's `forked_app`: a message, a reply, a message, a reply.
+/// The chat of chat/fork_tests.blood's `forked_app`: a message, a reply, a message, a reply.
 private func forked() -> Chat {
     var c = Chat(id: "c1", cwd: "/r/proj.worktrees/fix")
     c.name = "Fix the login"

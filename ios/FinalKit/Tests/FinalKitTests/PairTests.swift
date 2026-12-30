@@ -3,7 +3,7 @@ import Foundation
 import CryptoKit
 @testable import FinalKit
 
-// The pairing link, digits and answer as the Mac writes them (phones.blood, phones_tests.blood).
+// The pairing link, digits and answer as the Mac writes them (machines/phones.blood, machines/phones_tests.blood).
 
 private let key = "AAAAC3NzaC1lZDI1NTE5AAAAIL3DZ8FXgmO+2ws7waKMmK+g0xiXWQiyCNz/njEo9A/F"
 private let door = "AAAAC3NzaC1lZDI1NTE5AAAAIPnLuGUzSlbvQBvltcRCFbkUyUoxLOMhUX5MzVKCfDqe"
@@ -30,7 +30,7 @@ struct Doorstep: Door {
     #expect(l.hostKey == "ssh-ed25519 " + door)
     #expect(l.hostID == "mini.tail1.ts.net")
     #expect(l.seed == Data(repeating: 7, count: 32))
-    // The same seed makes the key the Mac made (phones_tests.blood).
+    // The same seed makes the key the Mac made (machines/phones_tests.blood).
     #expect(DeviceKey.authorizedLine(try #require(l.key), comment: "x") == "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOpKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIs x")
 }
 

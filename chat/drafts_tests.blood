@@ -1,0 +1,188 @@
+namespace final
+
+test "drafts are kept by chat, written and read back, and another window's are left alone" {
+    let a = App.new("/r/proj", "s")
+    let c = Chat.new("c1", "/r/proj")
+    c.items.push(Item { kind: .User, text: "hi" })
+    c.draft.set("half\tdone")
+    c.pastes = ["a\nb"]
+    c.images = ["/i/1.png"]
+    a.chats = [a.chats[0].clone(), c]
+    a.chats[0].draft.set("new one")
+    a.keep_drafts()
+    assert a.drafts.len() == 2
+    let text = a.drafts_file("other\t\"theirs\"\t\"0\"\nc1\t\"old\"\t\"0\"\nnew:/r/proj.worktrees/x\t\"sent\"\t\"0\"\n", "new:/r/proj.worktrees/x\t\"sent\"\t\"0\"\n")
+    let back = parse_drafts(text)
+    assert back.len() == 3
+    assert back.any(|d| d.key == "other" && d.text == "theirs")
+    assert back.any(|d| d.key == "c1" && d.text == "half\tdone" && d.pastes == ["a\nb"] && d.images == ["/i/1.png"])
+    assert back.any(|d| d.key == "new:/r/proj" && d.text == "new one")
+    // A new window puts them back as the chats come.
+    let b = App.new("/r/proj", "s")
+    b.drafts = back
+    b.restore_draft(0)
+    assert b.chats[0].draft.text == "new one"
+    b.receive("c1\t${record("user", "hi")}")
+    assert b.chats.any(|ch| ch.id == "c1" && ch.draft.text == "half\tdone" && ch.pastes.len() == 1)
+    // Sent, a draft is dropped.
+    a.chats[1].draft.set("")
+    a.chats[1].pastes = []
+    a.chats[1].images = []
+    a.keep_drafts()
+    assert !a.drafts.any(|d| d.key == "c1")
+}
+
+test "a server started again brings the window back on its chat, with every draft whole" {
+    let a = App.new("/r/p", "s")
+    a.receive("c1\t${record("user", "one")}")
+    a.receive("c2\t${record("user", "two")}")
+    a.chats[0].draft.set("half [Pasted 1]")
+    a.chats[0].pastes = ["a\nb"]
+    a.chats[0].images = ["/i/1.png"]
+    a.chats[1].images = ["/i/2.png"]
+    a.select(1)
+    a.rejoin()
+    // Its chats stay as they were until the server's rows come.
+    assert a.replaying && a.chats.len() == 3 && a.chats[a.current].id == "c2" && a.chats[a.current].images == ["/i/2.png"]
+    a.receive("c1\t${record("user", "one")}")
+    a.receive("c2\t${record("user", "two")}")
+    assert a.chats[a.current].id == "c2" && a.chats[a.current].images == ["/i/2.png"]
+    let c1 = a.chats.find_index(|ch| ch.id == "c1") ?? 99
+    assert a.chats[c1].draft.text == "half [Pasted 1]" && a.chats[c1].pastes == ["a\nb"] && a.chats[c1].images == ["/i/1.png"]
+    // A new chat set to a worktree stays set so, with its draft.
+    a.new_chat()
+    a.chats[a.current].cwd = "/r/p.worktrees/x"
+    a.chats[a.current].draft.set("there")
+    a.rejoin()
+    assert a.chats[a.current].cwd == "/r/p.worktrees/x" && a.chats[a.current].draft.text == "there"
+    // Moving to another folder keeps them too, for when the window comes back.
+    a.switch = .None
+    a.reset()
+    assert a.drafts.any(|d| d.key == "c1" && d.images == ["/i/1.png"] && d.pastes == ["a\nb"])
+}
+
+test "a new chat's draft goes with the window to another place, and the place it left keeps none" {
+    let a = App.new("/r/p", "s")
+    a.chats[0].draft.set("fix the login")
+    a.chats[0].pastes = ["a\nb"]
+    let k = a.carried() ?? { assert false; return }
+    assert k.key == "new:/r/p"
+    a.cwd = "ssh://mini/code/p"
+    a.reset()
+    a.carry(k)
+    assert a.chats[0].draft.text == "fix the login" && a.chats[0].pastes == ["a\nb"]
+    assert !a.drafts.any(|d| d.key == "new:/r/p")
+    // A chat that has started stays where it works, with its draft.
+    let b = App.new("/r/p", "s")
+    b.chats[0].items.push(Item { kind: .User, text: "hi" })
+    b.chats[0].draft.set("more")
+    assert b.carried() is .None
+}
+
+test "an unsent draft marks its chat, and a new chat is listed by its draft from the first character" {
+    let a = App.new("/w", "s")
+    a.receive("old\t${record("user", "earlier")}")
+    a.chats[0].busy = false
+    assert a.chats[0].status() == Status.Idle
+    a.chats[0].draft.set("not yet")
+    assert a.chats[0].status() == Status.Draft
+    assert a.current == 1 && !a.listed(1)
+    a.chats[1].draft.set("p")
+    assert a.listed(1) && a.chats_listed() == 2 && a.shelves()[0].chats[0] == 1
+    a.chats[1].draft.set("plan the trip\nwith details")
+    a.select(0)
+    assert a.listed(1) && a.chats[1].label() == name_of("plan the trip\nwith details") && a.chats[1].status() == Status.Draft
+    a.chats[1].draft.set("  ")
+    assert !a.listed(1)
+}
+
+test "a new chat's row is named as its draft was at the last pause, and folds shut when emptied" {
+    let a = App.new("/w", "s")
+    a.notice(1000)
+    let c = a.current
+    a.chats[c].draft.set("fix")
+    a.notice(2000)
+    assert a.listed(c) && a.row_label(c) == a.chats[c].label()
+    let first = a.row_label(c)
+    a.chats[c].draft.set("fix the build of the app")
+    a.notice(3000)
+    // Typing on, the title waits for a pause.
+    assert a.row_label(c) == first
+    a.notice(3000 + DRAFT_SETTLE)
+    assert a.row_label(c) == name_of("fix the build of the app")
+    // Emptied, the row folds shut by its name, then goes.
+    a.chats[c].draft.set("")
+    a.notice(4000 + DRAFT_SETTLE)
+    assert !a.listed(c) && a.leaving(c) && a.shelves()[0].chats.contains(c)
+    a.notice(4000 + DRAFT_SETTLE + ROOM_NS + STEP)
+    assert !a.leaving(c) && a.shelves().is_empty()
+}
+
+test "a second new chat leaves the first as its draft row, and both drafts come back" {
+    let a = App.new("/w", "s")
+    let first = a.current
+    a.chats[first].draft.set("the first one")
+    a.new_chat()
+    assert a.current != first && a.listed(first) && !a.listed(a.current)
+    a.chats[a.current].draft.set("the second one")
+    a.keep_drafts()
+    assert a.drafts.len() == 2
+    let b = App.new("/w", "t")
+    b.drafts = a.drafts.clone()
+    b.restore_new(b.current)
+    let texts = [b.chats[i].draft.text.clone() for i in 0..b.chats.len()]
+    assert b.chats.len() == 2 && texts.contains("the first one") && texts.contains("the second one") && b.current == 1
+    assert b.listed(0) && b.listed(1)
+    // The layout's new chat is the one left with a draft, so the window opens on it again.
+    b.restore_layout(b.layout_text())
+    assert b.chats[b.current].drafted() && b.chats.len() == 2
+}
+
+test "a new chat placed elsewhere comes back in its window, in its place and its group, and sent leaves no draft" {
+    let a = App.new("/w", "s")
+    a.chats[a.current].draft.set("here")
+    a.new_chat()
+    let far = a.current
+    a.chats[far].cwd = "ssh://mini/code/site"
+    a.chats[far].draft.set("there")
+    a.chats[far].images = ["/i/1.png"]
+    a.keep_drafts()
+    let file = a.drafts_file("", "")
+    let b = App.new("/w", "t")
+    b.drafts = parse_drafts(file)
+    b.restore_new(b.current)
+    assert [(c.cwd.clone(), c.draft.text.clone()) for c in b.chats] == [("/w", "here"), ("ssh://mini/code/site", "there")]
+    assert b.chats[1].images == ["/i/1.png"]
+    b.restore_layout(a.layout_text())
+    assert b.chats[b.current].draft.text == "there"
+    b.keep_drafts()
+    assert b.drafts_file(file, file) == file
+    // The window opened on the folder it is placed in takes it instead.
+    let o = App.new("ssh://mini/code/site", "u")
+    o.drafts = parse_drafts(file)
+    o.restore_new(o.current)
+    assert o.chats.len() == 1 && o.chats[0].draft.text == "there"
+    o.keep_drafts()
+    assert parse_drafts(o.drafts_file(file, file)).map(|d| d.text.clone()) == ["here", "there"]
+    // Sent, its line goes, and the other stays.
+    b.send()
+    let _ = b.hand_over_to("ssh://mini")
+    b.receive_chat("ssh://mini/code/site", "${b.chats[b.current].id}\t${record("user", "there")}")
+    b.keep_drafts()
+    assert parse_drafts(b.drafts_file(file, file)).map(|d| d.text.clone()) == ["here"]
+}
+
+test "a draft and a chat just sent are named as the model will name them" {
+    let a = App.new("/w", "s")
+    let c = a.current
+    a.chats[c].draft.set("fix: the build of the app please")
+    assert a.chats[c].label() == name_of("fix: the build of the app please")
+    a.chats[c].draft.set("")
+    a.chats[c].images.push("/h/.final/images/a.png")
+    assert a.chats[c].label() == "Image"
+    a.chats[c].images.clear()
+    a.chats[c].draft.set("fix the build")
+    a.send()
+    // Before the server's echo the chat already has its name.
+    assert a.chats[c].sending() && a.chats[c].title() == name_of("fix the build")
+}

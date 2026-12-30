@@ -46,7 +46,7 @@ private func fileScript(_ args: [String], home: URL) throws -> [UInt8] {
     #expect(r.there == nil && lastLine(String(decoding: r.said, as: UTF8.self)) == "This account is not available.")
 }
 
-// shown_tests.blood's `pictures_to_drop` case, and the same rule over folders.
+// files/reply_files_tests.blood's `pictures_to_drop` case, and the same rule over folders.
 @Test func theCopiesKeepUnderTheirMostTheOldestGoingButTheOneJustBrought() throws {
     let t = { (s: Double) in Date(timeIntervalSince1970: s) }
     #expect(copiesToDrop([("a", 100, t(3)), ("b", 100, t(1)), ("c", 100, t(2))], most: 150) == ["b", "c"])

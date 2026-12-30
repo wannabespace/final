@@ -1,6 +1,6 @@
 # The kit
 
-Final's own copy of [MarrowKit](https://github.com/wannabespace/marrowkit)'s components. Every one, in every state, is in the gallery: `view/gallery.blood`.
+Final's own copy of [MarrowKit](https://github.com/wannabespace/marrowkit)'s components. Every one, in every state, is in the gallery: `window/gallery.blood`.
 
 `kit.lock` says what each file is: MarrowKit's as it stands (`same`), Final's (`own`), or left behind (`out`).
 

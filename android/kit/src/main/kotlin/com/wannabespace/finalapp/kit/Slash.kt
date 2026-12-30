@@ -1,16 +1,16 @@
 package com.wannabespace.finalapp.kit
 
-// The composer's / list, as view/slash.blood has it: a command typed at the start of a line of the draft
+// The composer's / list, as chat/slash_commands.blood has it: a command typed at the start of a line of the draft
 // does what the phone can already do, and the person's own commands (~/.final/commands on the machine,
 // read over the second channel) put their text in the draft for them to send. Nothing here reaches the
 // model but what the person sends.
 
-/** A command of the / list (view/slash.blood's Command): the word after the slash, its title ([also]:
+/** A command of the / list (chat/slash_commands.blood's Command): the word after the slash, its title ([also]:
  *  its title in its other state), its glyph, whether it is about where the chat works, and what the
  *  words typed after it are, for one that takes some. */
 data class SlashCommand(val name: String, val title: String, val symbol: String, val also: String = "", val place: Boolean = false, val takes: String = "")
 
-/** The commands the phone can do, in the Mac's order (view/slash.blood's commands), each one an action
+/** The commands the phone can do, in the Mac's order (chat/slash_commands.blood's commands), each one an action
  *  the phone has elsewhere. Left out: Compact Now (the context sheet's button), Update Agents (no agents' versions panel here), Search, Switch
  *  Project, Open Folder and Add Machine (the screens behind the back button). */
 val slashCommands: List<SlashCommand> = listOf(
@@ -26,7 +26,7 @@ val slashCommands: List<SlashCommand> = listOf(
 )
 
 /** The commands that can be done now in chat [c] (null: one not made yet), each with the title it has
- *  now, as each shortcut's "on" says on the Mac (keys.blood): Stop while it works; Continue once the
+ *  now, as each shortcut's "on" says on the Mac (window/keys.blood): Stop while it works; Continue once the
  *  person stopped it ([resumes]: Project.canResume); Context and Rename once it has
  *  started; where it works
  *  only before its first message. */
@@ -45,7 +45,7 @@ fun slashOn(c: Chat?, resumes: Boolean = false): Map<String, String> {
     }.associate { it.name to if (bot && it.also.isNotEmpty()) it.also else it.title }
 }
 
-/** A command being typed (view/slash.blood's SlashAt): where its slash is (in bytes of the draft, as the
+/** A command being typed (chat/slash_commands.blood's SlashAt): where its slash is (in bytes of the draft, as the
  *  Mac counts), the word after it, and, once a space follows the word, what is typed after that space. */
 data class SlashAt(val at: Int, val name: String, val spaced: Boolean = false, val arg: String = "")
 
@@ -84,7 +84,7 @@ fun slashFit(name: String, words: String, part: String): Int? {
     return if (j == p.length) 2 else if (p in w) 3 else null
 }
 
-/** The person's own command (view/slash.blood's Yours): its name and the text it puts in the draft. */
+/** The person's own command (chat/slash_commands.blood's Yours): its name and the text it puts in the draft. */
 data class Yours(val name: String, val text: String)
 
 private val yourName = Regex("[A-Za-z0-9_-]+")
@@ -157,7 +157,7 @@ fun modelByWords(words: List<String>, models: List<Model>, only: Agent?): Pair<S
     return null
 }
 
-/** A quote of [text] to put in the draft after [before] (app.blood's quote_block): set apart by a blank
+/** A quote of [text] to put in the draft after [before] (chat/composer.blood's quote_block): set apart by a blank
  *  line, after the line naming where it is from ([head]) when there is one. */
 fun quoteBlock(text: String, before: String, head: String = ""): String {
     val gap = if (before.isEmpty() || before.endsWith("\n\n")) "" else if (before.endsWith("\n")) "\n" else "\n\n"

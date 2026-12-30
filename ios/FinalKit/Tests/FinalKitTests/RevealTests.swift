@@ -1,7 +1,7 @@
 import Testing
 @testable import FinalKit
 
-// view/motion_tests.blood's cases (2026-12-26), as the phone counts a reply's blocks.
+// chat/reveal_tests.blood's cases (2026-12-26), as the phone counts a reply's blocks.
 
 private let step = 0.04, most = 4
 private let hold = 10.0
@@ -120,7 +120,7 @@ private let twelve = "# Done\n\nOne paragraph.\n\n- a\n- b\n- c\n\n```\nx = 1\n`
     #expect(revealPrefix(blocks, 5) == blocks && revealPrefix(blocks, 0).isEmpty)
 }
 
-// view/grow_tests.blood's case: a long paragraph being written shows its whole sentences as a block.
+// chat/growing_turn_tests.blood's case: a long paragraph being written shows its whole sentences as a block.
 @Test func aLongParagraphBeingWrittenShowsItsWholeSentencesAsABlock() {
     let long = "This sentence is long enough on its own to run past the early mark, with words that go on and on. And a second one that keeps going for a while too, as a paragraph does. Third"
     var c = replyChat("Head.\n\n" + long, busy: true)

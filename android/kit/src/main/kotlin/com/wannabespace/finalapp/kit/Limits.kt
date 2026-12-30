@@ -6,7 +6,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-// Limits (server/limits.blood and the Mac's limits.blood; the twin of FinalKit's Limits.swift): why a
+// Limits (server/agents/limits.blood and the Mac's models/limits.blood; the twin of FinalKit's Limits.swift): why a
 // turn stopped, read from the CLI's own words and codes; a chat held at its limit until it resets,
 // which its server resumes by its clock; and what each CLI says is left of its limits on a machine
 // ("limits" lines).

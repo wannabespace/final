@@ -168,7 +168,7 @@ class Machine(remote: Remote, val provider: Provider) : Watched() {
 }
 
 /** Where a message stands in its chat's log: how many turns the person began up to it, and how many
- *  messages were queued in that turn up to it (Spot in server/chat.blood). */
+ *  messages were queued in that turn up to it (Spot in server/chats/unsure_messages.blood). */
 data class Spot(val turn: Int = 0, val n: Int = 0) : Comparable<Spot> {
     fun next(mid: Boolean) = if (mid) copy(n = n + 1) else Spot(turn + 1)
     override fun compareTo(other: Spot) = compareValuesBy(this, other, { it.turn }, { it.n })
@@ -176,7 +176,7 @@ data class Spot(val turn: Int = 0, val n: Int = 0) : Comparable<Spot> {
 
 /** A "send" line handed to the server and not yet echoed back: the lines just before it that say what
  *  its chat is, where its chat's last message stood then, and whether its link was lost since, so only
- *  the chat's log says if it arrived (Unsure in server/chat.blood). */
+ *  the chat's log says if it arrived (Unsure in server/chats/unsure_messages.blood). */
 private data class Unsure(val chat: String, val line: String, val setup: List<String>, val after: Spot, val doubt: Boolean = false) {
     /** Whether [text], as the log has a message, is the one it sent (a fork's first is led by the server's words). */
     fun sent(text: String): Boolean {
@@ -197,7 +197,7 @@ data class Brief(val id: String, val cwd: String, val title: String, val state: 
     }
 }
 
-/** One project on a machine as a window sees it (app.blood's App): its server's chats, kept by a
+/** One project on a machine as a window sees it (window/app.blood's App): its server's chats, kept by a
  *  final --attach link that is made again whenever it drops. [path] is the folder on the machine. */
 class Project(val machine: Machine, val path: String, private val scope: CoroutineScope = MainScope()) : Watched() {
     var chats: List<Chat> by watched<List<Chat>>(emptyList())
@@ -339,7 +339,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         return st to working
     }
 
-    /** Whether chat [c] waits on the person, for bots and chats alike (App.needs_you in bots.blood): it
+    /** Whether chat [c] waits on the person, for bots and chats alike (App.needs_you in bots/bots.blood): it
      *  ended unseen, nothing it started still works, and it is a bot (which reports back) or its last
      *  turn ended asking the person something (asksAs). */
     fun needsYou(c: Chat): Boolean = !c.busy && c.hold == null && c.unread && kids(c.id).none { it.busy } && (c.isBot || c.asksAs.isNotEmpty())

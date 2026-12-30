@@ -1,0 +1,138 @@
+namespace final
+
+/// How full the context is against its window: 0 under 80%, 1 from 80%, 2 from 95%.
+pub fn Meter.fill(m: Meter) -> u8 {
+    if m.window == 0 { return 0 }
+    let p = m.context * 100 / m.window
+    if p >= 95 { 2 } else if p >= 80 { 1 } else { 0 }
+}
+
+/// What the meter's panel leads with: how full the context is, in words ("Plenty of room" to
+/// "Full", the line at 50% for words only, `fill`'s at 80% and 95%), or, with no window, its size.
+pub fn Meter.says(m: Meter) -> str {
+    if m.window == 0 { return "${count(m.context)} tokens so far" }
+    let p = m.context * 100 / m.window
+    if p >= 100 { "Full" } else if p >= 95 { "Nearly full" } else if p >= 80 { "Getting full" } else if p >= 50 { "Over half full" } else { "Plenty of room" }
+}
+
+/// The one sentence under the panel's gauge, which says what the number is: the size against
+/// what `who` (the agent, or the bot by its name) can hold at once and, from half way there, where
+/// Final compacts it (`server/chats/compaction.blood`), on a line of its own; with no window, that it cannot tell.
+pub fn room_note(m: Meter, who: str) -> str {
+    if m.window == 0 { return "$who does not say how much it can hold, so Final cannot tell how full this is." }
+    let line = compact_line(m.window)
+    let size = "${count(m.context)} of the ${count(m.window)} tokens $who can hold at once."
+    if m.context >= line { "$size\nIt is compacted before its next turn." } else if m.context * 2 >= line { "$size\nIt is compacted once a turn ends past ${count(line)}." } else { size }
+}
+
+/// Whether the chat in view can be compacted now, because the person asks: at rest, with a context to
+/// compact, on a server that does.
+pub fn App.can_compact(a: App) -> bool {
+    let s = a.chats[a.current]
+    a.compacts.contains(machine_of(s.cwd)) && !a.away(a.current) && !s.busy && !s.sending() && !s.archived && s.hold is .None && s.meter.context > 0
+}
+
+/// Compact Now: the server asks the model for a hand-over and begins a new session with it.
+pub fn App.compact(mut s: App) {
+    if s.can_compact() { s.outbox.push("compact\t${s.chats[s.current].id}\n") }
+}
+
+/// Whether `line` is machine `m`'s server's answer to `can`, which is taken: that it compacts a chat when asked, and
+/// gives back a message left queued, or puts in at once any that waits, and goes on with a turn the person stopped.
+pub fn App.heard_can(mut s: App, m: str, line: str) -> bool {
+    if !line.starts_with("can\t") { return false }
+    if line.contains("compact") && !s.compacts.contains(m) { s.compacts.push(m.clone()) }
+    if line.contains("unqueue") && !s.unqueues.contains(m) { s.unqueues.push(m.clone()) }
+    if line.split(" ").any(|w| w == "now") && !s.nows.contains(m) { s.nows.push(m.clone()) }
+    if line.split(" ").any(|w| w == "continue") && !s.continues.contains(m) { s.continues.push(m.clone()) }
+    true
+}
+
+/// One part of what fills the context: what it is and its tokens.
+@derive(Eq, Show)
+pub struct Share { label: str, tokens: u64 }
+
+/// The parts of the context an item falls in.
+pub const PARTS: [str; 3] = ["Your messages", "Replies and thinking", "Commands and their output"]
+
+/// An item's rough tokens in each part of `PARTS`.
+priv fn Item.weights(it: Item) -> [u64; 3] {
+    let w: [u64; 3] = [0, 0, 0]
+    if it.kind == Kind.User { w[0] = estimate(it.text, it.images.len()) }
+    if it.kind == Kind.Assistant || it.kind == Kind.Thinking { w[1] = estimate(it.text, 0) }
+    if it.kind == Kind.Tool { w[2] = estimate(if it.detail.is_empty() { it.input } else { it.detail }, 0) + estimate(it.text, 0) + estimate(it.output, 0) }
+    w
+}
+
+/// The chat's estimates scaled so the parts add up to the context the agent reports: what was
+/// there before the first message (the system prompt, which holds the tool) is what the session
+/// began with, as its start line says it (`Chat.began`); for a log with no start recorded, the
+/// first reading less the transcript before it. The rest is shared out by the size of the
+/// transcript since that session began. Gives the fixed part, each item's tokens, and the
+/// scale's numerator and denominator.
+priv fn Chat.scale(s: Chat) -> (u64, u64, u64) {
+    let m = s.meter
+    let from = s.session_start() ?? 0
+    let first: u64 = 0
+    let total = s.given_at(from)
+    for k in from..s.items.len() {
+        let w = s.items[k].weights()
+        let n = w[0] + w[1] + w[2]
+        total += n
+        if k < m.base_at { first += n }
+    }
+    let b = s.began()
+    let fixed = std.num.min(m.context, if b.known { b.tokens } else if m.base > first { m.base - first } else { 0 })
+    (fixed, m.context - fixed, total)
+}
+
+/// What the session that starts at item `from` was given of the one before, in tokens (`Item.given`).
+priv fn Chat.given_at(s: Chat, from: u64) -> u64 { if s.start_carry(from) is .Some(k) { s.items[k].given() } else { 0 } }
+
+/// What fills the context, a few parts adding up to it, largest first (a tie keeps
+/// `PARTS`' order, the built-in instructions last); none before it is known. A session begun after
+/// a compaction holds what it was given of the one before too.
+pub fn Chat.context_parts(s: Chat) -> Vec<Share> {
+    if s.meter.context == 0 { return [] }
+    let (fixed, rest, total) = s.scale()
+    let sums: [u64; 3] = [0, 0, 0]
+    for k in (s.session_start() ?? 0)..s.items.len() {
+        let w = s.items[k].weights()
+        for p in 0..3u64 { sums[p] += w[p] }
+    }
+    let parts: Vec<Share> = []
+    let given: u64 = 0
+    for p in 0..3u64 {
+        if sums[p] == 0 || total == 0 { continue }
+        let n = sums[p] * rest / total
+        given += n
+        parts.push(Share { label: PARTS[p].clone(), tokens: n })
+    }
+    let kept = s.given_at(s.session_start() ?? 0)
+    if kept > 0 {
+        let n = kept * rest / total
+        given += n
+        parts.push(Share { label: "Carried over", tokens: n })
+    }
+    // What rounding left over goes to the last part, so the parts add up.
+    if !parts.is_empty() { parts[parts.len() - 1].tokens += rest - given }
+    parts.push(Share { label: "Built-in instructions", tokens: fixed })
+    // Largest first: the first of the largest left each time, so a tie keeps its order.
+    let left = [p.clone() for p in parts if p.tokens > 0]
+    let out: Vec<Share> = []
+    while !left.is_empty() {
+        let best: u64 = 0
+        for i in 0..left.len() { if left[i].tokens > left[best].tokens { best = i } }
+        out.push(left[best].clone())
+        left = [left[i].clone() for i in 0..left.len() if i != best]
+    }
+    out
+}
+
+/// What `part` is of `whole` in words, as honest as an estimate is: "very little", "about a
+/// tenth" … "nearly all"; "" for nothing of nothing.
+pub fn share_words(part: u64, whole: u64) -> str {
+    if whole == 0 { return "" }
+    let p = part * 100 / whole
+    if p >= 85 { "nearly all" } else if p >= 71 { "about three quarters" } else if p >= 59 { "about two thirds" } else if p >= 42 { "about half" } else if p >= 30 { "about a third" } else if p >= 18 { "about a quarter" } else if p >= 8 { "about a tenth" } else { "very little" }
+}

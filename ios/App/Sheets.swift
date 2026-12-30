@@ -1,7 +1,7 @@
 import SwiftUI
 import FinalKit
 
-/// The model list (models.blood's `model_rows`): recent picks, then a section for every agent in
+/// The model list (models/models.blood's `model_rows`): recent picks, then a section for every agent in
 /// one order, its models under its name, or one line saying why it lists none and what can be done
 /// (the phone installs nothing and signs nothing in). A started chat stays on its agent: another's
 /// models start a new chat in the same place with the draft (`elsewhere`). A bot takes any.

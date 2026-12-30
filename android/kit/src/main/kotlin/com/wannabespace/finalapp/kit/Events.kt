@@ -10,7 +10,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 
-/** What the chat needs from an agent's stream (server/claude.blood's Event): every agent's lines
+/** What the chat needs from an agent's stream (server/agents/claude.blood's Event): every agent's lines
  *  reach the window as Claude Code's stream-json, so one reader serves them all. */
 sealed interface Event {
     data class Initialized(val model: String, val session: String) : Event

@@ -29,7 +29,7 @@ const pids = () => ran(["pgrep", "-f", tmp + "/"]).out.trim().split("\n").filter
 const keychain = join(tmp, "proof.keychain-db")
 const register = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 // macOS keeps an application's preferences with the account, whatever HOME says. A test window's only one is its frame,
-// under a name of its own (`frame_name` in menu.m) that no other window reads: it goes again as this ends.
+// under a name of its own (`frame_name` in window/menu.m) that no other window reads: it goes again as this ends.
 const FRAME = "NSWindow Frame FinalMainDebug"
 const framed = ran(["defaults", "read", ID, FRAME])
 function unframed() {

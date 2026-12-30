@@ -1,0 +1,172 @@
+namespace final
+
+// The models and limits the agents besides Claude Code answer when they are asked.
+
+/// Codex's model catalog (`codex debug models`) without what gives the model tools besides its
+/// shell: code mode, the apply_patch tool and the experimental tools.
+pub fn codex_models(json: str) -> str {
+    let out = edit_key(json, "tool_mode", "")
+    out = edit_key(out, "apply_patch_tool_type", "")
+    edit_key(out, "experimental_supported_tools", "[]")
+}
+
+/// `json` with every value of `key` set to `value`, or the key dropped when `value` is "".
+priv fn edit_key(json: str, key: str, value: str) -> str {
+    let want = "\"$key\":"
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let k = json.find_from(want, at) ?? break
+        let end = value_end(json, k + want.len())
+        if value.is_empty() {
+            out.push(json[at..k])
+            // The comma after it goes too, else the one before it.
+            if end < json.len() && json.byte(end) == 44 {
+                end += 1
+            } else if out.ends_with(",") {
+                out = out[0..out.len() - 1].clone()
+            }
+        } else {
+            out.push(json[at..k + want.len()])
+            out.push(value)
+        }
+        at = end
+    }
+    out.push(json[at..json.len()])
+    out
+}
+
+/// Where the JSON value starting at `from` ends.
+priv fn value_end(json: str, from: u64) -> u64 {
+    let depth: u64 = 0
+    let quoted = false
+    let i = from
+    while i < json.len() {
+        let b = json.byte(i)
+        if quoted {
+            if b == 92 { i += 1 } else if b == 34 { quoted = false }
+        } else if b == 34 {
+            quoted = true
+        } else if b == 91 || b == 123 {
+            depth += 1
+        } else if b == 93 || b == 125 {
+            if depth == 0 { return i }
+            depth -= 1
+        } else if b == 44 && depth == 0 {
+            return i
+        }
+        i += 1
+    }
+    i
+}
+
+/// The requests that ask an agent for its models, answered by a line `rpc_catalog` reads.
+/// Antigravity tells them only to a session, so it opens one in `cwd`.
+pub fn rpc_catalog_requests(a: Agent, cwd: str) -> Vec<str> {
+    // Codex is asked for its limits too, a free call that a key's login refuses (`rpc_limits`).
+    if a == Agent.Codex { return [init_request(a), notice("initialized", "{}"), request(2, "model/list", "{}"), request(LIMITS_ID, "account/rateLimits/read", "{\"excludeResetCreditDetails\":true}")] }
+    if a == Agent.Antigravity { return [init_request(a), request(2, "session/new", "{\"cwd\":${js(cwd)},\"mcpServers\":[]}")] }
+    if a == Agent.Grok { return [init_request(a)] }
+    []
+}
+
+/// The request id of Codex's `account/rateLimits/read` among `rpc_catalog_requests`.
+pub const LIMITS_ID: u64 = 3
+
+/// What Codex's answer to `account/rateLimits/read` says: its windows as `rate_limit_event` lines,
+/// or none and why (`key`: a key's login, which no limits are told for); `.None` for another line.
+pub fn rpc_limits(line: str) -> Option<(Vec<str>, str)> {
+    try { limits_in(std.bytes.of_str(line))? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn limits_in(bytes: [u8]) -> Option<(Vec<str>, str)> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    if c.u64_or("id", 0)? != LIMITS_ID || c.opt_field("method")? is .Some(_) { return .None }
+    if c.opt_field("error")? is .Some(_) { return .Some(([], "key")) }
+    let .Some(r) = c.opt_field("result")? else { return .None }
+    let .Some(snap) = r.opt_field("rateLimits")? else { return .Some(([], "")) }
+    if snap.kind()? != std.json.Kind.Object { return .Some(([], "")) }
+    let resets: i64 = 0
+    .Some((rate_lines(snap, mut resets)?, ""))
+}
+
+/// The models in an agent's answer to `rpc_catalog_requests`, as picks of that agent; none when
+/// `line` is another.
+pub fn rpc_catalog(a: Agent, line: str) -> Vec<Model> {
+    try { catalog_in(a, std.bytes.of_str(line))? } catch { std.json.Bad { .. } => [] }
+}
+
+priv fn catalog_in(a: Agent, bytes: [u8]) -> Vec<Model> fails { std.json.Bad } {
+    let out: Vec<Model> = []
+    let c = std.json.Cursor.new(bytes)
+    // Grok with no list cached yet tells it in a notice after its answer.
+    if a == Agent.Grok && c.str_or("method", "")? == "_x.ai/models/update" { return acp_models(a, c.field("params")?)? }
+    let .Some(r) = c.opt_field("result")? else { return out }
+    if a == Agent.Codex {
+        let .Some(list) = r.opt_field("data")? else { return out }
+        while list.next_elem()? is .Some(m) {
+            let id = m.str_or("id", "")?
+            let levels: Vec<str> = []
+            if move m.opt_field("supportedReasoningEfforts")? is .Some(efforts) { while efforts.next_elem()? is .Some(e) { levels.push(e.str_or("reasoningEffort", "")?) } }
+            out.push(Model { series: "codex:$id", name: m.str_or("displayName", id)?, about: m.str_or("description", "")?, older: m.bool_or("hidden", false)?, levels })
+        }
+        mark_older(mut out)
+        return out
+    }
+    if a == Agent.Grok {
+        let .Some(meta) = r.opt_field("_meta")? else { return out }
+        let .Some(state) = meta.opt_field("modelState")? else { return out }
+        return acp_models(a, state)?
+    }
+    let .Some(m) = r.opt_field("models")? else { return out }
+    acp_models(a, m)?
+}
+
+/// How an agent stands when `line` refuses `rpc_catalog_requests`: signed out when its words
+/// say a sign-in is wanted, else failed; none for any other line.
+pub fn rpc_refusal(line: str) -> Option<AgentState> {
+    let why = try { refusal_in(std.bytes.of_str(line))? } catch { std.json.Bad { .. } => return .None }
+    let w = std.text.lower(why ?? return .None)
+    .Some(if ["auth", "log in", "login", "logged in", "sign in", "signed in", "unauthorized", "401", "api key", "credential"].any(|p| w.contains(p)) { AgentState.SignedOut } else { AgentState.Failed })
+}
+
+priv fn refusal_in(bytes: [u8]) -> Option<str> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    // Codex refusing its limits (a key's login) is not refusing its models.
+    if c.u64_or("id", 0)? == LIMITS_ID { return .None }
+    let .Some(e) = c.opt_field("error")? else { return .None }
+    if e.kind()? != std.json.Kind.Object { return .None }
+    .Some(error_text(e)?)
+}
+
+/// An ACP agent's `availableModels` in `models` as picks of it.
+priv fn acp_models(a: Agent, models: std.json.Cursor) -> Vec<Model> fails { std.json.Bad } {
+    let out: Vec<Model> = []
+    let .Some(list) = models.opt_field("availableModels")? else { return out }
+    while list.next_elem()? is .Some(m) {
+        let id = m.str_or("modelId", "")?
+        let name = m.str_or("name", id)?
+        let levels: Vec<str> = []
+        // Antigravity lists a model at each thinking level ("gemini-helium-high", "Gemini Helium
+        // (High)"): one model with its levels.
+        if a == Agent.Antigravity {
+            for level in AGY_LEVELS {
+                if id.ends_with("-$level") { id = id[0..id.len() - level.len() - 1].clone() }
+            }
+            let paren = name.find(" (") ?? name.len()
+            name = name[0..paren].clone()
+            if out.any(|o| o.series == "agy:$id") { continue }
+            for level in AGY_LEVELS { levels.push(level.clone()) }
+        }
+        // Grok also serves other makers' models; they come after its own.
+        let older = a == Agent.Grok && id != "default" && !id.starts_with("grok")
+        out.push(Model { series: "${a.prefix()}$id", name, about: m.str_or("description", "")?, older, levels })
+    }
+    // Grok's list before its catalog has loaded holds only Auto: the whole one comes later.
+    if a == Agent.Grok && !out.any(|o| o.series != "grok:default") { return [] }
+    mark_older(mut out)
+    out
+}
+
+/// Antigravity's thinking levels.
+priv const AGY_LEVELS: [str; 4] = ["low", "medium", "high", "xhigh"]

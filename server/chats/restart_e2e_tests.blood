@@ -1,0 +1,269 @@
+namespace final
+
+// Chats that were at work as their server was killed, end to end: the server of the executable `FINAL_E2E_BIN`
+// names, in a scratch HOME with a stand-in for each CLI (e2e_agent.py), is killed at each moment of a
+// turn and started again, and each message and command is counted: once, or said to be in doubt. The messages
+// that wait are queue_e2e_tests.blood's, and a compaction is compaction_e2e_tests.blood's. `--timeout=300`, as they.
+
+priv const WORK: str = "please work in small steps"
+
+/// Kills the scratch server and joins the one started after it: "" or what went wrong.
+priv fn crash(bin: str, home: str, mut p: CarryPeer) -> str needs { std.sys.Host, std.os.Libc } {
+    let err = ""
+    let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_KILL, "sh", home.clone()], "/", mut err)
+    if carry_dial(bin, home, mut p) { "" } else { "the server did not start again. " }
+}
+
+/// Sets how the stand-ins behave (`$HOME/mode`), "" as they should.
+priv fn plays(home: str, mode: str) needs { std.sys.Host } {
+    let _ = try { if mode.is_empty() { std.sys.Fs.remove("$home/mode")? } else { std.sys.write_text("$home/mode", mode)? }; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Starts a chat on `pick` with `text`, and waits until its stand-in's log says `what` with `holding`: the chat's id.
+priv fn begins(home: str, mut p: CarryPeer, pick: str, text: str, what: str, holding: str) -> Option<str> needs { std.sys.Host, std.os.Libc } {
+    let id = "${std.time.wall_ns()}-1"
+    p.s.start(id, "$home/proj", pick)
+    p.s.send(text)
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.unsent(s.open).is_empty(), 10)
+    if carry_wait(home, id, what, holding, 30) { .Some(id) } else { .None }
+}
+
+/// Waits until the chat shown did all its work: each command ended once, its message `text` read once, and it went on `times`.
+priv fn finishes(home: str, mut p: CarryPeer, text: str, times: u64) -> str needs { std.sys.Host, std.os.Libc } {
+    if !tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && !s.shown().busy && s.shown().items.any(|it| it.text.contains("All steps done.")), 60) { return "it did not finish. " }
+    let ch = p.s.shown()
+    let out = steps_wrong(home, ch.id)
+    let read = carry_log(home, ch.id, "got").count(|l| l.contains(text))
+    if read != 1 { out.push("its message was read $read times. ") }
+    if ch.items.count(|it| it.kind == Kind.User) != 1 { out.push("its message is not once in the transcript. ") }
+    let went = ch.items.count(|it| it.kind == Kind.Wake && it.text == WENT_ON)
+    if went != times { out.push("it went on $went times. ") }
+    out
+}
+
+/// Which commands of chat `id` did not end exactly once.
+priv fn steps_wrong(home: str, id: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    for k in 1..13u64 {
+        let n = carry_log(home, id, "ended").count(|l| l.contains("\"step\": $k}"))
+        if n != 1 { out.push("step $k ended $n times. ") }
+    }
+    out
+}
+
+/// Whether the chat shown says its message may not have been read, and nothing went on.
+priv fn doubted(p: CarryPeer) -> bool { p.s.shown().items.any(|it| it.kind == Kind.Error && it.text.contains("It may not have been read.")) && !p.s.shown().items.any(|it| it.kind == Kind.Wake) }
+
+/// A turn on `pick` cut as the log says `what` with `holding`, its stand-in behaving as `mode` until the server is back.
+priv fn cut_once(bin: str, home: str, mut p: CarryPeer, pick: str, what: str, holding: str, mode: str) -> str needs { std.sys.Host, std.os.Libc } {
+    plays(home, mode)
+    defer plays(home, "")
+    let .Some(id) = begins(home, mut p, pick, WORK, what, holding) else { return "it never came to that. " }
+    let boot = p.env.starts_with("FINAL_BOOT=")
+    let wrong = crash(bin, home, mut p)
+    if !wrong.is_empty() { return wrong }
+    // One whose CLI had said nothing of the turn yet (Grok's) is in doubt.
+    if holding.is_empty() {
+        let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && !s.shown().busy, 60)
+        if doubted(p) { return if carry_log(home, id, "got").len() == 1 { "" } else { "it went on with a message in doubt. " } }
+    }
+    wrong = finishes(home, mut p, WORK, 1)
+    let told = carry_log(home, id, "got").count(|l| l.contains(if boot { "the computer restarted" } else { "server ended" }))
+    if told != 1 { wrong.push("it was told $told times what happened. ") }
+    wrong
+}
+
+/// A message its CLI was given and had not read: sent again when no session can hold it, else the person's to send again.
+priv fn cut_unread(bin: str, home: str, mut p: CarryPeer, pick: str) -> str needs { std.sys.Host, std.os.Libc } {
+    let _ = try { std.sys.write_text("$home/slow", "")?; true } catch { std.sys.IoError { .. } => false }
+    let text = "mark this and work in small steps"
+    let began = begins(home, mut p, pick, text, "given", "")
+    let _ = try { std.sys.Fs.remove("$home/slow")?; true } catch { std.sys.IoError { .. } => false }
+    let .Some(id) = began else { return "it was never given. " }
+    let wrong = crash(bin, home, mut p)
+    if !wrong.is_empty() { return wrong }
+    if !tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && !s.shown().busy, 60) { return "it is not at rest. " }
+    if !doubted(p) { return finishes(home, mut p, text, 1) }
+    // Said to be in doubt, and nothing sent: the stand-in had not read it.
+    if !carry_log(home, id, "got").is_empty() { return "it went on with a message in doubt. " }
+    p.s.send(text)
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && !s.shown().busy && s.shown().items.any(|it| it.text.contains("All steps done.")), 60)
+    let read = carry_log(home, id, "got").count(|l| l.contains(text))
+    "${steps_wrong(home, id)}${if read == 1 { "" } else { "its message was read $read times. " }}"
+}
+
+/// Stopped by the person just before the server went, its CLI not done stopping: it stays stopped.
+priv fn cut_stopped(bin: str, home: str, mut p: CarryPeer, pick: str) -> str needs { std.sys.Host, std.os.Libc } {
+    plays(home, "ignore")
+    defer plays(home, "")
+    let .Some(id) = begins(home, mut p, pick, WORK, "ran", "\"step\": 2}") else { return "it never ran. " }
+    p.s.outbox.push("stop\t$id\n")
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.shown().stopping, 10)
+    let wrong = crash(bin, home, mut p)
+    if !wrong.is_empty() { return wrong }
+    let turns = carry_log(home, id, "got").len()
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |_s| false, 5)
+    let ch = p.s.shown()
+    if ch.busy || carry_log(home, id, "got").len() != turns { return "it went on though it was stopped. " }
+    if ch.items.count(|it| it.kind == Kind.Notice && it.text == "Stopped") != 1 { return "it does not say it was stopped. " }
+    ""
+}
+
+/// Cut three times with nothing done: it goes on twice, then waits for Continue.
+priv fn cut_again(bin: str, home: str, mut p: CarryPeer, pick: str) -> str needs { std.sys.Host, std.os.Libc } {
+    plays(home, "hang")
+    defer plays(home, "")
+    let .Some(id) = begins(home, mut p, pick, WORK, "got", "") else { return "it was never read. " }
+    for k in 1..4u64 {
+        // Past the frame in which the server hears that it was read.
+        std.time.sleep(std.time.millis(500))
+        let wrong = crash(bin, home, mut p)
+        if !wrong.is_empty() { return wrong }
+        if k == 3 { break }
+        if !carry_wait(home, id, "got", "cut off", 20) || !tui_peer_until(p.fd, mut p.s, mut p.inbox, |_s| carry_log(home, id, "got").len() == k + 1, 20) { return "it did not go on the ${k}th time. " }
+    }
+    if !tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && !s.shown().busy, 10) { return "it went on a third time. " }
+    let ch = p.s.shown()
+    let last = ch.items[ch.items.len() - 1]
+    if last.kind != Kind.Error || last.stop != Stop.Cut.word() || !last.text.contains("cut off 3 times") { return "it does not say why it waits: '${last.text}'. " }
+    plays(home, "")
+    p.s.outbox.push("resume\t$id\n")
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.shown().busy, 10)
+    finishes(home, mut p, WORK, 2)
+}
+
+/// Held at a usage limit: it still waits, and goes on once as the limit resets.
+priv fn cut_held(bin: str, home: str, mut p: CarryPeer, pick: str) -> str needs { std.sys.Host, std.os.Libc } {
+    plays(home, "limit")
+    defer plays(home, "")
+    let .Some(id) = begins(home, mut p, pick, WORK, "got", "") else { return "it was never read. " }
+    if !tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.shown().hold is .Some(_), 20) { return "it is not held. " }
+    plays(home, "")
+    let wrong = crash(bin, home, mut p)
+    if !wrong.is_empty() { return wrong }
+    wrong = finishes(home, mut p, WORK, 0)
+    let n = carry_log(home, id, "got").len()
+    if n != 2 { wrong.push("it was given $n messages. ") }
+    wrong
+}
+
+/// How many times the stand-in of chat `id` was told that chat `kid` ended.
+priv fn told_of_kid(home: str, id: str, kid: str) -> u64 needs { std.sys.Fs } { carry_log(home, id, "got").count(|l| l.contains("Subagent $kid ")) }
+
+/// An agent at work with two children at work: each goes on as itself, and it hears of each child once.
+priv fn cut_family(bin: str, home: str, mut p: CarryPeer, pick: str) -> str needs { std.sys.Host, std.os.Libc } {
+    let id = "${std.time.wall_ns()}-1"
+    p.s.start(id, "$home/proj", pick)
+    p.s.outbox.push("${records("bot\t$id\t$home/proj", ["Pip", "7"])}\n")
+    p.s.send(WORK)
+    let kids = ["$id-a", "$id-b"]
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.unsent(s.open).is_empty(), 10)
+    for k in kids { p.s.outbox.push("${records("spawn\t$k\t$home/proj", [id.clone(), "", WORK.clone()])}\n") }
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |_s| kids.all(|k| carry_log(home, k, "ended").len() > 1), 30)
+    let wrong = crash(bin, home, mut p)
+    if !wrong.is_empty() { return wrong }
+    let _ = tui_peer_until(p.fd, mut p.s, mut p.inbox, |s| s.held && !s.shown().busy && kids.all(|k| told_of_kid(home, id, k) > 0), 90)
+    for who in [id.clone(), kids[0].clone(), kids[1].clone()] {
+        wrong.push(steps_wrong(home, who))
+        let n = carry_log(home, who, "got").count(|l| l.contains("cut off"))
+        if n != 1 { wrong.push("$who went on $n times. ") }
+    }
+    for k in kids { if told_of_kid(home, id, k) != 1 { wrong.push("it heard of $k ${told_of_kid(home, id, k)} times. ") } }
+    wrong
+}
+
+/// Starts two servers of the scratch HOME `$1` at once, the executable `$2`, and says how many run after.
+priv const TWO_SERVERS: str = "for _ in 1 2; do env -i HOME=\"$$1\" PATH=\"$$1/.local/bin:/usr/bin:/bin\" FINAL_DEBUG=1 \"$$2\" --serve >/dev/null 2>&1 </dev/null & done; sleep 3; n=0; for p in $$(pgrep -f -- --serve); do ps eww -o command= -p $$p | tr ' ' '\\n' | grep -qx \"HOME=$$1\" && n=$$((n+1)); done; echo $$n"
+
+/// Two servers started at once after a crash: one runs, and the turn goes on once.
+priv fn cut_twins(bin: str, home: str, mut p: CarryPeer, pick: str) -> str needs { std.sys.Host, std.os.Libc } {
+    let .Some(id) = begins(home, mut p, pick, WORK, "ran", "\"step\": 3}") else { return "it never ran. " }
+    let err = ""
+    let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_KILL, "sh", home.clone()], "/", mut err)
+    let n = (run_tool("/bin/sh", ["-c", TWO_SERVERS, "sh", home.clone(), bin.clone()], "/", mut err) ?? "").trim()
+    if !carry_dial(bin, home, mut p) { return "no server runs. " }
+    let wrong = finishes(home, mut p, WORK, 1)
+    if n != "1" { wrong.push("$n servers run. ") }
+    if carry_log(home, id, "got").len() != 2 { wrong.push("it went on more than once. ") }
+    wrong
+}
+
+/// Started by `final $how` alone, with no window: a window elsewhere joining (`--attach`), or the login item's (`--login`).
+priv fn cut_started(bin: str, home: str, mut p: CarryPeer, pick: str, how: str) -> str needs { std.sys.Host, std.os.Libc } {
+    let .Some(id) = begins(home, mut p, pick, WORK, "ran", "\"step\": 2}") else { return "it never ran. " }
+    let err = ""
+    let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_KILL, "sh", home.clone()], "/", mut err)
+    let _ = run_tool("/bin/sh", ["-c", "sleep 2 | env -i HOME=\"$$1\" PATH=\"$$1/.local/bin:/usr/bin:/bin\" FINAL_DEBUG=1 \"$$2\" \"$$3\" >/dev/null 2>&1", "sh", home.clone(), bin.clone(), how.clone()], "/", mut err)
+    let on = carry_wait(home, id, "got", "cut off", 20)
+    if !carry_dial(bin, home, mut p) { return "no server runs. " }
+    let wrong = finishes(home, mut p, WORK, 1)
+    if !on { wrong.push("it did not go on with no window. ") }
+    wrong
+}
+
+/// `out`, what went wrong as `pick` was cut in the way `name` says; "" nothing.
+priv fn named(pick: str, name: str, out: str) -> str { if out.is_empty() { "" } else { "$pick, $name: $out\n" } }
+
+/// `pick` cut at each moment: what went wrong.
+priv fn restart_e2e(pick: str) -> str needs { std.sys.Host, std.os.Libc } {
+    let bin = std.sys.Env.var("FINAL_E2E_BIN") ?? ""
+    if bin.is_empty() { return "" }
+    let err = ""
+    let home = (run_tool("/bin/sh", ["-c", "cd -P -- \"$$(mktemp -d)\" && pwd -P"], "/", mut err) ?? "").trim()
+    if !home.starts_with("/") { return "no scratch folder" }
+    let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_SETUP, "sh", home.clone(), "server/chats/e2e_agent.py"], "", mut err)
+    let p = CarryPeer { cuts: false, fd: -1, s: Session {}, inbox: std.bytes.Bytes.new() }
+    if !carry_dial(bin, home, mut p) { return "The server did not start in $home. $err" }
+    let wrong = ""
+    wrong.push(named(pick, "read and nothing done", cut_once(bin, home, mut p, pick, "got", "", "")))
+    wrong.push(named(pick, "a command running", cut_once(bin, home, mut p, pick, "ran", "\"step\": 3}", "")))
+    wrong.push(named(pick, "between commands", cut_once(bin, home, mut p, pick, "ended", "\"step\": 2}", "")))
+    wrong.push(named(pick, "its CLI alive after its server", cut_once(bin, home, mut p, pick, "ran", "\"step\": 2}", "linger")))
+    wrong.push(named(pick, "sent and not read", cut_unread(bin, home, mut p, pick)))
+    wrong.push(named(pick, "stopped", cut_stopped(bin, home, mut p, pick)))
+    wrong.push(named(pick, "again and again", cut_again(bin, home, mut p, pick)))
+    wrong.push(named(pick, "held at a limit", cut_held(bin, home, mut p, pick)))
+    wrong.push(named(pick, "an agent and its subagents", cut_family(bin, home, mut p, pick)))
+    wrong.push(named(pick, "two servers at once", cut_twins(bin, home, mut p, pick)))
+    wrong.push(named(pick, "a window elsewhere joining", cut_started(bin, home, mut p, pick, "--attach")))
+    wrong.push(named(pick, "the login item", cut_started(bin, home, mut p, pick, "--login")))
+    p.env = "FINAL_BOOT=${std.time.wall_ns() / 1000000000 + 60}"
+    wrong.push(named(pick, "the computer restarted", cut_once(bin, home, mut p, pick, "ran", "\"step\": 3}", "")))
+    close_fd(p.fd)
+    let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_KILL, "sh", home.clone()], "/", mut err)
+    if !wrong.is_empty() { return "$wrong In $home" }
+    let _ = run_tool("/bin/rm", ["-rf", "--", home.clone()], "/", mut err)
+    ""
+}
+
+test "Claude Code's chats go on by themselves after their server's end, each message and command once" {
+    provide { std.sys.Host, std.os.Libc } {
+        let wrong = restart_e2e("haiku")
+        if !wrong.is_empty() { std.sys.Stdio.eprintln(wrong) }
+        assert wrong.is_empty()
+    }
+}
+
+test "Codex's chats go on by themselves after their server's end, each message and command once" {
+    provide { std.sys.Host, std.os.Libc } {
+        let wrong = restart_e2e("codex:gpt-5")
+        if !wrong.is_empty() { std.sys.Stdio.eprintln(wrong) }
+        assert wrong.is_empty()
+    }
+}
+
+test "Antigravity's chats go on by themselves after their server's end, each message and command once" {
+    provide { std.sys.Host, std.os.Libc } {
+        let wrong = restart_e2e("agy:gemini-pro")
+        if !wrong.is_empty() { std.sys.Stdio.eprintln(wrong) }
+        assert wrong.is_empty()
+    }
+}
+
+test "Grok's chats go on by themselves after their server's end, each message and command once" {
+    provide { std.sys.Host, std.os.Libc } {
+        let wrong = restart_e2e("grok:grok-4")
+        if !wrong.is_empty() { std.sys.Stdio.eprintln(wrong) }
+        assert wrong.is_empty()
+    }
+}

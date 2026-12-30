@@ -2,7 +2,7 @@ package com.wannabespace.finalapp.kit
 
 // What a failed turn or a missing folder says, as the Mac says it.
 
-/** Whether what a turn failed with says the agent is not signed in (signed_out in app.blood). */
+/** Whether what a turn failed with says the agent is not signed in (signed_out in chat/sending.blood). */
 fun signedOut(text: String): Boolean {
     val l = text.lowercase()
     return listOf("failed to authenticate", "not logged in", "please run /login", "invalid authentication", "401 unauthorized").any { it in l }
@@ -12,7 +12,7 @@ fun signedOut(text: String): Boolean {
  *  "<agent> is not installed on this machine." record). */
 fun agentMissing(text: String): Boolean = text.endsWith(" is not installed on this machine.")
 
-/** An error item's title (failure_title in app.blood): a key its maker refused when the agent ran on
+/** An error item's title (failure_title in chat/sending.blood): a key its maker refused when the agent ran on
  *  an API key ending [last4] ("" for none), what a sign-in that ran out says, a missing agent by the
  *  machine's name, the item's own words else. */
 fun failureTitle(it: Item, agent: Agent, machine: String, last4: String = ""): String = when {
@@ -29,7 +29,7 @@ fun goneOf(out: String, asked: List<String>): Set<String> =
 /** Whether it works in a worktree Final made (<repo>.worktrees/<name>), which can be removed under it. */
 val Chat.inWorktree: Boolean get() = WORKTREES in cwd
 
-/** Why a turn run on an API key failed, from its words (key_why in server/secret.blood). */
+/** Why a turn run on an API key failed, from its words (key_why in server/agents/api_keys.blood). */
 enum class KeyWhy { Invalid, Credit, Rate, Disabled, Other }
 
 fun keyWhy(text: String): KeyWhy {
@@ -44,7 +44,7 @@ fun keyWhy(text: String): KeyWhy {
 }
 
 /** A failed turn's plain cause when its CLI ran on an API key ending [last4] ("" for none) and its
- *  words say the key was the trouble; "" otherwise (key_trouble in server/secret.blood). */
+ *  words say the key was the trouble; "" otherwise (key_trouble in server/agents/api_keys.blood). */
 fun keyTrouble(a: Agent, last4: String, text: String): String {
     if (last4.isEmpty()) return ""
     return when (keyWhy(text)) {
@@ -57,7 +57,7 @@ fun keyTrouble(a: Agent, last4: String, text: String): String {
 }
 
 /** The last four of each CLI's API key a "keys" record says is set (read_keys in
- *  server/secret.blood), by its command: never a key, only how it stands. */
+ *  server/agents/api_keys.blood), by its command: never a key, only how it stands. */
 fun parseKeys(rest: String): Map<String, String> {
     val p = decodeAll(rest)
     val out = mutableMapOf<String, String>()

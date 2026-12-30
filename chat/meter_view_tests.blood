@@ -1,0 +1,107 @@
+namespace final
+
+test "the meter's totals come apart a part at a time" {
+    assert meter_totals(" · 52K tokens (88% cached) · $0.41 · 2m 13s") == ["52K tokens (88% cached)", "$0.41", "2m 13s"]
+    assert meter_totals("") == []
+    // A " · " stands only between two parts: none is left when no context follows (after Start fresh).
+    assert closed(["52K tokens", "2s"], true) == "52K tokens · 2s · " && closed(["52K tokens", "2s"], false) == "52K tokens · 2s" && closed([], true) == ""
+}
+
+test "the meter's breakdown opens above it, in the app's faces" {
+    let a = sample_app()
+    a.set_panel(Panel.Weights, true)
+    let main = ui.key("root").child("panes").child("main").child("g1").child("card")
+    let (scene, fb) = drawn(a, 1180.0)
+    let composer = scene.rect_of(main.child("bottom").child("composer")) ?? { assert false; return }
+    let meter = scene.rect_of(main.child("bottom").child("composer").child("tools").child("meter")) ?? { assert false; return }
+    let panel = scene.rect_of(main.child("lists").child("weights").child("place").child("panel")) ?? { assert false; return }
+    // Right over the meter, its right edge on the composer's.
+    assert std.f32.abs(meter.y - panel.y - panel.h - POPOVER_GAP) < 1.0 && std.f32.abs(panel.x + panel.w - composer.x - composer.w) < 2.0
+    assert meter.x + meter.w <= composer.x + composer.w && meter.y > composer.y
+    let bytes = scene.slab.v.decl.bytes
+    for r in fb.runs {
+        let off = r.byte_off.to_u64()
+        assert r.face >= SANS || std.text.from_utf8_lossy(bytes[off..off + r.byte_len.to_u64()]) == "⌘N"
+    }
+    assert share(1, 1000) == "<1%" && share(250, 1000) == "25%"
+}
+
+test "the meter's panel says how full in a sentence with one gauge, its parts in words, and what to do whole" {
+    let panel = card_in(1).child("lists").child("weights").child("place").child("panel")
+    for (context, bot, busy) in [(12400u64, false, false), (970000u64, false, false), (850000u64, true, false), (1000000u64, true, true)] {
+        let a = sample_app()
+        a.set_panel(Panel.Weights, true)
+        a.chats[1].meter.context = context
+        if bot { a.chats[1].bot = "Pip" }
+        a.chats[1].busy = busy
+        let s = a.chats[1]
+        let (scene, fb) = drawn(a, 1180.0)
+        let words: Vec<str> = []
+        for r in fb.runs { words.push(std.text.from_utf8_lossy(scene.slab.v.decl.bytes[r.byte_off.to_u64()..r.byte_off.to_u64() + r.byte_len.to_u64()])) }
+        // The sentence and the percent at its end, the gauge as wide as the text's column.
+        assert shows_text(scene, s.meter.says()) && shows_text(scene, meter_head(s.meter))
+        let p = scene.rect_of(panel) ?? { assert false; return }
+        let gauge = scene.rect_of(panel.child("head").child("gauge")) ?? { assert false; return }
+        let size = scene.rect_of(panel.child("head").child("says").child("size")) ?? { assert false; return }
+        let title = scene.rect_of(panel.child("head").child("says").child("title")) ?? { assert false; return }
+        assert gauge.x == title.x && std.f32.abs(size.x + size.w - gauge.x - gauge.w) < 0.5
+        // On the rows' text column: the panel's padding (its outline inside it) and the rows'.
+        assert gauge.x - p.x == MENU_PAD + MENU_ROW_PAD && gauge.w == CONTEXT_W - (MENU_PAD + MENU_ROW_PAD) * 2.0
+        let part = scene.rect_of(panel.child("rows").child("list").index(0).child("label")) ?? { assert false; return }
+        let words_at = scene.rect_of(panel.child("rows").child("list").index(0).child("share")) ?? { assert false; return }
+        let rule = scene.rect_of(panel.child("parts-rule").child("rule").child("label")) ?? { assert false; return }
+        assert part.x == gauge.x && rule.x == gauge.x && std.f32.abs(words_at.x + words_at.w - gauge.x - gauge.w) < 0.5
+        // The caption, whole: its lines put back together are the sentence.
+        let note = room_note(s.meter, who_of(s, agent_of(s.series())))
+        let lines = [w.clone() for w in words if note.contains(w) && w.len() >= 5 && w != panel_act(false).name]
+        assert std.text.join(lines, " ") == note.replace("\n", " ") && lines.len() <= 4
+        // The parts in words: no estimate dressed as a measure.
+        for part in s.context_parts() { assert shows_text(scene, part.label) && shows_text(scene, share_words(part.tokens, context)) }
+        assert !words.any(|w| w.contains("≈")) && !words.any(|w| w.starts_with("about") && w.contains("%"))
+        // A chat's action, its two lines whole at the panel's width; a bot has none, its context is compacted.
+        let act = panel_act(false)
+        assert shows_text(scene, act.name) == !bot && shows_text(scene, act.under) == !bot
+        if !bot { assert scene.rect_of(panel.child("continue").index(0).child("line").child("icon")) is .Some(g) && g.x == gauge.x }
+    }
+}
+
+test "the meter line splits after its context part" {
+    assert meter_parts("context 12K / 1M · 52K tokens") == ("context 12K / 1M", " · 52K tokens")
+    assert meter_parts("2 turns") == ("", "2 turns")
+}
+
+test "the closed meter's context is the percent of its window, or its size with none" {
+    assert meter_head(Meter { context: 50000, window: 1000000 }) == "5%" && meter_head(Meter { context: 1200000, window: 1000000 }) == "100%"
+    assert meter_head(Meter { context: 12000 }) == "context 12K" && meter_head(Meter {}) == ""
+    let s = Chat.new("c", "/w")
+    s.meter = Meter { turns: 1, context: 53600, window: 1000000, tokens: 1200000, cached: 1104000, cost: 1.21, priced: true, ms: 307000 }
+    assert meter_said(s) == "Plenty of room, 5% full. 1.2M tokens (92% cached), $1.21, 5m 7s"
+    s.busy = true
+    assert meter_said(s) == "Plenty of room, 5% full."
+    s.meter.window = 0
+    assert meter_said(s) == "53.6K tokens so far."
+}
+
+test "a gauge fills a cell a step to its new value, and lands on it" {
+    assert fill_at(2, 5, 0) == 3 && fill_at(2, 5, 1) == 4 && fill_at(2, 5, 2) == 5 && fill_at(2, 5, 9) == 5
+    assert fill_at(9, 1, FILL_STEPS) == 1 && fill_at(0, 20, 0) > 0 && fill_at(0, 20, FILL_STEPS) == 20
+    assert fill_at(4, 4, 0) == 4
+}
+
+test "a gauge given a new value mid-fill fills on from the cells showing" {
+    let a = sample_app()
+    a.now = 10 * HOLD
+    a.noticed.chat = "c1"
+    a.noticed.whole = true
+    a.noticed.cells = 6
+    a.strike("gauge", "0", FILL_STEPS, 0)
+    a.now += STEP
+    let _ = a.notice(a.now)
+    assert meter_cells(a.chats[1]) != 6
+    assert a.beat("gauge") is .Some((0, from)) && from == "${fill_at(0, 6, 1)}"
+}
+
+test "a gauge reads its share: none is nothing, a sliver is one cell, more is its part" {
+    assert part_of(0, 100) == 0.0 && part_of(5, 0) == 0.0
+    assert part_of(50, 100) == 0.5 && part_of(150, 100) == 1.0
+}

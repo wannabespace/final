@@ -1,0 +1,201 @@
+namespace final
+
+test "the open chat is looked at only while the window is in front, and the server told once" {
+    let a = App.new("/w", "s")
+    a.receive("c1\t${record("user", "one")}")
+    a.receive("c2\t${record("user", "two")}")
+    a.receive("c2\tclaude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}")
+    a.receive("c1\tclaude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}")
+    assert a.chats[0].unread && a.chats[1].unread && a.unseen() == 2
+    // Behind another app, the open chat stays unseen.
+    a.select(0)
+    a.active = false
+    assert !a.look() && a.chats[0].unread && a.outbox.is_empty()
+    // In front, it is seen and the server told; the next turn of the loop tells it nothing more.
+    a.active = true
+    assert a.look() && !a.chats[0].unread && a.outbox == ["read\tc1\n"]
+    assert !a.look() && a.outbox.len() == 1
+    // Selecting no longer sees a chat by itself: the loop does, in front.
+    a.select(1)
+    assert a.chats[1].unread
+    // What the server says it read is read here too, and its mark makes the state whole.
+    a.receive("c2\t${record("read", "")}")
+    assert !a.chats[1].unread && a.unseen() == 0
+    assert !a.found
+    a.receive("brief\t\"*\"")
+    assert a.found && a.chats.len() == 3
+    a.rejoin()
+    assert !a.found
+}
+
+/// Whether Go ▸ Next Unseen can be taken now.
+priv fn unseen_on(a: App) -> bool { shortcuts(a).any(|s| s.title == "Next Unseen" && s.on) }
+
+test "a bot's agents ending unseen count for nothing in the Dock and ⌘J passes them: their bot heard" {
+    let a = App.new("/p1", "s")
+    let bot = Chat.new("b", "/p1")
+    bot.bot = "Pip"
+    bot.items.push(Item { kind: .User, text: "go" })
+    let kid = Chat.new("k", "/p1")
+    kid.parent = "b"
+    kid.unread = true
+    kid.items.push(Item { kind: .User, text: "part" })
+    a.chats.insert(0, kid) ?? ()
+    a.chats.insert(0, bot) ?? ()
+    assert a.unseen() == 0 && a.next_unseen() is .None
+    a.chats[0].unread = true
+    assert a.unseen() == 1 && a.next_unseen() == .Some("b")
+}
+
+test "⌘J goes to the chats that wait on the person though seen, each in turn, once nothing is unseen" {
+    let a = App.new("/p1", "s")
+    for k in 1..5i64 {
+        let c = Chat.new("q$k", "/p1")
+        c.items.push(Item { kind: .User, text: "go" })
+        c.items.push(Item { kind: .Assistant, text: if k == 4 { "Done." } else { "Which one, $k?" } })
+        if k < 4 { c.asks_as = "Which one, $k?" }
+        c.active = k
+        a.chats.insert(0, c) ?? ()
+    }
+    a.current = a.chat_ix("q4") ?? 0
+    assert a.unseen() == 0 && a.needs_you(a.chat_ix("q1") ?? 0) && unseen_on(a)
+    for want in ["q1", "q2", "q3", "q1"] {
+        assert a.next_unseen() == .Some(want.clone())
+        a.open_unseen()
+        assert a.chats[a.current].id == want
+    }
+    // One that ended unseen still goes first; answered or alone in view, there is nowhere to go.
+    let four = a.chat_ix("q4") ?? 0
+    a.chats[four].unread = true
+    assert a.next_unseen() == .Some("q4")
+    a.chats[four].unread = false
+    for id in ["q2", "q3"] { let i = a.chat_ix(id) ?? 0; a.chats[i].archived = true }
+    assert a.next_unseen() is .None && !unseen_on(a)
+}
+
+test "news from other folders marks their rows, counts in the Dock, and ⌘J goes there last" {
+    let a = App.new("/p1", "s")
+    a.projects = ["/p1", "/p2"]
+    assert a.next_unseen() is .None && !unseen_on(a)
+    a.receive(records("brief", ["x", "/p2", "Fix it", "working", "5"]))
+    assert a.news_in("/p2") == (1, Status.Working) && a.unseen() == 0
+    assert a.news_in("/p1") == (0, Status.Idle)
+    a.receive(records("brief", ["x", "/p2", "Fix it", "unseen", "9"]))
+    a.receive(records("brief", ["y", "/p2.worktrees/t", "Other", "failed", "7"]))
+    assert a.news_in("/p2") == (2, Status.Failed) && a.unseen() == 2 && unseen_on(a)
+    // This folder's unseen chat goes first, then the one that ended longest ago elsewhere.
+    a.receive("c1\t${record("user", "one")}")
+    a.receive("c1\tclaude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}")
+    assert a.next_unseen() == .Some("c1") && a.unseen() == 3
+    a.open_unseen()
+    assert a.chats[a.current].id == "c1" && a.switch is .None
+    a.receive("c1\t${record("read", "")}")
+    assert a.next_unseen() == .Some("y")
+    a.open_unseen()
+    assert a.reach == "y" && a.switch == .Some("/p2.worktrees/t")
+    // Read there, it goes quiet here.
+    a.receive(records("brief", ["y", "/p2.worktrees/t", "Other", "idle", "7"]))
+    assert a.news_in("/p2") == (1, Status.Unread)
+    a.rejoin()
+    assert a.elsewhere.is_empty() && a.unseen() == 0
+}
+
+test "a banner says how a turn ended, and none rings for a child or a bot whose children work" {
+    let a = App.new("/w", "s")
+    let c = Chat.new("c1", "/w")
+    c.items.push(Item { kind: .User, text: "go" })
+    c.items.push(Item { kind: .Assistant, text: "\n  All done: the build passes.\nMore." })
+    a.chats = [c]
+    assert a.banner(0) == .Some(("go", "All done: the build passes."))
+    a.chats[0].items.push(Item { kind: .Assistant, text: "x".repeat(200) })
+    assert (a.banner(0) ?? ("", "")).1 == "${"x".repeat(120)}…"
+    a.chats[0].items.push(Item { kind: .Error, text: "Not signed in" })
+    assert a.banner(0) == .Some(("go", "Failed: Not signed in"))
+    a.chats[0].items.push(Item { kind: .User, text: "again" })
+    a.chats[0].items.push(Item { kind: .Notice, text: "Stopped after 3s" })
+    assert a.banner(0) == .Some(("go", "Stopped"))
+    a.chats[0].items.push(Item { kind: .User, text: "once more" })
+    assert a.banner(0) == .Some(("go", "Finished"))
+    // A bot is its name; while a chat it started works it rings nothing, nor does that chat.
+    a.chats[0].bot = "Pip"
+    let k = Chat.new("k1", "/w")
+    k.parent = "c1"
+    k.busy = true
+    a.chats.push(k)
+    assert a.banner(0) is .None && a.banner(1) is .None
+    a.chats[1].busy = false
+    assert a.banner(0) == .Some(("Pip", "Finished")) && a.banner(1) is .None
+    a.chats[0].archived = true
+    assert a.banner(0) is .None
+}
+
+test "a turn's end left unread rings once, whatever becomes of the compaction after it" {
+    let done = "c1\tclaude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}"
+    let a = App.new("/w", "s")
+    a.receive("c1\t${record("user", "one")}")
+    a.receive(done)
+    a.receive(records("brief", ["*"]))
+    a.replaying = false
+    a.active = false
+    assert a.ring().is_empty()
+    a.receive("c1\t${record("user", "two")}")
+    a.receive(done)
+    assert a.ring().len() == 1
+    for _ in 0..2 {
+        a.receive("c1\t${records("wake", ["Compacting", "handover", "asked"])}")
+        assert a.ring().is_empty()
+        a.receive("c1\tclaude\t{\"type\":\"result\",\"is_error\":true,\"result\":\"API Error: 529 Overloaded\"}")
+        a.receive("c1\t${record("uncut", "")}")
+        assert a.chats[0].unread && !a.chats[0].busy && a.chats[0].items[a.chats[0].items.len() - 1].text.starts_with("Not compacted: ")
+        assert a.ring().is_empty()
+    }
+    // The next turn's end is its own.
+    a.receive("c1\t${record("user", "three")}")
+    a.receive(done)
+    assert a.ring().len() == 1
+}
+
+test "banners ring once a turn, only behind another app, never for what was unseen at the start" {
+    let a = App.new("/w", "s")
+    a.receive("c1\t${record("user", "one")}")
+    a.receive("c1\tclaude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}")
+    a.receive(records("brief", ["x", "/p2", "Old", "unseen", "5"]))
+    a.active = false
+    // Not before the replay is whole, and not for what it brought.
+    assert a.ring().is_empty()
+    a.receive(records("brief", ["*"]))
+    a.replaying = false
+    assert a.ring().is_empty() && a.primed
+    // A turn ends behind another app: one banner, once.
+    a.receive("c1\t${record("user", "two")}")
+    a.receive("c1\tclaude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}")
+    let rung = a.ring()
+    assert rung.len() == 1 && rung[0].title == "One" && rung[0].chat == "c1" && a.ring().is_empty()
+    // In another folder: it says where.
+    a.receive(records("brief", ["y", "/p2", "Fix it", "failed", "9"]))
+    let far = a.ring()
+    assert far.len() == 1 && far[0].text == "Failed in p2" && far[0].chat == "y"
+    // In front, a turn's end rings nothing, then or once the window is behind again.
+    a.active = true
+    a.receive("c1\t${record("user", "three")}")
+    a.receive("c1\tclaude\t{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}")
+    assert a.ring().is_empty()
+    a.active = false
+    assert a.ring().is_empty()
+    // A banner's click opens its chat in its folder.
+    a.open_id("y")
+    assert a.reach == "y" && a.switch == .Some("/p2")
+}
+
+test "a chat stopped unseen says it was stopped, not that it finished" {
+    let c = Chat.new("k1", "/w")
+    c.items.push(Item { kind: .User, text: "go" })
+    c.items.push(Item { kind: .Notice, text: "Stopped after 12s" })
+    c.unread = true
+    assert c.status() == Status.Stopped
+    c.items.push(Item { kind: .User, text: "again" })
+    c.items.push(Item { kind: .Assistant, text: "Done." })
+    assert c.status() == Status.Unread
+    c.unread = false
+    assert c.status() == Status.Idle
+}

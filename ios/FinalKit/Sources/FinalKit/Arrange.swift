@@ -1,7 +1,7 @@
 import Foundation
 
 /// The chat list's grouping, order and what its rows show, as `~/.final/list` keeps them:
-/// "date active show=model,time,place" (`App.arrangement` and `App.arrange` in chat_list.blood).
+/// "date active show=model,time,place" (`App.arrangement` and `App.arrange` in sidebar/chat_list.blood).
 public struct Arrangement: Equatable, Sendable {
     /// By the day chats fall on, their model, where they work (`App.where_from`), or not at all (`GroupBy`).
     public enum Group: String, Sendable, CaseIterable { case date, model, place, none }
@@ -108,7 +108,7 @@ public func shelves(_ chats: [Chat], _ a: Arrangement, model: (Chat) -> String, 
     return out
 }
 
-/// The chat list's group for a chat last active (or started) at `at` (chat_list.blood's `day_group`):
+/// The chat list's group for a chat last active (or started) at `at` (sidebar/chat_list.blood's `day_group`):
 /// Today, Yesterday, Previous 7 days, Previous 30 days, a month of the last twelve, then the year.
 public func dayGroup(_ at: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
     let back = calendar.dateComponents([.day], from: calendar.startOfDay(for: at), to: calendar.startOfDay(for: now)).day ?? 0

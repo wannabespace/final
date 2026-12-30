@@ -1,0 +1,167 @@
+namespace final
+
+test "continuing a chat opens a new one in its place and on its model, naming its transcript" {
+    let a = App.new("/r/proj", "s")
+    let c = Chat.new("c1", "/r/proj.worktrees/fix")
+    c.items.push(Item { kind: .User, text: "fix the login" })
+    c.pick = "opus"
+    a.chats = [c]
+    a.current = 0
+    a.continue_chat()
+    let n = a.chats[a.current]
+    assert n.items.is_empty() && n.cwd == "/r/proj.worktrees/fix" && n.pick == "opus"
+    assert n.draft.text.contains("~/.final/chats/") && n.draft.text.contains("/c1.md")
+}
+
+test "a message the lost connection may have dropped goes again, unless the replay shows it" {
+    let a = App.new("/r/p", "s")
+    a.receive("c1\t${record("user", "one")}")
+    a.select(0)
+    a.chats[0].busy = false
+    a.chats[0].draft.set("got there")
+    a.send()
+    a.chats[0].draft.set("lost")
+    a.send()
+    let sent = a.hand_over()
+    assert sent.len() == 2 && a.unsure.len() == 2 && a.outbox.is_empty()
+    a.rejoin()
+    a.outbox.push("stop\tc1\n")
+    a.receive("c1\t${record("user", "one")}")
+    a.receive("c1\t${record("user", "got there")}")
+    // During the replay an echo confirms nothing.
+    assert a.unsure.len() == 2
+    a.settle()
+    assert a.outbox.len() == 2 && a.outbox[0] == sent[1] && a.outbox[1] == "stop\tc1\n"
+    // Once in, a message's echo confirms it.
+    let again = a.hand_over()
+    assert again.len() == 2 && a.unsure.len() == 1
+    a.receive("c1\t${record("queued", "lost")}")
+    assert a.unsure.is_empty()
+}
+
+test "retry sends the failed message with its own images and leaves the draft alone" {
+    let a = App.new("/r/p", "s")
+    let c = Chat.new("c1", "/r/p")
+    c.items.push(Item { kind: .User, text: "", images: ["/i/old.png"] })
+    c.items.push(Item { kind: .Error, text: "The turn ended with an error." })
+    c.draft.set("next")
+    c.images = ["/i/new.png"]
+    a.chats = [c]
+    a.current = 0
+    a.retry()
+    assert a.outbox.len() == 1 && a.outbox[0].contains("old.png") && !a.outbox[0].contains("new.png")
+    assert a.chats[0].draft.text == "next" && a.chats[0].images == ["/i/new.png"]
+}
+
+test "the window asks the server and shows what it reports" {
+    let a = App.new("/w", "s")
+    a.replaying = false
+    a.chats[0].draft.set("   ")
+    a.send()
+    assert a.outbox.is_empty()
+    a.chats[0].draft.set("hi")
+    a.send()
+    a.send()
+    assert a.outbox == ["send\ts-1\t/w\t\"hi\"\n"] && a.chats[0].sending() && !a.chats[0].busy && a.chats[0].draft.text == ""
+    a.stop()
+    a.stop()
+    assert a.outbox.len() == 2 && a.outbox[1] == "stop\ts-1\n"
+    let _ = a.hand_over()
+    a.receive("s-1\t${record("user", "hi")}")
+    assert a.chats.len() == 1 && a.chats[0].items[0].text == "hi" && a.chats[0].items.len() == 1 && !a.chats[0].sending() && a.chats[0].busy
+}
+
+test "messages sent while Claude works go at once and wait to be taken in" {
+    let a = App.new("/w", "s")
+    a.chats[0].busy = true
+    a.chats[0].draft.set("next")
+    a.send()
+    assert a.chats[0].draft.text == "" && a.outbox.len() == 1 && a.outbox[0].starts_with("send\t")
+    let c = Chat.new("c", "/w")
+    c.apply_record(records("user", ["first"]))
+    c.apply_record("claude\t{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"first\"},\"isReplay\":true}")
+    c.apply_record(records("queued", ["second"]))
+    c.apply_record(records("queued", ["third"]))
+    assert c.queue.len() == 2 && c.items.len() == 1 && c.busy
+    c.apply_record("took\t")
+    assert c.queue.len() == 1 && c.items[1].text == "second"
+    // The turn ends before Claude Code took the last one: it runs next, so the chat stays busy.
+    c.apply(Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: false, detail: "" })
+    assert c.busy && c.queue.len() == 1
+    c.apply_record("took\t")
+    c.apply(Event.Done { cost: 0.0, ms: 0, tokens: 0, cached: 0, window: 0, failed: false, detail: "" })
+    assert !c.busy && c.queue.is_empty() && c.items[c.items.len() - 1].text == "third"
+}
+
+test "joining again keeps the open chat, its draft and what was not sent" {
+    let a = App.new("ssh://box/w", "s")
+    a.receive("c1\t${record("user", "hello")}")
+    a.select(0)
+    a.chats[0].draft.set("half")
+    a.outbox.push("stop\tc1\n")
+    a.rejoin()
+    assert a.chats.len() == 2 && a.chats[a.current].draft.text == "half" && a.outbox == ["stop\tc1\n", "open\tc1\n"]
+    a.receive("c1\t${record("user", "hello")}")
+    assert a.chats[a.current].id == "c1" && a.chats[a.current].draft.text == "half"
+    // A chat not started yet keeps its draft too.
+    a.new_chat()
+    a.chats[a.current].draft.set("new")
+    a.rejoin()
+    assert a.chats[a.current].draft.text == "new"
+}
+
+test "a turn the server's end cut offers Continue, which sends nothing again, and Retry gives the message in doubt" {
+    let a = App.new("/w", "s")
+    let id = a.chats[0].id.clone()
+    a.chats[0].apply_record(records("user", ["go"]))
+    a.chats[0].apply_record(records("fail", ["This turn was cut off 3 times.", "", "cut", "5", "0"]))
+    a.retry()
+    assert a.outbox == ["resume\t$id\n"]
+    // One its agent may not have read, still in the queue, is that one and not the message before it.
+    a.outbox.clear()
+    a.nows = [""]
+    for r in [records("user", ["go"]), records("queued", ["and the docs"]), "gave\t1", record("fail", "x")] { a.chats[0].apply_record(r) }
+    a.retry()
+    assert a.outbox == ["${records("now\t$id\t0", ["and the docs"])}\n"]
+}
+
+/// A window whose chat `a.chats[0]` the person stopped, told so by its server at `now`.
+priv fn stopped_app(now: i64) -> App {
+    let a = App.new("/w", "s")
+    a.now = now
+    let id = a.chats[0].id.clone()
+    for r in [records("user", ["go"]), "stop\t7", "stopped\t"] { a.receive("$id\t$r") }
+    let _ = a.heard_can("", "can\tcompact unqueue now continue")
+    a
+}
+
+test "Continue stands where Stop was once the person stopped the turn, and a second click on Stop is not it" {
+    let a = stopped_app(10_000_000_000)
+    let id = a.chats[0].id.clone()
+    let cmds = ui.Cmds.new<Msg>()
+    assert a.can_resume(0) && send_mark(a, 0) == "play.fill" && a.chats[0].status() == Status.Stopped
+    // The second click of a double click lands on it as it comes.
+    update(mut a, Msg.Resume { ix: 0 }, mut cmds)
+    a.now += RESUME_AFTER - 1
+    update(mut a, Msg.Resume { ix: 0 }, mut cmds)
+    assert a.outbox.is_empty()
+    a.now += 1
+    update(mut a, Msg.Resume { ix: 0 }, mut cmds)
+    assert a.outbox == ["resume\t$id\n"]
+    // Something to send makes it Send again, and a turn that began ends it.
+    a.chats[0].draft.set("and the docs")
+    assert send_mark(a, 0) == "arrow.up"
+    a.chats[0].draft.set("")
+    a.receive("$id\t${records("wake", ["Continued", "continued"])}")
+    assert !a.can_resume(0) && send_mark(a, 0) == "stop.fill"
+}
+
+test "a server that does not say it can is asked for no Continue" {
+    let a = stopped_app(10_000_000_000)
+    a.continues = []
+    let _ = a.heard_can("", "can\tcompact unqueue now")
+    a.now += RESUME_AFTER
+    a.resume(0)
+    assert !a.can_resume(0) && send_mark(a, 0) == "arrow.up" && a.outbox.is_empty()
+    assert !shortcuts(a).any(|s| s.title == "Continue" && s.on)
+}

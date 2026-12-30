@@ -1,6 +1,6 @@
 import Foundation
 
-/// A model as its maker publishes it (model_facts.blood's `Facts`): the words of its name
+/// A model as its maker publishes it (models/model_facts.blood's `Facts`): the words of its name
 /// (lower case, alternatives after a "|"), its full name, its maker, its list price per million
 /// tokens in thousandths of a dollar (0 not published) in, out and cached, the prompt past which it
 /// costs more, the month that was checked, and under its maker's own CLI its context window and

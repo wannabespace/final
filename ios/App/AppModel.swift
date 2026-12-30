@@ -64,7 +64,7 @@ final class AppModel {
 
     private static var dark: Bool { UITraitCollection.current.userInterfaceStyle == .dark }
 
-    /// Where events go: posthog.blood's project; a debug build only to a listener on this device
+    /// Where events go: usage/posthog.blood's project; a debug build only to a listener on this device
     /// that its launch arguments name (`-usagekey`, `-usagehost`), so none reaches the project.
     private static func beginUsage() -> Bool? {
         #if DEBUG

@@ -58,7 +58,7 @@ class ArrangeTests {
         expect(sortedChats(listOf(t1, t2), Arrangement(), now = now).map { it.id } == listOf("t2", "t1"))
     }
 
-    // view/sidebar.blood's `row_meta`: a chat whose worktree is gone says Removed where its place goes.
+    // sidebar/chat_row.blood's `row_meta`: a chat whose worktree is gone says Removed where its place goes.
     @Test fun aRowWhoseWorktreeIsGoneSaysRemoved() {
         var c = Chat("a", "/r.worktrees/fix")
         c.machine = "ssh://mini"

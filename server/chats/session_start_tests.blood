@@ -1,0 +1,126 @@
+namespace final
+
+// The facts a session's start records (`session_start.blood`), read from the agents' own first lines.
+
+/// Claude Code's first line under Final's switches, as a real session gave it (cut to what Final reads).
+priv const CLEAN_INIT: str = r#"{"type":"system","subtype":"init","cwd":"/p","session_id":"s1","tools":["Bash"],"mcp_servers":[],"model":"claude-opus-5-5","permissionMode":"bypassPermissions","slash_commands":[],"apiKeySource":"none","output_style":"default","agents":["claude","Explore","general-purpose","Plan","statusline-setup"],"skills":[],"plugins":[]}"#
+
+/// The same with what Final's switches would keep out, had they failed.
+priv const DIRTY_INIT: str = r#"{"type":"system","subtype":"init","session_id":"s1","tools":["Bash","Read","mcp__github__search"],"mcp_servers":[{"name":"github","status":"connected"},{"name":"linear","status":"pending"}],"model":"claude-opus-5-5","slash_commands":["review"],"output_style":"Explanatory","agents":[],"skills":["pdf","docx"],"plugins":[{"name":"verbs","path":"/x"}]}"#
+
+test "a clean Claude Code start holds one tool and Final's text, nothing more" {
+    let st = started_of(Agent.Claude, CLEAN_INIT, "You are a coding agent.", false)
+    assert st.agent == "Claude Code"
+    assert st.tools == ["Bash"]
+    assert st.reported
+    assert st.model == "claude-opus-5-5"
+    assert st.style == ""
+    assert st.agents.len() == 5
+    assert st.extras().is_empty()
+    assert start_words(st, Began {}) == ("Starting with Final's runtime note, Claude Code's own instructions, 1 tool", "")
+    assert start_words(st, Began { tokens: 2960, exact: true, known: true }) == ("Started with about 2.9K tokens: Final's runtime note, Claude Code's own instructions, 1 tool", "")
+}
+
+test "what got in past the switches is named, each kind counted" {
+    let st = started_of(Agent.Claude, DIRTY_INIT, "", false)
+    assert st.servers == ["github", "linear"]
+    assert st.plugins == ["verbs"]
+    assert st.extras() == ["2 more tools", "2 MCP servers", "2 skills", "1 plugin", "1 slash command", "an output style"]
+    let (head, more) = start_words(st, Began {})
+    assert head == "Starting with Final's runtime note, Claude Code's own instructions, 1 tool"
+    assert more == "and 2 more tools, 2 MCP servers, 2 skills, 1 plugin, 1 slash command, an output style"
+}
+
+test "Codex's instruction files come from its thread's start, its tools from what Final sets" {
+    let line = r#"{"type":"system","subtype":"init","model":"codex:gpt-6.2-sol","session_id":"th1","instruction_sources":["/Users/me/.codex/AGENTS.md"],"mcp_off":["docs"]}"#
+    let st = started_of(Agent.Codex, line, "p", false)
+    assert st.tools == ["exec_command", "write_stdin"]
+    assert !st.reported
+    assert st.files == [Source { path: "/Users/me/.codex/AGENTS.md" }]
+    assert st.off == ["docs"]
+    // Tools Final set are no extra; a file it could not keep out is.
+    assert st.extras() == ["1 instructions file"]
+    assert st.kept.len() == 2
+}
+
+test "a start's record reads back whole, and one with fields it does not know still reads" {
+    let st = started_of(Agent.Claude, DIRTY_INIT, "p", true)
+    st.files = [Source { path: "/a", bytes: 12 }]
+    assert started_from(std.json.encode(st)) == .Some(st)
+    let later = started_from(r#"{"agent":"Grok","prompt":"p","resumed":false,"newer":[1,2]}"#) ?? Started {}
+    assert later.agent == "Grok"
+    assert later.tools.is_empty()
+    assert started_from("not json") == .None
+}
+
+/// A `claude` record of an agent's `line`.
+priv fn claude_rec(line: str) -> str { "claude\t$line" }
+
+/// A chat whose first message started a session of `init`, then its first request's `usage`.
+priv fn session_of(init: str, usage: str) -> Chat {
+    let s = Chat { id: "c", cwd: "/p" }
+    s.apply_record(record("user", "List the files here."))
+    s.apply_record("claude\t$init")
+    s.apply_record(record("started", std.json.encode(started_of(Agent.Claude, init, "Final's text", false))))
+    if !usage.is_empty() { s.apply_record("claude\t$usage") }
+    s
+}
+
+test "a start comes before the message that began it, and its first request says its size" {
+    let s = session_of(CLEAN_INIT, "")
+    assert s.items.len() == 2
+    assert s.items[0].kind == Kind.Start
+    assert s.items[1].kind == Kind.User
+    assert s.began() == Began {}
+    let usage = r#"{"type":"assistant","message":{"usage":{"input_tokens":2,"cache_creation_input_tokens":1215,"cache_read_input_tokens":1784,"output_tokens":9},"content":[]}}"#
+    let m = session_of(CLEAN_INIT, usage)
+    // 3001 measured, less the message's estimate (20 bytes, 5 tokens).
+    assert m.began() == Began { tokens: 2996, exact: true, known: true, read: 3001, less: 5 }
+    // A later request says nothing more of how the session began.
+    m.apply_record(claude_rec(r#"{"type":"assistant","message":{"usage":{"input_tokens":5000},"content":[]}}"#))
+    assert m.began().read == 3001
+}
+
+test "an agent that tells only its context gives an estimate, its reply taken off" {
+    let s = session_of(CLEAN_INIT, "")
+    s.apply_record(claude_rec(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Here they are, all forty of them."}]}}"#))
+    s.apply_record(claude_rec(r#"{"type":"assistant","message":{"usage":{"context_tokens":4000},"content":[]}}"#))
+    let b = s.began()
+    assert b.known
+    assert !b.exact
+    assert b.read == 4000
+    assert b.less == 5 + 9
+}
+
+test "the session a cut began is the cut's line to say, while the message it goes on with is still being given" {
+    let c = Chat { id: "1", cwd: "/w" }
+    for r in [records("user", ["one"]), "claude\t{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Done.\"}]}}", records("wake", ["Compacting", "handover", "moved", ""]), records("queued", ["go on"]), records("carried", ["moved", "63200", "150000", "next", "24530", "2", "12"]), "gave\t1", records("started", [std.json.encode(Started { agent: "Codex" })]), "took\t1"] { c.apply_record(r) }
+    let kinds = [it.kind for it in c.items]
+    assert kinds == [Kind.User, Kind.Assistant, Kind.Carry, Kind.Start, Kind.User]
+    assert c.start_carry(3) == .Some(2)
+}
+
+test "a resumed session carries its context: the panel keeps the start before it" {
+    let usage = r#"{"type":"assistant","message":{"usage":{"input_tokens":3001},"content":[]}}"#
+    let s = session_of(CLEAN_INIT, usage)
+    s.apply_record(record("user", "Go on."))
+    s.apply_record("claude\t$CLEAN_INIT")
+    s.apply_record(record("started", std.json.encode(started_of(Agent.Claude, CLEAN_INIT, "Final's text", true))))
+    s.apply_record(claude_rec(r#"{"type":"assistant","message":{"usage":{"input_tokens":9000},"content":[]}}"#))
+    assert s.items[2].kind == Kind.Start
+    assert s.session_start() == .Some(0)
+    assert s.began().read == 3001
+    assert s.began_at(2).read == 9000
+    let (head, _) = start_words(started_from(s.items[2].text) ?? Started {}, s.began_at(2))
+    assert head == "Resumed with about 8.9K tokens of this chat's context"
+    // A first reading no larger than the message says no size rather than none.
+    let (bare, _) = start_words(started_from(s.items[2].text) ?? Started {}, Began { known: true, read: 3, less: 3 })
+    assert bare == "Resumed this chat's context"
+}
+
+test "a peer's request says its input apart from its output; a context alone is said as one" {
+    assert first_usage(r#"{"type":"assistant","message":{"usage":{"input_tokens":4895,"output_tokens":20},"content":[]}}"#) == .Some((4895u64, true))
+    assert first_usage(r#"{"type":"assistant","message":{"usage":{"context_tokens":5839},"content":[]}}"#) == .Some((5839u64, false))
+    assert first_usage(r#"{"type":"assistant","message":{"content":[]}}"#) == .None
+    assert parse(r#"{"type":"assistant","message":{"usage":{"context_tokens":5839},"content":[]}}"#) == [Event.Context { tokens: 5839 }]
+}

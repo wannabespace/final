@@ -1,0 +1,120 @@
+namespace final
+
+// What each machine lacks to run a chat: which CLIs are not installed there, which are signed out,
+// and which of this Mac's Claude accounts are not on it, read from what its server says anyway (how each
+// agent's list stands, and Claude Code's sign-ins). It is said on the machine's page (machines/machines_panel_view.blood);
+// when no CLI there is ready, also on its row, in a new chat placed there and once in the foot's slot.
+// Installing is the CLIs' panel's (cli_versions.blood).
+
+/// What machine `place` ("" this Mac) lacks: the CLIs not installed, those signed out, those ready, and
+/// this Mac's Claude accounts that are not there, while it has several.
+@derive(Eq, Show)
+pub struct Lacks { place: str, missing: Vec<Agent> = [], out: Vec<Agent> = [], ready: Vec<Agent> = [], others: Vec<str> = [] }
+
+/// Whether no CLI there can run; one whose list failed or is silent may.
+pub fn Lacks.none(l: Lacks) -> bool { l.missing.len() + l.out.len() == AGENTS.len() }
+
+/// The facts in one word, to tell when they change.
+pub fn Lacks.sign(l: Lacks) -> str { "${std.text.join([g.command() for g in l.missing], ",")};${std.text.join([g.command() for g in l.out], ",")}" }
+
+/// Claude Code's sign-ins on machine `m`, none until its server said.
+pub fn App.accounts_on(a: App, m: str) -> Vec<Account> {
+    if m.is_empty() { return a.accounts.clone() }
+    if m == machine_of(a.cwd) { return a.far_accounts.clone() }
+    if a.tie(m) is .Some(t) { t.accounts.clone() } else { [] }
+}
+
+/// Whether Claude Code on machine `m` has no sign-in: it lists its models all the same. Not said of one
+/// whose last chat there ran, or that has an API key.
+priv fn App.no_account(a: App, m: str) -> bool {
+    let list = a.accounts_on(m)
+    if list.is_empty() || list.any(|x| !x.name.is_empty()) || a.latest_on(m, .Some(Agent.Claude)) is .Some(_) { return false }
+    !(m.is_empty() && a.key_of(Agent.Claude).state != KeyState.None)
+}
+
+/// What machine `m` lacks, none until its link holds and its server said how every CLI stands.
+pub fn App.lacks(a: App, m: str) -> Option<Lacks> {
+    if m == machine_of(a.cwd) { if !a.far.is_empty() || a.agent_states.is_empty() { return .None } }
+    else if a.tie(m) is .Some(t) { if t.state() != TieState.Live || t.agent_states.is_empty() { return .None } }
+    else { return .None }
+    let out = Lacks { place: m.clone() }
+    for g in AGENTS {
+        let st = a.state_on(g, m)
+        if st == AgentState.Asking { return .None }
+        if st == AgentState.Missing { out.missing.push(g) }
+        else if a.cannot_run(g, m) || (g == Agent.Claude && a.no_account(m)) { out.out.push(g) }
+        else if st == AgentState.Listed { out.ready.push(g) }
+    }
+    if !m.is_empty() && a.accounts.len() > 1 && out.ready.contains(Agent.Claude) {
+        let there = [x.name.trim().lower() for x in a.accounts_on(m)]
+        if there.any(|n| !n.is_empty()) { out.others = [x.name.clone() for x in a.accounts if !x.name.is_empty() && !there.contains(x.name.trim().lower())] }
+    }
+    .Some(out)
+}
+
+/// Whether no CLI is ready on machine `m`, as far as is known.
+pub fn App.bare(a: App, m: str) -> bool { if a.lacks(m) is .Some(l) { l.none() } else { false } }
+
+/// The first machine with no CLI ready that the person was not told of, for the foot.
+pub fn App.lacks_foot(a: App) -> Option<str> {
+    let all: Vec<str> = [""]
+    for h in a.hosts { all.push(machine_of(h)) }
+    for m in all {
+        let l = a.lacks(m) ?? continue
+        if l.none() && !a.lacks_told.contains((m.clone(), l.sign())) { return .Some(m.clone()) }
+    }
+    .None
+}
+
+/// The person was told of machine `m` (its page opened, or the banner dismissed): the foot is quiet of it
+/// until its facts change.
+pub fn App.tell_lacks(mut a: App, m: str) {
+    let l = a.lacks(m) ?? return
+    if !l.none() { return }
+    a.lacks_told.retain(|x| x.0 != m)
+    a.lacks_told.push((m.clone(), l.sign()))
+}
+
+/// Machine `m`'s server said its facts again: told of others, the foot may say it anew.
+pub fn App.lacks_heard(mut a: App, m: str) {
+    let l = a.lacks(m) ?? return
+    a.lacks_told.retain(|x| x.0 != m || x.1 == l.sign())
+}
+
+/// `~/.final/lacks`: a line a machine told of, with its facts then.
+pub fn told_text(told: Vec<(str, str)>) -> str {
+    let out = ""
+    for x in told { out.push("${x.0}\t${x.1}\n") }
+    out
+}
+pub fn read_told(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for l in text.lines() { let f = l.split("\t"); if f.len() == 2 { out.push((f[0].clone(), f[1].clone())) } }
+    out
+}
+
+/// Asks machine `m`'s server again which CLIs it has and Claude Code's sign-ins; `anew` says they are
+/// being asked while they are.
+pub fn App.ask_facts(mut a: App, m: str, anew: bool) {
+    a.asks_at.push((m.clone(), if anew { "models\t-\tretry\n" } else { "models\t-\n" }))
+    a.asks_at.push((m.clone(), "accounts\n"))
+}
+
+/// The window came forward, perhaps from a sign-in in Terminal: the machines that lack a CLI are asked
+/// again, at most every `REASK_EVERY`.
+pub fn App.ask_lacking(mut a: App) {
+    if a.now - a.lacks_asked < REASK_EVERY { return }
+    a.lacks_asked = a.now
+    let all = [t.machine.clone() for t in a.ties]
+    all.push(machine_of(a.cwd))
+    for m in all { if a.lacks(m) is .Some(l) { if !l.missing.is_empty() || !l.out.is_empty() { a.ask_facts(m, false) } } }
+}
+
+/// What signs CLI `g` in on machine `m`: a page of the settings for this Mac's Claude Code, Terminal else.
+pub fn sign_in_msg(g: Agent, m: str) -> Msg { if signs_in(g, m) { Msg.SignIn { id: "" } } else { Msg.Terminal { place: m.clone(), login: g.login() } } }
+
+/// "a", "a and b", "a, b and c".
+pub fn and_list(words: Vec<str>) -> str {
+    if words.len() < 2 { return std.text.join(words, "") }
+    "${std.text.join(words.slice(0, words.len() - 1), ", ")} and ${words[words.len() - 1]}"
+}

@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the chat needs from an agent's stream (server/claude.blood's `Event`): every agent's lines
+/// What the chat needs from an agent's stream (server/agents/claude.blood's `Event`): every agent's lines
 /// reach the window as Claude Code's stream-json, so one reader serves them all.
 public enum Event: Equatable, Sendable {
     case initialized(model: String, session: String)

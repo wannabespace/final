@@ -1,0 +1,436 @@
+namespace final.usage
+
+// Usage analytics (docs/ANALYTICS.md): what the person does in the window and how much each turn
+// used, as events of one fixed catalogue (`Name`) whose properties are typed (`Props`), sent in
+// batches to the developer's PostHog project (posthog.blood) by a child process of the window
+// (`final --usage-send`), never from the frame loop and never from a server. What was said or
+// where is never a property: no field of `Props` is a string but a `Token`, which only this
+// namespace builds, from a word of a fixed shape that a list the app knows has, or else "other".
+
+/// How often the window hands what it recorded to the spool and starts a send, in nanoseconds
+/// (with FINAL_DEBUG, every second, so a test sees its events at once).
+pub const FLUSH_EVERY: i64 = 10000000000
+pub const DEBUG_FLUSH_EVERY: i64 = 1000000000
+
+/// The most events kept waiting: in the window before a flush, and in the spool (the oldest go,
+/// counted, past either).
+pub const PENDING_MAX: u64 = 500
+pub const SPOOL_MAX: u64 = 2000
+
+/// The most events one request carries (a few hundred kilobytes, far under PostHog's 20 MB).
+pub const BATCH_MAX: u64 = 100
+
+/// A failed send waits this long, doubling each time up to `BACKOFF_MOST` (nanoseconds).
+pub const BACKOFF_FIRST: i64 = 15000000000
+pub const BACKOFF_MOST: i64 = 1800000000000
+
+/// What every event of this window carries: the app's version and build, the Mac's system,
+/// processor and language, and the window's size.
+@derive(Eq, Show)
+pub struct Common {
+    version: Token = Token { word: "dev" },
+    build: u64 = 0,
+    os_major: u64 = 0,
+    os_minor: u64 = 0,
+    arch: Arch = Arch.Other,
+    language: Token = Token { word: "und" },
+    size: Size = Size.Medium,
+}
+
+/// The window's width as a size.
+pub fn size_of(w: f32) -> Size { if w < 900.0 { Size.Small } else if w < 1300.0 { Size.Medium } else if w < 1800.0 { Size.Large } else { Size.Huge } }
+
+/// What PostHog keeps on the person's profile (`$set`): the same facts every event carries.
+@derive(Eq, Show, std.Json)
+priv struct Person { app_version: Token, app_build: u64, os_major: u64, os_minor: u64, arch: Arch, language: Token }
+
+/// One event as it is sent: the catalogue's name, the install's id, its own id (a UUID, so a batch
+/// sent twice is kept once) and time, and its properties with PostHog's own: the library, no
+/// location looked up from the address (`$geoip_disable`), and on `app_launch` the person's facts.
+@derive(Eq, Show, std.Json)
+priv struct Wire { event: Name, distinct_id: str, uuid: str, timestamp: str, properties: WireProps }
+
+@derive(Eq, Show, std.Json)
+priv struct WireProps {
+    @std.Json(flatten)
+    props: Props,
+    @std.Json(rename: "$$lib")
+    lib: str = "final",
+    @std.Json(rename: "$$lib_version")
+    lib_version: Token,
+    @std.Json(rename: "$$geoip_disable")
+    geoip_disable: bool = true,
+    @std.Json(rename: "$$set", omit_empty)
+    set: Option<Person> = .None,
+}
+
+/// Event `e` as the line it is kept and sent as, for install `id`, with event id `uuid`, at wall
+/// time `at` (ns).
+pub fn line(e: Event, id: str, uuid: str, at: i64, c: Common) -> str {
+    let p = Props {
+        app_version: .Some(c.version.clone()),
+        app_build: .Some(c.build),
+        os_major: .Some(c.os_major),
+        os_minor: .Some(c.os_minor),
+        arch: .Some(c.arch),
+        language: .Some(c.language.clone()),
+        window: .Some(c.size),
+        ..e.props.clone()
+    }
+    let set: Option<Person> = if e.name == Name.AppLaunch { .Some(Person { app_version: c.version.clone(), app_build: c.build, os_major: c.os_major, os_minor: c.os_minor, arch: c.arch, language: c.language.clone() }) } else { .None }
+    std.json.encode(Wire { event: e.name, distinct_id: id.clone(), uuid: uuid.clone(), timestamp: stamp(at), properties: WireProps { props: p, lib_version: c.version.clone(), set } })
+}
+
+/// Wall time `at` (ns) in ISO 8601, UTC, to the millisecond ("2026-12-25T16:19:43.632Z").
+pub fn stamp(at: i64) -> str { "${std.time.format_civil(std.time.utc(std.time.Timestamp { ns: at }), "%Y-%m-%dT%H:%M:%S.%N")[0..23]}Z" }
+
+/// A version 7 UUID (time first, as PostHog asks) from wall time `at` (ns) and random bits.
+pub fn uuid7(at: i64, r1: u64, r2: u64) -> str { std.Uuid.v7_from((at / 1000000).to_u64(), r1 & 0x0fffu64, r2 & std.uuid.LOW_BITS).text() }
+
+/// The body PostHog's batch endpoint takes: the project key and the events' lines.
+pub fn body(key: str, lines: Vec<str>) -> str { "{\"api_key\":${std.json.encode(key)},\"batch\":[${std.text.join(lines, ",")}]}" }
+
+/// What a send did, as the child says it to the window on its last line: so many sent, or dropped
+/// (refused for good), or to try again after so many seconds (0: the window's own backoff); or
+/// nothing done, as sharing is off or another send is running.
+@derive(Copy, Eq, Show)
+pub enum Reply { Sent { n: u64 }, Dropped { n: u64 }, Again { after: u64 }, Off, Busy }
+
+/// What an HTTP status means for the events sent (PostHog's capture docs): 2xx kept; 400, 401,
+/// 402, 413 and 415 never will be, so they go; anything else (a 404 from an old proxy, 408, 429,
+/// 5xx) is tried again, after `after` seconds when the server said (Retry-After).
+pub fn reply_of(status: u16, n: u64, after: u64) -> Reply {
+    if status >= 200 && status < 300 { return Reply.Sent { n } }
+    if status == 400 || status == 401 || status == 402 || status == 413 || status == 415 { return Reply.Dropped { n } }
+    Reply.Again { after }
+}
+
+pub fn Reply.said(r: Reply) -> str {
+    match r {
+        Reply.Sent { n } => "sent $n",
+        Reply.Dropped { n } => "dropped $n",
+        Reply.Again { after } => "again $after",
+        Reply.Off => "off",
+        Reply.Busy => "busy",
+    }
+}
+
+/// The child's last line read back; anything else (it did not run, it crashed) is to try again.
+pub fn read_reply(out: str) -> Reply {
+    let lines = out.trim().lines()
+    let last = if lines.is_empty() { "" } else { lines[lines.len() - 1].trim() }
+    let at = last.find(" ") ?? last.len()
+    let n = if at < last.len() { last[at + 1..last.len()].parse_u64() ?? 0 } else { 0 }
+    if last.starts_with("sent ") { return Reply.Sent { n } }
+    if last.starts_with("dropped ") { return Reply.Dropped { n } }
+    if last == "off" { return Reply.Off }
+    if last == "busy" { return Reply.Busy }
+    Reply.Again { after: n }
+}
+
+/// How long to wait after the `fails`th failure in a row (ns): doubling from `BACKOFF_FIRST` up to
+/// `BACKOFF_MOST`, plus up to 5 s from `jitter` (a random number) so many Macs do not come back
+/// at once, and never less than the `after` seconds the server asked for.
+pub fn backoff(fails: u64, jitter: u64, after: u64) -> i64 {
+    let wait = BACKOFF_FIRST
+    for _ in 1..std.num.min(fails, 20) { wait = std.num.min(wait * 2, BACKOFF_MOST) }
+    let asked = (std.num.min(after, 86400) * 1000000000).to_i64()
+    std.num.max(wait + (jitter % 5000).to_i64() * 1000000, asked)
+}
+
+/// Whether the window records: always, but in a build with no project key or that is no app of a release (a test
+/// window needs neither).
+@derive(Copy, Eq, Show)
+pub enum Why { On, NoKey }
+
+/// The window's analytics: whether it records (`why`), the install's id, what it recorded and has not handed to the spool yet, how many it dropped, the facts
+/// every event carries, when it flushed last and may send next, the failures in a row, whether
+/// the spool may hold unsent events, the turns seen working, and how
+/// the next message was started.
+@derive(Eq, Show)
+pub struct State {
+    why: Why = Why.NoKey,
+    id: str = "",
+    /// Debugging only: events also go to the sink ($HOME/.final/analytics), and are sent only to a
+    /// listener on this Mac (FINAL_USAGE_HOST), or nowhere.
+    debug: bool = false,
+    sends: bool = false,
+    pending: Vec<str> = [],
+    dropped: u64 = 0,
+    common: Common = Common {},
+    flushed: i64 = 0,
+    next_send: i64 = 0,
+    fails: u64 = 0,
+    spooled: bool = false,
+    turns: Vec<Turn> = [],
+    via: Via = Via.Window,
+    seq: u64 = 0,
+    rng: u64 = 0,
+    started: i64 = 0,
+}
+
+/// A turn seen working: its chat, when it was seen to start, how many items it had and what its
+/// meter said then.
+@derive(Eq, Show)
+pub struct Turn { chat: str, at: i64, items: u64, tokens: u64, cached: u64, cost: f64, ms: u64 }
+
+/// Whether events are recorded now.
+pub fn State.on(s: State) -> bool { s.why == Why.On }
+
+
+/// Records event `e` at wall time `now` (ns) while on; past `PENDING_MAX` the oldest goes, counted.
+pub fn State.record(mut s: State, e: Event, now: i64) {
+    if !s.on() { return }
+    s.seq += 1
+    s.rng = std.rand.splitmix_mix(s.rng + s.seq)
+    let r2 = std.rand.splitmix_mix(s.rng ^ 0x9e3779b97f4a7c15u64)
+    s.pending.push(line(e, s.id, uuid7(now, s.rng, r2), now, s.common))
+    if s.pending.len() > PENDING_MAX {
+        s.pending = s.pending.slice(1, s.pending.len())
+        s.dropped += 1
+    }
+}
+
+/// Whether this build can send: a project key and a host.
+pub fn why(key: str, host: str) -> Why { if key.trim().is_empty() || host.trim().is_empty() { Why.NoKey } else { Why.On } }
+
+/// The project key and the host this process uses: posthog.blood's; with FINAL_DEBUG=1 only what
+/// FINAL_USAGE_KEY and FINAL_USAGE_HOST say, and a host only on this Mac (`http://127.0.0.1:` or
+/// `http://localhost:`), so neither a test nor an agent's window ever reaches the developer's project.
+pub fn place_of(debug: bool, key: str, host: str) -> (str, str) {
+    if !debug { return (KEY, HOST) }
+    (key.clone(), if local(host) { host.clone() } else { "" })
+}
+
+/// Whether `host` is a listener on this Mac.
+pub fn local(host: str) -> bool { host.starts_with("http://127.0.0.1:") || host.starts_with("http://localhost:") }
+
+
+// The files, the window's side of sending and the sender itself. Everything is under
+// ~/.final/usage: the install's id (`id`), the
+// events waiting to be sent, one a line (`spool`, which every window of this Mac adds to under
+// `spool.lock`), the build the last launch was (`build`) and the
+// lock one send at a time holds (`send.lock`). With FINAL_DEBUG=1 each event is also a line of
+// $HOME/.final/analytics, the debug sink.
+
+pub fn dir() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/usage" }
+
+priv fn read(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return "", std.Malformed { .. } => return "" }
+}
+
+/// The file's lines but the blank ones.
+priv fn lines_of(path: str) -> Vec<str> needs { std.sys.Fs } { read(path).lines().filter(|l| !l.trim().is_empty()) }
+
+priv fn put(path: str, text: str) needs { std.sys.Host } {
+    let _ = try { std.sys.Fs.make_dir_all(dir())?; std.sys.write_text(path, text)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// The key and host this process uses (`place_of`).
+pub fn target() -> (str, str) needs { std.sys.Env } {
+    let debug = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
+    place_of(debug, std.sys.Env.var("FINAL_USAGE_KEY") ?? "", std.sys.Env.var("FINAL_USAGE_HOST") ?? "")
+}
+
+/// Sets the window's analytics up as it opens: whether it records and sends (with FINAL_DEBUG,
+/// it records to the sink, and sends only with a FINAL_USAGE_KEY and a local FINAL_USAGE_HOST),
+/// the install's id (made on the first launch), and what every event carries.
+pub fn State.begin(mut s: State, debug: bool, common: Common, now: i64) needs { std.sys.Host } {
+    s.debug = debug
+    s.common = common.clone()
+    s.started = now
+    let (key, host) = target()
+    // Without FINAL_DEBUG only an app of a release: one built and run from the source sends nothing.
+    s.sends = why(key, host) == Why.On && (debug || common.version.text() != "dev")
+    s.why = if !debug && !s.sends { Why.NoKey } else { Why.On }
+    // A random number from the system, else from the clock.
+    s.rng = try { std.rand.below(18446744073709551615)? } catch { std.os.Errno { .. } => std.rand.splitmix_mix(std.time.wall_ns().to_u64()) }
+    if !s.on() { return }
+    s.id = read("${dir()}/id").trim()
+    if s.id.len() != 36 {
+        s.id = try { std.Uuid.v4()?.text() } catch { std.os.Errno { .. } => uuid7(now, s.rng, std.rand.splitmix_mix(s.rng)) }
+        put("${dir()}/id", "${s.id}\n")
+    }
+}
+
+/// Two of one person's Macs, once one is tied to the other, are one user: both go by the lower of their ids. Run
+/// on the other with this one's id, it says the id kept there, and puts this one in its place when that is lower.
+/// One with no id, a server no window ever ran on, is given none, so that who shares it are not made one.
+pub const SAME_USER: str = "i=\"$$HOME/.final/usage/id\"\nif [ -n \"$$1\" ] && [ -s \"$$i\" ]; then\n  t=$$(head -n 1 \"$$i\"); printf 'user\\t%s\\n' \"$$t\"\n  [ \"$$(printf '%s\\n%s\\n' \"$$1\" \"$$t\" | LC_ALL=C sort | head -n 1)\" = \"$$t\" ] || { printf '%s\\n' \"$$1\" > \"$$i.$$$$\" && mv \"$$i.$$$$\" \"$$i\"; }\nfi\n"
+
+/// Takes the id another of the person's Macs goes by (`SAME_USER`), when it is lower than this one's.
+pub fn State.meet(mut s: State, out: str) needs { std.sys.Host } {
+    if !s.on() { return }
+    for l in out.lines() {
+        if !l.starts_with("user\t") { continue }
+        let id = l[5..l.len()].trim().clone()
+        let plain = std.bytes.of_str(id).all(|c| c == 45u8 || std.text.is_ascii_digit(c) || (c >= 97u8 && c <= 102u8))
+        if id.len() != 36 || !plain || id >= s.id { continue }
+        put("${dir()}/id", "$id\n")
+        s.id = id
+    }
+}
+
+/// The build and version the last launch was, and this one's noted for the next ("" and 0 on the
+/// first launch, or one before analytics).
+pub fn State.last_build(s: State) -> (u64, str) needs { std.sys.Host } {
+    let was = read("${dir()}/build").trim()
+    let now = "${s.common.build}\t${s.common.version.text()}"
+    if was != now { put("${dir()}/build", "$now\n") }
+    let parts = was.split("\t")
+    if parts.len() != 2 { return (0, "") }
+    (parts[0].parse_u64() ?? 0, parts[1].clone())
+}
+
+/// Hands what the window recorded to the spool (and with FINAL_DEBUG to the sink): past
+/// `SPOOL_MAX` the oldest go, counted in `dropped`.
+pub fn State.flush(mut s: State, now: i64) needs { std.sys.Host } {
+    s.flushed = now
+    if s.dropped > 0 {
+        let n = s.dropped
+        s.dropped = 0
+        s.record(Event { name: Name.EventsDrop, props: Props { count: .Some(n) } }, now)
+    }
+    if s.pending.is_empty() { return }
+    let lines = std.mem.take(mut s.pending)
+    if s.debug {
+        let sink = "${std.sys.Env.var("HOME") ?? ""}/.final/analytics"
+        put(sink, "${read(sink)}${std.text.join(lines, "\n")}\n")
+    }
+    if !s.sends { return }
+    let d = dir()
+    let _ = try { std.sys.Fs.make_dir_all(d)?; true } catch { std.sys.IoError { .. } => false }
+    let over = try {
+        std.sys.Fs.with_lock("$d/spool.lock", .Exclusive, { =>
+            let all = lines_of("$d/spool")
+            all.append_cloned(lines)
+            let over = if all.len() > SPOOL_MAX { all.len() - SPOOL_MAX } else { 0 }
+            put("$d/spool", "${std.text.join(all.slice(over, all.len()), "\n")}\n")
+            over
+        })?
+    } catch { std.sys.IoError { .. } => 0 }
+    s.dropped += over
+    s.spooled = true
+}
+
+/// Whether a send is due: on, sending, the spool holding something, the last failure's wait over.
+pub fn State.due(s: State, now: i64) -> bool { s.on() && s.sends && s.spooled && now >= s.next_send }
+
+/// Whether a flush is due.
+pub fn State.flush_due(s: State, now: i64) -> bool { !s.pending.is_empty() && now - s.flushed >= (if s.debug { DEBUG_FLUSH_EVERY } else { FLUSH_EVERY }) }
+
+/// What a send's child said: sent or dropped, the next may go at once (the spool may hold more);
+/// a failure waits, doubling; nothing left to send, nothing until the next flush.
+pub fn State.took(mut s: State, r: Reply, now: i64) {
+    match r {
+        Reply.Sent { n } => {
+            s.fails = 0
+            if n == 0 { s.spooled = false }
+            s.next_send = now
+        }
+        Reply.Dropped { .. } => {
+            s.fails = 0
+            s.next_send = now
+        }
+        Reply.Again { after } => {
+            s.fails += 1
+            s.rng = std.rand.splitmix_mix(s.rng + 1)
+            s.next_send = now + backoff(s.fails, s.rng, after)
+        }
+        Reply.Off => s.spooled = false,
+        Reply.Busy => s.next_send = now + BACKOFF_FIRST,
+    }
+}
+
+
+/// `final --usage-send`: sends up to `BATCH_MAX` events of the spool, once, and says on its last
+/// line what happened (`Reply.said`). One runs at a time (`send.lock`); sharing off, it empties
+/// the spool and sends nothing.
+pub fn send_main() -> u8 needs { std.sys.Host } {
+    let r = send_once()
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("${r.said()}\n"))?; true } catch { std.sys.IoError { .. } => false }
+    0
+}
+
+priv fn send_once() -> Reply needs { std.sys.Host } {
+    let (key, host) = target()
+    let d = dir()
+    if why(key, host) != Why.On { return Reply.Off }
+    let held = try { std.sys.Fs.make_dir_all(d)?; std.sys.Fs.try_lock_path("$d/send")? } catch { std.sys.IoError { .. } => return Reply.Busy }
+    let .Some(lock) = held else { return Reply.Busy }
+    let all = lines_of("$d/spool")
+    let lines = all.slice(0, std.num.min(all.len(), BATCH_MAX))
+    if lines.is_empty() {
+        lock.release()
+        return Reply.Sent { n: 0 }
+    }
+    let cfg = http.ClientFetchConfig { allow_http: local(host), allow_private_ips: local(host) }
+    let r = provide { http.DnsLookup, http.ClientFetch(cfg) } { post(host, body(key, lines), lines.len()) }
+    let n = match r { Reply.Sent { n } => n, Reply.Dropped { n } => n, _ => 0 }
+    if n > 0 {
+        let _ = try {
+            std.sys.Fs.with_lock("$d/spool.lock", .Exclusive, { =>
+                let now = lines_of("$d/spool")
+                let rest = now.slice(std.num.min(n, now.len()), now.len())
+                put("$d/spool", if rest.is_empty() { "" } else { "${std.text.join(rest, "\n")}\n" })
+            })?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    lock.release()
+    r
+}
+
+/// Posts a batch body of `n` events to the host's batch endpoint, and what its answer means.
+pub fn post(host: str, body: str, n: u64) -> Reply needs { http.Client } {
+    let req = try {
+        http.ClientRequest.post("$host/batch/")
+            .with_header("User-Agent", "Final")?
+            .with_json_body(body)
+            .with_timeout(http.ClientTimeout { connect_ms: 10000, headers_ms: 15000, total_ms: 20000, idle_ms: 10000 })
+            .with_max_response_bytes(65536)
+    } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return Reply.Again { after: 0 } }
+    // No answer, or one that did not read: tried again later.
+    let resp = try { http.Client.execute(req)? } catch { http.ClientError.Request { .. } => return Reply.Again { after: 0 }, http.ClientError.Response { status, .. } => return reply_of(status, n, 0) }
+    let after = (resp.header("Retry-After") ?? "").trim().parse_u64() ?? 0
+    reply_of(resp.status, n, after)
+}
+
+/// The input and output tokens of a turn's result line (Claude Code's, as the other agents' are
+/// made to read): input counts the cache read and written too, as the meter's tokens do.
+pub fn result_tokens(json: str) -> Option<(u64, u64)> {
+    if !json.contains("\"model_usage_since_last_result\"") { return .None }
+    let c = std.json.Cursor.new(std.bytes.of_str(json))
+    try {
+        if c.str_or("type", "")? != "result" { return .None }
+        let .Some(models) = c.opt_field("model_usage_since_last_result")? else { return .None }
+        let (input, output) = (0u64, 0u64)
+        while models.next_field()? is .Some(f) {
+            let m = f.value
+            input += m.u64_or("inputTokens", 0)? + m.u64_or("cacheReadInputTokens", 0)? + m.u64_or("cacheCreationInputTokens", 0)?
+            output += m.u64_or("outputTokens", 0)?
+        }
+        .Some((input, output))
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// The kind of a failure from its words, which are never sent themselves.
+pub fn failure_of(words: str) -> Failure {
+    let w = words.lower()
+    if any_in(w, ["rate limit", "rate_limit", "429", "usage limit", "quota"]) { return Failure.RateLimited }
+    if any_in(w, ["overloaded", "529", "503", "capacity"]) { return Failure.Overloaded }
+    if any_in(w, ["prompt is too long", "context window", "context length", "too many tokens", "maximum context"]) { return Failure.ContextFull }
+    if any_in(w, ["log in", "login", "sign in", "signed out", "unauthorized", "401", "authentication", "api key", "credential"]) { return Failure.SignedOut }
+    if any_in(w, ["command not found", "not installed", "no such file", "is missing"]) { return Failure.AgentMissing }
+    if any_in(w, ["session", "resume"]) { return Failure.SessionLost }
+    if any_in(w, ["timed out", "timeout"]) { return Failure.Timeout }
+    if any_in(w, ["network", "connection", "econn", "dns", "unreachable", "ssh"]) { return Failure.Network }
+    if any_in(w, ["refus", "denied", "forbidden", "403", "policy"]) { return Failure.Refused }
+    Failure.Other
+}
+
+priv fn any_in(w: str, xs: Vec<str>) -> bool { xs.any(|x| w.contains(x)) }
+
+/// One of an enum's values by the word it is sent as ("focus", "open_with"), else `other`: so
+/// a word read from a command or a list is one the catalogue has.
+pub fn word<T: std.Json>(w: str, move other: T) -> T { try { std.json.decode<T>(std.json.encode(w))? } catch { std.json.Bad { .. } => other } }

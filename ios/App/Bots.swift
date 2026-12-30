@@ -38,7 +38,7 @@ struct BotRow: View {
     }
 }
 
-/// A bot's title strip under the bar (view/window.blood's `header`): its folders (the first and
+/// A bot's title strip under the bar (window/title_strip.blood's `header`): its folders (the first and
 /// "+N"), its schedules (how many, when the soonest runs) and what it has at work ("2 working",
 /// its spinner turning, else "3 subagents"), each a quiet chip that opens its list; nothing of one
 /// that has nothing to say.
@@ -80,7 +80,7 @@ struct BotStrip: View {
     }
 }
 
-/// What a bot started (view/bots.blood's `kids_list`, ⌘E on the Mac): the chats at work, then
+/// What a bot started (bots/bots_view.blood's `kids_list`, ⌘E on the Mac): the chats at work, then
 /// those that ended unseen, then the rest (`kidsNow`); one row each, its mark, title, where it
 /// works, what it used and its last line. A tap opens one (a message there steers it; its title
 /// strip leads back), and a working one has Stop.
@@ -132,7 +132,7 @@ struct AgentsSheet: View {
     }
 }
 
-/// A bot's folders (view/bots.blood's `folder_list`): the first, where its turns run, the others
+/// A bot's folders (bots/bots_view.blood's `folder_list`): the first, where its turns run, the others
 /// it works on; under them, apart, what it keeps in its own folder, which is no place it works.
 struct FoldersSheet: View {
     let project: Project
@@ -191,7 +191,7 @@ struct FoldersSheet: View {
     }
 }
 
-/// A size as the window says it (`size_words` in bots.blood): "812 bytes", "4 KB", "1.2 MB".
+/// A size as the window says it (`size_words` in bots/bots.blood): "812 bytes", "4 KB", "1.2 MB".
 func sizeWords(_ b: Int) -> String {
     if b < 1024 { return "\(b) \(b == 1 ? "byte" : "bytes")" }
     if b < 1024 * 1024 { return "\((b + 512) / 1024) KB" }
@@ -199,7 +199,7 @@ func sizeWords(_ b: Int) -> String {
     return "\(tenths / 10).\(tenths % 10) MB"
 }
 
-/// A bot's schedules (view/bots.blood's `schedule_list`): each one's task, how often in words
+/// A bot's schedules (bots/bots_view.blood's `schedule_list`): each one's task, how often in words
 /// where that is plain, and when next. The bot adds them (`final schedule`); a swipe removes one,
 /// as the Mac's button does (`unschedule`), and a refusal says the server's words.
 struct Schedules: View {
@@ -248,7 +248,7 @@ struct Schedules: View {
     static func zone() -> Int { TimeZone.current.secondsFromGMT() }
 }
 
-/// A new bot's opening over its composer (view/bots.blood's `opening_row`): a reply of its own,
+/// A new bot's opening over its composer (bots/bots_view.blood's `opening_row`): a reply of its own,
 /// its face beside its words, so the composer under it reads as the answer.
 struct Opening: View {
     var text: String
@@ -263,7 +263,7 @@ struct Opening: View {
     }
 }
 
-/// A new bot before its first message (view/bots.blood's `bot_sheet`): its avatar and Shuffle, its
+/// A new bot before its first message (bots/bots_view.blood's `bot_sheet`): its avatar and Shuffle, its
 /// name, where it lives (its one folder, picked in the Place sheet its composer's chip opens too),
 /// and what it does. What the person wants of it is its first message, in the composer under it.
 struct BotSheet: View {

@@ -1,0 +1,153 @@
+namespace final
+
+test "a pasted block goes where its token is, and one whose token is gone goes at the end" {
+    assert compose("see [Pasted 1] please", ["a\nb"]) == "see\na\nb\nplease"
+    assert compose("[Pasted 2] then", ["one", "two"]) == "two\nthen\n\none"
+    assert compose("", ["x"]) == "x"
+    assert paste_tokens("[Pasted 3] [Pasted ] [Pasted 12]").len() == 2
+}
+
+test "removing a paste takes its token out and numbers the later ones down" {
+    let a = App.new("/r/proj", "s")
+    a.chats[0].pastes = ["one", "two", "three"]
+    a.chats[0].draft.set("a [Pasted 1] b [Pasted 2] c [Pasted 3]")
+    a.peek = .Some(1)
+    a.unpaste(1)
+    assert a.chats[0].pastes == ["one", "three"]
+    assert a.chats[0].draft.text == "a [Pasted 1] b  c [Pasted 2]"
+    assert a.peek is .None
+    assert a.chats[0].composed() == "a\none\nb  c\nthree"
+}
+
+test "a quote goes in as Markdown quote lines and a blank line, on lines of its own" {
+    assert quote_block("one\n\ntwo", "") == "> one\n>\n> two\n\n"
+    assert quote_block("x", "hi") == "\n\n> x\n\n"
+    assert quote_block("x", "hi\n") == "\n> x\n\n"
+    let a = App.new("/r/proj", "s")
+    a.chats[0].draft.set("Look:")
+    a.quote("said")
+    assert a.chats[0].draft.text == "Look:\n\n> said\n\n"
+}
+
+test "Up in an empty draft brings back what was sent, newest first, and Down goes forward" {
+    let a = App.new("/r/proj", "s")
+    let c = Chat.new("c1", "/r/proj")
+    c.items.push(Item { kind: .User, text: "first" })
+    c.items.push(Item { kind: .Assistant, text: "ok" })
+    c.items.push(Item { kind: .User, text: "second" })
+    a.chats = [c]
+    a.current = 0
+    assert a.can_recall(true) && !a.can_recall(false)
+    a.recall_step(true)
+    assert a.chats[0].draft.text == "second"
+    a.recall_step(true)
+    assert a.chats[0].draft.text == "first"
+    assert !a.can_recall(true)
+    a.recall_step(false)
+    a.recall_step(false)
+    assert a.chats[0].draft.text == "" && a.recall == 0
+    // Once typed over, Up moves the caret again.
+    a.recall_step(true)
+    a.chats[0].draft.insert("!")
+    assert !a.can_recall(true) && !a.can_recall(false)
+}
+
+test "an @ at the start of a word opens the file list, narrowed by what follows" {
+    assert mention_at("see @src/ma", 11) == .Some((4u64, "src/ma"))
+    assert mention_at("@", 1) == .Some((0u64, ""))
+    assert mention_at("mail@x", 6) is .None
+    assert mention_at("@a b", 4) is .None
+    let files = file_list("src/main.rs\nsrc/lib/a.rs\n./README.md\n")
+    assert files == ["src/", "src/lib/", "src/main.rs", "src/lib/a.rs", "README.md"]
+    assert match_files(files, "ma", 8) == ["src/main.rs"]
+    assert match_files(files, "lib", 8) == ["src/lib/", "src/lib/a.rs"]
+    let a = App.new("/r/proj", "s")
+    a.composing = true
+    a.files = files
+    a.chats[0].draft.set("look at @rea")
+    a.take_mention("README.md")
+    assert a.chats[0].draft.text == "look at README.md "
+    // On another machine too: its files are listed over its connection.
+    a.chats[0].cwd = "ssh://box/r/proj"
+    a.chats[0].draft.set("@")
+    assert a.mention() is .Some(_)
+}
+
+test "a draft with only an image is sent, and its images go with it" {
+    let a = App.new("/w", "s")
+    a.chats[0].images.push("/i/1.png")
+    a.send()
+    assert a.outbox.len() == 1 && a.outbox[0].starts_with("send\ts-1\t/w\t\"\"\t\"/i/1.png\"") && a.chats[0].images.is_empty()
+}
+
+test "a pasted block goes after the draft's line" {
+    let c = Chat.new("c", "/w")
+    c.draft.set("look")
+    c.pastes = ["a\nb\n"]
+    assert c.composed() == "look\n\na\nb"
+}
+
+test "a file for another machine goes as its copy's path there, the message naming it carries it" {
+    // The person reads its name on its chip, the agent gets its path there at the message's end.
+    let a = App.new("/p1", "s")
+    a.chats[a.current].pastes.push("${CARRIED}s-1-spec.pdf")
+    a.chats[a.current].draft.set("read this")
+    assert paste_label(a.chats[a.current].pastes, 0) == "spec.pdf"
+    assert a.chats[a.current].composed() == "read this\n\n~/.final/images/s-1-spec.pdf"
+    assert a.chats[a.current].label() == name_of("read this\n\nspec.pdf")
+    // Taken out of the draft, its copy goes once nothing holds it.
+    a.home = "/h"
+    assert a.image_held("/h/.final/images/s-1-spec.pdf", "")
+    a.unpaste(0)
+    assert a.unattached == ["/h/.final/images/s-1-spec.pdf"] && !a.image_held("/h/.final/images/s-1-spec.pdf", "")
+    assert plain_name("spec v2 (final).pdf") == "spec-v2--final-.pdf"
+    assert carried("Read ~/.final/images/s-3-spec.pdf and ~/.final/images/s-4-a.txt\nthen ~/.final/images/s-3-spec.pdf") == ["s-3-spec.pdf", "s-4-a.txt"]
+    assert carried("nothing here, ~/.final/images/") == []
+}
+
+test "a file's path goes in the draft as a word of its own, on both sides of the caret" {
+    let a = App.new("/p1", "s")
+    insert_word(mut a, "/p1/a.txt")
+    insert_word(mut a, "/p1/b.txt")
+    a.chats[a.current].draft.insert("see")
+    assert a.chats[a.current].draft.text == "/p1/a.txt /p1/b.txt see"
+    // Between words that have their spaces, none is added.
+    a.chats[a.current].draft.set("read now")
+    a.chats[a.current].draft.sel = ui.doc.Selection { anchor: 4, caret: 4 }
+    insert_word(mut a, "/p1/a.txt")
+    assert a.chats[a.current].draft.text == "read /p1/a.txt now"
+}
+
+test "a pasted block's card stands in the composer, over nothing, and Escape closes it" {
+    let a = App.new("/w", "s")
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, Msg.ShowPaste { ix: 0 }, mut cmds)
+    assert a.peek == .Some(0) && cmds.is_empty()
+    assert a.layers().is_empty() && a.dismiss() == .Some(Msg.CloseModels)
+    // Closed, it asks nothing: the keyboard comes back by `prim.Focus`, to the draft under it.
+    update(mut a, Msg.ShowPaste { ix: 0 }, mut cmds)
+    assert a.peek is .None && a.layers().is_empty() && cmds.is_empty()
+}
+
+test "Retry gives the keyboard back to the draft, so the first Escape stops the turn" {
+    let a = App.new("/w", "s")
+    a.chats[0].items.push(Item { kind: .User, text: "go" })
+    a.chats[0].items.push(Item { kind: .Error, text: "The turn ended with an error.", detail: "x" })
+    a.held_in = Region.Transcript
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, Msg.Retry, mut cmds)
+    assert a.root.focus.ask == draft_id(a) && a.held_in == Region.Composer
+}
+
+test "an image taken out of a draft goes only when no draft or message of any window holds it" {
+    let a = App.new("/w", "s")
+    let one = "/h/.final/images/s-1.png"
+    let two = "/h/.final/images/s-2.png"
+    a.chats[a.current].images = [one.clone(), two.clone()]
+    a.unattach(0)
+    assert a.unattached == [one.clone()] && a.chats[a.current].images == [two.clone()]
+    assert !a.image_held(one, "") && a.image_held(two, "")
+    // Another window's draft of a chat this one does not show holds it; this window's own line does not.
+    assert a.image_held(one, drafts_text([Kept { key: "w-9", text: "", images: [one.clone()] }]))
+    assert !a.image_held(one, drafts_text([Kept { key: a.draft_key(a.current), text: "", images: [one.clone()] }]))
+}

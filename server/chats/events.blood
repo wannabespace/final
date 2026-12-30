@@ -1,0 +1,217 @@
+namespace final
+
+// What an agent's event does to its chat: text streamed, a command begun and ended, a turn's end, a failure.
+
+/// Adds streamed `text` to the open block of `kind` at the end, or starts one; `whole` closes
+/// it with all of its text.
+priv fn Chat.stream(mut s: Chat, kind: Kind, text: str, whole: bool = false) {
+    s.waiting = false
+    let last = s.items.len()
+    if last > 0 && s.items[last - 1].kind == kind && !s.items[last - 1].done {
+        if whole { s.items[last - 1].text = text.clone() } else { s.items[last - 1].text.push(text) }
+        s.items[last - 1].done = whole
+    } else {
+        s.items.push(Item { kind, text: text.clone(), done: whole })
+    }
+}
+
+/// The newest tool call named `id`, or the item count when there is none.
+priv fn Chat.find_tool(s: Chat, id: str) -> u64 {
+    let i = s.items.len()
+    while i > 0 {
+        i -= 1
+        if s.items[i].kind == Kind.Tool && s.items[i].id == id { return i }
+    }
+    s.items.len()
+}
+
+pub fn Chat.fail(mut s: Chat, title: str, detail: str) {
+    s.doubt_given()
+    if s.handing() && s.carry_ended(title, true) { return }
+    s.items.push(Item { kind: .Error, text: title.clone(), detail: detail.clone() })
+    if !s.woken() { s.asks_as = "" }
+    s.halt()
+}
+
+/// Ends the running turn without its result. The messages that wait stay in the queue.
+pub fn Chat.halt(mut s: Chat) {
+    s.busy = false
+    s.rest = true
+    s.waiting = false
+    s.stopping = false
+    s.halted = 0
+    s.worked = false
+    s.echo = false
+    s.led = false
+    s.carry = .None
+    s.go = false
+}
+
+pub fn Chat.apply(mut s: Chat, move e: Event) {
+    match move e {
+        Event.Init { model, session } => {
+            // Another model's window is not known until it says it.
+            if !s.model.is_empty() && model != s.model { s.meter.window = 0 }
+            s.model = model
+            s.session = session
+            // A copy of a session holds what came before.
+            if !s.forks.is_empty() || s.given { s.owes = .Nothing }
+            s.given = false
+            s.forks = ""
+            // A turn nobody sent: the agent woke for what ended, so it says why and runs as any turn.
+            if !s.busy && !s.woke.is_empty() {
+                s.items.push(Item { kind: .Wake, text: s.woke.clone() })
+                s.begin_turn()
+            }
+        }
+        Event.ThinkStart => {
+            s.waiting = false
+            s.items.push(Item { kind: .Thinking })
+        }
+        Event.ThinkDelta { text } => s.stream(Kind.Thinking, text),
+        Event.Thought { text } => {
+            s.owes = .Nothing
+            s.stream(Kind.Thinking, text, true)
+        }
+        Event.TextStart => {
+            s.waiting = false
+            s.items.push(Item { kind: .Assistant })
+        }
+        Event.TextDelta { text } => s.stream(Kind.Assistant, text),
+        Event.Text { text } => {
+            s.owes = .Nothing
+            s.stream(Kind.Assistant, text, true)
+        }
+        Event.ToolStart { id } => {
+            s.waiting = false
+            s.items.push(Item { kind: .Tool, id })
+        }
+        Event.ToolInput { json } => {
+            let last = s.items.len()
+            if last > 0 && s.items[last - 1].kind == Kind.Tool && s.items[last - 1].detail.is_empty() { s.items[last - 1].input.push(json) }
+        }
+        Event.ToolUse { id, description, command, at } => {
+            s.waiting = false
+            s.worked = true
+            s.owes = .Nothing
+            let i = s.find_tool(id)
+            if i < s.items.len() {
+                s.items[i].text = description
+                s.items[i].detail = command
+                s.items[i].input = ""
+                s.items[i].at = at
+            } else {
+                s.items.push(Item { kind: .Tool, text: description, detail: command, id, at })
+            }
+        }
+        Event.ToolTime { id, ms } => {
+            let i = s.find_tool(id)
+            if i < s.items.len() { s.items[i].ms = ms }
+        }
+        Event.Ended { summary } => if !s.busy { s.woke = summary },
+        Event.ToolResult { id, output, failed, at } => {
+            // The first result is the call's: one that comes after it (an agent closing a
+            // command its turn left running) changes nothing of a turn already told.
+            let i = s.find_tool(id)
+            if i == s.items.len() || s.items[i].done { return }
+            s.grown += std.num.min(output.len(), s.agent().result_most())
+            let (exit, said) = tool_output(output)
+            let (text, tints) = term_text(said)
+            s.items[i].output = text
+            s.items[i].tints = tints
+            s.items[i].done = true
+            s.items[i].exit = exit
+            // A command that ran and exited non-zero, or that the person stopped, is
+            // not the tool failing.
+            s.items[i].failed = failed && exit == 0 && !s.stopping
+            // How long it ran is the log's to say (the agent's own time, else its lines'), never the window's clock.
+            if s.items[i].ms == 0 && s.items[i].at > 0 && at >= s.items[i].at { s.items[i].ms = (at - s.items[i].at).to_u64() }
+        }
+        // A failed request tells no size.
+        Event.Context { tokens, window } => if tokens > 0 {
+            s.grown = 0
+            if window > 0 { s.meter.window = window }
+            if s.meter.base == 0 {
+                s.meter.base = tokens
+                s.meter.base_at = s.items.len()
+            }
+            s.meter.context = tokens
+        }
+        Event.Compacted { tokens } => {
+            // Final compacts a chat itself: one its CLI compacted all the same says whose doing it is.
+            s.items.push(Item { kind: .Notice, text: "Context compacted by ${s.agent().title()}" })
+            s.grown = 0
+            if tokens > 0 { s.meter.context = tokens }
+        }
+        Event.Limit { status, kind, until, .. } => if status == "rejected" {
+            s.refused = if kind.is_empty() { "five_hour" } else { kind }
+            s.refused_until = until
+        },
+        Event.Cause { code } => s.cause = code,
+        Event.Done { cost, ms, tokens, cached, window, failed, detail, status, stop, until, whole } => {
+            // A hand-over is Final's, and no turn of the chat's; what it used counts.
+            s.meter.add(Meter { turns: if s.handing() { 0 } else { 1 }, cost, priced: cost >= 0.0, ms, tokens, cached })
+            if window > 0 { s.meter.window = window }
+            // A turn that ended well took its message, and the note leading it, in.
+            if !failed && !s.stopping { s.owes = .Nothing }
+            s.save = true
+            if s.handing() && s.carry_at() is .Some(k) { s.items[k].output = "${count(tokens)} tokens${if cost > 0.0 { " · ${money(cost)}" } else { "" }} · ${duration(ms)}" }
+            if s.carry_ended(if !failed { "" } else { s.failure(detail, status, stop) }, false, whole, if failed { s.why_stopped(detail, status, stop) } else { Stop.None }) {
+                if !s.handing() { s.before_ms += ms }
+                return
+            }
+            s.uncut = false
+            ms += s.before_ms
+            s.before_ms = 0
+            if s.stopping {
+                s.stopped(if ms < 1000 { "Stopped" } else { "Stopped after ${duration(ms)}" })
+            } else if failed {
+                // Claude Code says its error as a reply too: once is enough.
+                let n = s.items.len()
+                if n > 0 && s.items[n - 1].kind == Kind.Assistant && s.items[n - 1].text.trim() == detail.trim() { s.items.truncate(n - 1) }
+                let reset = if until > 0 { until } else { s.refused_until }
+                let why = s.why_stopped(detail, status, stop)
+                s.items.push(Item { kind: .Error, text: s.failure(detail, status, stop), detail, stop: why.word(), until: reset })
+            } else if s.worked {
+                s.items.push(Item { kind: .Notice, text: "Worked for ${duration(ms)}" })
+            }
+            // A turn the server started (a schedule, an ended agent) keeps the question the
+            // person has not answered, unless it asks another.
+            let q = s.asking()
+            if !q.is_empty() || !s.woken() { s.asks_as = q }
+            // What waits goes on as the next turn, but not after one that failed: it would fail too, and
+            // each is the person's to send. One the CLI still holds is its to say, unless it failed before it
+            // began on it (a session lost, a sign-in refused): it took nothing in.
+            let unread = failed && s.rest && s.given_some()
+            if unread { for q in mut s.queue { if q.lot == Lot.Given { q.lot = .Waits } } }
+            let goes = !unread && (s.given_some() || (s.waits() && (s.stopping || !failed)))
+            s.halt()
+            s.busy = goes
+        }
+        // A session to resume or fork that is gone: the next start opens a new one.
+        Event.Lost => {
+            s.session = ""
+            if s.owes == Owes.Nothing { s.owes = .Copy }
+            s.led = false
+            s.given = false
+            s.forks = ""
+            // A hand-over asked for in it is of nothing: what is written in another session's place is not used.
+            if s.handing() && s.carry_at() is .Some(k) { s.items[k].stop = "lost" }
+        }
+        Event.Taken { count } => s.take(count),
+        // The server's (`step`): no record holds one.
+        Event.Boundary | Event.Back { .. } => {}
+    }
+}
+
+/// Why a failed turn stopped, said by its CLI's words and codes: a limit, a throttle, no credit, a
+/// spend cap, an overload.
+priv fn Chat.why_stopped(s: Chat, detail: str, status: u64, stop: str) -> Stop {
+    if !stop.is_empty() { stop_named(stop) } else { stop_of(s.agent(), detail, status, if !s.refused.is_empty() { "rejected" } else { s.cause.clone() }) }
+}
+
+/// The head a failed turn's alert says it with.
+priv fn Chat.failure(s: Chat, detail: str, status: u64, stop: str) -> str {
+    let head = stop_head(s.agent(), s.why_stopped(detail, status, stop), limit_kind(s.refused, detail))
+    if head.is_empty() { "The turn ended with an error." } else { head }
+}

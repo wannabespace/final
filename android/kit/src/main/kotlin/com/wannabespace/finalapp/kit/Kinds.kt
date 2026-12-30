@@ -62,7 +62,7 @@ fun kindWords(k: ShownKind): String = when (k) {
     ShownKind.Other -> "File"
 }
 
-/** A size as the window says it (size_words in bots.blood): "812 bytes", "4 KB", "1.2 MB". */
+/** A size as the window says it (size_words in bots/bots.blood): "812 bytes", "4 KB", "1.2 MB". */
 fun sizeWords(b: Long): String {
     if (b < 1024) return "$b ${if (b == 1L) "byte" else "bytes"}"
     if (b < 1024 * 1024) return "${(b + 512) / 1024} KB"

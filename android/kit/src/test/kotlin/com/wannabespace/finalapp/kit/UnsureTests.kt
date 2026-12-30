@@ -28,7 +28,7 @@ class UnsureTests {
     }
 
     // A message goes once: again only when its chat's log does not have it past where it was sent, the
-    // same words said before not being it (ties_tests.blood's cases).
+    // same words said before not being it (machines/ties_tests.blood's cases).
     @Test fun aMessageTheLinkDroppedWithGoesOnce() {
         for ((arrived, others) in listOf(true to false, true to true, false to false, false to true)) {
             val p = Project(Machine(Remote.of("ssh://u@h")!!, Provider.Ssh), "/w")

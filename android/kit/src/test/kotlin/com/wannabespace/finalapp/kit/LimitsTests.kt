@@ -3,7 +3,7 @@ package com.wannabespace.finalapp.kit
 import java.time.Instant
 import kotlin.test.Test
 
-// The twins of FinalKit's LimitsTests.swift (and server/limits_tests.blood), on the same lines.
+// The twins of FinalKit's LimitsTests.swift (and server/agents/limits_tests.blood), on the same lines.
 class LimitsTests {
     private fun claude(json: String): String = "claude\t" + json
 

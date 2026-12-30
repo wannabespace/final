@@ -1,0 +1,121 @@
+namespace final
+
+// A message sent to a server and not echoed yet: waited for, found in the chat's log on a new link, or in
+// doubt until the person says.
+
+/// Where a message stands in its chat's log: how many turns the person began up to it, and how many
+/// messages were queued since, up to it. Its place for good, whatever becomes of the queue, and the same
+/// however much of the log is held.
+@derive(Copy, Eq, Show)
+pub struct Spot { turn: u64 = 0, n: u64 = 0 }
+
+pub fn Spot.next(s: Spot, mid: bool) -> Spot { if mid { Spot { turn: s.turn, n: s.n + 1 } } else { Spot { turn: s.turn + 1 } } }
+
+pub fn Spot.past(s: Spot, o: Spot) -> bool { s.turn > o.turn || (s.turn == o.turn && s.n > o.n) }
+
+/// A `send` line handed to the server and not yet echoed back: the lines handed over just before
+/// it that say what its chat is (its model, a bot's name), where its chat's last message stood
+/// then, and whether its link was lost since, so only the chat's log says if it arrived.
+@derive(Eq, Show)
+pub struct Unsure { chat: str, line: str, setup: Vec<str> = [], after: Spot = Spot {}, doubt: bool = false }
+
+/// The words of the message a `send` line carries.
+pub fn sent_words(line: str) -> str { sent_item(line).text }
+
+/// The message a `send` line carries, as the window shows it until its echo.
+pub fn sent_item(line: str) -> Item {
+    let f = fields(line.trim_end(), 4)
+    let parts = if f.len() == 4 { decode_all(f[3]) } else { [] }
+    if parts.is_empty() { Item { kind: .User, unsent: true } } else { Item { kind: .User, text: parts[0].clone(), images: parts.slice(1, parts.len()), unsent: true } }
+}
+
+/// Whether the chat shows a message its server has not echoed yet: they are its last ones.
+pub fn Chat.sending(s: Chat) -> bool {
+    (!s.items.is_empty() && s.items[s.items.len() - 1].unsent) || (!s.queue.is_empty() && s.queue[s.queue.len() - 1].unsent)
+}
+
+/// Takes the messages not echoed yet out of the chat, oldest first.
+pub fn Chat.take_unsent(mut s: Chat) -> Vec<Item> {
+    if !s.sending() { return [] }
+    let out = [it.clone() for it in s.items if it.unsent]
+    for q in s.queue { if q.unsent { out.push(q.clone()) } }
+    s.items.retain(|it| !it.unsent)
+    s.queue.retain(|q| !q.unsent)
+    out
+}
+
+/// Whether `text`, as the log has a message, is the one `u` sent (a fork's first is led by the
+/// server's own words).
+priv fn Unsure.is(u: Unsure, text: str) -> bool {
+    let words = sent_words(u.line)
+    text == words || text.ends_with("\n\n$words")
+}
+
+/// The log held begins after `n` turns it does not hold, said before its records come or after: every place in
+/// it moves with that.
+pub fn Chat.begins_at(mut s: Chat, n: u64) {
+    let was = s.earlier
+    s.earlier = n
+    s.spot.turn = s.spot.turn + n - was
+    for it in mut s.items { if it.kind == Kind.User && !it.unsent { it.spot.turn = it.spot.turn + n - was } }
+    for q in mut s.queue { if !q.unsent { q.spot.turn = q.spot.turn + n - was } }
+    for q in mut s.gone { q.spot.turn = q.spot.turn + n - was }
+}
+
+/// Where `u`'s message stands in the chat's log, past `after`, if it arrived: sent, waiting, or taken back since.
+pub fn Chat.spot_of(s: Chat, u: Unsure, after: Spot) -> Option<Spot> {
+    u.first_in(s.items, after, u.first_in(s.queue, after, u.first_in(s.gone, after, .None)))
+}
+
+/// The first place past `after` that a message of `list` with `u`'s words has, if before `found`.
+priv fn Unsure.first_in(u: Unsure, list: Vec<Item>, after: Spot, found: Option<Spot>) -> Option<Spot> {
+    let at = found
+    for it in list {
+        if it.kind != Kind.User || it.unsent || !it.spot.past(after) || !u.is(it.text) { continue }
+        if at is .Some(f) && !f.past(it.spot) { continue }
+        at = .Some(it.spot)
+    }
+    at
+}
+
+/// Notes the messages among `lines`, handed to a server now, as unsure until their echo.
+pub fn await_echoes(mut unsure: Vec<Unsure>, lines: Vec<str>, chats: Vec<Chat>) {
+    for i in 0..lines.len() {
+        if !lines[i].starts_with("send\t") { continue }
+        let id = fields(lines[i], 3)[1].clone()
+        let after = for ch in chats { if ch.id == id { break ch.spot } } else { Spot {} }
+        let setup = [l.clone() for l in lines.slice(0, i) if ["bot", "folders", "pick", "account", "origin"].any(|v| l.starts_with("$v\t$id\t"))]
+        unsure.push(Unsure { chat: id, line: lines[i].clone(), setup, after })
+    }
+}
+
+/// Record `rec` came live to chat `id`, held among `chats` as it was before it: the oldest message handed over
+/// that it echoes got there, and those after it stand past it.
+pub fn take_echo(mut unsure: Vec<Unsure>, id: str, chats: Vec<Chat>, rec: str) {
+    let mid = rec.starts_with("queued\t")
+    if (!mid && !rec.starts_with("user\t")) || !unsure.any(|u| u.chat == id && !u.doubt) { return }
+    let parts = decode_all(fields(rec, 2)[1])
+    if parts.is_empty() { return }
+    if unsure.find_index(|u| u.chat == id && !u.doubt && u.is(parts[0])) is .Some(k) { let _ = unsure.try_remove(k) }
+    let at = for c in chats { if c.id == id { break c.spot } } else { Spot {} }
+    for u in mut unsure { if u.chat == id && !u.doubt { u.after = at.next(mid) } }
+}
+
+/// The lines that go again of chat `id`'s messages a lost link left in doubt, now that its log is
+/// in among `chats` (or its server has no such chat, not `known`): those the log does not have past
+/// where they were sent. None of the chat's is in doubt after.
+pub fn settle_doubts(mut unsure: Vec<Unsure>, id: str, chats: Vec<Chat>, known: bool) -> Vec<str> {
+    let again: Vec<str> = []
+    let from = Spot {}
+    for u in unsure {
+        if u.chat != id || !u.doubt { continue }
+        let after = if from.past(u.after) { from } else { u.after }
+        let found: Option<Spot> = for c in chats { if known && c.id == id { break c.spot_of(u, after) } } else { .None }
+        if found is .Some(at) { from = at } else {
+            for l in u.setup { again.push(l.clone()) }
+            again.push(u.line.clone())
+        }
+    }
+    unsure.retain(|u| u.chat != id || !u.doubt)
+    again
+}

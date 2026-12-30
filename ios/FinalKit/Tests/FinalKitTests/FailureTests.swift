@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import FinalKit
 
-// app_tests.blood's signed_out cases, and the titles the Mac's failure_title gives.
+// machines/machine_list_tests.blood's signed_out cases, and the titles the Mac's failure_title gives.
 @Test func whatAFailedTurnSays() {
     #expect(signedOut("Failed to authenticate: OAuth session expired") && signedOut("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header") && !signedOut("API Error: 529 overloaded"))
     var it = Item(kind: .error, text: "Claude Code failed")
@@ -13,7 +13,7 @@ import Testing
     #expect(failureTitle(Item(kind: .error, text: "Something broke"), agent: .claude, machine: "mini") == "Something broke")
     #expect(Agent.codex.install == "npm install -g @openai/codex" && Agent.grok.install.isEmpty)
 }
-// app_tests.blood's "a new chat starts on what its machine can run" cases.
+// models/models_tests.blood's "a new chat starts on what its machine can run" cases.
 @Test func aNewChatStartsOnWhatItsMachineCanRun() {
     let codex = [Model(series: "codex:gpt-6", name: "GPT-6")]
     // Facts not in yet: the one picked last.
@@ -37,7 +37,7 @@ import Testing
     #expect(defaultPick(chats: [f, g], last: "opus", models: startingModels + codex, states: ["listed", "listed"]) == "codex:gpt-6")
 }
 
-// app_tests.blood's "going on with another agent after a message failed on its agent carries that message".
+// models/models_tests.blood's "going on with another agent after a message failed on its agent carries that message".
 @Test func goingOnElsewhereCarriesAFailedMessage() {
     var c = Chat(id: "c", cwd: "/p1")
     c.items = [Item(kind: .user, text: "Build a todo app", images: ["/i/a.png"]), Item(kind: .error, text: "Failed", detail: "Failed to authenticate")]
@@ -48,7 +48,7 @@ import Testing
     #expect(c.carried(Kept.Draft()).isEmpty)
 }
 
-// server/secret.blood's key_trouble cases and server/secret.blood's keys record.
+// server/agents/api_keys.blood's key_trouble cases and server/agents/api_keys.blood's keys record.
 @Test func whatAFailedTurnOnAnAPIKeySays() {
     let bad = Item(kind: .error, text: "Claude Code failed", detail: "Invalid API key · Fix external API key")
     #expect(failureTitle(bad, agent: .claude, machine: "mini", last4: "a1b2") == "Anthropic refused the API key ending a1b2. Replace it in Settings.")

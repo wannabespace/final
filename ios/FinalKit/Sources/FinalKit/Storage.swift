@@ -1,7 +1,7 @@
 import Foundation
 
 // What Final keeps on a machine and how full its disk is, the phone's own read (the Mac's
-// storage.blood now reads only the disk, for its warning). The phone runs the same read-only script over a machine's second channel when its screen
+// sidebar/disk_space.blood now reads only the disk, for its warning). The phone runs the same read-only script over a machine's second channel when its screen
 // opens and at most every `storageEvery`, and only says: it clears nothing.
 
 extension Script {

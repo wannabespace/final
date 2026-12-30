@@ -1,6 +1,6 @@
 # Final on MarrowKit: what comes next
 
-How the two are tied (the packages by Git, `kit/` a copy with a lock, `kit.sh`) is AGENTS.md's MarrowKit
+How the two are tied (the packages by Git, `kit/` a copy with a lock, `kit.sh`) is kit/AGENTS.md's MarrowKit
 section and `kit.sh`'s header. This is what of it a person feels in Final, what is still to take, and what was weighed
 and left. Read with MarrowKit's `docs/UI-SDK.md`. Final stands on MarrowKit's `2f46640`: every scenario of UI SDK's,
 and the components.
@@ -38,18 +38,18 @@ component. Here it is walked against what Final draws. Where the Mac and UI SDK 
 What a person should feel: the keyboard of UI-SDK.md inside every control, and a Mac around it. Its
 section 2 is the contract and Final keeps each exception there: a press leaves no focus on a button, a
 modal is not closed by a stray click, disabled rows are skipped, text is edited by the system's keys.
-Beyond it Final stays native where the Mac has the thing: context menus (`menu.m`, NSMenu), the menu
+Beyond it Final stays native where the Mac has the thing: context menus (`window/menu.m`, NSMenu), the menu
 bar, the Open panel, banners.
 
 | Final's | The kit's | Verdict |
 | --- | --- | --- |
 | image viewer, dock, fields, title edit, segments, tiles, rows, alerts, notices, the asking card, suspense, file chips, the table sheet | the same files | already the kit's; they follow by `pull` |
-| the find lists: Line, project and machines, model search, / and @ | `prim.Finder`, `command_dialog`, `combobox` | **no.** Weighed on the Line list first: its filter is one line over rows read afresh from the state each frame (`place_rows`), and its highlight is the one every list shares (`lit.blood`). A `Finder` would hold a second copy of the rows and of the highlight to keep in step, and beside its hits the rows that make something ("New branch “x”"), levels with a Back row, and rows still coming. What of it a person feels is taken without it: Page keys by ten, the count said. So are the accents (`finds`, over `prim.fold`). Left: the runs that answered in ink (`Row.found`), a change of look for the owner to ask for |
+| the find lists: Line, project and machines, model search, / and @ | `prim.Finder`, `command_dialog`, `combobox` | **no.** Weighed on the Line list first: its filter is one line over rows read afresh from the state each frame (`place_rows`), and its highlight is the one every list shares (`window/list_highlight.blood`). A `Finder` would hold a second copy of the rows and of the highlight to keep in step, and beside its hits the rows that make something ("New branch “x”"), levels with a Back row, and rows still coming. What of it a person feels is taken without it: Page keys by ten, the count said. So are the accents (`finds`, over `prim.fold`). Left: the runs that answered in ink (`Row.found`), a change of look for the owner to ask for |
 | no tooltips | `tooltip`, `tip_layer` | **no**, by the owner's rule (the final-ui skill, The system): a control's name goes to the screen reader and its shortcut shows while ⌘ is held. The day it changes: `tip_layer` in `draw` and `tooltip` on the buttons that are a mark alone |
 | the transcript's Markdown (`lib/markdown.blood`, 703 lines) | `kit/markdown.blood` (936) | **no.** Final's comes a block at a time and fades from a byte (`fresh`), selects across replies (`prim.Selection` by tag), links paths it has checked, draws diffs, diagrams, formulas and shown files, leaves the question to the card, and is held by frame-fault and perf tests. The kit's would have to gain all of it first. Its names also collide with Final's, hence `out` |
 | a sound's row, its scrubber | `audio_bar` over `prim.Slider` | **the kit's** |
 | a table open large | `table` over `prim.Table` | **the kit's**; panning sideways and the order of cells that hold money or percents are Final's (`sort_cells`) |
-| the sidebar (`view/sidebar.blood`) | `sidebar`, `sidebar_list` | **no.** The kit's rows are of one line and one height; Final's are of two, with a draft row, a status mark, a grip to drag a chat by, an agent's subagents under it and rename in place, and its edge gives way to the groups beside it |
+| the sidebar (`sidebar/sidebar.blood`) | `sidebar`, `sidebar_list` | **no.** The kit's rows are of one line and one height; Final's are of two, with a draft row, a status mark, a grip to drag a chat by, an agent's subagents under it and rename in place, and its edge gives way to the groups beside it |
 | the folds: the Chats section, archived, a run of steps, a call | `collapsible`, `accordion` | **no.** Each is a row of its list with its own words, count and mark, and in the transcript opens with the growing the turn has |
 | agents' faces | `avatar` | **no**: a pixel sprite drawn from a seed, not a picture or letters |
 | the composer's and the panels' cards | `card` | **no**: they float on a dithered shadow, and Final has no plain card |
@@ -65,7 +65,7 @@ bar, the Open panel, banners.
 ## The order
 
 What a person asked for is Final on the kit's source with styles of its own over it, as shadcn/ui is used. S1 to S3
-made the ground: the packages pinned, `kit/` a copy with a lock, the three places a look lies (AGENTS.md, MarrowKit).
+made the ground: the packages pinned, `kit/` a copy with a lock, the three places a look lies (kit/AGENTS.md, MarrowKit).
 Today every token is MarrowKit's too, so Final has no style of its own yet; the day it wants one, `kit/theme.blood`
 becomes `own` and nothing else moves. What is left passes the whole gate and ships piece by piece.
 
@@ -81,7 +81,7 @@ name (`avatar` and `sidebar` are Final's own); the day a view wants one, its `ou
 `prim.root` is drawn, holds the layers and the groups, and says where text is read (`prim.cursor_of`: what is
 selected, a field and the draft mark themselves). Still Final's own:
 
-1. The ring: `focus_box`, `clip_of` in `keys.blood`. The root has no ring drawn round a control with room about it (a
+1. The ring: `focus_box`, `clip_of` in `window/keys.blood`. The root has no ring drawn round a control with room about it (a
    message's words, a bare mark), nor one cut to its list, so nothing goes by turning.
 2. The hand over a link: a link in a reply is known by asking the frame what a click there opens (`link_at`), not by a node.
    `focus_kind` stays with the press that gives a reply the keyboard (`pressed_bits`).

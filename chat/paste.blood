@@ -1,0 +1,165 @@
+namespace final
+
+/// Pixels a side a pasted image keeps at most: Claude scales anything larger down to it anyway.
+pub const IMAGE_SIDE: u64 = 1568
+
+/// The lines `window/menu.m` wrote to `path` when it says it `wrote`, the file then gone; none when it
+/// wrote none or the file does not read.
+priv fn handed(path: str, wrote: bool) -> Vec<str> needs { std.sys.Host, std.os.Libc } {
+    if !wrote { return [] }
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] }
+    std.os.unlink_quiet(path)
+    text.lines()
+}
+
+/// Attaches files dropped on the window to the current draft, as `attach_files` does.
+priv fn take_drops(mut a: App) -> bool needs { std.sys.Host, std.os.Libc, Menu } {
+    let list = "${std.sys.Env.var("HOME") ?? ""}/.final/drops.txt"
+    let paths = handed(list, Menu.take_drops(list) > 0)
+    if paths.is_empty() { return false }
+    attach_files(mut a, paths)
+    true
+}
+
+/// Attaches the files picked in the Open panel the composer's plus shows, as a drop would.
+priv fn pick_files(mut a: App) -> bool needs { std.sys.Host, std.os.Libc, Menu } {
+    let picked = "${std.sys.Env.var("HOME") ?? ""}/.final/picked.txt"
+    let paths = handed(picked, Menu.choose_files(picked) == 1)
+    if paths.is_empty() { return false }
+    attach_files(mut a, paths)
+    true
+}
+
+/// Puts files in the current draft, dropped or pasted: images attach as images, any other file
+/// goes in as its path at the caret, which the agent can read; for a chat on another machine, as
+/// the path its copy will have there (`carry_file`).
+priv fn attach_files(mut a: App, paths: Vec<str>) needs { std.sys.Host, std.os.Libc, Menu } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    a.refused = ""
+    // Without the images folder a dropped image goes in as its path instead.
+    let can_copy = try { std.sys.Fs.make_dir_all(images_dir(home))?; true } catch { std.sys.IoError { .. } => false }
+    for path in paths {
+        if path.trim().is_empty() { continue }
+        if can_copy && is_image(path) {
+            let to = a.next_image(home)
+            if Menu.png(path, to, IMAGE_SIDE.to_i32()) == 1 {
+                a.chats[a.current].images.push(to)
+                continue
+            }
+        }
+        if remote_of(a.chats[a.current].cwd) is .Some(r) { carry_file(mut a, path, r.name(), home) } else { insert_word(mut a, path) }
+    }
+}
+
+/// A file for a chat on another machine, which cannot read this Mac's: copied into the images
+/// folder here and sent as the same name in that machine's, where it goes ahead of
+/// the message as its images do (`send_images`). One past `PICTURE_MOST`, or that does not
+/// read, goes in as nothing, and the composer says so (`App.refused`).
+priv fn carry_file(mut a: App, path: str, machine: str, home: str) needs { std.sys.Host } {
+    let name = folder_name(path)
+    let size = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => return a.refuse("$name could not be read.") }
+    if size > PICTURE_MOST { return a.refuse("$name is too large to send to $machine: ${bytes_words(PICTURE_MOST)} at most.") }
+    a.pasted += 1
+    let copy = "${a.seed}-${a.pasted}-${plain_name(name)}"
+    let ok = try { std.sys.Fs.make_dir_all(images_dir(home))?; let _ = std.sys.Fs.copy_file(path, "${images_dir(home)}/$copy")?; true } catch { std.sys.IoError { .. } => false }
+    if !ok { return a.refuse("$name could not be copied to send to $machine.") }
+    // A chip of its own, as a paste with no token: its path there goes at the message's end
+    // (`compose`), and the person reads its name (`carried_name`, `as_read`).
+    a.chats[a.current].pastes.push("$CARRIED$copy")
+}
+
+/// A carried file's name when paste `p` is one (`carry_file`), else "".
+pub fn carried_name(p: str) -> str {
+    if !p.starts_with(CARRIED) || p.contains("\n") || p.contains(" ") { return "" }
+    as_read(p)
+}
+
+/// Where the copy on this Mac of carried file `p` is (`carried_name`).
+pub fn App.carried_file(a: App, p: str) -> str { "${images_dir(a.home)}/${p[CARRIED.len()..p.len()]}" }
+
+/// Opens the file whose chip in the draft was pressed (`App.attached`), as a reply's file opens: in the
+/// viewer what that shows, else in its app as Finder would. One that is gone is said in the composer.
+priv fn open_attached(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, std.sys.Fs, Menu } {
+    let .Some((path, from)) = std.mem.take(mut a.attached) else { return }
+    if a.pictures.find(|p| p.file == path && p.note.is_empty()) is .None {
+        let p = Picture { chat: "", item: 0, dest: path.clone(), at: path.clone(), file: path.clone(), alt: as_read("$CARRIED${folder_name(path)}") }
+        show_file(mut r, mut p)
+        if !p.note.is_empty() { return a.refuse("${p.alt} is no longer on this Mac.") }
+        a.pictures.push(move p)
+    }
+    a.show_attached(path, from)
+}
+
+/// Opens attached file `path`, whose kind is known (`pictures`).
+pub fn App.show_attached(mut a: App, path: str, from: ui.Id) {
+    let picture = a.pictures.any(|p| p.file == path && p.form == .Picture)
+    if picture || native_how(a, path) > 0 { a.open_viewer(path, from, [path.clone()]) } else { a.open_in_app(path) }
+}
+
+/// A file's name as one word of a path in a message: what is not a letter, a digit, a dot, a dash
+/// or an underscore made a dash.
+pub fn plain_name(name: str) -> str {
+    let out = ""
+    for ch in name.chars() { if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_' { std.text.push_char(mut out, ch) } else { out.push("-") } }
+    out
+}
+
+/// Puts `word` in the draft at the caret, a space before it unless it starts a line or follows
+/// one, and one after it unless one is there, so what is typed next is a word of its own.
+pub fn insert_word(mut a: App, word: str) {
+    let d = a.chats[a.current].draft
+    let (from, to) = d.span()
+    let before = d.text[0..from].clone()
+    let after = d.text[to..].clone()
+    let lead = if before.is_empty() || before.ends_with(" ") || before.ends_with("\n") { "" } else { " " }
+    let tail = if after.starts_with(" ") || after.starts_with("\n") { "" } else { " " }
+    a.chats[a.current].draft.insert("$lead$word$tail")
+}
+
+/// Whether a file name reads as an image Claude can look at.
+pub fn is_image(path: str) -> bool {
+    let p = path.trim()
+    for ext in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".tiff", ".bmp", ".PNG", ".JPG", ".JPEG", ".HEIC"] {
+        if p.ends_with(ext) { return true }
+    }
+    false
+}
+
+/// ⌘V: what the clipboard holds goes into the draft. Files copied in Finder go in as they would
+/// dropped; text at the caret, a long one as a block; an image attaches. Text and an image
+/// together paste the text, unless it is empty.
+priv fn paste(mut a: App) needs { std.sys.Host, std.os.Libc, Menu } {
+    a.pasting = false
+    a.pasting_text = false
+    let home = std.sys.Env.var("HOME") ?? ""
+    // Files copied in Finder come with their names as text: the files are what is meant.
+    let files = handed("$home/.final/clip-files.txt", Menu.clip_files("$home/.final/clip-files.txt") > 0)
+    if !files.is_empty() { attach_files(mut a, files); return }
+    let path = "$home/.final/paste.txt"
+    let saved = Menu.clip_save(path) == 1
+    let text = if saved { text_or_none(path) } else { "" }
+    std.os.unlink_quiet(path)
+    // Text and an image together paste the text; with no text in it, the image.
+    // The clipboard's image, as a PNG, when it holds one.
+    if text.trim().is_empty() {
+        let to = a.next_image(home)
+        try { std.sys.Fs.make_dir_all(images_dir(home))? } catch { std.sys.IoError { .. } => return }
+        if Menu.clip_png(to, IMAGE_SIDE.to_i32()) == 1 { a.chats[a.current].images.push(to) }
+        return
+    }
+    paste_text(mut a, text)
+}
+
+/// Text pasted into the draft at the caret: past `PASTE_LINES` it would push the transcript
+/// away, so it goes in as a block, a token in its place at the caret.
+priv fn paste_text(mut a: App, text: str) {
+    let c = a.current
+    let lines = text.trim().lines().len()
+    if lines == 1 { a.chats[c].draft.insert(text.trim()) } else if lines <= PASTE_LINES { a.chats[c].draft.insert(text.trim_end()) } else {
+        a.chats[c].pastes.push(text.clone())
+        insert_word(mut a, paste_token(a.chats[c].pastes.len()))
+    }
+}
+
+/// The most lines a paste goes into the draft with; a longer one attaches as a block.
+pub const PASTE_LINES: u64 = 12

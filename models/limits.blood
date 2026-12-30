@@ -1,0 +1,335 @@
+namespace final
+
+// Limits in the window: what is left of each CLI's limits on a machine as its server reports it
+// (`limits` lines, `server/agents/limits.blood`), said in few words where it is known and as unknown, with why,
+// where it is not; a chat held at its limit, its words; and the ways to go on now, elsewhere.
+
+/// What is known of each CLI's limits on machine `m` ("" this Mac), as its server said.
+pub fn App.limits_on(s: App, m: str) -> Vec<Limits> {
+    if m == machine_of(s.cwd) { return s.limits.clone() }
+    if s.tie(m) is .Some(t) { t.limits.clone() } else { [] }
+}
+
+/// What machine `m` knows of agent `a`'s limits, none when its server said nothing (an older one).
+pub fn App.limits_of(s: App, a: Agent, m: str, via: str = "") -> Option<Limits> {
+    for l in s.limits_on(m) { if l.agent == a && l.via == via { return .Some(l.clone()) } }
+    .None
+}
+
+/// Takes a `limits` line's parts into `list`: the CLI's in place of what was known of it.
+pub fn take_limits_line(mut list: Vec<Limits>, parts: Vec<str>) {
+    let .Some(l) = read_limits(parts) else { return }
+    list.retain(|x| !(x.agent == l.agent && x.via == l.via))
+    list.push(l)
+}
+
+/// A moment ahead, short, on this Mac's clock: "in 12 min" within the hour, else the time alone
+/// today ("15:45"), else the day and the time ("Dec 28 at 09:00"); "" for none.
+pub fn App.at_short(s: App, at: i64) -> str {
+    if at <= 0 { return "" }
+    let left = at - s.now
+    if left < 60 * MINUTE_NS { return "in ${std.num.max((left + MINUTE_NS - 1) / MINUTE_NS, 1)} min" }
+    let next = exact_time(std.time.at_offset(std.time.Timestamp { ns: at }, s.zone), std.time.at_offset(std.time.Timestamp { ns: s.now }, s.zone).date)
+    if next.starts_with("Today at ") { next[9..next.len()].clone() } else { next }
+}
+
+/// A moment past on this Mac's clock, as a limit's record says it: "14:02", "Dec 24 at 14:02".
+pub fn App.at_past(s: App, at: i64) -> str {
+    let when = exact_time(std.time.at_offset(std.time.Timestamp { ns: at }, s.zone), std.time.at_offset(std.time.Timestamp { ns: s.now }, s.zone).date)
+    if when.starts_with("Today at ") { when[9..when.len()].clone() } else { when }
+}
+
+/// How much of window `w` is left, as its gauge shows it: "38% left · resets 15:45", or at its
+/// limit "Limit reached · back at 15:45".
+pub fn App.used_words(s: App, w: Window) -> str {
+    let when = s.at_short(w.resets)
+    if w.out || w.used >= 100 { return "Limit reached${if when.is_empty() { "" } else { " · back ${if when.starts_with("in ") { "" } else { "at " }}${when}" }}" }
+    "${100 - w.used}% left${if when.is_empty() { "" } else { " · resets ${when}" }}"
+}
+
+/// What a model list's section head says of agent `a`'s limits on machine `m`, its tightest
+/// window in few words ("38% left · 15:45", "Limit reached · 15:45"); "" when nothing is known.
+pub fn App.head_left(s: App, a: Agent, m: str, via: str = "") -> str {
+    let .Some(l) = s.limits_of(a, m, via) else { return "" }
+    let .Some(w) = l.tightest(s.now) else { return "" }
+    let when = s.at_short(w.resets)
+    let tail = if when.is_empty() { "" } else { " · ${when}" }
+    if w.out || w.used >= 100 { return "Limit reached${tail}" }
+    "${std.num.max(100 - w.used, 0)}% left${tail}"
+}
+
+/// How long window `name` runs, in ns, 0 where its name does not say.
+priv fn window_span(name: str) -> i64 {
+    if name == "five_hour" { return 300 * MINUTE_NS }
+    if name.starts_with("seven_day") { return 10080 * MINUTE_NS }
+    0
+}
+
+/// How far past the time gone what is used may run and still be on pace, in percent.
+priv const PACE_SLACK: i64 = 5
+
+/// A line of the meter panel's limits: a window's name, its words, how much of it is left and how
+/// much of its time (0 to 100, -1 unknown), and whether it is spent faster than its time goes; or
+/// with no name a sentence alone, -1 beside it.
+@derive(Eq, Show)
+pub struct LimitLine { name: str, words: str, left: i64, time: i64 = -1, fast: bool = false }
+
+/// The lines the meter's panel says of agent `a`'s limits on machine `m`: each window known,
+/// the tightest first, three at most, then when they were read once that is a while ago; or one
+/// sentence of why nothing is known.
+pub fn App.limit_lines(s: App, a: Agent, m: str, via: str = "") -> Vec<LimitLine> {
+    let l = s.limits_of(a, m, via) ?? Limits { agent: a }
+    let live = l.windows.filter(|w| (w.used >= 0 || w.out) && (w.resets == 0 || w.resets > s.now))
+    live.sort_by_key({ w => if w.out { -1000 } else { -w.used } })
+    let out: Vec<LimitLine> = []
+    for w in live {
+        if out.len() >= LIMIT_LINES { break }
+        let left = if w.out { 0 } else { std.num.max(100 - w.used, 0) }
+        let span = window_span(w.name)
+        let time: i64 = if span == 0 || w.resets == 0 { -1 } else { std.num.min((w.resets - s.now) * 100 / span, 100) }
+        out.push(LimitLine { name: window_name(w.name), words: s.used_words(w), left, time, fast: left > 0 && time >= 0 && left + PACE_SLACK < time })
+    }
+    if !out.is_empty() {
+        if s.now - l.as_of > LIMITS_STALE && l.as_of > 0 { out.push(LimitLine { name: "", words: "As of ${s.at_past(l.as_of)}.", left: -1 }) }
+        return out
+    }
+    [LimitLine { name: "", words: unknown_left(a, l.why), left: -1 }]
+}
+
+/// Why nothing is known of agent `a`'s limits, as a sentence: what its CLI tells, and when.
+pub fn unknown_left(a: Agent, why: str) -> str {
+    if why == "key" { return "Left: unknown. ${a.maker()} does not tell an API key's balance or limits." }
+    if why == "signedout" { return "Left: unknown while ${a.title()} is signed out." }
+    // What its usage command said (`server/agents/limits_probes.blood`).
+    if why == "plan" { return "Left: unknown. ${a.title()} tells it only for a subscription's sign-in." }
+    if why == "unread" { return "Left: unknown. ${a.title()} could not read it just now." }
+    if why == "failed" { return "Left: unknown. ${a.title()}'s usage command did not answer." }
+    if a == Agent.Codex { "Left: not heard yet. Codex says it after each turn." } else { "Left: not read yet." }
+}
+
+/// How long a reading of what is left stays fresh before its line says when it was read, in ns.
+pub const LIMITS_STALE: i64 = 600000000000
+
+/// What a held chat's row and title strip say: that it waits, then when it goes on ("back at 15:45",
+/// "back in 12 min", or with no reset known "trying again at 14:20").
+pub fn App.held_words(s: App, c: Chat) -> (str, str) {
+    let .Some(h) = c.hold else { return ("", "") }
+    let when = s.at_short(h.until)
+    let at = if when.starts_with("in ") { when.clone() } else { "at ${when}" }
+    ("Waiting for the limit", if h.known { "back ${at}" } else { "trying again ${at}" })
+}
+
+/// A way to go on now from a chat stopped at its limit: a model to pick (another CLI's, or one of
+/// the same CLI under another limit) and what its button says.
+@derive(Eq, Show)
+pub struct GoOn { pick: str, label: str }
+
+/// What a way to go on that changes the account, not the model, has before the account's id.
+pub const ACCOUNT_WAY: str = "account "
+
+/// The ways chat `i` can go on now: another sign-in of Claude Code; another model of its CLI when its limit names a family (Opus,
+/// Sonnet), then another CLI that can run on its machine (the one picked last first, then in the
+/// list's order), its first model, two at most; none known at its own limit.
+pub fn App.ways_on(s: App, i: u64) -> Vec<GoOn> {
+    let c = s.chats[i]
+    let m = machine_of(c.cwd)
+    let own = c.agent()
+    let list = s.catalog_on(m)
+    let out: Vec<GoOn> = []
+    let k = c.limit_item() ?? return out
+    let kind = limit_kind("", c.items[k].text)
+    // Another of its sign-ins first: the same model, the same chat.
+    for x in s.accounts_for(i) {
+        if x.id == c.account || !out.is_empty() { continue }
+        if s.limits_of(own, m, x.id) is .Some(l) { if l.state(s.now) == "out" { continue } }
+        out.push(GoOn { pick: "$ACCOUNT_WAY${x.id}", label: "Continue as ${x.title()}" })
+    }
+    if own == Agent.Claude && (kind == "Opus" || kind == "Sonnet") {
+        let other = if kind == "Opus" { "sonnet" } else { "opus" }
+        if list.find(|x| agent_of(x.series) == own && !x.older && x.series.contains(other)) is .Some(x) { out.push(GoOn { pick: x.series.clone(), label: "Continue on ${x.name}" }) }
+    }
+    let order: Vec<Agent> = [agent_of(s.last_pick)]
+    for a in AGENTS { if !order.contains(a) { order.push(a) } }
+    let others: u64 = 0
+    for a in order {
+        if a == own || others >= 2 || s.cannot_run(a, m) { continue }
+        if s.limits_of(a, m) is .Some(l) { if l.state(s.now) == "out" { continue } }
+        let .Some(x) = list.find(|x| agent_of(x.series) == a && !x.older) else { continue }
+        out.push(GoOn { pick: x.series.clone(), label: "Continue on ${a.title()}" })
+        others += 1
+    }
+    out
+}
+
+/// Goes on now from the chat in view, stopped at its limit, on `pick`: another model of its CLI is
+/// picked and the chat goes on at once; a chat goes on in a new chat on another CLI, its message
+/// sent there at once when the cut turn did nothing, else left as the draft with where the work so
+/// far is; a bot goes on where it is, on any CLI. Its hold ends, its alert the record.
+pub fn App.limit_on(mut s: App, pick: str) {
+    let old = s.current
+    let ch = s.chats[old].clone()
+    if pick.starts_with(ACCOUNT_WAY) {
+        s.use_account(pick[ACCOUNT_WAY.len()..pick.len()].clone())
+        s.outbox.push("resume\t${ch.id}\n")
+        return
+    }
+    if agent_of(pick) == ch.agent() || !ch.bot.is_empty() {
+        s.pick_model(pick)
+        // One that no longer waits goes on as Retry would have it.
+        if ch.hold is .Some(_) { s.outbox.push("resume\t${ch.id}\n") } else { s.retry() }
+        return
+    }
+    if ch.hold is .Some(_) { s.outbox.push("unhold\t${ch.id}\tswitched\n") }
+    s.chats[old].hold = .None
+    let did = ch.did_work()
+    s.continue_on(pick)
+    let c = s.current
+    if !did && s.chats[c].drafted() { return s.send() }
+    let file = "${chats_dir("~", path_there(ch.cwd))}/${ch.id}.md"
+    let draft = s.chats[c].draft.text.clone()
+    s.chats[c].draft.set("${draft}${if draft.trim().is_empty() { "" } else { "\n\n" }}The work so far is in ${file}.")
+}
+
+/// Try now: the held chat in view goes on at once, for when the person knows better than the facts.
+pub fn App.try_now(mut s: App) {
+    let c = s.current
+    if s.chats[c].hold is .None { return }
+    s.outbox.push("resume\t${s.chats[c].id}\n")
+}
+
+/// Stop waiting: the held chat in view no longer goes on by itself; its alert stays as the record.
+pub fn App.stop_waiting(mut s: App) {
+    let c = s.current
+    if s.chats[c].hold is .None { return }
+    s.outbox.push("stop\t${s.chats[c].id}\n")
+}
+
+/// What this Mac's server says of each CLI, and each of its sign-ins, that is at or near a limit: one
+/// reached first, then by how little is left.
+pub fn App.limits_near(s: App) -> Vec<Limits> {
+    let out: Vec<Limits> = [l.clone() for l in s.limits if (l.state(s.now) == "out" || l.state(s.now) == "near") && l.tightest(s.now) is .Some(_)]
+    out.sort_by_key({ l => if l.tightest(s.now) is .Some(w) { if w.out { -1000 } else { -w.used } } else { 0 } })
+    out
+}
+
+/// A CLI's sign-in in the limits' popover: whose, its words, and how many lines of windows it has the
+/// room of, whatever is read of it while the popover is open.
+@derive(Eq, Show)
+pub struct LimitOf { agent: Agent, via: str, who: str, lines: Vec<LimitLine>, room: u64 }
+
+/// The most windows a sign-in's limits show, and the room one not read yet is given.
+pub const LIMIT_LINES: u64 = 3
+
+/// What the limits' popover shows: every sign-in of every CLI that runs on this Mac, in the CLIs' own
+/// order. Who is there never hangs on what was read of them, so opened again it shows the same; one
+/// whose reading is still coming has its place, and says so.
+pub fn App.limits_all(s: App) -> Vec<LimitOf> {
+    let m = machine_of(s.cwd)
+    let out: Vec<LimitOf> = []
+    let own: Vec<Account> = [Account { id: "" }]
+    for a in AGENTS {
+        let several = a == Agent.Claude && s.accounts.len() > 1
+        if !several && s.cannot_run(a, m) { continue }
+        for i in 0..(if several { s.accounts.len() } else { 1 }) {
+            let x = if several { s.accounts[i] } else { own[0] }
+            let l = s.limits_of(a, m, x.id) ?? Limits { agent: a }
+            let lines = s.limit_lines(a, m, x.id)
+            let coming = l.why.is_empty() && lines.len() == 1 && lines[0].name.is_empty()
+            if coming { lines = [LimitLine { name: "", words: "Reading what is left…", left: -1 }] }
+            let room = if coming { LIMIT_LINES } else { lines.filter(|w| !w.name.is_empty()).len() }
+            for (key, had) in s.limits_room { if key == "${a.command()}${x.id}" { room = std.num.max(room, had) } }
+            out.push(LimitOf { agent: a, via: x.id.clone(), who: if several { "${a.title()} · ${x.title()}" } else { a.title() }, lines, room })
+        }
+    }
+    out
+}
+
+/// Opens or closes the limits' popover over its banner; open, it shows the sidebar it stands in, has
+/// each sign-in keep the room it opens with, and what is left is read again where that is due.
+pub fn App.toggle_limits(mut a: App) {
+    a.set_panel(Panel.Limits, !a.limits_open())
+    a.menu_ix = 0
+    a.limits_room = []
+    if !a.limits_open() { return }
+    a.sidebar_open = true
+    a.limits_room = [("${l.agent.command()}${l.via}", l.room) for l in a.limits_all()]
+    a.outbox.push("limits\n")
+}
+
+/// What the sidebar's foot says of the limits on this Mac, only at or near one: the tightest of
+/// any CLI ("Codex: limit reached · back at 15:45", "Claude Code: 12% of the session left"), and
+/// the key that dismissing it hides it for until that changes; none else.
+pub fn App.limit_foot(s: App) -> Option<(str, str)> {
+    let near = s.limits_near()
+    if near.is_empty() { return .None }
+    let l = near[0].clone()
+    let w = l.tightest(s.now) ?? return .None
+    let when = s.at_short(w.resets)
+    let text = if w.out || w.used >= 100 { "${l.agent.title()}: limit reached${if when.is_empty() { "" } else { " · back ${if when.starts_with("in ") { "" } else { "at " }}${when}" }}" } else { "${l.agent.title()}: ${std.num.max(100 - w.used, 0)}% of the ${std.text.lower(window_name(w.name))} left" }
+    let key = "${l.agent.command()}${l.via} ${w.name} ${if w.out || w.used >= 100 { "out" } else { "near" }} ${w.resets}"
+    if s.limits_hidden.contains(key) { return .None }
+    .Some((text, key))
+}
+
+/// Whether the foot's words are of a limit reached, not only near.
+pub fn limit_reached(words: str) -> bool { words.contains(": limit reached") }
+
+/// What a limit's alert says is happening now: while chat `c` waits (`held`), when it goes on
+/// by itself; once it went on, how; else when the limit resets, while that is ahead.
+pub fn App.limit_now(s: App, c: Chat, it: Item, held: bool) -> str {
+    if held {
+        let .Some(h) = c.hold else { return "" }
+        let when = s.at_short(h.until)
+        let at = if when.starts_with("in ") { when } else { "at ${when}" }
+        return if h.known { "Continues by itself ${at}." } else { "Tries again by itself ${at}." }
+    }
+    let at = if it.went > 0 { s.at_past(it.went) } else { "" }
+    match it.waited {
+        "resumed" => "Continued by itself at ${at}.",
+        "tried" => "Tried again at ${at}.",
+        "stopped" => "Stopped waiting at ${at}.",
+        "message" => "Your message went on at ${at}.",
+        "switched" => "Continued on another model at ${at}.",
+        _ => if it.until > s.now { "Resets ${if s.at_short(it.until).starts_with("in ") { "" } else { "at " }}${s.at_short(it.until)}." } else { "" },
+    }
+}
+
+/// Debugging only (`limitsfake` in the inject): what this Mac's server says of a CLI's limits,
+/// in the window alone. `<command> <name>:<used>:<minutes to reset>[:out] …`, or `<command> why <why>`
+/// for none known, or `off` to forget them all.
+pub fn App.fake_limits(mut a: App, what: str) {
+    if what == "off" { a.limits = []; return }
+    let w = what.split(" ")
+    let found: Option<Agent> = .None
+    for x in AGENTS { if x.command() == w[0] { found = .Some(x) } }
+    let .Some(agent) = found else { return }
+    let l = Limits { agent, as_of: a.now }
+    if w.len() > 2 && w[1] == "why" { l.why = w[2].clone() } else {
+        for k in 1..w.len() {
+            let p = w[k].split(":")
+            if p.len() < 3 { continue }
+            l.windows.push(Window { name: p[0].clone(), used: p[1].parse_i64() ?? -1, resets: a.now + (p[2].parse_i64() ?? 0) * MINUTE_NS, out: p.len() > 3 && p[3] == "out" })
+        }
+    }
+    a.limits.retain(|x| x.agent != agent)
+    a.limits.push(l)
+}
+
+/// Debugging only (`holdfake` in the inject): the chat in view's turn stopped at its CLI's limit
+/// and held for `<minutes>`, its reset known unless `unknown` follows, as the server's records
+/// would have it; `throttle <minutes>` for a throttle; `off` ends the hold as Stop waiting would.
+pub fn App.fake_hold(mut a: App, what: str) {
+    let c = a.current
+    if what == "off" { a.chats[c].apply_record(unheld_record("stopped", a.now)); return }
+    let w = what.split(" ")
+    let throttle = w[0] == "throttle"
+    let minutes = (if throttle && w.len() > 1 { w[1].clone() } else { w[0].clone() }).parse_i64() ?? 60
+    let known = !throttle && !(w.len() > 1 && w[1] == "unknown")
+    let until = a.now + minutes * MINUTE_NS
+    if a.chats[c].limit_item() is .None {
+        if a.chats[c].items.is_empty() { a.chats[c].apply_record(records("user", ["Fix the failing test in parse.rs"])) }
+        let said = if throttle { "Request rejected (429)" } else { "You've hit your session limit · resets ${a.at_past(until)}" }
+        a.chats[c].apply_record("claude\t{\"type\":\"result\",\"is_error\":true,\"api_error_status\":429,\"result\":${std.json.encode(said)},\"until\":${if known { until } else { 0 }}}")
+    }
+    a.chats[c].apply_record(held_record(Hold { until, kind: if throttle { "throttle" } else { "session" }, since: a.now, known }))
+}

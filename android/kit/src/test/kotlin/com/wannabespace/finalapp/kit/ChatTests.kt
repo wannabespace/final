@@ -72,7 +72,7 @@ class ChatTests {
         expect(c.items.lastOrNull()?.text == "Context compacted by Claude Code" && c.meter.context == 8680L)
     }
 
-    /** The records of a compaction as the server writes them (server/carry_tests.blood says the same words). */
+    /** The records of a compaction as the server writes them (server/chats/compaction_tests.blood says the same words). */
     @Test fun aCompactionIsOneRowAndTheChatWorksThroughIt() {
         val c = Chat("c", "/w")
         val done = claude("""{"type":"result","duration_ms":8000,"model_usage_since_last_result":{"m":{"inputTokens":12000,"contextWindow":272000}}}""")
@@ -379,7 +379,7 @@ class ChatTests {
         expect(c.keptFiles == 3 && c.keptBytes == 4300L && old.keptFiles == 0)
     }
 
-    // The queue's records, as server/chat_tests.blood and server_tests.blood have them.
+    // The queue's records, as server/chats/chat_tests.blood and server/server_tests.blood have them.
     @Test fun theQueueIsWhatTheServerSaysOfIt() {
         val c = Chat("1", "/w")
         for (r in listOf(record("user", "go"), "took\t1") + listOf("one", "two", "three").map { record("queued", it) }) c.applyRecord(r)

@@ -1,0 +1,781 @@
+namespace final
+
+/// The list before Claude Code has told the server its own (`catalog`).
+pub fn models() -> Vec<Model> {
+    [
+        Model { series: "", name: "Default", about: "What Claude Code is set to use" },
+        Model { series: "opus", name: "Opus", about: "Most capable, for hard problems" },
+        Model { series: "sonnet", name: "Sonnet", about: "Fast and capable, for everyday work" },
+        Model { series: "haiku", name: "Haiku", about: "Fastest, for quick tasks" },
+    ]
+}
+
+/// Picks the current chat's model, which new chats then start with too. A started chat tells
+/// the server at once; its next message runs on the model. A started chat keeps its agent, a bot moves
+/// to any (`Chat.next`).
+pub fn App.pick_model(mut s: App, model: str) {
+    if s.chat_agent(s.current) is .Some(a) { if agent_of(model) != a { return } }
+    s.set_pick(model)
+}
+
+/// Sets the current chat's model as `pick_model` does, whatever its agent.
+priv fn App.set_pick(mut s: App, model: str) {
+    let c = s.current
+    s.last_pick = model.clone()
+    if !s.chose.contains(s.chats[c].id) { s.chose.push(s.chats[c].id.clone()) }
+    if !model.is_empty() {
+        let recent: Vec<str> = [model.clone()]
+        for p in s.recent { if p != model && recent.len() < RECENT_MODELS { recent.push(p.clone()) } }
+        s.recent = recent
+    }
+    let started = !s.chats[c].unstarted() || s.chats[c].busy
+    if s.chats[c].pick == model && s.chats[c].next.is_empty() || s.chats[c].next == model && !model.is_empty() { return }
+    // Another CLI's holds from the bot's next turn, which its server moves; until then nothing changed.
+    if started && agent_of(model) != s.chats[c].agent() {
+        s.chats[c].next = model.clone()
+        s.record(usage.Event { name: usage.Name.BotAgentChange, props: s.picked_props(c) })
+    } else {
+        s.chats[c].next = ""
+        s.chats[c].pick = model.clone()
+    }
+    if started {
+        s.outbox.push("${records("pick\t${s.chats[c].id}\t${path_there(s.chats[c].cwd)}", [model.clone()])}\n")
+    }
+}
+
+/// The model chat `c`'s chip names: its pick at the version the series runs now, or what
+/// Claude Code's default turned out to be, with a reasoning level that is not the default.
+pub fn App.model_name(s: App, c: u64) -> str {
+    let pick = s.chats[c].picked()
+    if pick.is_empty() && !s.chats[c].model.is_empty() { return model_label(s.chats[c].model) }
+    let (series, level) = split_level(pick)
+    let at = if level.is_empty() { "" } else { " · ${level_label(level)}" }
+    for m in s.models { if m.series == series && !m.series.is_empty() { return "${m.name}$at" } }
+    model_label(pick)
+}
+
+/// The pick the chat shows: that of another CLI its next turn moves to, else its own.
+pub fn Chat.picked(s: Chat) -> str { if s.next.is_empty() { s.pick.clone() } else { s.next.clone() } }
+
+/// The model chat `s` runs on: its pick, else what Claude Code's default turned out to be.
+pub fn Chat.series(s: Chat) -> str { if s.pick.is_empty() { s.model.clone() } else { s.pick.clone() } }
+
+/// The model of chat `c` as its row and its group say it: the model list's name for it,
+/// without a reasoning level ("Opus 5.5"); "" while it is not known.
+pub fn App.model_short(s: App, c: u64) -> str {
+    let pick = s.chats[c].chosen()
+    if pick.is_empty() { return "" }
+    let (series, _) = split_level(pick)
+    let name = if s.models.find_index(|m| m.series == series && !series.is_empty()) is .Some(k) { s.models[k].name.clone() } else { model_label(series) }
+    // Until the agent's own list names a series' version, it is the one the chat last ran on,
+    // so the row reads as it will once that list is there.
+    let ran = model_label(s.chats[c].model)
+    if s.chats[c].model.starts_with("claude-") && ran.starts_with("$name ") { ran } else { name }
+}
+
+/// The agent chat `c` keeps once it has started (a session does not move between agents); none for a
+/// bot, which its server moves as its next turn begins.
+pub fn App.chat_agent(s: App, c: u64) -> Option<Agent> {
+    if !s.chats[c].bot.is_empty() || (s.chats[c].unstarted() && !s.chats[c].busy) { return .None }
+    .Some(s.chats[c].agent())
+}
+
+/// How agent `a`'s model list stands on the chat in view's machine, as its server said (being
+/// asked until it has).
+pub fn App.agent_state(s: App, a: Agent) -> AgentState { s.state_on(a, machine_of(s.chats[s.current].cwd)) }
+
+/// How agent `a`'s model list stands on machine `m` ("" this Mac), as its server said.
+pub fn App.state_on(s: App, a: Agent, m: str) -> AgentState {
+    let said = if m == machine_of(s.cwd) { s.agent_states.clone() } else if s.tie(m) is .Some(t) { t.agent_states.clone() } else { [] }
+    for i in 0..std.num.min(said.len(), AGENTS.len()) { if AGENTS[i] == a { return said[i] } }
+    AgentState.Asking
+}
+
+/// Whether agent `a` is known not to run on machine `m`: not installed or signed out there as its
+/// server says, or its latest chat there failed on its sign-in (Claude Code lists its models
+/// signed out too).
+pub fn App.cannot_run(s: App, a: Agent, m: str) -> bool {
+    let st = s.state_on(a, m)
+    if st == AgentState.Missing || st == AgentState.SignedOut { return true }
+    let latest = s.latest_on(m, .Some(a)) ?? return false
+    let items = s.chats[latest].items
+    !items.is_empty() && items[items.len() - 1].kind == Kind.Error && signed_out(items[items.len() - 1].detail)
+}
+
+/// The chat last active on machine `m` that has started, of agent `a` when one is given.
+pub fn App.latest_on(s: App, m: str, a: Option<Agent>) -> Option<u64> {
+    let out: Option<u64> = .None
+    for i in 0..s.chats.len() {
+        let c = s.chats[i]
+        if c.unstarted() || machine_of(c.cwd) != m { continue }
+        if a is .Some(b) { if c.agent() != b { continue } }
+        let newer = if out is .Some(k) { c.active > s.chats[k].active } else { true }
+        if newer { out = .Some(i) }
+    }
+    out
+}
+
+/// The model a new chat or bot on machine `m` starts with: the one its chat last active there ran
+/// on, else the one picked last, while its agent is not known not to run there; else the first
+/// model of the first agent listed there that can; else the one picked last.
+pub fn App.default_pick(s: App, m: str) -> str {
+    let tries: Vec<str> = []
+    if s.latest_on(m, .None) is .Some(i) { tries.push(s.chats[i].pick.clone()) }
+    tries.push(s.last_pick.clone())
+    for p in tries { if !s.cannot_run(agent_of(p), m) { return p.clone() } }
+    let list = s.catalog_on(m)
+    for a in AGENTS {
+        if s.state_on(a, m) != AgentState.Listed || s.cannot_run(a, m) { continue }
+        if list.find(|x| agent_of(x.series) == a && !x.older) is .Some(x) { return x.series.clone() }
+    }
+    s.last_pick.clone()
+}
+
+/// A chat not started whose model's agent turns out not to run where it is (the facts came in,
+/// or a sign-in failed there) starts on that machine's default instead, unless the person picked it.
+pub fn App.fit_picks(mut s: App) {
+    for i in 0..s.chats.len() {
+        let c = s.chats[i]
+        if !c.blank() || s.chose.contains(c.id) { continue }
+        let m = machine_of(c.cwd)
+        if !s.cannot_run(agent_of(c.pick), m) { continue }
+        s.chats[i].pick = s.default_pick(m)
+    }
+}
+
+/// A row of the model list: a group's label, a model to pick, the row that shows a group's older
+/// models or hides them again, the agents' panel (at the foot, or for an agent not installed), a
+/// line that says why an agent lists no models, and what answers it (Retry, a sign-in in Terminal).
+@derive(Copy, Eq, Show)
+pub enum RowKind { Head, Pick, All, Older, Agents, Note, Install, Retry, SignIn, Key }
+
+/// Whether the keyboard can stop on a row of kind `k`: not on a label nor on words.
+pub fn RowKind.takes(k: RowKind) -> bool { !(k is RowKind.Head | RowKind.Note) }
+
+@derive(Eq, Show)
+pub struct ModelRow {
+    kind: RowKind,
+    name: str,
+    about: str = "",
+    /// The SF Symbol it leads with: a group's agent, or "" for none.
+    symbol: str = "",
+    /// What picking it picks, with a level when it has one ("opus@high").
+    pick: str = "",
+    levels: Vec<str> = [],
+    checked: bool = false,
+    /// The agent an Older row is of, or a model's, or what a Note, Retry or Sign In row is about.
+    agent: Agent = Agent.Claude,
+    /// A model of another agent than the started chat's: picking it starts a new chat.
+    other: bool = false,
+}
+
+/// How many recent picks the model list keeps.
+pub const RECENT_MODELS: u64 = 4
+
+/// An agent's SF Symbol in the model list and on the chip.
+pub fn agent_symbol(a: Agent) -> str {
+    match a {
+        Agent.Claude => "own.A",
+        Agent.Codex => "own.B",
+        Agent.Antigravity => "own.C",
+        Agent.Grok => "own.D",
+    }
+}
+
+/// The model list: with something typed, every model that matches (and an agent with none whose
+/// name does); else the recent picks, then a section for every agent in one order, its newest
+/// models under its label and its earlier ones behind its Older row, or why it lists none and
+/// what answers that. A started chat stays on its agent: another's models start a new chat.
+pub fn App.model_rows(s: App) -> Vec<ModelRow> {
+    let c = s.current
+    let only = s.chat_agent(c)
+    let pick = s.chats[c].picked()
+    let (series, _) = split_level(pick)
+    let rows: Vec<ModelRow> = []
+    if s.tiles_on() { return s.tile_rows() }
+    let find = std.text.lower(s.model_find.trim())
+    if !find.is_empty() {
+        for m in s.catalog() {
+            let a = agent_of(m.series)
+            if !finds("${m.name} ${m.series} ${a.title()} ${found_by(m, a)}", find) { continue }
+            let far = if only is .Some(b) { a != b } else { false }
+            rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: a.title(), symbol: agent_symbol(a), pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series, agent: a, other: far })
+        }
+        for a in AGENTS { if !s.catalog().any(|m| agent_of(m.series) == a) && std.text.lower(a.title()).contains(find) { s.why_none(mut rows, a) } }
+        return rows
+    }
+    let recent: Vec<ModelRow> = []
+    for p in s.recent {
+        let (rs, level) = split_level(p)
+        let a = agent_of(rs)
+        if only is .Some(b) && a != b { continue }
+        for m in s.catalog() {
+            if m.series != rs { continue }
+            let about = if level.is_empty() { a.title() } else { "${a.title()} · ${level_label(level)}" }
+            recent.push(ModelRow { kind: .Pick, name: m.name.clone(), about, symbol: agent_symbol(a), pick: p.clone(), levels: m.levels.clone(), checked: p == pick, agent: a })
+        }
+    }
+    if !recent.is_empty() {
+        rows.push(ModelRow { kind: .Head, name: "Recent", symbol: "clock" })
+        for r in recent { rows.push(r.clone()) }
+    }
+    for a in AGENTS {
+        let mine = s.catalog().filter(|m| agent_of(m.series) == a)
+        if mine.is_empty() {
+            s.why_none(mut rows, a)
+            continue
+        }
+        let far = if only is .Some(b) { a != b } else { false }
+        // What is left of its limits on the chat's machine, where its CLI says it (`limits.blood`).
+        rows.push(ModelRow { kind: .Head, name: a.title(), symbol: agent_symbol(a), about: s.head_left(a, machine_of(s.chats[c].cwd), if a == Agent.Claude && remote_of(s.chats[c].cwd) is .None { s.account_on() } else { "" }) })
+        // Started with an API key on this Mac, it says so, quiet, by its last four (settings/settings.blood).
+        let keyed = s.key_here(a)
+        if keyed.state == KeyState.Set { rows.push(ModelRow { kind: .Note, name: "API key ••••${keyed.last4}${if s.key_refused(a) { " · refused" } else { "" }}", agent: a }) }
+        // One that lists its models signed out (Claude Code) says so once a turn there failed on it.
+        if s.cannot_run(a, machine_of(s.chats[c].cwd)) {
+            rows.push(ModelRow { kind: .Note, name: "Signed out on ${if remote_of(s.chats[c].cwd) is .Some(r) { r.name() } else { "this Mac" }}", agent: a })
+            rows.push(s.sign_in_row(a))
+        }
+        let open = s.older == a.title()
+        let held = false
+        for m in mine {
+            if m.older {
+                if m.series == series { held = true }
+                continue
+            }
+            // A chat on the default says what it turned out to be, as its chip does.
+            let ran = m.series.is_empty() && series.is_empty() && !s.chats[c].model.is_empty()
+            rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: if ran { model_label(s.chats[c].model) } else { m.about.clone() }, pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series, agent: a, other: far })
+        }
+        if mine.any(|m| m.older) {
+            rows.push(ModelRow { kind: .Older, name: if open { "Fewer models" } else { "Older models" }, about: if open { "Only the newest versions" } else { "Earlier versions" }, checked: held && !open, agent: a })
+            if open { for m in mine { if m.older { rows.push(ModelRow { kind: .Pick, name: m.name.clone(), about: m.about.clone(), pick: m.series.clone(), levels: m.levels.clone(), checked: m.series == series, agent: a, other: far }) } } }
+        }
+        // Last, its API key in Settings, for a CLI that takes one from Final on this Mac.
+        if s.keys_here(a) { rows.push(ModelRow { kind: .Key, name: "API Key…", symbol: "key", agent: a }) }
+    }
+    // At the foot, the agents' panel, with how many are behind when any are.
+    let n = s.behind()
+    rows.push(ModelRow { kind: .Agents, name: "CLIs…", symbol: "arrow.up.circle", about: if n == 0 { "" } else if n == 1 { "1 behind" } else { "$n behind" } })
+    rows
+}
+
+/// Whether the model list shows the chat's model and the newest ones as tiles.
+pub fn App.tiles_on(s: App) -> bool { s.model_tiled && !s.model_all && s.model_find.trim().is_empty() && s.catalog().any(|m| !m.older) }
+
+/// The tiles' rows: each agent's newest models under its label, whose words at its end say what is
+/// left of its limits, or why it cannot run; then every model.
+priv fn App.tile_rows(s: App) -> Vec<ModelRow> {
+    let chat = s.chats[s.current].clone()
+    let only = s.chat_agent(s.current)
+    let (series, _) = split_level(chat.picked())
+    let m = machine_of(chat.cwd)
+    // A chat on its agent's default, which no tile is, is on the one that turned out to be.
+    let runs = s.runs_series()
+    let rows: Vec<ModelRow> = []
+    for a in AGENTS {
+        let mine = s.catalog().filter(|x| agent_of(x.series) == a && !x.older)
+        if mine.is_empty() { continue }
+        let far = if only is .Some(b) { a != b } else { false }
+        let said = if s.cannot_run(a, m) { "Signed out" } else if s.key_here(a).state == KeyState.Set && s.key_refused(a) { "Key refused" } else { s.head_left(a, m, if a == Agent.Claude && remote_of(chat.cwd) is .None { s.account_on() } else { "" }) }
+        rows.push(ModelRow { kind: .Head, name: a.title(), symbol: agent_symbol(a), about: said })
+        for x in mine {
+            let ran = x.series.is_empty() && series.is_empty() && !chat.model.is_empty()
+            rows.push(ModelRow { kind: .Pick, name: x.name.clone(), about: if ran { model_label(chat.model) } else if x.series.is_empty() { default_of(x) } else { x.about.clone() }, pick: x.series.clone(), levels: x.levels.clone(), checked: x.series == runs, agent: a, other: far })
+        }
+    }
+    rows.push(ModelRow { kind: .All, name: "All ${s.catalog().len()} models" })
+    rows
+}
+
+/// The model a CLI's default `x` is now, where its words begin with it ("Opus 5.5, what Claude Code is
+/// set to use"); "" where they do not.
+priv fn default_of(x: Model) -> str { x.about[0..x.about.find(", what ") ?? 0].clone() }
+
+/// A model's name as its tile says it: the name, and its version under it ("Opus", "5.6"), the
+/// family left out where another word names it ("GPT-6.3 Astra": "Astra", "6.3").
+pub fn tile_words(name: str) -> (str, str) {
+    let words = name.replace("-", " ").split(" ").filter(|w| !w.is_empty())
+    let at = words.find_index(|w| w[0..1] >= "0" && w[0..1] <= "9") 
+    let version = if at is .Some(k) { words[k].clone() } else { "" }
+    let rest: Vec<str> = []
+    for k in 0..words.len() { if at != .Some(k) { rest.push(words[k].clone()) } }
+    if rest.len() > 1 && rest[0] is "GPT" | "Gemini" | "Claude" | "Grok" { rest = rest.slice(1, rest.len()) }
+    if rest.is_empty() { return (name.clone(), "") }
+    (std.text.join(rest, " "), version)
+}
+
+/// The tiles as they lie: the rows' indices line by line, `TILES_ACROSS` at most on each, then
+/// every model's button on a line of its own.
+pub fn tile_lines(rows: Vec<ModelRow>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let fresh = true
+    for i in 0..rows.len() {
+        if rows[i].kind == RowKind.Head { fresh = true; continue }
+        if fresh || rows[i].kind == RowKind.All || out[out.len() - 1].len() == TILES_ACROSS { out.push([]) }
+        fresh = false
+        let last = out.len() - 1
+        out[last].push(i)
+    }
+    out
+}
+
+/// Moves the tiles' highlight: along (`across`) to the one before or after, else to the line
+/// above or below, as near the same column as it has; round at the ends.
+pub fn App.step_tiles(mut s: App, back: bool, across: bool) {
+    let lines = tile_lines(s.model_rows())
+    if lines.is_empty() { return }
+    s.level_set = false
+    if across {
+        let all: Vec<u64> = []
+        for l in lines { for i in l { all.push(i) } }
+        s.model_ix = all[prim.wrap_step(all.find_index(|i| i == s.model_ix) ?? 0, all.len(), back)]
+        return
+    }
+    let y = lines.find_index(|l| l.contains(s.model_ix)) ?? 0
+    let x = lines[y].find_index(|i| i == s.model_ix) ?? 0
+    let to = lines[prim.wrap_step(y, lines.len(), back)].clone()
+    s.model_ix = to[std.num.min(x, to.len() - 1)]
+}
+
+/// From the tiles to every model, or back, the highlight on the chat's own.
+pub fn App.toggle_all_models(mut s: App) {
+    s.model_all = !s.model_all
+    s.model_find = ""
+    s.level_set = false
+    s.light_model()
+}
+
+/// The series the chat in view runs: its pick's, else, where its CLI lists no default of its own,
+/// that of the model its default turned out to be ("" while that is not known).
+priv fn App.runs_series(s: App) -> str {
+    let chat = s.chats[s.current]
+    let (series, _) = split_level(chat.picked())
+    if !series.is_empty() || s.catalog().any(|m| m.series.is_empty()) { return series }
+    s.catalog().find(|m| m.name == model_label(chat.model)).map({ move m => m.series.clone() }) ?? ""
+}
+
+/// The reasoning levels of the chat's model, its default ("") first; none when it has none.
+pub fn App.chat_levels(s: App) -> (Vec<str>, u64) {
+    let (_, level) = split_level(s.chats[s.current].picked())
+    let series = s.runs_series()
+    let all: Vec<str> = [""]
+    for m in s.catalog() { if m.series == series { all.append_cloned(m.levels) } }
+    (all, all.find_index(|l| l == level) ?? 0)
+}
+
+/// The chat's model at its `ix`-th level (`chat_levels`), picked in place.
+pub fn App.level_to(mut s: App, ix: u64) {
+    let (all, at) = s.chat_levels()
+    if ix >= all.len() || ix == at { return }
+    let series = s.runs_series()
+    s.pick_model(if all[ix].is_empty() { series } else { "$series@${all[ix]}" })
+}
+
+/// What a search of the model list finds model `m` of CLI `a` by besides its name: its full
+/// name and maker from its maker's page, and what it can do ("reasoning", "images", "vision").
+priv fn found_by(m: Model, a: Agent) -> str {
+    let f = facts_of(m.name, m.series) ?? Facts { name: "", full: "", maker: "" }
+    let own = if maker_agent(f.maker) is .Some(b) { b == a } else { false }
+    "${f.full} ${f.maker}${if m.levels.is_empty() { "" } else { " reasoning" }}${if own && f.images { " images vision" } else { "" }}"
+}
+
+/// The row that signs agent `a` in where the chat is: in the settings, or in Terminal.
+priv fn App.sign_in_row(s: App, a: Agent) -> ModelRow {
+    if signs_in(a, s.chats[s.current].cwd) { ModelRow { kind: .SignIn, name: "Sign In…", symbol: "person.crop.circle", agent: a } } else { ModelRow { kind: .SignIn, name: "Sign In in Terminal", symbol: "terminal", agent: a } }
+}
+
+/// Agent `a`'s section when it lists no models: its label, one line saying why, and what answers
+/// it: the agents' panel for one not installed (its maker's install line is there), a sign-in
+/// for one signed out (or silent, the likeliest why), Retry for one that failed or was silent.
+priv fn App.why_none(s: App, mut rows: Vec<ModelRow>, a: Agent) {
+    let state = s.agent_state(a)
+    if state == AgentState.Listed { return }
+    let here = if remote_of(s.chats[s.current].cwd) is .Some(r) { r.name() } else { "this Mac" }
+    rows.push(ModelRow { kind: .Head, name: a.title(), symbol: agent_symbol(a) })
+    let said = match state {
+        AgentState.Missing => "Not installed on $here",
+        AgentState.SignedOut => "Signed out on $here",
+        AgentState.Failed => "Stopped before it listed its models",
+        AgentState.Silent => "Gave no models in 30 seconds",
+        _ => "Asking for its models…",
+    }
+    rows.push(ModelRow { kind: .Note, name: said, agent: a })
+    if state == AgentState.Missing { rows.push(ModelRow { kind: .Install, name: "Install…", symbol: "arrow.down.circle", agent: a }) }
+    if state == AgentState.SignedOut || state == AgentState.Silent {
+        rows.push(s.sign_in_row(a))
+        // Or an API key instead of the sign-in, kept in Settings.
+        if s.keys_here(a) { rows.push(ModelRow { kind: .Key, name: if s.key_here(a).state == KeyState.Set { "API Key…" } else { "Use an API Key…" }, symbol: "key", agent: a }) }
+    }
+    if state == AgentState.Failed || state == AgentState.Silent { rows.push(ModelRow { kind: .Retry, name: "Retry", symbol: "arrow.clockwise", agent: a }) }
+}
+
+/// How a CLI is paid on a machine: its own sign-in (a plan, or an account billed by the token), or
+/// an API key Final keeps for it.
+@derive(Copy, Eq, Show)
+pub enum Pay { Login, Key }
+
+/// How CLI `a` is paid on machine `m` ("" this Mac) and what is left of it ("" not known): the API
+/// key Final keeps for it on this Mac (`Pay.Key`, by its last four), else its sign-in. What is left
+/// of a plan comes in here too, and the model list's panel says what this returns.
+@derive(Eq, Show)
+pub struct Billing { pay: Pay = Pay.Login, left: str = "", last4: str = "" }
+
+pub fn App.billing(s: App, a: Agent, m: str) -> Billing {
+    let k = s.key_of(a)
+    if m.is_empty() && a.keyable() && k.state == KeyState.Set { return Billing { pay: Pay.Key, last4: k.last4.clone() } }
+    Billing {}
+}
+
+/// One line of the model list's panel: a label and its value.
+@derive(Eq, Show)
+pub struct Fact { label: str, value: str }
+
+/// What the model list's panel says of a model (`App.model_about`): its full name, the CLI that
+/// runs it and its maker, what it is for, its facts (the same labels for every model, "Unknown"
+/// where nothing says), its price per million tokens with what that price is (none when no
+/// maker's page gives one), and what picking it does here.
+@derive(Eq, Show)
+pub struct ModelAbout {
+    name: str,
+    who: str,
+    about: str = "",
+    facts: Vec<Fact> = [],
+    /// "API price per 1M tokens" under a sign-in, where it is what the same use would cost by
+    /// key; "Price per 1M tokens" when paid by key.
+    price_head: str = "",
+    price: Vec<Fact> = [],
+    price_note: str = "",
+    says: str = "",
+}
+
+/// What a screen reader hears of a model after its name: who, what for, each fact, the price,
+/// what a pick does.
+pub fn ModelAbout.said(m: ModelAbout) -> str {
+    let parts: Vec<str> = [m.who.clone()]
+    if !m.about.is_empty() { parts.push(m.about.clone()) }
+    for f in m.facts { parts.push("${f.label}: ${f.value}") }
+    if m.price.is_empty() { parts.push("No list price known") } else {
+        let each = ["${f.label} ${f.value}" for f in m.price]
+        parts.push("${m.price_head}: ${std.text.join(each, ", ")}, ${m.price_note}")
+    }
+    if !m.says.is_empty() { parts.push(m.says.clone()) }
+    std.text.join(parts, ". ")
+}
+
+/// The model list's panel folded into one line, for a window with no room beside the list: the
+/// maker, the context and the price ("Anthropic · 1M context · API $4 in, $20 out").
+pub fn ModelAbout.line(m: ModelAbout) -> str {
+    let parts: Vec<str> = []
+    let dot = m.who.find(" · ") ?? m.who.len()
+    if dot < m.who.len() { parts.push(m.who[dot + " · ".len()..m.who.len()].clone()) }
+    for f in m.facts { if f.label == "Context" && f.value != "Unknown" { parts.push("${f.value.replace(" tokens", "")} context") } }
+    if m.price.len() >= 2 { parts.push("${if m.price_head.starts_with("API") { "API " } else { "" }}${m.price[0].value} in, ${m.price[1].value} out") }
+    if parts.is_empty() { return "Its context and price are not known." }
+    std.text.join(parts, " · ")
+}
+
+/// A model's reasoning levels as one value: "Low, Medium, High"; past three, "Low to Max".
+pub fn levels_text(levels: Vec<str>) -> str {
+    if levels.is_empty() { return "Not adjustable" }
+    if levels.len() <= 3 { return std.text.join([level_label(l) for l in levels], ", ") }
+    "${level_label(levels[0])} to ${level_label(levels[levels.len() - 1])}"
+}
+
+/// What the model list's panel says of row `r`, a model: none for any other row. Each fact comes
+/// from what the CLI says (the model's name, what it is for, its reasoning levels, the context
+/// window a turn on it reported on this machine), else from its maker's page (`facts_of`: its
+/// list price anywhere, its context, longest reply and images under the maker's own CLI), else is
+/// "Unknown"; how it is paid is `App.billing`'s.
+pub fn App.model_about(s: App, r: ModelRow) -> Option<ModelAbout> {
+    if r.kind != RowKind.Pick { return .None }
+    let (series, _) = split_level(r.pick)
+    let m = machine_of(s.chats[s.current].cwd)
+    let model = s.catalog().find(|x| x.series == series) ?? Model { series: series.clone(), name: r.name.clone(), about: "" }
+    // The default is the model it resolves to ("Opus 5.5, what Claude Code is set to use").
+    let named = if series.is_empty() { model.about[0..model.about.find(", ") ?? 0].clone() } else { model.name.clone() }
+    let f = facts_of(named, series) ?? Facts { name: "", full: "", maker: "" }
+    // What the fetched list says wins over the table, which is the fallback.
+    let got = listed_of(s.listed, named, series) ?? Listed { words: "", maker: "" }
+    let fetched = !got.words.is_empty()
+    let known = !f.full.is_empty()
+    let maker = if !f.maker.is_empty() { f.maker.clone() } else { got.maker.clone() }
+    let own = if maker_agent(maker) is .Some(b) { b == r.agent } else { false }
+    let cli = r.agent.title()
+    let window = s.window_ran(series, named, m)
+    // An API's context is claimed only where the maker's own CLI holds as much: Codex and Grok hold less.
+    let api_context = own && (r.agent == Agent.Claude || r.agent == Agent.Antigravity)
+    let context = if window > 0 { window } else if api_context && got.context > 0 { got.context } else if own { f.context } else { 0 }
+    let reply = if own && got.reply > 0 { got.reply } else if own { f.reply } else { 0 }
+    let (input, output, cached, tier) = if fetched { (got.input, got.output, got.cached, got.tier) } else { (f.input, f.output, f.cached, f.tier) }
+    let when = if fetched { fetched_when(s.listed_at, s.now, s.zone) } else { f.asof.clone() }
+    let past = if tier > 0 { " · more past ${tokens_text(tier)}" } else { "" }
+    let paid = s.billing(r.agent, m)
+    let facts: Vec<Fact> = [
+        Fact { label: "Context", value: if context > 0 { "${tokens_text(context)} tokens" } else { "Unknown" } },
+        Fact { label: "Longest reply", value: if reply > 0 { "${tokens_text(reply)} tokens" } else { "Unknown" } },
+        Fact { label: "Reasoning", value: levels_text(r.levels) },
+        Fact { label: "Images", value: if own && (f.images || got.images) { "Yes" } else { "Unknown" } },
+        Fact { label: "Paid by", value: if paid.pay == Pay.Key { "API key ••••${paid.last4}" } else { "${cli} sign-in" } },
+    ]
+    if !paid.left.is_empty() { facts.push(Fact { label: "Left", value: paid.left.clone() }) }
+    let price: Vec<Fact> = []
+    if input > 0 && output > 0 {
+        price.push(Fact { label: "Input", value: price_text(input) })
+        price.push(Fact { label: "Output", value: price_text(output) })
+        price.push(Fact { label: "Cached", value: if cached > 0 { price_text(cached) } else { "Unknown" } })
+    }
+    let full = if !known { r.name.clone() } else if series.is_empty() { "Default · ${f.full}" } else { f.full.clone() }
+    let about = if model.about.is_empty() { f.about.clone() } else { model.about.clone() }
+    .Some(ModelAbout {
+        name: full,
+        who: if !maker.is_empty() { "$cli · $maker" } else { cli },
+        about,
+        facts,
+        price_head: if paid.pay == Pay.Key { "Price per 1M tokens" } else { "API price per 1M tokens" },
+        price,
+        price_note: if !price.is_empty() { "List price, $when$past" } else { "" },
+        says: s.pick_says(r),
+    })
+}
+
+/// The context window a turn on model `series` (or named `name`, what it resolved to) reported
+/// on machine `m`, as a chat there last ran it; 0 when none did.
+priv fn App.window_ran(s: App, series: str, name: str, m: str) -> u64 {
+    for c in s.chats {
+        if c.meter.window == 0 || machine_of(c.cwd) != m { continue }
+        let (cs, _) = split_level(c.pick)
+        if (!series.is_empty() && cs == series) || (!c.model.is_empty() && !name.is_empty() && model_label(c.model) == name) { return c.meter.window }
+    }
+    0
+}
+
+/// What taking model row `r` does for the chat in view, said before the click: another CLI's
+/// model starts a new chat with the draft, but a bot's next message runs on any.
+pub fn App.pick_says(s: App, r: ModelRow) -> str {
+    let ch = s.chats[s.current]
+    let cli = r.agent.title()
+    if r.other { return "Starts a new chat on $cli with your draft." }
+    if ch.unstarted() && !ch.busy { return if ch.bot.is_empty() { "This chat starts on it." } else { "${ch.title()} starts on it." } }
+    if r.checked && ch.next.is_empty() { return "This chat runs on it now." }
+    "Your next message runs on it."
+}
+
+/// The reasoning level the list shows for row `r`: the one Tab chose, else the one it picks, else
+/// the chat's when it is the chat's model; "" is the default.
+pub fn App.row_level(s: App, r: ModelRow) -> str {
+    if s.level_set { return s.level.clone() }
+    let (series, level) = split_level(r.pick)
+    if !level.is_empty() { return level }
+    let (chat, chat_level) = split_level(s.chats[s.current].picked())
+    // A tile keeps the chat's level where its model has it.
+    if chat == series || (s.tiles_on() && r.levels.contains(chat_level)) { chat_level } else { "" }
+}
+
+/// Opens or closes the model list, its highlight on the chat's model. Opened, the agents of the
+/// chat's machine that list no models are asked again (an agent installed or signed in since),
+/// at most every `REASK_EVERY`.
+pub fn App.toggle_models(mut s: App) {
+    s.set_panel(Panel.Models, !s.picking())
+    s.older = ""
+    s.model_find = ""
+    s.level_set = false
+    s.model_tiled = false
+    s.model_all = false
+    s.light_model()
+    // What is left is read again as the list opens, as often as each CLI allows (`ask_probes`); a
+    // server of an older build that does not know the word ignores it.
+    if s.picking() { s.outbox.push("limits\n") }
+    let none = AGENTS.any(|a| s.agent_state(a) is AgentState.Missing | AgentState.SignedOut | AgentState.Failed | AgentState.Silent)
+    if s.picking() && none && s.now - s.models_asked > REASK_EVERY {
+        s.models_asked = s.now
+        s.outbox.push("models\t${s.chats[s.current].id}\n")
+    }
+}
+
+/// The highlight on the chat's model.
+pub fn App.light_model(mut s: App) {
+    let rows = s.model_rows()
+    s.model_ix = rows.find_index(|r| r.checked && r.kind == RowKind.Pick) ?? (if s.tiles_on() { 1 } else { 0 })
+    if rows.len() > s.model_ix && !rows[s.model_ix].kind.takes() { s.step_models(false) }
+}
+
+/// How often opening the model list asks the agents that list none again, in nanoseconds.
+pub const REASK_EVERY: i64 = 30000000000
+
+/// Narrows the model list to what is typed, highlighting the first row left.
+pub fn App.find_model(mut s: App, text: str) {
+    s.model_find = text.clone()
+    s.model_ix = 0
+    s.level_set = false
+    // Cleared, it is on the chat's model again, as the list opens.
+    if text.trim().is_empty() { s.light_model() }
+}
+
+/// Moves the model list's highlight to the row above or below, past group labels.
+pub fn App.step_models(mut s: App, up: bool) {
+    if s.tiles_on() { s.step_tiles(up, false); return }
+    let rows = s.model_rows()
+    let n = rows.len()
+    if n == 0 { return }
+    let i = std.num.min(s.model_ix, n - 1)
+    for _ in 0..n {
+        i = prim.wrap_step(i, n, up)
+        if rows[i].kind.takes() { break }
+    }
+    s.model_ix = i
+    s.level_set = false
+}
+
+/// Page Up and Page Down in the model list: `step_models` a page of times, stopping at its end.
+pub fn App.page_models(mut s: App, up: bool) {
+    for _ in 0..prim.FIND_PAGE {
+        let was = s.model_ix
+        s.step_models(up)
+        if if up { s.model_ix >= was } else { s.model_ix <= was } { s.model_ix = was; return }
+    }
+}
+
+/// Right over the model list: the highlighted model's next reasoning level (back with Left).
+pub fn App.step_level(mut s: App, back: bool) {
+    // Over the tiles, the chat's own model's, which the scale shows.
+    if s.tiles_on() {
+        let (all, at) = s.chat_levels()
+        s.level_to(prim.wrap_step(at, all.len(), back))
+        return
+    }
+    let rows = s.model_rows()
+    if s.model_ix >= rows.len() || rows[s.model_ix].levels.is_empty() { return }
+    let r = rows[s.model_ix].clone()
+    let all: Vec<str> = [""]
+    all.append_cloned(r.levels)
+    let now = s.row_level(r)
+    let k = all.find_index(|l| l == now) ?? 0
+    s.level = all[prim.wrap_step(k, all.len(), back)].clone()
+    s.level_set = true
+}
+
+/// ⌥⌘↑ / ⌥⌘↓: the model before or after the chat's, picked in place at the chat's reasoning
+/// level when it has that level; past either end it goes round. They step in the model list's
+/// order through each agent's newest models, only the chat's own agent's once it has started.
+pub fn App.cycle_model(mut s: App, up: bool) {
+    let only = s.chat_agent(s.current)
+    let list: Vec<Model> = []
+    for a in AGENTS {
+        if only is .Some(b) && a != b { continue }
+        for m in s.catalog() { if agent_of(m.series) == a && !m.older { list.push(m.clone()) } }
+    }
+    if list.is_empty() { return }
+    let (series, level) = split_level(s.chats[s.current].picked())
+    let n = list.len()
+    let k = list.find_index(|m| m.series == series) ?? n
+    let m = list[prim.wrap_step(k, n, up)].clone()
+    let keep = !level.is_empty() && m.levels.any(|l| l == level)
+    s.pick_model(if keep { "${m.series}@$level" } else { m.series.clone() })
+}
+
+/// ⌥⌘← / ⌥⌘→: the chat's model at the reasoning level below or above its own (its agent's
+/// default below the lowest), in place; at either end it stays.
+pub fn App.cycle_level(mut s: App, back: bool) {
+    let c = s.current
+    let (picked, level) = split_level(s.chats[c].picked())
+    let series = if picked.is_empty() { s.chats[c].model.clone() } else { picked }
+    let all: Vec<str> = [""]
+    for m in s.catalog() { if m.series == series && !m.series.is_empty() { for l in m.levels { all.push(l.clone()) } } }
+    if all.len() < 2 { return }
+    let k = all.find_index(|l| l == level) ?? 0
+    let to = if back { if k == 0 { 0 } else { k - 1 } } else { std.num.min(k + 1, all.len() - 1) }
+    if to == k { return }
+    s.pick_model(if all[to].is_empty() { series } else { "$series@${all[to]}" })
+}
+
+/// Takes row `ix` of the model list (with "" `level` the one it shows): a model is picked at that
+/// level and the list closes; an Older row shows its group's older models or hides them.
+pub fn App.take_model(mut s: App, ix: u64, level: Option<str>) {
+    let rows = s.model_rows()
+    if ix >= rows.len() { return }
+    let r = rows[ix].clone()
+    // The foot row opens the agents' panel (machines/cli_versions.blood) in the list's place, as an agent's
+    // that is not installed does: Install shows its maker's line there.
+    if r.kind == RowKind.Agents || r.kind == RowKind.Install {
+        s.set_panel(Panel.Models, false)
+        if !s.agents_open() {
+            s.record(usage.Event { name: usage.Name.AgentsPanelToggle, props: usage.Props { open: .Some(true) } })
+            if r.kind == RowKind.Install { s.ask_install(machine_of(s.chats[s.current].cwd), r.agent) } else { s.toggle_agents() }
+        }
+        return
+    }
+    if r.kind == RowKind.Retry {
+        s.outbox.push("models\t${s.chats[s.current].id}\tretry\n")
+        s.models_asked = s.now
+        s.record(usage.Event { name: usage.Name.ModelsRetry, props: usage.Props { agent: .Some(agent_kind(r.agent)) } })
+        return
+    }
+    // The dialog that takes its key (settings/secret_dialog.blood).
+    if r.kind == RowKind.Key {
+        s.set_panel(Panel.Models, false)
+        s.key_wanted(r.agent)
+        return
+    }
+    // Terminal on the chat's machine, running the agent's own sign-in (`open_terminal`).
+    if r.kind == RowKind.SignIn {
+        let cwd = s.chats[s.current].cwd.clone()
+        if signs_in(r.agent, cwd) {
+            s.record(usage.event(usage.Name.AccountSignIn))
+            return s.sign_in(s.chats[s.current].account.clone())
+        }
+        s.record(usage.Event { name: usage.Name.TerminalOpen, props: usage.Props { place: .Some(place_kind(cwd)), login: .Some(true) } })
+        s.terminal = .Some(if remote_of(cwd) is .Some(far) { far.at("") } else { "" })
+        s.signing_in = r.agent.login()
+        s.set_panel(Panel.Models, false)
+        return
+    }
+    if r.kind == RowKind.All { s.toggle_all_models(); return }
+    if r.kind == RowKind.Older {
+        s.older = if s.older == r.agent.title() { "" } else { r.agent.title() }
+        s.model_ix = ix
+        return
+    }
+    if r.kind != RowKind.Pick { return }
+    // A level Tab chose is the highlighted row's.
+    if ix != s.model_ix { s.level_set = false }
+    s.model_ix = ix
+    let chosen = level ?? s.row_level(r)
+    let (series, _) = split_level(r.pick)
+    let picked = if chosen.is_empty() { series } else { "$series@$chosen" }
+    // Another agent's model: a chat goes on in a new one.
+    if r.other { s.continue_on(picked) } else { s.pick_model(picked) }
+    s.set_panel(Panel.Models, false)
+}
+
+/// Goes on from the chat in view on `pick`, another agent's model, in a new chat in the same folder
+/// (a session does not move between agents), the draft moved to it. Nothing of the chat is sent
+/// along: only what the person sends.
+pub fn App.continue_on(mut s: App, pick: str) {
+    let old = s.current
+    let cwd = if s.folder_gone(old) { s.cwd.clone() } else { s.chats[old].cwd.clone() }
+    let text = s.chats[old].draft.text.clone()
+    let pastes = s.chats[old].pastes.clone()
+    let images = s.chats[old].images.clone()
+    // A message whose turn failed (its agent signed out or missing there) goes on with the person,
+    // when nothing else is written: nothing was done with it.
+    let sent = s.chats[old].items.filter(|it| it.kind == Kind.User)
+    if text.trim().is_empty() && images.is_empty() && pastes.is_empty() && s.chats[old].end_mark() == "error" && !sent.is_empty() {
+        text = sent[sent.len() - 1].text.clone()
+        images = sent[sent.len() - 1].images.clone()
+    }
+    s.chats[old].draft.set("")
+    s.chats[old].pastes = []
+    s.chats[old].images = []
+    s.new_chat()
+    let c = s.current
+    s.chats[c].cwd = cwd
+    // The folder itself, not a new worktree of it.
+    s.chats[c].tree = ""
+    s.chats[c].base = ""
+    s.set_pick(pick)
+    s.chats[c].draft.set(text)
+    s.chats[c].pastes = pastes
+    s.chats[c].images = images
+    s.record(usage.Event { name: usage.Name.ChatContinueAgent, props: s.chat_props(c) })
+}

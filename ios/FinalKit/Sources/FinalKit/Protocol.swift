@@ -1,6 +1,6 @@
 import Foundation
 
-// The server's line protocol, as server/server.blood and server/chat.blood write it. A window sends lines such as
+// The server's line protocol, as server/server.blood and server/chats/chat.blood write it. A window sends lines such as
 // "send\t<id>\t<cwd>\t<json text>\t<json image>…" and gets back "<chat id>\t<record>": a kind, a tab,
 // then one or more JSON strings each after a tab ("claude" records carry a raw stream-json line).
 
@@ -27,7 +27,7 @@ public func lively(_ rec: String) -> Bool {
     rec.hasPrefix("user\t") || rec.hasPrefix("wake\t") || rec.hasPrefix("queued\t") || rec.hasPrefix("claude\t") || rec.hasPrefix("fail\t") || rec.hasPrefix("stopped\t")
 }
 
-/// How many parts a `list` record has (server/chat.blood's `LIST_FIELDS`).
+/// How many parts a `list` record has (server/chats/records.blood's `LIST_FIELDS`).
 public let listFields = 26
 
 /// The number a record's one JSON string holds, as `earlier` and `paged` send it (`first_number`).
