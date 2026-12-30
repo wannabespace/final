@@ -7,7 +7,7 @@ did not hold, then "done".
 import hashlib, json, os, re, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 FINAL, HOME = sys.argv[1], os.path.realpath(sys.argv[2])
-SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp/mcp_e2e_server.py")
+SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_e2e_server.py")
 WEB = HOME + "/web"
 SECRETS = ["stand-in-value-one", "stand-in-value-two", "stand-in-access-", "stand-in-refresh-"]
 said = []
