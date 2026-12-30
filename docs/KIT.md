@@ -2,7 +2,7 @@
 
 How the two are tied (the packages by Git, `kit/` a copy with a lock, `kit.sh`) is AGENTS.md's MarrowKit
 section and `kit.sh`'s header. This is what of it a person feels in Final, what is still to take, and what was weighed
-and left. Read with MarrowKit's `docs/UI-SDK.md`. Final stands on MarrowKit's `3fef267`: every scenario of UI SDK's,
+and left. Read with MarrowKit's `docs/UI-SDK.md`. Final stands on MarrowKit's `2f46640`: every scenario of UI SDK's,
 and the components.
 
 ## UI SDK's behaviour in Final

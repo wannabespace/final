@@ -88,6 +88,7 @@ import com.wannabespace.finalapp.kit.failureTitle
 import com.wannabespace.finalapp.kit.folderName
 import com.wannabespace.finalapp.kit.goneOf
 import com.wannabespace.finalapp.kit.inWorktree
+import com.wannabespace.finalapp.kit.Stop
 import com.wannabespace.finalapp.kit.isBot
 import com.wannabespace.finalapp.kit.leftRunning
 import com.wannabespace.finalapp.kit.linkReply
