@@ -68,7 +68,9 @@ struct Composer: View {
                         if UIImagePickerController.isSourceTypeAvailable(.camera) { Button("Camera", systemImage: "camera") { camera = true } }
                         Button("Paste Image", systemImage: "doc.on.clipboard") { pasteImage() }.disabled(!UIPasteboard.general.hasImages)
                         Button("Mention a File", systemImage: "at") { draft.text += (draft.text.isEmpty || draft.text.hasSuffix(" ") ? "@" : " @"); focused = true }
-                    } label: { Mark(symbol: "plus", scale: 2).frame(width: 36, height: 36).contentShape(Rectangle()) }
+                    } label: { Mark(symbol: "plus", scale: 2).frame(width: Space.row, height: Space.row).contentShape(Rectangle()) }
+                    // A menu answers only inside its frame, so it is a finger's, laid out as its neighbours.
+                    .padding((Tall.small - Space.row) / 2)
                     .accessibilityLabel("Attach")
                     Button { sheet = .models } label: { Chip(symbol: Agent.of(pick).symbol, label: project.label(pick)) }
                         .buttonStyle(ChipStyle())
@@ -216,7 +218,7 @@ struct Composer: View {
                 ForEach(draft.images, id: \.self) { path in
                     ZStack(alignment: .topTrailing) {
                         Picture(ref: PictureRef(path: path), all: draft.images.map { PictureRef(path: $0) }, fill: true).frame(width: 56, height: 56).clipShape(Notched())
-                        Button { draft.images.removeAll { $0 == path } } label: { Mark(symbol: "xmark", ink: Ink.fg).frame(width: 20, height: 20).background(Ink.input).clipShape(Notched()) }
+                        Button { draft.images.removeAll { $0 == path } } label: { Mark(symbol: "xmark", ink: Ink.fg).frame(width: Tall.mini, height: Tall.mini).background(Ink.input).clipShape(Notched()).contentShape(Finger()) }
                             .buttonStyle(.plain).accessibilityLabel("Remove image")
                     }
                 }
@@ -305,15 +307,16 @@ struct SendStop: View {
     var act: () -> Void
     var body: some View {
         Button(action: act) {
-            if resume { Image(systemName: "play.fill").font(.system(size: 14)).foregroundStyle(Ink.buttonFg).frame(width: 36, height: 36).background(Notched().fill(Ink.button)) }
-            else { Stepped(value: stop, steps: Motion.morphSteps) { step, _ in
-                Group {
+            Group {
+                if resume { Image(systemName: "play.fill").font(.system(size: 14)).foregroundStyle(Ink.buttonFg) }
+                else { Stepped(value: stop, steps: Motion.morphSteps) { step, _ in
                     if let step { Morph(from: stop ? Glyph.up : Glyph.stop, to: stop ? Glyph.stop : Glyph.up, p: morphAt(step), ink: Ink.buttonFg) }
                     else { BitmapView(bits: stop ? Glyph.stop : Glyph.up, ink: Ink.buttonFg, scale: 2, level: stopping ? 0.5 : 1) }
-                }
-                .frame(width: 36, height: 36)
-                .background(Notched().fill(enabled ? Ink.button : Ink.faint))
-            } }
+                } }
+            }
+            .frame(width: Tall.small, height: Tall.small)
+            .background(Notched().fill(enabled ? Ink.button : Ink.faint))
+            .contentShape(Finger())
         }
         .buttonStyle(PressDown())
         .disabled(!enabled)
@@ -345,17 +348,18 @@ struct Queue: View {
     private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(chat.queue.enumerated()), id: \.offset) { k, it in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(spacing: 8) {
                     Text(chat.standsAs(k)).font(Face.micro.weight(.medium)).foregroundStyle(Ink.muted).frame(minWidth: 32, alignment: .leading)
                     Text(it.text.isEmpty ? "Image" : asRead(it.text)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(2)
                     Spacer(minLength: 4)
                     act(k, it)
                     if project.canUnqueue(chat.id, k) {
-                        Menu { edits(k) } label: { Image(systemName: "ellipsis").frame(width: 30, height: 30).contentShape(Rectangle()) }
+                        Menu { edits(k) } label: { Image(systemName: "ellipsis").frame(width: Space.row, height: Space.row).contentShape(Rectangle()) }
+                            .padding((Tall.small - Space.row) / 2)
                             .foregroundStyle(Ink.muted).accessibilityLabel("More for this message")
                     }
                 }
-                .padding(.horizontal, 10).frame(minHeight: 36)
+                .padding(.horizontal, 10).frame(minHeight: Space.row)
                 .contextMenu { if project.canUnqueue(chat.id, k) { edits(k) } }
                 .land()
             }
@@ -427,7 +431,7 @@ struct Mentions: View {
                 Button { take(f) } label: { Row(symbol: "doc", title: (f as NSString).lastPathComponent, detail: (f as NSString).deletingLastPathComponent) }
                     .buttonStyle(RowStyle())
             }
-            if hits.isEmpty { Text("No file matches").font(Face.secondary).foregroundStyle(Ink.muted).frame(minHeight: 40) }
+            if hits.isEmpty { Text("No file matches").font(Face.secondary).foregroundStyle(Ink.muted).frame(minHeight: Space.row) }
         }
         .glassEffect(.regular, in: Notched(step: 2))
     }

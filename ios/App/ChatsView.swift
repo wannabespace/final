@@ -158,7 +158,7 @@ struct ChatsView: View {
         } header: {
             HStack {
                 SectionLabel(text: "Agents")
-                Button(action: newBot) { Mark(symbol: "plus", side: 28) }
+                Button(action: newBot) { Mark(symbol: "plus", side: Tall.mini).contentShape(Finger()) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("New agent")
             }
@@ -188,7 +188,7 @@ struct ArchivedHeader: View {
                 DitherRule()
                 Mark(symbol: open || finding ? "chevron.down" : "chevron.right")
             }
-            .frame(minHeight: 32)
+            .frame(minHeight: Space.label).contentShape(Finger())
         }
         .buttonStyle(.plain)
         .listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -244,7 +244,7 @@ struct ChatRow: View {
                 }
             }
         }
-        .frame(minHeight: showsLine ? 56 : 44)
+        .frame(minHeight: showsLine ? Space.tall : Space.row)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }

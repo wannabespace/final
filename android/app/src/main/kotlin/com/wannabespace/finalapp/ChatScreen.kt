@@ -489,7 +489,7 @@ private fun UserBubble(item: Item, project: Project, says: Says) {
 /** A line that opens what is under it. */
 @Composable
 private fun Fold(open: Boolean, label: String, flip: () -> Unit, end: @Composable () -> Unit = {}) {
-    Row(Modifier.tap(label = if (open) "Hide it" else "Show it", onClick = flip).heightIn(min = 36.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+    Row(Modifier.tap(label = if (open) "Hide it" else "Show it", onClick = flip).heightIn(min = Tall.small), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Text(label, color = Ink.muted, style = Face.line)
         end()
         Mark(if (open) "chevron.down" else "chevron.right")
@@ -531,7 +531,7 @@ private val Item.label: String get() = text.ifEmpty { commandLabel(detail) }
 @Composable
 private fun ToolLine(item: Item, open: () -> Unit) {
     val said = (if (item.failed) "Failed command" else if (item.done) "Command" else "Running command") + ": " + item.label
-    Row(Modifier.semantics(mergeDescendants = true) { contentDescription = said }.tap(label = "Show the command and its output", onClick = open).fillMaxWidth().heightIn(min = 36.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    Row(Modifier.semantics(mergeDescendants = true) { contentDescription = said }.tap(label = "Show the command and its output", onClick = open).fillMaxWidth().heightIn(min = Tall.small), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Box(Modifier.width(14.dp), Alignment.Center) { if (!item.done) Spinner() else if (item.failed) FailedMark() else Text("$", color = Ink.faint, style = Face.command) }
         Text(item.label, Modifier.weight(1f), if (item.done) Ink.muted else Ink.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.command)
         if (item.done && item.ms >= 1000) Text(duration(item.ms), color = Ink.faint, style = Face.micro.digits)
@@ -571,7 +571,7 @@ private fun Footer(reply: String, worked: String, commits: List<Commit>) {
 private fun CommitLine(c: Commit) {
     val context = LocalContext.current
     Row(
-        Modifier.semantics(mergeDescendants = true) { contentDescription = "Commit ${c.hash.take(7)}: ${c.subject}" }.tap(label = "Copy its hash") { context.copy(c.hash) }.heightIn(min = 32.dp),
+        Modifier.semantics(mergeDescendants = true) { contentDescription = "Commit ${c.hash.take(7)}: ${c.subject}" }.tap(label = "Copy its hash") { context.copy(c.hash) }.heightIn(min = Tall.mini),
         Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
     ) {
         Text(c.hash.take(7), color = Ink.faint, style = Face.command)
@@ -583,7 +583,7 @@ private fun CommitLine(c: Commit) {
 @Composable
 private fun Working(chat: Chat) {
     val t = now(1000)
-    Row(Modifier.heightIn(min = 28.dp).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+    Row(Modifier.heightIn(min = Tall.mini).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Spinner()
         Text(if (chat.stopping) "Stopping" else if (chat.waiting) "Starting ${chat.agent.title}" else "Working", color = Ink.muted, style = Face.line)
         chat.since?.let { Text(duration(Duration.between(it, t).toMillis().coerceAtLeast(0)), color = Ink.faint, style = Face.line.digits) }
@@ -683,7 +683,7 @@ private fun KidAskView(ask: KidAsk, chat: Chat, project: Project, named: Boolean
         val said = if (ask.state == AskedOf.Waits) "" else ask.answered(chat.bot)
         if (said.isNotEmpty()) Text(said, color = Ink.muted, style = Face.secondary)
         // Words being written as the agent answered are kept, and go as an ordinary message.
-        if (live || typed.isNotEmpty()) Row(Modifier.border(1.dp, Ink.hairlineHover, Notched()).heightIn(min = 48.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        if (live || typed.isNotEmpty()) Row(Modifier.border(1.dp, Ink.hairlineHover, Notched()).heightIn(min = Tall.control).padding(start = 14.dp, end = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Field(typed, { typed = it }, "Or in your own words", Modifier.weight(1f).semantics { contentDescription = "Answer $title in your own words" }, lines = 4, style = Face.reply)
             if (typed.isNotBlank()) FinalButton("Send", small = true) { send(typed.trim()); typed = "" }
         }
@@ -695,7 +695,7 @@ private fun KidAskView(ask: KidAsk, chat: Chat, project: Project, named: Boolean
 private fun Options(choices: List<String>, picked: String, hint: String, take: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (c in choices) Row(
-            Modifier.border(1.dp, if (c == picked) Ink.fg else Ink.hairlineHover, Notched()).tap(label = hint, fill = Ink.input) { take(c) }.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+            Modifier.border(1.dp, if (c == picked) Ink.fg else Ink.hairlineHover, Notched()).tap(label = hint, fill = Ink.input) { take(c) }.fillMaxWidth().heightIn(min = Space.row).padding(horizontal = 14.dp, vertical = 10.dp),
             Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
         ) {
             Text(c, Modifier.weight(1f), Ink.fg, style = Face.reply)

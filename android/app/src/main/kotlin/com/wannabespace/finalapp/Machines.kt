@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -187,7 +186,7 @@ private fun AddMachine(provider: Provider, done: () -> Unit) {
     Sheet("Add ${provider.title} Machine", done) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(Space.column), Arrangement.spacedBy(14.dp)) {
             Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.height(48.dp).padding(horizontal = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Row(Modifier.heightIn(min = Tall.control).padding(horizontal = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Mark(provider.symbol, side = 20.dp)
                     Field(
                         text, { text = it }, if (provider == Provider.Ssh) "user@host, host:port or an ssh command" else "user@device or user@device.tailnet.ts.net",
@@ -220,7 +219,7 @@ private fun KeyLine() {
             SectionLabel("This phone's key", rule = false) {
                 Spacer(Modifier.weight(1f))
                 CopyButton(line, "Copy the key")
-                IconButton("square.and.arrow.up", "Share the key", side = 40.dp, scale = 1f) { context.share(line) }
+                IconButton("square.and.arrow.up", "Share the key", side = Tall.small, scale = 1f) { context.share(line) }
             }
             SelectionContainer { Text(line, color = Ink.fg, style = Face.command) }
             Text(fingerprint(line), color = Ink.muted, style = Face.secondary)

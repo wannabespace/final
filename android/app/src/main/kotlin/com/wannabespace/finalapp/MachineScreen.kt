@@ -80,7 +80,7 @@ internal fun MachineScreen(machine: Machine) {
                     val over = disk.overs.firstOrNull()
                     SectionLabel("Storage", Modifier.padding(horizontal = Space.inset).padding(top = 16.dp))
                     Row(
-                        Modifier.tap(label = "List what Final keeps on ${machine.name}") { storage = true }.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 12.dp),
+                        Modifier.tap(label = "List what Final keeps on ${machine.name}") { storage = true }.fillMaxWidth().heightIn(min = Space.tall).padding(horizontal = 12.dp),
                         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
                     ) {
                         Mark("externaldrive", if (over == null) Ink.muted else Ink.destructive, side = 20.dp)

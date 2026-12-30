@@ -369,6 +369,7 @@ Every number a view writes is one of these, by name. `tests/design_tests.blood` 
 |---|---|---|---|
 | Spacing | `SPACE_1` … `SPACE_12` (`SPACE_n` = n field cells) | 2, 4, 6, 8, 10, 12, 16, 24 | every gap, padding and inset; a cell (1) only for an outline or a press's drop |
 | Heights | `H_SM`, `H_CONTROL`, `H_ROW`, `H_ROW_LG`, `H_BAR` | 24, 28, 30, 32, 40 | a small button, with words or a mark alone; a button, a chip or a field; a list row; a sidebar row; the title strip, a one-line card over the composer, a view's head |
+| Heights on a phone | `Tall.mini`, `.small`, `.control` (each phone's `Theme`) | 28, 36, 44 | a mark in a line of text or on a picture; a small button or a chip; any other button, a field. The least of one with words, which grow; the finger's part is a row's (`Space.row`: 44 on iOS, 48 on Android) however small it is drawn |
 | Type | `TEXT_XS` … `TEXT_H1`, `TEXT_CODE`, `PIXEL_TITLE` | 11, 12, 13, 14, 15, 17, 20; 12.5; 26.32 | the roles in rule 7, nothing between them |
 | Outlines, the corner | `HAIRLINE`, `CELL`, `NOTCH`, `NOTCH_RADIUS` | 1, 1, 2 cells, 3pt | one outline width; one corner for every box, the notch, as a radius in every style and crisp by `notch_marks` |
 | Glyph boxes | a row's glyph 16 (`ROW_ICON_W` with its gap), a tool line's 14, a chevron or check 12, a button's by size (Default 14, Sm 12, Icon 16, IconSm 14) | even | a bitmap mark (even sides) centred in an even box lands on whole points |

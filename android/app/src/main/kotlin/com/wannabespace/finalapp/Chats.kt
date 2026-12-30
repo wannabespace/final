@@ -90,7 +90,7 @@ internal fun ChatsScreen(project: Project) {
             val bots = project.bots.filter { project.matches(it, find) }
             if (find.isBlank() || bots.isNotEmpty()) {
                 // Bots come first: each with what it started that works, has news or failed under it.
-                item { SectionLabel("Agents", Modifier.padding(start = Space.inset)) { IconButton("plus", "New agent", scale = 1f, onClick = ::newBot) } }
+                item { SectionLabel("Agents", Modifier.padding(horizontal = Space.inset)) { IconButton("plus", "New agent", side = Tall.mini, scale = 1f, onClick = ::newBot) } }
                 if (project.bots.isEmpty()) item { BotHint(::newBot) }
                 for (b in bots) {
                     item(b.id) { BotRow(b, project, { renaming = b }) { open(b.id) } }
@@ -141,7 +141,7 @@ internal fun ChatRow(chat: Chat, model: String, a: Arranged, place: String, need
     val showsModel = a.showModel && a.group != Arranged.Group.Model
     Box(modifier) {
         Column(
-            Modifier.tap(hold = if (held.isEmpty()) null else ({ menu = true }), onClick = open).fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = Space.inset, vertical = 8.dp),
+            Modifier.tap(hold = if (held.isEmpty()) null else ({ menu = true }), onClick = open).fillMaxWidth().heightIn(min = Space.tall).padding(horizontal = Space.inset, vertical = 8.dp),
             Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

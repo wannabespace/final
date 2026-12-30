@@ -113,7 +113,7 @@ struct CodeBlock: View {
                     Spacer()
                     CopyButton(text: text, label: "Copy code")
                 }
-                .padding(.leading, 12).padding(.trailing, 4).frame(height: 30)
+                .padding(.leading, 12).padding(.trailing, 4).frame(minHeight: Tall.small)
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(!tints.isEmpty ? CodeBlock.term(text, tints, env) : lang == "diff" || lang == "patch" ? CodeBlock.tinted(text) : AttributedString(text)).font(Face.code).foregroundStyle(Ink.fg).textSelection(.enabled).fixedSize()
                         .padding(.horizontal, 12).padding(.bottom, 12)

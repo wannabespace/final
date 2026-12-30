@@ -259,7 +259,7 @@ struct ShownFile: View {
                     Spacer(minLength: 0)
                     if let c = copy.coming {
                         ProgressView(value: Double(c), total: Double(max(copy.bytes, 1))).progressViewStyle(.circular).accessibilityHidden(true)
-                        Color.clear.frame(width: 28, height: 28)
+                        Color.clear.frame(width: 28)
                     } else if case .asking = copy.state { ProgressView() }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 10)
@@ -270,7 +270,7 @@ struct ShownFile: View {
         .accessibilityValue(copy.detail)
         .overlay(alignment: .trailing) {
             if copy.coming != nil {
-                Button { copy.cancel() } label: { Image(systemName: "xmark").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.muted).frame(width: 44, height: 44).contentShape(Rectangle()) }
+                Button { copy.cancel() } label: { Image(systemName: "xmark").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.muted).frame(width: Tall.control, height: Tall.control).contentShape(Rectangle()) }
                     .buttonStyle(.plain).accessibilityLabel("Cancel")
             }
         }
@@ -348,11 +348,7 @@ struct LocalChip: View {
 struct ShareCopy: View {
     let url: () async -> URL?
     var body: some View {
-        Button { Task { if let u = await url() { share(u) } } } label: {
-            Image(systemName: "square.and.arrow.up").font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.fg).frame(width: 44, height: 44)
-        }
-        .glassEffect(.regular.interactive(), in: Circle())
-        .accessibilityLabel("Share")
+        GlassButton(symbol: "square.and.arrow.up", label: "Share") { Task { if let u = await url() { share(u) } } }
     }
 }
 
@@ -393,11 +389,7 @@ struct ShownViewer: View {
             }
             .padding(.top, 56)
             HStack {
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.fg).frame(width: 44, height: 44)
-                }
-                .glassEffect(.regular.interactive(), in: Circle())
-                .accessibilityLabel("Close")
+                GlassButton(symbol: "xmark", label: "Close") { dismiss() }
                 Text(title).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 8)
                 if let url { ShareCopy { url } }
@@ -515,7 +507,7 @@ private struct SheetPage: View {
                                     if let s = sort, s.col == k { Image(systemName: s.down ? "chevron.down" : "chevron.up").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.muted) }
                                 }
                                 .frame(width: widths[k], alignment: right[k] ? .trailing : .leading)
-                                .padding(.horizontal, 10).frame(height: 36)
+                                .padding(.horizontal, 10).frame(minHeight: Tall.small).contentShape(Finger())
                             }
                             .buttonStyle(.plain)
                         }
@@ -536,7 +528,7 @@ private struct SheetPage: View {
             ForEach(0..<min(cells.count, widths.count), id: \.self) { k in
                 Text(cells[k]).font(Face.sans(15)).foregroundStyle(Ink.fg).lineLimit(1).truncationMode(.tail)
                     .frame(width: widths[k], alignment: right[k] ? .trailing : .leading)
-                    .padding(.horizontal, 10).frame(height: 32)
+                    .padding(.horizontal, 10).frame(minHeight: Space.label)
             }
         }
     }

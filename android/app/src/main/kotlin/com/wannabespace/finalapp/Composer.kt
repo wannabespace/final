@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -262,7 +261,7 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
                 val refs = draft.images.map { PictureRef(null, it) }
                 for (r in refs) Box {
                     Picture(r, refs, Modifier.size(64.dp), fill = true)
-                    Box(Modifier.align(Alignment.TopEnd).background(Ink.input, Notched())) { IconButton("xmark", "Remove image", Ink.fg, 28.dp, 1f) { keep(draft.copy(images = draft.images - r.path)) } }
+                    Box(Modifier.align(Alignment.TopEnd).background(Ink.input, Notched())) { IconButton("xmark", "Remove image", Ink.fg, Tall.mini, 1f) { keep(draft.copy(images = draft.images - r.path)) } }
                 }
             }
             BasicTextField(
@@ -279,7 +278,7 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
             )
             Row(Modifier.padding(start = 2.dp, end = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box {
-                    IconButton("plus", "Attach", side = 44.dp, scale = 2f) { attaching = true }
+                    IconButton("plus", "Attach", side = Tall.control, scale = 2f) { attaching = true }
                     Menu(attaching, { attaching = false }, listOf(
                         Choice("Photo Library", "photo", act = ::pickImages),
                         Choice("Camera", "camera", enabled = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY), act = ::photograph),
@@ -326,7 +325,7 @@ private fun MeterChip(m: Meter, open: () -> Unit) {
     val ink = if (m.fill == 2) Ink.destructive else if (m.fill == 1) Ink.fg else Ink.muted
     val percent = (m.share * 100).toInt()
     val said = if (m.window > 0) "Context $percent percent full" else "Context ${count(m.context)} tokens"
-    Row(Modifier.clearAndSetSemantics { contentDescription = said; role = Role.Button; onClick { open(); true } }.tap(onClick = open).height(44.dp).padding(horizontal = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+    Row(Modifier.clearAndSetSemantics { contentDescription = said; role = Role.Button; onClick { open(); true } }.tap(onClick = open).heightIn(min = Tall.control).padding(horizontal = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         if (m.window > 0) Gauge(m.share, ink, 24.dp, 6.dp)
         Roll(m.context) { Text(if (m.window > 0) "$percent%" else count(m.context), color = ink, maxLines = 1, style = Face.micro.digits) }
     }
@@ -356,7 +355,7 @@ private fun SendStop(stop: Boolean, enabled: Boolean, resume: Boolean, stopping:
         Modifier.semantics { contentDescription = said }.tap(enabled, fill = if (enabled) Ink.button else Ink.faint, held = Ink.buttonPress) {
             feel.performHapticFeedback(HapticFeedbackType.ContextClick)
             act()
-        }.size(44.dp),
+        }.size(Tall.control),
         Alignment.Center,
     ) {
         if (resume) Mark("play.fill", Ink.buttonFg, 1.25f)
@@ -377,7 +376,7 @@ private fun Queue(project: Project, chat: Chat) {
         chat.queue.forEachIndexed { k, it ->
             val mine = project.canUnqueue(chat.id, k)
             val asked = chat.stopping && it.now
-            Row(Modifier.padding(horizontal = 10.dp).heightIn(min = 36.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Row(Modifier.padding(horizontal = 10.dp).heightIn(min = Space.row), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 Text(chat.standsAs(k), Modifier.widthIn(min = 32.dp), Ink.muted, style = Face.micro)
                 Text(it.text.ifEmpty { "Image" }, Modifier.weight(1f), Ink.muted, maxLines = 2, overflow = TextOverflow.Ellipsis, style = Face.secondary)
                 if (mine) {

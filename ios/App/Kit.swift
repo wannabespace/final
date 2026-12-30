@@ -3,6 +3,11 @@ import SwiftUI
 // Final's component kit (kit/) on the pixel primitives: each component's surface is written
 // once here, so a view composes components and never assembles a control's style inline.
 
+/// What of a control answers a finger: `Space.row` each way at least, however small it is drawn.
+struct Finger: Shape {
+    func path(in r: CGRect) -> Path { Path(r.insetBy(dx: min(0, (r.width - Space.row) / 2), dy: min(0, (r.height - Space.row) / 2))) }
+}
+
 enum ButtonKind { case primary, outline, ghost, destructive }
 
 /// Every button. Pressed, its label drops one point into the shadow (the pixel press: no scale),
@@ -20,7 +25,7 @@ struct FinalButtonStyle: ButtonStyle {
             .lineLimit(1)
             .offset(y: pressed ? 1 : 0)
             .padding(.horizontal, small ? 10 : 14)
-            .frame(minHeight: small ? 32 : 40)
+            .frame(minHeight: small ? Tall.small : Tall.control)
             .background {
                 switch kind {
                 case .primary: Notched().fill(pressed ? Ink.buttonPress : Ink.button)
@@ -30,7 +35,7 @@ struct FinalButtonStyle: ButtonStyle {
                         .overlay(Rectangle().strokeBorder(kind == .destructive ? Ink.destructive : Ink.hairlineHover, lineWidth: CELL))
                 }
             }
-            .contentShape(Rectangle())
+            .contentShape(Finger())
             .opacity(enabled ? 1 : 0.5)
             .animation(nil, value: pressed)
     }
@@ -224,9 +229,9 @@ extension View {
 struct QuietButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.horizontal, 4).padding(.vertical, 2)
+            .padding(.horizontal, 4).frame(minHeight: Tall.small)
             .background(configuration.isPressed ? Ink.pressed : Color.clear)
-            .contentShape(Rectangle())
+            .contentShape(Finger())
     }
 }
 
@@ -241,8 +246,7 @@ struct Chip: View {
             Mark(symbol: "chevron.up.chevron.down", ink: Ink.muted)
         }
         .padding(.horizontal, 8)
-        .frame(height: 32)
-        .contentShape(Rectangle())
+        .frame(minHeight: Tall.small)
     }
 }
 
@@ -251,6 +255,21 @@ struct ChipStyle: ButtonStyle {
         configuration.label
             .offset(y: configuration.isPressed ? 1 : 0)
             .background(Notched().fill(configuration.isPressed ? Ink.pressed : Color.clear))
+            .contentShape(Finger())
+    }
+}
+
+/// A round button on glass over what is shown full screen: Close, Share.
+struct GlassButton: View {
+    var symbol: String
+    var label: String
+    var action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.fg).frame(width: Tall.control, height: Tall.control)
+        }
+        .glassEffect(.regular.interactive(), in: Circle())
+        .accessibilityLabel(label)
     }
 }
 
@@ -281,8 +300,7 @@ struct CopyButton: View {
             Group {
                 if copied { Mark(symbol: "checkmark", ink: Ink.fg) } else { Image(systemName: "doc.on.doc").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.muted) }
             }
-            .frame(width: 28, height: 28)
-            .contentShape(Rectangle())
+            .frame(width: Tall.small, height: Tall.small)
         }
         .buttonStyle(ChipStyle())
         .accessibilityLabel(copied ? "Copied" : label)

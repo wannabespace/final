@@ -369,6 +369,7 @@ struct ChatView: View {
                         Avatar(seed: b.seed, side: 8)
                         Text(b.title + " · " + subtitle(c)).font(Face.micro).foregroundStyle(Ink.muted).lineLimit(1)
                     }
+                    .contentShape(Finger())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Started by \(b.title)")
@@ -402,7 +403,7 @@ struct ChatView: View {
                     } else {
                         if c.earlier > 0 {
                             // Its earlier turns come in as the top nears (`page`), held where it is.
-                            Pending(text: "Earlier turns", wait: false).frame(maxWidth: .infinity).frame(minHeight: 44)
+                            Pending(text: "Earlier turns", wait: false).frame(maxWidth: .infinity).frame(minHeight: Space.row)
                                 .onAppear { anchor = pieces(c).first?.id; project.more(id) }
                         }
                         if c.earlier == 0, let o = c.forkedFrom {
@@ -495,7 +496,7 @@ struct ChatView: View {
             .overlay(alignment: .bottomTrailing) {
                 if !atEnd {
                     Button { withAnimation(Motion.room) { reader.scrollTo("end", anchor: .bottom) } } label: {
-                        Mark(symbol: "arrow.down", ink: Ink.fg, side: 40)
+                        Mark(symbol: "arrow.down", ink: Ink.fg, side: Tall.control)
                     }
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: .circle)
@@ -695,6 +696,7 @@ struct OriginLine: View {
             Text("· " + originHow(origin.kind)).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1).layoutPriority(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Finger())
         if let open {
             Button(action: open) { line }.buttonStyle(.plain).accessibilityLabel(origin.words).accessibilityHint("Opens it")
         } else {
@@ -749,7 +751,7 @@ struct ThoughtLine: View {
                     Text(item.done ? "Thought" : "Thinking").font(Face.line).foregroundStyle(Ink.muted)
                     Mark(symbol: open ? "chevron.down" : "chevron.right")
                 }
-                .frame(minHeight: 28)
+                .frame(minHeight: Tall.small).contentShape(Finger())
             }
             .buttonStyle(.plain)
             .accessibilityHint(open ? "Hides the reasoning" : "Shows the reasoning")
@@ -798,7 +800,7 @@ struct RunView: View {
                         if failed > 0 { Text("· \(failed == 1 ? "1 error" : "\(failed) errors")").font(Face.line).foregroundStyle(Ink.destructive) }
                         Mark(symbol: shown ? "chevron.down" : "chevron.right")
                     }
-                    .frame(minHeight: 32)
+                    .frame(minHeight: Tall.small).contentShape(Finger())
                 }
                 .buttonStyle(.plain)
             }
@@ -829,8 +831,8 @@ struct ToolLine: View {
                 if item.done && item.ms >= 1000 { Text(duration(item.ms)).font(Face.micro.monospacedDigit()).foregroundStyle(Ink.faint) }
                 if item.failed && item.exit != 0 { Text("exit \(item.exit)").font(Face.micro.monospacedDigit()).foregroundStyle(Ink.destructive) }
             }
-            .frame(minHeight: 30)
-            .contentShape(Rectangle())
+            .frame(minHeight: Tall.small)
+            .contentShape(Finger())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(item.failed ? "Failed command" : item.done ? "Command" : "Running command"): \(label)")
@@ -879,7 +881,7 @@ struct Footer: View {
                         Text("\(commits.count) commits").font(Face.secondary).foregroundStyle(Ink.muted)
                         Mark(symbol: open ? "chevron.up" : "chevron.down")
                     }
-                    .frame(minHeight: 32).contentShape(Rectangle())
+                    .frame(minHeight: Tall.small).contentShape(Finger())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(commits.count) commits")
@@ -895,7 +897,7 @@ struct Footer: View {
             Text(c.hash.prefix(7)).font(Face.command).foregroundStyle(Ink.faint)
             Text(c.subject).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
         }
-        .frame(minHeight: 24)
+        .frame(minHeight: Tall.mini)
         .contextMenu { Button("Copy Hash", systemImage: "doc.on.doc") { UIPasteboard.general.string = c.hash } }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Commit \(c.hash.prefix(7)): \(c.subject)")
@@ -914,7 +916,7 @@ struct Working: View {
                 Spacer()
             }
         }
-        .frame(minHeight: 28)
+        .frame(minHeight: Tall.mini)
         .accessibilityElement(children: .combine)
     }
 }
@@ -976,7 +978,7 @@ struct JobsCard: View {
                         Spacer()
                         Button("Stop") { stop(j) }.buttonStyle(.final(.destructive, small: true))
                     }
-                    .padding(.horizontal, 12).frame(minHeight: 44)
+                    .padding(.horizontal, 12).frame(minHeight: Space.row)
                 }
             }
         }

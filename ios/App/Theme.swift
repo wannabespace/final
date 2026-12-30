@@ -43,10 +43,21 @@ enum Face {
     static let command = mono(13, .footnote)
 }
 
-/// Spacing: the Mac's `INSET` and the transcript's rhythm (16 between its pieces).
+/// The heights of controls, one a size, the same on Android: a mark in a line of text or on a picture, a
+/// small button or a chip, any other button and a field. The least of one with words in it, which grow.
+enum Tall {
+    static let mini: CGFloat = 28
+    static let small: CGFloat = 36
+    static let control: CGFloat = 44
+}
+
+/// Spacing: the Mac's `INSET`, the transcript's rhythm (16 between its pieces), and the least heights
+/// of rows: a section's label, one line (also the least a finger is given), two lines.
 enum Space {
     static let inset: CGFloat = 8
     static let item: CGFloat = 16
+    static let label: CGFloat = 32
     static let row: CGFloat = 44
+    static let tall: CGFloat = 56
     static let column: CGFloat = 16
 }

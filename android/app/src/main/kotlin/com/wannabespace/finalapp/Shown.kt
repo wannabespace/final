@@ -23,11 +23,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -340,7 +341,7 @@ private fun TableCard(s: State.Rows, name: String, detail: String, tap: () -> Un
 @Composable
 private fun Cells(cells: List<String>, widths: List<Double>, right: List<Boolean>, head: Boolean = false, tap: ((Int) -> Unit)? = null) = Row {
     for (k in widths.indices) Text(
-        cells[k], Modifier.then(if (tap != null) Modifier.clickable { tap(k) } else Modifier).padding(horizontal = 10.dp, vertical = if (tap != null) 12.dp else 6.dp).width((widths[k] + 8).dp),
+        cells[k], (if (tap != null) Modifier.clickable { tap(k) }.heightIn(min = Tall.control).wrapContentHeight() else Modifier.padding(vertical = 6.dp)).padding(horizontal = 10.dp).width((widths[k] + 8).dp),
         if (head) Ink.muted else Ink.fg, textAlign = if (right[k]) TextAlign.End else TextAlign.Start, maxLines = 1, overflow = TextOverflow.Ellipsis, style = if (head) Face.lineStrong else Face.line,
     )
 }
@@ -389,7 +390,7 @@ private fun Viewer(title: String, file: File?, close: () -> Unit, content: @Comp
     val context = LocalContext.current
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(Ink.body).windowInsetsPadding(WindowInsets.safeDrawing)) {
-            Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = Space.tall).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton("xmark", "Close", Ink.fg, onClick = close)
                 Text(title, Modifier.weight(1f).padding(horizontal = 4.dp), Ink.fg, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = Face.line)
                 if (file != null) IconButton("square.and.arrow.up", "Share", Ink.fg) { context.handOn(file, share = true) }

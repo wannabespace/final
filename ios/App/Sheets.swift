@@ -102,7 +102,7 @@ struct ModelPicker: View {
             Text(said).font(Face.line).foregroundStyle(Ink.muted)
             if !then.isEmpty { Text(then).font(Face.secondary).foregroundStyle(Ink.muted) }
         }
-        .frame(minHeight: 36, alignment: .leading)
+        .frame(minHeight: Tall.small, alignment: .leading)
         .accessibilityElement(children: .combine)
         .listRowBackground(Ink.input)
     }

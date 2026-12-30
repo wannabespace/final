@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -61,7 +60,7 @@ internal fun BotRow(bot: Chat, project: Project, rename: () -> Unit, open: () ->
     var menu by remember { mutableStateOf(false) }
     val (st, n) = project.botState(bot)
     Box {
-        Row(Modifier.tap(hold = { menu = true }, onClick = open).fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = Space.inset, vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Row(Modifier.tap(hold = { menu = true }, onClick = open).fillMaxWidth().heightIn(min = Space.tall).padding(horizontal = Space.inset, vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Avatar(bot.seed, 24.dp)
             Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -94,7 +93,7 @@ internal fun BotStrip(project: Project, bot: Chat, open: (Opened) -> Unit) {
 
 @Composable
 private fun Strip(said: String, label: String, open: () -> Unit, mark: @Composable () -> Unit) {
-    Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "$said: $label" }.tap(onClick = open).height(40.dp).padding(horizontal = 8.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+    Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "$said: $label" }.tap(onClick = open).heightIn(min = Tall.control).padding(horizontal = 8.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         mark()
         Text(label, color = Ink.muted, maxLines = 1, style = Face.secondaryStrong.digits)
     }
@@ -115,7 +114,7 @@ internal fun AgentsSheet(project: Project, bot: String, done: () -> Unit, open: 
                     val detail = project.kidDetail(k)
                     Row(
                         Modifier.weight(1f).semantics(mergeDescendants = true) { contentDescription = listOf(k.title, k.kidState, detail).filter { it.isNotEmpty() }.joinToString(", ") }
-                            .tap(label = "Open it; a message there steers it") { open(k.id) }.heightIn(min = 56.dp).padding(horizontal = 8.dp),
+                            .tap(label = "Open it; a message there steers it") { open(k.id) }.heightIn(min = Space.tall).padding(horizontal = 8.dp),
                         Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
                     ) {
                         Status(k)
@@ -180,7 +179,7 @@ internal fun Schedules(project: Project, id: String, done: () -> Unit) {
         LazyColumn(Modifier.fillMaxWidth().padding(horizontal = Space.column), contentPadding = PaddingValues(bottom = 24.dp)) {
             project.refused[id]?.let { why -> item { AlertCard("Not removed", why) } }
             itemsIndexed(bot.schedules) { n, x ->
-                Row(Modifier.heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.heightIn(min = Space.tall), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
                         Text(x.line, color = Ink.fg, maxLines = 2, overflow = TextOverflow.Ellipsis, style = Face.line)
                         Text(x.words(today), color = Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondary)
@@ -201,7 +200,7 @@ internal fun Schedules(project: Project, id: String, done: () -> Unit) {
 @Composable
 internal fun BotSheet(project: Project, bot: Chat) {
     var folders by remember { mutableStateOf(false) }
-    val box = Modifier.background(Ink.input, Notched()).border(1.dp, Ink.hairline, Notched()).padding(12.dp)
+    val box = Modifier.background(Ink.input, Notched()).border(1.dp, Ink.hairline, Notched()).heightIn(min = Tall.control).padding(horizontal = 12.dp)
     fun draw() = project.shuffle(bot.id, freshSeed())
     Column(Modifier.widthIn(max = 420.dp), Arrangement.spacedBy(6.dp)) {
         Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
@@ -211,7 +210,7 @@ internal fun BotSheet(project: Project, bot: Chat) {
         Text("Name", color = Ink.muted, style = Face.micro)
         Field(bot.bot, { project.nameBot(bot.id, it) }, "Agent name", box, style = Face.text(17, FontWeight.Medium))
         val place = project.machine.name + " · " + bot.foldersLabel
-        Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "Folders: $place" }.tap { folders = true }.heightIn(min = 44.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "Folders: $place" }.tap { folders = true }.heightIn(min = Tall.control), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
             Mark("server.rack")
             Text(place, Modifier.weight(1f, fill = false), Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondary)
             Mark("chevron.right")

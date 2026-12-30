@@ -272,9 +272,9 @@ internal fun Picture(ref: PictureRef, all: List<PictureRef>, modifier: Modifier 
     if (s is Shown.Here) Box(modifier.clip(Notched()).clickable(onClickLabel = "Open it full screen", onClick = ::tapped)) {
         Image(s.image, said, if (fill) Modifier.fillMaxSize() else Modifier, contentScale = if (fill) ContentScale.Crop else ContentScale.Fit, alignment = Alignment.TopStart)
         // It plays once opened, as on the Mac.
-        if (s.moves) Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(28.dp).background(Ink.input, Notched()), Alignment.Center) { Mark("play.fill", Ink.fg, 1f) }
+        if (s.moves) Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(Tall.mini).background(Ink.input, Notched()), Alignment.Center) { Mark("play.fill", Ink.fg, 1f) }
     } else Column(
-        modifier.clickable(s is Shown.Not, onClickLabel = "What can be done with it", onClick = ::tapped).heightIn(min = 56.dp).background(ditherBrush(if (s is Shown.Coming) 0.25 else 0.12, Ink.grain), Notched())
+        modifier.clickable(s is Shown.Not, onClickLabel = "What can be done with it", onClick = ::tapped).heightIn(min = Space.tall).background(ditherBrush(if (s is Shown.Coming) 0.25 else 0.12, Ink.grain), Notched())
             .semantics(mergeDescendants = true) { contentDescription = said }.padding(6.dp),
         Arrangement.spacedBy(4.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
     ) {

@@ -188,7 +188,7 @@ struct Picture: View {
                 Image(uiImage: p.image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
                     .overlay(alignment: .bottomTrailing) {
                         // It plays once opened, as on the Mac.
-                        if p.moves { Image(systemName: "play.fill").font(.system(size: 11)).foregroundStyle(Ink.fg).frame(width: 28, height: 28).background(Circle().fill(Ink.input)).padding(8) }
+                        if p.moves { Image(systemName: "play.fill").font(.system(size: 11)).foregroundStyle(Ink.fg).frame(width: Tall.mini, height: Tall.mini).background(Circle().fill(Ink.input)).padding(8) }
                     }
             case .loading:
                 DitherBox(level: 0.25, ink: Ink.grain)
@@ -301,21 +301,17 @@ struct PictureViewer: View {
             }.onEnded { _ in
                 if abs(drop) > 120 { dismiss() } else { withAnimation(Motion.room) { drop = 0 } }
             })
-            Button { dismiss() } label: {
-                Image(systemName: "xmark").font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.fg).frame(width: 44, height: 44)
-            }
-            .glassEffect(.regular.interactive(), in: Circle())
-            .padding(.leading, 16).padding(.top, 8)
-            .opacity(drop == 0 ? 1 : 0)
-            .accessibilityLabel("Close")
+            GlassButton(symbol: "xmark", label: "Close") { dismiss() }
+                .padding(.leading, 16).padding(.top, 8)
+                .opacity(drop == 0 ? 1 : 0)
             ShareCopy { await Pictures.shared.load(refs[page]).url }
                 .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 16).padding(.top, 8)
                 .opacity(drop == 0 ? 1 : 0)
             if refs.count > 1 {
                 Text("\(page + 1) of \(refs.count)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.fg)
-                    .padding(.horizontal, 12).frame(height: 32)
+                    .padding(.horizontal, 12).frame(minHeight: Tall.control)
                     .glassEffect(.regular, in: Capsule())
-                    .frame(maxWidth: .infinity).padding(.top, 14).allowsHitTesting(false)
+                    .frame(maxWidth: .infinity).padding(.top, 8).allowsHitTesting(false)
             }
         }
         .statusBarHidden()

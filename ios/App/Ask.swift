@@ -75,15 +75,15 @@ struct AskCard: View {
             .accessibilityHidden(true)
         }
         let back = Button { at -= 1 } label: {
-            HStack(spacing: 4) { Mark(symbol: "chevron.left", ink: Ink.fg); Text("Back") }.frame(minHeight: 44)
+            HStack(spacing: 4) { Mark(symbol: "chevron.left", ink: Ink.fg); Text("Back") }
         }
         .buttonStyle(.final(.ghost, small: true))
         .opacity(at > 0 ? 1 : 0).disabled(at == 0 || !live).accessibilityHidden(at == 0)
         return Group {
             if size.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 0) { count.frame(minHeight: 32); back.padding(.leading, -10) }
+                VStack(alignment: .leading, spacing: 0) { count.frame(minHeight: Space.label); back.padding(.leading, -10) }
             } else {
-                HStack(spacing: 8) { count; Spacer(minLength: 8); back }
+                HStack(spacing: 8) { count; Spacer(minLength: 8); back }.frame(minHeight: Space.row)
             }
         }
         .padding(.leading, pad)
@@ -120,7 +120,7 @@ struct AskCard: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, pad).padding(.vertical, 10)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: Space.row, alignment: .leading)
         .contentShape(Rectangle())
         let said = "\(c + 1) of \(of), \(words)\(chosen ? ", chosen" : "")"
         if settled {
@@ -147,7 +147,7 @@ struct AskCard: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, pad).padding(.vertical, 6)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: Space.row, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(RowStyle())
@@ -203,10 +203,10 @@ struct KidAskView: View {
             if live || !typed.isEmpty {
                 HStack(spacing: 8) {
                     TextField("Or in your own words", text: $typed, axis: .vertical)
-                        .font(Face.reply).focused($typing).padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: 44)
+                        .font(Face.reply).focused($typing).padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: Tall.control)
                         .overlay { Notched().strokeBorder(Ink.hairlineHover, lineWidth: CELL) }
                         .accessibilityLabel("Answer \(title) in your own words")
-                    if !words.isEmpty { Button("Send") { project.send(ask.kid, text: words); typed = "" }.buttonStyle(.final(.outline, small: true)) }
+                    if !words.isEmpty { Button("Send") { project.send(ask.kid, text: words); typed = "" }.buttonStyle(.final(.outline)) }
                 }
             }
         }

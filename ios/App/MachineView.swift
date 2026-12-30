@@ -48,7 +48,7 @@ struct MachineView: View {
                             Mark(symbol: "chevron.right")
                         }
                         .padding(.horizontal, 12)
-                        .frame(minHeight: over == nil ? Space.row : 56)
+                        .frame(minHeight: over == nil ? Space.row : Space.tall)
                         .contentShape(Rectangle())
                         .accessibilityElement(children: .combine)
                     }

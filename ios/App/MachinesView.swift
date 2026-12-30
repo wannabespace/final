@@ -75,7 +75,7 @@ struct MachinesView: View {
             if Usage.shared.available {
                 Toggle("Share usage", isOn: Binding(get: { model.sharing == true }, set: { model.share($0) }))
                     .font(Face.row).foregroundStyle(Ink.fg).tint(Ink.done)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: Space.row)
                     .accessibilityHint(ShareUsage.what)
             }
             Link(destination: URL(string: "https://final.marrowkit.com/privacy")!) {
@@ -84,7 +84,7 @@ struct MachinesView: View {
                     Spacer()
                     Mark(symbol: "chevron.right")
                 }
-                .frame(minHeight: 44).contentShape(Rectangle())
+                .frame(minHeight: Space.row).contentShape(Rectangle())
             }
             .buttonStyle(RowStyle())
         }
@@ -194,7 +194,7 @@ struct AddMachine: View {
                             .submitLabel(.go)
                             .onSubmit(take)
                     }
-                    .padding(.horizontal, 12).frame(height: 44)
+                    .padding(.horizontal, 12).frame(minHeight: Tall.control)
                 }
                 if !typed.hint.isEmpty { AlertCard(kind: .info, title: typed.hint) }
                 if let r = Remote(address: typed.place) {
@@ -236,7 +236,7 @@ struct KeyLine: View {
                     Text("THIS IPHONE'S KEY").font(Face.micro).foregroundStyle(Ink.muted)
                     Spacer()
                     CopyButton(text: line)
-                    ShareLink(item: line) { Image(systemName: "square.and.arrow.up").font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.muted) }
+                    ShareLink(item: line) { Image(systemName: "square.and.arrow.up").font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.muted).frame(width: Tall.small, height: Tall.small).contentShape(Finger()) }
                         .accessibilityLabel("Share the key")
                 }
                 Text(line).font(Face.command).foregroundStyle(Ink.fg).textSelection(.enabled).lineLimit(4)

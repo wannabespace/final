@@ -78,11 +78,22 @@ internal object Face {
 /** Numbers of one width, so they do not jump as they change. */
 internal val TextStyle.digits: TextStyle get() = copy(fontFeatureSettings = "tnum")
 
-/** Spacing: the Mac's INSET and the transcript's rhythm (16 between its pieces). */
+/** The heights of controls, one a size, the same on the iPhone: a mark in a line of text or on a picture,
+ *  a small button or a chip, any other button and a field. The least of one with words in it, which grow. */
+internal object Tall {
+    val mini = 28.dp
+    val small = 36.dp
+    val control = 44.dp
+}
+
+/** Spacing: the Mac's INSET, the transcript's rhythm (16 between its pieces), and the least heights of
+ *  rows: a section's label, one line, two lines. */
 internal object Space {
     val inset = 8.dp
     val item = 16.dp
+    val label = 32.dp
     val row = 48.dp
+    val tall = 56.dp
     val column = 16.dp
 }
 

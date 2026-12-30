@@ -110,7 +110,7 @@ internal fun FinalButton(text: String, kind: ButtonKind = ButtonKind.Outline, sm
     Box(
         Modifier.alpha(if (enabled) 1f else 0.5f).then(line)
             .tap(enabled, hint, shape = if (primary) Notched() else RectangleShape, fill = if (primary) Ink.button else Color.Transparent, held = if (primary) Ink.buttonPress else Ink.pressed, onClick = onClick)
-            .heightIn(min = if (small) 36.dp else 44.dp).padding(horizontal = if (small) 10.dp else 14.dp),
+            .heightIn(min = if (small) Tall.small else Tall.control).padding(horizontal = if (small) 10.dp else 14.dp),
         Alignment.Center,
     ) {
         val ink = if (primary) Ink.buttonFg else if (kind == ButtonKind.Destructive) Ink.destructive else Ink.fg
@@ -118,9 +118,10 @@ internal fun FinalButton(text: String, kind: ButtonKind = ButtonKind.Outline, sm
     }
 }
 
-/** A square icon button with Final's bitmap mark; it tells a screen reader its name. */
+/** A square icon button with Final's bitmap mark; it tells a screen reader its name. Alone it is a
+ *  finger's size, among others their height: Compose gives a finger 48 dp of it where there is room. */
 @Composable
-internal fun IconButton(symbol: String, label: String, ink: Color = Ink.muted, side: Dp = 48.dp, scale: Float = 1.25f, onClick: () -> Unit) {
+internal fun IconButton(symbol: String, label: String, ink: Color = Ink.muted, side: Dp = Space.row, scale: Float = 1.25f, onClick: () -> Unit) {
     Box(Modifier.size(side).semantics { contentDescription = label }.tap(onClick = onClick), Alignment.Center) { Mark(symbol, ink, scale) }
 }
 
@@ -162,7 +163,7 @@ internal fun Pending(text: String, modifier: Modifier = Modifier, wait: Boolean 
         delay(400)
         shown = true
     }
-    Box(modifier.fillMaxWidth().heightIn(min = 44.dp), Alignment.Center) { if (shown) Busy(text) }
+    Box(modifier.fillMaxWidth().heightIn(min = Space.row), Alignment.Center) { if (shown) Busy(text) }
 }
 
 /** The spinner and what is going on. */
@@ -185,7 +186,7 @@ internal fun DoneDot() = Bitmap(Glyph.dot, Ink.done, 2f, label = "Finished")
 /** Every list's quiet section label: uppercase muted, with a dithered rule thinning out to its end. */
 @Composable
 internal fun SectionLabel(text: String, modifier: Modifier = Modifier, symbol: String? = null, rule: Boolean = true, end: @Composable RowScope.() -> Unit = {}) {
-    Row(modifier.heightIn(min = 32.dp).semantics(mergeDescendants = true) { heading() }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    Row(modifier.heightIn(min = Space.label).semantics(mergeDescendants = true) { heading() }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         if (symbol != null) Mark(symbol)
         Text(text.uppercase(), Modifier.semantics { contentDescription = text }, Ink.muted, maxLines = 1, style = Face.micro)
         if (rule) DitherRule(Modifier.weight(1f))
@@ -228,8 +229,10 @@ internal fun Field(
         value, change, modifier.fillMaxWidth(), textStyle = style.copy(color = Ink.fg), cursorBrush = SolidColor(Ink.fg), keyboardOptions = keyboard,
         keyboardActions = if (done == null) KeyboardActions.Default else KeyboardActions { done() }, singleLine = lines == 1, maxLines = lines,
         decorationBox = { field ->
-            if (value.isEmpty()) Text(hint, color = Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = style)
-            field()
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) Text(hint, color = Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = style)
+                field()
+            }
         },
     )
 }
@@ -240,10 +243,10 @@ internal fun plainKeys(action: ImeAction = ImeAction.Done) = KeyboardOptions(Key
 /** A list's search. */
 @Composable
 internal fun Search(value: String, change: (String) -> Unit, hint: String, modifier: Modifier = Modifier, done: (() -> Unit)? = null) {
-    Row(modifier.fillMaxWidth().background(Ink.input, Notched()).border(1.dp, Ink.hairline, Notched()).height(44.dp).padding(start = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().background(Ink.input, Notched()).border(1.dp, Ink.hairline, Notched()).heightIn(min = Tall.control).padding(start = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Mark("magnifyingglass")
         Field(value, change, hint, Modifier.weight(1f), style = Face.line, keyboard = plainKeys(ImeAction.Search), done = done)
-        if (value.isNotEmpty()) IconButton("xmark", "Clear", side = 44.dp, scale = 1f) { change("") }
+        if (value.isNotEmpty()) IconButton("xmark", "Clear", side = Tall.control, scale = 1f) { change("") }
     }
 }
 
@@ -251,7 +254,7 @@ internal fun Search(value: String, change: (String) -> Unit, hint: String, modif
 @Composable
 internal fun Page(title: @Composable () -> Unit, back: (() -> Unit)?, paper: Color = Ink.surface, actions: @Composable RowScope.() -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().background(paper).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-        Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = Space.tall).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (back != null) IconButton("chevron.left", "Back", Ink.fg, onClick = back) else Spacer(Modifier.width(12.dp))
             Box(Modifier.weight(1f).padding(horizontal = 4.dp)) { title() }
             actions()
@@ -322,14 +325,14 @@ internal fun Ask(title: String, text: String, act: String, close: () -> Unit, de
 internal fun RenameDialog(title: String, agent: Boolean, close: () -> Unit, rename: (String) -> Unit) {
     var text by remember { mutableStateOf(title) }
     Ask(if (agent) "Rename Agent" else "Rename Chat", "", "Rename", close, body = {
-        Card { Field(text, { text = it }, "Title", Modifier.padding(12.dp)) }
+        Card { Field(text, { text = it }, "Title", Modifier.heightIn(min = Tall.control).padding(horizontal = 12.dp)) }
     }) { rename(text) }
 }
 
 /** A chip over the composer: a mark, a word, the pop-up chevron. */
 @Composable
 internal fun Chip(symbol: String, label: String, said: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Row(modifier.semantics(mergeDescendants = true) { contentDescription = said }.tap(onClick = onClick).height(44.dp).padding(horizontal = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+    Row(modifier.semantics(mergeDescendants = true) { contentDescription = said }.tap(onClick = onClick).heightIn(min = Tall.control).padding(horizontal = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Mark(symbol, side = 14.dp)
         Text(label, Modifier.weight(1f, fill = false), Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondaryStrong)
         Mark("chevron.up.chevron.down")
@@ -347,7 +350,7 @@ internal fun CopyButton(text: String, label: String = "Copy") {
             copied = false
         }
     }
-    IconButton(if (copied) "checkmark" else "doc.on.doc", if (copied) "Copied" else label, if (copied) Ink.fg else Ink.muted, side = 40.dp, scale = 1f) {
+    IconButton(if (copied) "checkmark" else "doc.on.doc", if (copied) "Copied" else label, if (copied) Ink.fg else Ink.muted, side = Tall.small, scale = 1f) {
         context.copy(text)
         copied = true
     }

@@ -32,7 +32,7 @@ struct BotRow: View {
                 .font(Face.secondary).foregroundStyle(Ink.muted)
             }
         }
-        .frame(minHeight: 56)
+        .frame(minHeight: Space.tall)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -73,7 +73,7 @@ struct BotStrip: View {
                 mark()
                 Text(label).font(digits ? Face.secondary.weight(.medium).monospacedDigit() : Face.secondary.weight(.medium)).foregroundStyle(Ink.muted).lineLimit(1)
             }
-            .padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
+            .padding(.horizontal, 8).frame(minHeight: Tall.small)
         }
         .buttonStyle(ChipStyle())
         .accessibilityLabel("\(said): \(label)")
@@ -107,7 +107,7 @@ struct AgentsSheet: View {
                             }
                             Spacer(minLength: 4)
                         }
-                        .frame(minHeight: 52)
+                        .frame(minHeight: Space.tall)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -220,7 +220,7 @@ struct Schedules: View {
                         Text(x.line).font(Face.line).foregroundStyle(Ink.fg).lineLimit(2)
                         TimelineView(.everyMinute) { tl in Text(x.words(now: Schedules.ns(tl.date), zone: Schedules.zone())).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1) }
                     }
-                    .frame(minHeight: 44, alignment: .leading)
+                    .frame(minHeight: Space.row, alignment: .leading)
                     .accessibilityElement(children: .combine)
                     .listRowBackground(Ink.input)
                     .swipeActions(edge: .trailing) {
@@ -284,7 +284,7 @@ struct BotSheet: View {
                 Text("Name").font(Face.micro.weight(.medium)).foregroundStyle(Ink.muted)
                 TextField("Agent name", text: Binding(get: { bot.bot }, set: { project.nameBot(bot.id, $0) }))
                     .font(Face.sans(17, .medium)).foregroundStyle(Ink.fg)
-                    .padding(.horizontal, Scale.space5).frame(height: 40)
+                    .padding(.horizontal, Scale.space5).frame(minHeight: Tall.control)
                     .background(Ink.input).overlay(Notched().stroke(Ink.hairline, lineWidth: 1))
                 Button(action: place) {
                     HStack(spacing: 6) {
@@ -292,7 +292,7 @@ struct BotSheet: View {
                         Text("\(project.machine.name) · \(bot.foldersLabel)").font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1)
                         Mark(symbol: "chevron.right", ink: Ink.muted)
                     }
-                    .frame(minHeight: 32).contentShape(Rectangle())
+                    .frame(minHeight: Tall.small).contentShape(Finger())
                 }
                 .buttonStyle(.plain)
                 .padding(.top, Scale.space4)
