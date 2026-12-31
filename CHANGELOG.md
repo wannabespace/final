@@ -8,7 +8,8 @@ The command centre
   nothing typed it shows what needs you first, then your latest chats and agents and a few commands. Type and the best
   match is first; what was said in a chat is found too, under the rest. Enter opens, ⌘Enter opens a chat to the
   side, → shows what else a chat's row can do. It works with the sidebar hidden, and leaves it hidden.
-- The sidebar's search is on ⌘F now.
+- The sidebar's search is on ⌘F now. Pressed again, it selects what was typed.
+- Typed in the wrong keyboard layout, a name is found in both all the same.
 - In the terminal, Ctrl+K has the commands under the chats.
 
 In the terminal
