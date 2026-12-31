@@ -60,7 +60,7 @@ bar, the Open panel, banners.
 | the key's and the sign-in code's dialog | `dialog` | Final's own, for its dithered scrim |
 | what is waited for (`lib/waited.blood`), commands beside the loop | `async.Cache`, `async.Pool` | **no**: Final asks by its scripts and its server's lines, and each answer has its own place in the state; the cache would be a second one |
 | the few fields that check what is typed | `valid`, `form` | **no**: a name's rule is one line where it is taken |
-| shortcuts | `keys` | **taken**: it knows the key of every layout |
+| shortcuts | `hotkeys` | **taken**: it knows the key of every layout |
 | banners (the system's), "Copied" in its button | `toasts` | **no.** Final has no toast, on purpose |
 | the composer | `edit`, `prim`'s editor view; `textarea` | **no**: it is those packages already |
 | what Final draws nowhere is not in the copy | checkbox, switch, select, progress, badge, tabs, toolbar and the rest | `out` in `kit/kit.lock`: the day a view wants one, its line goes and `sh kit.sh pull` brings it |
@@ -81,7 +81,7 @@ selected, a field and the draft mark themselves). Still Final's own:
 - Turning the transcript onto the kit's Markdown, the sidebar onto a kit sidebar, native menus onto the
   kit's, or popovers onto `command_dialog`: much risk, nothing a person would notice, some of it worse.
 - The kit as a package: Blood has no way to restyle a fetched one, and the copy is what makes the look Final's.
-- Turning `route`'s paths or `snap` to use in Final because they are there.
+- Turning `router`'s paths or `snap` to use in Final because they are there.
 
 ## What Blood allows
 
