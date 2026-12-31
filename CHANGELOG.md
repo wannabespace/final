@@ -120,6 +120,13 @@ On the phones
   machine does not answer.
 - iPhone: a short chat opens at its end, not with its last rows under the composer, or empty at the largest text size.
 - With the largest text, names, accounts and machines go on to the next line in place of being cut.
+- iPhone: a message written with no link shows in its chat as not sent, with Edit and Remove, and goes once the link is
+  back, its pictures too, also when the app was closed meanwhile. A chat says when its machine cannot be reached.
+- iPhone: Retry sends a message with its pictures. A worktree that could not be made keeps what you wrote and says why.
+- iPhone: a check in the background looks at each machine anew, so a turn that ended while the app slept rings.
+- iPhone: the model sheet picks which of a CLI's accounts a chat runs on and says what is left of each CLI's limits; the
+  context sheet says each limit and when it resets. The context's percentage is there while the first turn runs.
+- iPhone: the line of a compaction opens to the hand-over.
 
 Files on the phones
 
