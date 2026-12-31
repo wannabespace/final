@@ -851,11 +851,11 @@ public final class Project: Identifiable {
         say("resume\t\(id)")
     }
 
-    /// After a turn that failed (`App.retry`): one the server's end cut goes on, a message its agent may not
+    /// After a turn that failed (`App.retry`): one the server's end cut or whose agent was missing goes on, a message its agent may not
     /// have read is that one, and else the last is sent again.
     public func again(_ id: String) {
         guard let c = chat(id), !c.busy else { return }
-        if c.items.last?.stop == Stop.cut.rawValue { return say("resume\t\(id)") }
+        if let l = c.items.last, l.stop == Stop.cut.rawValue || l.kind == .error && agentMissing(l.text) { return say("resume\t\(id)") }
         if let k = c.queue.firstIndex(where: { $0.lot == .doubt }) { return interrupt(id, k) }
         if let text = c.sentBack(1) { send(id, text: text) }
     }
