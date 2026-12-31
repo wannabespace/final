@@ -18,6 +18,14 @@ Chats of a machine that is off
   off, it is found by its title.
 - Final opens faster with thousands of chats on other machines.
 
+Many chats
+
+- With tens of thousands of chats Final starts without a pause, answers a key at once and rests while you do.
+- When macOS is short of memory, Final lets go of the chats and pictures it does not show. They come back as you
+  open them; a chat with a draft or a message on its way stays.
+- Grouped by project, two projects whose folders have the same name are two groups, told apart by their path or their
+  machine. On a phone as well, and on Android a worktree's chat is under its project.
+
 ## 0.2.0 (2026-12-31)
 
 The command centre

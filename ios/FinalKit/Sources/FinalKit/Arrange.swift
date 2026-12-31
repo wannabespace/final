@@ -59,7 +59,37 @@ public func manyStarts(_ chats: [Chat]) -> Bool {
 /// Whether `chats` are on more than one machine, so each row also names its machine.
 public func manyMachines(_ chats: [Chat]) -> Bool { Set(chats.map(\.machine)).count > 1 }
 
-/// Where a chat is from, as its group by place says it (`App.where_from`): its project, the
+/// What names the project of each of `chats` as its group says it (`project_names` in worktrees/places.blood): the
+/// folder's name, after its machine's when `machine` gives one, and only where another project of that machine has
+/// the same, as much of its path as tells them apart.
+public func projectNames(_ chats: [Chat], machine: (Chat) -> String?) -> [String: String] {
+    struct Start { var key: String, on: String, far: String?, path: [Substring], name: String?, given: Bool }
+    var starts: [String: Start] = [:]
+    for c in chats where starts[projectKey(c)] == nil {
+        let r = c.far ? Remote(address: c.home) : nil
+        let given = machine(c)
+        starts[projectKey(c)] = Start(key: projectKey(c), on: c.machine + "#" + (r?.machine.address ?? ""), far: r?.name,
+            path: (r?.path ?? c.home).split(separator: "/"), name: r?.name ?? given, given: given != nil)
+    }
+    var out: [String: String] = [:]
+    for alike in Dictionary(grouping: starts.values, by: { $0.path.last ?? "" }).values {
+        for s in alike {
+            var n = 1
+            for o in alike where o.key != s.key && o.on == s.on {
+                while n < s.path.count, s.path.suffix(n).elementsEqual(o.path.suffix(n)) { n += 1 }
+            }
+            let w = s.path.isEmpty ? "/" : s.path.suffix(n).joined(separator: "/")
+            let named = s.given || (s.far != nil && alike.contains { $0.on != s.on })
+            out[s.key] = named ? (s.name.map { $0 + " · " + w } ?? w) : w
+        }
+    }
+    return out
+}
+
+/// A chat's project among those of `projectNames`.
+public func projectKey(_ c: Chat) -> String { c.machine + "#" + c.home }
+
+/// Where a chat is from, as its row says it (`App.where_from`): its project, the
 /// folder's name (a worktree's repository's, `home`); before it its machine's name when `machine`
 /// is given.
 public func whereFrom(_ c: Chat, machine: String?) -> String {

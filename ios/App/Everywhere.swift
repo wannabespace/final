@@ -45,9 +45,10 @@ struct EverywhereView: View {
         let key = { (c: Chat) in c.machine + "#" + c.id }
         let f = find.trimmingCharacters(in: .whitespaces)
         let found = all.filter { $0.project.matches($0.chat, find) || containsFolded(whereFrom($0.chat, machine: named($0, all)), f) }
+        let names = projectNames(found.map(\.chat), machine: { c in by[key(c)].flatMap { named($0, all) } })
         let shelved = shelves(found.map(\.chat), Arrangement(arranged),
             model: { c in by[key(c)].map { $0.project.label(c) } ?? c.model },
-            place: { c in by[key(c)].map { whereFrom(c, machine: named($0, all)) } ?? "" })
+            place: { names[projectKey($0)] ?? "" })
         return shelved.map { ($0.0, $0.1.compactMap { by[key($0)] }) }
     }
 

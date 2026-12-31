@@ -32,6 +32,20 @@ class ArrangeTests {
         expect(!manyStarts(listOf(a, d)))
     }
 
+    @Test fun projectsOfOneFolderNameAreToldApart() {
+        val a = Chat("a", "/w/own/final", machine = "1")
+        val b = Chat("b", "/w/work/final.worktrees/fix", machine = "1")
+        val c = Chat("c", "/w/site", machine = "1")
+        val d = Chat("d", "/w/own/final", machine = "2")
+        val one = projectNames(listOf(a, b, c)) { null }
+        expect(listOf(a, b, c).map { one[projectKey(it)] } == listOf("own/final", "work/final", "site"))
+        val two = projectNames(listOf(a, b, d)) { if (it.machine == "1") "mini" else "box" }
+        expect(listOf(a, b, d).map { two[projectKey(it)] } == listOf("mini · own/final", "mini · work/final", "box · final"))
+        val far = Chat("e", "ssh://box/w/own/final", machine = "1")
+        val both = projectNames(listOf(a, far)) { null }
+        expect(listOf(a, far).map { both[projectKey(it)] } == listOf("final", "box · final"))
+    }
+
     @Test fun theListGroupsAndSortsAsTheMacsShelves() {
         val now = Instant.ofEpochSecond(1_800_000_000L)
         fun chat(id: String, cwd: String, active: Long, started: Long, model: String): Chat {
