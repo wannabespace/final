@@ -93,7 +93,7 @@ struct MachinesView: View {
 
     private var shown: [Kept.Machine] {
         let f = find.trimmingCharacters(in: .whitespaces).lowercased()
-        return f.isEmpty ? model.kept : model.kept.filter { $0.address.lowercased().contains(f) }
+        return f.isEmpty ? model.kept : model.kept.filter { $0.address.lowercased().contains(f) || $0.name.lowercased().contains(f) }
     }
 }
 
@@ -108,7 +108,7 @@ struct MachineRow: View {
 
     var body: some View {
         let over = disk?.overs.first
-        Row(symbol: "server.rack", title: kept.name, detail: over.map(overShort) ?? detail, warn: over != nil) {
+        Row(symbol: "server.rack", title: kept.name, detail: over.map(overShort) ?? detail, warn: over != nil, under: kept.by != nil) {
             switch machine?.state {
             case .failed?: FailedMark()
             default:
@@ -281,11 +281,11 @@ struct LinkNote: View {
             }
             .accessibilityElement(children: .combine)
         case let .failed(why, lasting):
-            AlertCard(title: why) {
-                // One that is not lasting says it is trying again, and does.
-                if lasting { Button("Try Again", action: retry).buttonStyle(.final(.outline, small: true)) }
-                if lasting && why.contains("refused") { ShareLink(item: KeyStore.publicLine()) { Text("Share This iPhone's Key") }.buttonStyle(.final(.outline, small: true)) }
-            }
+            // One that is not lasting says it is trying again, and does.
+            if !lasting { AlertCard(title: why) } else { AlertCard(title: why) {
+                Button("Try Again", action: retry).buttonStyle(.final(.outline, small: true))
+                if why.contains("refused") { ShareLink(item: KeyStore.publicLine()) { Text("Share This iPhone's Key") }.buttonStyle(.final(.outline, small: true)) }
+            } }
         case let .newHost(name, print, _):
             let _ = Debug.trustOnce(machine, retry)
             AlertCard(kind: .info, title: "\(name) is new to this iPhone: trust it once.", detail: "Its key is \(print). Check it on the machine with:", raw: "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") {
