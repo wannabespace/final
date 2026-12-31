@@ -220,6 +220,8 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     var gaveBack: ((String, Item) -> Unit)? = null
     /** Called as a machine a Mac gave this phone came into its list, or is to go from it. */
     var given: ((GivenOutcome) -> Unit)? = null
+    /** This phone's link to another machine whose server started a chat on this one, and keeps a copy of it. */
+    var through: ((String) -> Project?)? = null
     var state: LinkState by watched<LinkState>(LinkState.Idle)
 
     /** Whether the server has replayed its chats since the link was made. */
@@ -497,6 +499,17 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         outbox = outbox + (line + "\n")
         flush()
     }
+
+    /** Says of chat [id] what its agent's server can do too: to that one, and true, while this machine is out of reach
+     *  and that one is not (App.line_machine). Never a message: only this server's log says whether one arrived. */
+    private fun sayThrough(line: String, id: String): Boolean {
+        val p = if (state == LinkState.Joined) null else through?.invoke(id)
+        (p ?: this).say(line)
+        return p != null
+    }
+
+    /** Whether this link's server started chat [id] on another machine, and is in reach. */
+    fun passes(id: String): Boolean = state == LinkState.Joined && chat(id)?.far == true
 
     /** Writes what waits for the server, once it is joined. */
     private fun flush() {
@@ -828,7 +841,8 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         if (i < 0 || !chats[i].busy || chats[i].stopping) return
         change(i) { stopping = true }
         trackChat(Usage.Name.TurnStop, chats[i])
-        say("stop\t$id")
+        val said = "Not reached: it may still work on ${machine.name}."
+        if (sayThrough("stop\t$id", id)) change(i) { fail(said, "") }
     }
 
     /** Whether chat [id] can go on with the turn the person stopped (App.can_resume). */
@@ -899,7 +913,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
             say(records("bot\t$id\t${chats[i].cwd}", listOf(t, "${chats[i].seed}")))
         } else {
             change(i) { this.name = fitTitle(t) }
-            say(record("rename\t$id", t))
+            sayThrough(record("rename\t$id", t), id)
         }
     }
 
@@ -911,7 +925,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         if (i < 0) return
         change(i) { archived = away }
         track(if (away) Usage.Name.ChatArchive else Usage.Name.ChatUnarchive, Usage.Props(bot = chats[i].isBot))
-        say((if (away) "archive\t" else "unarchive\t") + id)
+        sayThrough((if (away) "archive\t" else "unarchive\t") + id, id)
     }
 
     /** Picks the model of a started chat: the next message sets it first. Another agent's is a bot's
@@ -931,7 +945,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         val i = index(id)
         if (i < 0 || !chats[i].unread) return
         change(i) { unread = false }
-        say("read\t$id")
+        sayThrough("read\t$id", id)
     }
 
     /** The models a chat may pick: once it has started, only its own agent's, but a bot any. */

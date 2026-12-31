@@ -47,6 +47,7 @@ import com.wannabespace.finalapp.kit.foldersLabel
 import com.wannabespace.finalapp.kit.go
 import com.wannabespace.finalapp.kit.kidDetail
 import com.wannabespace.finalapp.kit.kidNow
+import com.wannabespace.finalapp.kit.kidOn
 import com.wannabespace.finalapp.kit.kidState
 import com.wannabespace.finalapp.kit.kidsFrom
 import com.wannabespace.finalapp.kit.kidsLabel
@@ -172,23 +173,28 @@ internal fun KidsBlock(project: Project, chat: String, item: Item, show: (String
             }
         }
         if (!ended || opened) for (k in kids) key(k.id) {
+            // Its machine, when another than its agent's, on a line of its own: a long name would hide the news.
+            val on = project.kidOn(k)
+            val most = if (largest()) 3 else 1
             Row(
-                Modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = "${k.title}, ${k.kidState}" }
+                Modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = "${k.title}${if (on.isEmpty()) "" else " on $on"}, ${k.kidState}" }
                     .tap(label = "Open it") { show(k.id) }.heightIn(min = Space.tall).padding(vertical = 4.dp),
                 Arrangement.spacedBy(8.dp),
             ) {
                 Box(Modifier.padding(top = 2.dp)) { Mark(k.agent.symbol, side = 14.dp) }
                 Column(Modifier.weight(1f)) {
+                    val since = k.since
+                    val time = if (k.busy && since != null) duration(java.time.Duration.between(since, now(1000)).toMillis()) else if (!k.busy && k.meter.ms >= 1000) duration(k.meter.ms) else ""
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(k.title, Modifier.weight(1f), Ink.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.line)
-                        val since = k.since
-                        val time = if (k.busy && since != null) duration(java.time.Duration.between(since, now(1000)).toMillis()) else if (!k.busy && k.meter.ms >= 1000) duration(k.meter.ms) else ""
-                        if (time.isNotEmpty()) Text(time, color = Ink.muted, maxLines = 1, style = Face.secondary.digits)
+                        Text(k.title, Modifier.weight(1f), Ink.fg, maxLines = most, overflow = TextOverflow.Ellipsis, style = Face.line)
+                        if (time.isNotEmpty() && most == 1) Text(time, color = Ink.muted, maxLines = 1, style = Face.secondary.digits)
                         // Still: a spinner in each of sixteen would never let the eye rest.
                         if (k.busy) Bitmap(Glyph.ring, Ink.muted, 1f) else Status(k)
                     }
-                    if (k.kidNow.isNotEmpty()) Text(k.kidNow, color = if (k.kidState == "asking") Ink.fg else Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondary)
-                    if (k.wrote.isNotEmpty()) Text(k.wrote, color = Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondary)
+                    if (time.isNotEmpty() && most > 1) Text(time, color = Ink.muted, maxLines = 1, style = Face.secondary.digits)
+                    if (on.isNotEmpty()) Text(on, color = Ink.muted, maxLines = most, overflow = TextOverflow.Ellipsis, style = Face.secondary)
+                    if (k.kidNow.isNotEmpty()) Text(k.kidNow, color = if (k.kidState == "asking") Ink.fg else Ink.muted, maxLines = most, overflow = TextOverflow.Ellipsis, style = Face.secondary)
+                    if (k.wrote.isNotEmpty()) Text(k.wrote, color = Ink.muted, maxLines = most, overflow = TextOverflow.Ellipsis, style = Face.secondary)
                 }
             }
         }

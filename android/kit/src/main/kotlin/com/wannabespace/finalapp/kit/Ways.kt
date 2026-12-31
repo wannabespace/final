@@ -60,7 +60,7 @@ internal fun Project.cannotRun(a: Agent): Boolean {
  * Whether it is a subagent on another machine than this server's (`Chat.far`): the sign-ins here are none of its,
  * and it moves to no other CLI.
  */
-internal val Chat.far: Boolean get() = "://" in cwd
+val Chat.far: Boolean get() = "://" in cwd
 
 /** The ways chat [c], stopped at a limit or for a cause another CLI may not have, can go on now (ways_among). */
 fun Project.waysOn(c: Chat, now: Instant = Instant.now()): List<GoOn> {

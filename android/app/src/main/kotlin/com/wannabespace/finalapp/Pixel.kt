@@ -160,7 +160,9 @@ internal fun Bitmap(bits: String, ink: Color, scale: Float = 1f, level: Double =
 @Composable
 internal fun Mark(symbol: String, ink: Color = Ink.muted, scale: Float = 1f, side: Dp? = null) {
     val logo = logos[symbol] ?: return Bitmap(marks[symbol] ?: Glyph.dot, ink, scale, side = side)
-    Box(if (side == null) Modifier else Modifier.size(side), contentAlignment = Alignment.Center) { BasicText(logo, style = Face.logo(13 * scale).copy(color = ink), modifier = Modifier.clearAndSetSemantics {}) }
+    // A letter, which grows with the text: in a box of a fixed size it would be cut.
+    val fit = if (side == null) scale else scale / LocalDensity.current.fontScale
+    Box(if (side == null) Modifier else Modifier.size(side), contentAlignment = Alignment.Center) { BasicText(logo, style = Face.logo(13 * fit).copy(color = ink), modifier = Modifier.clearAndSetSemantics {}) }
 }
 
 /** One mark becoming another the pixel way: at [p] each cell shows [to]'s where the dither at [p] is

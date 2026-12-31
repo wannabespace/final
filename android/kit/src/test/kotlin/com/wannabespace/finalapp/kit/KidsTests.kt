@@ -61,4 +61,49 @@ class KidsTests {
             expect(c.busy == goes && c.queue.size == texts.size)
         }
     }
+
+    @Test fun aSubagentOnAnotherMachineIsSaidToBeThere() {
+        val p = Project(Machine(Remote.of("ssh://u@mini")!!, Provider.Ssh), "/w")
+        val far = Chat("k1", "ssh://dev@rack.tail1.ts.net/srv/w.worktrees/subagent-1", parent = "b")
+        val here = Chat("k2", "/w.worktrees/x", parent = "b")
+        p.chats = listOf(Chat("b", "/w"), far, here)
+        expect(p.kidOn(far) == "rack" && p.machineName(far) == "rack" && p.kidDetail(far).startsWith("rack · "))
+        expect(p.kidOn(here).isEmpty() && p.machineName(here) == "mini")
+        // Its worktree is not one of this machine's, where it would be found gone.
+        expect(!far.inWorktree && here.inWorktree)
+        expect(rowPlace(far, Arrangement(), many = false, machine = "mini") == "rack · subagent-1")
+        expect(rowPlace(Chat("k3", "ssh://dev@rack/srv/w"), Arrangement(), many = false, machine = null) == "rack · w")
+        // A row not opened says how its last turn ended.
+        expect(Chat("k4", "/w", whole = false, ends = "error", endedAs = "Failed: rack is gone.").kidNow == "Failed: rack is gone.")
+        expect(Chat("k5", "/w", whole = false, endedAs = "Finished").kidNow == "")
+    }
+
+    @Test fun whatIsAskedOfASubagentOnASilentMachineGoesThroughItsAgentsServer() {
+        val far = Project(Machine(Remote.of("ssh://u@mini")!!, Provider.Ssh), "/w")
+        val own = Project(Machine(Remote.of("ssh://dev@rack")!!, Provider.Ssh), "/srv/w")
+        far.chats = listOf(Chat("k", "ssh://dev@rack/srv/w", busy = true))
+        own.chats = listOf(Chat("k", "/srv/w", busy = true))
+        own.through = { id -> if (far.passes(id)) far else null }
+        // Neither is in reach: it waits for its own.
+        own.archive("k")
+        expect(own.outbox == listOf("archive\tk\n") && far.outbox.isEmpty())
+        far.state = LinkState.Joined
+        own.interrupt("k")
+        expect(far.outbox == listOf("stop\tk\n") && own.outbox == listOf("archive\tk\n"))
+        val said = own.chat("k")!!
+        expect(!said.busy && !said.stopping && said.items.last().text == "Not reached: it may still work on rack.")
+        own.unarchive("k")
+        expect(far.outbox.last() == "unarchive\tk\n")
+    }
+
+    @Test fun aStopIsOverWithTheTurnOfAChatThatIsOnlyARow() {
+        val c = Chat("k", "/w")
+        fun row(busy: String) = records("list", listOf("/w", "t", "", "", "", "0", "b", "", "0", "0", busy) + List(LIST_FIELDS - 11) { "" })
+        c.applyRecord(row("yes"))
+        c.stopping = true
+        c.applyRecord(row("yes"))
+        expect(c.stopping)
+        c.applyRecord(row(""))
+        expect(!c.stopping)
+    }
 }

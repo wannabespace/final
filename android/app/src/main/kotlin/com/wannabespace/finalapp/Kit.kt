@@ -101,6 +101,10 @@ internal fun Modifier.tap(
 
 internal enum class ButtonKind { Primary, Outline, Ghost, Destructive }
 
+/** The largest text sizes, where a line has no room for its words. */
+@Composable
+internal fun largest() = LocalDensity.current.fontScale >= 1.6f
+
 /** Every button. */
 @Composable
 internal fun FinalButton(text: String, kind: ButtonKind = ButtonKind.Outline, small: Boolean = false, enabled: Boolean = true, hint: String? = null, onClick: () -> Unit) {
@@ -117,7 +121,7 @@ internal fun FinalButton(text: String, kind: ButtonKind = ButtonKind.Outline, sm
         Alignment.Center,
     ) {
         val ink = if (primary) Ink.buttonFg else if (kind == ButtonKind.Destructive) Ink.destructive else Ink.fg
-        Text(text, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, style = if (small) Face.secondaryStrong else Face.lineStrong)
+        Text(text, color = ink, maxLines = if (largest()) 3 else 1, overflow = TextOverflow.Ellipsis, style = if (small) Face.secondaryStrong else Face.lineStrong)
     }
 }
 
@@ -219,13 +223,17 @@ internal fun Separator(label: String, modifier: Modifier = Modifier) {
 }
 
 /** A list's row: an optional muted mark, the name, a muted detail where it says something the name
- *  does not ([warn]: in the destructive ink), and what is at its end. Picked rows lie on the grain. */
+ *  does not ([warn]: in the destructive ink; [under]: too long to stand beside the name), and what is at its end. Picked rows lie on the grain. */
 @Composable
-internal fun ListRow(title: String, modifier: Modifier = Modifier, symbol: String? = null, detail: String = "", picked: Boolean = false, warn: Boolean = false, end: @Composable RowScope.() -> Unit = {}) {
-    Row((if (picked) modifier.picked() else modifier).fillMaxWidth().heightIn(min = Space.row).padding(horizontal = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+internal fun ListRow(title: String, modifier: Modifier = Modifier, symbol: String? = null, detail: String = "", picked: Boolean = false, warn: Boolean = false, under: Boolean = false, end: @Composable RowScope.() -> Unit = {}) {
+    val under = detail.isNotEmpty() && (under || largest())
+    Row((if (picked) modifier.picked() else modifier).fillMaxWidth().heightIn(min = Space.row).padding(horizontal = 12.dp, vertical = if (under) 6.dp else 0.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         if (symbol != null) Mark(symbol, side = 20.dp)
-        Text(title, color = Ink.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.row)
-        Text(detail, Modifier.weight(1f), if (warn) Ink.destructive else Ink.muted, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = Face.secondary)
+        if (under) Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+            Text(title, color = Ink.fg, maxLines = if (largest()) 2 else 1, overflow = TextOverflow.Ellipsis, style = Face.row)
+            Text(detail, color = if (warn) Ink.destructive else Ink.muted, maxLines = if (largest()) 3 else 2, overflow = TextOverflow.Ellipsis, style = Face.secondary)
+        } else Text(title, color = Ink.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.row)
+        if (!under) Text(detail, Modifier.weight(1f), if (warn) Ink.destructive else Ink.muted, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = Face.secondary)
         end()
     }
 }
