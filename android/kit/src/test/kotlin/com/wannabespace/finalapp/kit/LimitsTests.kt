@@ -104,7 +104,9 @@ class LimitsTests {
     @Test fun whatIsLeftReadsAsTheMacSaysIt() {
         val l = Limits.of(listOf("codex", "", "near", "100", "", "", "five_hour", "91", "9000", "", "seven_day", "40", "99000", ""))
         expect(l?.agent == Agent.Codex && l.windows.size == 2)
-        expect(headLeft(l, 200) == "9% left")
+        expect(headLeft(l, 200) == "9% left · in 1 min")
+        expect(limitLines(Agent.Codex, l, 200) == listOf("Session" to "9% left · resets in 1 min", "Week" to "60% left · resets in 1 min"))
+        expect(limitLines(Agent.Claude, null, 200) == listOf("" to "Left: not read yet."))
         expect(headLeft(null, 200) == "")
         expect(windowName("seven_day_fable") == "Fable week")
         expect(unknownLeft(Agent.Grok, "plan") == "Left: unknown. Grok tells it only for a subscription's sign-in.")

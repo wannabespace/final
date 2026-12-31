@@ -26,6 +26,16 @@ Many chats
 - Grouped by project, two projects whose folders have the same name are two groups, told apart by their path or their
   machine. On a phone as well, and on Android a worktree's chat is under its project.
 
+Phones
+
+- On Android a message sent while the machine cannot be reached stays in the chat as "Not sent", with Edit and Remove,
+  survives the app's end, and goes once when the link is back. Retry sends the pictures again too.
+- On Android the model list says what is left of each agent's limits and, where an agent has several accounts, which one
+  the chat runs on. The context sheet has the limits too.
+- On Android a worktree that could not be made says why and leaves your message in the field, and the line where a chat
+  was compacted opens to the hand-over.
+- On both phones the pictures and files in a subagent's reply show and open when it works on another machine.
+
 ## 0.2.0 (2026-12-31)
 
 The command centre

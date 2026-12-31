@@ -24,7 +24,7 @@ Without a server, sample chats: `adb shell am start -a android.intent.action.VIE
 
 The app's id is `com.wannabespace.finalapp`: `final` is a keyword in Kotlin and Java, so it cannot be part of a package.
 
-It was ported from the iPhone app as of 7a2dd52: what `ios/` gained since is not here yet (`git diff 7a2dd52 -- ios` lists it).
+It was ported from the iPhone app as of 7a2dd52: what `ios/` gained since is here only in part (`git diff 7a2dd52 -- ios` lists it; what 2f6269e brought is here).
 
 ## How it works
 

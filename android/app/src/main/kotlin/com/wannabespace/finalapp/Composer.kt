@@ -71,7 +71,6 @@ import com.wannabespace.finalapp.kit.Scan
 import com.wannabespace.finalapp.kit.Script
 import com.wannabespace.finalapp.kit.SlashAt
 import com.wannabespace.finalapp.kit.SlashRow
-import com.wannabespace.finalapp.kit.WORKTREES
 import com.wannabespace.finalapp.kit.Yours
 import com.wannabespace.finalapp.kit.changesSaid
 import com.wannabespace.finalapp.kit.count
@@ -79,6 +78,7 @@ import com.wannabespace.finalapp.kit.folderName
 import com.wannabespace.finalapp.kit.foldersLabel
 import com.wannabespace.finalapp.kit.isBot
 import com.wannabespace.finalapp.kit.modelByWords
+import com.wannabespace.finalapp.kit.newTree
 import com.wannabespace.finalapp.kit.readYours
 import com.wannabespace.finalapp.kit.readableName
 import com.wannabespace.finalapp.kit.scanChanges
@@ -122,7 +122,8 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
     /** The person's own / commands, read from the machine as the list first opens, and what in that file
      *  was left out. */
     var yours by remember { mutableStateOf<Pair<List<Yours>, List<String>>?>(null) }
-    var making by remember { mutableStateOf(false) }
+    /** Its worktree is being made: the draft stays till there is one to go to. */
+    val making = id in project.making
     /** How far back Up has gone through what was sent, 0 for the draft. */
     var recall by remember { mutableIntStateOf(0) }
     var scan by remember { mutableStateOf(Scan()) }
@@ -139,7 +140,6 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
     val resumes = !canSend && !busy && project.canResume(id)
     val who = Agent.of(pick).who
     val hint = when {
-        making -> "Making a worktree…"
         busy -> "$who reads this at its next step"
         chat != null && chat.isBot && chat.blank -> "Give ${chat.bot.ifEmpty { "it" }} a task"
         blank -> "Ask $who anything · @ adds a file"
@@ -171,24 +171,19 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
         val images = draft.images
         if (pick.isNotEmpty()) Kept.use(pick)
         if (Build.VERSION.SDK_INT >= 33 && Notify.asks(context)) notify.launch(Manifest.permission.POST_NOTIFICATIONS)
-        val was = draft
+        project.unmade = project.unmade - id
         recall = 0
-        field = TextFieldValue("")
-        keep(Kept.Draft())
-        if (chat != null || place != "+") return project.send(id, text, images, place, if (blank) pick else "")
-        making = true
+        if (chat != null || place != "+") {
+            field = TextFieldValue("")
+            keep(Kept.Draft())
+            return project.send(id, text, images, place, if (blank) pick else "")
+        }
         // The app's own task: the message goes even when the person leaves the chat first.
         AppModel.scope.launch {
             // Named as the Mac names one it was not told the name of: a drawn readable name.
-            val name = readableName(freshSeed())
-            val out = try { machine.run(Script.tree, listOf(project.path, project.path + WORKTREES + name, name, "")) } catch (e: SSHFailure) { "" }
-            val made = out.split('\n').firstOrNull { it.startsWith("final-made\t") }?.removePrefix("final-made\t")
-            making = false
-            if (made != null) project.send(id, text, images, made, pick) else {
-                // It could not be made: the message goes back in the draft.
-                keep(was)
-                field = TextFieldValue(was.text, TextRange(was.text.length))
-            }
+            val at = project.newTree(readableName(freshSeed()), id) ?: return@launch
+            Kept.setDraft(key, Kept.Draft())
+            project.send(id, text, images, at, pick)
         }
     }
 
@@ -239,6 +234,11 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
         if (project.state == LinkState.Joined && !busy && chat != null) scan = try { scanChanges(machine.run(Script.scan, listOf(place))) } catch (e: SSHFailure) { Scan() }
     }
     LaunchedEffect(Unit) { if (centered) focus.requestFocus() }
+    // Its worktree made, the message went.
+    LaunchedEffect(making) {
+        draft = Kept.draft(key)
+        if (field.text != draft.text) field = TextFieldValue(draft.text, TextRange(draft.text.length))
+    }
     // A queued message taken back to edit is the draft again, ahead of what is there.
     LaunchedEffect(project) {
         project.gaveBack = { of, q ->
@@ -254,6 +254,8 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
 
     Column(Modifier.padding(horizontal = 8.dp).padding(bottom = if (centered) 0.dp else 6.dp), Arrangement.spacedBy(6.dp)) {
         if (chat != null && chat.queue.isNotEmpty()) Queue(project, chat)
+        if (making) Busy("Making a worktree…", Modifier.align(Alignment.CenterHorizontally))
+        project.unmade[id]?.let { AlertCard("Could not make a worktree for this chat.", raw = it) }
         val listed = files
         if (mention != null && listed != null) Mentions(listed, mention) { put(field.text.substringBeforeLast('@') + "@" + it + " ") }
         else if (slash != null && rows.isNotEmpty()) SlashList(rows, if (slash.name.isEmpty()) yoursNote(yours, machine.name) else "") { takeSlash(it, slash) }
@@ -270,7 +272,7 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
                 Modifier.fillMaxWidth().focusRequester(focus).padding(horizontal = 12.dp).padding(top = 14.dp, bottom = 6.dp).semantics { contentDescription = "Message" }
                     // A keyboard's Up and Down go through what was sent, as on the Mac.
                     .onPreviewKeyEvent { e -> e.type == KeyEventType.KeyDown && (e.key == Key.DirectionUp && step(true) || e.key == Key.DirectionDown && step(false)) },
-                textStyle = Face.reply.copy(color = Ink.fg), cursorBrush = SolidColor(Ink.fg), maxLines = 8,
+                enabled = !making, textStyle = Face.reply.copy(color = Ink.fg), cursorBrush = SolidColor(Ink.fg), maxLines = 8,
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
                 decorationBox = { inner ->
                     if (field.text.isEmpty()) Text(hint, color = Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.reply)

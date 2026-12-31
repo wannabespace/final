@@ -14,6 +14,7 @@ import com.wannabespace.finalapp.kit.KeyStore
 import com.wannabespace.finalapp.kit.Shelf
 import com.wannabespace.finalapp.kit.Vault
 import com.wannabespace.finalapp.kit.Watched
+import com.wannabespace.finalapp.kit.dropImages
 import com.wannabespace.finalapp.kit.pruneCopies
 import java.io.File
 import java.security.GeneralSecurityException
@@ -34,6 +35,7 @@ class FinalApp : Application() {
         Kept.deviceName = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
         Kept.version = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
         Kept.images = File(filesDir, "images").apply { mkdirs() }
+        Kept.waiting = File(filesDir, "unsent")
         Kept.copies = File(cacheDir, "copies").apply { mkdirs() }
         KeyStore.vault = Sealed(prefs)
         Face.load(assets)
@@ -41,8 +43,7 @@ class FinalApp : Application() {
         // The copies brought from machines are kept under their most as the app opens, too.
         thread {
             pruneCopies(Kept.copies)
-            // Where they were kept before 0.1.6.
-            Kept.images.listFiles { f -> f.name.endsWith(".img") }?.forEach { it.delete() }
+            Kept.dropImages()
         }
     }
 }
@@ -57,6 +58,7 @@ private class Drawn : Watched.Mark {
 
 /** The kit's small things, in the app's preferences. */
 private class Prefs(private val prefs: SharedPreferences) : Shelf {
+    override val keys: Collection<String> get() = prefs.all.keys
     override fun get(key: String): String? = prefs.getString(key, null)
     override fun set(key: String, value: String?) = prefs.edit().putString(key, value).apply()
 }

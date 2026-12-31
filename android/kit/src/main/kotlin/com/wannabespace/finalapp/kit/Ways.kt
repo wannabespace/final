@@ -47,7 +47,6 @@ val Chat.stuck: Int?
     get() = limitItem ?: items.lastIndex.takeIf { it >= 0 && items[it].kind == Kind.Error && items[it].stop in listOf("credit", "spend", "overload", "other") }
 
 private fun Instant.ns(): Long = epochSecond * 1_000_000_000 + nano
-private fun instantOf(ns: Long): Instant = Instant.ofEpochSecond(ns / 1_000_000_000, ns % 1_000_000_000)
 
 /** Whether agent [a] is known not to run on this machine (App.cannot_run). */
 internal fun Project.cannotRun(a: Agent): Boolean {
@@ -80,6 +79,46 @@ fun Project.waysOn(c: Chat, now: Instant = Instant.now()): List<GoOn> {
         models.firstOrNull { it.agent == a && !it.older }?.let { GoOn(How.On, it.series, "Continue on ${a.title}", a) }
     }.take(2)
 }
+
+/** The sign-ins of CLI [a] to choose from, one an address; none where there is only one (App.accounts_for). */
+fun Project.accountsFor(a: Agent): List<Account> {
+    val seen = mutableSetOf<String>()
+    val list = accounts.filter { x -> x.agent == a && x.name.trim().lowercase().let { it.isEmpty() || seen.add(it) } }
+    return if (list.size < 2) emptyList() else list
+}
+
+/** The sign-in the next chat of CLI [a] takes (App.account_next): the one picked here last, else that of its chat last
+ *  active; while that one is at its limit, the one of the others with most left, never the API key's. */
+fun Project.nextAccount(a: Agent, now: Instant = Instant.now()): String {
+    val list = accountsFor(a)
+    val at = now.ns()
+    val last = chats.filter { it.agent == a && !it.blank && !it.far }.maxByOrNull { it.active ?: Instant.MIN }
+    val mine = (picked[a] ?: last?.account ?: "").takeIf { id -> list.any { it.id == id } } ?: ""
+    fun left(id: String): Int = limitsOf(a, id)?.tightest(at)?.let { if (it.out) 0 else maxOf(100 - it.used, 0) } ?: -1
+    if (left(mine) != 0) return mine
+    return list.filter { it.name.isNotEmpty() && left(it.id) != 0 && !(it.id.isEmpty() && a.command in keys) }.maxByOrNull { left(it.id) }?.id ?: mine
+}
+
+/** The sign-in chat [id] runs on for CLI [a] (App.via_here): a started one's own, else the one its next chat takes. */
+fun Project.accountOf(id: String, a: Agent): String {
+    val c = chat(id)
+    if (c == null || c.blank || c.agent != a) return nextAccount(a)
+    return if (accountsFor(a).any { it.id == c.account }) c.account else ""
+}
+
+/** Puts new chats of CLI [a] on its sign-in [who], and chat [id] when it is a started one of that CLI, from its next
+ *  message, its session going on (App.use_account). */
+fun Project.useAccount(id: String, a: Agent, who: String) {
+    picked = picked + (a to who)
+    val i = chats.indexOfFirst { it.id == id }
+    val c = chats.getOrNull(i) ?: return
+    if (c.blank || c.agent != a || c.account == who) return
+    change(i) { account = who }
+    say(records("account\t$id\t${c.cwd}", listOf(who)))
+}
+
+/** What the machine knows of sign-in [via] of CLI [a]'s limits (App.limits_of). */
+fun Project.limitsOf(a: Agent, via: String): Limits? = limits.firstOrNull { it.agent == a && it.via == via }
 
 /** Why no other CLI is among them (App.no_ways): "Codex is at its limit until 16:00, Grok is signed out." */
 fun Project.noWays(c: Chat, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String {
@@ -150,7 +189,7 @@ fun limitNow(c: Chat, it: Item, held: Boolean, now: Instant = Instant.now(), zon
         val back = atShort(h.instant, now, zone)
         return "${if (h.known) "Continues" else "Tries again"} by itself ${if (back.startsWith("in ")) back else "at $back"}."
     }
-    val went = instantOf(it.went).let { t -> atShort(t, t.minusSeconds(7200), zone) }
+    val went = pastShort(it.went, zone)
     return when (it.waited) {
         "resumed" -> "Continued by itself at $went."
         "tried" -> "Tried again at $went."

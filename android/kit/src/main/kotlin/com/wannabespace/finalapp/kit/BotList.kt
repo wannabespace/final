@@ -129,6 +129,14 @@ fun Project.kidsSpread(id: String): Boolean = kids(id).map { it.home }.distinct(
 /** The machine chat [c] runs on, as it is called (far_name). */
 fun Project.machineName(c: Chat): String = (if (c.far) Remote.of(c.cwd)?.name else null) ?: machine.name
 
+/** The machine that holds chat [c]'s files: this one, or for a subagent on another that one, by this phone's own link
+ *  while it has one, else through this one (final --through), whose server reaches it. */
+fun Project.holder(c: Chat): Machine {
+    val at = (if (c.far) Remote.of(c.cwd)?.machine else null) ?: return machine
+    if (at.address == machine.id) return machine
+    return linkedTo?.invoke(at.address) ?: beyond.getOrPut(at.address) { Machine(at, Provider.Ssh, door = machine) }
+}
+
 /** The machine subagent [k] is on when it is not its agent's (kid_cell's on), else "". */
 fun Project.kidOn(k: Chat): String {
     fun at(c: Chat?) = c?.takeIf { it.far }?.let { Remote.of(it.cwd)?.machine?.address } ?: ""

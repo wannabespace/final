@@ -17,6 +17,7 @@ class PicturesTests {
         expect(pictureAt("~/Desktop/c.png", "/w") == "/~/Desktop/c.png")
         expect(pictureAt("file://localhost/w/a%20b.png", "/x") == "/w/a b.png")
         expect(pictureAt("https://x/a.png", "/w") == "")
+        expect(pictureAt("out/c.png", "ssh://mini/w/r") == "/w/r/out/c.png" && pictureAt("/x/c.png", "ssh://mini/w") == "/x/c.png")
     }
 
     @Test fun aPathInAngleBracketsHoldsSpacesAndABareOneItsPairedBrackets() {

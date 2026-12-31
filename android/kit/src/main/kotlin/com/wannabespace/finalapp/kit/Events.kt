@@ -28,7 +28,8 @@ sealed interface Event {
     data class ToolResult(val id: String, val output: String, val failed: Boolean, val at: Long) : Event
     data class ToolTime(val id: String, val ms: Long) : Event
     data class Ended(val summary: String) : Event
-    data class Context(val tokens: Long) : Event
+    /** The context's size, and the window it fills when the agent says it with it (0 when not). */
+    data class Context(val tokens: Long, val window: Long = 0) : Event
     /** The agent compacted its context, which holds [tokens] now (0 when it does not say). */
     data class Compacted(val tokens: Long) : Event
     data class Done(val cost: Double, val ms: Long, val tokens: Long, val cached: Long, val window: Long, val failed: Boolean, val detail: String, val whole: Boolean = false) : Event
@@ -104,7 +105,7 @@ fun parseEvents(line: String): List<Event> {
             if (code.isNotEmpty()) out += Event.Cause(code)
             val m = c.obj("message") ?: return out
             m.obj("usage")?.let { u ->
-                out += Event.Context(u.int("input_tokens") + u.int("cache_read_input_tokens") + u.int("cache_creation_input_tokens") + u.int("output_tokens") + u.int("context_tokens"))
+                out += Event.Context(u.int("input_tokens") + u.int("cache_read_input_tokens") + u.int("cache_creation_input_tokens") + u.int("output_tokens") + u.int("context_tokens"), u.int("context_window"))
             }
             for (b in m.objects("content")) when (b.str("type")) {
                 "thinking" -> out += Event.Thought(b.str("thinking"))

@@ -67,6 +67,8 @@ public func pictureAt(_ dest: String, cwd: String) -> String {
     if d.hasPrefix("/") { return d }
     if d == "~" || d.hasPrefix("~/") { return "/" + d }
     let rest = d.hasPrefix("./") ? String(d.dropFirst(2)) : d
+    // A subagent's on another machine is written as an address (`path_there`).
+    let cwd = Remote(address: cwd)?.path ?? cwd
     return (cwd.hasSuffix("/") ? String(cwd.dropLast()) : cwd) + "/" + rest
 }
 

@@ -94,8 +94,12 @@ public final class Machine: Identifiable {
     @ObservationIgnored private var fetches = 0
     @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
 
-    func turn() async { if fetches < Self.fetchesMost { fetches += 1 } else { await withCheckedContinuation { waiting.append($0) } } }
-    func over() { if waiting.isEmpty { fetches -= 1 } else { waiting.removeFirst().resume() } }
+    func turn() async {
+        // One reached through another machine takes of that one's channels.
+        if let door { return await door.turn() }
+        if fetches < Self.fetchesMost { fetches += 1 } else { await withCheckedContinuation { waiting.append($0) } }
+    }
+    func over() { if let door { door.over() } else if waiting.isEmpty { fetches -= 1 } else { waiting.removeFirst().resume() } }
 
     /// Runs `script` there with `args` and gives what it printed.
     public func run(_ script: String, _ args: [String] = []) async throws -> String {
@@ -128,10 +132,10 @@ public final class Machine: Identifiable {
     /// Runs `command` there, its output as it comes: on the ssh connection, or in a debug build
     /// given `-bridge`, the bridge's.
     public func open(_ command: String) async throws -> any Exec {
+        if let door { return try await door.open(throughCommand(remote.address, command)) }
         #if DEBUG
         if let port = Bridge.port { return try await Bridge.open(port, command) }
         #endif
-        if let door { return try await door.open(throughCommand(remote.address, command)) }
         return try await connection().open(command)
     }
 
@@ -223,6 +227,10 @@ public final class Project: Identifiable {
     @ObservationIgnored public var through: ((_ id: String) -> Project?)?
     /// Called with a chat and the message taken back out of its queue for its draft.
     @ObservationIgnored public var gaveBack: ((String, Item) -> Void)?
+    /// This phone's own way to the machine at an address, while it is linked there.
+    @ObservationIgnored public var linkedTo: ((_ address: String) -> Machine?)?
+    /// The machines only this one's server is known to reach, by their addresses (`holder`).
+    @ObservationIgnored var beyond: [String: Machine] = [:]
     public var state: LinkState = .idle { didSet { showUnsent() } }
     /// Whether the server has replayed its chats since the link was made.
     public var ready = false

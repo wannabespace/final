@@ -16,6 +16,7 @@ import Testing
     #expect(pictureAt("~/Desktop/c.png", cwd: "/w") == "/~/Desktop/c.png")
     #expect(pictureAt("file://localhost/w/a%20b.png", cwd: "/x") == "/w/a b.png")
     #expect(pictureAt("https://x/a.png", cwd: "/w") == "")
+    #expect(pictureAt("out/c.png", cwd: "ssh://mini/w/r") == "/w/r/out/c.png" && pictureAt("/x/c.png", cwd: "ssh://mini/w") == "/x/c.png")
 }
 
 @Test func aPathInAngleBracketsHoldsSpacesAndABareOneItsPairedBrackets() {
