@@ -4,7 +4,7 @@ Everything the [README](../README.md) leaves out. `final help` says the rest in 
 
 ## Install
 
-Download [Final for Apple silicon](https://dl.marrowkit.com/d/wannabespace/final/latest/mac-arm64/dmg)
+Download [Final for Apple silicon](https://dl.marrowkit.com/d/wchq0tw3ykrv/latest/mac-arm64/dmg)
 (macOS 15 or later, notarized by Apple), open it and drag Final to Applications. Open it from
 Applications (not from the disk image), so it can update itself and keeps one place on disk for the
 command line tool it links to `~/.local/bin/final`.

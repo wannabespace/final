@@ -88,7 +88,7 @@ const server = createServer((req, res) => {
   res.writeHead(from ? 206 : 200, { "content-length": body.length - from, ...(from ? { "content-range": "bytes " + from + "-" + (body.length - 1) + "/" + body.length } : {}) }).end(body.subarray(from))
 })
 await new Promise((r) => server.listen(0, "127.0.0.1", r))
-const base = "http://127.0.0.1:" + server.address().port + "/d/wannabespace/final/"
+const base = "http://127.0.0.1:" + server.address().port + "/d/wchq0tw3ykrv/"
 
 // ---- The releases
 
@@ -235,7 +235,7 @@ if (live) {
   const [version, sha256] = process.argv.slice(3)
   if (!/^\d+\.\d+\.\d+$/.test(version ?? "") || !/^[0-9a-f]{64}$/.test(sha256 ?? "")) { console.error("proof: live takes the version to begin from and the SHA-256 of its zip, as its feed said it"); process.exit(2) }
   const FROM = { version, sha256 }
-  const at = "https://dl.marrowkit.com/d/wannabespace/final/"
+  const at = "https://dl.marrowkit.com/d/wchq0tw3ykrv/"
   const get = (words) => run(["/usr/bin/curl", "-q", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https", ...words])
   const next = JSON.parse(get([at + "latest-mac-arm64.json"])).version
   if (next === FROM.version) { console.error("proof: " + next + " is still the newest at " + at + ": release the next one first"); process.exit(2) }
