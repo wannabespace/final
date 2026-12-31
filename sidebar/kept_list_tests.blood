@@ -1,0 +1,218 @@
+namespace final
+
+// The list as each question of it used to be answered on its own, every chat gone through anew.
+
+priv fn plain_told(a: App, i: u64) -> bool { a.chats[i].bot.is_empty() && !a.chats.any(|c| c.id == a.chats[i].parent && !c.bot.is_empty()) }
+
+priv fn waits_told(a: App, i: u64) -> bool {
+    let c = a.chats[i]
+    if c.busy || c.sending() || c.hold is .Some(_) || a.chats.any(|b| b.id == c.parent && !b.bot.is_empty()) { return false }
+    for key in c.kid_asks { for k in a.chats { if k.id == asked_kid(key) && !k.archived && !k.busy && !k.sending() && k.hold is .None && !k.question().is_empty() { return true } } }
+    (!c.question().is_empty() || (c.unread && !c.bot.is_empty())) && !a.chats.any(|k| k.busy && k.parent == c.id)
+}
+
+priv fn matches_told(a: App, i: u64) -> bool {
+    let find = a.search.trim()
+    let c = a.chats[i]
+    if find.is_empty() || !a.named_by(c.label(), find).is_empty() { return true }
+    if c.whole && c.earlier == 0 { !c.said(wanted(find)).is_empty() } else { a.hits_for == find && a.hits.contains(c.id) }
+}
+
+/// Everything asked of the list, in words: from what is kept, or `told` as above.
+priv fn list_answers(a: App, told: bool) -> Vec<str> {
+    let n = a.chats.len()
+    let out: Vec<str> = []
+    let plain = [i for i in 0..n if if told { plain_told(a, i) } else { a.plain(i) }]
+    let hit = [if told { matches_told(a, i) } else { a.matches(i) } for i in 0..n]
+    let shown = [i for i in plain if a.kept(i) && hit[i]]
+    let rows = [i for i in plain if (a.kept(i) && hit[i]) || a.leaving(i)]
+    let at = [(0 - (if a.sort_by == SortBy.Created { a.chats[i].begun(a.now) } else { a.chats[i].touched(a.now) }), 0 - i.to_i64()) for i in rows]
+    at.sort_by({ (x: (i64, i64), y: (i64, i64)) -> std.Ordering => if x.0 != y.0 { if x.0 < y.0 { .Less } else { .Greater } } else if x.1 < y.1 { .Less } else if x.1 > y.1 { .Greater } else { .Equal } })
+    let groups: Vec<(str, Vec<u64>)> = if a.group_by == GroupBy.Nothing { [("", [])] } else { [] }
+    for x in at {
+        let i = (0 - x.1).to_u64()
+        let c = a.chats[i]
+        let label = match a.group_by {
+            GroupBy.Model => if a.model_short(i).is_empty() { "Default model" } else { a.model_short(i) }
+            GroupBy.Place => a.where_from(i)
+            GroupBy.Date => day_group(if a.sort_by == SortBy.Created { c.begun(a.now) } else { c.touched(a.now) }, a.now, a.zone)
+            GroupBy.Nothing => ""
+        }
+        let k = groups.find_index(|g| g.0 == label) ?? groups.len()
+        if k == groups.len() { groups.push((label, [])) }
+        groups[k].1.push(i)
+    }
+    let bots = [i for i in 0..n if !a.chats[i].bot.is_empty() && !a.chats[i].archived && hit[i]]
+    let stored = [i for i in 0..n if a.chats[i].archived && !a.chats[i].unstarted() && hit[i]]
+    let order = bots.clone()
+    if a.chats_open() { for g in groups { for i in g.1 { if shown.contains(i) { order.push(i) } } } }
+    out.push("groups ${if told { groups } else { [(s.label.clone(), s.chats.clone()) for s in a.shelves()] }}")
+    out.push("order ${if told { order } else { a.order() }}")
+    out.push("bots ${if told { bots } else { a.bots() }}")
+    let found = order.clone()
+    found.append_copy(stored)
+    out.push("found ${if told { found } else { a.found() }}")
+    out.push("counts ${if told { ([i for i in plain if a.kept(i)].len(), shown.len(), stored.len()) } else { (a.chats_kept(), a.chats_listed(), a.chats_stored()) }}")
+    let needs = [if told { waits_told(a, i) } else { a.needs_you(i) } for i in 0..n]
+    out.push("needs $needs")
+    out.push("two lines ${[if told { a.two_lines(i) } else { a.row_h(i) == CHAT_ROW_H } for i in 0..n]}")
+    let boss = [if a.chats[i].parent.is_empty() { Option<u64>.None } else { a.chats.find_index(|c| c.id == a.chats[i].parent && !c.bot.is_empty()) } for i in 0..n]
+    out.push("agents ${if told { boss } else { [a.bot_of(i) for i in 0..n] }}")
+    out.push("subagents ${[if told { [k for k in 0..n if a.chats[k].parent == c.id] } else { a.kids(c.id) } for c in a.chats]}")
+    let news = [i for i in 0..n if a.chats[i].unread && !a.chats[i].archived && boss[i] is .None && (a.chats[i].copied == 0 || a.met.contains(machine_of(a.chats[i].cwd)))]
+    out.push("unseen ${if told { news.len() } else { a.unseen() }}")
+    let next = a.unseen_next([b ?? NO_CHAT for b in boss], needs)
+    out.push("next ${if told { next } else { a.next_unseen() }}")
+    let starts: Vec<str> = []
+    for i in plain { if a.kept(i) && !a.chats[i].unstarted() && !starts.contains(start_of(a.chats[i].cwd)) { starts.push(start_of(a.chats[i].cwd)) } }
+    out.push("many ${if told { starts.len() > 1 } else { a.many_starts() }}")
+    for m in ["", "ssh://box"] {
+        for g in [Option<Agent>.None, Option<Agent>.Some(Agent.Claude), Option<Agent>.Some(Agent.Codex)] {
+            let last: Option<u64> = .None
+            for i in 0..n {
+                let c = a.chats[i]
+                if !on_machine(c.cwd, m) || c.unstarted() || (g is .Some(x) && c.agent() != x) { continue }
+                if last is .Some(k) { if c.active <= a.chats[k].active { continue } }
+                last = .Some(i)
+            }
+            out.push("latest $m $g ${if told { last } else { a.latest_on(m, g) }}")
+        }
+    }
+    for c in a.chats { out.push("at ${c.id} ${if told { a.chats.find_index(|x| x.id == c.id) } else { a.chat_ix(c.id) }}") }
+    out.push("nowhere ${a.chat_ix("nobody")}")
+    out
+}
+
+/// The kept list against the same worked out as above.
+priv fn same_told(mut a: App, what: str) {
+    a.relist()
+    let (kept, told) = (list_answers(a, false), list_answers(a, true))
+    for k in 0..told.len() { if kept[k] != told[k] { let _ = dbg("after $what: kept ${kept[k]}, is ${told[k]}") } }
+    assert kept == told
+    let slots = a.slots()
+    a.list_off()
+    assert slots == a.slots()
+}
+
+priv fn mixed(n: u64) -> App {
+    let a = App.new("/w/orchard", "s")
+    a.now = 500000 * HOUR + 5 * HOUR
+    a.models = [Model { series: "claude-opus", name: "Opus", about: "" }, Model { series: "gpt-5", name: "GPT-5", about: "" }]
+    a.chats = []
+    for k in 0..n {
+        let c = Chat.new("m$k", if k % 5 == 4 { "ssh://box/w/mill" } else if k % 3 == 0 { "/w/orchard" } else { "/w/orchard.worktrees/b$k" })
+        c.items.push(Item { kind: .User, text: "Prune the pear number $k" })
+        c.items.push(Item { kind: .Assistant, text: "Done." })
+        c.active = a.now - k.to_i64() * 7 * HOUR
+        c.started = c.active - HOUR
+        c.pick = if k % 2 == 0 { "claude-opus" } else { "gpt-5" }
+        if k == 3 || k == 8 { c.bot = "Fern$k"; c.seed = k }
+        if k % 4 == 1 { c.parent = if k % 8 == 1 { "m3" } else { "m2" } }
+        a.chats.push(move c)
+    }
+    a.chats.push(Chat.new("blank", "/w/orchard"))
+    a.current = 0
+    a
+}
+
+/// Random changes of the chats and the window, the list compared after each; `bare`, a row's second line says only its place.
+priv fn changed_about(seed: u64, bare: bool) {
+    let rng = seed
+    for round in 0..2u64 {
+        let a = mixed(9)
+        if bare { a.show_time = false; a.show_model = false; for c in mut a.chats { c.cwd = "/w/orchard" } }
+        same_told(mut a, "nothing")
+        for step in 0..260u64 {
+            rng = std.rand.splitmix_mix(rng + round + step + 1)
+            let i = (rng >> 8) % a.chats.len()
+            let to = (rng >> 24) % 3
+            let what = (rng >> 40) % 38
+            match what {
+                0 | 1 => { a.chats[i].busy = !a.chats[i].busy; if a.chats[i].busy { a.chats[i].since = a.now } else { a.chats[i].active = a.now } }
+                2 => a.chats[i].unread = !a.chats[i].unread
+                3 => a.chats[i].name = ["Fell the oak", "Pear jam", ""][to].clone()
+                4 => a.chats[i].archived = !a.chats[i].archived
+                5 => { a.chats[i].draft = edit.Editor { text: ["", "Pear pie?", "Mow the lawn"][to].clone() } }
+                6 => a.chats[i].asks_as = ["", "Which pear?", "Now?"][to].clone()
+                7 => a.chats[i].hold = if to == 0 { .None } else { .Some(Hold { until: a.now + HOUR }) }
+                8 => a.chats[i].pick = ["claude-opus", "gpt-5", ""][to].clone()
+                9 => if !bare { a.chats[i].cwd = ["/w/orchard", "ssh://box/w/mill", "/w/barn"][to].clone() }
+                10 => a.now += [60000000000i64, 3 * HOUR, 26 * HOUR][to]
+                11 => a.zone = [0i64, 3 * 3600, -5 * 3600][to]
+                12 => a.search = ["", "pear", "done"][to].clone()
+                13 => { a.hits_for = a.search.trim(); a.hits = [a.chats[i].id.clone()] }
+                14 => a.group_by = [GroupBy.Date, GroupBy.Model, GroupBy.Place][to]
+                15 => a.group_by = GroupBy.Nothing
+                16 => a.sort_by = if to == 0 { SortBy.Created } else { SortBy.Active }
+                17 => a.chats_shown = [Option<bool>.None, Option<bool>.Some(true), Option<bool>.Some(false)][to]
+                18 => { let id = a.chats[i].id.clone(); a.drop_chats([id]) }
+                19 => { a.put_chat(i, Chat.new("n$round-$step", if bare { "/w/orchard" } else { "/w/barn" })); a.chats[i].size = to; a.chats[i].whole = to == 0; if a.current >= i { a.current += 1 } }
+                20 => a.chats.push(Chat.new("p$round-$step", "/w/orchard"))
+                21 => a.current = i
+                22 => a.chats[i].parent = ["", "m3", "m8"][to].clone()
+                23 => a.chats[i].bot = if to == 0 { "" } else { "Moss" }
+                24 => a.show_time = !a.show_time
+                25 => a.show_model = !a.show_model
+                26 => a.show_place = !a.show_place
+                27 => { if to == 0 { a.met = if a.met.is_empty() { ["ssh://box"] } else { [] } } else { a.chats[i].copied = to.to_i64() - 1; a.chats[i].unread = true } }
+                28 => a.strike("gone:${a.chats[i].id}", "", 5, ROOM_NS)
+                29 => a.noticed = Noticed { chat: a.chats[a.chats.find_index(|c| c.blank()) ?? i].id.clone(), draft: if to == 0 { "" } else { "x" } }
+                30 | 37 => { let k = a.chats.find_index(|c| !c.asks_as.is_empty()) ?? 0; a.chats[i].kid_asks = if to == 0 { [] } else { ["${a.chats[k].id}:1"] } }
+                31 => a.chats[i].items.push(Item { kind: .Assistant, text: ["A pear.", "All done", "No"][to].clone() })
+                32 => { a.chats[i].whole = !a.chats[i].whole; a.chats[i].size = 2 }
+                33 | 36 => a.tidy.gone = if !a.tidy.gone.is_empty() { [] } else { [a.chats[i].cwd.clone()] }
+                34 => a.chats[i].active = a.now + [3600000000000i64, -40 * 24 * HOUR, 0][to]
+                _ => a.still = !a.still
+            }
+            same_told(mut a, "$round $step: change $what of $i to $to")
+        }
+    }
+}
+
+test "after each of many random changes the kept list is the list worked out anew" { changed_about(7, false) }
+
+test "and so where rows say only where their chats are" { changed_about(11, true) }
+
+test "the list is worked out again only when something it is made of changed" {
+    let a = mixed(12)
+    a.now += HOUR
+    a.relist()
+    a.list.unseen = 99
+    a.list_off()
+    // What only the chat itself shows changes nothing of it.
+    a.chats[1].items[1].text = "Done, and more."
+    a.chats[1].meter.tokens = 5
+    a.now += 1000000000
+    a.relist()
+    assert a.list.on && a.unseen() == 99
+    a.list_off()
+    assert a.unseen() == 0
+    a.chats[1].unread = true
+    a.relist()
+    assert a.unseen() == 0 || a.unseen() == 1
+    assert a.unseen() != 99
+}
+
+test "what is kept of drafts and messages on their way is the same from the kept list" {
+    let a = mixed(9)
+    a.chats[1].draft.set("Half a thought")
+    a.chats[3].draft.set("For the agent")
+    // An agent not made yet, its first task on its way; a chat's message on its way.
+    a.new_bot(5)
+    let b = a.current
+    a.chats[b].items.push(Item { kind: .User, text: "Graft the plum", unsent: true })
+    a.chats[4].items.push(Item { kind: .User, text: "And water it", unsent: true })
+    let told = a.clone()
+    a.relist()
+    a.keep_drafts()
+    told.keep_drafts()
+    assert a.drafts == told.drafts && a.drafts.len() == 4
+    assert a.drafts.any(|d| d.text == "Graft the plum" && !d.bot.is_empty())
+    // Emptied, nothing is left.
+    a.list_off()
+    a.chats[1].draft.set("")
+    a.chats[3].draft.set("")
+    a.relist()
+    a.keep_drafts()
+    assert a.drafts.is_empty()
+}

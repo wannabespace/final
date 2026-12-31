@@ -20,7 +20,7 @@ pub fn App.listed(s: App, i: u64) -> bool { s.kept(i) && s.matches(i) }
 
 /// How many rows the Chats section lists open: its chats the filter finds, not archived and not a
 /// bot's agents. Shut, it says the same, so its count is what opening it shows.
-pub fn App.chats_listed(s: App) -> u64 { [i for i in 0..s.chats.len() if s.listed(i) && s.plain(i)].len() }
+pub fn App.chats_listed(s: App) -> u64 { if s.list.on { s.list.listed } else { s.work_out().listed } }
 
 /// Whether chat `i` is what the chat list's filter asks for.
 pub fn App.matches(s: App, i: u64) -> bool {
@@ -45,20 +45,21 @@ pub fn App.found_in(s: App, i: u64) -> str {
 
 /// What chat `i`, held whole, says of `find`: as `App.keep_said` read it, else read now.
 priv fn App.said_at(s: App, i: u64, find: str) -> str {
-    if i < s.said.len() && s.said_for == find && s.said[i].id == s.chats[i].id && s.said[i].size == s.chats[i].said_size() { return s.said[i].line.clone() }
+    if s.list.read || s.has_said(i, find) { return s.said[i].line.clone() }
     s.chats[i].said(wanted(find))
 }
 
-/// Whether chat `i`'s title has `find`: as `App.keep_said` read it, else read now. A frame asks of every chat several
-/// times over, and folding the letters of each costs more than all it draws.
+/// Whether chat `i`'s title has `find`: as `App.keep_said` read it, else read now.
 priv fn App.named(s: App, i: u64, find: str) -> bool {
-    let label = s.chats[i].label()
-    if i < s.said.len() && s.said_for == find && s.said[i].id == s.chats[i].id && s.said[i].label == label { return s.said[i].named }
-    !s.named_by(label, find).is_empty()
+    if s.list.read || s.has_said(i, find) { return s.said[i].named }
+    !s.named_by(s.chats[i].label(), find).is_empty()
 }
 
+/// Whether what `App.keep_said` read of chat `i` for `find` still holds.
+priv fn App.has_said(s: App, i: u64, find: str) -> bool { s.said_for == find && i < s.said.len() && s.said[i].stamp == s.chats[i].list_stamp(true) }
+
 /// How much a chat says: it moves with every item and every word that comes.
-priv fn Chat.said_size(c: Chat) -> u64 {
+pub fn Chat.said_size(c: Chat) -> u64 {
     let n = c.items.len()
     for it in c.items { n += it.text.len() << 20 }
     n
@@ -76,12 +77,10 @@ pub fn App.keep_said(mut s: App) {
     let q = wanted(find)
     if s.said_for != find || s.said.len() > s.chats.len() { s.said.clear() }
     for i in 0..s.chats.len() {
-        let held = s.chats[i].whole && s.chats[i].earlier == 0
-        let size = if held { s.chats[i].said_size() } else { 0 }
-        let label = s.chats[i].label()
-        if i < s.said.len() && s.said[i].id == s.chats[i].id && s.said[i].size == size && s.said[i].label == label { continue }
-        let line = if held { s.chats[i].said(q) } else { "" }
-        let one = SaidLine { id: s.chats[i].id.clone(), size, line, named: !s.named_by(label, find).is_empty(), label }
+        let stamp = s.chats[i].list_stamp(true)
+        if i < s.said.len() && s.said[i].stamp == stamp { continue }
+        let line = if s.chats[i].whole && s.chats[i].earlier == 0 { s.chats[i].said(q) } else { "" }
+        let one = SaidLine { stamp, line, named: !s.named_by(s.chats[i].label(), find).is_empty() }
         if i < s.said.len() { s.said[i] = one } else { s.said.push(one) }
     }
     s.said_for = find.clone()
@@ -153,18 +152,22 @@ pub fn App.sorted(s: App, ixs: Vec<u64>) -> Vec<u64> {
     let down = ixs.clone()
     down.sort_u64()
     down.reverse()
-    if s.sort_by == SortBy.Active { down.sort_by_key({ i => 0 - s.chats[i].touched(s.now) }) }
-    else { down.sort_by_key({ i => 0 - s.chats[i].begun(s.now) }) }
-    down
+    // The times beside them: the chats lie far apart, and a sort asks many times.
+    let at = [(if s.sort_by == SortBy.Active { 0 - s.chats[i].touched(s.now) } else { 0 - s.chats[i].begun(s.now) }, i) for i in down]
+    at.sort_by_key({ x => x.0 })
+    [x.1 for x in at]
 }
 
 /// The chat list as it shows: its chats (and one just archived, folding shut) in order under
 /// the labels of their groups. A label goes where its first chat falls, so a group is never
 /// split.
-pub fn App.shelves(s: App) -> Vec<Shelf> {
-    let order = s.sorted([i for i in 0..s.chats.len() if (s.listed(i) || s.leaving(i)) && s.plain(i)])
-    if s.group_by == GroupBy.Nothing { return [Shelf { label: "", chats: order }] }
+pub fn App.shelves(s: App) -> Vec<Shelf> { if s.list.on { s.list.shelves.clone() } else { s.work_out().shelves } }
+
+/// Chats `order`, sorted, under the labels of their groups.
+pub fn App.shelved(s: App, order: Vec<u64>) -> Vec<Shelf> {
+    if s.group_by == GroupBy.Nothing { return [Shelf { label: "", chats: order.clone() }] }
     let out: Vec<Shelf> = []
+    let (day, named) = (std.i64.MIN, "")
     for i in order {
         // Its label, and its glyph (a model's agent).
         let (label, symbol) = match s.group_by {
@@ -173,7 +176,11 @@ pub fn App.shelves(s: App) -> Vec<Shelf> {
                 (if name.is_empty() { "Default model" } else { name }, agent_symbol(agent_of(s.chats[i].chosen())))
             }
             GroupBy.Place => (s.where_from(i), ""),
-            GroupBy.Date | GroupBy.Nothing => (day_group(if s.sort_by == SortBy.Created { s.chats[i].begun(s.now) } else { s.chats[i].touched(s.now) }, s.now, s.zone), ""),
+            GroupBy.Date | GroupBy.Nothing => {
+                let at = if s.sort_by == SortBy.Created { s.chats[i].begun(s.now) } else { s.chats[i].touched(s.now) }
+                if day_of(at, s.zone) != day { day = day_of(at, s.zone); named = day_group(at, s.now, s.zone) }
+                (named.clone(), "")
+            }
         }
         let k = out.find_index(|o| o.label == label) ?? out.len()
         if k == out.len() { out.push(Shelf { label, symbol }) }
@@ -183,13 +190,8 @@ pub fn App.shelves(s: App) -> Vec<Shelf> {
 }
 
 /// The chats Up and Down (⌘[ / ⌘]) step through, in the order the list shows them.
-pub fn App.order(s: App) -> Vec<u64> {
-    // The bots first, as the list shows them; the chats while their section is open.
-    let out = s.bots()
-    if !s.chats_open() { return out }
-    for sh in s.shelves() { for i in sh.chats { if s.listed(i) { out.push(i) } } }
-    out
-}
+/// The bots first, as the list shows them; the chats while their section is open.
+pub fn App.order(s: App) -> Vec<u64> { if s.list.on { s.list.order.clone() } else { s.work_out().order } }
 
 /// Whether the Chats section shows its chats: as its row last set it, else open until a bot has
 /// started (here, or seen on another machine); always while a search has text.
@@ -200,9 +202,9 @@ pub fn App.chats_open(s: App) -> bool {
 
 /// What the chat list's search finds, as the list shows it: the bots, the chats, then the archived.
 pub fn App.found(s: App) -> Vec<u64> {
-    let out = s.order()
-    for i in 0..s.chats.len() { if s.stored(i) { out.push(i) } }
-    out
+    let l = if s.list.on { (s.list.order.clone(), s.list.stored.clone()) } else { let l = s.work_out(); (l.order.clone(), l.stored.clone()) }
+    l.0.append_copy(l.1)
+    l.0
 }
 
 /// A moment on the local clock as a chat row's menu says it, `today` being the local date:
