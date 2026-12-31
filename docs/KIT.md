@@ -23,7 +23,7 @@ component. Here it is walked against what Final draws. Where the Mac and UI SDK 
 | `pop-tab-leaves` | **holds** in every list and panel | `place_tests` |
 | `menu-hover-lights`, `menu-still-pointer` | **hold** | `lit_tests` |
 | `layer-escape-top`, `layer-returns`, `layer-returns-pointer` | **hold**: opened by a key it gives the keyboard back to its control, by the pointer to the draft | `panels_tests`, `keys_tests` |
-| `layer-escape-field-first`, `find-*`, `combo-escape` | Escape closes the list with what was typed in it, and does not empty the field first; letters are found under their accents, but in the @ list and in transcripts, which are searched as they are; the count found is said once typing rests; Page keys go ten rows | `lit_tests`, `place_tests` |
+| `layer-escape-field-first`, `find-*`, `combo-escape` | Escape closes the list with what was typed in it, and does not empty the field first; letters are found under their accents, in the @ list and in transcripts too; the count found is said once typing rests; Page keys go ten rows | `lit_tests`, `place_tests` |
 | `dialog-*`, `alert-safe-first` | the image viewer keeps Tab inside, and a press on its paper closes it, as Quick Look; confirmations are pages of their panel, their way back lit first | `viewer_tests` |
 | `select-*`, `tip-*`, `toast-*`, `accordion-*`, `calendar-*` | Final draws none; its folds are buttons, on which arrows do not act | |
 | `place-*` | **hold** | `place_tests`: every list at the least window |

@@ -87,6 +87,10 @@ private func given(_ what: String, _ place: String, key: String = "", through: B
 
 @Test func thePhoneSaysWhoItIsAsTheMacNamesIt() {
     #expect(deviceLine(name: "Anna's\niPhone\u{202e}", publicLine: "ssh-ed25519 \(key) final@iphone", version: "0.1.6") == "device\t\"njEo9A_F\"\t\"phone\"\t\"Anna's iPhone\"\t\"ssh-ed25519 \(key)\"\t\"0.1.6\"\t\"\"\n")
+    // A long name counts letters, whatever bytes they take, and is cut between words.
+    #expect(safeName("Телефон Олександри для роботи й дому") == "Телефон Олександри для роботи й дому")
+    #expect(safeName("Телефон Олександри для роботи й подорожей улітку") == "Телефон Олександри для роботи й")
+    #expect(safeName(String(repeating: "я", count: 50)) == String(repeating: "я", count: 40))
 }
 
 @Test func aMachineGivenIsKeptWithItsKeyAndWhoGaveIt() {

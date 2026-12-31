@@ -37,6 +37,7 @@ A folder is what one sees in the app. A thing's logic, its view (`…_view.blood
 | To change | Look in |
 | --- | --- |
 | how a message or a reply is drawn | `chat/transcript.blood`, its Markdown in `lib/markdown.blood` |
+| going to the line a search found | `chat/found_place.blood` |
 | a command the model ran | `chat/command_card.blood`, a run of them `chat/steps_section.blood` |
 | the field a message is typed in, and its row of chips | `chat/composer_view.blood`, what is in it `chat/composer.blood` |
 | what happens when a message is sent | `chat/sending.blood`, then `server/chats/queue_e2e_tests.blood` and `server/server.blood` |

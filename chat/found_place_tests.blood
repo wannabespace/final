@@ -1,0 +1,139 @@
+namespace final
+
+/// A long chat "far" listed beside the one in view, its log not in: `at` is the turn whose reply says `line`.
+priv fn found_far(turns: u64, first: u64, at: u64, line: str) -> App {
+    let a = ahead_app(turns)
+    a.receive("far\t${record("open", "")}")
+    if first > 0 { a.receive("far\t${record("earlier", "$first")}") }
+    for k in first..turns {
+        a.receive("far\t${records("user", ["Far question $k"])}")
+        a.receive("far\t${reply_line(if k == at { line } else { "Far reply $k, a few words more to fill a line or two of the column it is laid out in." })}")
+    }
+    a.receive("far\t${record("shown", "")}")
+    a
+}
+
+priv fn reply_line(text: str) -> str { "claude\t{\"type\":\"assistant\",\"timestamp\":\"2026-12-20T10:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":${quoted_line(text)}}]}}" }
+
+priv fn quoted_line(text: str) -> str { "\"${text.replace("\n", "\\n")}\"" }
+
+/// Frames until the line gone to is reached; whether it was, within what `aim_frame` may take.
+priv fn arrives(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut a: App) -> bool {
+    for _ in 0..AIM_TRIES + 4 {
+        let _ = next_frame(mut w, mut sh, mut a)
+        if a.aim is .None {
+            // What of the text that holds is read off the frame that marks it, as `Root.frame` does.
+            let _ = next_frame(mut w, mut sh, mut a)
+            let _ = a.root.sel.find(w)
+            return transcript_shown(a, a.chats[a.current])
+        }
+    }
+    false
+}
+
+/// Whether what is selected is in view, between the transcript's edges.
+priv fn in_sight(w: ui.Scene<Msg>, a: App) -> bool {
+    let .Some(view) = w.rect_of(transcript_id(a.tiles.focus, a.chats[a.current].id)) else { return false }
+    let s = a.root.sel
+    let .Some(t) = prim.texts_of(w).find(|t| t.group == s.group && t.leaf == s.anchor.leaf) else { return false }
+    let .Some(r) = w.rect_of(t.id.index(s.anchor.line)) else { return false }
+    r.y >= view.y && r.y + r.h <= view.y + view.h
+}
+
+test "a chat opened from the sidebar's search goes to the line it was found by, its words selected" {
+    let a = found_far(25, 0, 4, "The first paragraph.\n\nAnd here the **needle** lies in `hay`.\n\nThe last one.")
+    let w = ui.Scene.new<Msg>(1180.0, 760.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = next_frame(mut w, mut sh, mut a)
+    let far = a.chat_ix("far") ?? { assert false; return }
+    a.search = "NEEDLE"
+    assert !a.found_in(far).is_empty()
+    a.aim_found(far)
+    a.select(far)
+    assert arrives(mut w, mut sh, mut a)
+    assert a.selected_text() == "needle" && in_sight(w, a) && !a.transcript.follow && a.landing == 0
+    // It stays there, and is let go as any selection is.
+    let y = a.transcript.y
+    for _ in 0..4u64 { let _ = next_frame(mut w, mut sh, mut a) }
+    assert std.f32.abs(a.transcript.y - y) < 0.5 && in_sight(w, a)
+    // Found by its title, it opens as it always does.
+    a.search = "Far"
+    a.aim_found(far)
+    assert a.aim is .None
+}
+
+test "a line in a turn not loaded yet is gone to once its turn came, and stays marked as more come above" {
+    let a = found_far(50, 20, 99, "")
+    let w = ui.Scene.new<Msg>(1180.0, 760.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = next_frame(mut w, mut sh, mut a)
+    let far = a.chat_ix("far") ?? { assert false; return }
+    a.aim_at(far, "needle")
+    a.select(far)
+    a.outbox.clear()
+    let _ = next_frame(mut w, mut sh, mut a)
+    let _ = next_frame(mut w, mut sh, mut a)
+    a.ask()
+    assert a.outbox.count(|l| l.starts_with("page\t")) == 1 && a.aim is .Some(_)
+    // The page: turns 10 to 20, the words in turn 12.
+    a.receive("far\t${record("page", "")}")
+    for k in 10..20u64 {
+        a.receive("far\tbefore\t${records("user", ["Far question $k"])}")
+        a.receive("far\tbefore\t${reply_line(if k == 12 { "- one\n- a needle among them" } else { "Far reply $k." })}")
+    }
+    a.receive("far\t${record("paged", "10")}")
+    assert arrives(mut w, mut sh, mut a)
+    assert a.selected_text() == "needle" && in_sight(w, a)
+    // More above it: the selection stays on its words.
+    a.receive("far\t${record("page", "")}")
+    for k in 0..10u64 { a.receive("far\tbefore\t${records("user", ["Far question $k"])}") }
+    a.receive("far\t${record("paged", "0")}")
+    let _ = next_frame(mut w, mut sh, mut a)
+    let _ = next_frame(mut w, mut sh, mut a)
+    assert a.selected_text() == "needle"
+    // Said nowhere: with nothing more to ask for, it is let go.
+    a.aim_at(far, "nowhere")
+    let _ = next_frame(mut w, mut sh, mut a)
+    assert a.aim is .None
+}
+
+test "words in a message, code and a table are gone to; a message folded over them opens" {
+    for (text, find, got) in [("Look:\n\n```sh\nls\necho needle now\n```", "needle", "needle"), ("| a | b |\n|---|---|\n| one | the needle |", "needle", "the needle"), ("# A needle\n\nMore.", "needle", "needle")] {
+        let a = found_far(12, 0, 3, text)
+        let w = ui.Scene.new<Msg>(1180.0, 760.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = next_frame(mut w, mut sh, mut a)
+        let far = a.chat_ix("far") ?? { assert false; return }
+        a.aim_at(far, find)
+        a.select(far)
+        assert arrives(mut w, mut sh, mut a)
+        assert a.selected_text() == got && in_sight(w, a)
+    }
+    let a = found_far(12, 0, 99, "")
+    let far = a.chat_ix("far") ?? { assert false; return }
+    a.chats[far].items[4].text = "${"a line\n".repeat(40)}the needle"
+    let w = ui.Scene.new<Msg>(1180.0, 760.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = next_frame(mut w, mut sh, mut a)
+    a.aim_at(far, "needle")
+    a.select(far)
+    assert arrives(mut w, mut sh, mut a)
+    assert a.chats[far].items[4].open && a.selected_text() == "needle" && in_sight(w, a)
+}
+
+test "the command centre's row found by a line opens its chat there, and one found by its title does not" {
+    let a = found_far(8, 0, 2, "Some needle here.")
+    let far = a.chat_ix("far") ?? { assert false; return }
+    a.toggle_centre()
+    a.type_centre("needle")
+    let k = a.centre.rows.find_index(|r| !r.row.under.is_empty()) ?? { assert false; return }
+    assert !a.take_centre(k, false).is_empty() && a.aim is .Some(m) && m.chat == "far" && m.find == "needle"
+    // The message that opens it keeps that.
+    a.aim_found(far)
+    assert a.aim is .Some(_)
+    a.toggle_centre()
+    a.type_centre("Far")
+    let t = a.centre.rows.find_index(|r| r.does is CentreDo.Open { id } && id == "far") ?? { assert false; return }
+    let _ = a.take_centre(t, false)
+    assert a.aim is .None
+}

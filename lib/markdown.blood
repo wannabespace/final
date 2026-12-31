@@ -119,8 +119,9 @@ pub fn linked_inks<Msg>(mut v: ui.View<Msg>, plain: ui.StyleId, size: f32, face:
 /// it) and nothing selected, C and ⌘C give its `copy`. An image block is the caller's to draw
 /// (`picture`, given its index and its room); where it draws nothing (false), its images read as
 /// links. The blocks from `fresh` on are coming in: each fades in on `ui`'s own fade as it is
-/// first drawn, real text from its first frame.
-pub fn markdown<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, parts: Vec<Part>, t: Theme, w: f32, sel: prim.Selection, group: ui.Id, tag: u64, press: |prim.Press| -> Msg, copy: |u64, str| -> Msg, copied: |u64| -> bool, open: |str| -> Msg, pans: prim.Pans, pan: |str, f32, f32| -> Msg, keyed: ui.Id, picture: |mut ui.View<Msg>, u64, f32| -> bool, fresh: u64) {
+/// first drawn, real text from its first frame. The leaf and bytes `aim` names say where they are
+/// (`tell_place`), but in a table and a diff.
+pub fn markdown<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, parts: Vec<Part>, t: Theme, w: f32, sel: prim.Selection, group: ui.Id, tag: u64, press: |prim.Press| -> Msg, copy: |u64, str| -> Msg, copied: |u64| -> bool, open: |str| -> Msg, pans: prim.Pans, pan: |str, f32, f32| -> Msg, keyed: ui.Id, picture: |mut ui.View<Msg>, u64, f32| -> bool, fresh: u64, aim: Option<(u64, u64, u64)> = .None) {
     let muted = text_style(mut v, t, TEXT_LG, SANS, t.muted)
     let code = text_style(mut v, t, TEXT_CODE, MONO, t.ink)
     let card = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 11.0, right: 14.0, bottom: 11.0 }, ..card_surface(t) })
@@ -143,6 +144,7 @@ pub fn markdown<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, parts: Vec<P
     let n: u64 = 0
     for j in 0..parts.len() {
         let p = parts[j]
+        let sought: Option<(u64, u64, u64)> = if aim is .Some(m) && m.0 == n && p.kind != Block.Table { aim } else { .None }
         let list = listed(p)
         let after_list = j > 0 && listed(parts[j - 1])
         let boxed = p.kind == Block.Code || p.kind == Block.Table || (j > 0 && (parts[j - 1].kind == Block.Code || parts[j - 1].kind == Block.Table))
@@ -181,11 +183,16 @@ pub fn markdown<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, parts: Vec<P
                         diagram_block(mut v, p, source, room, t, move flip, open, copy(j, p.text), copied(j), if copied(j) || keyed == body_of(g.index(j)).child("code") { 1.0 } else { 0.0 })
                     } else {
                     match p.kind {
-                        Block.Paragraph | Block.Bullet | Block.Number | Block.Quote | Block.Image => { let _ = text_flow(mut v, "text", runs, if quoted { kq } else { k }, room, sel.cut(group, n), mark, open) }
+                        Block.Paragraph | Block.Bullet | Block.Number | Block.Quote | Block.Image => {
+                            let pk = if quoted { kq } else { k }
+                            let _ = text_flow(mut v, "text", runs, pk, room, sel.cut(group, n), mark, open)
+                            if sought is .Some(m) { tell_place(mut v, text_lay(mut v, runs, pk, room), pk, m) }
+                        }
                         Block.Heading => {
                             let (size, face, quiet) = heading_look(p.level)
                             let hk = inks_at(mut v, size, face, if quiet || quoted { t.muted } else { t.ink }, t, k)
                             let _ = text_flow(mut v, "text", runs, hk, room, sel.cut(group, n), mark, open)
+                            if sought is .Some(m) { tell_place(mut v, text_lay(mut v, runs, hk, room), hk, m) }
                         }
                         Block.Code => {
                             let owner = body_of(g.index(j)).child("code")
@@ -205,7 +212,10 @@ pub fn markdown<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, parts: Vec<P
                                     for l in lines { full = std.f32.max(full, line_width(mut v, l, ck)) }
                                     let shown = room - 28.0 - HAIRLINE * 2.0
                                     let (x, most) = pan_of(pans, "m$tag-$j", full, shown)
-                                    pan_box(mut v, x, most, full, t) { mut v => let _ = flow_lines(mut v, "text", lines, ck, sel.cut(group, n), mark, open) }
+                                    pan_box(mut v, x, most, full, t) { mut v =>
+                                        let _ = flow_lines(mut v, "text", lines, ck, sel.cut(group, n), mark, open)
+                                        if sought is .Some(m) { tell_place(mut v, lines, ck, m) }
+                                    }
                                     pan_input(mut v, "m$tag-$j", most, pan)
                                     }
                                 }
@@ -243,6 +253,43 @@ pub fn markdown<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, parts: Vec<P
         n += leaves_in(p)
     }
 }
+
+/// The texts of `parts` that can be selected, as they are drawn: one a leaf, in reading order.
+pub fn markdown_leaves(parts: Vec<Part>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in parts {
+        if leaves_in(p) == 0 { continue }
+        match p.kind {
+            Block.Table => for r in p.cells { for c in r { out.push(runs_text(c)) } },
+            Block.Code => {
+                let rows = fence_rows(p.lang, p.text)
+                out.push(if rows.is_empty() { code_text(p.text) } else { sheet_text(rows) })
+            }
+            _ => out.push(if p.runs.is_empty() { p.text.clone() } else { runs_text(p.runs) }),
+        }
+    }
+    out
+}
+
+/// The leaf just drawn as `lines` says where bytes `from..to` of its text are, for the frame to be read
+/// back (`prim.texts_of`): the line and the x (`told_x`) each end falls on. `at` is the leaf and those bytes.
+pub fn tell_place<Msg>(mut v: ui.View<Msg>, lines: Vec<TextLine>, k: TextInks, at: (u64, u64, u64)) {
+    let (n, from, to) = at
+    let (a, z): (Option<(u64, u64)>, Option<(u64, u64)>) = (.None, .None)
+    let base: u64 = 0
+    for li in 0..lines.len() {
+        if li > 0 && lines[li].hard { base += 1 }
+        let end = base + lines[li].text().len()
+        if from >= base && from < end { a = .Some((li, (line_x(mut v, lines[li], k, from - base) * TOLD).to_f64().to_u64())) }
+        if to > base && to <= end { z = .Some((li, (line_x(mut v, lines[li], k, to - base) * TOLD).to_f64().to_u64())) }
+        base = end
+    }
+    if a is .Some(first) && z is .Some(last) { prim.leaf(mut v, prim.Cut { on: true, leaf: .Some(n), starts: true, stops: true }, first, last) }
+}
+
+/// An x as `tell_place` says it, in whole parts of a point, and back.
+const TOLD: f32 = 256.0
+pub fn told_x(x: u64) -> f32 { x.to_f64().to_f32() / TOLD }
 
 /// What span `s` of the selection holds of `parts`, as it reads: a list's items with their marks
 /// once their start is selected, a table's cells by tabs, a diff's rows as they show. It needs

@@ -79,6 +79,10 @@ class PairTests {
 
     @Test fun thePhoneSaysWhoItIsAsTheMacNamesIt() {
         expect(deviceLine("Anna's\niPhone\u202e", "ssh-ed25519 $key final@android", "0.1.6") == "device\t\"njEo9A_F\"\t\"phone\"\t\"Anna's iPhone\"\t\"ssh-ed25519 $key\"\t\"0.1.6\"\t\"\"\n")
+        // A long name counts letters, whatever bytes they take, and is cut between words.
+        expect(safeName("Телефон Олександри для роботи й дому") == "Телефон Олександри для роботи й дому")
+        expect(safeName("Телефон Олександри для роботи й подорожей улітку") == "Телефон Олександри для роботи й")
+        expect(safeName("я".repeat(50)) == "я".repeat(40))
     }
 
     @Test fun aMachineGivenIsKeptWithItsKeyAndWhoGaveIt() {
