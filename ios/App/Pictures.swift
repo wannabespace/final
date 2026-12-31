@@ -137,7 +137,7 @@ private func readPicture(_ url: URL) async -> Pictured? {
 
     private func fetch(_ r: PictureRef) async -> PictureState {
         guard let m = r.machine, !r.path.hasPrefix(Kept.images.path) else {
-            let u = URL(fileURLWithPath: r.path)
+            let u = URL(fileURLWithPath: Kept.image(r.path))
             return Copies.has(u) ? await read(u) : .gone
         }
         do {

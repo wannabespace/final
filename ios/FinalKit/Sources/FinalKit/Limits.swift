@@ -167,12 +167,35 @@ public func unknownLeft(_ a: Agent, _ why: String) -> String {
     return a == .codex ? "Left: not heard yet. Codex says it after each turn." : "Left: not read yet."
 }
 
-/// What a model sheet's section says of agent `a`'s limits (`App.head_left`): "38% left", "Limit
-/// reached"; "" when nothing is known.
-public func headLeft(_ l: Limits?, now: Int64) -> String {
-    guard let w = l?.tightest(now) else { return "" }
-    return w.out || w.used >= 100 ? "Limit reached" : "\(max(100 - w.used, 0))% left"
+/// When a limit resets, short (`atShort`), "" when that is not known.
+private func resetShort(_ ns: Int64, _ now: Int64, _ calendar: Calendar) -> String {
+    ns <= 0 ? "" : atShort(Date(timeIntervalSince1970: Double(ns) / 1e9), now: Date(timeIntervalSince1970: Double(now) / 1e9), calendar: calendar)
 }
+
+/// What a model sheet's section says of agent `a`'s limits (`App.head_left`): "38% left · 15:45", "Limit
+/// reached · 15:45"; "" when nothing is known.
+public func headLeft(_ l: Limits?, now: Int64, calendar: Calendar = .current) -> String {
+    guard let w = l?.tightest(now) else { return "" }
+    let when = resetShort(w.resets, now, calendar)
+    return (w.out || w.used >= 100 ? "Limit reached" : "\(max(100 - w.used, 0))% left") + (when.isEmpty ? "" : " · \(when)")
+}
+
+/// What the context sheet says of agent `a`'s limits (`App.limit_lines`): each window known, the tightest
+/// first, three at most, and when they were read once that is ten minutes ago; or one sentence, with no name,
+/// of why nothing is known.
+public func limitLines(_ a: Agent, _ l: Limits?, now: Int64, calendar: Calendar = .current) -> [(name: String, words: String)] {
+    let live = (l?.windows ?? []).filter { ($0.used >= 0 || $0.out) && ($0.resets == 0 || $0.resets > now) }.sorted { ($0.out ? 1000 : $0.used) > ($1.out ? 1000 : $1.used) }
+    guard let l, !live.isEmpty else { return [("", unknownLeft(a, l?.why ?? ""))] }
+    let out = live.prefix(3).map { w -> (name: String, words: String) in
+        let when = resetShort(w.resets, now, calendar)
+        if w.out || w.used >= 100 { return (w.title, "Limit reached" + (when.isEmpty ? "" : " · back \(when.hasPrefix("in ") ? "" : "at ")\(when)")) }
+        return (w.title, "\(100 - w.used)% left" + (when.isEmpty ? "" : " · resets \(when)"))
+    }
+    return l.asOf > 0 && now - l.asOf > 600_000_000_000 ? out + [("", "As of \(pastShort(l.asOf, calendar)).")] : out
+}
+
+/// A moment past, short: "14:02".
+func pastShort(_ ns: Int64, _ calendar: Calendar) -> String { let at = Date(timeIntervalSince1970: Double(ns) / 1e9); return atShort(at, now: at.addingTimeInterval(-7200), calendar: calendar) }
 
 extension Chat {
     /// The alert of the limit it last stopped at (`Chat.limit_item`): its last error since its last

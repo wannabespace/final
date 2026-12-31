@@ -86,6 +86,45 @@ extension Project {
         return out + others.prefix(2)
     }
 
+    /// The sign-ins of CLI `a` to choose from, one an address; none where there is only one (`App.accounts_for`).
+    public func accountsFor(_ a: Agent) -> [Account] {
+        var seen: Set<String> = []
+        let list = accounts.filter { $0.agent == a }.filter { x in
+            let at = x.name.trimmingCharacters(in: .whitespaces).lowercased()
+            return at.isEmpty || seen.insert(at).inserted
+        }
+        return list.count < 2 ? [] : list
+    }
+
+    /// The sign-in the next chat of CLI `a` takes (`App.account_next`): the one picked here last, else that of its chat
+    /// last active; while that one is at its limit, the one of the others with most left, never the API key's.
+    public func nextAccount(_ a: Agent, now: Date = Date()) -> String {
+        let list = accountsFor(a), at = ns(now)
+        let last = chats.filter { $0.agent == a && !$0.blank && !$0.far }.max { ($0.active ?? .distantPast) < ($1.active ?? .distantPast) }
+        let id = picked[a] ?? last?.account ?? "", mine = list.contains { $0.id == id } ? id : ""
+        func left(_ id: String) -> Int { limitsOf(a, id)?.tightest(at).map { $0.out ? 0 : max(100 - $0.used, 0) } ?? -1 }
+        guard left(mine) == 0 else { return mine }
+        return list.filter { !$0.name.isEmpty && left($0.id) != 0 && !($0.id.isEmpty && keys[a.command] != nil) }.max { left($0.id) < left($1.id) }?.id ?? mine
+    }
+
+    /// The sign-in chat `id` runs on for CLI `a` (`App.via_here`): a started one's own, else the one its next chat takes.
+    public func accountOf(_ id: String, _ a: Agent) -> String {
+        guard let c = chat(id), !c.blank, c.agent == a else { return nextAccount(a) }
+        return accountsFor(a).contains { $0.id == c.account } ? c.account : ""
+    }
+
+    /// Puts new chats of CLI `a` on its sign-in `who`, and chat `id` when it is a started one of that CLI, from its
+    /// next message, its session going on (`App.use_account`).
+    public func useAccount(_ id: String, _ a: Agent, _ who: String) {
+        picked[a] = who
+        guard let i = chats.firstIndex(where: { $0.id == id }), !chats[i].blank, chats[i].agent == a, chats[i].account != who else { return }
+        chats[i].account = who
+        say(records("account\t\(id)\t\(chats[i].cwd)", [who]))
+    }
+
+    /// What the machine knows of sign-in `via` of CLI `a`'s limits (`App.limits_of`).
+    public func limitsOf(_ a: Agent, _ via: String) -> Limits? { limits.first { $0.agent == a && $0.via == via } }
+
     /// Why no other CLI is among them (`App.no_ways`): "Codex is at its limit until 16:00, Grok is signed out."
     public func noWays(_ c: Chat, now: Date = Date(), calendar: Calendar = .current) -> String {
         if c.far { return "" }
@@ -156,7 +195,7 @@ extension Chat {
 /// What a limit's alert says is happening now (`App.limit_now`): while chat `c` waits, when it goes on by itself; once
 /// it went on, how.
 public func limitNow(_ c: Chat, _ it: Item, held: Bool, now: Date = Date(), calendar: Calendar = .current) -> String {
-    func past(_ ns: Int64) -> String { atShort(Date(timeIntervalSince1970: Double(ns) / 1e9), now: Date(timeIntervalSince1970: Double(ns) / 1e9 - 7200), calendar: calendar) }
+    func past(_ ns: Int64) -> String { pastShort(ns, calendar) }
     if held, let h = c.hold {
         let when = atShort(h.date, now: now, calendar: calendar)
         return "\(h.known ? "Continues" : "Tries again") by itself \(when.hasPrefix("in ") ? when : "at \(when)")."

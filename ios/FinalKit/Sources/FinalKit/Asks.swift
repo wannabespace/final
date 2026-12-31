@@ -389,7 +389,7 @@ extension Chat {
     /// asks (`asksAs`, the one reading of whether it does), turns the server started since
     /// perhaps after it, when the question comes with something to pick; nil while the chat works.
     public var asking: (id: Int, ask: Asking)? {
-        guard !busy, whole, let it = askedReply else { return nil }
+        guard !busy, unsent.isEmpty, whole, let it = askedReply else { return nil }
         return askingOf(it.text).map { (it.id, $0) }
     }
 

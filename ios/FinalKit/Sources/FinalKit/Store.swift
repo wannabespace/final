@@ -128,7 +128,11 @@ public enum Kept {
 
 
     /// Where pasted and picked images wait before they are sent.
-    public static var images: URL { folder("images") }
+    public static var images: URL {
+        let u = made().appendingPathComponent("images", isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
     /// Where files brought from machines are kept, a folder each (Copies.swift).
     public static var copies: URL { folder("copies") }
 

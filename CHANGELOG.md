@@ -32,6 +32,9 @@ Agents
   running. `final set` changes its name, model and folders, or a subagent's name and model; the chat says who did it.
 - An agent's subagents are folded under it in the sidebar and on the phones until you open them with its chevron, and
   stay as you left them. Shut, the agent's row says what goes on in them, what failed and what waits for a limit.
+- Ten thousand chats take half the memory in the window and a fifth in the server, and pictures leave memory with
+  the chat that shows them.
+- The window's top is lower by 8 points: less empty room over the search and in a chat's title strip.
 - The rows of the sidebar no longer bounce while many chats start and end at once: each is in its place at once.
 - Sixteen subagents of an agent work at once, not four, each started a moment after the one before. The agent's
   chat shows them where it started them: what each does now, for how long, what it asks and what it wrote to
@@ -127,6 +130,13 @@ On the phones
   machine does not answer.
 - iPhone: a short chat opens at its end, not with its last rows under the composer, or empty at the largest text size.
 - With the largest text, names, accounts and machines go on to the next line in place of being cut.
+- iPhone: a message written with no link shows in its chat as not sent, with Edit and Remove, and goes once the link is
+  back, its pictures too, also when the app was closed meanwhile. A chat says when its machine cannot be reached.
+- iPhone: Retry sends a message with its pictures. A worktree that could not be made keeps what you wrote and says why.
+- iPhone: a check in the background looks at each machine anew, so a turn that ended while the app slept rings.
+- iPhone: the model sheet picks which of a CLI's accounts a chat runs on and says what is left of each CLI's limits; the
+  context sheet says each limit and when it resets. The context's percentage is there while the first turn runs.
+- iPhone: the line of a compaction opens to the hand-over.
 
 Files on the phones
 
