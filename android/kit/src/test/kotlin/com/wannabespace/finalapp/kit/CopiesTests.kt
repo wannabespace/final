@@ -58,7 +58,15 @@ class CopiesTests {
         listOf("old", "mid", "new").forEachIndexed { i, n ->
             File(dir, n).apply { mkdirs(); File(this, "clip.mp4").writeBytes(ByteArray(100)) }.setLastModified((i + 1) * 1_000_000L)
         }
-        pruneCopies(dir, but = "old", most = 150)
+        pruneCopies(dir, but = "old", most = 150, now = t(4000))
         expect(dir.list()!!.toSet() == setOf("old", "new"))
+        // Not shown for thirty days, one goes whatever the room.
+        pruneCopies(dir, now = t(2000) + copiesFor)
+        expect(dir.list()!!.toSet() == setOf("new"))
+        // A machine forgotten takes its own, and nothing else.
+        val other = copiesTag("ssh://box") + "a"
+        listOf(copiesTag("ssh://mini") + "a", other).forEach { File(dir, it).mkdirs() }
+        forgetCopies(dir, "ssh://mini")
+        expect(dir.list()!!.toSet() == setOf("new", other))
     }
 }

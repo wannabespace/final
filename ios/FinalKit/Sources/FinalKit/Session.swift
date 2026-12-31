@@ -143,7 +143,7 @@ public final class Machine: Identifiable {
 
 /// Where a message stands in its chat's log: how many turns the person began up to it, and how many
 /// messages were queued in that turn up to it (`Spot` in server/chats/unsure_messages.blood).
-struct Spot: Comparable {
+struct Spot: Comparable, Codable {
     var turn = 0
     var n = 0
     func next(_ mid: Bool) -> Spot { mid ? Spot(turn: turn, n: n + 1) : Spot(turn: turn + 1) }
@@ -153,8 +153,10 @@ struct Spot: Comparable {
 /// A `send` line handed to the server and not yet echoed back: the lines just before it that say
 /// what its chat is, where its chat's last message stood then, and whether its link was lost since,
 /// so only the chat's log says if it arrived (`Unsure` in server/chats/unsure_messages.blood).
-struct Unsure {
+struct Unsure: Codable, Equatable {
     var chat: String, line: String, setup: [String] = [], after = Spot(), doubt = false
+    /// Whether it was handed to a link: one that was not waits in `outbox` (Unsent.swift).
+    var given = true
     /// Whether `text`, as the log has a message, is the one it sent (a fork's first is led by the server's words).
     func sent(_ text: String) -> Bool {
         let f = fields(line.trimmingCharacters(in: .newlines), 4)
@@ -221,7 +223,7 @@ public final class Project: Identifiable {
     @ObservationIgnored public var through: ((_ id: String) -> Project?)?
     /// Called with a chat and the message taken back out of its queue for its draft.
     @ObservationIgnored public var gaveBack: ((String, Item) -> Void)?
-    public var state: LinkState = .idle
+    public var state: LinkState = .idle { didSet { showUnsent() } }
     /// Whether the server has replayed its chats since the link was made.
     public var ready = false
     /// The chat on screen, which is looked at while the app is in front (`seen`).
@@ -250,6 +252,14 @@ public final class Project: Identifiable {
     @ObservationIgnored public var finished: ((Chat) -> Void)?
     @ObservationIgnored var outbox: [String] = []
     @ObservationIgnored var unsure: [Unsure] = []
+    /// What of both is kept on the disk, and where, none for a link nothing is sent on (Unsent.swift).
+    @ObservationIgnored var kept: [Unsure] = []
+    @ObservationIgnored let store: URL?
+    /// The new chats whose worktree is being made, and why that of one could not be (`newTree`).
+    public internal(set) var making: Set<String> = []
+    public var unmade: [String: String] = [:]
+    /// The sign-in picked here last for new chats of a CLI (`last_accounts`).
+    var picked: [Agent: String] = [:]
     @ObservationIgnored var replaying = false
     @ObservationIgnored var channel: (any Exec)?
     @ObservationIgnored var loop: Task<Void, Never>?
@@ -266,10 +276,12 @@ public final class Project: Identifiable {
 
     public nonisolated var id: String { "\(machine.id)\(path)" }
 
-    public init(machine: Machine, path: String) {
+    public init(machine: Machine, path: String, store: URL? = nil) {
         self.machine = machine
         self.path = path
+        self.store = store
         seed = String(Int(Date().timeIntervalSince1970 * 1000))
+        takeUnsent()
     }
 
     public var address: String { machine.remote.at(path) }
@@ -313,9 +325,9 @@ public final class Project: Identifiable {
     /// ended unseen. A subagent it was told of that still asks waits on the person here, whatever else
     /// works, and never in the subagent's own chat too.
     public func needsYou(_ c: Chat) -> Bool {
-        if c.busy || c.hold != nil || chats.contains(where: { $0.id == c.parent && $0.isBot }) { return false }
+        if c.busy || !c.unsent.isEmpty || c.hold != nil || chats.contains(where: { $0.id == c.parent && $0.isBot }) { return false }
         if kidWaiting(c) != nil { return true }
-        if kids(c.id).contains(where: \.busy) { return false }
+        if kids(c.id).contains(where: { $0.busy || !$0.unsent.isEmpty }) { return false }
         return !c.asksAs.isEmpty || (c.unread && c.isBot)
     }
 
@@ -386,6 +398,18 @@ public final class Project: Identifiable {
         fails = 0
         if let k = kick { kick = nil; k.resume() } else if loop == nil { start() }
     }
+
+    /// Asks for its rows anew on a new connection: one that was joined may have died with the app suspended,
+    /// and says nothing of what ended since. `looked` says when it is over.
+    public func lookAgain() {
+        found = false
+        guard state == .joined else { return retry() }
+        channel?.close()
+        machine.drop()
+    }
+
+    /// Whether its rows came since `lookAgain`, or it could not be reached.
+    public var looked: Bool { if case .newHost = state { return true }; return found || fails > 0 }
 
     private func wait(_ seconds: Double) async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
@@ -481,7 +505,7 @@ public final class Project: Identifiable {
 
     /// Writes what waits for the server, once it is joined.
     func flush() {
-        guard state == .joined, let ch = channel, !outbox.isEmpty else { return }
+        guard state == .joined, let ch = channel, !outbox.isEmpty else { return keepUnsent() }
         // A message, with what its chat is sent after it, waits while an earlier one is in doubt or
         // the chat's log is not in, which says where it stands (`App.hand_over_to`).
         var held = Set(unsure.filter(\.doubt).map(\.chat)), keep: [String] = [], out: [String] = []
@@ -490,19 +514,24 @@ public final class Project: Identifiable {
             let id = f.count > 1 ? f[1] : ""
             if f[0] == "send", !held.contains(id), replaying || chat(id)?.whole == false {
                 held.insert(id)
+                // What says what its chat is waits with it.
+                keep += takeSetup(&out, id)
                 if !replaying, wantsLog(id) { out.append("open\t\(id)\n") }
             }
             if held.contains(id), !["open", "page"].contains(f[0]) { keep.append(line) } else { out.append(line) }
         }
         outbox = keep
-        for (i, line) in out.enumerated() {
+        for (i, line) in out.enumerated() where line.hasPrefix("send\t") {
+            let id = fields(line, 3)[1]
+            unsure.append(Unsure(chat: id, line: line, setup: setup(out, i), after: chat(id)?.spot ?? Spot()))
+        }
+        // Noted as handed over before it is: the app may end at any line.
+        keepUnsent()
+        for line in out {
             if line.hasPrefix("send\t") {
-                let id = fields(line, 3)[1]
-                let setup = out[..<i].filter { l in ["bot", "folders", "pick"].contains { l.hasPrefix("\($0)\t\(id)\t") } }
-                unsure.append(Unsure(chat: id, line: line, setup: Array(setup), after: chat(id)?.spot ?? Spot()))
                 // The images it names go first, for a server that cannot read this device's files.
                 for path in decodeAll(fields(line, 4).last ?? "").dropFirst() {
-                    if let data = FileManager.default.contents(atPath: path) {
+                    if let data = FileManager.default.contents(atPath: Kept.image(path)) {
                         ch.write("image\t\((path as NSString).lastPathComponent)\t\(data.base64EncodedString())\n")
                     }
                 }
@@ -553,6 +582,7 @@ public final class Project: Identifiable {
         found = true
         ready = true
         ask()
+        startPending()
         for id in Set(unsure.filter(\.doubt).map(\.chat)) {
             if chat(id)?.whole == false { if wantsLog(id) { outbox.append("open\t\(id)\n") } } else { sendAgain(id) }
         }
@@ -696,6 +726,7 @@ public final class Project: Identifiable {
             if let k = unsure.firstIndex(where: { $0.chat == f[0] && !$0.doubt && $0.sent(text) }) { unsure.remove(at: k) }
             let at = (chat(f[0])?.spot ?? Spot()).next(mid)
             for i in unsure.indices where unsure[i].chat == f[0] && !unsure[i].doubt { unsure[i].after = at }
+            if !kept.isEmpty { keepUnsent() }
         }
         let now = Date()
         if let i = chats.firstIndex(where: { $0.id == f[0] }) {
@@ -799,10 +830,16 @@ public final class Project: Identifiable {
                 chats[i].pick = pick
                 outbox.append(records("pick\t\(id)\t\(place)", [pick]) + "\n")
             }
+            let who = nextAccount(chats[i].agent)
+            if !who.isEmpty {
+                chats[i].account = who
+                outbox.append(records("account\t\(id)\t\(place)", [who]) + "\n")
+            }
         }
         if let c = chat(id) { sent(c, images: images.count) }
         outbox.append(records("send\t\(id)\t\(place)", [text] + images) + "\n")
-        if let i = chats.firstIndex(where: { $0.id == id }) {
+        // With no link it has not gone, and nothing works on it: it shows as not sent (`showUnsent`).
+        if state == .joined, let i = chats.firstIndex(where: { $0.id == id }) {
             if !chats[i].busy { chats[i].waiting = true }
             chats[i].busy = true
             if chats[i].since == nil { chats[i].since = Date() }
@@ -854,10 +891,10 @@ public final class Project: Identifiable {
     /// After a turn that failed (`App.retry`): one the server's end cut or whose agent was missing goes on, a message its agent may not
     /// have read is that one, and else the last is sent again.
     public func again(_ id: String) {
-        guard let c = chat(id), !c.busy else { return }
+        guard let c = chat(id), !c.busy, c.unsent.isEmpty else { return }
         if let l = c.items.last, l.stop == Stop.cut.rawValue || l.kind == .error && agentMissing(l.text) { return say("resume\t\(id)") }
         if let k = c.queue.firstIndex(where: { $0.lot == .doubt }) { return interrupt(id, k) }
-        if let text = c.sentBack(1) { send(id, text: text) }
+        if let it = c.lastSent { send(id, text: it.text, images: it.images) }
     }
 
     /// Whether queued message `k` of chat `id` is still Final's to put in at once or give back (`App.can_unqueue`).

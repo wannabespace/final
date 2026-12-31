@@ -1,6 +1,7 @@
 // Final updating itself, from end to end, on this Mac and with nothing of its person's:
 //
 //   blood build && node release/update_proof.mjs [<the executable, ./final if none is named>]
+//   FINAL_OLD=<an executable>                              a Final from before this one: that the step from it to this one works too
 //   node release/update_proof.mjs live <version> <the SHA-256 of its zip>    that release takes what the live feed has (below, "Live")
 //
 // A stand-in Final.app (that executable, with a made up id) in a scratch folder, with a scratch HOME, asks a feed on
@@ -88,7 +89,7 @@ const server = createServer((req, res) => {
   res.writeHead(from ? 206 : 200, { "content-length": body.length - from, ...(from ? { "content-range": "bytes " + from + "-" + (body.length - 1) + "/" + body.length } : {}) }).end(body.subarray(from))
 })
 await new Promise((r) => server.listen(0, "127.0.0.1", r))
-const base = "http://127.0.0.1:" + server.address().port + "/d/wannabespace/final/"
+const base = "http://127.0.0.1:" + server.address().port + "/d/wchq0tw3ykrv/"
 
 // ---- The releases
 
@@ -100,12 +101,12 @@ if (!live) {
 }
 let made = 0
 /** An application of a build; falls: one that ends as it starts. Each is made a second or more after the one before, as real ones are, since a server is replaced by a window built after it. */
-async function build(number, version, { who = "Maker", falls = false } = {}) {
+async function build(number, version, { who = "Maker", falls = false, from = program } = {}) {
   await sleep(1100)
   const app = join(tmp, "b" + ++made, "Final.app"), inside = join(app, "Contents")
   mkdirSync(join(inside, "MacOS"), { recursive: true })
   mkdirSync(join(inside, "Resources/assets"), { recursive: true })
-  cpSync(falls ? join(tmp, "falls") : program, join(inside, "MacOS/final"))
+  cpSync(falls ? join(tmp, "falls") : from, join(inside, "MacOS/final"))
   cpSync(join(root, "assets/fonts"), join(inside, "Resources/assets/fonts"), { recursive: true })
   const keys = { CFBundleIdentifier: ID, CFBundleName: "Final", CFBundleExecutable: "final", CFBundlePackageType: "APPL", CFBundleInfoDictionaryVersion: "6.0", CFBundleShortVersionString: version, CFBundleVersion: String(number), LSMinimumSystemVersion: "15.0", MarrowUpdates: base, MarrowChannel: "latest" }
   writeFileSync(join(inside, "Info.plist"), JSON.stringify(keys))
@@ -235,7 +236,7 @@ if (live) {
   const [version, sha256] = process.argv.slice(3)
   if (!/^\d+\.\d+\.\d+$/.test(version ?? "") || !/^[0-9a-f]{64}$/.test(sha256 ?? "")) { console.error("proof: live takes the version to begin from and the SHA-256 of its zip, as its feed said it"); process.exit(2) }
   const FROM = { version, sha256 }
-  const at = "https://dl.marrowkit.com/d/wannabespace/final/"
+  const at = "https://dl.marrowkit.com/d/wchq0tw3ykrv/"
   const get = (words) => run(["/usr/bin/curl", "-q", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https", ...words])
   const next = JSON.parse(get([at + "latest-mac-arm64.json"])).version
   if (next === FROM.version) { console.error("proof: " + next + " is still the newest at " + at + ": release the next one first"); process.exit(2) }
@@ -297,6 +298,97 @@ console.log("From 0.1.0 to 0.1.1, with a chat at work")
   holds("and so are the words not sent", read(join(m.home, ".final/drafts")).includes("Words not sent yet"))
   await inject(m, "updates")
   await until("asked, it is the newest", () => last(m).includes("Final 0.1.1 is the newest version."), m)
+  await gone(m)
+}
+
+/** A draft with its caret inside it, in m's window; after a restart typing goes on there (`goesOn`). */
+async function writes(m) {
+  await inject(m, "new", "draft Words not sent")
+  await until("words are written", () => read(join(m.home, ".final/drafts")).includes("Words not sent"), m)
+  await inject(m, ...Array(4).fill("key left"))
+  await sleep(1000)
+}
+async function goesOn(m) {
+  await sleep(1000)
+  await inject(m, "type yet ")
+  await until("the draft is there, and typing goes on where its caret was", () => read(join(m.home, ".final/drafts")).includes("Words not yet sent"), m)
+}
+const closes = (m) => ran([m.final, "window", "close", windows(m)[0]], m.env)
+const settled = (m) => until("well started, nothing of the old one is left", () => existsSync(m.up) && !readdirSync(m.up).some((f) => ["new", "trial", "journal", "well"].includes(f)), m)
+/** A chat at work until the file "hold" goes; its server's process. */
+async function works(m) {
+  writeFileSync(join(m.home, "hold"), "")
+  const said = join(m.dir, "chat")
+  spawn("/bin/sh", ["-c", '"$0" chat --in "$1" "Stay at work" > "$2" 2>&1', m.final, join(m.home, "proj"), said], { env: m.env, stdio: "ignore" })
+  await until("a chat works", () => /chat \S+ \(/.test(read(said)) && servers(m).length === 1, m)
+  await sleep(1500)
+  return servers(m)[0]
+}
+
+console.log("It is quit, and the next start is the new version")
+{
+  serve(two)
+  const m = mac(one)
+  open(m)
+  await until("a version is ready", () => last(m).includes("Final 0.1.1 is ready"), m)
+  const server = await works(m)
+  await writes(m)
+  holds("its window closes as its close button closes it", closes(m).code === 0)
+  await until("the new version is in its place", () => existsSync(m.app) && buildOf(m) === "2" && windows(m).length === 0, m)
+  await sleep(66000)
+  holds("no window came back", windows(m).length === 0 && !log(m).includes("0.1.1\t"), log(m))
+  holds("the server whose chat works goes on", servers(m).join() === server, servers(m).join())
+  rmSync(join(m.home, "hold"))
+  await until("once it is done the new version's server is there, still with no window", () => servers(m).length === 1 && servers(m)[0] !== server && windows(m).length === 0, m)
+  open(m)
+  await until("opened, it is the new version", () => last(m).startsWith("0.1.1\t"), m)
+  await settled(m)
+  await goesOn(m)
+  holds("nothing is said of the update", last(m).split("\t").slice(2, 4).join() === "State.Idle,", last(m))
+  await gone(m)
+}
+
+console.log("Nobody uses it")
+{
+  serve(two)
+  const m = mac(one)
+  m.env.FINAL_UNUSED_MS = "4000"
+  const server = await works(m)
+  open(m)
+  await until("a version is ready", () => last(m).includes("Final 0.1.1 is ready"), m)
+  await writes(m)
+  const before = windows(m)[0]
+  await sleep(25000)
+  holds("while a chat works it stays", windows(m).join() === before && buildOf(m) === "1", log(m))
+  await inject(m, "settings")
+  rmSync(join(m.home, "hold"))
+  await sleep(25000)
+  holds("and while something is open over it", windows(m).join() === before && buildOf(m) === "1", log(m))
+  holds("having taken nothing", !existsSync(join(m.up, "tried")))
+  await inject(m, "settings")
+  await until("then it restarts by itself", () => last(m).startsWith("0.1.1\t") && windows(m).length === 1 && windows(m)[0] !== before, m)
+  holds("told to stay behind", ran(["ps", "-wwE", "-p", windows(m)[0], "-o", "command="]).out.includes("MARROW_BEHIND=1"))
+  await settled(m)
+  await goesOn(m)
+  await until("the server is the new version's", () => servers(m).length === 1 && servers(m)[0] !== server, m)
+  holds("which was not told to", !ran(["ps", "-wwE", "-p", servers(m)[0], "-o", "command="]).out.includes("MARROW_BEHIND=1"))
+  holds("nothing is said of the update", last(m).split("\t").slice(2, 4).join() === "State.Idle,", last(m))
+  await gone(m)
+}
+
+if (process.env.FINAL_OLD) {
+  console.log("From a Final that did not do this")
+  serve(two)
+  const m = mac(await build(1, "0.1.0", { from: resolve(process.env.FINAL_OLD) }))
+  open(m)
+  await until("the foot says it", () => last(m).includes("Final 0.1.1 is ready · Restart"), m)
+  await inject(m, "new", "draft Words not sent yet")
+  await until("words are written", () => read(join(m.home, ".final/drafts")).includes("Words not sent yet"), m)
+  const before = windows(m)[0]
+  await inject(m, "updatenow")
+  await until("a press brings the new version", () => last(m).startsWith("0.1.1\t") && windows(m).length === 1 && windows(m)[0] !== before, m)
+  await settled(m)
+  await until("the draft is in its window", () => ran([m.final, "window", "list", "--json"], m.env).out.includes("Words not sent yet"), m)
   await gone(m)
 }
 

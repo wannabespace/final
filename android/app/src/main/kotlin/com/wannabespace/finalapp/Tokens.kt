@@ -172,6 +172,7 @@ internal object Scale {
     const val hSm = 24.0f
     const val hControl = 28.0f
     const val hRow = 30.0f
+    const val hStrip = 32.0f
     const val hBar = 40.0f
     const val inset = 8.0f
 }

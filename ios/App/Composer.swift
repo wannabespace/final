@@ -23,7 +23,6 @@ struct Composer: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var camera = false
     @State private var files: [String]?
-    @State private var making = false
     /// The person's own / commands, read from the machine as the list first opens, and what in
     /// that file was left out.
     @State private var yours: ([Yours], [String])?
@@ -38,7 +37,9 @@ struct Composer: View {
     var pick: String { chat.map { $0.chosen }.flatMap { $0.isEmpty ? nil : $0 } ?? model.picks[key] ?? defaultPick }
     /// What this machine can run, the model last used here first (`App.default_pick`).
     var defaultPick: String { project.defaultModel }
-    var canSend: Bool { !gone && (!draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.images.isEmpty) }
+    /// Its worktree is being made: the draft stays till there is one to go to.
+    var making: Bool { project.making.contains(id) }
+    var canSend: Bool { !gone && !making && (!draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.images.isEmpty) }
 
     /// Nothing is written, and the person stopped it: its button goes on with it.
     var resumes: Bool { !canSend && !busy && project.canResume(id) }
@@ -51,12 +52,18 @@ struct Composer: View {
                 // do, so the composer stays where it is over the keyboard.
                 Color.clear.frame(height: 0).overlay(alignment: .bottom) { lists.frame(height: 240, alignment: .bottom) }.zIndex(1)
             }
+            if making {
+                HStack(spacing: 8) { Spinner(); Text("Making a worktree…").font(Face.secondary).foregroundStyle(Ink.muted) }
+                    .accessibilityElement(children: .combine).padding(.bottom, 6)
+            }
+            if let unmade = project.unmade[id] { AlertCard(title: "Could not make a worktree for this chat.", raw: unmade) {}.padding(.horizontal, 12).padding(.bottom, 6) }
             VStack(alignment: .leading, spacing: 6) {
                 if !draft.images.isEmpty { thumbs }
                 TextField(placeholder, text: $draft.text, axis: .vertical)
                     .font(Face.reply).foregroundStyle(Ink.fg)
                     .lineLimit(1...8)
                     .focused($focused)
+                    .disabled(making)
                     .padding(.horizontal, 8).padding(.top, 8)
                     .accessibilityLabel("Message")
                     // A keyboard's Up and Down go through what was sent, as on the Mac.
@@ -112,6 +119,7 @@ struct Composer: View {
             act()
         }
         .onChange(of: draft) { _, d in Kept.setDraft(key, d) }
+        .onChange(of: making) { _, on in if !on { draft = Kept.draft(key) } }
         .onChange(of: typing) { focused = true }
         #if DEBUG
         // As the Mac's inject lines: `draft <text>` (a backslash-n a new line), `slashtake <name>`
@@ -197,7 +205,6 @@ struct Composer: View {
 
     private var placeholder: String {
         let who = Agent.of(pick).who
-        if making { return "Making a worktree…" }
         if busy { return "\(who) reads this at its next step" }
         if let c = chat, c.isBot, c.blank { return "Give \(c.bot.isEmpty ? "it" : c.bot) a task" }
         return chat?.items.isEmpty ?? true ? "Ask \(who) anything · @ adds a file" : "Reply to \(who)"
@@ -238,23 +245,24 @@ struct Composer: View {
         let p = pick
         if !p.isEmpty { Kept.use(p) }
         model.askToNotify()
+        project.unmade[id] = nil
+        if chat == nil && place == "+" {
+            Task {
+                // Named as the Mac names one it was not told the name of: a drawn readable name.
+                guard let at = await project.newTree(readableName(UInt64.random(in: 0...UInt64.max)), for: id) else { return }
+                clear()
+                withAnimation(Motion.room) { project.send(id, cwd: at, text: text, images: images, pick: p) }
+            }
+        } else {
+            clear()
+            withAnimation(Motion.room) { project.send(id, cwd: place, text: text, images: images, pick: chat?.blank ?? true ? p : "") }
+        }
+    }
+
+    private func clear() {
         draft = Kept.Draft()
         Kept.setDraft(key, draft)
         photos = []
-        if chat == nil && place == "+" {
-            making = true
-            Task {
-                // Named as the Mac names one it was not told the name of: a drawn readable name.
-                let name = readableName(UInt64.random(in: 0...UInt64.max))
-                let made = try? await project.machine.run(Script.tree, [project.path, project.path + worktrees + name, name, ""])
-                let line = made?.components(separatedBy: "\n").first { $0.hasPrefix("final-made\t") }
-                making = false
-                guard let line else { return }
-                withAnimation(Motion.room) { project.send(id, cwd: String(line.dropFirst(11)), text: text, images: images, pick: p) }
-            }
-        } else {
-            withAnimation(Motion.room) { project.send(id, cwd: place, text: text, images: images, pick: chat?.blank ?? true ? p : "") }
-        }
     }
 
     /// The word being typed after an @, if any.

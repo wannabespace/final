@@ -97,7 +97,7 @@ final class AppModel {
     func project(_ address: String) -> Project {
         if let p = projects[address] { return p }
         let r = Remote(address: address) ?? Remote(host: address)
-        let p = linked(Project(machine: machine(r.machine.address), path: r.path))
+        let p = linked(Project(machine: machine(r.machine.address), path: r.path, store: Kept.unsent(address)))
         projects[address] = p
         Usage.shared.projectOpen(p.machine.provider)
         remember(project: address)
@@ -152,6 +152,11 @@ final class AppModel {
         for m in kept.prefix(8) where everywhere[m.address] == nil && m.address != Demo.address && m.remote.via != "boat" {
             everywhere[m.address] = linked(Project(machine: machine(m.address), path: "*"))
         }
+        // A folder with a message the last run could not send is linked too, so it goes with no one opening it.
+        for place in Kept.unsentPlaces() where projects[place] == nil {
+            guard let r = Remote(address: place), r.via != "boat", kept.contains(where: { $0.address == r.machine.address }) else { continue }
+            _ = project(place)
+        }
     }
 
     /// What works and what ended unseen across every machine linked.
@@ -192,10 +197,13 @@ final class AppModel {
         Kept.forget(address)
         kept = Kept.machines
         for (k, p) in projects where p.machine.id == address { p.stop(); projects[k] = nil }
+        for place in Kept.unsentPlaces() where Remote(address: place)?.machine.address == address { try? FileManager.default.removeItem(at: Kept.unsent(place)) }
         everywhere[address]?.stop()
         everywhere[address] = nil
         machines[address]?.drop()
         machines[address] = nil
+        let dir = Kept.copies
+        Task.detached { forgetCopies(dir, of: address) }
     }
 
     func remember(project address: String) {
@@ -283,16 +291,15 @@ final class AppModel {
     /// that ended unseen and has not rung yet rings, and the badge counts them.
     func catchUp(within: Duration = .seconds(25)) async {
         linkEverywhere()
-        for p in everywhere.values where p.state != .joined { p.retry() }
+        let links = everywhere.values.filter { $0.machine.id != Demo.address }
+        for p in links { p.lookAgain() }
         let until = ContinuousClock.now + within
-        while ContinuousClock.now < until, everywhere.values.contains(where: { !$0.found && !isFailed($0.state) }) {
+        while ContinuousClock.now < until, links.contains(where: { !$0.looked }) {
             try? await Task.sleep(for: .milliseconds(250))
         }
         for p in everywhere.values { for c in p.chats where c.unread && !c.archived && !c.busy { ring(c, in: p) } }
         try? await UNUserNotificationCenter.current().setBadgeCount(unread)
     }
-
-    private func isFailed(_ s: LinkState) -> Bool { if case .failed = s { return true }; return false }
 
     /// Back in front: links that gave up for a while try again at once.
     func resume() {

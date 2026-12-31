@@ -61,7 +61,37 @@ priv fn remove_quiet(path: str) needs { std.sys.Fs } {
 }
 
 /// Machine `m`'s copies as they are on the disk.
-pub fn load_copy(home: str, m: str) -> Copies needs { std.sys.Fs } { read_copies(text_or_none("${copy_dir(home, m)}/rows"), m) }
+pub fn load_copy(home: str, m: str) -> Copies needs { std.sys.Fs } {
+    let as_now = rows_mark(home, m)
+    Copies { read_as: as_now, ..read_copies(text_or_none("${copy_dir(home, m)}/rows"), m) }
+}
+
+/// What tells one writing of machine `m`'s rows from another.
+priv fn rows_mark(home: str, m: str) -> str needs { std.sys.Fs } {
+    try { let st = std.sys.Fs.stat("${copy_dir(home, m)}/rows")?; "${st.modified.ns} ${st.len} ${st.inode}" } catch { std.sys.IoError { .. } => return "" }
+}
+
+/// Takes the rows of `copies[k]` as the disk has them, when another window wrote them since this one read them.
+priv fn reread(mut a: App, k: u64) needs { std.sys.Fs } {
+    if a.copies[k].read_as == rows_mark(a.home, a.copies[k].machine) { return }
+    let now = load_copy(a.home, a.copies[k].machine)
+    a.copies[k].rows = now.rows
+    a.copies[k].live_at = now.live_at
+    a.copies[k].read_as = now.read_as
+    a.copies_due = true
+}
+
+/// The copies at `dir` go, and the files fetched from their machine (`tag`, `far_tag`): out of the way at once, off
+/// the disk by a job. A cut in between leaves a folder no machine has, which goes as a window next opens.
+priv fn drop_copies(mut a: App, dir: str, tag: str) needs { std.sys.Fs } {
+    let gone = "$dir$GONE_COPIES"
+    let moved = try { std.sys.Fs.rename(dir, gone)?; true } catch { std.sys.IoError { .. } => false }
+    if !moved { remove_quiet(gone); let _ = try { std.sys.Fs.rename(dir, gone)?; true } catch { std.sys.IoError { .. } => false } }
+    a.copy_gone.push((gone, tag.clone()))
+}
+
+/// What the folder of a machine's copies ends in once they are to go.
+priv const GONE_COPIES: str = ".gone"
 
 /// As the window opens: the chats of every machine added, as this Mac's copies have them; the copies
 /// of a machine forgotten since go.
@@ -69,7 +99,10 @@ pub fn load_copies(mut a: App) needs { std.sys.Fs } {
     let machines = a.copied_machines()
     let dirs = [copy_dir(a.home, m) for m in machines]
     let there = try { std.sys.Fs.list(copies_dir(a.home))? } catch { std.sys.IoError { .. } => [] }
-    for e in there { if !dirs.contains("${copies_dir(a.home)}/${e.name}") { remove_quiet("${copies_dir(a.home)}/${e.name}") } }
+    for e in there {
+        let dir = "${copies_dir(a.home)}/${e.name}"
+        if e.name.ends_with(GONE_COPIES) { a.copy_gone.push((dir, "")) } else if !dirs.contains(dir) { drop_copies(mut a, dir, "") }
+    }
     for m in machines { a.take_copies(load_copy(a.home, m)) }
 }
 
@@ -78,9 +111,7 @@ pub fn load_copies(mut a: App) needs { std.sys.Fs } {
 priv fn read_transcript(mut a: App, k: u64, id: str) -> Option<(Copied, str)> needs { std.sys.Fs } {
     if !a.copies[k].mine {
         // Another window's, which may be ahead of what this one read.
-        let now = load_copy(a.home, a.copies[k].machine)
-        a.copies[k].rows = now.rows
-        a.copies[k].live_at = now.live_at
+        reread(mut a, k)
     }
     let r = a.copies[k].rows.find_index(|r| r.id == id) ?? return .None
     let c = a.copies[k].rows[r].clone()
@@ -101,6 +132,7 @@ pub fn serve_copies(mut a: App) -> bool needs { std.sys.Fs } {
     // With its own link down, what the chat in view needs is asked for here all the same.
     if a.far_failed { a.ask() }
     let want = a.visible()
+    for i in want { if a.note_opened(i) is .Some((m, line)) { add_opened("${copy_dir(a.home, m)}/opened", line) } }
     for id in [a.pointed.clone(), a.keyed.clone()] { if a.chat_ix(id) is .Some(i) && !want.contains(i) { want.push(i) } }
     for i in want {
         let ch = a.chats[i]
@@ -152,21 +184,26 @@ priv fn take_piece(mut a: App, m: str, id: str, said: Vec<str>) needs { std.sys.
         return
     }
     if !p.text.is_empty() && !write_piece(path, p.at, p.text) {
+        if file_size(path) < p.at {
+            // Its file is gone or cut: begun again.
+            a.copies[k].rows[r] = a.copies[k].rows[r].emptied()
+            a.copies[k].changed = true
+            return
+        }
         // A disk that takes no more: nothing is asked again on this link.
         a.copies[k].mute = true
         return
     }
     a.copies[k].rows[r] = p.after
     a.copies[k].changed = true
+    a.copies_due = true
+    // Chosen to go as it came: no more of it.
+    if a.copies[k].rows[r].out { return }
     if !p.end { return ask_piece(mut a, k, r) }
     a.copies[k].rows[r].at = a.now
     a.copies[k].rows[r].key = a.copies[k].asked_key
+    a.copies[k].rows[r].had = 0
     a.copy_none.retain(|x| x != id)
-    for (x, i) in a.copies_over(COPIES_KEPT, id) {
-        remove_quiet("${copy_dir(a.home, a.copies[x].machine)}/${a.copies[x].rows[i].id}")
-        a.copies[x].rows[i] = a.copies[x].rows[i].emptied()
-        a.copies[x].changed = true
-    }
 }
 
 priv fn ask_piece(mut a: App, k: u64, r: u64) {
@@ -186,7 +223,7 @@ pub fn sync_copies(mut a: App, mut locks: Vec<std.sys.Fs.Lock>, mut lock_of: Vec
         if machines.contains(m) { continue }
         unlock(m, mut locks, mut lock_of)
         a.copies.retain(|c| c.machine != m)
-        remove_quiet(copy_dir(a.home, m))
+        drop_copies(mut a, copy_dir(a.home, m), far_tag(m))
         a.drop_untied()
     }
     for m in machines { if a.copies_at(m) is .None { a.take_copies(load_copy(a.home, m)) } }
@@ -195,32 +232,31 @@ pub fn sync_copies(mut a: App, mut locks: Vec<std.sys.Fs.Lock>, mut lock_of: Vec
     for k in 0..a.copies.len() {
         let m = a.copies[k].machine.clone()
         if !a.linked_to(m) {
-            // As last seen: its rows are written once more, true until now, and another window may take over.
-            if a.copies[k].mine {
+            // As last seen: its rows are written once more, true until now, and another window may take over once
+            // nothing is left to let go.
+            if a.copies[k].mine && !a.copies[k].tidy {
                 let _ = save_copies(a.home, a.copies[k])
-                a.copies[k].mine = false
-                unlock(m, mut locks, mut lock_of)
+                a.copies[k].tidy = true
             }
+            if !a.copies[k].mine { tidy_away(mut a, k, mut locks, mut lock_of); continue }
+            if !a.copies[k].looked || !a.copies[k].letting.is_empty() || a.copies_due || a.copies[k].over { continue }
+            if a.copies[k].changed { let _ = save_copies(a.home, a.copies[k]) }
+            a.copies[k].mine = false
+            a.copies[k].tidy = false
+            a.copies[k].changed = false
+            unlock(m, mut locks, mut lock_of)
             continue
         }
+        a.copies[k].tidy = false
         if !a.copies[k].mine {
             if a.now - a.copies[k].saved < 1000000000 { continue }
             a.copies[k].saved = a.now
-            if !lock(a.home, m, mut locks, mut lock_of) { continue }
-            let now = load_copy(a.home, m)
-            a.copies[k].rows = now.rows
-            // A transcript that is not all there, or was looked for and not sound, is taken anew.
-            for i in 0..a.copies[k].rows.len() {
-                let r = a.copies[k].rows[i]
-                if r.bytes == 0 || (!a.copy_none.contains(r.id) && file_size("${copy_dir(a.home, m)}/${r.id}") >= r.bytes) { continue }
-                a.copies[k].rows[i] = r.emptied()
-                a.copies[k].changed = true
-            }
-            a.copies[k].mine = true
+            if !take_over(mut a, k, mut locks, mut lock_of) { continue }
             a.copies[k].taken = false
         }
         a.copies[k].live_at = a.now
-        for id in a.take_rows(k) { remove_quiet("${copy_dir(a.home, m)}/$id") }
+        for id in a.take_rows(k) { a.copies[k].letting.push(id.clone()) }
+        if a.now - a.copies[k].heard_at >= OPENED_EVERY { read_opened(mut a, k) }
         if !a.copies[k].asking.is_empty() && a.now - a.copies[k].asked > COPY_WAIT {
             // One that never answered a page knows none: its rows are kept, its transcripts not.
             if !a.copies[k].coming { a.copies[k].mute = true }
@@ -230,7 +266,7 @@ pub fn sync_copies(mut a: App, mut locks: Vec<std.sys.Fs.Lock>, mut lock_of: Vec
         }
         // One at a time, and never ahead of what the person waits for on that link.
         let clear = a.copies[k].asking.is_empty() && !a.copies[k].mute && a.now - a.copies[k].asked >= COPY_REST && !a.owes(m) && !a.opening.any(|id| a.machine_of_chat(id) == m)
-        if clear && a.copy_next(k, COPIES_KEPT) is .Some(r) {
+        if clear && a.copy_next(k) is .Some(r) {
             a.copies[k].asked_key = a.copies[k].rows[r].now
             ask_piece(mut a, k, r)
         }
@@ -240,12 +276,170 @@ pub fn sync_copies(mut a: App, mut locks: Vec<std.sys.Fs.Lock>, mut lock_of: Vec
             a.copies[k].saved = a.now
         }
     }
+    if a.now - a.copies_chosen >= (if a.copies_due { CHOOSE_SOON } else { CHOOSE_EVERY }) { let_go(mut a) }
     moved
+}
+
+/// Chooses what is kept and lets go of some of the rest, of one machine a time, so that no turn of the loop writes
+/// the rows of several: written at once, so no row names a file being taken.
+priv fn let_go(mut a: App) needs { std.sys.Fs } {
+    a.copies_chosen = a.now
+    a.copies_due = false
+    a.choose_copies(COPIES_KEPT)
+    for k in 0..a.copies.len() {
+        if !a.copies[k].mine || !a.let_copies(k) { continue }
+        a.copies[k].changed = !save_copies(a.home, a.copies[k])
+        a.copies[k].saved = a.now
+        a.copies_due = true
+        return
+    }
+}
+
+/// Takes the lock on `copies[k]` while its machine is out of reach, to look its folder over once and let go of
+/// what is not to be kept; whoever holds it does so else.
+priv fn tidy_away(mut a: App, k: u64, mut locks: Vec<std.sys.Fs.Lock>, mut lock_of: Vec<str>) needs { std.sys.Fs } {
+    if a.copies[k].tidy_at == 0 { a.copies[k].tidy_at = a.now + TIDY_AFTER }
+    if a.now < a.copies[k].tidy_at || (a.copies[k].looked && !a.copies[k].over) { return }
+    // One machine after another.
+    if a.copies.any(|c| c.tidy) { return }
+    a.copies[k].tidy_at = a.now + CHOOSE_EVERY
+    // Never connected, it has no folder and is not given one.
+    if a.copies[k].read_as.is_empty() || !take_over(mut a, k, mut locks, mut lock_of) { return }
+    a.copies[k].tidy = true
+}
+
+/// Takes the lock on `copies[k]`, if no other window has it, and its rows as they are on the disk.
+priv fn take_over(mut a: App, k: u64, mut locks: Vec<std.sys.Fs.Lock>, mut lock_of: Vec<str>) -> bool needs { std.sys.Fs } {
+    if !lock(a.home, a.copies[k].machine, mut locks, mut lock_of) { return false }
+    reread(mut a, k)
+    for i in 0..a.copies[k].rows.len() {
+        // Chosen again with what other windows opened; and one looked for and not sound is taken anew.
+        a.copies[k].rows[i].out = false
+        let r = a.copies[k].rows[i]
+        if r.bytes > 0 && a.copy_none.contains(r.id) { a.copies[k].rows[i] = r.emptied(); a.copies[k].changed = true }
+    }
+    a.copies[k].mine = true
+    a.copies[k].looked = false
+    a.copies[k].letting = []
+    a.copies_due = true
+    read_opened(mut a, k)
+    true
+}
+
+/// How often what other windows opened is taken in (wall ns).
+priv const OPENED_EVERY: i64 = 10000000000
+
+/// Adds `line` to the file at `path`, locked against the window that takes it in. Nothing without its folder.
+priv fn add_opened(path: str, line: str) needs { std.sys.Fs } {
+    let _ = try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 384u32)?
+        defer { std.sys.Fs.close_quiet(move fd) }
+        std.sys.Fs.lock(fd, .Exclusive)?
+        let _ = std.sys.Fs.write_at(fd, std.sys.Fs.size(fd)?, line)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Takes what windows that do not write machine `copies[k]`'s rows opened into them, and empties their file once
+/// the rows are written.
+priv fn read_opened(mut a: App, k: u64) needs { std.sys.Fs } {
+    a.copies[k].heard_at = a.now
+    let path = "${copy_dir(a.home, a.copies[k].machine)}/opened"
+    if file_size(path) == 0 { return }
+    let _ = try {
+        let fd = std.sys.Fs.open(path, .ReadWrite)?
+        defer { std.sys.Fs.close_quiet(move fd) }
+        std.sys.Fs.lock(fd, .Exclusive)?
+        let text = std.bytes.Bytes.new()
+        let size = std.sys.Fs.size(fd)?
+        while text.len() < size { if std.sys.Fs.read_at(fd, text.len(), size - text.len(), mut text)? == 0 { break } }
+        a.copies[k].take_opened(std.text.from_utf8_lossy(text.view_of()))
+        a.copies_due = true
+        if save_copies(a.home, a.copies[k]) { std.sys.Fs.truncate(fd, 0)? }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Prints each file of folder `$1`, its size and its name, then `end`.
+priv const LOOK_SCRIPT: str = "cd \"$$1\" 2>/dev/null || exit 0; find . -type f -exec /usr/bin/stat -f '%z %N' {} + 2>/dev/null; echo end"
+/// Takes the files `$2` on out of folder `$1`.
+priv const LET_SCRIPT: str = "cd \"$$1\" 2>/dev/null || exit 0; shift; rm -f -- \"$$@\""
+/// Takes the folders `$2` on, and out of `$1` what was fetched from their machines: a tag, then its folder, each.
+priv const DROP_SCRIPT: str = "p=$$1; shift; while [ $$# -gt 1 ]; do [ -z \"$$1\" ] || find \"$$p\" -type f -name \"$$1-*\" -delete 2>/dev/null; rm -rf -- \"$$2\"; shift 2; done"
+
+/// The job to run now beside the window's loop, one at a time: its script and arguments. What it says is
+/// given to `copies_done`.
+pub fn App.copies_job(mut a: App) -> Option<(str, Vec<str>)> {
+    if a.copy_work is .Some(_) { return .None }
+    if !a.copy_gone.is_empty() {
+        let args: Vec<str> = [pictures_dir(a.home)]
+        for (dir, tag) in std.mem.take(mut a.copy_gone) { args.push(tag.clone()); args.push(dir.clone()) }
+        a.copy_work = .Some(CopyWork.Drop)
+        return .Some((DROP_SCRIPT, args))
+    }
+    for c in a.copies {
+        if !c.mine { continue }
+        let dir = copy_dir(a.home, c.machine)
+        if !c.letting.is_empty() {
+            let ids = c.letting.slice(0, std.num.min(c.letting.len(), LET_AT_ONCE))
+            let args: Vec<str> = [dir]
+            args.append_cloned(ids)
+            a.copy_work = .Some(CopyWork.Let { machine: c.machine.clone(), ids })
+            return .Some((LET_SCRIPT, args))
+        }
+        if !c.looked {
+            a.copy_work = .Some(CopyWork.Look { machine: c.machine.clone() })
+            return .Some((LOOK_SCRIPT, [dir]))
+        }
+    }
+    .None
+}
+
+/// The job ended and said `out`.
+pub fn App.copies_done(mut a: App, out: str) needs { std.sys.Fs } {
+    let work = std.mem.take(mut a.copy_work) ?? return
+    match work {
+        CopyWork.Drop => {},
+        CopyWork.Let { machine, ids } => if a.copies_at(machine) is .Some(k) { a.copies[k].letting.retain(|id| !ids.contains(id)) },
+        CopyWork.Look { machine } => {
+            let k = a.copies_at(machine) ?? return
+            if !a.copies[k].mine { return }
+            a.copies[k].looked = true
+            // One that did not come to its end says nothing: a copy not sound is found as it is read.
+            if !out.ends_with("end\n") { return }
+            let sizes = Map.new<str, u64>()
+            for l in out.lines() {
+                let f = l.split(" ./")
+                if f.len() == 2 { sizes.insert(f[1].clone(), f[0].parse_u64() ?? 0) }
+            }
+            let dir = copy_dir(a.home, machine)
+            let named = Set.new<str>()
+            for i in 0..a.copies[k].rows.len() {
+                let r = a.copies[k].rows[i]
+                if r.bytes == 0 { continue }
+                named.insert(r.id.clone())
+                // It may have grown since the folder was read.
+                if (sizes.lookup(r.id) ?? 0) >= r.bytes || file_size("$dir/${r.id}") >= r.bytes { continue }
+                a.copies[k].rows[i] = r.emptied()
+                a.copies[k].changed = true
+            }
+            // A file no row names: what a cut left of one let go, or of a chat its machine has no more.
+            for id in a.copies[k].letting { named.insert(id.clone()) }
+            named.insert("rows")
+            named.insert("opened")
+            named.insert(a.copies[k].asking.clone())
+            let strays: Vec<str> = []
+            for id in sizes.keys_view() { if plain_id(id) && !named.contains(id) { strays.push(id.clone()) } }
+            a.copies[k].letting.append_move(move strays)
+        }
+    }
 }
 
 /// The window closes: the rows it writes as they are now, true until now, and its locks let go.
 pub fn end_copies(a: App, move locks: Vec<std.sys.Fs.Lock>) needs { std.sys.Fs } {
     for c in a.copies { if c.mine { let _ = save_copies(a.home, c) } }
+    // A machine just forgotten leaves nothing behind, its job done or not.
+    for g in a.copy_gone { remove_quiet(g.0) }
     Vec.drain_with(move locks) { move l => l.release() }
 }
 
@@ -278,6 +472,7 @@ pub fn copies_find(home: str, text: str) -> Vec<str> needs { std.sys.Fs } {
     if q.is_empty() { return out }
     let raw_q = wanted(raw_part(text))
     for e in (try { std.sys.Fs.list(copies_dir(home))? } catch { std.sys.IoError { .. } => return out }) {
+        if e.name.ends_with(GONE_COPIES) { continue }
         let dir = "${copies_dir(home)}/${e.name}"
         for c in read_copies(text_or_none("$dir/rows"), "").rows {
             if !c.full() { continue }

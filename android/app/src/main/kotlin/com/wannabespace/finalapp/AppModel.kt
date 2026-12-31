@@ -30,6 +30,7 @@ import com.wannabespace.finalapp.kit.STORAGE_EVERY
 import com.wannabespace.finalapp.kit.Script
 import com.wannabespace.finalapp.kit.ShownKind
 import com.wannabespace.finalapp.kit.Usage
+import com.wannabespace.finalapp.kit.forgetCopies
 import com.wannabespace.finalapp.kit.isBot
 import com.wannabespace.finalapp.kit.levelLabel
 import com.wannabespace.finalapp.kit.modelLabel
@@ -39,6 +40,7 @@ import com.wannabespace.finalapp.kit.readDisk
 import com.wannabespace.finalapp.kit.splitLevel
 import com.wannabespace.finalapp.kit.spread
 import com.wannabespace.finalapp.kit.typed
+import kotlin.concurrent.thread
 import java.io.File
 import java.time.Instant
 import java.util.Locale
@@ -252,6 +254,7 @@ internal object AppModel {
         for (key in projects.filterValues { it.machine.id == address }.keys.toList()) projects.remove(key)?.stop()
         everywhere.remove(address)?.stop()
         machines.remove(address)?.drop()
+        thread { forgetCopies(Kept.copies, address) }
     }
 
     fun remember(address: String) {

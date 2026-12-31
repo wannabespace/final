@@ -53,7 +53,7 @@ enum PictureState {
 /// The files brought from machines (FinalKit's Copies.swift): each in a folder of its own named by its
 /// place, its size and when it last changed, so one written again is brought again, under its own name.
 enum Copies {
-    private static func key(_ r: PictureRef) -> String { SHA256.hash(data: Data(r.place.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined() }
+    private static func key(_ r: PictureRef) -> String { copiesTag(r.machine?.id ?? "") + SHA256.hash(data: Data(r.place.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined() }
 
     static func url(_ r: PictureRef, _ bytes: Int, _ stamp: Int) -> URL {
         Kept.copies.appendingPathComponent("\(key(r))-\(bytes)-\(stamp)", isDirectory: true).appendingPathComponent((r.path as NSString).lastPathComponent)
@@ -65,7 +65,9 @@ enum Copies {
     static func last(_ r: PictureRef) -> URL? {
         let k = key(r), all = (try? FileManager.default.contentsOfDirectory(at: Kept.copies, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         let mine = all.filter { $0.lastPathComponent.hasPrefix(k) }.map { ($0.appendingPathComponent((r.path as NSString).lastPathComponent), (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
-        return mine.filter { has($0.0) }.max { $0.1 < $1.1 }?.0
+        let u = mine.filter { has($0.0) }.max { $0.1 < $1.1 }?.0
+        if let u { touch(u) }
+        return u
     }
 
     /// Used again: it is the newest, so it goes last.
@@ -135,7 +137,7 @@ private func readPicture(_ url: URL) async -> Pictured? {
 
     private func fetch(_ r: PictureRef) async -> PictureState {
         guard let m = r.machine, !r.path.hasPrefix(Kept.images.path) else {
-            let u = URL(fileURLWithPath: r.path)
+            let u = URL(fileURLWithPath: Kept.image(r.path))
             return Copies.has(u) ? await read(u) : .gone
         }
         do {

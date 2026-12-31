@@ -3,6 +3,8 @@ package com.wannabespace.finalapp.kit
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -129,19 +131,31 @@ private suspend fun Machine.ask(args: List<String>, take: (ByteArray) -> Unit): 
 /** What the copies brought from machines keep together at most (PICTURES_KEPT). */
 const val COPIES_KEPT = 536_870_912L
 
+/** How long one is kept after it was last shown, as the Mac keeps a chat's (COPIES_FOR). */
+val copiesFor: Duration = Duration.ofDays(30)
+
 /** A kept copy: its name, size and time. */
 data class Copy(val name: String, val size: Long, val time: Instant)
 
-/** The kept copies that go so the rest keep at most [most] bytes together, the oldest first
- *  (pictures_to_drop in files/reply_files.blood). */
-fun copiesToDrop(files: List<Copy>, most: Long): List<String> {
+/** What the names of machine [address]'s copies begin with, for all of them to go with it. */
+fun copiesTag(address: String): String =
+    MessageDigest.getInstance("SHA-256").digest(address.toByteArray()).take(8).joinToString("") { "%02x".format(it) } + "-"
+
+/** The kept copies that go: those last shown before [since], then the oldest until the rest keep at most
+ *  [most] bytes together. */
+fun copiesToDrop(files: List<Copy>, most: Long, since: Instant = Instant.MIN): List<String> {
     var total = files.sumOf { it.size }
-    return files.sortedBy { it.time }.takeWhile { f -> (total > most).also { total -= f.size } }.map { it.name }
+    return files.sortedBy { it.time }.takeWhile { f -> (total > most || f.time < since).also { total -= f.size } }.map { it.name }
 }
 
-/** Keeps the copies in [dir], a folder each, under [most] bytes together, the oldest going, but never
- *  [but], the one just brought (prune_pictures). */
-fun pruneCopies(dir: File, but: String = "", most: Long = COPIES_KEPT) {
+/** Takes all the copies of machine [address] out of [dir], as it is forgotten. */
+fun forgetCopies(dir: File, address: String) {
+    dir.listFiles { f -> f.name.startsWith(copiesTag(address)) }?.forEach { it.deleteRecursively() }
+}
+
+/** Keeps the copies in [dir], a folder each, to those shown within [copiesFor] and under [most] bytes
+ *  together, the oldest going, but never [but], the one just brought (prune_pictures). */
+fun pruneCopies(dir: File, but: String = "", most: Long = COPIES_KEPT, now: Instant = Instant.now()) {
     val all = dir.listFiles { f -> f.name != but } ?: return
-    copiesToDrop(all.map { Copy(it.name, it.walk().filter { f -> f.isFile }.sumOf { f -> f.length() }, Instant.ofEpochMilli(it.lastModified())) }, most).forEach { File(dir, it).deleteRecursively() }
+    copiesToDrop(all.map { Copy(it.name, it.walk().filter { f -> f.isFile }.sumOf { f -> f.length() }, Instant.ofEpochMilli(it.lastModified())) }, most, now - copiesFor).forEach { File(dir, it).deleteRecursively() }
 }

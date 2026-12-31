@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.marrowkit.com/d/wannabespace/final/latest/mac-arm64/dmg"><b>Download for Mac</b></a>
+  <a href="https://dl.marrowkit.com/d/wchq0tw3ykrv/latest/mac-arm64/dmg"><b>Download for Mac</b></a>
   &nbsp;·&nbsp; <a href="https://final.marrowkit.com">Website</a>
   &nbsp;·&nbsp; <a href="docs/GUIDE.md">Guide</a>
 </p>

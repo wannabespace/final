@@ -40,10 +40,18 @@ struct ModelPicker: View {
                         // One that lists its models signed out (Claude Code) says so once a turn here failed on it.
                         if let k = project.keys[a.command] { note("API key ••••\(k)", "") }
                         if project.cannotRun(a) { note("Signed out on \(project.machine.name)", "Sign in from Final on your Mac.") }
+                        if a == Agent.of(current), project.chat(id).map({ $0.blank || $0.agent == a && !$0.far }) ?? true { account(a) }
                         ForEach(ms) { m in
                             ModelRow(m: m, current: current, ran: far ? "New chat" : ran(m)) { take($0, far: far) }
                         }
-                    } header: { SectionLabel(text: a.title, symbol: a.symbol, rule: false) }
+                    } header: {
+                        HStack {
+                            SectionLabel(text: a.title, symbol: a.symbol, rule: false)
+                            Spacer()
+                            // A subagent's on another machine are that machine's, which this server does not tell of.
+                            if project.chat(id)?.far != true { Text(headLeft(project.limitsOf(a, project.accountOf(id, a)), now: Int64(Date().timeIntervalSince1970 * 1e9))).font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted).textCase(nil) }
+                        }
+                    }
                     .id(a)
                 } else if !project.models.contains(where: { $0.agent == a }), f.isEmpty || a.title.lowercased().contains(f), project.agentState(a) != "listed" {
                     Section { whyNone(a) } header: { SectionLabel(text: a.title, symbol: a.symbol, rule: false) }
@@ -96,6 +104,19 @@ struct ModelPicker: View {
         if state == "failed" || state == "silent" {
             Button { project.askModels(id, retry: true) } label: { Row(symbol: "arrow.clockwise", title: "Retry") }
                 .listRowBackground(Ink.input)
+        }
+    }
+
+    /// Which of CLI `a`'s sign-ins the chat runs on, where there are several.
+    @ViewBuilder private func account(_ a: Agent) -> some View {
+        let all = project.accountsFor(a), who = project.accountOf(id, a)
+        if !all.isEmpty {
+            Menu {
+                Picker("Account", selection: Binding(get: { who }, set: { project.useAccount(id, a, $0) })) { ForEach(all, id: \.id) { Text($0.title).tag($0.id) } }
+            } label: {
+                Row(symbol: "person.crop.circle", title: "Account", detail: all.first { $0.id == who }?.title ?? "") { Mark(symbol: "chevron.up.chevron.down") }
+            }
+            .listRowBackground(Ink.input)
         }
     }
 
@@ -317,6 +338,16 @@ struct MeterSheet: View {
                                 Text(s.label).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
                                 Spacer()
                                 Text(shareWords(s.tokens, m.context)).font(Face.secondary).foregroundStyle(Ink.muted)
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                    if !c.far {
+                        Separator(label: "Limits")
+                        ForEach(Array(limitLines(c.agent, project.limitsOf(c.agent, project.accountOf(id, c.agent)), now: Int64(Date().timeIntervalSince1970 * 1e9)).enumerated()), id: \.offset) { _, l in
+                            HStack(alignment: .firstTextBaseline) {
+                                if !l.name.isEmpty { Text(l.name).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1); Spacer() }
+                                Text(l.words).font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                             }
                             .accessibilityElement(children: .combine)
                         }

@@ -8,10 +8,9 @@ copies update themselves. The certificate is kept there and nowhere here. `ship.
 
 At MarrowKit Release, in the organisation Wannabe Space:
 
-1. Apps, Add an app: name `Final`, macOS alone, address `final`.
-2. Its Releases page shows the line `base_url: "…"` for `ship.blood`. It has to be the one that is there, letter for letter:
-   another is refused before it is signed. The organisation's short name is in it and is fixed by its first app.
-   `MARROW_ORGANIZATION` in `.github/workflows/marrowkit.yml` is that name too.
+1. Apps, Add an app: name `Final`, macOS alone. It is there, and its id is `wchq0tw3ykrv`.
+2. Its page shows the line `base_url: "…"` for `ship.blood`. It has to be the one that is there, letter for letter: another
+   is refused before it is signed. The id in it is `MARROW_APP` in `.github/workflows/marrowkit.yml` too.
 3. Send a build, GitHub Actions: the repository, `wannabespace/final`. The build file is here already: nothing to add.
 4. Signing: a **Developer ID Application** certificate of the team TJGVC434UQ as a `.p12` with its password, and an App Store
    Connect **team** key (`.p8`, role Developer) for Apple's notary. Without both no build is taken.
@@ -26,11 +25,12 @@ At MarrowKit Release, in the organisation Wannabe Space:
 4. Actions, MarrowKit Release, Run workflow, on `main`. The first run waits five minutes for a person: the app's page asks
    whether it is yours. Later than that, answer and run it again.
 5. On the build's page: Release, to everybody or to a few. Copies of Final find it within six hours, or at
-   Check for Updates…. First downloads: `https://dl.marrowkit.com/d/wannabespace/final/latest/mac-arm64/dmg`.
+   Check for Updates…. First downloads: `https://dl.marrowkit.com/d/wchq0tw3ykrv/latest/mac-arm64/dmg`.
    Taking a release back is on the same page; copies that have it keep it until a newer one.
 6. Install it from the DMG and go through the smoke test below.
-7. In [wannabespace/homebrew-tap](https://github.com/wannabespace/homebrew-tap) put the version and the DMG's SHA-256, both
-   in the feed, in `Casks/final.rb`: `brew install --cask wannabespace/tap/final` installs it.
+7. Nothing for Homebrew: [wannabespace/homebrew-tap](https://github.com/wannabespace/homebrew-tap) reads the feed every hour
+   and takes the new version into its cask by itself. `brew install --cask wannabespace/tap/final` installs it, `brew upgrade`
+   updates it.
 
 ## The build
 
@@ -69,7 +69,7 @@ With a fresh HOME so your own chats are not touched (`open -n -a Final.app --env
 
 ## Updates
 
-A Final.app signed with Developer ID reads its feed at `https://dl.marrowkit.com/d/wannabespace/final/`
+A Final.app signed with Developer ID reads its feed at `https://dl.marrowkit.com/d/wchq0tw3ykrv/`
 (`base_url` in `ship.blood`) and takes what is newer there. `marrow build` makes the
 feed, and MarrowKit Release signs it with the identity that signs the app: no other key. Whoever holds that certificate can sign
 an update; keep its `.p12` nowhere but there and in a safe. The feed is signed for each share of a slow release too.

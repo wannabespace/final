@@ -87,6 +87,7 @@ import com.wannabespace.finalapp.kit.copy
 import com.wannabespace.finalapp.kit.kindByExt
 import com.wannabespace.finalapp.kit.look
 import com.wannabespace.finalapp.kit.pictureAt
+import com.wannabespace.finalapp.kit.copiesTag
 import com.wannabespace.finalapp.kit.pruneCopies
 import com.wannabespace.finalapp.kit.shownDetail
 import com.wannabespace.finalapp.kit.sizeWords
@@ -129,12 +130,12 @@ internal const val SHUT = "It may not be read there"
 /** The files brought from machines (the kit's Copies.kt): each in a folder of its own named by its place,
  *  its size and when it last changed, so one written again is brought again, under its own name. */
 internal object Copies {
-    private fun key(r: PictureRef) = MessageDigest.getInstance("SHA-256").digest(r.place.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
+    private fun key(r: PictureRef) = copiesTag(r.machine?.id ?: "") + MessageDigest.getInstance("SHA-256").digest(r.place.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
 
     fun file(r: PictureRef, there: FileThere.Whole) = File(Kept.copies, "${key(r)}-${there.bytes}-${there.stamp}/${File(r.path).name}")
 
     /** The copy brought last, for a machine that does not answer. */
-    fun last(r: PictureRef): File? = key(r).let { k -> Kept.copies.listFiles { f -> f.name.startsWith(k) } }?.sortedByDescending { it.lastModified() }?.map { File(it, File(r.path).name) }?.firstOrNull { it.exists() }
+    fun last(r: PictureRef): File? = key(r).let { k -> Kept.copies.listFiles { f -> f.name.startsWith(k) } }?.sortedByDescending { it.lastModified() }?.map { File(it, File(r.path).name) }?.firstOrNull { it.exists() }?.also { it.parentFile?.setLastModified(System.currentTimeMillis()) }
 
     /** Brings what is not here yet, and keeps the copies under their most; one used again is the newest. */
     suspend fun bring(r: PictureRef, m: Machine, there: FileThere.Whole, heard: (Long) -> Unit = {}): File {

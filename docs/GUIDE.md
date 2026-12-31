@@ -4,13 +4,15 @@ Everything the [README](../README.md) leaves out. `final help` says the rest in 
 
 ## Install
 
-Download [Final for Apple silicon](https://dl.marrowkit.com/d/wannabespace/final/latest/mac-arm64/dmg)
+Download [Final for Apple silicon](https://dl.marrowkit.com/d/wchq0tw3ykrv/latest/mac-arm64/dmg)
 (macOS 15 or later, notarized by Apple), open it and drag Final to Applications. Open it from
 Applications (not from the disk image), so it can update itself and keeps one place on disk for the
 command line tool it links to `~/.local/bin/final`.
 
-Final updates itself: once a new version is here and proved, a line at the sidebar's foot offers to
-restart into it, and Check for Updates… in the Final menu looks at once. Your chats and the models'
+Final updates itself: once a new version is here and proved, it is what starts the next time you open Final. Left
+open, Final restarts into it once nobody has used it for half an hour or the screen is locked, no chat works on this
+Mac and nothing is half done; it stays behind the app you are in. A line at the sidebar's foot offers to restart at
+once, and Check for Updates… in the Final menu looks for one. Your chats and the models'
 memory stay in `~/.final`; a server still running a turn finishes it, and the new app replaces it once
 no turn runs.
 Deleting the app leaves `~/.final` as it is.
@@ -32,6 +34,10 @@ machine's chats go on once Final reaches it again. Stop is the way to stop a cha
 A folder on another machine opens like a local one: an SSH host, a Tailscale device, an OrbStack
 machine or a Boat sandbox. That machine runs its own Final server, which keeps its chats and goes on
 while no window is there; Final puts itself there (Linux on arm64 or x86_64, or another Mac) when needed.
+
+While a machine is off, its chats stay in the list, and this Mac has a copy to read and search of those active or
+opened here in the last 30 days, of lasting agents and of what works or waits for you, up to 500 MB for all machines.
+An older chat opens once its machine answers. Forgetting a machine removes its copies here, and nothing there.
 
 ## MCP servers
 
