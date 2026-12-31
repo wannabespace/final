@@ -295,7 +295,7 @@ struct ArrangeMenu: View {
             Picker("Group by", selection: Binding(get: { a.group }, set: { var b = a; b.group = $0; text = b.text })) {
                 Text("Date").tag(Arrangement.Group.date)
                 Text("Model").tag(Arrangement.Group.model)
-                Text("Place").tag(Arrangement.Group.place)
+                Text("Project").tag(Arrangement.Group.place)
                 Text("None").tag(Arrangement.Group.none)
             }
             .pickerStyle(.menu)
@@ -307,7 +307,7 @@ struct ArrangeMenu: View {
             Section("Show") {
                 Toggle("Model", isOn: Binding(get: { a.showModel }, set: { var b = a; b.showModel = $0; text = b.text }))
                 Toggle("Time", isOn: Binding(get: { a.showTime }, set: { var b = a; b.showTime = $0; text = b.text }))
-                Toggle("Place", isOn: Binding(get: { a.showPlace }, set: { var b = a; b.showPlace = $0; text = b.text }))
+                Toggle("Project", isOn: Binding(get: { a.showPlace }, set: { var b = a; b.showPlace = $0; text = b.text }))
             }
         } label: { Image(systemName: "line.3.horizontal.decrease") }
         .accessibilityLabel("Group and sort chats")

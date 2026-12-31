@@ -18,7 +18,7 @@ set -eu
 export LC_ALL=C
 cd "$(dirname "$0")"
 url=https://github.com/wannabespace/marrowkit.git
-packages="flow edit keys prim route probe marrow update"
+packages="native edit hotkeys prim router testing marrow updater"
 manifests="package.blood headless/package.blood"
 lock=kit/kit.lock
 tmp=$(mktemp -d)

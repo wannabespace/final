@@ -213,12 +213,12 @@ internal fun ArrangeMenu() {
     val a = AppModel.arranged
     Box {
         IconButton("line.3.horizontal.decrease", "Group and sort chats", Ink.fg) { open = true }
-        Menu(open, { open = false }, Arranged.Group.entries.map { g -> Choice(if (g == Arranged.Group.None) "No groups" else "Group by ${g.name}", picked = a.group == g) { AppModel.arrange(a.copy(group = g)) } } + listOf(
+        Menu(open, { open = false }, Arranged.Group.entries.map { g -> Choice(if (g == Arranged.Group.None) "No groups" else "Group by ${if (g == Arranged.Group.Place) "Project" else g.name}", picked = a.group == g) { AppModel.arrange(a.copy(group = g)) } } + listOf(
             Choice("Sort by Last Activity", picked = !a.created) { AppModel.arrange(a.copy(created = false)) },
             Choice("Sort by Created", picked = a.created) { AppModel.arrange(a.copy(created = true)) },
             Choice("Show Model", picked = a.showModel) { AppModel.arrange(a.copy(showModel = !a.showModel)) },
             Choice("Show Time", picked = a.showTime) { AppModel.arrange(a.copy(showTime = !a.showTime)) },
-            Choice("Show Place", picked = a.showPlace) { AppModel.arrange(a.copy(showPlace = !a.showPlace)) },
+            Choice("Show Project", picked = a.showPlace) { AppModel.arrange(a.copy(showPlace = !a.showPlace)) },
         ))
     }
 }

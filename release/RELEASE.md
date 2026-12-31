@@ -86,7 +86,7 @@ How each device gets a new Final is `settings/fleet.blood`. Two are not updated 
 - **`final update` on a Linux machine used alone.** The feed has the Mac's files only; the Linux servers travel
   sealed in the app's Resources and have no signature of their own. It needs, of MarrowKit Release: `final-linux-arm64` and
   `final-linux-x86_64` as files of a release, with a feed for each (`latest-linux-<arch>.json`) signed by a key Linux can
-  check without Apple (MarrowKit's `linux.key`, ed25519, whose `update` takes only an AppImage today). Then the
+  check without Apple (MarrowKit's `linux.key`, ed25519, whose `updater` takes only an AppImage today). Then the
   command, on a press, fetches, checks against the public half built into it, and replaces `~/.final/bin/final`,
   `version` and `build` as `install_script` does. Until then such a machine is updated by a Mac that connects to it.
 - **A phone's word that a newer app is out.** Neither app is in a store, so nothing can say what is. Once the
