@@ -13,7 +13,8 @@ public func deviceLine(name: String, publicLine: String, version: String) -> Str
 }
 
 /// A name another device gave, made safe to show and keep (`phone_name`): no control character nor one that
-/// turns text around, at most forty bytes.
+/// turns text around, at most forty characters, cut between words where one ends past
+/// half of them.
 public func safeName(_ raw: String) -> String {
     var out = String.UnicodeScalarView()
     for c in raw.unicodeScalars {
@@ -21,9 +22,12 @@ public func safeName(_ raw: String) -> String {
         let bad = v < 0x20 || (0x7f..<0xa0).contains(v) || (0x2028...0x202e).contains(v) || (0x2066...0x2069).contains(v) || v == 0x200e || v == 0x200f
         out.append(bad ? " " : c)
     }
-    var s = String(out).trimmingCharacters(in: .whitespaces)
-    while s.utf8.count > 40 { s.removeLast() }
-    return s.trimmingCharacters(in: .whitespaces)
+    let s = Array(String(out).trimmingCharacters(in: .whitespaces).unicodeScalars)
+    var cut = min(s.count, 40)
+    if s.count > 40, s[40] != " ", let word = s[20..<40].lastIndex(of: " ") { cut = word }
+    var name = String.UnicodeScalarView()
+    name.append(contentsOf: s[..<cut])
+    return String(name).trimmingCharacters(in: .whitespaces)
 }
 
 /// The machine another named, when it can be one (`safe_place`): an address with no path, of what ssh and Boat take.

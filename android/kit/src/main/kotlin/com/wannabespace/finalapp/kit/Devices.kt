@@ -15,11 +15,13 @@ fun deviceLine(name: String, publicLine: String, version: String): String {
 private val unsafe = Regex("[\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069\\u200e\\u200f]")
 
 /** A name another device gave, made safe to show and keep (phone_name): no control character nor one that
- *  turns text around, at most forty bytes. */
+ *  turns text around, at most forty characters, cut between words where one ends past half of them. */
 fun safeName(raw: String): String {
-    var s = raw.replace(unsafe, " ").trim()
-    while (s.toByteArray().size > 40) s = s.substring(0, s.offsetByCodePoints(s.length, -1))
-    return s.trim()
+    val s = raw.replace(unsafe, " ").trim()
+    if (s.codePointCount(0, s.length) <= 40) return s
+    val end = s.offsetByCodePoints(0, 40)
+    val word = s.lastIndexOf(' ', end)
+    return s.substring(0, if (word >= s.offsetByCodePoints(0, 20)) word else end).trim()
 }
 
 private val hostChars = Regex("[A-Za-z0-9._@:-]{1,255}")

@@ -26,6 +26,11 @@ Many chats
 - Grouped by project, two projects whose folders have the same name are two groups, told apart by their path or their
   machine. On a phone as well, and on Android a worktree's chat is under its project.
 
+Small things
+
+- The @ list finds a file by small letters in any alphabet and without its accents: "resume" finds "Résumé".
+- A device's long name is cut between words, and counts letters: one in Cyrillic is no longer cut at half.
+
 Phones
 
 - On Android a message sent while the machine cannot be reached stays in the chat as "Not sent", with Edit and Remove,
