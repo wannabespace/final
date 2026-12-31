@@ -54,7 +54,7 @@ extension Limits {
 extension Chat {
     /// Whether it is a subagent on another machine than this server's (`Chat.far`): the sign-ins here are none of its,
     /// and it moves to no other CLI.
-    var far: Bool { cwd.contains("://") }
+    public var far: Bool { cwd.contains("://") }
 
     /// The error it ended on that another model, CLI or sign-in may go past (`Chat.stuck`).
     public var stuck: Int? {

@@ -72,7 +72,7 @@ internal fun MachinesScreen() {
                     }
                 }
                 item { SectionLabel("Used before", Modifier.padding(horizontal = Space.inset)) }
-                items(kept.filter { it.address.contains(find.trim(), ignoreCase = true) }, { it.address }) { MachineRow(it) }
+                items(kept.filter { it.address.contains(find.trim(), ignoreCase = true) || it.name.contains(find.trim(), ignoreCase = true) }, { it.address }) { MachineRow(it) }
             }
             item { SectionLabel("Providers", Modifier.padding(horizontal = Space.inset).padding(top = 16.dp)) }
             items(Provider.entries) { p ->
@@ -147,7 +147,7 @@ private fun MachineRow(kept: Kept.Machine) {
     val detail = listOfNotNull(if (kept.remote.via == "boat") "Boat" else kept.provider.title, givenWords(kept).ifEmpty { null }, if (n == 0) null else if (n == 1) "1 project" else "$n projects", failed?.why).joinToString(" · ")
     var menu by remember { mutableStateOf(false) }
     Box {
-        ListRow(kept.name, Modifier.tap(hold = { menu = true }) { AppModel.path.add(Route.OnMachine(kept.address)) }, "server.rack", if (over == null) detail else overShort(over), warn = over != null) {
+        ListRow(kept.name, Modifier.tap(hold = { menu = true }) { AppModel.path.add(Route.OnMachine(kept.address)) }, "server.rack", if (over == null) detail else overShort(over), warn = over != null, under = kept.by.isNotEmpty()) {
             if (failed != null) FailedMark() else {
                 if (over != null) Mark("externaldrive", Ink.destructive)
                 Mark("chevron.right")

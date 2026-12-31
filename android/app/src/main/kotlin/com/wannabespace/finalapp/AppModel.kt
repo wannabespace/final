@@ -177,6 +177,7 @@ internal object AppModel {
                 is GivenOutcome.Gone -> { path.removeAll { r -> (r is Route.OnMachine && r.address == out.address) || (r is Route.OnProject && Remote.of(r.address)?.machine?.address == out.address) || (r is Route.OnChat && Remote.of(r.address)?.machine?.address == out.address) }; forget(out.address) }
             }
         }
+        p.through = { id -> (projects.values + everywhere.values).firstOrNull { it.passes(id) } }
         p.finished = { chat ->
             // A full context's turn goes on in a new session, unless it stays as it is.
             if (chat.full) scope.launch {

@@ -150,7 +150,7 @@ struct ChatView: View {
                 // A chat of the server's opened before its rows came (a banner tapped as the app
                 // starts): it says it is coming, not that it is new.
                 VStack(spacing: 18) {
-                    Pending(text: "Opening chat").frame(maxWidth: .infinity).padding(.top, 120)
+                    if case .failed = project.state { Color.clear.frame(height: 12) } else { Pending(text: "Opening chat").frame(maxWidth: .infinity).padding(.top, 120) }
                     LinkNote(state: project.state, machine: project.machine) { project.retry() }
                     Spacer()
                 }
@@ -394,14 +394,14 @@ struct ChatView: View {
     private func subtitle(_ c: Chat?) -> String {
         var parts = [project.name]
         if let c, !c.branch.isEmpty { parts.append(c.branch) }
-        parts.append(project.machine.name)
+        parts.append(c.map(project.machineName) ?? project.machine.name)
         return parts.joined(separator: " · ")
     }
 
     @ViewBuilder private func transcript(_ c: Chat) -> some View {
         ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: Space.item) {
+                Rows(lazy: c.earlier > 0 || c.items.count > 60) {
                     if !c.whole {
                         // Its row alone so far: its log is on its way (`open` .. `shown`).
                         Pending(text: "Opening \(c.title)").frame(maxWidth: .infinity).padding(.top, 80)
@@ -453,11 +453,11 @@ struct ChatView: View {
             })
             .confirmationDialog(tapped.map { $0.1 > 0 ? "\($0.0):\($0.1)" : $0.0 } ?? "", isPresented: Binding(get: { tapped != nil }, set: { if !$0 { tapped = nil } }), titleVisibility: .visible) {
                 if let (p, l) = tapped {
-                    if kindByExt(p) != nil { Button("Open") { bring(p) } }
+                    if kindByExt(p) != nil, !c.far { Button("Open") { bring(p) } }
                     Button("Copy Path") { UIPasteboard.general.string = l > 0 ? "\(p):\(l)" : p }
                     Button("Quote") { toDraft(l > 0 ? "\(p):\(l)" : p, quoted: true) }
                 }
-            } message: { Text("A file on \(project.machine.name)") }
+            } message: { Text("A file on \(project.machineName(c))") }
             .sheet(item: $shown) { r in
                 ScrollView { PathFile(ref: r).padding(16).padding(.top, 8) }.presentationDetents([.medium, .large]).presentationBackground(Ink.surface)
             }
@@ -562,6 +562,18 @@ struct ChatView: View {
     }
 }
 
+/// A transcript's rows, laid out as they are seen only where there are many: a lazy stack guesses the heights
+/// it has not measured, and of a few tall rows (a card of ways, a large text size) guessed so far off that the
+/// chat opened with its end under the composer, or on nothing at all. Decided once, as a chat opens.
+private struct Rows<Content: View>: View {
+    @State private var lazy: Bool
+    private let content: Content
+    init(lazy: Bool, @ViewBuilder content: () -> Content) { _lazy = State(initialValue: lazy); self.content = content() }
+    var body: some View {
+        if lazy { LazyVStack(alignment: .leading, spacing: Space.item) { content } } else { VStack(alignment: .leading, spacing: Space.item) { content } }
+    }
+}
+
 /// An empty chat: the sunrise, "Let's build" and the folder, and the composer under them; the
 /// first message sends the composer down to the foot.
 struct EmptyChat: View {
@@ -571,6 +583,7 @@ struct EmptyChat: View {
     var space: Namespace.ID
     var command: (SlashRow) -> Void
     @State private var rise = 0.0
+    @State private var at = ScrollPosition()
     @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
@@ -597,6 +610,9 @@ struct EmptyChat: View {
         // The / and @ lists open over the composer: what is under it stays where it is, so the
         // composer stays over the keyboard and the sunrise goes up out of the way.
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        .scrollPosition($at)
+        // The keyboard takes from the room and not from what is in it, which the anchor does not follow.
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in at.scrollTo(edge: .bottom) }
         .task {
             guard !still else { rise = 1; return }
             for k in 1...Motion.dawnSteps {
@@ -973,7 +989,7 @@ struct ErrorCard: View {
     private func none(_ now: Date) -> String { chat.stuck != nil && project.waysOn(chat, now: now).isEmpty ? project.noWays(chat, now: now) : "" }
 
     private var failure: some View {
-        let agent = chat.agent, m = project.machine.name
+        let agent = chat.agent, m = project.machineName(chat)
         let out = signedOut(item.detail + " " + item.text), missing = agentMissing(item.text)
         // What to run there, which the phone cannot: its sign-in.
         let run = out ? agent.login : ""
@@ -1002,7 +1018,7 @@ struct WayButtons: View {
     var take: (GoOn) -> Void
     var body: some View {
         ForEach(ways) { w in
-            Button { take(w) } label: { HStack(spacing: 6) { Mark(symbol: w.agent.symbol, ink: Ink.fg, side: 12); Text(w.label).lineLimit(1) } }.buttonStyle(.final(.outline, small: true))
+            Button { take(w) } label: { HStack(spacing: 6) { Mark(symbol: w.agent.symbol, ink: Ink.fg, side: 12); Text(w.label) } }.buttonStyle(.final(.outline, small: true))
         }
     }
 }

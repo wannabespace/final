@@ -217,6 +217,8 @@ public final class Project: Identifiable {
     @ObservationIgnored var taking: (chat: String, text: String)?
     /// Called as a machine a Mac gave this phone came into its list, or is to go from it.
     @ObservationIgnored public var given: ((GivenOutcome) -> Void)?
+    /// This phone's link to another machine whose server started chat `id` on this one, and keeps a copy of it.
+    @ObservationIgnored public var through: ((_ id: String) -> Project?)?
     /// Called with a chat and the message taken back out of its queue for its draft.
     @ObservationIgnored public var gaveBack: ((String, Item) -> Void)?
     public var state: LinkState = .idle
@@ -464,6 +466,18 @@ public final class Project: Identifiable {
         outbox.append(line + "\n")
         flush()
     }
+
+    /// Says of chat `id` what its agent's server can do too: to that one, and true, while this machine is out of reach
+    /// and that one is not (`App.line_machine`). Never a message: only this server's log says whether one arrived.
+    @discardableResult
+    private func sayThrough(_ line: String, _ id: String) -> Bool {
+        guard state != .joined, let p = through?(id) else { say(line); return false }
+        p.say(line)
+        return true
+    }
+
+    /// Whether this link's server started chat `id` on another machine, and is in reach.
+    public func passes(_ id: String) -> Bool { state == .joined && chat(id)?.far == true }
 
     /// Writes what waits for the server, once it is joined.
     func flush() {
@@ -820,7 +834,7 @@ public final class Project: Identifiable {
         guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].busy, !chats[i].stopping else { return }
         chats[i].stopping = true
         track(.turnStop, props(chats[i]))
-        say("stop\t\(id)")
+        if sayThrough("stop\t\(id)", id) { chats[i].fail("Not reached: it may still work on \(machine.name).", "") }
     }
 
     /// Whether chat `id` can go on with the turn the person stopped (`App.can_resume`).
@@ -837,11 +851,11 @@ public final class Project: Identifiable {
         say("resume\t\(id)")
     }
 
-    /// After a turn that failed (`App.retry`): one the server's end cut goes on, a message its agent may not
+    /// After a turn that failed (`App.retry`): one the server's end cut or whose agent was missing goes on, a message its agent may not
     /// have read is that one, and else the last is sent again.
     public func again(_ id: String) {
         guard let c = chat(id), !c.busy else { return }
-        if c.items.last?.stop == Stop.cut.rawValue { return say("resume\t\(id)") }
+        if let l = c.items.last, l.stop == Stop.cut.rawValue || l.kind == .error && agentMissing(l.text) { return say("resume\t\(id)") }
         if let k = c.queue.firstIndex(where: { $0.lot == .doubt }) { return interrupt(id, k) }
         if let text = c.sentBack(1) { send(id, text: text) }
     }
@@ -887,7 +901,7 @@ public final class Project: Identifiable {
             return
         }
         chats[i].name = fitTitle(t)
-        say(record("rename\t\(id)", t))
+        sayThrough(record("rename\t\(id)", t), id)
     }
 
     public func archive(_ id: String) { putAway(id, true) }
@@ -897,7 +911,7 @@ public final class Project: Identifiable {
         guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
         chats[i].archived = away
         track(away ? .chatArchive : .chatUnarchive, Usage.Props(bot: chats[i].isBot))
-        say((away ? "archive\t" : "unarchive\t") + id)
+        sayThrough((away ? "archive\t" : "unarchive\t") + id, id)
     }
 
     /// Picks the model of a started chat: the next message sets it first. Another agent's is a bot's
@@ -916,7 +930,7 @@ public final class Project: Identifiable {
     public func seen(_ id: String) {
         guard let i = chats.firstIndex(where: { $0.id == id }), chats[i].unread else { return }
         chats[i].unread = false
-        say("read\t\(id)")
+        sayThrough("read\t\(id)", id)
     }
 
     /// How agent `a`'s list stands here (`App.agent_state`): "asking" until the server says.

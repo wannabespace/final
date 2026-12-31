@@ -89,6 +89,8 @@ import com.wannabespace.finalapp.kit.carryWords
 import com.wannabespace.finalapp.kit.commandLabel
 import com.wannabespace.finalapp.kit.duration
 import com.wannabespace.finalapp.kit.failureTitle
+import com.wannabespace.finalapp.kit.LinkState
+import com.wannabespace.finalapp.kit.far
 import com.wannabespace.finalapp.kit.folderName
 import com.wannabespace.finalapp.kit.go
 import com.wannabespace.finalapp.kit.goneOf
@@ -100,6 +102,7 @@ import com.wannabespace.finalapp.kit.leftRunning
 import com.wannabespace.finalapp.kit.limitNow
 import com.wannabespace.finalapp.kit.linkReply
 import com.wannabespace.finalapp.kit.linkedPath
+import com.wannabespace.finalapp.kit.machineName
 import com.wannabespace.finalapp.kit.movedOn
 import com.wannabespace.finalapp.kit.namedPictures
 import com.wannabespace.finalapp.kit.noWays
@@ -286,7 +289,7 @@ internal fun ChatScreen(project: Project, id: String) {
         }
         Column(Modifier.weight(1f).windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
             if (coming) {
-                Pending("Opening chat", Modifier.padding(top = 120.dp))
+                if (project.state !is LinkState.Failed) Pending("Opening chat", Modifier.padding(top = 120.dp))
                 LinkNote(project.state, machine, Modifier.padding(Space.column)) { project.retry() }
             } else if (c == null || !started) EmptyChat(project, id, c) { composer(true) } else {
                 if (c.isBot) BotStrip(project, c) { sheet = it }
@@ -334,10 +337,10 @@ internal fun ChatScreen(project: Project, id: String) {
         AlertDialog(
             { tapped = null }, {
                 FinalButton("Quote") { tapped = null; toDraft(p, true) }
-                if (kindByExt(path) != null) FinalButton("Open") { tapped = null; shown = PictureRef(machine, pictureAt(path, ""), of = System.nanoTime().toString()) }
+                if (kindByExt(path) != null && c?.far != true) FinalButton("Open") { tapped = null; shown = PictureRef(machine, pictureAt(path, ""), of = System.nanoTime().toString()) }
             },
             dismissButton = { FinalButton("Copy Path") { tapped = null; context.copy(p) } },
-            title = { Text(p, style = Face.command) }, text = { Text("A file on ${machine.name}", style = Face.line) }, shape = RectangleShape, containerColor = Ink.body,
+            title = { Text(p, style = Face.command) }, text = { Text("A file on ${c?.let(project::machineName) ?: machine.name}", style = Face.line) }, shape = RectangleShape, containerColor = Ink.body,
         )
     }
     shown?.let { r -> Sheet(File(r.path).name, { shown = null }) { Column(Modifier.verticalScroll(rememberScrollState()).padding(Space.column).padding(bottom = 32.dp)) { PathFile(r) } } }
@@ -347,7 +350,7 @@ internal fun ChatScreen(project: Project, id: String) {
  *  under its title, a tap on which goes back to it. */
 @Composable
 private fun Header(project: Project, c: Chat?, coming: Boolean) {
-    val place = listOfNotNull(project.name, c?.branch?.ifEmpty { null }, project.machine.name).joinToString(" · ")
+    val place = listOfNotNull(project.name, c?.branch?.ifEmpty { null }, c?.let(project::machineName) ?: project.machine.name).joinToString(" · ")
     val owner = c?.let { project.chat(it.parent) }?.takeIf { it.isBot }
     val title = if (c != null && (!c.blank || c.isBot)) c.title else if (coming) "" else "New Chat"
     if (c != null && c.isBot) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -639,7 +642,7 @@ private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean, s
         }
     }
     val agent = chat.agent
-    val m = project.machine.name
+    val m = project.machineName(chat)
     val out = signedOut(item.detail + " " + item.text)
     val missing = agentMissing(item.text)
     val web = LocalUriHandler.current
