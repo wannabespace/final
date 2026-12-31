@@ -134,7 +134,17 @@ internal object AppModel {
         beginUsage()
         hello = !prefs.getBoolean("seen.hello", false)
         arranged = Arranged.read(prefs.getString("arrangement", "") ?: "")
+        unfolded = prefs.getStringSet("unfolded", null)?.toSet() ?: emptySet()
         Notify.start(app)
+    }
+
+    /** The bots, by id, whose subagents are open under them in the lists: none until the person opens them. */
+    var unfolded by mutableStateOf(emptySet<String>())
+        private set
+
+    fun fold(bot: String) {
+        unfolded = if (bot in unfolded) unfolded - bot else unfolded + bot
+        prefs.edit().putStringSet("unfolded", unfolded).apply()
     }
 
     fun arrange(a: Arranged) {

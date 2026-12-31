@@ -98,9 +98,23 @@ private fun ranked(all: List<Chat>): List<Chat> {
     return working + unseen + seen
 }
 
-/** The chats a bot's row has under it in the list (App.bot_rows): what works, what failed unseen, or
- *  what is on screen. One that ended well is the bot's news, held by its agents list. */
-fun Project.under(bot: String): List<Chat> = kids(bot).filter { it.busy || (it.unread && it.endMark == "error") || it.id == watching }
+/** The chats a bot's row has under it in the list once it is open (App.under): what works, what waits for its
+ *  limit or an answer the bot left to the person, what failed unseen, or what is on screen. One that ended
+ *  well is the bot's news, held by its agents list. */
+fun Project.under(bot: String): List<Chat> {
+    val asks = chat(bot)?.let { kidWaiting(it) }?.id
+    return kids(bot).filter { it.busy || it.stuckKid || it.id == asks || it.id == watching }
+}
+
+/** Whether a subagent needs the person though it asks nothing (App.stuck_kid). */
+private val Chat.stuckKid: Boolean get() = !archived && hold != null || unread && endMark == "error"
+
+/** What a bot's row says for the subagents shut under it that need the person (App.shut_news):
+ *  "1 waiting for a limit, 2 failed", "" for none; and whether one failed. */
+fun Project.carried(bot: String): Pair<String, Boolean> {
+    val (held, failed) = kids(bot).filter { it.stuckKid }.partition { it.hold != null }
+    return listOfNotNull("${held.size} waiting for a limit".takeIf { held.isNotEmpty() }, "${failed.size} failed".takeIf { failed.isNotEmpty() }).joinToString(", ") to failed.isNotEmpty()
+}
 
 /** The agents button's words (kids_label): how many work, else how many it has; "" before its first. */
 fun Project.kidsLabel(bot: String): String {

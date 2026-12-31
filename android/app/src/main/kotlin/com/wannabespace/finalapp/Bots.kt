@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,6 +43,7 @@ import com.wannabespace.finalapp.kit.Item
 import com.wannabespace.finalapp.kit.Project
 import com.wannabespace.finalapp.kit.botOpening
 import com.wannabespace.finalapp.kit.botWords
+import com.wannabespace.finalapp.kit.carried
 import com.wannabespace.finalapp.kit.duration
 import com.wannabespace.finalapp.kit.folderName
 import com.wannabespace.finalapp.kit.foldersLabel
@@ -57,6 +60,7 @@ import com.wannabespace.finalapp.kit.kidsWaiting
 import com.wannabespace.finalapp.kit.mayMove
 import com.wannabespace.finalapp.kit.noWays
 import com.wannabespace.finalapp.kit.timersLabel
+import com.wannabespace.finalapp.kit.under
 import com.wannabespace.finalapp.kit.waysOn
 import java.time.LocalDate
 
@@ -72,18 +76,26 @@ internal fun BotHint(make: () -> Unit) {
 internal fun BotRow(bot: Chat, project: Project, rename: () -> Unit, open: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val (st, n) = project.botState(bot)
+    // Its subagents are shut under it until the person opens them; shut, the row says what needs the person in them.
+    val under = project.under(bot.id).isNotEmpty()
+    val opened = bot.id in AppModel.unfolded
+    val (news, failed) = if (opened) "" to false else project.carried(bot.id)
     Box {
-        Row(Modifier.tap(hold = { menu = true }, onClick = open).fillMaxWidth().heightIn(min = Space.tall).padding(horizontal = Space.inset, vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Row(Modifier.semantics { if (under) stateDescription = if (opened) "Expanded" else "Collapsed" }.tap(hold = { menu = true }, onClick = open).fillMaxWidth().heightIn(min = Space.tall).padding(horizontal = Space.inset, vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Avatar(bot.seed, 24.dp)
             Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(bot.title, Modifier.weight(1f), Ink.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.row)
-                    Status(bot)
+                    if (under) IconButton(if (opened) "chevron.down" else "chevron.right", if (opened) "Hide subagents" else "Show subagents", side = Tall.mini, scale = 1f) { AppModel.fold(bot.id) }
+                    if (failed && !bot.busy && st != BotState.NeedsYou) Box(Modifier.size(22.dp, 16.dp), Alignment.CenterEnd) { FailedMark() } else Status(bot)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Mark(bot.agent.symbol)
-                    Text(project.label(bot), Modifier.weight(1f, fill = false), Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondary)
-                    Text(botWords(st, n), color = if (st == BotState.Failed) Ink.destructive else if (st == BotState.NeedsYou) Ink.fg else Ink.muted, maxLines = 1, style = Face.secondary)
+                    // The model gives way to what needs the person.
+                    if (news.isEmpty()) {
+                        Mark(bot.agent.symbol)
+                        Text(project.label(bot), Modifier.weight(1f, fill = false), Ink.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Face.secondary)
+                    }
+                    Text(if (news.isEmpty()) botWords(st, n) else if (st == BotState.Idle) news else "${botWords(st, n)} · $news", overflow = TextOverflow.Ellipsis, color = if (st == BotState.Failed) Ink.destructive else if (st == BotState.NeedsYou) Ink.fg else Ink.muted, maxLines = 1, style = Face.secondary)
                 }
             }
         }

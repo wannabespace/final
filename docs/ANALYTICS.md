@@ -208,6 +208,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `centre_toggle` | The command centre opens or closes (⌘K); what is typed there is never sent. | open: bool |
 | `archived_toggle` | Archived chats are shown or hidden. | open: bool |
 | `chats_toggle` | The Chats section opens or closes. | open: bool |
+| `bot_fold` | The subagents under a bot's row open or shut. | open: bool, count: u64 |
 | `arrange_toggle` | The chat list's arrangement opens or closes. | open: bool |
 | `list_group` | The chat list is grouped. | list_group: enum |
 | `list_sort` | The chat list is sorted. | list_sort: enum |

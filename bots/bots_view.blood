@@ -1,8 +1,7 @@
 namespace final
 
 /// The Bots section, first in the list's one scroll: a label with New Bot beside it, then each
-/// bot with what it started that works, failed unseen or is open nested under it (`bot_rows`),
-/// then the bots the window saw on other machines. With none yet, one row offers to make one.
+/// bot with what it started nested under it while the person has it open (`App.under`), then the bots the window saw on other machines. With none yet, one row offers to make one.
 /// Its height is `bots_h`, which the chat rows under it are placed by.
 priv fn bots_section(mut v: ui.View<Msg>, a: App, t: Theme) {
     let far = a.far()
@@ -31,11 +30,23 @@ priv fn bots_section(mut v: ui.View<Msg>, a: App, t: Theme) {
             }
         }
     }
-    let rows = a.bot_rows()
-    if rows.is_empty() && far.is_empty() { return }
+    let bots = a.bots()
+    if bots.is_empty() && far.is_empty() { return }
     v.col("bots", ui.Box { w: .Fill, gap: LIST_GAP }) { mut v =>
         prim.group(mut v)
-        for (i, under) in rows { chat_row_in(mut v, a, i, if under { BOT_FACE + ROW_GAP } else { 0.0 }, !under && named, t) }
+        for i in bots {
+            chat_row_in(mut v, a, i, 0.0, named, t)
+            let under = a.under(i)
+            if under.is_empty() { continue }
+            // One drawer for all of them, there while it is shut too: so opening and shutting moves the rows
+            // below by its height alone, on one spring, and what starts or ends meanwhile is in its place at once.
+            let moves = a.folding(i)
+            let rows = a.under_rows(i)
+            v.col("under-${a.chats[i].id}", ui.Box { style: if moves { drawer(mut v, t) } else { ui.StyleId.none() }, w: .Fill, h: .Fixed { pt: a.rows_h(rows) }, gap: LIST_GAP }) { mut v =>
+                if moves { v.spring_size() }
+                for k in (if moves { under } else { rows }) { chat_row_in(mut v, a, k, BOT_FACE + ROW_GAP, false, t) }
+            }
+        }
         for j in far { far_row(mut v, a, j, t) }
     }
 }
@@ -53,19 +64,65 @@ pub fn App.bots_named(a: App) -> bool {
     machines.len() > 1
 }
 
-/// The Bots section's rows in order: each bot, and under it (`true`) what it started that works,
-/// that failed unseen, or that a group shows. One that ended well and unseen is its bot's news, not a
-/// row: the bot heard of it, and its "N working" list (⌘E) holds it until it is opened.
-pub fn App.bot_rows(a: App) -> Vec<(u64, bool)> {
-    let out: Vec<(u64, bool)> = []
-    for i in a.bots() {
-        out.push((i, false))
-        for k in a.kids(a.chats[i].id) {
-            let c = a.chats[k]
-            if c.busy || (c.unread && c.end_mark() == "error") || k == a.current || a.in_group(k) || a.drags(c.id) { out.push((k, true)) }
-        }
-    }
-    out
+/// What bot `i` started that has a row under it once it is open, in the order it started them: what
+/// works, waits for its limit or for an answer the bot left to the person, failed unseen, or that a group
+/// shows. One that ended well and unseen is its bot's news, not a row: the bot heard of it, and its
+/// "N working" list (⌘E) holds it until it is opened.
+pub fn App.under(a: App, i: u64) -> Vec<u64> {
+    let kids = a.kids(a.chats[i].id)
+    if kids.is_empty() { return kids }
+    let asks = a.kid_waiting(i)
+    [k for k in kids if a.chats[k].busy || a.lost(k) || a.stuck_kid(k) || asks == .Some(k) || k == a.current || a.in_group(k) || a.drags(a.chats[k].id) || a.renames_row(k)]
+}
+
+/// Whether subagent `k` needs the person though it asks nothing: it waits for its limit, or failed unseen.
+priv fn App.stuck_kid(a: App, k: u64) -> bool {
+    let c = a.chats[k]
+    !c.archived && c.hold is .Some(_) || c.unread && c.end_mark() == "error"
+}
+
+priv fn App.renames_row(a: App, k: u64) -> bool { a.renaming == .Some(k) && a.rename_at == TitleAt.Row }
+
+/// Whether the person has bot `i`'s subagents open under it: shut until they open them, and kept so.
+pub fn App.unfolded(a: App, i: u64) -> bool { a.unfolded_bots.contains(a.chats[i].id) }
+
+/// The rows under bot `i` now: all of `under` while it is open; shut, only one whose title is being edited there.
+pub fn App.under_rows(a: App, i: u64) -> Vec<u64> {
+    let under = a.under(i)
+    if a.unfolded(i) { under } else { under.filter(|k| a.renames_row(k)) }
+}
+
+/// Whether bot `i`'s subagents are opening or shutting.
+pub fn App.folding(a: App, i: u64) -> bool { a.beat("under:${a.chats[i].id}") is .Some(_) }
+
+/// Opens or shuts the subagents under bot `id`: at once from a key, as the sidebar itself.
+pub fn App.fold_kids(mut a: App, id: str) {
+    if a.unfolded_bots.contains(id) { a.unfolded_bots.retain(|x| x != id) } else { a.unfolded_bots.push(id.clone()) }
+    if !a.root.by_key { a.strike("under:$id", "", 1, ROOM_NS) }
+}
+
+/// What bot `i`'s row says for the subagents shut under it that need the person: the mark, before the
+/// bot's own while it only works or rests, and how many ("1 waiting for a limit, 2 failed"). A question is
+/// the bot's already (`App.needs_you`), and one that ended well says nothing.
+pub fn App.shut_news(a: App, i: u64) -> (Option<Status>, str) {
+    if a.unfolded(i) { return (.None, "") }
+    let stuck = [if a.chats[k].hold is .Some(_) { "waiting for a limit" } else { "failed" } for k in a.kids(a.chats[i].id) if a.stuck_kid(k)]
+    if stuck.is_empty() { return (.None, "") }
+    (.Some(if stuck.any(|x| x == "failed") { Status.Failed } else { Status.Held }), kids_sum(stuck).0)
+}
+
+/// Rows `ixs` one under the other, `LIST_GAP` apart.
+priv fn App.rows_h(a: App, ixs: Vec<u64>) -> f32 {
+    let h: f32 = 0.0
+    for i in ixs { h += a.row_h(i) + LIST_GAP }
+    std.f32.max(0.0, h - LIST_GAP)
+}
+
+/// How much taller the list is, or was, by what opens or shuts now: the chats' rows below are built that far on.
+pub fn App.folding_h(a: App) -> f32 {
+    let h: f32 = 0.0
+    for i in a.bots() { if a.folding(i) { h += a.rows_h(a.under(i)) } }
+    h
 }
 
 /// The Bots section's height, as `bots_section` lays it: its label, the invitation or its rows
@@ -73,8 +130,11 @@ pub fn App.bot_rows(a: App) -> Vec<(u64, bool)> {
 pub fn App.bots_h(a: App) -> f32 {
     let h = CHATS_HEAD_H + (if a.invites() { BOT_ROW_H } else { 0.0 })
     let n: u64 = 0
-    for (i, under) in a.bot_rows() {
-        h += if under { a.row_h(i) } else { BOT_ROW_H }
+    for i in a.bots() {
+        h += BOT_ROW_H
+        n += 1
+        if a.under(i).is_empty() { continue }
+        h += a.rows_h(a.under_rows(i))
         n += 1
     }
     n += a.far().len()
