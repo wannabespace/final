@@ -44,7 +44,8 @@ val Chat.kidNow: String
  *  the start of its last reply or its error; one line (kid_last). */
 val Chat.kidLast: String
     get() {
-        if (!whole) return nowAs
+        // A row not opened here says how its last turn ended, as its "list" record has it.
+        if (!whole) return nowAs.ifEmpty { if (busy || endedAs == "Finished") "" else endedAs }
         for (it in items.asReversed()) {
             if (it.opens) break
             val text = when (it.kind) {

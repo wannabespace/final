@@ -377,7 +377,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         parent = p[6]
         archived = p[7] == "yes"
         active = at(p[8]); started = at(p[9])
-        busy = p[10] == "yes"; unread = p[11] == "yes"; asked = p[12] == "yes"
+        busy = p[10] == "yes"; stopping = stopping && busy; unread = p[11] == "yes"; asked = p[12] == "yes"
         size = n(p[13]); ends = p[14]; endedAs = p[15]
         var m = Meter()
         m.turns = n(p[16]); m.context = n(p[17]); m.window = n(p[18]); m.tokens = n(p[19]); m.cached = n(p[20])

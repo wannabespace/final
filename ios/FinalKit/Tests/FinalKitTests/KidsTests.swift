@@ -47,4 +47,36 @@ import Testing
     #expect(p.kidOn(here).isEmpty && p.machineName(here) == "mini")
     // Its worktree is not one of this machine's, where it would be found gone.
     #expect(!far.inWorktree && here.inWorktree)
+    #expect(rowPlace(far, Arrangement(), many: false, machine: "mini") == "rack · w · subagent-1")
+    #expect(rowPlace(kid("k3", "ssh://dev@rack/srv/w"), Arrangement(), many: false, machine: nil) == "rack · w")
+}
+
+@MainActor @Test func whatIsAskedOfASubagentOnASilentMachineGoesThroughItsAgentsServer() {
+    let far = Project(machine: Machine(remote: Remote(address: "ssh://u@mini")!, provider: .ssh), path: "/w")
+    let own = Project(machine: Machine(remote: Remote(address: "ssh://dev@rack")!, provider: .ssh), path: "/srv/w")
+    var copy = Chat(id: "k", cwd: "ssh://dev@rack/srv/w"), k = Chat(id: "k", cwd: "/srv/w")
+    copy.busy = true; k.busy = true
+    far.chats = [copy]; own.chats = [k]
+    own.through = { id in far.passes(id) ? far : nil }
+    // Neither is in reach: it waits for its own.
+    own.archive("k")
+    #expect(own.outbox == ["archive\tk\n"] && far.outbox.isEmpty)
+    far.state = .joined
+    own.interrupt("k")
+    #expect(far.outbox == ["stop\tk\n"] && own.outbox == ["archive\tk\n"])
+    let said = own.chat("k")!
+    #expect(!said.busy && !said.stopping && said.items.last?.text == "Not reached: it may still work on rack.")
+    own.unarchive("k")
+    #expect(far.outbox.last == "unarchive\tk\n")
+}
+
+@Test func aStopIsOverWithTheTurnOfAChatThatIsOnlyARow() {
+    var c = Chat(id: "k", cwd: "/w")
+    func row(_ busy: String) -> String { records("list", ["/w", "t", "", "", "", "0", "b", "", "0", "0", busy] + Array(repeating: "", count: listFields - 11)) }
+    c.apply(record: row("yes"))
+    c.stopping = true
+    c.apply(record: row("yes"))
+    #expect(c.stopping)
+    c.apply(record: row(""))
+    #expect(!c.stopping)
 }

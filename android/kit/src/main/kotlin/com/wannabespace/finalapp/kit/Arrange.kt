@@ -67,12 +67,12 @@ fun whereFrom(c: Chat, machine: String?): String {
 
 /** What a row's second line says of where its chat is from (row_meta): nothing unless the
  *  arrangement shows it; a worktree's branch, or every chat's folder once the list holds chats of
- *  more than one start ([many]). A chat whose worktree is gone says Removed ([gone], App.folder_gone). */
+ *  more than one start ([many]). A subagent on another machine always says which. A chat whose worktree is gone says Removed ([gone], App.folder_gone). */
 fun rowPlace(c: Chat, a: Arrangement, many: Boolean, machine: String?, gone: Boolean = false): String = when {
     !a.showPlace -> ""
     gone -> "Removed"
-    c.branch.isEmpty() && !many -> ""
-    else -> whereFrom(c, machine)
+    c.branch.isEmpty() && !many && !c.far -> ""
+    else -> whereFrom(c, if (c.far) Remote.of(c.cwd)?.name else machine)
 }
 
 /** Chats in the list's order, newest first: by when each started for Created, else by when each was
