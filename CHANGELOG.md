@@ -26,6 +26,11 @@ Many chats
 - Grouped by project, two projects whose folders have the same name are two groups, told apart by their path or their
   machine. On a phone as well, and on Android a worktree's chat is under its project.
 
+Machines
+
+- A machine only this Mac reaches, one of its OrbStack or behind a jump host, can be added to your other computers too:
+  they go to it through this Mac while it is awake. One that is stopped is not started by that.
+
 Phones
 
 - On Android a message sent while the machine cannot be reached stays in the chat as "Not sent", with Edit and Remove,

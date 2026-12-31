@@ -1,7 +1,8 @@
 import Foundation
 
 /// A folder on another machine, written where a folder's path goes, as the Mac writes it
-/// (server/remote.blood): `ssh://[user@]host[:port]/path`. The phone has no folders of its own, so every
+/// (server/remote.blood): `ssh://[user@]host[:port]/path`; a subagent's may be `through://<machine>!<host>/path`, a host
+/// only that machine reaches. The phone has no folders of its own, so every
 /// project it opens is one of these.
 public struct Remote: Equatable, Hashable, Sendable, Codable {
     public var via: String
@@ -13,7 +14,7 @@ public struct Remote: Equatable, Hashable, Sendable, Codable {
 
     /// The machine and path in address `cwd`, or nil for a plain path.
     public init?(address cwd: String) {
-        for via in ["ssh", "boat"] {
+        for via in ["ssh", "boat", "through"] {
             let head = via + "://"
             guard cwd.hasPrefix(head) else { continue }
             let rest = cwd.dropFirst(head.count)
@@ -52,8 +53,10 @@ public struct Remote: Equatable, Hashable, Sendable, Codable {
     /// The name its key is trusted under, as ssh's known_hosts writes it.
     public var hostID: String { port == 22 ? bare : "[\(bare)]:\(port)" }
 
-    /// The machine as the app names it: a tailnet's device without the tailnet.
+    /// The machine as the app names it: a tailnet's device without the tailnet, an OrbStack machine without its `@orb`.
     public var name: String {
+        if via == "through", let cut = host.firstIndex(of: "!") { return Remote(host: String(host[host.index(after: cut)...])).name }
+        if host.hasSuffix("@orb") { return host.dropLast(4).split(separator: "@").last.map(String.init) ?? host }
         let b = bare
         if b.hasSuffix(".ts.net"), let dot = b.firstIndex(of: ".") { return String(b[..<dot]) }
         return b

@@ -213,6 +213,9 @@ import Foundation
     #expect(p.holder(Chat(id: "c", cwd: "/w")) === here && p.holder(Chat(id: "c", cwd: "ssh://u@h/w")) === here)
     let far = p.holder(k)
     #expect(far.door === here && far.id == "ssh://mini" && far.name == "mini" && p.holder(k) === far)
+    // One only its agent's machine reaches is named for itself, and had the same way.
+    let orb = p.holder(Chat(id: "o", cwd: "through://me@studio!dev@orb/w"))
+    #expect(orb.door === here && orb.id == "through://me@studio!dev@orb" && orb.name == "dev")
     p.linkedTo = { $0 == mini.id ? mini : nil }
     #expect(p.holder(k) === mini)
 }

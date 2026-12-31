@@ -3,11 +3,12 @@ namespace final
 // Folders on other machines. One is written as an address wherever a folder's path goes:
 // `ssh://<host>/<path>` for a host of `~/.ssh/config`, a device of the tailnet or an OrbStack machine
 // (`<machine>@orb`, the ssh host OrbStack defines), `boat://<sandbox>/<path>` for a Boat sandbox.
+// `through://<machine>!<host>/<path>` is a host only that machine's own ssh reaches: the way goes through it.
 // That machine runs its own Final server, which keeps the chats and goes on with them when this
 // Mac sleeps; the window joins it over the connection (`attach.blood`), and puts Final there first
 // when it is missing or older.
 
-/// A folder on another machine: how it is reached ("ssh", "boat"), the machine and the path.
+/// A folder on another machine: how it is reached ("ssh", "boat", "through"), the machine and the path.
 @derive(Eq, Show)
 pub struct Remote { via: str, host: str, path: str }
 
@@ -15,7 +16,7 @@ pub struct Remote { via: str, host: str, path: str }
 pub fn remote_of(cwd: str) -> Option<Remote> {
     // This machine's, as most are: every chat's is asked for on every frame.
     if cwd.starts_with("/") { return .None }
-    for via in ["ssh", "boat"] {
+    for via in ["ssh", "boat", "through"] {
         let head = "$via://"
         if !cwd.starts_with(head) { continue }
         let rest = cwd[head.len()..cwd.len()].clone()
@@ -23,12 +24,32 @@ pub fn remote_of(cwd: str) -> Option<Remote> {
         let host = rest[0..cut].clone()
         // A leading dash would read as an option of the command that connects.
         if host.is_empty() || host.starts_with("-") { return .None }
+        if via == "through" {
+            let ends = host.split("!")
+            if ends.len() != 2 || ends[0].is_empty() || ends[1].is_empty() || ends[1].starts_with("-") { return .None }
+        }
         return .Some(Remote { via: via.clone(), host, path: rest[cut..rest.len()].clone() })
     }
     .None
 }
 
 pub fn Remote.at(r: Remote, path: str) -> str { "${r.via}://${r.host}$path" }
+
+/// For a machine reached through another: that one, and the machine as that one's ssh knows it.
+pub fn Remote.door(r: Remote) -> Option<(Remote, Remote)> {
+    if r.via != "through" { return .None }
+    let ends = r.host.split("!")
+    .Some((Remote { via: "ssh", host: ends[0].clone(), path: "" }, Remote { via: "ssh", host: ends[1].clone(), path: "" }))
+}
+
+/// The address of `there`, a host machine `door` reaches, by way of it.
+pub fn through_place(door: Remote, there: Remote) -> str { "through://${door.host}!${there.host}" }
+
+/// What `final --through` says of a machine its provider says is stopped: it is never started by this.
+pub const THROUGH_ASLEEP: str = "final-asleep"
+
+/// The line that has a machine's Final run `line` on `there`, by that machine's own way in (`through_main`).
+priv fn through_line(there: Remote, line: str) -> str { "~/.local/bin/final --through ${quoted(there.at(""))} ${quoted(line)}" }
 
 /// The path of folder `cwd` on the machine it is on.
 pub fn path_there(cwd: str) -> str { if remote_of(cwd) is .Some(r) { r.path.clone() } else { cwd.clone() } }
@@ -48,6 +69,7 @@ priv const ORB: str = "@orb"
 /// The machine as the window names it: a tailnet's device without the tailnet, an OrbStack
 /// machine without its user and `@orb`.
 pub fn Remote.name(r: Remote) -> str {
+    if r.door() is .Some((_, there)) { return there.name() }
     if r.host.ends_with(ORB) {
         let m = r.host[0..r.host.len() - ORB.len()].clone()
         let at = m.rfind("@") ?? return m
@@ -250,6 +272,7 @@ pub fn provider_named(key: str) -> Provider { providers().find(|p| p.key() == ke
 /// from stdin, so no argument is quoted twice, and what it leaves unread goes to the program the
 /// script becomes. Errors join the output, where the chat finds why a connection failed.
 pub fn connect_args(home: str, path: str, r: Remote) -> Vec<str> {
+    if r.via == "through" { return line_args(home, path, r, "bash -ls") }
     let a: Vec<str> = ["PATH=${tools_path(home, path)}", "/bin/sh", "-c", "exec \"$$@\" 2>&1", "sh"]
     if r.via == "boat" {
         a.append_cloned(["boat", "ssh", "--no-update", r.host.clone(), "--"])
@@ -268,19 +291,28 @@ pub fn connect_args(home: str, path: str, r: Remote) -> Vec<str> {
     a
 }
 
+/// The connection `connect_args` makes, the shell there given `line` in place of a script on stdin.
+pub fn line_args(home: str, path: str, r: Remote, line: str) -> Vec<str> {
+    if r.door() is .Some((door, there)) { return line_args(home, path, door, through_line(there, line)) }
+    let all = connect_args(home, path, r)
+    let out = all.slice(0, all.len() - 2)
+    out.push(line.clone())
+    out
+}
+
 /// Final's own known_hosts file.
 pub fn known_file(home: str) -> str { "$home/.final/known_hosts" }
 
 /// The command that runs `script` with `args` on the machine, for `/usr/bin/env`: the connection
 /// `connect_args` makes, its shell given one line that runs the script with its arguments, each
 /// quoted once (the line is all that reaches the shell there, which splits it again).
-pub fn script_args(home: str, path: str, r: Remote, script: str, args: Vec<str>) -> Vec<str> {
-    let all = connect_args(home, path, r)
-    let out = all.slice(0, all.len() - 2)
+pub fn script_args(home: str, path: str, r: Remote, script: str, args: Vec<str>) -> Vec<str> { line_args(home, path, r, script_line(script, args)) }
+
+/// That line.
+pub fn script_line(script: str, args: Vec<str>) -> str {
     let line = "sh -c ${quoted(script)} sh"
     for x in args { line.push(" ${quoted(x)}") }
-    out.push(line)
-    out
+    line
 }
 
 /// With FINAL_DEBUG, a host `$HOME/.final/fake-hosts` names (`<host>\t<command>` a line) is a
@@ -296,6 +328,7 @@ pub fn fake_text(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
 
 /// The command `fake-hosts` (its text) gives `r`'s host, given `words`; [] when it names none.
 pub fn fake_args(text: str, r: Remote, words: Vec<str>) -> Vec<str> {
+    if r.door() is .Some((door, there)) { return fake_args(text, door, [through_line(there, std.text.join(words, " "))]) }
     let fake = fake_host(text, r.host)
     if fake.is_empty() { return [] }
     ["/bin/sh", "-c", "exec $fake sh -c \"$$1\" 2>&1", "sh", std.text.join(words, " ")]
@@ -322,8 +355,15 @@ pub fn terminal_script(home: str, path: str, r: Remote, login: str) -> str {
     if !r.path.is_empty() { there.push("cd ${quoted(r.path)}\n") }
     if !login.is_empty() { there.push("$login\n") }
     there.push("exec bash -l")
-    let to = if r.via == "boat" { "boat ssh --no-update -t ${quoted(r.host)} --" } else { "ssh -t${if r.host.ends_with(TAILNET) { " -o StrictHostKeyChecking=accept-new" } else { "" }} -o ${quoted("GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2 \"${known_file(home)}\"")} -o PermitLocalCommand=yes -o ${quoted("LocalCommand=touch ${quoted(joined_file(home))}")} ${quoted(r.dest())}" }
-    "${script_head(home, path)}exec $to ${quoted("bash -c ${quoted(there)}")}\n"
+    let run = "bash -c ${quoted(there)}"
+    let next = r.clone()
+    if r.door() is .Some((door, far)) {
+        // That machine's own ssh knows the way on, and can ask as this one can.
+        run = "ssh -t ${quoted(far.dest())} ${quoted(run)}"
+        next = door
+    }
+    let to = if r.via == "boat" { "boat ssh --no-update -t ${quoted(r.host)} --" } else { "ssh -t${if next.host.ends_with(TAILNET) { " -o StrictHostKeyChecking=accept-new" } else { "" }} -o ${quoted("GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2 \"${known_file(home)}\"")} -o PermitLocalCommand=yes -o ${quoted("LocalCommand=touch ${quoted(joined_file(home))}")} ${quoted(next.dest())}" }
+    "${script_head(home, path)}exec $to ${quoted(run)}\n"
 }
 
 /// The script for Terminal that runs `login` on this Mac (a provider's sign-in, or what starts
@@ -416,6 +456,7 @@ priv fn typed_of(text: str) -> Typed {
 /// the machine printed (`out`); its last line as it is when it is none of those.
 pub fn trouble(out: str, name: str) -> str {
     let s = std.text.lower(out)
+    if s.contains(THROUGH_ASLEEP) { return "${name} is stopped." }
     if said_error(out) is .Some((code, words)) {
         if code == STOPPED { return "${name} is stopped." }
         if code == "not_found" { return "$name is gone from Boat." }
@@ -451,7 +492,7 @@ pub fn said_error(out: str) -> Option<(str, str)> {
 }
 
 /// Whether what a connection printed is its provider's word that the machine is stopped.
-pub fn stopped_said(out: str) -> bool { if said_error(out) is .Some((code, _)) { code == STOPPED } else { false } }
+pub fn stopped_said(out: str) -> bool { if out.contains(THROUGH_ASLEEP) { true } else if said_error(out) is .Some((code, _)) { code == STOPPED } else { false } }
 
 /// Whether it is its provider's word that there is no such machine any more.
 pub fn gone_said(out: str) -> bool { if said_error(out) is .Some((code, _)) { code == "not_found" } else { false } }

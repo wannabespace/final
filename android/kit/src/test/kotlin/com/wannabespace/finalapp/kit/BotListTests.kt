@@ -161,6 +161,9 @@ class BotListTests {
         expect(p.holder(Chat("c", "/w")) === here && p.holder(Chat("c", "ssh://u@h/w")) === here)
         val far = p.holder(k)
         expect(far !== here && far.fetches === here.fetches && far.id == "ssh://mini" && far.name == "mini" && p.holder(k) === far)
+        // One only its agent's machine reaches is named for itself, and had the same way.
+        val orb = p.holder(Chat("o", "through://me@studio!dev@orb/w"))
+        expect(orb.fetches === here.fetches && orb.id == "through://me@studio!dev@orb" && orb.name == "dev")
         p.linkedTo = { if (it == mini.id) mini else null }
         expect(p.holder(k) === mini)
     }

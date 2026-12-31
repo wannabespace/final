@@ -1,7 +1,8 @@
 package com.wannabespace.finalapp.kit
 
 /** A folder on another machine, written where a folder's path goes, as the Mac writes it
- *  (server/remote.blood): ssh://[user@]host[:port]/path. The phone has no folders of its own, so every
+ *  (server/remote.blood): ssh://[user@]host[:port]/path; a subagent's may be through://<machine>!<host>/path, a host
+ *  only that machine reaches. The phone has no folders of its own, so every
  *  project it opens is one of these. [host] is the machine as ssh takes it: [user@]host[:port]. */
 data class Remote(val host: String, val path: String = "", val via: String = "ssh") {
     fun at(path: String): String = "$via://$host$path"
@@ -19,13 +20,13 @@ data class Remote(val host: String, val path: String = "", val via: String = "ss
     /** The name its key is trusted under, as ssh's known_hosts writes it. */
     val hostID: String get() = hostID(bare, port)
 
-    /** The machine as the app names it: a tailnet's device without the tailnet. */
-    val name: String get() = if (bare.endsWith(".ts.net")) bare.substringBefore('.') else bare
+    /** The machine as the app names it: a tailnet's device without the tailnet, an OrbStack machine without its @orb. */
+    val name: String get() = if (via == "through") Remote(host.substringAfter('!')).name else if (host.endsWith("@orb")) host.removeSuffix("@orb").substringAfterLast('@') else if (bare.endsWith(".ts.net")) bare.substringBefore('.') else bare
 
     companion object {
         /** The machine and path in [address], or null for a plain path. */
         fun of(address: String): Remote? {
-            val via = listOf("ssh", "boat").firstOrNull { address.startsWith("$it://") } ?: return null
+            val via = listOf("ssh", "boat", "through").firstOrNull { address.startsWith("$it://") } ?: return null
             val rest = address.substringAfter("://")
             val host = rest.substringBefore('/')
             return if (host.isEmpty() || host.startsWith("-")) null else Remote(host, rest.substring(host.length), via)

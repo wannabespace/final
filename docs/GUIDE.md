@@ -39,6 +39,9 @@ While a machine is off, its chats stay in the list, and this Mac has a copy to r
 opened here in the last 30 days, of lasting agents and of what works or waits for you, up to 500 MB for all machines.
 An older chat opens once its machine answers. Forgetting a machine removes its copies here, and nothing there.
 
+A machine added here can be added to your other devices on its page (Machines). One only this Mac reaches, in its OrbStack
+or behind a jump host, they reach through this Mac while it is awake.
+
 ## MCP servers
 
 Settings ▸ MCP Servers… or `final mcp add` adds an MCP server, by address or as a command. Every agent then

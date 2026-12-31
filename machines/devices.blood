@@ -63,11 +63,19 @@ pub fn Phone.computer(p: Phone) -> bool { p.id.len() == 16 }
 /// and nothing a shell, an option or a file's line would read otherwise.
 pub fn safe_place(at: str) -> Option<Remote> {
     let r = remote_of(at) ?? return .None
+    if r.door() is .Some((door, there)) {
+        // By way of one of the person's machines, a machine of its OrbStack too.
+        let far = provider_of(there) == Provider.OrbStack && plain_host(there.host) || safe_place(there.at("")) is .Some(_)
+        return if far && r.path.is_empty() && safe_place(door.at("")) is .Some(_) { .Some(r) } else { .None }
+    }
     if !r.path.is_empty() || r.host.len() > 255 || provider_of(r) == Provider.OrbStack { return .None }
-    if !std.bytes.of_str(r.host).all(|b| (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 46u8 || b == 95u8 || b == 64u8 || b == 58u8) { return .None }
+    if !plain_host(r.host) { return .None }
     if r.bare().is_empty() || r.bare().starts_with("-") { return .None }
     .Some(r)
 }
+
+/// Whether `h` is letters, digits and `-._@:` alone.
+priv fn plain_host(h: str) -> bool { std.bytes.of_str(h).all(|b| (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 46u8 || b == 95u8 || b == 64u8 || b == 58u8) }
 
 /// Its name in a known_hosts file.
 pub fn Remote.host_id(r: Remote) -> str {
@@ -123,15 +131,20 @@ pub fn App.device_said(mut s: App, m: str, kind: str, rest: str) -> bool {
     if m.is_empty() { return true }
     let g = read_gift("", decode_all(rest)) ?? return true
     s.asks_at.push((m.clone(), "${records("took", [g.what.clone(), g.place.clone()])}\n"))
-    let r = safe_place(g.place) ?? return true
+    let by = remote_of(m) ?? return true
+    let there = remote_of(g.place) ?? return true
+    // One only that machine reaches is had by way of it.
+    let past = if there.via == "ssh" && there.path.is_empty() { through_place(by, there) } else { "" }
     if g.what == "gone" {
         // Only who gave it takes it back.
-        if s.devices.learnt.any(|l| l.place == g.place && l.by == m) { s.forget(g.place) }
+        if s.devices.learnt.find(|l| (l.place == g.place || l.place == past) && l.by == m) is .Some(l) { s.forget(l.place) }
         return true
     }
-    let boat = provider_of(r) == Provider.Boat
+    if g.through { g.place = past }
+    let r = safe_place(g.place) ?? return true
+    let told = r.via != "ssh"
     let bare = phone_key(g.key) is .Some(_)
-    if g.through || s.hosts.contains(g.place) || s.devices.heard.len() >= GIFTS_MAX || (if boat { !g.key.is_empty() } else { !bare }) { return true }
+    if s.hosts.contains(g.place) || s.devices.heard.len() >= GIFTS_MAX || (if told { !g.key.is_empty() } else { !bare }) { return true }
     s.devices.heard.push(Learnt { place: g.place.clone(), by: m.clone(), name: if g.name.is_empty() { r.name() } else { g.name.clone() }, key: g.key.trim().clone() })
     true
 }
@@ -203,8 +216,12 @@ pub fn known_text(list: Vec<Learnt>) -> str {
 @derive(Eq, Show)
 pub struct Offer { to: Phone, words: str = "", can: bool = false }
 
-/// Whether device `p` goes to machine `h` by way of this Mac.
-priv fn through_here(p: Phone, h: str, g: SshFacts) -> bool { !p.computer() && !phone_reach(h, g).1 }
+/// Whether device `p` goes to machine `h` by way of this Mac: a phone wherever it cannot go itself, a computer
+/// but to a Boat sandbox, whose own sign-in to Boat pays for it.
+priv fn through_here(p: Phone, h: str, g: SshFacts) -> bool {
+    if phone_reach(h, g).1 { return false }
+    !p.computer() || !(if remote_of(h) is .Some(r) { r.via == "boat" } else { true })
+}
 
 /// The devices machine `h`, added here, can be offered to: the phones let in with six digits, and the computers
 /// that connect to this Mac. None for this Mac, nor for one learnt from another, which is that one's to offer.
@@ -228,8 +245,7 @@ pub fn App.offers(a: App, h: str) -> Vec<Offer> {
         let key = public_key(d.key) ?? ""
         let q = Phone { id: d.id.clone(), name: if d.name.is_empty() { "Computer" } else { d.name.clone() }, line: if had is .Some(q) { q.line.clone() } else { computer_line(d.id, key) }, machines: if had is .Some(q) { q.machines.clone() } else { [] }, gave: if had is .Some(q) { q.gave.clone() } else { [] } }
         out.push(if p == Provider.Boat { Offer { to: q, words: "With Boat signed in there", can: true } }
-            else if p == Provider.OrbStack { Offer { to: q, words: "Only this Mac reaches its OrbStack" } }
-            else if !g.jump.is_empty() { Offer { to: q, words: "Behind a jump host: its own ssh config must know the way" } }
+            else if through_here(q, h, g) { Offer { to: q, words: "Through this Mac, while it is awake", can: true } }
             else if q.line.is_empty() { Offer { to: q, words: "Its key is not known here, so let it in there yourself", can: true } }
             else { Offer { to: q, words: way.replace(" on the phone", " there"), can: true } })
     }
