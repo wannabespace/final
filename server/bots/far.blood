@@ -8,7 +8,7 @@ namespace final
 // says to the chat goes as ordinary lines under a key, kept until the chat's log says it was `heard`.
 //
 // here to there: `track <id> <n>`, the records from the n-th on, as they are kept; `relay <id> <key> <line>`, a line
-// once. There to here: `<id> track <n> <record>`.
+// once. There to here: `<id> track <n> <record>`, and `<id> track under <1 or 0>`: whether subagents of its own work there.
 
 /// What this machine's server keeps of a subagent it started on another.
 @derive(Eq, Show)
@@ -24,6 +24,8 @@ pub struct FarKid {
     /// Its agent has still to hear how its turn ends; and does not want to (`Server.stop_for`).
     owes: bool = false,
     hush: bool = false,
+    /// Subagents of its own work there: its turn is over, and their ends start another.
+    under: bool = false,
     /// What its agent was told of its machine: "stopped", until it is reached again, or "gone", for good.
     lost: str = "",
     /// What became of its commits as its last turn ended.
@@ -79,7 +81,7 @@ pub fn place_named(given: Vec<str>, on: str, mut why: str) -> Option<str> {
 pub fn kids_kept(list: Vec<FarKid>) -> str {
     let out = ""
     for k in list {
-        let p: Vec<str> = [k.id.clone(), k.parent.clone(), k.place.clone(), k.repo.clone(), k.base.clone(), k.branch.clone(), if k.owes { "owes" } else { "" }, if k.hush { "hush" } else { "" }, k.work.clone(), k.lost.clone()]
+        let p: Vec<str> = [k.id.clone(), k.parent.clone(), k.place.clone(), k.repo.clone(), k.base.clone(), k.branch.clone(), if k.owes { "owes" } else { "" }, if k.hush { "hush" } else { "" }, k.work.clone(), k.lost.clone(), if k.under { "under" } else { "" }]
         for (key, line) in k.outbox {
             p.push(key.clone())
             p.push(line.clone())
@@ -94,9 +96,9 @@ pub fn read_kids(text: str) -> Vec<FarKid> {
     for l in text.lines() {
         let f = fields(l, 2)
         let p = if f.len() == 2 { decode_all(f[1]) } else { [] }
-        if p.len() < 10 { continue }
-        let k = FarKid { id: p[0].clone(), parent: p[1].clone(), place: p[2].clone(), repo: p[3].clone(), base: p[4].clone(), branch: p[5].clone(), owes: p[6] == "owes", hush: p[7] == "hush", work: p[8].clone(), lost: p[9].clone() }
-        let i: u64 = 10
+        if p.len() < 11 { continue }
+        let k = FarKid { id: p[0].clone(), parent: p[1].clone(), place: p[2].clone(), repo: p[3].clone(), base: p[4].clone(), branch: p[5].clone(), owes: p[6] == "owes", hush: p[7] == "hush", work: p[8].clone(), lost: p[9].clone(), under: p[10] == "under" }
+        let i: u64 = 11
         while i + 1 < p.len() {
             k.outbox.push((p[i].clone(), p[i + 1].clone()))
             i += 2
@@ -258,6 +260,7 @@ pub fn Server.far_down(s: Server, c: u64, lead: str) -> str {
 /// A line of the machine at `at`: a record of a chat it keeps for this one, taken when it is the next.
 pub fn Server.far_told(mut s: Server, at: str, lines: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let owed = s.fars.count(|k| k.owes)
+    let under = false
     let moved: Vec<str> = []
     let ups: Vec<(str, Vec<str>)> = []
     for line in lines {
@@ -265,6 +268,11 @@ pub fn Server.far_told(mut s: Server, at: str, lines: Vec<str>) needs { std.sys.
         if f.len() < 4 || f[1] != "track" { continue }
         let k = s.fars.find_index(|x| x.id == f[0]) ?? continue
         if machine_at(s.fars[k].place) != at { continue }
+        if f[2] == "under" {
+            under = under || s.fars[k].under != (f[3] == "1")
+            s.fars[k].under = f[3] == "1"
+            continue
+        }
         let c = s.index(f[0]) ?? continue
         s.warm(c)
         if (f[2].parse_u64() ?? ALL_RECORDS) != s.logs[c].len() { continue }
@@ -279,7 +287,7 @@ pub fn Server.far_told(mut s: Server, at: str, lines: Vec<str>) needs { std.sys.
         s.tell_list(c)
         s.tell_asks(c)
     }
-    if s.fars.count(|k| k.owes) != owed { s.keep_fars() }
+    if under || s.fars.count(|k| k.owes) != owed { s.keep_fars() }
     // Kept first: one is said here at most once.
     for (id, p) in ups {
         let why = ""
@@ -387,7 +395,7 @@ pub fn Server.far_lost(mut s: Server, at: str, said: str) needs { std.sys.Env, s
     let wake: Vec<str> = []
     for i in 0..s.fars.len() {
         let k = s.fars[i].clone()
-        if machine_at(k.place) != at || k.lost == "gone" || (!k.owes && k.outbox.is_empty()) || s.far_over(k) || (!gone && k.lost == "stopped") { continue }
+        if machine_at(k.place) != at || k.lost == "gone" || (!k.owes && !k.under && k.outbox.is_empty()) || s.far_over(k) || (!gone && k.lost == "stopped") { continue }
         let c = s.index(k.id) ?? continue
         s.fars[i].lost = if gone { "gone" } else { "stopped" }
         if gone {
@@ -398,6 +406,7 @@ pub fn Server.far_lost(mut s: Server, at: str, said: str) needs { std.sys.Env, s
             s.fars[i].outbox.clear()
             s.fars[i].owes = false
             s.fars[i].hush = false
+            s.fars[i].under = false
             s.fars[i].work = "$name is gone, with what was not here of its work."
         }
         if !k.hush { wake.push(k.id.clone()) }
@@ -487,9 +496,16 @@ pub fn Server.send_tracks(mut s: Server) needs { std.sys.Env, std.sys.Fs } {
             let (id, n) = s.clients[k].tracks[i].clone()
             let c = s.index(id) ?? continue
             s.warm(c)
-            if c >= s.saved.len() || s.saved[c] <= n { continue }
-            for j in n..s.saved[c] { s.clients[k].outbox.push_str("$id\ttrack\t$j\t${s.logs[c][j]}\n") }
-            s.clients[k].tracks[i] = (id, s.saved[c])
+            if c < s.saved.len() && s.saved[c] > n {
+                for j in n..s.saved[c] { s.clients[k].outbox.push_str("$id\ttrack\t$j\t${s.logs[c][j]}\n") }
+                s.clients[k].tracks[i] = (id.clone(), s.saved[c])
+            }
+            // One that ended and is still to be told counts: it starts the next turn.
+            let under = !s.chats[c].archived && (s.working_kids(id) > 0 || !s.chats[c].told.is_empty())
+            if s.clients[k].unders.any(|u| u.0 == id && u.1 == under) { continue }
+            s.clients[k].unders.retain(|u| u.0 != id)
+            s.clients[k].unders.push((id.clone(), under))
+            s.clients[k].outbox.push_str("$id\ttrack\tunder\t${if under { "1" } else { "0" }}\n")
         }
     }
 }
@@ -510,7 +526,7 @@ priv const FAR_JOIN_WAIT: i64 = 40000000000
 priv const FAR_QUIET: i64 = 60000000000
 
 /// Whether something of this server's on another machine is unfinished: it stays for it.
-pub fn Server.far_busy(s: Server) -> bool { !s.wants.is_empty() || s.fars.any(|k| k.owes || !k.outbox.is_empty()) }
+pub fn Server.far_busy(s: Server) -> bool { !s.wants.is_empty() || s.fars.any(|k| k.owes || k.under || !k.outbox.is_empty()) }
 
 priv fn far_reach(home: str, at: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let r = remote_of(at) ?? return []
@@ -596,7 +612,7 @@ pub fn far_wait(fails: u64) -> i64 {
 priv fn step_links(home: str, mut s: Server, mut links: Vec<FarLink>) needs { std.sys.Host } {
     let now = std.time.wall_ns()
     for k in s.fars.clone() {
-        if !k.owes && k.outbox.is_empty() { continue }
+        if !k.owes && !k.under && k.outbox.is_empty() { continue }
         let at = machine_at(k.place)
         let w = s.way(at)
         s.ways[w].quiet = now

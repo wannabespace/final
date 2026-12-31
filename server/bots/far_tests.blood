@@ -13,6 +13,15 @@ priv fn far_server(id: str) -> Server {
     s
 }
 
+/// Gives `s` what `far` says of `id` since the last time.
+priv fn hears(mut far: Server, mut s: Server, id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    far.send_tracks()
+    let said = std.text.from_utf8_lossy(far.clients[0].outbox.view_of())
+    far.clients[0].outbox.clear()
+    s.far_told("ssh://studio", [l.clone() for l in said.lines() if l.starts_with("$id\ttrack\t")])
+    s.settle_fars()
+}
+
 /// What `far` keeps from record `n` on, as it sends it.
 priv fn tracked(far: Server, id: str, n: u64) -> Vec<str> {
     let c = far.index(id) ?? return []
@@ -318,5 +327,36 @@ test "a subagent whose machine is gone is still put away, renamed and read, and 
         let back = Chat.new("k", "")
         for r in s.logs[1] { back.apply_record(r) }
         assert back.name == "Old" && !back.archived && !back.unread
+    }
+}
+
+test "a subagent whose own subagents work on there is followed until they end, over a restart and a lost link" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        let far = Server {}
+        far.clients.push(Client { fd: -1 })
+        far.handle(0, "relay\tk\t1\t${s.fars[0].outbox[0].1}")
+        far.handle(0, "track\tk\t0")
+        far.start_kid("g", "/w", "k", "", "deeper")
+        far.record(0, done_json(10))
+        far.persist(0)
+        hears(mut far, mut s, "k")
+        assert s.far_over(s.fars[0])
+        s.far_ended("k", "final-back\t0\t0\n")
+        // Its turn is over and told, and it is not left: what its own subagent brings is still to come.
+        assert !s.fars[0].owes && s.far_busy() && read_kids(kids_kept(s.fars)) == s.fars
+        // That one ends: it goes on, and that turn's end is told too.
+        s.chats[0].busy = false
+        far.record(1, done_json(10))
+        far.persist(0)
+        hears(mut far, mut s, "k")
+        assert far.chats[0].busy && s.fars[0].owes
+        far.record(0, done_json(10))
+        far.persist(0)
+        // On a new link it is said again as it stands, that nothing works there any more.
+        far.handle(0, "track\tk\t${s.logs[1].len()}")
+        hears(mut far, mut s, "k")
+        s.far_ended("k", "final-back\t1\t0\n")
+        assert s.chats[0].outbox.count(|l| l.contains("Subagent k")) == 2 && !s.far_busy()
     }
 }
