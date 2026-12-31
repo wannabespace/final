@@ -18,7 +18,8 @@ public enum Event: Equatable, Sendable {
     case toolResult(id: String, output: String, failed: Bool, at: Int)
     case toolTime(id: String, ms: Int)
     case ended(summary: String)
-    case context(tokens: Int)
+    /// The context's size, and the window it fills when the agent says it with it (0 when not).
+    case context(tokens: Int, window: Int = 0)
     /// The agent compacted its context, which holds `tokens` now (0 when it does not say).
     case compacted(tokens: Int)
     case done(cost: Double, ms: Int, tokens: Int, cached: Int, window: Int, failed: Bool, detail: String, whole: Bool = false)
@@ -95,7 +96,7 @@ public func parseEvents(_ line: String) -> [Event] {
         if let code = c["error"] as? String, !code.isEmpty { out.append(.cause(code)) }
         guard let m = c["message"] as? Obj else { return out }
         if let u = m["usage"] as? Obj {
-            out.append(.context(tokens: int(u, "input_tokens") + int(u, "cache_read_input_tokens") + int(u, "cache_creation_input_tokens") + int(u, "output_tokens") + int(u, "context_tokens")))
+            out.append(.context(tokens: int(u, "input_tokens") + int(u, "cache_read_input_tokens") + int(u, "cache_creation_input_tokens") + int(u, "output_tokens") + int(u, "context_tokens"), window: int(u, "context_window")))
         }
         for b in (m["content"] as? [Obj]) ?? [] {
             switch str(b, "type") {

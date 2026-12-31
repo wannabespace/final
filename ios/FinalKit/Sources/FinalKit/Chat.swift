@@ -239,6 +239,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var meter = Meter()
     /// The messages waiting, those given to the CLI first, then those asked for now (`Chat.queue`).
     public var queue: [Item] = []
+    /// This device's: its messages that have not gone to the server yet (Unsent.swift).
+    public var unsent: [Item] = []
     /// Those taken back out of it, which did arrive, and where the log's last message stands.
     var gone: [Item] = []
     var spot = Spot()
@@ -408,6 +410,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         c.whole = false
         c.size = size
         c.asked = asked
+        c.unsent = unsent
         return c
     }
 
@@ -435,14 +438,14 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var chosen: String { !next.isEmpty ? next : pick.isEmpty ? model : pick }
 
     /// Whether it has nothing yet: a new chat (`Chat.blank`).
-    public var blank: Bool { count == 0 && queue.isEmpty && !busy }
+    public var blank: Bool { count == 0 && queue.isEmpty && unsent.isEmpty && !busy }
 
     /// The name, else its first message's first clause, cut to fit the chat list.
     public var title: String {
         if !bot.isEmpty { return fitTitle(bot) }
         if !name.isEmpty { return fitTitle(name) }
         if !origin.isEmpty { return fitTitle("Fork of " + originTitle) }
-        if let first = items.first(where: { $0.kind == .user }) {
+        if let first = items.first(where: { $0.kind == .user }) ?? unsent.first {
             let text = asRead(first.text).trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { return "Image" }
             return fitTitle(firstClause(text.components(separatedBy: "\n")[0].trimmingCharacters(in: .whitespaces)))
@@ -605,6 +608,8 @@ public struct Chat: Equatable, Sendable, Identifiable {
         guard let first = parts.first else { return }
         switch f[0] {
         case "pick":
+            // An account is its CLI's: on another the chat takes that one's own, or the one a record after this says.
+            if Agent.of(first) != agent { account = "" }
             pick = first
             if next == pick { next = "" }
         case "account": account = first
@@ -796,9 +801,10 @@ public struct Chat: Equatable, Sendable, Identifiable {
                 // How long it ran is the log's to say, never the window's clock.
                 if items[i].ms == 0 && items[i].at > 0 && at >= items[i].at { items[i].ms = at - items[i].at }
             }
-        case let .context(tokens):
+        case let .context(tokens, window):
             // A failed request tells no size.
             if tokens == 0 { return }
+            if window > 0 { meter.window = window }
             if meter.base == 0 {
                 meter.base = tokens
                 meter.baseAt = items.count
@@ -891,6 +897,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
         if let last = items.indices.last, items[last].kind == .tool, !items[last].done, items[last].started == nil, !items[last].detail.isEmpty { items[last].started = now }
         if busy { if since == nil { since = now } } else { since = nil }
     }
+
+    /// The last message sent, which Retry sends again, its pictures alone too (`App.retry`).
+    public var lastSent: Item? { items.last { $0.kind == .user }.flatMap { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.images.isEmpty ? nil : $0 } }
 
     /// The `k`-th message from the end the person sent (from 1).
     public func sentBack(_ k: Int) -> String? {
