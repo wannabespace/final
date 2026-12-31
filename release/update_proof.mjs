@@ -271,7 +271,7 @@ console.log("From 0.1.0 to 0.1.1, with a chat at work")
   await until("the foot says it, with nobody asking", () => last(m).includes("Final 0.1.1 is ready · Restart"), m)
   holds("until then nothing was said of it", !/Checking|Downloading|Failed|Refused/.test(log(m)), log(m))
   holds("the app is as it was", buildOf(m) === "1")
-  holds("only plain GETs of the feed, its signature and the zip were sent", asks.length > 0 && asks.every((a) => a.method === "GET" && /^\/d\/wannabespace\/final\/(latest-mac-arm64\.json(\.sig)?|Final-0\.1\.1-2\.zip)$/.test(a.at)), JSON.stringify(asks))
+  holds("only plain GETs of the feed, its signature and the zip were sent", asks.length > 0 && asks.every((a) => a.method === "GET" && /^(latest-mac-arm64\.json(\.sig)?|Final-0\.1\.1-2\.zip)$/.test(a.at.replace(new URL(base).pathname, ""))), JSON.stringify(asks))
   holds("with curl's own headers and nothing else", asks.every((a) => /^accept host( range)? user-agent$/.test(a.headers) && /^curl\/[\d.]+$/.test(a.agent)), JSON.stringify(asks))
   // A chat from a shell, so that no window asks macOS for banners.
   const said = join(m.dir, "chat")
