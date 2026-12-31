@@ -39,6 +39,8 @@ import com.wannabespace.finalapp.kit.readDisk
 import com.wannabespace.finalapp.kit.splitLevel
 import com.wannabespace.finalapp.kit.spread
 import com.wannabespace.finalapp.kit.typed
+import com.wannabespace.finalapp.kit.unsent
+import com.wannabespace.finalapp.kit.unsentPlaces
 import java.io.File
 import java.time.Instant
 import java.util.Locale
@@ -169,7 +171,7 @@ internal object AppModel {
     /** The project at [address], its link started. */
     fun project(address: String): Project = projects[address] ?: run {
         val r = Remote.of(address) ?: Remote(address)
-        val p = linked(Project(machine(r.machine.address), r.path))
+        val p = linked(Project(machine(r.machine.address), r.path, store = Kept.unsent(address)))
         projects[address] = p
         usage.projectOpen(p.machine.provider)
         remember(address)
@@ -221,6 +223,11 @@ internal object AppModel {
     fun linkEverywhere() {
         // A link keeps a Boat sandbox running, which bills: one is linked only as it is opened.
         for (m in kept.take(TIES_MAX)) if (m.remote.via != "boat" && m.address !in everywhere && m.address != Demo.ADDRESS) everywhere[m.address] = linked(Project(machine(m.address), "*"))
+        // A folder with a message the last run could not send is linked too, so it goes with no one opening it.
+        for (place in Kept.unsentPlaces()) {
+            val r = Remote.of(place) ?: continue
+            if (place !in projects && r.via != "boat" && kept.any { it.address == r.machine.address }) project(place)
+        }
     }
 
     /** What Final keeps on each machine, as its last Script.storage said, and when each was asked: as its
@@ -250,6 +257,7 @@ internal object AppModel {
         Kept.forget(address)
         kept = Kept.machines
         for (key in projects.filterValues { it.machine.id == address }.keys.toList()) projects.remove(key)?.stop()
+        for (place in Kept.unsentPlaces()) if (Remote.of(place)?.machine?.address == address) Kept.unsent(place).delete()
         everywhere.remove(address)?.stop()
         machines.remove(address)?.drop()
     }
@@ -288,8 +296,9 @@ internal object AppModel {
     suspend fun catchUp(within: Long = 25) {
         if (active) return
         linkEverywhere()
-        for (p in everywhere.values.toList()) if (p.state != LinkState.Joined) p.retry()
-        withTimeoutOrNull(within * 1000) { while (everywhere.values.any { !it.found && it.state !is LinkState.Failed }) delay(250) }
+        val links = everywhere.values.filter { it.machine.id != Demo.ADDRESS }
+        for (p in links) p.lookAgain()
+        withTimeoutOrNull(within * 1000) { while (links.any { !it.looked }) delay(250) }
         for (p in everywhere.values.toList()) for (c in p.chats) if (c.unread && !c.archived && !c.busy) Notify.ring(app, c, p)
     }
 

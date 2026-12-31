@@ -5,6 +5,7 @@ import java.io.File
 /** Where the app keeps small things on the device, by name; null takes one away. Android's is its
  *  preferences, a test's a map. */
 interface Shelf {
+    val keys: Collection<String>
     operator fun get(key: String): String?
     operator fun set(key: String, value: String?)
 }
@@ -33,6 +34,9 @@ object Kept {
 
     /** Where pasted and picked images wait before they are sent. */
     lateinit var images: File
+
+    /** Where what was not sent yet waits, a file a project (Unsent.kt). */
+    lateinit var waiting: File
 
     /** Where files brought from machines are kept, a folder each (Copies.kt). */
     lateinit var copies: File

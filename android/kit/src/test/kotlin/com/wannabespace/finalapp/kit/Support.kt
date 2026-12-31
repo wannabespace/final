@@ -9,6 +9,7 @@ internal fun expect(ok: Boolean, said: String = "") = assertTrue(ok, said)
 
 internal class MemoryShelf : Shelf {
     private val held = mutableMapOf<String, String>()
+    override val keys: Collection<String> get() = held.keys
     override fun get(key: String): String? = held[key]
     override fun set(key: String, value: String?) { if (value == null) held.remove(key) else held[key] = value }
 }

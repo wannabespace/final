@@ -157,12 +157,35 @@ fun unknownLeft(a: Agent, why: String): String = when (why) {
     else -> if (a == Agent.Codex) "Left: not heard yet. Codex says it after each turn." else "Left: not read yet."
 }
 
-/** What a model sheet's section says of agent [a]'s limits (App.head_left): "38% left", "Limit
- *  reached"; "" when nothing is known. */
-fun headLeft(l: Limits?, now: Long): String {
+internal fun instantOf(ns: Long): Instant = Instant.ofEpochSecond(ns / 1_000_000_000, ns % 1_000_000_000)
+
+/** When a limit resets, short ([atShort]), "" when that is not known. */
+private fun resetShort(ns: Long, now: Long, zone: ZoneId): String = if (ns <= 0) "" else atShort(instantOf(ns), instantOf(now), zone)
+
+/** What a model sheet's section says of agent [a]'s limits (App.head_left): "38% left · 15:45", "Limit
+ *  reached · 15:45"; "" when nothing is known. */
+fun headLeft(l: Limits?, now: Long, zone: ZoneId = ZoneId.systemDefault()): String {
     val w = l?.tightest(now) ?: return ""
-    return if (w.out || w.used >= 100) "Limit reached" else "${maxOf(100 - w.used, 0)}% left"
+    val back = resetShort(w.resets, now, zone)
+    return (if (w.out || w.used >= 100) "Limit reached" else "${maxOf(100 - w.used, 0)}% left") + if (back.isEmpty()) "" else " · $back"
 }
+
+/** What the context sheet says of agent [a]'s limits (App.limit_lines), a name and its words: each window known, the
+ *  tightest first, three at most, and when they were read once that is ten minutes ago; or one sentence, with no
+ *  name, of why nothing is known. */
+fun limitLines(a: Agent, l: Limits?, now: Long, zone: ZoneId = ZoneId.systemDefault()): List<Pair<String, String>> {
+    val live = l?.windows.orEmpty().filter { (it.used >= 0 || it.out) && (it.resets == 0L || it.resets > now) }.sortedByDescending { if (it.out) 1000 else it.used }
+    if (l == null || live.isEmpty()) return listOf("" to unknownLeft(a, l?.why ?: ""))
+    val out = live.take(3).map { w ->
+        val back = resetShort(w.resets, now, zone)
+        w.title to if (w.out || w.used >= 100) "Limit reached" + (if (back.isEmpty()) "" else " · back ${if (back.startsWith("in ")) "" else "at "}$back")
+            else "${100 - w.used}% left" + if (back.isEmpty()) "" else " · resets $back"
+    }
+    return if (l.asOf > 0 && now - l.asOf > 600_000_000_000) out + ("" to "As of ${pastShort(l.asOf, zone)}.") else out
+}
+
+/** A moment past, short: "14:02". */
+internal fun pastShort(ns: Long, zone: ZoneId): String = instantOf(ns).let { atShort(it, it.minusSeconds(7200), zone) }
 
 /** When a held chat goes on, short (App.at_short): "in 12 min" within the hour, else "15:45" today,
  *  else "Dec 28 at 09:00", on the phone's clock. */

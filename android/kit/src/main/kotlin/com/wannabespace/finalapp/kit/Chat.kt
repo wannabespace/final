@@ -211,6 +211,8 @@ data class Chat(
     var meter: Meter = Meter(),
     /** The messages waiting, those given to the CLI first, then those asked for now (Chat.queue). */
     var queue: List<Item> = emptyList(),
+    /** This device's: its messages that have not gone to the server yet (Unsent.kt). */
+    var unsent: List<Item> = emptyList(),
     /** Those taken back out of it, which did arrive, and where the log's last message stands. */
     var gone: List<Item> = emptyList(),
     var spot: Spot = Spot(),
@@ -366,7 +368,7 @@ data class Chat(
 
     /** The chat begun again for the log its server sends as it opens (Chat.restart): what only this
      *  device holds stays, and it is whole only at "shown", keeping what its row said. */
-    fun restart(): Chat = Chat(id, cwd, machine = machine, since = since, whole = false, size = size, asked = asked)
+    fun restart(): Chat = Chat(id, cwd, machine = machine, since = since, whole = false, size = size, asked = asked, unsent = unsent)
 
     /** Puts the earlier turns a page brought (App.prepend) before those it holds; [first] of its
      *  turns are still before them. Those it held keep their ids, so the screen keeps them. */
@@ -385,7 +387,7 @@ data class Chat(
     val chosen: String get() = next.ifEmpty { pick.ifEmpty { model } }
 
     /** Whether it has nothing yet: a new chat (Chat.blank). */
-    val blank: Boolean get() = count == 0 && queue.isEmpty() && !busy
+    val blank: Boolean get() = count == 0 && queue.isEmpty() && unsent.isEmpty() && !busy
 
     /** The name, else its first message's first clause, cut to fit the chat list. */
     val title: String
@@ -393,7 +395,7 @@ data class Chat(
             if (bot.isNotEmpty()) return fitTitle(bot)
             if (name.isNotEmpty()) return fitTitle(name)
             if (origin.isNotEmpty()) return fitTitle("Fork of $originTitle")
-            val first = items.firstOrNull { it.kind == Kind.User } ?: return "New chat"
+            val first = items.firstOrNull { it.kind == Kind.User } ?: unsent.firstOrNull() ?: return "New chat"
             val text = first.text.trim()
             return if (text.isEmpty()) "Image" else fitTitle(firstClause(text.substringBefore('\n').trim()))
         }
@@ -544,6 +546,8 @@ data class Chat(
         val first = parts.firstOrNull() ?: return
         when (f[0]) {
             "pick" -> {
+                // An account is its CLI's: on another the chat takes that one's own, or the one a record after this says.
+                if (Agent.of(first) != agent) account = ""
                 pick = first
                 if (next == pick) next = ""
             }
@@ -831,7 +835,7 @@ data class Chat(
                 }
             }
             // A failed request tells no size.
-            is Event.Context -> if (e.tokens > 0) meter = (if (meter.base == 0L) meter.copy(base = e.tokens, baseAt = items.size) else meter).copy(context = e.tokens)
+            is Event.Context -> if (e.tokens > 0) meter = (if (meter.base == 0L) meter.copy(base = e.tokens, baseAt = items.size) else meter).copy(context = e.tokens, window = if (e.window > 0) e.window else meter.window)
             is Event.Compacted -> {
                 push(Item(Kind.Notice, "Context compacted by ${agent.title}"))
                 if (e.tokens > 0) meter = meter.copy(context = e.tokens)
@@ -915,6 +919,9 @@ data class Chat(
         if (last != null && last.kind == Kind.Tool && !last.done && last.started == null && last.detail.isNotEmpty()) change(items.lastIndex) { it.copy(started = now) }
         since = if (busy) since ?: now else null
     }
+
+    /** The last message sent, which Retry sends again, its pictures alone too (App.retry). */
+    val lastSent: Item? get() = items.lastOrNull { it.kind == Kind.User }?.takeIf { it.text.isNotBlank() || it.images.isNotEmpty() }
 
     /** The [k]-th message from the end the person sent (from 1). */
     fun sentBack(k: Int): String? = items.asReversed().filter { it.kind == Kind.User && it.text.isNotBlank() }.getOrNull(k - 1)?.text

@@ -273,7 +273,7 @@ internal fun Chat.endsAsking(): String = finalReply?.let { questionOf(it.text) }
  *  comes with something to pick; null while the chat works. */
 val Chat.asking: Pair<Int, Asking>?
     get() {
-        if (busy || !whole || asksAs.isEmpty()) return null
+        if (busy || unsent.isNotEmpty() || !whole || asksAs.isEmpty()) return null
         val it = finalReply ?: return null
         return askingOf(it.text)?.let { ask -> it.id to ask }
     }

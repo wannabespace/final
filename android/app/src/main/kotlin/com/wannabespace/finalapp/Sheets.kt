@@ -44,16 +44,23 @@ import com.wannabespace.finalapp.kit.SSHFailure
 import com.wannabespace.finalapp.kit.Script
 import com.wannabespace.finalapp.kit.Share
 import com.wannabespace.finalapp.kit.WORKTREES
+import com.wannabespace.finalapp.kit.accountOf
+import com.wannabespace.finalapp.kit.accountsFor
 import com.wannabespace.finalapp.kit.contextShares
 import com.wannabespace.finalapp.kit.count
+import com.wannabespace.finalapp.kit.far
 import com.wannabespace.finalapp.kit.folderName
+import com.wannabespace.finalapp.kit.headLeft
 import com.wannabespace.finalapp.kit.heaviest
 import com.wannabespace.finalapp.kit.isBot
 import com.wannabespace.finalapp.kit.levelLabel
+import com.wannabespace.finalapp.kit.limitLines
+import com.wannabespace.finalapp.kit.limitsOf
 import com.wannabespace.finalapp.kit.modelLabel
 import com.wannabespace.finalapp.kit.scanChanges
 import com.wannabespace.finalapp.kit.share
 import com.wannabespace.finalapp.kit.splitLevel
+import com.wannabespace.finalapp.kit.useAccount
 
 /** What a sheet's list leaves at its foot. */
 private val under = PaddingValues(bottom = 24.dp)
@@ -97,7 +104,14 @@ internal fun ModelPicker(project: Project, id: String, done: () -> Unit) {
             for (a in Agent.entries) {
                 val ms = shown.filter { it.agent == a && (older || !it.older || f.isNotEmpty()) }
                 if (ms.isEmpty()) continue
-                item { SectionLabel(a.title, Modifier.padding(horizontal = 12.dp).padding(top = 8.dp), a.symbol, rule = false) }
+                item {
+                    // A subagent's on another machine are that machine's, which this server does not tell of.
+                    val left = if (chat?.far == true) "" else headLeft(project.limitsOf(a, project.accountOf(id, a)), nowNs())
+                    SectionLabel(a.title, Modifier.padding(horizontal = 12.dp).padding(top = 8.dp), a.symbol, rule = false) {
+                        Text(left, Modifier.weight(1f), Ink.muted, textAlign = TextAlign.End, maxLines = 1, style = Face.micro.digits)
+                    }
+                }
+                if (a == Agent.of(current) && (chat == null || chat.blank || chat.agent == a && !chat.far)) item { AccountRow(project, id, a) }
                 items(ms, { it.series.ifEmpty { "default ${a.name}" } }) { m ->
                     // A chat on its agent's default says what that turned out to be, as its chip does.
                     val ran = if (m.series.isEmpty() && splitLevel(current).first.isEmpty() && chat != null && chat.model.isNotEmpty()) modelLabel(chat.model) else m.about
@@ -108,6 +122,21 @@ internal fun ModelPicker(project: Project, id: String, done: () -> Unit) {
         }
     }
 }
+
+/** Which of CLI [a]'s sign-ins the chat runs on, where there are several. */
+@Composable
+private fun AccountRow(project: Project, id: String, a: Agent) {
+    val all = project.accountsFor(a)
+    if (all.isEmpty()) return
+    val who = project.accountOf(id, a)
+    var open by remember { mutableStateOf(false) }
+    Box {
+        ListRow("Account", Modifier.tap { open = true }, "person.crop.circle", all.firstOrNull { it.id == who }?.title ?: "") { Mark("chevron.up.chevron.down") }
+        Menu(open, { open = false }, all.map { x -> Choice(x.title, picked = x.id == who) { project.useAccount(id, a, x.id) } })
+    }
+}
+
+private fun nowNs(): Long = System.currentTimeMillis() * 1_000_000
 
 /** A model: its name and what it is for; a model with reasoning levels offers them as a menu. */
 @Composable
@@ -200,6 +229,13 @@ internal fun MeterSheet(project: Project, id: String, done: () -> Unit) {
             val heavy = c.heaviest(5)
             if (heavy.isNotEmpty()) SectionLabel("Heaviest")
             for (s in heavy) ShareRow(s, m.context)
+            if (!c.far) {
+                SectionLabel("Limits")
+                for ((name, words) in limitLines(c.agent, project.limitsOf(c.agent, project.accountOf(id, c.agent)), nowNs())) Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(12.dp)) {
+                    if (name.isNotEmpty()) Text(name, Modifier.weight(1f), Ink.fg, style = Face.line)
+                    Text(words, color = Ink.muted, style = Face.secondary.digits)
+                }
+            }
             FinalButton("Compact now", ButtonKind.Primary, enabled = project.canCompact(id)) { done(); project.compact(id) }
             Text("A new session that starts with a hand-over. Final also compacts it by itself as it fills.", color = Ink.muted, style = Face.secondary)
             Text("The total is ${c.agent.title}'s; its parts are estimated.", color = Ink.muted, style = Face.micro)

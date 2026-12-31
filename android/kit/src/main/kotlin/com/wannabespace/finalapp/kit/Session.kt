@@ -177,8 +177,9 @@ data class Spot(val turn: Int = 0, val n: Int = 0) : Comparable<Spot> {
 
 /** A "send" line handed to the server and not yet echoed back: the lines just before it that say what
  *  its chat is, where its chat's last message stood then, and whether its link was lost since, so only
- *  the chat's log says if it arrived (Unsure in server/chats/unsure_messages.blood). */
-private data class Unsure(val chat: String, val line: String, val setup: List<String>, val after: Spot, val doubt: Boolean = false) {
+ *  the chat's log says if it arrived (Unsure in server/chats/unsure_messages.blood). One not [given] was not
+ *  handed over: it waits in the outbox (Unsent.kt). */
+internal data class Unsure(val chat: String, val line: String, val setup: List<String> = emptyList(), val after: Spot = Spot(), val doubt: Boolean = false, val given: Boolean = true) {
     /** Whether [text], as the log has a message, is the one it sent (a fork's first is led by the server's words). */
     fun sent(text: String): Boolean {
         val words = decodeAll(fields(line.removeSuffix("\n"), 4).getOrElse(3) { "" }).firstOrNull() ?: ""
@@ -209,8 +210,9 @@ internal fun otherFinal(answer: String, machine: String): String {
 }
 
 /** One project on a machine as a window sees it (window/app.blood's App): its server's chats, kept by a
- *  final --attach link that is made again whenever it drops. [path] is the folder on the machine. */
-class Project(val machine: Machine, val path: String, private val scope: CoroutineScope = MainScope()) : Watched() {
+ *  final --attach link that is made again whenever it drops. [path] is the folder on the machine, [store] the file
+ *  what was not sent yet is kept in, none for a link nothing is sent on (Unsent.kt). */
+class Project(val machine: Machine, val path: String, private val scope: CoroutineScope = MainScope(), internal val store: File? = null) : Watched() {
     var chats: List<Chat> by watched<List<Chat>>(emptyList())
 
     /** What the machine's server listed, else what the Mac starts with (startingModels). */
@@ -222,7 +224,10 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     var given: ((GivenOutcome) -> Unit)? = null
     /** This phone's link to another machine whose server started a chat on this one, and keeps a copy of it. */
     var through: ((String) -> Project?)? = null
-    var state: LinkState by watched<LinkState>(LinkState.Idle)
+    private var link: LinkState by watched<LinkState>(LinkState.Idle)
+    var state: LinkState
+        get() = link
+        set(v) { link = v; showUnsent() }
 
     /** Whether the server has replayed its chats since the link was made. */
     var ready: Boolean by watched<Boolean>(false)
@@ -242,11 +247,13 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     var note: String by watched<String>("")
     /** What the machine's server says of each CLI's limits there ("limits" lines, asked with "limits"). */
     var limits: List<Limits> by watched<List<Limits>>(emptyList())
-        private set
+        internal set
 
     /** The CLIs' sign-ins there ("accounts"), and how each agent's list stands (parseAgentStates). */
     var accounts: List<Account> by watched<List<Account>>(emptyList())
-        private set
+        internal set
+    /** The sign-in picked here last for new chats of a CLI (last_accounts). */
+    internal var picked: Map<Agent, String> by watched<Map<Agent, String>>(emptyMap())
     var agentStates: List<String> by watched<List<String>>(emptyList())
         private set
 
@@ -289,14 +296,23 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     private var askedFind = ""
 
     internal var outbox: List<String> = emptyList()
-    private var unsure: List<Unsure> = emptyList()
-    private var replaying = false
+    internal var unsure: List<Unsure> = emptyList()
+    /** What of both is kept in [store]. */
+    internal var kept: List<Unsure> = emptyList()
+    /** The new chats whose worktree is being made, and why that of one could not be ([newTree]). */
+    var making: Set<String> by watched<Set<String>>(emptySet())
+        internal set
+    var unmade: Map<String, String> by watched<Map<String, String>>(emptyMap())
+    internal var replaying = false
+        private set
     internal var channel: Exec? = null
-    private var loop: Running? = null
-    private var fails = 0
+    internal var loop: Running? = null
+    internal var fails = 0
     private var kick: CompletableDeferred<Unit>? = null
     private val seed = System.currentTimeMillis().toString()
     private var made = 0
+
+    init { takeUnsent() }
 
     val id: String get() = machine.id + path
     val address: String get() = machine.remote.at(path)
@@ -305,7 +321,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     private fun index(id: String): Int = chats.indexOfFirst { it.id == id }
 
     /** Changes a copy of chat [i] and puts it in its place: what a screen holds is never changed. */
-    private inline fun change(i: Int, f: Chat.() -> Unit) {
+    internal inline fun change(i: Int, f: Chat.() -> Unit) {
         val c = chats[i].copy()
         c.f()
         chats = chats.toMutableList().also { it[i] = c }
@@ -352,7 +368,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
      *  ended unseen, nothing it started still works, and it is a bot (which reports back) or its last
      *  turn ended asking the person something (asksAs). A subagent it was told of that still asks waits on
      *  the person here, whatever else works, and never in the subagent's own chat too. */
-    fun needsYou(c: Chat): Boolean = !c.busy && c.hold == null && chats.none { it.id == c.parent && it.isBot } && (kidWaiting(c) != null || c.unread && kids(c.id).none { it.busy } && (c.isBot || c.asksAs.isNotEmpty()))
+    fun needsYou(c: Chat): Boolean = !c.busy && c.unsent.isEmpty() && c.hold == null && chats.none { it.id == c.parent && it.isBot } && (kidWaiting(c) != null || c.unread && kids(c.id).none { it.busy || it.unsent.isNotEmpty() } && (c.isBot || c.asksAs.isNotEmpty()))
 
     /** A new bot drawn from [seed] and named from it, in this folder; made on the server with its first
      *  message. */
@@ -428,6 +444,18 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         val k = kick
         if (k != null) k.complete(Unit) else start()
     }
+
+    /** Asks for its rows anew on a new connection: one that was joined may have died with the app away, and says
+     *  nothing of what ended since. [looked] says when it is over. */
+    fun lookAgain() {
+        found = false
+        if (state != LinkState.Joined) return retry()
+        channel?.close()
+        machine.drop()
+    }
+
+    /** Whether its rows came since [lookAgain], or it could not be reached. */
+    val looked: Boolean get() = state is LinkState.NewHost || found || fails > 0
 
     private suspend fun pause(seconds: Long) {
         val k = CompletableDeferred<Unit>()
@@ -512,9 +540,9 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     fun passes(id: String): Boolean = state == LinkState.Joined && chat(id)?.far == true
 
     /** Writes what waits for the server, once it is joined. */
-    private fun flush() {
-        val ch = channel ?: return
-        if (state != LinkState.Joined || outbox.isEmpty()) return
+    internal fun flush() {
+        val ch = channel
+        if (state != LinkState.Joined || ch == null || outbox.isEmpty()) return keepUnsent()
         // A message, with what its chat is sent after it, waits while an earlier one is in doubt or the
         // chat's log is not in, which says where it stands (App.hand_over_to).
         val held = unsure.filter { it.doubt }.map { it.chat }.toMutableSet()
@@ -525,18 +553,23 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
             val id = f.getOrElse(1) { "" }
             if (f[0] == "send" && id !in held && (replaying || chat(id)?.whole == false)) {
                 held += id
+                // What says what its chat is waits with it.
+                keep += takeSetup(out, id)
                 if (!replaying && wantsLog(id)) out += "open\t$id\n"
             }
             if (id in held && f[0] != "open" && f[0] != "page") keep += line else out += line
         }
         outbox = keep
-        for ((i, line) in out.withIndex()) {
+        for ((i, line) in out.withIndex()) if (line.startsWith("send\t")) {
+            val id = fields(line, 3)[1]
+            unsure = unsure + Unsure(id, line, setup(out, i), chat(id)?.spot ?: Spot())
+        }
+        // Noted as handed over before it is: the app may end at any line.
+        keepUnsent()
+        for (line in out) {
             if (line.startsWith("send\t")) {
-                val f = fields(line.removeSuffix("\n"), 4)
-                val setup = out.take(i).filter { l -> listOf("bot", "folders", "pick").any { l.startsWith("$it\t${f[1]}\t") } }
-                unsure = unsure + Unsure(f[1], line, setup, chat(f[1])?.spot ?: Spot())
                 // The images it names go first, for a server that cannot read this device's files.
-                for (path in decodeAll(f[3]).drop(1)) {
+                for (path in decodeAll(fields(line.removeSuffix("\n"), 4)[3]).drop(1)) {
                     val data = runCatching { File(path).readBytes() }.getOrNull() ?: continue
                     ch.write("image\t${folderName(path)}\t${Base64.getEncoder().encodeToString(data)}\n")
                 }
@@ -592,6 +625,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         ready = true
         found = true
         ask()
+        startPending()
         for (id in unsure.filter { it.doubt }.map { it.chat }.toSet()) {
             if (chat(id)?.whole == false) { if (wantsLog(id)) outbox = outbox + "open\t$id\n" } else sendAgain(id)
         }
@@ -720,6 +754,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
             val k = if (text == null) -1 else unsure.indexOfFirst { it.chat == id && !it.doubt && it.sent(text) }
             val at = (chat(id)?.spot ?: Spot()).next(mid)
             unsure = unsure.filterIndexed { j, _ -> j != k }.map { if (it.chat == id && !it.doubt) it.copy(after = at) else it }
+            if (kept.isNotEmpty()) keepUnsent()
         }
         val now = Instant.now()
         val i = index(id)
@@ -824,10 +859,16 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                 change(i) { this.pick = pick }
                 outbox = outbox + (records("pick\t$id\t$place", listOf(pick)) + "\n")
             }
+            val who = nextAccount(chats[i].agent)
+            if (who.isNotEmpty()) {
+                change(i) { account = who }
+                outbox = outbox + (records("account\t$id\t$place", listOf(who)) + "\n")
+            }
         }
         sent(chats[i], images.size)
         outbox = outbox + (records("send\t$id\t$place", listOf(text) + images) + "\n")
-        change(i) {
+        // With no link it has not gone, and nothing works on it: it shows as not sent ([showUnsent]).
+        if (state == LinkState.Joined) change(i) {
             if (!busy) waiting = true
             busy = true
             since = since ?: Instant.now()
@@ -864,11 +905,11 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
      *  have read is that one, and else the last is sent again. */
     fun again(id: String) {
         val c = chat(id) ?: return
-        if (c.busy) return
+        if (c.busy || c.unsent.isNotEmpty()) return
         if (c.items.lastOrNull()?.let { it.stop == Stop.Cut.word || it.kind == Kind.Error && agentMissing(it.text) } == true) return say("resume\t$id")
         val k = c.queue.indexOfFirst { it.lot == Lot.Doubt }
         if (k >= 0) return interrupt(id, k)
-        send(id, c.sentBack(1) ?: return)
+        c.lastSent?.let { send(id, it.text, it.images) }
     }
 
     /** Whether queued message [k] of chat [id] is still Final's to put in at once or give back (App.can_unqueue). */

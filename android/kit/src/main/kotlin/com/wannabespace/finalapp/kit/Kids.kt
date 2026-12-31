@@ -54,10 +54,10 @@ fun askedKid(key: String): String = key.substringBefore(':')
 fun askKeys(text: String): List<String> = text.split(' ').filter { it.isNotEmpty() }
 
 /** Whether subagent question [a] takes an answer now: it waits, and nothing is on its way there. */
-fun Project.takes(a: KidAsk): Boolean = a.state == AskedOf.Waits && chat(a.kid)?.let { !it.busy && it.hold == null } == true
+fun Project.takes(a: KidAsk): Boolean = a.state == AskedOf.Waits && chat(a.kid)?.let { !it.busy && it.unsent.isEmpty() && it.hold == null } == true
 
 /** The subagent of [c] whose question its agent was told of and left (App.kid_waiting). */
-fun Project.kidWaiting(c: Chat): Chat? = c.kidAsks.firstNotNullOfOrNull { key -> chat(askedKid(key))?.takeIf { !it.archived && !it.busy && it.hold == null && it.asksAs.isNotEmpty() } }
+fun Project.kidWaiting(c: Chat): Chat? = c.kidAsks.firstNotNullOfOrNull { key -> chat(askedKid(key))?.takeIf { !it.archived && !it.busy && it.unsent.isEmpty() && it.hold == null && it.asksAs.isNotEmpty() } }
 
 /** What a banner says chat [c] asks: its own question, else its waiting subagent's. */
 fun Project.asksNow(c: Chat): String = c.asksAs.ifEmpty { kidWaiting(c)?.let { "${it.title} asks: ${it.asksAs}" } ?: "" }

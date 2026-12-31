@@ -74,6 +74,7 @@ import com.wannabespace.finalapp.kit.Job
 import com.wannabespace.finalapp.kit.Kept
 import com.wannabespace.finalapp.kit.KidAsk
 import com.wannabespace.finalapp.kit.Kind
+import com.wannabespace.finalapp.kit.Lot
 import com.wannabespace.finalapp.kit.Project
 import com.wannabespace.finalapp.kit.SSHFailure
 import com.wannabespace.finalapp.kit.Script
@@ -116,6 +117,7 @@ import com.wannabespace.finalapp.kit.signedOut
 import com.wannabespace.finalapp.kit.stuck
 import com.wannabespace.finalapp.kit.takes
 import com.wannabespace.finalapp.kit.turnCommits
+import com.wannabespace.finalapp.kit.unsend
 import com.wannabespace.finalapp.kit.waysOn
 import java.io.File
 import java.time.Duration
@@ -307,6 +309,7 @@ internal fun ChatScreen(project: Project, id: String) {
                         }
                     }
                 }
+                if (project.state != LinkState.Joined && project.state != LinkState.Idle) LinkNote(project.state, machine, Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) { project.retry() }
                 if (gone && !c.busy) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                     // Its worktree was removed: it sends nothing there, and Continue goes on in the project's folder.
                     val folder = folderName(c.home)
@@ -377,7 +380,9 @@ private fun Transcript(project: Project, c: Chat, jobs: List<Job>, says: Says, m
         LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(horizontal = Space.column, vertical = 12.dp), true, Arrangement.spacedBy(Space.item, Alignment.Top)) {
             item("end") { Spacer(Modifier.height(1.dp)) }
             if (jobs.isNotEmpty()) item("jobs") { JobsCard(jobs, stop) }
-            if (c.busy) item("working") { Working(c) }
+            // With no link, whether it still works is not known.
+            if (c.busy && project.state == LinkState.Joined) item("working") { Working(c) }
+            for (k in c.unsent.indices.reversed()) item("unsent$k") { Unsent(project, c.id, k, c.unsent[k], says) }
             // Its row alone so far: its log is on its way (open .. shown).
             if (!c.whole) item("opening") { Pending("Opening ${c.title}", Modifier.padding(top = 80.dp)) } else {
                 items(shown, { it.id }) { p ->
@@ -466,10 +471,7 @@ private fun PieceView(piece: Piece, chat: Chat, project: Project, says: Says) {
                     val asks = askKeys(i.callID).mapNotNull { k -> chat.asks.find { it.key == k } }
                     for (a in asks) key(a.key) { KidAskView(a, chat, project, asks.size > 1) }
                 }
-                Kind.Carry -> Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Mark("arrow.uturn.forward")
-                    Text(i.carryWords, color = Ink.muted, style = Face.secondary)
-                }
+                Kind.Carry -> CarryLine(i)
                 Kind.Tool -> {}
             }
         }
@@ -488,18 +490,19 @@ private fun Reply(i: Item, text: String, chat: Chat, says: Says) {
     )) { MarkdownView(remember(text) { linkReply(text) }, Modifier.padding(vertical = 2.dp), answered = answered) }
 }
 
-/** What the person sent: a bubble at the right, its images above it, held for its menu. */
+/** What the person sent: a bubble at the right, its images above it, held for its menu. [unsent]: it has not gone, so its
+ *  pictures are on this phone, and nothing goes on from it yet. */
 @Composable
-private fun UserBubble(item: Item, project: Project, says: Says) {
+private fun UserBubble(item: Item, project: Project, says: Says, unsent: Boolean = false) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth().padding(start = 40.dp, top = 8.dp), Arrangement.spacedBy(6.dp), Alignment.End) {
         if (item.images.isNotEmpty()) {
-            val refs = item.images.map { PictureRef(project.machine, it) }
+            val refs = item.images.map { PictureRef(if (unsent) null else project.machine, it) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { for (r in refs) Picture(r, refs, Modifier.size(88.dp), fill = true) }
         }
-        if (item.text.isNotEmpty()) Held(listOf(
+        if (item.text.isNotEmpty()) Held(listOfNotNull(
             Choice("Copy", "doc.on.doc") { context.copy(item.text) },
-            Choice("Edit as New Message", "arrow.uturn.forward") { says.again(item.text) },
+            if (unsent) null else Choice("Edit as New Message", "arrow.uturn.forward") { says.again(item.text) },
         ), Modifier.background(Ink.bubble, Notched())) {
             // A message from an agent (`final send`) reads under its name, which opens its chat, as on the Mac.
             val from = saidFrom(item.text)
@@ -511,6 +514,40 @@ private fun UserBubble(item: Item, project: Project, says: Says) {
                 Text(from?.text ?: item.text, color = Ink.fg, style = Face.reply)
             }
         }
+    }
+}
+
+/** A message that has not gone (Chat.unsent), where it will stand: it says so, and until it goes it can be taken back to
+ *  edit or removed, as a queued one. */
+@Composable
+private fun Unsent(project: Project, chat: String, k: Int, item: Item, says: Says) {
+    var menu by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        UserBubble(item, project, says, unsent = true)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (item.lot == Lot.Given || project.state == LinkState.Joined) "Sending…" else "Not sent", color = Ink.muted, style = Face.secondary)
+            Box {
+                IconButton("ellipsis", "More for this message") { menu = true }
+                Menu(menu, { menu = false }, listOf(
+                    Choice("Edit", "pencil") { project.unsend(chat, k, edit = true) },
+                    Choice("Remove", "xmark") { project.unsend(chat, k, edit = false) },
+                ))
+            }
+        }
+    }
+}
+
+/** Where Final compacted the chat: one muted line that opens to the hand-over, written by the model. */
+@Composable
+private fun CarryLine(item: Item) {
+    var open by rememberSaveable(item.id) { mutableStateOf(false) }
+    Column {
+        Row(if (item.text.isEmpty()) Modifier.semantics(mergeDescendants = true) {} else Modifier.tap(label = if (open) "Hide the hand-over" else "Show the hand-over") { open = !open }.heightIn(min = Tall.small), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Mark("arrow.uturn.forward")
+            Text(item.carryWords, Modifier.weight(1f, fill = false), Ink.muted, style = Face.secondary)
+            if (item.text.isNotEmpty()) Mark(if (open) "chevron.down" else "chevron.right")
+        }
+        Appear(open) { MarkdownView(item.text, Modifier.padding(start = 12.dp, top = 6.dp), muted = true) }
     }
 }
 
@@ -622,7 +659,7 @@ private fun Working(chat: Chat) {
  *  to sign in on that machine. */
 @Composable
 private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean, says: Says) {
-    val ends = last && !chat.busy
+    val ends = last && !chat.busy && chat.unsent.isEmpty()
     val at = now(60_000)
     val ways = if (ends) project.waysOn(chat, at) else emptyList()
     val stuck = ends && chat.stuck != null && ways.isEmpty()
@@ -636,7 +673,7 @@ private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean, s
         val held = ends && chat.hold != null
         return AlertCard(item.text, listOf(limitNow(chat, item, held, at), none).filter { it.isNotEmpty() }.joinToString(" "), if (item.detail == item.text) "" else item.detail, info = true) {
             if (held) FinalButton("Try Now", small = true) { project.go(listOf(chat), How.Go) }
-            else if (ends && chat.sentBack(1) != null) FinalButton("Retry", small = true) { project.again(chat.id) }
+            else if (ends && chat.lastSent != null) FinalButton("Retry", small = true) { project.again(chat.id) }
             on()
             if (held) FinalButton("Stop Waiting", ButtonKind.Ghost, small = true) { project.go(listOf(chat), How.Stop) }
         }
@@ -659,7 +696,7 @@ private fun ErrorCard(item: Item, chat: Chat, project: Project, last: Boolean, s
             CopyButton(run, "Copy the Sign-In Command")
         }
         if (missing) FinalButton("How to Install", small = true) { web.openUri(agent.page) }
-        if (last && chat.sentBack(1) != null) FinalButton(if (item.stop == Stop.Cut.word) "Continue" else "Retry", small = true) { project.again(chat.id) }
+        if (last && chat.unsent.isEmpty() && chat.lastSent != null) FinalButton(if (item.stop == Stop.Cut.word) "Continue" else "Retry", small = true) { project.again(chat.id) }
         if (run.isEmpty() && !missing) on()
         if (run.isEmpty() && !missing) CopyButton(item.text + "\n" + item.detail, "Copy the Error")
     }
