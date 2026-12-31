@@ -205,6 +205,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `answers_done` | The last of several questions is answered: their picks go as one message. | count: u64 |
 | `answers_leave` | Escape returns a reply that asks several questions to its text, before they were all answered. | count: u64, question: u64 |
 | `answer_type` | The person sends an answer of their own while the choices were live. | count: u64, the chat props |
+| `centre_toggle` | The command centre opens or closes (⌘K); what is typed there is never sent. | open: bool |
 | `archived_toggle` | Archived chats are shown or hidden. | open: bool |
 | `chats_toggle` | The Chats section opens or closes. | open: bool |
 | `arrange_toggle` | The chat list's arrangement opens or closes. | open: bool |

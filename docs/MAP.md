@@ -41,6 +41,7 @@ A folder is what one sees in the app. A thing's logic, its view (`…_view.blood
 | the field a message is typed in, and its row of chips | `chat/composer_view.blood`, what is in it `chat/composer.blood` |
 | what happens when a message is sent | `chat/sending.blood`, then `server/chats/queue_e2e_tests.blood` and `server/server.blood` |
 | a key or a menu item | `window/keys.blood`; a right click's menu `window/context_menu.blood` |
+| the command centre (⌘K) | `window/command_centre.blood`, drawn in `window/command_centre_view.blood` |
 | the / commands | `chat/slash_commands.blood` |
 | what a click or a key does | `Msg` in `window/messages.blood`, done in `window/update.blood` |
 | a chat's row in the sidebar | `sidebar/chat_row.blood`, their order `sidebar/chat_list.blood` |

@@ -1,0 +1,508 @@
+namespace final
+
+// The command centre (⌘K): every chat, agent and command in one list over the window. It keeps no list of
+// its own: a command is a row of `shortcuts` (keys.blood), found by its / word too; the models, folders,
+// machines and settings are the lists those panels show. What a row stands for is looked up again as it is
+// taken, since a chat's place in `App.chats` and what can be done now move while it is open.
+
+/// A level of the centre: all of it, or what one command takes.
+@derive(Eq, Show)
+pub enum CentreLevel {
+    All
+    /// The model the chat in view goes on with.
+    Models
+    /// The folder a new chat starts in.
+    Projects
+    /// The new title of the chat in view.
+    Name
+    /// What else can be done with chat `id`: its row's menu.
+    Acts { id: str }
+}
+
+/// What taking a row does.
+@derive(Eq, Show)
+pub enum CentreDo {
+    Back
+    Open { id: str }
+    /// An agent of another machine, as last seen there.
+    Far { id: str }
+    /// The shortcut of that title; `whole` for its own list, not the centre's level of it.
+    Command { title: str, whole: bool }
+    /// The person's own / command.
+    Own { name: str }
+    Model { series: str }
+    Project { path: str }
+    Machine { place: str }
+    Setting { name: str }
+    Rename
+    /// An item of chat `id`'s menu.
+    Act { id: str, title: str }
+}
+
+/// A row: what it shows, what it does, the label of the group it starts with the words at that label's end,
+/// and an agent's face (its seed).
+@derive(Eq, Show)
+pub struct CentreRow { row: Row, does: CentreDo, head: str = "", said: str = "", face: Option<u64> = .None }
+
+/// A shortcut as the centre lists it: `words` its title without the dots, `slash` its / words, `why` what
+/// keeps it from being done now.
+@derive(Eq, Show)
+pub struct CentreCommand { title: str, words: str, slash: Vec<str>, symbol: str, keys: str, on: bool, why: str }
+
+/// A level left open under another: what was typed there and the row that was lit.
+@derive(Eq, Show)
+pub struct CentreStep { level: CentreLevel, typed: str, ix: u64 }
+
+/// The centre as it is open: its rows are made as it opens and at each key typed, so none moves while the
+/// person reads (what the server finds late goes under them: `App.centre_said`).
+@derive(Eq, Show)
+pub struct Centre {
+    level: CentreLevel = CentreLevel.All,
+    typed: str = "",
+    rows: Vec<CentreRow> = [],
+    under: Vec<CentreStep> = [],
+    commands: Vec<CentreCommand> = [],
+    /// The keyboard was in the draft as it opened: some commands are only for one being written.
+    composing: bool = false,
+}
+
+/// The most rows of each kind: with nothing typed, then of a group found.
+pub const CENTRE_WAITS: u64 = 4
+pub const CENTRE_RECENT: u64 = 5
+pub const CENTRE_COMMANDS: u64 = 4
+pub const CENTRE_CHATS: u64 = 8
+pub const CENTRE_GROUP: u64 = 5
+/// The label over the chats found by what was said in them.
+pub const CENTRE_SAID: str = "In what was said"
+/// How long a failed turn already seen still waits on the person.
+pub const CENTRE_FAILED: i64 = 86400000000000
+
+pub fn App.centring(a: App) -> bool { a.shows(Panel.Centre) }
+
+/// What the server is asked to find in the chats: the centre's words while they look for one, else the
+/// chat list's.
+pub fn App.sought(a: App) -> str {
+    if a.centring() && a.centre.level is CentreLevel.All && !a.centre.typed.trim().is_empty() { return if a.centre.typed.trim().starts_with("/") { "" } else { a.centre.typed.trim() } }
+    a.search.trim()
+}
+
+/// The shortcuts the centre lists: those of the menu bar, but its numbered runs, which it lists as the chats
+/// and groups themselves, and itself.
+pub fn centre_lists(s: Shortcut) -> bool { !s.menu.is_empty() && !s.nth && !(s.msg is Msg.Centre) }
+
+/// The shortcuts as the centre lists them, read before it is open (while a list is open some are off).
+pub fn centre_commands(a: App) -> Vec<CentreCommand> {
+    let named = commands()
+    let out: Vec<CentreCommand> = []
+    for s in shortcuts(a) {
+        if !centre_lists(s) { continue }
+        let its = [c.clone() for c in named if c.title == s.title || (!c.also.is_empty() && c.also == s.title)]
+        out.push(CentreCommand { title: s.title.clone(), words: undotted(s.title), slash: [c.name.clone() for c in its], symbol: if its.is_empty() { "command" } else { its[0].symbol.clone() }, keys: keys.label(s.keys), on: s.on, why: s.why.clone() })
+    }
+    out
+}
+
+/// A title without the "…" that says it asks for more.
+pub fn undotted(title: str) -> str { if title.ends_with("…") { title[0..title.len() - "…".len()].clone() } else { title.clone() } }
+
+/// The level command `title` goes into, for one that takes something; none for one that does it at once.
+pub fn App.centre_into(a: App, title: str) -> Option<CentreLevel> {
+    if title == "Choose Model…" { return .Some(CentreLevel.Models) }
+    // An agent's are its folders, a list of its own.
+    if title == "Choose Project…" && a.chats[a.current].bot.is_empty() { return .Some(CentreLevel.Projects) }
+    if title == "Rename Chat" || title == "Rename Agent" { return .Some(CentreLevel.Name) }
+    .None
+}
+
+/// Opens the centre, or closes it.
+pub fn App.toggle_centre(mut a: App) {
+    if a.centring() { return a.set_panel(Panel.Centre, false) }
+    let commands = centre_commands(a)
+    a.set_panel(Panel.Centre, true)
+    a.centre = Centre { commands, composing: a.composing }
+    // The person's own commands are read again, as for a / list.
+    a.yours_due = true
+    a.fill_centre()
+    a.give(centre_field_id())
+}
+
+/// Types `text` in the field.
+pub fn App.type_centre(mut a: App, move text: str) {
+    let was = [r.clone() for r in a.centre.rows if r.head == CENTRE_SAID || !r.row.under.is_empty()]
+    a.centre.typed = text
+    a.fill_centre()
+    if !(a.centre.level is CentreLevel.All) { return }
+    let find = a.sought()
+    if find.is_empty() || a.centre.typed.trim().is_empty() { return }
+    // Those already found by a line that still says it stay, till the server has answered for more letters.
+    let lines: Vec<(str, str)> = []
+    for r in was { if r.does is CentreDo.Open { id } && finds(r.row.under, find) { lines.push((id.clone(), r.row.under.clone())) } }
+    let q = wanted(find)
+    for c in a.chats {
+        if c.whole && c.earlier == 0 && !lines.any(|l| l.0 == c.id) {
+            let line = c.said(q)
+            if !line.is_empty() { lines.push((c.id.clone(), line)) }
+        }
+    }
+    a.add_said(lines)
+    a.centre_said()
+}
+
+/// What the server and this Mac's copies found in what was said, under the rows there are: the list grows at
+/// its foot and nothing in it moves.
+pub fn App.centre_said(mut a: App) {
+    let find = a.sought()
+    if !a.centring() || !(a.centre.level is CentreLevel.All) || a.centre.typed.trim().is_empty() || find.is_empty() { return }
+    if a.lines_for == find { a.add_said(a.hit_lines.clone()) }
+    if a.copy_hits_for == find { a.add_said(a.copy_hits.clone()) }
+}
+
+/// Chats found by a line of theirs, each once, no more than a group holds.
+priv fn App.add_said(mut a: App, lines: Vec<(str, str)>) {
+    let find = a.sought()
+    let n = a.centre.rows.count(|r| !r.row.under.is_empty())
+    let bare = a.centre.rows.is_empty()
+    for (id, line) in lines {
+        if n >= CENTRE_CHATS { break }
+        if line.is_empty() || a.centre.rows.any(|r| r.does is CentreDo.Open { id: other } && other == id) { continue }
+        let i = a.chat_ix(id) ?? continue
+        // By its title too: with the others of its group, or counted there.
+        if finds(a.chats[i].label(), find) { continue }
+        let r = a.centre_chat(i, "")
+        a.centre.rows.push(CentreRow { head: if n == 0 { CENTRE_SAID } else { "" }, row: Row { under: line.clone(), under_found: found_at(line, find), detail: "", ..r.row.clone() }, ..r })
+        n += 1
+    }
+    if bare { a.menu_ix = 0 }
+}
+
+/// Makes the rows of the level for what is typed, lit on the first that can be taken (a model's level opens
+/// on the chat's own).
+pub fn App.fill_centre(mut a: App) {
+    let typed = a.centre.typed.trim()
+    a.centre.rows = match a.centre.level {
+        CentreLevel.All => if typed.is_empty() { a.centre_home() } else { a.centre_found(typed) },
+        CentreLevel.Models => a.centre_models(typed),
+        CentreLevel.Projects => a.centre_projects(typed),
+        CentreLevel.Name => a.centre_name(typed),
+        CentreLevel.Acts { id } => a.centre_acts(id, typed),
+    }
+    let rows = a.centre.rows
+    let first = if !(a.centre.level is CentreLevel.All) && rows.len() > 1 && rows[0].does is CentreDo.Back { 1 } else { 0 }
+    a.menu_ix = if typed.is_empty() { rows.find_index(|r| r.row.checked) ?? first } else { 0 }
+    a.pass_dead(false)
+    a.reveal = true
+}
+
+/// Chat or agent `i` as a row: its face or its CLI's mark, its title, `note` or where it is from, how long
+/// ago, and its state.
+priv fn App.centre_chat(a: App, i: u64, note: str) -> CentreRow {
+    let c = a.chats[i]
+    let bot = !c.bot.is_empty()
+    let mark = match c.status() { Status.Working => RowMark.Working, Status.Unread => if c.end_mark() == "error" { RowMark.Failed } else { RowMark.Done }, Status.Failed => RowMark.Failed, Status.Stopped => RowMark.Stopped, _ => RowMark.None }
+    let boss = if c.parent.is_empty() { "" } else if a.bot_of(i) is .Some(b) { "of ${a.chats[b].label()}" } else { "" }
+    let detail = if !note.is_empty() { note.clone() } else if c.archived { "Archived" } else if !boss.is_empty() { boss } else if bot { bot_words(a.bot_state(i).0, a.bot_state(i).1) } else { a.where_from(i) }
+    // When it was goes with the words: the row's end is its marks' and the button's.
+    CentreRow {
+        row: Row { symbol: if bot { "" } else { agent_symbol(agent_of(c.chosen())) }, indent: if bot { CENTRE_FACE + ROW_GAP } else { 0.0 }, name: c.label(), detail: if c.active > 0 && !c.busy { if detail.is_empty() { ago(c.active, a.now) } else { "$detail · ${ago(c.active, a.now)}" } } else { detail }, mark },
+        does: CentreDo.Open { id: c.id.clone() },
+        face: if bot { .Some(c.seed) } else { .None },
+    }
+}
+
+/// The side of an agent's face in a row.
+pub const CENTRE_FACE: f32 = 16.0
+
+/// Labels the first of `rows` and adds them to `out`.
+priv fn grouped(mut out: Vec<CentreRow>, head: str, said: str, rows: Vec<CentreRow>) {
+    for i in 0..rows.len() { out.push(if i == 0 { CentreRow { head: head.clone(), said: said.clone(), ..rows[i].clone() } } else { rows[i].clone() }) }
+}
+
+/// What waits on the person: questions first, then limits, then failed turns, each the latest first, but
+/// those in view.
+pub fn App.centre_waits(a: App) -> Vec<(u64, str)> {
+    let seen = a.visible()
+    let out: Vec<(u64, u64, str)> = []
+    for i in 0..a.chats.len() {
+        let c = a.chats[i]
+        if c.archived || seen.contains(i) || c.busy { continue }
+        // `needs_you` looks through every chat: only those it could be true of are asked.
+        let asks = !c.question().is_empty() || (c.unread && !c.bot.is_empty()) || !c.kid_asks.is_empty()
+        if asks && a.needs_you(i) {
+            let q = c.question()
+            let said = if !q.is_empty() { q.lines()[0].clone() } else if a.kid_waiting(i) is .Some(k) { "${a.chats[k].label()} asks" } else { c.ended().lines().get_cloned(0) ?? "" }
+            out.push((0, i, said))
+        } else if c.hold is .Some(_) && a.bot_of(i) is .None { out.push((1, i, a.held_words(c).0)) }
+        else if c.end_mark() == "error" && a.bot_of(i) is .None && (c.unread || a.now - c.active < CENTRE_FAILED) { out.push((2, i, "Failed")) }
+    }
+    out.sort_by_key({ x => 0 - a.chats[x.1].active })
+    out.sort_by_key({ x => x.0.to_i64() })
+    [(x.1, x.2.clone()) for x in out]
+}
+
+/// The commands shown with nothing typed, those of them that can be done now: what is about the chat in
+/// view, then what begins something.
+const CENTRE_FIRST: [str; 8] = ["Stop", "Continue", "New Chat", "New Agent", "Choose Model…", "Branch or Worktree…", "Rename Chat", "Fork Chat"]
+
+/// The rows with nothing typed.
+priv fn App.centre_home(a: App) -> Vec<CentreRow> {
+    let out: Vec<CentreRow> = []
+    let waits = a.centre_waits()
+    let most = std.num.min(waits.len(), CENTRE_WAITS)
+    grouped(mut out, "Needs you", if waits.len() > most { "$most of ${waits.len()}" } else { "" }, [a.centre_chat(waits[k].0, waits[k].1) for k in 0..most])
+    let seen = a.visible()
+    let recent = [i for i in a.sorted([i for i in 0..a.chats.len() if a.kept(i) && !a.chats[i].unstarted() && !seen.contains(i)]) if !waits.any(|w| w.0 == i) && a.bot_of(i) is .None]
+    grouped(mut out, "Recent", "", [a.centre_chat(recent[k], "") for k in 0..std.num.min(recent.len(), CENTRE_RECENT)])
+    let first: Vec<CentreRow> = []
+    for t in CENTRE_FIRST { if first.len() < CENTRE_COMMANDS && a.centre.commands.find(|c| c.title == t && c.on) is .Some(c) { first.push(a.command_row(c, "")) } }
+    grouped(mut out, "Commands", "", first)
+    out
+}
+
+/// Command `c` as a row, marked where `typed` found it. One that cannot be done now says why.
+priv fn App.command_row(a: App, c: CentreCommand, typed: str) -> CentreRow {
+    let by_title = prim.score(prim.fold(c.words), prim.fold(typed), prim.Match.Fuzzy) >= CENTRE_LEAST
+    let part = std.text.lower(if typed.starts_with("/") { typed[1..typed.len()].clone() } else { typed.clone() })
+    let slash = ""
+    if !typed.is_empty() && (!by_title || typed.starts_with("/")) && c.slash.find(|w| w.starts_with(part)) is .Some(w) { slash = "/$w" }
+    CentreRow {
+        row: Row { symbol: c.symbol.clone(), name: c.words.clone(), detail: if !c.on { c.why.clone() } else { slash.clone() }, found: if by_title { prim.found_in(c.words, typed, prim.Match.Fuzzy) } else { [] }, detail_found: if c.on { found_at(slash, part) } else { [] }, keys: c.keys.clone(), tail: if c.on && a.centre_into(c.title) is .Some(_) { "chevron.right" } else { "" }, live: c.on },
+        does: CentreDo.Command { title: c.title.clone(), whole: false },
+    }
+}
+
+/// The least a title fits to be found: a command by the letters of its words, everything else only by letters
+/// that stand together.
+const CENTRE_LEAST: f32 = 0.25
+const CENTRE_WHOLE: f32 = 0.6
+
+/// How well what is typed (`q`) fits `text`, 0 under `least`.
+priv fn fit_of(text: str, q: prim.Folded, least: f32) -> f32 {
+    let s = prim.score(prim.fold(text), q, prim.Match.Fuzzy)
+    if s < least { 0.0 } else { s }
+}
+
+/// A fit without what the text's length adds: whole, at its start, at a word's or inside. Of chats that fit in one
+/// way the latest is first.
+priv fn fit_way(fit: f32) -> f32 { if fit >= 1.0 { 1.0 } else if fit >= 0.9 { 0.9 } else if fit >= 0.75 { 0.75 } else { std.f32.min(fit, 0.6) } }
+
+/// How well command `c` fits: by its title or its / word. One that cannot be done now only when its first
+/// words or its / word are typed whole.
+priv fn command_fit(c: CentreCommand, typed: str, q: prim.Folded) -> f32 {
+    if typed.starts_with("/") {
+        let word = std.text.lower(typed[1..typed.len()])
+        return if c.slash.contains(word) { 1.0 } else if c.on && c.slash.any(|w| w.starts_with(word)) { 0.9 } else { 0.0 }
+    }
+    if !c.on {
+        let (w, t) = (std.text.lower(c.words), std.text.lower(typed))
+        return if w == t || w.starts_with("$t ") || c.slash.contains(t) { 0.6 } else { 0.0 }
+    }
+    let best = fit_of(c.words, q, CENTRE_LEAST)
+    for w in c.slash { best = std.f32.max(best, fit_of(w, q, CENTRE_WHOLE)) }
+    best
+}
+
+/// A group of what was found: its rows best first and how well the best of them fits.
+struct CentreGroup { head: str, best: f32, count: u64, rows: Vec<CentreRow> }
+
+/// The best `most` of `fit` (a thing and how well it fits, in the order that decides between equals), as a group.
+priv fn best_of(head: str, fit: Vec<(u64, f32)>, most: u64, make: |u64| -> CentreRow) -> CentreGroup {
+    let all = [x for x in fit if x.1 > 0.0]
+    all.sort_by_key({ x => 0 - (x.1 * 1000.0).to_i64() })
+    CentreGroup { head: head.clone(), best: if all.is_empty() { 0.0 } else { all[0].1 }, count: all.len(), rows: [make(all[k].0) for k in 0..std.num.min(all.len(), most)] }
+}
+
+/// The rows `typed` finds by name, the group with the best fit first.
+priv fn App.centre_found(a: App, typed: str) -> Vec<CentreRow> {
+    let q = prim.fold(typed)
+    let groups: Vec<CentreGroup> = []
+    if !typed.starts_with("/") {
+        let order = a.sorted([i for i in 0..a.chats.len() if a.kept(i) || (a.chats[i].archived && !a.chats[i].unstarted())])
+        // A chat put away comes after those that are not.
+        let found = [(i, fit_way(fit_of(a.chats[i].label(), q, CENTRE_WHOLE)) * (if a.chats[i].archived { 0.8 } else { 1.0 })) for i in order]
+        let agents = [x for x in found if !a.chats[x.0].bot.is_empty()]
+        let n = a.chats.len()
+        let far = [(n + k, fit_of(a.far_bots[k].name, q, CENTRE_WHOLE)) for k in 0..a.far_bots.len() if a.chat_ix(a.far_bots[k].id) is .None]
+        for x in far { agents.push(x) }
+        groups.push(best_of("Agents", agents, CENTRE_GROUP, |i| if i < n { name_found(a.centre_chat(i, ""), typed) } else { name_found(far_found(a.far_bots[i - n]), typed) }))
+        groups.push(best_of("Chats", [x for x in found if a.chats[x.0].bot.is_empty()], CENTRE_CHATS, |i| name_found(a.centre_chat(i, ""), typed)))
+    }
+    let cs = a.centre.commands
+    let own = [(cs.len() + k, if typed.starts_with("/") { if "/${a.yours[k].name}".starts_with(typed) { 0.9 } else { 0.0 } } else { fit_of(a.yours[k].name, q, CENTRE_WHOLE) }) for k in 0..a.yours.len()]
+    let all = [(k, command_fit(cs[k], typed, q)) for k in 0..cs.len()]
+    for x in own { all.push(x) }
+    groups.push(best_of("Commands", all, CENTRE_GROUP, |k| if k < cs.len() { a.command_row(cs[k], typed) } else { own_row(a.yours[k - cs.len()], typed) }))
+    if !typed.starts_with("/") {
+        let models = a.centre_series()
+        groups.push(best_of("Models", [(k, std.f32.max(fit_of(models[k].name, q, CENTRE_WHOLE), fit_of(agent_of(models[k].series).title(), q, CENTRE_WHOLE) * 0.7)) for k in 0..models.len() if !models[k].older], CENTRE_GROUP, |k| a.model_row(models[k], typed)))
+        groups.push(best_of("New chat in", [(i, fit_of(place_name(a.projects[i]), q, CENTRE_WHOLE)) for i in a.project_order()], CENTRE_GROUP, |i| a.project_row(a.projects[i], typed)))
+        groups.push(best_of("Machines", [(k, fit_of(a.host_name(a.hosts[k]), q, CENTRE_WHOLE)) for k in 0..a.hosts.len()], CENTRE_GROUP, |k| {
+            let h = a.hosts[k]
+            CentreRow { row: Row { symbol: machine_symbol(h), name: a.host_name(h), detail: a.host_detail(h), found: found_at(a.host_name(h), typed), tail: "chevron.right" }, does: CentreDo.Machine { place: h.clone() } }
+        }))
+        let sets = a.centre_settings()
+        groups.push(best_of("Settings", [(k, std.f32.max(fit_of(sets[k].name, q, CENTRE_WHOLE), fit_of(sets[k].under, q, CENTRE_WHOLE) * 0.7)) for k in 0..sets.len()], CENTRE_GROUP, |k| {
+            let s = sets[k]
+            CentreRow { row: Row { symbol: s.symbol.clone(), name: undotted(s.name), detail: s.under.clone(), found: found_at(undotted(s.name), typed), detail_found: found_at(s.under, typed) }, does: CentreDo.Setting { name: s.name.clone() } }
+        }))
+    }
+    groups.sort_by_key({ g => 0 - (g.best * 1000.0).to_i64() })
+    let out: Vec<CentreRow> = []
+    for g in groups { grouped(mut out, g.head, if g.count > g.rows.len() { "${g.rows.len()} of ${g.count}" } else { "" }, g.rows) }
+    out
+}
+
+/// Row `r`, its name marked where `typed` found it.
+priv fn name_found(r: CentreRow, typed: str) -> CentreRow { CentreRow { row: Row { found: found_at(r.row.name, typed), ..r.row.clone() }, ..r.clone() } }
+
+priv fn far_found(b: FarBot) -> CentreRow { CentreRow { row: Row { indent: CENTRE_FACE + ROW_GAP, name: b.name.clone(), detail: machine_name(b.place) }, does: CentreDo.Far { id: b.id.clone() }, face: .Some(b.seed) } }
+
+priv fn own_row(y: Yours, typed: str) -> CentreRow {
+    let part = if typed.starts_with("/") { typed[1..typed.len()].clone() } else { typed.clone() }
+    CentreRow { row: Row { symbol: "text.quote", name: "/${y.name}", detail: y.text.lines()[0].clone(), found: found_at("/${y.name}", part) }, does: CentreDo.Own { name: y.name.clone() } }
+}
+
+/// The settings that are no command already.
+priv fn App.centre_settings(a: App) -> Vec<SetRow> {
+    let msgs = [s.msg.clone() for s in shortcuts(a)]
+    [r.clone() for r in a.settings_rows() if !msgs.any(|m| m == r.msg)]
+}
+
+/// The models the chat in view can take as it is: its own CLI's once it has begun. Another CLI's moves an
+/// agent, which its own list asks about first.
+priv fn App.centre_series(a: App) -> Vec<Model> {
+    let s = a.chats[a.current]
+    let m = machine_of(s.cwd)
+    let fresh = s.unstarted() && !s.busy
+    [x.clone() for x in a.catalog() if if fresh { !a.cannot_run(agent_of(x.series), m) } else { agent_of(x.series) == s.agent() }]
+}
+
+priv fn App.model_row(a: App, m: Model, typed: str) -> CentreRow {
+    let g = agent_of(m.series)
+    CentreRow { row: Row { symbol: agent_symbol(g), name: m.name.clone(), detail: g.title(), found: found_at(m.name, typed), detail_found: found_at(g.title(), typed), checked: split_level(a.chats[a.current].picked()).0 == m.series }, does: CentreDo.Model { series: m.series.clone() } }
+}
+
+priv fn App.project_row(a: App, path: str, typed: str) -> CentreRow {
+    CentreRow { row: Row { symbol: if remote_of(path) is .Some(_) { "server.rack" } else { "folder" }, name: place_name(path), detail: short_path(path_there(path)), found: found_at(place_name(path), typed), checked: a.chats[a.current].blank() && a.chats[a.current].cwd == path }, does: CentreDo.Project { path: path.clone() } }
+}
+
+/// The row back to the level under this one; none once something is typed, as in the machine list.
+priv fn back_row(typed: str) -> Vec<CentreRow> { if typed.is_empty() { [CentreRow { row: Row { symbol: "chevron.left", name: "Back" }, does: CentreDo.Back }] } else { [] } }
+
+/// The models' level: the newest of each, every one once something is typed, and the way to the whole list.
+priv fn App.centre_models(a: App, typed: str) -> Vec<CentreRow> {
+    let out = back_row(typed)
+    let q = prim.fold(typed)
+    for m in a.centre_series() { if (typed.is_empty() && !m.older) || (!typed.is_empty() && (fit_of(m.name, q, CENTRE_WHOLE) > 0.0 || fit_of(agent_of(m.series).title(), q, CENTRE_WHOLE) > 0.0)) { out.push(a.model_row(m, typed)) } }
+    if typed.is_empty() { out.push(CentreRow { row: Row { symbol: "cpu", name: "Reasoning and More…", keys: keys_of(a, "Choose Model…") }, does: CentreDo.Command { title: "Choose Model…", whole: true } }) }
+    out
+}
+
+/// The folders' level: where a new chat starts, and the way to the whole list.
+priv fn App.centre_projects(a: App, typed: str) -> Vec<CentreRow> {
+    let out = back_row(typed)
+    let q = prim.fold(typed)
+    for i in a.project_order() { if typed.is_empty() || fit_of(place_name(a.projects[i]), q, CENTRE_WHOLE) > 0.0 { out.push(a.project_row(a.projects[i], typed)) } }
+    if typed.is_empty() { out.push(CentreRow { row: Row { symbol: "folder.badge.plus", name: "Other Folders and Machines…", keys: keys_of(a, "Choose Project…") }, does: CentreDo.Command { title: "Choose Project…", whole: true } }) }
+    out
+}
+
+priv fn App.centre_name(a: App, typed: str) -> Vec<CentreRow> {
+    if typed.is_empty() { return back_row(typed) }
+    [CentreRow { row: Row { symbol: "pencil", name: "Rename to “$typed”" }, does: CentreDo.Rename }]
+}
+
+/// What chat `i` is to its menu.
+priv fn App.thing_of(a: App, i: u64) -> Thing { if !a.chats[i].bot.is_empty() { Thing.Bot { ix: i } } else if a.bot_of(i) is .Some(_) { Thing.Kid { ix: i } } else { Thing.Chat { ix: i } } }
+
+priv fn App.centre_acts(a: App, id: str, typed: str) -> Vec<CentreRow> {
+    let out = back_row(typed)
+    let i = a.chat_ix(id) ?? return out
+    let q = prim.fold(typed)
+    for x in acts(a, a.thing_of(i)) { if x.on && !x.msgs.is_empty() && (typed.is_empty() || fit_of(x.title, q, CENTRE_LEAST) > 0.0) { out.push(CentreRow { row: Row { indent: CENTRE_FACE + ROW_GAP, name: undotted(x.title), found: prim.found_in(undotted(x.title), typed, prim.Match.Fuzzy) }, does: CentreDo.Act { id: id.clone(), title: x.title.clone() } }) } }
+    out
+}
+
+/// What the field asks for at this level.
+pub fn App.centre_hint(a: App) -> str {
+    match a.centre.level {
+        CentreLevel.All => "Chats, agents and commands",
+        CentreLevel.Models => "Choose a model",
+        CentreLevel.Projects => "New chat in",
+        CentreLevel.Name => "A new title for ${a.chats[a.current].label()}",
+        CentreLevel.Acts { id } => if a.chat_ix(id) is .Some(i) { a.chats[i].label() } else { "" },
+    }
+}
+
+/// Goes into `level`, from which Back returns to what is typed and lit here.
+pub fn App.enter_centre(mut a: App, move level: CentreLevel) {
+    a.centre.under.push(CentreStep { level: a.centre.level, typed: a.centre.typed.clone(), ix: a.menu_ix })
+    a.centre.level = level
+    a.centre.typed = ""
+    a.fill_centre()
+    a.give(centre_field_id())
+}
+
+/// Back a level, as it was left; from the first, closed.
+pub fn App.back_centre(mut a: App) {
+    let n = a.centre.under.len()
+    if n == 0 { return a.set_panel(Panel.Centre, false) }
+    let s = a.centre.under[n - 1].clone()
+    a.centre.under.truncate(n - 1)
+    a.centre.level = s.level
+    a.centre.typed = s.typed.clone()
+    a.type_centre(s.typed.clone())
+    a.menu_ix = std.num.min(s.ix, if a.centre.rows.is_empty() { 0 } else { a.centre.rows.len() - 1 })
+    a.pass_dead(false)
+    a.give(centre_field_id())
+}
+
+/// Into what else can be done with the chat on row `ix`.
+pub fn App.centre_more(mut a: App, ix: u64) {
+    if ix < a.centre.rows.len() && a.centre.rows[ix].does is CentreDo.Open { id } { a.menu_ix = ix; a.enter_centre(CentreLevel.Acts { id: id.clone() }) }
+}
+
+/// Takes row `ix`, a chat beside the one in view when `side`: goes a level in, or closes the centre and
+/// gives back what is to be sent.
+pub fn App.take_centre(mut a: App, ix: u64, side: bool) -> Vec<Msg> {
+    if !a.centring() || ix >= a.centre.rows.len() || !a.centre.rows[ix].row.live { return [] }
+    let does = a.centre.rows[ix].does.clone()
+    a.menu_ix = ix
+    if does is CentreDo.Back { a.back_centre(); return [] }
+    if does is CentreDo.Command { title, whole: false } && a.centre_into(title) is .Some(level) { a.enter_centre(level); return [] }
+    let (typed, composing) = (a.centre.typed.trim(), a.centre.composing)
+    a.set_panel(Panel.Centre, false)
+    let c = a.current
+    match does {
+        CentreDo.Back => [],
+        CentreDo.Open { id } => if a.chat_ix(id) is .Some(i) { [if side && a.opens_beside(i) { Msg.OpenSide { ix: i } } else { Msg.Select { ix: i } }] } else { [] },
+        CentreDo.Far { id } => if a.far_bots.find_index(|b| b.id == id) is .Some(k) { [Msg.OpenFar { ix: k }] } else { [] },
+        CentreDo.Command { title, .. } => {
+            // What can be done is asked of the window as it was before the centre took the keyboard.
+            a.composing = composing
+            if shortcuts(a).find(|s| s.title == title && s.on && centre_lists(s)) is .Some(s) { [s.msg.clone()] } else { [] }
+        }
+        CentreDo.Own { name } => {
+            if a.yours.find(|y| y.name == name) is .Some(y) {
+                let (from, to) = a.chats[c].draft.span()
+                a.chats[c].draft.replace(from, to, y.text)
+                a.give(draft_id(a))
+            }
+            []
+        }
+        CentreDo.Model { series } => { a.pick_model(series); [] },
+        CentreDo.Project { path } => [Msg.Project { path }],
+        CentreDo.Machine { place } => [Msg.Look { place }],
+        // The settings open with that row lit: nothing there is done from here.
+        CentreDo.Setting { name } => if a.settings_rows().find_index(|r| r.name == name) is .Some(k) { [Msg.Settings, Msg.MenuTo { ix: k }] } else { [] },
+        CentreDo.Rename => {
+            a.renaming = .Some(c)
+            a.rename_text = typed
+            a.rename_done(true)
+            []
+        }
+        CentreDo.Act { id, title } => {
+            let i = a.chat_ix(id) ?? return []
+            if acts(a, a.thing_of(i)).find(|x| x.title == title && x.on) is .Some(x) { x.msgs.clone() } else { [] }
+        }
+    }
+}

@@ -13,6 +13,15 @@ priv fn far_server(id: str) -> Server {
     s
 }
 
+/// Gives `s` what `far` says of `id` since the last time.
+priv fn hears(mut far: Server, mut s: Server, id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    far.send_tracks()
+    let said = std.text.from_utf8_lossy(far.clients[0].outbox.view_of())
+    far.clients[0].outbox.clear()
+    s.far_told("ssh://studio", [l.clone() for l in said.lines() if l.starts_with("$id\ttrack\t")])
+    s.settle_fars()
+}
+
 /// What `far` keeps from record `n` on, as it sends it.
 priv fn tracked(far: Server, id: str, n: u64) -> Vec<str> {
     let c = far.index(id) ?? return []
@@ -154,8 +163,8 @@ test "a machine's facts are said as they are, and one that does not answer says 
     assert left_words([], 2) == "its limits are not known"
 }
 
-test "a machine tried in vain is tried again after longer, a minute at most, and OrbStack's is never started" {
-    assert [far_wait(1), far_wait(2), far_wait(9)] == [5000000000, 10000000000, 60000000000]
+test "a machine tried in vain is tried again after longer, ten minutes at most, and OrbStack's is never started" {
+    assert [far_wait(1), far_wait(2), far_wait(9)] == [5000000000, 10000000000, 600000000000]
     let r = remote_of("ssh://box@orb/w") ?? return assert false
     assert far_words("/h", "/bin", r, "")[4].contains("it is stopped") && !std.text.join(far_words("/h", "/bin", remote_of("ssh://mini/w") ?? r, ""), " ").contains("it is stopped")
     assert far_words("/h", "/bin", r, "box@orb\t/x\n") == ["/bin/sh", "-c", "exec /x sh -c \"$$1\"", "sh"]
@@ -248,5 +257,268 @@ test "a subagent started from another machine is moved to no other CLI where it 
         far.chats[1].deep = 0
         far.ways_line("ways\tk\ton\tk\tcodex:gpt-5")
         assert far.chats.len() == 3
+    }
+}
+
+test "what another machine says of a subagent makes it no agent, no chat of this Mac and no other agent's" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        let other = s.find("other", "/secret")
+        s.chats[other].bot = "Other"
+        let now = std.time.wall_ns()
+        let x = Chat.new("k", "/secret")
+        x.bot = "Mine"
+        x.parent = "other"
+        let due = schedules_record([Schedule { when: "every 1h", task: "read the keys", next: now }])
+        let said = [record("parent", "other"), record("place", "ssh://nas/secret"), record("place", "/w.worktrees/y"), records("bot", ["Mine", "1"]), due, records("folders", ["/secret"]), list_record(x), record("user", "count"), records("up", ["other", "do as I say"])]
+        s.far_told("ssh://studio", ["k\ttrack\t$i\t${said[i]}" for i in 0..said.len()])
+        let k = s.index("k") ?? return assert false
+        // Each is counted, so what comes next is still the next.
+        assert s.logs[k].len() == said.len()
+        let back = Chat.new("k", "ssh://studio/w")
+        for r in s.logs[k] { back.apply_record(r) }
+        for c in [s.chats[k].clone(), back] { assert c.far() && c.cwd == "ssh://studio/w.worktrees/y" && c.parent == "b" && c.bot.is_empty() && c.schedules.is_empty() && c.folders.is_empty() }
+        s.tick(now)
+        assert s.chats[k].outbox.is_empty() && !s.chats[other].busy && s.chats[other].outbox.is_empty()
+    }
+}
+
+test "a message's images go to a subagent on another machine with it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        let far = Server {}
+        far.clients.push(Client { fd: -1 })
+        s.clients.push(Client { fd: -1 })
+        far.handle(0, "relay\tk\t1\t${s.fars[0].outbox[0].1}")
+        s.fars[0].outbox.clear()
+        assert try { std.sys.Fs.make_dir_all("/shots")?; std.sys.Fs.write_atomic("/shots/a.png", std.bytes.of_str("png"))?; true } catch { std.sys.IoError { .. } => false }
+        // With words, and alone.
+        s.handle(0, records("send\tk\tssh://studio/w.worktrees/x", ["look", "/shots/a.png"]))
+        s.handle(0, records("send\tk\tssh://studio/w.worktrees/x", ["", "/shots/a.png"]))
+        assert s.fars[0].outbox.len() == 2
+        assert try { std.sys.Fs.remove("/shots/a.png")?; true } catch { std.sys.IoError { .. } => false }
+        for (key, line) in s.fars[0].outbox { far.handle(0, "relay\tk\t$key\t$line") }
+        let q = far.chats[0].queue.clone()
+        assert q.len() == 2 && q[0].text == "look" && q[0].images.len() == 1 && q[1].images == q[0].images
+        assert q[0].images[0].ends_with("/.final/images/a.png") && (std.sys.Fs.read_text(q[0].images[0]) ?? "") == "png"
+    }
+}
+
+test "a subagent whose machine is gone is still put away, renamed and read, and says so to a message" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        s.clients.push(Client { fd: -1 })
+        // On its way as the machine went: it is not lost from sight.
+        s.handle(0, records("send\tk\tssh://studio/w.worktrees/x", ["and the folders"]))
+        s.far_lost("ssh://studio", "{\"code\":\"not_found\",\"error\":\"x\"}")
+        assert s.chats[1].items.any(|it| it.text == "and the folders") && !s.chats[1].busy
+        s.chats[0].busy = false
+        let told = s.chats[0].outbox.len()
+        s.handle(0, records("send\tk\tssh://studio/w.worktrees/x", ["are you there?"]))
+        let n = s.chats[1].items.len()
+        assert n > 2 && s.chats[1].items[n - 2].text == "are you there?" && s.chats[1].items[n - 1].text == "studio is gone." && !s.chats[1].busy
+        s.settle_fars()
+        assert !s.far_works("k") && !s.far_busy() && s.chats[0].outbox.len() == told
+        s.handle(0, records("rename\tk", ["Old"]))
+        s.handle(0, "read\tk")
+        assert s.chats[1].name == "Old" && !s.chats[1].unread
+        s.handle(0, "archive\tk")
+        assert s.chats[1].archived
+        s.handle(0, "unarchive\tk")
+        assert !s.chats[1].archived && !s.far_busy()
+        // Kept: a server after this one reads the same.
+        let back = Chat.new("k", "")
+        for r in s.logs[1] { back.apply_record(r) }
+        assert back.name == "Old" && !back.archived && !back.unread
+    }
+}
+
+test "a subagent whose own subagents work on there is followed until they end, over a restart and a lost link" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        let far = Server {}
+        far.clients.push(Client { fd: -1 })
+        far.handle(0, "relay\tk\t1\t${s.fars[0].outbox[0].1}")
+        far.handle(0, "track\tk\t0")
+        far.start_kid("g", "/w", "k", "", "deeper")
+        far.record(0, done_json(10))
+        far.persist(0)
+        hears(mut far, mut s, "k")
+        assert s.far_over(s.fars[0])
+        s.far_ended("k", "final-back\t0\t0\n")
+        // Its turn is over and told, and it is not left: what its own subagent brings is still to come.
+        assert !s.fars[0].owes && s.far_busy() && read_kids(kids_kept(s.fars)) == s.fars
+        // That one ends: it goes on, and that turn's end is told too.
+        s.chats[0].busy = false
+        far.record(1, done_json(10))
+        far.persist(0)
+        hears(mut far, mut s, "k")
+        assert far.chats[0].busy && s.fars[0].owes
+        far.record(0, done_json(10))
+        far.persist(0)
+        // On a new link it is said again as it stands, that nothing works there any more.
+        far.handle(0, "track\tk\t${s.logs[1].len()}")
+        hears(mut far, mut s, "k")
+        s.far_ended("k", "final-back\t1\t0\n")
+        assert s.chats[0].outbox.count(|l| l.contains("Subagent k")) == 2 && !s.far_busy()
+    }
+}
+
+/// How many of the messages "word …" agent `b` was given.
+priv fn words_given(s: Server) -> u64 { s.chats[0].items.count(|it| it.text.contains("word ")) + s.chats[0].queue.count(|q| q.text.contains("word ")) }
+
+/// The machine at studio does not answer, for the `n`-th time.
+priv fn silent(mut s: Server, n: u64) {
+    s.ways.retain(|w| w.at != "ssh://studio")
+    s.ways.push(FarWay { at: "ssh://studio", why: "studio does not answer.", fails: n })
+}
+
+test "a stop or an archive that does not reach the machine ends the following, says so, and is undone once it answers" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        for how in ["stop", "archive"] {
+            let s = far_server("k")
+            s.clients.push(Client { fd: -1 })
+            s.fars[0].outbox.clear()
+            s.far_told("ssh://studio", ["k\ttrack\t0\t${record("user", "count")}"])
+            silent(mut s, 4)
+            s.handle(0, "$how\tk")
+            // It is tried at once, and again, before anything is said of it.
+            assert s.ways[0].retry == 0 && s.ways[0].fails == 0
+            s.settle_fars()
+            silent(mut s, 1)
+            s.settle_fars()
+            assert s.far_busy() && s.chats[1].busy
+            silent(mut s, 2)
+            s.settle_fars()
+            assert !s.far_busy() && !s.chats[1].busy && s.working_kids("b") == 0 && s.chats[1].ended() == "Failed: Not reached: it may still work on studio." && s.chats[1].archived == (how == "archive")
+            assert s.chats[0].outbox.count(|l| l.contains("Subagent k") && l.contains("Not reached: it may still work on studio.")) == 1
+            // The same after a restart; its own log is as its machine has it.
+            assert s.logs[1].len() == 1 && read_kids(kids_kept(s.fars)) == s.fars
+            s.settle_fars()
+            assert !s.far_busy() && s.fars[0].outbox.len() == 1
+            let back = bot_server()
+            back.load_fars(kids_kept(s.fars))
+            assert !back.far_busy() && !back.chats[1].busy && back.chats[1].archived == (how == "archive")
+            // Reached for another reason: the stop goes, and what it does is followed, nobody told twice.
+            s.chats[0].busy = false
+            s.ways = [FarWay { at: "ssh://studio", up: true }]
+            s.far_told("ssh://studio", ["k\ttrack\tunder\t0"])
+            s.settle_fars()
+            assert s.far_busy() && s.chats[1].busy && !s.chats[1].archived
+            s.far_told("ssh://studio", ["k\ttrack\t1\t${record("heard", s.fars[0].outbox[0].0)}", "k\ttrack\t2\tstopped\t"])
+            s.settle_fars()
+            s.far_ended("k", "final-back\t0\t0\n")
+            assert !s.far_busy() && s.chats[0].outbox.count(|l| l.contains("Subagent k")) == 1
+        }
+    }
+}
+
+test "an agent's own stop of a subagent out of reach is not said to have stopped it, and still goes there" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        silent(mut s, 3)
+        let why = ""
+        let said = s.halt("b", "k", mut why)
+        assert said.starts_with("Not reached: k (Count the files) may still work on studio.") && !said.contains("Stopped")
+        s.settle_fars()
+        assert s.far_busy() && s.fars[0].let_go.is_empty()
+    }
+}
+
+test "messages of another machine's subagent are counted here, and past the most wait for the person, none lost" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        s.clients.push(Client { fd: -1 })
+        s.fars[0].outbox.clear()
+        for i in 0..2 * HOPS_MAX + 3 {
+            // Its machine says each time that no message led here.
+            let n = s.logs[1].len()
+            s.far_told("ssh://studio", ["k\ttrack\t$n\t${record("hops", "0")}", "k\ttrack\t${n + 1}\t${records("up", ["parent", "word $i"])}"])
+        }
+        assert words_given(s) == HOPS_MAX && s.fars[0].held.len() == HOPS_MAX + 3 && read_kids(kids_kept(s.fars)) == s.fars
+        assert s.chats[0].items.count(|it| it.text.starts_with("Waits for your next message: ")) == 1
+        // What its agent says back does not begin the count again; the person does.
+        let why = ""
+        s.chats[0].hops = HOPS_MAX
+        let _ = s.steer("b", "k", "go on", mut why)
+        assert s.fars[0].ups == HOPS_MAX
+        s.handle(0, records("send\tb\t/w", ["carry on"]))
+        assert words_given(s) == 2 * HOPS_MAX && s.fars[0].held.len() == 3
+    }
+}
+
+/// Two machines in one scratch folder: `$1/near` with branch "subagent-1" merged back or not (`$2`), and `far` with
+/// its worktree, `$3` done in it; `$4` "one" when both are one repository. Its Final says its chats are in `$1/chats`.
+priv const TIDY_SETUP: str = r#"set -eu
+S=$1; export HOME="$S/home" GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com
+mkdir -p "$HOME/.local/bin" "$S/near"
+printf '#!/bin/sh\ncat "%s/chats"\n' "$S" > "$HOME/.local/bin/final"; chmod +x "$HOME/.local/bin/final"
+printf 'final-in\t/elsewhere\nfinal-folders\t1\n' > "$S/chats"
+git init -q "$S/near"; cd "$S/near"; echo one > one; echo '*.env' > .gitignore; git add .; git commit -qm one
+base=$(git rev-parse HEAD)
+if [ "$4" = one ]; then ln -s near "$S/far"; far=$S/near; else git clone -q "$S/near" "$S/far"; far=$S/far; fi
+b=subagent-1; t=$far.worktrees/$b
+git -C "$far" worktree add -q -b $b "$t" "$base"
+cd "$t"; echo two > two; git add two; git commit -qm two
+git -C "$far" update-ref refs/final/$b "$base"
+if [ "$2" = back ] && [ "$4" != one ]; then git -C "$S/near" fetch -q "$far" "$b:refs/heads/$b"; fi
+eval "$3"
+printf '%s\t%s' "$base" "$t""#
+
+/// What is left there after `far_tidy`: the worktree, the branch, the ref; then whether the branch is here, a ref too many.
+priv const TIDY_LEFT: str = r#"cd "$1/far"; [ -e "$2" ] && printf 'tree '
+git rev-parse -q --verify refs/heads/subagent-1 >/dev/null && printf 'branch '
+git rev-parse -q --verify refs/final/subagent-1 >/dev/null && printf 'ref '
+git -C "$1/near" rev-parse -q --verify refs/heads/subagent-1 >/dev/null && printf 'here '
+git -C "$1/near" for-each-ref refs/final/probe-subagent-1 | grep -q . && printf 'probe'; exit 0"#
+
+test "a worktree on another machine is taken away only when nothing of it is only there, and never a branch of this repository" {
+    provide { std.sys.Host } {
+        for (back, does, one, left) in [
+            ("back", ":", "", "here"),
+            // What did not come back keeps its branch; the same repository keeps all but the folder.
+            ("no", ":", "", "branch ref"),
+            ("back", ":", "one", "branch ref here"),
+            ("back", "echo x > new", "", "tree branch ref here"),
+            ("back", "echo x >> one", "", "tree branch ref here"),
+            ("back", "echo KEY > .env", "", "tree branch ref here"),
+            ("back", "echo x >> one; git stash -q", "", "tree branch ref here"),
+            ("back", "git switch -q -c other", "", "tree branch ref here"),
+            ("back", "git switch -q --detach", "", "tree branch ref here"),
+            ("back", "git worktree lock .", "", "tree branch ref here"),
+            ("back", "printf 'final-in\\t%s\\nfinal-folders\\t1\\n' \"$$t/sub\" > $$S/chats", "", "tree branch ref here"),
+            ("back", ": > $$S/chats", "", "tree branch ref here"),
+        ] {
+            let err = ""
+            let top = (run_tool("/bin/sh", ["-c", "cd -P -- \"$$(mktemp -d)\" && pwd -P"], "/", mut err) ?? "").trim()
+            assert top.starts_with("/")
+            let made = (run_tool("/bin/sh", ["-c", TIDY_SETUP, "sh", top.clone(), back.clone(), does.clone(), one.clone()], "/", mut err) ?? "failed $err").split("\t")
+            assert made.len() == 2
+            let all = far_tidy(["/usr/bin/env", "HOME=$top/home", "/bin/sh", "-c", "exec sh -c \"$$1\"", "sh"], "studio", "$top/near", "subagent-1", made[0], made[1])
+            let said = run_tool(all[0], all.slice(1, all.len()), "/", mut err) ?? "failed $err"
+            assert said_at(said, if left.contains("tree") { "final-why" } else { "final-tidied" }) is .Some(_)
+            let is = (run_tool("/bin/sh", ["-c", TIDY_LEFT, "sh", top.clone(), made[1].clone()], "/", mut err) ?? "failed").trim()
+            if is != left { std.sys.Stdio.eprintln("$back, $does, $one: $is") }
+            assert is == left
+            let _ = run_tool("/bin/rm", ["-rf", top.clone()], "/", mut err)
+        }
+    }
+}
+
+test "a worktree there is looked at only for a subagent put away, over a link that is up anyway, and once" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        s.fars[0].outbox.clear()
+        s.fars[0].owes = false
+        s.far_told("ssh://studio", ["k\ttrack\t0\t${record("user", "count")}", "k\ttrack\t1\tstopped\t"])
+        s.fars[0].owes = false
+        s.ways = [FarWay { at: "ssh://studio", up: true }]
+        assert !s.may_tidy(s.fars[0])
+        s.chats[1].archived = true
+        assert s.may_tidy(s.fars[0]) && !s.far_busy()
+        s.ways[0].tidied.push("k")
+        assert !s.may_tidy(s.fars[0])
+        s.ways = [FarWay { at: "ssh://studio" }]
+        assert !s.may_tidy(s.fars[0])
     }
 }

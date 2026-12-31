@@ -40,6 +40,8 @@ pub struct TermClient {
     list: TermList = TermList.Off,
     sel: u64 = 0,
     filter: str = "",
+    /// What was in the draft when a command was taken from Ctrl+K; the draft again once it ran.
+    parked: str = "",
     typed_at: i64 = 0,
     asked_find: str = "",
     /// The draft the / list was shut for with Escape: it stays shut while the draft is that.
@@ -104,7 +106,7 @@ pub fn TermClient.pane(c: TermClient, now: i64) -> TermPane {
     let ch = c.s.shown()
     let bot = if ch.parent.is_empty() { "" } else if c.s.index(ch.parent) is .Some(p) { c.s.chats[p].bot.clone() } else { "" }
     let rows = c.rows(now)
-    let head = match c.list { TermList.Chats => "Chats", TermList.Models => "Models", TermList.Help => "Keys and commands", TermList.Context => "Context", TermList.Ways => "Go on from a limit", TermList.Off => "" }
+    let head = match c.list { TermList.Chats => "Chats and commands", TermList.Models => "Models", TermList.Help => "Keys and commands", TermList.Context => "Context", TermList.Ways => "Go on from a limit", TermList.Off => "" }
     let p = TermPane { draft: c.draft.text.clone(), caret: c.draft.sel.caret, up: c.up, link: c.link.clone(), note: if now < c.note_until { c.note.clone() } else { "" }, unsent: c.s.unsent(c.s.open), since: c.since, now, held: c.s.held, bot, kids: [(k.id.clone(), kid_line(k)) for k in c.s.chats if !k.parent.is_empty() && k.parent == ch.id], sel: c.fit_sel(rows), rows, head, branch: c.branch.clone(), home: c.home.clone(), filter: if c.list is .Chats | .Models { .Some(c.filter.clone()) } else { .None }, recent: c.recent(now), recent_at: c.recent_at, others: c.others(), details: c.details, images: c.images.clone(), last4: c.s.last4_of(c.s.open) }
     if c.asking() is .Some(a) {
         let fresh = a.key != c.ask_key
@@ -233,7 +235,7 @@ pub fn TermClient.here(c: TermClient) -> str { let cwd = c.s.shown().cwd; if cwd
 /// The rows of the list shown: the one opened, else the / list while the draft names a command.
 pub fn TermClient.rows(c: TermClient, now: i64) -> Vec<TermRow> {
     match c.list {
-        TermList.Chats => term_chat_rows(c.s.chats, c.here(), c.filter, c.s.hits_for, c.s.hits, now),
+        TermList.Chats => term_centre_rows(c.s.chats, c.here(), c.filter, c.s.hits_for, c.s.hits, now),
         TermList.Models => term_model_rows(c.s.models, c.s.listing, c.s.shown(), c.filter),
         TermList.Help => term_help_rows(),
         TermList.Context => term_context_rows(c.s.shown()),
@@ -302,9 +304,18 @@ pub fn TermClient.shut(mut c: TermClient) {
     c.sel = 0
 }
 
+/// Puts the draft away while a command taken from Ctrl+K runs; what was written over one that waited for its words
+/// goes after the draft put away for that.
+priv fn TermClient.park(mut c: TermClient) {
+    let t = c.draft.text.clone()
+    if c.parked.is_empty() { c.parked = t } else if command_of(t) is .None && !t.trim().is_empty() { c.parked = "${c.parked}\n\n$t" }
+}
+
 /// Keeps the draft of the chat shown, to give back when it is shown again.
 pub fn TermClient.keep_draft(mut c: TermClient) {
     let open = c.s.open.clone()
+    c.park()
+    c.draft.set(std.mem.replace(mut c.parked, ""))
     c.drafts.retain(|d| d.0 != open)
     if !open.is_empty() && !c.draft.text.trim().is_empty() { c.drafts.push((open, c.draft.text.clone())) }
 }
@@ -405,17 +416,23 @@ pub fn command_of(t: str) -> Option<(str, str)> {
     .Some((parts[0].clone(), if parts.len() > 1 { parts[1].trim() } else { "" }))
 }
 
+/// Has command `name` wait for its words in the draft, which is given back once it ran.
+priv fn TermClient.await_words(mut c: TermClient, name: str) {
+    c.parked = c.draft.text.clone()
+    c.draft.set("/$name ")
+}
+
 /// Runs command `name` with `words`: each does what the window does too.
 pub fn TermClient.run(mut c: TermClient, name: str, words: str, now: i64) {
     let ch = c.s.shown()
     let begun = !(ch.unstarted() && !ch.has_asked())
-    c.draft.set("")
+    c.draft.set(std.mem.replace(mut c.parked, ""))
     c.recall = 0
     if name == "chats" { c.open_list(TermList.Chats, now) }
     else if name == "new" { if words.is_empty() { c.new_chat(c.here(), "", now) } else { c.check_folder = words.clone() } }
     else if name == "model" { c.open_list(TermList.Models, now) }
     else if name == "rename" {
-        if words.is_empty() { c.draft.set("/rename ") }
+        if words.is_empty() { c.await_words(name) }
         else if !begun { c.say("A new chat is named by its first message", now) }
         else {
             c.s.outbox.push("${records("rename\t${ch.id}", [words.clone()])}\n")
@@ -446,7 +463,7 @@ pub fn TermClient.run(mut c: TermClient, name: str, words: str, now: i64) {
     else if name == "compact" {
         if ch.busy || ch.meter.context == 0 { c.say("Nothing to compact now", now) } else { c.s.outbox.push("compact\t${ch.id}\n") }
     }
-    else if name == "attach" { if words.is_empty() { c.draft.set("/attach ") } else { c.check_attach = words.clone() } }
+    else if name == "attach" { if words.is_empty() { c.await_words(name) } else { c.check_attach = words.clone() } }
     else if name == "show" {
         if !begun { c.say("A new chat shows in the window once its first message is sent", now) }
         else {
@@ -522,11 +539,12 @@ priv fn TermClient.take(mut c: TermClient, r: TermRow, now: i64) {
             c.way(r.key, now)
         }
         TermRowKind.Command => {
+            // From the / list the draft is the command itself; from Ctrl+K it is the person's, given back after.
+            if c.list == TermList.Chats { c.park() }
             c.list = TermList.Off
             c.filter = ""
             c.sel = 0
-            // A command that takes words waits for them.
-            if r.key == "rename" { c.draft.set("/rename ") } else { c.run(r.key, "", now) }
+            if term_needs_words(r.key) { c.draft.set("/${r.key} ") } else { c.run(r.key, "", now) }
         }
         _ => {}
     }

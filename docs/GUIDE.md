@@ -56,13 +56,17 @@ the phone show, live in all of them: type in one and watch the others. `final ~/
 `--new` starts a chat, `--chat <id>` opens one, `--list` the chat list; on another machine,
 `ssh -t <machine> final`.
 Enter sends, Esc stops a turn, Ctrl+D leaves, Ctrl+K lists the
-chats with those that need you first, and / lists the commands: a new chat in any folder, the model,
+chats with those that need you first, then the commands, and / lists the commands alone: a new chat in any folder, the model,
 rename, archive, fork, attach a picture, show in the window. Replies read as Markdown with their
 diffs; a question with choices is answered with its number and Enter; Ctrl+O shows every command with its output.
 
 ## Keyboard
 
+⌘K opens the command centre: every chat, agent and command in one list, with the projects, machines, models and
+settings. With nothing typed it shows what needs you, your latest chats and a few commands. Enter opens or does
+the row, ⌘Enter opens a chat beside this one, → its other actions (rename, archive, stop); Escape goes back.
+
 Enter sends, Shift-Enter breaks the line, Escape stops the turn. ⌘N new chat, ⌘B sidebar,
-⌘[ and ⌘] previous and next chat, ⌘J the next chat that ended unseen, in any folder, ⌘K search the chats, ⌘D dictate, ⌘O open a
+⌘[ and ⌘] previous and next chat, ⌘J the next chat that ended unseen, in any folder, ⌘F search the chats, ⌘D dictate, ⌘O open a
 folder, ⇧⌘O your machines, ⇧⌘C quote the selection, @ a file of the folder, Up and Down in an
 empty draft the messages sent before.
