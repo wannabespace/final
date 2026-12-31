@@ -257,6 +257,8 @@ if (live) {
   process.exit(0)
 }
 
+// Made before the ones it is updated to, as `build` says: its server gives way only to a later one's window.
+const old = process.env.FINAL_OLD ? await build(1, "0.1.0", { from: resolve(process.env.FINAL_OLD) }) : null
 const one = await build(1, "0.1.0")
 const two = await build(2, "0.1.1")
 const fallen = await build(3, "0.1.2", { falls: true })
@@ -376,10 +378,10 @@ console.log("Nobody uses it")
   await gone(m)
 }
 
-if (process.env.FINAL_OLD) {
+if (old) {
   console.log("From a Final that did not do this")
   serve(two)
-  const m = mac(await build(1, "0.1.0", { from: resolve(process.env.FINAL_OLD) }))
+  const m = mac(old)
   open(m)
   await until("the foot says it", () => last(m).includes("Final 0.1.1 is ready · Restart"), m)
   await inject(m, "new", "draft Words not sent yet")
