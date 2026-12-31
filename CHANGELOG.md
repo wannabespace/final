@@ -23,6 +23,12 @@ Your chats across versions
 - A later version can change how Final keeps its chats and still open the ones you have. A copy of the database as it
   was is kept in `~/.final/backup` first. A Final older than the database leaves it alone and says to update.
 
+Subagents on other machines
+
+- Once one is put away its folder there goes too when what Git ignores in it is a copy of what the project's own folder
+  has. Anything else stays, and the machine's page in Machines says how much and what, with a button to remove it.
+  A file that is not committed is never removed. A clean-up cut by a lost link is finished on the next one.
+
 Many chats
 
 - With tens of thousands of chats Final starts without a pause, answers a key at once and rests while you do.

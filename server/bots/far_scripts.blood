@@ -128,54 +128,75 @@ fi
 printf 'final-back\t%s\t%s\n' "$n" "$left"
 "#
 
-/// Run there: `$1` the subagent's folder, `$2` its branch, `$3` a ref the repository here has for the while. Takes
-/// its worktree away when Final made it, no chat has it, and nothing is in it but its commits, which its branch
-/// keeps; what git ignores there (an `.env`, a database) keeps it too, as there is no Trash to put it in. Says
-/// `final-gone <repository> <its last commit> <whether that repository is the one here>`, or why it stays.
-const FAR_TIDY_THERE: str = r#"dir=$1 branch=$2 probe=$3
+/// Run there: `$1` the subagent's folder, `$2` its branch, `$3` a ref the repository here has for the while, `$4` "yes"
+/// when the person asked for it to go. Takes its worktree away when Final made it, no chat has it, and nothing is in it
+/// but its commits, which its branch keeps, and what git ignores that the project's own folder has the same of. Anything
+/// else git ignores (an `.env`, a database, `node_modules`: nobody can tell from here whether something was changed
+/// in it) keeps it, as there is no Trash to put it in, until the person says it may go: `final-kept <KB> <name>…`. A
+/// file not committed keeps it whatever they say. Says `final-gone <repository> <its last commit> <whether that
+/// repository is the one here>`, also of one that went before the answer came, or why it stays.
+const FAR_TIDY_THERE: str = r#"dir=$1 branch=$2 probe=$3 go=$4
 case $branch in subagent-*) ;; *) why "not one of Final's" ;; esac
+one() { if git -C "$top" rev-parse --verify -q "$probe" >/dev/null; then echo yes; else echo no; fi; }
+gone() { printf 'final-gone\t%s\t%s\t%s\n' "$top" "$sha" "$(one)"; }
+top=${dir%%".worktrees/$branch"*}
+if [ "$top" != "$dir" ] && [ ! -e "$top.worktrees/$branch" ] && git -C "$top" rev-parse --git-dir >/dev/null 2>&1; then
+  sha=$(git -C "$top" rev-parse --verify -q "refs/heads/$branch" || git -C "$top" rev-parse --verify -q "refs/final/$branch")
+  gone; exit 0
+fi
 tree=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || why "there is no worktree"
 top=$(git -C "$tree" worktree list --porcelain | sed -n '1s/^worktree //p')
 [ -n "$top" ] && [ "$tree" = "$top.worktrees/$branch" ] || why "not where Final makes one"
 [ "$(git -C "$tree" symbolic-ref -q HEAD)" = "refs/heads/$branch" ] || why "it is on another branch"
 sha=$(git -C "$tree" rev-parse --verify -q HEAD) || why "it has no commit"
-left=$(git -C "$tree" status --porcelain --untracked-files=all --ignored 2>&1) && [ -z "$left" ] || why "files are left in it"
+left=$(git -C "$tree" status --porcelain --untracked-files=all 2>&1) && [ -z "$left" ] || why "files are left in it"
+# What git was told not to look at may be changed, and it would not say so.
+if git -C "$tree" ls-files -v | LC_ALL=C grep -q '^[a-zS]'; then why "git does not look at all of it"; fi
 kept=$(git -C "$top" stash list 2>&1) || why "its stashes are not known"
 case $kept in *" $branch:"*) why "something is stashed" ;; esac
 facts=$("$f" --facts 2>/dev/null)
 printf '%s\n' "$facts" | grep -q '^final-folders' || why "its chats are not known"
 printf '%s\n' "$facts" | grep '^final-in' | cut -f2- | { while IFS= read -r d; do case $d/ in "$tree"/*) exit 1 ;; esac; done; exit 0; } || why "a chat has it"
+if [ "$go" != yes ]; then
+  all=$(git -C "$tree" status --porcelain --ignored 2>&1) || why "what is in it is not known"
+  only=$(printf '%s\n' "$all" | grep '^!! ' | cut -c4- | while IFS= read -r p; do
+    [ -e "$top/$p" ] && diff -r "$tree/$p" "$top/$p" >/dev/null 2>&1 || printf '\t%s' "$p"
+  done)
+  [ -z "$only" ] || { printf 'final-kept\t%s%s\n' "$(du -sk "$tree" 2>/dev/null | cut -f1)" "$only"; exit 0; }
+fi
 git -C "$top" worktree remove "$tree" >/dev/null 2>&1 || why "git kept it"
-if git -C "$top" rev-parse --verify -q "$probe" >/dev/null; then one=yes; else one=no; fi
-printf 'final-gone\t%s\t%s\t%s\n' "$top" "$sha" "$one"
+gone
 "#
 
 /// Run there after that: takes away the ref and the branch `$2` of repository `$1`, both only while at commit `$3` or
-/// one it holds.
+/// one it holds. Says `final-refs` once it is through.
 const FAR_TIDY_REFS: str = r#"cd "$1" || exit 0
-git worktree list --porcelain | grep -qx "branch refs/heads/$2" && exit 0
-for r in "refs/heads/$2" "refs/final/$2"; do
-  at=$(git rev-parse --verify -q "$r") || continue
-  git merge-base --is-ancestor "$at" "$3" && git update-ref -d "$r" "$at"
-done
+if ! git worktree list --porcelain | grep -qx "branch refs/heads/$2"; then
+  for r in "refs/heads/$2" "refs/final/$2"; do
+    at=$(git rev-parse --verify -q "$r") || continue
+    git merge-base --is-ancestor "$at" "$3" && git update-ref -d "$r" "$at"
+  done
+fi
+echo final-refs
 "#
 
 /// Run here once a subagent is put away, its machine reached anyway: `$1` the repository here, `$2` its branch, `$3`
-/// the commit it began at, `$4` its folder there, `$5` and `$6` the lines that run the two above. The branch there
-/// goes only when the one here has its last commit, and never when that repository is this very one, as a machine
-/// of OrbStack may have it. Says `final-tidied`, or why it stays.
-const FAR_TIDY: str = r#"branch=$2 base=$3 dir=$4 there=$5 refs=$6
+/// the commit it began at, `$4` its folder there, `$5` and `$6` the lines that run the two above, `$7` "yes" when the
+/// person asked for it. The branch there goes only when the one here has its last commit, and never when that
+/// repository is this very one, as a machine of OrbStack may have it. Says `final-tidied` once both have answered (a
+/// link lost between them leaves it to the next one), or what the first said.
+const FAR_TIDY: str = r#"branch=$2 base=$3 dir=$4 there=$5 refs=$6 go=$7
 cd "$1" 2>/dev/null || why "the repository $1 is gone"
-shift 6
+shift 7
 probe=refs/final/probe-$branch
 git update-ref "$probe" "$base" 2>/dev/null || why "this repository takes no ref"
-said=$("$@" "$there $(q "$dir")$(q "$branch")$(q "$probe")" 2>&1)
+said=$("$@" "$there $(q "$dir")$(q "$branch")$(q "$probe")$(q "$go")" 2>&1)
 git update-ref -d "$probe"
 gone=$(printf '%s\n' "$said" | grep '^final-gone')
 [ -n "$gone" ] || { printf '%s\n' "$said"; exit 0; }
 top=$(printf '%s' "$gone" | cut -f2) sha=$(printf '%s' "$gone" | cut -f3) one=$(printf '%s' "$gone" | cut -f4)
-if [ "$one" = no ] && { git merge-base --is-ancestor "$sha" "refs/heads/$branch" || git merge-base --is-ancestor "$sha" "$base"; } 2>/dev/null; then
-  "$@" "$refs $(q "$top")$(q "$branch")$(q "$sha")" >/dev/null 2>&1
+if [ -n "$sha" ] && [ "$one" = no ] && { git merge-base --is-ancestor "$sha" "refs/heads/$branch" || git merge-base --is-ancestor "$sha" "$base"; } 2>/dev/null; then
+  "$@" "$refs $(q "$top")$(q "$branch")$(q "$sha")" 2>/dev/null | grep -q '^final-refs' || exit 0
 fi
 printf 'final-tidied\t\n'
 "#
@@ -202,11 +223,12 @@ pub fn far_fetch(words: Vec<str>, name: str, repo: str, branch: str, base: str, 
     far_command(FAR_FETCH, name, [repo.clone(), branch.clone(), base.clone(), dir.clone(), git_way(words)], words)
 }
 
-/// What takes away the worktree there of the subagent in `dir`, put away (`FAR_TIDY`).
-pub fn far_tidy(words: Vec<str>, name: str, repo: str, branch: str, base: str, dir: str) -> Vec<str> {
+/// What takes away the worktree there of the subagent in `dir`, put away (`FAR_TIDY`), what git ignores in it too when
+/// the person asked (`all`).
+pub fn far_tidy(words: Vec<str>, name: str, repo: str, branch: str, base: str, dir: str, all: bool = false) -> Vec<str> {
     let there = "sh -c ${quoted("name=${quoted(name)}\n$FAR_HEAD$FAR_FIND$FAR_TIDY_THERE")} sh"
     let refs = "sh -c ${quoted(FAR_TIDY_REFS)} sh"
-    far_command(FAR_TIDY, name, [repo.clone(), branch.clone(), base.clone(), dir.clone(), there, refs], words)
+    far_command(FAR_TIDY, name, [repo.clone(), branch.clone(), base.clone(), dir.clone(), there, refs, if all { "yes" } else { "" }], words)
 }
 
 /// The line that joins the server there.

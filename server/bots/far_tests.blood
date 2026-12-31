@@ -481,7 +481,19 @@ test "a worktree on another machine is taken away only when nothing of it is onl
             ("back", ":", "one", "branch ref here"),
             ("back", "echo x > new", "", "tree branch ref here"),
             ("back", "echo x >> one", "", "tree branch ref here"),
-            ("back", "echo KEY > .env", "", "tree branch ref here"),
+            // What git ignores stays, whatever it is, unless the project's own folder there has the same.
+            ("back", "echo KEY > .env", "", "kept tree branch ref here"),
+            ("back", "echo KEY > .env; cp .env \"$$far/.env\"", "", "here"),
+            ("back", "echo KEY > .env; echo OTHER > \"$$far/.env\"", "", "kept tree branch ref here"),
+            ("back", "mkdir deps.env; echo a > deps.env/a; cp -R deps.env \"$$far/\"", "", "here"),
+            ("back", "mkdir deps.env; echo a > deps.env/a; cp -R deps.env \"$$far/\"; echo b > deps.env/b", "", "kept tree branch ref here"),
+            // The person let that go: it, and nothing not committed.
+            ("back", "echo KEY > .env", "sweep", "here"),
+            ("back", "echo KEY > .env; echo x > new", "sweep", "tree branch ref here"),
+            // The link is lost between the two: the next one ends it.
+            ("back", "touch $$S/cut", "", "here"),
+            ("back", "git update-index --assume-unchanged one; echo x >> one", "", "tree branch ref here"),
+            ("back", "git update-index --skip-worktree one; echo x >> one", "sweep", "tree branch ref here"),
             ("back", "echo x >> one; git stash -q", "", "tree branch ref here"),
             ("back", "git switch -q -c other", "", "tree branch ref here"),
             ("back", "git switch -q --detach", "", "tree branch ref here"),
@@ -494,18 +506,24 @@ test "a worktree on another machine is taken away only when nothing of it is onl
             assert top.starts_with("/")
             let made = (run_tool("/bin/sh", ["-c", TIDY_SETUP, "sh", top.clone(), back.clone(), does.clone(), one.clone()], "/", mut err) ?? "failed $err").split("\t")
             assert made.len() == 2
-            let all = far_tidy(["/usr/bin/env", "HOME=$top/home", "/bin/sh", "-c", "exec sh -c \"$$1\"", "sh"], "studio", "$top/near", "subagent-1", made[0], made[1])
+            let all = far_tidy(["/usr/bin/env", "HOME=$top/home", "/bin/sh", "-c", "case $$1 in *'update-ref -d'*) if [ -e '$top/cut' ]; then rm '$top/cut'; exit 255; fi ;; esac; exec sh -c \"$$1\"", "sh"], "studio", "$top/near", "subagent-1", made[0], made[1], one == "sweep")
             let said = run_tool(all[0], all.slice(1, all.len()), "/", mut err) ?? "failed $err"
-            assert said_at(said, if left.contains("tree") { "final-why" } else { "final-tidied" }) is .Some(_)
+            if does.contains("/cut") {
+                assert said_at(said, "final-tidied") is .None && said_at(said, "final-why") is .None
+                said = run_tool(all[0], all.slice(1, all.len()), "/", mut err) ?? "failed $err"
+            }
+            let kept = left.starts_with("kept ")
+            let p = said_at(said, if kept { "final-kept" } else if left.contains("tree") { "final-why" } else { "final-tidied" }) ?? { std.sys.Stdio.eprintln("$back, $does, $one: $said"); return assert false }
+            if kept { assert (p[0].parse_u64() ?? 0) > 0 && p.len() == 2 && p[1].contains(".env") }
             let is = (run_tool("/bin/sh", ["-c", TIDY_LEFT, "sh", top.clone(), made[1].clone()], "/", mut err) ?? "failed").trim()
             if is != left { std.sys.Stdio.eprintln("$back, $does, $one: $is") }
-            assert is == left
+            assert is == left.replace("kept ", "")
             let _ = run_tool("/bin/rm", ["-rf", top.clone()], "/", mut err)
         }
     }
 }
 
-test "a worktree there is looked at only for a subagent put away, over a link that is up anyway, and once" {
+test "a worktree there is looked at only for a subagent put away, over a link that is up anyway, and a few times" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
         let s = far_server("k")
         s.fars[0].outbox.clear()
@@ -516,9 +534,51 @@ test "a worktree there is looked at only for a subagent put away, over a link th
         assert !s.may_tidy(s.fars[0])
         s.chats[1].archived = true
         assert s.may_tidy(s.fars[0]) && !s.far_busy()
+        for _ in 1..TIDY_TRIES { s.ways[0].tidied.push("k") }
+        assert s.may_tidy(s.fars[0])
         s.ways[0].tidied.push("k")
         assert !s.may_tidy(s.fars[0])
         s.ways = [FarWay { at: "ssh://studio" }]
         assert !s.may_tidy(s.fars[0])
+    }
+}
+
+test "what a subagent left on another machine is said to the window with its size, and goes on the person's word alone" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        s.fars[0].outbox.clear()
+        s.far_told("ssh://studio", ["k\ttrack\t0\t${record("user", "count")}", "k\ttrack\t1\tstopped\t"])
+        s.fars[0].owes = false
+        s.chats[1].archived = true
+        s.ways = [FarWay { at: "ssh://studio", up: true }]
+        s.clients.push(Client { fd: -1 })
+        s.handle(0, "devices")
+        s.clients[0].outbox.clear()
+        s.far_tidied("k", "final-kept\t2048\tnode_modules/\t.env\n")
+        let line = "stays\t\"ssh://studio\"\t\"1\"\t\"2048\"\t\"node_modules/, .env\""
+        assert s.stays_line() == line && (s.clients[0].outbox.to_str() ?? "") == "$line\n"
+        // It is kept over a restart, and nothing dials or looks again for it.
+        assert read_kids(kids_kept(s.fars)) == s.fars && !s.far_busy() && !s.may_tidy(s.fars[0])
+        s.handle(0, "sweep\tssh://nas")
+        assert !s.far_busy()
+        s.handle(0, "sweep\tssh://studio")
+        assert s.far_busy() && s.may_tidy(s.fars[0]) && s.stays_line() == "stays"
+        // No answer, or a refusal: it stays as it was, said again.
+        for out in ["timed out", "final-why\ta chat has it\n"] {
+            s.sweep("ssh://studio")
+            s.far_tidied("k", out)
+            assert !s.far_busy() && s.stays_line() == line
+        }
+        s.sweep("ssh://studio")
+        s.far_tidied("k", "final-tidied\t\n")
+        assert s.fars[0].tidied && s.stays_line() == "stays" && !s.far_busy()
+        // A machine that is stopped is not waited for, and one that is gone has nothing left.
+        s.fars[0].tidied = false
+        s.fars[0].stays = "4\t.env"
+        s.sweep("ssh://studio")
+        s.far_lost("ssh://studio", NOT_AWAKE)
+        assert !s.far_busy() && s.stays_line().contains("studio")
+        s.far_lost("ssh://studio", "{\"code\":\"not_found\",\"error\":\"x\"}")
+        assert s.stays_line() == "stays"
     }
 }
