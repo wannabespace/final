@@ -43,7 +43,8 @@ Subagents on other machines
 - Once you archive one, its folder there goes too, also when what Git ignores in it is only a copy of what the
   project's own folder has. A folder with changes that are not committed always stays.
 - What else Git ignores there, such as `node_modules` or an `.env`, keeps the folder. The machine's page in Machines
-  says how much and what, with a button to remove it, which asks first.
+  says how much and what, with a button to remove it, which asks first. With the machine off, it goes once
+  the machine answers.
 - A clean-up cut by a lost link is finished on the next one.
 
 Phones
