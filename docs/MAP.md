@@ -51,6 +51,7 @@ A folder is what one sees in the app. A thing's logic, its view (`…_view.blood
 | a page of the settings | `settings/settings_view.blood` |
 | a picture, a PDF, a page or a sound in a reply | `files/reply_files.blood`, the viewer `files/viewer.blood` |
 | how a CLI is started or read | `server/agents/claude.blood`, `server/agents/agent_kinds.blood`, `server/agents/codex_antigravity_grok.blood` |
+| which Final each device runs, and updating them | `settings/fleet.blood`, what a server says of itself `server/about.blood` |
 | what the model is told | `prompt` in `server/agents/claude.blood` |
 | what is kept on disk | `server/store/store.blood`, a chat's records `server/chats/records.blood` |
 | a verb of `final` | `cli/commands.blood`, its help `cli/help.blood` |

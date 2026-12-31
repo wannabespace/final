@@ -60,6 +60,12 @@ Your other devices
 - Taking a device out takes the machine off its list as well.
 - Two computers connected to one machine no longer end each other's server when their Finals are not the same build.
 - A Boat sandbox that was deleted says so, and is not tried again.
+- Check for Updates… lists your devices, each with the version of Final on it: this Mac, your machines, your other
+  computers, your phones. One press brings up to date those that can be from here: a machine once its turns end, and
+  another Mac's own Final is told to look for its update. A stopped machine is not started for it.
+- After this Mac updates, the foot of the sidebar says once how many devices are behind.
+- Where a machine has a newer Final than this Mac, or another computer put one here, Final says which to update, with the
+  button for it.
 
 Merged worktrees
 

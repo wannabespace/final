@@ -417,7 +417,7 @@ public final class Project: Identifiable {
                             // Its build first, whose answer says whether the two speak the same lines.
                             ch.write("build\t0\nstore\nkeys\nlimits\naccounts\nhello\t\(path)\n")
                             // Who this phone is, by the link of the machine's every chat alone.
-                            if path == "*" { ch.write(deviceLine(name: Kept.deviceName, publicLine: KeyStore.publicLine())) }
+                            if path == "*" { ch.write(deviceLine(name: Kept.deviceName, publicLine: KeyStore.publicLine(), version: Kept.version)) }
                         } else if l.hasPrefix("build\t") {
                             said = otherFinal(l, machine.name)
                             if !said.isEmpty { plain = true; break read }

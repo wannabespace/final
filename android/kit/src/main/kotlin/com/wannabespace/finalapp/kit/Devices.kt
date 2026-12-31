@@ -3,12 +3,13 @@ package com.wannabespace.finalapp.kit
 // This phone as a device of the machines it is let in on (server/devices.blood): it says who it is, and
 // takes the word a Mac's Final left there of a machine it let this phone in on (machines/devices.blood).
 
-/** Who this phone is, said after hello: its key's last eight characters, as the Mac names it (phone_id). */
-fun deviceLine(name: String, publicLine: String): String {
+/** Who this phone is, said after hello: its key's last eight characters, as the Mac names it (phone_id), and
+ * the app's version. Its build is no computer's (the last part). */
+fun deviceLine(name: String, publicLine: String, version: String): String {
     val f = parts(publicLine, ' ')
     if (f.size < 2) return ""
     val id = f[1].takeLast(8).replace('+', '-').replace('/', '_')
-    return "device\t" + listOf(id, "phone", safeName(name), "${f[0]} ${f[1]}").joinToString("\t", transform = ::jsonString) + "\n"
+    return "device\t" + listOf(id, "phone", safeName(name), "${f[0]} ${f[1]}", version, "").joinToString("\t", transform = ::jsonString) + "\n"
 }
 
 private val unsafe = Regex("[\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069\\u200e\\u200f]")

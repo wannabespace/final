@@ -7,9 +7,10 @@ namespace final
 
 /// A device that connected here: its id (a phone's is its key's, `phone_id`; a computer's is drawn once), its
 /// kind ("phone", "computer"), its name, the public key it signs in with ("" when it could not tell), and when
-/// it last connected (wall ns).
+/// it was last connected (wall ns); the version of its Final, a computer's build of it (`build_rank`, 0 for a
+/// phone's), and whether it is connected now.
 @derive(Eq, Show)
-pub struct Device { id: str, kind: str, name: str, key: str = "", seen: i64 = 0 }
+pub struct Device { id: str, kind: str, name: str, key: str = "", seen: i64 = 0, version: str = "", build: u64 = 0, on: bool = false }
 
 /// Word for device `to`: `what` ("add" or "gone") of the machine it reaches at `place`, by `name`, showing
 /// host key `key`; `through`: only by way of this machine (`final --through`).
@@ -38,18 +39,18 @@ pub fn phone_name(raw: str) -> str {
     t[0..t.floor_char_boundary(PHONE_NAME_MAX)].trim().clone()
 }
 
-/// The devices as the `devices` line and the store have them, five parts each, and back.
+/// The devices as the `devices` line and the store have them, eight parts each, and back.
 pub fn devices_line(list: Vec<Device>) -> str {
     let parts: Vec<str> = []
-    for d in list { parts.append_cloned([d.id.clone(), d.kind.clone(), d.name.clone(), d.key.clone(), "${d.seen}"]) }
+    for d in list { parts.append_cloned([d.id.clone(), d.kind.clone(), d.name.clone(), d.key.clone(), "${d.seen}", d.version.clone(), "${d.build}", if d.on { "on" } else { "" }]) }
     records("devices", parts)
 }
 pub fn read_devices(parts: Vec<str>) -> Vec<Device> {
     let out: Vec<Device> = []
     let i: u64 = 0
-    while i + 5 <= parts.len() {
-        if plain_id(parts[i]) { out.push(Device { id: parts[i].clone(), kind: parts[i + 1].clone(), name: phone_name(parts[i + 2]), key: parts[i + 3].clone(), seen: parts[i + 4].parse_i64() ?? 0 }) }
-        i += 5
+    while i + 8 <= parts.len() {
+        if plain_id(parts[i]) { out.push(Device { id: parts[i].clone(), kind: parts[i + 1].clone(), name: phone_name(parts[i + 2]), key: parts[i + 3].clone(), seen: parts[i + 4].parse_i64() ?? 0, version: version_word(parts[i + 5]), build: parts[i + 6].parse_u64() ?? 0, on: parts[i + 7] == "on" }) }
+        i += 8
     }
     out
 }
@@ -66,14 +67,17 @@ priv fn gifts_text(list: Vec<Gift>) -> str { std.text.join(list.map(|g| "${g.to}
 
 pub fn Server.load_devices(mut s: Server, devices: str, gifts: str) {
     let f = fields(devices, 2)
-    if f.len() == 2 { s.devices = read_devices(decode_all(f[1])) }
+    if f.len() == 2 {
+        s.devices = read_devices(decode_all(f[1]))
+        for d in mut s.devices { d.on = false }
+    }
     for l in gifts.lines() {
         let g = fields(l, 3)
         if g.len() == 3 { if read_gift(g[0], decode_all(g[2])) is .Some(w) { s.gifts.push(w) } }
     }
 }
 
-/// Handles `device <id> <kind> <name> <key>` (who client `k` is; it is sent the words waiting for it),
+/// Handles `device <id> <kind> <name> <key> <version> <build>` (who client `k` is; it is sent the words waiting for it),
 /// `took <what> <place>` (it has one), and from this machine's own window `devices` (it hears of them as they
 /// change), `give <id> <what> <name> <place> <key> <through>` and `undevice <id>`.
 pub fn Server.device_line(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
@@ -83,9 +87,9 @@ pub fn Server.device_line(mut s: Server, k: u64, line: str) needs { std.sys.Env,
     if f[0] == "devices" {
         s.clients[k].devices = true
         s.clients[k].outbox.push_str("${devices_line(s.devices)}\n")
-    } else if f[0] == "device" && parts.len() == 4 {
+    } else if f[0] == "device" && parts.len() == 6 {
         if !plain_id(parts[0]) || !(parts[1] == "phone" || parts[1] == "computer") { return }
-        let d = Device { id: parts[0].clone(), kind: parts[1].clone(), name: phone_name(parts[2]), key: parts[3].clone(), seen: std.time.wall_ns() }
+        let d = Device { id: parts[0].clone(), kind: parts[1].clone(), name: phone_name(parts[2]), key: parts[3].clone(), seen: std.time.wall_ns(), version: version_word(parts[4]), build: parts[5].parse_u64() ?? 0, on: true }
         s.clients[k].device = d.id.clone()
         // The last to connect first, so the one not seen longest makes room.
         s.devices.retain(|x| x.id != d.id)
@@ -113,6 +117,15 @@ pub fn Server.device_line(mut s: Server, k: u64, line: str) needs { std.sys.Env,
         s.keep_state("gifts", gifts_text(s.gifts))
         s.keep_devices()
     }
+}
+
+/// A client that was device `id` closed: unless another of its windows is connected, it was last here now.
+pub fn Server.device_left(mut s: Server, id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if id.is_empty() || s.clients.any(|c| c.device == id) { return }
+    let i = s.devices.find_index(|d| d.id == id) ?? return
+    s.devices[i].on = false
+    s.devices[i].seen = std.time.wall_ns()
+    s.keep_devices()
 }
 
 /// Keeps the devices, and tells the windows that hear of them.

@@ -77,6 +77,8 @@ public enum Kept {
 
     /// This phone's name, as it says who it is.
     public nonisolated(unsafe) static var deviceName = "iPhone"
+    /// The app's version, told beside it.
+    public nonisolated(unsafe) static var version = ""
 
     static func load<T: Decodable>(_ key: String, _ fallback: T) -> T {
         guard let d = UserDefaults.standard.data(forKey: key), let v = try? JSONDecoder().decode(T.self, from: d) else { return fallback }

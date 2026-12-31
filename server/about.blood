@@ -1,0 +1,64 @@
+namespace final
+
+// What a server says of the Final it is (`about`), so the window on another machine knows which version runs
+// where, and the word that passes through it to a window that has an update to look for (settings/fleet.blood).
+// The server fetches nothing: a machine's Final is put there by the window that connects, and an app takes its
+// own update.
+
+/// The version of this executable: the app's own, or the one written beside a copy put here from another
+/// computer (`install_script`); "" when neither says.
+pub fn own_version() -> str needs { std.sys.Host } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return "" }
+    version_of(exe)
+}
+pub fn version_of(exe: str) -> str needs { std.sys.Fs } {
+    let dir = exe[0..(exe.rfind("/") ?? 0)].clone()
+    if !dir.ends_with("/Contents/MacOS") { return (std.sys.Fs.read_text("$dir/version") ?? "").trim().clone() }
+    plist_version(std.sys.Fs.read_text("${dir[0..dir.len() - 5]}Info.plist") ?? "")
+}
+pub fn plist_version(text: str) -> str {
+    let key = "<key>CFBundleShortVersionString</key>"
+    let rest = text[(text.find(key) ?? return "") + key.len()..text.len()].clone()
+    let from = (rest.find("<string>") ?? return "") + 8
+    let to = rest.find("</string>") ?? return ""
+    if to < from { "" } else { rest[from..to].trim().clone() }
+}
+
+/// A Final as its server tells of it: its version ("" not known), its build (`build_rank`), the id of that
+/// computer among the devices ("" where no window ever ran), and whether a window of its own app is open there:
+/// then the server is that app's, and only its own updater brings a later one.
+@derive(Eq, Show)
+pub struct About { version: str = "", build: u64 = 0, id: str = "", window: bool = false }
+
+pub fn final_line(x: About) -> str { records("about", [x.version.clone(), "${x.build}", x.id.clone(), if x.window { "window" } else { "" }]) }
+pub fn read_about(parts: Vec<str>) -> Option<About> {
+    if parts.len() != 4 { return .None }
+    .Some(About { version: version_word(parts[0]), build: parts[1].parse_u64() ?? 0, id: if plain_id(parts[2]) { parts[2].clone() } else { "" }, window: parts[3] == "window" })
+}
+
+/// A version another device gave, "" for what is none: digits and dots, and what a trial build adds.
+pub fn version_word(raw: str) -> str { if raw.len() <= 24 && std.bytes.of_str(raw).all(|b| (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 46u8) { raw.clone() } else { "" } }
+
+/// Tells each client that asked (`about`) what this Final is, again as a window of its app opens or closes. A
+/// later Final that connected from another machine while one was open gets a server of its build once none is.
+pub fn Server.tell_about(mut s: Server) {
+    let window = s.clients.any(|c| c.window > 0)
+    if !window && s.clients.any(|c| c.later) { s.newer = true }
+    if !s.clients.any(|c| c.about) { return }
+    let line = final_line(About { version: s.version.clone(), build: s.build, id: s.me.clone(), window })
+    for c in mut s.clients {
+        if !c.about || c.told_about == line { continue }
+        c.told_about = line.clone()
+        c.outbox.push_str("$line\n")
+    }
+}
+
+/// Handles `about` (client `k` hears what this Final is) and `update [<device id>]`: the windows of the app here,
+/// or that device's while it is connected, are told that a later Final is out, and look for it as their own menu does.
+pub fn Server.about_said(mut s: Server, k: u64, line: str) {
+    let f = fields(line, 2)
+    if f[0] == "about" { s.clients[k].about = true; return }
+    for c in mut s.clients {
+        if if f.len() == 2 { !f[1].is_empty() && c.device == f[1] } else { c.window > 0 && !c.far } { c.outbox.push_str("update\tlook\n") }
+    }
+}

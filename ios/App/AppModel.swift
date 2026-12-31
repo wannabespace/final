@@ -146,6 +146,7 @@ final class AppModel {
     /// Links each machine kept that has no link of its every chat yet (the demo's has its own).
     func linkEverywhere() {
         Kept.deviceName = UIDevice.current.name
+        Kept.version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         // A link keeps a Boat sandbox running, which bills: one is linked only as it is opened.
         for m in kept.prefix(8) where everywhere[m.address] == nil && m.address != Demo.address && m.remote.via != "boat" {
             everywhere[m.address] = linked(Project(machine: machine(m.address), path: "*"))

@@ -32,6 +32,7 @@ class FinalApp : Application() {
         val prefs = getSharedPreferences("final", MODE_PRIVATE)
         Kept.shelf = Prefs(prefs)
         Kept.deviceName = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
+        Kept.version = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
         Kept.images = File(filesDir, "images").apply { mkdirs() }
         Kept.copies = File(cacheDir, "copies").apply { mkdirs() }
         KeyStore.vault = Sealed(prefs)
