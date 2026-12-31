@@ -11,7 +11,6 @@ extension Ink {
     static let accent = dyn(0xfafafa, 0x121212, 0.07, 0.05)
     static let selected = dyn(0xfafafa, 0x121212, 0.106, 0.1)
     static let bubble = dyn(0x242424, 0xe8e8e4, 1.0, 1.0)
-    static let primary = dyn(0xededed, 0x141414, 1.0, 1.0)
     static let button = dyn(0x006eff, 0x006eff, 1.0, 1.0)
     static let buttonFg = dyn(0xeff6ff, 0xeff6ff, 1.0, 1.0)
     static let buttonHover = dyn(0x3282ff, 0x0d63df, 1.0, 1.0)
@@ -99,7 +98,6 @@ enum Scale {
     static let hSm: CGFloat = 24.0
     static let hControl: CGFloat = 28.0
     static let hRow: CGFloat = 30.0
-    static let hRowLg: CGFloat = 32.0
     static let hBar: CGFloat = 40.0
     static let inset: CGFloat = 8.0
 }

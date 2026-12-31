@@ -22,11 +22,19 @@ func camel(_ s: String) -> String {
     return parts.enumerated().map { $0 == 0 ? String($1) : $1.prefix(1).uppercased() + $1.dropFirst() }.joined()
 }
 
+/// The phone's names of what the Mac has by MarrowKit's.
+let named = [
+    "paper": "body", "desk": "surface", "surface": "input", "ink": "fg", "quiet": "faint", "hover": "accent", "press": "selected",
+    "accent": "button", "accent_ink": "button_fg", "accent_hover": "button_hover", "accent_press": "button_press", "danger": "destructive",
+    "line": "hairline", "line_lit": "hairline_hover", "selection": "found", "picked": "selection",
+    "TEXT_LG": "text_body", "TEXT_XL": "text_h1", "H_XS": "h_sm",
+]
+
 /// name -> (rgb, alpha) of the theme built by `fn`.
 func theme(_ src: String, _ fn: String) -> [(String, String, String)] {
     guard let start = src.range(of: "pub fn Theme.\(fn)()") else { fatalError("no Theme.\(fn) in kit/theme.blood") }
     let body = String(src[start.upperBound...].prefix { $0 != "}" })
-    return matches(#"(\w+):\s*ui\.Color\.from_rgb\((0x[0-9a-fA-F]{6}),\s*([0-9.]+)\)"#, body).map { ($0[0], $0[1], $0[2]) }
+    return matches(#"(\w+):\s*ui\.Color\.from_rgb\((0x[0-9a-fA-F]{6}),\s*([0-9.]+)\)"#, body).map { (named[$0[0]] ?? $0[0], $0[1], $0[2]) }
 }
 
 /// The Mac's ui blends a translucent colour in linear light, iOS in sRGB: the alpha that gives
@@ -68,7 +76,7 @@ for g in matches(#"pub const GLYPH_(\w+): str = "([.#|]+)""#, pixel) {
 }
 out += "}\n\n/// The scale (kit/theme.blood) and the motion block (kit/motion.blood), by the Mac's names.\nenum Scale {\n"
 for g in matches(#"pub const ((?:SPACE|H|TEXT)_\w+|INSET): f32 = ([0-9.]+)"#, themeSrc) {
-    out += "    static let \(camel(g[0].lowercased())): CGFloat = \(g[1])\n"
+    out += "    static let \(camel(named[g[0]] ?? g[0].lowercased())): CGFloat = \(g[1])\n"
 }
 out += "}\n\nextension Motion {\n"
 let view = read("kit/motion.blood")

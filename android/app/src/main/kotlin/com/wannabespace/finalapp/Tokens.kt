@@ -15,7 +15,6 @@ internal class Inks(
     val accent: Color,
     val selected: Color,
     val bubble: Color,
-    val primary: Color,
     val button: Color,
     val buttonFg: Color,
     val buttonHover: Color,
@@ -50,7 +49,6 @@ internal val darkInks = Inks(
     accent = Color(0x12FAFAFA),
     selected = Color(0x1BFAFAFA),
     bubble = Color(0xFF242424),
-    primary = Color(0xFFEDEDED),
     button = Color(0xFF006EFF),
     buttonFg = Color(0xFFEFF6FF),
     buttonHover = Color(0xFF3282FF),
@@ -85,7 +83,6 @@ internal val lightInks = Inks(
     accent = Color(0x0D121212),
     selected = Color(0x1A121212),
     bubble = Color(0xFFE8E8E4),
-    primary = Color(0xFF141414),
     button = Color(0xFF006EFF),
     buttonFg = Color(0xFFEFF6FF),
     buttonHover = Color(0xFF0D63DF),
@@ -175,7 +172,6 @@ internal object Scale {
     const val hSm = 24.0f
     const val hControl = 28.0f
     const val hRow = 30.0f
-    const val hRowLg = 32.0f
     const val hBar = 40.0f
     const val inset = 8.0f
 }
