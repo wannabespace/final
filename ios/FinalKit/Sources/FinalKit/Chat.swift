@@ -453,6 +453,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// Whether the last thing in it is an error: a failed chat.
     public var failed: Bool { !busy && endMark == "error" }
 
+    /// Whether its last turn was stopped, by the person (who can go on with it) or, unseen yet, by its agent (`Chat.status`).
+    public var stoppedShort: Bool { !busy && (paused > 0 || unread && endMark == "stopped") }
+
     /// How its last turn ended, as a banner says it (`Chat.ended` in server/chats/chat.blood): the reply's first
     /// line, cut at 120 characters; "Failed: " and the failure's title; "Stopped"; else "Finished".
     public var ended: String {

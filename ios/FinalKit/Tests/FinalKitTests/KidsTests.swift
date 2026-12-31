@@ -80,3 +80,20 @@ import Testing
     c.apply(record: row(""))
     #expect(!c.stopping)
 }
+
+@MainActor @Test func aStoppedSubagentIsNotShownAsDoneAndAMissingAgentIsTriedWithNoSecondMessage() {
+    var c = Chat(id: "k1", cwd: "/w")
+    c.apply(record: records("user", ["go"]))
+    c.apply(record: record("stopped", ""))
+    c.unread = true
+    #expect(c.stoppedShort && c.kidState == "stopped")
+    c.unread = false
+    #expect(!c.stoppedShort)
+    var d = Chat(id: "c1", cwd: "/w")
+    d.apply(record: records("user", ["hello"]))
+    d.apply(record: record("fail", "Codex is not installed on this machine."))
+    let p = Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w")
+    p.chats = [d]
+    p.again("c1")
+    #expect(p.outbox == ["resume\tc1\n"])
+}
