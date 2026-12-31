@@ -2,8 +2,7 @@
 
 How the two are tied (the packages by Git, `kit/` a copy with a lock, `kit.sh`) is in `kit/AGENTS.md`
 and `kit.sh`'s header. This is what of it a person feels in Final, what is still to take, and what was weighed
-and left. Read with MarrowKit's `docs/UI-SDK.md`. Final stands on MarrowKit's `2f46640`: every scenario of UI SDK's,
-and the components.
+and left. Read with MarrowKit's `docs/UI-SDK.md`. The commit Final stands on is `rev` in `kit/kit.lock`.
 
 ## UI SDK's behaviour in Final
 
@@ -43,12 +42,13 @@ bar, the Open panel, banners.
 
 | Final's | The kit's | Verdict |
 | --- | --- | --- |
-| image viewer, dock, fields, title edit, segments, tiles, rows, alerts, notices, the asking card, suspense, file chips, the table sheet | the same files | already the kit's; they follow by `pull` |
+| image viewer, the asking card, rich text, what a search found | the same files | the kit's; they follow by `pull` |
+| buttons, fields, rows, tiles, alerts, notices, panels, the dialog, fades, bars that wait | the kit's are plain | **Final's own**, over `prim`: the pixel style. `kit/kit.lock` says of each file why |
 | the find lists: Line, project and machines, model search, / and @ | `prim.Finder`, `command_dialog`, `combobox` | **no.** Weighed on the Line list first: its filter is one line over rows read afresh from the state each frame (`place_rows`), and its highlight is the one every list shares (`window/list_highlight.blood`). A `Finder` would hold a second copy of the rows and of the highlight to keep in step, and beside its hits the rows that make something ("New branch “x”"), levels with a Back row, and rows still coming. What of it a person feels is taken without it: Page keys by ten, the count said. So are the accents (`finds`, over `prim.fold`). Left: the runs that answered in ink (`Row.found`), a change of look for the owner to ask for |
-| no tooltips | `tooltip`, `tip_layer` | **no**, by the owner's rule (the final-ui skill, The system): a control's name goes to the screen reader and its shortcut shows while ⌘ is held. The day it changes: `tip_layer` in `draw` and `tooltip` on the buttons that are a mark alone |
+| no tooltips | `tooltip` | **no**, by the owner's rule (the final-ui skill, The system): a control's name goes to the screen reader and its shortcut shows while ⌘ is held. |
 | the transcript's Markdown (`lib/markdown.blood`, 703 lines) | `kit/markdown.blood` (936) | **no.** Final's comes a block at a time and fades from a byte (`fresh`), selects across replies (`prim.Selection` by tag), links paths it has checked, draws diffs, diagrams, formulas and shown files, leaves the question to the card, and is held by frame-fault and perf tests. The kit's would have to gain all of it first. Its names also collide with Final's, hence `out` |
-| a sound's row, its scrubber | `audio_bar` over `prim.Slider` | **the kit's** |
-| a table open large | `table` over `prim.Table` | **the kit's**; panning sideways and the order of cells that hold money or percents are Final's (`sort_cells`) |
+| a sound's row, its scrubber | `audio_bar`, its place kept by the root | **no**: the time beside it goes with the hand, and the transcript draws its rows from a memo that has to be told. `prim.Slider` is the kit's |
+| a table open large | `table`, its rows kept by the root | **no**: Space closes the viewer over it and the first Down lights the first row, which the root would take for itself. `prim.Table` is the kit's; panning sideways and the order of cells that hold money or percents are Final's (`sort_cells`) |
 | the sidebar (`sidebar/sidebar.blood`) | `sidebar`, `sidebar_list` | **no.** The kit's rows are of one line and one height; Final's are of two, with a draft row, a status mark, a grip to drag a chat by, an agent's subagents under it and rename in place, and its edge gives way to the groups beside it |
 | the folds: the Chats section, archived, a run of steps, a call | `collapsible`, `accordion` | **no.** Each is a row of its list with its own words, count and mark, and in the transcript opens with the growing the turn has |
 | agents' faces | `avatar` | **no**: a pixel sprite drawn from a seed, not a picture or letters |
@@ -57,26 +57,16 @@ bar, the Open panel, banners.
 | no dates to pick, no long field but the composer | `calendar`, `date_picker`, `textarea`, `slider` | nothing to turn |
 | context menus | `context_menu` | **no.** NSMenu is the Mac's |
 | confirmations as a page of their popover | `dialog`, `confirm` | **no** |
-| the key's and the sign-in code's dialog | `dialog` | the kit's |
+| the key's and the sign-in code's dialog | `dialog` | Final's own, for its dithered scrim |
+| what is waited for (`lib/waited.blood`), commands beside the loop | `async.Cache`, `async.Pool` | **no**: Final asks by its scripts and its server's lines, and each answer has its own place in the state; the cache would be a second one |
+| the few fields that check what is typed | `valid`, `form` | **no**: a name's rule is one line where it is taken |
+| shortcuts | `keys` | **taken**: it knows the key of every layout |
 | banners (the system's), "Copied" in its button | `toasts` | **no.** Final has no toast, on purpose |
 | the composer | `edit`, `prim`'s editor view; `textarea` | **no**: it is those packages already |
-| checkbox, switch, menu, select, progress, badge, page, virtual list | in the copy, in the gallery | nothing to turn; they are held by `model_tests` and wait for a use |
+| what Final draws nowhere is not in the copy | checkbox, switch, select, progress, badge, tabs, toolbar and the rest | `out` in `kit/kit.lock`: the day a view wants one, its line goes and `sh kit.sh pull` brings it |
 
-## The order
+## Still Final's own of `prim.root`
 
-What a person asked for is Final on the kit's source with styles of its own over it, as shadcn/ui is used. S1 to S3
-made the ground: the packages pinned, `kit/` a copy with a lock, the three places a look lies (`kit/AGENTS.md`).
-Today every token is MarrowKit's too, so Final has no style of its own yet; the day it wants one, `kit/theme.blood`
-becomes `own` and nothing else moves. What is left passes the whole gate and ships piece by piece.
-
-### S4: the components (done)
-
-Taken: `prim.Slider` in a sound's scrubber, `table` in a table open large, `prim.group` in the strips of buttons,
-`prim.Typeahead` in the lists, `Root.announce_later` in the searches. The rest was weighed above and stays Final's. A component
-Final draws nowhere is `out` in `kit/kit.lock` and not in the copy, so it costs no gallery row, no lint and no
-name (`avatar` and `sidebar` are Final's own); the day a view wants one, its `out` line goes and `sh kit.sh pull` brings it.
-
-### S5: the rest of `prim.root`
 
 `prim.root` is drawn, holds the layers and the groups, and says where text is read (`prim.cursor_of`: what is
 selected, a field and the draft mark themselves). Still Final's own:
@@ -90,12 +80,10 @@ selected, a field and the draft mark themselves). Still Final's own:
 
 - Turning the transcript onto the kit's Markdown, the sidebar onto a kit sidebar, native menus onto the
   kit's, or popovers onto `command_dialog`: much risk, nothing a person would notice, some of it worse.
-- An `add` command, a registry of components, or the kit as a package: the kit's files name each other, so a
-  component alone is no unit; Blood has no way to restyle a fetched package, and the copy is what makes the
-  look Final's. `kit.sh`'s `diff` and `pull` are worth lifting into MarrowKit once a second app holds a copy.
-- Turning `rx`'s signals, `route`'s paths or `snap` to use in Final because they are there.
+- The kit as a package: Blood has no way to restyle a fetched one, and the copy is what makes the look Final's.
+- Turning `route`'s paths or `snap` to use in Final because they are there.
 
-## What Blood allows (0.0.24)
+## What Blood allows
 
 A package path outside the checkout, a workspace member outside it and a symbolic link in it are each refused,
 and there is no override: hence `kit-src/`, a real worktree inside Final that `workspace.blood` names and
