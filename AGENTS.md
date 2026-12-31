@@ -24,6 +24,6 @@ Everything is in English. `docs/MAP.md` says where things are.
 - A change to the server's lines, a chat's records or the scripts goes into `ios/FinalKit` and `android/kit` too.
 - After changing a colour, glyph, motion step, the version or a model's facts: `swift ios/gen.swift`, `swift android/gen.swift`.
 - From a chat of Final: `FINAL_CHAT= blood run`.
-- Found and not done now, a bug or a limit: an issue on GitHub at once (`gh issue create`), one each, after a look whether it is there: what a person sees, the numbers, why not now, the way you would take. The repository is public: no names, paths or chats of a person, and a hole in security goes to the owner instead.
+- Found and not done now, a bug or a limit: an issue on GitHub at once (`gh issue create`), one each, after a look whether it is there: what a person sees, the numbers, why not now, the way you would take. Each has a label: `bug`, `enhancement` or `documentation`, with `critical` where people can lose data, money, access or safety, and `blocked` where it waits for an account, a device or somebody else. The repository is public: no names, paths or chats of a person, and a hole in security goes to the owner instead.
 - Before a commit: what `gate.yml` runs.
 - A new Blood: MarrowKit first (its `prim` reads unpromised parts of `ui`), then `blood toolchain use X.Y.Z`, `gate.yml`'s version, `blood pkg update`.
