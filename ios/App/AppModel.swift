@@ -196,6 +196,8 @@ final class AppModel {
         everywhere[address] = nil
         machines[address]?.drop()
         machines[address] = nil
+        let dir = Kept.copies
+        Task.detached { forgetCopies(dir, of: address) }
     }
 
     func remember(project address: String) {

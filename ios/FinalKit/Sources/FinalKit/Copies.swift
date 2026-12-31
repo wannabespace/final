@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // Files brought from a machine: one script says what is at a path and sends its bytes as they are,
@@ -157,23 +158,34 @@ private final class Bytes: @unchecked Sendable {
 
 /// What the copies brought from machines keep together at most (PICTURES_KEPT).
 public let copiesKept = 536_870_912
+/// How long one is kept after it was last shown, in seconds, as the Mac keeps a chat's (`COPIES_FOR`).
+public let copiesFor: TimeInterval = 30 * 86400
 
-/// The kept copies that go so the rest keep at most `most` bytes together, the oldest first:
-/// each one's name, size and time (`pictures_to_drop` in files/reply_files.blood).
-public func copiesToDrop(_ files: [(name: String, size: Int, time: Date)], most: Int) -> [String] {
+/// What the names of machine `address`'s copies begin with, for all of them to go with it.
+public func copiesTag(_ address: String) -> String { SHA256.hash(data: Data(address.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined() + "-" }
+
+/// The kept copies that go: those last shown before `since`, then the oldest until the rest keep at most
+/// `most` bytes together: each one's name, size and time.
+public func copiesToDrop(_ files: [(name: String, size: Int, time: Date)], most: Int, since: Date = .distantPast) -> [String] {
     var total = files.reduce(0) { $0 + $1.size }
     var out: [String] = []
     for f in files.sorted(by: { $0.time < $1.time }) {
-        if total <= most { break }
+        if total <= most && f.time >= since { break }
         total -= f.size
         out.append(f.name)
     }
     return out
 }
 
-/// Keeps the copies in `dir`, a folder each, under `most` bytes together, the oldest going, but never
-/// `but`, the one just brought (`prune_pictures`).
-public func pruneCopies(_ dir: URL, but: String = "", most: Int = copiesKept) {
+/// Takes all the copies of machine `address` out of `dir`, as it is forgotten.
+public func forgetCopies(_ dir: URL, of address: String) {
+    let tag = copiesTag(address), fm = FileManager.default
+    for n in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where n.hasPrefix(tag) { try? fm.removeItem(at: dir.appendingPathComponent(n)) }
+}
+
+/// Keeps the copies in `dir`, a folder each, to those shown within `copiesFor` and under `most` bytes together,
+/// the oldest going, but never `but`, the one just brought (`prune_pictures`).
+public func pruneCopies(_ dir: URL, but: String = "", most: Int = copiesKept, now: Date = Date()) {
     let fm = FileManager.default
     let all = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0 != but }.map { n -> (name: String, size: Int, time: Date) in
         let at = dir.appendingPathComponent(n)
@@ -181,5 +193,5 @@ public func pruneCopies(_ dir: URL, but: String = "", most: Int = copiesKept) {
         let size = inside.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
         return (n, size, ((try? fm.attributesOfItem(atPath: at.path))?[.modificationDate] as? Date) ?? .distantPast)
     }
-    for n in copiesToDrop(all, most: most) { try? fm.removeItem(at: dir.appendingPathComponent(n)) }
+    for n in copiesToDrop(all, most: most, since: now - copiesFor) { try? fm.removeItem(at: dir.appendingPathComponent(n)) }
 }

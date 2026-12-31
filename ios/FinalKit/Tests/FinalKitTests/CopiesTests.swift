@@ -59,6 +59,14 @@ private func fileScript(_ args: [String], home: URL) throws -> [UInt8] {
         try Data(repeating: 0, count: 100).write(to: u.appendingPathComponent("clip.mp4"))
         try fm.setAttributes([.modificationDate: t(Double(i + 1) * 1000)], ofItemAtPath: u.path)
     }
-    pruneCopies(dir, but: "old", most: 150)
+    pruneCopies(dir, but: "old", most: 150, now: t(4000))
     #expect(Set(try fm.contentsOfDirectory(atPath: dir.path)) == ["old", "new"])
+    // Not shown for thirty days, one goes whatever the room.
+    pruneCopies(dir, now: t(2000) + copiesFor)
+    #expect(Set(try fm.contentsOfDirectory(atPath: dir.path)) == ["new"])
+    // A machine forgotten takes its own, and nothing else.
+    let mine = copiesTag("ssh://mini") + "a", other = copiesTag("ssh://box") + "a"
+    for n in [mine, other] { try fm.createDirectory(at: dir.appendingPathComponent(n), withIntermediateDirectories: true) }
+    forgetCopies(dir, of: "ssh://mini")
+    #expect(Set(try fm.contentsOfDirectory(atPath: dir.path)) == ["new", other])
 }
