@@ -163,8 +163,8 @@ test "a machine's facts are said as they are, and one that does not answer says 
     assert left_words([], 2) == "its limits are not known"
 }
 
-test "a machine tried in vain is tried again after longer, a minute at most, and OrbStack's is never started" {
-    assert [far_wait(1), far_wait(2), far_wait(9)] == [5000000000, 10000000000, 60000000000]
+test "a machine tried in vain is tried again after longer, ten minutes at most, and OrbStack's is never started" {
+    assert [far_wait(1), far_wait(2), far_wait(9)] == [5000000000, 10000000000, 600000000000]
     let r = remote_of("ssh://box@orb/w") ?? return assert false
     assert far_words("/h", "/bin", r, "")[4].contains("it is stopped") && !std.text.join(far_words("/h", "/bin", remote_of("ssh://mini/w") ?? r, ""), " ").contains("it is stopped")
     assert far_words("/h", "/bin", r, "box@orb\t/x\n") == ["/bin/sh", "-c", "exec /x sh -c \"$$1\"", "sh"]
@@ -361,5 +361,88 @@ test "a subagent whose own subagents work on there is followed until they end, o
         hears(mut far, mut s, "k")
         s.far_ended("k", "final-back\t1\t0\n")
         assert s.chats[0].outbox.count(|l| l.contains("Subagent k")) == 2 && !s.far_busy()
+    }
+}
+
+/// How many of the messages "word …" agent `b` was given.
+priv fn words_given(s: Server) -> u64 { s.chats[0].items.count(|it| it.text.contains("word ")) + s.chats[0].queue.count(|q| q.text.contains("word ")) }
+
+/// The machine at studio does not answer, for the `n`-th time.
+priv fn silent(mut s: Server, n: u64) {
+    s.ways.retain(|w| w.at != "ssh://studio")
+    s.ways.push(FarWay { at: "ssh://studio", why: "studio does not answer.", fails: n })
+}
+
+test "a stop or an archive that does not reach the machine ends the following, says so, and is undone once it answers" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        for how in ["stop", "archive"] {
+            let s = far_server("k")
+            s.clients.push(Client { fd: -1 })
+            s.fars[0].outbox.clear()
+            s.far_told("ssh://studio", ["k\ttrack\t0\t${record("user", "count")}"])
+            silent(mut s, 4)
+            s.handle(0, "$how\tk")
+            // It is tried at once, and again, before anything is said of it.
+            assert s.ways[0].retry == 0 && s.ways[0].fails == 0
+            s.settle_fars()
+            silent(mut s, 1)
+            s.settle_fars()
+            assert s.far_busy() && s.chats[1].busy
+            silent(mut s, 2)
+            s.settle_fars()
+            assert !s.far_busy() && !s.chats[1].busy && s.working_kids("b") == 0 && s.chats[1].ended() == "Failed: Not reached: it may still work on studio." && s.chats[1].archived == (how == "archive")
+            assert s.chats[0].outbox.count(|l| l.contains("Subagent k") && l.contains("Not reached: it may still work on studio.")) == 1
+            // The same after a restart; its own log is as its machine has it.
+            assert s.logs[1].len() == 1 && read_kids(kids_kept(s.fars)) == s.fars
+            s.settle_fars()
+            assert !s.far_busy() && s.fars[0].outbox.len() == 1
+            let back = bot_server()
+            back.load_fars(kids_kept(s.fars))
+            assert !back.far_busy() && !back.chats[1].busy && back.chats[1].archived == (how == "archive")
+            // Reached for another reason: the stop goes, and what it does is followed, nobody told twice.
+            s.chats[0].busy = false
+            s.ways = [FarWay { at: "ssh://studio", up: true }]
+            s.far_told("ssh://studio", ["k\ttrack\tunder\t0"])
+            s.settle_fars()
+            assert s.far_busy() && s.chats[1].busy && !s.chats[1].archived
+            s.far_told("ssh://studio", ["k\ttrack\t1\t${record("heard", s.fars[0].outbox[0].0)}", "k\ttrack\t2\tstopped\t"])
+            s.settle_fars()
+            s.far_ended("k", "final-back\t0\t0\n")
+            assert !s.far_busy() && s.chats[0].outbox.count(|l| l.contains("Subagent k")) == 1
+        }
+    }
+}
+
+test "an agent's own stop of a subagent out of reach is not said to have stopped it, and still goes there" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        silent(mut s, 3)
+        let why = ""
+        let said = s.halt("b", "k", mut why)
+        assert said.starts_with("Not reached: k (Count the files) may still work on studio.") && !said.contains("Stopped")
+        s.settle_fars()
+        assert s.far_busy() && s.fars[0].let_go.is_empty()
+    }
+}
+
+test "messages of another machine's subagent are counted here, and past the most wait for the person, none lost" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        s.clients.push(Client { fd: -1 })
+        s.fars[0].outbox.clear()
+        for i in 0..HOPS_MAX + 3 {
+            // Its machine says each time that no message led here.
+            let n = s.logs[1].len()
+            s.far_told("ssh://studio", ["k\ttrack\t$n\t${record("hops", "0")}", "k\ttrack\t${n + 1}\t${records("up", ["parent", "word $i"])}"])
+        }
+        assert words_given(s) == HOPS_MAX && s.fars[0].held.len() == 3 && read_kids(kids_kept(s.fars)) == s.fars
+        assert s.chats[0].items.count(|it| it.text.contains("What it writes now waits for your next message here.")) == 1
+        // What its agent says back does not begin the count again; the person does.
+        let why = ""
+        s.chats[0].hops = HOPS_MAX
+        let _ = s.steer("b", "k", "go on", mut why)
+        assert s.fars[0].ups == HOPS_MAX
+        s.handle(0, records("send\tb\t/w", ["carry on"]))
+        assert words_given(s) == HOPS_MAX + 3 && s.fars[0].held.is_empty() && s.fars[0].ups == 3
     }
 }
