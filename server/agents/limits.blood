@@ -6,17 +6,17 @@ namespace final
 // limits on this machine, as the CLIs report it (`Server.limits`, the `limits` line).
 
 /// Why a turn failed: a usage limit that resets by itself, a throttle (requests limited for a
-/// while), no credit, a spend cap, the maker's servers overloaded, a sign-in, a context that is full, the
-/// server's own end, which it did not go on from (`server/chats/restart.blood`), anything else.
+/// while), no credit, a spend cap, the maker's servers overloaded, a sign-in, a context that is full, a
+/// session its maker does not take up under this sign-in, the server's own end, which it did not go on from (`server/chats/restart.blood`), anything else.
 @derive(Copy, Eq, Show)
-pub enum Stop { None, Limit, Throttle, Credit, Spend, Overload, Auth, Full, Cut, Other }
+pub enum Stop { None, Limit, Throttle, Credit, Spend, Overload, Auth, Full, Foreign, Cut, Other }
 
 pub fn Stop.word(s: Stop) -> str {
-    match s { Stop.None => "", Stop.Limit => "limit", Stop.Throttle => "throttle", Stop.Credit => "credit", Stop.Spend => "spend", Stop.Overload => "overload", Stop.Auth => "auth", Stop.Full => "full", Stop.Cut => "cut", Stop.Other => "other" }
+    match s { Stop.None => "", Stop.Limit => "limit", Stop.Throttle => "throttle", Stop.Credit => "credit", Stop.Spend => "spend", Stop.Overload => "overload", Stop.Auth => "auth", Stop.Full => "full", Stop.Foreign => "foreign", Stop.Cut => "cut", Stop.Other => "other" }
 }
 
 pub fn stop_named(w: str) -> Stop {
-    match w { "limit" => Stop.Limit, "throttle" => Stop.Throttle, "credit" => Stop.Credit, "spend" => Stop.Spend, "overload" => Stop.Overload, "auth" => Stop.Auth, "full" => Stop.Full, "cut" => Stop.Cut, "other" => Stop.Other, _ => Stop.None }
+    match w { "limit" => Stop.Limit, "throttle" => Stop.Throttle, "credit" => Stop.Credit, "spend" => Stop.Spend, "overload" => Stop.Overload, "auth" => Stop.Auth, "full" => Stop.Full, "foreign" => Stop.Foreign, "cut" => Stop.Cut, "other" => Stop.Other, _ => Stop.None }
 }
 
 /// Whether a turn that failed with `s` waits for its limit and goes on by itself: only a limit
@@ -25,6 +25,10 @@ pub fn Stop.waits(s: Stop) -> bool { s == Stop.Limit || s == Stop.Throttle }
 
 /// What the makers' APIs say of a request larger than their model's window.
 priv const FULL_WORDS: [str; 9] = ["prompt is too long", "input is too long", "exceeds the context window", "exceed context limit", "maximum context length", "context_length_exceeded", "maximum prompt length", "exceeds the maximum number of tokens", "ran out of room in the model's context window"]
+
+/// What says that a session made under another sign-in is not taken up: its makers' APIs of the reasoning
+/// kept in it, which only who made it can read (Codex, Grok), and Grok's own.
+priv const FOREIGN_WORDS: [str; 4] = ["encrypted content", "encrypted_content", "history is incompatible with the current model", "signed in to a different account"]
 
 /// Whether `w` holds any of `parts`.
 priv fn holds_any(w: str, parts: [str]) -> bool { parts.any(|p| w.contains(p)) }
@@ -36,6 +40,7 @@ priv fn holds_any(w: str, parts: [str]) -> bool { parts.any(|p| w.contains(p)) }
 pub fn stop_of(a: Agent, detail: str, status: u64, code: str) -> Stop {
     let w = std.text.lower(detail)
     if code == "contextWindowExceeded" || holds_any(w, FULL_WORDS) { return Stop.Full }
+    if holds_any(w, FOREIGN_WORDS) { return Stop.Foreign }
     if a == Agent.Codex && !code.is_empty() {
         // A plan's own limit offers more credits in the same breath, and resets all the same.
         if code == "usageLimitExceeded" { return if w.contains("spend cap") { Stop.Spend } else if !w.contains("hit your usage limit") && holds_any(w, ["quota exceeded", "billing", "credit"]) { Stop.Credit } else { Stop.Limit } }
@@ -106,6 +111,7 @@ pub fn stop_head(a: Agent, stop: Stop, kind: str) -> str {
         Stop.Spend => "A spend limit on the account is reached.",
         Stop.Overload => "${a.maker()}'s servers are overloaded right now.",
         Stop.Full => "The context is full.",
+        Stop.Foreign => "${a.title()} cannot go on with this session.",
         _ => "",
     }
 }
@@ -339,6 +345,10 @@ pub fn Server.hold_after(mut s: Server, c: u64, now: i64) -> bool needs { std.sy
         rounds = g.rounds
     } }
     let known = it.until > now
+    let throttled = stop_named(it.stop) == Stop.Throttle
+    let kind = if throttled { "throttle" } else { limit_kind("", it.text) }
+    // Another of its sign-ins that is open takes it on (`limits_move.blood`).
+    if !throttled && s.move_on(c, kind, it.until, Hold { until: now, tries, rounds }, now) { return true }
     if again { if known { rounds += 1 } else { tries += 1 } }
     let minute = limit_minute()
     if (known && rounds >= LIMIT_ROUNDS) || (!known && tries >= LIMIT_BACKOFF.len()) {
@@ -349,8 +359,9 @@ pub fn Server.hold_after(mut s: Server, c: u64, now: i64) -> bool needs { std.sy
         return false
     }
     let until = if known { it.until + LIMIT_MARGIN * minute / 60 } else { now + LIMIT_BACKOFF[tries] * minute }
-    let kind = if stop_named(it.stop) == Stop.Throttle { "throttle" } else { limit_kind("", it.text) }
-    s.record(c, held_record(Hold { until, kind, via: s.chats[c].account.clone(), tries, rounds, since: now, known }))
+    let h = Hold { until, kind, via: s.chats[c].account.clone(), tries, rounds, since: now, known }
+    if !throttled && s.wait_on(c, h, now) { return true }
+    s.record(c, held_record(h))
     s.timed = true
     if !(again && known) { return true }
     let key = s.chats[c].limit_key()
@@ -438,15 +449,16 @@ pub fn Server.resume(mut s: Server, c: u64, now: i64, asked: bool) needs { std.s
     if s.take_next(c) { return }
     if s.chats[c].limit_key() == key { s.going.push(Going { chat: id, key, tries: h.tries, rounds: h.rounds }) }
     if s.chats[c].waits() { return s.hand(c, false) }
-    s.after_limit(c, h.since, now, cut, asked)
+    // One that moved to another sign-in waited for no reset (`Server.move_on`).
+    s.after_limit(c, h.since, now, cut, asked, if h.until <= h.since { "Went on" } else { "Limit reset" })
 }
 
 /// Starts the turn that goes on after a limit which stopped chat `c`'s last one, or held one back (not `cut`), at `since`.
-pub fn Server.after_limit(mut s: Server, c: u64, since: i64, now: i64, cut: bool, asked: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn Server.after_limit(mut s: Server, c: u64, since: i64, now: i64, cut: bool, asked: bool, said: str = "Limit reset") needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let sent = s.chats[c].items.filter(|it| it.kind == Kind.User)
     // One whose new session is told what came before needs no message again.
     let fact = if !s.chats[c].session.is_empty() || s.chats[c].owes_note() || sent.is_empty() || !cut { resume_fact(since, now, cut, asked) } else { sent[sent.len() - 1].text.clone() }
-    s.wake_with(c, fact, if asked { "Tried again" } else { "Limit reset" })
+    s.wake_with(c, fact, if asked { "Tried again" } else { said })
 }
 
 /// The one sentence a resumed turn sends: when the limit stopped the turn (`cut`), or held back one

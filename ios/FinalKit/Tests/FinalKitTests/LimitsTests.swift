@@ -132,7 +132,7 @@ private let noon = Date(timeIntervalSince1970: 1_800_000_000)
 @MainActor @Test func aChatAtItsLimitHasTheMacsWays() {
     let p = stopped()
     #expect(p.waysOn(p.chats[0], now: noon).map(\.label) == ["Continue on Codex", "Continue on Grok"])
-    p.receive(records("accounts", ["", "me", "2", "work"]))
+    p.receive(records("accounts", ["claude", "", "me", "claude", "2", "work", "codex", "", "me", "codex", "2", "work"]))
     p.receive(records("limits", ["codex", "", "out", "1", "", "", "five_hour", "100", "1800007200000000000", "out"]))
     let ways = p.waysOn(p.chats[0], now: noon)
     #expect(ways.map(\.label) == ["Continue as work", "Continue on Grok"] && ways[0].how == .account && ways[0].what == "2")

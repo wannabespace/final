@@ -124,7 +124,7 @@ class LimitsTests {
         val p = stopped(listOf("opus"))
         val c = p.chats[0]
         expect(p.waysOn(c, noon).map { it.label } == listOf("Continue on Codex", "Continue on Grok"))
-        p.receive(records("accounts", listOf("", "me", "2", "work")))
+        p.receive(records("accounts", listOf("claude", "", "me", "claude", "2", "work", "codex", "", "me", "codex", "2", "work")))
         p.receive(records("limits", listOf("codex", "", "out", "1", "", "", "five_hour", "100", "1800007200000000000", "out")))
         val ways = p.waysOn(c, noon)
         expect(ways.map { it.label } == listOf("Continue as work", "Continue on Grok"))
@@ -135,7 +135,7 @@ class LimitsTests {
         c.hold = c.hold?.copy(kind = "Opus")
         expect("Continue on Sonnet" in p.waysOn(c, noon).map { it.label })
         // None: why.
-        p.receive(records("accounts", listOf("", "me")))
+        p.receive(records("accounts", listOf("claude", "", "me")))
         p.receive(records("models", listOf("opus", "Opus", "", "", "", "listed listed missing signedout")))
         c.hold = c.hold?.copy(kind = "session")
         expect(p.waysOn(c, noon).isEmpty())

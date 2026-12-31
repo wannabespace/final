@@ -242,7 +242,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     var limits: List<Limits> by watched<List<Limits>>(emptyList())
         private set
 
-    /** Claude Code's sign-ins there ("accounts"), and how each agent's list stands (parseAgentStates). */
+    /** The CLIs' sign-ins there ("accounts"), and how each agent's list stands (parseAgentStates). */
     var accounts: List<Account> by watched<List<Account>>(emptyList())
         private set
     var agentStates: List<String> by watched<List<String>>(emptyList())

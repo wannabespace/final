@@ -64,10 +64,40 @@ priv fn value_end(json: str, from: u64) -> u64 {
 /// Antigravity tells them only to a session, so it opens one in `cwd`.
 pub fn rpc_catalog_requests(a: Agent, cwd: str) -> Vec<str> {
     // Codex is asked for its limits too, a free call that a key's login refuses (`rpc_limits`).
-    if a == Agent.Codex { return [init_request(a), notice("initialized", "{}"), request(2, "model/list", "{}"), request(LIMITS_ID, "account/rateLimits/read", "{\"excludeResetCreditDetails\":true}")] }
+    if a == Agent.Codex { return [init_request(a), notice("initialized", "{}"), request(2, "model/list", "{}"), request(LIMITS_ID, "account/rateLimits/read", "{\"excludeResetCreditDetails\":true}"), who_request(a)] }
     if a == Agent.Antigravity { return [init_request(a), request(2, "session/new", "{\"cwd\":${js(cwd)},\"mcpServers\":[]}")] }
-    if a == Agent.Grok { return [init_request(a)] }
+    if a == Agent.Grok { return [init_request(a), who_request(a)] }
     []
+}
+
+/// The request id of `who_request`.
+priv const WHO_ID: u64 = 4
+
+/// Asks Codex or Grok whose sign-in it runs on (`rpc_who`).
+priv fn who_request(a: Agent) -> str { if a == Agent.Codex { request(WHO_ID, "account/read", "{}") } else { request(WHO_ID, "_x.ai/auth/info", "{}") } }
+
+/// The requests that ask Codex or Grok that alone, and Codex, with `limits`, what is left.
+pub fn who_requests(a: Agent, limits: bool) -> Vec<str> {
+    let out = [init_request(a)]
+    if a == Agent.Codex { out.push(notice("initialized", "{}")) }
+    if limits { out.push(request(LIMITS_ID, "account/rateLimits/read", "{\"excludeResetCreditDetails\":true}")) }
+    out.push(who_request(a))
+    out
+}
+
+/// The address in an answer to `who_request` ("" for none: an API key, signed out) and whether it could be said at
+/// all; `.None` for another line.
+pub fn rpc_who(line: str) -> Option<(str, bool)> {
+    try { who_in(std.bytes.of_str(line))? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn who_in(bytes: [u8]) -> Option<(str, bool)> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    if c.u64_or("id", 0)? != WHO_ID || c.opt_field("method")? is .Some(_) { return .None }
+    let .Some(r) = c.opt_field("result")? else { return .Some(("", false)) }
+    // Codex's is in its account; Grok's is the answer itself.
+    let at = if r.opt_field("account")? is .Some(x) { if x.kind()? != std.json.Kind.Object { return .Some(("", true)) } else { x } } else { r }
+    .Some((if at.opt_field("email")? is .Some(e) { if e.kind()? == std.json.Kind.Str { e.as_str()?.trim() } else { "" } } else { "" }, true))
 }
 
 /// The request id of Codex's `account/rateLimits/read` among `rpc_catalog_requests`.
@@ -132,8 +162,8 @@ pub fn rpc_refusal(line: str) -> Option<AgentState> {
 
 priv fn refusal_in(bytes: [u8]) -> Option<str> fails { std.json.Bad } {
     let c = std.json.Cursor.new(bytes)
-    // Codex refusing its limits (a key's login) is not refusing its models.
-    if c.u64_or("id", 0)? == LIMITS_ID { return .None }
+    // Codex refusing its limits (a key's login) is not refusing its models, nor is one that does not say who it is.
+    if c.u64_or("id", 0)? == LIMITS_ID || c.u64_or("id", 0)? == WHO_ID { return .None }
     let .Some(e) = c.opt_field("error")? else { return .None }
     if e.kind()? != std.json.Kind.Object { return .None }
     .Some(error_text(e)?)

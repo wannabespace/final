@@ -209,7 +209,7 @@ public final class Project: Identifiable {
     public var keys: [String: String] = [:]
     /// What the machine's server says of each CLI's limits there (`limits` lines, asked with `limits`).
     public var limits: [Limits] = []
-    /// Claude Code's sign-ins there (`accounts`).
+    /// The CLIs' sign-ins there (`accounts`).
     public var accounts: [Account] = []
     /// When the agents that list no models were last asked again (`askModels`).
     private var modelsAsked: Date?

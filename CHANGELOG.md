@@ -29,6 +29,16 @@ Agents
   agent steers its own subagents as often as it needs; of the others, after 8 in a row with no word from you the
   next is refused. One you stopped or archived is not woken.
 
+Accounts
+
+- Codex and Grok keep several sign-ins, as Claude Code does: add one in the settings, pick it in the model list. Each has
+  its own limits and its own login, and a chat goes on when its account changes. Where its maker does not take the
+  old session up under the new account, the chat goes on in a new one, told what came before. Antigravity's CLI
+  keeps only one sign-in.
+- A turn that reaches a limit goes on by itself as another of the CLI's sign-ins, the one with most left, in the same
+  chat and on the same model, and the chat says so. With all of them out it waits for the first to reset. A new chat
+  takes one that is still open. It never takes an API key, another CLI or another model.
+
 At a limit
 
 - Subagents that wait for one limit are one line in their agent's chat, "5 wait for the limit · back at 15:45", with
