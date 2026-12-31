@@ -12,8 +12,10 @@ At MarrowKit Release, in the organisation Wannabe Space:
 1. Apps, Add an app: name `Final`. It is there, and its id at MarrowKit Release is `wchq0tw3ykrv`.
 2. That id is `release` in `marrow.json`, and nowhere else: a build that names another app's is refused before it is signed.
 3. Send a build, GitHub Actions: the repository, `wannabespace/final`. The build file is here already: nothing to add.
-4. Signing: a **Developer ID Application** certificate of the team TJGVC434UQ as a `.p12` with its password, and an App Store
+4. Signing: a **Developer ID Application** certificate as a `.p12` with its password, and an App Store
    Connect **team** key (`.p8`, role Developer) for Apple's notary. Without both no build is taken.
+   The team is TJGVC434UQ, and this is the one place that says it. **Settle it before the first public release**: a copy takes updates
+   of the team that signed it and of no other, so after a change everybody who has Final downloads it once more by hand.
 
 ## A release
 
@@ -87,7 +89,7 @@ feed, and MarrowKit Release signs it with the identity that signs the app: no ot
 an update; keep its `.p12` nowhere but there and in a safe. The feed is signed for each share of a slow release too.
 
 An update changes places with the app only if both are the same maker's: a new certificate has to be the same
-team's (TJGVC434UQ). Two proofs, on this Mac and with nothing of yours (a scratch HOME, hidden windows, no usage
+team's. Two proofs, on this Mac and with nothing of yours (a scratch HOME, hidden windows, no usage
 events):
 
     blood build && node release/update_proof.mjs    # before a release: stand-ins, a feed on 127.0.0.1

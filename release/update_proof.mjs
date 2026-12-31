@@ -246,10 +246,11 @@ if (live) {
   run(["ditto", "-x", "-k", "from.zip", "from"])
   const m = mac({ app: join(tmp, "from/Final.app") })
   m.env.FINAL_UPDATES = "live"
-  const accepted = () => { const r = ran(["spctl", "--assess", "--type", "execute", "-vv", m.app]); return { ok: r.code === 0 && r.out.includes("source=Notarized Developer ID") && r.out.includes("(TJGVC434UQ)"), out: r.out } }
-  holds("macOS accepts it: notarized, by TJGVC434UQ", accepted().ok, accepted().out)
+  const accepted = () => { const r = ran(["spctl", "--assess", "--type", "execute", "-vv", m.app]); return { ok: r.code === 0 && r.out.includes("source=Notarized Developer ID"), team: /\(([A-Z0-9]{10})\)/.exec(r.out)?.[1], out: r.out } }
+  const { ok, team, out } = accepted()
+  holds("macOS accepts it: notarized, by " + team, ok && team, out)
   await takes(m, next)
-  holds("macOS accepts what took its place", accepted().ok, accepted().out)
+  holds("macOS accepts what took its place, of the same team", accepted().ok && accepted().team === team, accepted().out)
   holds("its seal is whole", ran(["codesign", "--verify", "--deep", "--strict", m.app]).code === 0)
   holds("and it is " + next, run(["plutil", "-extract", "CFBundleShortVersionString", "raw", join(m.app, "Contents/Info.plist")]).trim() === next)
   await gone(m)
