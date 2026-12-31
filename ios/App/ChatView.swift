@@ -419,7 +419,9 @@ struct ChatView: View {
                                 .id(p.id)
                         }
                     }
-                    if c.busy { Working(chat: c).id("working").transition(.grow) }
+                    ForEach(Array(c.unsent.enumerated()), id: \.offset) { k, it in Unsent(project: project, chat: id, k: k, item: it) }
+                    // With no link, whether it still works is not known.
+                    if c.busy, project.state == .joined { Working(chat: c).id("working").transition(.grow) }
                     if !jobs.isEmpty { JobsCard(jobs: jobs) { stop($0) } }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -496,6 +498,7 @@ struct ChatView: View {
                 if c.items.last?.kind == .user { withAnimation(Motion.room) { reader.scrollTo("end", anchor: .bottom) } } else { settle(reader) }
             }
             .onChange(of: c.items.last?.text.count) { if atEnd { settle(reader) } }
+            .onChange(of: c.unsent.count) { if atEnd { settle(reader) } }
             // A turn's end draws its foot and the card its reply ends on, after its last words.
             .onChange(of: c.busy) { if atEnd { settle(reader) } }
             .overlay(alignment: .bottomTrailing) {
@@ -515,6 +518,10 @@ struct ChatView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 6) {
+                    if project.state != .joined, project.state != .idle {
+                        LinkNote(state: project.state, machine: project.machine) { project.retry() }
+                            .frame(maxWidth: .infinity).padding(.vertical, 4).background(Ink.body).padding(.horizontal, 12)
+                    }
                     if gone && !c.busy {
                         GoneCard(folder: (c.home as NSString).lastPathComponent) { carry(c.handoff(pathThere: c.cwd), in: c.home) }
                             .padding(.horizontal, 12)
@@ -662,12 +669,7 @@ struct PieceView: View {
                 .accessibilityElement(children: .combine)
                 ForEach(asks) { KidAskView(ask: $0, chat: chat, project: project, named: asks.count > 1) }
             }
-        case let .carry(i):
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.uturn.forward").font(.system(size: 12)).foregroundStyle(Ink.muted)
-                Text(i.carryWords).font(Face.secondary).monospacedDigit().foregroundStyle(Ink.muted)
-            }
-            .accessibilityElement(children: .combine)
+        case let .carry(i): CarryLine(item: i)
         case let .footer(_, reply, worked, commits, coming): Footer(reply: reply, worked: worked, commits: commits).appear(coming)
         }
     }
@@ -740,10 +742,12 @@ struct UserBubble: View {
     var edit: () -> Void
     /// Opens a chat, by its id.
     var show: (String) -> Void
+    /// It has not gone: its pictures are on this phone, and nothing goes on from it yet.
+    var unsent = false
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if !item.images.isEmpty {
-                let refs = item.images.map { PictureRef(machine: project.machine, path: $0) }
+                let refs = item.images.map { PictureRef(machine: unsent ? nil : project.machine, path: $0) }
                 HStack { ForEach(refs) { Picture(ref: $0, all: refs, fill: true).frame(width: 88, height: 88).clipShape(Notched()) } }
             }
             if !item.text.isEmpty {
@@ -761,15 +765,58 @@ struct UserBubble: View {
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Notched().fill(Ink.bubble))
                     .contextMenu {
-                        Button("Edit in New Chat", systemImage: "pencil") { edit() }
+                        if !unsent { Button("Edit in New Chat", systemImage: "pencil") { edit() } }
                         Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text }
-                        Button("Edit as New Message", systemImage: "arrow.uturn.up") { again(item.text) }
+                        if !unsent { Button("Edit as New Message", systemImage: "arrow.uturn.up") { again(item.text) } }
                     }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 40)
         .padding(.top, 8)
+    }
+}
+
+/// A message that has not gone (`Chat.unsent`), where it will stand: it says so, and until it goes it can be
+/// taken back to edit or removed, as a queued one.
+struct Unsent: View {
+    var project: Project
+    var chat: String
+    var k: Int
+    var item: Item
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            UserBubble(item: item, project: project, again: { _ in }, edit: {}, show: { _ in }, unsent: true)
+            HStack(spacing: 0) {
+                Text(item.lot == .given || project.state == .joined ? "Sending…" : "Not sent").font(Face.secondary).foregroundStyle(Ink.muted)
+                Menu {
+                    Button("Edit", systemImage: "pencil") { project.unsend(chat, k, edit: true) }
+                    Button("Remove", systemImage: "xmark", role: .destructive) { project.unsend(chat, k, edit: false) }
+                } label: { Image(systemName: "ellipsis").frame(width: Space.row, height: Space.row).contentShape(Rectangle()) }
+                    .foregroundStyle(Ink.muted).accessibilityLabel("More for this message")
+            }
+        }
+    }
+}
+
+/// Where Final compacted the chat: one muted line that opens to the hand-over, written by the model.
+struct CarryLine: View {
+    var item: Item
+    @State private var open = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { withAnimation(Motion.room) { open.toggle() } } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.uturn.forward").font(.system(size: 12)).foregroundStyle(Ink.muted)
+                    Text(item.carryWords).font(Face.secondary).monospacedDigit().foregroundStyle(Ink.muted)
+                    if !item.text.isEmpty { Mark(symbol: open ? "chevron.down" : "chevron.right") }
+                }
+                .frame(minHeight: Tall.small).contentShape(Finger())
+            }
+            .buttonStyle(.plain).disabled(item.text.isEmpty)
+            .accessibilityHint(item.text.isEmpty ? "" : open ? "Hides the hand-over" : "Shows the hand-over")
+            if open { MarkdownView(text: item.text, muted: true).padding(.leading, 12).appear() }
+        }
     }
 }
 
@@ -964,14 +1011,14 @@ struct ErrorCard: View {
     var say: (Said) -> Void
 
     var body: some View {
-        let ends = last && !chat.busy
+        let ends = last && !chat.busy && chat.unsent.isEmpty
         if (Stop(rawValue: item.stop) ?? .other).waits {
             // A limit or a throttle: not a failure but a wait, said with when it goes on.
             let held = ends && chat.hold != nil
             TimelineView(.periodic(from: .now, by: 60)) { t in
                 AlertCard(kind: .info, title: item.text, detail: [limitNow(chat, item, held: held, now: t.date), ends ? none(t.date) : ""].filter { !$0.isEmpty }.joined(separator: " "), raw: item.detail == item.text ? "" : item.detail) {
                     if held { Button("Try Now") { project.go([chat], .go) }.buttonStyle(.final(.outline, small: true)) }
-                    else if ends, chat.sentBack(1) != nil { Button("Retry") { project.again(chat.id) }.buttonStyle(.final(.outline, small: true)) }
+                    else if ends, chat.lastSent != nil { Button("Retry") { project.again(chat.id) }.buttonStyle(.final(.outline, small: true)) }
                     if ends { ways }
                     if held { Button("Stop Waiting") { project.go([chat], .stop) }.buttonStyle(.final(.ghost, small: true)) }
                 }
@@ -1003,7 +1050,7 @@ struct ErrorCard: View {
                 CopyButton(text: run, label: "Copy the Sign-In Command")
             }
             if missing { Link("How to Install", destination: agent.page).buttonStyle(.final(.outline, small: true)) }
-            if last, chat.sentBack(1) != nil {
+            if last, chat.unsent.isEmpty, chat.lastSent != nil {
                 Button(item.stop == Stop.cut.rawValue ? "Continue" : "Retry") { project.again(chat.id) }.buttonStyle(.final(.outline, small: true))
             }
             if last, !chat.busy, run.isEmpty, !missing { ways }

@@ -65,12 +65,12 @@ extension Project {
     /// Whether subagent question `a` takes an answer now: it waits, and nothing is on its way there.
     public func takes(_ a: KidAsk) -> Bool {
         guard a.state == .waits, let k = chat(a.kid) else { return false }
-        return !k.busy && k.hold == nil
+        return !k.busy && k.unsent.isEmpty && k.hold == nil
     }
 
     /// The subagent of `c` whose question its agent was told of and left (`App.kid_waiting`).
     public func kidWaiting(_ c: Chat) -> Chat? {
-        for key in c.kidAsks { if let k = chat(askedKid(key)), !k.archived, !k.busy, k.hold == nil, !k.asksAs.isEmpty { return k } }
+        for key in c.kidAsks { if let k = chat(askedKid(key)), !k.archived, !k.busy, k.unsent.isEmpty, k.hold == nil, !k.asksAs.isEmpty { return k } }
         return nil
     }
 
