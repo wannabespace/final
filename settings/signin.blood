@@ -1,20 +1,20 @@
 namespace final
 
-// Signing Claude Code in, here in Final: its own `claude auth login` (ACCOUNT_SIGN_IN) run as a
+// Signing a CLI in, here in Final: its own login (`account_sign_in`) run as a
 // child of the window in a pseudo terminal, read off the frame loop, and shown as a page of the
-// mini settings. Claude Code opens the browser itself and waits for its answer on this Mac; the
-// address it prints is for a browser that did not open, and ends on a code it asks for. What it
+// mini settings. The CLI opens the browser itself and waits for its answer on this Mac; the
+// address it prints is for a browser that did not open, and Claude Code's ends on a code it asks for. What it
 // prints is kept only as the address, whether it asks and its last words: its echo of the code is
 // dropped here. The code goes from the Mac's own field of the secret dialog (secret_dialog.blood) straight into that terminal.
 
-/// A sign-in as the settings show it: whose ("" Claude Code's own), its number, the row it was asked
+/// A sign-in as the settings show it: which CLI's, whose ("" its own), its number, the row it was asked
 /// from, the address to open, whether it asks for a code, whether one is asked of the person now or
 /// was given, its last words, and whether it ended there (it failed, and they say why).
-pub struct SignIn { id: str, n: u64, from: u64 = 0, url: str = "", asks: bool = false, sent: bool = false, said: str = "", ended: bool = false }
+pub struct SignIn { agent: Agent = Agent.Claude, id: str, n: u64, from: u64 = 0, url: str = "", asks: bool = false, sent: bool = false, said: str = "", ended: bool = false }
 
 /// The login running for sign-in `n`: its terminal, what it said, when its time is up and, once it
 /// was told to end, since when.
-pub struct Login { p: pty.Pty, n: u64, id: str, until: i64, heard: LoginHeard = LoginHeard {}, cut: i64 = 0 }
+pub struct Login { p: pty.Pty, n: u64, agent: Agent, id: str, until: i64, heard: LoginHeard = LoginHeard {}, cut: i64 = 0 }
 
 /// What a login has printed so far; `over` is its line not ended yet.
 pub struct LoginHeard { over: std.bytes.Bytes = std.bytes.Bytes.new(), url: str = "", asks: bool = false, said: str = "" }
@@ -25,13 +25,16 @@ priv const LOGIN_END: i64 = 8000000000
 /// What it asks the code with.
 priv const LOGIN_ASKS: str = "Paste code here if prompted >"
 
-/// Whether `text` is an address Final opens for a sign-in: https, of Claude's own hosts.
+/// What the logins say of the page they open, which Final says itself.
+priv const LOGIN_CHATTER: [str; 8] = ["Opening browser", "If the browser didn", "Starting local", "If your browser", "On a remote", "Signing in with", "Open this URL", "Paste the URL"]
+
+/// Whether `text` is an address Final opens for a sign-in: https, of the makers' own hosts.
 pub fn login_url(text: str) -> bool {
     if !text.starts_with("https://") || !plain_bytes(text, |c| c > ' ' && c < 127u8) { return false }
     let rest = text[8..text.len()].clone()
     let host = rest[0..rest.find("/") ?? rest.len()].clone()
     if !plain_bytes(host, |c| c == '.' || c == '-' || std.text.is_ascii_digit(c) || (c >= 'a' && c <= 'z')) { return false }
-    for h in ["claude.ai", "claude.com", "anthropic.com"] { if host == h || host.ends_with(".$h") { return true } }
+    for h in ["claude.ai", "claude.com", "anthropic.com", "openai.com", "chatgpt.com", "x.ai", "grok.com", "cursor.com"] { if host == h || host.ends_with(".$h") { return true } }
     false
 }
 
@@ -58,79 +61,84 @@ priv fn LoginHeard.line(mut h: LoginHeard, line: str) {
         return
     }
     // A code has no spaces, and words do.
-    if !said.contains(" ") || said.starts_with("Opening browser") || said.starts_with("If the browser didn") { return }
+    if !said.contains(" ") { return }
+    for x in LOGIN_CHATTER { if said.starts_with(x) { return } }
     h.said = said
 }
 
 /// The sign-in the settings show, if they show one.
 pub fn App.signing(a: App) -> Option<SignIn> { if a.settings.page is SetPage.SignIn { s } { .Some(s.clone()) } else { .None } }
 
-/// Starts signing in as account `id`, over whatever the settings showed.
-pub fn App.sign_in(mut a: App, id: str) {
+/// Starts signing CLI `g` in as account `id`, over whatever the settings showed.
+pub fn App.sign_in(mut a: App, g: Agent, id: str) {
     if !a.settings_open() { a.toggle_settings() }
     let from = if a.signing() is .Some(s) { s.from } else { a.menu_ix }
     a.settings.leave()
     a.settings.signs += 1
-    a.settings.page = SetPage.SignIn { s: SignIn { id: id.clone(), n: a.settings.signs, from } }
-    // On Cancel, the one row that can be taken before the address is known.
-    a.menu_ix = 3
+    let s = SignIn { agent: g, id: id.clone(), n: a.settings.signs, from }
+    a.settings.page = SetPage.SignIn { s: s.clone() }
+    // On Cancel, the last, the one row that can be taken before the address is known.
+    a.menu_ix = a.sign_in_rows(s).len() - 1
 }
 
-/// Whether agent `g` signs in here, in the settings, for a chat at `cwd`: Claude Code on this Mac.
-/// The others' logins, and another machine's, are Terminal's.
-pub fn signs_in(g: Agent, cwd: str) -> bool { g == Agent.Claude && remote_of(cwd) is .None }
+/// Whether agent `g` signs in here, in the settings, for a chat at `cwd`: on this Mac, where its
+/// login has a browser. Antigravity's, and another machine's, are Terminal's.
+pub fn signs_in(g: Agent, cwd: str) -> bool { g.several() && remote_of(cwd) is .None }
 
 /// The page's rows: what can be done while it waits, or once it failed.
 pub fn App.sign_in_rows(a: App, s: SignIn) -> Vec<SetRow> {
     if s.ended {
         return [
-            SetRow { name: "Try Again", symbol: "arrow.clockwise", msg: Msg.SignIn { id: s.id.clone() } },
-            SetRow { name: "Open in Terminal", symbol: "terminal", msg: Msg.Terminal { place: "", login: if s.id.is_empty() { Agent.Claude.login() } else { account_login(s.id) } } },
+            SetRow { name: "Try Again", symbol: "arrow.clockwise", msg: Msg.SignIn { agent: s.agent, id: s.id.clone() } },
+            SetRow { name: "Open in Terminal", symbol: "terminal", msg: Msg.Terminal { place: "", login: if s.id.is_empty() { s.agent.login() } else { account_login(s.agent, s.id) } } },
             SetRow { name: "Back", symbol: "chevron.left", msg: Msg.KeyBack },
         ]
     }
     let known = !s.url.is_empty()
-    [
+    let rows = [
         SetRow { name: "Open Browser Again", symbol: "safari", live: known, msg: Msg.Url { href: s.url.clone() } },
         SetRow { name: if just_copied(a, "sign-in") { "Copied" } else { "Copy Link" }, symbol: if just_copied(a, "sign-in") { "checkmark" } else { "doc.on.doc" }, live: known, msg: Msg.Copy { key: "sign-in", text: s.url.clone() } },
-        SetRow { name: "Enter Code…", symbol: "key", live: s.asks, msg: Msg.SignInCode },
-        SetRow { name: "Cancel", symbol: "xmark", msg: Msg.KeyBack },
     ]
+    // Claude Code alone asks for one: the others' logins end in the browser.
+    if s.agent == Agent.Claude { rows.push(SetRow { name: "Enter Code…", symbol: "key", live: s.asks, msg: Msg.SignInCode }) }
+    rows.push(SetRow { name: "Cancel", symbol: "xmark", msg: Msg.KeyBack })
+    rows
 }
 
 /// What the page says while it waits: the login's own words once a code was given.
 pub fn SignIn.words(s: SignIn) -> str {
     if s.sent { return if s.said.is_empty() { "Finishing sign-in…" } else { s.said.clone() } }
-    if s.asks { "If it shows a code, enter it here." } else { "Claude Code opens it and waits for its answer." }
+    if s.asks { "If it shows a code, enter it here." } else { "${s.agent.title()} opens it and waits for its answer." }
 }
 
 /// The page once the sign-in failed, with why; nothing when the person left it.
 priv fn App.sign_in_failed(mut a: App, n: u64, why: str) {
     let s = a.signing() ?? return
     if s.n != n || s.ended { return }
-    a.settings.page = SetPage.SignIn { s: SignIn { ended: true, said: if why.is_empty() { "Claude Code ended before it was signed in." } else { why.clone() }, ..s } }
+    a.settings.page = SetPage.SignIn { s: SignIn { ended: true, said: if why.is_empty() { "${s.agent.title()} ended before it was signed in." } else { why.clone() }, ..s } }
     a.menu_ix = 0
 }
 
-/// Account `id` signed in, `list` the sign-ins there are now. On an address there already is, the new
+/// Account `id` of CLI `g` signed in, `list` the sign-ins there are now. On an address there already is, the new
 /// one goes the way a removed account does and the one there is picked; else it is picked itself.
-pub fn App.signed_in(mut a: App, n: u64, id: str, list: Vec<Account>) -> bool {
-    // Claude Code's own stays whatever it signed in as.
-    let kept = if id.is_empty() { id.clone() } else { twin_account(list, id) ?? id.clone() }
+pub fn App.signed_in(mut a: App, n: u64, g: Agent, id: str, list: Vec<Account>) -> bool {
+    let mine = of_agent(list, g)
+    // The CLI's own stays whatever it signed in as.
+    let kept = if id.is_empty() { id.clone() } else { twin_account(mine, id) ?? id.clone() }
     let double = kept != id
-    if !id.is_empty() && (double || !list.any(|x| x.id == id)) { a.settings.forget = id.clone() }
-    if !id.is_empty() && !list.any(|x| x.id == id) {
-        a.sign_in_failed(n, "Claude Code did not say which account it signed in.")
+    if !id.is_empty() && (double || !mine.any(|x| x.id == id)) { a.settings.forget = .Some(Account { agent: g, id: id.clone() }) }
+    if !id.is_empty() && !mine.any(|x| x.id == id) {
+        a.sign_in_failed(n, "${g.title()} did not say which account it signed in.")
         return false
     }
     a.settings.page = SetPage.Rows
     if remote_of(a.cwd) is .None {
-        a.take_accounts("", [x.clone() for x in list if !double || x.id != id])
-        if !id.is_empty() { a.use_account("", kept) }
+        a.take_accounts("", [x.clone() for x in list if !double || x.agent != g || x.id != id])
+        if !id.is_empty() { a.use_account("", g, kept) }
     }
-    if double { a.settings.said = "${(list.find(|x| x.id == kept) ?? Account {}).title()} is already one of your accounts, so it is the one picked." }
-    a.menu_ix = KEYED.len() + (a.accounts.find_index(|x| x.id == kept) ?? 0)
-    // Claude Code's models may be there now; its removed folder is said once it is gone.
+    if double { a.settings.said = "${(mine.find(|x| x.id == kept) ?? Account { agent: g }).title()} is already one of your accounts, so it is the one picked." }
+    a.menu_ix = KEYED.len() + (a.accounts.find_index(|x| x.agent == g && x.id == kept) ?? 0)
+    // The CLI's models may be there now; its removed folder is said once it is gone.
     if !double { a.outbox.push("accounts\n") }
     a.outbox.push("models\t${a.chats[a.current].id}\tretry\n")
     double
@@ -144,13 +152,14 @@ priv fn sync_login(mut a: App, mut on: Vec<Login>, ready: bool, home: str, path:
     let want = if a.signing() is .Some(s) && !s.ended { s.n } else { 0 }
     if on.is_empty() {
         if want == 0 || !ready { return false }
-        let id = (a.signing() ?? return false).id.clone()
+        let s = a.signing() ?? return false
+        let id = s.id.clone()
         // Wide, so no line of it wraps.
-        let p = try { pty.Pty.spawn("/bin/sh", ["-c", ACCOUNT_SIGN_IN, "sh", id.clone(), path.clone()], pty.SpawnOptions { cwd: home.clone(), env: .Overlay { set: [("HOME", home.clone())] }, size: pty.WinSize { rows: 50u16, cols: 2000u16 } })? } catch { std.sys.IoError { .. } => {
-            a.sign_in_failed(want, "Claude Code could not be started.")
+        let p = try { pty.Pty.spawn("/bin/sh", ["-c", account_sign_in(s.agent), "sh", id.clone(), path.clone()], pty.SpawnOptions { cwd: home.clone(), env: .Overlay { set: [("HOME", home.clone())] }, size: pty.WinSize { rows: 50u16, cols: 2000u16 } })? } catch { std.sys.IoError { .. } => {
+            a.sign_in_failed(want, "${s.agent.title()} could not be started.")
             return true
         } }
-        on.push(Login { p: move p, n: want, id, until: now + time })
+        on.push(Login { p: move p, n: want, agent: s.agent, id, until: now + time })
         return true
     }
     let buf = std.bytes.Bytes.new()
@@ -165,10 +174,10 @@ priv fn sync_login(mut a: App, mut on: Vec<Login>, ready: bool, home: str, path:
     }
     if ended is .Some(status) {
         let l = on.remove(0) ?? return changed
-        let Login { p, n, id, heard, cut, until } = move l
+        let Login { p, n, agent, id, heard, cut, until } = move l
         let _ = pty.Pty.close(move p)
         let ok = status.is_success()
-        let known = ok && a.signed_in(n, id, accounts(home))
+        let known = ok && a.signed_in(n, agent, id, accounts(home))
         if !ok { a.sign_in_failed(n, heard.said) }
         if cut == 0 || ok { a.record(usage.Event { name: usage.Name.AccountSignEnd, props: usage.Props { outcome: .Some(if ok { usage.Outcome.Ok } else { usage.Outcome.Failed }), known: if ok { .Some(known) } else { .None } } }) }
         let _ = until

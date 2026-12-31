@@ -14,7 +14,7 @@ import java.util.Locale
 /** Why a turn stopped (Stop): a usage limit, a throttle, no credit, a spend cap, an overload, a
  *  sign-out, a full context, or anything else. Only a limit and a throttle wait and go on by themselves. */
 enum class Stop(val word: String) {
-    None(""), Limit("limit"), Throttle("throttle"), Credit("credit"), Spend("spend"), Overload("overload"), Auth("auth"), Full("full"), Cut("cut"), Other("other");
+    None(""), Limit("limit"), Throttle("throttle"), Credit("credit"), Spend("spend"), Overload("overload"), Auth("auth"), Full("full"), Foreign("foreign"), Cut("cut"), Other("other");
 
     val waits: Boolean get() = this == Limit || this == Throttle
 
@@ -37,6 +37,9 @@ val Agent.maker: String get() = when (this) {
 /** What the makers' APIs say of a request larger than their model's window (FULL_WORDS). */
 private val FULL_WORDS = arrayOf("prompt is too long", "input is too long", "exceeds the context window", "exceed context limit", "maximum context length", "context_length_exceeded", "maximum prompt length", "exceeds the maximum number of tokens", "ran out of room in the model's context window")
 
+/** What says that a session made under another sign-in is not taken up (FOREIGN_WORDS). */
+private val FOREIGN_WORDS = arrayOf("encrypted content", "encrypted_content", "history is incompatible with the current model", "signed in to a different account")
+
 private fun String.holdsAny(vararg parts: String) = parts.any { contains(it) }
 
 /** Why a turn of agent [a] failed (stop_of): from what it said, its HTTP status (0 for none) and its
@@ -45,6 +48,7 @@ private fun String.holdsAny(vararg parts: String) = parts.any { contains(it) }
 fun stopOf(a: Agent, detail: String, status: Int, code: String): Stop {
     val w = detail.lowercase()
     if (code == "contextWindowExceeded" || w.holdsAny(*FULL_WORDS)) return Stop.Full
+    if (w.holdsAny(*FOREIGN_WORDS)) return Stop.Foreign
     if (a == Agent.Codex && code.isNotEmpty()) {
         if (code == "usageLimitExceeded") return if (w.contains("spend cap")) Stop.Spend else if (!w.contains("hit your usage limit") && w.holdsAny("quota exceeded", "billing", "credit")) Stop.Credit else Stop.Limit
         if (code == "rateLimitExceeded") return Stop.Throttle
@@ -93,6 +97,7 @@ fun stopHead(a: Agent, stop: Stop, kind: String): String = when (stop) {
     Stop.Spend -> "A spend limit on the account is reached."
     Stop.Overload -> "${a.maker}'s servers are overloaded right now."
     Stop.Full -> "The context is full."
+    Stop.Foreign -> "${a.title} cannot go on with this session."
     else -> ""
 }
 

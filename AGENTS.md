@@ -9,7 +9,7 @@ Everything is in English. `docs/MAP.md` says where things are.
 - [Freehand](https://github.com/microsoft/FreeHand): the model gets a shell, its own memory and a meter, and decides the rest. No other tools, skills, hooks or approval prompts. Final tells it facts, never rules.
 - Every CLI is a dumb API: Final decides, once for all of them. What a CLI adds is turned off by flags, environment or protocol, never in its own config.
 - When torn, do less. Left out on purpose: tabs, a diff viewer, tooltips, a switch for analytics.
-- Nothing that may cost money happens by itself: no other model, CLI or key, no stopped machine started.
+- Nothing that may cost money happens by itself: no other model, CLI or key, no stopped machine started. Another sign-in of the same CLI is not that: a turn at a limit goes on there.
 - `server/` never connects to the network.
 - A person reads "agent" and "subagent" where the code says bot and kid.
 - The `final` command is for agents. A person's part of it is the chat in the terminal: their help lists little else.

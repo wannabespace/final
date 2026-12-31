@@ -7,13 +7,13 @@ import java.time.ZoneId
 // FinalKit's Ways.swift): another sign-in, another model or another CLI, none of them taken but by the person's press;
 // and subagents that wait together.
 
-/** One of Claude Code's sign-ins on a machine (Account): "" is its own. */
-data class Account(val id: String, val name: String) {
-    val title: String get() = name.ifEmpty { if (id.isEmpty()) "Claude Code's own" else "Account $id" }
+/** A sign-in of CLI [agent] on a machine (Account): "" is the CLI's own. */
+data class Account(val id: String, val name: String, val agent: Agent = Agent.Claude) {
+    val title: String get() = name.ifEmpty { if (id.isEmpty()) "${agent.title}'s own" else "Account $id" }
 
     companion object {
         /** The sign-ins an "accounts" line's parts say (read_accounts). */
-        fun list(p: List<String>): List<Account> = p.chunked(2).filter { it.size == 2 }.map { Account(it[0], it[1]) }
+        fun list(p: List<String>): List<Account> = p.chunked(3).filter { it.size == 3 }.mapNotNull { x -> Agent.entries.firstOrNull { it.command == x[0] }?.let { Account(x[1], x[2], it) } }
     }
 }
 
@@ -69,8 +69,9 @@ fun Project.waysOn(c: Chat, now: Instant = Instant.now()): List<GoOn> {
     val k = c.stuck
     val kind = if (k != null) limitKind("", c.items[k].text).let { if (it == "usage") limitKind("", c.items[k].detail) else it } else c.hold?.kind ?: return emptyList()
     val out = mutableListOf<GoOn>()
-    if (!c.far && own == Agent.Claude && accounts.size > 1) {
-        accounts.firstOrNull { x -> x.id != c.account && limits.none { it.agent == own && it.via == x.id && it.out(at) } }?.let { out += GoOn(How.As, it.id, "Continue as ${it.title}", own) }
+    val mine = accounts.filter { it.agent == own }
+    if (!c.far && mine.size > 1) {
+        mine.firstOrNull { x -> x.id != c.account && limits.none { it.agent == own && it.via == x.id && it.out(at) } }?.let { out += GoOn(How.As, it.id, "Continue as ${it.title}", own) }
     }
     otherOf(models, own, kind)?.let { out += GoOn(How.On, it.series, "Continue on ${it.name}", own) }
     if (c.far) return out
@@ -100,7 +101,7 @@ fun Project.noWays(c: Chat, now: Instant = Instant.now(), zone: ZoneId = ZoneId.
 
 /** The subagents of chat [id] that wait for a limit, those of one CLI's sign-in together (App.kids_waiting). */
 fun Project.kidsWaiting(id: String, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): List<KidsWait> {
-    val groups = chats.filter { it.parent == id && !it.archived && it.hold != null }.groupBy { it.agent to it.account }.values
+    val groups = chats.filter { it.parent == id && !it.archived && it.hold != null }.groupBy { Triple(it.agent, it.account, Remote.of(it.cwd)?.host) }.values
     return groups.map { kids ->
         // The first to go on says when.
         val first = kids.minBy { it.hold?.until ?: 0L }

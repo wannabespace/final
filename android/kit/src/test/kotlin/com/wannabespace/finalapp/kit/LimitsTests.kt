@@ -124,7 +124,7 @@ class LimitsTests {
         val p = stopped(listOf("opus"))
         val c = p.chats[0]
         expect(p.waysOn(c, noon).map { it.label } == listOf("Continue on Codex", "Continue on Grok"))
-        p.receive(records("accounts", listOf("", "me", "2", "work")))
+        p.receive(records("accounts", listOf("claude", "", "me", "claude", "2", "work", "codex", "", "me", "codex", "2", "work")))
         p.receive(records("limits", listOf("codex", "", "out", "1", "", "", "five_hour", "100", "1800007200000000000", "out")))
         val ways = p.waysOn(c, noon)
         expect(ways.map { it.label } == listOf("Continue as work", "Continue on Grok"))
@@ -135,7 +135,7 @@ class LimitsTests {
         c.hold = c.hold?.copy(kind = "Opus")
         expect("Continue on Sonnet" in p.waysOn(c, noon).map { it.label })
         // None: why.
-        p.receive(records("accounts", listOf("", "me")))
+        p.receive(records("accounts", listOf("claude", "", "me")))
         p.receive(records("models", listOf("opus", "Opus", "", "", "", "listed listed missing signedout")))
         c.hold = c.hold?.copy(kind = "session")
         expect(p.waysOn(c, noon).isEmpty())
@@ -154,6 +154,10 @@ class LimitsTests {
         p.go(g[0].kids, How.Stop)
         expect(p.outbox.takeLast(2) == listOf("ways\tk0\ton\tk0 k1\tgrok:grok-4.7\n", "ways\tk0\tstop\tk0 k1\t\n"))
         expect(!p.opensNew(p.chats[0], GoOn(How.On, "opus", "", Agent.Claude)))
+        // One on another machine waits for that one's limit, and is offered no sign-in of this one's and no other CLI.
+        p.chats[1].cwd = "ssh://studio/w"
+        expect(p.kidsWaiting("b", noon).map { k -> k.kids.map { it.id } } == listOf(listOf("k0"), listOf("k1"), listOf("k2")))
+        expect(p.waysOn(p.chats[1], noon).none { it.how == How.As || it.agent != Agent.Codex } && p.noWays(p.chats[1], noon).isEmpty())
     }
 
     @Test fun givenUpItKeepsItsWaysAndWhatWasDoneGoesAlong() {

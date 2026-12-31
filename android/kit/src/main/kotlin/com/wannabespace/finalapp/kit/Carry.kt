@@ -23,5 +23,5 @@ val Item.carryWords: String
     get() {
         if (!done) return "Compacting…"
         val size = if (at > 0) " · ${count(at)} to about ${count(given)} tokens" else " · about ${count(given)} tokens kept"
-        return (if (callID == "moved") "New session" else "Compacted") + size + if (text.isEmpty() || detail.isNotEmpty()) " · no hand-over" else ""
+        return (if (callID == "moved" || callID == "foreign") "New session" else "Compacted") + size + if (text.isEmpty() || detail.isNotEmpty()) " · no hand-over" else ""
     }

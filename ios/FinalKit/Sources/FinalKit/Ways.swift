@@ -3,15 +3,18 @@ import Foundation
 // The ways on from a limit (models/limits.blood's `ways_among` and server/bots/limited_subagents.blood): another sign-in,
 // another model or another CLI, none of them taken but by the person's press; and subagents that wait together.
 
-/// One of Claude Code's sign-ins on a machine (`Account`): "" is its own.
+/// A sign-in of CLI `agent` on a machine (`Account`): "" is the CLI's own.
 public struct Account: Equatable, Sendable {
+    public var agent: Agent
     public var id: String
     public var name: String
-    public init(id: String, name: String) { self.id = id; self.name = name }
-    public var title: String { !name.isEmpty ? name : id.isEmpty ? "Claude Code's own" : "Account \(id)" }
+    public init(agent: Agent = .claude, id: String, name: String) { self.agent = agent; self.id = id; self.name = name }
+    public var title: String { !name.isEmpty ? name : id.isEmpty ? "\(agent.title)'s own" : "Account \(id)" }
 
     /// The sign-ins an `accounts` line's parts say (`read_accounts`).
-    static func list(_ p: [String]) -> [Account] { stride(from: 0, to: p.count - 1, by: 2).map { Account(id: p[$0], name: p[$0 + 1]) } }
+    static func list(_ p: [String]) -> [Account] { stride(from: 0, to: p.count - 2, by: 3).compactMap { i in
+        Agent.allCases.first { $0.command == p[i] }.map { Account(agent: $0, id: p[i + 1], name: p[i + 2]) }
+    } }
 }
 
 /// A way on (`GoOn`): `how` and `what` as a `ways` line has them, and what its button says.
@@ -69,7 +72,8 @@ extension Project {
         let at = ns(now), own = c.agent, kind: String
         if let k = c.stuck { let said = limitKind("", c.items[k].text); kind = said == "usage" ? limitKind("", c.items[k].detail) : said } else if let h = c.hold { kind = h.kind } else { return [] }
         var out: [GoOn] = []
-        if !c.far, own == .claude, accounts.count > 1, let x = accounts.first(where: { x in x.id != c.account && !limits.contains { $0.agent == own && $0.via == x.id && $0.out(at) } }) {
+        let mine = accounts.filter { $0.agent == own }
+        if !c.far, mine.count > 1, let x = mine.first(where: { x in x.id != c.account && !limits.contains { $0.agent == own && $0.via == x.id && $0.out(at) } }) {
             out.append(GoOn(how: .account, what: x.id, label: "Continue as \(x.title)", agent: own))
         }
         if let m = otherOf(models, own, kind) { out.append(GoOn(how: .on, what: m.series, label: "Continue on \(m.name)", agent: own)) }
@@ -104,7 +108,7 @@ extension Project {
     public func kidsWaiting(_ id: String, now: Date = Date(), calendar: Calendar = .current) -> [KidsWait] {
         var groups: [(key: String, kids: [Chat])] = []
         for k in chats where k.parent == id && !k.archived && k.hold != nil {
-            let key = k.agent.rawValue + "|" + k.account
+            let key = k.agent.rawValue + "|" + k.account + "|" + (Remote(address: k.cwd)?.at("") ?? "")
             if let i = groups.firstIndex(where: { $0.key == key }) { groups[i].kids.append(k) } else { groups.append((key, [k])) }
         }
         return groups.map { g in

@@ -1,0 +1,58 @@
+namespace final
+
+// A turn stopped at its limit that goes on as another sign-in of its CLI, end to end: the server of the
+// executable `FINAL_E2E_BIN` names, in a scratch HOME with a stand-in for each CLI
+// (server/chats/e2e_agent.py) signed in twice. `--timeout=300`, as the others.
+
+/// Signs each stand-in of the scratch HOME `$1` in a second time, as account 2.
+priv const TWICE: str = "cd \"$$1\"; for c in claude codex grok; do mkdir -p .final/accounts/$$c/2; : > .final/accounts/$$c/2/auth.json; done; printf '{\"oauthAccount\":{\"emailAddress\":\"own@x.com\"}}' > .claude.json; printf '{\"oauthAccount\":{\"emailAddress\":\"2@x.com\"}}' > .final/accounts/claude/2/.claude.json"
+
+/// A chat on `pick` whose own sign-in reaches its limit after two commands, the stand-ins playing `mode`: what went wrong.
+priv fn moved_once(home: str, mut p: CarryPeer, pick: str, mode: str) -> str needs { std.sys.Host, std.os.Libc } {
+    plays(home, mode)
+    defer plays(home, "")
+    let .Some(id) = begins(home, mut p, pick, WORK, "ran", "\"step\": 2}") else { return "$pick, $mode: it never ran.\n" }
+    // In a new session the message is read again in what it is told came before.
+    let done = finishes(home, mut p, WORK, 0)
+    let wrong = if mode == "foreign" { steps_wrong(home, id) } else { done }
+    let ch = p.s.shown()
+    if ch.items.count(|it| it.kind == Kind.Notice && it.text == "Limit reached on own@x.com: goes on as 2@x.com") != 1 { wrong.push("it does not say once that it moved. ") }
+    if ch.account != "2" { wrong.push("its account is \"${ch.account}\". ") }
+    let got = carry_log(home, id, "got")
+    if (if mode == "foreign" { got.len() < 3 || !got[2].contains("could not go on under another account") } else { got.len() != 2 }) || !got[1].contains("\"as\": \"2\"") || !got[1].contains("usage limit") { wrong.push("it was given ${got.len()} messages. ") }
+    if carry_log(home, id, "ended").count(|l| l.contains("\"as\": \"2\"")) != 10 { wrong.push("its other sign-in did not do the rest. ") }
+    if ch.items.any(|it| it.kind == Kind.Carry && it.id == "foreign") != (mode == "foreign") { wrong.push("its session is not the one it should be. ") }
+    if wrong.is_empty() { "" } else { "$pick, $mode: $wrong\n" }
+}
+
+/// Whether the CLIs have said who they are signed in as in the scratch HOME.
+priv fn who_known(home: str) -> bool needs { std.sys.Fs } {
+    (std.sys.Fs.read_text(who_path(home, Agent.Grok, "2")) ?? "") == "2@x.com" && (std.sys.Fs.read_text(who_path(home, Agent.Codex, "")) ?? "") == "own@x.com"
+}
+
+/// A turn of every CLI moved: what went wrong. Its scratch HOME is left in the system's temporary folder.
+priv fn accounts_e2e() -> str needs { std.sys.Host, std.os.Libc } {
+    let bin = std.sys.Env.var("FINAL_E2E_BIN") ?? ""
+    if bin.is_empty() { return "" }
+    let err = ""
+    let home = (run_tool("/bin/sh", ["-c", "cd -P -- \"$$(mktemp -d)\" && pwd -P"], "/", mut err) ?? "").trim()
+    if !home.starts_with("/") { return "no scratch folder" }
+    let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_SETUP, "sh", home.clone(), "server/chats/e2e_agent.py"], "", mut err)
+    let _ = run_tool("/bin/sh", ["-c", TWICE, "sh", home.clone()], "/", mut err)
+    let p = CarryPeer { cuts: false, fd: -1, s: Session {}, inbox: std.bytes.Bytes.new() }
+    if !carry_dial(bin, home, mut p) { return "The server did not start in $home. $err" }
+    let _ = term_peer_until(p.fd, mut p.s, mut p.inbox, |_s| who_known(home), 10)
+    let wrong = ""
+    for (pick, mode) in [("haiku", "own"), ("codex:gpt-5", "own"), ("grok:grok-4", "own"), ("codex:gpt-5", "foreign"), ("grok:grok-4", "foreign")] { wrong.push(moved_once(home, mut p, pick, mode)) }
+    close_fd(p.fd)
+    let _ = run_tool("/bin/sh", ["-c", CARRY_E2E_KILL, "sh", home.clone()], "/", mut err)
+    if wrong.is_empty() { "" } else { "$wrong In $home" }
+}
+
+test "a turn at its limit goes on as another sign-in, in its session or, where that is refused, a new one" {
+    provide { std.sys.Host, std.os.Libc } {
+        let wrong = accounts_e2e()
+        if !wrong.is_empty() { std.sys.Stdio.eprintln(wrong) }
+        assert wrong.is_empty()
+    }
+}

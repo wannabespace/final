@@ -132,7 +132,7 @@ private let noon = Date(timeIntervalSince1970: 1_800_000_000)
 @MainActor @Test func aChatAtItsLimitHasTheMacsWays() {
     let p = stopped()
     #expect(p.waysOn(p.chats[0], now: noon).map(\.label) == ["Continue on Codex", "Continue on Grok"])
-    p.receive(records("accounts", ["", "me", "2", "work"]))
+    p.receive(records("accounts", ["claude", "", "me", "claude", "2", "work", "codex", "", "me", "codex", "2", "work"]))
     p.receive(records("limits", ["codex", "", "out", "1", "", "", "five_hour", "100", "1800007200000000000", "out"]))
     let ways = p.waysOn(p.chats[0], now: noon)
     #expect(ways.map(\.label) == ["Continue as work", "Continue on Grok"] && ways[0].how == .account && ways[0].what == "2")
@@ -165,6 +165,10 @@ private let noon = Date(timeIntervalSince1970: 1_800_000_000)
     p.go(g[0].kids, .stop)
     #expect(p.outbox.suffix(2) == ["ways\tk0\ton\tk0 k1\tgrok:grok-4.7\n", "ways\tk0\tstop\tk0 k1\t\n"])
     #expect(!p.opensNew(p.chats[0], GoOn(how: .on, what: "opus", label: "", agent: .claude)))
+    // One on another machine waits for that one's limit, and is offered no sign-in of this one's and no other CLI.
+    p.chats[1].cwd = "ssh://studio/w"
+    #expect(p.kidsWaiting("b", now: noon).map { $0.kids.map(\.id) } == [["k0"], ["k1"], ["k2"]])
+    #expect(!p.waysOn(p.chats[1], now: noon).contains { $0.how == .account || $0.agent != .codex } && p.noWays(p.chats[1], now: noon).isEmpty)
 }
 
 @Test func givenUpItKeepsItsWays() {
