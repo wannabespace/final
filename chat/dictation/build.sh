@@ -1,5 +1,5 @@
 #!/bin/sh
-# Puts final-dictation (chat/dictation/helper.m over tinyasr) in servers/, where ship.blood takes it from: the one built
+# Puts final-dictation (chat/dictation/helper.m over tinyasr) in servers/, where marrow.json takes it from: the one built
 # already and kept in a release of this repository, taken by its SHA-256, or, once chat/dictation/helper.m is not what
 # that one was built from, built here.
 #

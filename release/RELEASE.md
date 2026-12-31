@@ -2,15 +2,15 @@
 
 GitHub compiles Final, on this repository's own minutes, and [MarrowKit Release](https://release.marrowkit.com) signs it,
 has Apple notarize it and gives it to people: a DMG and a zip of Final.app for Apple silicon, and the signed feed by which
-copies update themselves. The certificate is kept there and nowhere here. `ship.blood` says what the app is.
+copies update themselves. The certificate is kept there and nowhere here. `marrow.json` says what the app is, and an
+editor shows what each of its fields does; [why it says what it says](#why-marrowjson-says-what-it-says) is below.
 
 ## Once, before the first release
 
 At MarrowKit Release, in the organisation Wannabe Space:
 
-1. Apps, Add an app: name `Final`, macOS alone. It is there, and its id is `wchq0tw3ykrv`.
-2. Its page shows the line `base_url: "…"` for `ship.blood`. It has to be the one that is there, letter for letter: another
-   is refused before it is signed. The id in it is `MARROW_APP` in `.github/workflows/marrowkit.yml` too.
+1. Apps, Add an app: name `Final`. It is there, and its id at MarrowKit Release is `wchq0tw3ykrv`.
+2. That id is `release` in `marrow.json`, and nowhere else: a build that names another app's is refused before it is signed.
 3. Send a build, GitHub Actions: the repository, `wannabespace/final`. The build file is here already: nothing to add.
 4. Signing: a **Developer ID Application** certificate of the team TJGVC434UQ as a `.p12` with its password, and an App Store
    Connect **team** key (`.p8`, role Developer) for Apple's notary. Without both no build is taken.
@@ -18,7 +18,7 @@ At MarrowKit Release, in the organisation Wannabe Space:
 ## A release
 
 1. Raise `version` in `package.blood` (the one place it is written; a version goes out once; the build
-   number is the count of commits), then `swift ios/gen.swift && swift android/gen.swift`. Head its section in `CHANGELOG.md`
+   number of a release is MarrowKit Release's own count, one more each time, and only a build made here has the count of commits), then `swift ios/gen.swift && swift android/gen.swift`. Head its section in `CHANGELOG.md`
    with it and the day.
 2. The gate, on GitHub: `gh workflow run gate.yml --ref <branch>`. Its `pack` compiles what a release does.
 3. Push `main`.
@@ -37,7 +37,7 @@ At MarrowKit Release, in the organisation Wannabe Space:
 `.github/workflows/marrowkit.yml` is what the app's page there, or `marrow ci`, writes; nothing in it is changed by hand. It
 installs the newest `marrow`, packs the app unsigned (`./marrow pack`) and sends it by GitHub's own word for the run, with no
 secret. `./marrow workflow` writes another one, for who signs with secrets of the repository: not for Final. What is Final's
-own is in `ship.blood`: the Linux servers and the hook that builds them. `.github/install-blood.sh` is the gate's.
+own is in `marrow.json`: the Linux servers and the hook that builds them. `.github/install-blood.sh` is the gate's.
 
 On a Mac, `./marrow build --ad-hoc` makes the same in `dist/`, signed for that Mac alone; without the word it takes the
 Developer ID of the keychain, where there is one. It is signed with the hardened runtime and one entitlement, the
@@ -50,6 +50,18 @@ a notarized one:
 
     spctl --assess --type execute -vv Final.app        # accepted, source=Notarized Developer ID
     spctl --assess --type open --context context:primary-signature -vv Final-<version>-arm64.dmg
+
+## Why marrow.json says what it says
+
+A change to it is a change to the build: review it as code.
+
+- `id` and `release` are signed into every copy people have: where it asks for updates, and what macOS knows it by. Neither
+  ever changes.
+- The microphone is asked for twice, by the app and by `final-dictation`, the program that listens
+  (`chat/dictation/helper.m`): macOS holds the app to answer for it.
+- `servers/` is what another machine runs, made by the hook `headless/build.sh`; `chat/dictation/build.sh` puts the listener there.
+- The last hook lays the login item into the bundle (`window/login_item.blood`): marrow has no field for an agent of the
+  bundle's own.
 
 ## Smoke test, from the DMG
 
@@ -70,7 +82,7 @@ With a fresh HOME so your own chats are not touched (`open -n -a Final.app --env
 ## Updates
 
 A Final.app signed with Developer ID reads its feed at `https://dl.marrowkit.com/d/wchq0tw3ykrv/`
-(`base_url` in `ship.blood`) and takes what is newer there. `marrow build` makes the
+(`release` in `marrow.json`, of which marrow makes that address) and takes what is newer there. `marrow build` makes the
 feed, and MarrowKit Release signs it with the identity that signs the app: no other key. Whoever holds that certificate can sign
 an update; keep its `.p12` nowhere but there and in a safe. The feed is signed for each share of a slow release too.
 
@@ -86,7 +98,7 @@ How each device gets a new Final is `settings/fleet.blood`. Two are not updated 
 - **`final update` on a Linux machine used alone.** The feed has the Mac's files only; the Linux servers travel
   sealed in the app's Resources and have no signature of their own. It needs, of MarrowKit Release: `final-linux-arm64` and
   `final-linux-x86_64` as files of a release, with a feed for each (`latest-linux-<arch>.json`) signed by a key Linux can
-  check without Apple (MarrowKit's `linux.key`, ed25519, whose `updater` takes only an AppImage today). Then the
+  check without Apple (MarrowKit's `key`, ed25519, whose `updater` takes only an AppImage today). Then the
   command, on a press, fetches, checks against the public half built into it, and replaces `~/.final/bin/final`,
   `version` and `build` as `install_script` does. Until then such a machine is updated by a Mac that connects to it.
 - **A phone's word that a newer app is out.** Neither app is in a store, so nothing can say what is. Once the
@@ -95,5 +107,5 @@ How each device gets a new Final is `settings/fleet.blood`. Two are not updated 
 
 ## Not used yet
 
-`ship.blood` can ask for link-time optimization (`lto`). Final's is without it: no release has been built and
+`marrow.json` can ask for link-time optimization (`lto`). Final's is without it: no release has been built and
 tried with it.
