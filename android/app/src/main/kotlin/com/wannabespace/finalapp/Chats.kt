@@ -89,12 +89,12 @@ internal fun ChatsScreen(project: Project) {
             if (project.note.isNotEmpty()) item { AlertCard("${machine.name}'s chats", project.note, info = true) { FinalButton("Close", small = true) { project.closeNote() } } }
             val bots = project.bots.filter { project.matches(it, find) }
             if (find.isBlank() || bots.isNotEmpty()) {
-                // Bots come first: each with what it started that works, has news or failed under it.
+                // Bots come first: each with what it started under it once the person opens it (under).
                 item { SectionLabel("Agents", Modifier.padding(horizontal = Space.inset)) { IconButton("plus", "New agent", side = Tall.mini, scale = 1f, onClick = ::newBot) } }
                 if (project.bots.isEmpty()) item { BotHint(::newBot) }
                 for (b in bots) {
                     item(b.id) { BotRow(b, project, { renaming = b }) { open(b.id) } }
-                    for (k in project.under(b.id)) row(k, this, under = true)
+                    if (b.id in AppModel.unfolded) for (k in project.under(b.id)) row(k, this, under = true)
                 }
             }
             for ((name, chats) in groups) {

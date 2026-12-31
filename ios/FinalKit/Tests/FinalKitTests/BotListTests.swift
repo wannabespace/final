@@ -28,6 +28,9 @@ import Foundation
     #expect(p.under("b").map(\.id) == ["k2", "k4", "k5"])
     p.watching = "k1"
     #expect(p.under("b").map(\.id) == ["k1", "k2", "k4", "k5"])
+    // Shut, the bot's row says what needs the person, and nothing of one that ended well.
+    #expect(p.carried("b") == ("1 failed", true))
+    #expect(!unfolded("", "b") && folding("a", "b") == "a,b" && unfolded("a,b", "b") && folding("a,b", "b") == "a")
     #expect(p.kidDetail(p.chat("k2")!) == "fix")
     #expect(p.kidDetail(p.chat("k4")!) == "w" && p.chat("k4")!.kidLast == "boom")
     #expect(!p.kidsSpread("b"))

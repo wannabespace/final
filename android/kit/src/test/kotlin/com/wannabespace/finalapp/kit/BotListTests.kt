@@ -29,6 +29,8 @@ class BotListTests {
         expect(p.under("b").map { it.id } == listOf("k2", "k4", "k5"))
         p.watching = "k1"
         expect(p.under("b").map { it.id } == listOf("k1", "k2", "k4", "k5"))
+        // Shut, the bot's row says what needs the person, and nothing of one that ended well.
+        expect(p.carried("b") == ("1 failed" to true))
         expect(p.kidDetail(p.chat("k2")!!) == "fix")
         expect(p.kidDetail(p.chat("k4")!!) == "w · boom")
         expect(!p.kidsSpread("b"))

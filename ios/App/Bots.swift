@@ -13,21 +13,35 @@ import FinalKit
 struct BotRow: View {
     var bot: Chat
     var project: Project
+    /// Whether its subagents are open under it, and what opens and shuts them; shut, the row says what needs
+    /// the person in them.
+    var open: Bool
+    var fold: () -> Void
 
     var body: some View {
         let (st, n) = project.botState(bot)
+        let under = !project.under(bot.id).isEmpty
+        let (news, failed) = open ? ("", false) : project.carried(bot.id)
         HStack(spacing: Scale.space5) {
             Avatar(seed: bot.seed, side: 24)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text(bot.title).font(Face.row).foregroundStyle(Ink.fg).lineLimit(1)
                     Spacer(minLength: 8)
-                    Status(chat: bot).frame(width: 22, alignment: .trailing)
+                    if under {
+                        Button(action: fold) { Mark(symbol: open ? "chevron.down" : "chevron.right").frame(width: 22).contentShape(Finger()) }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(open ? "Hide subagents" : "Show subagents")
+                    }
+                    Group { if failed && !bot.busy && st != .needsYou { FailedMark() } else { Status(chat: bot) } }.frame(width: 22, alignment: .trailing)
                 }
                 HStack(spacing: 6) {
-                    Mark(symbol: bot.agent.symbol, ink: Ink.muted)
-                    Text(project.label(bot)).lineLimit(1)
-                    Text(botWords(st, n)).foregroundStyle(st == .failed ? Ink.destructive : st == .needsYou ? Ink.fg : Ink.muted).lineLimit(1).layoutPriority(1)
+                    // The model gives way to what needs the person.
+                    if news.isEmpty {
+                        Mark(symbol: bot.agent.symbol, ink: Ink.muted)
+                        Text(project.label(bot)).lineLimit(1)
+                    }
+                    Text(news.isEmpty ? botWords(st, n) : st == .idle ? news : "\(botWords(st, n)) · \(news)").foregroundStyle(st == .failed ? Ink.destructive : st == .needsYou ? Ink.fg : Ink.muted).lineLimit(1).layoutPriority(1)
                 }
                 .font(Face.secondary).foregroundStyle(Ink.muted)
             }
@@ -35,6 +49,7 @@ struct BotRow: View {
         .frame(minHeight: Space.tall)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        .accessibilityValue(under ? open ? "Expanded" : "Collapsed" : "")
     }
 }
 

@@ -49,6 +49,11 @@ final mcp call docs search query="rate limits"
 Sign-ins and values are kept in the Keychain (on Linux in files only you can read). An agent can list servers
 and call them; adding, signing in and removing are yours.
 
+## Subagents
+
+An agent's subagents are folded under its row in the sidebar: the chevron, or → and ← on the row, opens and shuts
+them, and Final keeps it so. Shut, the agent's row says how many work and whether one failed or waits for a limit.
+
 ## In a terminal
 
 `final` opens the chats of the machine you are on in the terminal, the same ones the window and
@@ -67,6 +72,6 @@ settings. With nothing typed it shows what needs you, your latest chats and a fe
 the row, ⌘Enter opens a chat beside this one, → its other actions (rename, archive, stop); Escape goes back.
 
 Enter sends, Shift-Enter breaks the line, Escape stops the turn. ⌘N new chat, ⌘B sidebar,
-⌘[ and ⌘] previous and next chat, ⌘J the next chat that ended unseen, in any folder, ⌘F search the chats, ⌘D dictate, ⌘O open a
+⌘[ and ⌘] previous and next chat (in a subagent, its agent's others), ⌘J the next chat that ended unseen, in any folder, ⌘F search the chats, ⌘D dictate, ⌘O open a
 folder, ⇧⌘O your machines, ⇧⌘C quote the selection, @ a file of the folder, Up and Down in an
 empty draft the messages sent before.

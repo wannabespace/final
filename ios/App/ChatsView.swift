@@ -12,6 +12,8 @@ struct ChatsView: View {
     @State private var title = ""
     /// How the list is arranged, as the Mac keeps it (`Arrangement`), one for every list.
     @AppStorage("arrangement") private var arranged = Arrangement().text
+    /// The bots whose subagents are open under them (`unfolded`).
+    @AppStorage("unfolded") private var opened = ""
 
     /// The chats not archived under the labels of their groups (`shelves`).
     private var groups: [(String, [Chat])] {
@@ -131,11 +133,11 @@ struct ChatsView: View {
         model.path.append(.chat(project.address, id))
     }
 
-    /// Bots come first: each with what it started that works, has news or failed under it.
+    /// Bots come first: each with what it started under it once the person opens it (`under`).
     @ViewBuilder private var bots: some View {
         Section {
             ForEach(shown(project.bots)) { b in
-                NavigationLink(value: Route.chat(project.address, b.id)) { BotRow(bot: b, project: project) }
+                NavigationLink(value: Route.chat(project.address, b.id)) { BotRow(bot: b, project: project, open: unfolded(opened, b.id)) { withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Motion.room) { opened = folding(opened, b.id) } } }
                     .listRowBackground(Ink.surface).listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))
                     .swipeActions(edge: .trailing) {
@@ -151,9 +153,7 @@ struct ChatsView: View {
                         Button("New Avatar", systemImage: "shuffle") { project.shuffle(b.id, freshSeed()) }
                         Button("Archive", systemImage: "archivebox") { project.archive(b.id) }
                     }
-                ForEach(project.under(b.id)) { k in
-                    row(k, indent: 34)
-                }
+                if unfolded(opened, b.id) { ForEach(project.under(b.id)) { k in row(k, indent: 34) } }
             }
         } header: {
             HStack {
