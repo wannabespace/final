@@ -28,7 +28,8 @@ Subagents on other machines
 - One at its limit there can go on with another CLI of that machine, as one here can: you choose it, and its agent
   still gets its commits and hears how it ends. This Mac needs a link to that machine to know its CLIs.
 - Once one is put away its folder there goes too when what Git ignores in it is a copy of what the project's own folder
-  has. Anything else stays, and the machine's page in Machines says how much and what, with a button to remove it.
+  has. Anything else stays, and the machine's page in Machines says how much and what, with a button to remove it,
+  which asks first and names what is not in Git.
   A file that is not committed is never removed. A clean-up cut by a lost link is finished on the next one.
 
 Many chats
