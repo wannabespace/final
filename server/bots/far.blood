@@ -9,6 +9,7 @@ namespace final
 //
 // here to there: `track <id> <n>`, the records from the n-th on, as they are kept; `relay <id> <key> <line>`, a line
 // once. There to here: `<id> track <n> <record>`, and `<id> track under <1 or 0>`: whether subagents of its own work there.
+// A record `moved` says it goes on as another chat there, on another CLI, followed in its place (`far_moved`).
 
 /// What this machine's server keeps of a subagent it started on another.
 @derive(Eq, Show)
@@ -433,6 +434,10 @@ pub fn Server.far_told(mut s: Server, at: str, lines: Vec<str>) needs { std.sys.
         s.warm(c)
         if (f[2].parse_u64() ?? ALL_RECORDS) != s.logs[c].len() { continue }
         s.mirror(c, f[3])
+        if f[3].starts_with("moved\t") {
+            let to = decode_all(fields(f[3], 2)[1])
+            if to.len() == 1 { s.far_moved(k, c, to[0]) }
+        }
         if !moved.contains(f[0]) { moved.push(f[0].clone()) }
         if f[3].starts_with("up\t") { ups.push((f[0].clone(), decode_all(fields(f[3], 2)[1]))) }
     }
@@ -448,6 +453,31 @@ pub fn Server.far_told(mut s: Server, at: str, lines: Vec<str>) needs { std.sys.
     for (id, p) in ups {
         if p.len() == 2 { s.came_up(id, p[0], p[1]) }
     }
+}
+
+/// The person moved the `i`-th, chat `c`, to another CLI at its limit, and its machine says it goes on as `id` there:
+/// that one is followed from its first record on, and has the worktree, the branch and the end its agent is owed. Kept
+/// before the record that says so is, so a server that dies between hears it again.
+priv fn Server.far_moved(mut s: Server, i: u64, c: u64, id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let old = s.fars[i].clone()
+    // Another machine names no chat that is here, and only one for each that waited.
+    if !plain_id(id) || s.index(id) is .Some(_) || s.chats[c].stuck() is .None || s.chats.any(|x| x.origin == old.id && x.parent == old.parent) { return }
+    let kid = FarKid { id: id.clone(), parent: old.parent.clone(), place: old.place.clone(), repo: old.repo.clone(), base: old.base.clone(), branch: old.branch.clone(), owes: true, ups: old.ups }
+    s.stand_in(kid)
+    let n = s.index(id) ?? return
+    s.chats[n].origin = old.id.clone()
+    s.chats[n].name = s.chats[c].title()
+    s.chats[c].archived = true
+    s.fars[i].owes = false
+    s.fars[i].under = false
+    // The worktree is the other's now, to be taken away with it.
+    s.fars[i].tidied = true
+    s.fars.push(move kid)
+    s.keep_fars()
+    s.tell_list(n)
+    let p = s.index(old.parent) ?? return
+    if !s.chats[p].told.contains(old.id) { s.chats[p].told.push(old.id.clone()) }
+    s.record(p, records("noted", ["spawn", id.clone(), s.chats[n].title()]))
 }
 
 /// Record `rec` of the copy `k` as it is taken: another machine says what its subagent did, never whose it is, that it
@@ -472,6 +502,7 @@ priv fn Server.mirror(mut s: Server, c: u64, rec: str) needs { std.sys.Env, std.
     if s.logs[c].is_empty() {
         let fresh = Chat.new(s.chats[c].id, s.chats[c].cwd)
         fresh.parent = s.chats[c].parent.clone()
+        fresh.origin = s.chats[c].origin.clone()
         s.chats[c] = fresh
     }
     let said = far_record(rec, s.chats[c])
@@ -509,7 +540,7 @@ pub fn Server.settle_fars(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sy
             s.leave_be(i, how)
             continue
         }
-        if s.fars[i].let_go.is_empty() && !s.fars[i].owes && at_work(s.chats[c]) {
+        if s.fars[i].let_go.is_empty() && !s.fars[i].owes && at_work(s.chats[c]) && s.went_on_as(s.fars[i].id) is .None {
             s.fars[i].owes = true
             changed = true
         }

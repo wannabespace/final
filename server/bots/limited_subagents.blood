@@ -94,10 +94,13 @@ pub fn Server.ways_line(mut s: Server, line: str) needs { std.sys.Env, std.sys.F
         let c = s.index(id) ?? continue
         s.warm(c)
         if s.chats[c].busy || s.chats[c].archived || s.chats[c].stuck() is .None { continue }
+        let goes = if pair.len() > id.len() + 1 { pair[id.len() + 1..pair.len()].clone() } else { "$now-$c" }
         // One on another machine waits there. A sign-in named here may be another person's there (a window that lists that
-        // machine's says so to its own server), and it moves to no other CLI: this server would not know the chat it went on as.
+        // machine's says so to its own server). On another CLI it goes on as a chat this server follows once that
+        // machine's says it is there (`Server.far_moved`).
         if s.chats[c].far() {
-            if f[2] != "as" && (f[2] != "on" || agent_of(what) == s.chats[c].agent()) { s.far_line(c, "ways\t$id\t${f[2]}\t$id\t$what") }
+            let on = if f[2] == "on" && agent_of(what) != s.chats[c].agent() { "$id:$goes" } else { id.clone() }
+            if f[2] != "as" { s.far_line(c, "ways\t$id\t${f[2]}\t$on\t$what") }
             continue
         }
         match f[2] {
@@ -122,7 +125,7 @@ pub fn Server.ways_line(mut s: Server, line: str) needs { std.sys.Env, std.sys.F
                 if agent_of(what) == s.chats[c].agent() || !s.chats[c].bot.is_empty() {
                     s.pick(c, what)
                     s.go_past(c, now)
-                } else if !s.chats[c].parent.is_empty() && s.chats[c].deep == 0 { s.move_kid(c, what, if pair.len() > id.len() + 1 { pair[id.len() + 1..pair.len()].clone() } else { "$now-$c" }, now) }
+                } else if !s.chats[c].parent.is_empty() { s.move_kid(c, what, goes, now) }
             }
             _ => {}
         }
@@ -142,21 +145,36 @@ priv fn Server.go_past(mut s: Server, c: u64, now: i64) needs { std.sys.Env, std
 }
 
 /// Moves subagent `c` to `pick`, another CLI's, as chat `id`: a copy of it under the same agent, which reads all
-/// that was said and done, and goes on at once. The one left is put away, and its agent told with its next turn.
+/// that was said and done, and goes on at once. The one left is put away, and its agent told with its next turn: one
+/// of another machine by its own server, which reads in the log of the one left where it went (`moved`). The copy is
+/// kept first, then that, then its turn starts, so a server that dies between loses neither.
 priv fn Server.move_kid(mut s: Server, c: u64, pick: str, id: str, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    if !plain_id(id) || s.index(id) is .Some(_) { return }
+    if !plain_id(id) { return }
     let old = s.chats[c].id.clone()
+    // One is there already only when the server died before the one left was put away.
+    if s.index(id) is .Some(n) { if s.chats[n].origin != old || s.chats[n].busy { return } }
     let title = s.chats[c].title()
     let from = s.chats[c].agent()
     let since = if s.chats[c].hold is .Some(h) { h.since } else { s.chats[c].active }
     let parent = s.chats[c].parent.clone()
-    let _ = s.unhold(c, "switched", 0, false)
+    let held = s.held.clone()
+    s.held = id.clone()
     s.fork(id, s.chats[c].cwd.clone(), old, 0, pick, parent)
-    let n = s.index(id) ?? return
+    let n = s.index(id) ?? { s.held = held; return }
     s.record(n, record("name", title))
+    if s.chats[c].deep > 0 { s.record(n, records("far", ["${s.chats[c].deep}", s.chats[c].by.clone()])) }
     // Another CLI's sign-in is none of this one's.
     if !s.chats[n].account.is_empty() { s.record(n, record("account", "")) }
+    s.held = ""
+    s.persist(n)
+    s.held = old.clone()
+    // Before its hold ends, or its agent's server would take that for its end.
+    if s.chats[c].deep > 0 { s.record(c, record("moved", id)) }
+    let _ = s.unhold(c, "switched", 0, false)
     s.record(c, record("archive", "yes"))
+    s.held = ""
+    s.persist(c)
+    s.held = held
     if s.index(parent) is .Some(p) {
         if !s.chats[p].told.contains(old) { s.chats[p].told.push(old) }
         s.record(p, records("noted", ["spawn", id.clone(), title]))
