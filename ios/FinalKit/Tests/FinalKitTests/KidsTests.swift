@@ -37,3 +37,14 @@ import Testing
         #expect(c.busy == goes && c.queue.count == texts.count)
     }
 }
+
+@MainActor @Test func aSubagentOnAnotherMachineIsSaidToBeThere() {
+    let p = Project(machine: Machine(remote: Remote(address: "ssh://u@mini")!, provider: .ssh), path: "/w")
+    func kid(_ id: String, _ cwd: String) -> Chat { var c = Chat(id: id, cwd: cwd); c.parent = "b"; return c }
+    let far = kid("k1", "ssh://dev@rack.tail1.ts.net/srv/w.worktrees/subagent-1"), here = kid("k2", "/w.worktrees/x")
+    p.chats = [Chat(id: "b", cwd: "/w"), far, here]
+    #expect(p.kidOn(far) == "rack" && p.machineName(far) == "rack" && p.kidDetail(far).hasPrefix("rack · "))
+    #expect(p.kidOn(here).isEmpty && p.machineName(here) == "mini")
+    // Its worktree is not one of this machine's, where it would be found gone.
+    #expect(!far.inWorktree && here.inWorktree)
+}

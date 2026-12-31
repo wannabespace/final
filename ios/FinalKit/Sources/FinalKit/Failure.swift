@@ -58,8 +58,8 @@ extension Chat {
     }
 
     /// Whether it works in a worktree Final made (`<repo>.worktrees/<name>`), which can be
-    /// removed under it.
-    public var inWorktree: Bool { cwd.contains(worktrees) }
+    /// removed under it. One on another machine is not looked for here.
+    public var inWorktree: Bool { !far && cwd.contains(worktrees) }
 }
 
 /// Why a turn run on an API key failed, from its words (`key_why` in server/agents/api_keys.blood).

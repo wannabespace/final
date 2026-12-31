@@ -61,4 +61,15 @@ class KidsTests {
             expect(c.busy == goes && c.queue.size == texts.size)
         }
     }
+
+    @Test fun aSubagentOnAnotherMachineIsSaidToBeThere() {
+        val p = Project(Machine(Remote.of("ssh://u@mini")!!, Provider.Ssh), "/w")
+        val far = Chat("k1", "ssh://dev@rack.tail1.ts.net/srv/w.worktrees/subagent-1", parent = "b")
+        val here = Chat("k2", "/w.worktrees/x", parent = "b")
+        p.chats = listOf(Chat("b", "/w"), far, here)
+        expect(p.kidOn(far) == "rack" && p.machineName(far) == "rack" && p.kidDetail(far).startsWith("rack · "))
+        expect(p.kidOn(here).isEmpty() && p.machineName(here) == "mini")
+        // Its worktree is not one of this machine's, where it would be found gone.
+        expect(!far.inWorktree && here.inWorktree)
+    }
 }
