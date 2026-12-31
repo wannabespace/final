@@ -464,6 +464,26 @@ __attribute__((constructor)) static void hide_from_start(void) {
     }
 }
 
+// Restarted into an update with nobody asking (MarrowKit's `update` says so by MARROW_BEHIND): `ui` brings the app
+// to the front with its window, so until that window has stood two seconds, or the person comes to it, nothing does.
+static IMP g_ahead = NULL, g_ahead_plain = NULL;
+static void ahead_again(void) {
+    if (!g_ahead) return;
+    hidden_swap(NSApplication.class, @selector(activateIgnoringOtherApps:), g_ahead);
+    hidden_swap(NSApplication.class, @selector(activate), g_ahead_plain);
+    g_ahead = NULL;
+}
+__attribute__((constructor)) static void behind_from_start(void) {
+    if (!getenv("MARROW_BEHIND")) return;
+    unsetenv("MARROW_BEHIND");
+    if (hidden()) return;
+    g_ahead = class_getMethodImplementation(NSApplication.class, @selector(activateIgnoringOtherApps:));
+    g_ahead_plain = class_getMethodImplementation(NSApplication.class, @selector(activate));
+    hidden_swap(NSApplication.class, @selector(activateIgnoringOtherApps:), (IMP)hidden_activate);
+    hidden_swap(NSApplication.class, @selector(activate), (IMP)hidden_activate_plain);
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *note) { (void)note; ahead_again(); }];
+}
+
 static NSUserDefaults *prefs(void) {
     static NSUserDefaults *debug = nil;
     if (!debugging()) return NSUserDefaults.standardUserDefaults;
@@ -497,6 +517,8 @@ int32_t final_window_setup(void) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [win setLevel:CGWindowLevelForKey(kCGDesktopWindowLevelKey) - 1];
         [win orderBack:nil];
+    } else if (g_ahead) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ahead_again(); });
     } else {
         [NSApp activateIgnoringOtherApps:YES];
         [win makeKeyAndOrderFront:nil];
