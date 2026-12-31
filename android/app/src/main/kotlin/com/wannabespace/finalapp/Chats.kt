@@ -136,7 +136,7 @@ private fun chatChoices(p: Project, c: Chat, rename: () -> Unit): List<Choice> =
 
 /** One chat in the list, two lines (the Mac's chat_row): the title with its status slot at the end, then
  *  what the arrangement shows of the model, the time and the place it is from ([place], "" when the row
- *  does not say it). [needsYou]: its last turn ended asking the person, unseen, which the time says.
+ *  does not say it). [needsYou]: its last turn ended asking the person, who has not answered, which the time says.
  *  [found]: the line a search found it in, in place of the second (Project.foundIn). */
 @Composable
 internal fun ChatRow(chat: Chat, model: String, a: Arranged, place: String, needsYou: Boolean, modifier: Modifier = Modifier, held: List<Choice> = emptyList(), found: String = "", open: () -> Unit) {

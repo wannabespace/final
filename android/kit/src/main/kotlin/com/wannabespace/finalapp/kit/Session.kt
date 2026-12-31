@@ -369,11 +369,16 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         return st to working
     }
 
-    /** Whether chat [c] waits on the person, for bots and chats alike (App.needs_you in bots/bots.blood): it
-     *  ended unseen, nothing it started still works, and it is a bot (which reports back) or its last
-     *  turn ended asking the person something (asksAs). A subagent it was told of that still asks waits on
-     *  the person here, whatever else works, and never in the subagent's own chat too. */
-    fun needsYou(c: Chat): Boolean = !c.busy && c.unsent.isEmpty() && c.hold == null && chats.none { it.id == c.parent && it.isBot } && (kidWaiting(c) != null || c.unread && kids(c.id).none { it.busy || it.unsent.isNotEmpty() } && (c.isBot || c.asksAs.isNotEmpty()))
+    /** Whether chat [c] waits on the person, for bots and chats alike (App.needs_you in bots/bots.blood): nothing it
+     *  started still works, and it asks the person something (asksAs) until it is answered, seen or not, or it is a bot
+     *  (which reports back) that ended unseen. A subagent it was told of that still asks waits on the person here,
+     *  whatever else works, and never in the subagent's own chat too. */
+    fun needsYou(c: Chat): Boolean {
+        if (c.busy || c.unsent.isNotEmpty() || c.hold != null || chats.any { it.id == c.parent && it.isBot }) return false
+        if (kidWaiting(c) != null) return true
+        if (kids(c.id).any { it.busy || it.unsent.isNotEmpty() }) return false
+        return c.asksAs.isNotEmpty() || c.unread && c.isBot
+    }
 
     /** A new bot drawn from [seed] and named from it, in this folder; made on the server with its first
      *  message. */

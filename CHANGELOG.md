@@ -34,6 +34,7 @@ Phones
   the chat runs on. The context sheet has the limits too.
 - On Android a worktree that could not be made says why and leaves your message in the field, and the line where a chat
   was compacted opens to the hand-over.
+- On Android a chat that asked you something says that it needs you until you answer, also once you have opened it.
 - On both phones the pictures and files in a subagent's reply show and open when it works on another machine.
 
 ## 0.2.0 (2026-12-31)
