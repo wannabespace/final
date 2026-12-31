@@ -32,6 +32,8 @@ Agents
   running. `final set` changes its name, model and folders, or a subagent's name and model; the chat says who did it.
 - An agent's subagents are folded under it in the sidebar and on the phones until you open them with its chevron, and
   stay as you left them. Shut, the agent's row says what goes on in them, what failed and what waits for a limit.
+- Ten thousand chats take half the memory in the window and a fifth in the server, and pictures leave memory with
+  the chat that shows them.
 - The window's top is lower by 8 points: less empty room over the search and in a chat's title strip.
 - The rows of the sidebar no longer bounce while many chats start and end at once: each is in its place at once.
 - Sixteen subagents of an agent work at once, not four, each started a moment after the one before. The agent's
