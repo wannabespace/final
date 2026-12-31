@@ -82,6 +82,16 @@ Your other devices
 - Where a machine has a newer Final than this Mac, or another computer put one here, Final says which to update, with the
   button for it.
 
+Chats of a machine that is off
+
+- This Mac keeps other machines' chats to read while they are off: those active or opened here in the last 30 days,
+  lasting agents, and what works or waits for you, up to 500 MB in all, the longest unused going first. An older chat
+  stays in the list, and opens once its machine answers. Nothing is ever removed on the machine itself.
+- A machine you forget takes its copies off this Mac at once, the files its replies showed too. On a phone as well.
+- Search asks the machines that are connected too, so what was said in an older chat there is found. On one that is
+  off, it is found by its title.
+- Final opens faster with thousands of chats on other machines.
+
 Merged worktrees
 
 - The review of merged worktrees lists those on your other machines too, of every repository your chats and projects

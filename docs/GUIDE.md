@@ -35,6 +35,10 @@ A folder on another machine opens like a local one: an SSH host, a Tailscale dev
 machine or a Boat sandbox. That machine runs its own Final server, which keeps its chats and goes on
 while no window is there; Final puts itself there (Linux on arm64 or x86_64, or another Mac) when needed.
 
+While a machine is off, its chats stay in the list, and this Mac has a copy to read and search of those active or
+opened here in the last 30 days, of lasting agents and of what works or waits for you, up to 500 MB for all machines.
+An older chat opens once its machine answers. Forgetting a machine removes its copies here, and nothing there.
+
 ## MCP servers
 
 Settings ▸ MCP Servers… or `final mcp add` adds an MCP server, by address or as a command. Every agent then
