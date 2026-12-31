@@ -96,7 +96,7 @@ priv fn row_of(id: str, path: str, busy: bool) -> str {
     c.name = "Fix the login"
     c.items.push(Item { kind: .User, text: "fix it" })
     c.busy = busy
-    c.active = 5
+    c.active = 1798199999000000000
     list_record(c)
 }
 
@@ -264,24 +264,118 @@ test "a machine not connected keeps its chats and says so, with Connect; a send 
     assert a.chat_ix("m1") is .None
 }
 
-test "copies are asked for one chat at a time, the last active first, and past their room the oldest go" {
+/// A machine's copies this window writes, a chat a pair: when it was last active (days before `now`) and the
+/// bytes of its transcript (0 none yet).
+priv fn aged(a: App, m: str, chats: Vec<(i64, u64)>) -> Copies {
+    let c = Copies { machine: m.clone(), mine: true, looked: true }
+    for i in 0..chats.len() { let x = chats[i]; c.rows.push(Copied { id: "${m[6..m.len()]}$i", row: "list\t", now: 7, active: a.now - x.0 * ONE_DAY, bytes: x.1, key: if x.1 > 0 { 7 } else { 0 }, at: if x.1 > 0 { 1 } else { 0 } }) }
+    c
+}
+priv const ONE_DAY: i64 = 86400000000000
+
+/// The chats not to be kept, as last chosen.
+priv fn App.chosen_out(a: App) -> Vec<str> { let out: Vec<str> = []; for c in a.copies { for r in c.rows { if r.out { out.push(r.id.clone()) } } }; out }
+
+test "copies are asked for one chat at a time, the last used first, and none unused for thirty days unless it stands" {
     let a = App.new("/w", "s")
-    a.now = 100 * COPY_AGAIN
-    let c = Copies { machine: "ssh://mini", mine: true }
-    for i in 0..4u64 { c.rows.push(Copied { id: "m$i", row: "r", now: 7, active: i.to_i64(), bytes: if i < 2 { 100 } else { 0 }, key: 7, at: if i < 2 { 1 } else { 0 } }) }
-    a.copies.push(move c)
-    assert a.copy_next(0, 1000) == .Some(3)
-    a.copies[0].rows[3].at = a.now
-    a.copies[0].rows[3].bytes = 100
-    assert a.copy_next(0, 1000) == .Some(2)
-    // Changed: asked again at once.
-    a.copies[0].rows[3].now = 8
-    assert a.copy_next(0, 1000) == .Some(3)
-    a.copies[0].rows[3].now = 7
-    // No room: m0 goes first, never the one just taken; one older than all kept is not asked for.
-    assert a.copies_over(250, "m3") == [(0, 0)] && a.copies_over(50, "m0") == [(0, 1), (0, 3)]
-    a.copies[0].rows[2].active = -1
-    assert a.copy_next(0, 300) is .None
+    a.now = 1798200000000000000
+    a.copies.push(aged(a, "ssh://m", [(1, 0), (2, 100), (29, 0), (31, 0), (400, 0)]))
+    assert a.copy_next(0) == .Some(0)
+    a.copies[0].rows[0].key = 7
+    a.copies[0].rows[0].at = a.now
+    assert a.copy_next(0) == .Some(2)
+    // Changed: asked again.
+    a.copies[0].rows[0].now = 8
+    assert a.copy_next(0) == .Some(0)
+    a.copies[0].rows[0].now = 7
+    a.copies[0].rows[2].key = 7
+    a.copies[0].rows[2].at = 1
+    // The old are left, till one is opened here, or asks the person.
+    assert a.copy_next(0) is .None
+    a.copies[0].rows[4].opened = a.now
+    assert a.copy_next(0) == .Some(4)
+    a.copies[0].rows[4].opened = 0
+    a.copies[0].rows[3].stays = true
+    assert a.copy_next(0) == .Some(3)
+    // One whose file is being taken is not begun meanwhile.
+    a.copies[0].letting = ["m3"]
+    assert a.copy_next(0) is .None
+}
+
+test "the longest unused go past the room, all machines together, those that stand last, and what does not fit is not fetched to go again" {
+    let a = App.new("/w", "s")
+    a.now = 1798200000000000000
+    a.copies.push(aged(a, "ssh://a", [(1, 100), (5, 100), (40, 100)]))
+    a.copies.push(aged(a, "ssh://b", [(2, 100), (9, 100), (50, 100)]))
+    a.copies[1].rows[2].stays = true
+    // By age alone.
+    a.choose_copies(1000)
+    assert a.chosen_out() == ["a2"]
+    a.choose_copies(300)
+    assert a.chosen_out() == ["a1", "a2", "b1"]
+    // Each machine's by the window that writes it.
+    a.copies[1].mine = false
+    assert a.let_copies(0) && a.copies[0].letting == ["a1", "a2"] && a.copies[0].rows[1].bytes == 0 && a.copies[0].rows[1].row == "list\t" && !a.let_copies(0)
+    // Room for it but not for all of it: it is not asked for, however often that is chosen.
+    for _ in 0..3u64 { a.choose_copies(300); a.copies[0].letting = []; assert a.copy_next(0) is .None }
+    a.choose_copies(1000)
+    assert a.copy_next(0) == .Some(1)
+    // A large one lets those that fit beside it stay.
+    a.copies[0].rows[0].bytes = 5000
+    a.choose_copies(300)
+    assert a.chosen_out() == ["a0", "a2", "b1"]
+    // The one a piece is asked of now goes once it has come.
+    a.copies[0].asking = "a0"
+    assert !a.let_copies(0) && a.copies[0].rows[0].bytes == 5000
+}
+
+test "a chat with a draft or a message on its way keeps its copy, and so does one its row says stands" {
+    let m = "boat://bx_1"
+    let a = off_app(m, true)
+    let i = a.chat_ix("m1") ?? 99
+    a.now += 40 * ONE_DAY
+    a.copies[0].rows[0].bytes = 10
+    a.choose_copies(1000)
+    assert a.chosen_out() == ["m1"]
+    a.chats[i].draft.set("not sent yet")
+    a.choose_copies(1000)
+    assert a.chosen_out().is_empty()
+    a.chats[i].draft.set("")
+    a.ties = [Tie { machine: m.clone(), joined: true, whole: true, seen: ["m1"] }]
+    a.chats[i].busy = true
+    let _ = a.take_rows(0)
+    assert a.copies[0].rows[0].stays
+    a.chats[i].busy = false
+    a.copy_heard = [(m.clone(), "m1")]
+    let _ = a.take_rows(0)
+    assert !a.copies[0].rows[0].stays
+    a.chats[i].asks_as = "Which one?"
+    a.copy_heard = [(m.clone(), "m1")]
+    let _ = a.take_rows(0)
+    assert a.copies[0].rows[0].stays
+}
+
+test "what is searched for is asked of each machine connected, and what they find joins what the copies have" {
+    let m = "ssh://mini"
+    let a = off_app(m, false)
+    a.ties = [Tie { machine: m.clone(), joined: true, whole: true, seen: ["m1"] }]
+    a.found = true
+    a.search = "deep"
+    let _ = a.hand_over_to("")
+    a.now += FIND_AFTER
+    let _ = a.hand_over_to("")
+    assert a.hand_over_to(m).contains("${record("find", "deep")}\n")
+    let i = a.chat_ix("m1") ?? 99
+    assert !a.matches(i) && a.still_finding()
+    a.tie_line(m, records("lines", ["dee"]))
+    assert a.finding_far.len() == 1
+    a.tie_line(m, records("lines", ["deep", "m1", "a deep word"]))
+    assert a.finding_far.is_empty() && a.matches(i) && a.found_in(i) == "a deep word"
+    a.took_hits("", "deep", [("m2", "deep too"), ("m1", "again")])
+    assert a.copy_hits == [("m1", "a deep word"), ("m2", "deep too")]
+    // An answer to what is no longer searched for is left.
+    a.took_hits("", "dee", [])
+    assert a.copy_hits_for == "deep"
 }
 
 priv fn rights(path: str) -> u16 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.mode & 511 } catch { std.sys.IoError { .. } => 0 } }
@@ -345,9 +439,86 @@ test "the files: written whole, for their owner alone, read back as the window o
         b.hosts = []
         b.linked = []
         b.ties = []
+        let pic = picture_copy(h, "$m/w/a.png", "m1", 0, "a.png")
+        let other = picture_copy(h, "ssh://box/w/a.png", "m1", 0, "a.png")
+        std.sys.Fs.make_dir_all(pictures_dir(h))?
+        for p in [pic.clone(), other.clone()] { std.sys.Fs.write(p, std.bytes.of_str("x"))? }
         let none = Vec.new_linear<std.sys.Fs.Lock>()
         let _ = sync_copies(mut b, mut none, mut b_of)
         end_copies(b, move none)
-        assert !(std.sys.Fs.exists(dir)?) && b.chat_ix("m1") is .None
+        // Gone at once, nothing of it found; then off the disk, with what was fetched from it.
+        assert !(std.sys.Fs.exists(dir)?) && b.chat_ix("m1") is .None && copies_find(h, "reply").is_empty()
+        run_copies_jobs(mut b)
+        assert !(std.sys.Fs.exists("$dir.gone")?) && !(std.sys.Fs.exists(pic)?) && std.sys.Fs.exists(other)?
+    }
+}
+
+/// Runs the copies' jobs to their end, as the window does beside its loop.
+priv fn run_copies_jobs(mut a: App) needs { std.sys.Host } {
+    for _ in 0..50u64 {
+        let (what, args) = a.copies_job() ?? return
+        let err = ""
+        let words: Vec<str> = ["-c", what, "sh"]
+        words.append_cloned(args)
+        a.copies_done(run_tool("/bin/sh", words, "/", mut err) ?? "")
+    }
+    assert false
+}
+
+/// Whether `path` is there.
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
+
+test "copies of a machine that is off are let go by age, rows first, and one another window opened is kept" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        let m = "ssh://mini"
+        let dir = copy_dir(h, m)
+        std.sys.Fs.make_dir_all(dir)?
+        let now: i64 = 1798200000000000000
+        let c = Copies { machine: m.clone(), live_at: now - 40 * ONE_DAY }
+        let text = "${std.text.join(turns_log(3), "\n")}\n"
+        for (id, days) in [("new", 3i64), ("old", 40), ("seen", 41), ("gone", 42)] {
+            let p = piece_of(Copied { id: id.clone(), row: row_of(id, "$m/w", false) }, ["0", "0", ""], turns_log(3))
+            c.rows.push(Copied { active: now - days * ONE_DAY, at: 1, ..p.after })
+            if id != "gone" { std.sys.Fs.write("$dir/$id", std.bytes.of_str(text))? }
+        }
+        // What a cut left: a file no row names.
+        std.sys.Fs.write("$dir/stray", std.bytes.of_str("half"))?
+        assert save_copies(h, c)
+        let a = App.new("/w", "s")
+        a.home = h.clone()
+        a.hosts = [m.clone()]
+        a.now = now
+        load_copies(mut a)
+        let b = App.new("/w", "t")
+        b.home = h.clone()
+        b.hosts = [m.clone()]
+        b.now = now
+        load_copies(mut b)
+        let locks = Vec.new_linear<std.sys.Fs.Lock>()
+        let of: Vec<str> = []
+        // Nothing of it as the window opens.
+        let _ = sync_copies(mut a, mut locks, mut of)
+        assert of.is_empty() && a.copies_job() is .None
+        // Another window opens an old one: from its copy, and that is said.
+        b.current = b.chat_ix("seen") ?? 99
+        assert serve_copies(mut b) && b.chats[b.current].whole && is_there("$dir/opened")
+        a.now += TIDY_AFTER + CHOOSE_EVERY
+        let _ = sync_copies(mut a, mut locks, mut of)
+        assert of == [m.clone()] && a.copies[0].rows.count(|r| r.bytes > 0) == 2
+        // The rows say so before any file is taken: a cut here reads right.
+        assert is_there("$dir/old") && load_copy(h, m).rows.count(|r| r.full()) == 2 && copies_find(h, "reply 2").len() == 2
+        run_copies_jobs(mut a)
+        assert !is_there("$dir/old") && !is_there("$dir/stray") && is_there("$dir/new") && is_there("$dir/seen") && is_there("$dir/rows")
+        // Chosen once more, with nothing left to go: another window may have it.
+        for _ in 0..2u64 { a.now += CHOOSE_SOON; let _ = sync_copies(mut a, mut locks, mut of) }
+        assert of.is_empty() && !a.copies[0].mine
+        // Its row is there, and says what it says of any with no copy.
+        a.current = a.chat_ix("old") ?? 99
+        a.ties = [Tie { machine: m.clone(), note: "mini did not answer.", failed: true }]
+        assert serve_copies(mut a) && a.no_copy(a.chats[a.current]) == "This Mac has no copy of this chat yet. It shows once mini answers."
+        end_copies(a, move locks)
     }
 }
