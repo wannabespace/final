@@ -56,7 +56,7 @@ The **chat props** of an event about a chat: `agent` (`claude`, `codex`, `antigr
 | `fork_kind` | `session`, `transcript` |
 | `fork_at` | `end`, `reply`, `message` |
 | `compact_why` | `line`, `asked`, `full`, `moved` |
-| `page` | `list`, `machine`, `phone`, `computer`, `remove` |
+| `page` | `list`, `machine`, `phone`, `computer`, `remove`, `left` |
 | `picture_act` | `attach`, `copy`, `show`, `again`, `copy_path`, `open`, `reload`, `network`, `browser`, `leave`, `play`, `seek` |
 | `file_kind` | `image`, `pdf`, `video`, `audio`, `web`, `table`, `text`, `model`, `doc`, `folder`, `other` |
 | `shown_as` | `picture`, `still`, `card`, `chip`, `row`, `table`, `text`, `missing` |
@@ -129,6 +129,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `phone_deny` | A phone asking to pair is refused (Not Mine). | — |
 | `device_add` | A machine is added to a phone or another computer that connects here. | `place` |
 | `device_drop` | A computer that connects here is taken off that list. | — |
+| `folders_sweep` | What subagents left on another machine is removed. | — |
 | `news_dismiss` | The word of a machine learnt or to be offered is dismissed. | — |
 
 ### Turns
@@ -313,7 +314,7 @@ Never a key, its length, its prefix or its last characters: only which CLI and w
 | `machine_stay` | A machine is set to stay connected or not. | place: enum, on: bool |
 | `machine_give` | A machine is given to the project's agents for subagents, or taken back. | place: enum, on: bool |
 | `machines_toggle` | The Machines panel (File › Machines…) opens or closes. | open: bool |
-| `machine_page` | A page of the Machines panel opens: the list, a machine's, a phone's or another computer's way in, taking a way in back. | place: enum, page: enum |
+| `machine_page` | A page of the Machines panel opens: the list, a machine's, a phone's or another computer's way in, taking a way in back, removing what subagents left. | place: enum, page: enum |
 | `machine_rejoin` | Try Again on a lost machine. | — |
 | `machine_start` | A stopped machine is started, for a message sent to it or by Start. | place: enum |
 | `terminal_open` | Terminal is opened for a machine (a sign-in, also an agent's from the model list, or a key). | place: enum, login: bool |

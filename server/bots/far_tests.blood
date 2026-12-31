@@ -232,31 +232,82 @@ test "one at its limit on another machine is told of as waiting there, and the w
         assert news.len() == 1 && news[0].kids == [1] && s.limit_note(news[0], 2).contains("k (Count, on studio)")
         s.chats[1].items.push(Item { kind: Kind.Error, text: "x", stop: Stop.Limit.word() })
         let n = s.logs[1].len()
-        for how in ["try\tk\t", "stop\tk\t", "on\tk\thaiku", "on\tk\tcodex:gpt-5", "as\tk\t2"] { s.ways_line("ways\tk\t$how") }
-        // Three go there; it moves to no other CLI and to no sign-in of this machine, and waits on.
-        assert [o.1.clone() for o in s.fars[0].outbox] == ["ways\tk\ttry\tk\t", "ways\tk\tstop\tk\t", "ways\tk\ton\tk\thaiku"]
+        for how in ["try\tk\t", "stop\tk\t", "on\tk\thaiku", "on\tk:n\tcodex:gpt-5", "as\tk\t2"] { s.ways_line("ways\tk\t$how") }
+        // Four go there; it moves to no sign-in of this machine, and waits on until that one says otherwise.
+        assert [o.1.clone() for o in s.fars[0].outbox] == ["ways\tk\ttry\tk\t", "ways\tk\tstop\tk\t", "ways\tk\ton\tk\thaiku", "ways\tk\ton\tk:n\tcodex:gpt-5"]
         s.clients.push(Client { fd: -1 })
         s.keep_accounts([Account { id: "", name: "a@example.com" }, Account { id: "2", name: "b@example.com" }])
         s.handle(0, "account\tk\t/w\t\"2\"")
-        assert s.fars[0].outbox.len() == 3 && s.chats[1].account.is_empty()
+        assert s.fars[0].outbox.len() == 4 && s.chats[1].account.is_empty()
         assert s.chats.len() == 2 && s.logs[1].len() == n && s.chats[1].hold is .Some(_) && !s.chats[1].busy && s.chats[1].outbox.is_empty() && s.chats[0].told.is_empty()
     }
 }
 
-test "a subagent started from another machine is moved to no other CLI where it is" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+test "a subagent on another machine goes on with another CLI on the person's word, and is followed there as it was" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        let far = Server {}
+        far.clients.push(Client { fd: -1 })
+        far.catalog = [Model { series: "haiku", name: "Haiku", about: "" }, Model { series: "codex:gpt-5.5", name: "GPT-5.5", about: "" }]
+        far.handle(0, "relay\tk\t1\t${s.fars[0].outbox[0].1}")
+        far.handle(0, "track\tk\t0")
+        let f = far.index("k") ?? return assert false
+        far.record(f, "claude\t{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"half of it\"}]}}")
+        far.record(f, rejected_line(std.time.wall_ns() / S_NS + 3600, false))
+        far.record(f, limited_line())
+        hears(mut far, mut s, "k")
+        assert s.chats[1].hold is .Some(_) && s.fars[0].owes
+        // Nothing moves until the person says so, and then only there.
+        s.handle(0, "ways\tk\ton\tk:n\tcodex:gpt-5.5")
+        s.ways_line("ways\tk\ton\tk:n\tcodex:gpt-5.5")
+        assert s.chats.len() == 2 && s.fars.len() == 1 && !s.fars[0].outbox.is_empty()
+        let (key, line) = s.fars[0].outbox[0].clone()
+        for _ in 0..2u64 { far.handle(0, "relay\tk\t$key\t$line") }
+        let n = far.index("n") ?? return assert false
+        assert far.chats.len() == 2 && far.chats[n].pick == "codex:gpt-5.5" && far.chats[n].busy && far.chats[n].deep == 1 && far.chats[n].parent == "b" && far.chats[n].cwd == far.chats[f].cwd && far.chats[f].archived && far.chats[f].hold is .None
+        assert far.chats[n].outbox.len() == 1 && far.chats[n].outbox[0].contains("half of it") && far.chats[n].outbox[0].contains("Pip started you, from another machine")
+        // Record by record, as a slow link brings them: at none of them does the one left look like one that ended.
+        for l in tracked(far, "k", s.logs[1].len()) {
+            s.far_told("ssh://studio", [l.clone()])
+            s.settle_fars()
+            assert !s.far_over(s.fars[0])
+        }
+        let here = s.index("n") ?? return assert false
+        assert s.fars.len() == 2 && s.fars[1].id == "n" && s.fars[1].owes && s.fars[1].branch == "x" && s.fars[1].repo == "/w" && s.fars[1].base == "abc" && s.fars[0].tidied && !s.fars[0].owes
+        assert s.chats[here].parent == "b" && s.chats[1].archived && s.working_kids("b") == 1 && !s.chats[0].busy
+        assert read_kids(kids_kept(s.fars)) == s.fars
+        // Said again, it makes no more of them.
+        s.far_told("ssh://studio", ["k\ttrack\t${s.logs[1].len()}\t${record("moved", "m")}"])
+        assert s.fars.len() == 2 && s.chats.len() == 3
+        far.record(n, ok_line())
+        s.far_told("ssh://studio", tracked(far, "n", 0))
+        s.settle_fars()
+        assert s.chats[here].pick == "codex:gpt-5.5" && s.chats[here].cwd == "ssh://studio/w.worktrees/x" && s.far_over(s.fars[1])
+        s.far_ended("n", "final-back\t1\t0\n")
+        let told = s.chats[0].outbox.filter(|l| l.contains("moved subagent k"))
+        assert told.len() == 1 && told[0].contains("goes on as n") && told[0].contains("Subagent n") && told[0].contains("1 commit on branch x, which is here now") && !told[0].contains("Subagent k (")
+    }
+}
+
+test "a move to another CLI cut by the death of that machine's server is ended when the line comes again" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
         let far = bot_server()
-        far.start_kid("k", "/w", "b", "", "count")
-        far.chats[1].busy = false
-        far.chats[1].hold = .Some(Hold { until: 9000000000000000000, kind: "usage", since: 1, known: true })
-        far.chats[1].items.push(Item { kind: Kind.Error, text: "x", stop: Stop.Limit.word() })
-        far.chats[1].deep = 1
-        far.ways_line("ways\tk\ton\tk\tcodex:gpt-5")
-        assert far.chats.len() == 2 && far.chats[1].hold is .Some(_) && !far.chats[1].archived
-        // One of this machine's own does.
-        far.chats[1].deep = 0
-        far.ways_line("ways\tk\ton\tk\tcodex:gpt-5")
-        assert far.chats.len() == 3
+        far.catalog = [Model { series: "haiku", name: "Haiku", about: "" }, Model { series: "codex:gpt-5.5", name: "GPT-5.5", about: "" }]
+        for id in ["k", "j"] {
+            far.start_kid(id, "/w", "b", "", "count")
+            let c = far.index(id) ?? return assert false
+            far.chats[c].deep = 1
+            far.record(c, rejected_line(std.time.wall_ns() / S_NS + 3600, false))
+            far.record(c, limited_line())
+        }
+        // The copy was kept, and no more.
+        far.fork("n", "/w", "k", 0, "codex:gpt-5.5", "b")
+        far.ways_line("ways\tk\ton\tk:n\tcodex:gpt-5.5")
+        let n = far.index("n") ?? return assert false
+        assert far.chats.len() == 4 && far.chats[n].busy && far.chats[n].outbox.len() == 1 && far.chats[1].archived && far.logs[1].contains(record("moved", "n"))
+        // An id of another chat's is not taken.
+        far.ways_line("ways\tj\ton\tj:n\tcodex:gpt-5.5")
+        assert !far.chats[2].archived && far.chats[2].hold is .Some(_) && far.chats[n].outbox.len() == 1
     }
 }
 
@@ -481,7 +532,19 @@ test "a worktree on another machine is taken away only when nothing of it is onl
             ("back", ":", "one", "branch ref here"),
             ("back", "echo x > new", "", "tree branch ref here"),
             ("back", "echo x >> one", "", "tree branch ref here"),
-            ("back", "echo KEY > .env", "", "tree branch ref here"),
+            // What git ignores stays, whatever it is, unless the project's own folder there has the same.
+            ("back", "echo KEY > .env", "", "kept tree branch ref here"),
+            ("back", "echo KEY > .env; cp .env \"$$far/.env\"", "", "here"),
+            ("back", "echo KEY > .env; echo OTHER > \"$$far/.env\"", "", "kept tree branch ref here"),
+            ("back", "mkdir deps.env; echo a > deps.env/a; cp -R deps.env \"$$far/\"", "", "here"),
+            ("back", "mkdir deps.env; echo a > deps.env/a; cp -R deps.env \"$$far/\"; echo b > deps.env/b", "", "kept tree branch ref here"),
+            // The person let that go: it, and nothing not committed.
+            ("back", "echo KEY > .env", "sweep", "here"),
+            ("back", "echo KEY > .env; echo x > new", "sweep", "tree branch ref here"),
+            // The link is lost between the two: the next one ends it.
+            ("back", "touch $$S/cut", "", "here"),
+            ("back", "git update-index --assume-unchanged one; echo x >> one", "", "tree branch ref here"),
+            ("back", "git update-index --skip-worktree one; echo x >> one", "sweep", "tree branch ref here"),
             ("back", "echo x >> one; git stash -q", "", "tree branch ref here"),
             ("back", "git switch -q -c other", "", "tree branch ref here"),
             ("back", "git switch -q --detach", "", "tree branch ref here"),
@@ -494,18 +557,24 @@ test "a worktree on another machine is taken away only when nothing of it is onl
             assert top.starts_with("/")
             let made = (run_tool("/bin/sh", ["-c", TIDY_SETUP, "sh", top.clone(), back.clone(), does.clone(), one.clone()], "/", mut err) ?? "failed $err").split("\t")
             assert made.len() == 2
-            let all = far_tidy(["/usr/bin/env", "HOME=$top/home", "/bin/sh", "-c", "exec sh -c \"$$1\"", "sh"], "studio", "$top/near", "subagent-1", made[0], made[1])
+            let all = far_tidy(["/usr/bin/env", "HOME=$top/home", "/bin/sh", "-c", "case $$1 in *'update-ref -d'*) if [ -e '$top/cut' ]; then rm '$top/cut'; exit 255; fi ;; esac; exec sh -c \"$$1\"", "sh"], "studio", "$top/near", "subagent-1", made[0], made[1], one == "sweep")
             let said = run_tool(all[0], all.slice(1, all.len()), "/", mut err) ?? "failed $err"
-            assert said_at(said, if left.contains("tree") { "final-why" } else { "final-tidied" }) is .Some(_)
+            if does.contains("/cut") {
+                assert said_at(said, "final-tidied") is .None && said_at(said, "final-why") is .None
+                said = run_tool(all[0], all.slice(1, all.len()), "/", mut err) ?? "failed $err"
+            }
+            let kept = left.starts_with("kept ")
+            let p = said_at(said, if kept { "final-kept" } else if left.contains("tree") { "final-why" } else { "final-tidied" }) ?? { std.sys.Stdio.eprintln("$back, $does, $one: $said"); return assert false }
+            if kept { assert (p[0].parse_u64() ?? 0) > 0 && p.len() == 2 && p[1].contains(".env") }
             let is = (run_tool("/bin/sh", ["-c", TIDY_LEFT, "sh", top.clone(), made[1].clone()], "/", mut err) ?? "failed").trim()
             if is != left { std.sys.Stdio.eprintln("$back, $does, $one: $is") }
-            assert is == left
+            assert is == left.replace("kept ", "")
             let _ = run_tool("/bin/rm", ["-rf", top.clone()], "/", mut err)
         }
     }
 }
 
-test "a worktree there is looked at only for a subagent put away, over a link that is up anyway, and once" {
+test "a worktree there is looked at only for a subagent put away, over a link that is up anyway, and a few times" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
         let s = far_server("k")
         s.fars[0].outbox.clear()
@@ -516,9 +585,51 @@ test "a worktree there is looked at only for a subagent put away, over a link th
         assert !s.may_tidy(s.fars[0])
         s.chats[1].archived = true
         assert s.may_tidy(s.fars[0]) && !s.far_busy()
+        for _ in 1..TIDY_TRIES { s.ways[0].tidied.push("k") }
+        assert s.may_tidy(s.fars[0])
         s.ways[0].tidied.push("k")
         assert !s.may_tidy(s.fars[0])
         s.ways = [FarWay { at: "ssh://studio" }]
         assert !s.may_tidy(s.fars[0])
+    }
+}
+
+test "what a subagent left on another machine is said to the window with its size, and goes on the person's word alone" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        s.fars[0].outbox.clear()
+        s.far_told("ssh://studio", ["k\ttrack\t0\t${record("user", "count")}", "k\ttrack\t1\tstopped\t"])
+        s.fars[0].owes = false
+        s.chats[1].archived = true
+        s.ways = [FarWay { at: "ssh://studio", up: true }]
+        s.clients.push(Client { fd: -1 })
+        s.handle(0, "devices")
+        s.clients[0].outbox.clear()
+        s.far_tidied("k", "final-kept\t2048\tnode_modules/\t.env\n")
+        let line = "stays\t\"ssh://studio\"\t\"1\"\t\"2048\"\t\"node_modules/, .env\""
+        assert s.stays_line() == line && (s.clients[0].outbox.to_str() ?? "") == "$line\n"
+        // It is kept over a restart, and nothing dials or looks again for it.
+        assert read_kids(kids_kept(s.fars)) == s.fars && !s.far_busy() && !s.may_tidy(s.fars[0])
+        s.handle(0, "sweep\tssh://nas")
+        assert !s.far_busy()
+        s.handle(0, "sweep\tssh://studio")
+        assert s.far_busy() && s.may_tidy(s.fars[0]) && s.stays_line() == "stays"
+        // No answer, or a refusal: it stays as it was, said again.
+        for out in ["timed out", "final-why\ta chat has it\n"] {
+            s.sweep("ssh://studio")
+            s.far_tidied("k", out)
+            assert !s.far_busy() && s.stays_line() == line
+        }
+        s.sweep("ssh://studio")
+        s.far_tidied("k", "final-tidied\t\n")
+        assert s.fars[0].tidied && s.stays_line() == "stays" && !s.far_busy()
+        // A machine that is stopped is not waited for, and one that is gone has nothing left.
+        s.fars[0].tidied = false
+        s.fars[0].stays = "4\t.env"
+        s.sweep("ssh://studio")
+        s.far_lost("ssh://studio", NOT_AWAKE)
+        assert !s.far_busy() && s.stays_line().contains("studio")
+        s.far_lost("ssh://studio", "{\"code\":\"not_found\",\"error\":\"x\"}")
+        assert s.stays_line() == "stays"
     }
 }

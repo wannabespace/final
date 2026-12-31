@@ -8,6 +8,19 @@ Updates by themselves
 - Left open and unused for half an hour, with no chat at work on this Mac and nothing half done, Final restarts into it
   behind the app you are in. Your chats, drafts and the caret come back as they were.
 
+Your chats across versions
+
+- A later version can change how Final keeps your chats and still open the ones you have. A copy of them as they were
+  goes to `~/.final/backup` first. A Final older than your chats leaves them alone and says to update.
+
+Many chats
+
+- With tens of thousands of chats Final starts without a pause, answers a key at once and rests while you do.
+- When macOS is short of memory, Final lets go of the chats and pictures it does not show. They come back as you
+  open them; a chat with a draft or a message on its way stays.
+- Grouped by project, two projects whose folders have the same name are two groups, told apart by their path or their
+  machine. On a phone as well, and on Android a worktree's chat is under its project.
+
 Chats of a machine that is off
 
 - This Mac keeps other machines' chats to read while they are off: those active or opened here in the last 30 days,
@@ -18,23 +31,20 @@ Chats of a machine that is off
   off, it is found by its title.
 - Final opens faster with thousands of chats on other machines.
 
-Many chats
-
-- With tens of thousands of chats Final starts without a pause, answers a key at once and rests while you do.
-- When macOS is short of memory, Final lets go of the chats and pictures it does not show. They come back as you
-  open them; a chat with a draft or a message on its way stays.
-- Grouped by project, two projects whose folders have the same name are two groups, told apart by their path or their
-  machine. On a phone as well, and on Android a worktree's chat is under its project.
-
 Machines
 
 - A machine only this Mac reaches, one of its OrbStack or behind a jump host, can be added to your other computers too:
   they go to it through this Mac while it is awake. One that is stopped is not started by that.
-Small things
 
-- A chat opened from a search by a line said in it opens at that line, its words selected, however far back it is.
-- The @ list finds a file by small letters in any alphabet and without its accents: "resume" finds "Résumé".
-- A device's long name is cut between words, and counts letters: one in Cyrillic is no longer cut at half.
+Subagents on other machines
+
+- One at its limit there can go on with another CLI of that machine, as one here can: you choose it, and its agent
+  still gets its commits and hears how it ends. This Mac needs a link to that machine to know its CLIs.
+- Once you archive one, its folder there goes too, also when what Git ignores in it is only a copy of what the
+  project's own folder has. A folder with changes that are not committed always stays.
+- What else Git ignores there, such as `node_modules` or an `.env`, keeps the folder. The machine's page in Machines
+  says how much and what, with a button to remove it, which asks first.
+- A clean-up cut by a lost link is finished on the next one.
 
 Phones
 
@@ -46,6 +56,12 @@ Phones
   was compacted opens to the hand-over.
 - On Android a chat that asked you something says that it needs you until you answer, also once you have opened it.
 - On both phones the pictures and files in a subagent's reply show and open when it works on another machine.
+
+Small things
+
+- A chat opened from a search by a line said in it opens at that line, its words selected, however far back it is.
+- The @ list finds a file by small letters in any alphabet and without its accents: "resume" finds "Résumé".
+- A device's long name is cut between words, and counts letters: one in Cyrillic is no longer cut at half.
 
 ## 0.2.0 (2026-12-31)
 
