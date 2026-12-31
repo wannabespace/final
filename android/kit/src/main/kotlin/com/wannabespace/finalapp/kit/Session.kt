@@ -78,8 +78,9 @@ class Machine(remote: Remote, val provider: Provider, title: String = "", privat
         private set
 
     /** Files fetched at once from here ([ask] in Copies.kt): sshd opens ten channels on one connection as
-     *  it ships, and the links and the other scripts take some of them. */
-    internal val fetches = Semaphore(4)
+     *  it ships, and the links and the other scripts take some of them. One reached through another machine takes
+     *  of that one's. */
+    internal val fetches: Semaphore = door?.fetches ?: Semaphore(4)
 
     /** Answers scripts without a link (the demo). */
     var canned: ((String) -> String)? = null
@@ -224,6 +225,10 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     var given: ((GivenOutcome) -> Unit)? = null
     /** This phone's link to another machine whose server started a chat on this one, and keeps a copy of it. */
     var through: ((String) -> Project?)? = null
+    /** This phone's own way to the machine at an address, while it is linked there. */
+    var linkedTo: ((String) -> Machine?)? = null
+    /** The machines only this one's server is known to reach, by their addresses ([holder]). */
+    internal val beyond = HashMap<String, Machine>()
     private var link: LinkState by watched<LinkState>(LinkState.Idle)
     var state: LinkState
         get() = link

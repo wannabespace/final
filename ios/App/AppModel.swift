@@ -114,6 +114,7 @@ final class AppModel {
             }
         }
         p.through = { [weak self] id in self.flatMap { m in (Array(m.projects.values) + Array(m.everywhere.values)).first { $0.passes(id) } } }
+        p.linkedTo = { [weak self] at in self.flatMap { m in (Array(m.everywhere.values) + Array(m.projects.values)).first { $0.machine.id == at && $0.state == .joined }?.machine } }
         p.finished = { [weak self, weak p] chat in
             guard let self, let p else { return }
             if !chat.full { return self.finished(chat, in: p) }

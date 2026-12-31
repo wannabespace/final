@@ -190,6 +190,7 @@ internal object AppModel {
             }
         }
         p.through = { id -> (projects.values + everywhere.values).firstOrNull { it.passes(id) } }
+        p.linkedTo = { at -> (everywhere.values + projects.values).firstOrNull { it.machine.id == at && it.state == LinkState.Joined }?.machine }
         p.finished = { chat ->
             // A full context's turn goes on in a new session, unless it stays as it is.
             if (chat.full) scope.launch {

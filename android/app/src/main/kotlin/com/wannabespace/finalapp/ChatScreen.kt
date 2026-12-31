@@ -75,6 +75,7 @@ import com.wannabespace.finalapp.kit.Kept
 import com.wannabespace.finalapp.kit.KidAsk
 import com.wannabespace.finalapp.kit.Kind
 import com.wannabespace.finalapp.kit.Lot
+import com.wannabespace.finalapp.kit.Machine
 import com.wannabespace.finalapp.kit.Project
 import com.wannabespace.finalapp.kit.SSHFailure
 import com.wannabespace.finalapp.kit.Script
@@ -91,9 +92,9 @@ import com.wannabespace.finalapp.kit.commandLabel
 import com.wannabespace.finalapp.kit.duration
 import com.wannabespace.finalapp.kit.failureTitle
 import com.wannabespace.finalapp.kit.LinkState
-import com.wannabespace.finalapp.kit.far
 import com.wannabespace.finalapp.kit.folderName
 import com.wannabespace.finalapp.kit.go
+import com.wannabespace.finalapp.kit.holder
 import com.wannabespace.finalapp.kit.goneOf
 import com.wannabespace.finalapp.kit.inWorktree
 import com.wannabespace.finalapp.kit.isBot
@@ -340,7 +341,7 @@ internal fun ChatScreen(project: Project, id: String) {
         AlertDialog(
             { tapped = null }, {
                 FinalButton("Quote") { tapped = null; toDraft(p, true) }
-                if (kindByExt(path) != null && c?.far != true) FinalButton("Open") { tapped = null; shown = PictureRef(machine, pictureAt(path, ""), of = System.nanoTime().toString()) }
+                if (kindByExt(path) != null) FinalButton("Open") { tapped = null; shown = PictureRef(c?.let(project::holder) ?: machine, pictureAt(path, ""), of = System.nanoTime().toString()) }
             },
             dismissButton = { FinalButton("Copy Path") { tapped = null; context.copy(p) } },
             title = { Text(p, style = Face.command) }, text = { Text("A file on ${c?.let(project::machineName) ?: machine.name}", style = Face.line) }, shape = RectangleShape, containerColor = Ink.body,
@@ -375,7 +376,8 @@ private fun Transcript(project: Project, c: Chat, jobs: List<Job>, says: Says, m
     val scope = rememberCoroutineScope()
     val away by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
     val shown = remember(c.items, c.busy, c.asksAs, c.whole) { pieces(c).asReversed() }
-    val named = remember(c.items, c.cwd) { HashMap<Int, PictureBase>() }
+    val machine = project.holder(c)
+    val named = remember(c.items, c.cwd, machine) { HashMap<Int, PictureBase>() }
     Box(modifier) {
         LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(horizontal = Space.column, vertical = 12.dp), true, Arrangement.spacedBy(Space.item, Alignment.Top)) {
             item("end") { Spacer(Modifier.height(1.dp)) }
@@ -389,7 +391,7 @@ private fun Transcript(project: Project, c: Chat, jobs: List<Job>, says: Says, m
                     val base = (p as? Piece.Part)?.item ?: (p as? Piece.Of)?.item
                     CompositionLocalProvider(LocalPictures provides base?.let { i ->
                         named.getOrPut(i.id) {
-                            PictureBase(project.machine, c.cwd, "${c.id}#${i.id}", namedPictures(i.text).mapNotNull { n -> pictureAt(n.dest, c.cwd).takeIf { it.isNotEmpty() }?.let { PictureRef(project.machine, it, n.alt, "${c.id}#${i.id}") } })
+                            PictureBase(machine, c.cwd, "${c.id}#${i.id}", namedPictures(i.text).mapNotNull { n -> pictureAt(n.dest, c.cwd).takeIf { it.isNotEmpty() }?.let { PictureRef(machine, it, n.alt, "${c.id}#${i.id}") } })
                         }
                     }) { Box(Modifier.animateItem(fadeOutSpec = null)) { PieceView(p, c, project, says) } }
                 }
@@ -451,7 +453,7 @@ private fun PieceView(piece: Piece, chat: Chat, project: Project, says: Says) {
         is Piece.Of -> {
             val i = piece.item
             when (i.kind) {
-                Kind.User -> UserBubble(i, project, says)
+                Kind.User -> UserBubble(i, project, project.holder(chat), says)
                 Kind.Assistant -> {
                     val a = chat.asking
                     if (a != null && a.first == i.id) AskView(a.second, project::answered) { project.send(chat.id, it) } else Reply(i, i.text, chat, says)
@@ -490,19 +492,19 @@ private fun Reply(i: Item, text: String, chat: Chat, says: Says) {
     )) { MarkdownView(remember(text) { linkReply(text) }, Modifier.padding(vertical = 2.dp), answered = answered) }
 }
 
-/** What the person sent: a bubble at the right, its images above it, held for its menu. [unsent]: it has not gone, so its
- *  pictures are on this phone, and nothing goes on from it yet. */
+/** What the person sent: a bubble at the right, its images above it, held for its menu. [at]: the machine its
+ *  pictures are on, none for one that has not gone: they are on this phone, and nothing goes on from it yet. */
 @Composable
-private fun UserBubble(item: Item, project: Project, says: Says, unsent: Boolean = false) {
+private fun UserBubble(item: Item, project: Project, at: Machine?, says: Says) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth().padding(start = 40.dp, top = 8.dp), Arrangement.spacedBy(6.dp), Alignment.End) {
         if (item.images.isNotEmpty()) {
-            val refs = item.images.map { PictureRef(if (unsent) null else project.machine, it) }
+            val refs = item.images.map { PictureRef(at, it) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { for (r in refs) Picture(r, refs, Modifier.size(88.dp), fill = true) }
         }
         if (item.text.isNotEmpty()) Held(listOfNotNull(
             Choice("Copy", "doc.on.doc") { context.copy(item.text) },
-            if (unsent) null else Choice("Edit as New Message", "arrow.uturn.forward") { says.again(item.text) },
+            if (at == null) null else Choice("Edit as New Message", "arrow.uturn.forward") { says.again(item.text) },
         ), Modifier.background(Ink.bubble, Notched())) {
             // A message from an agent (`final send`) reads under its name, which opens its chat, as on the Mac.
             val from = saidFrom(item.text)
@@ -523,7 +525,7 @@ private fun UserBubble(item: Item, project: Project, says: Says, unsent: Boolean
 private fun Unsent(project: Project, chat: String, k: Int, item: Item, says: Says) {
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-        UserBubble(item, project, says, unsent = true)
+        UserBubble(item, project, null, says)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (item.lot == Lot.Given || project.state == LinkState.Joined) "Sending…" else "Not sent", color = Ink.muted, style = Face.secondary)
             Box {

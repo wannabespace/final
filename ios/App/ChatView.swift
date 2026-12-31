@@ -250,7 +250,7 @@ struct ChatView: View {
 
     private func bring(_ path: String) {
         tapped = nil
-        shown = PictureRef(machine: project.machine, path: pictureAt(path, cwd: ""), of: "\(Date().timeIntervalSince1970)")
+        shown = PictureRef(machine: chat.map(project.holder) ?? project.machine, path: pictureAt(path, cwd: ""), of: "\(Date().timeIntervalSince1970)")
     }
 
     /// Continue in a New Chat: a new chat in this one's place, its draft the hand-over.
@@ -455,7 +455,7 @@ struct ChatView: View {
             })
             .confirmationDialog(tapped.map { $0.1 > 0 ? "\($0.0):\($0.1)" : $0.0 } ?? "", isPresented: Binding(get: { tapped != nil }, set: { if !$0 { tapped = nil } }), titleVisibility: .visible) {
                 if let (p, l) = tapped {
-                    if kindByExt(p) != nil, !c.far { Button("Open") { bring(p) } }
+                    if kindByExt(p) != nil { Button("Open") { bring(p) } }
                     Button("Copy Path") { UIPasteboard.general.string = l > 0 ? "\(p):\(l)" : p }
                     Button("Quote") { toDraft(l > 0 ? "\(p):\(l)" : p, quoted: true) }
                 }
@@ -639,7 +639,7 @@ struct PieceView: View {
 
     var body: some View {
         switch piece {
-        case let .user(i): UserBubble(item: i, project: project, again: { say(.again($0)) }, edit: { say(.edit(i)) }, show: { say(.show($0)) }).land()
+        case let .user(i): UserBubble(item: i, project: project, at: project.holder(chat), again: { say(.again($0)) }, edit: { say(.edit(i)) }, show: { say(.show($0)) }).land()
         case let .reply(i, card, shown):
             // One stack either way, so the card coming after the last block leaves the prose in place.
             VStack(alignment: .leading, spacing: 12) {
@@ -676,7 +676,8 @@ struct PieceView: View {
 
     /// A reply: its Markdown with what it names linked; held, Copy, Quote and Select Text….
     private func reply(_ i: Item, _ part: String? = nil, _ shown: Shown = Shown()) -> some View {
-        MarkdownView(text: linkReply(part ?? i.text), shown: shown).padding(.vertical, 2)
+        let machine = project.holder(chat)
+        return MarkdownView(text: linkReply(part ?? i.text), shown: shown).padding(.vertical, 2)
             .contentShape(Rectangle())
             .contextMenu {
                 if let at = chat.index(of: i), chat.forksAt(at) { Button("Fork From Here", systemImage: "arrow.triangle.branch") { say(.fork(i)) } }
@@ -684,10 +685,10 @@ struct PieceView: View {
                 Button("Quote", systemImage: "text.quote") { say(.quote(i.text)) }
                 Button("Select Text…", systemImage: "selection.pin.in.out") { say(.select(i.text)) }
             }
-            .environment(\.pictureBase, (project.machine, chat.cwd, "\(chat.id)#\(i.id)"))
+            .environment(\.pictureBase, (machine, chat.cwd, "\(chat.id)#\(i.id)"))
             .environment(\.pictures, namedPictures(i.text).compactMap { p in
                 let at = pictureAt(p.dest, cwd: chat.cwd)
-                return at.isEmpty ? nil : PictureRef(machine: project.machine, path: at, alt: p.alt, of: "\(chat.id)#\(i.id)")
+                return at.isEmpty ? nil : PictureRef(machine: machine, path: at, alt: p.alt, of: "\(chat.id)#\(i.id)")
             })
     }
 }
@@ -738,16 +739,16 @@ struct OriginLine: View {
 struct UserBubble: View {
     var item: Item
     var project: Project
+    /// The machine its pictures are on, nil for one that has not gone: they are on this phone, and nothing goes on from it yet.
+    var at: Machine?
     var again: (String) -> Void
     var edit: () -> Void
     /// Opens a chat, by its id.
     var show: (String) -> Void
-    /// It has not gone: its pictures are on this phone, and nothing goes on from it yet.
-    var unsent = false
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if !item.images.isEmpty {
-                let refs = item.images.map { PictureRef(machine: unsent ? nil : project.machine, path: $0) }
+                let refs = item.images.map { PictureRef(machine: at, path: $0) }
                 HStack { ForEach(refs) { Picture(ref: $0, all: refs, fill: true).frame(width: 88, height: 88).clipShape(Notched()) } }
             }
             if !item.text.isEmpty {
@@ -765,9 +766,9 @@ struct UserBubble: View {
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Notched().fill(Ink.bubble))
                     .contextMenu {
-                        if !unsent { Button("Edit in New Chat", systemImage: "pencil") { edit() } }
+                        if at != nil { Button("Edit in New Chat", systemImage: "pencil") { edit() } }
                         Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text }
-                        if !unsent { Button("Edit as New Message", systemImage: "arrow.uturn.up") { again(item.text) } }
+                        if at != nil { Button("Edit as New Message", systemImage: "arrow.uturn.up") { again(item.text) } }
                     }
             }
         }
@@ -786,7 +787,7 @@ struct Unsent: View {
     var item: Item
     var body: some View {
         VStack(alignment: .trailing, spacing: 0) {
-            UserBubble(item: item, project: project, again: { _ in }, edit: {}, show: { _ in }, unsent: true)
+            UserBubble(item: item, project: project, at: nil, again: { _ in }, edit: {}, show: { _ in })
             HStack(spacing: 0) {
                 Text(item.lot == .given || project.state == .joined ? "Sending…" : "Not sent").font(Face.secondary).foregroundStyle(Ink.muted)
                 Menu {

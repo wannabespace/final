@@ -159,6 +159,17 @@ public extension Project {
     /// The machine chat `c` runs on, as it is called (`far_name`).
     func machineName(_ c: Chat) -> String { c.far ? Remote(address: c.cwd)?.name ?? machine.name : machine.name }
 
+    /// The machine that holds chat `c`'s files: this one, or for a subagent on another that one, by this phone's own
+    /// link while it has one, else through this one (`final --through`), whose server reaches it.
+    func holder(_ c: Chat) -> Machine {
+        guard c.far, let at = Remote(address: c.cwd)?.machine, at.address != machine.id else { return machine }
+        if let m = linkedTo?(at.address) { return m }
+        if let m = beyond[at.address] { return m }
+        let m = Machine(remote: at, provider: .ssh, door: machine)
+        beyond[at.address] = m
+        return m
+    }
+
     /// The machine subagent `k` is on when it is not its agent's (`kid_cell`'s `on`), else "".
     func kidOn(_ k: Chat) -> String {
         func at(_ c: Chat?) -> String { c.flatMap { $0.far ? Remote(address: $0.cwd)?.machine.address : nil } ?? "" }

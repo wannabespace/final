@@ -150,4 +150,18 @@ class BotListTests {
         p.send(id, "go")
         expect(p.outbox.contains(records("folders\t${id}", listOf("/w", "/w/d")) + "\n"))
     }
+
+    // A subagent's files are on its own machine: by the phone's own link while it has one, else through the machine
+    // that lists it, of whose channels it then takes.
+    @Test fun aSubagentsFilesAreOnItsOwnMachine() {
+        val here = Machine(Remote.of("ssh://u@h")!!, Provider.Ssh)
+        val mini = Machine(Remote.of("ssh://mini")!!, Provider.Ssh)
+        val p = Project(here, "/w")
+        val k = Chat("k", "ssh://mini/w.worktrees/a")
+        expect(p.holder(Chat("c", "/w")) === here && p.holder(Chat("c", "ssh://u@h/w")) === here)
+        val far = p.holder(k)
+        expect(far !== here && far.fetches === here.fetches && far.id == "ssh://mini" && far.name == "mini" && p.holder(k) === far)
+        p.linkedTo = { if (it == mini.id) mini else null }
+        expect(p.holder(k) === mini)
+    }
 }

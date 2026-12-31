@@ -205,3 +205,14 @@ import Foundation
     for r in [records("user", ["go"]), "claude\t" + #"{"type":"assistant","message":{"content":[{"type":"text","text":"Drop it or keep it?\n\n1. Drop it\n2. Keep it"}]}}"#, done, records("user", ["[final] From Iris (b), the agent that started you; 1 of 8 messages up or across since a person spoke:\n\nKeep it"])] { own.apply(record: r) }
     #expect(own.chosen(1) == 1)
 }
+
+/// A subagent's files are on its own machine: by the phone's own link while it has one, else through the machine that lists it.
+@MainActor @Test func aSubagentsFilesAreOnItsOwnMachine() {
+    let here = Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), mini = Machine(remote: Remote(address: "ssh://mini")!, provider: .ssh)
+    let p = Project(machine: here, path: "/w"), k = Chat(id: "k", cwd: "ssh://mini/w.worktrees/a")
+    #expect(p.holder(Chat(id: "c", cwd: "/w")) === here && p.holder(Chat(id: "c", cwd: "ssh://u@h/w")) === here)
+    let far = p.holder(k)
+    #expect(far.door === here && far.id == "ssh://mini" && far.name == "mini" && p.holder(k) === far)
+    p.linkedTo = { $0 == mini.id ? mini : nil }
+    #expect(p.holder(k) === mini)
+}

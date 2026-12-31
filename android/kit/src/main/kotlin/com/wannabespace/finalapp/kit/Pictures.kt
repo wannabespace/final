@@ -51,7 +51,8 @@ fun pictureAt(dest: String, cwd: String): String {
         d.startsWith("file://") -> fileURLPath(d)
         d.startsWith("/") -> d
         d == "~" || d.startsWith("~/") -> "/$d"
-        else -> cwd.removeSuffix("/") + "/" + d.removePrefix("./")
+        // A subagent's on another machine is written as an address (path_there).
+        else -> (Remote.of(cwd)?.path ?: cwd).removeSuffix("/") + "/" + d.removePrefix("./")
     }
 }
 
