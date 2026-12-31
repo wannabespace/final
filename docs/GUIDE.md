@@ -9,8 +9,10 @@ Download [Final for Apple silicon](https://dl.marrowkit.com/d/wannabespace/final
 Applications (not from the disk image), so it can update itself and keeps one place on disk for the
 command line tool it links to `~/.local/bin/final`.
 
-Final updates itself: once a new version is here and proved, a line at the sidebar's foot offers to
-restart into it, and Check for Updates… in the Final menu looks at once. Your chats and the models'
+Final updates itself: once a new version is here and proved, it is what starts the next time you open Final. Left
+open, Final restarts into it once nobody has used it for half an hour or the screen is locked, no chat works on this
+Mac and nothing is half done; it stays behind the app you are in. A line at the sidebar's foot offers to restart at
+once, and Check for Updates… in the Final menu looks for one. Your chats and the models'
 memory stay in `~/.final`; a server still running a turn finishes it, and the new app replaces it once
 no turn runs.
 Deleting the app leaves `~/.final` as it is.

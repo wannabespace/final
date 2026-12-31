@@ -19,13 +19,18 @@ pub const DRAFTS_LOOK: i64 = 100000000
 /// The longest the drafts wait to be written while typing goes on (ns).
 pub const DRAFTS_MOST: i64 = 500000000
 
-priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, keys.Keyboard, std.sys.Host, std.os.Libc, Menu, LoginItem, Secret, pty.PtySys } {
-    std.sys.Process.ignore_sigpipe()
-    // Final's own updates (settings/updates.blood), first: a new build that falls on its way here is swapped back.
-    let testing = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
-    let still_here = no_updates(read_torn(std.os.args()) is .Some(_), testing, std.sys.Env.var("FINAL_UPDATES") ?? "", about_mac(6))
+/// Final's own updates (settings/updates.blood), opened before the window: a new build that falls on its way there
+/// is swapped back. None in a window that looks for none, and why.
+priv fn open_updates(testing: bool) -> (Vec<update.Updates>, str) needs { std.sys.Host, Menu } {
     let updates = Vec.new_linear<update.Updates>()
-    if still_here.is_empty() { updates.push(update.Updates.open(if testing { update.Settings { first: 1000000000, bare: true } } else { update.Settings {} }, std.sys.Clock.now().to_i64())) }
+    let why = no_updates(read_torn(std.os.args()) is .Some(_), testing, std.sys.Env.var("FINAL_UPDATES") ?? "", about_mac(6))
+    let fast = if testing { (std.sys.Env.var("FINAL_UNUSED_MS") ?? "").parse_i64() ?? 1800000 } else { 1800000 }
+    if why.is_empty() { updates.push(update.Updates.open(if testing { update.Settings { first: 1000000000, bare: true, unused: fast * 1000000 } } else { update.Settings {} }, std.sys.Clock.now().to_i64())) }
+    (move updates, why)
+}
+
+priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move updates: Vec<update.Updates>, still_here: str) needs { ui.WindowHost, keys.Keyboard, std.sys.Host, std.os.Libc, Menu, LoginItem, Secret, pty.PtySys } {
+    std.sys.Process.ignore_sigpipe()
     a.updates.version = about_mac(0)
     let updates_said = ""
     let l = Link {}
@@ -183,7 +188,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, k
     // draft and no other, and no layout of its own to keep.
     let torn = read_torn(std.os.args())
     let torn_put = false
-    a.drafts = parse_drafts(text_or_none(drafts_path()))
+    a.drafts = with_carets(parse_drafts(text_or_none(drafts_path())), text_or_none(carets_path()))
     if torn is .Some(t) { a.drafts.retain(|d| d.key == t.chat) }
     // The drafts as this window last wrote them.
     let saved_drafts = a.drafts.clone()
@@ -418,6 +423,9 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, k
             // The new version takes this one's place once the window has closed, as the person closes it.
             for i in 0..updates.len() { if updates[i].restart() { closing = true } }
         }
+        // Or with nobody asking, while nothing of the window's own work would be cut short by it.
+        let free = a.may_restart() && logins.is_empty() && mcp_logins.is_empty() && listeners.is_empty() && vups.is_empty() && phone_kid.is_empty() && !a.updates.go
+        for i in 0..updates.len() { if !closing && updates[i].restart_unused(std.sys.Clock.now().to_i64(), free) { closing = true } }
         if closing { Menu.close() }
         // The groups follow the chats (one gone, the open one moved); another folder opens as it was left.
         a.tidy_groups()
@@ -992,6 +1000,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, k
     a.give_back()
     a.keep_drafts()
     write_quiet(drafts_path(), a.drafts_file(text_or_none(drafts_path()), drafts_text(saved_drafts)))
+    if torn is .None { write_quiet(carets_path(), a.carets_text()) }
     // The groups, which name the drafts by their order.
     let left = a.layout_text()
     if torn is .None && a.laid_for == a.cwd && left != saved_layout { write_quiet(layouts_path(), layouts_text(kept_layouts(parse_layouts(text_or_none(layouts_path())), a.cwd, left))) }
@@ -1050,6 +1059,8 @@ pub fn main() -> u8 {
         if launched is .Some(code) { return code }
     }
     provide { ui.WindowHost, keys.Keyboard, std.sys.Host, std.sys.FsSys, std.os.Libc, Menu, LoginSys, MacLogin, Secret, pty.PtySys } {
+        let testing = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
+        let (updates, still_here) = open_updates(testing)
         let a = App.new(folder(), "${std.time.wall_ns()}")
         if read_torn(std.os.args()) is .Some(_) {
             a.opens_w = TORN_W
@@ -1068,7 +1079,7 @@ pub fn main() -> u8 {
         a.face = "$fonts/Geist-Regular.ttf"
         // The makers' logos, a letter each (assets/fonts/marks.py), in the kit's slot for an app's own marks.
         r.font(OWN, "$fonts/FinalMarks.ttf")
-        run(mut r, mut a)
+        run(mut r, mut a, testing, move updates, still_here)
         0
     }
 }
