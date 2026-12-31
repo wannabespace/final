@@ -401,6 +401,9 @@ data class Chat(
     /** Whether the last thing in it is an error: a failed chat. */
     val failed: Boolean get() = !busy && endMark == "error"
 
+    /** Whether its last turn was stopped, by the person (who can go on with it) or, unseen yet, by its agent (Chat.status). */
+    val stoppedShort: Boolean get() = !busy && (paused > 0 || unread && endMark == "stopped")
+
     /** How its last turn ended, as a banner says it (ended in window/app.blood): the reply's first line, cut
      *  at 120 characters; "Failed: " and the failure's title; "Stopped"; else "Finished". */
     val ended: String

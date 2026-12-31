@@ -106,4 +106,21 @@ class KidsTests {
         c.applyRecord(row(""))
         expect(!c.stopping)
     }
+
+    @Test fun aStoppedSubagentIsNotShownAsDoneAndAMissingAgentIsTriedWithNoSecondMessage() {
+        val c = Chat("k1", "/w")
+        c.applyRecord(records("user", listOf("go")))
+        c.applyRecord(record("stopped", ""))
+        c.unread = true
+        expect(c.stoppedShort && c.kidState == "stopped")
+        c.unread = false
+        expect(!c.stoppedShort)
+        val d = Chat("c1", "/w")
+        d.applyRecord(records("user", listOf("hello")))
+        d.applyRecord(record("fail", "Codex is not installed on this machine."))
+        val p = Project(Machine(Remote.of("ssh://u@h")!!, Provider.Ssh), "/w")
+        p.chats = listOf(d)
+        p.again("c1")
+        expect(p.outbox == listOf("resume\tc1\n"))
+    }
 }

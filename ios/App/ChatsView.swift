@@ -271,14 +271,14 @@ func exact(_ d: Date) -> String {
 struct Status: View {
     var chat: Chat
     var body: some View {
-        let state = chat.busy ? 0 : chat.failed ? 2 : chat.unread && chat.paused == 0 ? 1 : 3
+        let state = chat.busy ? 0 : chat.failed ? 2 : chat.unread && !chat.stoppedShort ? 1 : 3
         Stepped(value: state, steps: Motion.morphSteps) { step, before in
             Group {
                 if let step, before == 0, state != 0 {
                     Morph(from: Glyph.ring, to: state == 2 ? Glyph.failed : state == 1 ? Glyph.dot : Glyph.check, p: morphAt(step), ink: state == 2 ? Ink.destructive : state == 1 ? Ink.done : Ink.muted, scale: 1)
                 } else if chat.busy { Spinner() }
                 else if chat.failed { FailedMark() }
-                else if chat.paused > 0 { BitmapView(bits: Glyph.stop, ink: Ink.muted, scale: 1.5).accessibilityLabel("Stopped") }
+                else if chat.stoppedShort { BitmapView(bits: Glyph.stop, ink: Ink.muted, scale: 1.5).accessibilityLabel("Stopped") }
                 else if chat.unread { DoneDot() }
             }
         }

@@ -860,12 +860,12 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         say("resume\t$id")
     }
 
-    /** After a turn that failed (App.retry): one the server's end cut goes on, a message its agent may not
+    /** After a turn that failed (App.retry): one the server's end cut or whose agent was missing goes on, a message its agent may not
      *  have read is that one, and else the last is sent again. */
     fun again(id: String) {
         val c = chat(id) ?: return
         if (c.busy) return
-        if (c.items.lastOrNull()?.stop == Stop.Cut.word) return say("resume\t$id")
+        if (c.items.lastOrNull()?.let { it.stop == Stop.Cut.word || it.kind == Kind.Error && agentMissing(it.text) } == true) return say("resume\t$id")
         val k = c.queue.indexOfFirst { it.lot == Lot.Doubt }
         if (k >= 0) return interrupt(id, k)
         send(id, c.sentBack(1) ?: return)
