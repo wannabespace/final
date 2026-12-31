@@ -131,13 +131,22 @@ public extension Project {
     /// Whether what bot `id` started is in more than one project (`App.kids_spread`).
     func kidsSpread(_ id: String) -> Bool { Set(kids(id).map(\.home)).count > 1 }
 
-    /// What the agents list says past a chat's title (`kids_list`): where it works (nothing while
+    /// The machine chat `c` runs on, as it is called (`far_name`).
+    func machineName(_ c: Chat) -> String { c.far ? Remote(address: c.cwd)?.name ?? machine.name : machine.name }
+
+    /// The machine subagent `k` is on when it is not its agent's (`kid_cell`'s `on`), else "".
+    func kidOn(_ k: Chat) -> String {
+        func at(_ c: Chat?) -> String { c.flatMap { $0.far ? Remote(address: $0.cwd)?.machine.address : nil } ?? "" }
+        return at(k) == at(chat(k.parent)) ? "" : machineName(k)
+    }
+
+    /// What the agents list says past a chat's title (`kids_list`): its machine when another, where it works (nothing while
     /// every one works in its bot's own first folder) and what it used; its last line goes under.
     func kidDetail(_ k: Chat) -> String {
         let home = kids(k.parent).allSatisfy { $0.cwd == chat(k.parent)?.cwd }
         let place = home ? "" : k.branch.isEmpty ? folderName(k.cwd) : kidsSpread(k.parent) ? "\(folderName(k.home)) · \(k.branch)" : k.branch
         let used = k.meter.tokens > 0 ? count(k.meter.tokens) : ""
-        return [place, used].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [kidOn(k), place, used].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 

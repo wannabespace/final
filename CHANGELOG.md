@@ -108,6 +108,13 @@ Dictation
   its model (30 to 40 MB). What you say never leaves your Mac and is never written to its disk.
 - Right-click the microphone, or open Dictation… in the settings, for the language, the microphone and the models kept.
 
+On the phones
+
+- A subagent on another machine says which, in its row and its chat, and why it failed. Stop works on one whose
+  machine does not answer.
+- iPhone: a short chat opens at its end, not with its last rows under the composer, or empty at the largest text size.
+- With the largest text, names, accounts and machines go on to the next line in place of being cut.
+
 Files on the phones
 
 - iPhone and Android: a card says a file's size before you tap it, then how far it is, with Cancel. A fetch that was

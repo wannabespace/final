@@ -141,20 +141,20 @@ struct KidsBlock: View {
     let item: Item
     var show: (String) -> Void
     @State private var opened = false
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         let kids = project.kidsFrom(item), sum = project.kidsSum(kids)
         if kids.isEmpty { Text(item.text).font(Face.secondary).foregroundStyle(Ink.muted) } else {
             VStack(alignment: .leading, spacing: 4) {
-                Button { opened.toggle() } label: {
-                    HStack(spacing: 8) {
-                        Mark(symbol: "person.2", ink: Ink.muted, side: 14)
-                        Text("\(kids.count == 1 ? "1 subagent" : "\(kids.count) subagents") · \(sum.words)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
-                        if sum.ended { Image(systemName: opened ? "chevron.down" : "chevron.right").font(.system(size: 10)).foregroundStyle(Ink.muted) }
-                    }
-                    .frame(minHeight: Tall.small).contentShape(Rectangle())
+                let head = HStack(spacing: 8) {
+                    Mark(symbol: "person.2", ink: Ink.muted, side: 14)
+                    Text("\(kids.count == 1 ? "1 subagent" : "\(kids.count) subagents") · \(sum.words)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
+                    if sum.ended { Image(systemName: opened ? "chevron.down" : "chevron.right").font(.system(size: 10)).foregroundStyle(Ink.muted) }
                 }
-                .buttonStyle(.plain).disabled(!sum.ended)
+                .frame(minHeight: Tall.small).contentShape(Rectangle())
+                // A line that opens nothing is no button: one disabled is drawn faint.
+                if sum.ended { Button { opened.toggle() } label: { head }.buttonStyle(.plain) } else { head }
                 if !sum.ended { TimelineView(.periodic(from: .now, by: 60)) { _ in ForEach(project.kidsWaiting(chat, at: item)) { waiting($0) } } }
                 if !sum.ended || opened { ForEach(kids) { row($0) } }
             }
@@ -178,27 +178,31 @@ struct KidsBlock: View {
     }
 
     private func row(_ k: Chat) -> some View {
-        Button { show(k.id) } label: {
+        // Its machine, when another than its agent's, on a line of its own: a long name would hide the news.
+        let on = project.kidOn(k)
+        let most = size.isAccessibilitySize ? 3 : 1
+        return Button { show(k.id) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Mark(symbol: k.agent.symbol, ink: Ink.muted, side: 14)
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(k.title).font(Face.line).foregroundStyle(Ink.fg).lineLimit(1)
-                        Spacer(minLength: 4)
+                    let head = most > 1 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 6))
+                    head {
+                        Text(k.title).font(Face.line).foregroundStyle(Ink.fg).lineLimit(most).frame(maxWidth: .infinity, alignment: .leading)
                         TimelineView(.periodic(from: .now, by: k.busy ? 1 : 60)) { t in
                             Text(k.busy ? duration(Int(t.date.timeIntervalSince(k.since ?? t.date) * 1000)) : k.meter.ms >= 1000 ? duration(k.meter.ms) : "").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted)
                         }
                         // Still: a spinner in each of sixteen would never let the eye rest.
                         if k.busy { BitmapView(bits: Glyph.ring, ink: Ink.muted, scale: 1) } else { Status(chat: k) }
                     }
-                    if !k.kidNow.isEmpty { Text(k.kidNow).font(Face.secondary).foregroundStyle(k.kidState == "asking" ? Ink.fg : Ink.muted).lineLimit(1) }
-                    if !k.wrote.isEmpty { Text(k.wrote).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(1) }
+                    if !on.isEmpty { Text(on).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(most) }
+                    if !k.kidNow.isEmpty { Text(k.kidNow).font(Face.secondary).foregroundStyle(k.kidState == "asking" ? Ink.fg : Ink.muted).lineLimit(most) }
+                    if !k.wrote.isEmpty { Text(k.wrote).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(most) }
                 }
             }
             .padding(.vertical, 4).frame(minHeight: Space.tall).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(k.title), \(k.kidState)")
+        .accessibilityLabel("\(k.title)\(on.isEmpty ? "" : " on \(on)"), \(k.kidState)")
         .accessibilityHint("Opens it")
     }
 }

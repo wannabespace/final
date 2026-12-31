@@ -16,13 +16,15 @@ struct FinalButtonStyle: ButtonStyle {
     var kind: ButtonKind = .outline
     var small = false
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.dynamicTypeSize) private var size
 
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
         configuration.label
             .font(small ? Face.secondary.weight(.medium) : Face.line.weight(.medium))
             .foregroundStyle(kind == .primary ? Ink.buttonFg : kind == .destructive ? Ink.destructive : Ink.fg)
-            .lineLimit(1)
+            // The largest sizes leave a line no room for whose account it is.
+            .lineLimit(size.isAccessibilitySize ? 3 : 1).multilineTextAlignment(.leading)
             .offset(y: pressed ? 1 : 0)
             .padding(.horizontal, small ? 10 : 14)
             .frame(minHeight: small ? Tall.small : Tall.control)
@@ -154,7 +156,7 @@ struct AlertCard<Actions: View>: View {
                         Button("Show all \(lines.count) lines") { all = true }.buttonStyle(.final(.ghost, small: true))
                     }
                 }
-                Wrap { actions }
+                if Actions.self != EmptyView.self { Wrap { actions } }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -237,18 +239,26 @@ struct Row<Trailing: View>: View {
     var picked = false
     /// The detail is a warning (a machine nearly full): it reads in the destructive ink.
     var warn = false
+    /// The detail is too long to stand beside the name: it goes under it.
+    var under = false
     @ViewBuilder var trailing: Trailing
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
+        let under = !detail.isEmpty && (under || size.isAccessibilitySize)
         HStack(spacing: 10) {
             if let symbol { Mark(symbol: symbol, ink: Ink.muted, side: 20) }
-            Text(title).font(Face.row).foregroundStyle(enabled ? Ink.fg : Ink.muted).lineLimit(1).layoutPriority(1)
-            if !detail.isEmpty { Text(detail).font(Face.secondary).foregroundStyle(warn ? Ink.destructive : Ink.muted).lineLimit(1).truncationMode(.middle) }
+            let name = Text(title).font(Face.row).foregroundStyle(enabled ? Ink.fg : Ink.muted).lineLimit(size.isAccessibilitySize ? 2 : 1)
+            let more = Text(detail).font(Face.secondary).foregroundStyle(warn ? Ink.destructive : Ink.muted)
+            if under { VStack(alignment: .leading, spacing: 2) { name; more.lineLimit(size.isAccessibilitySize ? 3 : 2) } } else {
+                name.layoutPriority(1)
+                if !detail.isEmpty { more.lineLimit(1).truncationMode(.middle) }
+            }
             Spacer(minLength: 8)
             trailing
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 12).padding(.vertical, under ? 6 : 0)
         .frame(minHeight: Space.row)
         .background { if picked { Picked() } }
         .contentShape(Rectangle())

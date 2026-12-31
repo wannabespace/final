@@ -113,6 +113,7 @@ final class AppModel {
             case let .gone(address): self.path.removeAll { $0.machine == address }; self.forget(address)
             }
         }
+        p.through = { [weak self] id in self.flatMap { m in (Array(m.projects.values) + Array(m.everywhere.values)).first { $0.passes(id) } } }
         p.finished = { [weak self, weak p] chat in
             guard let self, let p else { return }
             if !chat.full { return self.finished(chat, in: p) }

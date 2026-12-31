@@ -1,7 +1,7 @@
 // Final updating itself, from end to end, on this Mac and with nothing of its person's:
 //
 //   blood build && node release/update_proof.mjs [<the executable, ./final if none is named>]
-//   node release/update_proof.mjs live         the released 0.1.0 takes what the live feed has (below, "Live")
+//   node release/update_proof.mjs live <version> <the SHA-256 of its zip>    that release takes what the live feed has (below, "Live")
 //
 // A stand-in Final.app (that executable, with a made up id) in a scratch folder, with a scratch HOME, asks a feed on
 // 127.0.0.1. Its maker is a stand-in too: a certificate made here, in a keychain made here, named to codesign by its
@@ -187,13 +187,11 @@ async function gone(m) { for (const p of [...windows(m), ...servers(m)]) ran(["k
 
 // ---- Live: a released Final takes the next one
 //
-// A window kept out of sight needs FINAL_DEBUG, and with that 0.1.0 asks only a feed on this Mac. So its window has the
-// chat and the draft and is closed as its close button closes it, and what it would start for the update is started here
-// instead, by the same words (`Updates.start` in the kit's update/updates.blood): its own program, its own feed, its own
-// proofs, its own swap. The version that comes has FINAL_UPDATES=live, by which its hidden window follows the live feed
-// as any window does, and says by itself that it started well; without that word in it (it is newer than 0.1.0) it would
-// be taken for one that did not. What this cannot hold is 0.1.0's own line at the foot and its press, which the
-// stand-ins hold.
+// A window kept out of sight needs FINAL_DEBUG, and shows nobody its line at the foot. So its window has the chat and the
+// draft and is closed as its close button closes it, and what it would start for the update is started here instead, by
+// the same words (`Updates.start` in the kit's update/updates.blood): its own program, its own feed, its own proofs, its
+// own swap. With FINAL_UPDATES=live the version that comes follows the live feed as any window does, and says by itself
+// that it started well. What this cannot hold is the line at the foot and its press, which the stand-ins hold.
 
 /** What m's program says when started for a role of the update, as its window starts it. */
 const role = (m, ...words) => new Promise((done) => {
@@ -234,7 +232,9 @@ async function takes(m, next) {
 }
 
 if (live) {
-  const FROM = { version: "0.1.0", sha256: "786924ab5298538e562f2e5dddd4466522068b1b94faab30e75c95e42e01e0dd" }
+  const [version, sha256] = process.argv.slice(3)
+  if (!/^\d+\.\d+\.\d+$/.test(version ?? "") || !/^[0-9a-f]{64}$/.test(sha256 ?? "")) { console.error("proof: live takes the version to begin from and the SHA-256 of its zip, as its feed said it"); process.exit(2) }
+  const FROM = { version, sha256 }
   const at = "https://dl.marrowkit.com/d/wannabespace/final/"
   const get = (words) => run(["/usr/bin/curl", "-q", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https", ...words])
   const next = JSON.parse(get([at + "latest-mac-arm64.json"])).version

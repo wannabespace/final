@@ -44,7 +44,8 @@ val Chat.kidNow: String
  *  the start of its last reply or its error; one line (kid_last). */
 val Chat.kidLast: String
     get() {
-        if (!whole) return nowAs
+        // A row not opened here says how its last turn ended, as its "list" record has it.
+        if (!whole) return nowAs.ifEmpty { if (busy || endedAs == "Finished") "" else endedAs }
         for (it in items.asReversed()) {
             if (it.opens) break
             val text = when (it.kind) {
@@ -111,12 +112,21 @@ fun Project.kidsLabel(bot: String): String {
 /** Whether what bot [id] started is in more than one project (App.kids_spread). */
 fun Project.kidsSpread(id: String): Boolean = kids(id).map { it.home }.distinct().size > 1
 
-/** One line of the agents list past a chat's title (kids_list): where it works, what it used and its
+/** The machine chat [c] runs on, as it is called (far_name). */
+fun Project.machineName(c: Chat): String = (if (c.far) Remote.of(c.cwd)?.name else null) ?: machine.name
+
+/** The machine subagent [k] is on when it is not its agent's (kid_cell's on), else "". */
+fun Project.kidOn(k: Chat): String {
+    fun at(c: Chat?) = c?.takeIf { it.far }?.let { Remote.of(it.cwd)?.machine?.address } ?: ""
+    return if (at(k) == at(chat(k.parent))) "" else machineName(k)
+}
+
+/** One line of the agents list past a chat's title (kids_list): its machine when another, where it works, what it used and its
  *  last line. */
 fun Project.kidDetail(k: Chat): String {
     val place = if (k.branch.isEmpty()) folderName(k.cwd) else if (kidsSpread(k.parent)) "${folderName(k.home)} · ${k.branch}" else k.branch
     val used = if (k.meter.tokens > 0) count(k.meter.tokens) else ""
-    return listOf(place, used, k.kidNow).filter { it.isNotEmpty() }.joinToString(" · ")
+    return listOf(kidOn(k), place, used, k.kidNow).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
 /** A bot's folders button (folders_label): where its turns run, and how many more. */

@@ -343,7 +343,7 @@ data class Chat(
         parent = p[6]
         archived = yes(7)
         active = instant(p[8]); started = instant(p[9])
-        busy = yes(10); unread = yes(11); asked = yes(12)
+        busy = yes(10); stopping = stopping && busy; unread = yes(11); asked = yes(12)
         size = n(13).toInt(); ends = p[14]; endedAs = p[15]
         meter = Meter(
             turns = n(16).toInt(), context = n(17), window = n(18), tokens = n(19), cached = n(20), ms = n(21),

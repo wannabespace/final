@@ -1,17 +1,30 @@
 # Releasing Final
 
-GitHub compiles Final, on this repository's own minutes, and [MarrowKit Cloud](https://cloud.marrowkit.com) signs it,
+GitHub compiles Final, on this repository's own minutes, and [MarrowKit Release](https://release.marrowkit.com) signs it,
 has Apple notarize it and gives it to people: a DMG and a zip of Final.app for Apple silicon, and the signed feed by which
-copies update themselves. The certificate is in the cloud and nowhere here. `ship.blood` says what the app is.
+copies update themselves. The certificate is kept there and nowhere here. `ship.blood` says what the app is.
+
+## Once, before the first release
+
+At MarrowKit Release, in the organisation Wannabe Space:
+
+1. Apps, Add an app: name `Final`, macOS alone, address `final`.
+2. Its Releases page shows the line `base_url: "…"` for `ship.blood`. It has to be the one that is there, letter for letter:
+   another is refused before it is signed. The organisation's short name is in it and is fixed by its first app.
+   `MARROW_ORGANIZATION` in `.github/workflows/marrowkit.yml` is that name too.
+3. Send a build, GitHub Actions: the repository, `wannabespace/final`. The build file is here already: nothing to add.
+4. Signing: a **Developer ID Application** certificate of the team TJGVC434UQ as a `.p12` with its password, and an App Store
+   Connect **team** key (`.p8`, role Developer) for Apple's notary. Without both no build is taken.
 
 ## A release
 
 1. Raise `version` in `package.blood` (the one place it is written; a version goes out once; the build
-   number is the count of commits). Head its section in `CHANGELOG.md` with it and the day.
-2. The gate: `blood check && blood test && blood lint && blood build && sh kit.sh check && sh headless/build.sh`.
+   number is the count of commits), then `swift ios/gen.swift && swift android/gen.swift`. Head its section in `CHANGELOG.md`
+   with it and the day.
+2. The gate, on GitHub: `gh workflow run gate.yml --ref <branch>`. Its `pack` compiles what a release does.
 3. Push `main`.
-4. Run `.github/workflows/marrowkit.yml` (Actions, marrowkit, Run workflow), which Final's page in the cloud links to. The
-   first run of a repository is asked about on that page: is it yours?
+4. Actions, MarrowKit Release, Run workflow, on `main`. The first run waits five minutes for a person: the app's page asks
+   whether it is yours. Later than that, answer and run it again.
 5. On the build's page: Release, to everybody or to a few. Copies of Final find it within six hours, or at
    Check for Updates…. First downloads: `https://dl.marrowkit.com/d/wannabespace/final/latest/mac-arm64/dmg`.
    Taking a release back is on the same page; copies that have it keep it until a newer one.
@@ -21,12 +34,13 @@ copies update themselves. The certificate is in the cloud and nowhere here. `shi
 
 ## The build
 
-`.github/workflows/marrowkit.yml` is the cloud's: Final's page there writes it (Set up, Add to GitHub), and nothing in it
-is changed by hand. It packs the app unsigned (`./marrow pack`) and sends it by GitHub's own word for the run, with no
-secret. What is Final's own is in `ship.blood`: the Linux servers and the hook that builds them. `.github/install-blood.sh`
-is the gate's.
+`.github/workflows/marrowkit.yml` is what the app's page there, or `marrow ci`, writes; nothing in it is changed by hand. It
+installs the newest `marrow`, packs the app unsigned (`./marrow pack`) and sends it by GitHub's own word for the run, with no
+secret. `./marrow workflow` writes another one, for who signs with secrets of the repository: not for Final. What is Final's
+own is in `ship.blood`: the Linux servers and the hook that builds them. `.github/install-blood.sh` is the gate's.
 
-On a Mac, `./marrow build` makes the same in `dist/`, signed ad hoc for that Mac. It is signed with the hardened runtime and one entitlement, the
+On a Mac, `./marrow build --ad-hoc` makes the same in `dist/`, signed for that Mac alone; without the word it takes the
+Developer ID of the keychain, where there is one. It is signed with the hardened runtime and one entitlement, the
 microphone's, which the app and `final-dictation` in it have for dictation (`chat/dictation/build.sh`, which
 fetches it built, by its SHA-256, from this repository's release `dictation-helper-<n>`; once `chat/dictation/helper.m` or tinyasr's
 commit changes it is built there with `cargo` 1.85 or newer, and its header says how the new one is kept). The
@@ -57,20 +71,20 @@ With a fresh HOME so your own chats are not touched (`open -n -a Final.app --env
 
 A Final.app signed with Developer ID reads its feed at `https://dl.marrowkit.com/d/wannabespace/final/`
 (`base_url` in `ship.blood`) and takes what is newer there. `marrow build` makes the
-feed, and the cloud signs it with the identity that signs the app: no other key. Whoever holds that certificate can sign
-an update; keep its `.p12` nowhere but the cloud and a safe. The feed is signed for each share of a slow release too.
+feed, and MarrowKit Release signs it with the identity that signs the app: no other key. Whoever holds that certificate can sign
+an update; keep its `.p12` nowhere but there and in a safe. The feed is signed for each share of a slow release too.
 
 An update changes places with the app only if both are the same maker's: a new certificate has to be the same
 team's (TJGVC434UQ). Two proofs, on this Mac and with nothing of yours (a scratch HOME, hidden windows, no usage
 events):
 
     blood build && node release/update_proof.mjs    # before a release: stand-ins, a feed on 127.0.0.1
-    node release/update_proof.mjs live              # after one: the released 0.1.0 takes it from dl.marrowkit.com
+    node release/update_proof.mjs live <version> <the SHA-256 of its zip>    # after the second: that release takes the newest
 
 How each device gets a new Final is `settings/fleet.blood`. Two are not updated by anything, for want of a source:
 
 - **`final update` on a Linux machine used alone.** The feed has the Mac's files only; the Linux servers travel
-  sealed in the app's Resources and have no signature of their own. It needs, of the cloud: `final-linux-arm64` and
+  sealed in the app's Resources and have no signature of their own. It needs, of MarrowKit Release: `final-linux-arm64` and
   `final-linux-x86_64` as files of a release, with a feed for each (`latest-linux-<arch>.json`) signed by a key Linux can
   check without Apple (MarrowKit's `linux.key`, ed25519, whose `update` takes only an AppImage today). Then the
   command, on a press, fetches, checks against the public half built into it, and replaces `~/.final/bin/final`,

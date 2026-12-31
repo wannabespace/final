@@ -27,7 +27,7 @@ fun goneOf(out: String, asked: List<String>): Set<String> =
     out.split('\n').filter { it.startsWith("gone\t") }.map { it.drop(5) }.toSet().intersect(asked.toSet())
 
 /** Whether it works in a worktree Final made (<repo>.worktrees/<name>), which can be removed under it. */
-val Chat.inWorktree: Boolean get() = WORKTREES in cwd
+val Chat.inWorktree: Boolean get() = !far && WORKTREES in cwd
 
 /** Why a turn run on an API key failed, from its words (key_why in server/agents/api_keys.blood). */
 enum class KeyWhy { Invalid, Credit, Rate, Disabled, Other }
