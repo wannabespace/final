@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+Updates by themselves
+
+- A new version goes in when you quit Final, and the next start is that version.
+- Left open and unused for half an hour, with no chat at work on this Mac and nothing half done, Final restarts into it
+  behind the app you are in. Your chats, drafts and the caret come back as they were.
+
+Chats of a machine that is off
+
+- This Mac keeps other machines' chats to read while they are off: those active or opened here in the last 30 days,
+  lasting agents, and what works or waits for you, up to 500 MB in all, the longest unused going first. An older chat
+  stays in the list, and opens once its machine answers. Nothing is ever removed on the machine itself.
+- A machine you forget takes its copies off this Mac at once, the files its replies showed too. On a phone as well.
+- Search asks the machines that are connected too, so what was said in an older chat there is found. On one that is
+  off, it is found by its title.
+- Final opens faster with thousands of chats on other machines.
+
 ## 0.2.0 (2026-12-31)
 
 The command centre
@@ -81,16 +99,6 @@ Your other devices
 - After this Mac updates, the foot of the sidebar says once how many devices are behind.
 - Where a machine has a newer Final than this Mac, or another computer put one here, Final says which to update, with the
   button for it.
-
-Chats of a machine that is off
-
-- This Mac keeps other machines' chats to read while they are off: those active or opened here in the last 30 days,
-  lasting agents, and what works or waits for you, up to 500 MB in all, the longest unused going first. An older chat
-  stays in the list, and opens once its machine answers. Nothing is ever removed on the machine itself.
-- A machine you forget takes its copies off this Mac at once, the files its replies showed too. On a phone as well.
-- Search asks the machines that are connected too, so what was said in an older chat there is found. On one that is
-  off, it is found by its title.
-- Final opens faster with thousands of chats on other machines.
 
 Merged worktrees
 
