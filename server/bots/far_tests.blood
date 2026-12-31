@@ -273,3 +273,50 @@ test "what another machine says of a subagent makes it no agent, no chat of this
         assert s.chats[k].outbox.is_empty() && !s.chats[other].busy && s.chats[other].outbox.is_empty()
     }
 }
+
+test "a message's images go to a subagent on another machine with it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        let far = Server {}
+        far.clients.push(Client { fd: -1 })
+        s.clients.push(Client { fd: -1 })
+        far.handle(0, "relay\tk\t1\t${s.fars[0].outbox[0].1}")
+        s.fars[0].outbox.clear()
+        assert try { std.sys.Fs.make_dir_all("/shots")?; std.sys.Fs.write_atomic("/shots/a.png", std.bytes.of_str("png"))?; true } catch { std.sys.IoError { .. } => false }
+        // With words, and alone.
+        s.handle(0, records("send\tk\tssh://studio/w.worktrees/x", ["look", "/shots/a.png"]))
+        s.handle(0, records("send\tk\tssh://studio/w.worktrees/x", ["", "/shots/a.png"]))
+        assert s.fars[0].outbox.len() == 2
+        try { std.sys.Fs.remove("/shots/a.png")? } catch { std.sys.IoError { .. } => {} }
+        for (key, line) in s.fars[0].outbox { far.handle(0, "relay\tk\t$key\t$line") }
+        let q = far.chats[0].queue.clone()
+        assert q.len() == 2 && q[0].text == "look" && q[0].images.len() == 1 && q[1].images == q[0].images
+        assert q[0].images[0].ends_with("/.final/images/a.png") && (std.sys.Fs.read_text(q[0].images[0]) ?? "") == "png"
+    }
+}
+
+test "a subagent whose machine is gone is still put away, renamed and read, and says so to a message" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        s.clients.push(Client { fd: -1 })
+        s.far_lost("ssh://studio", "{\"code\":\"not_found\",\"error\":\"x\"}")
+        s.chats[0].busy = false
+        let told = s.chats[0].outbox.len()
+        s.handle(0, records("send\tk\tssh://studio/w.worktrees/x", ["are you there?"]))
+        let n = s.chats[1].items.len()
+        assert n > 2 && s.chats[1].items[n - 2].text == "are you there?" && s.chats[1].items[n - 1].text == "studio is gone." && !s.chats[1].busy
+        s.settle_fars()
+        assert !s.far_works("k") && !s.far_busy() && s.chats[0].outbox.len() == told
+        s.handle(0, records("rename\tk", ["Old"]))
+        s.handle(0, "read\tk")
+        assert s.chats[1].name == "Old" && !s.chats[1].unread
+        s.handle(0, "archive\tk")
+        assert s.chats[1].archived
+        s.handle(0, "unarchive\tk")
+        assert !s.chats[1].archived && !s.far_busy()
+        // Kept: a server after this one reads the same.
+        let back = Chat.new("k", "")
+        for r in s.logs[1] { back.apply_record(r) }
+        assert back.name == "Old" && !back.archived && !back.unread
+    }
+}
