@@ -28,6 +28,7 @@ Many chats
 
 Small things
 
+- A chat opened from a search by a line said in it opens at that line, its words selected, however far back it is.
 - The @ list finds a file by small letters in any alphabet and without its accents: "resume" finds "Résumé".
 - A device's long name is cut between words, and counts letters: one in Cyrillic is no longer cut at half.
 

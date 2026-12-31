@@ -1,0 +1,137 @@
+namespace final
+
+// Going to the line a search found. A chat opened from a row that shows such a line (the sidebar's search,
+// the command centre) is given an `Aim`: the text looked for. Once its log is in, the newest message or
+// reply that says it is looked for among the turns held, and earlier turns are asked for until one does
+// (`App.ask`). Then its turn is drawn wherever it is, says where in its lines the words are (`tell_place`),
+// and the window loop scrolls there and selects them (`aim_frame`): the mark a found word has in any list,
+// which goes with the next press, as any selection does.
+
+/// What a chat opened from a search goes to: the chat, the words, the item that says them once it is known,
+/// how many turns were before those held when it was last looked for, how the transcript had last been moved
+/// by hand then (moved since, the person went elsewhere), and the frames it took so far.
+@derive(Eq, Show)
+pub struct Aim { chat: str, find: str, item: Option<u64> = .None, looked: Option<u64> = .None, moved: i64 = 0, tries: u64 = 0 }
+
+/// How many frames going there takes at most: the turns drawn on the way are measured as they come.
+pub const AIM_TRIES: u64 = 12
+
+/// Chat `ix`, opened now, goes to the newest line of it that says `find`.
+pub fn App.aim_at(mut a: App, ix: u64, find: str) { if ix < a.chats.len() { a.aim = .Some(Aim { chat: a.chats[ix].id.clone(), find: find.trim().clone() }) } }
+
+/// Chat `ix` is opened: from the sidebar's search, by a line it shows for it, it goes there. The command
+/// centre has said so itself by now (`take_centre`).
+pub fn App.aim_found(mut a: App, ix: u64) {
+    if ix >= a.chats.len() || (a.aim is .Some(m) && m.chat == a.chats[ix].id) { return }
+    a.aim = .None
+    if !a.found_in(ix).is_empty() { a.aim_at(ix, a.search) }
+}
+
+/// Looks for the item to go to among the turns the chat in view holds, again each time earlier ones came.
+pub fn App.take_aim(mut a: App) {
+    let .Some(m) = a.aim.clone() else { return }
+    let c = a.current
+    if a.chats[c].id != m.chat || !a.chats[c].whole || !(m.item is .None) || m.looked == .Some(a.chats[c].earlier) { return }
+    if !(m.looked is .None) && m.moved != a.transcript.moved { a.aim = .None; return }
+    m.looked = .Some(a.chats[c].earlier)
+    m.moved = a.transcript.moved
+    let q = wanted(m.find)
+    let said = [i for i in texts_shown(a.chats[c]) if a.chats[c].items[i].kind is Kind.User | Kind.Assistant && !(q.within(a.chats[c].items[i].text, 0) is .None)]
+    if said.is_empty() {
+        a.aim = if a.chats[c].earlier == 0 { .None } else { .Some(m) }
+        return
+    }
+    let i = said[said.len() - 1]
+    m.item = .Some(i)
+    // A long message folded over the words opens.
+    let it = a.chats[c].items[i]
+    if it.kind == Kind.User && !it.open && q.within(message_text(it).0, 0) is .None { a.chats[c].items[i].open = true }
+    // Opened just now, it does not show its end first.
+    if a.landing > 0 {
+        a.transcript.follow = false
+        a.transcript.to = .None
+        a.land_end = false
+    }
+    a.aim = .Some(m)
+}
+
+/// Whether the chat in view needs the turns before those it holds to find its line.
+pub fn App.aims_earlier(a: App) -> bool { a.aim is .Some(m) && m.item is .None && !(m.looked is .None) && m.chat == a.chats[a.current].id }
+
+/// Whether the item gone to is one of `from..to` of chat `s`: its turn is drawn wherever it is.
+pub fn App.aims_in(a: App, s: Chat, from: u64, to: u64) -> bool { a.aim is .Some(m) && m.chat == s.id && m.item is .Some(i) && i >= from && i < to }
+
+/// Where in item `i`'s texts, as they are drawn, the words gone to are: the leaf, and the bytes of it they
+/// take; none taken when only its Markdown says them (a link's address).
+pub fn App.aimed(a: App, s: Chat, i: u64) -> Option<(u64, u64, u64)> {
+    if !a.aims_in(s, i, i + 1) { return .None }
+    let find = if a.aim is .Some(m) { m.find.clone() } else { return .None }
+    let q = wanted(find)
+    let texts: Vec<str> = if s.items[i].kind == Kind.User { [message_text(s.items[i]).0] } else { markdown_leaves(a.reply_parts(s, i).0) }
+    for n in 0..texts.len() { if q.within(texts[n], 0) is .Some((from, to)) { return .Some((n, from, to)) } }
+    .Some((0, 0, 0))
+}
+
+/// Earlier turns, `k` items, were put before those of chat `id`, the one in view: what is selected in it
+/// and where it goes stay on their items.
+pub fn App.shift_marks(mut a: App, id: str, k: u64) {
+    if a.aim is .Some(m) && m.chat == id && m.item is .Some(i) { a.aim = .Some(Aim { item: .Some(i + k), ..m.clone() }) }
+    if a.root.sel.group.is_none() { return }
+    let was = [text_group(id, i) for i in 0..a.chats[a.current].items.len() - k]
+    let s = a.root.sel.clone()
+    a.root.sel.group = moved_group(s.group, was, id, k)
+    a.root.sel.to = moved_group(s.to, was, id, k)
+    a.root.sel.grip = moved_group(s.grip, was, id, k)
+    a.root.sel.held = prim.Held { group: moved_group(s.held.group, was, id, k), ..s.held }
+    a.root.sel.held_to = prim.Held { group: moved_group(s.held_to.group, was, id, k), ..s.held_to }
+}
+
+/// Group `g` of chat `id` once `k` items are before those whose groups were `was`.
+priv fn moved_group(g: ui.Id, was: Vec<ui.Id>, id: str, k: u64) -> ui.Id { if was.find_index(|x| x == g) is .Some(i) { text_group(id, i + k) } else { g } }
+
+/// Goes to the line in the frame just drawn, transcript `id`: scrolls it to a third of the view down, again
+/// as the turns above come out taller or shorter than reckoned, then selects the words. A chat opened for it
+/// stays clear till then. True when the window should draw again.
+pub fn aim_frame<Msg>(mut scene: ui.Scene<Msg>, mut a: App, id: ui.Id) -> bool {
+    let .Some(m) = a.aim.clone() else { return false }
+    let .Some(i) = m.item else { return false }
+    if m.chat != a.chats[a.current].id { return false }
+    let opening = a.landing > 0
+    m.tries += 1
+    let last = m.tries >= AIM_TRIES
+    a.aim = .Some(m.clone())
+    if opening { a.landing = LANDING }
+    let g = text_group(m.chat, i)
+    let (n, from, to) = a.aimed(a.chats[a.current], i) ?? (0, 0, 0)
+    let texts = [t.clone() for t in prim.texts_of(scene) if t.group == g && t.leaf == n]
+    let at: Option<ui.Rect> = if texts.is_empty() { .None } else { scene.rect_of(texts[0].id) }
+    let (whole, range) = (scene.rect_of(id), scene.scroll_range_for(id.bits))
+    let (.Some(text), .Some(view), .Some(range)) = (at, whole, range) else {
+        // Not drawn yet; never drawn, the chat shows as it opens otherwise.
+        if last {
+            a.aim = .None
+            a.landing = 0
+            if opening { a.transcript.follow = true; a.land_end = true }
+        }
+        return true
+    }
+    // Where its lines say the words are; a cell of a table and a diff are taken whole.
+    let told: Option<((u64, u64), (u64, u64))> = .None
+    for t in texts { if t.from is .Some((_, l0, x0)) && t.to is .Some((_, l1, x1)) { told = .Some(((l0, x0), (l1, x1))) } }
+    let line = if told is .Some(((l, _), _)) { scene.rect_of(texts[0].id.index(l)) ?? text } else { text }
+    let now = scene.eph.scroll_of(id)
+    let y = std.f32.max(0.0, std.f32.min(range.most, now + std.f32.floor(line.y - view.y - view.h / 3.0)))
+    if std.f32.abs(y - now) > 1.0 && !last {
+        let _ = scene.eph.scroll_by(id, y - now, std.f32.MAX, scene.now_ns)
+        a.transcript = prim.Scrolled { y, most: range.most, follow: false, pinned: true, to: .None, ..a.transcript }
+        return true
+    }
+    a.aim = .None
+    a.landing = 0
+    if to > from {
+        let (from, to, grain) = if told is .Some(((l0, x0), (l1, x1))) { (prim.Spot { leaf: n, line: l0, x: told_x(x0) }, prim.Spot { leaf: n, line: l1, x: told_x(x1) }, 1u32) } else { (prim.Spot { leaf: n }, prim.Spot { leaf: n }, 3u32) }
+        a.root.sel.clear()
+        a.root.sel = prim.Selection { group: g, to: g, tag: i, anchor: from, focus: to, grain }
+    }
+    true
+}
