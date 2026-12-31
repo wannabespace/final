@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 Updates by themselves
 
 - A new version goes in when you quit Final, and the next start is that version.
 - Left open and unused for half an hour, with no chat at work on this Mac and nothing half done, Final restarts into it
   behind the app you are in. Your chats, drafts and the caret come back as they were.
+- From 0.2.0 you still press Restart once. If a chat is at work then, the list says that chats come once it ends.
 
 Your chats across versions
 
