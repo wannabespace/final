@@ -15,15 +15,80 @@ pub const BACKUPS: u64 = 3
 /// A day, in nanoseconds: how often a server that runs on copies its database.
 pub const BACKUP_EVERY: i64 = 86400000000000
 
-/// Opens the store (made when there is none), restoring it from its newest sound copy when it
-/// does not open. What the person should be told of it ("" when nothing went wrong). Checking it
-/// whole is the copy's (`backup_begin`), off the start.
+/// Opens the store (made when there is none), bringing one of an older schema to this one's and restoring it
+/// from its newest sound copy when it does not open. What the person should be told of it ("" when nothing went
+/// wrong). Checking it whole is the copy's (`backup_begin`), off the start.
 pub fn store_start(home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
     try {
+        let why = store_climb(home, STORE_VERSION, store_steps(), true)?
+        if !why.is_empty() { return "Final's database (${store_path(home)}) ${why} It was left as it is, and no chats were loaded." }
         let db = store_open(home, false)?
         db.close()
         ""
-    } catch { e => if e.code == 5 { "Final's database (${store_path(home)}) is in use by another program, so no chats were loaded. Quit that program and open Final again." } else if e.message.contains("another build") { "Final's database (${store_path(home)}) was made by another build of Final (${e.message}), so this one left it as it is and loaded no chats." } else { restore(home, e.message) } }
+    } catch { e => if e.code == 5 { "Final's database (${store_path(home)}) is in use by another program, so no chats were loaded. Quit that program and open Final again." } else { restore(home, e.message) } }
+}
+
+/// Brings the store at `home` to schema `to` by `steps`, all of them in one transaction, once a copy of it as it
+/// was is in `backup_dir` (`keep`). Why it stays as it is, "" when it is at `to` or not made yet. It fails only as a
+/// file that is damaged or in use does: a step that does not go is no reason to put the database aside.
+pub fn store_climb(home: str, to: i64, steps: [StoreStep], keep: bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { SqlError } {
+    let path = store_path(home)
+    if !(std.sys.Fs.exists(path) ?? false) { return "" }
+    let v = {
+        let db = Sql.open_trusted(path)?
+        defer { db.close() }
+        let at = db.version()?
+        // An empty file is `store_open`'s to make.
+        if at == 0 && db.rows("SELECT name FROM sqlite_schema", [])?.is_empty() { to } else { at }
+    }
+    if v == to { return "" }
+    if v > to { return "was made by a newer version of Final (it is at schema ${v}, and this version reads ${to}). Update Final to open it." }
+    if v < STORE_FIRST { return "is at schema ${v}, which was never released, so no version of Final can bring it on." }
+    let copy = if keep { copy_before(home, v)? } else { "" }
+    if keep && copy.is_empty() { return "is of an older version of Final, and no copy of it could be made before changing it. Is the disk full?" }
+    let why = try {
+        let db = Sql.open_trusted(path)?
+        defer { db.close() }
+        db.exec("PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON")?
+        db.transaction({ mut t =>
+            for n in v + 1..to + 1 {
+                let i = steps.find_index(|s| s.to == n) ?? fail SqlError { code: 1, message: "there is no step to schema ${n}" }
+                for st in steps[i].sql { t.exec(st)? }
+            }
+            t.exec("PRAGMA user_version = ${to}")?
+        })?
+        ""
+    } catch { e => if e.code == 5 || e.code == 11 || e.code == 26 { drop_db(copy); fail e } else { e.message } }
+    if why.is_empty() { return "" }
+    // It is as it was, and so its copy says nothing more.
+    drop_db(copy)
+    "is of an older version of Final, and could not be brought to this one (${why})."
+}
+
+/// Copies the database, of schema `v` and open nowhere, to `backup_dir`, where no later copy takes its place; its path
+/// once it is found whole, "" when it could not be made.
+priv fn copy_before(home: str, v: i64) -> str needs { std.sys.Fs, std.sys.Clock } fails { SqlError } {
+    let src = store_path(home)
+    let to = "${backup_dir(home)}/schema-${v}-${file_stamp(std.time.wall_ns())}.db"
+    let part = "${to}.part"
+    let made = try {
+        std.sys.Fs.make_dir_all(backup_dir(home))?
+        // What a server killed as it copied left.
+        for e in std.sys.Fs.list(backup_dir(home))? { if e.name.starts_with("schema-") && e.name.contains(".db.part") { std.sys.Fs.remove("${backup_dir(home)}/${e.name}")? } }
+        let _ = std.sys.Fs.copy_file(src, part)?
+        if std.sys.Fs.exists("${src}-wal")? { let _ = std.sys.Fs.copy_file("${src}-wal", "${part}-wal")? }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !made { drop_db(part); return "" }
+    let found = try {
+        let db = Sql.open(part)?
+        defer { db.close() }
+        db.integrity()?
+    } catch { e => { drop_db(part); fail e } }
+    if !found.is_empty() { drop_db(part); fail SqlError { code: 11, message: "the store fails its integrity check: ${found[0]}" } }
+    let named = try { std.sys.Fs.rename(part, to)?; true } catch { std.sys.IoError { .. } => false }
+    drop_db(part)
+    if named { to } else { "" }
 }
 
 /// Chat `id` as records `recs` in folder `cwd` make it, last active at `active` when they do
@@ -111,6 +176,7 @@ pub fn backup_end(home: str, part: str, sound: bool) needs { std.sys.Fs } {
 priv const PART_END: u64 = 15
 
 priv fn drop_db(path: str) needs { std.sys.Fs } {
+    if path.is_empty() { return }
     for end in ["", "-wal", "-shm"] { let _ = try { std.sys.Fs.remove("${path}${end}")?; true } catch { std.sys.IoError { .. } => false } }
 }
 
@@ -143,6 +209,7 @@ pub fn restore(home: str, why: str) -> str needs { std.sys.Fs, std.sys.Clock } {
     for b in backups(home) {
         let ok = try {
             let _ = std.sys.Fs.copy_file("${backup_dir(home)}/${b}", path)?
+            let _ = store_climb(home, STORE_VERSION, store_steps(), false)?
             let db = store_open(home, true)?
             db.close()
             true

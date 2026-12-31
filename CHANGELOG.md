@@ -18,6 +18,11 @@ Chats of a machine that is off
   off, it is found by its title.
 - Final opens faster with thousands of chats on other machines.
 
+Your chats across versions
+
+- A later version can change how Final keeps its chats and still open the ones you have. A copy of the database as it
+  was is kept in `~/.final/backup` first. A Final older than the database leaves it alone and says to update.
+
 Many chats
 
 - With tens of thousands of chats Final starts without a pause, answers a key at once and rests while you do.
