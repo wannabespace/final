@@ -446,3 +446,79 @@ test "messages of another machine's subagent are counted here, and past the most
         assert words_given(s) == HOPS_MAX + 3 && s.fars[0].held.is_empty() && s.fars[0].ups == 3
     }
 }
+
+/// Two machines in one scratch folder: `$1/near` with branch "subagent-1" merged back or not (`$2`), and `far` with
+/// its worktree, `$3` done in it; `$4` "one" when both are one repository. Its Final says its chats are in `$1/chats`.
+priv const TIDY_SETUP: str = r#"set -eu
+S=$1; export HOME="$S/home" GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com
+mkdir -p "$HOME/.local/bin" "$S/near"
+printf '#!/bin/sh\ncat "%s/chats"\n' "$S" > "$HOME/.local/bin/final"; chmod +x "$HOME/.local/bin/final"
+printf 'final-in\t/elsewhere\nfinal-folders\t1\n' > "$S/chats"
+git init -q "$S/near"; cd "$S/near"; echo one > one; echo '*.env' > .gitignore; git add .; git commit -qm one
+base=$(git rev-parse HEAD)
+if [ "$4" = one ]; then ln -s near "$S/far"; far=$S/near; else git clone -q "$S/near" "$S/far"; far=$S/far; fi
+b=subagent-1; t=$far.worktrees/$b
+git -C "$far" worktree add -q -b $b "$t" "$base"
+cd "$t"; echo two > two; git add two; git commit -qm two
+git -C "$far" update-ref refs/final/$b "$base"
+if [ "$2" = back ] && [ "$4" != one ]; then git -C "$S/near" fetch -q "$far" "$b:refs/heads/$b"; fi
+eval "$3"
+printf '%s\t%s' "$base" "$t""#
+
+/// What is left there after `far_tidy`: the worktree, the branch, the ref; then whether the branch is here, a ref too many.
+priv const TIDY_LEFT: str = r#"cd "$1/far"; [ -e "$2" ] && printf 'tree '
+git rev-parse -q --verify refs/heads/subagent-1 >/dev/null && printf 'branch '
+git rev-parse -q --verify refs/final/subagent-1 >/dev/null && printf 'ref '
+git -C "$1/near" rev-parse -q --verify refs/heads/subagent-1 >/dev/null && printf 'here '
+git -C "$1/near" for-each-ref refs/final/probe-subagent-1 | grep -q . && printf 'probe'; exit 0"#
+
+test "a worktree on another machine is taken away only when nothing of it is only there, and never a branch of this repository" {
+    provide { std.sys.Host } {
+        for (back, does, one, left) in [
+            ("back", ":", "", "here"),
+            // What did not come back keeps its branch; the same repository keeps all but the folder.
+            ("no", ":", "", "branch ref"),
+            ("back", ":", "one", "branch ref here"),
+            ("back", "echo x > new", "", "tree branch ref here"),
+            ("back", "echo x >> one", "", "tree branch ref here"),
+            ("back", "echo KEY > .env", "", "tree branch ref here"),
+            ("back", "echo x >> one; git stash -q", "", "tree branch ref here"),
+            ("back", "git switch -q -c other", "", "tree branch ref here"),
+            ("back", "git switch -q --detach", "", "tree branch ref here"),
+            ("back", "git worktree lock .", "", "tree branch ref here"),
+            ("back", "printf 'final-in\\t%s\\nfinal-folders\\t1\\n' \"$$t/sub\" > $$S/chats", "", "tree branch ref here"),
+            ("back", ": > $$S/chats", "", "tree branch ref here"),
+        ] {
+            let err = ""
+            let top = (run_tool("/bin/sh", ["-c", "cd -P -- \"$$(mktemp -d)\" && pwd -P"], "/", mut err) ?? "").trim()
+            assert top.starts_with("/")
+            let made = (run_tool("/bin/sh", ["-c", TIDY_SETUP, "sh", top.clone(), back.clone(), does.clone(), one.clone()], "/", mut err) ?? "failed $err").split("\t")
+            assert made.len() == 2
+            let all = far_tidy(["/usr/bin/env", "HOME=$top/home", "/bin/sh", "-c", "exec sh -c \"$$1\"", "sh"], "studio", "$top/near", "subagent-1", made[0], made[1])
+            let said = run_tool(all[0], all.slice(1, all.len()), "/", mut err) ?? "failed $err"
+            assert said_at(said, if left.contains("tree") { "final-why" } else { "final-tidied" }) is .Some(_)
+            let is = (run_tool("/bin/sh", ["-c", TIDY_LEFT, "sh", top.clone(), made[1].clone()], "/", mut err) ?? "failed").trim()
+            if is != left { std.sys.Stdio.eprintln("$back, $does, $one: $is") }
+            assert is == left
+            let _ = run_tool("/bin/rm", ["-rf", top.clone()], "/", mut err)
+        }
+    }
+}
+
+test "a worktree there is looked at only for a subagent put away, over a link that is up anyway, and once" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = far_server("k")
+        s.fars[0].outbox.clear()
+        s.fars[0].owes = false
+        s.far_told("ssh://studio", ["k\ttrack\t0\t${record("user", "count")}", "k\ttrack\t1\tstopped\t"])
+        s.fars[0].owes = false
+        s.ways = [FarWay { at: "ssh://studio", up: true }]
+        assert !s.may_tidy(s.fars[0])
+        s.chats[1].archived = true
+        assert s.may_tidy(s.fars[0]) && !s.far_busy()
+        s.ways[0].tidied.push("k")
+        assert !s.may_tidy(s.fars[0])
+        s.ways = [FarWay { at: "ssh://studio" }]
+        assert !s.may_tidy(s.fars[0])
+    }
+}

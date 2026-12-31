@@ -49,7 +49,7 @@ pub struct FarWant { id: str, parent: str, dir: str, on: str, folder: str, model
 
 /// How this server stands with a machine it has subagents on.
 @derive(Eq, Show)
-pub struct FarWay { at: str, up: bool = false, why: str = "", fails: u64 = 0, retry: i64 = 0, quiet: i64 = 0 }
+pub struct FarWay { at: str, up: bool = false, why: str = "", fails: u64 = 0, retry: i64 = 0, quiet: i64 = 0, tidied: Vec<str> = [] }
 
 /// Whether the chat is a copy of one another machine's server keeps.
 pub fn Chat.far(s: Chat) -> bool { remote_of(s.cwd) is .Some(_) }
@@ -679,8 +679,8 @@ pub fn Server.send_tracks(mut s: Server) needs { std.sys.Env, std.sys.Fs } {
 /// A connection to a machine's server: until `ready`, what it says is why it is not.
 pub struct FarLink { at: str, child: std.sys.IoChild, inbox: std.bytes.Bytes, outbox: std.bytes.Bytes, said: str, ready: bool, due: i64, tracked: Vec<str>, sent: Vec<str> }
 
-/// A script at work for subagent `id`: its worktree being made (`want`), or its commits brought back.
-pub struct FarJob { id: str, want: Option<FarWant>, child: std.sys.PipeChild, out: std.bytes.Bytes, since: i64 }
+/// A script at work for subagent `id`: its worktree being made (`want`) or taken away (`tidy`), or its commits brought back.
+pub struct FarJob { id: str, want: Option<FarWant>, tidy: bool = false, child: std.sys.PipeChild, out: std.bytes.Bytes, since: i64 }
 
 /// How long a script may take before it is ended: a commit that is not there may bring much with it.
 priv const FAR_JOB_WAIT: i64 = 300000000000
@@ -734,20 +734,42 @@ priv fn step_jobs(home: str, mut s: Server, mut jobs: Vec<FarJob>) needs { std.s
         let ok = try { jobs.push(FarJob { id: k.id.clone(), want: .None, child: std.sys.spawn_stdin(far_cmd(args, home))?, out: std.bytes.Bytes.new(), since: now }); true } catch { std.sys.IoError { .. } => false }
         if !ok { s.far_ended(k.id, "") }
     }
+    for k in s.fars.clone() {
+        if !s.may_tidy(k) || jobs.any(|j| j.id == k.id) { continue }
+        let w = s.way(machine_at(k.place))
+        s.ways[w].tidied.push(k.id.clone())
+        let args = far_tidy(far_reach(home, k.place), far_name(k.place), k.repo, k.branch, k.base, path_there(k.place))
+        let _ = try { jobs.push(FarJob { id: k.id.clone(), want: .None, tidy: true, child: std.sys.spawn_stdin(far_cmd(args, home))?, out: std.bytes.Bytes.new(), since: now }); true } catch { std.sys.IoError { .. } => false }
+    }
     let i: u64 = 0
     while i < jobs.len() {
         let done = try { poll(mut jobs[i].child, mut jobs[i].out)? == .Some(0) } catch { std.sys.IoError { .. } => true }
         let late = now - jobs[i].since > FAR_JOB_WAIT
         if !done && !late { i += 1; continue }
         let j = jobs.remove(i) ?? return
-        let FarJob { id, want, child, out, .. } = move j
+        let FarJob { id, want, tidy, child, out, .. } = move j
         child.abort()
         let said = if late && !done { "timed out" } else { std.text.from_utf8_lossy(out.view_of()) }
         if want is .Some(w) {
             s.wants.retain(|x| x.id != id)
             s.far_made(w, said)
+        } else if tidy {
+            if said_at(said, "final-tidied") is .Some(_) {
+                for k in mut s.fars { if k.id == id { k.tidied = true } }
+                s.keep_fars()
+            }
         } else { s.far_ended(id, said) }
     }
+}
+
+/// Whether the worktree of `k` may be looked at to be taken away: it is put away, all of it was told and heard, and a
+/// link to its machine is up for another reason (once a link: what kept it stays so). One not put away is still
+/// written to, and works there.
+pub fn Server.may_tidy(s: Server, k: FarKid) -> bool {
+    if k.tidied || !k.let_go.is_empty() || k.calls() { return false }
+    let c = s.index(k.id) ?? return false
+    let at = machine_at(k.place)
+    s.chats[c].archived && !at_work(s.chats[c]) && !s.chats[c].unstarted() && s.ways.any(|w| w.at == at && w.up && !w.tidied.contains(k.id))
 }
 
 priv fn Server.way(mut s: Server, at: str) -> u64 {
