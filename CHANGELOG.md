@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+The command centre
+
+- ⌘K opens one place with every chat, agent and command, and your projects, machines, models and settings. With
+  nothing typed it shows what needs you first, then your latest chats and agents and a few commands. Type and the best
+  match is first; what was said in a chat is found too, under the rest. Enter opens, ⌘Enter opens a chat to the
+  side, → shows what else a chat's row can do. It works with the sidebar hidden, and leaves it hidden.
+- The sidebar's search is on ⌘F now.
+- In the terminal, Ctrl+K has the commands under the chats.
+
 In the terminal
 
 - `final` opens Final in the terminal you are in, on the chat you used last there: `final ~/app` in a folder,
