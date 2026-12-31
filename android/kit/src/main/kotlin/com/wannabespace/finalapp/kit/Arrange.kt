@@ -58,7 +58,30 @@ fun manyStarts(chats: List<Chat>): Boolean = chats.filter { !it.archived && !it.
 /** Whether [chats] are on more than one machine, so each row also names its machine. */
 fun manyMachines(chats: List<Chat>): Boolean = chats.map { it.machine }.distinct().size > 1
 
-/** Where a chat is from, as its row and its group by place say it (App.where_from): its worktree's
+/** What names the project of each of [chats] as its group says it (project_names in worktrees/places.blood), by
+ *  [projectKey]: the folder's name, after its machine's when [machine] gives one, and only where another project of
+ *  that machine has the same, as much of its path as tells them apart. */
+fun projectNames(chats: List<Chat>, machine: (Chat) -> String?): Map<String, String> {
+    class Start(val key: String, val on: String, val far: String?, val given: String?, val path: List<String>)
+    val starts = chats.distinctBy { projectKey(it) }.map { c ->
+        val r = if (c.far) Remote.of(c.home) else null
+        Start(projectKey(c), c.machine + "#" + (r?.machine?.address ?: ""), r?.name, machine(c), (r?.path ?: c.home).split('/').filter { it.isNotEmpty() })
+    }
+    return starts.groupBy { it.path.lastOrNull() }.values.flatMap { alike ->
+        alike.map { s ->
+            var n = 1
+            for (o in alike) if (o !== s && o.on == s.on) while (n < s.path.size && s.path.takeLast(n) == o.path.takeLast(n)) n++
+            val w = s.path.takeLast(n).joinToString("/").ifEmpty { "/" }
+            val named = s.given != null || (s.far != null && alike.any { it.on != s.on })
+            s.key to if (named) "${s.far ?: s.given} · $w" else w
+        }
+    }.toMap()
+}
+
+/** A chat's project among those of [projectNames]. */
+fun projectKey(c: Chat): String = c.machine + "#" + c.home
+
+/** Where a chat is from, as its row says it (App.where_from): its worktree's
  *  branch, else its folder's name; before it its machine's name when [machine] is given. */
 fun whereFrom(c: Chat, machine: String?): String {
     val w = c.branch.ifEmpty { folderName(c.cwd) }

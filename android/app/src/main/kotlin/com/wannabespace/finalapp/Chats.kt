@@ -41,6 +41,8 @@ import com.wannabespace.finalapp.kit.manyStarts
 import com.wannabespace.finalapp.kit.rowPlace
 import com.wannabespace.finalapp.kit.shelves
 import com.wannabespace.finalapp.kit.under
+import com.wannabespace.finalapp.kit.projectKey
+import com.wannabespace.finalapp.kit.projectNames
 import com.wannabespace.finalapp.kit.whereFrom
 import java.time.Duration
 import java.time.Instant
@@ -61,7 +63,9 @@ internal fun ChatsScreen(project: Project) {
     val a = AppModel.arranged
     val listed = project.listed
     val many = manyStarts(listed)
-    val groups = shelves(listed.filter { project.matches(it, find) }, a, { project.label(it) }, { whereFrom(it, null) })
+    val found = listed.filter { project.matches(it, find) }
+    val names = projectNames(found) { null }
+    val groups = shelves(found, a, { project.label(it) }, { names[projectKey(it)] ?: "" })
     val worktrees = project.chats.filter { it.inWorktree }.map { it.cwd }.toSet()
     // Which of the rows' worktrees are gone, asked once for all of them (Script.goneAll).
     LaunchedEffect(worktrees) { machine.lookGone(worktrees.toList()) }
@@ -244,7 +248,8 @@ internal fun EverywhereScreen() {
             item { Search(find, { find = it }, "Search chats and places", Modifier.padding(bottom = 8.dp)) }
             // The links that are not in.
             items(links.filter { it.state != LinkState.Joined }) { p -> LinkNote(p.state, p.machine, Modifier.padding(bottom = 8.dp)) { p.retry() } }
-            for ((name, chats) in shelves(found, a, { hosts[it.machine]?.label(it) ?: it.model }, { whereFrom(it, on(it)) })) {
+            val names = projectNames(found) { on(it) }
+            for ((name, chats) in shelves(found, a, { hosts[it.machine]?.label(it) ?: it.model }, { names[projectKey(it)] ?: "" })) {
                 if (name.isNotEmpty()) item("label $name") { SectionLabel(name, Modifier.padding(horizontal = Space.inset).padding(top = 8.dp)) }
                 items(chats, { it.machine + "#" + it.id }) { c ->
                     val p = hosts.getValue(c.machine)

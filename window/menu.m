@@ -2,6 +2,7 @@
 // `final_menu_take`), right-click context menus, the window's chrome (title-strip drag, frame autosave, Dock badge,
 // dropped files), the clipboard's images and text, thumbnails, preferences, and banners.
 #import <AppKit/AppKit.h>
+#import <malloc/malloc.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Security/Security.h>
 #import <ServiceManagement/ServiceManagement.h>
@@ -81,6 +82,22 @@ int32_t final_menu_install(void) {
     }
     return 1;
 }
+
+// 1 while macOS says it is short of memory.
+int32_t final_memory_short(void) {
+    static dispatch_source_t source;
+    static int32_t level;
+    if (!source) {
+        source = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0, DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, dispatch_get_main_queue());
+        dispatch_source_t s = source;
+        dispatch_source_set_event_handler(s, ^{ level = dispatch_source_get_data(s) & DISPATCH_MEMORYPRESSURE_NORMAL ? 0 : 1; });
+        dispatch_resume(s);
+    }
+    return level;
+}
+
+// What was freed and malloc keeps for later goes back to macOS.
+void final_memory_give(void) { malloc_zone_pressure_relief(NULL, 0); }
 
 // 1 when the item was picked since the last call.
 int32_t final_menu_take(void) {

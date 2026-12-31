@@ -30,6 +30,18 @@ import Testing
     #expect(!manyStarts([a, d]))
 }
 
+@Test func projectsOfOneFolderNameAreToldApart() {
+    let at = { (id: String, cwd: String, machine: String) in var c = Chat(id: id, cwd: cwd); c.machine = machine; return c }
+    let a = at("a", "/w/own/final", "1"), b = at("b", "/w/work/final.worktrees/fix", "1"), c = at("c", "/w/site", "1"), d = at("d", "/w/own/final", "2")
+    let one = projectNames([a, b, c], machine: { _ in nil })
+    #expect([a, b, c].map { one[projectKey($0)] } == ["own/final", "work/final", "site"])
+    let two = projectNames([a, b, d], machine: { $0.machine == "1" ? "mini" : "box" })
+    #expect([a, b, d].map { two[projectKey($0)] } == ["mini · own/final", "mini · work/final", "box · final"])
+    let far = at("e", "ssh://box/w/own/final", "1")
+    let both = projectNames([a, far], machine: { _ in nil })
+    #expect([a, far].map { both[projectKey($0)] } == ["final", "box · final"])
+}
+
 @Test func theListGroupsAndSortsAsTheMacsShelves() {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     func chat(_ id: String, _ cwd: String, active: Double, started: Double, model: String) -> Chat {

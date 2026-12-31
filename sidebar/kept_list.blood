@@ -1,0 +1,222 @@
+namespace final
+
+/// What is worked out from every chat at once: the list's order and groups, its counts, who started whom, what waits
+/// on the person. Thousands of chats are too many to go through for each question of a frame, so it is worked out in
+/// one go (`App.work_out`) and held until something it is made of changes.
+///
+/// `App.relist` alone says when: it reads what each chat has a part in it by (`Chat.list_stamp`) and what the window
+/// has (`App.list_key`). A new thing the list depends on goes into one of the two.
+pub struct ChatList {
+    /// Whether it is as the chats are now: only while nothing can change them, a frame being drawn above all. With it
+    /// off, what asks works it out anew.
+    on: bool = false,
+    /// Whether `App.said` has been read for every chat as it is now.
+    read: bool = false,
+    stamps: Vec<u64> = [],
+    key: u64 = 0,
+    /// When the chats were last looked through for a change (`App.relist`).
+    looked: i64 = 0,
+    /// The wall times between which it holds: a day turning moves chats to other groups.
+    from: i64 = 0,
+    until: i64 = 0,
+    shelves: Vec<Shelf> = [],
+    order: Vec<u64> = [],
+    bots: Vec<u64> = [],
+    /// The chats folding shut in their place (`App.leaving`).
+    leaving: Vec<u64> = [],
+    /// Under Archived, in the order the chats were made and in the list's.
+    stored: Vec<u64> = [],
+    archive: Vec<u64> = [],
+    /// How many plain chats there are, and how many of them the search finds.
+    kept: u64 = 0,
+    listed: u64 = 0,
+    /// The agent that started each chat, `NO_CHAT` for none, and whether each waits on the person.
+    boss: Vec<u64> = [],
+    needs: Vec<bool> = [],
+    /// Whether each chat's row has its second line.
+    tall: Vec<bool> = [],
+    /// The chats each chat started, by its id, oldest first.
+    kid_at: Map<str, u64> = Map.new(),
+    kids: Vec<Vec<u64>> = [],
+    /// Those at work, those with a turn's clock to start or stop, those that ended unseen or wait for a limit, the agents, those not started, those
+    /// with a draft or a message on its way, and how many are put away.
+    busy: Vec<u64> = [],
+    timed: Vec<u64> = [],
+    news: Vec<u64> = [],
+    agents: Vec<u64> = [],
+    blank: Vec<u64> = [],
+    writing: Vec<u64> = [],
+    away: u64 = 0,
+    unseen: u64 = 0,
+    next: Option<str> = .None,
+    /// Whether the chats start from more than one folder (`App.many_starts`), and the folders of this Mac they do.
+    many: bool = false,
+    homes: Vec<str> = [],
+    /// The chat last active on each machine, by each CLI and by any.
+    latest: Vec<Latest> = [],
+}
+
+pub struct Latest { machine: str, agent: Option<Agent>, chat: u64 }
+
+pub const NO_CHAT: u64 = 18446744073709551615
+
+/// The chats chat `id` started, oldest first.
+pub fn ChatList.kids_of(l: ChatList, id: str) -> Vec<u64> {
+    let k = l.kid_at.get(id) ?? NO_CHAT
+    if k == NO_CHAT { [] } else { l.kids[k].clone() }
+}
+
+/// What of the chat the list is made of, as a number; `titled` while a search asks for what it is called and says.
+pub fn Chat.list_stamp(c: Chat, titled: bool) -> u64 {
+    let marks: u64 = 0
+    for on in [c.archived, c.busy, c.unread, c.unstarted(), c.drafted(), c.sending(), c.hold is .Some(_), !c.asks_as.is_empty(), c.copied > 0, !c.bot.is_empty(), c.whole, c.earlier == 0, c.since > 0] { marks = marks * 2 + (if on { 1 } else { 0 }) }
+    let s = Stamp {}.u64(marks ^ c.id.hash()).u64(c.active.to_u64() ^ c.cwd.hash()).u64(c.started.to_u64() ^ c.pick.hash())
+    if !c.parent.is_empty() || !c.next.is_empty() || !c.model.is_empty() { s = s.str(c.parent).str(c.next).str(c.model) }
+    for k in c.kid_asks { s = s.str(k) }
+    if !titled { return s.finish() }
+    s = s.str(c.bot).str(c.name).str(c.origin).str(c.origin_title).str(c.draft.text)
+    for p in c.pastes { s = s.str(p) }
+    if c.items.find(|it| it.kind == Kind.User) is .Some(it) { s = s.str(it.text) }
+    s.u64(if c.whole && c.earlier == 0 { c.said_size() } else { 0 }).finish()
+}
+
+/// What of the window the list is made of, as a number.
+priv fn App.list_key(s: App) -> u64 {
+    let k = Stamp {}.u64(s.chats.len()).u64(s.current).str(s.cwd).i64(s.zone + 86400).bool(s.still)
+    k = k.str("${s.group_by}${s.sort_by}").bool(s.show_model).bool(s.show_time).bool(s.show_place).str("${s.chats_shown}")
+    for b in s.far_bots { k = k.str(b.id).str(b.place).str(b.name) }
+    for m in s.met { k = k.str(m) }
+    for g in s.tidy.gone { k = k.str(g) }
+    for m in s.models { k = k.str(m.series).str(m.name) }
+    // The chats folding shut.
+    for b in s.beats.list { if b.key.starts_with("gone:") { k = k.str(b.key).bool(s.beat(b.key) is .Some(_)) } }
+    k = k.str(s.noticed.chat).bool(s.noticed.draft.is_empty())
+    let find = s.search.trim()
+    if find.is_empty() { return k.finish() }
+    k = k.str(find).str(s.other_keys(find)).str(s.hits_for).str(s.copy_hits_for).str(s.lines_for)
+    for h in s.hits { k = k.str(h) }
+    for h in s.copy_hits { k = k.str(h.0).bool(h.1.is_empty()) }
+    for h in s.hit_lines { k = k.str(h.0).bool(h.1.is_empty()) }
+    k.finish()
+}
+
+/// Lets the list be read after a pass of the window's loop that asks for no frame: nothing the person sees has
+/// changed, so it is as it was. It is looked at all the same once a second, and whenever `draws`.
+pub fn App.list_after(mut s: App, draws: bool) {
+    if draws || s.chats.len() != s.list.stamps.len() || s.now - s.list.looked > 1000000000 || s.now < s.list.looked || s.list_key() != s.list.key { s.relist() } else { s.list.on = true; s.list.read = s.said_for == s.search.trim() && !s.said_for.is_empty() }
+}
+
+/// Brings the list up to the chats as they are, and lets it be read until the next change (`App.list_off`).
+pub fn App.relist(mut s: App) {
+    let find = s.search.trim()
+    let key = s.list_key()
+    let titled = !find.is_empty()
+    let same = key == s.list.key && s.list.stamps.len() == s.chats.len() && s.now >= s.list.from && s.now < s.list.until
+    if !same || s.said_for != find { s.list.stamps.clear() }
+    let n = s.list.stamps.len()
+    for i in 0..s.chats.len() {
+        let x = s.chats[i].list_stamp(titled)
+        if i >= n { s.list.stamps.push(x) } else if s.list.stamps[i] != x { s.list.stamps[i] = x; same = false }
+    }
+    s.list.looked = s.now
+    if same { s.list.on = true; s.list.read = titled; return }
+    if !s.ids_hold() { s.note_ids() }
+    s.keep_said()
+    let stamps = std.mem.take(mut s.list.stamps)
+    s.list = ChatList { stamps, key, looked: s.now, read: titled }
+    s.list = s.work_out()
+    // A row's height asks what else is in the list.
+    s.list.on = true
+    s.list.tall = [s.two_lines(i) for i in 0..s.chats.len()]
+}
+
+/// The chats may change from here on.
+pub fn App.list_off(mut s: App) { s.list.on = false; s.list.read = false }
+
+/// The list as the chats are now, all of it but the rows' heights.
+pub fn App.work_out(s: App) -> ChatList {
+    let n = s.chats.len()
+    let out = ChatList { stamps: s.list.stamps.clone(), key: s.list.key, looked: s.list.looked, from: s.now, until: next_day(s.now, s.zone), read: s.list.read }
+    let bots: Map<str, u64> = Map.new()
+    for i in 0..n {
+        let c = s.chats[i]
+        if !c.bot.is_empty() && !bots.contains(c.id) { bots.insert(c.id.clone(), i) }
+        if !c.parent.is_empty() {
+            let k = out.kid_at.get(c.parent) ?? out.kids.len()
+            if k == out.kids.len() { out.kid_at.insert(c.parent.clone(), k); out.kids.push([]) }
+            out.kids[k].push(i)
+        }
+        // One from a clock ahead of this one counts as now is until its time comes (`Chat.touched`).
+        for at in [c.active, c.started] { if at >= s.now && at < out.until { out.until = at + 1 } }
+    }
+    let plain: Vec<u64> = []
+    let homes: Map<str, bool> = Map.new()
+    let first = ""
+    let seen = ""
+    for i in 0..n {
+        let c = s.chats[i]
+        let boss = if c.parent.is_empty() { NO_CHAT } else { bots.get(c.parent) ?? NO_CHAT }
+        out.boss.push(boss)
+        out.needs.push(boss == NO_CHAT && s.waits_with(i, out.kids_of(c.id)))
+        if c.busy { out.busy.push(i) }
+        if c.busy || c.since != 0 { out.timed.push(i) }
+        if c.unread || c.hold is .Some(_) { out.news.push(i) }
+        if !c.bot.is_empty() { out.agents.push(i) }
+        if c.blank() { out.blank.push(i) }
+        if c.drafted() || c.sending() { out.writing.push(i) }
+        if c.archived && !c.unstarted() { out.away += 1 }
+        let found = s.matches(i)
+        if !c.bot.is_empty() && !c.archived && found { out.bots.push(i) }
+        let kept = s.kept(i)
+        let away = s.leaving(i)
+        if away { out.leaving.push(i) }
+        if found && c.archived && !c.unstarted() { out.stored.push(i) }
+        if c.bot.is_empty() && boss == NO_CHAT {
+            if kept { out.kept += 1 }
+            if kept && found { out.listed += 1 }
+            if (kept && found) || away { plain.push(i) }
+            if kept && c.cwd != seen && !c.unstarted() {
+                seen = c.cwd.clone()
+                let at = start_of(seen)
+                if first.is_empty() { first = at } else if at != first { out.many = true }
+            }
+        }
+        if kept && c.bot.is_empty() && !homes.contains(c.cwd) && remote_of(c.cwd) is .None { homes.insert(c.cwd.clone(), true); out.homes.push(c.cwd.clone()) }
+        if c.unread && !c.archived && boss == NO_CHAT && (c.copied == 0 || s.met.contains(machine_of(c.cwd))) { out.unseen += 1 }
+        if !c.unstarted() {
+            for a in [Option<Agent>.None, Option<Agent>.Some(c.agent())] {
+                let k = out.latest.find_index(|l| l.agent == a && on_machine(c.cwd, l.machine))
+                if k is .Some(k) { if c.active > s.chats[out.latest[k].chat].active { out.latest[k].chat = i } } else { out.latest.push(Latest { machine: machine_of(c.cwd), agent: a, chat: i }) }
+            }
+        }
+    }
+    out.archive = s.sorted(out.stored)
+    out.shelves = s.shelved(s.sorted(plain))
+    out.next = s.unseen_next(out.boss, out.needs)
+    out.order = out.bots.clone()
+    if s.chats_open() { for sh in out.shelves { for i in sh.chats { if s.kept(i) && s.matches(i) { out.order.push(i) } } } }
+    out
+}
+
+/// How many plain chats there are, whatever is searched for; how many the search finds under Archived, and those in
+/// the list's order; and the chats folding shut in their place.
+pub fn App.chats_kept(s: App) -> u64 { if s.list.on { s.list.kept } else { s.work_out().kept } }
+pub fn App.chats_stored(s: App) -> u64 { if s.list.on { s.list.stored.len() } else { s.work_out().stored.len() } }
+pub fn App.chats_archived(s: App) -> Vec<u64> { if s.list.on { s.list.archive.clone() } else { s.work_out().archive } }
+pub fn App.chats_leaving(s: App) -> Vec<u64> { if s.list.on { s.list.leaving.clone() } else { s.work_out().leaving } }
+
+/// The folders of this Mac its plain and new chats work in, each once.
+pub fn App.homes(s: App) -> Vec<str> { if s.list.on { s.list.homes.clone() } else { s.work_out().homes } }
+
+/// The chats at work, those with news (ended unseen, or waiting for a limit), the agents, and those not started.
+pub fn App.busy_chats(s: App) -> Vec<u64> { if s.list.on { s.list.busy.clone() } else { [i for i in 0..s.chats.len() if s.chats[i].busy] } }
+pub fn App.timed_chats(s: App) -> Vec<u64> { if s.list.on { s.list.timed.clone() } else { [i for i in 0..s.chats.len() if s.chats[i].busy || s.chats[i].since != 0] } }
+pub fn App.chats_with_news(s: App) -> Vec<u64> { if s.list.on { s.list.news.clone() } else { [i for i in 0..s.chats.len() if s.chats[i].unread || s.chats[i].hold is .Some(_)] } }
+pub fn App.agent_chats(s: App) -> Vec<u64> { if s.list.on { s.list.agents.clone() } else { [i for i in 0..s.chats.len() if !s.chats[i].bot.is_empty()] } }
+pub fn App.blank_chats(s: App) -> Vec<u64> { if s.list.on { s.list.blank.clone() } else { [i for i in 0..s.chats.len() if s.chats[i].blank()] } }
+/// The chats with a draft, or a message their server has not said it has.
+pub fn App.writing_chats(s: App) -> Vec<u64> { if s.list.on { s.list.writing.clone() } else { [i for i in 0..s.chats.len() if s.chats[i].drafted() || s.chats[i].sending()] } }
+pub fn App.put_away(s: App) -> u64 { if s.list.on { s.list.away } else { s.chats.count(|c| c.archived && !c.unstarted()) } }
+
+/// When the day after the one `now` falls on begins, `zone` seconds east of UTC.
+priv fn next_day(now: i64, zone: i64) -> i64 { ((day_of(now, zone) + 1) * 86400 - zone) * 1000000000 }

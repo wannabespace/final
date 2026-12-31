@@ -19,6 +19,17 @@ pub const DRAFTS_LOOK: i64 = 100000000
 /// The longest the drafts wait to be written while typing goes on (ns).
 pub const DRAFTS_MOST: i64 = 500000000
 
+/// Whether the window is to draw again.
+priv fn draws_next(mut r: ui.app.Runner<Win, Msg>) -> bool {
+    let ix = r.find_slot(Win.Main) ?? return true
+    if move r.take_slot(ix) is .Some(lw) {
+        let due = lw.session.dirty
+        r.restore_slot(ix, move lw)
+        return due
+    }
+    true
+}
+
 /// Final's own updates (settings/updates.blood), opened before the window: a new build that falls on its way there
 /// is swapped back. None in a window that looks for none, and why.
 priv fn open_updates(testing: bool) -> (Vec<updater.Updates>, str) needs { std.sys.Host, Menu } {
@@ -100,6 +111,11 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
     a.sidebar_open = Menu.pref(PREF_SIDEBAR_CLOSED) == 0.0
     let saved_w = a.sidebar_w
     let dock_unread: i32 = 0
+    // Freed memory is to go back to macOS on the next pass, and whether it did once the chats were in.
+    let giving = false
+    let roomy = false
+    // The folder whose git is read next (`App.read_next`).
+    let ahead: Option<str> = .None
     // Whether macOS was asked for banners, and where a clicked banner's chat is handed over.
     let asked = false
     let clicked = "${std.sys.Env.var("HOME") ?? ""}/.final/banner.txt"
@@ -249,6 +265,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
     let layout = hotkeys.Layout {}
     let _ = layout.follow()
     a.twins = layout.twins.clone()
+    a.relist()
     while r.next(mut a, shell, { id, s, mut v =>
         let t = std.perf.now_ns()
         let c = if fl.on { hw.read().cycles ?? 0 } else { 0 }
@@ -262,7 +279,12 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
             let vp = v.vp()
             for p in s.drawn_panes(vp.w, vp.h, .Some(v.now_ns.to_i64())) { if p.chat { drawn_groups.push((p.group, s.chats[p.ix].id.clone(), drawn_turns(s, p))) } }
         }
-    }, update) {
+    }, { mut a, move msg, mut cmds =>
+        a.list_off()
+        update(mut a, move msg, mut cmds)
+        a.relist()
+    }) {
+        a.list_off()
         if layout.follow() {
             if !layout.twins.is_empty() { a.twins = layout.twins.clone() }
             r.invalidate(Win.Main)
@@ -311,16 +333,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
         }
         // The server quits; the window then finds none and starts a fresh one.
         if Menu.take() == 1 { a.outbox.push("quit\n") }
-        // The keyboard's menu items as they are now, a few times a second; one clicked does what
-        // its key does.
-        if menu && std.perf.now_ns() - keyed > 190000000 {
-            keyed = std.perf.now_ns()
-            let spec = menu_spec(a)
-            if spec != menu_was {
-                Menu.keys(spec)
-                menu_was = spec
-            }
-        }
+        // One of the menu's items clicked does what its key does.
         let tag = Menu.key_command()
         if tag > 0 {
             let rows = shortcuts(a)
@@ -401,8 +414,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
         // Files of copies let go, beside the loop.
         if a.copies_job() is .Some((what, args)) { if !jobs.start_sh("copies", what, args, "", 0) { a.copies_done("") } }
         if jobs.poll("copies") is .Some((out, _)) { a.copies_done(out) }
-        // A new chat's model follows what its machine says it can run.
-        a.fit_picks()
         // Arrival that waited for every machine's rows decides once they are in.
         if a.arriving != 0 && a.all_in() {
             let seed = a.arriving
@@ -414,15 +425,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
         // The paths of the chats about to be drawn, as their logs came in: links in their first frame.
         a.know_paths([g.1.clone() for g in a.frame_groups()])
         if sync_updates(mut a, mut updates, still_here) { r.invalidate(Win.Main) }
-        // Debugging only: where updates stand, a line of `$HOME/.final/updates` as that changes.
-        if testing {
-            let foot = if a.foot() == Foot.Update { (a.update_foot() ?? ("", "", "")).0 } else { "" }
-            let line = "${a.updates.version}\t${me}\t${a.updates.state}\t${foot}\t${if a.update_page() { a.update_words() } else { "" }}"
-            if line != updates_said {
-                updates_said = line.clone()
-                write_quiet("${a.home}/.final/updates", "${text_or_none("${a.home}/.final/updates")}${line}\n")
-            }
-        }
         if a.updates.go {
             a.updates.go = false
             // The new version takes this one's place once the window has closed, as the person closes it.
@@ -554,10 +556,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
         save_fleets(mut a)
         if a.projects_changed { save_projects(a) }
         keep_places(mut a)
-        // The bots this machine has, for the windows on other machines' list (once the replay is in).
-        // Only once the server there has answered: one that never does (a machine gone) leaves
-        // its bots as last seen.
-        if a.note_bots(a.live_machines(a.settled())) { write_quiet(far_file(), far_text(a.far_bots)) }
         a.projects_changed = false
         // A path from the home folder (a bot's own folder) is this Mac's.
         // A test window (`FINAL_OPEN=none`) opens nothing: what it would open is a line of `opened`.
@@ -655,21 +653,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
             }
         }
         if now - looked > 190000000 && debug { fl.took(inject(mut r, mut a)) }
-        if a.watch(now) { r.invalidate(Win.Main) }
         // What the chat in view's question offers, read once its turn has ended.
         if a.note_answers() { r.invalidate(Win.Main) }
-        // The Dock badge counts what ended unseen; it bounces for what ends after the replay.
-        let unread = a.unseen().to_i32()
-        if unread != dock_unread && !a.replaying {
-            Menu.dock(unread, if a.found && unread > dock_unread { 1 } else { 0 })
-            dock_unread = unread
-        }
-        // A banner for each turn that ends while Final is behind another app; macOS is asked
-        // for them at the first message sent, and a click opens its chat.
-        for b in a.ring() {
-            let _ = Menu.notify(b.title, b.text, b.chat, b.key)
-            if debug { told(b) }
-        }
         if a.sent && !asked {
             asked = true
             let _ = Menu.notify_ask()
@@ -715,6 +700,12 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
         if click >= 0 { context_menu(mut r, mut a, (click >> 32).to_f64().to_f32(), (click & 4294967295).to_f64().to_f32()) }
         let middle = Menu.middle_take()
         if middle >= 0 { middle_click(mut r, mut a, (middle >> 32).to_f64().to_f32(), (middle & 4294967295).to_f64().to_f32()) }
+        // Short of memory, what is not shown goes, and what that frees is given back once the pictures are let go too.
+        if giving { giving = false; Menu.memory_give() }
+        let short = a.short_told ?? (Menu.memory_short() == 1)
+        if short != a.short { a.short_of_memory(short); giving = short }
+        // So is the room the chats took as they came in, once.
+        if !roomy && a.all_in() && a.settled() { roomy = true; giving = true }
         if load_thumbs(mut r, mut a) { r.invalidate(Win.Main) }
         // The pictures the replies in view name, and those of the chats held whole, read as their
         // logs come in so that a chat opened shows them at their sizes from its first frame
@@ -773,7 +764,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
             checked_at = at
             checked_busy = a.chats[a.current].busy
             let _ = start_at(mut jobs, "scan", held_at, SCAN_SCRIPT, [path_there(held_at)], held_at, now)
-        } else if a.scanned && !jobs.busy("ahead") && a.read_next() is .Some(next) {
+        } else if a.scanned && !jobs.busy("ahead") && ahead is .Some(next) {
             // The other chats' folders, one at a time, so a chat's chips are whole as it opens.
             let _ = start_at(mut jobs, "ahead", next, SCAN_SCRIPT, [path_there(next)], next, now)
         }
@@ -798,7 +789,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
                 r.invalidate(Win.Main)
             }
         }
-        let busy_now = a.chats.count(|c| c.busy)
+        let busy_now = a.list.busy.len()
         if busy_now < working || (a.active && !was_active) { a.tidy.due = a.now }
         // The disks: at launch, every STORAGE_EVERY, and soon after a turn ends.
         if (busy_now < working && a.now - a.storage.asked > STORAGE_SOON) || a.now - a.storage.asked > STORAGE_EVERY { a.storage.due = true }
@@ -871,16 +862,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
         if jobs.poll("paths") is .Some((out, _)) { if a.take_paths(out) { r.invalidate(Win.Main) } }
         if sync_agents(mut a, mut vlook, mut vlook_out, mut vlook_at, mut vups, mut vups_out, mut vups_at) { r.invalidate(Win.Main) }
         if sync_phones(mut a, mut phone_kid, mut phone_out, mut phone_at) { r.invalidate(Win.Main) }
-        // A chat at work moves only its marks: the window ticks while one shows, and otherwise
-        // draws for what changes.
-        let ticks = ((a.working() || a.dictation_moves()) && a.ticking) || a.agents_ticking() || a.spent_waits() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.pictures.any(|p| p.coming()) || a.page_wait is .Some(_) || a.viewer_resting()
-        r.set_idle_wait_ms(a.loop_wait(ticks))
-        if ticks && now - ticked > 100000000 {
-            ticked = now
-            r.invalidate(Win.Main)
-        }
-        // The micro-interactions a change calls for, and a frame whenever one's step moves.
-        if a.notice(now) { r.invalidate(Win.Main) }
         // The strip drags the window but for the sidebar's toggle, and has the lights on its middle.
         let side = a.sidebar_at(a.window_w)
         if a.sidebar_open { Menu.chrome(HEADER_H, HEADER_MID, LIGHTS_X, side - 42.0, side - 6.0) } else { Menu.chrome(HEADER_H, HEADER_MID, LIGHTS_X, LIGHTS_W - 4.0, LIGHTS_W + 32.0) }
@@ -910,25 +891,6 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
             saved_open = a.sidebar_open
             Menu.set_pref(PREF_SIDEBAR_W, saved_w)
             Menu.set_pref(PREF_SIDEBAR_CLOSED, if saved_open { 0.0 } else { 1.0 })
-        }
-        // The drafts, written once typing rests, every `DRAFTS_MOST` while it goes on, and at once as a
-        // message goes or comes back echoed: whatever ends the window then has what the person wrote.
-        // Ordered, not fully synced, which takes tens of milliseconds the next key would wait for.
-        let going = a.unsure.len() + a.outbox.count(|x| x.starts_with("send\t"))
-        if now - drafts_at > DRAFTS_LOOK || going != drafts_going {
-            drafts_at = now
-            a.keep_drafts()
-            if a.drafts != saved_drafts {
-                if drafts_since == 0 { drafts_since = now }
-                if a.drafts == seen_drafts || going != drafts_going || now - drafts_since >= DRAFTS_MOST {
-                    let was = drafts_text(saved_drafts)
-                    saved_drafts = a.drafts.clone()
-                    drafts_since = 0
-                    write_ordered(drafts_path(), a.drafts_file(text_or_none(drafts_path()), was))
-                }
-            }
-            if a.drafts != seen_drafts { seen_drafts = a.drafts.clone() }
-            drafts_going = going
         }
         if now - scanned > 1000000000 {
             scanned = now
@@ -996,6 +958,77 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
             if text != a.clip_text {
                 a.clip_text = text
                 r.invalidate(Win.Main)
+            }
+        }
+        // The pass is over: the list as the chats are now, for what follows and for the next frame. None of it changes
+        // what the list is made of but where it is worked out again.
+        a.list_after(draws_next(mut r))
+        // A new chat's model follows what its machine says it can run.
+        if a.fit_picks() { a.relist() }
+        if a.watch(now) { a.relist(); r.invalidate(Win.Main) }
+        // The bots this machine has, for the windows on other machines' list (once the replay is in).
+        // Only once the server there has answered: one that never does (a machine gone) leaves
+        // its bots as last seen.
+        if a.note_bots(a.live_machines(a.settled())) { write_quiet(far_file(), far_text(a.far_bots)) }
+        // A banner for each turn that ends while Final is behind another app; macOS is asked
+        // for them at the first message sent, and a click opens its chat.
+        for b in a.ring() {
+            let _ = Menu.notify(b.title, b.text, b.chat, b.key)
+            if debug { told(b) }
+        }
+        // A chat at work moves only its marks: the window ticks while one shows, and otherwise
+        // draws for what changes.
+        let ticks = ((a.working() || a.dictation_moves()) && a.ticking) || a.agents_ticking() || a.spent_waits() || a.phones.stage == PhoneStage.Busy || a.phones.stage == PhoneStage.Code || a.pictures.any(|p| p.coming()) || a.page_wait is .Some(_) || a.viewer_resting()
+        r.set_idle_wait_ms(a.loop_wait(ticks))
+        if ticks && now - ticked > 100000000 {
+            ticked = now
+            r.invalidate(Win.Main)
+        }
+        // The micro-interactions a change calls for, and a frame whenever one's step moves.
+        if a.notice(now) { r.invalidate(Win.Main) }
+        // The drafts, written once typing rests, every `DRAFTS_MOST` while it goes on, and at once as a
+        // message goes or comes back echoed: whatever ends the window then has what the person wrote.
+        // Ordered, not fully synced, which takes tens of milliseconds the next key would wait for.
+        let going = a.unsure.len() + a.outbox.count(|x| x.starts_with("send\t"))
+        if now - drafts_at > DRAFTS_LOOK || going != drafts_going {
+            drafts_at = now
+            a.keep_drafts()
+            if a.drafts != saved_drafts {
+                if drafts_since == 0 { drafts_since = now }
+                if a.drafts == seen_drafts || going != drafts_going || now - drafts_since >= DRAFTS_MOST {
+                    let was = drafts_text(saved_drafts)
+                    saved_drafts = a.drafts.clone()
+                    drafts_since = 0
+                    write_ordered(drafts_path(), a.drafts_file(text_or_none(drafts_path()), was))
+                }
+            }
+            if a.drafts != seen_drafts { seen_drafts = a.drafts.clone() }
+            drafts_going = going
+        }
+        a.list_after(false)
+        // Debugging only: where updates stand, a line of `$HOME/.final/updates` as that changes.
+        if testing {
+            let foot = if a.foot() == Foot.Update { (a.update_foot() ?? ("", "", "")).0 } else { "" }
+            let line = "${a.updates.version}\t${me}\t${a.updates.state}\t${foot}\t${if a.update_page() { a.update_words() } else { "" }}"
+            if line != updates_said {
+                updates_said = line.clone()
+                write_quiet("${a.home}/.final/updates", "${text_or_none("${a.home}/.final/updates")}${line}\n")
+            }
+        }
+        ahead = if a.scanned { a.read_next() } else { .None }
+        // The Dock badge counts what ended unseen; it bounces for what ends after the replay.
+        let unread = a.unseen().to_i32()
+        if unread != dock_unread && !a.replaying {
+            Menu.dock(unread, if a.found && unread > dock_unread { 1 } else { 0 })
+            dock_unread = unread
+        }
+        // The keyboard's menu items as they are now, a few times a second.
+        if menu && std.perf.now_ns() - keyed > 190000000 {
+            keyed = std.perf.now_ns()
+            let spec = menu_spec(a)
+            if spec != menu_was {
+                Menu.keys(spec)
+                menu_was = spec
             }
         }
         if fl.on {

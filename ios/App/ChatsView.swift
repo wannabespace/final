@@ -17,7 +17,9 @@ struct ChatsView: View {
 
     /// The chats not archived under the labels of their groups (`shelves`).
     private var groups: [(String, [Chat])] {
-        shelves(shown(project.listed), Arrangement(arranged), model: { project.label($0) }, place: { whereFrom($0, machine: nil) })
+        let all = shown(project.listed)
+        let names = projectNames(all, machine: { _ in nil })
+        return shelves(all, Arrangement(arranged), model: { project.label($0) }, place: { names[projectKey($0)] ?? "" })
     }
 
     var body: some View {
