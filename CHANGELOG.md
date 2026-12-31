@@ -30,6 +30,8 @@ Agents
 
 - An agent asks how it stands with `final status`: model, context, tokens, cost, limits, folders, what it left
   running. `final set` changes its name, model and folders, or a subagent's name and model; the chat says who did it.
+- An agent's subagents are folded under it in the sidebar and on the phones until you open them with its chevron, and
+  stay as you left them. Shut, the agent's row says what goes on in them, what failed and what waits for a limit.
 - The rows of the sidebar no longer bounce while many chats start and end at once: each is in its place at once.
 - Sixteen subagents of an agent work at once, not four, each started a moment after the one before. The agent's
   chat shows them where it started them: what each does now, for how long, what it asks and what it wrote to

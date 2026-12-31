@@ -23,8 +23,13 @@ priv fn chat_row_in(mut v: ui.View<Msg>, a: App, i: u64, indent: f32, named: boo
     let title_font = ui.Font.sized(TEXT_MD, if bot { SANS_MEDIUM } else { SANS })
     let meta_font = ui.Font.sized(TEXT_SM, SANS_TABULAR)
     let meta_ink = text_style(mut v, t, TEXT_SM, SANS_TABULAR, t.muted)
-    let on = a.picks(i)
-    let shown = a.in_group(i)
+    // A bot's subagents shut under it: their rows' news and light are its own.
+    let under = if bot { a.under(i) } else { [] }
+    let open = bot && a.unfolded(i)
+    let hidden = if bot && !open { a.kids(c.id) } else { [] }
+    let (carried, news) = if bot { a.shut_news(i) } else { (Option<Status>.None, "") }
+    let on = a.picks(i) || hidden.any(|k| a.picks(k))
+    let shown = a.in_group(i) || hidden.any(|k| a.in_group(k))
     let editing = a.renaming == .Some(i) && a.rename_at == TitleAt.Row
     // Just archived (or a new chat's draft emptied), it folds shut on `ROOM` and the rows under
     // it close over where it was; a new chat's row opens the same way with its first character.
@@ -33,7 +38,8 @@ priv fn chat_row_in(mut v: ui.View<Msg>, a: App, i: u64, indent: f32, named: boo
     let label = if !leaving || !c.blank() { a.row_label(i) } else if a.beat("gone:${c.id}") is .Some((_, from)) { from } else { a.noticed.named.clone() }
     // A started chat's draft is in the composer while it is in view; a new chat's row is its draft.
     let resumes = a.can_resume(i)
-    let bot_is = if bot { bot_status(a.bot_state(i).0) } else { Status.Idle }
+    let own = if bot { bot_status(a.bot_state(i).0) } else { Status.Idle }
+    let bot_is = if own == Status.Working || own == Status.Idle { carried ?? own } else { own }
     let st = if bot { if resumes && bot_is == Status.Idle { Status.Stopped } else { bot_is } } else if on && c.status() == Status.Draft && !c.unstarted() { Status.Idle } else if leaving && c.unstarted() { Status.Draft } else { c.status() }
     let lead = indent + (if bot { BOT_FACE + ROW_GAP } else { 0.0 })
     // The row's inner width: the list's and the row's padding off, and what leads it.
@@ -59,8 +65,13 @@ priv fn chat_row_in(mut v: ui.View<Msg>, a: App, i: u64, indent: f32, named: boo
             // the fill a second Tab stop of the same box.
             if !editing && !leaving {
                 v.on_click(if c.archived { Msg.Unarchive { ix: i } } else { Msg.Select { ix: i } })
-                let said = if c.archived { "Restore ${c.label()}" } else if bot { "${c.label()}, ${m.time}" } else if c.unstarted() { "${label}, draft" } else { label }
-                v.describe(0u8, if shown { "$said, shown" } else { said })
+                let said = if c.archived { "Restore ${c.label()}" } else if bot { "${c.label()}, ${m.time}${if news.is_empty() || m.time == news { "" } else { ", $news" }}${if under.is_empty() || open { "" } else { ", collapsed" }}" } else if c.unstarted() { "${label}, draft" } else { label }
+                v.describe(if open && !under.is_empty() { ui.EXPANDED } else { 0u8 }, if shown { "$said, shown" } else { said })
+                // As in a Mac's outline: Right opens, then goes in; Left shuts, and from a subagent goes to its bot.
+                if !under.is_empty() {
+                    v.on_key(ui.KeyIn.Right, ui.Mods {}, if open { Msg.Focus { id: chat_row_id(a, under[0]) } } else { Msg.FoldKids { bot: c.id.clone() } })
+                    if open { v.on_key(ui.KeyIn.Left, ui.Mods {}, Msg.FoldKids { bot: c.id.clone() }) }
+                } else if a.bot_of(i) is .Some(b) { v.on_key(ui.KeyIn.Left, ui.Mods {}, Msg.Focus { id: chat_row_id(a, b) }) }
                 if on { prim.current(mut v) }
                 // An archived chat only comes back on a click.
                 if !c.archived { grip(mut v, a, c.id, label, a.leaves(i), .Some(Msg.Select { ix: i })) }
@@ -81,7 +92,7 @@ priv fn chat_row_in(mut v: ui.View<Msg>, a: App, i: u64, indent: f32, named: boo
             v.row("line", ui.Box { w: .Fill, h: .Fill, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: side + lead, top, right: side, bottom: h - top - LINE_H } }) { mut v =>
                 let settling = a.beat("settle:${c.id}") is .Some(_)
                 let slot = !c.unstarted() || st != Status.Idle || settling
-                let words = room - (if slot { ROW_GAP + H_XS } else { 0.0 }) - (if resumes { ROW_GAP + H_XS } else { 0.0 })
+                let words = room - (if slot { ROW_GAP + H_XS } else { 0.0 }) - (if resumes { ROW_GAP + H_XS } else { 0.0 }) - (if under.is_empty() { 0.0 } else { ROW_GAP + H_XS })
                 // Renamed, the title is a field in its own place, face and room; the rest of the
                 // row stays as it was. Enter keeps what is typed, Escape leaves the title as it was.
                 if editing {
@@ -102,6 +113,7 @@ priv fn chat_row_in(mut v: ui.View<Msg>, a: App, i: u64, indent: f32, named: boo
                             button(mut v, "button", if bot { "Continue agent" } else { "Continue chat" }, .Some(Msg.Resume { ix: i }), t, symbol: "play.fill", kind: .Ghost, size: .IconXs)
                         }
                     }
+                    if !under.is_empty() { v.row("fold", ui.Box { w: .Fixed { pt: H_XS }, h: .Fixed { pt: H_XS } }) { mut v => button(mut v, "button", if open { "Hide subagents" } else { "Show subagents" }, .Some(Msg.FoldKids { bot: c.id.clone() }), t, symbol: if open { "chevron.down" } else { "chevron.right" }, kind: .Ghost, size: .IconXs) } }
                     v.stack("mark", ui.Box { w: .Fixed { pt: H_XS }, h: .Fixed { pt: H_XS } }) { mut v =>
                         let calm = v.style(ui.Style { opacity: if within { 0.0 } else { 1.0 }, hover_opacity: .Some(if c.unstarted() { 1.0 } else { 0.0 }), inherit_hover: true })
                         v.row("status", ui.Box { style: calm, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => status_mark(mut v, a, c, st, if live { t } else { Theme { now: ThemeNow { still: true, ..t.now }, ..t } }) }
@@ -124,7 +136,7 @@ priv fn chat_row_in(mut v: ui.View<Msg>, a: App, i: u64, indent: f32, named: boo
                 let dot = " · "
                 let tail = if m.time.is_empty() { "" } else { "${dot}${m.time}" }
                 let (model_room, _, _) = give_way(room - v.measure_text(tail, meta_font), if m.model.is_empty() { 0.0 } else { v.measure_text(m.model, meta_font) }, 0.0, 0.0, 12.0 + SPACE_3, 0.0)
-                let head = if model_room == 0.0 { m.time.clone() } else { "${prim.ellipsize(mut v, m.model, meta_font, model_room)}$tail" }
+                let head = if model_room == 0.0 { m.time.clone() } else { "${if v.measure_text(m.model, meta_font) <= model_room { m.model.clone() } else { prim.ellipsize(mut v, m.model, meta_font, model_room) }}$tail" }
                 if model_room > 0.0 { icon(mut v, "agent", agent_symbol(agent_of(c.chosen())), t.muted, box: 12.0, pt: 10.0) }
                 // A bot's state stays whole: past its room how long ago goes first, then the machine.
                 let machine_w = if m.machine.is_empty() { 0.0 } else { SPACE_3 + 11.0 + SPACE_3 + v.measure_text(m.machine, meta_font) }
@@ -215,7 +227,8 @@ pub struct Meta { model: str, time: str, place: str, machine: str = "", since: s
 
 /// What a bot's row's second line says: its state (a new one, that it waits for a task), how long
 /// ago it was last active while it is not at work (`since`, the first part to go), and its machine
-/// when `named`. No model: the composer's Model chip says it.
+/// when `named`. What needs the person in subagents shut under it (`App.shut_news`) stands in for "Idle", or
+/// goes after what it does. No model: the composer's Model chip says it.
 pub fn bot_meta(a: App, i: u64, named: bool) -> Meta {
     let c = a.chats[i]
     let (st, n) = a.bot_state(i)
@@ -224,9 +237,11 @@ pub fn bot_meta(a: App, i: u64, named: bool) -> Meta {
         let (held, back) = a.held_words(c)
         return Meta { model: "", time: held, place: "", machine: if named { machine_name(c.cwd) } else { "" }, since: back }
     }
-    let state = if c.unstarted() && !c.busy { "New" } else { bot_words(st, n) }
+    let (_, news) = a.shut_news(i)
+    let state = if c.unstarted() && !c.busy { "New" } else if st == BotState.Idle && !news.is_empty() { news.clone() } else { bot_words(st, n) }
     let still = st != BotState.Working && st != BotState.Waiting && !c.unstarted() && c.active > 0
-    Meta { model: "", time: state, place: "", machine: if named { machine_name(c.cwd) } else { "" }, since: if still { ago(c.active, a.now) } else { "" } }
+    let since = if !news.is_empty() && state != news { news } else if still { ago(c.active, a.now) } else { "" }
+    Meta { model: "", time: state, place: "", machine: if named { machine_name(c.cwd) } else { "" }, since }
 }
 
 pub fn row_meta(a: App, i: u64) -> Meta {

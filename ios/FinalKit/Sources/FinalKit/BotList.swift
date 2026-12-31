@@ -73,6 +73,21 @@ public extension Chat {
     }
 }
 
+extension Chat {
+    /// Whether a subagent needs the person though it asks nothing (`App.stuck_kid`).
+    var stuckKid: Bool { !archived && hold != nil || unread && endMark == "error" }
+}
+
+/// Which bots' subagents are open in the lists, by the bots' ids, as the Mac keeps them after `open=`: none until
+/// the person opens them.
+public func unfolded(_ text: String, _ bot: String) -> Bool { text.split(separator: ",").contains { $0 == bot } }
+
+/// `text` with bot `bot` opened, or shut if it was open.
+public func folding(_ text: String, _ bot: String) -> String {
+    let ids = text.split(separator: ",").map(String.init)
+    return (ids.contains(bot) ? ids.filter { $0 != bot } : ids + [bot]).joined(separator: ",")
+}
+
 /// A bot's state in words, as its row and header say it.
 public func botWords(_ st: BotState, _ working: Int) -> String {
     let agents = working == 1 ? "subagent" : "subagents"
@@ -114,10 +129,20 @@ public extension Project {
         return out
     }
 
-    /// The chats a bot's row has under it in the list (`App.bot_rows`): what works, what failed
-    /// unseen, or what is on screen. One that ended well is the bot's news, held by its agents list.
+    /// The chats a bot's row has under it in the list once it is open (`App.under`): what works, what waits for
+    /// its limit or an answer the bot left to the person, what failed unseen, or what is on screen. One that
+    /// ended well is the bot's news, held by its agents list.
     func under(_ bot: String) -> [Chat] {
-        kids(bot).filter { $0.busy || ($0.unread && $0.endMark == "error") || $0.id == watching }
+        let asks = chat(bot).flatMap(kidWaiting)?.id
+        return kids(bot).filter { $0.busy || $0.stuckKid || $0.id == asks || $0.id == watching }
+    }
+
+    /// What a bot's row says for the subagents shut under it that need the person (`App.shut_news`):
+    /// "1 waiting for a limit, 2 failed", "" for none; and whether one failed.
+    func carried(_ bot: String) -> (words: String, failed: Bool) {
+        let stuck = kids(bot).filter(\.stuckKid)
+        let held = stuck.filter { $0.hold != nil }.count, failed = stuck.count - held
+        return ([held > 0 ? "\(held) waiting for a limit" : "", failed > 0 ? "\(failed) failed" : ""].filter { !$0.isEmpty }.joined(separator: ", "), failed > 0)
     }
 
     /// The agents button's words (`kids_label`): how many work, else how many it has; "" before its first.
