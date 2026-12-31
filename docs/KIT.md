@@ -42,7 +42,7 @@ bar, the Open panel, banners.
 
 | Final's | The kit's | Verdict |
 | --- | --- | --- |
-| image viewer, the asking card, rich text, what a search found | the same files | the kit's; they follow by `pull` |
+| image viewer, the asking card (without `ask_card_of`: the chats and the server keep its answers), rich text, what a search found | the same files, the card less that | the kit's; they follow by `pull` |
 | buttons, fields, rows, tiles, alerts, notices, panels, the dialog, fades, bars that wait | the kit's are plain | **Final's own**, over `prim`: the pixel style. `kit/kit.lock` says of each file why |
 | the find lists: Line, project and machines, model search, / and @ | `prim.Finder`, `command_dialog`, `combobox` | **no.** Weighed on the Line list first: its filter is one line over rows read afresh from the state each frame (`place_rows`), and its highlight is the one every list shares (`window/list_highlight.blood`). A `Finder` would hold a second copy of the rows and of the highlight to keep in step, and beside its hits the rows that make something ("New branch “x”"), levels with a Back row, and rows still coming. What of it a person feels is taken without it: Page keys by ten, the count said. So are the accents (`finds`, over `prim.fold`). Left: the runs that answered in ink (`Row.found`), a change of look for the owner to ask for |
 | no tooltips | `tooltip` | **no**, by the owner's rule (the final-ui skill, The system): a control's name goes to the screen reader and its shortcut shows while ⌘ is held. |
