@@ -65,11 +65,11 @@ class BotListTests {
         val done = "claude\t" + $$"""{"type":"result","duration_ms":1000}"""
         val ask = "claude\t" + $$"""{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?\n\n1. A thing\n2. B thing"}]}}"""
         val tell = "claude\t" + $$"""{"type":"assistant","message":{"content":[{"type":"text","text":"Done: the tests pass."}]}}"""
-        // A plain chat that ended asking, unseen: it needs the person; once seen, it does not.
+        // A plain chat that ended asking needs the person until it is answered, seen or not.
         for (r in listOf(records("user", listOf("go")), ask, done)) { p.receive("q\t" + r) }
         expect(p.needsYou(p.chat("q")!!))
         p.receive("q\t" + record("read", ""))
-        expect(!p.needsYou(p.chat("q")!!))
+        expect(p.needsYou(p.chat("q")!!) && !p.chat("q")!!.unread)
         // One that only finished is news, not a question.
         for (r in listOf(records("user", listOf("go")), tell, done)) { p.receive("t\t" + r) }
         expect(p.chat("t")!!.unread && !p.needsYou(p.chat("t")!!))
