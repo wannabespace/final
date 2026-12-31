@@ -2,7 +2,6 @@
 // `final_menu_take`), right-click context menus, the window's chrome (title-strip drag, frame autosave, Dock badge,
 // dropped files), the clipboard's images and text, thumbnails, preferences, and banners.
 #import <AppKit/AppKit.h>
-#import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Security/Security.h>
 #import <ServiceManagement/ServiceManagement.h>
@@ -32,53 +31,6 @@ static BOOL write_to(NSString *s, const uint8_t *path, uint64_t len) {
 static NSImage *image_at(const uint8_t *path, uint64_t len) {
     NSString *p = utf8_string(path, len);
     return p ? [[NSImage alloc] initWithContentsOfFile:p] : nil;
-}
-
-// A key equivalent's modifiers as `menu_spec` and `menu_lines` write them: ⌘ 1, ⇧ 2, ⌥ 4, ⌃ 8.
-static NSEventModifierFlags mods_of(int bits) {
-    NSEventModifierFlags mods = 0;
-    if (bits & 1) mods |= NSEventModifierFlagCommand;
-    if (bits & 2) mods |= NSEventModifierFlagShift;
-    if (bits & 4) mods |= NSEventModifierFlagOption;
-    if (bits & 8) mods |= NSEventModifierFlagControl;
-    return mods;
-}
-
-// Shortcuts on any keyboard layout: `ui` names a ⌘ or Control chord by the character the
-// current layout gives, so on Ukrainian or Russian ⌘C arrives as ⌘с and matches nothing.
-// As native apps do, such a chord names the key's character on the ASCII-capable layout.
-static IMP g_chars_by_mods = NULL;
-
-static NSString *ascii_chars(NSEvent *e) {
-    TISInputSourceRef src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
-    if (!src) return nil;
-    CFDataRef data = (CFDataRef)TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData);
-    NSString *out = nil;
-    if (data) {
-        const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(data);
-        UInt32 dead = 0;
-        UniChar chars[4];
-        UniCharCount n = 0;
-        if (UCKeyTranslate(layout, e.keyCode, kUCKeyActionDown, 0, LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask, &dead, 4, &n, chars) == noErr && n > 0) {
-            out = [NSString stringWithCharacters:chars length:n];
-        }
-    }
-    CFRelease(src);
-    return out;
-}
-
-static NSString *final_chars_by_mods(NSEvent *self, SEL _cmd, NSEventModifierFlags mods) {
-    NSString *s = ((NSString *(*)(id, SEL, NSEventModifierFlags))g_chars_by_mods)(self, _cmd, mods);
-    if (self.type != NSEventTypeKeyDown && self.type != NSEventTypeKeyUp) return s;
-    if (!(self.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl))) return s;
-    if (s.length && [s characterAtIndex:0] < 128) return s;
-    NSString *latin = ascii_chars(self);
-    return (latin.length && [latin characterAtIndex:0] >= 32 && [latin characterAtIndex:0] < 127) ? latin : s;
-}
-
-__attribute__((constructor)) static void final_keys_install(void) {
-    Method m = class_getInstanceMethod([NSEvent class], @selector(charactersByApplyingModifiers:));
-    if (m) g_chars_by_mods = method_setImplementation(m, (IMP)final_chars_by_mods);
 }
 
 static int g_restart = 0;
@@ -164,17 +116,18 @@ static NSArray *g_key_shape = nil;
 }
 @end
 
-static NSString *key_equivalent(NSString *name) {
-    unichar c = 0;
-    if ([name isEqualToString:@"tab"]) c = '\t';
-    else if ([name isEqualToString:@"return"]) c = '\r';
-    else if ([name isEqualToString:@"escape"]) c = 0x1b;
-    else if ([name isEqualToString:@"left"]) c = NSLeftArrowFunctionKey;
-    else if ([name isEqualToString:@"right"]) c = NSRightArrowFunctionKey;
-    else if ([name isEqualToString:@"up"]) c = NSUpArrowFunctionKey;
-    else if ([name isEqualToString:@"down"]) c = NSDownArrowFunctionKey;
-    else if ([name isEqualToString:@"f6"]) c = NSF6FunctionKey;
-    else return name;
+// A key as `menu_spec` and `menu_lines` write it (`shift+cmd+n`), "" for none: the character AppKit knows it by, and its modifiers.
+static NSString *key_equivalent(NSString *text, NSEventModifierFlags *mods) {
+    NSDictionary *held = @{@"cmd+": @(NSEventModifierFlagCommand), @"shift+": @(NSEventModifierFlagShift), @"alt+": @(NSEventModifierFlagOption), @"ctrl+": @(NSEventModifierFlagControl)};
+    NSDictionary *named = @{@"tab": @'\t', @"enter": @'\r', @"escape": @0x1b, @"left": @(NSLeftArrowFunctionKey), @"right": @(NSRightArrowFunctionKey), @"up": @(NSUpArrowFunctionKey), @"down": @(NSDownArrowFunctionKey), @"f6": @(NSF6FunctionKey)};
+    *mods = 0;
+    for (NSString *name in @[@"ctrl+", @"alt+", @"shift+", @"cmd+"]) {
+        if (![text hasPrefix:name]) continue;
+        *mods |= [held[name] unsignedIntegerValue];
+        text = [text substringFromIndex:name.length];
+    }
+    if (!named[text]) return text;
+    unichar c = [named[text] unsignedShortValue];
     return [NSString stringWithCharacters:&c length:1];
 }
 
@@ -214,19 +167,19 @@ void final_menu_keys(const uint8_t *spec, uint64_t len) {
         NSMutableArray *shape = [NSMutableArray arrayWithCapacity:lines.count];
         for (NSString *line in lines) {
             NSArray *f = [line componentsSeparatedByString:@"\t"];
-            [shape addObject:f.count < 6 ? @"" : [NSString stringWithFormat:@"%@\t%@", f[0], f[5]]];
+            [shape addObject:f.count < 5 ? @"" : [NSString stringWithFormat:@"%@\t%@", f[0], f[4]]];
         }
         if (g_key_items && [shape isEqualToArray:g_key_shape]) {
             for (NSUInteger i = 0; i < lines.count; i++) {
                 NSArray *f = [lines[i] componentsSeparatedByString:@"\t"];
-                if (f.count < 6 || ![g_key_items[i] isKindOfClass:[NSMenuItem class]]) continue;
+                if (f.count < 5 || ![g_key_items[i] isKindOfClass:[NSMenuItem class]]) continue;
                 NSMenuItem *item = g_key_items[i];
                 if (![item.title isEqualToString:f[1]]) item.title = f[1];
-                NSString *key = key_equivalent(f[2]);
+                NSEventModifierFlags mask;
+                NSString *key = key_equivalent(f[2], &mask);
                 if (![item.keyEquivalent isEqualToString:key]) item.keyEquivalent = key;
-                NSEventModifierFlags mask = mods_of([f[3] intValue]);
                 if (item.keyEquivalentModifierMask != mask) item.keyEquivalentModifierMask = mask;
-                BOOL on = [f[4] isEqualToString:@"1"];
+                BOOL on = [f[3] isEqualToString:@"1"];
                 if ([item.representedObject boolValue] != on) item.representedObject = @(on);
             }
             return;
@@ -243,22 +196,24 @@ void final_menu_keys(const uint8_t *spec, uint64_t len) {
         for (NSUInteger i = 0; i < lines.count; i++) {
             NSArray *f = [lines[i] componentsSeparatedByString:@"\t"];
             [g_key_items addObject:[NSNull null]];
-            if (f.count < 6) continue;
+            if (f.count < 5) continue;
             NSMenu *menu = key_menu(f[0]);
             // The app's items after macOS's own in a menu that has them, behind a separator, and one
             // before an item that asks for it.
             BOOL first = ![opened containsObject:f[0]];
             [opened addObject:f[0]];
-            if ((first || [f[5] isEqualToString:@"1"]) && menu.numberOfItems > 0 && ![f[0] isEqualToString:@"App"]) {
+            if ((first || [f[4] isEqualToString:@"1"]) && menu.numberOfItems > 0 && ![f[0] isEqualToString:@"App"]) {
                 NSMenuItem *sep = [NSMenuItem separatorItem];
                 sep.tag = -77;
                 [menu addItem:sep];
             }
-            NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:f[1] action:@selector(keyCommand:) keyEquivalent:key_equivalent(f[2])];
-            item.keyEquivalentModifierMask = mods_of([f[3] intValue]);
+            NSEventModifierFlags mask;
+            NSString *key = key_equivalent(f[2], &mask);
+            NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:f[1] action:@selector(keyCommand:) keyEquivalent:key];
+            item.keyEquivalentModifierMask = mask;
             item.target = g_key_target;
             item.tag = (NSInteger)i + 1;
-            item.representedObject = @([f[4] isEqualToString:@"1"]);
+            item.representedObject = @([f[3] isEqualToString:@"1"]);
             // In the app's menu, after About and its separator, with one of its own after it.
             if ([f[0] isEqualToString:@"App"]) {
                 NSInteger at = MIN((NSInteger)2, menu.numberOfItems);
@@ -676,8 +631,7 @@ void final_menu_debug_click(double x, double y, double secs) {
 
 // Shows a context menu at the last right click: `items` are its lines (UTF-8, `len` bytes), "-" a
 // separator, else a title and after it, apart by tabs, an SF Symbol's name, "off" for an item that
-// cannot be done now, its key equivalent (as the menu bar's), its modifiers (⌘ 1, ⇧ 2, ⌥ 4, ⌃ 8)
-// and "1" for a check (`menu_lines` in context_menu.blood). Gives the line picked, or -1 when the menu
+// cannot be done now, its key (as the menu bar's) and "1" for a check (`menu_lines` in context_menu.blood). Gives the line picked, or -1 when the menu
 // closed without a pick.
 int32_t final_menu_context_show(const uint8_t *items, uint64_t len) {
     NSEvent *e = g_click;
@@ -693,12 +647,13 @@ int32_t final_menu_context_show(const uint8_t *items, uint64_t len) {
             if ([title isEqualToString:@"-"]) [menu addItem:[NSMenuItem separatorItem]];
             else {
                 NSArray<NSString *> *parts = [title componentsSeparatedByString:@"\t"];
-                NSString *key = parts.count > 3 ? key_equivalent(parts[3]) : @"";
+                NSEventModifierFlags mask = 0;
+                NSString *key = parts.count > 3 ? key_equivalent(parts[3], &mask) : @"";
                 NSMenuItem *item = pick_item(parts[0], tag, key);
                 if (parts.count > 1 && parts[1].length) item.image = [NSImage imageWithSystemSymbolName:parts[1] accessibilityDescription:nil];
                 if (parts.count > 2 && [parts[2] isEqualToString:@"off"]) item.enabled = NO;
-                if (parts.count > 4 && key.length) item.keyEquivalentModifierMask = mods_of([parts[4] intValue]);
-                if (parts.count > 5 && [parts[5] isEqualToString:@"1"]) item.state = NSControlStateValueOn;
+                if (key.length) item.keyEquivalentModifierMask = mask;
+                if (parts.count > 4 && [parts[4] isEqualToString:@"1"]) item.state = NSControlStateValueOn;
                 [menu addItem:item];
             }
             tag += 1;

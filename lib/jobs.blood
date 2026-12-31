@@ -1,0 +1,107 @@
+namespace final
+
+// Child processes that run beside the frame loop.
+//
+// The loop starts a job under a name, then calls `poll` once a frame. `poll` never blocks: it
+// reads whatever output is ready and returns the whole output once the process has ended. One
+// `Jobs` holds every job, and only one job runs under a name at a time.
+
+/// One running job.
+pub struct OneJob {
+    name: str,
+    /// Anything the caller wants back with the output: the folder or machine it was started for.
+    tag: str = "",
+    /// When it was started, on the caller's clock.
+    started_at: i64 = 0,
+    /// What it has printed to stdout so far.
+    output: std.bytes.Bytes,
+}
+
+/// The running jobs. `jobs[i]` describes the process `children[i]`.
+pub struct Jobs { jobs: Vec<OneJob>, children: Vec<std.sys.PipeChild> }
+
+/// An empty set of jobs.
+pub fn Jobs.new() -> Jobs { Jobs { jobs: [], children: Vec.new_linear<std.sys.PipeChild>() } }
+
+/// The index of the running job `name`.
+priv fn Jobs.index_of(j: Jobs, name: str) -> Option<u64> { j.jobs.find_index(|job| job.name == name) }
+
+/// Whether the job `name` is running. It runs until `poll` returns its output or `stop` ends it.
+pub fn Jobs.busy(j: Jobs, name: str) -> bool { j.index_of(name) is .Some(_) }
+
+/// The tag the job `name` was started with, or "" when it is not running.
+pub fn Jobs.tag(j: Jobs, name: str) -> str {
+    if j.index_of(name) is .Some(i) { j.jobs[i].tag.clone() } else { "" }
+}
+
+/// When the job `name` was started, or 0 when it is not running.
+pub fn Jobs.started_at(j: Jobs, name: str) -> i64 {
+    if j.index_of(name) is .Some(i) { j.jobs[i].started_at } else { 0 }
+}
+
+/// Starts a command as the job `name`. Returns whether it started.
+///
+/// `words` is the command and its arguments. `dir` is its working folder ("" for the caller's).
+/// Its stdout is captured, and its stdin is a pipe that stays open. Nothing starts when a job of
+/// that name is already running, when `words` is empty or when the process cannot be spawned.
+pub fn Jobs.start(mut j: Jobs, name: str, words: Vec<str>, dir: str, tag: str, at: i64) -> bool needs { std.sys.Process } {
+    if j.busy(name) || words.is_empty() { return false }
+    let cmd = std.sys.command(words[0])
+    for word in words.slice(1, words.len()) { std.sys.arg(mut cmd, word) }
+    if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
+    try { j.children.push(std.sys.spawn_stdin(cmd)?) } catch { std.sys.IoError { .. } => return false }
+    j.jobs.push(OneJob { name: name.clone(), tag: tag.clone(), started_at: at, output: std.bytes.Bytes.new() })
+    true
+}
+
+/// Starts a shell script as the job `name`, like `start`.
+///
+/// It runs `/bin/sh -c script` with `$0` set to "sh" and `args` as `$1`, `$2`, ...
+pub fn Jobs.start_sh(mut j: Jobs, name: str, script: str, args: Vec<str>, tag: str, at: i64) -> bool needs { std.sys.Process } {
+    let words: Vec<str> = ["/bin/sh", "-c", script.clone(), "sh"]
+    for arg in args { words.push(arg.clone()) }
+    j.start(name, words, "", tag, at)
+}
+
+/// How many reads one `poll` makes at most, so a process that prints without end cannot hold a frame.
+priv const READS_PER_POLL: u64 = 64
+
+/// Reads what the job `name` has printed, and returns `(output, tag)` once the process has ended.
+///
+/// Returns `.None` while it is still running or when no such job runs. It never waits. After it
+/// returns the output the job is gone. The output is decoded as UTF-8 with invalid bytes replaced.
+/// A read error counts as the end of the process.
+pub fn Jobs.poll(mut j: Jobs, name: str) -> Option<(str, str)> needs { std.sys.Process } {
+    let i = j.index_of(name) ?? return .None
+    let ended = false
+    for _ in 0..READS_PER_POLL {
+        // A read of 0 bytes is the end of the stream; a timeout means nothing is ready yet.
+        let read: Option<u64> = try { .Some(j.children[i].read_within(mut j.jobs[i].output, 0)?) } catch {
+            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => .None,
+            std.sys.IoError { .. } => .Some(0u64),
+        }
+        if read is .None { break }
+        if read == .Some(0) {
+            ended = true
+            break
+        }
+    }
+    if !ended { return .None }
+    let result = (std.text.from_utf8_lossy(j.jobs[i].output.view_of()), j.jobs[i].tag.clone())
+    j.stop(name)
+    .Some(result)
+}
+
+/// Ends the job `name`: kills its process if it still runs and discards its output.
+pub fn Jobs.stop(mut j: Jobs, name: str) needs { std.sys.Process } {
+    let i = j.index_of(name) ?? return
+    let child = j.children.remove(i) ?? return
+    child.abort()
+    let _ = try { j.jobs.remove(i)?; true } catch { std.NotFound { .. } => false }
+}
+
+/// Ends every job. Call it when the frame loop ends.
+pub fn Jobs.close(move j: Jobs) needs { std.sys.Process } {
+    let Jobs { jobs: _, children } = move j
+    Vec.drain_with(move children) { move child => child.abort() }
+}
