@@ -24,8 +24,8 @@ At MarrowKit Release, in the organisation Wannabe Space:
    with it and the day.
 2. The gate, on GitHub: `gh workflow run gate.yml --ref <branch>`. Its `pack` compiles what a release does.
 3. Push `main`.
-4. Actions, MarrowKit Release, Run workflow, on `main`. The first run waits five minutes for a person: the app's page asks
-   whether it is yours. Later than that, answer and run it again.
+4. Actions, MarrowKit Release, Run workflow, on `main`. It needs the secret `MARROW_TOKEN` of this repository: the app's page
+   there makes one, for this app alone, and it ends after 90 days.
 5. On the build's page: Release, to everybody or to a few. Copies of Final find it within six hours, or at
    Check for Updates…. First downloads: `https://dl.marrowkit.com/d/wchq0tw3ykrv/latest/mac-arm64/dmg`.
    Taking a release back is on the same page; copies that have it keep it until a newer one.
@@ -37,8 +37,8 @@ At MarrowKit Release, in the organisation Wannabe Space:
 ## The build
 
 `.github/workflows/marrowkit.yml` is what the app's page there, or `marrow ci`, writes; nothing in it is changed by hand. It
-installs the newest `marrow`, packs the app unsigned (`./marrow pack`) and sends it by GitHub's own word for the run, with no
-secret. `./marrow workflow` writes another one, for who signs with secrets of the repository: not for Final. What is Final's
+installs the newest `marrow`, packs the app unsigned (`./marrow pack`) and sends it, let in by the secret
+`MARROW_TOKEN`. `./marrow workflow` writes another one, for who signs with a certificate in the repository's secrets: not for Final. What is Final's
 own is in `marrow.json`: the Linux servers and the hook that builds them. `.github/install-blood.sh` is the gate's.
 
 On a Mac, `./marrow build --ad-hoc` makes the same in `dist/`, signed for that Mac alone; without the word it takes the
