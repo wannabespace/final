@@ -62,6 +62,8 @@ Phones
   was compacted opens to the hand-over.
 - On Android a chat that asked you something says that it needs you until you answer, also once you have opened it.
 - On both phones the pictures and files in a subagent's reply show and open when it works on another machine.
+- iPhone: the message field and its / and @ lists have the phone's own soft corners, one inset on every side and a round
+  Send, which is only a faint arrow while there is nothing to send.
 
 Small things
 
