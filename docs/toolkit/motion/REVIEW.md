@@ -107,7 +107,7 @@ overlap gets worse there (finding 4).
   whole points and land once within half a point of the target, so frames stop when the eye says it arrived.
 - Do not lay a new group out as a zero-wide strip: its chat would wrap one word a line for the first
   frames. Lay its content out at the target width and clip it (as step 4 already says for the sidebar).
-- PANE at 0.28 s reflows a transcript every frame. On Split Right from the key (⌘\) the plan's own rule
+- PANE at 0.28 s reflows a transcript every frame. On Split Right from the key (⌘D) the plan's own rule
   (key-opened surfaces at once) and the frequency rule both argue for less: SWIFT (0.20) at most, and
   measure a long chat's frame cost before choosing; if a frame runs past the budget, land.
 - A closed group gone at once with neighbours gliding: right, keep.

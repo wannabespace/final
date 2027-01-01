@@ -14,6 +14,10 @@ Your chats across versions
 - A later version can change how Final keeps your chats and still open the ones you have. A copy of them as they were
   goes to `~/.final/backup` first. A Final older than your chats leaves them alone and says to update.
 
+Keys
+
+- ⌘D opens a new chat at the right of this one, ⇧⌘D under it. Dictation is ⇧⌘M now, and the branch or worktree ⇧⌘B.
+
 Many chats
 
 - With tens of thousands of chats Final starts without a pause, answers a key at once and rests while you do.
