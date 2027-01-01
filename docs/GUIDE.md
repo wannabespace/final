@@ -14,7 +14,7 @@ open, Final restarts into it once nobody has used it for half an hour or the scr
 Mac and nothing is half done; it stays behind the app you are in. A line at the sidebar's foot offers to restart at
 once, and Check for Updates… in the Final menu looks for one. Your chats and the models'
 memory stay in `~/.final`; a server still running a turn finishes it, and the new app replaces it once
-no turn runs.
+no turn runs. An update that changes only the window leaves the server running.
 Deleting the app leaves `~/.final` as it is.
 
 A chat that was at work when the Mac restarted, or when Final's server ended, goes on by itself. Final's server

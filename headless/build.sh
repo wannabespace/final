@@ -29,6 +29,10 @@ done
 toolchain=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$root/workspace.blood")
 printf 'Workspace { members: ["."], toolchain: "%s" }\n' "$toolchain" > "$tree/workspace.blood"
 cp -p "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/folded.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$root/lib/diff.blood" "$root/lib/commits.blood" "$root/lib/kinds.blood" "$root/lib/local_url.blood" "$root/lib/words.blood" "$tree/lib"
+# The server's code as one word, the compiler's version and the Mac's own file with it: an update that leaves it
+# as it was leaves the server running (`Server.outlasts`).
+(cd "$tree" && cp -p "$root/server/chats/vision.m" . && find . -type f | LC_ALL=C sort | while read -r f; do shasum -a 256 "$f"; done | shasum -a 256 | cut -c1-16) > "$root/servers/code"
+rm "$tree/vision.m"
 [ $# -gt 0 ] || set -- arm64 x86_64
 if [ -n "$stale" ]; then
     for arch; do

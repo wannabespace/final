@@ -4,6 +4,7 @@
 
 Updates by themselves
 
+- An update that changes only the window leaves Final's server, and the agents it keeps at rest, running.
 - A new version goes in when you quit Final, and the next start is that version.
 - Left open and unused for half an hour, with no chat at work on this Mac and nothing half done, Final restarts into it
   behind the app you are in. Your chats, drafts and the caret come back as they were.
