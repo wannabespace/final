@@ -1,6 +1,6 @@
 # final.marrowkit.com
 
-Three pages of plain HTML and one stylesheet, built to static files.
+Three pages of plain HTML, one stylesheet and the front page's stage, built to static files.
 
 ```sh
 pnpm install
