@@ -38,8 +38,7 @@ At MarrowKit Release, in the organisation Wannabe Space:
 
 `.github/workflows/marrowkit.yml` is what the app's page there, or `marrow ci`, writes; nothing in it is changed by hand. It
 installs the newest `marrow`, packs the app unsigned (`./marrow pack`) and sends it, let in by the secret
-`MARROW_TOKEN`. `./marrow workflow` writes another one, for who signs with a certificate in the repository's secrets: not for Final. What is Final's
-own is in `marrow.json`: the Linux servers and the hook that builds them. `.github/install-blood.sh` is the gate's.
+`MARROW_TOKEN`. What is Final's own is in `marrow.json`: the Linux servers and the hook that builds them. `.github/install-blood.sh` is the gate's.
 
 On a Mac, `./marrow build --ad-hoc` makes the same in `dist/`, signed for that Mac alone; without the word it takes the
 Developer ID of the keychain, where there is one. It is signed with the hardened runtime and one entitlement, the
