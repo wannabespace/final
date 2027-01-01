@@ -8,6 +8,10 @@ struct Finger: Shape {
     func path(in r: CGRect) -> Path { Path(r.insetBy(dx: min(0, (r.width - Space.row) / 2), dy: min(0, (r.height - Space.row) / 2))) }
 }
 
+/// What floats over the transcript on glass and holds controls: the composer and the lists over it. Its
+/// corner is the send button's own, drawn `Space.inset` further out, so the two curves run side by side.
+let floating = RoundedRectangle(cornerRadius: Tall.small / 2 + Space.inset, style: .continuous)
+
 enum ButtonKind { case primary, outline, ghost, destructive }
 
 /// Every button. Pressed, its label drops one point into the shadow (the pixel press: no scale),

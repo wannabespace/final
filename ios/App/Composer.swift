@@ -57,14 +57,14 @@ struct Composer: View {
                     .accessibilityElement(children: .combine).padding(.bottom, 6)
             }
             if let unmade = project.unmade[id] { AlertCard(title: "Could not make a worktree for this chat.", raw: unmade) {}.padding(.horizontal, 12).padding(.bottom, 6) }
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 if !draft.images.isEmpty { thumbs }
                 TextField(placeholder, text: $draft.text, axis: .vertical)
                     .font(Face.reply).foregroundStyle(Ink.fg)
                     .lineLimit(1...8)
                     .focused($focused)
                     .disabled(making)
-                    .padding(.horizontal, 8).padding(.top, 8)
+                    .padding(.horizontal, 10).padding(.top, 6)
                     .accessibilityLabel("Message")
                     // A keyboard's Up and Down go through what was sent, as on the Mac.
                     .onKeyPress(.upArrow) { step(true) ? .handled : .ignored }
@@ -75,7 +75,7 @@ struct Composer: View {
                         if UIImagePickerController.isSourceTypeAvailable(.camera) { Button("Camera", systemImage: "camera") { camera = true } }
                         Button("Paste Image", systemImage: "doc.on.clipboard") { pasteImage() }.disabled(!UIPasteboard.general.hasImages)
                         Button("Mention a File", systemImage: "at") { draft.text += (draft.text.isEmpty || draft.text.hasSuffix(" ") ? "@" : " @"); focused = true }
-                    } label: { Mark(symbol: "plus", scale: 2).frame(width: Space.row, height: Space.row).contentShape(Rectangle()) }
+                    } label: { Image(systemName: "plus").font(.system(size: 17, weight: .medium)).foregroundStyle(Ink.muted).frame(width: Space.row, height: Space.row).contentShape(Rectangle()) }
                     // A menu answers only inside its frame, so it is a finger's, laid out as its neighbours.
                     .padding((Tall.small - Space.row) / 2)
                     .accessibilityLabel("Attach")
@@ -97,12 +97,13 @@ struct Composer: View {
                         }
                         .buttonStyle(QuietButtonStyle())
                         .accessibilityLabel(c.meter.said(busy: c.busy))
+                        .padding(.trailing, 4)
                     }
                     SendStop(stop: busy && !canSend, enabled: canSend || busy || resumes, resume: resumes, stopping: chat?.stopping ?? false, waits: busy) { act() }
                 }
-                .padding(.horizontal, 4).padding(.bottom, 4)
             }
-            .glassEffect(.regular, in: Notched(step: 2))
+            .padding(Space.inset)
+            .glassEffect(.regular, in: floating)
             .padding(.horizontal, 8)
             .padding(.bottom, centered ? 0 : 6)
         }
@@ -147,9 +148,9 @@ struct Composer: View {
     /// The @ list or the / list, over the composer.
     @ViewBuilder private var lists: some View {
         if let m = mention, let f = files {
-            Mentions(files: f, typed: m) { take($0) }.padding(.horizontal, 12).padding(.bottom, 6).appear()
+            Mentions(files: f, typed: m) { take($0) }.padding(.horizontal, 8).padding(.bottom, 6).appear()
         } else if let t = slash, !slashRows(for: t).isEmpty {
-            SlashList(rows: slashRows(for: t), note: t.name.isEmpty ? yoursNote : "") { takeSlash($0, t) }.padding(.horizontal, 12).padding(.bottom, 6).appear()
+            SlashList(rows: slashRows(for: t), note: t.name.isEmpty ? yoursNote : "") { takeSlash($0, t) }.padding(.horizontal, 8).padding(.bottom, 6).appear()
         }
     }
 
@@ -230,7 +231,7 @@ struct Composer: View {
                     }
                 }
             }
-            .padding(.horizontal, 8).padding(.top, 8)
+            .padding(.horizontal, 4).padding(.top, 4)
         }
     }
 
@@ -303,7 +304,8 @@ struct Composer: View {
     }
 }
 
-/// Send, or stop while the agent works: the arrow and the square morph through the dither.
+/// Send, or stop while the agent works: the arrow and the square morph through the dither. A circle on
+/// the glass; with nothing to send only its arrow, faint, so an empty field has no heaviest thing in it.
 struct SendStop: View {
     var stop: Bool
     var enabled: Bool
@@ -313,17 +315,18 @@ struct SendStop: View {
     /// The agent works: what is sent waits for its next step.
     var waits = false
     var act: () -> Void
+    private var ink: Color { enabled ? Ink.buttonFg : Ink.faint }
     var body: some View {
         Button(action: act) {
             Group {
                 if resume { Image(systemName: "play.fill").font(.system(size: 14)).foregroundStyle(Ink.buttonFg) }
                 else { Stepped(value: stop, steps: Motion.morphSteps) { step, _ in
-                    if let step { Morph(from: stop ? Glyph.up : Glyph.stop, to: stop ? Glyph.stop : Glyph.up, p: morphAt(step), ink: Ink.buttonFg) }
-                    else { BitmapView(bits: stop ? Glyph.stop : Glyph.up, ink: Ink.buttonFg, scale: 2, level: stopping ? 0.5 : 1) }
+                    if let step { Morph(from: stop ? Glyph.up : Glyph.stop, to: stop ? Glyph.stop : Glyph.up, p: morphAt(step), ink: ink) }
+                    else { BitmapView(bits: stop ? Glyph.stop : Glyph.up, ink: ink, scale: 2, level: stopping ? 0.5 : 1) }
                 } }
             }
             .frame(width: Tall.small, height: Tall.small)
-            .background(Notched().fill(enabled ? Ink.button : Ink.faint))
+            .background(Circle().fill(enabled ? Ink.button : Color.clear))
             .contentShape(Finger())
         }
         .buttonStyle(PressDown())
@@ -403,21 +406,22 @@ struct SlashList: View {
             ScrollView { list }.frame(height: 300)
         }
         .frame(maxHeight: 300)
-        .glassEffect(.regular, in: Notched(step: 2))
+        .clipShape(floating)
+        .glassEffect(.regular, in: floating)
     }
 
     private var list: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { k, r in
                 if !r.section.isEmpty, k == 0 || rows[k - 1].section != r.section {
-                    SectionLabel(text: r.section, rule: false).padding(.horizontal, 12).padding(.top, k == 0 ? 8 : 4)
+                    SectionLabel(text: r.section, rule: false).padding(.horizontal, 18).padding(.top, k == 0 ? 8 : 4)
                 }
-                Button { take(r) } label: { Row(symbol: r.symbol, title: "/" + r.name, detail: r.words) }
+                Button { take(r) } label: { Row(symbol: r.symbol, title: "/" + r.name, detail: r.words).padding(.horizontal, 4) }
                     .buttonStyle(RowStyle())
                     .accessibilityLabel("/\(r.name), \(r.words)")
             }
             if !note.isEmpty {
-                Text(note).font(Face.micro).foregroundStyle(Ink.muted).padding(.horizontal, 12).padding(.vertical, 8)
+                Text(note).font(Face.micro).foregroundStyle(Ink.muted).padding(.horizontal, 18).padding(.vertical, 8)
             }
         }
     }
@@ -436,12 +440,14 @@ struct Mentions: View {
         }.prefix(6))
         VStack(spacing: 0) {
             ForEach(hits, id: \.self) { f in
-                Button { take(f) } label: { Row(symbol: "doc", title: (f as NSString).lastPathComponent, detail: (f as NSString).deletingLastPathComponent) }
+                Button { take(f) } label: { Row(symbol: "doc", title: (f as NSString).lastPathComponent, detail: (f as NSString).deletingLastPathComponent).padding(.horizontal, 4) }
                     .buttonStyle(RowStyle())
             }
             if hits.isEmpty { Text("No file matches").font(Face.secondary).foregroundStyle(Ink.muted).frame(minHeight: Space.row) }
         }
-        .glassEffect(.regular, in: Notched(step: 2))
+        .padding(.vertical, 4)
+        .clipShape(floating)
+        .glassEffect(.regular, in: floating)
     }
 }
 
