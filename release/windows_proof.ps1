@@ -33,7 +33,7 @@ $was = Build-Of; "  it installs for the person alone, build $was"
 if (-not (Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu" -Recurse -Filter 'Final.lnk')) { Fail 'it is in the Start menu' }
 Start-Process $exe -WorkingDirectory "$scratch\project"
 Until 'its window opens' { (Windows-Of).Count -eq 1 }
-Until 'one server runs, from the person''s own folder' { (Servers).Count -eq 1 -and (Servers)[0].CommandLine -like '*.final*bin*' -and (Test-Path "$scratch\.final\server.sock") } 30
+Until 'one server runs, from the person''s own folder' { (Servers).Count -eq 1 -and (Servers)[0].CommandLine -like '*.final*bin*' -and (Test-Path "$scratch\.final\final.db") } 30
 Start-Sleep 3; Picture 'installed'
 $server = (Servers)[0].ProcessId
 [void] (Windows-Of)[0].CloseMainWindow()
