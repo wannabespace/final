@@ -29,7 +29,7 @@ test "a search finds bots and archived chats too, and says so only when it finds
     let scene = ui.Scene.new<Msg>(1180.0, 860.0)
     let sh = ui.Window.headless(.Dark)
     settle(mut scene, mut sh, a)
-    assert !shows_text(scene, "Nothing matches.") && !shows_text(scene, "Widget")
+    assert !shows_text_from(scene, "Nothing for") && !shows_text(scene, "Widget")
     // Down goes to it and Enter opens it, though it is archived.
     assert a.found() == [0] && scene.rect_of(chat_row_id(a, 0)) is .Some(_)
     scene.input_with(mut a, .Key { key: .Enter, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
@@ -37,8 +37,17 @@ test "a search finds bots and archived chats too, and says so only when it finds
     a.search = "widget"
     assert a.bots() == [2]
     a.search = "nothing like it"
+    a.sidebar_w = 340.0
     let (none, _) = drawn(a, 1180.0)
-    assert shows_text(none, "Nothing matches.") && !shows_text(none, "Takes tasks with subagents")
+    assert shows_text(none, "Nothing for “nothing like it”") && !shows_text(none, "Takes tasks with subagents") && !shows_text(none, CHAT_HINT)
+    // Not said while a server still looks, and a long search is cut before its closing quote.
+    a.finding_far = [(a.sought(), "x")]
+    assert !shows_text_from(drawn(a, 1180.0).0, "Nothing for")
+    a.finding_far = []
+    a.search = "a long search for a pelican that rides a bicycle by the sea"
+    a.sidebar_w = SIDEBAR_MIN
+    let said: Vec<str> = [x.clone() for x in testing.texts(drawn(a, 1180.0).0) if x.contains("Nothing for")]
+    assert said.len() == 1 && said[0].contains("…”")
 }
 
 test "the chat search reads what the chats say" {
@@ -66,6 +75,108 @@ test "an archived chat waits under Archived, shown by its section or a search, a
     scene2.input_with(mut a, ui.Input.Down { x: row.x + 30.0, y: row.y + row.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
     scene2.input_with(mut a, ui.Input.Up { x: row.x + 30.0, y: row.y + row.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
     assert !a.chats[0].archived && a.current == 0 && a.outbox == ["unarchive\tc2\n"]
+}
+
+const CHAT_HINT: str = "No chats yet"
+
+/// The Chats section's empty state, where it is drawn.
+priv fn no_chats_at(a: App) -> Option<ui.Rect> { drawn(a, 1180.0).0.rect_of(no_chats_id()) }
+priv fn no_chats_id() -> ui.Id { threads_id().child("lead").child("empty") }
+
+test "with no chat the list says so in the middle of its free room, and a low window takes the drawing, then the button" {
+    // Each room under the Chats row, and whether the drawing and the button stand in it.
+    for (room, draws, acts) in [(600.0f32, true, true), (EMPTY_DRAWN_ROOM, true, true), (EMPTY_DRAWN_ROOM - 1.0, false, true), (EMPTY_ACT_ROOM, false, true), (EMPTY_ACT_ROOM - 1.0, false, false)] {
+        for side in [SIDEBAR_MIN, 240.0] {
+            let a = App.new("/Users/x/proj", "s")
+            a.sidebar_w = side
+            let h = 860.0 - a.empty_room(860.0) + room
+            let scene = drawn_in(a, 1180.0, h)
+            let all = scene.rect_of(no_chats_id()) ?? { assert false; return }
+            let head = scene.rect_of(chats_head_id()) ?? { assert false; return }
+            let words = scene.rect_of(no_chats_id().child("words")) ?? { assert false; return }
+            let button = scene.rect_of(no_chats_id().child("act").child("button"))
+            let drawing = scene.rect_of(no_chats_id().child("drawing"))
+            assert shows_text(scene, CHAT_HINT) && within(words, all) && all.y >= head.y + head.h
+            assert drawing is .Some(_) == draws && button is .Some(_) == acts
+            // In the sidebar's middle, and never so tall that the list scrolls.
+            assert std.f32.abs(words.x + words.w / 2.0 - side / 2.0) <= 1.0
+            assert all.h == ROW_H || all.y + all.h <= h - TIDY_H
+        }
+    }
+}
+
+test "many agents leave the line that there are no chats, under its head" {
+    let a = bots_app(1)
+    for i in 0..a.chats.len() { if a.chats[i].bot.is_empty() { a.chats[i].archived = true } }
+    a.chats_shown = .Some(true)
+    a.show_archived = true
+    let all = no_chats_at(a) ?? { assert false; return }
+    assert all.h == ROW_H && a.empty_room(860.0) == 0.0
+}
+
+test "Tab comes to the offer of a chat, and Enter on it starts one" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let a = App.new("/Users/x/proj", "s")
+        let bot = Chat.new("b1", "/Users/x/proj")
+        bot.bot = "Widget"
+        bot.items.push(Item { kind: .User, text: "watch the build" })
+        a.chats.push(bot)
+        a.current = 1
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        settles(mut sh, mut scene, mut a)
+        scene.input_with(mut a, .Focus { id: search_id() }, |a, mut v| draw(Win.Main, a, mut v), on)
+        settles(mut sh, mut scene, mut a)
+        for _ in 0..12u64 { if scene.focused() != no_chats_id().child("act").child("button") { key_pressed(mut scene, mut sh, mut a, .Tab) } }
+        assert scene.focused() == no_chats_id().child("act").child("button") && a.chats[a.current].bot == "Widget"
+        key_pressed(mut scene, mut sh, mut a, .Enter)
+        assert a.chats[a.current].blank() && a.chats[a.current].bot.is_empty()
+    }
+}
+
+test "the chat list offers a chat only once it is known to have none" {
+    let a = App.new("/Users/x/proj", "s")
+    let ms: i64 = 1000000
+    a.now = 1000 * ms
+    // Not while the chats load, nor when they did not, nor while the window's machine does not answer.
+    a.list_wait.ask(a.now)
+    a.now += 50 * ms
+    assert a.list_phase() == .Waiting && no_chats_at(a) is .None
+    a.now += 100 * ms
+    assert a.list_phase() == .Fallback && no_chats_at(a) is .None
+    a.list_wait.came(a.now)
+    a.now += SUSPENSE_HOLD
+    assert no_chats_at(a) is .Some(_)
+    a.hold = "failed"
+    assert no_chats_at(a) is .None
+    a.hold = ""
+    a.far_failed = true
+    assert no_chats_at(a) is .None
+    a.far_failed = false
+    a.search = "fix"
+    assert no_chats_at(a) is .None
+    // However the chats are grouped, and not once there is one.
+    a.search = ""
+    for g in GROUPINGS { a.group_by = g; assert no_chats_at(a) is .Some(_) }
+    for g in GROUPINGS { let b = sample_app(); b.group_by = g; assert no_chats_at(b) is .None }
+}
+
+test "with agents alone the chats are still offered, and with archived ones while the section is open" {
+    let a = App.new("/Users/x/proj", "s")
+    let bot = Chat.new("b1", "/Users/x/proj")
+    bot.bot = "Widget"
+    bot.items.push(Item { kind: .User, text: "watch the build" })
+    a.chats.push(bot)
+    assert !a.chats_open() && no_chats_at(a) is .Some(_)
+    let b = sample_app()
+    for i in 0..b.chats.len() { b.chats[i].archived = true }
+    b.chats_shown = .Some(true)
+    let (scene, _) = drawn(b, 1180.0)
+    let row = scene.rect_of(no_chats_id()) ?? { assert false; return }
+    let shelf = scene.rect_of(rows_id().child("shelf").child("archived")) ?? { assert false; return }
+    assert shelf.y >= row.y + row.h
+    b.chats_shown = .Some(false)
+    assert no_chats_at(b) is .None
 }
 
 test "an empty chat list says nothing but New chat" {
