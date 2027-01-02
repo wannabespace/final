@@ -94,14 +94,15 @@ priv fn native_cmd(cmd: std.sys.Command) -> std.sys.Command needs { std.sys.Env,
     let git = git_root(path)
     let (file, before) = program(words[0], path, git)
     let shell = file.ends_with("/sh.exe") || file.ends_with("/bash.exe")
-    out.program = file
+    out.program = file.clone()
     out.args = before.clone()
-    out.args.append_cloned(words.slice(1, words.len()))
+    let nul = !shell && !file.ends_with("/git.exe")
+    for w in words.slice(1, words.len()) { out.args.push(if nul && w == "/dev/null" { "NUL" } else { w.clone() }) }
     if !e.bare && e.drop.is_empty() && e.set.is_empty() && !shell { return out }
     let env: Vec<str> = []
     let gone: Vec<str> = [std.text.lower(k) for k in e.drop]
     for s in e.set { gone.push(std.text.lower(s.0)) }
-    gone.append_cloned(["path", "msys"])
+    gone.append_cloned(["path", "msys_no_pathconv", "final_sh"])
     for (k, v) in std.sys.Env.vars() {
         // What no program of Windows starts without stays, whatever `env -i` says.
         if e.bare && !(std.text.lower(k) is "systemroot" | "systemdrive" | "windir" | "comspec" | "pathext" | "temp" | "tmp" | "userprofile" | "username" | "userdomain" | "appdata" | "localappdata" | "programdata" | "programfiles" | "processor_architecture" | "number_of_processors" | "homedrive" | "homepath") { continue }
@@ -109,14 +110,25 @@ priv fn native_cmd(cmd: std.sys.Command) -> std.sys.Command needs { std.sys.Env,
     }
     for s in e.set { if s.0 != "PATH" { env.push("${s.0}=${s.1}") } }
     if shell {
-        // Git's tools before Windows' own of the same names (`find`, `sort`), and no `*` of an argument opened up.
+        // Git's tools before Windows' own of the same names (`find`, `sort`), and no argument translated on its way on.
         env.push("PATH=${path_native("${as_listed(git)}/usr/bin:${as_listed(git)}/mingw64/bin:${as_listed(git)}/ucrt64/bin:$path")}")
-        env.push("MSYS=noglob")
-        // What a script says of a folder is a path as Final writes it.
-        if out.args.len() > 1 && out.args[0] == "-c" { out.args[1] = "pwd() { command pwd -W; }; mktemp() { _t=$$(command mktemp \"$$@\") && cygpath -m \"$$_t\"; }; ${out.args[1]}" }
+        env.push("MSYS_NO_PATHCONV=1")
+        let home = if e.set.find(|s| s.0 == "HOME") is .Some(s) { s.1.clone() } else { std.sys.Env.var("HOME") ?? "" }
+        env.push("FINAL_SH=${shell_words(out.args, file[(file.rfind("/") ?? 0) + 1..file.len() - 4].clone(), slashes(home))}")
+        out.args = ["-c", "eval \"$$FINAL_SH\"", "sh"]
     } else { env.push("PATH=${path_native(path)}") }
     out.env = .Some(env)
     out
+}
+
+/// What shell `name` is to do for `args`, as one text for its environment: Git's shell reads its command line by rules of
+/// its own, which lose quotes and backslashes. What a script says of a folder, and the home it is given, is a path as
+/// Final writes it.
+pub fn shell_words(args: Vec<str>, name: str, home: str) -> str {
+    let script = args.len() > 1 && args[0] == "-c"
+    let given = std.text.join([quoted(a) for a in args.slice(if script { std.num.min(3, args.len()) } else { 0 }, args.len())], " ")
+    if !script { return "unset FINAL_SH; exec $name $given" }
+    "unset FINAL_SH; HOME=${quoted(home)}; pwd() { command pwd -W; }; mktemp() { _t=$$(command mktemp \"$$@\") && cygpath -m \"$$_t\"; }; set -- $given\n${args[1]}"
 }
 
 /// The file that runs `word` with `path` the `PATH`, and the arguments that go before its own.
@@ -152,7 +164,7 @@ priv fn started(file: str, path: str, git: str) -> (str, Vec<str>) needs { std.s
         return (file.clone(), [])
     }
     if std.sys.Fs.exists("$file.exe") ?? false { return ("$file.exe", []) }
-    if (std.sys.Fs.read_text(file) ?? "").starts_with("#!") { return ("$git/usr/bin/sh.exe", ["-c", "exec \"$$0\" \"$$@\"", file.clone()]) }
+    if (std.sys.Fs.read_text(file) ?? "").starts_with("#!") { return ("$git/usr/bin/sh.exe", ["-c", "exec \"$$@\"", "sh", file.clone()]) }
     (file.clone(), [])
 }
 
