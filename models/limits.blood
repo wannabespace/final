@@ -10,10 +10,35 @@ pub fn App.limits_on(s: App, m: str) -> Vec<Limits> {
     if s.tie(m) is .Some(t) { t.limits.clone() } else { [] }
 }
 
-/// What machine `m` knows of agent `a`'s limits, none when its server said nothing.
+/// What is known of the limits of agent `a`'s sign-in `via` on machine `m`, none when nothing was said: what its server
+/// said, or what another machine on the same sign-in read later, as it is one limit wherever it is used.
 pub fn App.limits_of(s: App, a: Agent, m: str, via: str = "") -> Option<Limits> {
-    for l in s.limits_on(m) { if l.agent == a && l.via == via { return .Some(l.clone()) } }
-    .None
+    let best = s.limits_on(m).find(|l| l.agent == a && l.via == via)
+    let who = (s.accounts_on(m, a).find(|x| x.id == via) ?? return best).address()
+    if who.is_empty() { return best }
+    for at in s.machines_known() {
+        if at == m { continue }
+        for x in s.accounts_on(at, a) {
+            if x.address() != who { continue }
+            let .Some(l) = s.limits_on(at).find(|l| l.agent == a && l.via == x.id) else { continue }
+            let .Some(b) = best.clone() else { best = .Some(l); continue }
+            if l.as_of > b.as_of && one_limit(b, l, s.now) { best = .Some(l) }
+        }
+    }
+    best
+}
+
+/// The machines whose server said anything in this window: its own, then its ties'.
+priv fn App.machines_known(s: App) -> Vec<str> {
+    let out: Vec<str> = [machine_of(s.cwd)]
+    for t in s.ties { if !out.contains(t.machine) { out.push(t.machine.clone()) } }
+    out
+}
+
+/// Whether two readings of one address can be of one limit: a window of both that resets at another time is another
+/// plan's (somebody in a team and with a plan of their own). One nothing is used of begins with the next turn.
+pub fn one_limit(a: Limits, b: Limits, now: i64) -> bool {
+    !a.windows.any(|x| x.live(now) && x.used > 0 && x.resets > 0 && b.windows.any(|y| y.name == x.name && y.live(now) && y.used > 0 && y.resets > 0 && std.num.max(x.resets - y.resets, y.resets - x.resets) > SAME_RESET))
 }
 
 /// A moment ahead, short, on this Mac's clock: "in 12 min" within the hour, else the time alone
@@ -241,60 +266,90 @@ pub fn App.stop_waiting(mut s: App) {
     s.outbox.push("stop\t${s.chats[c].id}\n")
 }
 
-/// What this Mac's server says of each CLI, and each of its sign-ins, that is at or near a limit: one
-/// reached first, then by how little is left.
+/// The sign-ins on the window's machine that are at or near a limit, each limit once: one reached first, then by how little is left.
 pub fn App.limits_near(s: App) -> Vec<Limits> {
-    let out: Vec<Limits> = [l.clone() for l in s.limits if (l.state(s.now) == "out" || l.state(s.now) == "near") && l.tightest(s.now) is .Some(_)]
+    let m = machine_of(s.cwd)
+    let out: Vec<Limits> = []
+    for l in s.limits {
+        // One signed out since, or a second on an address, has none of its own.
+        if !l.via.is_empty() && !s.accounts_on(m, l.agent).any(|x| x.id == l.via) { continue }
+        let now = s.limits_of(l.agent, m, l.via) ?? l.clone()
+        if now.state(s.now) is "out" | "near" && now.tightest(s.now) is .Some(_) { out.push(Limits { via: l.via.clone(), ..now }) }
+    }
     out.sort_by_key({ l => if l.tightest(s.now) is .Some(w) { if w.out { -1000 } else { -w.used } } else { 0 } })
     out
 }
 
-/// A CLI's sign-in in the limits' popover: whose, its words, and how many lines of windows it has the
-/// room of, whatever is read of it while the popover is open.
+/// A CLI's sign-in in the limits' popover: whose and on which machines (`at`, "" with this Mac alone), its words, and how
+/// many lines of windows it has the room of, whatever is read of it while the popover is open; or a machine of whose
+/// sign-ins nothing is known, and why.
 @derive(Eq, Show)
-pub struct LimitOf { agent: Agent, via: str, who: str, lines: Vec<LimitLine>, room: u64 }
+pub struct LimitOf { agent: Option<Agent> = .None, via: str = "", who: str, at: str = "", lines: Vec<LimitLine>, room: u64 = 0, key: str, on: str = "", mail: str = "" }
 
 /// The most windows a sign-in's limits show, and the room one not read yet is given.
 pub const LIMIT_LINES: u64 = 3
 
-/// What the limits' popover shows: every sign-in of every CLI that runs on this Mac, in the CLIs' own
-/// order. Who is there never hangs on what was read of them, so opened again it shows the same; one
-/// whose reading is still coming has its place, and says so.
+/// What the limits' popover shows: every sign-in of every CLI on this Mac and on each machine added, in the CLIs' own
+/// order, one that several machines are on once. Who is there never hangs on what was read of them, so opened again it
+/// shows the same; one whose reading is still coming has its place, and says so.
 pub fn App.limits_all(s: App) -> Vec<LimitOf> {
-    let m = machine_of(s.cwd)
+    let all: Vec<str> = [""]
+    for h in s.hosts { if !all.contains(machine_of(h)) { all.push(machine_of(h)) } }
+    if !all.contains(machine_of(s.cwd)) { all.push(machine_of(s.cwd)) }
+    let up = s.machines_up()
     let out: Vec<LimitOf> = []
-    let own: Vec<Account> = [Account { id: "" }]
-    for a in AGENTS {
-        let people = s.accounts_on(m, a)
-        let several = people.len() > 1
-        if !several && s.cannot_run(a, m) { continue }
-        for i in 0..(if several { people.len() } else { 1 }) {
-            let x = if several { people[i] } else { own[0] }
-            let l = s.limits_of(a, m, x.id) ?? Limits { agent: a }
-            let lines = s.limit_lines(a, m, x.id)
-            let coming = l.why.is_empty() && lines.len() == 1 && lines[0].name.is_empty()
-            if coming { lines = [LimitLine { name: "", words: "Reading what is left…", left: -1 }] }
-            let room = if coming { LIMIT_LINES } else { lines.filter(|w| !w.name.is_empty()).len() }
-            for (key, had) in s.limits_room { if key == "${a.command()}${x.id}" { room = std.num.max(room, had) } }
-            out.push(LimitOf { agent: a, via: x.id.clone(), who: if several { "${a.title()} · ${x.title()}" } else { a.title() }, lines, room })
+    for m in all {
+        let name = if m.is_empty() { "This Mac" } else { s.host_name(m) }
+        let live = up.contains(m)
+        let at = if all.len() == 1 { "" } else if live { name.clone() } else { "$name, not connected" }
+        let any = false
+        for a in AGENTS {
+            let people = s.accounts_on(m, a)
+            if people.len() < 2 && s.cannot_run(a, m) { continue }
+            // Nothing is made up of a machine that said nothing.
+            if people.is_empty() && !m.is_empty() && !(live && s.state_on(a, m) == AgentState.Listed) && s.limits_of(a, m) is .None { continue }
+            if people.is_empty() { people.push(Account { agent: a }) }
+            any = true
+            for x in people {
+                let l = s.limits_of(a, m, x.id) ?? Limits { agent: a }
+                let mail = x.address()
+                if !mail.is_empty() { if out.find_index(|o| o.agent == .Some(a) && o.on != m && o.mail == mail && one_limit(s.limits_of(a, o.on, o.via) ?? Limits { agent: a }, l, s.now)) is .Some(k) {
+                    out[k].at = "${out[k].at} · $at"
+                    continue
+                } }
+                let lines = s.limit_lines(a, m, x.id)
+                let coming = live && l.why.is_empty() && l.as_of == 0 && lines.len() == 1 && lines[0].name.is_empty()
+                if coming { lines = [LimitLine { name: "", words: "Reading what is left…", left: -1 }] }
+                let key = "$m ${a.command()}${x.id}"
+                let room = if coming { LIMIT_LINES } else { lines.filter(|w| !w.name.is_empty()).len() }
+                for (k, had) in s.limits_room { if k == key { room = std.num.max(room, had) } }
+                let who = if people.len() > 1 || (all.len() > 1 && !x.name.is_empty()) { "${a.title()} · ${x.title()}" } else { a.title() }
+                out.push(LimitOf { agent: .Some(a), via: x.id.clone(), who, at: at.clone(), lines, room, key, on: m.clone(), mail })
+            }
         }
+        if any || m.is_empty() { continue }
+        let why = if live { if s.lacks(m) is .Some(_) { "No CLI is signed in there." } else { "Reading what is left…" } } else {
+            let said = s.tie_words(m)
+            if said.is_empty() { "Not connected, so its limits are not known." } else { "$said." }
+        }
+        out.push(LimitOf { who: name, lines: [LimitLine { name: "", words: why }], key: m.clone(), on: m.clone() })
     }
     out
 }
 
 /// Opens or closes the limits' popover over its banner; open, it shows the sidebar it stands in, has
-/// each sign-in keep the room it opens with, and what is left is read again where that is due.
+/// each sign-in keep the room it opens with, and what is left is read again on each machine that answers where that is due.
 pub fn App.toggle_limits(mut a: App) {
     a.set_panel(Panel.Limits, !a.limits_open())
     a.menu_ix = 0
     a.limits_room = []
     if !a.limits_open() { return }
     a.sidebar_open = true
-    a.limits_room = [("${l.agent.command()}${l.via}", l.room) for l in a.limits_all()]
-    a.outbox.push("limits\n")
+    a.limits_room = [(l.key.clone(), l.room) for l in a.limits_all()]
+    for m in a.machines_up() { a.asks_at.push((m.clone(), "limits\n")) }
 }
 
-/// What the sidebar's foot says of the limits on this Mac, only at or near one: the tightest of
+/// What the sidebar's foot says of the limits on the window's machine, which it names when that is not this Mac, only at or near one: the tightest of
 /// any CLI ("Codex: limit reached · back at 15:45", "Claude Code: 12% of the session left"), and
 /// the key that dismissing it hides it for until that changes; none else.
 pub fn App.limit_foot(s: App) -> Option<(str, str)> {
@@ -303,8 +358,10 @@ pub fn App.limit_foot(s: App) -> Option<(str, str)> {
     let l = near[0].clone()
     let w = l.tightest(s.now) ?? return .None
     let when = s.at_short(w.resets)
-    let text = if w.out || w.used >= 100 { "${l.agent.title()}: limit reached${if when.is_empty() { "" } else { " · back ${if when.starts_with("in ") { "" } else { "at " }}${when}" }}" } else { "${l.agent.title()}: ${std.num.max(100 - w.used, 0)}% of the ${std.text.lower(window_name(w.name))} left" }
-    let key = "${l.agent.command()}${l.via} ${w.name} ${if w.out || w.used >= 100 { "out" } else { "near" }} ${w.resets}"
+    let m = machine_of(s.cwd)
+    let who = if m.is_empty() { l.agent.title() } else { "${l.agent.title()} on ${machine_name(m)}" }
+    let text = if w.out || w.used >= 100 { "${who}: limit reached${if when.is_empty() { "" } else { " · back ${if when.starts_with("in ") { "" } else { "at " }}${when}" }}" } else { "${who}: ${std.num.max(100 - w.used, 0)}% of the ${std.text.lower(window_name(w.name))} left" }
+    let key = "${if m.is_empty() { "" } else { "$m " }}${l.agent.command()}${l.via} ${w.name} ${if w.out || w.used >= 100 { "out" } else { "near" }} ${w.resets}"
     if s.limits_hidden.contains(key) { return .None }
     .Some((text, key))
 }
