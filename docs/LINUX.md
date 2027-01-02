@@ -42,7 +42,9 @@ run Claude Code's commands. `ssh` and `curl` are Windows' own. Without Git the w
 | A command's process group | a job of Windows: an agent stopped, or the server gone, ends everything it started, a dev server too. So nothing outlives its agent, and what a command left running is not listed in the window (`final status` lists it) |
 | Keys in files only the person reads | each encrypted by Windows for the person (DPAPI), in `~/.final/keys` |
 | The store's write-ahead log | its rollback journal: Blood's SQLite shares no log between programs there |
-| A symlink to what every sign-in shares | a junction |
+| A symlink to what every sign-in shares | a junction, and a file's a second name of it: Grok's settings, made after a second sign-in, are not shared with it |
+| `final mcp login` takes the address pasted into the terminal | the browser alone answers: Blood has no read there that waits only a while |
+| The terminal client is woken by the server | it looks 20 times a second, for the same reason |
 | `gio trash` | the Recycle Bin, by `final --recycle` |
 | The server of a package, put in `~/.final/bin` | the same, `final.exe`; a later one moves the one that runs aside first |
 | A phone or another computer let in here | left out: Windows lets nobody in over ssh as it comes. Both reach the other machines |

@@ -2,6 +2,13 @@
 
 ## Next
 
+On Windows
+
+- Final runs on Windows 10 and 11, x64: chats on the PC itself and on the machines you reach by ssh, the `final`
+  command, and updates of its own. It needs Git for Windows, as Claude Code's commands do.
+- Dictation, reading the text of a picture and opening as you sign in to the computer stay on the Mac.
+- A phone or another computer cannot open the chats of a Windows PC yet.
+
 The command line
 
 - `final` manages every chat and agent from any shell, so an agent of another app can set Final up: `final list` shows
