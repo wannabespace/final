@@ -17,6 +17,8 @@ struct Composer: View {
     var gone = false
     /// Bumped when a question's card asks for the person's own words: the field takes the keyboard.
     var typing = 0
+    /// Bumped when the screen has put text in the draft.
+    var handed = 0
     @Environment(AppModel.self) private var model
     @State private var draft = Kept.Draft()
     @State private var loaded = false
@@ -46,7 +48,7 @@ struct Composer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let c = chat, !c.queue.isEmpty { Queue(project: project, chat: c).padding(.horizontal, 12).padding(.bottom, 6) }
+            if let c = chat, !c.queue.isEmpty { Queue(project: project, chat: c).padding(.horizontal, 12).padding(.bottom, 6).transition(.opacity) }
             if !centered { lists } else {
                 // A centred composer's lists open over what is above it, as the Mac's popovers
                 // do, so the composer stays where it is over the keyboard.
@@ -125,6 +127,7 @@ struct Composer: View {
         .onChange(of: draft) { _, d in Kept.setDraft(key, d) }
         .onChange(of: making) { _, on in if !on { draft = Kept.draft(key) } }
         .onChange(of: typing) { focused = true }
+        .onChange(of: handed) { draft = Kept.draft(key) }
         #if DEBUG
         // As the Mac's inject lines: `draft <text>` (a backslash-n a new line), `slashtake <name>`
         // (a row of the / list, as a tap), `recall up|down` (a keyboard's Up and Down), `send` (the send button).
@@ -268,11 +271,11 @@ struct Composer: View {
                 // Named as the Mac names one it was not told the name of: a drawn readable name.
                 guard let at = await project.newTree(readableName(UInt64.random(in: 0...UInt64.max)), for: id) else { return }
                 clear()
-                withAnimation(Motion.room) { project.send(id, cwd: at, text: text, images: images, pick: p) }
+                moving { project.send(id, cwd: at, text: text, images: images, pick: p) }
             }
         } else {
             clear()
-            withAnimation(Motion.room) { project.send(id, cwd: place, text: text, images: images, pick: chat?.blank ?? true ? p : "") }
+            moving { project.send(id, cwd: place, text: text, images: images, pick: chat?.blank ?? true ? p : "") }
         }
     }
 
@@ -375,7 +378,7 @@ struct Queue: View {
 
     private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(chat.queue.enumerated()), id: \.offset) { k, it in
+            ForEach(Array(chat.queue.enumerated()), id: \.element.place) { k, it in
                 Beside {
                     Text(chat.standsAs(k)).font(Face.micro.weight(.medium)).foregroundStyle(Ink.muted).frame(minWidth: 32, alignment: .leading)
                     Text(it.text.isEmpty ? "Image" : asRead(queuedWords(it.text))).font(Face.secondary).foregroundStyle(Ink.muted).lineLimit(2)
@@ -389,7 +392,7 @@ struct Queue: View {
                 }
                 .padding(.horizontal, 10).frame(minHeight: Space.row)
                 .contextMenu { if project.canUnqueue(chat.id, k) { edits(k) } }
-                .land()
+                .transition(.opacity)
             }
         }
         .padding(.vertical, 4)

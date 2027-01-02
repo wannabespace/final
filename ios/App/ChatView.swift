@@ -96,7 +96,7 @@ func pieces(_ chat: Chat, show: Showing? = nil) -> [Piece] {
         }
     }
     flushRun()
-    if !chat.busy { foot() }
+    if !chat.busy || chat.setsOut { foot() }
     return out
 }
 
@@ -127,8 +127,15 @@ struct ChatView: View {
     /// How the live reply's blocks come in, and a beat a step, while they cascade.
     @State private var reveal = Reveal(step: Double(Motion.stepMs) / 1000, most: Motion.revealSteps)
     @State private var tick = 0
+    /// How tall an empty chat is over its composer.
+    @State private var above: CGFloat = 0
+    /// How tall the scroll has its rows: on its way to `rows` as something comes at the end, so they are lifted
+    /// there and not put there.
+    @State private var tall: CGFloat?
+    /// When its rows last came anew, and when something in them last opened under a tap.
+    @State private var opened = Date()
+    @State private var turned = Date.distantPast
     @Environment(\.accessibilityReduceMotion) private var still
-    @Namespace private var space
 
     enum Sheet: Identifiable {
         case tool(Item), meter, models, place, agents, folders, schedules, select(String)
@@ -143,10 +150,12 @@ struct ChatView: View {
 
     var body: some View {
         let c = chat
-        Group {
+        let coming = c == nil && !project.ready && !project.isNew(id)
+        // No Group: what is put on one is put on each of its branches, and the composer would be another view in each.
+        ZStack {
             if let c, !c.blank {
                 transcript(c)
-            } else if c == nil && !project.ready && !project.isNew(id) {
+            } else if coming {
                 // A chat of the server's opened before its rows came (a banner tapped as the app
                 // starts): it says it is coming, not that it is new.
                 VStack(spacing: 18) {
@@ -156,9 +165,10 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, Space.column)
             } else {
-                EmptyChat(project: project, id: id, sheet: $sheet, space: space, command: command)
+                EmptyChat(project: project, id: id, sheet: $sheet, tall: $above)
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if !coming { foot(c) } }
         .background(Ink.body)
         #if DEBUG
         .onChange(of: Debug.Inject.shared.count) {
@@ -416,12 +426,14 @@ struct ChatView: View {
                         }
                         ForEach(pieces(c, show: showing(c))) { p in
                             PieceView(piece: p, chat: c, project: project, open: { sheet = .tool($0) }, say: say)
+                                // A row moves as one: what of it is drawn anew on the way (a clock's second) would go ahead.
+                                .geometryGroup()
                                 .id(p.id)
                         }
                     }
                     ForEach(Array(c.unsent.enumerated()), id: \.offset) { k, it in Unsent(project: project, chat: id, k: k, item: it) }
                     // With no link, whether it still works is not known.
-                    if c.busy, project.state == .joined { Working(chat: c).id("working").transition(.grow) }
+                    if c.busy, !c.setsOut, project.state == .joined { Working(chat: c).geometryGroup().id("working").transition(.opacity) }
                     if !jobs.isEmpty { JobsCard(jobs: jobs) { stop($0) } }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -431,10 +443,18 @@ struct ChatView: View {
                 .frame(maxWidth: Space.reading).frame(maxWidth: .infinity)
                 // Rows of the working turn open and close, the rows under them moving with them; only
                 // on screen at its end, with motion allowed.
-                .animation(model.active && atEnd && !still ? Motion.grow : nil, value: growKey(c))
+                .animation(model.active && atEnd && !still ? Motion.room : nil, value: growKey(c))
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { now in
+                    // The scroll keeps its end as its content grows, at once: the rows make their room on a spring, and
+                    // so does what it has for their height. Not as a chat opens, nor as old turns come in.
+                    let lifts = tall != nil && model.active && !still && Date().timeIntervalSince(opened) > 1 && (atEnd || turning)
+                    if lifts { withAnimation(Motion.room) { tall = now } } else { tall = now }
+                }
+                .modifier(Grown(tall: tall))
             }
             .scrollDismissesKeyboard(.interactively)
-            .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(atEnd ? .bottom : nil, for: .sizeChanges)
             // A chat shorter than the screen begins at its top, as on the Mac.
             .defaultScrollAnchor(.top, for: .alignment)
             // Its end goes out of sight as a block lands too, and as the lazy stack learns the true
@@ -444,7 +464,7 @@ struct ChatView: View {
                 g.visibleRect.maxY - g.contentInsets.bottom >= g.contentSize.height - 24
             } action: { _, seen in
                 endSeen = seen
-                if seen { atEnd = true } else if phase == .idle && atEnd { settle(reader) } else if phase != .animating { atEnd = false }
+                if seen { if !turning { atEnd = true } } else if phase == .idle && atEnd { settle(reader) } else if phase != .animating { atEnd = false }
             }
             .modifier(Resized { if atEnd, phase == .idle { settle(reader) } })
             .onScrollPhaseChange { old, p in
@@ -471,7 +491,13 @@ struct ChatView: View {
             // would otherwise keep the offset of the placeholder it replaced, or the lazy stack's guess
             // of a taller row's height (a message with pictures), its last rows under the composer.
             .id(c.whole)
-            .onChange(of: c.whole) { Task { try? await Task.sleep(for: .milliseconds(150)); atEnd = true; settle(reader) } }
+            .onChange(of: c.whole) { opened = Date(); Task { try? await Task.sleep(for: .milliseconds(150)); atEnd = true; settle(reader) } }
+            .environment(\.stay, {
+                turned = Date()
+                atEnd = false
+                // Followed again once it is open or shut, when its end is in sight.
+                Task { try? await Task.sleep(for: .milliseconds(600)); if !turning, endSeen { atEnd = true } }
+            })
             #if DEBUG
             .onChange(of: Debug.Inject.shared.count) {
                 let l = Debug.Inject.shared.line
@@ -482,32 +508,18 @@ struct ChatView: View {
             .onChange(of: c.earlier) { if let a = anchor { reader.scrollTo(a, anchor: .top); anchor = nil } }
             // The reply's blocks come in as each is whole, a step apart, only on screen at the end.
             .onChange(of: "\(c.id) \(c.whole) \(c.earlier) \(c.items.count) \(c.items.last?.text.count ?? 0) \(c.items.last?.done ?? false) \(c.busy) \(atEnd) \(model.active)", initial: true) {
-                if reveal.notice(c, now: Date.timeIntervalSinceReferenceDate, lively: model.active && atEnd && !still) && atEnd { settle(reader) }
+                reveal.notice(c, now: Date.timeIntervalSinceReferenceDate, lively: model.active && atEnd && !still)
             }
             .task(id: reveal.at) {
-                // Followed from where it began: a block taller than the room left takes the end out
-                // of sight before the scroll to it lands.
-                let follow = atEnd
                 for _ in 0..<reveal.steps {
                     try? await Task.sleep(for: Motion.step)
                     if Task.isCancelled { return }
                     tick += 1
-                    if follow { settle(reader) }
                 }
             }
-            // A message sent makes its room smoothly; a reply's blocks are followed as they land, an
-            // animated scroll to where the first one ended would leave the rest under the composer.
-            .onChange(of: c.items.count) {
-                guard atEnd else { return }
-                if c.items.last?.kind == .user { withAnimation(Motion.room) { reader.scrollTo("end", anchor: .bottom) } } else { settle(reader) }
-            }
-            .onChange(of: c.items.last?.text.count) { if atEnd { settle(reader) } }
-            .onChange(of: c.unsent.count) { if atEnd { settle(reader) } }
-            // A turn's end draws its foot and the card its reply ends on, after its last words.
-            .onChange(of: c.busy) { if atEnd { settle(reader) } }
             .overlay(alignment: .bottomTrailing) {
                 if !atEnd {
-                    Button { withAnimation(Motion.room) { reader.scrollTo("end", anchor: .bottom) } } label: {
+                    Button { moving { reader.scrollTo("end", anchor: .bottom) } } label: {
                         Mark(symbol: "arrow.down", ink: Ink.fg, side: Tall.control)
                     }
                     .buttonStyle(.plain)
@@ -520,22 +532,6 @@ struct ChatView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if c.isBot { BotStrip(project: project, bot: c) { show($0) } }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 6) {
-                    if project.state != .joined, project.state != .idle {
-                        LinkNote(state: project.state, machine: project.machine) { project.retry() }
-                            .frame(maxWidth: .infinity).padding(.vertical, 4).background(Ink.body).padding(.horizontal, 12)
-                    }
-                    if gone && !c.busy {
-                        GoneCard(folder: (c.home as NSString).lastPathComponent) { carry(c.handoff(pathThere: c.cwd), in: c.home) }
-                            .padding(.horizontal, 12)
-                    }
-                    Composer(project: project, id: id, sheet: $sheet, command: command, gone: gone && !c.busy, typing: typing)
-                        .id(handed)
-                        .matchedGeometryEffect(id: "composer", in: space)
-                }
-                .frame(maxWidth: Space.reading).frame(maxWidth: .infinity)
-            }
             .task(id: c.cwd) {
                 guard c.inWorktree, project.machine.id != Demo.address else { return }
                 let out = (try? await project.machine.run(Script.goneAll, [c.cwd])) ?? ""
@@ -545,10 +541,35 @@ struct ChatView: View {
         }
     }
 
-    /// To the end once what just changed is laid out: asked in the update a block arrives in, the
-    /// lazy stack's guess at its height puts the end behind the composer.
+    /// The composer and what stands over it. It is one view in an empty chat and in one that has begun, so the
+    /// first message sends it down with its keyboard and what is typed.
+    private func foot(_ c: Chat?) -> some View {
+        let empty = c?.blank ?? true, gone = gone && c?.busy == false
+        return Lifted(above: empty ? above : nil) {
+            VStack(spacing: 6) {
+                if !empty, project.state != .joined, project.state != .idle {
+                    LinkNote(state: project.state, machine: project.machine) { project.retry() }
+                        .frame(maxWidth: .infinity).padding(.vertical, 4).background(Ink.body).padding(.horizontal, 12)
+                }
+                if let c, gone {
+                    GoneCard(folder: (c.home as NSString).lastPathComponent) { carry(c.handoff(pathThere: c.cwd), in: c.home) }
+                        .padding(.horizontal, 12)
+                }
+                Composer(project: project, id: id, sheet: $sheet, centered: empty, command: command, gone: gone, typing: typing, handed: handed)
+                if empty { LinkNote(state: project.state, machine: project.machine) { project.retry() }.padding(.top, 12) }
+            }
+            .frame(maxWidth: Space.reading).frame(maxWidth: .infinity)
+        }
+        .animation(still ? nil : Motion.room, value: c?.queue.count)
+    }
+
+    /// Something in the rows opens or shuts under a tap just now.
+    private var turning: Bool { Date().timeIntervalSince(turned) < 0.5 }
+
+    /// To the end at once, once what just changed is laid out: as a chat opens and as the lazy stack learns the
+    /// heights it guessed.
     private func settle(_ reader: ScrollViewProxy) {
-        DispatchQueue.main.async { reader.scrollTo("end", anchor: .bottom) }
+        DispatchQueue.main.async { if atEnd { reader.scrollTo("end", anchor: .bottom) } }
     }
 
     /// How the live reply comes in now (`tick` draws each step of a cascade).
@@ -586,14 +607,38 @@ private struct Rows<Content: View>: View {
     }
 }
 
-/// An empty chat: the sunrise, "Let's build" and the folder, and the composer under them; the
-/// first message sends the composer down to the foot.
+/// The transcript's rows in the height the scroll has for them, at each frame of its way to theirs: they are as
+/// tall as they are, and what is past it is still under the composer.
+private struct Grown: ViewModifier, Animatable {
+    var tall: CGFloat?
+    nonisolated var animatableData: CGFloat {
+        get { tall ?? 0 }
+        set { if tall != nil { tall = newValue } }
+    }
+    func body(content: Content) -> some View { content.fixedSize(horizontal: false, vertical: true).frame(height: tall, alignment: .top) }
+}
+
+/// The composer at the foot, or in an empty chat right under what stands `above` it, as far as there is room.
+private struct Lifted: Layout {
+    var above: CGFloat?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let s = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        guard let above, let h = proposal.height, h.isFinite else { return s }
+        return CGSize(width: s.width, height: max(s.height, h - above))
+    }
+
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: b.origin, proposal: ProposedViewSize(width: b.width, height: nil))
+    }
+}
+
+/// An empty chat over its composer: the sunrise, "Let's build" and the folder.
 struct EmptyChat: View {
     let project: Project
     let id: String
     @Binding var sheet: ChatView.Sheet?
-    var space: Namespace.ID
-    var command: (SlashRow) -> Void
+    @Binding var tall: CGFloat
     @State private var rise = 0.0
     @State private var at = ScrollPosition()
     @Environment(\.accessibilityReduceMotion) private var still
@@ -609,12 +654,9 @@ struct EmptyChat: View {
                     Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
                     Text(project.name).font(Face.line).foregroundStyle(Ink.muted).padding(.top, -10)
                 }
-                Composer(project: project, id: id, sheet: $sheet, centered: true, command: command)
-                    .matchedGeometryEffect(id: "composer", in: space)
-                    .padding(.horizontal, -Space.column + 8)
-                    .padding(.top, 8)
-                LinkNote(state: project.state, machine: project.machine) { project.retry() }
             }
+            .padding(.bottom, 26)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
             .padding(.horizontal, Space.column)
             .frame(maxWidth: Space.reading).frame(maxWidth: .infinity)
         }
@@ -808,10 +850,11 @@ struct Unsent: View {
 /// Where Final compacted the chat: one muted line that opens to the hand-over, written by the model.
 struct CarryLine: View {
     var item: Item
+    @Environment(\.stay) private var stay
     @State private var open = false
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button { withAnimation(Motion.room) { open.toggle() } } label: {
+            Button { stay(); moving { open.toggle() } } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.uturn.forward").font(.system(size: 12)).foregroundStyle(Ink.muted)
                     Text(item.carryWords).font(Face.secondary).monospacedDigit().foregroundStyle(Ink.muted)
@@ -821,18 +864,20 @@ struct CarryLine: View {
             }
             .buttonStyle(.plain).disabled(item.text.isEmpty)
             .accessibilityHint(item.text.isEmpty ? "" : open ? "Hides the hand-over" : "Shows the hand-over")
-            if open { MarkdownView(text: item.text, muted: true).padding(.leading, 12).appear() }
+            if open { MarkdownView(text: item.text, muted: true).padding(.leading, 12).transition(.opacity) }
         }
+        .opens()
     }
 }
 
 /// The model's reasoning: one muted line that opens into what it thought.
 struct ThoughtLine: View {
     var item: Item
+    @Environment(\.stay) private var stay
     @State private var open = false
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button { withAnimation(Motion.room) { open.toggle() } } label: {
+            Button { stay(); moving { open.toggle() } } label: {
                 HStack(spacing: 6) {
                     Text(item.done ? "Thought" : "Thinking").font(Face.line).foregroundStyle(Ink.muted)
                     Mark(symbol: open ? "chevron.down" : "chevron.right")
@@ -842,10 +887,11 @@ struct ThoughtLine: View {
             .buttonStyle(.plain)
             .accessibilityHint(open ? "Hides the reasoning" : "Shows the reasoning")
             if open {
-                if item.done { MarkdownView(text: item.text, muted: true).padding(.leading, 12).appear() }
-                else { Streaming(text: item.text).padding(.leading, 12).appear() }
+                Group { if item.done { MarkdownView(text: item.text, muted: true) } else { Streaming(text: item.text) } }
+                    .padding(.leading, 12).transition(.opacity)
             }
         }
+        .opens()
     }
 }
 
@@ -873,6 +919,7 @@ struct RunView: View {
     var items: [Item]
     var open: (Item) -> Void
     var folds: Bool
+    @Environment(\.stay) private var stay
     @State private var shown = false
 
     var body: some View {
@@ -880,7 +927,7 @@ struct RunView: View {
         let failed = tools.filter(\.failed).count
         VStack(alignment: .leading, spacing: 2) {
             if folds && tools.count > 1 {
-                Button { withAnimation(Motion.room) { shown.toggle() } } label: {
+                Button { stay(); moving { shown.toggle() } } label: {
                     HStack(spacing: 6) {
                         Text("Ran \(tools.count) commands").font(Face.line).foregroundStyle(Ink.muted)
                         if failed > 0 { Text("· \(failed == 1 ? "1 error" : "\(failed) errors")").font(Face.line).foregroundStyle(Ink.destructive) }
@@ -892,11 +939,12 @@ struct RunView: View {
             }
             if !folds || tools.count <= 1 || shown {
                 ForEach(items) { it in
-                    Group { if it.kind == .tool { ToolLine(item: it) { open(it) } } else { ThoughtLine(item: it) } }.transition(.grow)
+                    Group { if it.kind == .tool { ToolLine(item: it) { open(it) } } else { ThoughtLine(item: it) } }.transition(.opacity)
                 }
                 .padding(.leading, folds && tools.count > 1 ? 10 : 0)
             }
         }
+        .opens()
     }
 }
 
@@ -953,6 +1001,7 @@ struct Footer: View {
     var reply: String
     var worked: String
     var commits: [Commit] = []
+    @Environment(\.stay) private var stay
     @State private var open = false
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -962,7 +1011,7 @@ struct Footer: View {
             }
             if commits.count == 1 { line(commits[0]) }
             else if commits.count > 1 {
-                Button { withAnimation(Motion.room) { open.toggle() } } label: {
+                Button { stay(); moving { open.toggle() } } label: {
                     HStack(spacing: 6) {
                         Text("\(commits.count) commits").font(Face.secondary).foregroundStyle(Ink.muted)
                         Mark(symbol: open ? "chevron.up" : "chevron.down")
@@ -972,9 +1021,10 @@ struct Footer: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(commits.count) commits")
                 .accessibilityHint(open ? "Hides them" : "Shows them")
-                if open { ForEach(commits, id: \.hash) { line($0) }.appear() }
+                if open { ForEach(commits, id: \.hash) { line($0) }.transition(.opacity) }
             }
         }
+        .opens()
         .padding(.top, -6)
     }
 
@@ -998,6 +1048,8 @@ struct Working: View {
             HStack(spacing: 10) {
                 Spinner()
                 Text(chat.stopping ? "Stopping" : chat.waiting ? "Starting \(chat.agent.title)" : "Working").font(Face.line).foregroundStyle(Ink.muted)
+                    // One word in another's place at once: the two fading through each other are neither.
+                    .contentTransition(.identity)
                 if let s = chat.since { Text(duration(Int(t.date.timeIntervalSince(s) * 1000))).font(Face.line.monospacedDigit()).foregroundStyle(Ink.faint) }
                 Spacer()
             }

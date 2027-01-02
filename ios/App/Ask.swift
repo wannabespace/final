@@ -94,8 +94,8 @@ struct AskCard: View {
     /// Page `k`: the question, then its choices, live on the page asked.
     private func page(_ k: Int, asked: Bool) -> some View {
         let p = ask.pages[k]
-        // Live, the pick shown is the person's own so far (Back shows it checked).
-        let picked = live ? (k < picks.count ? p.choices.firstIndex(of: picks[k]) : nil) : p.picked
+        // Till it settles, the pick shown is the person's own so far (Back shows it checked).
+        let picked = settled ? p.picked : k < picks.count ? p.choices.firstIndex(of: picks[k]) : nil
         return VStack(alignment: .leading, spacing: 0) {
             Text(p.question).font(Face.sans(16, .semibold)).foregroundStyle(Ink.fg)
                 .fixedSize(horizontal: false, vertical: true)
@@ -162,7 +162,7 @@ struct AskCard: View {
     private func take(_ words: String) {
         let choices = ask.pages[at].choices
         picked(choices.firstIndex(of: words) ?? 0, choices.count, at)
-        if n == 1 { send(words); return }
+        if n == 1 { picks = [words]; send(words); return }
         if picks.count != n { picks = Array(repeating: "", count: n) }
         picks[at] = words
         if at + 1 < n { at += 1 } else { send(answersText(ask.several, picks)) }

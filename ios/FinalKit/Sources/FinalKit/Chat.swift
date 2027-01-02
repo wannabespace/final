@@ -38,6 +38,8 @@ public struct Item: Equatable, Sendable, Identifiable {
     public var mid = false
     /// Where a message stands in its chat's log, and in the queue how it stands and whether it was asked for now.
     var spot = Spot()
+    /// That place as a number of its own in its chat: what a list of the queue knows it by.
+    public var place: Int { spot.turn << 20 | spot.n }
     public var lot = Lot.waits
     public var now = false
     /// Position in its chat, stable for the life of the chat (items are only appended).
@@ -256,6 +258,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
     public var started: Date?
     public var busy = false
     public var waiting = false
+    /// A message has just gone and the server has not begun its turn: nothing of it is in the log yet, so the
+    /// working line waits with it, as on the Mac, and both come in together.
+    public var setsOut: Bool { busy && waiting && rest }
     public var stopping = false
     /// When the person asked to stop the running turn (`stop` record, ns), 0 while none did.
     var halted: Int64 = 0

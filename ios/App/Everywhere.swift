@@ -154,7 +154,7 @@ struct EverywhereView: View {
         .buttonStyle(RowStyle())
         .swipeActions(edge: .trailing) {
             if l.chat.archived { Button("Unarchive", systemImage: "arrow.uturn.backward") { l.project.unarchive(l.chat.id) } }
-            else { Button("Archive", systemImage: "archivebox") { withAnimation(Motion.room) { l.project.archive(l.chat.id) } }.tint(Ink.muted) }
+            else { Button("Archive", systemImage: "archivebox") { moving { l.project.archive(l.chat.id) } }.tint(Ink.muted) }
         }
         .swipeActions(edge: .leading) {
             if l.project.canResume(l.chat.id) { Button("Continue", systemImage: "play.fill") { l.project.resume(l.chat.id) }.tint(Ink.button) }
