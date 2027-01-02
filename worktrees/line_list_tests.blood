@@ -1,8 +1,8 @@
 namespace final
 
 test "a worktree's line says what is left in it, its figures at the row's end" {
-    assert tree_note(Tree { path: "", branch: "", changes: "+3" }) == ""
-    assert tree_note(Tree { path: "", branch: "", merged: true }) == "Merged" && tree_note(Tree { path: "", branch: "" }) == "No changes"
+    assert tree_note(Tree { path: "", branch: "", changes: "+3" }, "") == ""
+    assert tree_note(Tree { path: "", branch: "", merged: true }, "") == "Merged" && tree_note(Tree { path: "", branch: "" }, "") == "No changes"
 }
 
 test "the place and project lists open by their buttons, in the app's faces" {
@@ -87,6 +87,147 @@ test "the line another machine runs makes a worktree, and its scan then lists it
         let again = sh_run("${script_line(TREE_SCRIPT, [repo.clone(), "${repo}${WORKTREES}fix", "fix", ""])} || true", [])
         assert !again.contains("final-made") && again.contains("already exists")
         let _ = sh_run("rm -rf \"$1\"", [root])
+    }
+}
+
+/// What `SCAN_SCRIPT` lists of `root/at`, by their paths in `root`.
+priv fn trees_at(root: str, at: str) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let g = read_scan(sh_run(script_line(SCAN_SCRIPT, ["$root/$at"]), []), Git { at: "$root/$at" })
+    let out = [t.path[root.len() + 1..t.path.len()].clone() for t in g.trees]
+    out.sort()
+    out
+}
+
+/// The worktrees of the Line list, each with what is said of it.
+priv fn tree_rows(a: App) -> Vec<str> { ["${r.name}: ${r.about}" for r in a.place_rows() if r.section == PLACE_TREES] }
+
+/// A repository `r` in `$1` with a worktree for every place and state git knows one in, and a bare one, `b.git`.
+priv const SPREAD: str = "cd -- \"$$1\"\nexport GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\ngit init -q -b main r; cd r; git commit -q --allow-empty -m one\ngit worktree add -q -b fix ../r.worktrees/fix\nfor n in aa bb; do git worktree add -q -b $$n ../tool/$$n/r; done\ngit worktree add -q -b inside .claude/worktrees/inside\ngit worktree add -q -b away '../it s/away'\ngit worktree add -q -b other ../q.worktrees/other\ngit worktree add -q --detach ../loose\ngit worktree add -q -b locked ../locked; git worktree lock ../locked\ngit worktree add -q -b gone ../gone; rm -rf ../gone\ngit worktree add -q -b cut ../cut; rm ../cut/.git\ngit clone -q --bare . ../b.git 2>/dev/null; cd ../b.git; git worktree add -q -b one ../one; git worktree add -q -b two ../two\necho made\n"
+
+test "every worktree git knows of is listed, from the folder and from a worktree of it, but one whose folder is gone and the main folder" {
+    provide { std.sys.Host } {
+        let root = sh_run("cd -P -- \"$(mktemp -d)\" && pwd -P", []).trim()
+        assert is_whole(root) && sh_run(SPREAD, [root.clone()]).contains("made")
+        let all: Vec<str> = ["cut", "it s/away", "locked", "loose", "q.worktrees/other", "r.worktrees/fix", "r/.claude/worktrees/inside", "tool/aa/r", "tool/bb/r"]
+        assert trees_at(root, "r") == all.filter(|p| p != "cut")
+        assert trees_at(root, "tool/aa/r") == all.filter(|p| p != "cut" && p != "tool/aa/r")
+        // A bare repository has no main folder: its first worktree's list holds the other.
+        assert trees_at(root, "one") == ["two"]
+        // Another machine's are its addresses.
+        let far = read_scan(sh_run(script_line(SCAN_SCRIPT, ["$root/r"]), []), Git { at: "ssh://mini$root/r" })
+        assert far.trees.any(|t| t.path.starts_with("ssh://mini") && t.path.ends_with("$root/tool/bb/r") && t.branch == "bb") && far.trees.any(|t| t.loose && t.branch.len() == 7)
+        // What each is of, where its path does not say it.
+        for p in all { assert project_at("$root/$p") == if p == "cut" || p == "r.worktrees/fix" { "" } else { "$root/r" } }
+        for p in ["r", "r.worktrees/fix", "gone", "b.git", "one", "nowhere"] { assert project_at("$root/$p") == "" }
+        assert project_at("ssh://mini$root/loose") == ""
+        // A bare repository's is its worktree on the main branch, else its first, and that one is of no other.
+        assert project_at("$root/two") == "$root/one"
+        assert sh_run("cd \"$1/b.git\" && git worktree add -q ../zmain main && git worktree add -q -b late ../zmain.worktrees/late && echo made", [root.clone()]).contains("made")
+        for p in ["one", "two"] { assert project_at("$root/$p") == "$root/zmain" }
+        for p in ["zmain", "zmain.worktrees/late"] { assert project_at("$root/$p") == "" }
+        assert trees_at(root, "zmain") == ["one", "two", "zmain.worktrees/late"]
+        // Once its folder is gone the first stands for it again; a submodule's worktree is of no bare one.
+        assert sh_run("rm -rf \"$1/zmain\"; git -C \"$1/b.git\" config core.bare false; echo made", [root.clone()]).contains("made")
+        assert project_at("$root/two") == ""
+        let _ = sh_run("git --git-dir=\"$1/b.git\" config core.bare true", [root.clone()])
+        assert project_at("$root/two") == "$root/one"
+        // The repository opened by another name of its folder is still the one beside its worktrees.
+        assert sh_run("ln -s \"$1\" \"$1.link\" && echo made", [root.clone()]).contains("made")
+        assert project_at("$root.link/r.worktrees/fix") == ""
+        let _ = sh_run("rm -rf \"$1\" \"$1.link\"", [root])
+    }
+}
+
+/// A window on /r/proj whose repository has worktrees everywhere, two in folders of one name, and the chats of some.
+priv fn spread_app() -> App {
+    let a = begun_in("/r/proj")
+    a.repo = "/r/proj"
+    a.born = true
+    a.trees = [Tree { path: "/r/proj.worktrees/team/fix", branch: "team/fix" }, Tree { path: "/t/ab/proj", branch: "left" }, Tree { path: "/t/cd/proj", branch: "right" }, Tree { path: "/else/fix", branch: "fix" }, Tree { path: "/else/other", branch: "ab12cd3", loose: true }]
+    a
+}
+
+test "worktrees that lie elsewhere are named by their folders, and as much of the path as tells them apart" {
+    let a = spread_app()
+    a.new_chat()
+    assert tree_rows(a) == ["team/fix: No changes", "ab/proj: left · No changes", "cd/proj: right · No changes", "else/fix: fix · No changes", "other: ab12cd3 · No changes"]
+    a.place_find = "cd/"
+    assert tree_rows(a) == ["cd/proj: right · No changes"]
+    a.place_find = "left"
+    assert tree_rows(a) == ["ab/proj: left · No changes"]
+    a.place_find = ""
+    act(mut a, Msg.Place { path: "/t/cd/proj" })
+    let c = a.chats[a.current].clone()
+    assert c.cwd == "/t/cd/proj" && c.home() == "/r/proj" && a.line_label_of(c) == "cd/proj" && line_name(a, c) == "Worktree: cd/proj" && where_name(a, c).contains("proj on") && a.picks_line(c)
+    // The window still holds the project, so the list stays what it was.
+    assert !a.follow() && tree_rows(a).len() == 5
+    act(mut a, Msg.Place { path: "" })
+    assert a.chats[a.current].home() == "/r/proj" && a.chats[a.current].repo.is_empty()
+    act(mut a, Msg.Place { path: "/r/proj.worktrees/team/fix" })
+    assert a.chats[a.current].repo.is_empty() && a.line_label_of(a.chats[a.current]) == "team/fix"
+}
+
+test "a chat in a worktree that lies elsewhere is its project's in the chat list, with its machine off, and once that worktree is gone" {
+    for base in ["", "ssh://mini"] {
+        let a = begun_in("$base/r/proj")
+        let other = Chat { id: "x", cwd: "/t/ab/proj", repo: "/r/proj", name: "Left", active: 5, started: 5, asked: true, size: 1, whole: false }
+        a.receive_chat("$base/r/proj", "x\t${list_record(other)}")
+        let i = a.chat_ix("x") ?? return assert false
+        let c = a.chats[i].clone()
+        assert c.cwd == "$base/t/ab/proj" && c.home() == "$base/r/proj" && !a.many_starts()
+        assert row_meta(a, i).place == "proj" && row_meta(a, i).branch == "ab/proj"
+        a.trees = [Tree { path: "$base/t/ab/proj", branch: "left" }]
+        assert row_meta(a, i).branch == "left" && a.line_label_of(c) == "left"
+        a.group_by = GroupBy.Place
+        assert a.shelved([0, i]).len() == 1
+        // Its folder in the transcript's own records is that machine's too.
+        a.receive_chat("$base/r/proj", "x\t${other.place_record()}")
+        assert a.chats[i].cwd == "$base/t/ab/proj" && a.chats[i].home() == "$base/r/proj"
+        // Gone, it goes on in its project's folder, whatever folder the window is on.
+        a.cwd = "/n"
+        a.chats[i].items = [Item { kind: .User, text: "go" }]
+        a.chats[i].whole = true
+        a.tidy.gone = [c.cwd.clone()]
+        assert row_meta(a, i).place == "Removed" && a.goes_on_in(a.chats[i]) == "$base/r/proj"
+        a.select(i)
+        a.continue_chat()
+        assert a.chats[a.current].cwd == "$base/r/proj" && a.chats[a.current].repo.is_empty()
+    }
+}
+
+test "a chat goes on in the worktree it was in, its project known" {
+    let a = begun_in("/t/ab/proj")
+    a.chats[0].repo = "/r/proj"
+    a.continue_chat()
+    assert a.chats[a.current].cwd == "/t/ab/proj" && a.chats[a.current].home() == "/r/proj"
+}
+
+test "a server reads a new chat's project once, and keeps it in its log and its row after the worktree is gone" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        std.sys.Fs.make_dir_all("/t/ab/r")?
+        std.sys.write_text("/t/ab/r/.git", "gitdir: /w/.git/worktrees/r\n")?
+        let s = bot_server()
+        s.clients.push(Client { fd: -1 })
+        s.hello(0, "/w")
+        s.clients[0].outbox.clear()
+        s.handle(0, records("send\t9-1\t/t/ab/r", ["hi"]))
+        let c = s.index("9-1") ?? return assert false
+        // A phone on the project is told where its chat works.
+        assert s.shown(c, "/w") && (s.clients[0].outbox.to_str() ?? "").contains("9-1\tplace\t\"/t/ab/r\"\t\"/w\"\n")
+        // A subagent there, and an agent moved there, are the project's too.
+        s.start_kid("k1", "/t/ab/r", "b", "", "write")
+        assert s.set_folders("b", ["/t/ab/r", "/t"]) == ""
+        assert s.chats[s.index("k1") ?? 0].home() == "/w" && s.chats[0].home() == "/w"
+        s.fork("9-2", "/t/ab/r", "9-1", 0, "")
+        std.sys.Fs.remove("/t/ab/r/.git")?
+        for id in ["9-1", "9-2", "k1", "b"] {
+            let i = s.index(id) ?? return assert false
+            let .Some((back, _)) = Chat.read_log(id, log_text("/t/ab/r", s.logs[i])) else { assert false; return }
+            let row = Chat.new(id, "")
+            row.apply_record(list_record(s.chats[i]))
+            assert back.home() == "/w" && row.home() == "/w" && row.cwd == "/t/ab/r"
+        }
+        assert s.brief(c).1.trim_end().ends_with("\"/w\"")
     }
 }
 
@@ -384,12 +525,12 @@ test "putting a chat away never removes the window's folder, nor a worktree a ne
     assert b.pruning is .None
 }
 
-test "a window lists the worktrees beside its folder, with the folder's branch and changes" {
+test "a window lists every worktree of its folder, wherever it lies, with the folder's branch and changes" {
     let a = App.new("/r/p", "s")
     let out = "branch\tmain\nhere\t3\t12\t4\nhead\tmain\nhead\tfinal/fix\ntree\t/r/p\tmain\t0\t0\t0\t0\ntree\t/r/p.worktrees/fix\tfinal/fix\t1\t1\t0\t0\ntree\t/else/where\tx\t0\t0\t0\t0\n"
     assert a.take_scan(out)
     assert a.branch == "main" && a.changes == "+12 −4" && a.branches == ["main", "final/fix"]
-    assert a.trees == [Tree { path: "/r/p.worktrees/fix", branch: "final/fix", changes: "1 file", merged: true }]
+    assert a.trees == [Tree { path: "/r/p.worktrees/fix", branch: "final/fix", changes: "1 file", merged: true }, Tree { path: "/else/where", branch: "x" }]
     assert !a.take_scan(out)
     assert changes_note("0", "9", "") == ""
 }
@@ -430,6 +571,13 @@ test "a repository with no commit makes no worktree" {
     a.chats[0].draft.set("go")
     a.send()
     assert !a.making_tree && a.chats[0].sending()
+}
+
+test "putting away the last chat of a worktree that lies elsewhere removes nothing" {
+    let a = begun_in("/t/ab/proj")
+    a.chats[0].repo = "/r/proj"
+    a.archive(0)
+    assert a.pruning is .None && a.chats[0].archived
 }
 
 test "putting away the last chat of a worktree removes it" {
@@ -547,10 +695,10 @@ test "a begun chat's branch cannot change while it works, where nothing is known
     // On no branch, the short commit is the line, and every branch can be gone to.
     let loose = begun_in("/r/proj.worktrees/bisect")
     assert loose.line_label_of(loose.chats[0]) == "ab12cd3" && loose.picks_line(loose.chats[0]) && loose.all_places().len() == 4
-    // A new chat's list leaves that worktree out, as before.
+    // A new chat's list has that worktree too, its commit said for its branch.
     let fresh = begun_in("/r/proj")
     fresh.new_chat()
-    assert [r.name.clone() for r in fresh.all_places() if r.section == PLACE_TREES] == ["fix-login"]
+    assert ["${r.name}: ${r.about}" for r in fresh.all_places() if r.section == PLACE_TREES] == ["fix-login: ", "bisect: ab12cd3 · No changes"]
     a.tidy.gone = ["/r/proj"]
     assert !a.picks_line(a.chats[0])
     // A worktree no scan knows is its name, a label; so is a folder that is no repository's top.

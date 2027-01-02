@@ -7,7 +7,7 @@ import kotlin.test.Test
 class LazyTests {
     // A `list` line as server/chats/records.blood's `list_line` writes it: the row of a chat whose last turn
     // failed, unseen, with its meter.
-    private val row = "w-3\tlist\t\"/w\"\t\"Fix the login\"\t\"claude-opus-4-5\"\t\"claude-opus-4-5-20251101\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1690000000000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"7\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"5000\"\t\"200000\"\t\"1200\"\t\"800\"\t\"9000\"\t\"4000\"\t\"3\"\t\"0.41\"\t\"yes\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\""
+    private val row = "w-3\tlist\t\"/w\"\t\"Fix the login\"\t\"claude-opus-4-5\"\t\"claude-opus-4-5-20251101\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1690000000000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"7\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"5000\"\t\"200000\"\t\"1200\"\t\"800\"\t\"9000\"\t\"4000\"\t\"3\"\t\"0.41\"\t\"yes\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\""
 
     private fun project(): Project = Project(Machine(Remote.of("ssh://u@h")!!, Provider.Ssh), "/w")
 

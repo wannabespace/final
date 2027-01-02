@@ -73,6 +73,11 @@ class ReadersTests {
         expect(!lasting(trouble("connection refused", "mini")))
     }
 
+    @Test fun worktreesWhereverTheyLie() {
+        val trees = scanTrees("branch\tmain\ntree\t/p\tmain\t0\t1\t2\t0\ntree\t/p.worktrees/calm\tcalm\t0\t3\t128\t14\ntree\t/t/ab/p\tleft\t0\t0\t0\t0\nloose\t/t/cd/p\tab12cd3\t1\t2\t0\n", "/p")
+        expect(trees.map { it.name } == listOf("calm", "ab/p", "cd/p") && trees.map { it.branch } == listOf("calm", "left", "ab12cd3") && trees[1].path == "/t/ab/p")
+    }
+
     @Test fun projectsAndFolders() {
         expect(unreadChats("final: could not read the chats here (database is locked)\n") == "could not read the chats here (database is locked)" && unreadChats("cwd\t/a\n") == null)
         val p = parseProjects("cwd\t/a\n\ncwd\t/b\n\ncwd\t/a.worktrees/x\n")
@@ -80,6 +85,10 @@ class ReadersTests {
         expect(p[0].chats == 2)
         val f = parseFolders("/home/u\nsrc/\nnotes.txt\napp/\n")
         expect(f?.at == "/home/u" && f?.folders == listOf("src", "app"))
+        // A folder that is a project there by another name (a link) is opened by that one.
+        val h = folder("final-link")
+        sh("mkdir -p \"\$1/real/a\"; ln -s \"\$1/real\" \"\$1/link\"", listOf(h.path))
+        expect(parseFolders(sh(Script.folders, listOf("${h.path}/real", "/", "${h.path}/link"))) == Folders("${h.path}/link", listOf("a")))
         expect(Script.output("motd\nfinal-out\nhello") == "hello")
     }
 

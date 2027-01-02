@@ -313,7 +313,7 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     Chip(Agent.of(pick).symbol, project.label(pick), "Model, ${project.label(pick)}", Modifier.weight(1f, fill = false)) { open(Opened.Models) }
                     if (blank) {
-                        val named = if (chat != null && chat.isBot) chat.foldersLabel else if (place == "+") "New worktree" else if (place == project.path) "Local" else folderName(place)
+                        val named = if (chat != null && chat.isBot) chat.foldersLabel else if (place == "+") "New worktree" else if (place == project.path) "Local" else Chat("", place, repo = project.path).branch
                         val mark = if (chat != null && chat.isBot) "folder" else if (place == project.path) "laptopcomputer" else "arrow.triangle.branch"
                         Chip(mark, named, "Place, $named", Modifier.weight(1f, fill = false)) { open(Opened.Place) }
                     }

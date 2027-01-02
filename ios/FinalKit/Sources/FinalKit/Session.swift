@@ -126,7 +126,7 @@ public final class Machine: Identifiable {
     /// The folders in `path` there (the home folder for ""), made first with `make`: where that
     /// is, its folders and which of them are repositories, or why it is not there.
     public func folders(_ path: String, make: Bool = false) async throws -> Folders {
-        let out = try await run(Script.folders, [path] + (make ? ["make"] : []))
+        let out = try await run(Script.folders, [path, make ? "make" : ""] + (projects ?? []).map(\.path))
         guard let f = parseFolders(out, path: path, machine: name) else { throw SSHFailure.other(lastLine(out)) }
         return f
     }
@@ -173,26 +173,27 @@ struct Unsure: Codable, Equatable {
 
 /// A chat of another folder on the machine, as its server tells of it (`brief` in
 /// server/server.blood): its id, folder, title, state (`working`, `unseen`, `failed`, `idle`)
-/// and when it was last active (wall nanoseconds).
+/// when it was last active (wall nanoseconds) and its project's folder.
 public struct Brief: Equatable, Sendable {
     public var id: String
     public var cwd: String
     public var title: String
     public var state: String
     public var active: Double
+    public var home: String
 
     public init?(_ parts: [String]) {
-        guard parts.count >= 5 else { return nil }
+        guard parts.count >= 6 else { return nil }
         id = parts[0]; cwd = parts[1]; title = parts[2]; state = parts[3]
-        active = Double(parts[4]) ?? 0
+        active = Double(parts[4]) ?? 0; home = parts[5]
     }
 
     /// Whether it is in folder `path` or one of its worktrees.
-    public func within(_ path: String) -> Bool { cwd == path || cwd.hasPrefix(path + worktrees) }
+    public func within(_ path: String) -> Bool { cwd == path || home == path }
 }
 
 /// The number of the server's lines and records this app speaks (`LINES` in server/serve.blood).
-public let serverLines = 7
+public let serverLines = 8
 
 /// What to say when `answer`, a server's to `build`, is one of other lines than this app's, "" when it
 /// is not (`other_final`): which of the two has to be updated.
@@ -838,6 +839,8 @@ public final class Project: Identifiable {
         let place = cwd ?? chat(id)?.cwd ?? path
         if chat(id) == nil {
             var c = Chat(id: id, cwd: place)
+            // Its server says it once it has it; till then it is of the folder it was picked in.
+            c.repo = place == path || place.hasPrefix(path + worktrees) ? "" : path
             c.machine = machine.id
             chats.append(c)
         }
@@ -876,6 +879,7 @@ public final class Project: Identifiable {
         guard let old = chat(id) else { return nil }
         let new = newID()
         var c = Chat(id: new, cwd: place)
+        c.repo = place == old.cwd ? old.repo : ""
         c.machine = machine.id
         c.pick = old.pick
         c.origin = old.id

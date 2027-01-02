@@ -30,6 +30,20 @@ import Testing
     #expect(!manyStarts([a, d]))
 }
 
+@Test func aChatInAWorktreeThatLiesElsewhereIsItsProjects() {
+    var row = Array(repeating: "", count: listFields)
+    row[0] = "/t/ab/r"; row[34] = "/w/r"
+    var c = Chat(id: "c", cwd: ""); c.machine = "ssh://mini"
+    c.apply(record: records("list", row))
+    #expect(c.cwd == "/t/ab/r" && c.home == "/w/r" && c.branch == "ab/r" && c.inWorktree && c.restart().home == "/w/r")
+    #expect(rowPlace(c, Arrangement(), many: false, machine: nil) == "r · ab/r")
+    c.apply(record: records("place", ["/t/try", "/w/r"]))
+    #expect(c.home == "/w/r" && c.branch == "try")
+    c.apply(record: record("place", "/n"))
+    #expect(c.home == "/n" && c.branch.isEmpty && !c.inWorktree)
+    #expect(Brief(["x", "/t/ab/r", "", "working", "1", "/w/r"])?.within("/w/r") == true)
+}
+
 @Test func projectsOfOneFolderNameAreToldApart() {
     let at = { (id: String, cwd: String, machine: String) in var c = Chat(id: id, cwd: cwd); c.machine = machine; return c }
     let a = at("a", "/w/own/final", "1"), b = at("b", "/w/work/final.worktrees/fix", "1"), c = at("c", "/w/site", "1"), d = at("d", "/w/own/final", "2")
@@ -88,4 +102,22 @@ import Testing
     p.waitUntilExit()
     let out = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     #expect(goneOf(out, asked) == [asked[1]] && goneOf("gone\t/elsewhere\n", asked).isEmpty)
+}
+
+/// A folder that is a project there by another name (a link) is opened by that one.
+@Test func aLinkedFolderOpensAsTheProjectThereIs() throws {
+    let h = FileManager.default.temporaryDirectory.appendingPathComponent("final-link-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: h) }
+    let real = h.appendingPathComponent("real").path, link = h.appendingPathComponent("link").path
+    try FileManager.default.createDirectory(atPath: real + "/a", withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", Script.folders, "sh", real, "", "/", link]
+    let o = Pipe()
+    p.standardOutput = o
+    try p.run()
+    p.waitUntilExit()
+    let f = parseFolders(String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+    #expect(f?.at == link && f?.folders == ["a"])
 }

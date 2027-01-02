@@ -39,6 +39,18 @@ Pictures in a message
   are numbered anew. It is so on the phones and in the terminal too.
 - In the window a click on the tag in a message you sent opens its picture.
 
+Every worktree
+
+- The list under the branch has every worktree of the repository, wherever it lies and whatever made it, on this Mac and
+  on your other machines, those on no branch too. Two whose folders have one name show as much of the path as tells
+  them apart. On phones as well.
+- A chat in such a worktree is under its project everywhere, also once the worktree is gone: Continue goes on in the
+  project's folder.
+- A project opened through a link and the same folder opened by its own path are one project, by the name you opened it
+  by first, with all its worktrees.
+- The worktrees of a bare repository are one project: the worktree on its main branch, else the first.
+- Archiving a chat takes away only a worktree that Final made.
+
 On iPhone, iPad and Android
 
 - What comes in a chat lifts the rows over it smoothly, where each step and reply threw the chat up in one frame.

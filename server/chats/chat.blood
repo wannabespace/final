@@ -130,6 +130,9 @@ pub struct Chat {
     /// Names the chat between the window and the server.
     id: str,
     cwd: str,
+    /// The main folder of the repository its folder is a worktree of, where the path does not say it (`project_at`): kept
+    /// with `cwd` by the `place` record from the chat's beginning, as the worktree may be gone when it is asked for. Read by `home`.
+    repo: str = "",
     items: Vec<Item> = [],
     /// The title model's name for the chat (the `chat_title` package), from its first message:
     /// its text, then the server's `name` record when the message brought images.
@@ -474,6 +477,7 @@ pub const FOLDERS_MAX: u64 = 8
 /// what only the window holds stays.
 pub fn Chat.restart(s: Chat) -> Chat {
     let c = Chat.new(s.id, s.cwd)
+    c.repo = s.repo.clone()
     c.draft = s.draft.clone()
     c.images = s.images.clone()
     c.pastes = s.pastes.clone()
@@ -670,19 +674,109 @@ pub fn Chat.chosen(s: Chat) -> str { if !s.next.is_empty() { s.next.clone() } el
 /// The agent chat `s` runs on: its pick's, else that of what it ran (a pick of "" is Claude Code's default).
 pub fn Chat.agent(s: Chat) -> Agent { if s.pick.is_empty() { agent_of(s.model) } else { agent_of(s.pick) } }
 
-/// The worktree branch a chat runs in, or "" for the folder itself.
+/// The worktree branch a chat runs in, as its folder is named, or "" for the folder itself.
 pub fn Chat.branch(s: Chat) -> str {
+    if !s.repo.is_empty() {
+        let name = base_name(s.cwd)
+        // Some tools name a worktree's folder after the repository, in one of its own: `<id>/<repository>`.
+        return if name == base_name(s.repo) { "${base_name(std.path.parent(s.cwd) ?? "")}/$name" } else { name }
+    }
     let at = s.cwd.find(WORKTREES) ?? return ""
     s.cwd[at + WORKTREES.len()..s.cwd.len()].clone()
 }
 
-/// What follows a project's folder in the folder holding its worktrees: `<repo>.worktrees/<name>`.
+/// The folder of the chat's project: the repository's whose worktree it works in, else its own.
+pub fn Chat.home(s: Chat) -> str { if s.repo.is_empty() { start_of(s.cwd) } else { s.repo.clone() } }
+
+/// Sets a chat that has not begun to work in `cwd`, of project `repo` where the path does not say it.
+pub fn Chat.put(mut s: Chat, cwd: str, repo: str) {
+    s.cwd = cwd.clone()
+    s.repo = repo.clone()
+}
+
+/// What follows a project's folder in the folder holding the worktrees Final makes: `<repo>.worktrees/<name>`.
 pub const WORKTREES: str = ".worktrees/"
 
-/// Whether a chat working in `chat_cwd` shows in a window on `cwd`: the folder or one of its worktrees.
-pub fn belongs(chat_cwd: str, cwd: str) -> bool {
-    chat_cwd == cwd || chat_cwd.starts_with("$cwd$WORKTREES")
+/// The project's folder as the path `cwd` alone says it: a worktree's repository, else the folder itself (an address on
+/// another machine). Of a chat it is `Chat.home` that knows.
+pub fn start_of(cwd: str) -> str {
+    let at = cwd.find(WORKTREES) ?? return cwd.clone()
+    cwd[0..at].clone()
 }
+
+/// The main folder of the repository `dir` is in a worktree of, where its path does not say it; "" where it does, or in no
+/// worktree. A bare repository has no main folder: a worktree of it stands for one (`first_tree`). Git says it in the worktree's `.git`, a file:
+/// `gitdir: <main folder>/.git/worktrees/<name>`.
+pub fn project_at(dir: str) -> str needs { std.sys.Fs } {
+    if !is_whole(dir) { return "" }
+    let at = dir.clone()
+    while !(std.sys.Fs.exists("$at/.git") ?? false) {
+        let up = std.path.parent(at) ?? return ""
+        if up == at { return "" }
+        at = up
+    }
+    let said = (std.sys.Fs.read_text("$at/.git") ?? "").trim()
+    if !said.starts_with("gitdir: ") { return "" }
+    let git = whole_from(at, said[8..said.len()].clone())
+    let cut = git.find("/.git/worktrees/") ?? {
+        let main = first_tree(std.path.parent(std.path.parent(git) ?? "") ?? "")
+        return if main == at || main == start_of(dir) { "" } else { main }
+    }
+    // The repository beside it by another name of its path (a link) is the one the path says.
+    if start_of(dir) != dir && (std.sys.Fs.exists("${start_of(dir)}${git[cut..git.len()]}") ?? false) { return "" }
+    git[0..cut].clone()
+}
+
+/// The worktree that is the project of the bare repository `git`: the one on its main branch, else the first; "" for none.
+priv fn first_tree(git: str) -> str needs { std.sys.Fs } {
+    if !(std.sys.Fs.read_text("$git/config") ?? "").contains("bare = true") { return "" }
+    let on = std.sys.Fs.read_text("$git/HEAD") ?? ""
+    let first = ""
+    for e in std.sys.Fs.list("$git/worktrees") ?? [] {
+        let own = "$git/worktrees/${e.name}"
+        let tree = std.path.parent(whole_from(own, (std.sys.Fs.read_text("$own/gitdir") ?? "").trim())) ?? continue
+        // One in another's `.worktrees/` is of that one, as its path says.
+        if start_of(tree) != tree || !(std.sys.Fs.exists("$tree/.git") ?? false) { continue }
+        if (std.sys.Fs.read_text("$own/HEAD") ?? "") == on { return tree }
+        if first.is_empty() { first = tree }
+    }
+    first
+}
+
+/// Folder `path` as the one of `known` that is the same folder names it (one was opened through a link), else as it is.
+pub fn known_as(path: str, known: Vec<str>) -> str needs { std.sys.Fs } {
+    if known.contains(path) || !is_whole(path) { return path.clone() }
+    let real = std.sys.Fs.resolve(path) ?? return path.clone()
+    known.find(|k| is_whole(k) && (std.sys.Fs.resolve(k) ?? "") == real) ?? path.clone()
+}
+
+/// The folders the person opened (the window's list, where there is one), which name a project first.
+pub fn projects_file() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.final/projects" }
+
+/// Names the chat's project as `known` does (`known_as`), so one opened through a link and by its own path is one. Whether
+/// that changed anything.
+pub fn Chat.join(mut s: Chat, known: Vec<str>) -> bool needs { std.sys.Fs } {
+    let home = s.home()
+    let at = known_as(home, known)
+    if at == home { return false }
+    if s.cwd == home { s.cwd = at } else { s.repo = if start_of(s.cwd) == at { "" } else { at } }
+    true
+}
+
+/// The `place` record: its folder, and its project's where the path does not say it.
+pub fn Chat.place_record(s: Chat) -> str { records("place", if s.repo.is_empty() { [s.cwd.clone()] } else { [s.cwd.clone(), s.repo.clone()] }) }
+
+/// Makes its folders, as another machine's server names them, addresses there (`address` from `base`).
+pub fn Chat.addressed(mut s: Chat, base: str) {
+    s.cwd = address(base, s.cwd)
+    if !s.repo.is_empty() { s.repo = address(base, s.repo) }
+}
+
+/// Whether the chat shows in a window on `cwd`: it works there, or in a worktree of it.
+pub fn Chat.within(s: Chat, cwd: str) -> bool { s.cwd == cwd || (if s.repo.is_empty() { belongs(s.cwd, cwd) } else { s.repo == cwd }) }
+
+/// Whether folder `path` is `cwd` or where Final makes its worktrees.
+pub fn belongs(path: str, cwd: str) -> bool { path == cwd || path.starts_with("$cwd$WORKTREES") }
 
 /// Where pasted images are kept.
 pub fn images_dir(home: str) -> str { "$home/.final/images" }

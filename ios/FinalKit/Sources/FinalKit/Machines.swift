@@ -202,7 +202,7 @@ public enum Script {
     /// repository's with a tab and `git` after it; with `$2`, it makes `$1` first (never over
     /// anything there: plain `mkdir`). A folder that is not there says why in one word, one it
     /// could not make in mkdir's (`folders_script`).
-    public static let folders = #"if [ -n "$2" ]; then m=$(mkdir -- "$1" 2>&1) || { printf 'final-unmade %s\n' "$m"; exit 0; }; fi; if [ -n "$1" ]; then cd "$1" 2>/dev/null || { if [ -d "$1" ]; then w=denied; elif [ -e "$1" ]; then w=file; else w=missing; fi; echo "final-nofolder $w"; exit 0; }; else cd || exit 1; fi; printf 'final-folder\n%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$' | while IFS= read -r d; do if [ -e "$d.git" ]; then printf '%s\tgit\n' "$d"; else printf '%s\n' "$d"; fi; done; exit 0"#
+    public static let folders = #"if [ -n "$2" ]; then m=$(mkdir -- "$1" 2>&1) || { printf 'final-unmade %s\n' "$m"; exit 0; }; fi; if [ -n "$1" ]; then cd "$1" 2>/dev/null || { if [ -d "$1" ]; then w=denied; elif [ -e "$1" ]; then w=file; else w=missing; fi; echo "final-nofolder $w"; exit 0; }; else cd || exit 1; fi; shift 2; for k do [ "$k" -ef . ] && cd "$k" && break; done; printf 'final-folder\n%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$' | while IFS= read -r d; do if [ -e "$d.git" ]; then printf '%s\tgit\n' "$d"; else printf '%s\n' "$d"; fi; done; exit 0"#
 
     /// The folders the server has chats in, the latest active first, as each log's first line:
     /// what `final projects` prints (`projects_main` in `cli/commands.blood`).
@@ -223,9 +223,11 @@ public enum Script {
     [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] && printf 'top\n'
     git rev-parse --verify -q HEAD >/dev/null && printf 'born\n'
     git for-each-ref --sort=-committerdate --format='head%09%(refname:short)' refs/heads
-    git worktree list --porcelain | while IFS= read -r l; do
+    git worktree list --porcelain | sed '1,/^$/d' | while IFS= read -r l; do
     case "$l" in
-    'worktree '*) p=${l#worktree } ;;
+    'worktree '*) p=${l#worktree }; if [ ! -e "$p/.git" ] || [ "$p" -ef . ]; then while IFS= read -r l && [ -n "$l" ]; do :; done; fi ;;
+    'HEAD '*) h=${l#HEAD } ;;
+    detached) printf 'loose\t%s\t%.7s\t%s\n' "$p" "$h" "$(note "$p")" ;;
     'branch refs/heads/'*) b=${l#branch refs/heads/}; m=0; log=$(git reflog show --format=%H "refs/heads/$b"); [ "$(git rev-list --count "HEAD..refs/heads/$b")" = 0 ] && [ "$(printf '%s\n' "$log" | wc -l)" -gt 1 ] && [ "$(printf '%s\n' "$log" | head -1)" != "$(printf '%s\n' "$log" | tail -1)" ] && m=1; printf 'tree\t%s\t%s\t%s\t%s\n' "$p" "$b" "$m" "$(note "$p")" ;;
     esac
     done
@@ -234,7 +236,7 @@ public enum Script {
     /// Makes a worktree in folder `$2` of `$1` on a new branch `$3` from `$4` (`TREE_SCRIPT`).
     public static let tree = #"""
     exec </dev/null 2>&1
-    git -C "$1" worktree add -b "$3" "$2" ${4:+"$4"} && printf 'final-made\t%s\n' "$2"
+    git -C "$1" worktree add -b "$3" "$2" ${4:+"$4"} && : > "$(git -C "$2" rev-parse --absolute-git-dir)/final" && printf 'final-made\t%s\n' "$2"
     """#
 
     /// What chat `$1`'s commands left running: its process groups, a mark, then `ps`.
@@ -330,14 +332,25 @@ public func scanChanges(_ out: String) -> (branch: String, changes: String) {
     return (branch, changes)
 }
 
-/// The worktrees under folder `root` that `Script.scan` lists, each with its branch and what is
-/// uncommitted in it (`changesNote`), as worktrees/places.blood's `take_scan` reads its `tree` lines.
-public func scanTrees(_ out: String, under root: String) -> [(path: String, branch: String, changes: String)] {
-    out.split(separator: "\n").compactMap { l in
-        let f = l.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-        guard f.first == "tree", f.count > 2, f[1].hasPrefix(root + worktrees) else { return nil }
-        return (f[1], f[2], f.count > 6 ? changesNote(f[4], f[5], f[6]) : "")
+/// The worktrees of the repository at `root` that `Script.scan` lists, each with its name, its branch (a short commit
+/// on none) and what is uncommitted in it (`changesNote`), as worktrees/places.blood's `take_scan` reads them.
+public func scanTrees(_ out: String, of root: String) -> [(path: String, name: String, branch: String, changes: String)] {
+    let lines = out.split(separator: "\n").map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
+        .filter { ($0[0] == "tree" || $0[0] == "loose") && $0.count > 2 && $0[1] != root }
+    return lines.map { f in
+        (f[1], treeName(f[1], of: root, among: lines.map { $0[1] }), f[2], f.count > 5 ? changesNote(f[f.count - 3], f[f.count - 2], f[f.count - 1]) : "")
     }
+}
+
+/// What the worktree at `path` is called in the list of `root`'s (`App.tree_name`).
+public func treeName(_ path: String, of root: String, among all: [String]) -> String {
+    if path.hasPrefix(root + worktrees) { return String(path.dropFirst(root.count + worktrees.count)) }
+    let parts = path.split(separator: "/")
+    var n = 1
+    for o in all + [root] where o != path {
+        while n < parts.count, parts.suffix(n).elementsEqual(o.split(separator: "/").suffix(n)) { n += 1 }
+    }
+    return parts.suffix(n).joined(separator: "/")
 }
 
 /// What a screen reader hears for `changesNote`'s `note` (`changes_said`): "128 lines added, 14

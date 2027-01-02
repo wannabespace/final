@@ -58,10 +58,10 @@ priv fn Server.sees(s: Server, k: u64, c: u64) -> bool {
 /// bot or one of the folder's chats started, wherever they work. A window on `*` (one tied to
 /// this machine from another, `machines/ties.blood`) is shown every chat.
 pub fn Server.shown(s: Server, c: u64, cwd: str) -> bool {
-    if cwd == "*" || belongs(s.chats[c].cwd, cwd) || !s.chats[c].bot.is_empty() { return true }
+    if cwd == "*" || s.chats[c].within(cwd) || !s.chats[c].bot.is_empty() { return true }
     if s.chats[c].parent.is_empty() { return false }
     let p = s.index(s.chats[c].parent) ?? return false
-    !s.chats[p].bot.is_empty() || belongs(s.chats[p].cwd, cwd)
+    !s.chats[p].bot.is_empty() || s.chats[p].within(cwd)
 }
 
 /// The chat named `id`, if there is one.
@@ -395,6 +395,9 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
     s.load_fars(fars)
     // A turn the store leaves running was cut with the server that ran it.
     s.recover(std.time.wall_ns())
+    // One project under two names of its folder, from before they were told to be one, is one from now on.
+    let known = s.known()
+    for c in 0..s.chats.len() { if s.chats[c].join(known) { s.record(c, s.chats[c].place_record()) } }
     // What windows on other folders hear of each from the start.
     s.briefs = [s.brief(c).0.clone() for c in 0..s.chats.len()]
     // Nothing is open yet: each chat keeps what its row needs, its records left in the store.
@@ -534,7 +537,7 @@ pub fn Server.handle(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.
         let c = s.find(f[1], f[2])
         s.record(c, records("bot", [parts[0].trim(), parts[1].clone()]))
         if fresh {
-            s.record(c, record("place", f[2]))
+            s.record(c, s.chats[c].place_record())
             make_bot_dir(f[1])
             s.tally(c)
         }
@@ -817,7 +820,7 @@ pub fn Server.open(mut s: Server, k: u64, id: str) needs { std.sys.Env, std.sys.
     if !s.clients[k].opened.contains(id) { s.clients[k].opened.push(id.clone()) }
     let c = s.index(id) ?? return
     s.clients[k].outbox.push_str("$id\t${record("open", "")}\n")
-    if s.chats[c].cwd != s.clients[k].cwd { s.clients[k].outbox.push_str("$id\t${record("place", s.chats[c].cwd)}\n") }
+    if s.chats[c].cwd != s.clients[k].cwd { s.clients[k].outbox.push_str("$id\t${s.chats[c].place_record()}\n") }
     // Its last turns, then the chat as a whole (its meter, its states), which keeps them.
     let (starts, n) = s.turns_of(c)
     let from = if starts.len() > TAIL_TURNS { starts[starts.len() - TAIL_TURNS] } else { 0 }
@@ -854,11 +857,11 @@ pub fn Server.keep_accounts(mut s: Server, list: Vec<Account>) needs { std.sys.E
 
 /// What a window on another folder hears of chat `c`: a key that changes when it should hear
 /// again ("" when there is nothing to hear) and the line, `brief` with the chat's id, folder,
-/// title, state (`Chat.news`) and when it was last active.
+/// title, state (`Chat.news`), when it was last active and its project's folder.
 pub fn Server.brief(s: Server, c: u64) -> (str, str) {
     let ch = s.chats[c]
     let state = ch.news()
-    let line = "${records("brief", [ch.id.clone(), ch.cwd.clone(), ch.title(), state.clone(), "${ch.active}"])}\n"
+    let line = "${records("brief", [ch.id.clone(), ch.cwd.clone(), ch.title(), state.clone(), "${ch.active}", ch.home()])}\n"
     (if state == "idle" { "" } else { "$state\t${ch.title()}\t${ch.cwd}" }, line)
 }
 
@@ -875,16 +878,32 @@ pub fn Server.tell_news(mut s: Server, c: u64) {
     }
 }
 
+/// The projects here, each folder by one name: the one the person opened it by (`projects_file`), else its first chat's.
+priv fn Server.known(s: Server) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let (out, seen): (Vec<str>, Vec<str>) = ([], [])
+    let all = (std.sys.Fs.read_text(projects_file()) ?? "").lines()
+    for c in s.chats { all.push(c.home()) }
+    for p in all {
+        if !is_whole(p) || out.contains(p) { continue }
+        let real = std.sys.Fs.resolve(p) ?? p.clone()
+        if !seen.contains(real) { seen.push(real); out.push(p.clone()) }
+    }
+    out
+}
+
 /// The chat named `id`, made in `cwd` when it is new.
-pub fn Server.find(mut s: Server, id: str, cwd: str) -> u64 {
+pub fn Server.find(mut s: Server, id: str, cwd: str) -> u64 needs { std.sys.Env, std.sys.Fs } {
     if s.index(id) is .Some(c) { return c }
-    s.chats.push(Chat.new(id, cwd))
-    s.logs.push([])
-    s.saved.push(0)
+    let chat = Chat { id: id.clone(), cwd: cwd.clone(), repo: project_at(cwd) }
+    let _ = chat.join(s.known())
+    s.chats.push(move chat)
     let c = s.chats.len() - 1
+    // What its path does not say goes in its log: it is kept with its first record.
+    s.logs.push(if s.chats[c].repo.is_empty() { [] } else { [s.chats[c].place_record()] })
+    s.saved.push(0)
     // A chat in a worktree: its windows learn where it works.
     for i in 0..s.clients.len() {
-        if cwd != s.clients[i].cwd && belongs(cwd, s.clients[i].cwd) { s.clients[i].outbox.push_str("$id\t${record("place", cwd)}\n") }
+        if cwd != s.clients[i].cwd && s.chats[c].within(s.clients[i].cwd) { s.clients[i].outbox.push_str("$id\t${s.chats[c].place_record()}\n") }
     }
     c
 }
