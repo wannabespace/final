@@ -12,7 +12,7 @@ one=$(cd "$1" && pwd) two=$(cd "$2" && pwd) pictures=${3:-}
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q >/dev/null
 apt-get install -qy --no-install-recommends xvfb openbox xdotool imagemagick dbus dbus-x11 procps python3 mesa-vulkan-drivers \
-    fuse3 libfuse2 git ca-certificates "$one"/*.deb >/dev/null 2>&1 || { echo "the .deb does not install" >&2; exit 1; }
+    fuse3 libfuse2 git ca-certificates curl openssl "$one"/*.deb >/dev/null 2>&1 || { echo "the .deb does not install" >&2; exit 1; }
 id proof >/dev/null 2>&1 || useradd -m proof
 chmod a+rw /dev/fuse 2>/dev/null || true
 dpkg -L final | grep -q 'usr/share/applications/com.wannabespace.final.desktop'
@@ -27,7 +27,7 @@ sleep 1
 eval "$(dbus-launch --sh-syntax)"
 openbox >/dev/null 2>&1 &
 mkdir -p "$HOME/project"; cd "$HOME/project"
-fail() { echo "does not hold: $1" >&2; tail -20 /tmp/window.log "$HOME/.final/server.log" >&2 || true; import -window root /tmp/failed.png || true; exit 1; }
+fail() { echo "does not hold: $1" >&2; cat /tmp/window.log "$HOME/.final/server.log" >&2 || true; import -window root /tmp/failed.png || true; exit 1; }
 until_true() { n=0; until eval "$2"; do n=$((n + 1)); [ "$n" -lt "$3" ] || fail "$1"; sleep 1; done; echo "  $1"; }
 say() { printf '%s\n' "$1" > "$HOME/.final/inject.new"; mv "$HOME/.final/inject.new" "$HOME/.final/inject"; }
 shown() { xdotool search --onlyvisible --name '^Final$' >/dev/null 2>&1; }
