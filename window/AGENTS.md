@@ -11,3 +11,4 @@ Never on the person's own Final. Run it with a scratch `HOME` and folder and
 - macOS runs a hidden window only on an event: inject `hold off` every half second while waiting, or its frames stop.
 - Capture it with `screencapture -l <window id>`.
 - Preferences are one suite for all test windows, whatever their `HOME`: what one picks, the next starts with.
+- What is under the pointer, its line in the sources and its mistakes: `FINAL_CHAT= blood run final.dev.main`, from this folder, then ⌥⌘I. Only there: what people install has none of it.
