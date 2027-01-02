@@ -161,6 +161,7 @@ pub fn App.names_chat(mut s: App, k: u64, id: str) { s.tie_named.insert("${s.tie
 /// A tie to machine `m` is lost: its rows stay, as last seen.
 pub fn App.tie_lost(mut s: App, m: str) {
     let k = s.ties.find_index(|t| t.machine == m) ?? return
+    if s.ties[k].whole { s.lapse(m) }
     if s.ties[k].whole { s.record(usage.Event { name: usage.Name.MachineLose, props: usage.Props { place: .Some(place_kind(m)) } }) }
     s.ties[k].joined = false
     s.ties[k].whole = false
@@ -274,8 +275,91 @@ pub fn LinkSaid.passes(l: LinkSaid) -> bool { l.failed && l.note.ends_with(TRIES
 /// How long a link is made for before the window says so: most take less, and nothing flashes.
 pub const LINK_QUIET: i64 = 1000000000
 
-/// Keeps since when each link not there yet is being made; whether one has just taken `LINK_QUIET`.
+/// How long a link that held is lost before anything shows it: one gone for less than half a minute, noticed after
+/// ten seconds of it and back within a few, is never seen.
+pub const LOSS_QUIET: i64 = 20000000000
+
+/// The link to machine `m`, which held, is lost: from now on that is not said (`unsaid`).
+pub fn App.lapse(mut s: App, m: str) { if !m.is_empty() && !s.lapses.any(|x| x.0 == m) { s.lapses.push((m.clone(), s.now)) } }
+
+/// Whether machine `m`'s link was lost so lately that nothing says so: its chats look as they did. It is for what
+/// shows alone; what is sent or run asks `linked_to`.
+pub fn App.unsaid(s: App, m: str) -> bool { s.lapses.any(|x| x.0 == m) }
+
+/// The loss of machine `m`'s link is said from now on.
+pub fn App.say_lost(mut s: App, m: str) {
+    if !s.unsaid(m) { return }
+    s.lapses.retain(|x| x.0 != m)
+    if !s.linked_to(m) { s.cut_work(m) }
+}
+
+/// Whether a press on chat `i` comes to nothing as its link is lost and that was not said: it is now.
+pub fn App.finds_lost(mut s: App, i: u64) -> bool {
+    let m = machine_of(s.chats[i].cwd)
+    if !s.unsaid(m) || s.through(i) is .Some(_) { return false }
+    s.say_lost(m)
+    true
+}
+
+/// Says the losses that last, or that the person meets: a message to that machine waits, or a chat of it with no
+/// copy here is opened. One whose link holds again is over, once the chats on screen are its server's own.
+priv fn App.note_lapses(mut s: App, now: i64) -> bool {
+    let changed = false
+    for (m, since) in s.lapses.clone() {
+        let c = s.current
+        let late = now - since >= LOSS_QUIET
+        if s.linked_to(m) {
+            let behind = [i for i in 0..s.chats.len() if (i == c || s.in_group(i)) && s.chats[i].copied > 0 && machine_of(s.chats[i].cwd) == m]
+            if behind.is_empty() || late { s.lapses.retain(|x| x.0 != m) }
+            continue
+        }
+        let bare = !s.chats[c].whole && !s.chats[c].unstarted() && machine_of(s.chats[c].cwd) == m && !s.has_copy(c)
+        if late || bare || s.owes(m) { s.say_lost(m); changed = true }
+    }
+    changed
+}
+
+/// What the card over the composer says of the link to the machine `place` is on, if anything: why there is none,
+/// or that it is being made once that takes longer than a moment. One that came stays for a second.
+pub fn App.link_shows(s: App, place: str) -> Option<LinkSaid> {
+    if s.link_says(place) is .Some(l) { return .Some(l) }
+    let m = machine_of(place)
+    if s.carded.find(|x| x.0 == m) is .Some((_, l, since)) { if s.now - since < CARD_LEAST { return .Some(l) } }
+    .None
+}
+const CARD_LEAST: i64 = 1000000000
+
+priv fn App.link_says(s: App, place: str) -> Option<LinkSaid> {
+    if s.unsaid(machine_of(place)) { return .None }
+    let l = s.link_to(place)
+    // A machine starting shows at once: the person asked for it.
+    if l.failed || (!l.note.is_empty() && (l.note.starts_with("Starting") || s.link_slow(place))) { .Some(l) } else { .None }
+}
+
+/// Keeps what the cards say and since when; whether one that had to stay goes now.
+priv fn App.note_cards(mut s: App, now: i64) -> bool {
+    let all = [t.machine.clone() for t in s.ties]
+    if !all.contains(machine_of(s.cwd)) { all.push(machine_of(s.cwd)) }
+    let gone = false
+    for m in all {
+        let k = s.carded.find_index(|x| x.0 == m)
+        if s.link_says(m) is .Some(l) { if k is .Some(i) { s.carded[i].1 = l } else { s.carded.push((m.clone(), l, now)) } }
+        else if k is .Some(i) { if now - s.carded[i].2 >= CARD_LEAST { s.carded.retain(|x| x.0 != m); gone = true } }
+    }
+    s.carded.retain(|x| all.contains(x.0))
+    gone
+}
+
+/// Keeps since when each link not there yet is being made, and which losses are said; whether what shows changed.
 pub fn App.note_links(mut s: App, now: i64) -> bool {
+    let said = s.note_lapses(now)
+    let slow = s.note_making(now)
+    let gone = s.note_cards(now)
+    said || slow || gone
+}
+
+/// Whether a link has just been in the making for `LINK_QUIET`.
+priv fn App.note_making(mut s: App, now: i64) -> bool {
     let own = machine_of(s.cwd)
     let on: Vec<str> = if !s.far.is_empty() && !s.far_failed { [own.clone()] } else { [] }
     for t in s.ties { if !t.note.is_empty() && !t.failed { on.push(t.machine.clone()) } }

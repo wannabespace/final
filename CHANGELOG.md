@@ -40,8 +40,9 @@ Machines
 
 - A machine only this Mac reaches, one of its OrbStack or behind a jump host, can be added to your other computers too:
   they go to it through this Mac while it is awake. One that is stopped is not started by that.
-- A change of network or a lost link is noticed in about ten seconds while you look at Final, not most of a minute, and a
-  machine that did not answer is tried again every quarter of a minute. Nothing red shows for what mends itself.
+- A change of network or a lost link is noticed in about ten seconds while you look at Final, and mended by itself. One
+  that is back within half a minute shows nothing at all; one that lasts, or that a message of yours waits for, is said
+  in one calm line, with nothing red. A machine that did not answer is tried again every quarter of a minute.
 - A chat of another machine opens with its messages at once, with no empty moment first.
 - A message sent as the network drops and comes back reaches the agent once: what the old link still delivers does not
   count. From the phones as well.
