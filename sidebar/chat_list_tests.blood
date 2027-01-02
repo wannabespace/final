@@ -29,7 +29,7 @@ test "a search finds bots and archived chats too, and says so only when it finds
     let scene = ui.Scene.new<Msg>(1180.0, 860.0)
     let sh = ui.Window.headless(.Dark)
     settle(mut scene, mut sh, a)
-    assert !shows_text(scene, "Nothing matches.") && !shows_text(scene, "Widget")
+    assert !shows_text_from(scene, "Nothing matches") && !shows_text(scene, "Widget")
     // Down goes to it and Enter opens it, though it is archived.
     assert a.found() == [0] && scene.rect_of(chat_row_id(a, 0)) is .Some(_)
     scene.input_with(mut a, .Key { key: .Enter, mods: ui.Mods {} }, |a, mut v| draw(Win.Main, a, mut v), on)
@@ -37,8 +37,17 @@ test "a search finds bots and archived chats too, and says so only when it finds
     a.search = "widget"
     assert a.bots() == [2]
     a.search = "nothing like it"
+    a.sidebar_w = 340.0
     let (none, _) = drawn(a, 1180.0)
-    assert shows_text(none, "Nothing matches.") && !shows_text(none, "Takes tasks with subagents")
+    assert shows_text(none, "Nothing matches “nothing like it”.") && !shows_text(none, "Takes tasks with subagents") && !shows_text(none, CHAT_HINT)
+    // Not said while a server still looks, and a long search is cut before its closing quote.
+    a.finding_far = [(a.sought(), "x")]
+    assert !shows_text_from(drawn(a, 1180.0).0, "Nothing matches")
+    a.finding_far = []
+    a.search = "a long search for a pelican that rides a bicycle by the sea"
+    a.sidebar_w = SIDEBAR_MIN
+    let said: Vec<str> = [x.clone() for x in testing.texts(drawn(a, 1180.0).0) if x.contains("Nothing matches")]
+    assert said.len() == 1 && said[0].contains("…”.")
 }
 
 test "the chat search reads what the chats say" {
@@ -66,6 +75,92 @@ test "an archived chat waits under Archived, shown by its section or a search, a
     scene2.input_with(mut a, ui.Input.Down { x: row.x + 30.0, y: row.y + row.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
     scene2.input_with(mut a, ui.Input.Up { x: row.x + 30.0, y: row.y + row.h / 2.0 }, |a, mut v| draw(Win.Main, a, mut v), on)
     assert !a.chats[0].archived && a.current == 0 && a.outbox == ["unarchive\tc2\n"]
+}
+
+const CHAT_HINT: str = "Any folder, any model"
+
+/// The Chats section's invitation, where it is drawn.
+priv fn chat_invite(a: App) -> Option<ui.Rect> { drawn(a, 1180.0).0.rect_of(chat_invite_id()) }
+priv fn chat_invite_id() -> ui.Id { threads_id().child("lead").child("invite-chat") }
+
+test "with no chat the list offers one as it offers an agent, and the press starts it" {
+    for side in [SIDEBAR_MIN, 340.0] {
+        let a = App.new("/Users/x/proj", "s")
+        a.sidebar_w = side
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        let sh = ui.Window.headless(.Dark)
+        settle(mut scene, mut sh, a)
+        let row = scene.rect_of(chat_invite_id()) ?? { assert false; return }
+        let agent = scene.rect_of(threads_id().child("lead").child("invite")) ?? { assert false; return }
+        assert row.h == agent.h && row.w == agent.w && row.x == agent.x && (side < 300.0 || shows_text(scene, CHAT_HINT))
+        let node = testing.node(scene, chat_invite_id()) ?? { assert false; return }
+        assert node.name.starts_with("New chat: ")
+    }
+}
+
+test "Tab comes to the offer of a chat, and Enter on it starts one" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let a = App.new("/Users/x/proj", "s")
+        let bot = Chat.new("b1", "/Users/x/proj")
+        bot.bot = "Widget"
+        bot.items.push(Item { kind: .User, text: "watch the build" })
+        a.chats.push(bot)
+        a.current = 1
+        let scene = ui.Scene.new<Msg>(1180.0, 860.0)
+        settles(mut sh, mut scene, mut a)
+        scene.input_with(mut a, .Focus { id: search_id() }, |a, mut v| draw(Win.Main, a, mut v), on)
+        settles(mut sh, mut scene, mut a)
+        for _ in 0..12u64 { if scene.focused() != chat_invite_id() { key_pressed(mut scene, mut sh, mut a, .Tab) } }
+        assert scene.focused() == chat_invite_id() && a.chats[a.current].bot == "Widget"
+        key_pressed(mut scene, mut sh, mut a, .Enter)
+        assert a.chats[a.current].blank() && a.chats[a.current].bot.is_empty()
+    }
+}
+
+test "the chat list offers a chat only once it is known to have none" {
+    let a = App.new("/Users/x/proj", "s")
+    let ms: i64 = 1000000
+    a.now = 1000 * ms
+    // Not while the chats load, nor when they did not, nor while the window's machine does not answer.
+    a.list_wait.ask(a.now)
+    a.now += 50 * ms
+    assert a.list_phase() == .Waiting && chat_invite(a) is .None
+    a.now += 100 * ms
+    assert a.list_phase() == .Fallback && chat_invite(a) is .None
+    a.list_wait.came(a.now)
+    a.now += SUSPENSE_HOLD
+    assert chat_invite(a) is .Some(_)
+    a.hold = "failed"
+    assert chat_invite(a) is .None
+    a.hold = ""
+    a.far_failed = true
+    assert chat_invite(a) is .None
+    a.far_failed = false
+    a.search = "fix"
+    assert chat_invite(a) is .None
+    // However the chats are grouped, and not once there is one.
+    a.search = ""
+    for g in GROUPINGS { a.group_by = g; assert chat_invite(a) is .Some(_) }
+    for g in GROUPINGS { let b = sample_app(); b.group_by = g; assert chat_invite(b) is .None }
+}
+
+test "with agents alone the chats are still offered, and with archived ones while the section is open" {
+    let a = App.new("/Users/x/proj", "s")
+    let bot = Chat.new("b1", "/Users/x/proj")
+    bot.bot = "Widget"
+    bot.items.push(Item { kind: .User, text: "watch the build" })
+    a.chats.push(bot)
+    assert !a.chats_open() && chat_invite(a) is .Some(_)
+    let b = sample_app()
+    for i in 0..b.chats.len() { b.chats[i].archived = true }
+    b.chats_shown = .Some(true)
+    let (scene, _) = drawn(b, 1180.0)
+    let row = scene.rect_of(chat_invite_id()) ?? { assert false; return }
+    let shelf = scene.rect_of(rows_id().child("shelf").child("archived")) ?? { assert false; return }
+    assert shelf.y >= row.y + row.h
+    b.chats_shown = .Some(false)
+    assert chat_invite(b) is .None
 }
 
 test "an empty chat list says nothing but New chat" {
