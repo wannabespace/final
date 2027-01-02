@@ -14,8 +14,87 @@ priv fn io_of(err: std.sys.IoError) -> Io {
     }
 }
 
+/// Windows' own, whose local sockets Blood does not reach (windows.c).
+pub extern service WinCalls {
+    fn listen(path: [u8]) -> i32 = "final_win_listen"
+    fn connect(path: [u8]) -> i32 = "final_win_connect"
+    fn accept(listener: i32) -> i32 = "final_win_accept"
+    fn unblock(fd: i32) -> i32 = "final_win_unblock"
+    /// The bytes moved, -1 when none can now, 0 once the other end is gone.
+    fn recv(fd: i32, mut out: [u8]) -> i64 = "final_win_recv"
+    fn send(fd: i32, bytes: [u8]) -> i64 = "final_win_send"
+    fn close(fd: i32) = "final_win_close"
+    /// Names the person's own folder in `HOME`, as every other system has it.
+    fn home() = "final_win_home"
+    /// When the computer started, unix seconds.
+    fn boot() -> i64 = "final_win_boot"
+    /// Moves a file or folder to the recycle bin; 1 when it went there.
+    fn recycle(path: [u8]) -> i32 = "final_win_recycle"
+}
+
+/// What the local socket takes, whatever the system.
+pub layer Sockets = { std.os.Libc, WinCalls }
+
+/// The longest path a socket can have.
+pub const SOCKET_PATH_MAX: u64 = if std.os.target() == .Windows { 107 } else { std.os.UNIX_PATH_MAX }
+
+priv fn some_fd(fd: i32) -> Option<i32> { if fd < 0 { .None } else { .Some(fd) } }
+
+/// A connection to the socket at `path`, its calls waiting until `unblock`.
+pub fn sock_connect(path: str) -> Option<i32> needs { Sockets } {
+    if std.os.target() is .Windows { return some_fd(WinCalls.connect(std.bytes.of_str(path).view_of())) }
+    let fd = try { std.os.unix_connect(path)? } catch { std.os.Errno { .. } => return .None }
+    roomy(fd)
+    .Some(std.os.into_raw(move fd))
+}
+
+/// A socket listening at `path`, which never waits.
+pub fn sock_listen(path: str) -> Option<i32> needs { std.sys.Net, Sockets } {
+    let raw = if std.os.target() is .Windows { some_fd(WinCalls.listen(std.bytes.of_str(path).view_of()))? } else {
+        let fd = try { std.os.unix_listen(path, 16)? } catch { std.os.Errno { .. } => return .None }
+        std.os.into_raw(move fd)
+    }
+    if unblock(raw) { return .Some(raw) }
+    close_fd(raw)
+    .None
+}
+
+/// The next connection waiting at `listener`, which never waits.
+pub fn sock_accept(listener: i32) -> Option<i32> needs { std.sys.Net, Sockets } {
+    loop {
+        let raw = if std.os.target() is .Windows { some_fd(WinCalls.accept(listener))? } else {
+            let l = std.os.from_raw(listener)
+            let next: Option<std.os.Fd> = try { .Some(std.os.unix_accept(l)?) } catch { std.os.Errno { .. } => .None }
+            let _ = std.os.into_raw(move l)
+            let .Some(fd) = move next else { return .None }
+            roomy(fd)
+            std.os.into_raw(move fd)
+        }
+        if unblock(raw) { return .Some(raw) }
+        close_fd(raw)
+    }
+}
+
+/// Makes the calls on `raw` never wait; whether they do not.
+pub fn unblock(raw: i32) -> bool needs { std.sys.Net, Sockets } {
+    if std.os.target() is .Windows { return WinCalls.unblock(raw) == 1 }
+    let fd = std.os.from_raw(raw)
+    let ok = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = std.os.into_raw(move fd)
+    ok
+}
+
 /// Reads what raw socket `fd` has onto `into`.
-pub fn recv(fd: i32, mut into: std.bytes.Bytes) -> Io needs { std.sys.Net, std.os.Libc } {
+pub fn recv(fd: i32, mut into: std.bytes.Bytes) -> Io needs { std.sys.Net, Sockets } {
+    if std.os.target() is .Windows {
+        let n = provide { std.mem.Arena } {
+            let out: [u8] = std.slice.new<u8>(65536, 0)
+            let n = WinCalls.recv(fd, mut out)
+            if n > 0 { into.push_bytes(out[0..n.to_u64()]) }
+            n
+        }
+        return if n > 0 { .Moved } else if n < 0 { .Blocked } else { .Gone }
+    }
     let f = std.os.from_raw(fd)
     let got: Io = try {
         if std.sys.Net.recv_upto(f, mut into, 65536)? == 0 { .Gone } else { .Moved }
@@ -26,7 +105,15 @@ pub fn recv(fd: i32, mut into: std.bytes.Bytes) -> Io needs { std.sys.Net, std.o
 
 /// Writes as much of `out` to raw socket `fd` as it takes now and keeps the rest. `false` once
 /// the peer is gone.
-pub fn flush(fd: i32, mut out: std.bytes.Bytes) -> bool needs { std.sys.Net, std.os.Libc } {
+pub fn flush(fd: i32, mut out: std.bytes.Bytes) -> bool needs { std.sys.Net, Sockets } {
+    if std.os.target() is .Windows {
+        while !out.is_empty() {
+            let n = WinCalls.send(fd, out.view_of())
+            if n <= 0 { return n < 0 }
+            out.consume(n.to_u64())
+        }
+        return true
+    }
     let f = std.os.from_raw(fd)
     let sent: u64 = 0
     let ok = true
@@ -49,7 +136,7 @@ pub fn flush(fd: i32, mut out: std.bytes.Bytes) -> bool needs { std.sys.Net, std
 priv const SOCKET_BUFFER: i32 = 4194304
 
 /// Gives socket `fd` roomy send and receive buffers; a refusal leaves the defaults.
-pub fn roomy(fd: std.os.Fd) needs { std.os.Libc } {
+priv fn roomy(fd: std.os.Fd) needs { Sockets } {
     let _ = try {
         std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_SNDBUF, SOCKET_BUFFER)?
         std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_RCVBUF, SOCKET_BUFFER)?
@@ -57,7 +144,8 @@ pub fn roomy(fd: std.os.Fd) needs { std.os.Libc } {
     } catch { std.os.Errno { .. } => false }
 }
 
-pub fn close_fd(fd: i32) needs { std.sys.Net, std.os.Libc } {
+pub fn close_fd(fd: i32) needs { std.sys.Net, Sockets } {
+    if std.os.target() is .Windows { return WinCalls.close(fd) }
     std.sys.Net.close_quiet(std.os.from_raw(fd))
 }
 

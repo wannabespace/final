@@ -428,7 +428,7 @@ pub fn read_shows(lines: Vec<str>) -> Vec<WinShow> {
 /// Sends `lines` and reads the server's lines into `got` until one is `end` or starts with it and a
 /// tab, for at most `ms` milliseconds: that line, or "" when the server went away or none came. The
 /// socket is one that does not block (`dial_windows`).
-priv fn await_line(raw: i32, lines: str, end: str, ms: i64, mut got: Vec<str>, mut inbox: std.bytes.Bytes) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
+priv fn await_line(raw: i32, lines: str, end: str, ms: i64, mut got: Vec<str>, mut inbox: std.bytes.Bytes) -> str needs { std.sys.Net, std.sys.Clock, Sockets } {
     if !lines.is_empty() && !send_line(raw, lines) { return "" }
     let until = std.time.wall_ns() + ms * 1000000
     while std.time.wall_ns() < until {
@@ -444,7 +444,7 @@ priv fn await_line(raw: i32, lines: str, end: str, ms: i64, mut got: Vec<str>, m
 }
 
 /// The windows the server at `raw` knows, as they last reported themselves; `.None` when it went away.
-priv fn windows_of(raw: i32, mut inbox: std.bytes.Bytes) -> Option<Vec<WinShow>> needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
+priv fn windows_of(raw: i32, mut inbox: std.bytes.Bytes) -> Option<Vec<WinShow>> needs { std.sys.Net, std.sys.Clock, Sockets } {
     let lines: Vec<str> = []
     if await_line(raw, "windows\n", "windows", 5000, mut lines, mut inbox).is_empty() { return .None }
     .Some(read_shows(lines))
@@ -452,17 +452,16 @@ priv fn windows_of(raw: i32, mut inbox: std.bytes.Bytes) -> Option<Vec<WinShow>>
 
 /// Connects to this machine's server for the window commands: its socket, made not to block, or
 /// why not.
-priv fn dial_windows(mut why: str) -> Option<i32> needs { std.sys.Host, std.os.Libc } {
+priv fn dial_windows(mut why: str) -> Option<i32> needs { std.sys.Host, Sockets } {
     let .Some(raw) = dial(mut why) else { return .None }
-    let fd = std.os.from_raw(raw)
-    let _ = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
-    .Some(std.os.into_raw(move fd))
+    let _ = unblock(raw)
+    .Some(raw)
 }
 
 /// Opens a window of this app on `args` (`--window` and a folder of this Mac or another machine's address, or
 /// `torn_args`) on its own, out of any chat (`FINAL_CHAT` left out, so it opens): its id, or 0 and why in `why`.
 pub fn open_window(args: Vec<str>, mut why: str) -> u64 needs { std.sys.Host } {
-    let exe = try { std.sys.Process.self_path()? } catch {
+    let exe = try { self_file()? } catch {
         std.sys.IoError { .. } => {
             why = "Final's executable was not found"
             return 0
@@ -488,7 +487,7 @@ priv fn drive_misused(noun: str, args: Vec<str>, bad: str) -> u8 needs { std.sys
 
 /// `final window`, `tab`, `group`, `read` and `whoami`. `windowed`: this executable is the app, so a shell
 /// of this Mac (not reached over ssh) starts a window itself; elsewhere `window open` asks one.
-pub fn drive_main(noun: str, args: Vec<str>, windowed: bool) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc } {
+pub fn drive_main(noun: str, args: Vec<str>, windowed: bool) -> u8 needs { std.sys.FsSys, std.sys.Host, Sockets } {
     std.sys.Process.ignore_sigpipe()
     // `final window` alone lists what it has.
     if args.is_empty() && noun != "read" && noun != "whoami" { return help_main([noun.clone()]) }
@@ -507,7 +506,7 @@ pub fn drive_main(noun: str, args: Vec<str>, windowed: bool) -> u8 needs { std.s
         if d.folder.is_empty() && !d.chat.is_empty() { d.folder = chat_cwd(home, d.chat) ?? "" }
         if d.folder.is_empty() { d.folder = pwd.clone() }
         if remote_of(d.folder) is .None {
-            d.folder = std.path.normalize(std.path.join(pwd, d.folder))
+            d.folder = whole_from(pwd, d.folder)
             let there = try { let _ = std.sys.Fs.list(d.folder)?; true } catch { std.sys.IoError { .. } => false }
             if !there { return failed("there is no folder ${d.folder}") }
         }
@@ -538,7 +537,7 @@ pub fn drive_main(noun: str, args: Vec<str>, windowed: bool) -> u8 needs { std.s
 
 /// Waits for window `pid`, just opened, to join the server at `raw`, then has it show chat `chat`
 /// ("" none) and prints its id.
-priv fn show_new(raw: i32, pid: u64, chat: str, mut inbox: std.bytes.Bytes) -> u8 needs { std.sys.Host, std.os.Libc } {
+priv fn show_new(raw: i32, pid: u64, chat: str, mut inbox: std.bytes.Bytes) -> u8 needs { std.sys.Host, Sockets } {
     let until = std.time.wall_ns() + 20000000000
     while std.time.wall_ns() < until {
         let .Some(wins) = windows_of(raw, mut inbox) else { break }
@@ -557,7 +556,7 @@ priv fn show_new(raw: i32, pid: u64, chat: str, mut inbox: std.bytes.Bytes) -> u
 
 /// Sends window `id` command `d` through the server at `raw` and waits for its answer: why it could
 /// not ("" when it did) and what to print.
-priv fn ask_window(raw: i32, id: u64, d: Drive, mut inbox: std.bytes.Bytes) -> (str, str) needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
+priv fn ask_window(raw: i32, id: u64, d: Drive, mut inbox: std.bytes.Bytes) -> (str, str) needs { std.sys.Net, std.sys.Clock, Sockets } {
     let lines: Vec<str> = []
     let answer = await_line(raw, "drive\t$id\t${std.json.encode(d)}\n", "drove", 10000, mut lines, mut inbox)
     if answer.is_empty() { return ("window $id did not answer", "") }
@@ -568,7 +567,7 @@ priv fn ask_window(raw: i32, id: u64, d: Drive, mut inbox: std.bytes.Bytes) -> (
 
 /// `window open` from a shell of this Mac: starts the window and, once it has joined this machine's
 /// server (one whose new chat starts on this Mac), shows chat `chat` in it ("" none) and prints its id.
-priv fn open_here(place: str, chat: str) -> u8 needs { std.sys.Host, std.os.Libc } {
+priv fn open_here(place: str, chat: str) -> u8 needs { std.sys.Host, Sockets } {
     let why = ""
     let pid = open_window(["--window", place.clone()], mut why)
     if pid == 0 { return failed(why) }
@@ -583,7 +582,7 @@ priv fn open_here(place: str, chat: str) -> u8 needs { std.sys.Host, std.os.Libc
 }
 
 /// `final read <chat>`: the chat's state and title, then its last reply (or what its turn ended on).
-priv fn read_main(d: Drive, me: str, home: str) -> u8 needs { std.sys.Host, std.os.Libc } {
+priv fn read_main(d: Drive, me: str, home: str) -> u8 needs { std.sys.Host, Sockets } {
     let id = if d.chat == "here" { me.clone() } else { d.chat.clone() }
     if id.is_empty() { return failed("here is this shell's chat, and this shell is no chat's (FINAL_CHAT is not set)") }
     // A name: every id begins with a digit.
@@ -622,7 +621,7 @@ priv fn read_main(d: Drive, me: str, home: str) -> u8 needs { std.sys.Host, std.
 }
 
 /// `final whoami`: this shell's chat, as its server knows it, and where it shows in `wins`.
-priv fn whoami_main(d: Drive, me: str, wins: Vec<WinShow>) -> u8 needs { std.sys.Host, std.os.Libc } {
+priv fn whoami_main(d: Drive, me: str, wins: Vec<WinShow>) -> u8 needs { std.sys.Host, Sockets } {
     if me.is_empty() { return failed("this shell is no chat's (FINAL_CHAT is not set)") }
     let why = ""
     let .Some(raw) = dial(mut why) else { return failed(why) }

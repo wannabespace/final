@@ -10,8 +10,8 @@ pub fn socket_path(home: str) -> str { "$home/.final/server.sock" }
 /// takes at most, and past it none can ever start.
 pub fn no_server(home: str) -> str {
     let path = socket_path(home)
-    if path.len() <= std.os.UNIX_PATH_MAX { return "the server did not start" }
-    "the server cannot start: its socket's path is ${path.len()} bytes long and the system takes at most ${std.os.UNIX_PATH_MAX} ($path). A shorter HOME is needed"
+    if path.len() <= SOCKET_PATH_MAX { return "the server did not start" }
+    "the server cannot start: its socket's path is ${path.len()} bytes long and the system takes at most ${SOCKET_PATH_MAX} ($path). A shorter HOME is needed"
 }
 
 /// How long the server stays with no window, no running turn and no Claude Code.
@@ -23,7 +23,7 @@ priv const DISK_EVERY: i64 = 60000000000
 /// Which build this executable is, or 0 when unknown: a later one's window replaces an earlier's server.
 /// A copy put here from another computer is the build that computer said it is, whenever it was put.
 pub fn build_id() -> u64 needs { std.sys.Host } {
-    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return 0 }
+    let exe = try { self_file()? } catch { std.sys.IoError { .. } => return 0 }
     build_at(exe)
 }
 pub fn build_at(exe: str) -> u64 needs { std.sys.Fs } {
@@ -46,7 +46,7 @@ pub fn build_of(exe: str, file: str) -> u64 needs { std.sys.Fs } {
 /// A build as one number that orders as (`commits`, `made`) does, `made` in seconds.
 pub fn build_rank(commits: u64, made: u64) -> u64 { commits * 10000000000 + made }
 
-/// Whether `dir` is the program's own folder in a Linux package (marrow).
+/// Whether `dir` is the program's own folder in a package for Linux or Windows (marrow).
 pub fn in_package(dir: str) -> bool needs { std.sys.Fs } { is_file("$dir/about.json") && is_file("$dir/resources/servers/build") }
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.File } catch { std.sys.IoError { .. } => false } }
 
@@ -54,14 +54,14 @@ priv fn is_file(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(
 /// with the window it was made for.
 pub fn outliving(exe: str, image: str, mount: str) -> str { if !image.is_empty() && !mount.is_empty() && exe.starts_with("$mount/") { image.clone() } else { exe.clone() } }
 
-/// The server a Linux package carries for its own machine, "" outside one.
+/// The server such a package carries for its own machine, "" outside one.
 priv fn packed_server(dir: str) -> str needs { std.sys.Fs } {
     if !in_package(dir) { return "" }
-    let file = "$dir/resources/servers/final-linux-${if std.os.host_arch_raw() == .Some(.Aarch64) { "arm64" } else { "x86_64" }}"
+    let file = "$dir/resources/servers/final-${if ON_WINDOWS { "windows" } else { "linux" }}-${if std.os.host_arch_raw() == .Some(.Aarch64) { "arm64" } else { "x86_64" }}$EXE"
     if is_file(file) { file } else { "" }
 }
 
-/// Puts the server of the Linux package at `exe` where one that came over ssh stands (`install_script`), and says
+/// Puts the server of the package at `exe` where one that came over ssh stands (`install_script`), and says
 /// where: a person has one server, whichever brought it, and it outlives a package that is unmounted with its window or
 /// replaced. A later one there stays. "" outside a package, or when it could not be put there.
 pub fn place_server(exe: str, home: str) -> str needs { std.sys.Host } {
@@ -70,19 +70,29 @@ pub fn place_server(exe: str, home: str) -> str needs { std.sys.Host } {
     if from.is_empty() { return "" }
     let bin = "$home/.final/bin"
     let build = build_at(exe)
-    if is_file("$bin/final") && number_in("$bin/build") >= build { return "$bin/final" }
+    if is_file("$bin/final$EXE") && number_in("$bin/build") >= build { return "$bin/final$EXE" }
     let put = try {
         std.sys.Fs.make_dir_all(bin)?
         std.sys.Fs.write_atomic("$bin/new", std.sys.Fs.read(from)?.view_of())?
         make_runnable("$bin/new")
-        std.sys.Fs.rename("$bin/new", "$bin/final")?
+        put_aside("$bin/final$EXE")
+        std.sys.Fs.rename("$bin/new", "$bin/final$EXE")?
         // The build last, as the script does: one cut short is put there again.
         for (name, word) in [("version", version_of(exe)), ("code", server_code(exe)), ("build", "$build")] {
             std.sys.Fs.write_atomic("$bin/$name", std.bytes.of_str("$word\n").view_of())?
         }
         true
     } catch { std.sys.IoError { .. } => false }
-    if put { "$bin/final" } else { "" }
+    if put { "$bin/final$EXE" } else { "" }
+}
+
+/// Windows lets a program that runs be moved but not replaced: the one at `file` is moved beside itself, and those moved
+/// before go as they have ended.
+priv fn put_aside(file: str) needs { std.sys.Host } {
+    if !ON_WINDOWS { return }
+    let cut = file.rfind("/") ?? 0
+    for e in std.sys.Fs.list(file[0..cut].clone()) ?? [] { if e.name.starts_with("old-") { let _ = try { std.sys.Fs.remove("${file[0..cut]}/${e.name}")?; true } catch { std.sys.IoError { .. } => false } } }
+    let _ = try { std.sys.Fs.rename(file, "${file[0..cut]}/old-${std.time.wall_ns()}.exe")?; true } catch { std.sys.IoError { .. } => false }
 }
 
 /// The code of a server at `exe` as one word (`headless/build.sh`), "" not known.
@@ -147,11 +157,11 @@ priv fn Server.back_up(mut s: Server, mut checks: Vec<Checking>) needs { std.sys
         s.backed = now
         let part = backup_begin(home)
         let started = !part.is_empty() && try {
-            let me = std.sys.Process.self_path()?
+            let me = self_file()?
             let cmd = std.sys.command(me)
             std.sys.arg(mut cmd, "--check")
             std.sys.arg(mut cmd, part)
-            checks.push(Checking { child: std.sys.spawn_stdin(cmd)?, part: part.clone(), out: std.bytes.Bytes.new() })
+            checks.push(Checking { child: std.sys.spawn_stdin(here(cmd))?, part: part.clone(), out: std.bytes.Bytes.new() })
             true
         } catch { std.sys.IoError { .. } => false }
         if !started && !part.is_empty() { backup_end(home, part, false) }
@@ -176,22 +186,13 @@ priv fn Server.back_up(mut s: Server, mut checks: Vec<Checking>) needs { std.sys
 }
 
 /// Accepts every waiting window.
-priv fn accept_all(listener: i32, mut s: Server) needs { std.sys.Net, std.os.Libc } {
-    loop {
-        let l = std.os.from_raw(listener)
-        let next: Option<std.os.Fd> = try { .Some(std.os.unix_accept(l)?) } catch { std.os.Errno { .. } => .None }
-        let _ = std.os.into_raw(move l)
-        let .Some(fd) = move next else { break }
-        let blocking = try { std.sys.Net.set_nonblocking(fd, true)?; false } catch { std.sys.IoError { .. } => true }
-        roomy(fd)
-        let raw = std.os.into_raw(move fd)
-        if blocking { close_fd(raw) } else { s.clients.push(Client { fd: raw }) }
-    }
+priv fn accept_all(listener: i32, mut s: Server) needs { std.sys.Net, Sockets } {
+    while sock_accept(listener) is .Some(fd) { s.clients.push(Client { fd }) }
 }
 
 /// Reads and handles what every window sent, then writes what each is owed and drops the
 /// windows that closed.
-priv fn serve_clients(mut s: Server) needs { std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision, std.os.Libc } {
+priv fn serve_clients(mut s: Server) needs { std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision, Sockets } {
     for k in 0..s.clients.len() {
         if recv(s.clients[k].fd, mut s.clients[k].inbox) is .Gone { s.clients[k].gone = true }
         for line in take_lines(mut s.clients[k].inbox) { s.handle(k, line) }
@@ -219,17 +220,19 @@ priv fn write_mark(home: str) needs { std.sys.Host } {
     make_runnable(path)
 }
 priv fn make_runnable(path: str) needs { std.sys.Host } {
+    if ON_WINDOWS { return }
     let cmd = std.sys.command("/bin/chmod")
     std.sys.arg(mut cmd, "755")
     std.sys.arg(mut cmd, path)
-    let _ = try { std.sys.run_bytes(cmd, 0)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { std.sys.run_bytes(here(cmd), 0)?; true } catch { std.sys.IoError { .. } => false }
 }
 
 /// Links `~/.local/bin/final` to this executable, so every agent can call `final recall`.
 /// A real file already there is left alone.
-priv fn install_cli(home: str) needs { std.sys.Host } {
-    let me = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return }
+priv fn install_cli(home: str) needs { std.sys.Host, std.os.Libc } {
+    let me = try { self_file()? } catch { std.sys.IoError { .. } => return }
     let link = cli_path(home)
+    if ON_WINDOWS { return link_cli(me, link) }
     let taken = try { std.sys.Fs.lstat(link)?.kind != std.sys.FileKind.Symlink } catch { std.sys.IoError { .. } => false }
     if taken { return }
     let _ = try { std.sys.Fs.make_dir_all("$home/.local/bin")?; true } catch { std.sys.IoError { .. } => false }
@@ -237,13 +240,29 @@ priv fn install_cli(home: str) needs { std.sys.Host } {
     std.sys.arg(mut cmd, "-sfn")
     std.sys.arg(mut cmd, me)
     std.sys.arg(mut cmd, link)
-    let _ = try { std.sys.run_bytes(cmd, 0)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { std.sys.run_bytes(here(cmd), 0)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// On Windows the command is a second name of the same file, as a link takes an administrator there: a note beside the server
+/// says it is Final's, as the name alone does not.
+priv fn link_cli(me: str, link: str) needs { std.sys.Host, std.os.Libc } {
+    let note = "${me[0..(me.rfind("/") ?? 0)]}/linked"
+    let there = is_file(link)
+    if there && !is_file(note) { return }
+    let _ = try {
+        if there && std.sys.Fs.stat(link)?.file_id() == std.sys.Fs.stat(me)?.file_id() { return }
+        std.sys.Fs.make_dir_all(link[0..(link.rfind("/") ?? 0)])?
+        put_aside(link)
+        std.sys.write_text(note, "")?
+        provide { std.os.Libc } { std.os.link(me, link)? }
+        true
+    } catch { _ => false }
 }
 
 /// `final --serve`: runs every chat's Claude Code, so chats go on after their window closes,
 /// and replays each chat to the windows that open on its folder. Exits at once when another
 /// server already answers.
-pub fn serve() needs { std.sys.Host, std.os.Libc, Vision, Secret } {
+pub fn serve() needs { std.sys.Host, Sockets, Vision, Secret } {
     std.sys.Process.ignore_sigpipe()
     let home = std.sys.Env.var("HOME") ?? ""
     let path = socket_path(home)
@@ -267,10 +286,9 @@ pub fn serve() needs { std.sys.Host, std.os.Libc, Vision, Secret } {
 }
 
 /// Whether a server answers at `path`.
-priv fn answers(path: str) -> bool needs { std.sys.Host, std.os.Libc } {
-    let probe: Option<std.os.Fd> = try { .Some(std.os.unix_connect(path)?) } catch { std.os.Errno { .. } => .None }
-    let .Some(fd) = move probe else { return false }
-    close_fd(std.os.into_raw(move fd))
+priv fn answers(path: str) -> bool needs { std.sys.Host, Sockets } {
+    let .Some(fd) = sock_connect(path) else { return false }
+    close_fd(fd)
     true
 }
 
@@ -279,15 +297,9 @@ priv const KEEP_EVERY: i64 = 5000000000
 priv const KEEP_LAST: i64 = 10000000000
 
 /// The server itself, once it is the only one.
-priv fn serve_alone(home: str, path: str) needs { std.sys.Host, std.os.Libc, Vision, Secret } {
+priv fn serve_alone(home: str, path: str) needs { std.sys.Host, Sockets, Vision, Secret } {
     std.os.unlink_quiet(path)
-    let l = try { std.os.unix_listen(path, 16)? } catch { std.os.Errno { .. } => return }
-    let blocking = try { std.sys.Net.set_nonblocking(l, true)?; false } catch { std.sys.IoError { .. } => true }
-    if blocking {
-        close_fd(std.os.into_raw(move l))
-        return
-    }
-    let listener = std.os.into_raw(move l)
+    let .Some(listener) = sock_listen(path) else { return }
     // Nothing of an agent runs yet: what only grew while one did is cut back.
     end_outlived(home)
     prune_procs(all_procs(home))
@@ -295,14 +307,15 @@ priv fn serve_alone(home: str, path: str) needs { std.sys.Host, std.os.Libc, Vis
     let debug = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
     let s = Server { build: build_id(), cuts: CUT_TURNS || (debug && (std.sys.Env.var("FINAL_CUT") ?? "") == "1"), boot: boot_time(), alive: (std.sys.Fs.read_text(alive_path(home)) ?? "").trim().parse_i64() ?? 0 }
     s.version = own_version()
-    s.exe = std.sys.Process.self_path() ?? ""
+    s.exe = self_file() ?? ""
     s.code = server_code(s.exe)
     s.me = (std.sys.Fs.read_text("$home/.final/device") ?? "").trim().clone()
     s.load()
     // Held open while the server runs: a save opens the store and closes it, and the last to close one folds `-wal` in
     // with the whole file locked, which every other program that reads it at that moment had to wait for.
+    // Not on Windows, where the store has no `-wal` (`wal`) and one that reads it keeps the writers out.
     let held = Vec.new_linear<Sql>()
-    let _ = try { held.push(Sql.read(store_path(home))?); true } catch { SqlError { .. } => false }
+    let _ = ON_WINDOWS || try { held.push(Sql.read(store_path(home))?); true } catch { SqlError { .. } => false }
     s.see_running(home)
     // The first goes on before any window can say a word to it.
     s.tick_restart(std.time.wall_ns())
@@ -438,7 +451,7 @@ priv fn keep_note(path: str, text: str) needs { std.sys.Fs } { let _ = try { std
 /// to `out`: its pid, or 0 when it did not start.
 pub fn spawn_detached(cmd: std.sys.Command, move out: std.sys.Stream) -> u64 needs { std.sys.Host } {
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: out, stderr: .MergeStdout, own_group: true, reset_sigpipe: true, detached: true }
-    let child = try { std.sys.spawn_io(cmd, opts)? } catch { std.sys.IoError { .. } => return 0 }
+    let child = try { std.sys.spawn_io(here(cmd), opts)? } catch { std.sys.IoError { .. } => return 0 }
     match move child.detach() {
         .Ok(pid) => pid.to_u64(),
         .Err(e) => {
@@ -454,7 +467,7 @@ pub fn start_server() needs { std.sys.Host } {
     let home = std.sys.Env.var("HOME") ?? ""
     // Without its folder the server has nowhere to log, so it would not start.
     try { std.sys.Fs.make_dir_all("$home/.final")? } catch { std.sys.IoError { .. } => return }
-    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return }
+    let exe = try { self_file()? } catch { std.sys.IoError { .. } => return }
     let placed = place_server(exe, home)
     let cmd = std.sys.command(if placed.is_empty() { exe } else { placed })
     std.sys.arg(mut cmd, "--serve")

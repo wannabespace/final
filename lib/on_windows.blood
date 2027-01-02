@@ -1,0 +1,185 @@
+namespace final
+
+// Final is written for a Unix system: it runs `/usr/bin/env PATH=… <tool>`, `/bin/sh -c <script>` and the tools of
+// `/usr/bin`. On Windows each command is read here, just before it starts, and turned into what runs there:
+// `env`'s words into the child's environment, a tool's name into its file along the PATH (npm's `.cmd` into the
+// program it starts, so that no argument goes through cmd.exe), the shell and its tools into Git for Windows'.
+// A path is always written `C:/…` and a list of folders as Git's shell writes it, `/c/…:/d/…`.
+
+/// `p` with the slashes Final writes paths with.
+pub fn slashes(p: str) -> str { if ON_WINDOWS { p.replace("\\", "/") } else { p.clone() } }
+
+/// `p`, found in prose, the same when it names a drive: elsewhere a backslash is as often no path's.
+pub fn drive_slashes(p: str) -> str { if p.len() > 2 && p.byte(1) == ':' && p.byte(2) == '\\' { slashes(p) } else { p.clone() } }
+
+/// Whether `p` is a whole path of this computer.
+pub fn is_whole(p: str) -> bool { p.starts_with("/") || (ON_WINDOWS && on_drive(p)) }
+priv fn on_drive(p: str) -> bool { p.len() > 2 && p.byte(1) == ':' && p.byte(2) == '/' && std.text.is_ascii_alpha(p.byte(0)) }
+
+/// The path in a `file://` address after those letters: Windows' has a slash before its drive.
+pub fn of_url(path: str) -> str { if ON_WINDOWS && path.len() > 1 && on_drive(path[1..path.len()]) { path[1..path.len()].clone() } else { path.clone() } }
+
+/// `p` whole, a relative one from `base`.
+pub fn whole_from(base: str, p: str) -> str {
+    let q = slashes(p)
+    std.path.normalize(if is_whole(q) { q } else { std.path.join(base, q) })
+}
+
+/// This program's own file.
+pub fn self_file() -> str needs { std.sys.Process } fails { std.sys.IoError } { slashes(std.sys.Process.self_path()?) }
+
+/// How a program's file ends here.
+pub const EXE: str = if ON_WINDOWS { ".exe" } else { "" }
+
+/// Folder `dir` as a `PATH` of Final's has it, and back.
+pub fn for_path(dir: str) -> str { if ON_WINDOWS { as_listed(dir) } else { dir.clone() } }
+pub fn unlisted(dir: str) -> str { if ON_WINDOWS { as_drive(dir) } else { dir.clone() } }
+pub fn as_listed(dir: str) -> str {
+    let d = dir.replace("\\", "/")
+    if on_drive(d) { "/${std.text.lower(d[0..1])}${d[2..d.len()]}" } else { d }
+}
+pub fn as_drive(dir: str) -> str { if dir.len() > 2 && dir.byte(0) == '/' && dir.byte(2) == '/' && std.text.is_ascii_alpha(dir.byte(1)) { "${std.text.upper(dir[1..2])}:${dir[2..dir.len()]}" } else { dir.clone() } }
+
+/// Windows' own `PATH` as Final's.
+pub fn path_listed(path: str) -> str {
+    if !path.contains(";") && !path.contains("\\") { return if path.len() > 1 && path.byte(1) == ':' { as_listed(path) } else { path.clone() } }
+    std.text.join([as_listed(d.replace("\"", "")) for d in path.split(";") if !d.is_empty()], ":")
+}
+/// And back: what of it is no folder of Windows is left out.
+pub fn path_native(path: str) -> str { std.text.join([as_drive(d).replace("/", "\\") for d in path.split(":") if as_drive(d) != d], ";") }
+
+/// The file tool `name` is in folder `dir` of a `PATH`, "" when it is not there.
+pub fn tool_in(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let at = "${unlisted(dir)}/$name"
+    let ends: Vec<str> = if ON_WINDOWS { [".exe", ".cmd", ""] } else { [""] }
+    for end in ends { if std.sys.Fs.exists("$at$end") ?? false { return "$at$end" } }
+    ""
+}
+
+/// `cmd` as this system runs it.
+pub fn here(cmd: std.sys.Command) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } { if std.os.target() is .Windows { native_cmd(cmd) } else { cmd.clone() } }
+
+/// What `/usr/bin/env` was told: whether it starts from nothing, what it takes away and sets, and the command after.
+@derive(Eq, Show)
+pub struct EnvWords { bare: bool = false, drop: Vec<str> = [], set: Vec<(str, str)> = [], words: Vec<str> = [] }
+pub fn env_words(words: Vec<str>) -> EnvWords {
+    let e = EnvWords {}
+    if words.is_empty() || words[0] != "/usr/bin/env" { return EnvWords { words: words.clone() } }
+    let i: u64 = 1
+    while i < words.len() {
+        let k = words[i].find("=") ?? 0
+        if words[i] == "-i" { e.bare = true } else if words[i] == "-u" && i + 1 < words.len() { i += 1; e.drop.push(words[i].clone()) } else if k > 0 { e.set.push((words[i][0..k].clone(), words[i][k + 1..words[i].len()].clone())) } else { break }
+        i += 1
+    }
+    e.words = words.slice(i, words.len())
+    e
+}
+
+/// The script that only joins a command's two outputs (`connect_args`), which needs no shell.
+priv const JOINED: str = "exec \"$$@\" 2>&1"
+
+priv fn native_cmd(cmd: std.sys.Command) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    let all: Vec<str> = [cmd.program.clone()]
+    all.append_cloned(cmd.args)
+    let e = env_words(all)
+    let out = cmd.clone()
+    let words = e.words.clone()
+    if words.len() > 4 && words[0] == "/bin/sh" && words[1] == "-c" && words[2] == JOINED {
+        out.stderr = .MergeStdout
+        words = words.slice(4, words.len())
+    }
+    if words.is_empty() { return out }
+    let set: Option<str> = if e.set.find(|s| s.0 == "PATH") is .Some(s) { .Some(s.1.clone()) } else { .None }
+    let path = set ?? path_listed(std.sys.Env.var("PATH") ?? "")
+    let git = git_root(path)
+    let (file, before) = program(words[0], path, git)
+    let shell = file.ends_with("/sh.exe") || file.ends_with("/bash.exe")
+    out.program = file
+    out.args = before.clone()
+    out.args.append_cloned(words.slice(1, words.len()))
+    if !e.bare && e.drop.is_empty() && e.set.is_empty() && !shell { return out }
+    let env: Vec<str> = []
+    let gone: Vec<str> = [std.text.lower(k) for k in e.drop]
+    for s in e.set { gone.push(std.text.lower(s.0)) }
+    gone.append_cloned(["path", "msys"])
+    for (k, v) in std.sys.Env.vars() {
+        // What no program of Windows starts without stays, whatever `env -i` says.
+        if e.bare && !(std.text.lower(k) is "systemroot" | "systemdrive" | "windir" | "comspec" | "pathext" | "temp" | "tmp" | "userprofile" | "username" | "userdomain" | "appdata" | "localappdata" | "programdata" | "programfiles" | "processor_architecture" | "number_of_processors" | "homedrive" | "homepath") { continue }
+        if !gone.contains(std.text.lower(k)) { env.push("$k=$v") }
+    }
+    for s in e.set { if s.0 != "PATH" { env.push("${s.0}=${s.1}") } }
+    if shell {
+        // Git's tools before Windows' own of the same names (`find`, `sort`), and no `*` of an argument opened up.
+        env.push("PATH=${path_native("${as_listed(git)}/usr/bin:${as_listed(git)}/mingw64/bin:$path")}")
+        env.push("MSYS=noglob")
+        // What a script says of a folder is a path as Final writes it.
+        if out.args.len() > 1 && out.args[0] == "-c" { out.args[1] = "pwd() { command pwd -W; }; ${out.args[1]}" }
+    } else { env.push("PATH=${path_native(path)}") }
+    out.env = .Some(env)
+    out
+}
+
+/// The file that runs `word` with `path` the `PATH`, and the arguments that go before its own.
+priv fn program(word: str, path: str, git: str) -> (str, Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+    let own = word.starts_with("/bin/") || word.starts_with("/usr/bin/") || word.starts_with("/usr/sbin/")
+    if !own && (word.contains("/") || word.contains("\\")) { return started(slashes(word), path, git) }
+    let name = if own { word[(word.rfind("/") ?? 0) + 1..word.len()].clone() } else { word.clone() }
+    if name is "sh" | "bash" { return ("$git/usr/bin/$name.exe", []) }
+    let system = "${slashes(std.sys.Env.var("SystemRoot") ?? "C:/Windows")}/System32"
+    // Windows' own ssh knows its key agent, and its curl its certificates.
+    if name is "ssh" | "curl" { for at in ["$system/OpenSSH/$name.exe", "$system/$name.exe"] { if std.sys.Fs.exists(at) ?? false { return (at.clone(), []) } } }
+    for d in path.split(":") {
+        if d.is_empty() { continue }
+        let at = tool_in(d, name)
+        if !at.is_empty() { return started(at, path, git) }
+    }
+    for at in ["$git/cmd/$name.exe", "$git/usr/bin/$name.exe"] { if std.sys.Fs.exists(at) ?? false { return (at.clone(), []) } }
+    (name, [])
+}
+
+/// How `file` starts: a program as it is, npm's `.cmd` as the program it is for, a script by the shell.
+priv fn started(file: str, path: str, git: str) -> (str, Vec<str>) needs { std.sys.Fs } {
+    let low = std.text.lower(file)
+    if low.ends_with(".exe") || low.ends_with(".com") { return (file.clone(), []) }
+    if low.ends_with(".cmd") {
+        let to = shim_target(std.sys.Fs.read_text(file) ?? "")
+        if to.is_empty() { return (file.clone(), []) }
+        let at = std.path.normalize("${file[0..(file.rfind("/") ?? 0)]}/$to")
+        if std.text.lower(at).ends_with(".exe") { return (at, []) }
+        let beside = "${file[0..(file.rfind("/") ?? 0)]}/node.exe"
+        if std.sys.Fs.exists(beside) ?? false { return (beside, [at]) }
+        for d in path.split(":") { if std.sys.Fs.exists("${as_drive(d)}/node.exe") ?? false { return ("${as_drive(d)}/node.exe", [at]) } }
+        return (file.clone(), [])
+    }
+    if std.sys.Fs.exists("$file.exe") ?? false { return ("$file.exe", []) }
+    if (std.sys.Fs.read_text(file) ?? "").starts_with("#!") { return ("$git/usr/bin/sh.exe", ["-c", "exec \"$$0\" \"$$@\"", file.clone()]) }
+    (file.clone(), [])
+}
+
+/// The program npm's (or pnpm's) `.cmd` starts, from the folder that file is in; "" for a `.cmd` of another kind.
+pub fn shim_target(text: str) -> str {
+    for line in text.lines() {
+        if !line.contains("%*") { continue }
+        let parts = line.split("\"")
+        let i = parts.len()
+        while i > 0 {
+            i -= 1
+            let p = parts[i].replace("\\", "/")
+            for head in ["%dp0%/", "%~dp0/", "%~dp0"] { if p.starts_with(head) && p.len() > head.len() { return p[head.len()..p.len()].clone() } }
+        }
+    }
+    ""
+}
+
+/// Where Git for Windows is, by its own command on `path` or where its installer puts it; "" when it is not here.
+pub fn git_root(path: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let tried: Vec<str> = []
+    for d in path.split(":") {
+        let at = as_drive(d)
+        if d.is_empty() || !(std.sys.Fs.exists("$at/git.exe") ?? false) { continue }
+        for _ in 0..3u64 { at = at[0..at.rfind("/") ?? 0].clone(); tried.push(at.clone()) }
+    }
+    for (v, rest) in [("ProgramFiles", "Git"), ("LOCALAPPDATA", "Programs/Git")] { tried.push("${slashes(std.sys.Env.var(v) ?? "")}/$rest") }
+    for at in tried { if !at.is_empty() && (std.sys.Fs.exists("$at/usr/bin/sh.exe") ?? false) { return at.clone() } }
+    ""
+}

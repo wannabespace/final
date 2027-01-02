@@ -47,7 +47,7 @@ priv struct Link {
 /// The builds of Final this app can put on another machine: Linux ones from `servers` in the
 /// app's files (`resources_dir`), and the app itself for another Mac.
 priv fn builds() -> Vec<Build> needs { std.sys.Host } {
-    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return [] }
+    let exe = try { self_file()? } catch { std.sys.IoError { .. } => return [] }
     let dir = resources_dir()
     let out: Vec<Build> = []
     let (version, code) = (version_of(exe), server_code(exe))
@@ -108,7 +108,7 @@ priv fn dial_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, tie: boo
     for x in args { std.sys.arg(mut cmd, x) }
     std.sys.in_dir(mut cmd, home)
     l.due = now + JOIN_WAIT + (if l.starting { START_LIMIT.to_i64() * 1000000000 } else { 0 })
-    try { far.push(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch { std.sys.IoError { .. } => note = "The connection to ${r.name()} did not start." }
+    try { far.push(std.sys.spawn_io(here(cmd), std.sys.SpawnOptions.piped())?) } catch { std.sys.IoError { .. } => note = "The connection to ${r.name()} did not start." }
 }
 
 /// The shell line that reaches a machine once `awake`, its provider's test, says it runs, and
@@ -417,7 +417,7 @@ pub const SERVER_WAIT: i64 = 10000000000
 
 /// Connects to the server, starting it first when none answers, a step a frame so the window
 /// never waits. The server sends each chat's row; the window keeps the open chat and the drafts.
-priv fn connect(mut l: Link, mut a: App) needs { std.sys.Host, std.os.Libc } {
+priv fn connect(mut l: Link, mut a: App) needs { std.sys.Host, Sockets } {
     if a.rejoining {
         a.rejoining = false
         l.retry = 0
@@ -433,20 +433,14 @@ priv fn connect(mut l: Link, mut a: App) needs { std.sys.Host, std.os.Libc } {
 /// Connects to this Mac's server, starting it first when none answers, a step a frame; once
 /// connected it is said `hello` (those lines), whose first asks its build. Says why none answers in
 /// `note` and `failed`.
-priv fn dial_local(mut l: Link, hello: str, mut note: str, mut failed: bool) needs { std.sys.Host, std.os.Libc } {
+priv fn dial_local(mut l: Link, hello: str, mut note: str, mut failed: bool) needs { std.sys.Host, Sockets } {
     let now = std.time.wall_ns()
     if now < l.retry { return }
     // A server just started is looked for often; one that never came, now and then.
     l.retry = now + if failed { 1000000000 } else { 50000000 }
-    let got: Option<std.os.Fd> = try { .Some(std.os.unix_connect(socket_path(std.sys.Env.var("HOME") ?? ""))?) } catch { std.os.Errno { .. } => .None }
-    if move got is .Some(fd) {
-        let blocking = try { std.sys.Net.set_nonblocking(fd, true)?; false } catch { std.sys.IoError { .. } => true }
-        roomy(fd)
-        if blocking {
-            close_fd(std.os.into_raw(move fd))
-            return
-        }
-        l.fd = std.os.into_raw(move fd)
+    if sock_connect(socket_path(std.sys.Env.var("HOME") ?? "")) is .Some(fd) {
+        if !unblock(fd) { return close_fd(fd) }
+        l.fd = fd
         l.inbox.clear()
         l.outbox.clear()
         l.outbox.push_str(hello)
@@ -470,7 +464,7 @@ priv fn dial_local(mut l: Link, hello: str, mut note: str, mut failed: bool) nee
 }
 
 /// Sends the window's requests and applies what the server reported. `true` when anything moved.
-priv fn exchange(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App) -> bool needs { std.sys.Host, std.os.Libc } {
+priv fn exchange(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App) -> bool needs { std.sys.Host, Sockets } {
     if remote_of(a.cwd) is .Some(r) { return exchange_far(mut l, mut far, mut a, r) }
     let note = a.far.clone()
     if l.fd < 0 { connect(mut l, mut a) }
@@ -487,7 +481,7 @@ priv fn exchange(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App) -> bool
 /// joined, whether it joined in this look, and whether anything moved. One that speaks other lines
 /// (`other_final`) is left to end its turns and go, which `note` says; a link lost is closed, to connect
 /// again at once.
-priv fn pump_local(mut l: Link, mut note: str, mut failed: bool) -> (Vec<str>, bool, bool) needs { std.sys.Host, std.os.Libc } {
+priv fn pump_local(mut l: Link, mut note: str, mut failed: bool) -> (Vec<str>, bool, bool) needs { std.sys.Host, Sockets } {
     let alive = flush(l.fd, mut l.outbox)
     let before = l.inbox.len()
     for _ in 0..64u64 {
@@ -525,7 +519,7 @@ pub const FAR_HELLO: str = "build\t0\nabout\nstore\nkeys\naccounts\nlimits\nhell
 /// those no longer wanted (their chats go with them), and pumps each, a step a frame. `links`
 /// holds each tie's link, `kids` the connections to other machines, `kid_of` whose each is.
 /// `true` when anything moved.
-priv fn sync_ties(mut a: App, mut links: Vec<Link>, mut kids: Vec<std.sys.IoChild>, mut kid_of: Vec<str>) -> bool needs { std.sys.Host, std.os.Libc } {
+priv fn sync_ties(mut a: App, mut links: Vec<Link>, mut kids: Vec<std.sys.IoChild>, mut kid_of: Vec<str>) -> bool needs { std.sys.Host, Sockets } {
     let want = a.tie_wanted()
     let moved = false
     // Each tie no longer wanted ends: its connection, and its link.
@@ -556,7 +550,7 @@ priv fn sync_ties(mut a: App, mut links: Vec<Link>, mut kids: Vec<std.sys.IoChil
 }
 
 /// One step of tie `i`: its link made when there is none, what came applied (`App.tie_line`).
-priv fn pump_tie(mut a: App, i: u64, mut links: Vec<Link>, mut kids: Vec<std.sys.IoChild>, mut kid_of: Vec<str>) -> bool needs { std.sys.Host, std.os.Libc } {
+priv fn pump_tie(mut a: App, i: u64, mut links: Vec<Link>, mut kids: Vec<std.sys.IoChild>, mut kid_of: Vec<str>) -> bool needs { std.sys.Host, Sockets } {
     let m = a.ties[i].machine.clone()
     let j = links.find_index(|l| l.at == m) ?? return false
     let note = a.ties[i].note.clone()
@@ -622,7 +616,7 @@ priv fn pump_tie(mut a: App, i: u64, mut links: Vec<Link>, mut kids: Vec<std.sys
 }
 
 /// Ends every tie, as the window closes.
-priv fn end_ties(mut links: Vec<Link>, move kids: Vec<std.sys.IoChild>) needs { std.sys.Host, std.os.Libc } {
+priv fn end_ties(mut links: Vec<Link>, move kids: Vec<std.sys.IoChild>) needs { std.sys.Host, Sockets } {
     for l in links { if l.fd >= 0 { close_fd(l.fd) } }
     links.clear()
     Vec.drain_with(move kids) { move p => p.abort() }

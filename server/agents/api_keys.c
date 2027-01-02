@@ -1,5 +1,5 @@
 // The API keys Final keeps for the CLIs (api_keys.blood): the macOS Keychain, or a folder of files
-// only the user can read (a Linux server, and a test window on a Mac). A key is read here and put
+// only the user can read (a Linux server, and a test window on a Mac), on Windows encrypted for that user (DPAPI). A key is read here and put
 // in this process's environment for one launch, or copied out once for Codex's sign-in; it is
 // never an argument, never printed, and every buffer that held it is cleared.
 //
@@ -12,7 +12,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <dpapi.h>
+#else
 #include <unistd.h>
+#endif
 #ifdef __APPLE__
 #include <Security/Security.h>
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -59,6 +65,69 @@ static int is_keychain(const char *where) {
     return (n > 12 && strcmp(where + n - 12, ".keychain-db") == 0) || (n > 9 && strcmp(where + n - 9, ".keychain") == 0);
 }
 
+#ifdef _WIN32
+// The file store: each key as DPAPI gives it, which only this person's account on this computer reads back.
+static int wide(wchar_t *out, const char *dir, const char *name) {
+    char path[PATH_MAX_];
+    if ((size_t)snprintf(path, sizeof path, "%s/%s", dir, name) >= sizeof path) return 0;
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, out, PATH_MAX_) > 0;
+}
+
+static int file_load(const char *dir, const char *cli, char *buf, size_t cap, size_t *len) {
+    wchar_t path[PATH_MAX_];
+    static BYTE kept[KEY_MAX + 4096];
+    DWORD got = 0;
+    if (!wide(path, dir, cli)) return -EINVAL;
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) { DWORD e = GetLastError(); return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? 1 : -EIO; }
+    BOOL ok = ReadFile(f, kept, sizeof kept, &got, NULL);
+    CloseHandle(f);
+    if (!ok || got == 0 || got == sizeof kept) return -EIO;
+    DATA_BLOB in = { got, kept }, out = { 0, NULL };
+    if (!CryptUnprotectData(&in, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &out)) return 2;
+    int r = out.cbData == 0 ? 1 : out.cbData >= cap ? -EFBIG : 0;
+    if (r == 0) { memcpy(buf, out.pbData, out.cbData); *len = out.cbData; }
+    clear(out.pbData, out.cbData);
+    LocalFree(out.pbData);
+    return r;
+}
+
+static int file_put(const char *dir, const char *cli, const uint8_t *key, size_t n) {
+    wchar_t path[PATH_MAX_], part[PATH_MAX_], folder[PATH_MAX_];
+    char name[NAME_MAX_ + 8];
+    DWORD put = 0;
+    snprintf(name, sizeof name, "%s.part", cli);
+    if (!wide(path, dir, cli) || !wide(part, dir, name) || !wide(folder, dir, "")) return -EINVAL;
+    CreateDirectoryW(folder, NULL);
+    DATA_BLOB in = { (DWORD)n, (BYTE *)key }, out = { 0, NULL };
+    if (!CryptProtectData(&in, L"Final", NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &out)) return 2;
+    HANDLE f = CreateFileW(part, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    BOOL ok = f != INVALID_HANDLE_VALUE && WriteFile(f, out.pbData, out.cbData, &put, NULL) && put == out.cbData && FlushFileBuffers(f);
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    LocalFree(out.pbData);
+    if (ok && MoveFileExW(part, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 0;
+    DeleteFileW(part);
+    return -EIO;
+}
+
+static int file_drop(const char *dir, const char *cli) {
+    wchar_t path[PATH_MAX_];
+    if (!wide(path, dir, cli)) return -EINVAL;
+    if (DeleteFileW(path)) return 0;
+    DWORD e = GetLastError();
+    return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? 0 : -EIO;
+}
+
+// The environment a child is given, which is Windows' own and not the C library's.
+static char *env_was(const char *name) {
+    DWORD n = GetEnvironmentVariableA(name, NULL, 0);
+    char *b = n ? malloc(n) : NULL;
+    if (b) GetEnvironmentVariableA(name, b, n);
+    return b;
+}
+static int setenv(const char *name, const char *value, int over) { (void)over; return SetEnvironmentVariableA(name, value) ? 0 : -1; }
+static void unsetenv(const char *name) { SetEnvironmentVariableA(name, NULL); }
+#else
 // The file store. The folder is 0700 and the file 0600, both the user's, or nothing is read.
 static int loose(const struct stat *st, mode_t want) {
     return st->st_uid != getuid() || (st->st_mode & 0077) != 0 || (st->st_mode & want) != want;
@@ -119,6 +188,9 @@ static int file_drop(const char *dir, const char *cli) {
     if (unlink(path) != 0 && errno != ENOENT) return -errno;
     return 0;
 }
+
+static char *env_was(const char *name) { const char *v = getenv(name); return v ? strdup(v) : NULL; }
+#endif
 
 #ifdef __APPLE__
 static const char *SERVICE = "app.final.key";
@@ -298,9 +370,8 @@ int32_t final_secret_export(const uint8_t *where, size_t wn, const uint8_t *cli,
     int r = load(w, c, buf, KEY_MAX, &len);
     if (r != 0) { clear(buf, sizeof buf); return r > 0 ? 0 : r; }
     buf[len] = 0;
-    const char *was = getenv(g_var);
-    g_had = was != NULL;
-    g_was = was ? strdup(was) : NULL;
+    g_was = env_was(g_var);
+    g_had = g_was != NULL;
     int e = setenv(g_var, buf, 1);
     clear(buf, sizeof buf);
     if (e != 0) { free(g_was); g_was = NULL; return -errno; }
@@ -311,8 +382,10 @@ int32_t final_secret_export(const uint8_t *where, size_t wn, const uint8_t *cli,
 // Puts back what the variable held before final_secret_export, or takes it away.
 void final_secret_unexport(void) {
     if (!g_set) return;
+#ifndef _WIN32
     char *now = getenv(g_var);
     if (now) clear(now, strlen(now));
+#endif
     if (g_had) setenv(g_var, g_was, 1); else unsetenv(g_var);
     free(g_was);
     g_was = NULL;

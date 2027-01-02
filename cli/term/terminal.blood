@@ -39,12 +39,12 @@ pub fn term_place(stdin_tty: bool, stdout_tty: bool, term: str) -> TermPlace {
 }
 
 /// The terminal client on the folder and the chat `call` names.
-pub fn term_main(call: TermCall) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+pub fn term_main(call: TermCall) -> u8 needs { std.sys.FsSys, std.sys.Host, Sockets, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
     std.sys.Process.ignore_sigpipe()
     // A path no socket can have is said, not waited on.
     let home = std.sys.Env.var("HOME") ?? ""
-    if socket_path(home).len() > std.os.UNIX_PATH_MAX { return failed(no_server(home)) }
-    term_run(std.path.normalize(std.path.join(work_dir(), call.dir)), call)
+    if socket_path(home).len() > SOCKET_PATH_MAX { return failed(no_server(home)) }
+    term_run(whole_from(work_dir(), call.dir), call)
 }
 
 /// Where the drafts of the chats left unsent are kept between runs.
@@ -53,10 +53,10 @@ pub fn term_drafts_path(home: str) -> str { "$home/.final/terminal-drafts" }
 /// The folders `words` (a path typed after /new, from `base`, `~/` the home folder) could go on
 /// to: what Tab makes of it, the folders' common start, or the one folder with a slash.
 pub fn term_complete_folder(words: str, base: str, home: str) -> str needs { std.sys.Host } {
-    let typed = if words == "~" { "~/" } else { words.clone() }
+    let typed = if words == "~" { "~/" } else { slashes(words) }
     let cut: Option<u64> = try { .Some(typed.rfind("/")?) } catch { std.NotFound { .. } => .None }
     let (dir_part, prefix) = if cut is .Some(k) { (typed[0..k + 1].clone(), typed[k + 1..typed.len()].clone()) } else { ("", typed.clone()) }
-    let dir = if dir_part.starts_with("~/") { "$home/${dir_part[2..dir_part.len()]}" } else if dir_part.starts_with("/") { dir_part.clone() } else { std.path.join(base, dir_part) }
+    let dir = if dir_part.starts_with("~/") { "$home/${dir_part[2..dir_part.len()]}" } else if is_whole(dir_part) { dir_part.clone() } else { std.path.join(base, dir_part) }
     let names: Vec<str> = []
     let listed = try { std.sys.Fs.list(if dir.is_empty() { "." } else { dir })? } catch { std.sys.IoError { .. } => [] }
     for e in listed {
@@ -80,25 +80,21 @@ pub fn term_folder_of(words: str, base: str, home: str) -> str {
     let w = words.trim()
     if w == "~" { return home.clone() }
     if w.starts_with("~/") { return std.path.normalize("$home/${w[2..w.len()]}") }
-    std.path.normalize(std.path.join(base, w))
+    whole_from(base, w)
 }
 
 /// One try at this machine's server, starting it once when none answers: the socket, not
 /// blocking, or -1.
-priv fn term_dial(mut started: bool) -> i32 needs { std.sys.Host, std.os.Libc } {
+priv fn term_dial(mut started: bool) -> i32 needs { std.sys.Host, Sockets } {
     let path = socket_path(std.sys.Env.var("HOME") ?? "")
-    let got: Option<std.os.Fd> = try { .Some(std.os.unix_connect(path)?) } catch { std.os.Errno { .. } => .None }
-    let .Some(fd) = move got else {
+    let .Some(raw) = sock_connect(path) else {
         if !started {
             start_server()
             started = true
         }
         return -1
     }
-    roomy(fd)
-    let ready = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
-    let raw = std.os.into_raw(move fd)
-    if !ready {
+    if !unblock(raw) {
         close_fd(raw)
         return -1
     }
@@ -170,7 +166,7 @@ pub fn term_branch(dir: str) -> str needs { std.sys.Fs } {
         let head = term_line_of("$git/HEAD")
         if head.is_empty() {
             let link = term_line_of(git)
-            if link.starts_with("gitdir: ") { head = term_line_of("${std.path.join(at, link[8..link.len()].trim())}/HEAD") }
+            if link.starts_with("gitdir: ") { head = term_line_of("${whole_from(at, link[8..link.len()].trim())}/HEAD") }
         }
         if head.starts_with("ref: refs/heads/") { return head[16..head.len()].clone() }
         if !head.is_empty() { return head[0..std.num.min(7, head.len())].clone() }
@@ -181,7 +177,7 @@ pub fn term_branch(dir: str) -> str needs { std.sys.Fs } {
 }
 
 /// Draws the client on the terminal until the person leaves; the terminal as it was after.
-priv fn term_run(dir: str, call: TermCall) -> u8 needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+priv fn term_run(dir: str, call: TermCall) -> u8 needs { std.sys.Host, Sockets, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
     // The mouse stays the terminal's, so its own selection and links work; the wheel scrolls all the same,
     // since a terminal sends it as arrows on the alternate screen.
     let h = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: true })
