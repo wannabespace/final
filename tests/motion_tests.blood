@@ -1,0 +1,174 @@
+namespace final
+
+// What moves, frame by frame at 120 Hz on a clock of the test's own: nothing leaps, and nothing starts over.
+
+priv const MS8: i64 = 8333333
+
+/// One turn of the window loop, then the frame drawn at `now`.
+priv fn motion_turn(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut a: App, mut now: i64, ms: i64) {
+    now += ms * 1000000
+    let shown = w.now_ns
+    w.now_ns = now.to_u64()
+    a.now = now
+    let g = a.tiles.focus
+    let id = a.chats[a.current].id.clone()
+    let _ = sync_group(mut w, mut a, now, g, id, drawn_focused(mut w.slab.v, a))
+    if shown != 0 {
+        a.drew = [(g, id.clone())]
+        a.drew_group = g
+        a.drew_view = a.transcript
+    }
+    let _ = a.paged.frame(shown.to_i64(), now, ROOM)
+    let _ = a.take_sizes()
+    let _ = a.notice(now)
+    a.pin_next(mut w, transcript_id(g, id))
+    w.invalidate()
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+}
+
+/// A window at rest over a chat of some turns, and a dozen chats more in the list.
+priv fn motion_open() -> (App, ui.Scene<Msg>, ui.Window, i64) {
+    let a = long_app(4)
+    a.now = 360000000000000000
+    a.chats[0].active = a.now
+    for k in 0..12u64 {
+        let c = Chat.new("m$k", "/Users/x/proj")
+        c.items.push(Item { kind: .User, text: "Chat number $k" })
+        c.active = a.now - (k + 1).to_i64() * 60000000000
+        a.chats.push(c)
+    }
+    a.tiles.show("long", true)
+    a.current = 0
+    a.replaying = false
+    a.active = true
+    a.transcript = prim.Scrolled { follow: true }
+    let w = ui.Scene.new<Msg>(1180.0, 760.0)
+    w.prefer(.Full)
+    let sh = ui.Window.headless(.Dark)
+    let now = a.now
+    for _ in 0..12u64 { motion_turn(mut w, mut sh, mut a, mut now, 100) }
+    (a, w, sh, now)
+}
+
+/// The top of chat `c`'s row, or of item `i` of the chat in view.
+priv fn row_y(w: ui.Scene<Msg>, a: App, c: u64) -> f32 { (w.rect_of(chat_row_id(a, c)) ?? ui.Rect.zero()).y }
+/// The server's echo of a message sent in chat `id`.
+priv fn echoes(mut a: App, id: str, text: str) {
+    a.outbox.clear()
+    a.unsure.clear()
+    a.receive("$id\t${record("user", text)}")
+}
+
+test "the rows under a chat archived close over it to the end, with no snap as it goes" {
+    let (a, w, sh, now) = motion_open()
+    a.archive(3)
+    let from = row_y(w, a, 4)
+    let was = from
+    let fell: f32 = 0.0
+    for _ in 0..70u64 {
+        motion_turn(mut w, mut sh, mut a, mut now, 8)
+        let y = row_y(w, a, 4)
+        let step = was - y
+        // It sets out at once and slows down: never up again, never a leap after it has slowed.
+        assert step >= 0.0 && step < 5.0
+        if fell > 0.0 && from - y > 30.0 { assert step <= fell + 0.5 }
+        fell = step
+        was = y
+    }
+    assert from - was == CHAT_ROW_H + LIST_GAP
+}
+
+test "a message sent lifts the lines over it, and its echo and the working line lengthen the way" {
+    let (a, w, sh, now) = motion_open()
+    let col = transcript_id(a.tiles.focus, "long").child("center").child("column")
+    let n = a.chats[0].items.len()
+    // Of several lines: the composer gives back their room in the frame it goes.
+    a.chats[0].draft.set("And once more\nwith more\nlines\nof words")
+    for _ in 0..4u64 { motion_turn(mut w, mut sh, mut a, mut now, 100) }
+    let was = (w.rect_of(col) ?? ui.Rect.zero()).y
+    let from = was
+    a.send()
+    let said: f32 = 0.0
+    for f in 0..90u64 {
+        if f == 6 { echoes(mut a, "long", "And once more\nwith more\nlines\nof words") }
+        motion_turn(mut w, mut sh, mut a, mut now, 8)
+        let y = (w.rect_of(col) ?? ui.Rect.zero()).y
+        assert was - y >= -0.01 && was - y < 12.0
+        was = y
+        // The message itself: on its way up, one box all along.
+        if w.rect_of(col.index(n)) is .Some(r) {
+            if said > 0.0 { assert said - r.y >= -0.01 && said - r.y < 14.0 }
+            said = r.y
+        }
+    }
+    assert from - was > 60.0 && said > 0.0
+    // At rest the column counts for what it is.
+    assert a.lift == Lift.No && std.f32.abs((w.rect_of(col) ?? ui.Rect.zero()).h - a.risen.to) < 0.5
+}
+
+test "a new chat's first message goes up to its place through its echo, and the list stays still" {
+    let (a, w, sh, now) = motion_open()
+    a.root.by_key = false
+    a.new_chat()
+    a.chats[a.current].draft.set("Hello there")
+    for _ in 0..12u64 { motion_turn(mut w, mut sh, mut a, mut now, 100) }
+    let id = a.chats[a.current].id.clone()
+    let bubble = transcript_id(a.tiles.focus, id).child("center").child("column").index(0)
+    // Where the turn's slots hold it, once it has landed.
+    let bubble_slot = transcript_id(a.tiles.focus, id).child("center").child("column").child("live").child("s0").index(0)
+    let list = row_y(w, a, 5)
+    a.send()
+    let was: f32 = 0.0
+    for f in 0..90u64 {
+        if f == 6 { echoes(mut a, id, "Hello there") }
+        motion_turn(mut w, mut sh, mut a, mut now, 8)
+        let shown = w.rect_of(bubble) ?? w.rect_of(bubble_slot) ?? { assert false; return }
+        if was > 0.0 { assert was - shown.y >= -0.01 && was - shown.y < 40.0 }
+        was = shown.y
+        assert std.f32.abs(row_y(w, a, 5) - list) < 0.01
+    }
+}
+
+test "at 60 Hz it is the same way in half the frames, and with Reduce Motion all of it is there at once" {
+    let (a, w, sh, now) = motion_open()
+    a.archive(3)
+    let was = row_y(w, a, 4)
+    let from = was
+    for _ in 0..40u64 {
+        motion_turn(mut w, mut sh, mut a, mut now, 16)
+        let y = row_y(w, a, 4)
+        assert was - y >= 0.0 && was - y < 9.0
+        was = y
+    }
+    assert from - was == CHAT_ROW_H + LIST_GAP
+    a.still = true
+    let low = row_y(w, a, 6)
+    a.archive(5)
+    for _ in 0..2u64 { motion_turn(mut w, mut sh, mut a, mut now, 8) }
+    assert row_y(w, a, 6) == low - CHAT_ROW_H - LIST_GAP
+    a.chats[0].draft.set("And once more")
+    for _ in 0..4u64 { motion_turn(mut w, mut sh, mut a, mut now, 100) }
+    a.send()
+    for _ in 0..2u64 { motion_turn(mut w, mut sh, mut a, mut now, 8) }
+    assert a.lift == Lift.No
+}
+
+test "a question's page turned back half way goes on from where it is; one a key turns is there" {
+    let a = asking_app("Two things.\n\nWhich database should I use?\n\n1. SQLite\n2. Postgres\n\nHow should users sign in?\n\n1. Sessions\n2. JWT")
+    let now: i64 = 1000000000
+    a.root.by_key = false
+    a.answer("SQLite")
+    let was: f32 = 0.0
+    for f in 0..60u64 {
+        if f == 7 { a.answer_back() }
+        let _ = a.paged.frame(now, now + MS8, ROOM)
+        now += MS8
+        let at = a.paged.at(now, ROOM)
+        assert std.f32.abs(at - was) < 10.0
+        was = at
+    }
+    assert was == 0.0 && !a.paged.moving()
+    a.root.by_key = true
+    a.answer("SQLite")
+    assert !a.paged.moving() && a.paged.at(now, ROOM) == PAGE
+}
