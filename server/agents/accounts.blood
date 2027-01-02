@@ -102,10 +102,68 @@ pub fn Server.take_who(mut s: Server, home: str, a: Agent, id: str, name: str) n
         true
     } catch { std.sys.IoError { .. } => false }
     if !kept { return }
-    let list = accounts(home)
-    s.keep_accounts(list)
-    for k in 0..s.clients.len() { if s.clients[k].accounts { s.clients[k].outbox.push_str("${accounts_record(list)}\n") } }
+    s.see_accounts(accounts(home))
 }
+
+/// Takes the sign-ins there are now, `list`. Where they are not those of the last look (one signed in, out or as somebody else, by
+/// Final or by hand in a terminal), the windows and phones are told, and what was known of the limits of one that is
+/// gone or another person's goes: it is never the next one's.
+pub fn Server.see_accounts(mut s: Server, list: Vec<Account>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    s.keep_accounts(list)
+    if s.people == .Some(list.clone()) { return }
+    let before = s.people.clone() ?? []
+    s.people = .Some(list.clone())
+    let gone = [x.clone() for x in before if if list.find(|y| y.key() == x.key()) is .Some(y) { !x.name.is_empty() && y.address() != x.address() } else { true }]
+    if !gone.is_empty() {
+        let now = std.time.wall_ns()
+        for x in gone {
+            // One known to be signed out keeps saying so.
+            if s.limits.any(|l| l.agent == x.agent && l.via == x.id && l.windows.is_empty() && !l.why.is_empty()) && list.any(|y| y.key() == x.key()) { continue }
+            s.limits.retain(|l| l.agent != x.agent || l.via != x.id)
+            for k in 0..s.clients.len() { if s.clients[k].limits { s.clients[k].outbox.push_str(limits_line(Limits { agent: x.agent, via: x.id.clone() }, now)) } }
+            s.at_limit.retain(|l| l.key != "${x.agent.command()}|${x.id}")
+            // Whoever is there now is read at once.
+            s.probed_is(x.agent, 0)
+        }
+        s.limited_at = 0
+        s.keep_state("at_limit", at_limit_text(s.at_limit))
+        s.keep_state("limits", s.limits_text(now))
+    }
+    s.relimit = true
+    s.asks_who = true
+    let rec = accounts_record(list)
+    s.keep_state("people", rec)
+    for k in 0..s.clients.len() { if s.clients[k].accounts { s.clients[k].outbox.push_str("$rec\n") } }
+}
+
+/// How often the sign-ins are looked at for what was done by hand in a terminal, in ns.
+pub const PEOPLE_EVERY: i64 = 5000000000
+
+/// Looks whether anything was signed in or out here since: by the times of the files that say so, which are read only
+/// when one changed. Who a login of Codex or Grok is, its CLI is then asked.
+pub fn Server.watch_accounts(mut s: Server, home: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let at = ""
+    for a in AGENTS {
+        if !a.several() { continue }
+        let own = if a == Agent.Claude { "${std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? home}/.claude.json" } else { "$home/.${a.command()}/auth.json" }
+        at.push("${changed_at(own)} ")
+        for id in ACCOUNT_IDS { at.push("${changed_at("${account_dir(home, a, id)}/${if a == Agent.Claude { ".claude.json" } else { "auth.json" }}")} ") }
+    }
+    if at != s.people_at {
+        s.who_due = !s.people_at.is_empty()
+        s.people_at = at
+        s.see_accounts(accounts(home))
+    }
+    // A CLI also writes that file as it renews its login, asked who it is too: not at once again.
+    let now = std.time.wall_ns()
+    if !s.who_due || now - s.who_at < LIMITS_EVERY { return }
+    s.who_due = false
+    s.who_at = now
+    s.who_again = [x.key() for x in s.people.clone() ?? []]
+    s.asks_who = true
+}
+
+priv fn changed_at(path: str) -> i64 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0 } }
 
 /// The sign-in of one CLI's `list` that `id` goes on as: the first on its address (whatever its case, and
 /// the spaces round it), `id` itself when that is it. One whose address is not known is no other's.

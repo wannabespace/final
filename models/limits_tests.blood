@@ -217,6 +217,78 @@ test "a chat goes on as another sign-in of its own CLI alone" {
 test "a CLI that is here but has told no models says so where the ways are" {
     let listed: Vec<AgentState> = [AgentState.Listed, AgentState.Listed, AgentState.Missing, AgentState.Listed]
     let list: Vec<Model> = [Model { series: "codex:gpt-5.5", name: "GPT-5.5", about: "" }]
-    let said = [words.clone() for (words, _) in why_not(Agent.Codex, list, listed, [], 1000)]
+    let said = [words.clone() for (words, _) in why_not(Agent.Codex, list, listed, [], [], 1000)]
     assert said == ["Claude Code has not told its models", "Antigravity is not installed", "Grok has not told its models"]
+}
+
+test "a way on is never an API key called a sign-in, a signed-out own or one at its limit, and the one with most left is first" {
+    let c = Chat.new("k", "/w")
+    c.apply_record(record("pick", "claude-sonnet-5"))
+    c.hold = .Some(Hold { until: 5000, kind: "session" })
+    c.account = "2"
+    let people: Vec<Account> = [Account { name: "a@x.com" }, Account { id: "2", name: "b@x.com" }, Account { id: "3", name: "c@x.com" }, Account { id: "4", name: "B@x.com" }]
+    assert [w.label.clone() for w in ways_among(c, [], people, [], [], 1000)] == ["Continue as a@x.com"]
+    // On this Mac with a key set, its own starts with the key.
+    assert [w.label.clone() for w in ways_among(c, [], people, [], [], 1000, ["claude"])] == ["Continue as c@x.com"]
+    assert ways_among(c, [], [Account {}, Account { id: "2", name: "b@x.com" }], [], [], 1000).is_empty()
+    // Most left first; a limit of Opus alone is not in a Sonnet chat's way.
+    let limits: Vec<Limits> = [Limits { agent: Agent.Claude, windows: [Window { name: "five_hour", used: 90, resets: 9000 }] }, Limits { agent: Agent.Claude, via: "3", windows: [Window { name: "five_hour", used: 20, resets: 9000 }, Window { name: "seven_day_opus", used: 100, resets: 9000, out: true }] }]
+    assert [w.label.clone() for w in ways_among(c, [], people, limits, [], 1000)] == ["Continue as c@x.com"]
+}
+
+test "another CLI is at its limit only when each of its sign-ins is, until the first resets, and on a key it says so" {
+    let c = Chat.new("k", "/w")
+    c.apply_record(record("pick", "claude-sonnet-5"))
+    c.hold = .Some(Hold { until: 5000, kind: "session" })
+    let list: Vec<Model> = [Model { series: "codex:gpt-5.5", name: "GPT-5.5", about: "" }]
+    let listed: Vec<AgentState> = [AgentState.Listed, AgentState.Listed, AgentState.Missing, AgentState.Missing]
+    let people: Vec<Account> = [Account { agent: Agent.Codex, name: "a@x.com" }, Account { agent: Agent.Codex, id: "2", name: "b@x.com" }]
+    let first = Limits { agent: Agent.Codex, windows: [Window { name: "five_hour", used: 100, resets: 9000, out: true }] }
+    assert [w.label.clone() for w in ways_among(c, list, people, [first.clone()], [Agent.Codex], 1000)] == ["Continue on Codex"]
+    let both: Vec<Limits> = [first.clone(), Limits { agent: Agent.Codex, via: "2", windows: [Window { name: "five_hour", used: 100, resets: 7000, out: true }] }]
+    assert ways_among(c, list, people, both, [Agent.Codex], 1000).is_empty() && why_not(Agent.Claude, list, listed, people, both, 1000)[0] == ("Codex is at its limit", 7000)
+    assert [w.label.clone() for w in ways_among(c, list, [people[0].clone()], [], [Agent.Codex], 1000, ["codex"])] == ["Continue on Codex with its API key"]
+}
+
+test "the few words of a limit name one family's, and say when an old reading was" {
+    let a = held_app()
+    let day: i64 = 86400 * 1000000000
+    a.limits = [Limits { agent: Agent.Claude, as_of: a.now, windows: [Window { name: "five_hour", used: 62, resets: a.now + day }, Window { name: "seven_day_opus", used: 100, resets: a.now + day, out: true }] }]
+    assert a.head_left(Agent.Claude, "") == "Opus limit reached · Jan 16 at 08:00"
+    a.limits = [Limits { agent: Agent.Claude, as_of: a.now - 2 * LIMITS_OLD, windows: [Window { name: "seven_day", used: 62, resets: a.now + day }] }]
+    assert a.head_left(Agent.Claude, "") == "38% left as of 06:00"
+    a.limits[0].as_of = a.now
+    assert a.head_left(Agent.Claude, "") == "38% left · Jan 16 at 08:00"
+}
+
+test "the popover has every sign-in of every machine, one that two are on once with its newest reading, and says what it does not know" {
+    let a = held_app()
+    let at = a.now + 3600 * 1000000000
+    a.hosts = ["ssh://mini", "ssh://nas"]
+    a.linked = ["ssh://mini"]
+    a.accounts = [Account { name: "a@x.dev" }]
+    a.limits = [Limits { agent: Agent.Claude, as_of: a.now - 1000, windows: [Window { name: "five_hour", used: 20, resets: at }] }]
+    a.ties = [
+        Tie { machine: "ssh://mini", whole: true, accounts: [Account { name: "A@x.dev" }, Account { id: "2", name: "b@x.dev" }], limits: [Limits { agent: Agent.Claude, as_of: a.now, windows: [Window { name: "five_hour", used: 62, resets: at }] }] },
+        Tie { machine: "ssh://nas", failed: true, note: "nas refused this Mac's keys." },
+    ]
+    let all = a.limits_all().filter(|l| l.agent is .None || l.agent == .Some(Agent.Claude))
+    assert [l.who.clone() for l in all] == ["Claude Code · a@x.dev", "Claude Code · b@x.dev", "nas"]
+    assert all[0].at == "This Mac · mini" && all[1].at == "mini" && all[0].lines[0].left == 38
+    // Neither 0 % nor full: what is not known is said.
+    assert all[1].lines == [LimitLine { name: "", words: "Reading what is left…", left: -1 }] && all[2].lines[0].left == -1 && !all[2].lines[0].words.is_empty()
+    // The meter and the model list of this Mac's chats say the same newest one.
+    assert a.head_left(Agent.Claude, "").starts_with("38% left")
+    // The same address whose window resets at another time is another plan's: two limits.
+    a.ties[0].limits[0].windows[0].resets = at + 7200 * 1000000000
+    assert [l.at.clone() for l in a.limits_all() if l.agent == .Some(Agent.Claude)] == ["This Mac", "mini", "mini"]
+    assert a.head_left(Agent.Claude, "").starts_with("80% left")
+}
+
+test "the foot names the machine its limit is on, and forgets a sign-in that is gone" {
+    let a = held_app()
+    a.cwd = "ssh://mini/w"
+    a.far_accounts = [Account { name: "a@x.dev" }]
+    a.limits = [Limits { agent: Agent.Claude, as_of: a.now, windows: [Window { name: "five_hour", used: 95, resets: a.now + 3600 * 1000000000 }] }, Limits { agent: Agent.Claude, via: "7", as_of: a.now, windows: [Window { name: "five_hour", used: 100, resets: a.now + 3600 * 1000000000, out: true }] }]
+    assert (a.limit_foot() ?? ("", "")).0 == "Claude Code on mini: 5% of the session left"
 }

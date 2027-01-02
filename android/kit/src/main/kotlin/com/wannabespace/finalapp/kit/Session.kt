@@ -144,7 +144,9 @@ class Machine(remote: Remote, val provider: Provider, title: String = "", privat
     /** Asks the server's machine which folders it has chats in. */
     suspend fun loadProjects() {
         try {
-            projects = parseProjects(run(Script.projects))
+            val out = run(Script.projects)
+            unreadChats(out)?.let { throw SSHFailure.Other(it) }
+            projects = parseProjects(out)
             if (state is LinkState.Failed) state = LinkState.Idle
         } catch (e: SSHFailure.NewHost) {
             // connection() has said so in [state].
@@ -201,7 +203,7 @@ data class Brief(val id: String, val cwd: String, val title: String, val state: 
 }
 
 /** The number of the server's lines and records this app speaks (LINES in server/serve.blood). */
-const val SERVER_LINES = 6
+const val SERVER_LINES = 7
 
 /** What to say when [answer], a server's to "build", is one of other lines than this app's, "" when it
  *  is not (other_final): which of the two has to be updated. */
@@ -555,6 +557,8 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
 
     /** Writes what waits for the server, once it is joined. */
     internal fun flush() {
+        // The demo has no server: what is sent is taken at once ([offline]), and nothing waits for a link.
+        if (offline != null) outbox = emptyList()
         val ch = channel
         if (state != LinkState.Joined || ch == null || outbox.isEmpty()) return keepUnsent()
         // A message, with what its chat is sent after it, waits while an earlier one is in doubt or the

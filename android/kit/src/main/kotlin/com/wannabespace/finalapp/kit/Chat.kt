@@ -386,6 +386,10 @@ data class Chat(
     /** The model the chat shows as its own (Chat.chosen): the one picked, though a turn has yet to move it there. */
     val chosen: String get() = next.ifEmpty { pick.ifEmpty { model } }
 
+    /** A message has just gone and the server has not begun its turn: nothing of it is in the log yet, so the working
+     *  line waits with it, as on the Mac, and both come in together. */
+    val setsOut: Boolean get() = busy && waiting && rest
+
     /** Whether it has nothing yet: a new chat (Chat.blank). */
     val blank: Boolean get() = count == 0 && queue.isEmpty() && unsent.isEmpty() && !busy
 

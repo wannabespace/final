@@ -1,15 +1,14 @@
 import SwiftUI
 
-// The motion system (kit/motion.blood, and chat/reveal.blood near `appear`): two springs without bounce for what opens and
-// what makes room, and stepped beats for frequent acts, struck only for what the person sees.
+// The motion system: two springs without bounce, one for what opens and one for all that makes room, so that what
+// moves together moves in step, and stepped beats for frequent acts (kit/motion.blood), struck only for what the person sees.
 
 enum Motion {
     /// What the person opened fades in where it opens.
     static let fade = Animation.spring(duration: 0.2, bounce: 0)
-    /// A slot that makes room grows and shrinks.
-    static let room = Animation.spring(duration: Double(roomMs) / 1000, bounce: 0)
-    /// A row of the working turn opens and closes vertically, eased out (`GROW_NS`, chat/growing_turn.blood).
-    static let grow = Animation.timingCurve(0.215, 0.61, 0.355, 1, duration: Double(growMs) / 1000)
+    /// What makes room, what the room moves and the scroll that follows it. Longer than the Mac's `ROOM`: a
+    /// finger's rows are taller, so there is further to go.
+    static let room = Animation.spring(duration: 0.3, bounce: 0)
     /// One step of a beat (the step counts are generated in Tokens.swift from kit/motion.blood).
     static let step: Duration = .milliseconds(stepMs)
 }
@@ -46,6 +45,9 @@ struct Stepped<Value: Equatable, Content: View>: View {
     }
 }
 
+/// `act`, its changes moving unless Reduce Motion is on: SwiftUI holds `withAnimation` back for nobody.
+@MainActor func moving(_ a: Animation = Motion.room, _ act: () -> Void) { withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : a, act) }
+
 /// How far a morph is at step `k`: a quarter, a half, three quarters.
 func morphAt(_ k: Int) -> Double { Double(k + 1) / Double(Motion.morphSteps + 1) }
 
@@ -68,16 +70,15 @@ struct FadeIn: ViewModifier {
     }
 }
 
-/// A row grown to `k` of its height from its top edge, as faint.
-struct GrowY: ViewModifier {
-    let k: CGFloat
-    func body(content: Content) -> some View { content.scaleEffect(x: 1, y: k, anchor: .top).opacity(Double(k)) }
+/// All over the foot of a view, whose height moves while it opens and closes.
+private struct Cut: Shape {
+    func path(in r: CGRect) -> Path { Path(CGRect(x: r.minX - 1000, y: r.minY - 1000, width: r.width + 2000, height: r.height + 1000)) }
 }
 
-extension AnyTransition {
-    /// A row of the working turn opens from its top edge as it comes and closes the same way as it
-    /// goes, the rows under it moving with it (the Mac's slots, chat/growing_turn.blood).
-    static var grow: AnyTransition { .modifier(active: GrowY(k: 0.01), identity: GrowY(k: 1)) }
+extension EnvironmentValues {
+    /// Said before something of a transcript opens under a tap: its line stays where the finger is, so the
+    /// transcript stops following its end.
+    @Entry var stay: @MainActor () -> Void = {}
 }
 
 extension View {
@@ -87,7 +88,10 @@ extension View {
     /// reply's blocks come a step apart and one inside another fades once.
     func appear(_ on: Bool) -> some View { modifier(FadeIn(on: on)) }
     /// A message that lands rises 12 points into its place.
-    func land() -> some View { transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 12)).animation(.spring(duration: 0.3, bounce: 0)), removal: .identity)) }
+    @MainActor func land() -> some View { transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: UIAccessibility.isReduceMotionEnabled ? 0 : 12)).animation(Motion.room), removal: .identity)) }
+    /// Around a line and what it opens (`.transition(.opacity)` on that): cut at its foot on the way there and
+    /// back, so the rows under it are never written over.
+    func opens() -> some View { clipShape(Cut()) }
 }
 
 /// The first launch's set piece, once per install: the screen prints top to bottom through a

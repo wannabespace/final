@@ -1,6 +1,7 @@
 package com.wannabespace.finalapp
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -54,8 +55,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
@@ -74,6 +77,7 @@ import com.wannabespace.finalapp.kit.Job
 import com.wannabespace.finalapp.kit.Kept
 import com.wannabespace.finalapp.kit.KidAsk
 import com.wannabespace.finalapp.kit.Kind
+import com.wannabespace.finalapp.kit.LinkState
 import com.wannabespace.finalapp.kit.Lot
 import com.wannabespace.finalapp.kit.Machine
 import com.wannabespace.finalapp.kit.Project
@@ -91,11 +95,10 @@ import com.wannabespace.finalapp.kit.carryWords
 import com.wannabespace.finalapp.kit.commandLabel
 import com.wannabespace.finalapp.kit.duration
 import com.wannabespace.finalapp.kit.failureTitle
-import com.wannabespace.finalapp.kit.LinkState
 import com.wannabespace.finalapp.kit.folderName
 import com.wannabespace.finalapp.kit.go
-import com.wannabespace.finalapp.kit.holder
 import com.wannabespace.finalapp.kit.goneOf
+import com.wannabespace.finalapp.kit.holder
 import com.wannabespace.finalapp.kit.inWorktree
 import com.wannabespace.finalapp.kit.isBot
 import com.wannabespace.finalapp.kit.kindByExt
@@ -120,8 +123,10 @@ import com.wannabespace.finalapp.kit.takes
 import com.wannabespace.finalapp.kit.turnCommits
 import com.wannabespace.finalapp.kit.unsend
 import com.wannabespace.finalapp.kit.waysOn
+import com.wannabespace.finalapp.kit.wholeBlocks
 import java.io.File
 import java.time.Duration
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -167,6 +172,13 @@ internal fun pieces(chat: Chat): List<Piece> {
             Kind.Carry -> { foot(); out += Piece.Of(it) }
             Kind.Assistant -> {
                 reply = it.text
+                // The reply being written comes by whole blocks, never letter by letter.
+                if (chat.busy && !chat.setsOut && n == chat.items.lastIndex) {
+                    val whole = wholeBlocks(it.text)
+                    val parts = replyParts(whole)
+                    if (whole.isNotEmpty()) if (parts.size > 1) parts.forEachIndexed { k, p -> out += Piece.Part(it, k, p) } else out += Piece.Of(it.copy(text = whole))
+                    continue
+                }
                 val parts = replyParts(it.text)
                 if (parts.size > 1 && asking != it.id) parts.forEachIndexed { n, p -> out += Piece.Part(it, n, p) } else out += Piece.Of(it)
             }
@@ -175,7 +187,7 @@ internal fun pieces(chat: Chat): List<Piece> {
         }
     }
     if (run.isNotEmpty()) out += Piece.Run(run)
-    if (!chat.busy) foot()
+    if (!chat.busy || chat.setsOut) foot()
     return out
 }
 
@@ -287,14 +299,11 @@ internal fun ChatScreen(project: Project, id: String) {
             ))
         }
     }) {
-        val composer: @Composable (Boolean) -> Unit = { centered ->
-            key(handed) { Composer(project, id, { sheet = it }, centered, ::command, gone && c?.busy != true) }
-        }
-        Column(Modifier.weight(1f).windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
-            if (coming) {
-                if (project.state !is LinkState.Failed) Pending("Opening chat", Modifier.padding(top = 120.dp))
-                LinkNote(project.state, machine, Modifier.padding(Space.column)) { project.retry() }
-            } else if (c == null || !started) EmptyChat(project, id, c) { composer(true) } else {
+        if (coming) Column(Modifier.weight(1f)) {
+            if (project.state !is LinkState.Failed) Pending("Opening chat", Modifier.padding(top = 120.dp))
+            LinkNote(project.state, machine, Modifier.padding(Space.column)) { project.retry() }
+        } else Footed(started, Modifier.weight(1f).windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)), { key(handed) { Composer(project, id, { sheet = it }, !started, ::command, gone && c?.busy != true) } }) {
+            if (c == null || !started) EmptyChat(project, c) else Column(Modifier.fillMaxSize()) {
                 if (c.isBot) BotStrip(project, c) { sheet = it }
                 CompositionLocalProvider(LocalTake provides { url ->
                     // A path in a reply is on the chat's machine, so a tap offers to bring it, and its words.
@@ -318,7 +327,6 @@ internal fun ChatScreen(project: Project, id: String) {
                         FinalButton("Continue in $folder", small = true) { carry(c.handoff(c.cwd), c.home) }
                     }
                 }
-                composer(false)
             }
         }
     }
@@ -350,6 +358,28 @@ internal fun ChatScreen(project: Project, id: String) {
     shown?.let { r -> Sheet(File(r.path).name, { shown = null }) { Column(Modifier.verticalScroll(rememberScrollState()).padding(Space.column).padding(bottom = 32.dp)) { PathFile(r) } } }
 }
 
+/** A chat over its [composer], which stands under what an empty chat shows and, once the chat has [begun], at the foot: one
+ *  composer, with its caret and keyboard, going down as the first message leaves. */
+@Composable
+private fun Footed(begun: Boolean, modifier: Modifier, composer: @Composable () -> Unit, content: @Composable () -> Unit) {
+    val down = remember { Animatable(if (begun) 1f else 0f) }
+    val still = LocalStill.current
+    LaunchedEffect(begun) { val to = if (begun) 1f else 0f; if (still) down.snapTo(to) else down.animateTo(to, room()) }
+    // Where the composer stood, for what it leaves from.
+    val stood = remember { intArrayOf(0) }
+    Layout({ Box { content() }; Box { composer() } }, modifier.clipToBounds()) { inside, limits ->
+        val foot = inside[1].measure(limits.copy(minHeight = 0))
+        val most = (limits.maxHeight - foot.height).coerceAtLeast(0)
+        val over = inside[0].measure(limits.copy(minHeight = 0, maxHeight = most))
+        if (!begun) stood[0] = over.height
+        layout(limits.maxWidth, limits.maxHeight) {
+            over.place(0, 0)
+            val from = if (begun) stood[0].coerceAtMost(most) else over.height
+            foot.place(0, from + ((most - from) * down.value).roundToInt())
+        }
+    }
+}
+
 /** The title strip: a bot leads with its avatar and says its state; a chat a bot started names its bot
  *  under its title, a tap on which goes back to it. */
 @Composable
@@ -375,16 +405,30 @@ private fun Transcript(project: Project, c: Chat, jobs: List<Job>, says: Says, m
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val away by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
-    val shown = remember(c.items, c.busy, c.asksAs, c.whole) { pieces(c).asReversed() }
+    val shown = remember(c.items, c.busy, c.waiting, c.asksAs, c.whole) { pieces(c).asReversed() }
+    // The rows that came since the chat opened, each opening its room once; older turns paged in come over them.
+    val known = remember { HashSet<String>() }
+    val fresh = remember { HashSet<String>() }
+    remember(shown) {
+        if (known.isNotEmpty()) for (p in shown) { if (p.id in known) break; fresh += p.id }
+        if (c.whole) for (p in shown) known += p.id
+    }
+    val hold = { by: Int -> list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + by) }
     val machine = project.holder(c)
     val named = remember(c.items, c.cwd, machine) { HashMap<Int, PictureBase>() }
     Box(modifier) {
-        LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(horizontal = Space.column, vertical = 12.dp), true, Arrangement.spacedBy(Space.item, Alignment.Top)) {
-            item("end") { Spacer(Modifier.height(1.dp)) }
-            if (jobs.isNotEmpty()) item("jobs") { JobsCard(jobs, stop) }
-            // With no link, whether it still works is not known.
-            if (c.busy && project.state == LinkState.Joined) item("working") { Working(c) }
-            for (k in c.unsent.indices.reversed()) item("unsent$k") { Unsent(project, c.id, k, c.unsent[k], says) }
+        LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(horizontal = Space.column, vertical = 12.dp), true, Arrangement.Top) {
+            item("end") {
+                Room {
+                    Column {
+                        // With no link, whether it still works is not known.
+                        if (c.busy && !c.setsOut && project.state == LinkState.Joined) Box(Modifier.padding(top = Space.item)) { Working(c) }
+                        if (jobs.isNotEmpty()) Box(Modifier.padding(top = Space.item)) { JobsCard(jobs, stop) }
+                        Spacer(Modifier.height(1.dp))
+                    }
+                }
+            }
+            for (k in c.unsent.indices.reversed()) item("unsent$k") { Box(Modifier.padding(top = Space.item)) { Unsent(project, c.id, k, c.unsent[k], says) } }
             // Its row alone so far: its log is on its way (open .. shown).
             if (!c.whole) item("opening") { Pending("Opening ${c.title}", Modifier.padding(top = 80.dp)) } else {
                 items(shown, { it.id }) { p ->
@@ -393,7 +437,14 @@ private fun Transcript(project: Project, c: Chat, jobs: List<Job>, says: Says, m
                         named.getOrPut(i.id) {
                             PictureBase(machine, c.cwd, "${c.id}#${i.id}", namedPictures(i.text).mapNotNull { n -> pictureAt(n.dest, c.cwd).takeIf { it.isNotEmpty() }?.let { PictureRef(machine, it, n.alt, "${c.id}#${i.id}") } })
                         }
-                    }) { Box(Modifier.animateItem(fadeOutSpec = null)) { PieceView(p, c, project, says) } }
+                    }) {
+                        // No placement of its own: each row's room moves those over it, and the keyboard moves all.
+                        Box(Modifier.animateItem(placementSpec = null, fadeOutSpec = null)) {
+                            val came = remember { p.id in fresh }
+                            LaunchedEffect(Unit) { fresh -= p.id }
+                            Room(came, hold) { Box(Modifier.padding(top = Space.item)) { PieceView(p, c, project, says) } }
+                        }
+                    }
                 }
                 // Its earlier turns come in as the top nears (page).
                 if (c.earlier > 0) item("earlier") {
@@ -408,10 +459,9 @@ private fun Transcript(project: Project, c: Chat, jobs: List<Job>, says: Says, m
     }
 }
 
-/** An empty chat: the sunrise, "Let's build" and the folder (or the new bot), and the composer under
- *  them. */
+/** What an empty chat shows over its composer: the sunrise, "Let's build" and the folder (or the new bot). */
 @Composable
-private fun EmptyChat(project: Project, id: String, c: Chat?, composer: @Composable () -> Unit) {
+private fun EmptyChat(project: Project, c: Chat?) {
     val still = LocalStill.current
     var rise by remember { mutableFloatStateOf(if (still) 1f else 0f) }
     LaunchedEffect(Unit) {
@@ -421,7 +471,7 @@ private fun EmptyChat(project: Project, id: String, c: Chat?, composer: @Composa
         }
     }
     // From its end, so the composer stays over the keyboard and the sunrise goes up out of the way.
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState(), reverseScrolling = true).padding(top = 40.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), reverseScrolling = true).padding(top = 40.dp, bottom = 18.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
         if (c != null && c.isBot) Box(Modifier.padding(horizontal = Space.column)) { BotSheet(project, c) } else {
             Sunrise(Modifier.size(260.dp, 92.dp), rise.toDouble())
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -429,7 +479,6 @@ private fun EmptyChat(project: Project, id: String, c: Chat?, composer: @Composa
                 Text(project.name, color = Ink.muted, style = Face.line)
             }
         }
-        composer()
         LinkNote(project.state, project.machine, Modifier.padding(horizontal = Space.column)) { project.retry() }
     }
 }
@@ -543,8 +592,9 @@ private fun Unsent(project: Project, chat: String, k: Int, item: Item, says: Say
 @Composable
 private fun CarryLine(item: Item) {
     var open by rememberSaveable(item.id) { mutableStateOf(false) }
+    val stay = LocalStay.current
     Column {
-        Row(if (item.text.isEmpty()) Modifier.semantics(mergeDescendants = true) {} else Modifier.tap(label = if (open) "Hide the hand-over" else "Show the hand-over") { open = !open }.heightIn(min = Tall.small), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Row(if (item.text.isEmpty()) Modifier.semantics(mergeDescendants = true) {} else Modifier.tap(label = if (open) "Hide the hand-over" else "Show the hand-over") { stay(); open = !open }.heightIn(min = Tall.small), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Mark("arrow.uturn.forward")
             Text(item.carryWords, Modifier.weight(1f, fill = false), Ink.muted, style = Face.secondary)
             if (item.text.isNotEmpty()) Mark(if (open) "chevron.down" else "chevron.right")
@@ -556,7 +606,8 @@ private fun CarryLine(item: Item) {
 /** A line that opens what is under it. */
 @Composable
 private fun Fold(open: Boolean, label: String, flip: () -> Unit, end: @Composable () -> Unit = {}) {
-    Row(Modifier.tap(label = if (open) "Hide it" else "Show it", onClick = flip).heightIn(min = Tall.small), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+    val stay = LocalStay.current
+    Row(Modifier.tap(label = if (open) "Hide it" else "Show it") { stay(); flip() }.heightIn(min = Tall.small), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Text(label, color = Ink.muted, style = Face.line)
         end()
         Mark(if (open) "chevron.down" else "chevron.right")
@@ -585,9 +636,8 @@ private fun RunView(items: List<Item>, folds: Boolean, says: Says) {
         if (folded) Fold(open, "Ran ${tools.size} commands", { open = !open }) {
             if (failed > 0) Text(if (failed == 1) "· 1 error" else "· $failed errors", color = Ink.destructive, style = Face.line)
         }
-        if (!folded || open) Column(Modifier.padding(start = if (folded) 10.dp else 0.dp)) {
-            for (it in items) if (it.kind == Kind.Tool) ToolLine(it) { says.open(it) } else ThoughtLine(it)
-        }
+        val all = @Composable { Column(Modifier.padding(start = if (folded) 10.dp else 0.dp)) { for (it in items) if (it.kind == Kind.Tool) ToolLine(it) { says.open(it) } else ThoughtLine(it) } }
+        if (folded) Appear(open) { all() } else all()
     }
 }
 
@@ -732,7 +782,7 @@ private fun AskView(ask: Asking, picked: (index: Int, count: Int, question: Int)
             step,
             transitionSpec = {
                 val way = if (targetState > initialState) 1 else -1
-                if (still) fadeIn(snap()) togetherWith fadeOut(snap()) else slideInHorizontally(tween(Beat.roomMs.toInt())) { way * it } togetherWith slideOutHorizontally(tween(Beat.roomMs.toInt())) { -way * it }
+                if (still) fadeIn(snap()) togetherWith fadeOut(snap()) else slideInHorizontally(tween(Beat.roomMs.toInt())) { way * it } togetherWith slideOutHorizontally(tween(Beat.roomMs.toInt())) { -way * it } using null // its row's room makes the height
             },
             label = "question",
         ) { at ->

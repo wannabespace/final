@@ -220,6 +220,12 @@ import Testing
     let s = chat(two, answersText(qs, ["Postgres", "Sessions"]))
     #expect(s.card(1)?.state == .settled && s.card(1)?.pages.map(\.picked) == [1, 0])
     #expect(chat(two, nil).card(1)?.state == .live)
+    // Its answer on its way, the server's turn not begun: the card stays, and is no text for that moment.
+    var sent = chat(two, nil)
+    sent.busy = true; sent.waiting = true
+    #expect(sent.setsOut && sent.card(1)?.state != nil && sent.card(1)?.state != .settled)
+    sent.apply(record: records("user", [answersText(qs, ["Postgres", "Sessions"])]))
+    #expect(!sent.setsOut && sent.card(1)?.state == .settled)
     // A reply that is not its turn's last, and one still streaming, have no card.
     var w = chat(one, nil)
     w.apply(record: records("user", ["go on"]))

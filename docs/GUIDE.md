@@ -74,6 +74,24 @@ chats with those that need you first, then the commands, and / lists the command
 rename, archive, fork, attach a picture, show in the window. Replies read as Markdown with their
 diffs; a question with choices is answered with its number and Enter; Ctrl+O shows every command with its output.
 
+## From scripts and other agents
+
+Every chat and agent is managed from any shell, by you, a script or an agent of another app: `final list` shows them,
+`final add` makes an agent that lasts, and `set`, `schedule --for`, `send`, `read`, `stop`, `archive` and `restore` take
+one by its id or name. `final <command> --help` says more.
+
+To have a project's agents back on a new machine, keep a Markdown file for each in the repository, say
+`.agents/triage.md`: what it is for, its model, when it runs. Then, once for each, or asked of any agent:
+
+```sh
+final add Triage --in ~/app "Read .agents/triage.md and set yourself up by it"
+```
+
+The agent sets its own model and schedules. Run again, a name that is there is refused. `final list --agents --json`
+prints the agents you have, their schedules whole, to write such files from.
+
+MCP servers, API keys and accounts are yours to add: a chat's own shell does not.
+
 ## Keyboard
 
 ⌘K opens the command centre: every chat, agent and command in one list, with the projects, machines, models and

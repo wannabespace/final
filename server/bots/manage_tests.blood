@@ -1,0 +1,93 @@
+namespace final
+
+/// What the server answers window 0's `line`, its chats' own lines left out.
+priv fn manage_said(mut s: Server, line: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Vision } {
+    s.clients[0].outbox.clear()
+    s.handle(0, line)
+    std.text.join((s.clients[0].outbox.to_str() ?? "").lines().filter(|l| l.contains("\twho\t") || l.contains("\tlisted\t") || l.contains("\tadded\t") || l.contains("\trefused\t")), "\n")
+}
+
+test "a chat is found by id, name or here, an agent before a chat, one put away after all" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = bot_server()
+        let why = ""
+        s.start_kid("k1", "/w", "b", "", "Fix the login")
+        for name in ["b", "Pip", " pip "] { assert s.named(OUTSIDE, name, mut why) == .Some(0) }
+        assert s.named("b", "here", mut why) == .Some(0) && s.named(OUTSIDE, "fix the login", mut why) == .Some(1)
+        assert s.named(OUTSIDE, "here", mut why) is .None && why.contains("no chat's")
+        assert s.named(OUTSIDE, "Bo", mut why) is .None && why == "there is no chat Bo (final list)"
+        // A chat called as the agent is stands behind it; a second agent does not.
+        s.chats.push(Chat.new("c", "/w"))
+        s.logs.push([])
+        s.chats[2].name = "Pip"
+        assert s.named(OUTSIDE, "Pip", mut why) == .Some(0)
+        s.chats[2].bot = "Pip"
+        assert s.named(OUTSIDE, "Pip", mut why) is .None && why == "2 have the name Pip, so say which by its id: b, c"
+        s.chats[0].archived = true
+        assert s.named(OUTSIDE, "Pip", mut why) == .Some(2)
+        // A subagent reaches itself, and nothing that it did not start.
+        assert s.named("k1", "here", mut why) == .Some(1) && s.named("k1", "c", mut why) is .None && why.starts_with("c is not a subagent of yours")
+    }
+}
+
+test "an agent is made from any shell, once, with its model, folders and first message" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = bot_server()
+        s.clients.push(Client { fd: -1 })
+        assert manage_said(mut s, records("add\t-", ["7-1", "Triage", "haiku", "Read .agents/triage.md", "/app", "/api"])) == "-\t${records("added", ["7-1\n"])}"
+        let c = s.index("7-1") ?? 0
+        assert s.chats[c].bot == "Triage" && s.chats[c].pick == "haiku" && s.chats[c].places() == ["/app", "/api"] && s.chats[c].busy
+        assert s.chats[c].items.any(|it| it.kind == Kind.User && it.text == "Read .agents/triage.md")
+        // Again, whatever the case: refused. In another folder it is another.
+        let n = s.chats.len()
+        assert manage_said(mut s, records("add\t-", ["7-2", "triage", "", "go", "/app"])).contains("Triage is an agent in /app already: 7-1") && s.chats.len() == n
+        // From an agent, headed with who wrote it; from a subagent, never.
+        assert manage_said(mut s, records("add\tb", ["7-3", "Triage", "", "go", "/other"])).contains("added")
+        assert s.chats[n].items.any(|it| it.text.contains("From Pip (b), the agent that made you; 1 of"))
+        s.start_kid("k1", "/w", "b", "", "Fix the login")
+        assert manage_said(mut s, records("add\tk1", ["7-4", "Mine", "", "go", "/w"])).contains("a subagent makes no agent that lasts")
+        assert manage_said(mut s, records("add\t-", ["../x", "Mine", "", "go", "/w"])).contains("no id")
+    }
+}
+
+test "the list has agents first, leaves out what is put away, and its JSON holds a setup whole" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+        let s = bot_server()
+        s.clients.push(Client { fd: -1 })
+        s.start_kid("k1", "/w", "b", "", "Fix the login")
+        for i in 0..ROWS_MAX + 2 {
+            s.chats.push(Chat.new("c$i", "/w"))
+            s.logs.push([])
+            s.chats[i + 2].active = 100 + i.to_i64()
+        }
+        s.chats[2].archived = true
+        s.chats[0].schedules = [Schedule { when: "0 9 * * *", task: "Triage" }]
+        let rows = s.rows(false, false)
+        assert rows.len() == ROWS_MAX + 1 && rows[0] == 0 && !rows.contains(1) && !rows.contains(2) && s.rows(true, false).len() == s.chats.len() && s.rows(false, true) == [0]
+        let said = decode_all(fields(manage_said(mut s, records("list\t-", ["", "yes"])), 3)[2])
+        assert said[0] == "b  Pip, an agent  done, 1 scheduled  Haiku · /w\n"
+        assert said[1].contains("\"name\":\"Pip\",\"agent\":true") && said[1].contains("\"when\":\"0 9 * * *\",\"task\":\"Triage\"")
+    }
+}
+
+test "a stop from outside is the person's, and its agent hears of a subagent another stopped" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = busy_bot(["Fix lint"])
+        let why = ""
+        assert s.halt(OUTSIDE, "k0", mut why) == "Stopped k0 (Fix lint).\n" && why.is_empty() && s.chats[1].stopping && s.chats[1].hush.is_empty()
+        assert s.halt(OUTSIDE, "nope", mut why) == "" && !why.is_empty()
+    }
+}
+
+test "add is read as it is written" {
+    let why = ""
+    let odd = ""
+    let ask = add_call(["Triage", "--in", "app", "--add-folder", "/api", "--model", "opus@high", "Read", "it", "--all"], "/w", mut why, mut odd)
+    assert why == "" && ask == (NewAgent { name: "Triage", model: "opus@high", folders: ["/w/app", "/api"], text: "Read it --all" })
+    assert add_call(["Docs"], "/w", mut why, mut odd) == (NewAgent { name: "Docs", folders: ["/w"] }) && why == ""
+    for (line, said) in [("Triage --at x", "there is no option --at"), ("Triage --model", "--model takes a value"), ("--in app", "add takes a name, then the first message")] {
+        why = ""
+        let _ = add_call(line.split(" "), "/w", mut why, mut odd)
+        assert why == said
+    }
+}

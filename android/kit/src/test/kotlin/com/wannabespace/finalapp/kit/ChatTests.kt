@@ -366,6 +366,17 @@ class ChatTests {
     }
 
     // The queue's records, as server/chats/chat_tests.blood and server/server_tests.blood have them.
+    @Test fun aMessageSetsOutTillTheServerBeginsItsTurn() {
+        val c = Chat("c", "/w")
+        for (l in listOf(record("user", "go"), "claude\t" + """{"type":"result","duration_ms":1000}""")) c.applyRecord(l)
+        expect(!c.setsOut)
+        c.busy = true
+        c.waiting = true
+        expect(c.setsOut)
+        c.applyRecord(record("user", "go on"))
+        expect(c.busy && c.waiting && !c.setsOut)
+    }
+
     @Test fun theQueueIsWhatTheServerSaysOfIt() {
         val c = Chat("1", "/w")
         for (r in listOf(record("user", "go"), "took\t1") + listOf("one", "two", "three").map { record("queued", it) }) c.applyRecord(r)

@@ -136,6 +136,9 @@ private let noon = Date(timeIntervalSince1970: 1_800_000_000)
     #expect(p.waysOn(p.chats[0], now: noon).map(\.label) == ["Continue on Codex", "Continue on Grok"])
     p.receive(records("accounts", ["claude", "", "me", "claude", "2", "work", "codex", "", "me", "codex", "2", "work"]))
     p.receive(records("limits", ["codex", "", "out", "1", "", "", "five_hour", "100", "1800007200000000000", "out"]))
+    // Codex's other sign-in has room: its next chat takes that one.
+    #expect(p.waysOn(p.chats[0], now: noon).map(\.label) == ["Continue as work", "Continue on Codex", "Continue on Grok"])
+    p.receive(records("limits", ["codex", "2", "out", "1", "", "", "five_hour", "100", "1800009000000000000", "out"]))
     let ways = p.waysOn(p.chats[0], now: noon)
     #expect(ways.map(\.label) == ["Continue as work", "Continue on Grok"] && ways[0].how == .account && ways[0].what == "2")
     #expect(p.opensNew(p.chats[0], ways[1]) && !p.opensNew(p.chats[0], ways[0]))
@@ -186,4 +189,31 @@ private let noon = Date(timeIntervalSince1970: 1_800_000_000)
     c.apply(record: claude(#"{"type":"assistant","message":{"content":[{"type":"text","text":"half"}]}}"#))
     c.apply(record: claude(#"{"type":"result","is_error":true,"result":"The moon is full"}"#))
     #expect(c.movedOn(Kept.Draft()).text.hasPrefix("more\n\nThe work so far is in ~/.final/chats/"))
+}
+
+@MainActor @Test func aWayOnIsNoKeyNorASpentSignIn() {
+    let p = stopped()
+    p.chats[0].account = "2"
+    p.receive(records("accounts", ["claude", "", "a@x.com", "claude", "2", "b@x.com", "claude", "3", "c@x.com", "claude", "4", "B@x.com"]))
+    p.receive(records("limits", ["claude", "", "near", "1", "", "", "five_hour", "90", "1800007200000000000", ""]))
+    p.receive(records("limits", ["claude", "3", "ok", "1", "", "", "five_hour", "20", "1800007200000000000", "", "seven_day_sonnet", "100", "1800007200000000000", "out"]))
+    #expect(p.waysOn(p.chats[0], now: noon).first?.what == "3")
+    p.receive(records("limits", ["claude", "3", "out", "1", "", "", "five_hour", "100", "1800007200000000000", "out"]))
+    #expect(p.waysOn(p.chats[0], now: noon).first?.what == "")
+    p.keys = ["claude": "abcd", "codex": "abcd"]
+    #expect(p.waysOn(p.chats[0], now: noon).map(\.label) == ["Continue on Codex with its API key", "Continue on Grok"])
+}
+
+@Test func aLimitsFewWordsNameOneFamilysAndAnOldReading() {
+    let hour: Int64 = 3_600_000_000_000, now: Int64 = 1_800_000_000_000_000_000
+    var utc = Calendar(identifier: .gregorian)
+    utc.timeZone = TimeZone(identifier: "UTC")!
+    var l = Limits(agent: .claude)
+    l.asOf = now
+    l.windows = [LimitWindow(name: "five_hour", used: 62, resets: now + 24 * hour), LimitWindow(name: "seven_day_opus", used: 100, resets: now + 24 * hour, out: true)]
+    #expect(headLeft(l, now: now, calendar: utc) == "Opus limit reached · Jan 16 at 08:00")
+    l.windows.removeLast()
+    l.asOf = now - 2 * hour
+    #expect(headLeft(l, now: now, calendar: utc) == "38% left as of 06:00")
+    #expect(["43200m", "1440m", "120m", "45m"].map(windowName) == ["30 days", "Day", "2 hours", "45 minutes"])
 }

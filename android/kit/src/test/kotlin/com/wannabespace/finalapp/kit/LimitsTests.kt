@@ -128,6 +128,9 @@ class LimitsTests {
         expect(p.waysOn(c, noon).map { it.label } == listOf("Continue on Codex", "Continue on Grok"))
         p.receive(records("accounts", listOf("claude", "", "me", "claude", "2", "work", "codex", "", "me", "codex", "2", "work")))
         p.receive(records("limits", listOf("codex", "", "out", "1", "", "", "five_hour", "100", "1800007200000000000", "out")))
+        // Codex's other sign-in has room: its next chat takes that one.
+        expect(p.waysOn(c, noon).map { it.label } == listOf("Continue as work", "Continue on Codex", "Continue on Grok"))
+        p.receive(records("limits", listOf("codex", "2", "out", "1", "", "", "five_hour", "100", "1800009000000000000", "out")))
         val ways = p.waysOn(c, noon)
         expect(ways.map { it.label } == listOf("Continue as work", "Continue on Grok"))
         expect(p.opensNew(c, ways[1]) && !p.opensNew(c, ways[0]))
@@ -172,5 +175,29 @@ class LimitsTests {
         c.applyRecord(claude("""{"type":"result","is_error":true,"result":"The moon is full"}"""))
         expect(c.limitItem == null && c.stuck != null)
         expect(c.movedOn("").startsWith("again\n\nThe work so far is in ~/.final/chats/") && c.movedOn("").endsWith("/c.md."))
+    }
+
+    @Test fun aWayOnIsNoKeyNorASpentSignIn() {
+        val p = stopped(listOf("opus"))
+        val c = p.chats[0]
+        c.account = "2"
+        p.receive(records("accounts", listOf("claude", "", "a@x.com", "claude", "2", "b@x.com", "claude", "3", "c@x.com", "claude", "4", "B@x.com")))
+        p.receive(records("limits", listOf("claude", "", "near", "1", "", "", "five_hour", "90", "1800007200000000000", "")))
+        p.receive(records("limits", listOf("claude", "3", "ok", "1", "", "", "five_hour", "20", "1800007200000000000", "", "seven_day_sonnet", "100", "1800007200000000000", "out")))
+        expect(p.waysOn(c, noon).first().what == "3")
+        p.receive(records("limits", listOf("claude", "3", "out", "1", "", "", "five_hour", "100", "1800007200000000000", "out")))
+        expect(p.waysOn(c, noon).first().what == "")
+        p.receive(records("keys", listOf("claude", "set", "abcd", "codex", "set", "abcd")))
+        expect(p.waysOn(c, noon).map { it.label } == listOf("Continue on Codex with its API key", "Continue on Grok"))
+    }
+
+    @Test fun aLimitsFewWordsNameOneFamilysAndAnOldReading() {
+        val hour = 3_600_000_000_000
+        val now = 1_800_000_000_000_000_000
+        val utc = java.time.ZoneId.of("UTC")
+        val week = LimitWindow("five_hour", 62, now + 24 * hour)
+        expect(headLeft(Limits(Agent.Claude, "", listOf(week, LimitWindow("seven_day_opus", 100, now + 24 * hour, true)), now), now, utc) == "Opus limit reached · Jan 16 at 08:00")
+        expect(headLeft(Limits(Agent.Claude, "", listOf(week), now - 2 * hour), now, utc) == "38% left as of 06:00")
+        expect(listOf("43200m", "1440m", "120m", "45m").map { windowName(it) } == listOf("30 days", "Day", "2 hours", "45 minutes"))
     }
 }

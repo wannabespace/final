@@ -111,7 +111,9 @@ public final class Machine: Identifiable {
     /// Asks the server's machine which folders it has chats in.
     public func loadProjects() async {
         do {
-            projects = parseProjects(try await run(Script.projects))
+            let out = try await run(Script.projects)
+            if let why = unreadChats(out) { throw SSHFailure.other(why) }
+            projects = parseProjects(out)
             if case .failed = state { state = .idle }
         } catch SSHFailure.newHost {
             // `connection()` has said so in `state`.
@@ -190,7 +192,7 @@ public struct Brief: Equatable, Sendable {
 }
 
 /// The number of the server's lines and records this app speaks (`LINES` in server/serve.blood).
-public let serverLines = 6
+public let serverLines = 7
 
 /// What to say when `answer`, a server's to `build`, is one of other lines than this app's, "" when it
 /// is not (`other_final`): which of the two has to be updated.

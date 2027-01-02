@@ -406,10 +406,10 @@ extension Chat {
 
     /// The card reply `i` ends on (`App.asking` in chat/questions.blood), for a turn's final reply that
     /// asks with answers to pick from: live while the chat waits on it (`asking`), kept while it
-    /// waits and cannot be answered yet, settled once the chat went on, with what the person's
+    /// waits and cannot be answered yet or its answer has just gone, settled once the chat went on, with what the person's
     /// next message picked (`chosen`, `picksOf`), read from the transcript and never kept.
     public func card(_ i: Int) -> Asking? {
-        guard i >= 0, i < items.count, items[i].kind == .assistant, !(busy && i == items.count - 1), endsTurn(i), var a = askingOf(items[i].text) else { return nil }
+        guard i >= 0, i < items.count, items[i].kind == .assistant, !(busy && !setsOut && i == items.count - 1), endsTurn(i), var a = askingOf(items[i].text) else { return nil }
         var k = i + 1
         while k < items.count && items[k].kind != .user { k += 1 }
         let waits = askedReply?.id == items[i].id

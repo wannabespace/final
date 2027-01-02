@@ -164,8 +164,9 @@ internal fun KidsBlock(project: Project, chat: String, item: Item, show: (String
     if (kids.isEmpty()) return Text(item.text, color = Ink.muted, style = Face.secondary)
     val (sum, ended) = kidsSum(kids)
     var opened by remember { mutableStateOf(false) }
+    val stay = LocalStay.current
     Column(Modifier.fillMaxWidth()) {
-        Row((if (ended) Modifier.tap { opened = !opened } else Modifier).heightIn(min = Tall.control), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Row((if (ended) Modifier.tap { stay(); opened = !opened } else Modifier).heightIn(min = Tall.control), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Mark("person.2", side = 14.dp)
             Text("${if (kids.size == 1) "1 subagent" else "${kids.size} subagents"} · $sum", Modifier.weight(1f, fill = false), Ink.muted, style = Face.secondary.digits)
             if (ended) Mark(if (opened) "chevron.down" else "chevron.right", side = 10.dp)

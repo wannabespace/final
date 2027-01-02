@@ -12,7 +12,7 @@ Everything is in English. `docs/MAP.md` says where things are.
 - Nothing that may cost money happens by itself: no other model, CLI or key, no stopped machine started. Another sign-in of the same CLI is not that: a turn at a limit goes on there.
 - `server/` never connects to the network.
 - A person reads "agent" and "subagent" where the code says bot and kid.
-- The `final` command is for agents. A person's part of it is the chat in the terminal: their help lists little else.
+- The `final` command is for agents, those of other apps too: from any shell it manages every chat and agent, by id or name. What gives access (an MCP server's sign-in, keys, accounts) stays the person's, and a subagent keeps to what it started.
 - No message is sent by itself, and one the agent may have read is never sent again by itself.
 - A reply comes in by whole blocks, never letter by letter. Uncommitted changes show only in the Line list.
 - No users yet: nothing is kept for older builds. `LINES` (`server/serve.blood`) goes up when the server's lines change.
