@@ -8,7 +8,8 @@ asked of MarrowKit's `native` in `window/desk.blood`. Windows is to come the sam
 | --- | --- |
 | The title bar with the lights over the page, its strip dragging the window | the desktop's own title bar, above the page |
 | The menu bar | none; the command centre (Ctrl+K) has every item |
-| ⌘, and ⌃ | Ctrl, and Super |
+| ⌘, ⌃⌘, ⌃1 to ⌃6 | Ctrl, Ctrl+Alt+Shift, Alt+1 to Alt+6; the Mac's Control is the Super key there, which the desktop keeps |
+| SF Symbols | the kit's own marks (`kit/marks_elsewhere.blood`); one with none is a dot |
 | A right click's menu, a path's menu | written: the same rows, drawn in the window |
 | Banners, the Dock's badge and bounce, dark, Reduce Motion, in front or behind | `native` |
 | Open, Show in Finder, links, the Open panels | `native` (the desktop's portal, `xdg-open`) |
@@ -21,4 +22,9 @@ asked of MarrowKit's `native` in `window/desk.blood`. Windows is to come the sam
 | The login item that starts the server | left out |
 | Dictation, the text in a picture, formulas typeset | left out |
 | PDF, video, sound, 3D, pages and Quick Look in the window | left out: a chip, which opens in the system's app |
-| Files dropped on the window, files and pictures copied or pasted | left out, MarrowKit has none of it yet |
+| Terminal, opened in a folder or on a machine | the first terminal found of a list (`machines/machine_list.blood`) |
+| Files dropped on the window, files and pictures copied, a picture pasted | left out, MarrowKit has none of it yet; files pasted come as their paths' text, which is read |
+
+An update is taken by the AppImage alone; a .deb is its system's to replace. It needs `updates.key` in `marrow.json`, which the
+first `marrow release` makes on the owner's machine: without it a package is built and takes no update.
+`release/linux_proof.sh` opens and updates both packages, as `gate.yml` does on each processor.
