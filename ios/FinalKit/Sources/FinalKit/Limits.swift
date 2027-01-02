@@ -125,6 +125,11 @@ public func windowName(_ name: String) -> String {
     case "": return "Limit"
     default:
         if name.hasPrefix("seven_day_") { return "\(windowName(String(name.dropFirst("seven_day_".count)))) week" }
+        // Codex's of any other length, in minutes: "43200m" is its plans' of a month.
+        if name.hasSuffix("m"), let n = Int(name.dropLast()), n > 0 {
+            let (k, unit) = n % 1440 == 0 ? (n / 1440, "day") : n % 60 == 0 ? (n / 60, "hour") : (n, "minute")
+            return k == 1 ? unit.capitalized : "\(k) \(unit)s"
+        }
         let s = name.replacingOccurrences(of: "_", with: " ")
         return s.prefix(1).uppercased() + s.dropFirst()
     }
@@ -154,6 +159,17 @@ public struct Limits: Equatable, Sendable {
     public func tightest(_ now: Int64) -> LimitWindow? {
         windows.filter { ($0.used >= 0 || $0.out) && ($0.resets == 0 || $0.resets > now) }.max { ($0.out ? 1000 : $0.used) < ($1.out ? 1000 : $1.used) }
     }
+
+    /// How much is left for a model (`Limits.left_for`), 0 to 100, -1 not known: another family's limit does not count.
+    func left(for model: String, _ now: Int64) -> Int {
+        let m = model.lowercased()
+        let used = windows.filter { w in
+            guard w.used >= 0 || w.out, w.resets == 0 || w.resets > now else { return false }
+            guard let f = families.first(where: { w.name.lowercased().contains($0.lowercased()) }) else { return true }
+            return m.isEmpty || m.contains(f.lowercased())
+        }.map { $0.out ? 100 : $0.used }.max()
+        return used.map { max(100 - $0, 0) } ?? -1
+    }
 }
 
 /// Why nothing is known of agent `a`'s limits, as the Mac says it (`unknown_left`).
@@ -173,11 +189,12 @@ private func resetShort(_ ns: Int64, _ now: Int64, _ calendar: Calendar) -> Stri
 }
 
 /// What a model sheet's section says of agent `a`'s limits (`App.head_left`): "38% left · 15:45", "Limit
-/// reached · 15:45"; "" when nothing is known.
+/// reached · 15:45"; one family's alone by its name; a reading over an hour old by its time; "" when nothing is known.
 public func headLeft(_ l: Limits?, now: Int64, calendar: Calendar = .current) -> String {
-    guard let w = l?.tightest(now) else { return "" }
-    let when = resetShort(w.resets, now, calendar)
-    return (w.out || w.used >= 100 ? "Limit reached" : "\(max(100 - w.used, 0))% left") + (when.isEmpty ? "" : " · \(when)")
+    guard let l, let w = l.tightest(now) else { return "" }
+    let when = resetShort(w.resets, now, calendar), tail = when.isEmpty ? "" : " · \(when)"
+    if w.out || w.used >= 100 { return (w.name.hasPrefix("seven_day_") ? windowName(String(w.name.dropFirst("seven_day_".count))) + " limit" : "Limit") + " reached" + tail }
+    return "\(100 - w.used)% left" + (l.asOf > 0 && now - l.asOf > 3_600_000_000_000 ? " as of \(pastShort(l.asOf, calendar))" : tail)
 }
 
 /// What the context sheet says of agent `a`'s limits (`App.limit_lines`): each window known, the tightest

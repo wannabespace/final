@@ -122,7 +122,15 @@ fun windowName(name: String): String = when (name) {
     "seven_day_sonnet" -> "Sonnet week"
     "" -> "Limit"
     else -> if (name.startsWith("seven_day_")) "${windowName(name.removePrefix("seven_day_"))} week"
-        else name.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        else minutesName(name) ?: name.replace('_', ' ').replaceFirstChar { it.uppercase() }
+}
+
+/** Codex's windows of any other length, named in minutes: "43200m" is its plans' of a month. */
+private fun minutesName(name: String): String? {
+    val n = if (name.endsWith("m")) name.dropLast(1).toIntOrNull() ?: 0 else 0
+    if (n <= 0) return null
+    val (k, unit) = if (n % 1440 == 0) n / 1440 to "day" else if (n % 60 == 0) n / 60 to "hour" else n to "minute"
+    return if (k == 1) unit.replaceFirstChar { it.uppercase() } else "$k ${unit}s"
 }
 
 /** What a machine knows of one CLI's limits (Limits), as a "limits" line says it. */
@@ -130,6 +138,12 @@ data class Limits(val agent: Agent, val via: String = "", val windows: List<Limi
     /** Its tightest window still applying at [now] (ns): one refusing turns first, then the most used. */
     fun tightest(now: Long): LimitWindow? =
         windows.filter { (it.used >= 0 || it.out) && (it.resets == 0L || it.resets > now) }.maxByOrNull { if (it.out) 1000 else it.used }
+
+    /** How much is left for a model (Limits.left_for), 0 to 100, -1 not known: another family's limit does not count. */
+    fun leftFor(model: String, now: Long): Int = windows.filter { w ->
+        val f = FAMILIES.firstOrNull { w.name.contains(it, ignoreCase = true) }
+        (w.used >= 0 || w.out) && (w.resets == 0L || w.resets > now) && (f == null || model.isBlank() || model.contains(f, ignoreCase = true))
+    }.maxOfOrNull { if (it.out) 100 else it.used }?.let { maxOf(100 - it, 0) } ?: -1
 
     companion object {
         /** The parts of a "limits" line (read_limits), or none for one that does not read. */
@@ -163,11 +177,13 @@ internal fun instantOf(ns: Long): Instant = Instant.ofEpochSecond(ns / 1_000_000
 private fun resetShort(ns: Long, now: Long, zone: ZoneId): String = if (ns <= 0) "" else atShort(instantOf(ns), instantOf(now), zone)
 
 /** What a model sheet's section says of agent [a]'s limits (App.head_left): "38% left · 15:45", "Limit
- *  reached · 15:45"; "" when nothing is known. */
+ *  reached · 15:45"; one family's alone by its name; a reading over an hour old by its time; "" when nothing is known. */
 fun headLeft(l: Limits?, now: Long, zone: ZoneId = ZoneId.systemDefault()): String {
     val w = l?.tightest(now) ?: return ""
     val back = resetShort(w.resets, now, zone)
-    return (if (w.out || w.used >= 100) "Limit reached" else "${maxOf(100 - w.used, 0)}% left") + if (back.isEmpty()) "" else " · $back"
+    val tail = if (back.isEmpty()) "" else " · $back"
+    if (w.out || w.used >= 100) return (if (w.name.startsWith("seven_day_")) "${windowName(w.name.removePrefix("seven_day_"))} limit" else "Limit") + " reached$tail"
+    return "${100 - w.used}% left" + if (l.asOf > 0 && now - l.asOf > 3_600_000_000_000) " as of ${pastShort(l.asOf, zone)}" else tail
 }
 
 /** What the context sheet says of agent [a]'s limits (App.limit_lines), a name and its words: each window known, the

@@ -72,18 +72,28 @@ extension Project {
         let at = ns(now), own = c.agent, kind: String
         if let k = c.stuck { let said = limitKind("", c.items[k].text); kind = said == "usage" ? limitKind("", c.items[k].detail) : said } else if let h = c.hold { kind = h.kind } else { return [] }
         var out: [GoOn] = []
-        let mine = accounts.filter { $0.agent == own }
-        if !c.far, mine.count > 1, let x = mine.first(where: { x in x.id != c.account && !limits.contains { $0.agent == own && $0.via == x.id && $0.out(at) } }) {
+        // A CLI's own with no address is signed out, or an API key's, which is no sign-in to go on as.
+        let open = accountsFor(own).filter { $0.id != c.account && !($0.id.isEmpty && ($0.name.isEmpty || keys[own.command] != nil)) }
+            .map { ($0, limitsOf(own, $0.id)?.left(for: "\(c.pick) \(c.model)", at) ?? -1) }.filter { $0.1 != 0 }
+        if !c.far, let most = open.map(\.1).max(), let x = open.first(where: { $0.1 == most })?.0 {
             out.append(GoOn(how: .account, what: x.id, label: "Continue as \(x.title)", agent: own))
         }
         if let m = otherOf(models, own, kind) { out.append(GoOn(how: .on, what: m.series, label: "Continue on \(m.name)", agent: own)) }
         if c.far { return out }
         let others = Agent.allCases.compactMap { a -> GoOn? in
-            guard a != own, !cannotRun(a), !limits.contains(where: { $0.agent == a && $0.via.isEmpty && $0.out(at) }),
+            guard a != own, !cannotRun(a), spentUntil(a, at) == nil,
                   let m = models.first(where: { $0.agent == a && !$0.older }) else { return nil }
-            return GoOn(how: .on, what: m.series, label: "Continue on \(a.title)", agent: a)
+            return GoOn(how: .on, what: m.series, label: "Continue on \(a.title)" + (keys[a.command] != nil && accountsFor(a).isEmpty ? " with its API key" : ""), agent: a)
         }
         return out + others.prefix(2)
+    }
+
+    /// Until when every sign-in of CLI `a` is at its limit (0 not known), nil while one is not (`spent_until`).
+    private func spentUntil(_ a: Agent, _ at: Int64) -> Int64? {
+        var vias = accounts.filter { $0.agent == a && !($0.id.isEmpty && $0.name.isEmpty) }.map(\.id)
+        if vias.isEmpty { vias = [""] }
+        let out = vias.compactMap { via in limitsOf(a, via).flatMap { $0.out(at) ? $0.tightest(at)?.resets ?? 0 : nil } }
+        return out.count < vias.count ? nil : out.filter { $0 > 0 }.min() ?? 0
     }
 
     /// The sign-ins of CLI `a` to choose from, one an address; none where there is only one (`App.accounts_for`).
@@ -133,11 +143,11 @@ extension Project {
             guard a != c.agent else { return nil }
             if i < agentStates.count, agentStates[i] == "missing" { return "\(a.title) is not installed" }
             if cannotRun(a) { return "\(a.title) is signed out" }
-            guard let l = limits.first(where: { $0.agent == a && $0.via.isEmpty && $0.out(at) }) else {
+            guard let until = spentUntil(a, at) else {
                 return models.contains { $0.agent == a && !$0.older } ? nil : "\(a.title) has not told its models"
             }
-            guard let w = l.tightest(at), w.resets > 0 else { return "\(a.title) is at its limit" }
-            let when = atShort(Date(timeIntervalSince1970: Double(w.resets) / 1e9), now: now, calendar: calendar)
+            guard until > 0 else { return "\(a.title) is at its limit" }
+            let when = atShort(Date(timeIntervalSince1970: Double(until) / 1e9), now: now, calendar: calendar)
             return "\(a.title) is at its limit \(when.hasPrefix("in ") ? "for \(when.dropFirst(3)) more" : "until \(when)")"
         }
         return said.isEmpty ? "" : said.joined(separator: ", ") + "."
