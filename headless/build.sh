@@ -102,5 +102,10 @@ done
 exec '$real' --sysroot='$sys' -L'$lib' -L'$gcc' "\$@"
 EOF
     chmod 755 "$tree/ld-$arch/ld.lld"
+    # Elsewhere than on the Mac clang looks for a linker beside itself before the PATH.
+    if [ "$(uname)" != Darwin ]; then
+        printf '#!/bin/sh\nexec "%s" -B"%s" "$@"\n' "$(command -v clang)" "$tree/ld-$arch" > "$tree/ld-$arch/clang"
+        chmod 755 "$tree/ld-$arch/clang"
+    fi
     PATH=$tree/ld-$arch:$PATH BLOOD_MUSL_SYSROOT=$sys blood build --release --target "$cpu-linux-musl" -o "$root/servers/final-linux-$arch"
 done
