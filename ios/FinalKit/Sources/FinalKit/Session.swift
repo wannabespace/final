@@ -111,7 +111,9 @@ public final class Machine: Identifiable {
     /// Asks the server's machine which folders it has chats in.
     public func loadProjects() async {
         do {
-            projects = parseProjects(try await run(Script.projects))
+            let out = try await run(Script.projects)
+            if let why = unreadChats(out) { throw SSHFailure.other(why) }
+            projects = parseProjects(out)
             if case .failed = state { state = .idle }
         } catch SSHFailure.newHost {
             // `connection()` has said so in `state`.

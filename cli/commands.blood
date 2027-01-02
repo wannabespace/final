@@ -2,7 +2,7 @@ namespace final
 
 /// What `final chat` or `final spawn` was asked: where ("" the current directory), which chat
 /// (`--id`, "" a new one) or on which model (`--model`, "" the chat's own), and the message.
-priv struct Call { dir: str = "", id: str = "", model: str = "", text: str = "", on: str = "", bad: bool = false, odd: str = "", show: bool = false, window: str = "" }
+priv struct Call { dir: str = "", id: str = "", model: str = "", text: str = "", machine: str = "", bad: bool = false, odd: str = "", show: bool = false, window: str = "" }
 
 priv fn chat_call(args: Vec<str>) -> Call { call_of(args, "--id") }
 
@@ -27,8 +27,8 @@ priv fn call_of(args: Vec<str>, flag: str) -> Call {
             i += 2
             continue
         }
-        if (a == "--in" || a == flag || (a == "--on" && flag == "--model")) && i + 1 < args.len() {
-            if a == "--on" { c.on = args[i + 1].clone() } else if a == "--in" { c.dir = args[i + 1].clone() } else if a == "--id" { c.id = args[i + 1].clone() } else { c.model = args[i + 1].clone() }
+        if (a == "--in" || a == flag || (a == "--machine" && flag == "--model")) && i + 1 < args.len() {
+            if a == "--machine" { c.machine = args[i + 1].clone() } else if a == "--in" { c.dir = args[i + 1].clone() } else if a == "--id" { c.id = args[i + 1].clone() } else { c.model = args[i + 1].clone() }
             i += 2
             continue
         }
@@ -48,7 +48,11 @@ priv fn call_of(args: Vec<str>, flag: str) -> Call {
 priv fn Call.misused(c: Call, cmd: str) -> u8 needs { std.sys.Host, std.os.Libc } {
     if c.odd == "--help" { return help_main([cmd.clone()]) }
     let known = command_named(cmd) is .Some(k) && k.options.any(|o| o.0.split(" ")[0] == c.odd)
-    wrong(cmd, if known { "${c.odd} takes a value" } else { "there is no option ${c.odd}" }, if known { "" } else { c.odd.clone() })
+    wrong(cmd, if known { "${c.odd} takes a value" } else { "there is no option ${c.odd}" }, if known { "" } else { c.meant() })
+}
+
+/// What the option it has not is looked for as: a machine is often asked for with `--on`, whose letters are nearer `--in`.
+pub fn Call.meant(c: Call) -> str { if c.odd == "--on" { "--machine" } else { c.odd.clone() }
 }
 
 /// The replies of the chat's last turn, or `.None` with the error in `err` when it failed.
@@ -143,7 +147,7 @@ pub fn chat_main(args: Vec<str>) -> u8 needs { std.sys.FsSys, std.sys.Host, std.
         if who.is_empty() { return 1 }
         call.id = who[0].clone()
     }
-    let id = if call.id.is_empty() { "${std.time.wall_ns()}-1" } else { call.id.clone() }
+    let id = if call.id.is_empty() { new_id() } else { call.id.clone() }
     let why = ""
     let .Some(raw) = dial(mut why) else { return failed(why) }
     let show = call.show
@@ -456,6 +460,15 @@ priv fn await_record(raw: i32, lines: str, id: str, heads: Vec<str>, mut inbox: 
     }
 }
 
+/// The id of a chat a command makes. The time alone is not one: macOS tells it to the microsecond, and commands started
+/// together read the same.
+pub fn new_id() -> str needs { std.sys.Clock, std.sys.Random } {
+    let b = try { std.sys.Random.bytes(3)? } catch { std.os.Errno { .. } => std.bytes.of_str("one") }
+    let n: u64 = 0
+    for x in b { n = n * 256 + x.to_u64() }
+    "${std.time.wall_ns()}-$n"
+}
+
 /// The commands for chats and agents (`agent_verb`): those of `server/bots/manage.blood` from any shell, and
 /// `final spawn`, by which a chat's agent starts another chat on a task.
 pub fn agents_main(verb: str, args: Vec<str>) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc } {
@@ -479,14 +492,14 @@ pub fn agents_main(verb: str, args: Vec<str>) -> u8 needs { std.sys.FsSys, std.s
     if call.bad { return call.misused("spawn") }
     if call.text.is_empty() { return wrong("spawn", "spawn takes a task", "") }
     // On another machine, `--in` is a folder of it.
-    let dir = std.path.normalize(std.path.join(work_dir(), if call.on.is_empty() { call.dir.clone() } else { "" }))
+    let dir = std.path.normalize(std.path.join(work_dir(), if call.machine.is_empty() { call.dir.clone() } else { "" }))
     let there = try { let _ = std.sys.Fs.lstat(dir)?; true } catch { std.sys.IoError { .. } => false }
     if !there { return failed("there is no folder $dir") }
     let why = ""
     let .Some(raw) = dial(mut why) else { return failed(why) }
-    let id = "${std.time.wall_ns()}-1"
+    let id = new_id()
     let inbox = std.bytes.Bytes.new()
-    let rec = await_record(raw, "${records("spawn\t$id\t$dir", if call.on.is_empty() { [me.clone(), call.model.clone(), call.text.clone()] } else { [me.clone(), call.model.clone(), call.text.clone(), call.on.clone(), call.dir.clone()] })}\n", id, ["spawned", "refused\t"], mut inbox)
+    let rec = await_record(raw, "${records("spawn\t$id\t$dir", if call.machine.is_empty() { [me.clone(), call.model.clone(), call.text.clone()] } else { [me.clone(), call.model.clone(), call.text.clone(), call.machine.clone(), call.dir.clone()] })}\n", id, ["spawned", "refused\t"], mut inbox)
     close_fd(raw)
     if rec.is_empty() { return failed("the server went away") }
     if rec.starts_with("refused\t") { return refused(rec) }
@@ -594,14 +607,19 @@ pub fn export_to(mut db: Sql, dir: str) -> (u64, Vec<str>) needs { std.sys.Fs } 
 /// blank line, as the phone's list of a machine's projects reads them.
 pub fn projects_main() -> u8 needs { std.sys.Host } {
     let home = std.sys.Env.var("HOME") ?? ""
+    // No store is no chats; one that cannot be read is no answer.
+    if !(std.sys.Fs.exists(store_path(home)) ?? true) { return 0 }
     let out = try {
         let db = Sql.read(store_path(home))?
         defer { db.close() }
         project_lines(mut db)?
-    } catch { SqlError { .. } => return 1 }
+    } catch { SqlError { message, .. } => return failed("$STORE_UNREAD ($message)") }
     if !out.is_empty() { say(out.trim_end()) }
     0
 }
+
+/// What a command says when the store does not read; the phones know it (`unreadChats` in FinalKit, android/kit).
+pub const STORE_UNREAD: str = "could not read the chats here"
 
 /// What `final projects` prints of `db`.
 pub fn project_lines(mut db: Sql) -> str needs { std.sys.Fs } fails { SqlError } {

@@ -33,7 +33,7 @@ object Script {
 
     /** The folders the server has chats in, the latest active first, as each log's first line: what
      *  final projects prints (projects_main in cli/commands.blood). */
-    val projects = $$"""f="$HOME/.local/bin/final"; [ -x "$f" ] || exit 0; "$f" projects 2>/dev/null || :"""
+    val projects = $$"""f="$HOME/.local/bin/final"; [ -x "$f" ] || exit 0; "$f" projects 2>&1 || :"""
 
     /** The files of $1 for the @ list (worktrees/folder_scripts.blood's LIST_SCRIPT). */
     val files = $$"""cd "$1" || exit 0; if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard; else find . -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null; fi | head -20000"""

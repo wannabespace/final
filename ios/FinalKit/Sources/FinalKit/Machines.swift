@@ -209,7 +209,7 @@ public enum Script {
 
     /// The folders the server has chats in, the latest active first, as each log's first line:
     /// what `final projects` prints (`projects_main` in `cli/commands.blood`).
-    public static let projects = #"f="$HOME/.local/bin/final"; [ -x "$f" ] || exit 0; "$f" projects 2>/dev/null || :"#
+    public static let projects = #"f="$HOME/.local/bin/final"; [ -x "$f" ] || exit 0; "$f" projects 2>&1 || :"#
 
     /// The files of `$1` for the @ list (worktrees/folder_scripts.blood's `LIST_SCRIPT`).
     public static let files = #"cd "$1" || exit 0; if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -co --exclude-standard; else find . -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null; fi | head -20000"#
@@ -245,6 +245,11 @@ public enum Script {
 
     /// Stops process `$1`, as the Mac's stop button does.
     public static let kill = #"kill "$1""#}
+
+/// Why the folders could not be read, as `Script.projects` printed it (`STORE_UNREAD` in cli/commands.blood).
+public func unreadChats(_ out: String) -> String? {
+    out.components(separatedBy: "\n").first { $0.hasPrefix("final: could not read the chats here") }.map { String($0.dropFirst(7)) }
+}
 
 /// The folders the server has chats in, from what `Script.projects` printed: each project's
 /// folder once (a worktree's chats count for its repository), newest first.
