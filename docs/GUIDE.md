@@ -55,7 +55,7 @@ final mcp tools docs search                       # one tool, whole
 final mcp call docs search query="rate limits"
 ```
 
-Sign-ins and values are kept in the Keychain (on Linux in files only you can read). An agent can list servers
+Sign-ins and values are kept in the Keychain (on Linux in files only you can read, on Windows encrypted for you alone). An agent can list servers
 and call them; adding, signing in and removing are yours.
 
 ## Subagents

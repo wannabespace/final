@@ -27,7 +27,7 @@ A folder is what one sees in the app. A thing's logic, its view (`…_view.blood
 | `kit/` | The components, a copy of MarrowKit's: buttons, rows, panels, colours, motion |
 | `lib/` | Plain pieces any app could use: Markdown, diffs, paths, SQLite, a QR code |
 | `tests/` | Tests of many things at once: the layers, the design rules, focus, hover, every panel's place, this map |
-| `headless/` | How the server is built for Linux |
+| `headless/` | How the server is built for Linux, and for Windows on Windows |
 | `servers/` | What that builds, and the dictation helper; nothing in Git |
 | `ios/`, `android/` | The phone apps |
 | `assets/`, `site/`, `docs/`, `release/` | Icons and fonts, the site, the analytics' catalogue and notes, releasing |
@@ -59,3 +59,4 @@ A folder is what one sees in the app. A thing's logic, its view (`…_view.blood
 | a verb of `final` | `cli/commands.blood`, its help `cli/help.blood` |
 | a colour, a size or how a thing moves | `kit/theme.blood`, `kit/motion.blood` |
 | the window where it is not a Mac | `docs/LINUX.md`, `window/desk.blood`, `window/drawn_menu.blood`, `lib/this_system.blood` |
+| how a command is started on Windows, and its paths | `lib/on_windows.blood` |

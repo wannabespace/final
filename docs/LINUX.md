@@ -1,8 +1,8 @@
-# The window on Linux
+# Final on Linux and on Windows
 
 One source for both systems. What the Mac has in `window/menu.m`, `files/native_view.m` and `server/chats/vision.m` is
 `window/elsewhere.c` on every other system, where each of those calls says "nothing here"; what such a system does have is
-asked of MarrowKit's `native` in `window/desk.blood`. Windows is to come the same way.
+asked of MarrowKit's `native` in `window/desk.blood`. Windows goes the same way, with the differences below.
 
 | On the Mac | On Linux |
 | --- | --- |
@@ -28,3 +28,24 @@ asked of MarrowKit's `native` in `window/desk.blood`. Windows is to come the sam
 An update is taken by the AppImage alone; a .deb is its system's to replace. It needs `updates.key` in `marrow.json`, which the
 first `marrow release` makes on the owner's machine: without it a package is built and takes no update.
 `release/linux_proof.sh` opens and updates both packages, as `gate.yml` does on each processor.
+
+## On Windows
+
+Windows 10 22H2 or newer, x64, with [Git for Windows](https://gitforwindows.org): its shell and tools run Final's scripts, as they
+run Claude Code's commands. `ssh` and `curl` are Windows' own. Without Git the window opens and chats on other machines do not.
+
+| On Linux | On Windows |
+| --- | --- |
+| `/bin/sh -c`, `/usr/bin/env`, a tool by its name | read by `lib/on_windows.blood` just before a command starts: a script goes to Git's shell by its environment, which loses no quote, and npm's `.cmd` is the program it starts, so nothing goes through `cmd.exe` |
+| `/home/me/x`, `PATH` with `:` | `C:/Users/me/x` everywhere, a `PATH` inside Final as Git's shell has it (`/c/a:/d/b`) |
+| The server's socket | the same kind of socket, in `~/.final`, by Winsock (`server/windows.c`): its folder is the person's alone by Windows' own rights |
+| A command's process group | a job of Windows: an agent stopped, or the server gone, ends everything it started, a dev server too. So nothing outlives its agent, and what a command left running is not listed in the window (`final status` lists it) |
+| Keys in files only the person reads | each encrypted by Windows for the person (DPAPI), in `~/.final/keys` |
+| The store's write-ahead log | its rollback journal: Blood's SQLite shares no log between programs there |
+| A symlink to what every sign-in shares | a junction |
+| `gio trash` | the Recycle Bin, by `final --recycle` |
+| The server of a package, put in `~/.final/bin` | the same, `final.exe`; a later one moves the one that runs aside first |
+| A phone or another computer let in here | left out: Windows lets nobody in over ssh as it comes. Both reach the other machines |
+
+It installs for the person alone and updates itself. No certificate signs it, so SmartScreen warns of its installer.
+`release/windows_proof.ps1` installs, opens, updates and removes it, as `gate.yml` does.
