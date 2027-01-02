@@ -145,7 +145,7 @@ struct Columns: View {
                 model.path = model.path.filter { !$0.isChat } + model.chats.prefix(1) + over
             })) {
                 Group {
-                    if let c = model.chats.first { Screen(route: c) } else { NoChat() }
+                    if let c = model.chats.first { Screen(route: c) } else if model.kept.isEmpty { Ink.body.ignoresSafeArea() } else { NoChat() }
                 }
                 .navigationDestination(for: Route.self) { Screen(route: $0) }
             }

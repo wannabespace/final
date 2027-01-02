@@ -160,7 +160,7 @@ enum Debug {
         let d = UserDefaults.standard
         if d.string(forKey: "hello") == "NO" { model.hello = false }
         if d.bool(forKey: "demo") { Demo.open(model) }
-        if let a = d.string(forKey: "open"), let key = model.add(a, provider: .ssh) {
+        if let a = d.string(forKey: "open"), let key = model.add(a) {
             model.path = [.machine(key)]
             if let r = Remote(address: a), !r.path.isEmpty { model.path.append(.project(r.address)) }
         }
@@ -261,7 +261,7 @@ enum Debug {
         switch url.host() {
         case "demo": Demo.open(model)
         case "open":
-            guard let a = v("address"), let key = model.add(a, provider: .ssh) else { return }
+            guard let a = v("address"), let key = model.add(a) else { return }
             model.path = [.machine(key)]
             if let r = Remote(address: a), !r.path.isEmpty {
                 model.path.append(.project(r.address))

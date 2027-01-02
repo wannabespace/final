@@ -38,10 +38,10 @@ internal fun hostID(host: String, port: Int): String = if (port == 22) host else
 
 /** Where machines come from on a phone. The Mac's providers list their machines by running a command
  *  on the Mac (tailscale status, orb list, boat list); a phone has none of those, so here a provider
- *  is a way to reach a machine you name. */
-enum class Provider(val key: String, val title: String, val symbol: String, val about: String, val placeholder: String) {
-    Ssh("ssh", "SSH", "terminal", "Any host this phone can reach", "user@host:port"),
-    Tailscale("tailscale", "Tailscale", "network", "A device of your tailnet, by name", "device name");
+ *  is what the address of a machine you name says. */
+enum class Provider(val key: String, val title: String) {
+    Ssh("ssh", "SSH"),
+    Tailscale("tailscale", "Tailscale");
 
     companion object {
         fun of(key: String): Provider = if (key == Tailscale.key) Tailscale else Ssh

@@ -180,11 +180,12 @@ final class AppModel {
 
     /// Adds a machine as typed; nil when it cannot be one.
     @discardableResult
-    func add(_ typed: String, provider: Provider) -> String? {
+    func add(_ typed: String) -> String? {
         let t = Typed(typed.trimmingCharacters(in: .whitespacesAndNewlines))
         guard let r = Remote(address: t.place) else { return nil }
         let key = r.machine.address
         if !kept.contains(where: { $0.address == key }) {
+            let provider = machine(key).provider
             kept.insert(Kept.Machine(address: key, provider: provider), at: 0)
             Kept.machines = kept
             Usage.shared.machineAdd(provider)
