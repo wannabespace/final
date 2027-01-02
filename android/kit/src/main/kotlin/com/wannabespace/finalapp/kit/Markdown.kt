@@ -51,6 +51,20 @@ fun replyParts(text: String, most: Int = 12): List<String> {
     return out
 }
 
+/** What shows of a reply still being written: its blocks that are whole, each ended by a blank line outside a code
+ *  fence; "" before the first is. */
+fun wholeBlocks(text: String): String {
+    var fenced = false
+    var end = 0
+    var at = 0
+    for (line in text.split('\n')) {
+        if (!fenced && line.isBlank() && at + line.length < text.length) end = at
+        if (isFence(line.trim())) fenced = !fenced
+        at += line.length + 1
+    }
+    return text.take(end).trimEnd()
+}
+
 private fun indentOf(l: String): Int = l.takeWhile { it == ' ' || it == '\t' }.sumOf { if (it == '\t') 4L else 1L }.toInt()
 
 private fun dropIndent(l: String, n: Int): String {
