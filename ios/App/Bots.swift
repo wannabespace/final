@@ -156,6 +156,7 @@ struct KidsBlock: View {
     let item: Item
     var show: (String) -> Void
     @State private var opened = false
+    @Environment(\.stay) private var stay
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
@@ -169,10 +170,11 @@ struct KidsBlock: View {
                 }
                 .frame(minHeight: Tall.small).contentShape(Rectangle())
                 // A line that opens nothing is no button: one disabled is drawn faint.
-                if sum.ended { Button { opened.toggle() } label: { head }.buttonStyle(.plain) } else { head }
+                if sum.ended { Button { stay(); moving { opened.toggle() } } label: { head }.buttonStyle(.plain) } else { head }
                 if !sum.ended { TimelineView(.periodic(from: .now, by: 60)) { _ in ForEach(project.kidsWaiting(chat, at: item)) { waiting($0) } } }
-                if !sum.ended || opened { ForEach(kids) { row($0) } }
+                if !sum.ended || opened { ForEach(kids) { row($0) }.transition(.opacity) }
             }
+            .opens()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -363,7 +365,7 @@ struct BotSheet: View {
 
     var body: some View {
         VStack(spacing: Scale.space6) {
-            Button { withAnimation(Motion.fade) { project.shuffle(bot.id, freshSeed()) } } label: {
+            Button { moving(Motion.fade) { project.shuffle(bot.id, freshSeed()) } } label: {
                 Avatar(seed: bot.seed, side: 64).padding(Scale.space4)
             }
             .buttonStyle(RowStyle())

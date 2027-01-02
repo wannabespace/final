@@ -286,6 +286,8 @@ struct PictureViewer: View {
     @Environment(\.dismiss) private var dismiss
     @State private var zoomed = false
     @State private var drop: CGFloat = 0
+    /// How far the finger had gone as the picture was taken hold of: it moves from there, not at once by that much.
+    @State private var took: CGFloat?
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -299,9 +301,14 @@ struct PictureViewer: View {
             .ignoresSafeArea()
             .offset(y: drop)
             .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { v in
-                if !zoomed && abs(v.translation.height) > abs(v.translation.width) { drop = v.translation.height }
-            }.onEnded { _ in
-                if abs(drop) > 120 { dismiss() } else { withAnimation(Motion.room) { drop = 0 } }
+                if zoomed { return }
+                if took == nil, abs(v.translation.height) > abs(v.translation.width) { took = v.translation.height }
+                if let took { drop = v.translation.height - took }
+            }.onEnded { v in
+                // Where the throw would carry it, so a flick closes it and one back keeps it.
+                let end = drop + v.predictedEndTranslation.height - v.translation.height
+                if took != nil, abs(end) > 200, end * drop > 0 { dismiss() } else { moving { drop = 0 } }
+                took = nil
             })
             GlassButton(symbol: "xmark", label: "Close") { dismiss() }
                 .padding(.leading, 16).padding(.top, 8)

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
@@ -73,7 +74,7 @@ internal fun ChatsScreen(project: Project) {
     fun open(id: String) { AppModel.path.add(Route.OnChat(project.address, id)) }
     fun newBot() = open(project.newBot(freshSeed()))
     fun row(c: Chat, scope: LazyListScope, under: Boolean = false) = scope.item((if (under) "under " else "") + c.id) {
-        ChatRow(c, project.label(c), a, rowPlace(c, a, many, null, c.cwd in machine.gone), project.needsYou(c), Modifier.padding(start = if (under) 34.dp else 0.dp), chatChoices(project, c) { renaming = c }, project.foundIn(c, find)) {
+        ChatRow(c, project.label(c), a, rowPlace(c, a, many, null, c.cwd in machine.gone), project.needsYou(c), moves(find).padding(start = if (under) 34.dp else 0.dp), chatChoices(project, c) { renaming = c }, project.foundIn(c, find)) {
             if (c.archived) project.unarchive(c.id)
             open(c.id)
         }
@@ -97,12 +98,12 @@ internal fun ChatsScreen(project: Project) {
                 item { SectionLabel("Agents", Modifier.padding(horizontal = Space.inset)) { IconButton("plus", "New agent", side = Tall.mini, scale = 1f, onClick = ::newBot) } }
                 if (project.bots.isEmpty()) item { BotHint(::newBot) }
                 for (b in bots) {
-                    item(b.id) { BotRow(b, project, { renaming = b }) { open(b.id) } }
+                    item(b.id) { Box(moves(find)) { BotRow(b, project, { renaming = b }) { open(b.id) } } }
                     if (b.id in AppModel.unfolded) for (k in project.under(b.id)) row(k, this, under = true)
                 }
             }
             for ((name, chats) in groups) {
-                if (name.isNotEmpty()) item("label $name") { SectionLabel(name, Modifier.padding(horizontal = Space.inset).padding(top = 8.dp)) }
+                if (name.isNotEmpty()) item("label $name") { SectionLabel(name, moves(find).padding(horizontal = Space.inset).padding(top = 8.dp)) }
                 for (c in chats) row(c, this)
             }
             if (project.ready && project.chats.isEmpty()) item {
@@ -116,7 +117,7 @@ internal fun ChatsScreen(project: Project) {
             if (away.isNotEmpty()) {
                 val shown = archived || find.isNotBlank()
                 item("archived") {
-                    SectionLabel("Archived, ${away.size}", Modifier.padding(top = 8.dp).tap(label = if (shown) "Hide them" else "Show them") { archived = !archived }.padding(horizontal = Space.inset)) {
+                    SectionLabel("Archived, ${away.size}", moves(find).padding(top = 8.dp).tap(label = if (shown) "Hide them" else "Show them") { archived = !archived }.padding(horizontal = Space.inset)) {
                         Mark(if (shown) "chevron.down" else "chevron.right")
                     }
                 }
@@ -126,6 +127,9 @@ internal fun ChatsScreen(project: Project) {
     }
     renaming?.let { c -> RenameDialog(c.title, c.isBot, { renaming = null }) { project.rename(c.id, it) } }
 }
+
+/** A row of a list that comes, goes and changes places moving; what a search finds is there at once. */
+private fun LazyItemScope.moves(find: String): Modifier = if (find.isNotBlank()) Modifier else Modifier.animateItem()
 
 /** What a chat's row offers held. */
 private fun chatChoices(p: Project, c: Chat, rename: () -> Unit): List<Choice> = listOfNotNull(
@@ -250,10 +254,10 @@ internal fun EverywhereScreen() {
             items(links.filter { it.state != LinkState.Joined }) { p -> LinkNote(p.state, p.machine, Modifier.padding(bottom = 8.dp)) { p.retry() } }
             val names = projectNames(found) { on(it) }
             for ((name, chats) in shelves(found, a, { hosts[it.machine]?.label(it) ?: it.model }, { names[projectKey(it)] ?: "" })) {
-                if (name.isNotEmpty()) item("label $name") { SectionLabel(name, Modifier.padding(horizontal = Space.inset).padding(top = 8.dp)) }
+                if (name.isNotEmpty()) item("label $name") { SectionLabel(name, moves(find).padding(horizontal = Space.inset).padding(top = 8.dp)) }
                 items(chats, { it.machine + "#" + it.id }) { c ->
                     val p = hosts.getValue(c.machine)
-                    ChatRow(c, p.label(c), a, rowPlace(c, a, many, on(c), c.cwd in p.machine.gone), p.needsYou(c), found = p.foundIn(c, find)) { AppModel.open(p.machine.remote.at(c.home), c.id) }
+                    ChatRow(c, p.label(c), a, rowPlace(c, a, many, on(c), c.cwd in p.machine.gone), p.needsYou(c), moves(find), found = p.foundIn(c, find)) { AppModel.open(p.machine.remote.at(c.home), c.id) }
                 }
             }
             if (all.isEmpty() && links.all { it.state == LinkState.Joined }) item {

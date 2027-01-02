@@ -2,6 +2,9 @@ package com.wannabespace.finalapp
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.clickable
@@ -14,23 +17,30 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import java.time.Instant
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 // The motion system (kit/motion.blood near appear): what the person opened fades in where it opens,
 // and stepped beats for frequent acts, struck only for what the person sees. The system's own
@@ -67,6 +77,46 @@ internal fun morphAt(k: Int): Double = (k + 1).toDouble() / (Beat.morphSteps + 1
 internal fun <T> Roll(value: T, content: @Composable () -> Unit) {
     Stepped(value, Beat.rollSteps) { step, _ ->
         Box(Modifier.clipToBounds()) { Box(Modifier.offset(y = if (step == null) 0.dp else (9 - 3 * (step + 1)).dp)) { content() } }
+    }
+}
+
+/** Every room made for what comes and closed after what went: a spring, so one sent elsewhere goes on at its speed. */
+internal fun <T> room() = spring<T>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 440f)
+
+/** Says that the row it is in is opened or closed from its top, which then stays under the finger (Room). */
+internal val LocalStay = staticCompositionLocalOf<() -> Unit> { {} }
+
+/** A row as tall as what is in it, by way of a spring: what comes in it is uncovered from the top down, and the rows
+ *  around it move with its foot, frame for frame. [fresh]: it has just come, and opens from nothing. [hold] is told how
+ *  much it grew each frame after its own line was tapped (LocalStay), to scroll by as much. */
+@Composable
+internal fun Room(fresh: Boolean = false, hold: (Int) -> Unit = {}, content: @Composable () -> Unit) {
+    val still = LocalStill.current
+    val tall = remember { Animatable(if (fresh && !still) 0f else -1f) }
+    val want = remember { mutableIntStateOf(-1) }
+    val held = remember { booleanArrayOf(false) }
+    val holds by rememberUpdatedState(hold)
+    LaunchedEffect(Unit) {
+        snapshotFlow { want.intValue }.collectLatest { to ->
+            if (to < 0) return@collectLatest
+            if (tall.value < 0) return@collectLatest tall.snapTo(to.toFloat()).let {}
+            var was = tall.value.roundToInt()
+            val step = { now: Float ->
+                val h = now.roundToInt()
+                if (held[0] && h != was) holds(h - was)
+                was = h
+            }
+            if (still) { tall.snapTo(to.toFloat()); step(tall.value) } else tall.animateTo(to.toFloat(), room()) { step(value) }
+            held[0] = false
+        }
+    }
+    CompositionLocalProvider(LocalStay provides { held[0] = true }) {
+        Layout(content, Modifier.clipToBounds()) { inside, limits ->
+            val all = inside.map { it.measure(limits.copy(minHeight = 0)) }
+            val h = all.maxOfOrNull { it.height } ?: 0
+            want.intValue = h
+            layout(all.maxOfOrNull { it.width } ?: 0, if (tall.value < 0) h else tall.value.roundToInt().coerceAtLeast(0)) { for (p in all) p.place(0, 0) }
+        }
     }
 }
 

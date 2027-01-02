@@ -59,7 +59,7 @@ struct ModelPicker: View {
                 }
             }
             if f.isEmpty, shown.contains(where: \.older), !older {
-                Button("Older Models") { withAnimation(Motion.room) { older = true } }.font(Face.line).foregroundStyle(Ink.muted)
+                Button("Older Models") { moving { older = true } }.font(Face.line).foregroundStyle(Ink.muted)
             }
         }
         #if DEBUG

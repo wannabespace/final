@@ -557,6 +557,8 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
 
     /** Writes what waits for the server, once it is joined. */
     internal fun flush() {
+        // The demo has no server: what is sent is taken at once ([offline]), and nothing waits for a link.
+        if (offline != null) outbox = emptyList()
         val ch = channel
         if (state != LinkState.Joined || ch == null || outbox.isEmpty()) return keepUnsent()
         // A message, with what its chat is sent after it, waits while an earlier one is in doubt or the

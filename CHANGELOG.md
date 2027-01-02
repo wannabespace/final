@@ -19,6 +19,16 @@ Your chats are kept at once
   if the computer went off right then. It is written at once now, and a save takes less time.
 - A list of chats that cannot be read says so, on the phone too, and is never shown as empty.
 
+On iPhone, iPad and Android
+
+- What comes in a chat lifts the rows over it smoothly, where each step and reply threw the chat up in one frame.
+- A new chat's first message sends the composer down with its caret, and the keyboard stays.
+- Steps, thoughts and subagents open from the line you tapped, which stays under your finger, and turn back from where
+  they are.
+- A question keeps its card while your answer is on its way, on iPhone and iPad.
+- Chats move to their place in the list as they are archived, restored or used.
+- On Android a reply comes by whole blocks, as on the Mac, and a picture is thrown away by a flick.
+
 ## 0.2.1
 
 Updates by themselves

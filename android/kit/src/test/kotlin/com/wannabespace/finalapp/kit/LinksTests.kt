@@ -14,6 +14,12 @@ class LinksTests {
         expect(replyParts(fence, most = 2) == listOf("A.\n\n```\nx\n\ny\n\nz\n```", "B."))
     }
 
+    @Test fun aReplyBeingWrittenShowsItsWholeBlocks() {
+        expect(wholeBlocks("The first par") == "" && wholeBlocks("The first.\n") == "")
+        expect(wholeBlocks("The first.\n\n") == "The first." && wholeBlocks("The first.\n\nThe sec") == "The first.")
+        expect(wholeBlocks("A.\n\n```\nx\n\ny") == "A." && wholeBlocks("A.\n\n```\nx\n\ny\n```\n\nB") == "A.\n\n```\nx\n\ny\n```")
+    }
+
     // lib/pr_link_tests.blood, lib/paths_tests.blood and lib/commits_tests.blood, as the phone reads them.
 
     @Test fun aPullRequestsAddressReadsAsItsReference() {

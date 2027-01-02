@@ -50,6 +50,7 @@ struct ChatsView: View {
                 }
             }
         }
+        .modifier(Reordered(order: groups.flatMap { $0.1.map(\.id) } + project.bots.map(\.id), finding: !find.isEmpty))
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Ink.surface)
@@ -112,7 +113,7 @@ struct ChatsView: View {
                 if c.archived {
                     Button("Unarchive", systemImage: "arrow.uturn.backward") { project.unarchive(c.id) }
                 } else {
-                    Button("Archive", systemImage: "archivebox") { withAnimation(Motion.room) { project.archive(c.id) } }.tint(Ink.muted)
+                    Button("Archive", systemImage: "archivebox") { moving { project.archive(c.id) } }.tint(Ink.muted)
                 }
             }
             .swipeActions(edge: .leading) {
@@ -140,11 +141,11 @@ struct ChatsView: View {
     @ViewBuilder private var bots: some View {
         Section {
             ForEach(shown(project.bots)) { b in
-                ChatLink(project: project, id: b.id) { BotRow(bot: b, project: project, open: unfolded(opened, b.id)) { withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Motion.room) { opened = folding(opened, b.id) } } }
+                ChatLink(project: project, id: b.id) { BotRow(bot: b, project: project, open: unfolded(opened, b.id)) { moving { opened = folding(opened, b.id) } } }
                     .listRowBackground(Ink.surface).listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))
                     .swipeActions(edge: .trailing) {
-                        Button("Archive", systemImage: "archivebox") { withAnimation(Motion.room) { project.archive(b.id) } }.tint(Ink.muted)
+                        Button("Archive", systemImage: "archivebox") { moving { project.archive(b.id) } }.tint(Ink.muted)
                     }
                     .swipeActions(edge: .leading) {
                         if project.canResume(b.id) { Button("Continue", systemImage: "play.fill") { project.resume(b.id) }.tint(Ink.button) }
@@ -172,6 +173,21 @@ struct ChatsView: View {
     /// Chats whose title or words hold what is typed.
     /// What the server finds answers for the chats this device holds only as rows.
     private func shown(_ list: [Chat]) -> [Chat] { find.isEmpty ? list : list.filter { project.matches($0, find) } }
+}
+
+/// A list whose rows come, go and change places moving, but for its first rows and what a search finds: those are
+/// there at once.
+struct Reordered: ViewModifier {
+    var order: [String]
+    var finding: Bool
+    @State private var was: [String] = []
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    func body(content: Content) -> some View {
+        let now = finding ? [] : order
+        content.animation(still || was.isEmpty || now.isEmpty ? nil : Motion.room, value: now)
+            .onChange(of: now, initial: true) { was = now }
+    }
 }
 
 /// A chat's row as a control: a level over the list, or where there are two columns the chat beside it,
@@ -205,7 +221,7 @@ struct ArchivedHeader: View {
 
     var body: some View {
         Button {
-            withAnimation(Motion.room) { open.toggle() }
+            moving { open.toggle() }
         } label: {
             HStack(spacing: 8) {
                 Text("ARCHIVED").font(Face.micro).foregroundStyle(Ink.muted).lineLimit(1).fixedSize()
