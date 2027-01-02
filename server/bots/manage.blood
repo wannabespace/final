@@ -1,0 +1,266 @@
+namespace final
+
+// What any shell of this machine does with any chat or agent: finds it by its id or name, lists them, makes an
+// agent, puts one away and back (`final list`, `add`, `archive`, `restore`, and whom `status`, `set`,
+// `schedule`, `send` and `stop` reach). A subagent alone keeps to itself and what it started.
+
+/// The caller of a command that no chat's shell runs: a person's terminal, a script, another app's agent.
+pub const OUTSIDE: str = "-"
+
+/// How many chats that are no agents `final list` prints, the latest active, without --all.
+pub const ROWS_MAX: u64 = 20
+
+/// One time of an agent's in `final list --json`, as `final schedule` takes it.
+@derive(std.Json, Eq, Show)
+pub struct TimeRow { when: str, task: str, next: str = "" }
+
+/// A chat in `final list --json`; `agent` for one that lasts, `folders` with the one it runs in first.
+@derive(std.Json, Eq, Show)
+pub struct ChatRow { id: str, name: str, agent: bool = false, state: str = "", model: str = "", folders: Vec<str> = [], parent: str = "", archived: bool = false, schedules: Vec<TimeRow> = [] }
+
+/// Why `me` may not change or ask of chat `c`, or "" when it may.
+pub fn Server.may(s: Server, me: str, c: u64) -> str {
+    if me == OUTSIDE { return "" }
+    let p = s.index(me) ?? return "there is no chat $me"
+    if p == c || (s.chats[p].parent.is_empty() && s.chats[p].deep == 0) { "" } else { s.mine(me, s.chats[c].id) }
+}
+
+/// The chat `who` names for `me`: here, an id, or a name, whatever its case; none, and why in `why`. Of
+/// several with the name an agent comes before a chat, and one put away after all.
+pub fn Server.named(s: Server, me: str, who: str, mut why: str) -> Option<u64> {
+    why = ""
+    let name = who.trim().lower()
+    let found: Vec<u64> = []
+    if name == "here" && me == OUTSIDE {
+        why = "here is this shell's chat, and this shell is no chat's"
+        return .None
+    }
+    if s.index(if name == "here" { me.clone() } else { who.trim() }) is .Some(c) { found.push(c) } else {
+        found = [c for c in 0..s.chats.len() if s.chats[c].title().lower() == name]
+        if found.any(|c| !s.chats[c].archived) { found.retain(|c| !s.chats[c].archived) }
+        if found.any(|c| !s.chats[c].bot.is_empty()) { found.retain(|c| !s.chats[c].bot.is_empty()) }
+    }
+    if found.len() != 1 {
+        why = if found.is_empty() { "there is no chat $who (final list)" } else { "${found.len()} have the name $who, so say which by its id: ${std.text.join([s.chats[c].id.clone() for c in found], ", ")}" }
+        return .None
+    }
+    why = s.may(me, found[0])
+    if why.is_empty() { .Some(found[0]) } else { .None }
+}
+
+/// The chats `final list` tells of: agents first, then the others, the latest active first. Without `all`,
+/// none put away, no subagents, and `ROWS_MAX` of those that are no agents; `agents` leaves out these.
+pub fn Server.rows(s: Server, all: bool, agents: bool) -> Vec<u64> {
+    let picked = [c for c in 0..s.chats.len() if all || (!s.chats[c].archived && s.chats[c].parent.is_empty())]
+    picked.sort_by_key({ c => 0 - s.chats[c].active })
+    let out = picked.filter(|c| !s.chats[c].bot.is_empty())
+    if agents { return out }
+    let n: u64 = 0
+    for c in picked {
+        if !s.chats[c].bot.is_empty() { continue }
+        if n == ROWS_MAX && !all { break }
+        out.push(c)
+        n += 1
+    }
+    out
+}
+
+priv fn Server.row(s: Server, c: u64) -> ChatRow {
+    let ch = s.chats[c]
+    let times = [TimeRow { when: x.when.clone(), task: x.task.clone(), next: x.local.clone() } for x in ch.schedules]
+    ChatRow { id: ch.id.clone(), name: ch.title(), agent: !ch.bot.is_empty(), state: kid_state(ch), model: if ch.pick.is_empty() { ch.model.clone() } else { ch.pick.clone() }, folders: ch.places(), parent: ch.parent.clone(), archived: ch.archived, schedules: times }
+}
+
+/// `rows` as a person and a model read them, a line each.
+pub fn rows_text(rows: Vec<ChatRow>) -> str {
+    let out = ""
+    for r in rows {
+        let notes: Vec<str> = [r.state.clone()]
+        if r.archived { notes.push("archived") }
+        if !r.parent.is_empty() { notes.push("subagent of ${r.parent}") }
+        if !r.schedules.is_empty() { notes.push("${r.schedules.len()} scheduled") }
+        out.push("${r.id}  ${r.name}${if r.agent { ", an agent" } else { "" }}  ${std.text.join(notes, ", ")}  ${model_label(r.model)} · ${std.text.join(r.folders, ", ")}\n")
+    }
+    if out.is_empty() { "None.\n" } else { out }
+}
+
+/// What `final add` was asked: the agent's name, model ("" the default), folders, the first where its turns
+/// run, and its first message.
+@derive(Eq, Show)
+pub struct NewAgent { name: str, model: str = "", folders: Vec<str> = [], text: str = "" }
+
+/// Makes agent `id` for `me` and gives it its first message: what it did, else "" and why not in `why`, with
+/// nothing made. A name taken in its folder is refused, so that a setup run twice makes no second one.
+pub fn Server.add_agent(mut s: Server, me: str, id: str, ask: NewAgent, mut why: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    why = ""
+    let by = s.index(me)
+    if !plain_id(id) || s.index(id) is .Some(_) { why = "$id is no id for a new chat" }
+    else if me != OUTSIDE && by is .None { why = "there is no chat $me" }
+    else if ask.name.is_empty() || ask.folders.is_empty() || ask.text.is_empty() { why = "an agent needs a name, a folder and a first message" }
+    else if by is .Some(p) && (!s.chats[p].parent.is_empty() || s.chats[p].deep > 0) { why = "a subagent makes no agent that lasts: what started it may" }
+    else if by is .Some(p) && s.hops_of(p) >= HOPS_MAX { why = "$HOPS_MAX messages between agents led here since a person spoke, the most" }
+    else if s.chats.find(|c| !c.bot.is_empty() && !c.archived && c.cwd == ask.folders[0] && c.bot.lower() == ask.name.lower()) is .Some(c) { why = "${c.bot} is an agent in ${c.cwd} already: ${c.id}" }
+    else { why = s.unknown_model(ask.model) }
+    if !why.is_empty() { return "" }
+    let c = s.find(id, ask.folders[0])
+    s.record(c, records("bot", [ask.name.clone(), "${std.time.wall_ns() / 1000}"]))
+    s.record(c, record("place", ask.folders[0]))
+    make_bot_dir(id)
+    s.tally(c)
+    if !ask.model.is_empty() { s.record(c, record("pick", ask.model)) }
+    if ask.folders.len() > 1 { s.record(c, folders_record(ask.folders.slice(1, ask.folders.len()))) }
+    s.say_to(c, if by is .Some(p) { from_agent(s.chats[p].title(), me, if s.chats[p].bot.is_empty() { "the chat that made you" } else { "the agent that made you" }, s.hops_of(p) + 1, ask.text) } else { ask.text.clone() })
+    "$id\n"
+}
+
+/// `final stop` of chat `c` for `me`, which did not start it: as the person's Stop, but that its transcript
+/// says who asked, and one an agent stopped may be sent to again.
+pub fn Server.stop_other(mut s: Server, me: str, c: u64, mut why: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let id = s.chats[c].id.clone()
+    why = s.may(me, c)
+    if me == id { why = "$id is you: your reply ends your turn" }
+    if why.is_empty() && !at_work(s.chats[c]) { why = "$id is not working: it is ${kid_state(s.chats[c])}" }
+    if !why.is_empty() { return "" }
+    let said = "Stopped $id (${s.chats[c].title()}).\n"
+    if s.passed_on(["stop", id.clone()], "stop\t$id") { return said }
+    let at = if me == OUTSIDE { std.time.wall_ns() } else { 0 }
+    if s.index(me) is .Some(p) { s.record(c, records("noted", ["by", me.clone(), "Stop asked by ${s.chats[p].title()}"])) }
+    if !s.unhold(c, "stopped", at) { s.stop_turn(c, at) }
+    said
+}
+
+/// The lines of these commands from window `k`, each of caller `me` (`OUTSIDE` for none) and answered
+/// `<me>\t…`, or `refused` and why: `who <me> <json whom>`, answered `who <json id> <json folder> <json title>
+/// <json archived>`; `list <me> <json all> <json agents>` ("yes" or ""), answered `listed <json text> <json its JSON>`;
+/// `add <me> <json id> <json name> <json model> <json text> <json folder>…`, answered `added <json text>`.
+pub fn Server.manage_line(mut s: Server, k: u64, line: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let f = fields(line, 3)
+    if f.len() != 3 { return }
+    let p = decode_all(f[2])
+    let why = ""
+    let said = ""
+    if f[0] == "who" && p.len() == 1 {
+        if s.named(f[1], p[0], mut why) is .Some(c) { said = records("who", [s.chats[c].id.clone(), s.chats[c].cwd.clone(), s.chats[c].title(), if s.chats[c].archived { "yes" } else { "" }]) }
+    } else if f[0] == "list" && p.len() == 2 {
+        let rows = [s.row(c) for c in s.rows(p[0] == "yes", p[1] == "yes")]
+        said = records("listed", [rows_text(rows), std.json.encode(rows)])
+    } else if f[0] == "add" && p.len() >= 5 {
+        said = records("added", [s.add_agent(f[1], p[0], NewAgent { name: p[1].trim(), model: p[2].trim(), text: p[3].trim(), folders: p.slice(4, p.len()) }, mut why)])
+    } else { return }
+    s.clients[k].outbox.push_str("${f[1]}\t${if why.is_empty() { said } else { record("refused", why) }}\n")
+}
+
+// ---- The commands
+
+/// The chat `whom` names, as its server says it: its id, folder, title and "yes" when it is put away; none once why not is said.
+priv fn who_is(me: str, whom: str) -> Vec<str> needs { std.sys.Host, std.os.Libc } { asked_of("${records("who\t$me", [whom.clone()])}\n", "who", me) }
+
+/// `final list [--agents] [--all] [--json]`.
+priv fn list_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
+    for a in args { if !(a is "--agents" | "--all" | "--json") { return wrong("list", if a.starts_with("-") { "there is no option $a" } else { "list takes no words" }, if a.starts_with("-") { a.clone() } else { "" }) } }
+    let said = asked_of("${records("list\t$me", [if args.contains("--all") { "yes" } else { "" }, if args.contains("--agents") { "yes" } else { "" }])}\n", "listed", me)
+    if said.len() != 2 { return 1 }
+    say(if args.contains("--json") { "${said[1]}\n" } else { said[0].clone() })
+    0
+}
+
+/// What `final add` was given, folders whole under `here`; what is wrong with it in `why`, the word in `odd`.
+pub fn add_call(args: Vec<str>, here: str, mut why: str, mut odd: str) -> NewAgent {
+    let ask = NewAgent { name: "" }
+    let words: Vec<str> = []
+    let first = here.clone()
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        // Options come before the message, whose words are its own.
+        if words.len() > 1 || !a.starts_with("--") {
+            words.push(a)
+            continue
+        }
+        if !(a is "--in" | "--model" | "--add-folder") {
+            why = "there is no option $a"
+            odd = a
+            return ask
+        }
+        let v = if i < args.len() { args[i].trim().clone() } else { "" }
+        i += 1
+        if v.is_empty() {
+            why = "$a takes a value"
+            return ask
+        }
+        let path = std.path.normalize(std.path.join(here, v))
+        if a == "--model" { ask.model = v } else if a == "--in" { first = path } else { ask.folders.push(path) }
+    }
+    ask.folders.retain(|p| p != first)
+    let rest = ask.folders.clone()
+    ask.folders = [first]
+    for p in rest { if !ask.folders.contains(p) { ask.folders.push(p.clone()) } }
+    if words.is_empty() || words[0].trim().is_empty() { why = "add takes a name, then the first message" } else {
+        ask.name = words[0].trim()
+        ask.text = std.text.join(words.slice(1, words.len()), " ").trim()
+    }
+    ask
+}
+
+/// `final add <name> … <message>`, its message the words, else stdin.
+priv fn add_main(me: str, args: Vec<str>) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc } {
+    let why = ""
+    let odd = ""
+    let ask = add_call(args, work_dir(), mut why, mut odd)
+    if !why.is_empty() { return wrong("add", why, odd) }
+    if ask.folders.len() > FOLDERS_MAX { return failed("$FOLDERS_MAX folders are the most an agent has") }
+    for p in ask.folders {
+        let dir = try { std.sys.Fs.stat(p)?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+        if !dir { return failed("there is no folder $p") }
+    }
+    if ask.text.is_empty() {
+        if std.sys.Stdio.is_tty(0) { return wrong("add", "add takes a first message: what the agent is for", "") }
+        ask.text = stdin_words() ?? return failed("could not read the message from stdin")
+    }
+    if ask.text.is_empty() { return wrong("add", "add takes a first message: what the agent is for", "") }
+    let parts: Vec<str> = ["${std.time.wall_ns()}-1", ask.name.clone(), ask.model.clone(), ask.text.clone()]
+    parts.append_cloned(ask.folders)
+    let said = asked_of("${records("add\t$me", parts)}\n", "added", me)
+    if said.is_empty() { return 1 }
+    say(said[0])
+    0
+}
+
+/// `final archive <chat>` and `final restore <chat>`.
+priv fn shelve_main(me: str, verb: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
+    if args.len() != 1 || args[0].starts_with("-") {
+        let odd = args.find(|x| x.starts_with("-")) ?? ""
+        return wrong(verb, if odd.is_empty() { "$verb takes one chat; a name of several words goes in quotes" } else { "there is no option $odd" }, odd)
+    }
+    let who = who_is(me, args[0])
+    if who.len() != 4 { return 1 }
+    // Its own turn would end with this command in it.
+    if who[0] == me { return failed("a chat does not $verb itself") }
+    let was = who[3] == "yes"
+    if was == (verb == "archive") {
+        say("${who[0]} (${who[2]}) is ${if was { "archived" } else { "not archived" }} already.\n")
+        return 0
+    }
+    // The line has no answer of its own: one asked after it says it was read.
+    if asked_of("${if verb == "archive" { "archive" } else { "unarchive" }}\t${who[0]}\n${records("who\t$me", [who[0].clone()])}\n", "who", me).is_empty() { return 1 }
+    say("${if verb == "archive" { "Archived" } else { "Restored" }} ${who[0]} (${who[2]}).\n")
+    0
+}
+
+/// `final send` from a shell of no chat: `text` goes as the person's own message.
+priv fn send_outside(to: str, text: str) -> u8 needs { std.sys.Host, std.os.Libc } {
+    let who = who_is(OUTSIDE, to)
+    if who.len() != 4 { return 1 }
+    if who[3] == "yes" { return failed("${who[0]} is archived: `final restore ${who[0]}` brings it back") }
+    if asked_of("${records("send\t${who[0]}\t${path_there(who[1])}", [text.clone()])}\n${records("who\t$OUTSIDE", [who[0].clone()])}\n", "who", OUTSIDE).is_empty() { return 1 }
+    say("Sent to ${who[0]} (${who[2]}). `final read ${who[0]}` prints its last reply.\n")
+    0
+}
+
+/// All of stdin, trimmed; none when it cannot be read.
+priv fn stdin_words() -> Option<str> needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.new()
+    try { while std.sys.Stdio.read_in(mut b)? > 0 {} } catch { std.sys.IoError { .. } => return .None }
+    .Some(std.text.from_utf8_lossy(b.view_of()).trim())
+}

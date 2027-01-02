@@ -1,5 +1,15 @@
 # Changelog
 
+## Next
+
+The command line
+
+- `final` manages every chat and agent from any shell, so an agent of another app can set Final up: `final list` shows
+  them and `final add` makes an agent that lasts, with its folders, model and first message.
+- `final status`, `set`, `send`, `stop`, `read` and `chat --id` take any chat by its id or name, `final schedule --for`
+  another agent's schedules, and `final archive` and `final restore` put one away and back. A subagent still reaches
+  only what it started.
+
 ## 0.2.1
 
 Updates by themselves

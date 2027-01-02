@@ -105,6 +105,7 @@ pub fn noted(it: Item) -> bool { it.kind == Kind.Notice && !it.detail.is_empty()
 /// person's Stop does, after a notice saying who asked, and its end tells no one (`hush`); the
 /// agent's transcript says what it sent.
 pub fn Server.halt(mut s: Server, parent: str, kid: str, mut why: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if kid != "*" && s.index(kid) is .Some(c) && (parent == OUTSIDE || s.chats[c].parent != parent) { return s.stop_other(parent, c, mut why) }
     let .Some(p) = s.index(parent) else {
         why = "there is no chat $parent"
         return ""
@@ -244,6 +245,9 @@ priv fn Server.kinship(s: Server, from: u64, to: u64) -> str {
     if !a.bot.is_empty() && !b.bot.is_empty() { "an agent" } else { "" }
 }
 
+/// Whether chats `a` and `b` are two that nothing started: any such may write to another, and is answered.
+priv fn Server.apart_from(s: Server, a: u64, b: u64) -> bool { a != b && s.chats[a].parent.is_empty() && s.chats[a].deep == 0 && s.chats[b].parent.is_empty() && s.chats[b].deep == 0 }
+
 /// The chat `to` names for a message of chat `p`'s: `parent`, an id, or the name of one it may write to;
 /// none, and why in `why`.
 priv fn Server.reached(s: Server, p: u64, to: str, mut why: str) -> Option<u64> {
@@ -253,13 +257,16 @@ priv fn Server.reached(s: Server, p: u64, to: str, mut why: str) -> Option<u64> 
         return .None
     }
     if s.index(to) is .Some(c) {
-        if !s.kinship(p, c).is_empty() { return .Some(c) }
+        if !s.kinship(p, c).is_empty() || s.apart_from(p, c) { return .Some(c) }
         why = if c == p { "$to is you" } else { "$to is not one you can message (final spawn alone lists who is)" }
         return .None
     }
     let named = [c for c in 0..s.chats.len() if s.chats[c].title().lower() == to.trim().lower() && !s.kinship(p, c).is_empty()]
     // One put away does not stand in the way of one that is not.
     if named.any(|c| !s.chats[c].archived) { named.retain(|c| !s.chats[c].archived) }
+    if named.is_empty() {
+        named = [c for c in 0..s.chats.len() if s.chats[c].title().lower() == to.trim().lower() && !s.chats[c].archived && s.apart_from(p, c)]
+    }
     if named.len() == 1 { return .Some(named[0]) }
     why = if named.is_empty() { "there is no $to you can message (final spawn alone lists who there is)" } else { "${named.len()} have the name $to, so say which by its id: ${std.text.join([s.chats[c].id.clone() for c in named], ", ")}" }
     .None
@@ -316,7 +323,7 @@ pub fn Server.steer(mut s: Server, from: str, to: str, text: str, mut why: str) 
         s.chats[c].hush = ""
         for k in mut s.fars { if k.id == kid { k.hush = false } }
     }
-    s.say_to(c, from_agent(s.chats[p].title(), from, s.kinship(p, c), s.hops_of(p) + (if mine { 0 } else { 1 }), text))
+    s.say_to(c, from_agent(s.chats[p].title(), from, if s.kinship(p, c).is_empty() { "another chat" } else { s.kinship(p, c) }, s.hops_of(p) + (if mine { 0 } else { 1 }), text))
     let title = s.chats[c].title()
     s.record(p, records("noted", [if busy { "queued" } else { "sent" }, kid.clone(), "Message sent: $title", "to $title: ${first_line(text)}"]))
     let back = "${if mine { "" } else { " What it says back comes as a message of its own." }}${s.far_down(c, " It gets there once the link is back: ")}"
@@ -397,17 +404,20 @@ pub fn kids_main(me: str) -> u8 needs { std.sys.Host, std.os.Libc } {
     0
 }
 
-/// `final stop <id> | --all`: chat `me` stops a subagent of its own, or all that work.
+/// `final stop <chat> | --all`: `me` stops a chat, or every subagent of its own.
 pub fn stop_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
     if args.len() != 1 || (args[0].starts_with("-") && args[0] != "--all") {
         let odd = args.find(|x| x.starts_with("-") && x != "--all") ?? ""
-        return wrong("stop", if odd.is_empty() { "stop takes one subagent's id, or --all" } else { "there is no option $odd" }, odd)
+        return wrong("stop", if odd.is_empty() { "stop takes one chat, or --all" } else { "there is no option $odd" }, odd)
     }
+    if args[0] == "--all" && me == OUTSIDE { return wrong("stop", "--all is for a chat's own subagents, and this shell is no chat's", "") }
+    let who: Vec<str> = if args[0] == "--all" { ["*"] } else { who_is(me, args[0]) }
+    if who.is_empty() { return 1 }
     let why = ""
     let .Some(raw) = dial(mut why) else { return failed(why) }
     defer { close_fd(raw) }
     let inbox = std.bytes.Bytes.new()
-    let rec = await_record(raw, "halt\t$me\t${if args[0] == "--all" { "*" } else { args[0] }}\n", me, ["halted\t", "refused\t"], mut inbox)
+    let rec = await_record(raw, "halt\t$me\t${who[0]}\n", me, ["halted\t", "refused\t"], mut inbox)
     if rec.is_empty() { return failed("the server went away") }
     if rec.starts_with("refused\t") { return refused(rec) }
     let text = decode_all(fields(rec, 2)[1])
@@ -420,12 +430,9 @@ pub fn stop_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Lib
 pub fn send_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
     if args.is_empty() || args[0].starts_with("-") { return wrong("send", "send takes whom it is to, then the message", "") }
     let text = std.text.join(args.slice(1, args.len()), " ").trim()
-    if text.is_empty() {
-        let b = std.bytes.Bytes.new()
-        try { while std.sys.Stdio.read_in(mut b)? > 0 {} } catch { std.sys.IoError { .. } => return failed("could not read the message from stdin") }
-        text = (std.text.from_utf8_lossy(b.view_of())).trim()
-    }
+    if text.is_empty() { text = stdin_words() ?? return failed("could not read the message from stdin") }
     if text.is_empty() { return wrong("send", "send takes a message", "") }
+    if me == OUTSIDE { return send_outside(args[0], text) }
     let why = ""
     let .Some(raw) = dial(mut why) else { return failed(why) }
     defer { close_fd(raw) }

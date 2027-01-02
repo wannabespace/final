@@ -132,17 +132,17 @@ pub fn chat_main(args: Vec<str>) -> u8 needs { std.sys.FsSys, std.sys.Host, std.
     std.sys.Process.ignore_sigpipe()
     let call = chat_call(args)
     if call.bad { return call.misused("chat") }
-    if call.text.is_empty() {
-        let b = std.bytes.Bytes.new()
-        try { while std.sys.Stdio.read_in(mut b)? > 0 {} } catch { std.sys.IoError { .. } => return failed("could not read the message from stdin") }
-        call.text = (std.text.from_utf8_lossy(b.view_of())).trim()
-    }
+    if call.text.is_empty() { call.text = stdin_words() ?? return failed("could not read the message from stdin") }
     if call.text.is_empty() { return wrong("chat", "chat takes a message", "") }
     // A bot's commands are its two: one that waits on another chat's reply is not among them.
     if bot_shell() is .Some(_) { return wrong("", "chat is not one of an agent's commands", "") }
     let dir = std.path.normalize(std.path.join(work_dir(), call.dir))
     // A chat named is one there is: only a chat with no `--id` is a new one.
-    if !call.id.is_empty() && !(plain_id(call.id) && known_soon(std.sys.Env.var("HOME") ?? "", call.id)) { return failed("there is no chat ${call.id}") }
+    if !call.id.is_empty() {
+        let who = who_is(shell_chat(), call.id)
+        if who.is_empty() { return 1 }
+        call.id = who[0].clone()
+    }
     let id = if call.id.is_empty() { "${std.time.wall_ns()}-1" } else { call.id.clone() }
     let why = ""
     let .Some(raw) = dial(mut why) else { return failed(why) }
@@ -362,8 +362,14 @@ pub fn ended_note(ch: Chat, home: str) -> str {
     "$head\n\n${said[0..said.floor_char_boundary(NOTE_HEAD)]}\n… (cut here: its transcript has the middle) …\n${said[tail..said.len()]}"
 }
 
-/// Whether `final <verb>` is one of a bot's commands, `status` and `set` any chat's.
-pub fn agent_verb(verb: str) -> bool { verb == "spawn" || verb == "schedule" || verb == "send" || verb == "stop" || verb == "status" || verb == "set" || verb == "machines" }
+/// Whether `final <verb>` goes through `agents_main`.
+pub fn agent_verb(verb: str) -> bool { verb is "spawn" | "machines" | "list" | "add" | "archive" | "restore" | "schedule" | "send" | "stop" | "status" | "set" }
+
+/// The chat whose shell this is, `OUTSIDE` for none.
+priv fn shell_chat() -> str needs { std.sys.Env } {
+    let me = std.sys.Env.var("FINAL_CHAT") ?? ""
+    if me.is_empty() { OUTSIDE } else { me }
+}
 
 /// The bot whose shell this is, as its server knows it: `.None` outside a chat, in a chat that
 /// is no bot, or when no server answers.
@@ -450,16 +456,19 @@ priv fn await_record(raw: i32, lines: str, id: str, heads: Vec<str>, mut inbox: 
     }
 }
 
-/// `final spawn`: a chat's agent starts another chat on a task.
+/// The commands for chats and agents (`agent_verb`): those of `server/bots/manage.blood` from any shell, and
+/// `final spawn`, by which a chat's agent starts another chat on a task.
 pub fn agents_main(verb: str, args: Vec<str>) -> u8 needs { std.sys.FsSys, std.sys.Host, std.os.Libc } {
     std.sys.Process.ignore_sigpipe()
-    // The chat whose commands these are ("" outside a chat).
-    let me = std.sys.Env.var("FINAL_CHAT") ?? ""
-    if me.is_empty() { return wrong(verb, "$verb runs in a chat of Final, whose commands have FINAL_CHAT set", "") }
+    let me = shell_chat()
+    if me == OUTSIDE && (verb == "spawn" || verb == "machines") { return wrong(verb, "$verb runs in a chat of Final, whose commands have FINAL_CHAT set", "") }
     // A FINAL_CHAT that names no chat is said to be wrong, not taken for a chat with no agents.
     let home = std.sys.Env.var("HOME") ?? ""
-    if !known_soon(home, me) { return failed("FINAL_CHAT is $me, which is no chat of Final") }
+    if me != OUTSIDE && !known_soon(home, me) { return failed("FINAL_CHAT is $me, which is no chat of Final") }
     if verb == "spawn" && args.is_empty() { return kids_main(me) }
+    if verb == "list" { return list_main(me, args) }
+    if verb == "add" { return add_main(me, args) }
+    if verb == "archive" || verb == "restore" { return shelve_main(me, verb, args) }
     if verb == "send" { return send_main(me, args) }
     if verb == "stop" { return stop_main(me, args) }
     if verb == "schedule" { return schedule_main(me, args) }
@@ -495,8 +504,18 @@ pub fn schedule_call(args: Vec<str>) -> (str, str) {
     (std.text.join(args.slice(0, n), " "), std.text.join(args.slice(n, args.len()), " ").trim())
 }
 
-/// `final schedule`: bot `me` lists its schedules, adds one or removes one, then lists them.
-priv fn schedule_main(me: str, args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
+/// `final schedule`: lists the schedules of `caller`, or of the agent --for names, adds one or removes one, then lists them.
+priv fn schedule_main(caller: str, given: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
+    let args = given.clone()
+    let whom = "here"
+    if !args.is_empty() && args[0] == "--for" {
+        if args.len() < 2 { return wrong("schedule", "--for takes an agent", "") }
+        whom = args[1].clone()
+        args = args.slice(2, args.len())
+    } else if caller == OUTSIDE { return wrong("schedule", "schedule takes --for and an agent, as this shell is no chat's", "") }
+    let who = who_is(caller, whom)
+    if who.is_empty() { return 1 }
+    let me = who[0].clone()
     let why = ""
     let .Some(raw) = dial(mut why) else { return failed(why) }
     defer { close_fd(raw) }
