@@ -97,7 +97,7 @@ enum ShownState {
         let u = Copies.url(ref, n, stamp)
         // Half a gigabyte is left to the phone.
         let room = (try? Kept.copies.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage).flatMap { $0 } ?? .max
-        if Int64(n) > room - 500_000_000 { state = .failed("This iPhone has no room for its \(sizeWords(n)).") ; return false }
+        if Int64(n) > room - 500_000_000 { state = .failed("This \(thisDevice) has no room for its \(sizeWords(n)).") ; return false }
         coming = 0
         let there = there, path = ref.path
         let heard: @Sendable (Int) -> Void = { [weak self] have in Task { @MainActor in self?.heard(have) } }
@@ -124,8 +124,8 @@ enum ShownState {
         Copies.touch(u)
         if bytes == 0 { cannot = "It is empty" }
         else if kind == .video || kind == .audio {
-            if !((try? await AVURLAsset(url: u).load(.isPlayable)) ?? false), !WebVideo.plays(u) { cannot = "This iPhone cannot play it" }
-        } else if kind == .pdf, PDFDocument(url: u) == nil { cannot = "It is not a PDF this iPhone can show" }
+            if !((try? await AVURLAsset(url: u).load(.isPlayable)) ?? false), !WebVideo.plays(u) { cannot = "This \(thisDevice) cannot play it" }
+        } else if kind == .pdf, PDFDocument(url: u) == nil { cannot = "It is not a PDF this \(thisDevice) can show" }
         url = u
     }
 
@@ -137,7 +137,7 @@ enum ShownState {
         case .asking: return k + far
         case .there where bytes == 0: return "\(k)\(far) · Empty"
         case .text where kind == .web: return what
-        case .there, .text: return what + (!cannot.isEmpty ? " · " + cannot : url != nil ? "" : willPlay ? " · Tap to load" : " · This iPhone cannot play it")
+        case .there, .text: return what + (!cannot.isEmpty ? " · " + cannot : url != nil ? "" : willPlay ? " · Tap to load" : " · This \(thisDevice) cannot play it")
         case .sheet: return what
         case let .folder(n): return shownDetail(.folder, bytes: 0, items: n) + far
         case .gone: return goneWords

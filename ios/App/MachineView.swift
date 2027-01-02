@@ -15,7 +15,7 @@ struct MachineView: View {
                     .padding(.horizontal, Space.inset).padding(.bottom, 12)
                 if let k = model.kept.first(where: { $0.address == machine.id }), let by = k.by {
                     AlertCard(kind: .info, title: "Added by \(Kept.name(by)): \(k.name)", detail: k.through == nil ? "" : "Reached through \(Kept.name(by)), while it is awake.") {
-                        Button("Remove") { model.path.removeAll(); model.forget(machine.id) }.buttonStyle(.final(.outline, small: true))
+                        Button("Remove") { model.forget(machine.id) }.buttonStyle(.final(.outline, small: true))
                     }
                     .padding(.horizontal, Space.inset).padding(.bottom, 12)
                 }
@@ -89,7 +89,7 @@ struct MachineView: View {
         .sheet(isPresented: $browsing) {
             FolderBrowser(machine: machine) { path in
                 browsing = false
-                model.path.append(.project(machine.remote.at(path)))
+                model.go(.project(machine.remote.at(path)))
             }
         }
     }
@@ -127,7 +127,7 @@ struct StorageSheet: View {
                     line(name: heldName(h.key), about: heldAbout(h.key), size: h.bytes, warn: disk.tooLarge(h.key, h.bytes))
                 }
             } footer: {
-                Text("Archiving a chat frees no space. Nothing is cleared from this iPhone: Final on a Mac clears that Mac's picture copies and server log.")
+                Text("Archiving a chat frees no space. Nothing is cleared from this \(thisDevice): Final on a Mac clears that Mac's picture copies and server log.")
                     .font(Face.micro).foregroundStyle(Ink.muted)
             }
         }

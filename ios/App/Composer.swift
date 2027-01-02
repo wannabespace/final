@@ -69,6 +69,9 @@ struct Composer: View {
                     // A keyboard's Up and Down go through what was sent, as on the Mac.
                     .onKeyPress(.upArrow) { step(true) ? .handled : .ignored }
                     .onKeyPress(.downArrow) { step(false) ? .handled : .ignored }
+                    .onKeyPress(keys: [.return], phases: .down) { enter($0) }
+                    // The field ends its editing on a keyboard's Return whatever was made of it.
+                    .onSubmit { if sheet == nil { focused = true } }
                 HStack(spacing: 2) {
                     Menu {
                         PhotosPicker(selection: $photos, maxSelectionCount: 6, matching: .images) { Label("Photo Library", systemImage: "photo.on.rectangle") }
@@ -135,12 +138,25 @@ struct Composer: View {
         #endif
         .onChange(of: photos) { _, items in Task { await load(items) } }
         .onChange(of: mention != nil) { _, on in if on && files == nil { Task { await loadFiles() } } }
-        .sheet(isPresented: $camera) { CameraPicker { save($0) }.ignoresSafeArea() }
+        .fullScreenCover(isPresented: $camera) { CameraPicker { save($0) }.ignoresSafeArea() }
         .photosPicker(isPresented: $picking, selection: $photos, maxSelectionCount: 6, matching: .images)
         .onChange(of: slash != nil) { _, on in
             guard on, yours == nil else { return }
             Task { yours = readYours((try? await project.machine.run(Script.commands)) ?? "") }
         }
+    }
+
+    /// A keyboard's Return, as on the Mac: takes the first row of an open list, else sends; with Shift or
+    /// Option it is a new line, and while a word is being composed (Japanese, Chinese) it is the keyboard's own.
+    private func enter(_ press: KeyPress) -> KeyPress.Result {
+        let field = typedIn()
+        if field?.markedTextRange != nil { return .ignored }
+        // Left to the field, Return with Shift ends its editing and types nothing.
+        if !press.modifiers.isDisjoint(with: [.shift, .option]) { field?.insertText("\n"); return .handled }
+        if let m = mention, let f = files, let first = Mentions.hits(f, m).first { take(first) }
+        else if let t = slash, let r = slashRows(for: t).first { takeSlash(r, t) }
+        else if canSend { act() }
+        return .handled
     }
 
     // MARK: The / list
@@ -330,6 +346,7 @@ struct SendStop: View {
             .contentShape(Finger())
         }
         .buttonStyle(PressDown())
+        .keyboardShortcut(stop ? KeyboardShortcut(".") : nil)
         .disabled(!enabled)
         .accessibilityLabel(stop ? "Stop" : resume ? "Continue" : waits ? "Send at the next step" : "Send")
         .sensoryFeedback(.impact(weight: .light), trigger: stop)
@@ -432,12 +449,16 @@ struct Mentions: View {
     var files: [String]
     var typed: String
     var take: (String) -> Void
-    var body: some View {
+    static func hits(_ files: [String], _ typed: String) -> [String] {
         let t = typed.lowercased()
-        let hits = Array((t.isEmpty ? files : files.filter { $0.lowercased().contains(t) }).sorted { a, b in
+        return Array((t.isEmpty ? files : files.filter { $0.lowercased().contains(t) }).sorted { a, b in
             let an = (a as NSString).lastPathComponent.lowercased().hasPrefix(t), bn = (b as NSString).lastPathComponent.lowercased().hasPrefix(t)
             return an != bn ? an : a.count < b.count
         }.prefix(6))
+    }
+
+    var body: some View {
+        let hits = Self.hits(files, typed)
         VStack(spacing: 0) {
             ForEach(hits, id: \.self) { f in
                 Button { take(f) } label: { Row(symbol: "doc", title: (f as NSString).lastPathComponent, detail: (f as NSString).deletingLastPathComponent).padding(.horizontal, 4) }
@@ -449,6 +470,13 @@ struct Mentions: View {
         .clipShape(floating)
         .glassEffect(.regular, in: floating)
     }
+}
+
+/// The field that has the keyboard: its marked text is what an input method has not settled yet.
+@MainActor private func typedIn() -> UITextInput? {
+    func field(_ v: UIView) -> UIView? { v.isFirstResponder ? v : v.subviews.lazy.compactMap(field).first }
+    let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+    return window.flatMap(field) as? UITextInput
 }
 
 /// The camera, as UIKit offers it.

@@ -93,7 +93,7 @@ private final class Wire: Exec, @unchecked Sendable {
 @Test func aServerOfOtherLinesSaysWhatToUpdate() {
     #expect(otherFinal("build\t9\t\(serverLines)", "mini") == "")
     #expect(otherFinal("build\t9", "mini") == "Update Final on mini.")
-    #expect(otherFinal("build\t9\t\(serverLines + 1)", "mini") == "Update Final on this phone.")
+    #expect(otherFinal("build\t9\t\(serverLines + 1)", "mini") == "Update Final on this iPhone.")
 }
 
 /// Continue asks the server once the person stopped the turn, not with the second tap of a double tap on Stop.

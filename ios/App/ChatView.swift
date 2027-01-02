@@ -428,12 +428,15 @@ struct ChatView: View {
                 .padding(.horizontal, Space.column)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
+                .frame(maxWidth: Space.reading).frame(maxWidth: .infinity)
                 // Rows of the working turn open and close, the rows under them moving with them; only
                 // on screen at its end, with motion allowed.
                 .animation(model.active && atEnd && !still ? Motion.grow : nil, value: growKey(c))
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
+            // A chat shorter than the screen begins at its top, as on the Mac.
+            .defaultScrollAnchor(.top, for: .alignment)
             // Its end goes out of sight as a block lands too, and as the lazy stack learns the true
             // heights of what it guessed: only the person's own scroll takes the transcript off its
             // end, and till then it is kept there.
@@ -443,6 +446,7 @@ struct ChatView: View {
                 endSeen = seen
                 if seen { atEnd = true } else if phase == .idle && atEnd { settle(reader) } else if phase != .animating { atEnd = false }
             }
+            .modifier(Resized { if atEnd, phase == .idle { settle(reader) } })
             .onScrollPhaseChange { old, p in
                 phase = p
                 if p == .idle && old != .animating { atEnd = endSeen }
@@ -530,6 +534,7 @@ struct ChatView: View {
                         .id(handed)
                         .matchedGeometryEffect(id: "composer", in: space)
                 }
+                .frame(maxWidth: Space.reading).frame(maxWidth: .infinity)
             }
             .task(id: c.cwd) {
                 guard c.inWorktree, project.machine.id != Demo.address else { return }
@@ -611,7 +616,7 @@ struct EmptyChat: View {
                 LinkNote(state: project.state, machine: project.machine) { project.retry() }
             }
             .padding(.horizontal, Space.column)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: Space.reading).frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
         // The / and @ lists open over the composer: what is under it stays where it is, so the
@@ -1101,6 +1106,18 @@ struct JobsCard: View {
                     .padding(.horizontal, 12).frame(minHeight: Space.row)
                 }
             }
+        }
+    }
+}
+
+/// Turned or unfolded, a chat shorter than the screen can keep the offset of the old size, its rows out
+/// of sight over the top: `settle` runs once the new size stands.
+private struct Resized: ViewModifier {
+    var settle: @MainActor () -> Void
+
+    func body(content: Content) -> some View {
+        content.onScrollGeometryChange(for: CGSize.self) { $0.containerSize } action: { _, _ in
+            Task { try? await Task.sleep(for: .milliseconds(300)); settle() }
         }
     }
 }

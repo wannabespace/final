@@ -77,12 +77,13 @@ struct ChatsView: View {
             ToolbarItem(placement: .topBarTrailing) { ArrangeMenu(text: $arranged) }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("New Chat", systemImage: "square.and.pencil") { model.path.append(.chat(project.address, project.newID())) }
+                    Button("New Chat", systemImage: "square.and.pencil") { model.go(.chat(project.address, project.newID())) }
                     Button("New Agent", systemImage: "person.crop.square") { newBot() }
                 } label: { Image(systemName: "square.and.pencil") } primaryAction: {
-                    model.path.append(.chat(project.address, project.newID()))
+                    model.go(.chat(project.address, project.newID()))
                 }
                 .accessibilityLabel("New chat")
+                .keyboardShortcut("n")
             }
         }
         .overlay {
@@ -90,7 +91,7 @@ struct ChatsView: View {
                 VStack(spacing: 12) {
                     Sunrise().frame(width: 200, height: 70)
                     Text("No chats here yet").font(Face.line).foregroundStyle(Ink.muted)
-                    Button("New Chat") { model.path.append(.chat(project.address, project.newID())) }.buttonStyle(.final(.primary))
+                    Button("New Chat") { model.go(.chat(project.address, project.newID())) }.buttonStyle(.final(.primary))
                 }
             }
         }
@@ -103,7 +104,7 @@ struct ChatsView: View {
     }
 
     @ViewBuilder private func row(_ c: Chat, indent: CGFloat = 0) -> some View {
-        NavigationLink(value: Route.chat(project.address, c.id)) { ChatRow(chat: c, model: project.label(c), arranged: Arrangement(arranged), place: rowPlace(c, Arrangement(arranged), many: manyStarts(project.listed), machine: nil, gone: project.machine.gone.contains(c.cwd)), needsYou: project.needsYou(c), found: project.foundIn(c, find)) }
+        ChatLink(project: project, id: c.id) { ChatRow(chat: c, model: project.label(c), arranged: Arrangement(arranged), place: rowPlace(c, Arrangement(arranged), many: manyStarts(project.listed), machine: nil, gone: project.machine.gone.contains(c.cwd)), needsYou: project.needsYou(c), found: project.foundIn(c, find)) }
             .listRowBackground(Ink.surface)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: Space.column + indent, bottom: 0, trailing: Space.column))
@@ -132,14 +133,14 @@ struct ChatsView: View {
 
     private func newBot() {
         let id = project.newBot(freshSeed())
-        model.path.append(.chat(project.address, id))
+        model.go(.chat(project.address, id))
     }
 
     /// Bots come first: each with what it started under it once the person opens it (`under`).
     @ViewBuilder private var bots: some View {
         Section {
             ForEach(shown(project.bots)) { b in
-                NavigationLink(value: Route.chat(project.address, b.id)) { BotRow(bot: b, project: project, open: unfolded(opened, b.id)) { withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Motion.room) { opened = folding(opened, b.id) } } }
+                ChatLink(project: project, id: b.id) { BotRow(bot: b, project: project, open: unfolded(opened, b.id)) { withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Motion.room) { opened = folding(opened, b.id) } } }
                     .listRowBackground(Ink.surface).listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 0, leading: Space.column, bottom: 0, trailing: Space.column))
                     .swipeActions(edge: .trailing) {
@@ -173,6 +174,28 @@ struct ChatsView: View {
     private func shown(_ list: [Chat]) -> [Chat] { find.isEmpty ? list : list.filter { project.matches($0, find) } }
 }
 
+/// A chat's row as a control: a level over the list, or where there are two columns the chat beside it,
+/// its row marked while it is open there.
+struct ChatLink<Label: View>: View {
+    var project: Project
+    var id: String
+    @ViewBuilder var label: Label
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.wide { Button { model.go(.chat(project.address, id)) } label: { label.openMark(model.beside(project.machine.id, id)) }.buttonStyle(RowStyle()) }
+        else { NavigationLink(value: Route.chat(project.address, id)) { label } }
+    }
+}
+
+extension View {
+    /// The row of the chat open beside the list: `selected`, a little wider than its words.
+    func openMark(_ on: Bool) -> some View {
+        background { if on { Notched().fill(Ink.selected).padding(.horizontal, -Space.inset) } }
+            .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
 /// The Archived section's head: its count and a rule, a tap on which folds it (open while a
 /// search finds in it).
 struct ArchivedHeader: View {
@@ -185,7 +208,7 @@ struct ArchivedHeader: View {
             withAnimation(Motion.room) { open.toggle() }
         } label: {
             HStack(spacing: 8) {
-                Text("ARCHIVED").font(Face.micro).foregroundStyle(Ink.muted)
+                Text("ARCHIVED").font(Face.micro).foregroundStyle(Ink.muted).lineLimit(1).fixedSize()
                 Roll(value: count) { Text("\(count)").font(Face.micro.monospacedDigit()).foregroundStyle(Ink.muted) }
                 DitherRule()
                 Mark(symbol: open || finding ? "chevron.down" : "chevron.right")

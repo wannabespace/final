@@ -62,6 +62,10 @@ Phones
   was compacted opens to the hand-over.
 - On Android a chat that asked you something says that it needs you until you answer, also once you have opened it.
 - On both phones the pictures and files in a subagent's reply show and open when it works on another machine.
+- Final is an iPad app too, and fits an iPhone Duo opened: every chat of every machine on the left, grouped by project,
+  the open one on the right. Machines are a row over the list. Narrow or folded, it is the iPhone's one column.
+- With a keyboard on an iPad or iPhone: Return sends or takes the first row of a list, Shift+Return is a new line, ⌘N a
+  new chat, ⌘. stops.
 - iPhone: the message field and its / and @ lists have the phone's own soft corners, one inset on every side and a round
   Send, which is only a faint arrow while there is nothing to send.
 

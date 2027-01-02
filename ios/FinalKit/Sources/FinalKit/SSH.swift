@@ -15,7 +15,7 @@ public enum SSHFailure: Error, CustomStringConvertible, Sendable {
 
     public var description: String {
         switch self {
-        case .newHost: "is new to this iPhone"
+        case .newHost: "is new to this \(thisDevice)"
         case .changedHost: "host key has changed"
         case .refused: "permission denied (publickey)"
         case .closed: "connection closed"
