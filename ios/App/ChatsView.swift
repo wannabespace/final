@@ -50,6 +50,7 @@ struct ChatsView: View {
                 }
             }
         }
+        .modifier(Reordered(order: groups.flatMap { $0.1.map(\.id) } + project.bots.map(\.id), finding: !find.isEmpty))
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Ink.surface)
@@ -172,6 +173,21 @@ struct ChatsView: View {
     /// Chats whose title or words hold what is typed.
     /// What the server finds answers for the chats this device holds only as rows.
     private func shown(_ list: [Chat]) -> [Chat] { find.isEmpty ? list : list.filter { project.matches($0, find) } }
+}
+
+/// A list whose rows come, go and change places moving, but for its first rows and what a search finds: those are
+/// there at once.
+struct Reordered: ViewModifier {
+    var order: [String]
+    var finding: Bool
+    @State private var was: [String] = []
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    func body(content: Content) -> some View {
+        let now = finding ? [] : order
+        content.animation(still || was.isEmpty || now.isEmpty ? nil : Motion.room, value: now)
+            .onChange(of: now, initial: true) { was = now }
+    }
 }
 
 /// A chat's row as a control: a level over the list, or where there are two columns the chat beside it,

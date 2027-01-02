@@ -95,6 +95,7 @@ struct EverywhereView: View {
                 }
             }
         }
+        .modifier(Reordered(order: groups.flatMap { $0.1.map(\.id) }, finding: !find.isEmpty))
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Ink.surface)
