@@ -9,12 +9,19 @@ import hashlib, json, os, re, subprocess, sys, threading, time, urllib.error, ur
 FINAL, HOME = sys.argv[1], os.path.realpath(sys.argv[2])
 SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_e2e_server.py")
 WEB = HOME + "/web"
+# What nothing starts without on Windows, where a file has no mode either.
+BASE = {k: os.environ[k] for k in ("SYSTEMROOT", "USERPROFILE", "TEMP") if os.name == "nt"}
 SECRETS = ["stand-in-value-one", "stand-in-value-two", "stand-in-access-", "stand-in-refresh-"]
 said = []
 
 
 def env(**more):
-    return dict({"HOME": HOME, "PATH": os.environ["PATH"], "FINAL_DEBUG": "1", "FINAL_OPEN": "none"}, **more)
+    return dict(BASE, **{"HOME": HOME, "PATH": os.environ["PATH"], "FINAL_DEBUG": "1", "FINAL_OPEN": "none"}, **more)
+
+
+def kept(path, mode):
+    """Whether only the person may read what is at `path`."""
+    return os.name == "nt" or os.stat(path).st_mode & 0o777 == mode
 
 
 def run(*args, stdin="", **more):
@@ -77,7 +84,7 @@ def checks(at):
         says("add " + kind, run("add", kind, "--", sys.executable, SERVER, "stdio", kind), 0, kind + " is added: ready, 8 tools.\n")
     for name, path in [("web", "/now"), ("events", "/now/sse"), ("old", "/before"), ("cut", "/before/cut")]:
         says("add " + name, run("add", name, at + path), 0, name + " is added: ready, 8 tools.\n")
-    holds("the file", os.stat(HOME + "/.final/mcp.json").st_mode & 0o777 == 0o600)
+    holds("the file", kept(HOME + "/.final/mcp.json", 0o600))
     kept = {s["name"]: s["legacy"] for s in json.load(open(HOME + "/.final/mcp.json"))["servers"]}
     holds("the form each speaks is kept", kept == {"now": False, "before": True, "strict": True, "web": False, "events": False, "old": True, "cut": True}, kept)
     for name in kept:
@@ -89,7 +96,7 @@ def checks(at):
         says(name + " stdin", run("call", name, "add", "-", stdin='{"a": 4, "b": 5}'), 0, 'The sum is known.\n{\n  "sum": 9\n}\n')
         r = run("call", name, "pic")
         path = r.stdout.splitlines()[-1]
-        holds(name + " picture", path.startswith(HOME + "/.final/mcp/") and path.endswith(".png") and open(path, "rb").read() == b"\x89PNG\r\n\x1a\nstand-in" and os.stat(path).st_mode & 0o777 == 0o600, r.stdout)
+        holds(name + " picture", path.startswith(HOME + "/.final/mcp/") and path.endswith(".png") and open(path, "rb").read() == b"\x89PNG\r\n\x1a\nstand-in" and kept(path, 0o600), r.stdout)
         says(name + " error", run("call", name, "fail"), 1, "", "It does not work today.")
         says(name + " unknown tool", run("call", name, "ech", "text=1"), 1, "", "did you mean echo?")
     says("a tool whole", run("tools", "web", "echo"), 0, 'echo\n\nSays it back.\nThe second line.\n\nInput schema:\n{\n  "type": "object",\n  "properties": {\n    "text": {\n      "type": "string"\n    }\n  }\n}\n')
@@ -160,7 +167,7 @@ def checks(at):
     holds("how each stands", {r["name"]: r["state"] for r in rows}["liar"] == "signedout" and len(rows) == 13 and rows[0]["state"] == "ready", rows)
     # Nothing secret in a file but where secrets are kept, nor in anything said.
     keys = HOME + "/.final/keys"
-    holds("the keys are the person's", os.stat(keys).st_mode & 0o777 == 0o700 and all(os.stat(keys + "/" + k).st_mode & 0o777 == 0o600 for k in os.listdir(keys)))
+    holds("the keys are the person's", kept(keys, 0o700) and all(kept(keys + "/" + k, 0o600) for k in os.listdir(keys)))
     for d, _, files in os.walk(HOME):
         for f in files:
             if d == keys or d.startswith(WEB):

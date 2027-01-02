@@ -11,8 +11,8 @@ $scratch = Join-Path ([IO.Path]::GetTempPath()) "final-proof-$PID"
 New-Item -ItemType Directory -Force $pictures, "$scratch\.final", "$scratch\project" | Out-Null
 $env:HOME = (Get-Item $scratch).FullName.Replace('\', '/'); $env:FINAL_DEBUG = '1'; $env:FINAL_TERMINAL = 'none'; $env:FINAL_TRASH = ''
 $place = "$env:LOCALAPPDATA\Programs\Final"; $exe = "$place\current\final.exe"
-function Windows-Of { @(Get-Process final -ErrorAction Ignore | Where-Object { $_.Path -eq $exe -and $_.MainWindowHandle -ne 0 }) }
-function Servers { @(Get-CimInstance Win32_Process -Filter "Name='final.exe'" | Where-Object { $_.CommandLine -like '*--serve*' }) }
+function Windows-Of { , @(Get-Process final -ErrorAction Ignore | Where-Object { $_.Path -eq $exe -and $_.MainWindowHandle -ne 0 }) }
+function Servers { , @(Get-CimInstance Win32_Process -Filter "Name='final.exe'" | Where-Object { $_.CommandLine -like '*--serve*' }) }
 function Build-Of { (Get-Content "$place\current\about.json" -Raw | ConvertFrom-Json).build }
 function Say([string] $word) { Set-Content "$scratch\.final\inject.new" $word; Move-Item -Force "$scratch\.final\inject.new" "$scratch\.final\inject" }
 function Picture([string] $name) {
