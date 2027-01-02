@@ -654,6 +654,13 @@ public final class Project: Identifiable {
         return c.whole && c.earlier == 0 ? c.said(Wanted(f)) : linesFor == f ? hitLines[c.id] ?? "" : ""
     }
 
+    /// Whether chats the search `find` asks for may still come (`App.still_finding`): the list is not in, or the server
+    /// has not answered for those this device does not hold whole. A link that failed brings none.
+    public func looking(_ find: String) -> Bool {
+        if case .failed = state { return false }
+        return !ready || hitsFor != find.trimmingCharacters(in: .whitespaces) && chats.contains { !$0.whole || $0.earlier > 0 }
+    }
+
     /// The search typed: the server is asked what its transcripts hold (`find`) when some chat
     /// here is not held whole.
     public func search(_ find: String) {

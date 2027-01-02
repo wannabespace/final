@@ -114,6 +114,7 @@ internal fun ChatsScreen(project: Project) {
                 }
             }
             val away = project.archived
+            if (find.isNotBlank() && project.chats.isNotEmpty() && bots.isEmpty() && found.isEmpty() && away.none { project.matches(it, find) } && !project.looking(find)) noneFound(find)
             if (away.isNotEmpty()) {
                 val shown = archived || find.isNotBlank()
                 item("archived") {
@@ -126,6 +127,11 @@ internal fun ChatsScreen(project: Project) {
         }
     }
     renaming?.let { c -> RenameDialog(c.title, c.isBot, { renaming = null }) { project.rename(c.id, it) } }
+}
+
+/** What a search says in place of a list with nothing in it, the typed cut before its closing quote. */
+private fun LazyListScope.noneFound(find: String) = item {
+    Text("Nothing for “${find.trim()}”", Modifier.fillMaxWidth().padding(48.dp), Ink.muted, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, textAlign = TextAlign.Center, style = Face.line)
 }
 
 /** A row of a list that comes, goes and changes places moving; what a search finds is there at once. */
@@ -262,7 +268,7 @@ internal fun EverywhereScreen() {
             }
             if (all.isEmpty() && links.all { it.state == LinkState.Joined }) item {
                 Text("No chats on your machines yet", Modifier.fillMaxWidth().padding(48.dp), Ink.muted, textAlign = TextAlign.Center, style = Face.line)
-            }
+            } else if (find.isNotBlank() && found.isEmpty() && links.none { it.looking(find) }) noneFound(find)
         }
     }
 }

@@ -33,4 +33,17 @@ class PicturesTests {
         r.put("c", 3)
         expect(r.get("b") == null && r.get("a") == 1 && r.get("c") == 3 && r.count == 2)
     }
+
+    // chat/composer_tests.blood's and machines/ties_tests.blood's cases of a picture's tag.
+    @Test fun aPicturesTagGoesWhereItsPictureDoes() {
+        val (d, tags) = Kept.Draft("make").attach(listOf("/i/1.png", "/i/2.png"), "make", "")
+        expect(tags == " [Image 1] [Image 2] " && d.images == listOf("/i/1.png", "/i/2.png"))
+        val (three, last) = d.attach(listOf("/i/3.png"), "", " it")
+        expect(last == "[Image 3]")
+        val less = three.copy(text = "é [Image 1] as [Image 2] or [Image 3] [Image 4]").detach(0)
+        expect(less.text == "é as [Image 1] or [Image 2] [Image 4]" && less.images == listOf("/i/2.png", "/i/3.png"))
+        val back = less.behind(Item(Kind.User, "see [Image 1]", images = listOf("/i/0.png")))
+        expect(back.text == "see [Image 1]\n\né as [Image 2] or [Image 3] [Image 4]" && back.images == listOf("/i/0.png", "/i/2.png", "/i/3.png"))
+        expect(untagged("[Image 1]", 1) == "" && untagged("[Image 1] like [Image 2]", 1) == "like [Image 2]")
+    }
 }

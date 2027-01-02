@@ -94,7 +94,7 @@ struct ChatsView: View {
                     Text("No chats here yet").font(Face.line).foregroundStyle(Ink.muted)
                     Button("New Chat") { model.go(.chat(project.address, project.newID())) }.buttonStyle(.final(.primary))
                 }
-            }
+            } else if !find.isEmpty && shown(project.bots + project.listed + project.archived).isEmpty && !project.looking(find) { NoneFound(find: find) }
         }
         .alert(renaming?.isBot == true ? "Rename Agent" : "Rename Chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField(renaming?.isBot == true ? "Name" : "Title", text: $title)
@@ -173,6 +173,16 @@ struct ChatsView: View {
     /// Chats whose title or words hold what is typed.
     /// What the server finds answers for the chats this device holds only as rows.
     private func shown(_ list: [Chat]) -> [Chat] { find.isEmpty ? list : list.filter { project.matches($0, find) } }
+}
+
+/// What a search says in place of a list with nothing in it, the typed cut before its closing quote.
+struct NoneFound: View {
+    var find: String
+
+    var body: some View {
+        Text("Nothing for “\(find.trimmingCharacters(in: .whitespaces))”").font(Face.line).foregroundStyle(Ink.muted)
+            .lineLimit(1).truncationMode(.middle).padding(.horizontal, Space.column)
+    }
 }
 
 /// A list whose rows come, go and change places moving, but for its first rows and what a search finds: those are

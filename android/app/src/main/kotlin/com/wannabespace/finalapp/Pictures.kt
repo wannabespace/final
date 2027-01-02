@@ -24,6 +24,7 @@ import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -68,6 +69,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -292,6 +294,10 @@ internal fun Picture(ref: PictureRef, all: List<PictureRef>, modifier: Modifier 
         PictureViewer(list, list.indexOf(ref)) { open = false }
     }
 }
+
+/** A thumbnail's number over its foot, the one its tag in the message has; what it is called says it aloud. */
+@Composable
+internal fun BoxScope.Number(n: Int) = Text("$n", Modifier.align(Alignment.BottomStart).padding(4.dp).background(Ink.input, Notched()).padding(horizontal = 5.dp).clearAndSetSemantics {}, Ink.fg, style = Face.micro)
 
 /** A reply's image block: one picture as wide as fits up to 400 dp tall, several side by side 200 dp
  *  tall; a picture that names no file reads as its link. */

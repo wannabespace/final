@@ -141,7 +141,7 @@ struct Composer: View {
         #endif
         .onChange(of: photos) { _, items in Task { await load(items) } }
         .onChange(of: mention != nil) { _, on in if on && files == nil { Task { await loadFiles() } } }
-        .fullScreenCover(isPresented: $camera) { CameraPicker { save($0) }.ignoresSafeArea() }
+        .fullScreenCover(isPresented: $camera) { CameraPicker { attach([$0]) }.ignoresSafeArea() }
         .photosPicker(isPresented: $picking, selection: $photos, maxSelectionCount: 6, matching: .images)
         .onChange(of: slash != nil) { _, on in
             guard on, yours == nil else { return }
@@ -242,11 +242,11 @@ struct Composer: View {
     private var thumbs: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(draft.images, id: \.self) { path in
+                ForEach(Array(draft.images.enumerated()), id: \.element) { k, path in
                     ZStack(alignment: .topTrailing) {
-                        Picture(ref: PictureRef(path: path), all: draft.images.map { PictureRef(path: $0) }, fill: true).frame(width: 56, height: 56).clipShape(Notched())
-                        Button { draft.images.removeAll { $0 == path } } label: { Mark(symbol: "xmark", ink: Ink.fg).frame(width: Tall.mini, height: Tall.mini).background(Ink.input).clipShape(Notched()).contentShape(Finger()) }
-                            .buttonStyle(.plain).accessibilityLabel("Remove image")
+                        Picture(ref: PictureRef(path: path, alt: "Image \(k + 1)"), all: draft.images.map { PictureRef(path: $0) }, fill: true).frame(width: 56, height: 56).clipShape(Notched()).numbered(k + 1)
+                        Button { draft.detach(k) } label: { Mark(symbol: "xmark", ink: Ink.fg).frame(width: Tall.mini, height: Tall.mini).background(Ink.input).clipShape(Notched()).contentShape(Finger()) }
+                            .buttonStyle(.plain).accessibilityLabel("Remove image \(k + 1)")
                     }
                 }
             }
@@ -304,22 +304,37 @@ struct Composer: View {
     }
 
     private func load(_ items: [PhotosPickerItem]) async {
-        for it in items { if let data = try? await it.loadTransferable(type: Data.self) { save(data) } }
+        var all: [Data] = []
+        for it in items { if let data = try? await it.loadTransferable(type: Data.self) { all.append(data) } }
+        attach(all)
         photos = []
     }
 
     private func pasteImage() {
-        if let i = UIPasteboard.general.image, let d = i.pngData() { save(d) }
+        if let i = UIPasteboard.general.image, let d = i.pngData() { attach([d]) }
+    }
+
+    /// Puts pictures in the draft, their tags at the caret, or at the end while the field has no keyboard.
+    private func attach(_ pictures: [Data]) {
+        let paths = pictures.compactMap(save)
+        if paths.isEmpty { return }
+        if focused, let f = typedIn(), let at = f.selectedTextRange,
+           let before = f.textRange(from: f.beginningOfDocument, to: at.start), let after = f.textRange(from: at.end, to: f.endOfDocument) {
+            f.insertText(draft.attach(paths, before: f.text(in: before) ?? "", after: f.text(in: after) ?? ""))
+        } else {
+            let tags = draft.attach(paths, before: draft.text, after: "")
+            draft.text += tags
+        }
     }
 
     /// Keeps an image's bytes for the next send: as JPEG unless it is small.
-    private func save(_ data: Data) {
+    private func save(_ data: Data) -> String? {
         var bytes = data
         if data.count > 1_500_000, let i = UIImage(data: data), let j = i.jpegData(compressionQuality: 0.8) { bytes = j }
         let png = bytes.starts(with: [0x89, 0x50])
         let url = Kept.images.appendingPathComponent(UUID().uuidString + (png ? ".png" : ".jpg"))
-        guard (try? bytes.write(to: url)) != nil else { return }
-        draft.images.append(url.path)
+        guard (try? bytes.write(to: url)) != nil else { return nil }
+        return url.path
     }
 }
 
