@@ -65,6 +65,12 @@ until_true "it opens again" shown 90
 until_true "one server runs" served 60
 sleep 3
 import -window root /tmp/updated.png
+# The command that opens it ends, and its mount with it.
+"$HOME/Apps/Final.AppImage" window open "$HOME/project" >/tmp/window.log 2>&1 || fail "the command opens a second window"
+until_true "a second window opens" '[ "$(xdotool search --onlyvisible --name "^Final$" | wc -l)" = 2 ]' 60
+sleep 5
+[ "$(xdotool search --onlyvisible --name '^Final$' | wc -l)" = 2 ] || fail "it stays when what opened it is gone"
+echo "  it stays when what opened it is gone"
 kill $feed
 for p in $(pgrep -u proof -f -- '--serve|--window'); do kill "$p" || true; done
 kill $xvfb
