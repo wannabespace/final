@@ -43,12 +43,15 @@ if [ -n "$stale" ]; then
     [ $# -gt 0 ] || exit 0
 fi
 
+# A .deb is an `ar` archive, which the Mac's tar reads and GNU's does not.
+part() { if [ "$(uname)" = Darwin ]; then tar -xOf "$1" data.tar.zst; else ar p "$1" data.tar.zst; fi; }
+
 # deb FILE SHA256 FOLDER: Ubuntu's package FILE unpacked into FOLDER, refused unless it is that one.
 deb() {
     curl -fsSL --proto =https --proto-redir =https --retry 3 -o "$tree/$1" "https://launchpad.net/ubuntu/+archive/primary/+files/$1"
     echo "$2  $tree/$1" | shasum -a 256 -c - >/dev/null || { echo "headless/build.sh: $1 is not the file expected" >&2; exit 1; }
     # No shared library, nor its papers: a static link takes none, and some are links to files of other packages.
-    tar -xOf "$tree/$1" data.tar.zst | zstd -dc | tar -xf - -C "$3" --exclude '*.so' --exclude ./usr/share
+    part "$tree/$1" | zstd -dc | tar -xf - -C "$3" --exclude '*.so' --exclude ./usr/share
 }
 # musl ARCH: the folder with that architecture's files, fetched when it is not there.
 musl() {
