@@ -2,6 +2,12 @@
 
 ## Next
 
+On Linux
+
+- Final runs on Linux, x64 and arm64, from Ubuntu 22.04 on: an AppImage, which updates itself, and a .deb. Chats on the
+  machine itself and on those you reach by ssh, and the `final` command.
+- Dictation and reading the text of a picture stay on the Mac.
+
 On Windows
 
 - Final runs on Windows 10 and 11, x64: chats on the PC itself and on the machines you reach by ssh, the `final`
