@@ -26,7 +26,24 @@ test "each day starts at its own midnight, one an hour short too" {
     assert moved[24] == 19995 * 24 * h - h && moved[25] == 19996 * 24 * h - 2 * h && moved[25] - moved[24] == 23 * h && moved[24] - moved[23] == 24 * h
 }
 
-test "the page asks this Mac's server alone, says the week or the month, and keeps what it said while it asks again" {
+/// A day's use of `model` in `home`: `n` turns of a million tokens in, two read from the cache and a tenth out.
+priv fn used_on(day: u64, model: str, home: str, n: u64, agent: Agent = Agent.Claude) -> Spent { Spent { day, agent, model: model.clone(), home: home.clone(), turns: n, input: n * 1000000, cached: n * 2000000, output: n * 100000 } }
+
+/// A window tied to mini, which answers, and to box, which is stopped, with the page open.
+priv fn spent_far() -> App {
+    let a = spent_app("")
+    a.hosts = ["ssh://mini", "ssh://box"]
+    a.linked = a.hosts.clone()
+    a.ties = [Tie { machine: "ssh://mini", joined: true, whole: true }, Tie { machine: "ssh://box", note: "box is stopped.", failed: true, asleep: true }]
+    does(mut a, Msg.Settings)
+    a.asks_at.clear()
+    does(mut a, Msg.Spent)
+    a
+}
+
+priv fn spent_shows(mut a: App, by: SpentBy, only: Option<str> = .None, month: bool = false) { does(mut a, Msg.SpentShow { month, by, only: only.clone() }) }
+
+test "the page asks this Mac alone where there is no other, says the week or the month, and keeps what it said while it asks again" {
     let a = spent_app("")
     does(mut a, Msg.Settings)
     a.asks_at.clear()
@@ -35,19 +52,94 @@ test "the page asks this Mac's server alone, says the week or the month, and kee
     assert read_days(a.asks_at[0].1.trim_end().split("\t").slice(1, 31)) == a.spending.days
     // Its line names no chat, so it waits for none.
     assert line_chat(a.asks_at[0].1).is_empty()
-    let line = spent_record([Spent { day: 29, model: "claude-opus-5-5", turns: 2, tokens: 2000000, cached: 1000000, cost: 3.5, priced: true }, Spent { day: 23, agent: Agent.Codex, model: "gpt-6.3-astra", turns: 1, tokens: 500 }, Spent { day: 22, model: "claude-opus-5-5", turns: 1, tokens: 1000000, cost: 1.0, priced: true }])
-    a.receive(line)
-    assert !a.spent_waits() && a.spent_total() == ("2M tokens", "$3.50") && a.spent_days() == [500, 0, 0, 0, 0, 0, 2000000]
-    let rows = a.spent_models()
-    assert rows.len() == 2 && rows[0].name == "Opus 5.5" && rows[0].under == "Claude Code · 2 turns · 50% cached" && rows[0].cost == "$3.50"
-    // No price is made up where a CLI gives none.
-    assert rows[1].under == "Codex · 1 turn" && rows[1].cost.is_empty() && rows[1].tokens == "500"
-    assert a.spent_note().ends_with("a sign-in does not pay it.")
-    does(mut a, Msg.SpentDays { month: true })
-    assert a.spent_page() && a.spent_total() == ("3M tokens", "$4.50") && a.spent_days().len() == 30 && a.spent_models()[0].under == "Claude Code · 3 turns · 33% cached"
+    a.receive(spent_record([used_on(29, "claude-opus-5-5", "/w", 2), used_on(23, "gpt-6.3-astra", "/w", 1, Agent.Codex), used_on(22, "claude-opus-5-5", "/w", 1)]))
+    // Opus 5.5 is $4 in, $0.20 cached and $20 out: $6.40 a turn. GPT-6.3 Astra is $8, $0.40 and $40: $12.80.
+    assert !a.spent_waits() && a.spent_total().used.tokens() == 9300000 && money(a.spent_total().cost) == "$$25.60" && a.spent_days() == [3100000, 0, 0, 0, 0, 0, 6200000]
+    let rows = a.spent_lines()
+    assert rows.len() == 2 && rows[0].name == "Opus 5.5" && rows[0].under == "Claude Code · 2 turns · 64% cached" && money(rows[0].cost) == "$$12.80"
+    assert rows[1].under == "Codex · 1 turn · 64% cached" && money(rows[1].cost) == "$$12.80"
+    spent_shows(mut a, SpentBy.Model, .None, true)
+    assert a.spent_page() && money(a.spent_total().cost) == "$$32.00" && a.spent_days().len() == 30 && a.spent_lines()[0].under == "Claude Code · 3 turns · 64% cached"
     assert a.spent_day(29) == "Today" && a.spent_day(0) == short_day(20000 - 29)
     does(mut a, Msg.SpentAgain)
-    assert a.spent_waits() && a.spent_models().len() == 2
+    assert a.spent_waits() && a.spent_phase() == .Shown && a.spent_lines().len() == 2
+}
+
+test "the machines that answer are asked and counted as one, and one that cannot be is named, never started" {
+    let a = spent_far()
+    assert [x.0.clone() for x in a.asks_at] == ["", "ssh://mini"]
+    assert a.spent_left() == "Left out: box · Waiting for ${THIS_MAC_BIG}, mini" && a.spent_waits()
+    // The first answer shows, and the next is added to it: the same model is one row.
+    a.receive(spent_record([used_on(29, "claude-opus-5-6", "/Users/ada/shop", 1)]))
+    assert a.spent_phase() == .Shown && a.spent_left() == "Left out: box · Waiting for mini" && money(a.spent_total().cost) == "$$6.40"
+    a.tie_line("ssh://mini", spent_record([used_on(29, "claude-opus-5-6", "/home/ada/shop", 2), used_on(28, "claude-opus-5-6", "/home/ada/atlas", 1)]))
+    assert a.spent_left() == "Left out: box" && !a.spent_waits()
+    assert a.spent_lines().len() == 1 && a.spent_lines()[0].used.turns == 4 && money(a.spent_lines()[0].cost) == "$$25.60"
+    // By project: one name on two machines is told apart as in the sidebar.
+    spent_shows(mut a, SpentBy.Project)
+    assert [(r.name.clone(), r.used.turns) for r in a.spent_lines()] == [("mini · shop", 2), ("shop", 1), ("atlas", 1)]
+    // One machine alone, its row picked among them all.
+    spent_shows(mut a, SpentBy.Machine)
+    assert [r.name.clone() for r in a.spent_lines()] == [ALL_MACHINES, "mini", THIS_MAC_BIG, "box"] && a.spent_lines()[3].under == "Stopped"
+    spent_shows(mut a, SpentBy.Project, .Some("ssh://mini"))
+    assert a.spent_total().used.turns == 3 && a.spent_left().is_empty() && [r.name.clone() for r in a.spent_lines()] == ["shop", "atlas"]
+    spent_shows(mut a, SpentBy.Model, .Some("ssh://box"))
+    assert a.spent_phase() == .Failed && a.spent_trouble() == "Stopped"
+    // It answers from now on, and is asked.
+    a.asks_at.clear()
+    a.tie_line("ssh://box", WHOLE)
+    assert a.asks_at.any(|x| x.0 == "ssh://box" && x.1.starts_with("spent\t"))
+}
+
+test "a machine with an older Final is left out: its server is not joined, and an answer of another shape is none" {
+    let a = spent_app("")
+    a.hosts = ["ssh://mini"]
+    a.linked = ["ssh://mini"]
+    a.ties = [Tie { machine: "ssh://mini", note: older_there("mini"), failed: true }]
+    does(mut a, Msg.Spent)
+    a.receive(spent_record([used_on(29, "claude-opus-5-6", "/w", 1)]))
+    assert !a.asks_at.any(|x| x.0 == "ssh://mini") && a.spent_left() == "Left out: mini"
+    let b = spent_far()
+    b.tie_line("ssh://mini", records("spent", ["29", "claude", "opus", "1", "5", "0", "0.1", "yes"]))
+    assert b.spent_left() == "Left out: mini, box · Waiting for ${THIS_MAC_BIG}"
+}
+
+test "the days are the person's own on every machine, whatever its clock's zone" {
+    let a = spent_app("")
+    // Kyiv, two hours on: the day began at 22:00 UTC, which a machine in New York calls the afternoon before.
+    a.spending.days = day_starts(a.now, { _ => 7200 })
+    a.hosts = ["ssh://mini"]
+    a.ties = [Tie { machine: "ssh://mini", joined: true, whole: true }]
+    does(mut a, Msg.Spent)
+    let asked = [x.1.clone() for x in a.asks_at if x.0 == "ssh://mini"]
+    let days = read_days(asked[0].trim_end().split("\t").slice(1, 31))
+    let midnight = 20000 * 86400000000000 - 7200000000000
+    assert day_in(days, midnight) == .Some(29) && day_in(days, midnight - 1) == .Some(28)
+}
+
+test "with a model that has no price there are no dollars, and the page says which" {
+    let a = spent_app("")
+    does(mut a, Msg.Spent)
+    a.receive(spent_record([used_on(29, "claude-opus-5-6", "/w", 1), used_on(20, "gpt-oss-120b", "/w", 1, Agent.Antigravity)]))
+    // It is not of the week shown, so the week has its dollars.
+    assert a.spent_unpriced() is .None && a.spent_note().ends_with("not what you paid.")
+    spent_shows(mut a, SpentBy.Model, .None, true)
+    assert a.spent_unpriced() == .Some("gpt-oss-120b") && a.spent_note() == "No dollars: gpt-oss-120b has no list price."
+}
+
+test "each part is paid at its own price, the fetched list's first, and two CLIs on one model pay the same" {
+    let a = spent_app("")
+    let all = Spent { model: "claude-opus-5-6", input: 1000000, cached: 1000000, wrote: 1000000, hour: 1000000, output: 1000000 }
+    // $4 in, $0.20 cached, $5 and $8 written, $20 out.
+    assert money(a.cost_of(all) ?? 0.0) == "$$37.20" && a.cost_of(Spent { agent: Agent.Grok, ..all.clone() }) == a.cost_of(all)
+    a.listed = [Listed { words: "opus 5 6", maker: "Anthropic", input: 8000, output: 40000, cached: 400 }]
+    assert money(a.cost_of(all) ?? 0.0) == "$$74.40"
+    // A cached price not given is the input's.
+    a.listed[0].cached = 0
+    assert money(a.cost_of(Spent { model: "claude-opus-5-6", cached: 1000000 }) ?? 0.0) == "$$8.00"
+    // A dated name, a default's own and every model of the table have one.
+    for m in ["claude-haiku-4-5-20251001", "gpt-5.5", "gemini-helium-high", "gemini-carbon", "grok-4.7"] { assert a.cost_of(Spent { model: m.clone() }) is .Some(_) }
+    for m in ["Codex", "default", "gpt-oss-120b"] { assert a.cost_of(Spent { model: m.clone() }) is .None }
 }
 
 test "a server that fails or never answers is said, with Retry, and Escape goes back to the settings on its row" {
@@ -56,10 +148,10 @@ test "a server that fails or never answers is said, with Retry, and Escape goes 
     does(mut a, Msg.Spent)
     assert a.spent_page() && !a.limits_open()
     a.receive(record("spent", "failed"))
-    assert a.spending.used.phase(a.now + 1000000000) == .Failed
+    assert a.spent_phase() == .Failed
     does(mut a, Msg.SpentAgain)
     a.now += SPENT_LATE + 1
-    assert a.spent_waits() && !a.spent_waits() && a.spending.used.error == "${THIS_MAC_BIG}'s server did not answer."
+    assert a.spent_waits() && !a.spent_waits() && a.spent_trouble() == "Did not answer."
     let .Some(esc) = a.dismiss() else { assert false; return }
     does(mut a, esc)
     assert a.settings_open() && !a.spent_page() && a.settings_rows()[a.menu_ix].name == "Usage…"

@@ -2,14 +2,10 @@ namespace final
 
 const DAY: i64 = 86400000000000
 
-/// A result line of a turn: each model's tokens in, cached, out, and its cost (below 0: the CLI gives none).
-priv fn turn_line(used: [(str, u64, u64, u64, f64)]) -> str {
-    let models = std.text.join([{
-        let cost = if u.4 < 0.0 { "" } else { ",\"costUSD\":${u.4}" }
-        "\"${u.0}\":{\"inputTokens\":${u.1},\"cacheReadInputTokens\":${u.2},\"cacheCreationInputTokens\":0,\"outputTokens\":${u.3}$cost,\"contextWindow\":200000}"
-    } for u in used], ",")
-    let total = if used.any(|u| u.4 >= 0.0) { ",\"total_cost_usd\":9.5" } else { "" }
-    "claude\t{\"type\":\"result\",\"is_error\":false,\"duration_ms\":10$total,\"model_usage_since_last_result\":{$models}}"
+/// A result line of a turn: each model's tokens in, cached and out.
+priv fn turn_line(used: [(str, u64, u64, u64)]) -> str {
+    let models = std.text.join(["\"${u.0}\":{\"inputTokens\":${u.1},\"cacheReadInputTokens\":${u.2},\"cacheCreationInputTokens\":0,\"outputTokens\":${u.3},\"contextWindow\":200000}" for u in used], ",")
+    "claude\t{\"type\":\"result\",\"is_error\":false,\"duration_ms\":10,\"model_usage_since_last_result\":{$models}}"
 }
 
 priv fn used_row(rows: Vec<Spent>, d: u64, m: str) -> Spent { rows.find(|r| r.day == d && r.model == m) ?? Spent { model: "" } }
@@ -27,29 +23,55 @@ test "what was used is read from each turn's end: by day, CLI and model, a fork'
         let db = store_at(h)?
         defer { db.close() }
         let days = [1000 * DAY, 1001 * DAY, 1002 * DAY]
-        let opus = turn_line([("claude-opus-5-6", 100, 800, 100, 0.5), ("claude-haiku-5-5", 10, 0, 5, 0.01)])
+        let opus = turn_line([("claude-opus-5-6", 100, 800, 100), ("claude-haiku-5-5", 10, 0, 5)])
         // A turn before the first day, one on its first moment, one a day later, one that reached no model, one undated.
         keep_chat(mut db, "w-0", false, [records("pick", ["opus"]), records("user", ["a"]), moment(999, 5), opus.clone(), moment(1000, -1), records("user", ["b"]), opus.clone(), moment(1000, 0), opus.clone(), moment(1001, 7), "claude\t{\"type\":\"result\",\"is_error\":true}", moment(1001, 8), opus.clone()])?
         // An agent's that moved from Codex to Claude Code, its hand-over between them.
-        let codex = turn_line([("gpt-6.3-astra", 1000, 500, 0, -1.0)])
+        let codex = turn_line([("gpt-6.3-astra", 1000, 500, 0)])
         keep_chat(mut db, "w-1", false, [records("bot", ["Pip", "4"]), records("pick", ["codex:gpt-6.3-astra@high"]), codex.clone(), moment(1002, 1), records("wake", ["Compacting", "handover"]), codex.clone(), moment(1002, 2), record("carried", "x"), records("pick", ["opus"]), opus.clone(), moment(1002, 3)])?
         // Its subagent's, archived, and a fork of the first chat, whose copied turns are the first's.
         keep_chat(mut db, "w-2", true, [record("parent", "w-1"), records("pick", ["codex:gpt-6.3-astra"]), codex.clone(), moment(1002, 4)])?
         keep_chat(mut db, "w-3", false, [records("pick", ["opus"]), opus.clone(), moment(1001, 7), records("origin", ["w-0", "a", "session"]), codex.clone(), moment(1002, 5)])?
         let got = store_spent(mut db, days)?
-        assert used_row(got, 0, "claude-opus-5-6") == Spent { day: 0, model: "claude-opus-5-6", turns: 1, tokens: 1000, cached: 800, cost: 0.5, priced: true }
+        assert used_row(got, 0, "claude-opus-5-6") == Spent { day: 0, model: "claude-opus-5-6", home: "/w", turns: 1, input: 100, cached: 800, output: 100 }
         // A turn two models worked in is one turn, the one's that did most of it.
-        assert used_row(got, 0, "claude-haiku-5-5").turns == 0 && used_row(got, 0, "claude-haiku-5-5").tokens == 15
+        assert used_row(got, 0, "claude-haiku-5-5").turns == 0 && used_row(got, 0, "claude-haiku-5-5").tokens() == 15
         assert used_row(got, 1, "claude-opus-5-6").turns == 1
-        assert used_row(got, 2, "gpt-6.3-astra").turns == 2 && used_row(got, 2, "gpt-6.3-astra").tokens == 4500 && !used_row(got, 2, "gpt-6.3-astra").priced && used_row(got, 2, "gpt-6.3-astra").agent == Agent.Codex
+        assert used_row(got, 2, "gpt-6.3-astra").turns == 2 && used_row(got, 2, "gpt-6.3-astra").tokens() == 4500 && used_row(got, 2, "gpt-6.3-astra").agent == Agent.Codex
         assert used_row(got, 2, "claude-opus-5-6").turns == 1 && used_row(got, 2, "claude-opus-5-6").agent == Agent.Claude
         // The fork's own turn is Claude Code's by its pick, whatever it is called.
-        assert got.find(|r| r.model == "gpt-6.3-astra" && r.agent == Agent.Claude) is .Some(f) && f.turns == 1 && f.tokens == 1500
+        assert got.find(|r| r.model == "gpt-6.3-astra" && r.agent == Agent.Claude) is .Some(f) && f.turns == 1 && f.tokens() == 1500
         assert got.len() == 8
         assert store_spent(mut db, [])?.is_empty()
         // And the window reads what the server says of them.
         assert read_spent(decode_all(fields(spent_record(got), 2)[1])) == .Some(got.clone())
-        assert read_spent(["failed"]) is .None && read_spent([]) == .Some([])
+        // One of another shape is no answer.
+        assert read_spent(["failed"]) is .None && read_spent([]) == .Some([]) && read_spent(["28", "claude", "opus", "1", "5", "0", "0.1", "yes"]) is .None
+    }
+}
+
+test "what each part of a turn's tokens is paid at is told apart, a longer context's model being the same" {
+    let line = r#"{"type":"result","total_cost_usd":9,"usage":{"cache_creation":{"ephemeral_1h_input_tokens":700,"ephemeral_5m_input_tokens":300}},"model_usage_since_last_result":{"claude-opus-5-6[1m]":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":30,"cacheCreationInputTokens":1000,"costUSD":9},"claude-haiku-5-5":{"inputTokens":1,"cacheCreationInputTokens":50}}}"#
+    assert spent_in(line, Agent.Claude) == [Spent { model: "claude-opus-5-6", input: 10, cached: 30, wrote: 300, hour: 700, output: 20 }, Spent { model: "claude-haiku-5-5", input: 1, hour: 50 }]
+    // A later Claude Code says it of each model.
+    let own = line.replace("\"cacheCreationInputTokens\":50", "\"cacheCreationInputTokens\":50,\"cacheCreationEphemeral1hInputTokens\":0")
+    assert spent_in(own, Agent.Claude)[1] == Spent { model: "claude-haiku-5-5", input: 1, wrote: 50 }
+}
+
+test "what a chat in a worktree used is its project's, a subagent's too, wherever the worktree lies" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = slashes(tmp.path())
+        std.sys.Fs.make_dir_all("$h/.final")?
+        let db = store_at(h)?
+        defer { db.close() }
+        let recs = [records("pick", ["opus"]), turn_line([("claude-opus-5-6", 100, 0, 0)]), moment(1000, 1)]
+        for (id, cwd, repo, parent) in [("w-0", "/w/shop", "", ""), ("w-1", "/w/shop.worktrees/blue", "", ""), ("w-2", "/elsewhere/red", "/w/shop", "w-0"), ("w-3", "/w/atlas", "", ""), ("w-4", "ssh://mini/w/shop", "", "w-0")] {
+            store_write(mut db, Chat { id: id.clone(), cwd: cwd.clone(), repo: repo.clone(), parent: parent.clone(), active: 1000 * DAY }, 0, recs)?
+        }
+        // The one on another machine is that machine's to tell.
+        assert store_spent(mut db, [1000 * DAY])? == [Spent { model: "claude-opus-5-6", home: "/w/shop", turns: 3, input: 300 }, Spent { model: "claude-opus-5-6", home: "/w/atlas", turns: 1, input: 100 }]
     }
 }
 
@@ -79,5 +101,5 @@ test "nothing used is an answer the window reads, not a failure" {
     does(mut a, Msg.Settings)
     does(mut a, Msg.Spent)
     a.receive(spent_record([]))
-    assert !a.spent_waits() && a.spending.used.error.is_empty() && a.spent_rows().is_empty() && a.spent_note().is_empty()
+    assert !a.spent_waits() && a.spent_phase() == .Shown && a.spent_left().is_empty() && a.spent_lines().is_empty() && a.spent_total().used.tokens() == 0
 }
