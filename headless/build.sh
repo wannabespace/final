@@ -14,6 +14,8 @@
 set -eu
 unset BLOOD_TOOLCHAIN_ACTIVE # started by ./marrow, blood would not switch to the pinned compiler
 root=$(cd "$(dirname "$0")/.." && pwd)
+# Git's shell on Windows has none where marrow starts this.
+command -v shasum >/dev/null || shasum() { shift 2; case $1 in -c) sha256sum "$@" ;; *) sha256sum -t "$@" ;; esac; }
 stale=
 if [ "${1:-}" = --stale ]; then stale=1; shift; fi
 tree=$(mktemp -d)
