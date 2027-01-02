@@ -28,7 +28,7 @@ cp -p "$root"/headless/*.blood "$root"/headless/vision.c "$tree"
 done
 toolchain=$(sed -n 's/.*toolchain: *"\([^"]*\)".*/\1/p' "$root/workspace.blood")
 printf 'Workspace { members: ["."], toolchain: "%s" }\n' "$toolchain" > "$tree/workspace.blood"
-cp -p "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/folded.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$root/lib/diff.blood" "$root/lib/commits.blood" "$root/lib/kinds.blood" "$root/lib/local_url.blood" "$root/lib/words.blood" "$tree/lib"
+cp -p "$root/lib/sqlite.blood" "$root/lib/json_cut.blood" "$root/lib/folded.blood" "$root/lib/term.blood" "$root/lib/asks.blood" "$root/lib/diff.blood" "$root/lib/commits.blood" "$root/lib/kinds.blood" "$root/lib/local_url.blood" "$root/lib/words.blood" "$root/lib/this_system.blood" "$tree/lib"
 # The server's code as one word, the compiler's version and the Mac's own file with it: an update that leaves it
 # as it was leaves the server running (`Server.outlasts`).
 (cd "$tree" && cp -p "$root/server/chats/vision.m" . && find . -type f | LC_ALL=C sort | while read -r f; do shasum -a 256 "$f"; done | shasum -a 256 | cut -c1-16) > "$root/servers/code"
@@ -43,12 +43,15 @@ if [ -n "$stale" ]; then
     [ $# -gt 0 ] || exit 0
 fi
 
+# A .deb is an `ar` archive, which the Mac's tar reads and GNU's does not.
+part() { if [ "$(uname)" = Darwin ]; then tar -xOf "$1" data.tar.zst; else ar p "$1" data.tar.zst; fi; }
+
 # deb FILE SHA256 FOLDER: Ubuntu's package FILE unpacked into FOLDER, refused unless it is that one.
 deb() {
     curl -fsSL --proto =https --proto-redir =https --retry 3 -o "$tree/$1" "https://launchpad.net/ubuntu/+archive/primary/+files/$1"
     echo "$2  $tree/$1" | shasum -a 256 -c - >/dev/null || { echo "headless/build.sh: $1 is not the file expected" >&2; exit 1; }
     # No shared library, nor its papers: a static link takes none, and some are links to files of other packages.
-    tar -xOf "$tree/$1" data.tar.zst | zstd -dc | tar -xf - -C "$3" --exclude '*.so' --exclude ./usr/share
+    part "$tree/$1" | zstd -dc | tar -xf - -C "$3" --exclude '*.so' --exclude ./usr/share
 }
 # musl ARCH: the folder with that architecture's files, fetched when it is not there.
 musl() {
@@ -99,5 +102,10 @@ done
 exec '$real' --sysroot='$sys' -L'$lib' -L'$gcc' "\$@"
 EOF
     chmod 755 "$tree/ld-$arch/ld.lld"
+    # Elsewhere than on the Mac clang looks for a linker beside itself before the PATH.
+    if [ "$(uname)" != Darwin ]; then
+        printf '#!/bin/sh\nexec "%s" -B"%s" "$@"\n' "$(command -v clang)" "$tree/ld-$arch" > "$tree/ld-$arch/clang"
+        chmod 755 "$tree/ld-$arch/clang"
+    fi
     PATH=$tree/ld-$arch:$PATH BLOOD_MUSL_SYSROOT=$sys blood build --release --target "$cpu-linux-musl" -o "$root/servers/final-linux-$arch"
 done

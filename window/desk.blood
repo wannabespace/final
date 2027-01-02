@@ -1,0 +1,240 @@
+namespace final
+
+// The desktop on every system but the Mac. There the window asks menu.m for its banners, panels and the rest; here
+// it asks elsewhere.c, a letterbox, and `desk_turn` carries what lies in it to MarrowKit's `native` and brings back
+// what the desktop says, once a pass of the loop. What a Mac answers at once (a panel, a menu) comes a pass or more
+// later here: `App.desk_asks` starts it and `desk_turn` ends it.
+
+/// The letterbox's own side (elsewhere.c).
+priv extern service Letterbox {
+    /// The oldest thing the window asked, its words apart by zero bytes; its length, 0 for none.
+    fn take(mut out: [u8]) -> i64 = "final_desk_take"
+    fn say(what: i32, v: f64) = "final_desk_say"
+    /// A press at a point of the window, as AppKit would have told of it: button 0 left, 1 right, 2 middle.
+    fn press(button: i32, x: f32, y: f32, clicks: i32, shift: i32) = "final_desk_press"
+}
+
+// What the letterbox keeps for the loop to read, by elsewhere.c's numbers; from `HERE_KEPT` on, the preferences.
+priv const HERE_DARK: i32 = 0
+priv const HERE_STILL: i32 = 1
+priv const HERE_ACTIVE: i32 = 2
+priv const HERE_HELD: i32 = 3
+priv const HERE_W: i32 = 6
+priv const HERE_H: i32 = 7
+priv const HERE_KEPT: i32 = 11
+
+// Asked by the system itself and not by `ON_MAC`, so that a Mac's build has no call to a letterbox it lacks.
+priv fn says(what: i32, v: f64) needs { Letterbox } { if std.os.target() is .MacOs { } else { Letterbox.say(what, v) } }
+priv fn tells_press(g: Ground) needs { Letterbox } { if std.os.target() is .MacOs { } else { Letterbox.press(g.button, g.x, g.y, g.clicks.to_i32(), if g.shift { 1 } else { 0 }) } }
+priv fn takes_ask(mut out: [u8]) -> i64 needs { Letterbox } { if std.os.target() is .MacOs { 0 } else { Letterbox.take(mut out) } }
+priv fn yes_no(on: bool) -> f64 { if on { 1.0 } else { 0.0 } }
+
+/// The application's identifier, as marrow.json gives it: its .desktop file's name, which a dock knows its window by.
+pub const APP_ID: str = "com.wannabespace.final"
+
+/// What the desktop answers.
+@derive(Eq)
+priv enum Answered {
+    /// Files chosen for the draft, a folder for a new chat, and one for a bot.
+    Files
+    Folder
+    BotFolder
+    /// Files that were on the clipboard, and a picture.
+    Pasted
+    Picture
+    /// Files let go over the window.
+    Dropped { files: Vec<str> }
+    /// A banner's press: its chat.
+    Chat { id: str }
+    /// Anything else, which the loop reads for itself.
+    Nothing
+}
+
+/// The desktop as the loop holds it: on a Mac one that is asked nothing.
+priv struct Desk {
+    sys: native.System<Answered>,
+    /// The file of the chat list's size and the last place picked (`prefs_line`).
+    kept: native.Kept,
+}
+
+/// A press on nothing, or one of another button: where, of which (0 left, 1 right, 2 middle), and how often.
+@derive(Copy, Eq, Show)
+pub struct Ground { button: i32, x: f32, y: f32, clicks: u64, shift: bool, group: u64 = 0 }
+
+priv fn desk_heard(move e: native.Event) -> Option<Answered> {
+    match move e {
+        .NotePressed { id, .. } => .Some(Answered.Chat { id: id.split("\t")[0].clone() }),
+        .Dropped { files, .. } => .Some(Answered.Dropped { files: files.clone() }),
+        .Changed => .Some(Answered.Nothing),
+        _ => .None,
+    }
+}
+
+/// Opens the desktop, before the first window: what the person's own sizes and theme are is known from here on.
+priv fn desk_open() -> Desk needs { std.sys.Host, native.Desk, Letterbox } {
+    let kept = native.Kept { dir: "${std.sys.Env.var("HOME") ?? ""}/.final" }
+    if ON_MAC { return Desk { sys: native.idle<Answered>(APP_ID), kept } }
+    let sys = native.open<Answered>(APP_ID)
+    sys.window(0, native.Window { drops: true })
+    let f = sys.frame(0, 0.0, 0.0)
+    says(HERE_W, f.w.to_f64())
+    says(HERE_H, f.h.to_f64())
+    says(HERE_DARK, yes_no(sys.facts.dark))
+    says(HERE_STILL, yes_no(sys.facts.still))
+    says(HERE_ACTIVE, 1.0)
+    let was = kept.read("window").trim().split(" ")
+    for i in 0..std.num.min(was.len(), 3) { says(HERE_KEPT + i.to_i32(), std.num.parse_f64(was[i]) ?? 0.0) }
+    Desk { sys: move sys, kept }
+}
+
+/// The chat list's width, whether it is closed, and whether new chats take a worktree, as they were left.
+priv fn prefs_line() -> str needs { Menu } { "${Menu.pref(PREF_SIDEBAR_W)} ${Menu.pref(PREF_SIDEBAR_CLOSED)} ${Menu.pref(PREF_WORKTREE)}\n" }
+
+/// What the window asked that the Mac answers at once, before the loop comes to ask it: a paste, the panels, a web
+/// address. `sealed`: a test window, which opens nothing.
+priv fn desk_asks(mut d: Desk, mut r: ui.app.Runner<Win, Msg>, mut a: App, sealed: bool) needs { ui.WindowHost, std.sys.Host, std.os.Libc, Menu } {
+    if a.secret.paste {
+        a.secret.paste = false
+        let text = ""
+        let _ = r.with_window(Win.Main, { mut sh => text = sh.clipboard_read() ?? "" })
+        a.secret.typed = "${a.secret.typed}${text.trim()}"
+        r.invalidate(Win.Main)
+    }
+    if a.pasting || a.pasting_text {
+        a.pasting = false
+        a.pasting_text = false
+        let text = ""
+        let _ = r.with_window(Win.Main, { mut sh => text = sh.clipboard_read() ?? "" })
+        let files = pasted_files(text)
+        if !files.is_empty() && files.all(|p| on_disk(p)) { attach_files(mut a, files) } else if !text.trim().is_empty() { paste_text(mut a, text) } else {
+            d.sys.paste_files(Answered.Pasted)
+            d.sys.paste_picture(Answered.Picture)
+        }
+        r.invalidate(Win.Main)
+    }
+    if a.attaching { a.attaching = false; d.sys.open_files(native.Pick { several: true }, Answered.Files) }
+    if a.browsing { a.browsing = false; d.sys.open_files(native.Pick { folders: true }, Answered.Folder) }
+    if a.browsing_bot { a.browsing_bot = false; d.sys.open_files(native.Pick { folders: true }, Answered.BotFolder) }
+    if !sealed {
+        let url = a.url.clone()
+        if url is .Some(href) { a.url = .None; d.sys.browse(href) }
+    }
+}
+
+priv fn on_disk(path: str) -> bool needs { std.sys.Host } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
+
+/// The files `text` names and nothing else: what a file manager's Copy leaves on the clipboard for those that take
+/// only text, a path or an address a line.
+pub fn pasted_files(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.trim().lines() {
+        let line = l.trim()
+        let path = if line.starts_with("file://") { unescaped(line[7..line.len()]) } else { line.clone() }
+        if !path.starts_with("/") || path.contains("\0") { return [] }
+        out.push(path)
+    }
+    out
+}
+
+/// A path as a `file://` address has it, its `%20`s read.
+pub fn unescaped(path: str) -> str {
+    let b = std.bytes.of_str(path)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        let (hi, lo): (u8, u8) = if b[i] == '%' && i + 2 < b.len() { (hex_digit(b[i + 1]), hex_digit(b[i + 2])) } else { (16, 16) }
+        if hi < 16 && lo < 16 { out.push(hi * 16 + lo); i += 2 } else { out.push(b[i]) }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Carries what the window asked to the desktop, and back what it says. True when the window should draw again.
+priv fn desk_turn(mut d: Desk, mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { ui.WindowHost, std.sys.Host, std.sys.FsSys, std.os.Libc, Menu, native.Desk, Letterbox } {
+    let again = false
+    let info = r.window(Win.Main)
+    // A press on nothing, or of a button `ui` gives nobody, as the loop takes the Mac's.
+    for g in std.mem.take(mut a.grounds) {
+        if g.group != 0 && g.group != a.tiles.focus && a.tiles.at(g.group) is .Some(_) { a.focus_group(g.group) }
+        tells_press(g)
+        again = true
+    }
+    says(HERE_HELD, yes_no(held_in(mut r)))
+    while true {
+        let words: Vec<str> = []
+        provide { std.mem.Arena } {
+            let out: [u8] = std.slice.new<u8>(65536, 0)
+            let n = takes_ask(mut out)
+            if n > 0 { words = [w.clone() for w in std.text.from_utf8_lossy(out[0..n.to_u64()]).split("\0")] }
+        }
+        if words.is_empty() { break }
+        let one = if words.len() > 1 { words[1].clone() } else { "" }
+        match words[0] {
+            "front" => d.sys.act(0, .Front),
+            "close" => d.sys.act(0, .Close),
+            "dock" => {
+                d.sys.badge(if one == "0" { "" } else { one })
+                if words.len() > 2 && words[2] == "1" { d.sys.attention() }
+            },
+            // Known by its chat and its key, so that one of an earlier run finds its chat too.
+            "note" => if words.len() > 4 { d.sys.notify(native.Note<Answered> { id: "${words[3]}\t${words[4]}", title: one, text: words[2].clone(), press: .Some(Answered.Chat { id: words[3].clone() }) }) },
+            "open" => if one.starts_with("http://") || one.starts_with("https://") { d.sys.browse(one) } else { d.sys.open_file(one) },
+            "reveal" => d.sys.reveal(one),
+            "copyfile" => d.sys.copy_files([one]),
+            "copyimage" => {
+                let png = picture_bytes(one)
+                if png.is_empty() { d.sys.copy_files([one]) } else { d.sys.copy_picture(png) }
+            },
+            "kept" => { let _ = d.kept.save("window", prefs_line()) },
+            _ => (),
+        }
+    }
+    let shown: Vec<native.Shown> = if info is .Some(w) { [native.Shown { id: 0, handle: r.window_handle(Win.Main), w: w.w, h: w.h }] } else { [] }
+    for m in native.turn(mut d.sys, shown, desk_heard) {
+        match m {
+            .Files | .Pasted => attach_files(mut a, d.sys.files.clone()),
+            .Dropped { files } => attach_files(mut a, files),
+            .Picture => if !d.sys.picture.is_empty() { attach_picture(mut a, d.sys.picture) },
+            .Folder => if !d.sys.files.is_empty() {
+                a.place_new(d.sys.files[0])
+                let _ = r.send(mut a, Win.Main, Msg.Focus { id: draft_id(a) }, update)
+            },
+            .BotFolder => {
+                if !d.sys.files.is_empty() { a.bot_folder(FolderOp.Add, d.sys.files[0]) }
+                let _ = r.send(mut a, Win.Main, Msg.FoldersBack, update)
+            },
+            .Chat { id } => { a.open_id(id); d.sys.act(0, .Front) },
+            .Nothing => (),
+        }
+        again = true
+    }
+    says(HERE_DARK, yes_no(d.sys.facts.dark))
+    says(HERE_STILL, yes_no(d.sys.facts.still))
+    if info is .Some(w) {
+        says(HERE_ACTIVE, yes_no(w.focused))
+        says(HERE_W, w.w.to_f64())
+        says(HERE_H, w.h.to_f64())
+    }
+    again
+}
+
+/// What usage events and updates say of this app and system (`about_mac`'s numbers), from the package's own file.
+priv fn about_here(which: i32) -> str needs { std.sys.Host } {
+    let inside = resources_dir()
+    let about = if inside.ends_with("/resources/") { text_or_none("${inside[0..inside.len() - 10]}about.json") } else { "" }
+    match which {
+        0 => about_word(about, "version"),
+        1 => about_word(about, "build"),
+        2 => release_word("VERSION_ID").split(".")[0].clone(),
+        3 => { let v = release_word("VERSION_ID").split("."); if v.len() > 1 { v[1].clone() } else { "" } },
+        4 => match std.os.host_arch_raw() { .Some(.Aarch64) => "arm64", .Some(.X86_64) => "x86_64", _ => "" },
+        5 => (std.sys.Env.var("LANG") ?? "").split(".")[0].replace("_", "-"),
+        6 => about_word(about, "updates"),
+        _ => "",
+    }
+}
+
+priv fn release_word(name: str) -> str needs { std.sys.Host } {
+    let line = text_or_none("/etc/os-release").lines().find(|l| l.starts_with("$name=")) ?? return ""
+    line[name.len() + 1..line.len()].clone().replace("\"", "")
+}

@@ -3,6 +3,9 @@
 # already and kept in a release of this repository, taken by its SHA-256, or, once chat/dictation/helper.m is not what
 # that one was built from, built here.
 #
+# On Linux, where there is no dictation, it is a program that only fails: marrow.json has its helpers on every system or on
+# none, and the window never asks for this one there (`can_dictate`).
+#
 #   chat/dictation/build.sh [--stale | --build] --stale: only when it is missing or older than a source of it
 #                                               --build: built here whatever is kept
 #
@@ -15,6 +18,11 @@ TINYASR=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 out=$root/servers/final-dictation
+if [ "$(uname -s)" = Linux ]; then
+    mkdir -p "$root/servers"
+    printf 'int main(void) { return 1; }\n' | clang -Os -s -x c -o "$out" -
+    exit 0
+fi
 if [ "${1:-}" = --stale ] && [ -f "$out" ] && [ -z "$(find "$here/helper.m" "$here/build.sh" -newer "$out")" ]; then exit 0; fi
 # The one kept: its release, its own SHA-256 and that of the chat/dictation/helper.m it was built from, over TINYASR.
 BUILT=dictation-helper-1

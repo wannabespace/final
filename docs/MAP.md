@@ -58,3 +58,4 @@ A folder is what one sees in the app. A thing's logic, its view (`…_view.blood
 | what is kept on disk | `server/store/store.blood`, a chat's records `server/chats/records.blood` |
 | a verb of `final` | `cli/commands.blood`, its help `cli/help.blood` |
 | a colour, a size or how a thing moves | `kit/theme.blood`, `kit/motion.blood` |
+| the window where it is not a Mac | `docs/LINUX.md`, `window/desk.blood`, `window/drawn_menu.blood`, `lib/this_system.blood` |

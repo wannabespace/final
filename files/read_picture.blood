@@ -1,0 +1,143 @@
+namespace final
+
+// A picture read by Blood's own `image`, where no system does it for the window: every system but the Mac, whose ImageIO
+// (menu.m, native_view.m) reads more kinds (HEIC, SVG, PDF). One that `image` cannot read is no picture here: a file's chip,
+// which opens in the system's app, and attached it is its path.
+
+/// The largest file read as a picture, and the most pixels one may have.
+priv const READ_MOST: u64 = 64000000
+priv const PIXELS_MOST: u64 = 64000000
+
+/// The picture in `data`, upright: a camera turns its photo by a mark (`turned`) rather than by its pixels.
+pub fn read_picture(data: [u8]) -> Option<image.Image> {
+    if data.len() > READ_MOST { return .None }
+    let pic = try { image.decode(data, image.Caps { max_pixels: PIXELS_MOST })? } catch { e => { let _ = "$e"; return .None } }
+    .Some(upright(move pic, turned(data)))
+}
+
+/// The turn a JPEG's Exif asks for (1 to 8, 1 none).
+pub fn turned(data: [u8]) -> u64 {
+    if data.len() < 4 || data[0] != 255 || data[1] != 216 { return 1 }
+    let i: u64 = 2
+    while i + 18 < data.len() && data[i] == 255 {
+        let n = data[i + 2].to_u64() * 256 + data[i + 3].to_u64()
+        if data[i + 1] == 218 { return 1 }
+        let t = i + 10
+        if data[i + 1] == 225 && data[i + 4] == 'E' && data[i + 5] == 'x' && data[i + 6] == 'i' && data[i + 7] == 'f' {
+            let little = data[t] == 'I'
+            // The first directory's place, its low half: it lies within the segment.
+            let dir = t + word_at(data, little, if little { t + 4 } else { t + 6 })
+            for k in 0..std.num.min(word_at(data, little, dir), 64) {
+                let e = dir + 2 + k * 12
+                if word_at(data, little, e) == 274 { let o = word_at(data, little, e + 8); return if o >= 1 && o <= 8 { o } else { 1 } }
+            }
+            return 1
+        }
+        i += 2 + n
+    }
+    1
+}
+
+priv fn word_at(data: [u8], little: bool, at: u64) -> u64 {
+    if at + 2 > data.len() { return 0 }
+    let (a, b) = (data[at].to_u64(), data[at + 1].to_u64())
+    if little { a + b * 256 } else { a * 256 + b }
+}
+
+/// `pic` turned as `how` says.
+pub fn upright(move pic: image.Image, how: u64) -> image.Image {
+    if how <= 1 || how > 8 { return pic }
+    let (w, h) = (pic.w.to_u64(), pic.h.to_u64())
+    let side = how >= 5
+    let (tw, th) = if side { (h, w) } else { (w, h) }
+    let out = Vec.filled(pic.pixels.len(), 0u8)
+    for y in 0..th {
+        for x in 0..tw {
+            let (sx, sy) = match how {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            }
+            let (from, to) = ((sy * w + sx) * 4, (y * tw + x) * 4)
+            for c in 0..4u64 { out[to + c] = pic.pixels[from + c] }
+        }
+    }
+    image.Image { w: tw.to_u32(), h: th.to_u32(), pixels: out }
+}
+
+/// `pic` no larger than `most` on a side; itself when it is not.
+pub fn picture_within(move pic: image.Image, most: u64) -> image.Image {
+    let long = std.num.max(pic.w, pic.h).to_u64()
+    if long <= most || long == 0 { return pic }
+    let w = std.num.max((pic.w.to_u64() * most + long / 2) / long, 1).to_u32()
+    let h = std.num.max((pic.h.to_u64() * most + long / 2) / long, 1).to_u32()
+    try { image.resize(pic, w, h)? } catch { e => { let _ = "$e"; pic } }
+}
+
+priv fn picture_file(path: str) -> Option<image.Image> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) ?? return .None
+    if st.len > READ_MOST { return .None }
+    let data = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
+    read_picture(data.view_of())
+}
+
+/// The size of the picture at `path` in points, as it is shown at actual size; 0 for what is no picture.
+priv fn picture_points(path: str) -> (u64, u64) needs { std.sys.Fs } {
+    if picture_file(path) is .Some(p) { (p.w.to_u64(), p.h.to_u64()) } else { (0, 0) }
+}
+
+/// The picture at `path` uploaded, at most `side` points square, twice that in pixels; its size in pixels, and its own.
+priv fn picture_up(mut r: ui.app.Runner<Win, Msg>, path: str, most: u64) -> (ui.ImageId, u64, u64, u64, u64) needs { ui.WindowHost, std.sys.Fs } {
+    let none = (ui.ImageId.none(), 0u64, 0u64, 0u64, 0u64)
+    let pic = picture_file(path) ?? return none
+    let (w, h) = (pic.w.to_u64(), pic.h.to_u64())
+    let small = picture_within(move pic, most)
+    // `ui` takes colours multiplied by how much they cover.
+    for i in 0..small.pixels.len() / 4 {
+        let a = small.pixels[i * 4 + 3].to_u32()
+        if a < 255 { for c in 0..3u64 { small.pixels[i * 4 + c] = (small.pixels[i * 4 + c].to_u32() * a / 255).to_u8() } }
+    }
+    let id = ui.ImageId.none()
+    let _ = r.with_window(Win.Main, { mut sh => id = sh.upload_image(small.pixels, small.w.to_u64(), small.h.to_u64()) })
+    (id, small.w.to_u64(), small.h.to_u64(), w, h)
+}
+
+/// Writes the picture at `from` as a PNG at `to`, at most `side` pixels a side: what a draft attaches. Whether it did.
+priv fn picture_png(from: str, to: str, side: i32) -> bool needs { std.sys.Fs, Menu } {
+    if ON_MAC { return Menu.png(from, to, side) == 1 }
+    let pic = picture_file(from) ?? return false
+    let small = picture_within(move pic, side.to_u64())
+    let png = try { image.png_encode(small)? } catch { e => { let _ = "$e"; return false } }
+    try { std.sys.Fs.write_atomic(to, png.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// The picture at `from` as a PNG file's bytes, none when it cannot be read: what another program takes from the clipboard.
+priv fn picture_bytes(from: str) -> Vec<u8> needs { std.sys.Fs } {
+    let pic = picture_file(from) ?? return []
+    try { image.png_encode(pic)?.view_of().to_vec() } catch { e => { let _ = "$e"; return [] } }
+}
+
+/// What a shown file is, as `final_show_probe` says it on a Mac.
+priv fn probe_here(path: str) -> FileProbe needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) ?? return FileProbe {}
+    let folder = st.kind == std.sys.FileKind.Dir
+    let head: Vec<u8> = []
+    if !folder && st.len <= READ_MOST {
+        let b = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => std.bytes.of_str("") }
+        head = b.view_of()[0..std.num.min(b.len(), 32)].to_vec()
+    }
+    let ext = { let d = path.rfind(".") ?? 0; if d > (path.rfind("/") ?? 0) + 1 { std.text.upper(path[d + 1..path.len()]) } else { "" } }
+    let items = if folder { try { std.sys.Fs.list(path)?.len() } catch { std.sys.IoError { .. } => 0u64 } } else { 0 }
+    FileProbe { there: true, folder, bytes: st.len, what: if folder { "Folder" } else if ext.is_empty() { "File" } else { "$ext file" }, items, head }
+}
+
+/// A picture's size in points as `w << 16 | h`, 0 or less for none (`Menu.thumb_points`).
+priv fn picture_size(file: str) -> i64 needs { std.sys.Fs, Menu } {
+    if ON_MAC { return Menu.thumb_points(file) }
+    let (w, h) = picture_points(file)
+    (std.num.min(w, 65535).to_i64() << 16) | std.num.min(h, 65535).to_i64()
+}
