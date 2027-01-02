@@ -1,5 +1,5 @@
 # The gate, run by hand from the Actions tab or, for a branch, "gh workflow run gate.yml --ref <branch>":
-# Blood's own installer and no secret, on Apple silicon, the parts side by side.
+# Blood's own installer and no secret, on Apple silicon and on Linux, the parts side by side.
 name: gate
 on: workflow_dispatch
 permissions:
@@ -45,3 +45,74 @@ jobs:
       - run: blood pkg fetch
       - run: ./marrow pack --json --channel latest
       - run: cat dist/packed/mac-arm64/plan.json && ls -l dist/packed/mac-arm64 dist/Final.app/Contents/Resources/servers
+  # The window on Linux, in the system its packages are built in (Ubuntu 22.04, .github/install-linux.sh): the same tests.
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: window, run: blood test window }
+          - { name: chat, run: blood test chat bots files }
+          - { name: server, run: blood test server mcp }
+          - { name: cli, run: blood test cli }
+          - { name: rest, run: blood test sidebar models machines worktrees settings usage lib kit tests }
+    name: linux ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    steps:
+      - run: apt-get update -q && apt-get install -qy --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - run: sh .github/install-linux.sh
+      # What a person's Linux has and a container has not.
+      - run: apt-get install -qy --no-install-recommends procps lsof openssh-client python3 perl psmisc
+      - run: sh .github/install-blood.sh --version 0.0.30
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: git config --global --add safe.directory '*' && blood pkg fetch
+      - run: blood check
+      - run: ${{ matrix.run }}
+  # The AppImage and the .deb, then both opened in a system with nothing of Final's, and the first updated from a feed here
+  # (release/linux_proof.sh). Their key is made for this alone and is gone with the machine.
+  linux-pack:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-24.04, ubuntu-24.04-arm]
+    name: linux pack ${{ matrix.on }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: sudo modprobe fuse || true
+      - name: build
+        run: |
+          docker run --rm -v "$PWD:/final" -w /final ubuntu:22.04 sh -euc '
+            apt-get update -q >/dev/null && apt-get install -qy --no-install-recommends git ca-certificates zstd perl >/dev/null
+            git config --global --add safe.directory "*"
+            sh .github/install-linux.sh >/dev/null
+            sh .github/install-blood.sh --version 0.0.30
+            PATH=$HOME/.blood/bin:$PATH
+            blood pkg fetch
+            openssl genpkey -algorithm ed25519 -out /tmp/made.pem
+            key=$(openssl pkey -in /tmp/made.pem -pubout -outform DER | tail -c 32 | base64)
+            sed -i "s|\"updates\": {[^}]*}|\"updates\": { \"url\": \"http://127.0.0.1:8123/\", \"key\": \"$key\" }|" marrow.json
+            n=$(git rev-list --count HEAD)
+            ./marrow build --key /tmp/made.pem --build-number "$n" --dist /final/dist/one
+            ./marrow build --key /tmp/made.pem --build-number $((n + 1)) --dist /final/dist/two
+            chmod -R a+rX dist'
+          ls -l dist/one dist/two
+      - name: open and update
+        run: |
+          docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined -v "$PWD:/final" -w /final ubuntu:24.04 \
+            sh release/linux_proof.sh dist/one dist/two dist/pictures
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.on }}
+          path: |
+            dist/pictures
+            dist/one/*.AppImage
+            dist/one/*.deb
