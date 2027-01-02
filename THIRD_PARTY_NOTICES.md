@@ -22,7 +22,7 @@ https://github.com/letstri/chat-title, v0.4.1 (MIT License).
 ## tinyasr and its models
 
 https://github.com/dkaraush/tinyasr, at commit c2e03f26442ab2e4b9e14c3919a85eede2f86d84, licensed under
-the Apache License 2.0 (below), as are its models. It is linked into `Contents/MacOS/final-dictation`,
+the Apache License 2.0 (below), as are its models. It is linked into `Contents/MacOS/final-helper`,
 which turns what is dictated into words. The models are not in the app: one is downloaded when the
 person asks for it. They were trained primarily on
 [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet,

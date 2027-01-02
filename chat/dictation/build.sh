@@ -1,10 +1,10 @@
 #!/bin/sh
-# Puts final-dictation (chat/dictation/helper.m over tinyasr) in servers/, where marrow.json takes it from: the one built
+# Puts final-helper (chat/dictation/helper.m over tinyasr) in servers/, where marrow.json takes it from: the one built
 # already and kept in a release of this repository, taken by its SHA-256, or, once chat/dictation/helper.m is not what
 # that one was built from, built here.
 #
-# Elsewhere, where there is no dictation, it is a program that only fails: marrow.json has its helpers on every system or on
-# none, and the window never asks for this one there (`can_dictate`).
+# marrow.json has its helpers on every system or on none. On Windows this one is the server the app starts there
+# (`headless/build.sh`), on Linux a program that only fails, which nothing asks for.
 #
 #   chat/dictation/build.sh [--stale | --build] --stale: only when it is missing or older than a source of it
 #                                               --build: built here whatever is kept
@@ -17,7 +17,8 @@ set -eu
 TINYASR=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-out=$root/servers/final-dictation
+out=$root/servers/final-helper
+case $(uname) in MINGW*|MSYS*) exit 0 ;; esac
 if [ "$(uname -s)" != Darwin ]; then
     mkdir -p "$root/servers"
     printf 'int main(void) { return 1; }\n' | clang -Os -s -x c -o "$out" -

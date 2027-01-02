@@ -42,7 +42,7 @@ installs the newest `marrow`, packs the app unsigned (`./marrow pack`) and sends
 
 On a Mac, `./marrow build --ad-hoc` makes the same in `dist/`, signed for that Mac alone; without the word it takes the
 Developer ID of the keychain, where there is one. It is signed with the hardened runtime and one entitlement, the
-microphone's, which the app and `final-dictation` in it have for dictation (`chat/dictation/build.sh`, which
+microphone's, which the app and `final-helper` in it have for dictation (`chat/dictation/build.sh`, which
 fetches it built, by its SHA-256, from this repository's release `dictation-helper-<n>`; once `chat/dictation/helper.m` or tinyasr's
 commit changes it is built there with `cargo` 1.85 or newer, and its header says how the new one is kept). The
 Linux servers are built first when a source of theirs is newer (`headless/build.sh`, which fetches musl's and
@@ -58,7 +58,7 @@ A change to it is a change to the build: review it as code.
 
 - `id` and `release` are signed into every copy people have: where it asks for updates, and what macOS knows it by. Neither
   ever changes.
-- The microphone is asked for twice, by the app and by `final-dictation`, the program that listens
+- The microphone is asked for twice, by the app and by `final-helper`, the program that listens
   (`chat/dictation/helper.m`): macOS holds the app to answer for it.
 - `servers/` is what another machine runs, made by the hook `headless/build.sh`; `chat/dictation/build.sh` puts the listener there.
 - The last hook lays the login item into the bundle (`window/login_item.blood`): marrow has no field for an agent of the

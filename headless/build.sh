@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds Final's server for Linux into servers/, where the app finds it to put on another machine
 # (server/remote.blood). It holds the server's files alone: ui's own C needs a Linux desktop to build.
-# On Windows its own server too, which the app there starts (`place_server`).
+# On Windows its own server too, which the app there starts (`place_server`): a program in an app for Windows is named in
+# marrow.json or is not signed, so it is the helper.
 #
 #   headless/build.sh [--stale] [arm64|x86_64|windows]…      all without arguments; --stale: only one that is
 #                                                            missing or older than a source of it
@@ -39,7 +40,7 @@ rm "$tree/vision.m"
 on_windows=
 case $(uname) in MINGW*|MSYS*) on_windows=1 ;; esac
 [ $# -gt 0 ] || set -- arm64 x86_64 ${on_windows:+windows}
-file_of() { [ "$1" = windows ] && echo "$root/servers/final-windows-x86_64.exe" || echo "$root/servers/final-linux-$1"; }
+file_of() { [ "$1" = windows ] && echo "$root/servers/final-helper" || echo "$root/servers/final-linux-$1"; }
 if [ -n "$stale" ]; then
     for arch; do
         shift
@@ -88,7 +89,7 @@ cd "$tree"
 blood pkg lock >/dev/null
 blood pkg fetch >/dev/null
 for arch; do
-    if [ "$arch" = windows ]; then blood build --release -o "$(file_of windows)"; continue; fi
+    if [ "$arch" = windows ]; then blood build --release -o "$tree/server.exe"; mv "$tree/server.exe" "$(file_of windows)"; continue; fi
     cpu=$arch
     [ "$arch" = arm64 ] && cpu=aarch64
     sys=$(eval echo "\${MUSL_ROOT_$arch:-}")
