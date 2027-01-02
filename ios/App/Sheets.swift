@@ -210,7 +210,7 @@ struct PlacePicker: View {
     let id: String
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var trees: [(path: String, branch: String, changes: String)] = []
+    @State private var trees: [(path: String, name: String, branch: String, changes: String)] = []
     @State private var branch = ""
     /// What is uncommitted in the folder itself (`changesNote`), "" when clean.
     @State private var changes = ""
