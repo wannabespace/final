@@ -6,7 +6,7 @@ did not hold, then "done".
 """
 import hashlib, json, os, re, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
-FINAL, HOME = sys.argv[1], os.path.realpath(sys.argv[2])
+FINAL, HOME = sys.argv[1], os.path.realpath(sys.argv[2]).replace(os.sep, "/")
 SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_e2e_server.py")
 WEB = HOME + "/web"
 # What nothing starts without on Windows, where a file has no mode either.
@@ -25,7 +25,7 @@ def private(path, mode):
 
 
 def run(*args, stdin="", **more):
-    r = subprocess.run([FINAL, "mcp", *args], input=stdin, capture_output=True, text=True, env=env(**more), cwd="/", timeout=90)
+    r = subprocess.run([FINAL, "mcp", *args], input=stdin, capture_output=True, encoding="utf-8", env=env(**more), cwd="/", timeout=90)
     said.append(r.stdout + r.stderr)
     return r
 
@@ -45,7 +45,7 @@ def log():
 
 def login(name, answer=None):
     """Signs in: the address it prints is opened as a browser would. `answer` changes where it comes back to."""
-    p = subprocess.Popen([FINAL, "mcp", "login", name, "--json"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env())
+    p = subprocess.Popen([FINAL, "mcp", "login", name, "--json"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", env=env())
     url = p.stdout.readline().strip()
     if url.startswith("http"):
         class Stay(urllib.request.HTTPRedirectHandler):
@@ -149,11 +149,11 @@ def checks(at):
     holds("a token refused is renewed, for all at once", all(r.returncode == 0 and r.stdout == "2\n" for r in done), [(r.stdout, r.stderr) for r in done])
     holds("one renewal for six calls", len([l for l in log() if l.get("grant") == "refresh_token"]) - before == 1, before)
     # What is on a command line while a call runs.
-    p = subprocess.Popen([FINAL, "mcp", "call", "auth", "slow", "--timeout", "4"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env())
-    h = subprocess.Popen([FINAL, "mcp", "call", "holds", "slow", "--timeout", "4"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env())
+    p = subprocess.Popen([FINAL, "mcp", "call", "auth", "slow", "--timeout", "4"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", env=env())
+    h = subprocess.Popen([FINAL, "mcp", "call", "holds", "slow", "--timeout", "4"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", env=env())
     time.sleep(1.5)
-    ps = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
-    holds("curl was running", "curl -q -K -" in ps)
+    ps = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Process).CommandLine"] if os.name == "nt" else ["ps", "-axo", "command"], capture_output=True, encoding="utf-8").stdout
+    holds("curl was running", "-q -K -" in ps)
     holds("no secret in an argument", not any(s in ps for s in SECRETS), [l for l in ps.splitlines() if any(s in l for s in SECRETS)])
     p.communicate()
     h.communicate()
