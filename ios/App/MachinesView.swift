@@ -1,19 +1,41 @@
 import SwiftUI
 import FinalKit
 
-/// The first level: the machines used before, then the providers a new one is reached through.
+/// The first level: the machines kept, or the one step to the first of them.
 struct MachinesView: View {
     @Environment(AppModel.self) private var model
-    @State private var adding: Provider?
+    @State private var adding = false
     @State private var showKey = false
     @State private var find = ""
 
     var body: some View {
+        Group {
+            if model.kept.count > 1 { list.searchable(text: $find, prompt: "Find a machine") } else { list }
+        }
+        .background(Ink.surface)
+        .navigationTitle("Machines")
+        .toolbarTitleDisplayMode(.inlineLarge)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { showKey = true } label: { Image(systemName: "key.horizontal") }
+                    .accessibilityLabel("This \(thisDevice)'s key")
+                if !model.kept.isEmpty {
+                    Button { adding = true } label: { Image(systemName: "plus") }
+                        .accessibilityLabel("Add a machine")
+                }
+            }
+        }
+        .task { await model.measureAll() }
+        .sheet(isPresented: $adding) { AddMachine() }
+        .sheet(isPresented: $showKey) { DeviceKeySheet() }
+    }
+
+    private var list: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if model.kept.isEmpty {
-                    Welcome { adding = .ssh }
-                        .padding(.vertical, 32)
+                    Welcome { adding = true }
+                        .padding(.vertical, 72)
                 } else {
                     // In two columns this list is a level over All Chats.
                     if !model.wide {
@@ -39,42 +61,15 @@ struct MachinesView: View {
                         }
                     }
                 }
-                SectionLabel(text: "Providers").padding(.horizontal, Space.column).padding(.top, 24).padding(.bottom, 6)
-                ForEach(Provider.allCases, id: \.self) { p in
-                    Button { adding = p } label: {
-                        Row(symbol: p.symbol, title: p.title, detail: p.about) { Mark(symbol: "chevron.right") }
-                    }
-                    .buttonStyle(RowStyle())
-                    .accessibilityHint("Adds a machine reached through \(p.title)")
-                }
-                if model.kept.isEmpty {
-                    Text("OrbStack and Boat machines live on a Mac: connect this \(thisDevice) to that Mac, and add it on the machine's page in Final there.")
-                        .font(Face.secondary).foregroundStyle(Ink.muted)
-                        .padding(.horizontal, Space.column).padding(.top, 12)
-                }
                 privacy
             }
             .padding(.horizontal, Space.inset)
         }
-        .background(Ink.surface)
-        .navigationTitle("Machines")
-        .toolbarTitleDisplayMode(.inlineLarge)
-        .searchable(text: $find, prompt: "Find a machine")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { showKey = true } label: { Image(systemName: "key.horizontal") }
-                    .accessibilityLabel("This \(thisDevice)'s key")
-            }
-        }
-        .task { await model.measureAll() }
-        .sheet(item: $adding) { p in AddMachine(provider: p) }
-        .sheet(isPresented: $showKey) { DeviceKeySheet() }
     }
 
     /// The list's foot: whether usage is shared, where this build can send it, and the policy.
     private var privacy: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SectionLabel(text: "Privacy").padding(.bottom, 6)
+        VStack(spacing: 0) {
             if Usage.shared.available {
                 Toggle("Share usage", isOn: Binding(get: { model.sharing == true }, set: { model.share($0) }))
                     .font(Face.row).foregroundStyle(Ink.fg).tint(Ink.done)
@@ -82,25 +77,19 @@ struct MachinesView: View {
                     .accessibilityHint(ShareUsage.what)
             }
             Link(destination: URL(string: "https://final.marrowkit.com/privacy")!) {
-                HStack {
-                    Text("Privacy Policy").font(Face.row).foregroundStyle(Ink.fg)
-                    Spacer()
-                    Mark(symbol: "chevron.right")
-                }
-                .frame(minHeight: Space.row).contentShape(Rectangle())
+                Text("Privacy Policy").font(Face.secondary).foregroundStyle(Ink.muted)
+                    .frame(maxWidth: .infinity, minHeight: Space.row).contentShape(Rectangle())
             }
-            .buttonStyle(RowStyle())
         }
         .padding(.horizontal, Space.column).padding(.top, 24).padding(.bottom, 16)
     }
 
     private var shown: [Kept.Machine] {
-        let f = find.trimmingCharacters(in: .whitespaces).lowercased()
+        // With one machine left there is no field to clear.
+        let f = model.kept.count > 1 ? find.trimmingCharacters(in: .whitespaces).lowercased() : ""
         return f.isEmpty ? model.kept : model.kept.filter { $0.address.lowercased().contains(f) || $0.name.lowercased().contains(f) }
     }
 }
-
-extension Provider: @retroactive Identifiable { public var id: String { rawValue } }
 
 struct MachineRow: View {
     var kept: Kept.Machine
@@ -165,7 +154,7 @@ struct Welcome: View {
         VStack(spacing: 14) {
             Sunrise().frame(width: 240, height: 84)
             Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
-            Text("Your agents work on your own machines, so connect one that runs Final. On your Mac, choose File ▸ Machines…, then a machine and From a Phone…, and scan the code it shows; or add a machine here.")
+            Text("Your agents work on your own machines. Connect any Mac or Linux machine with SSH.")
                 .font(Face.line).foregroundStyle(Ink.muted).multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
             Button("Add a Machine", action: add).buttonStyle(.final(.primary))
@@ -175,9 +164,8 @@ struct Welcome: View {
     }
 }
 
-/// Adds a machine reached through a provider: typed as ssh takes it.
+/// Adds a machine, typed as ssh takes it.
 struct AddMachine: View {
-    var provider: Provider
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -189,8 +177,8 @@ struct AddMachine: View {
             VStack(alignment: .leading, spacing: 14) {
                 Card {
                     HStack(spacing: 8) {
-                        Mark(symbol: provider.symbol, ink: Ink.muted, side: 20)
-                        TextField(provider.placeholder, text: $text, prompt: Text(provider == .ssh ? "user@host, host:port or an ssh command" : "user@device or user@device.tailnet.ts.net").foregroundStyle(Ink.muted))
+                        Mark(symbol: "terminal", ink: Ink.muted, side: 20)
+                        TextField("Machine", text: $text, prompt: Text("user@host, host:port or an ssh command").foregroundStyle(Ink.muted))
                             .font(Face.row).foregroundStyle(Ink.fg)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                             .focused($focused)
@@ -204,14 +192,16 @@ struct AddMachine: View {
                     Text("Connects to \(r.bare) port \(r.port) as \(r.user.isEmpty ? "root" : r.user)\(r.path.isEmpty ? "" : ", in \(r.path)").")
                         .font(Face.secondary).foregroundStyle(Ink.muted)
                 }
-                Text(provider == .tailscale ? "With the Tailscale app on, this \(thisDevice) reaches your devices by name. Final signs in with this \(thisDevice)'s own key: add it on the machine first." : "Final signs in with this \(thisDevice)'s own key, never a password: add it to the machine's ~/.ssh/authorized_keys first.")
+                Text("Final signs in with this \(thisDevice)'s own key, never a password: add it to the machine's ~/.ssh/authorized_keys first.")
                     .font(Face.secondary).foregroundStyle(Ink.muted)
                 KeyLine()
+                Text("With Final on a Mac there is nothing to type: choose File ▸ Machines… there, then a machine and From a Phone…, and scan the code with the Camera app.")
+                    .font(Face.secondary).foregroundStyle(Ink.muted)
                 Spacer()
             }
             .padding(Space.column)
             .background(Ink.body)
-            .navigationTitle("Add \(provider.title) Machine")
+            .navigationTitle("Add a Machine")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -223,7 +213,7 @@ struct AddMachine: View {
     }
 
     private func take() {
-        guard let key = model.add(text, provider: provider) else { return }
+        guard let key = model.add(text) else { return }
         dismiss()
         model.visit(key)
     }

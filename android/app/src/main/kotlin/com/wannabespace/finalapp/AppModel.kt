@@ -205,10 +205,11 @@ internal object AppModel {
     }
 
     /** Adds a machine as typed; null when it cannot be one. */
-    fun add(words: String, provider: Provider): String? {
+    fun add(words: String): String? {
         val r = Remote.of(typed(words.trim()).place) ?: return null
         val key = r.machine.address
         if (kept.none { it.address == key }) {
+            val provider = machine(key).provider
             keep(listOf(Kept.Machine(key, provider)) + kept)
             usage.machineAdd(provider)
         }
@@ -377,7 +378,7 @@ internal object AppModel {
         PairLink.of(uri.toString())?.let { pairing = it; return }
         if (uri.host == "demo") return Demo.open()
         val a = uri.takeIf { it.host == "open" }?.getQueryParameter("address") ?: return
-        val key = add(a, Provider.Ssh) ?: return
+        val key = add(a) ?: return
         val r = Remote.of(typed(a).place) ?: return
         val on = r.path.isNotEmpty()
         go(Route.OnMachine(key), if (on) Route.OnProject(r.address) else null, if (on) uri.getQueryParameter("chat")?.let { Route.OnChat(r.address, it) } else null)

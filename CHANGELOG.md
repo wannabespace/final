@@ -27,6 +27,8 @@ On iPhone, iPad and Android
   they are.
 - A question keeps its card while your answer is on its way, on iPhone and iPad.
 - Chats move to their place in the list as they are archived, restored or used.
+- The first screen is one sentence and one button: any Mac or Linux machine with SSH will do. Later machines are added
+  by the + over the list.
 - On Android a reply comes by whole blocks, as on the Mac, and a picture is thrown away by a flick.
 
 Subscriptions on every machine

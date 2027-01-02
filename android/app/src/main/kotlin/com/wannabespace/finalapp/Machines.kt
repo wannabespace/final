@@ -46,23 +46,25 @@ import com.wannabespace.finalapp.kit.Kept
 import com.wannabespace.finalapp.kit.KeyStore
 import com.wannabespace.finalapp.kit.LinkState
 import com.wannabespace.finalapp.kit.Machine
-import com.wannabespace.finalapp.kit.Provider
 import com.wannabespace.finalapp.kit.Remote
 import com.wannabespace.finalapp.kit.fingerprint
 import com.wannabespace.finalapp.kit.overShort
 import com.wannabespace.finalapp.kit.typed
 
-/** The first level: the machines used before, then the providers a new one is reached through. */
+/** The first level: the machines kept, or the one step to the first of them. */
 @Composable
 internal fun MachinesScreen() {
-    var adding by remember { mutableStateOf<Provider?>(null) }
+    var adding by remember { mutableStateOf(false) }
     var key by remember { mutableStateOf(false) }
     var find by rememberSaveable { mutableStateOf("") }
     val kept = AppModel.kept
     LaunchedEffect(kept.size) { for (m in kept.take(8)) if (m.remote.via != "boat") AppModel.measure(AppModel.machine(m.address)) }
-    Page({ Title("Machines") }, null, actions = { IconButton("key", "This phone's key") { key = true } }) {
+    Page({ Title("Machines") }, null, actions = {
+        IconButton("key", "This phone's key") { key = true }
+        if (kept.isNotEmpty()) IconButton("plus", "Add a machine") { adding = true }
+    }) {
         LazyColumn(Modifier.fillMaxSize().imePadding().padding(horizontal = Space.inset), contentPadding = foot()) {
-            if (kept.isEmpty()) item { Welcome { adding = Provider.Ssh } } else {
+            if (kept.isEmpty()) item { Welcome { adding = true } } else {
                 if (kept.size > 1) item { Search(find, { find = it }, "Find a machine", Modifier.padding(bottom = 8.dp)) }
                 item {
                     val links = AppModel.everywhere.values
@@ -74,20 +76,10 @@ internal fun MachinesScreen() {
                 item { SectionLabel("Used before", Modifier.padding(horizontal = Space.inset)) }
                 items(kept.filter { it.address.contains(find.trim(), ignoreCase = true) || it.name.contains(find.trim(), ignoreCase = true) }, { it.address }) { MachineRow(it) }
             }
-            item { SectionLabel("Providers", Modifier.padding(horizontal = Space.inset).padding(top = 16.dp)) }
-            items(Provider.entries) { p ->
-                ListRow(p.title, Modifier.tap(label = "Add a machine reached through ${p.title}") { adding = p }, p.symbol, p.about) { Mark("chevron.right") }
-            }
-            item {
-                Text(
-                    "OrbStack and Boat machines live on a Mac: connect this phone to that Mac, and add it on the machine's page in Final there.",
-                    Modifier.padding(horizontal = Space.inset, vertical = 12.dp), Ink.muted, style = Face.secondary,
-                )
-            }
             item { Privacy() }
         }
     }
-    adding?.let { AddMachine(it) { adding = null } }
+    if (adding) AddMachine { adding = false }
     if (key) KeySheet { key = false }
 }
 
@@ -95,7 +87,6 @@ internal fun MachinesScreen() {
 @Composable
 private fun Privacy() {
     val context = LocalContext.current
-    SectionLabel("Privacy", Modifier.padding(horizontal = Space.inset).padding(top = 16.dp))
     if (AppModel.canShare) Row(
         Modifier.fillMaxWidth().toggleable(AppModel.sharing == true, role = Role.Switch, onValueChange = AppModel::share).heightIn(min = Space.row).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -103,10 +94,10 @@ private fun Privacy() {
         Text("Share usage", Modifier.weight(1f), Ink.fg, style = Face.row)
         Switch(AppModel.sharing == true, null)
     }
-    ListRow("Privacy Policy", Modifier.tap(label = "Open in the browser") {
+    Box(Modifier.fillMaxWidth().padding(top = 16.dp).tap(label = "Open in the browser") {
         // A phone with no browser has nowhere to show it.
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://final.marrowkit.com/privacy"))) }
-    }) { Mark("chevron.right") }
+    }.heightIn(min = Space.row), Alignment.Center) { Text("Privacy Policy", color = Ink.muted, style = Face.secondary) }
 }
 
 /** Asked once: whether to share how the person uses Final. Both answers look and weigh the same; closed
@@ -167,36 +158,36 @@ internal fun givenWords(kept: Kept.Machine): String = when {
 /** The very first screen: the sunrise and what Final is for. */
 @Composable
 private fun Welcome(add: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 72.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
         Sunrise(Modifier.size(240.dp, 84.dp))
         Text("Let's build", color = Ink.fg, style = Face.pixelTitle)
         Text(
-            "Your agents work on your own machines, so connect one that runs Final.",
+            "Your agents work on your own machines. Connect any Mac or Linux machine with SSH.",
             Modifier.padding(horizontal = 24.dp), Ink.muted, textAlign = TextAlign.Center, style = Face.line,
         )
         FinalButton("Add a Machine", ButtonKind.Primary, onClick = add)
     }
 }
 
-/** Adds a machine reached through a provider: typed as ssh takes it. */
+/** Adds a machine, typed as ssh takes it. */
 @Composable
-private fun AddMachine(provider: Provider, done: () -> Unit) {
+private fun AddMachine(done: () -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     val said = typed(text)
     fun take() {
-        val key = AppModel.add(text, provider) ?: return
+        val key = AppModel.add(text) ?: return
         done()
         AppModel.go(Route.OnMachine(key))
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    Sheet("Add ${provider.title} Machine", done) {
+    Sheet("Add a Machine", done) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(Space.column), Arrangement.spacedBy(14.dp)) {
             Card(Modifier.fillMaxWidth()) {
                 Row(Modifier.heightIn(min = Tall.control).padding(horizontal = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Mark(provider.symbol, side = 20.dp)
+                    Mark("terminal", side = 20.dp)
                     Field(
-                        text, { text = it }, if (provider == Provider.Ssh) "user@host, host:port or an ssh command" else "user@device or user@device.tailnet.ts.net",
+                        text, { text = it }, "user@host, host:port or an ssh command",
                         Modifier.focusRequester(focus), keyboard = plainKeys(ImeAction.Go), done = ::take,
                     )
                 }
@@ -207,11 +198,11 @@ private fun AddMachine(provider: Provider, done: () -> Unit) {
             }
             FinalButton("Add", ButtonKind.Primary, enabled = said.place.isNotEmpty(), onClick = ::take)
             Text(
-                if (provider == Provider.Tailscale) "With the Tailscale app on, this phone reaches your devices by name. Final signs in with this phone's own key: add it on the machine first."
-                else "Final signs in with this phone's own key, never a password: add it to the machine's ~/.ssh/authorized_keys first.",
+                "Final signs in with this phone's own key, never a password: add it to the machine's ~/.ssh/authorized_keys first.",
                 color = Ink.muted, style = Face.secondary,
             )
             KeyLine()
+            Text("With Final on a Mac there is nothing to type: choose File ▸ Machines… there, then a machine and From a Phone…, and scan the code with the camera.", color = Ink.muted, style = Face.secondary)
         }
     }
 }

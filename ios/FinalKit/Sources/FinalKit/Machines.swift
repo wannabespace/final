@@ -68,14 +68,11 @@ public nonisolated(unsafe) var thisDevice = "iPhone"
 
 /// Where machines come from on a phone. The Mac's providers list their machines by running a
 /// command on the Mac (`tailscale status`, `orb list`, `boat list`); a phone has none of those,
-/// so here a provider is a way to reach a machine you name.
+/// so here a provider is what the address of a machine you name says.
 public enum Provider: String, CaseIterable, Sendable, Codable {
     case ssh, tailscale
 
     public var title: String { self == .ssh ? "SSH" : "Tailscale" }
-    public var symbol: String { self == .ssh ? "terminal" : "network" }
-    public var about: String { self == .ssh ? "Any host this \(thisDevice) can reach" : "A device of your tailnet, by name" }
-    public var placeholder: String { self == .ssh ? "user@host:port" : "device name" }
 }
 
 public func hasPort(_ host: String) -> Bool {
