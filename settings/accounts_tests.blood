@@ -249,3 +249,84 @@ test "the accounts of a CLI that is not installed are not listed" {
     let names = [r.name.clone() for r in a.settings_rows()]
     assert !names.contains("one@example.com") && !names.contains("Add Claude Account…") && names.contains("Usage…")
 }
+
+test "a window that goes to another machine holds that machine's limits and sign-ins at once, never the last one's" {
+    let a = on_mini(["", "boss@example.com", "2", "ops@example.com"])
+    a.now = 1000
+    a.hosts.push("ssh://bare")
+    a.limits = [Limits { agent: Agent.Claude, windows: [Window { name: "five_hour", used: 90 }] }, Limits { agent: Agent.Grok, windows: [Window { name: "seven_day", used: 100, out: true }] }]
+    a.ties[0].limits = [Limits { agent: Agent.Claude, windows: [Window { name: "five_hour", used: 20 }] }]
+    a.ties[0].agent_states = [AgentState.Listed, AgentState.Missing, AgentState.Missing, AgentState.Missing]
+    a.take_facts("ssh://mini")
+    a.cwd = "ssh://mini/code"
+    assert a.head_left(Agent.Claude, "ssh://mini") == "80% left" && a.limits_of(Agent.Grok, "ssh://mini") is .None
+    assert [x.name.clone() for x in a.accounts_on("ssh://mini", Agent.Claude)] == ["boss@example.com", "ops@example.com"] && a.state_on(Agent.Codex, "ssh://mini") == AgentState.Missing
+    // This Mac's sign-ins stay known meanwhile, its limits till its tie says them.
+    assert a.accounts_on("", Agent.Claude).len() == 2 && a.head_left(Agent.Claude, "") == ""
+    // One nothing was heard of yet has nothing, rather than another's.
+    a.take_facts("ssh://bare")
+    a.cwd = "ssh://bare/code"
+    assert a.limits.is_empty() && a.accounts_on("ssh://bare", Agent.Claude).is_empty() && a.state_on(Agent.Claude, "ssh://bare") == AgentState.Asking
+    // Another folder of the same machine changes nothing.
+    a.limits = [Limits { agent: Agent.Claude }]
+    a.take_facts("ssh://bare")
+    assert a.limits.len() == 1
+}
+
+test "the settings are this Mac's in a window on another machine: its sign-ins and keys are asked of it" {
+    let a = on_mini(["", "boss@example.com"])
+    a.take_facts("ssh://mini")
+    a.cwd = "ssh://mini/code"
+    a.ties = [Tie { machine: "", whole: true }]
+    a.asks_at.clear()
+    a.toggle_settings()
+    assert a.hand_over_to("") == ["accounts\n"]
+    a.tie_line("", keys_record([KeyFact { agent: Agent.Claude, state: KeyState.Set, last4: "abcd" }]))
+    assert a.key_words(Agent.Claude) == "Key ••••abcd · Keychain"
+    // Signed in from there, this Mac's list has it, and mini's does not.
+    a.settings.signs = 1
+    a.settings.page = SetPage.SignIn { s: SignIn { id: "3", n: 1 } }
+    assert !a.signed_in(1, Agent.Claude, "3", claudes(["", "one@example.com", "2", "two@example.com", "3", "new@example.com"]))
+    assert a.accounts.len() == 3 && a.account_next("", Agent.Claude) == "3" && a.accounts_on("ssh://mini", Agent.Claude).len() == 1
+}
+
+/// A scratch home where Claude Code is signed in as `own` and, with one given, as `two`.
+priv fn signed_home(own: str, two: str) needs { std.sys.Fs, std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("HOME", "/h")
+    let made = try {
+        std.sys.Fs.make_dir_all("/h/.final/accounts/claude/2")?
+        std.sys.write_text("/h/.claude.json", "{\"oauthAccount\":{\"emailAddress\":\"$own\"}}")?
+        std.sys.write_text("/h/.final/accounts/claude/2/.claude.json", if two.is_empty() { "{}" } else { "{\"oauthAccount\":{\"emailAddress\":\"$two\"}}" })?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+}
+
+test "a sign-in changed by hand in a terminal is seen and told, and nobody gets another's limits" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000))
+        signed_home("one@example.com", "two@example.com")
+        let s = Server {}
+        s.clients.push(Client { fd: -1, accounts: true, limits: true })
+        s.watch_accounts("/h")
+        let now = std.time.wall_ns()
+        for via in ["", "2"] { let _ = s.take_limit(Agent.Claude, "rejected", "five_hour", now + 3600000000000, 100, now, via) }
+        s.at_limit = [AtLimit { key: "claude|2", until: now + 3600000000000 }]
+        s.clients[0].outbox.clear()
+        s.watch_accounts("/h")
+        assert s.clients[0].outbox.is_empty() && s.limits.len() == 2
+        // "2" signs in as somebody else: the first's stay.
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        signed_home("one@example.com", "three@example.com")
+        s.people_at = "before"
+        s.watch_accounts("/h")
+        let said = std.text.from_utf8_lossy(s.clients[0].outbox.view_of())
+        assert said.contains("three@example.com") && said.contains("limits\t\"claude\"\t\"2\"\t\"unknown\"") && !said.contains("limits\t\"claude\"\t\"\"")
+        assert [l.via.clone() for l in s.limits] == [""] && s.at_limit.is_empty() && s.relimit
+        // Signed out, it is gone from the list, and the window with it.
+        signed_home("one@example.com", "")
+        s.people_at = "before"
+        s.watch_accounts("/h")
+        assert (s.people.clone() ?? []).len() == 1
+    }
+}

@@ -68,16 +68,23 @@ fun Project.waysOn(c: Chat, now: Instant = Instant.now()): List<GoOn> {
     val k = c.stuck
     val kind = if (k != null) limitKind("", c.items[k].text).let { if (it == "usage") limitKind("", c.items[k].detail) else it } else c.hold?.kind ?: return emptyList()
     val out = mutableListOf<GoOn>()
-    val mine = accounts.filter { it.agent == own }
-    if (!c.far && mine.size > 1) {
-        mine.firstOrNull { x -> x.id != c.account && limits.none { it.agent == own && it.via == x.id && it.out(at) } }?.let { out += GoOn(How.As, it.id, "Continue as ${it.title}", own) }
-    }
+    // A CLI's own with no address is signed out, or an API key's, which is no sign-in to go on as.
+    if (!c.far) accountsFor(own).filter { it.id != c.account && !(it.id.isEmpty() && (it.name.isEmpty() || own.command in keys)) }
+        .map { it to (limitsOf(own, it.id)?.leftFor("${c.pick} ${c.model}", at) ?: -1) }.filter { it.second != 0 }
+        .maxByOrNull { it.second }?.first?.let { out += GoOn(How.As, it.id, "Continue as ${it.title}", own) }
     otherOf(models, own, kind)?.let { out += GoOn(How.On, it.series, "Continue on ${it.name}", own) }
     if (c.far) return out
     return out + Agent.entries.mapNotNull { a ->
-        if (a == own || cannotRun(a) || limits.any { it.agent == a && it.via.isEmpty() && it.out(at) }) return@mapNotNull null
-        models.firstOrNull { it.agent == a && !it.older }?.let { GoOn(How.On, it.series, "Continue on ${a.title}", a) }
+        if (a == own || cannotRun(a) || spentUntil(a, at) != null) return@mapNotNull null
+        models.firstOrNull { it.agent == a && !it.older }?.let { GoOn(How.On, it.series, "Continue on ${a.title}" + if (a.command in keys && accountsFor(a).isEmpty()) " with its API key" else "", a) }
     }.take(2)
+}
+
+/** Until when every sign-in of CLI [a] is at its limit (0 not known), null while one is not (spent_until). */
+private fun Project.spentUntil(a: Agent, at: Long): Long? {
+    val vias = accounts.filter { it.agent == a && !(it.id.isEmpty() && it.name.isEmpty()) }.map { it.id }.ifEmpty { listOf("") }
+    val out = vias.mapNotNull { via -> limitsOf(a, via)?.takeIf { it.out(at) }?.let { it.tightest(at)?.resets ?: 0L } }
+    return if (out.size < vias.size) null else out.filter { it > 0 }.minOrNull() ?: 0L
 }
 
 /** The sign-ins of CLI [a] to choose from, one an address; none where there is only one (App.accounts_for). */
@@ -128,9 +135,8 @@ fun Project.noWays(c: Chat, now: Instant = Instant.now(), zone: ZoneId = ZoneId.
         if (a == c.agent) return@mapNotNull null
         if (agentStates.getOrNull(a.ordinal) == "missing") return@mapNotNull "${a.title} is not installed"
         if (cannotRun(a)) return@mapNotNull "${a.title} is signed out"
-        val l = limits.firstOrNull { it.agent == a && it.via.isEmpty() && it.out(at) }
+        val resets = spentUntil(a, at)
             ?: return@mapNotNull if (models.any { it.agent == a && !it.older }) null else "${a.title} has not told its models"
-        val resets = l.tightest(at)?.resets ?: 0L
         if (resets == 0L) return@mapNotNull "${a.title} is at its limit"
         val back = atShort(instantOf(resets), now, zone)
         "${a.title} is at its limit ${if (back.startsWith("in ")) "for ${back.drop(3)} more" else "until $back"}"

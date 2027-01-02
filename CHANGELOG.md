@@ -29,6 +29,18 @@ On iPhone, iPad and Android
 - Chats move to their place in the list as they are archived, restored or used.
 - On Android a reply comes by whole blocks, as on the Mac, and a picture is thrown away by a flick.
 
+Subscriptions on every machine
+
+- The limits at the foot of the sidebar list every sign-in of every CLI on every machine you added, with what is left and
+  when it resets. One that several machines are on is one line with its newest reading; a machine that does not answer
+  says so. "Limits…" in the app's menu opens them at any time.
+- A chat on another machine speaks of that machine's sign-ins and API key at once, never of this Mac's.
+- Ways on from a limit: only a sign-in with room is offered, the one with most left first, and one that would run on an
+  API key says so.
+- A reading older than an hour says when it was read, a limit of one model alone is named, and what a CLI does not tell
+  is never shown as full.
+- A sign-in changed in a terminal shows within seconds, on the phones too.
+
 ## 0.2.1
 
 Updates by themselves

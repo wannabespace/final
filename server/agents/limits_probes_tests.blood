@@ -98,3 +98,43 @@ test "a probe's command turns off what a chat of its CLI turns off and sends no 
     assert g.contains("GROK_TELEMETRY_ENABLED=0") && g.slice(g.len() - 3, g.len()) == ["grok", "usage", "--json"]
     assert probe_args(Agent.Antigravity, "/h") == ["AGY_CLI_DISABLE_AUTO_UPDATE=true", "agy", "--no-server", "--log-file", "/dev/null", "usage", "--json"]
 }
+
+test "a percent Claude Code does not tell is unknown, never a full window" {
+    for said in ["", ",\"percent\":null"] {
+        let p = claude_usage("{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\"},\"usage_report\":{\"rate_limits\":{\"limits\":[{\"kind\":\"session\",\"group\":\"session\"$said}]}}}") ?? Probed {}
+        assert p.windows == [Window { name: "five_hour", used: -1 }] && Limits { agent: Agent.Claude, windows: p.windows.clone() }.state(5) == "unknown"
+    }
+}
+
+test "a reading that says the same again tells its new age" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let s = Server {}
+        s.clients.push(Client { fd: -1, limits: true })
+        let w: Vec<Window> = [Window { name: "seven_day", used: 13, resets: 1893751200 * NS }]
+        s.take_probe(Agent.Grok, .Some(Probed { windows: w.clone() }), 7)
+        s.clients[0].outbox.clear()
+        s.take_probe(Agent.Grok, .Some(Probed { windows: w }), 900 * NS)
+        assert std.text.from_utf8_lossy(s.clients[0].outbox.view_of()).contains("\"${900 * NS}\"")
+        // A turn's own word of it too, though not with every line.
+        assert !s.take_limit(Agent.Grok, "allowed", "seven_day", 1893751200 * NS, 13, 960 * NS) && s.take_limit(Agent.Grok, "allowed", "seven_day", 1893751200 * NS, 13, 1900 * NS)
+    }
+}
+
+test "Codex's limits: refused to a key's login alone, and a window of another length said in days" {
+    assert rpc_limits("{\"id\":3,\"error\":{\"code\":-32600,\"message\":\"chatgpt authentication required to read rate limits\"}}") == .Some(([], "key"))
+    assert rpc_limits("{\"id\":3,\"error\":{\"code\":-32603,\"message\":\"failed to fetch codex rate limits: error sending request\"}}") == .Some(([], "unread"))
+    assert [window_name(x) for x in ["43200m", "1440m", "120m", "60m", "45m", "premium"]] == ["30 days", "Day", "2 hours", "Hour", "45 minutes", "Premium"]
+    assert unknown_left(Agent.Codex, "unread") == "Left: unknown. Codex could not read it just now."
+}
+
+priv fn reading(windows: str) -> Vec<str> { (rpc_limits("{\"id\":3,\"result\":{\"rateLimits\":{$windows}}}") ?? ([], "")).0 }
+
+test "a whole reading of Codex's lets go of a window its plan has no more" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let s = Server {}
+        s.take_reading(Agent.Codex, reading("\"primary\":{\"usedPercent\":100,\"windowDurationMins\":43200,\"resetsAt\":1893751200}"), 7)
+        assert s.limits[0].state(7) == "out"
+        s.take_reading(Agent.Codex, reading("\"primary\":{\"usedPercent\":1,\"windowDurationMins\":300,\"resetsAt\":1893751200},\"secondary\":{\"usedPercent\":2,\"windowDurationMins\":10080,\"resetsAt\":1893751200}"), 9)
+        assert [w.name.clone() for w in s.limits[0].windows] == ["five_hour", "seven_day"] && s.limits[0].state(9) == "ok"
+    }
+}
