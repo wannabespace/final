@@ -3,7 +3,7 @@
 # already and kept in a release of this repository, taken by its SHA-256, or, once chat/dictation/helper.m is not what
 # that one was built from, built here.
 #
-# On Linux, where there is no dictation, it is a program that only fails: marrow.json has its helpers on every system or on
+# Elsewhere, where there is no dictation, it is a program that only fails: marrow.json has its helpers on every system or on
 # none, and the window never asks for this one there (`can_dictate`).
 #
 #   chat/dictation/build.sh [--stale | --build] --stale: only when it is missing or older than a source of it
@@ -18,7 +18,7 @@ TINYASR=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 out=$root/servers/final-dictation
-if [ "$(uname -s)" = Linux ]; then
+if [ "$(uname -s)" != Darwin ]; then
     mkdir -p "$root/servers"
     printf 'int main(void) { return 1; }\n' | clang -Os -s -x c -o "$out" -
     exit 0
@@ -39,7 +39,6 @@ if [ "${1:-}" != --build ] && [ "$(sum "$here/helper.m"),$TINYASR" = "$BUILT_FRO
 fi
 cargo=$(command -v cargo || find "$HOME/.cargo/bin" "$HOME/.rustup/toolchains" -name cargo 2>/dev/null | head -1)
 lacks() { echo "chat/dictation/build.sh: $1" >&2; exit 1; }
-[ "$(uname -s)" = Darwin ] || lacks "final-dictation is a Mac's alone, and this is $(uname -s)."
 [ -n "$cargo" ] || lacks "Rust is missing, which the microphone's helper is built with. Install it (https://rustup.rs, or brew install rust) and build again."
 PATH=$(dirname "$cargo"):$PATH
 has=$(cargo --version | awk '{print $2}')
