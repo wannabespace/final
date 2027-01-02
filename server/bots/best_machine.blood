@@ -1,0 +1,179 @@
+namespace final
+
+// `final spawn --on any`: Final chooses where a subagent begins, this machine or one the person gave the project. All
+// are asked side by side, once for all that wait in one folder, and each that is placed counts for the next. A
+// machine that lacks something is out; of those left the one with the fewest chats at work is taken, this one when it
+// is no worse. Nothing is started to ask, and one that bills is not asked. What cannot be told in time is not guessed:
+// the work stays here.
+
+/// The word in place of a machine's name. A machine of that name, when the project has one, is meant before it.
+pub const ANY: str = "any"
+
+/// How long a machine may take to answer, and the free memory and load a core under which one has room.
+const ANY_WAIT: i64 = 3000000000
+const ROOM_BYTES: u64 = 2000000000
+const ROOM_LOAD: f64 = 1.0
+
+/// A machine as it is chosen from: its address ("" this one), what it said (`facts_ask`, or `HERE_FACTS`) and whether
+/// that is all of it, the chats at work on it, and how many of them, when it was asked, this server had started.
+@derive(Eq, Show)
+pub struct FarSpot { at: str = "", out: str = "", done: bool = false, work: u64 = 0, seen: u64 = 0 }
+
+/// The machines being asked for the subagents to begin in `dir`, this one first.
+@derive(Eq, Show)
+pub struct FarAsk { dir: str, spots: Vec<FarSpot> }
+
+/// Run here in folder `$1`: this machine's line of `FAR_FACTS`, then `final-here <files not committed>` where there is
+/// a commit to begin from.
+const HERE_FACTS: str = r#"cd "$1" && git rev-parse --verify -q 'HEAD^{commit}' >/dev/null 2>&1 || exit 0
+left=$(git status --porcelain --untracked-files=all) || exit 0
+printf 'final-here\t%s\n' "$(printf '%s' "$left" | grep -c .)"
+"#
+
+/// Whether asking machine `at` or working on it costs money.
+priv fn bills(at: str) -> bool { if remote_of(at) is .Some(r) { provider_of(r).costs() } else { false } }
+
+/// Why no subagent on `cli` is put on `p`, as said after its name; "" when one may be.
+pub fn FarSpot.lacks(p: FarSpot, cli: Agent) -> str {
+    if bills(p.at) { return "costs money while it runs" }
+    if p.out.contains(NOT_AWAKE) { return "is stopped" }
+    if !p.done { return "did not answer in ${ANY_WAIT / 1000000000} seconds" }
+    let m = said_at(p.out, "final-machine") ?? return "did not answer"
+    if said_at(p.out, "final-none") is .Some(_) { return "has no Final of this version" }
+    if !p.at.is_empty() && said_at(p.out, "final-project") is .None { return "has no folder of this project that Final knows" }
+    if !p.at.is_empty() && said_at(p.out, "final-work") is .None { return "did not say how many chats work there" }
+    let found: Option<str> = .None
+    for l in p.out.lines() {
+        let f = l.split("\t")
+        if f[0] == "final-cli" && f.len() == 4 && f[1] == cli.title() { found = .Some(f[3].clone()) }
+    }
+    match found ?? return "has no ${cli.title()}" {
+        "ready" => {},
+        "out" => return "has ${cli.title()} at its limit",
+        "signedout" => return "is signed out of ${cli.title()}",
+        _ => return "is not known to be signed in to ${cli.title()}",
+    }
+    if m.len() < 4 { return "did not answer" }
+    let free = m[3].parse_u64() ?? 0
+    if free < ROOM_BYTES { return "is short of memory" }
+    let load = (try std.num.parse_f64(m[2])).ok() ?? return "did not answer"
+    if load / std.num.max(m[1].parse_u64() ?? 1, 1).to_f64() >= ROOM_LOAD { return "is under load" }
+    ""
+}
+
+/// Why the work stays on this machine, `here`, whatever the others say; "" when it may go.
+pub fn FarSpot.stays(here: FarSpot, dir: str) -> str {
+    if said_at(here.out, "final-here") is .Some(p) {
+        let n = p[0].parse_u64() ?? 0
+        return if n == 0 { "" } else if n == 1 { "1 file here is not committed and would not go along" } else { "$n files here are not committed and would not go along" }
+    }
+    if here.done { "$dir is no git repository with a commit, which work elsewhere starts from" } else { "what is not committed here was not known in ${ANY_WAIT / 1000000000} seconds" }
+}
+
+/// Where a subagent on `cli` begins, of `spots`, this machine first, and why in a few words.
+pub fn best_machine(spots: Vec<FarSpot>, cli: Agent) -> (str, str) {
+    let here = spots[0].clone()
+    if spots.len() == 1 { return ("", "the person gave this project no other machine") }
+    let bad = here.lacks(cli)
+    let best: Option<FarSpot> = .None
+    for p in spots {
+        if !p.lacks(cli).is_empty() { continue }
+        if best is .Some(b) && b.work <= p.work { continue }
+        best = .Some(p.clone())
+    }
+    if best is .Some(b) && !b.at.is_empty() {
+        return (b.at.clone(), if bad.is_empty() { "fewer chats work there: ${b.work}, here ${here.work}" } else { "this machine $bad" })
+    }
+    let others: Vec<str> = []
+    for p in spots.slice(1, spots.len()) {
+        let why = p.lacks(cli)
+        others.push("${far_name(p.at)} ${if why.is_empty() { "has no fewer chats at work: ${p.work}, here ${here.work}" } else { why }}")
+    }
+    ("", std.text.join(others, "; "))
+}
+
+/// How many subagents of this server work on machine `at` or are on their way there; `heard`, of those it has begun.
+pub fn Server.sent_to(s: Server, at: str, heard: bool = false) -> u64 {
+    let n = s.fars.count(|k| machine_at(k.place) == at && s.far_works(k.id) && !(heard && k.outbox.any(|o| o.1.starts_with("begin\t"))))
+    if heard { n } else { n + s.wants.count(|w| w.on == at) }
+}
+
+/// `p` with the chats at work on it now: what it said then, and what this server has sent there since.
+pub fn Server.counted(s: Server, p: FarSpot) -> FarSpot {
+    if p.at.is_empty() { return FarSpot { work: s.chats.count(|ch| ch.busy && !ch.far()), ..p.clone() } }
+    let said = if said_at(p.out, "final-work") is .Some(w) { w[0].parse_u64() ?? 0 } else { 0 }
+    let all = said + s.sent_to(p.at)
+    FarSpot { work: all - std.num.min(all, p.seen), ..p.clone() }
+}
+
+/// Starts asking for the folders of `wants` nobody is asked for yet.
+priv fn ask_spots(home: str, mut s: Server, mut jobs: Vec<FarJob>, now: i64) needs { std.sys.Host } {
+    for w in s.wants.clone() {
+        if w.on != ANY || s.placing.any(|a| a.dir == w.dir) { continue }
+        let spots: Vec<FarSpot> = [FarSpot {}]
+        for at in w.among { spots.push(FarSpot { at: at.clone(), done: bills(at), seen: s.sent_to(at, true) }) }
+        for p in mut spots {
+            if p.done { continue }
+            let args: Vec<str> = if p.at.is_empty() { ["/bin/sh", "-c", "$FAR_ROOM$HERE_FACTS", "sh", w.dir.clone()] } else { facts_ask(far_reach(home, p.at), far_name(p.at), w.dir) }
+            let ok = try { jobs.push(FarJob { id: w.dir.clone(), want: .None, spot: .Some(p.at.clone()), child: std.sys.spawn_stdin(far_cmd(args, home))?, out: std.bytes.Bytes.new(), since: now }); true } catch { std.sys.IoError { .. } => false }
+            if !ok { p.done = true }
+        }
+        s.placing.push(FarAsk { dir: w.dir.clone(), spots })
+    }
+}
+
+/// What machine `at` said, asked for folder `dir`; not `done`, its time was up.
+pub fn Server.spot_said(mut s: Server, dir: str, at: str, out: str, done: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let a = s.placing.find_index(|a| a.dir == dir) ?? return
+    let i = s.placing[a].spots.find_index(|p| p.at == at) ?? return
+    s.placing[a].spots[i].out = if at.is_empty() { "$out\n${s.here_clis()}" } else { out.clone() }
+    s.placing[a].spots[i].done = done
+}
+
+/// The CLIs here as `facts_main` says them. One whose chats run here is signed in, unless it was heard not to be.
+priv fn Server.here_clis(s: Server) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let now = std.time.wall_ns()
+    std.text.join([cli_line(a, s.limits.filter(|l| l.agent == a), true, now) for a in AGENTS if installed(home, a)], "")
+}
+
+/// Places the subagents whose machines are all asked, or whose work stays here anyway.
+priv fn place_wants(mut s: Server, mut jobs: Vec<FarJob>) needs { std.sys.Host } {
+    for a in s.placing.clone() {
+        let waits: Vec<str> = [(j.spot ?? "").clone() for j in jobs if j.id == a.dir]
+        if waits.contains("") || (!waits.is_empty() && (a.spots.len() == 1 || a.spots[0].stays(a.dir).is_empty())) { continue }
+        let i: u64 = 0
+        while i < jobs.len() {
+            if jobs[i].id != a.dir { i += 1; continue }
+            let FarJob { child, .. } = move (jobs.remove(i) ?? return)
+            child.abort()
+        }
+        s.place_all(a)
+    }
+}
+
+/// Places every subagent that waits for what `a` found out, one after another.
+pub fn Server.place_all(mut s: Server, a: FarAsk) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let stays = if a.spots.len() == 1 { "" } else { a.spots[0].stays(a.dir) }
+    s.placing.retain(|x| x.dir != a.dir)
+    for w in s.wants.clone() {
+        if w.on != ANY || w.dir != a.dir { continue }
+        let (at, why) = if stays.is_empty() { best_machine([s.counted(p) for p in a.spots], agent_of(w.model)) } else { ("", stays.clone()) }
+        if at.is_empty() {
+            s.wants.retain(|x| x.id != w.id)
+            s.made_here(w, why)
+            continue
+        }
+        // Where it said the project is: looked for again by many at once, it is not always found.
+        let top = if a.spots.find(|p| p.at == at) is .Some(p) && said_at(p.out, "final-project") is .Some(f) { f[0].clone() } else { "" }
+        for x in mut s.wants { if x.id == w.id { x.on = at.clone(); x.folder = top.clone(); x.why = why.clone() } }
+    }
+}
+
+/// Begins `w` on this machine, for `why`, and tells the client that waits; none does when its agent's command was ended.
+pub fn Server.made_here(mut s: Server, w: FarWant, why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let k = s.clients.find_index(|c| c.waits == w.id) ?? return
+    s.start_kid(w.id, w.dir, w.parent, w.model, w.task)
+    s.clients[k].waits = ""
+    s.clients[k].outbox.push_str("${w.id}\t${records("spawned", [w.dir.clone(), "It works on this machine, in ${w.dir}: $why."])}\n")
+}

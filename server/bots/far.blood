@@ -48,9 +48,10 @@ pub struct FarKid {
     outbox: Vec<(str, str)> = [],
 }
 
-/// A subagent asked for on another machine whose worktree is being made there, for the client that waits on `id`.
+/// A subagent asked for on another machine whose worktree is being made there, for the client that waits on `id`. One
+/// `on` `ANY` is still to be placed `among` the machines its project was given; once it is, `why` it went there.
 @derive(Eq, Show)
-pub struct FarWant { id: str, parent: str, dir: str, on: str, folder: str, model: str, task: str }
+pub struct FarWant { id: str, parent: str, dir: str, on: str, folder: str, model: str, task: str, among: Vec<str> = [], why: str = "" }
 
 /// How this server stands with a machine it has subagents on.
 @derive(Eq, Show)
@@ -156,17 +157,29 @@ pub fn Server.stand_in(mut s: Server, k: FarKid) {
 // ---- Starting one
 
 /// `final spawn --on`: asks for one, whose worktree there `step_far` has made: why not, or "".
-pub fn Server.want_far(mut s: Server, id: str, dir: str, parts: Vec<str>, places: str) -> str {
+pub fn Server.want_far(mut s: Server, id: str, dir: str, parts: Vec<str>, places: str) -> str needs { std.sys.Fs } {
     let p = s.index(parts[0]) ?? return "there is no chat ${parts[0]}"
     let why = s.refusal(parts[0], "")
     if !why.is_empty() { return why }
-    let on = place_named(places_given(places, dir), parts[3], mut why) ?? return why
-    s.wants.push(FarWant { id: id.clone(), parent: parts[0].clone(), dir: dir.clone(), on, folder: parts[4].clone(), model: if parts[1].is_empty() { s.chats[p].pick.clone() } else { parts[1].clone() }, task: parts[2].trim() })
+    let w = FarWant { id: id.clone(), parent: parts[0].clone(), dir: dir.clone(), on: "", folder: parts[4].clone(), model: if parts[1].is_empty() { s.chats[p].pick.clone() } else { parts[1].clone() }, task: parts[2].trim() }
+    let named = place_named(places_given(places, dir), parts[3], mut why)
+    if named is .None && parts[3].lower() == ANY {
+        // It may work here, so the folder and the model are ones of this machine.
+        w.on = ANY.clone()
+        w.dir = std.path.normalize(std.path.join(dir, parts[4]))
+        if !(std.sys.Fs.exists(w.dir) ?? false) { return "there is no folder ${w.dir}" }
+        why = s.unknown_model(parts[1])
+        if !why.is_empty() { return why }
+        w.among = places_given(places, w.dir)
+        w.folder = ""
+    } else { w.on = named ?? return why }
+    s.wants.push(w)
     ""
 }
 
-/// The branch and worktree of subagent `id`: `subagent-` and what of its id tells it from others.
-pub fn far_branch(id: str) -> str { "subagent-${if id.len() > 13 && digits(id[0..13]) { id[4..13].clone() } else { id.clone() }}" }
+/// The branch and worktree of subagent `id`: `subagent-` and what of its id tells it from others (`new_id`):
+/// the millisecond and what follows the time.
+pub fn far_branch(id: str) -> str { "subagent-${if id.len() > 19 && digits(id[0..19]) { "${id[4..13]}${id[19..id.len()]}" } else { id.clone() }}" }
 
 /// Its worktree is made, or not (`out`, what `FAR_START` printed): the chat begins there, once the line that begins it
 /// is kept here, and the client that waits is told.
@@ -177,6 +190,11 @@ pub fn Server.far_made(mut s: Server, w: FarWant, out: str) needs { std.sys.Env,
     let made = said_at(out, "final-made")
     // Its agent's command was ended meanwhile: it was told of none.
     if k is .None { return }
+    // Chosen by Final, it is not refused for what only that machine lacks.
+    if made is .None && !w.why.is_empty() {
+        s.made_here(w, "it could not begin on $name (${far_why(out, name)})")
+        return
+    }
     let answer = ""
     if from is .Some(f) && made is .Some(m) && f.len() == 3 {
         let p = s.index(w.parent) ?? return
@@ -189,7 +207,7 @@ pub fn Server.far_made(mut s: Server, w: FarWant, out: str) needs { std.sys.Env,
         s.record(p, records("noted", ["spawn", w.id.clone(), s.chats[c].title()]))
         s.tell_list(c)
         let left = f[2].parse_u64() ?? 0
-        let said = "It works on $name in ${m[0]}, on branch ${far_branch(w.id)} from commit ${f[1][0..std.num.min(f[1].len(), 9)]}. Its commits come back to that branch here as its turn ends."
+        let said = "It works on $name${if w.why.is_empty() { "" } else { " (${w.why})" }} in ${m[0]}, on branch ${far_branch(w.id)} from commit ${f[1][0..std.num.min(f[1].len(), 9)]}. Its commits come back to that branch here as its turn ends."
         if left > 0 { said.push(" $left uncommitted ${if left == 1 { "file" } else { "files" }} here did not go.") }
         answer = records("spawned", [s.chats[c].cwd.clone(), said])
     } else { answer = record("refused", far_why(out, name)) }
@@ -720,8 +738,9 @@ pub fn Server.send_tracks(mut s: Server) needs { std.sys.Env, std.sys.Fs } {
 /// A connection to a machine's server: until `ready`, what it says is why it is not.
 pub struct FarLink { at: str, child: std.sys.IoChild, inbox: std.bytes.Bytes, outbox: std.bytes.Bytes, said: str, ready: bool, due: i64, tracked: Vec<str>, sent: Vec<str> }
 
-/// A script at work for subagent `id`: its worktree being made (`want`) or taken away (`tidy`), or its commits brought back.
-pub struct FarJob { id: str, want: Option<FarWant>, tidy: bool = false, child: std.sys.PipeChild, out: std.bytes.Bytes, since: i64 }
+/// A script at work for subagent `id`: its worktree being made (`want`) or taken away (`tidy`), or its commits brought back;
+/// or for folder `id`, a machine being asked (`spot`, `ask_spots`).
+pub struct FarJob { id: str, want: Option<FarWant>, tidy: bool = false, spot: Option<str> = .None, child: std.sys.PipeChild, out: std.bytes.Bytes, since: i64 }
 
 /// How long a script may take before it is ended: a commit that is not there may bring much with it.
 priv const FAR_JOB_WAIT: i64 = 300000000000
@@ -761,8 +780,9 @@ pub fn step_far(mut s: Server, mut links: Vec<FarLink>, mut jobs: Vec<FarJob>) n
 
 priv fn step_jobs(home: str, mut s: Server, mut jobs: Vec<FarJob>) needs { std.sys.Host } {
     let now = std.time.wall_ns()
+    ask_spots(home, mut s, mut jobs, now)
     for w in s.wants.clone() {
-        if jobs.any(|j| j.id == w.id) { continue }
+        if w.on == ANY || jobs.any(|j| j.id == w.id) { continue }
         let args = far_start(far_reach(home, w.on), far_name(w.on), w.dir, w.folder, far_branch(w.id), agent_of(w.model).command())
         let ok = try { jobs.push(FarJob { id: w.id.clone(), want: .Some(w.clone()), child: std.sys.spawn_stdin(far_cmd(args, home))?, out: std.bytes.Bytes.new(), since: now }); true } catch { std.sys.IoError { .. } => false }
         if !ok {
@@ -787,19 +807,20 @@ priv fn step_jobs(home: str, mut s: Server, mut jobs: Vec<FarJob>) needs { std.s
     let i: u64 = 0
     while i < jobs.len() {
         let done = try { poll(mut jobs[i].child, mut jobs[i].out)? == .Some(0) } catch { std.sys.IoError { .. } => true }
-        let late = now - jobs[i].since > FAR_JOB_WAIT
+        let late = now - jobs[i].since > if jobs[i].spot is .Some(_) { ANY_WAIT } else { FAR_JOB_WAIT }
         if !done && !late { i += 1; continue }
         let j = jobs.remove(i) ?? return
-        let FarJob { id, want, tidy, child, out, .. } = move j
+        let FarJob { id, want, tidy, spot, child, out, .. } = move j
         child.abort()
         let said = if late && !done { "timed out" } else { std.text.from_utf8_lossy(out.view_of()) }
-        if want is .Some(w) {
+        if spot is .Some(at) { s.spot_said(id, at, std.text.from_utf8_lossy(out.view_of()), done) } else if want is .Some(w) {
             s.wants.retain(|x| x.id != id)
             s.far_made(w, said)
         } else if tidy {
             s.far_tidied(id, said)
         } else { s.far_ended(id, said) }
     }
+    place_wants(mut s, mut jobs)
 }
 
 /// Whether the worktree of `k` may be looked at to be taken away: it is put away, all of it was told and heard, and a
